@@ -6574,22 +6574,30 @@ fn a_held_mass_is_not_proposed_or_differentiated_again_where_finding_the_line_al
         "held 200 steps under 4 N sin(2 pi 3.14 t); steps by (updates, mass proposals, mass \
          tangents, slider asks): {kinds:?}"
     );
+    // Because `mass` is `Class::ExactLinear` with a declared tangent and all
+    // varying drivers are `Driver::OnLine`, the neighbour Jacobian, its
+    // condensed factors, the compliance matrix and `Z = M^-1 B` depend on
+    // `dt` alone: step 0 takes `mass`'s tangent once, and every later step
+    // of the same length reuses those factors with zero neighbour tangent
+    // calls.
+    assert_eq!(system.plan_loops(), [(3, 2)]);
     let mut assembled = 0;
     for (step, &(n, proposals, tangents, asks)) in rows.iter().enumerate() {
+        let expected_tangents = usize::from(step == 0);
         // The slider first: what it is asked says how many assemblies the
         // step made, and is the same before and after.
         let expected = match (n, asks) {
             // An exact fixed point at the first check: no assembly.
-            (0, 1) => (1, 1),
+            (0, 1) => (1, expected_tangents),
             // One assembly to judge the first check, taken with no update.
             (0, 3) => {
                 assembled += 1;
-                (1, 1)
+                (1, expected_tangents)
             }
             // `n` updates, one assembly before each.
             _ if n >= 1 && asks == 1 + 2 * n => {
                 assembled += 1;
-                (1 + n, n)
+                (1 + n, expected_tangents)
             }
             _ => panic!("step {step}: {n} updates, the slider asked {asks} times"),
         };

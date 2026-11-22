@@ -1124,6 +1124,60 @@ impl SystemScene {
         self.device.render_text(&self.source_path)
     }
 
+    pub(crate) fn source_identity_hex(&self) -> String {
+        let mut out = String::with_capacity(64);
+        for byte in self.source_identity {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
+
+    pub(crate) fn plan_shape(&self) -> (usize, usize) {
+        self.device.system.plan_shape()
+    }
+
+    pub(crate) fn plan_loops(&self) -> Vec<(usize, usize)> {
+        self.device.system.plan_loops()
+    }
+
+    pub(crate) fn element_count(&self) -> usize {
+        self.device.elements.len()
+    }
+
+    pub(crate) fn connection_count(&self) -> usize {
+        self.device.connections
+    }
+
+    pub(crate) fn step_s(&self) -> f64 {
+        self.device.step_s
+    }
+
+    pub(crate) fn iterations(&self) -> u64 {
+        self.device.iterations
+    }
+
+    pub(crate) fn shortenings(&self) -> u64 {
+        self.device.shortenings
+    }
+
+    pub(crate) fn no_claim(&self) -> String {
+        self.device.no_claim().into_owned()
+    }
+
+    pub(crate) fn final_states(&self) -> Vec<(String, String, Vec<(String, f64)>)> {
+        self.device
+            .elements
+            .iter()
+            .map(|element| {
+                (
+                    element.name.clone(),
+                    element.kind.name().to_owned(),
+                    self.device.values(element),
+                )
+            })
+            .collect()
+    }
+
     fn run_error(&self, error: RunError) -> SystemSceneError {
         let (exit_code, code, message) = match error {
             RunError::Step(error) => (

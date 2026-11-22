@@ -746,3 +746,14 @@ fn a_warm_step_of_the_strike_graph_allocates_nothing() {
 fn a_warm_step_of_the_strike_graph_with_the_air_allocates_nothing() {
     assert_warm_steps_allocate_nothing(cavity_graph());
 }
+
+/// Bead .5.7 / .6.4: both drum strike graphs condense on the contact's two
+/// active efforts (`LineTear`), keeping 2 dense unknowns instead of all 4
+/// contact inputs (`[(6, 2)]` rather than `[(6, 4)]`).
+#[test]
+fn both_strike_graphs_emit_the_condensed_effort_tear_plan() {
+    for (name, g) in [("cavity_off", graph()), ("cavity_on", cavity_graph())] {
+        assert_eq!(g.system.plan_shape(), (1, 1), "{name}");
+        assert_eq!(g.system.plan_loops(), [(6, 2)], "{name}");
+    }
+}

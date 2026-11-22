@@ -1233,6 +1233,19 @@ that locates an event (a friction interface that cuts the step at a stop,
   for bit over 400 steps, a copy forced to derive them afresh for every
   step by a detour through another step length and a checkpoint
   (`tests/step_cost.rs`).
+- A looped block with a load-line component (`LoadLine`) solves its
+  neighbour matrix `M = I - T_neighbours` with the line component's columns
+  omitted (`line_condensed`), and tears on the line component's active
+  outputs (`LineTear`, Woodbury factorization `J = M - B D_L P_L` with
+  `Z = M^-1 B` and `W = I - D_L P_L Z`) whenever `line_condensed.kept() + w`
+  strictly reduces the dense solve size (for a two-sided contact with end
+  inputs, `plan_loops()` drops from `(6, 4)` to `(6, 2)`, with
+  `line_condensed.kept() == 0`). When every neighbour is `Class::ExactLinear`
+  with a declared tangent and every varying driver is `Driver::OnLine`, the
+  neighbour factors, compliance matrix, neighbour tangent columns and `Z`
+  depend on `dt_s` alone and are reused across steps of the same length with
+  zero heap allocations and bitwise identity against a fresh detour replay
+  (`tests/step_cost.rs`, `tests/load_line.rs`).
 - Once cancellation has been requested, any refusal during a trial is
   reported as `SystemError::Cancelled`.
 - A graph without loops is evaluated once per component per step, in

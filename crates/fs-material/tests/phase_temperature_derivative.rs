@@ -649,4 +649,38 @@ mod body {
             );
         });
     }
+
+    #[test]
+    fn uniform_enthalpy_body_is_time_reversible() {
+        use fs_ports::component::conformance::{Case, ReversalAllowance, check_time_reversal};
+
+        let curve = melting_curve();
+        let body = UniformEnthalpyBody::new(curve.clone(), MASS_KG).unwrap();
+        let stale = curve.state_at_specific_enthalpy(900.0).unwrap();
+        let reverse = |s: &fs_material::phase::EquilibriumPhaseState| *s;
+        let observe = |s: &fs_material::phase::EquilibriumPhaseState| {
+            vec![s.specific_enthalpy_j_kg(), s.temperature_k(), s.liquid_mass_fraction()]
+        };
+        let allowance = |_: &fs_material::phase::EquilibriumPhaseState,
+                         _: &fs_material::phase::EquilibriumPhaseState,
+                         _: &fs_material::phase::EquilibriumPhaseState| ReversalAllowance {
+            outputs: vec![1.0e-11],
+            observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
+            energy_j: 1.0e-11,
+        };
+        with_cx(|cx| {
+            // Solid, latent-melting plateau, and liquid states, including crossing a knot.
+            for (h0, q_w) in [(0.0, 25.0), (200.0, 40.0), (80.0, 120.0), (700.0, -50.0)] {
+                let start = curve.state_at_specific_enthalpy(h0).unwrap();
+                let case = Case {
+                    state: &start,
+                    stale: &stale,
+                    dt_s: DT_S,
+                    inputs: &[q_w],
+                };
+                check_time_reversal(&body, &case, &reverse, &observe, &allowance, cx)
+                    .unwrap_or_else(|failure| panic!("h0={h0}, q={q_w}: {failure}"));
+            }
+        });
+    }
 }

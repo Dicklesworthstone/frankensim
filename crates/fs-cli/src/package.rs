@@ -108,6 +108,9 @@ pub fn package_path(run_id: &str, ledger_path: Option<&Path>, mode: OutputMode) 
     if run_id.starts_with("study-") {
         return crate::study::export("package", run_id, ledger_path, mode);
     }
+    if run_id.starts_with("system-") {
+        return crate::system_ledger::export("package", run_id, ledger_path, mode);
+    }
     let export = match export_package("package", run_id, ledger_path, mode) {
         Ok(export) => export,
         Err(output) => return output,

@@ -6534,3 +6534,34 @@ schema still authors scalar normal flux; native world-vector derivatives are
 available through the conduction owner without adding a second project schema.
 Pinned Rust syntax and scoped diff checks passed; compilation and native CLI
 regressions were not run in this session.
+
+## Ledger-backed `frankensim run`, `report`, `package`, and `compare` for `frankensim.system.v0` scenes
+
+`frankensim [--json] run <scene.json> <ledger.db>` detects regular `.json` files
+(at most 1 MiB) whose top-level `"schema"` is `"frankensim.system.v0"` and routes
+them through `system_ledger`:
+
+- Admission runs via `SystemScene::from_bytes` before opening or creating
+  `<ledger.db>`; invalid scenes refuse without creating a ledger, and CLI
+  `--materials`/`--interfaces` flags refuse with `exit::USAGE` (scenes declare
+  packs in their own `materials` object).
+- The sealed `fs_system::System` runs deterministically under `Cx` to its
+  horizon and projects content-addressed artifacts into `fs_ledger::Ledger`
+  inside one atomic transaction with `FiveExplicits`: `system-scene-source`
+  (input), `system-result-json`, `system-report-html`, `system-report-json`,
+  `system-package` (format-9 `EvidencePackage` carrying `Claim::estimated` only,
+  round-tripped and verified by `fs_checker::check` before sealing), and a
+  sealed `system-run-receipt` (`frankensim.cli.system-run-receipt.v1`) bound by
+  `seal_artifact_output`. Run IDs take the form `system-<receipt-hash>`.
+- `<run>.report.html`, `<run>.report.json`, and `<run>.fspkg` are exported next
+  to `<ledger.db>` via `write_retained` (idempotent on identical bytes; refuses
+  without overwriting differing files).
+- `frankensim [--json] report system-<hash> <ledger.db>`,
+  `frankensim [--json] package system-<hash> <ledger.db>`, and
+  `frankensim [--json] compare system-<left> system-<right> <ledger.db>` verify
+  the sealed receipt, lineage edges, and package Merkle root from the ledger
+  without replaying physics.
+- No claim: every claim in `system-package` retains `Estimated` authority and
+  carries the scene's own `no_claim` scope; structural checker verification
+  confirms package integrity only, not physical validation. End-to-end tests
+  live in `tests/system_ledger.rs`.

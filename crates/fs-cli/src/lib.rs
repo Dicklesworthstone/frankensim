@@ -23,6 +23,7 @@ mod report;
 mod solve;
 mod study;
 mod system_command;
+mod system_ledger;
 mod uq_command;
 
 use std::ffi::OsString;
@@ -52,6 +53,7 @@ pub use solve::{
     resume_solve_with_cancellation_plan, run_solve, run_solve_with_cancellation_plan,
 };
 pub use system_command::{SystemScene, SystemSceneError};
+pub use system_ledger::SYSTEM_RUN_RECEIPT_SCHEMA;
 
 /// Maximum project source accepted by the CLI.
 pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
@@ -291,6 +293,23 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                     "cli-run-program-cards",
                     "a FrankenScript program declares its card packs itself",
                     "move the packs into the program's :materials / :interfaces arguments",
+                );
+                refusal(mode, exit::USAGE, &diagnostic, None)
+            }
+        }
+        Command::Run {
+            project,
+            ledger,
+            cards,
+        } if system_ledger::looks_like_scene(&project) => {
+            if cards.is_empty() {
+                system_ledger::run_scene_path(&project, &ledger, mode)
+            } else {
+                let diagnostic = Diagnostic::new(
+                    "run",
+                    "cli-run-system-cards",
+                    "a composition-kernel scene declares its material packs itself",
+                    "declare card packs in the scene's `materials` object instead of CLI flags",
                 );
                 refusal(mode, exit::USAGE, &diagnostic, None)
             }

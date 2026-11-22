@@ -45,6 +45,7 @@ use core::num::NonZeroUsize;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_nlmodal::component::{ModalAcousticState, ModalAttachment};
+use fs_ports::component::conformance::{Case, ReversalAllowance, check_time_reversal};
 use fs_ports::component::{EndOfStep, PortLayout, PortTangent, Proposal};
 use fs_ports::{PortKind, StableId};
 
@@ -561,5 +562,63 @@ fn the_identity_follows_the_model_its_rates_and_the_attachments() {
         for earlier in &identities[..at] {
             assert_ne!(later, earlier, "identity {at} is an earlier one");
         }
+    }
+}
+
+#[test]
+fn undamped_modal_structure_is_time_reversible() {
+    let tau = core::f64::consts::TAU;
+    let model = ModalAcousticTimeModel::try_new_with_damping_rates(
+        RATE_HZ,
+        vec![modal(tau * 200.0), modal(tau * 700.0), modal(0.0)],
+        &[0.0, 0.0, 0.0],
+        ModalAcousticTimeBudget::audible_reference(),
+    )
+    .expect("undamped model");
+    let structure =
+        ModalStructure::new(model, vec![row("bridge", BRIDGE), row("finger", FINGER)])
+            .expect("structure");
+    let start = moving();
+    let stale = vec![
+        ModalAcousticState {
+            displacement_m_sqrt_kg: 1.0e-3,
+            velocity_m_sqrt_kg_per_s: -1.0,
+        };
+        3
+    ];
+    let inputs = [EFFORTS[0], EFFORTS[1], KELVIN];
+    let reverse = |modes: &Vec<ModalAcousticState>| {
+        modes
+            .iter()
+            .map(|m| ModalAcousticState {
+                displacement_m_sqrt_kg: m.displacement_m_sqrt_kg,
+                velocity_m_sqrt_kg_per_s: -m.velocity_m_sqrt_kg_per_s,
+            })
+            .collect()
+    };
+    let observe = |modes: &Vec<ModalAcousticState>| {
+        let mut out = Vec::with_capacity(modes.len() * 2);
+        for m in modes {
+            out.push(m.displacement_m_sqrt_kg);
+            out.push(m.velocity_m_sqrt_kg_per_s);
+        }
+        out
+    };
+    let allowance = |_: &Vec<ModalAcousticState>,
+                     _: &Vec<ModalAcousticState>,
+                     _: &Vec<ModalAcousticState>| ReversalAllowance {
+        outputs: vec![1.0e-12, 1.0e-12, 1.0e-14],
+        observed: vec![1.0e-12; 6],
+        energy_j: 1.0e-12,
+    };
+    for dt_s in durations() {
+        let case = Case {
+            state: &start,
+            stale: &stale,
+            dt_s,
+            inputs: &inputs,
+        };
+        with_cx(|cx| check_time_reversal(&structure, &case, &reverse, &observe, &allowance, cx))
+            .unwrap_or_else(|failure| panic!("dt {dt_s}: {failure}"));
     }
 }

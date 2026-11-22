@@ -14,7 +14,9 @@ use fs_matdb::{
 use fs_material::state_point::{MaterialPropertySelection, THERMAL_CONDUCTIVITY_DIMS};
 use fs_material::thermochemical_gas::energy::parcel::transfer::GasMassTransferSolve;
 use fs_material::thermochemical_gas::{SpeciesTransportMaterial, ThermochemicalGasModel};
-use fs_ports::component::conformance::{Case, Observed, check_component, check_port_tangent};
+use fs_ports::component::conformance::{
+    Case, Observed, ReversalAllowance, check_component, check_port_tangent, check_time_reversal,
+};
 use fs_ports::component::{Class, Component, PortTangent, Proposal};
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{DynViscosity, MolarMass, Pressure, QuantitySpec, Temperature};
@@ -1501,4 +1503,40 @@ fn the_cavitys_identity_follows_its_reference_its_solve_and_its_wall() {
     assert!(cavity_identity(&streaming).is_empty());
     assert_eq!(encoded(&streaming, &moved), None);
     assert!(streaming.decode_state(&state_of(&moved)).is_none());
+}
+
+#[test]
+fn closed_gas_cavity_is_time_reversible() {
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        for slope in [0.0, 0.002] {
+            let old = parcel(slope, 0.0);
+            let stale = parcel(0.0, 12.0);
+            let cavity = GasCavity::new(old.clone(), controls()).unwrap();
+            let reverse = |s: &ClosedGasParcel| s.clone();
+            let observe = |s: &ClosedGasParcel| {
+                vec![s.volume_m3(), s.state().state().temperature]
+            };
+            let allowance = |_: &ClosedGasParcel, _: &ClosedGasParcel, _: &ClosedGasParcel| {
+                // Bounded by the internal energy solve tolerance (1e-7 J/kg) across the round trip.
+                ReversalAllowance {
+                    outputs: vec![1.0e-5, 1.0e-8],
+                    observed: vec![1.0e-15, 1.0e-8],
+                    energy_j: 1.0e-8,
+                }
+            };
+            for inputs in [[0.05, 0.0], [-0.03, 2.0], [0.0, 10.0]] {
+                let case = Case {
+                    state: &old,
+                    stale: &stale,
+                    dt_s: 0.001,
+                    inputs: &inputs,
+                };
+                check_time_reversal(&cavity, &case, &reverse, &observe, &allowance, cx)
+                    .unwrap_or_else(|failure| {
+                        panic!("slope {slope}, inputs {inputs:?}: {failure}")
+                    });
+            }
+        }
+    });
 }
