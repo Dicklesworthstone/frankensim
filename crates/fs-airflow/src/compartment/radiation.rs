@@ -439,8 +439,16 @@ impl ParticipatingEnclosure {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<RadiationReport, RadiationError> {
         self.evaluate_gray(
-            surface_temperatures, emissivities, &[], &[], &[], gas_temperatures,
-            absorption, controls, work, &mut cancelled,
+            surface_temperatures,
+            emissivities,
+            &[],
+            &[],
+            &[],
+            gas_temperatures,
+            absorption,
+            controls,
+            work,
+            &mut cancelled,
         )
     }
 
@@ -471,8 +479,12 @@ impl ParticipatingEnclosure {
         let mut values = [0.0; MAX_RADIATION_SURFACES];
         if !slabs.is_empty() {
             self.gray_slab_emissivities(
-                surface_temperatures, emissivities, slabs, layer_temperatures,
-                &mut values[..n], &mut cancelled,
+                surface_temperatures,
+                emissivities,
+                slabs,
+                layer_temperatures,
+                &mut values[..n],
+                &mut cancelled,
             )?;
         } else if sheets.is_empty() {
             for (value, emissivity) in values.iter_mut().zip(emissivities) {
@@ -480,19 +492,28 @@ impl ParticipatingEnclosure {
             }
         } else {
             self.gray_sheet_emissivities(
-                surface_temperatures, emissivities, sheets,
-                &mut values[..n], &mut cancelled,
+                surface_temperatures,
+                emissivities,
+                sheets,
+                &mut values[..n],
+                &mut cancelled,
             )?;
         }
         if slabs.is_empty() {
             self.prepare_sheet_optics(
-                &values[..n], sheets, absorption.each_ref().map(|a| a.coefficient.value()),
-                work, &mut cancelled,
+                &values[..n],
+                sheets,
+                absorption.each_ref().map(|a| a.coefficient.value()),
+                work,
+                &mut cancelled,
             )?;
         } else {
             self.prepare_slab_optics(
-                &values[..n], slabs, absorption.each_ref().map(|a| a.coefficient.value()),
-                work, &mut cancelled,
+                &values[..n],
+                slabs,
+                absorption.each_ref().map(|a| a.coefficient.value()),
+                work,
+                &mut cancelled,
             )?;
         }
         // Subtract one common blackbody background before solving. A transparent,

@@ -128,7 +128,10 @@ impl<M: FilmGasSource> PrescribedMassFlowGasSurface<'_, M> {
         MaterialConvectionError,
     > {
         self.surface.resolve_isochoric_coefficient_with(
-            Some(self.flow), gas, body_surface_area_m2, wall_temperature,
+            Some(self.flow),
+            gas,
+            body_surface_area_m2,
+            wall_temperature,
         )
     }
 
@@ -191,7 +194,11 @@ impl<'g, M: FilmGasSource> PrescribedMassFlowGasSurface<'g, M> {
         super::super::conjugate::ConjugateGasError,
     > {
         super::super::conjugate::ConjugateFilmGasSurface::from_film(
-            self.surface, Some(self.flow), layer, geometry, config,
+            self.surface,
+            Some(self.flow),
+            layer,
+            geometry,
+            config,
         )
     }
 }

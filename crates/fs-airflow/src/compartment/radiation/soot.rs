@@ -358,9 +358,8 @@ impl RayleighSoot {
             .value();
         // N*C_sca = 2*f_v*x^4*|A|^2/a. The admitted scaled dipole is <= 0.1;
         // this form avoids separately forming the enormous wavelength^-4.
-        let scattering_per_m = finite(
-            (2.0 * volume_fraction / radius.value()) * scaled_dipole * scaled_dipole,
-        )?;
+        let scattering_per_m =
+            finite((2.0 * volume_fraction / radius.value()) * scaled_dipole * scaled_dipole)?;
         if volume_fraction > 0.0 && polarizability > 0.0 && scattering_per_m == 0.0 {
             return Err(RadiationError::Invalid(
                 "positive particle scattering underflow",

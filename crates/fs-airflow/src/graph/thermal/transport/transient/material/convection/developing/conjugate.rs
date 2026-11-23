@@ -168,8 +168,15 @@ impl<'a, 'm> PreparedGraphDevelopingConjugateLinks<'a, 'm> {
                 .wall
                 .temperatures(thermal, prepared.binding.wall_layer)?;
         }
-        let geometry = admit_sections(core, cx, thermal, &self.sections, self.maximum_sections, fluid)
-            .map_err(GraphConjugateError::Developing)?;
+        let geometry = admit_sections(
+            core,
+            cx,
+            thermal,
+            &self.sections,
+            self.maximum_sections,
+            fluid,
+        )
+        .map_err(GraphConjugateError::Developing)?;
         let mut samples = Vec::with_capacity(self.links.len());
         let mut conductances_w_k = BTreeMap::new();
         for (prepared, g) in self.links.iter().zip(geometry) {

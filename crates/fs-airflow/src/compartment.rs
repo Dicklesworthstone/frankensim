@@ -9,8 +9,8 @@
 //! zone-network integrator, not a field fire or general compressible duct solver.
 
 use crate::stratified::{self, TwoLayerColumn, VentError, WallOpening};
-use fs_gas::multicomponent::{MAX_SPECIES, MixtureGas};
 use fs_gas::multicomponent::compartment::{Layer, LayerRates, TwoZone, ZoneError, ZoneSolve};
+use fs_gas::multicomponent::{MAX_SPECIES, MixtureGas};
 use fs_la::prepared_lu::{LuWorkspace, LuWorkspaceError};
 use fs_qty::{Acceleration, Density, Length, MassFlowRate, Power, Pressure, Temperature, Time};
 

@@ -12,13 +12,13 @@
 //! temperature inside the same residual. Boundary and finite-link APIs retain
 //! their own storage ownership. Geometry stays prescribed; neither resolves flow.
 
-pub mod source;
 /// Spatial fin inventory on the original finite-cell thermal timeline.
 pub mod fin;
+pub mod source;
 
-use std::collections::{BTreeMap, BTreeSet};
-use fs_conduction::transient::deposition::{CellId, DepositionError, DepositionSimulation};
 use super::*;
+use fs_conduction::transient::deposition::{CellId, DepositionError, DepositionSimulation};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Explicit reservoir and forced-flow geometry for one whole exposed cell.
 /// Several cells may borrow the SAME gas mixture or liquid source. The wall's
@@ -152,15 +152,26 @@ impl CellConvectionLaw {
     // A correlation's diameter describes the whole sphere, even when contact
     // covers part of its surface. Neither a remaining patch nor a link may
     // claim more than that whole surface.
-    pub(crate) fn admit_area(self, area_m2: f64, length: Length)
-        -> Result<(), ConvectionSourceError>
-    {
-        if let Self::ForcedPlateSection { correlation, speed_m_s, start } = self {
-            if !matches!(correlation,
-                CorrelationId::FlatPlateLaminarAverage | CorrelationId::FlatPlateTurbulentAverage)
-                || !speed_m_s.is_finite() || speed_m_s <= 0.0
-                || !start.value().is_finite() || start.value() < 0.0
-                || !length.value().is_finite() || length.value() <= start.value()
+    pub(crate) fn admit_area(
+        self,
+        area_m2: f64,
+        length: Length,
+    ) -> Result<(), ConvectionSourceError> {
+        if let Self::ForcedPlateSection {
+            correlation,
+            speed_m_s,
+            start,
+        } = self
+        {
+            if !matches!(
+                correlation,
+                CorrelationId::FlatPlateLaminarAverage | CorrelationId::FlatPlateTurbulentAverage
+            ) || !speed_m_s.is_finite()
+                || speed_m_s <= 0.0
+                || !start.value().is_finite()
+                || start.value() < 0.0
+                || !length.value().is_finite()
+                || length.value() <= start.value()
                 || (start.value() > 0.0 && start.value() / length.value() == 0.0)
             {
                 return Err(ConvectionSourceError::Invalid(
@@ -168,32 +179,63 @@ impl CellConvectionLaw {
                 ));
             }
         }
-        if let Self::ForcedTubeSection { speed_m_s, start, end }
-            | Self::ForcedTubeSectionLiquidWall { speed_m_s, start, end, .. }
-            | Self::ForcedLaminarTubeSection { speed_m_s, start, end } = self
+        if let Self::ForcedTubeSection {
+            speed_m_s,
+            start,
+            end,
+        }
+        | Self::ForcedTubeSectionLiquidWall {
+            speed_m_s,
+            start,
+            end,
+            ..
+        }
+        | Self::ForcedLaminarTubeSection {
+            speed_m_s,
+            start,
+            end,
+        } = self
         {
-            let wetted_area = core::f64::consts::PI * length.value() * (end.value() - start.value());
-            if !speed_m_s.is_finite() || speed_m_s <= 0.0
-                || !length.value().is_finite() || length.value() <= 0.0
-                || !start.value().is_finite() || start.value() < 0.0
-                || !end.value().is_finite() || end.value() <= start.value()
+            let wetted_area =
+                core::f64::consts::PI * length.value() * (end.value() - start.value());
+            if !speed_m_s.is_finite()
+                || speed_m_s <= 0.0
+                || !length.value().is_finite()
+                || length.value() <= 0.0
+                || !start.value().is_finite()
+                || start.value() < 0.0
+                || !end.value().is_finite()
+                || end.value() <= start.value()
                 || (start.value() > 0.0 && start.value() / length.value() == 0.0)
-                || !wetted_area.is_finite() || wetted_area <= 0.0
-                || !area_m2.is_finite() || area_m2 < 0.0 || area_m2 > wetted_area
+                || !wetted_area.is_finite()
+                || wetted_area <= 0.0
+                || !area_m2.is_finite()
+                || area_m2 < 0.0
+                || area_m2 > wetted_area
             {
                 return Err(ConvectionSourceError::Invalid(
                     "tube sections require positive speed and diameter, finite 0 <= start < end and area within the actual wetted interval",
                 ));
             }
         }
-        if let Self::ForcedLaminarTube { speed_m_s, length_over_diameter, .. } = self {
+        if let Self::ForcedLaminarTube {
+            speed_m_s,
+            length_over_diameter,
+            ..
+        } = self
+        {
             let heated_length = length.value() * length_over_diameter;
             let wetted_area = core::f64::consts::PI * length.value() * heated_length;
-            if !speed_m_s.is_finite() || speed_m_s <= 0.0
-                || !length.value().is_finite() || length.value() <= 0.0
-                || !length_over_diameter.is_finite() || length_over_diameter <= 0.0
-                || !wetted_area.is_finite() || wetted_area <= 0.0
-                || !area_m2.is_finite() || area_m2 < 0.0
+            if !speed_m_s.is_finite()
+                || speed_m_s <= 0.0
+                || !length.value().is_finite()
+                || length.value() <= 0.0
+                || !length_over_diameter.is_finite()
+                || length_over_diameter <= 0.0
+                || !wetted_area.is_finite()
+                || wetted_area <= 0.0
+                || !area_m2.is_finite()
+                || area_m2 < 0.0
                 || (area_m2 > 0.0
                     && (area_m2 - wetted_area).abs() > 64.0 * f64::EPSILON * wetted_area)
             {
@@ -202,17 +244,32 @@ impl CellConvectionLaw {
                 ));
             }
         }
-        if let Self::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end } = self {
-            let wetted_area = length.value() * (1.0 + aspect_ratio)
-                * ((1.0 + aspect_ratio) / aspect_ratio) * (end.value() - start.value());
-            if !speed_m_s.is_finite() || speed_m_s <= 0.0
-                || !length.value().is_finite() || length.value() <= 0.0
-                || !aspect_ratio.is_finite() || !(0.0 < aspect_ratio && aspect_ratio <= 1.0)
-                || !start.value().is_finite() || start.value() < 0.0
-                || !end.value().is_finite() || end.value() <= start.value()
+        if let Self::ForcedRectangularDuctSection {
+            speed_m_s,
+            aspect_ratio,
+            start,
+            end,
+        } = self
+        {
+            let wetted_area = length.value()
+                * (1.0 + aspect_ratio)
+                * ((1.0 + aspect_ratio) / aspect_ratio)
+                * (end.value() - start.value());
+            if !speed_m_s.is_finite()
+                || speed_m_s <= 0.0
+                || !length.value().is_finite()
+                || length.value() <= 0.0
+                || !aspect_ratio.is_finite()
+                || !(0.0 < aspect_ratio && aspect_ratio <= 1.0)
+                || !start.value().is_finite()
+                || start.value() < 0.0
+                || !end.value().is_finite()
+                || end.value() <= start.value()
                 || (start.value() > 0.0 && start.value() / length.value() == 0.0)
-                || !wetted_area.is_finite() || wetted_area <= 0.0
-                || !area_m2.is_finite() || area_m2 < 0.0
+                || !wetted_area.is_finite()
+                || wetted_area <= 0.0
+                || !area_m2.is_finite()
+                || area_m2 < 0.0
                 || (area_m2 > 0.0
                     && (area_m2 - wetted_area).abs() > 64.0 * f64::EPSILON * wetted_area)
             {
@@ -222,8 +279,10 @@ impl CellConvectionLaw {
             }
         }
         if matches!(self, Self::ForcedSphere { .. })
-            && (!length.value().is_finite() || length.value() <= 0.0
-                || !area_m2.is_finite() || area_m2 < 0.0
+            && (!length.value().is_finite()
+                || length.value() <= 0.0
+                || !area_m2.is_finite()
+                || area_m2 < 0.0
                 || area_m2 > core::f64::consts::PI * length.value() * length.value())
         {
             return Err(ConvectionSourceError::Invalid(
@@ -286,11 +345,16 @@ impl CellConvectionEvaluation {
     /// otherwise the original whole-geometry correlation result.
     pub fn effective_nusselt(&self) -> f64 {
         self.tube_section.as_ref().map_or_else(
-            || self.rectangular_section.as_ref().map_or_else(
-                || self.section.as_ref().map_or(self.nusselt.evidence().value,
-                    |section| section.nusselt),
-                |section| section.nusselt,
-            ),
+            || {
+                self.rectangular_section.as_ref().map_or_else(
+                    || {
+                        self.section
+                            .as_ref()
+                            .map_or(self.nusselt.evidence().value, |section| section.nusselt)
+                    },
+                    |section| section.nusselt,
+                )
+            },
             |section| section.nusselt,
         )
     }
@@ -320,7 +384,11 @@ pub enum ConvectionSourceError {
 }
 impl From<DepositionError> for ConvectionSourceError {
     fn from(error: DepositionError) -> Self {
-        if error == DepositionError::Cancelled { Self::Cancelled } else { Self::Thermal(error) }
+        if error == DepositionError::Cancelled {
+            Self::Cancelled
+        } else {
+            Self::Thermal(error)
+        }
     }
 }
 impl fmt::Display for ConvectionSourceError {
@@ -330,11 +398,19 @@ impl fmt::Display for ConvectionSourceError {
 }
 impl std::error::Error for ConvectionSourceError {}
 fn check(cancelled: &mut impl FnMut() -> bool) -> Result<(), ConvectionSourceError> {
-    if cancelled() { Err(ConvectionSourceError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(ConvectionSourceError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 fn finite(value: f64) -> Result<f64, ConvectionSourceError> {
-    if value.is_finite() { Ok(value) } else {
-        Err(ConvectionSourceError::Invalid("convective power is unrepresentable"))
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(ConvectionSourceError::Invalid(
+            "convective power is unrepresentable",
+        ))
     }
 }
 
@@ -346,17 +422,26 @@ pub struct CellConvectionSources {
     total_w: f64,
 }
 impl CellConvectionSources {
-    pub fn sources_w(&self) -> &BTreeMap<CellId, f64> { &self.sources_w }
-    pub fn samples(&self) -> &[CellConvectionSample] { &self.samples }
+    pub fn sources_w(&self) -> &BTreeMap<CellId, f64> {
+        &self.sources_w
+    }
+    pub fn samples(&self) -> &[CellConvectionSample] {
+        &self.samples
+    }
     /// External heat into the simulated bodies. The prescribed reservoir receives
     /// the opposite power; it has no invented finite mass or temperature history.
-    pub const fn total_heat_into_cells_w(&self) -> f64 { self.total_w }
+    pub const fn total_heat_into_cells_w(&self) -> f64 {
+        self.total_w
+    }
 
     /// Add once to a trial's additional source map, retaining independent heaters,
     /// contact/Joule heat and radiation. Validate every sum before publication.
     /// The shared thermal owner separately retains authored boundary sources.
-    pub fn add_to(&self, destination: &mut BTreeMap<CellId, f64>,
-        mut cancelled: impl FnMut() -> bool) -> Result<(), ConvectionSourceError> {
+    pub fn add_to(
+        &self,
+        destination: &mut BTreeMap<CellId, f64>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), ConvectionSourceError> {
         check(&mut cancelled)?;
         let mut staged = Vec::with_capacity(self.sources_w.len());
         for (&cell, &power) in &self.sources_w {
@@ -364,12 +449,16 @@ impl CellConvectionSources {
             let old = destination.get(&cell).copied().unwrap_or(0.0);
             let next = finite(finite(old)? + power)?;
             if power != 0.0 && next == old {
-                return Err(ConvectionSourceError::Invalid("convective power disappears in source addition"));
+                return Err(ConvectionSourceError::Invalid(
+                    "convective power disappears in source addition",
+                ));
             }
             staged.push((cell, next));
         }
         check(&mut cancelled)?;
-        for (cell, power) in staged { destination.insert(cell, power); }
+        for (cell, power) in staged {
+            destination.insert(cell, power);
+        }
         Ok(())
     }
 }
@@ -388,11 +477,17 @@ impl CellConvectionSources {
 /// No molecular identity, fluid expansion, correlation or film temperature is
 /// inferred from the material name. Unsupported zero-flow groups still refuse.
 pub fn evaluate_cell_convection(
-    thermal: &DepositionSimulation<'_>, bindings: &[ConvectiveCell<'_>],
-    maximum_cells: usize, cancelled: impl FnMut() -> bool,
+    thermal: &DepositionSimulation<'_>,
+    bindings: &[ConvectiveCell<'_>],
+    maximum_cells: usize,
+    cancelled: impl FnMut() -> bool,
 ) -> Result<CellConvectionSources, ConvectionSourceError> {
-    evaluate_bound_cells(thermal, bindings.iter().copied().map(MaterialConvectiveCell::from),
-        maximum_cells, cancelled)
+    evaluate_bound_cells(
+        thermal,
+        bindings.iter().copied().map(MaterialConvectiveCell::from),
+        maximum_cells,
+        cancelled,
+    )
 }
 
 /// Evaluate forced and natural boundaries through one thermal ownership loop.
@@ -412,8 +507,10 @@ pub fn evaluate_cell_convection(
 /// refuses: one surface owns one selected law, including the sourced aiding
 /// mixed-convection law, rather than independent overlapping coefficients.
 pub fn evaluate_material_cell_convection(
-    thermal: &DepositionSimulation<'_>, bindings: &[MaterialConvectiveCell<'_>],
-    maximum_cells: usize, cancelled: impl FnMut() -> bool,
+    thermal: &DepositionSimulation<'_>,
+    bindings: &[MaterialConvectiveCell<'_>],
+    maximum_cells: usize,
+    cancelled: impl FnMut() -> bool,
 ) -> Result<CellConvectionSources, ConvectionSourceError> {
     evaluate_bound_cells(thermal, bindings.iter().copied(), maximum_cells, cancelled)
 }
@@ -421,11 +518,14 @@ pub fn evaluate_material_cell_convection(
 fn evaluate_bound_cells<'a>(
     thermal: &DepositionSimulation<'_>,
     bindings: impl ExactSizeIterator<Item = MaterialConvectiveCell<'a>>,
-    maximum_cells: usize, mut cancelled: impl FnMut() -> bool,
+    maximum_cells: usize,
+    mut cancelled: impl FnMut() -> bool,
 ) -> Result<CellConvectionSources, ConvectionSourceError> {
     check(&mut cancelled)?;
     if bindings.len() > maximum_cells || bindings.len() > thermal.cells().len() {
-        return Err(ConvectionSourceError::Invalid("convective cells exceed their explicit work bound"));
+        return Err(ConvectionSourceError::Invalid(
+            "convective cells exceed their explicit work bound",
+        ));
     }
     let mut ids = BTreeSet::new();
     let mut ordered = Vec::with_capacity(bindings.len());
@@ -434,14 +534,20 @@ fn evaluate_bound_cells<'a>(
         if !ids.insert(binding.cell) {
             return Err(ConvectionSourceError::Invalid("duplicate convective cell"));
         }
-        let cell = thermal.cells().get(&binding.cell)
+        let cell = thermal
+            .cells()
+            .get(&binding.cell)
             .ok_or(ConvectionSourceError::Invalid("inactive convective cell"))?;
         if cell.boundary.htc_w_m2_k != 0.0 {
-            return Err(ConvectionSourceError::Invalid("material convection would duplicate the authored ambient coefficient"));
+            return Err(ConvectionSourceError::Invalid(
+                "material convection would duplicate the authored ambient coefficient",
+            ));
         }
         let reference = binding.reference_temperature.value();
         if !reference.is_finite() || reference <= 0.0 {
-            return Err(ConvectionSourceError::Invalid("reservoir temperature must be positive finite kelvin"));
+            return Err(ConvectionSourceError::Invalid(
+                "reservoir temperature must be positive finite kelvin",
+            ));
         }
         ordered.push(binding);
     }
@@ -453,14 +559,23 @@ fn evaluate_bound_cells<'a>(
         check(&mut cancelled)?;
         let wall = thermal.temperature_k(binding.cell)?;
         let area = thermal.exposed_area_m2(binding.cell)?;
-        binding.law.admit_area(area, binding.characteristic_length)?;
+        binding
+            .law
+            .admit_area(area, binding.characteristic_length)?;
         // Query the original source exactly once. Both group evaluation and
         // dimensional conversion below consume this same admitted snapshot.
-        let transport = binding.fluid.transport_state()
+        let transport = binding
+            .fluid
+            .transport_state()
             .map_err(|error| ConvectionSourceError::Material(error.into()))?;
-        let evaluation = evaluate_convection_state(&transport, wall,
-            binding.reference_temperature, binding.characteristic_length, binding.law)
-            .map_err(ConvectionSourceError::Material)?;
+        let evaluation = evaluate_convection_state(
+            &transport,
+            wall,
+            binding.reference_temperature,
+            binding.characteristic_length,
+            binding.law,
+        )
+        .map_err(ConvectionSourceError::Material)?;
         let delta = finite(binding.reference_temperature.value() - wall)?;
         let power = match &evaluation {
             None => 0.0,
@@ -468,142 +583,283 @@ fn evaluate_bound_cells<'a>(
                 let conductance = finite(value.coefficient.value.value() * area)?;
                 let power = finite(conductance * delta)?;
                 if (area > 0.0 && conductance == 0.0)
-                    || (conductance != 0.0 && delta != 0.0 && power == 0.0) {
-                    return Err(ConvectionSourceError::Invalid("convective transfer underflowed to zero"));
+                    || (conductance != 0.0 && delta != 0.0 && power == 0.0)
+                {
+                    return Err(ConvectionSourceError::Invalid(
+                        "convective transfer underflowed to zero",
+                    ));
                 }
                 power
             }
         };
         total_w = finite(total_w + power)?;
         sources_w.insert(binding.cell, power);
-        samples.push(CellConvectionSample { cell: binding.cell, wall_temperature_k: wall,
-            reference_temperature_k: binding.reference_temperature.value(), exposed_area_m2: area,
-            transport, evaluation, heat_into_cell_w: power });
+        samples.push(CellConvectionSample {
+            cell: binding.cell,
+            wall_temperature_k: wall,
+            reference_temperature_k: binding.reference_temperature.value(),
+            exposed_area_m2: area,
+            transport,
+            evaluation,
+            heat_into_cell_w: power,
+        });
     }
     check(&mut cancelled)?;
-    Ok(CellConvectionSources { sources_w, samples, total_w })
+    Ok(CellConvectionSources {
+        sources_w,
+        samples,
+        total_w,
+    })
 }
 
 // All finite-cell boundaries and internal fluid links use this same correlation
 // admission, actual thermal direction and exact-equilibrium convention.
 pub(crate) fn evaluate_convection_state(
-    transport: &FluidTransportState, wall: f64, reference: Temperature,
-    length: Length, law: CellConvectionLaw,
+    transport: &FluidTransportState,
+    wall: f64,
+    reference: Temperature,
+    length: Length,
+    law: CellConvectionLaw,
 ) -> Result<Option<CellConvectionEvaluation>, MaterialConvectionError> {
     let natural = |geometry, gravity_m_s2, expansion_per_k| {
         if wall == reference.value() {
-            transport.rayleigh(gravity_m_s2, expansion_per_k, 0.0, length.value())
-                .map_err(MaterialConvectionError::from).map(|_| None)
+            transport
+                .rayleigh(gravity_m_s2, expansion_per_k, 0.0, length.value())
+                .map_err(MaterialConvectionError::from)
+                .map(|_| None)
         } else {
-            evaluate_natural_from_material(geometry, transport, gravity_m_s2,
-                expansion_per_k, Temperature::new(wall), reference, length).map(Some)
+            evaluate_natural_from_material(
+                geometry,
+                transport,
+                gravity_m_s2,
+                expansion_per_k,
+                Temperature::new(wall),
+                reference,
+                length,
+            )
+            .map(Some)
         }
     };
     let result = match law {
-        CellConvectionLaw::Forced { correlation, speed_m_s, mut settings } => {
+        CellConvectionLaw::Forced {
+            correlation,
+            speed_m_s,
+            mut settings,
+        } => {
             if wall > reference.value() {
                 settings.direction = ThermalDirection::HeatingFluid;
             } else if wall < reference.value() {
                 settings.direction = ThermalDirection::CoolingFluid;
             }
-            evaluate_forced_from_material(correlation, transport,
-                speed_m_s, length, settings).map(Some)
+            evaluate_forced_from_material(correlation, transport, speed_m_s, length, settings)
+                .map(Some)
         }
-        CellConvectionLaw::ForcedPlateSection { correlation, speed_m_s, start } => {
+        CellConvectionLaw::ForcedPlateSection {
+            correlation,
+            speed_m_s,
+            start,
+        } => {
             let evaluated = evaluate_flat_plate_section_from_material(
-                correlation, transport, speed_m_s, start, length,
+                correlation,
+                transport,
+                speed_m_s,
+                start,
+                length,
             )?;
             let (_, nusselt, coefficient, section) = evaluated.into_parts();
             return Ok(Some(CellConvectionEvaluation {
-                nusselt, coefficient, section: Some(section), tube_section: None,
+                nusselt,
+                coefficient,
+                section: Some(section),
+                tube_section: None,
                 rectangular_section: None,
             }));
         }
-        CellConvectionLaw::ForcedTubeSection { speed_m_s, start, end } => {
+        CellConvectionLaw::ForcedTubeSection {
+            speed_m_s,
+            start,
+            end,
+        } => {
             let evaluated = evaluate_turbulent_tube_section_from_material(
                 transport, speed_m_s, length, start, end,
             )?;
             let (_, nusselt, coefficient, section) = evaluated.into_parts();
             return Ok(Some(CellConvectionEvaluation {
-                nusselt, coefficient, section: None, tube_section: Some(section),
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: Some(section),
                 rectangular_section: None,
             }));
         }
         CellConvectionLaw::ForcedTubeSectionLiquidWall {
-            speed_m_s, start, end, surface_transport,
+            speed_m_s,
+            start,
+            end,
+            surface_transport,
         } => {
             let evaluated = evaluate_turbulent_tube_section_from_material(
                 transport, speed_m_s, length, start, end,
-            )?.with_property_correction(
+            )?
+            .with_property_correction(
                 fs_convection::developing::TurbulentTubePropertyCorrection::Liquid {
                     wall_prandtl: surface_transport.prandtl(),
                 },
             )?;
             let (_, nusselt, coefficient, section) = evaluated.into_parts();
             return Ok(Some(CellConvectionEvaluation {
-                nusselt, coefficient, section: None, tube_section: Some(section),
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: Some(section),
                 rectangular_section: None,
             }));
         }
-        CellConvectionLaw::ForcedLaminarTubeSection { speed_m_s, start, end } => {
+        CellConvectionLaw::ForcedLaminarTubeSection {
+            speed_m_s,
+            start,
+            end,
+        } => {
             let evaluated = evaluate_laminar_tube_section_from_material(
                 transport, speed_m_s, length, start, end,
             )?;
             let (_, nusselt, coefficient, section) = evaluated.into_parts();
             return Ok(Some(CellConvectionEvaluation {
-                nusselt, coefficient, section: None, tube_section: Some(section),
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: Some(section),
                 rectangular_section: None,
             }));
         }
-        CellConvectionLaw::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end } => {
+        CellConvectionLaw::ForcedRectangularDuctSection {
+            speed_m_s,
+            aspect_ratio,
+            start,
+            end,
+        } => {
             let evaluated = evaluate_rectangular_duct_section_from_material(
-                transport, speed_m_s, length, aspect_ratio, start, end,
+                transport,
+                speed_m_s,
+                length,
+                aspect_ratio,
+                start,
+                end,
             )?;
             let (_, nusselt, coefficient, section) = evaluated.into_parts();
             return Ok(Some(CellConvectionEvaluation {
-                nusselt, coefficient, section: None, tube_section: None,
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: None,
                 rectangular_section: Some(section),
             }));
         }
-        CellConvectionLaw::ForcedSphere { speed_m_s, surface_transport } => {
-            let result = evaluate_sphere_from_material(
-                transport, &surface_transport, speed_m_s, length,
-            )?;
+        CellConvectionLaw::ForcedSphere {
+            speed_m_s,
+            surface_transport,
+        } => {
+            let result =
+                evaluate_sphere_from_material(transport, &surface_transport, speed_m_s, length)?;
             let (_, nusselt, coefficient) = result.into_parts();
-            return Ok(Some(CellConvectionEvaluation { nusselt, coefficient, section: None, tube_section: None, rectangular_section: None }));
+            return Ok(Some(CellConvectionEvaluation {
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: None,
+                rectangular_section: None,
+            }));
         }
-        CellConvectionLaw::ForcedTube { speed_m_s, length_over_diameter, surface_transport } => {
+        CellConvectionLaw::ForcedTube {
+            speed_m_s,
+            length_over_diameter,
+            surface_transport,
+        } => {
             let result = evaluate_tube_from_material(
-                transport, &surface_transport, speed_m_s, length, length_over_diameter,
+                transport,
+                &surface_transport,
+                speed_m_s,
+                length,
+                length_over_diameter,
             )?;
             let (_, nusselt, coefficient) = result.into_parts();
-            return Ok(Some(CellConvectionEvaluation { nusselt, coefficient, section: None, tube_section: None, rectangular_section: None }));
+            return Ok(Some(CellConvectionEvaluation {
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: None,
+                rectangular_section: None,
+            }));
         }
-        CellConvectionLaw::ForcedLaminarTube { speed_m_s, length_over_diameter, surface_transport } => {
+        CellConvectionLaw::ForcedLaminarTube {
+            speed_m_s,
+            length_over_diameter,
+            surface_transport,
+        } => {
             let result = evaluate_laminar_tube_from_material(
-                transport, &surface_transport, speed_m_s, length, length_over_diameter,
+                transport,
+                &surface_transport,
+                speed_m_s,
+                length,
+                length_over_diameter,
             )?;
             let (_, nusselt, coefficient) = result.into_parts();
-            return Ok(Some(CellConvectionEvaluation { nusselt, coefficient, section: None, tube_section: None, rectangular_section: None }));
+            return Ok(Some(CellConvectionEvaluation {
+                nusselt,
+                coefficient,
+                section: None,
+                tube_section: None,
+                rectangular_section: None,
+            }));
         }
-        CellConvectionLaw::VerticalPlate { gravity_m_s2, expansion_per_k } => {
-            natural(NaturalConvectionGeometry::VerticalPlate, gravity_m_s2, expansion_per_k)
-        }
-        CellConvectionLaw::Natural { geometry, gravity_m_s2, expansion_per_k } => {
-            natural(geometry, gravity_m_s2, expansion_per_k)
-        }
-        CellConvectionLaw::AidingVerticalPlate { settings, expansion_per_k } => {
+        CellConvectionLaw::VerticalPlate {
+            gravity_m_s2,
+            expansion_per_k,
+        } => natural(
+            NaturalConvectionGeometry::VerticalPlate,
+            gravity_m_s2,
+            expansion_per_k,
+        ),
+        CellConvectionLaw::Natural {
+            geometry,
+            gravity_m_s2,
+            expansion_per_k,
+        } => natural(geometry, gravity_m_s2, expansion_per_k),
+        CellConvectionLaw::AidingVerticalPlate {
+            settings,
+            expansion_per_k,
+        } => {
             if wall == reference.value() && settings.speed_up_m_s == 0.0 {
-                mixed::inputs(*transport, settings, expansion_per_k,
-                    Temperature::new(wall), reference, length).map(|_| None)
+                mixed::inputs(
+                    *transport,
+                    settings,
+                    expansion_per_k,
+                    Temperature::new(wall),
+                    reference,
+                    length,
+                )
+                .map(|_| None)
             } else {
-                evaluate_aiding_vertical_plate_from_material(transport, settings,
-                    expansion_per_k, Temperature::new(wall), reference, length).map(Some)
+                evaluate_aiding_vertical_plate_from_material(
+                    transport,
+                    settings,
+                    expansion_per_k,
+                    Temperature::new(wall),
+                    reference,
+                    length,
+                )
+                .map(Some)
             }
         }
     }?;
     Ok(result.map(|value| {
         let (_, nusselt, coefficient) = value.into_parts();
-        CellConvectionEvaluation { nusselt, coefficient, section: None, tube_section: None, rectangular_section: None }
+        CellConvectionEvaluation {
+            nusselt,
+            coefficient,
+            section: None,
+            tube_section: None,
+            rectangular_section: None,
+        }
     }))
 }

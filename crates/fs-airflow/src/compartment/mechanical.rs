@@ -21,8 +21,8 @@
 //! closes an ideal damper; it is not inferred from a failed operating point.
 
 use super::{Endpoint, Layer, NetworkError, Room, ZoneNetwork, poll, positive, vent_layer};
-use crate::{AirflowError, FanArrangement, FanBank, LossNetwork, SourceProvenance};
 use crate::graph::thermal::medium::fan::density_affinity_ratio;
+use crate::{AirflowError, FanArrangement, FanBank, LossNetwork, SourceProvenance};
 use fs_qty::{Area, Density, Length, MassFlowRate, Power, Pressure, VolumetricFlowRate};
 
 /// Bound on original fan samples admitted by this low-order connection.
@@ -345,9 +345,12 @@ impl FanModel {
         {
             return Err(FanError::Invalid("fan endpoint or numerical controls"));
         }
-        let ratio = density_affinity_ratio(self.reference_density.value(),
-            donor_density.value(), self.domain.density_ratio)
-            .map_err(|_| FanError::Invalid("fan density-affinity domain"))?;
+        let ratio = density_affinity_ratio(
+            self.reference_density.value(),
+            donor_density.value(),
+            self.domain.density_ratio,
+        )
+        .map_err(|_| FanError::Invalid("fan density-affinity domain"))?;
         let head = finite(receiver_pressure.value() - donor_pressure.value())?;
         let min_pressure = donor_pressure.value().min(receiver_pressure.value());
         if head.abs() / min_pressure > self.domain.maximum_pressure_fraction {

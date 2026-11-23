@@ -177,9 +177,7 @@ pub(crate) struct ThermalWorkspace {
 }
 
 impl ThermalWorkspace {
-    pub(crate) fn new(
-        thermal: &DepositionSimulation<'_>,
-    ) -> Result<Self, SheetThermalError> {
+    pub(crate) fn new(thermal: &DepositionSimulation<'_>) -> Result<Self, SheetThermalError> {
         let n = thermal.cells().len();
         if !(1..=MAX_SHEET_THERMAL_CELLS).contains(&n) {
             return Err(SheetThermalError::Invalid(
@@ -317,16 +315,30 @@ impl ParticipatingEnclosure {
         if surfaces.len() != self.geometry().len()
             || gas_temperatures.iter().any(|t| !positive(t.value()))
         {
-            return Err(SheetThermalError::Invalid("sheet thermal optical axes or gas temperature"));
+            return Err(SheetThermalError::Invalid(
+                "sheet thermal optical axes or gas temperature",
+            ));
         }
         let paired = admit_surfaces(thermal, surfaces, optics.sheets())?;
         let optical = &mut work.optical;
         candidate_thermal(
-            thermal, duration, controls, &mut work.thermal,
-            |state, cancel| resolve_sheet(
-                self, state, surfaces, &paired, gas_temperatures, optics,
-                &mut emissivity, optical, cancel,
-            ),
+            thermal,
+            duration,
+            controls,
+            &mut work.thermal,
+            |state, cancel| {
+                resolve_sheet(
+                    self,
+                    state,
+                    surfaces,
+                    &paired,
+                    gas_temperatures,
+                    optics,
+                    &mut emissivity,
+                    optical,
+                    cancel,
+                )
+            },
             cancelled,
         )
     }
@@ -339,7 +351,8 @@ pub(crate) fn candidate_thermal<'m, 's>(
     controls: SheetThermalSolve,
     work: &mut ThermalWorkspace,
     mut resolve: impl FnMut(
-        &DepositionSimulation<'m>, &mut dyn FnMut() -> bool,
+        &DepositionSimulation<'m>,
+        &mut dyn FnMut() -> bool,
     ) -> Result<Applied<'s>, SheetThermalError>,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<SheetThermalCandidate<'m, 's>, SheetThermalError> {
@@ -357,7 +370,9 @@ pub(crate) fn candidate_thermal<'m, 's>(
         || !nonnegative(controls.total_energy_tolerance_j)
         || !nonnegative(controls.combined_energy_tolerance_j)
     {
-        return Err(SheetThermalError::Invalid("sheet thermal axes, workspace or controls"));
+        return Err(SheetThermalError::Invalid(
+            "sheet thermal axes, workspace or controls",
+        ));
     }
     let step = BackwardEulerStep::new(
         thermal,
@@ -461,8 +476,7 @@ pub(crate) fn candidate_thermal<'m, 's>(
                     representable = false;
                     break;
                 }
-                work.probe[i] =
-                    resolvable_increment_j(cell.specific_h_j_kg, value, cell.mass_kg);
+                work.probe[i] = resolvable_increment_j(cell.specific_h_j_kg, value, cell.mass_kg);
             }
             if !representable {
                 scale *= 0.5;
@@ -550,7 +564,8 @@ fn evaluate<'m, 's>(
     energy: &[f64],
     controls: SheetThermalSolve,
     resolve: &mut impl FnMut(
-        &DepositionSimulation<'m>, &mut dyn FnMut() -> bool,
+        &DepositionSimulation<'m>,
+        &mut dyn FnMut() -> bool,
     ) -> Result<Applied<'s>, SheetThermalError>,
     evaluations: &mut usize,
     cancelled: &mut impl FnMut() -> bool,
@@ -570,8 +585,11 @@ fn evaluate<'m, 's>(
         |state| {
             let applied = resolve(state, &mut || (*cancellation.borrow_mut())())?;
             Ok(StepCoefficients {
-                sources_w: applied.cell_power.iter()
-                    .map(|(&id, &power)| (id, power.value())).collect(),
+                sources_w: applied
+                    .cell_power
+                    .iter()
+                    .map(|(&id, &power)| (id, power.value()))
+                    .collect(),
                 conductances_w_k: BTreeMap::new(),
                 payload: applied,
             })
@@ -686,7 +704,13 @@ pub(crate) fn pack_applied<'s>(
         balance = balance + Dd::from_f64(power.value());
     }
     let power_residual_w = finite(balance.to_f64())?;
-    Ok(Applied { radiation, temperatures, cell_power, bath_power, power_residual_w })
+    Ok(Applied {
+        radiation,
+        temperatures,
+        cell_power,
+        bath_power,
+        power_residual_w,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -755,7 +779,9 @@ pub(crate) fn finite(value: f64) -> Result<f64, DepositionError> {
         Err(DepositionError::Arithmetic)
     }
 }
-pub(crate) fn checkpoint(cancelled: &mut (impl FnMut() -> bool + ?Sized)) -> Result<(), DepositionError> {
+pub(crate) fn checkpoint(
+    cancelled: &mut (impl FnMut() -> bool + ?Sized),
+) -> Result<(), DepositionError> {
     if cancelled() {
         Err(DepositionError::Cancelled)
     } else {

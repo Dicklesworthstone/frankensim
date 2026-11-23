@@ -107,8 +107,7 @@ pub fn evaluate(
             "positive finite viscosity and molecular diffusivity required",
         ));
     }
-    let reynolds =
-        (geometry.relative_speed_m_s / kinematic_viscosity_m2_s) * geometry.diameter_m;
+    let reynolds = (geometry.relative_speed_m_s / kinematic_viscosity_m2_s) * geometry.diameter_m;
     let schmidt = kinematic_viscosity_m2_s / diffusivity_m2_s;
     if !positive(reynolds) || !positive(schmidt) {
         return Err(ForcedSphereFilmError::Invalid(
@@ -120,8 +119,7 @@ pub fn evaluate(
             if !(2.0..=800.0).contains(&reynolds) || !(0.6..=2.6).contains(&schmidt) {
                 return Err(ForcedSphereFilmError::OutsideCorrelation { reynolds, schmidt });
             }
-            2.0 + 0.552 * fs_math::det::sqrt(reynolds)
-                * fs_math::det::pow(schmidt, 1.0 / 3.0)
+            2.0 + 0.552 * fs_math::det::sqrt(reynolds) * fs_math::det::pow(schmidt, 1.0 / 3.0)
         }
     };
     let coefficient_m_s = (diffusivity_m2_s / geometry.diameter_m) * sherwood_number;

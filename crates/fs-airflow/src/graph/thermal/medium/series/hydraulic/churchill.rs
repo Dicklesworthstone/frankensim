@@ -40,20 +40,28 @@ impl MaterialFlowResistance {
     ) -> Result<Self, ResistanceError> {
         let d = diameter.value();
         let roughness = roughness.value();
-        if !positive(d) || !roughness.is_finite() || roughness < 0.0
+        if !positive(d)
+            || !roughness.is_finite()
+            || roughness < 0.0
             || roughness > 0.05 * d
-            || !reynolds_range.0.is_finite() || reynolds_range.0 < 0.0
-            || !reynolds_range.1.is_finite() || reynolds_range.0 >= reynolds_range.1
+            || !reynolds_range.0.is_finite()
+            || reynolds_range.0 < 0.0
+            || !reynolds_range.1.is_finite()
+            || reynolds_range.0 >= reynolds_range.1
             || reynolds_range.1 > 1e8
         {
-            return Err(ResistanceError::Invalid("Churchill pipe geometry or Reynolds support"));
+            return Err(ResistanceError::Invalid(
+                "Churchill pipe geometry or Reynolds support",
+            ));
         }
         // Retain the original exact Poiseuille geometry. Only its explicitly
         // selected friction model and Reynolds support change.
         let mut law = Self::circular_laminar(length, diameter, 2300.0)?;
         let relative_roughness = roughness / d;
         if roughness > 0.0 && relative_roughness == 0.0 {
-            return Err(ResistanceError::Invalid("Churchill roughness is unrepresentable"));
+            return Err(ResistanceError::Invalid(
+                "Churchill roughness is unrepresentable",
+            ));
         }
         law.reynolds_range = reynolds_range;
         law.pipe_friction = Some(PipeFriction::Churchill(relative_roughness));
@@ -90,11 +98,13 @@ pub(super) fn laminar_multiplier(reynolds: f64, roughness: f64) -> (f64, f64) {
     let ratio12 = (ratio4 * ratio4) * ratio4;
     let one_plus = 1.0 + ratio12;
     // Correct the addition rounding in ln(1+x), retaining weak viscous flow.
-    let log1p = if one_plus == 1.0 { ratio12 }
-        else { det::ln(one_plus) * (ratio12 / (one_plus - 1.0)) };
+    let log1p = if one_plus == 1.0 {
+        ratio12
+    } else {
+        det::ln(one_plus) * (ratio12 / (one_plus - 1.0))
+    };
     let multiplier = 1.0 + det::expm1(log1p / 12.0);
-    let slope = (ratio12 / one_plus)
-        * (1.0 - 2.0 * ((a15 * da - b16) / sum));
+    let slope = (ratio12 / one_plus) * (1.0 - 2.0 * ((a15 * da - b16) / sum));
     (multiplier, slope)
 }
 
@@ -108,10 +118,16 @@ pub(super) fn invert(
     volume_bounds: (f64, f64),
 ) -> Result<f64, ResistanceError> {
     let (mut lower, mut upper) = volume_bounds;
-    if !positive(rho) || !positive(pressure) || !lower.is_finite() || lower < 0.0
-        || !positive(upper) || lower >= upper
+    if !positive(rho)
+        || !positive(pressure)
+        || !lower.is_finite()
+        || lower < 0.0
+        || !positive(upper)
+        || lower >= upper
     {
-        return Err(ResistanceError::Invalid("Churchill inverse requires positive pressure and admitted bounds"));
+        return Err(ResistanceError::Invalid(
+            "Churchill inverse requires positive pressure and admitted bounds",
+        ));
     }
     let mut q = (pressure / (law.viscous_geometry * transport.dynamic_viscosity_pa_s()))
         .clamp(lower, upper);
@@ -121,12 +137,21 @@ pub(super) fn invert(
         if residual.abs() <= (32.0 * f64::EPSILON) * pressure {
             return Ok(q);
         }
-        if residual > 0.0 { upper = q; } else { lower = q; }
+        if residual > 0.0 {
+            upper = q;
+        } else {
+            lower = q;
+        }
         let newton = q - (residual / value.dpressure_dmass_flow) / rho;
-        q = if newton > lower && newton < upper { newton }
-            else { lower + 0.5 * (upper - lower) };
+        q = if newton > lower && newton < upper {
+            newton
+        } else {
+            lower + 0.5 * (upper - lower)
+        };
     }
-    Err(ResistanceError::Invalid("Churchill inverse did not close within its fixed work bound"))
+    Err(ResistanceError::Invalid(
+        "Churchill inverse did not close within its fixed work bound",
+    ))
 }
 
 #[cfg(test)]
@@ -135,9 +160,12 @@ mod tests {
 
     fn law(roughness: f64) -> MaterialFlowResistance {
         MaterialFlowResistance::circular_churchill(
-            Length::new(2.0), Length::new(0.01), Length::new(roughness * 0.01),
+            Length::new(2.0),
+            Length::new(0.01),
+            Length::new(roughness * 0.01),
             (0.0, 1e8),
-        ).unwrap()
+        )
+        .unwrap()
     }
     fn fluid(mu: f64) -> FluidTransportState {
         FluidTransportState::try_new(1000.0, 4000.0, 0.6, mu).unwrap()
@@ -155,20 +183,30 @@ mod tests {
         for roughness in [0.0, 1e-4, 0.01, 0.05] {
             let pipe = law(roughness);
             let area = core::f64::consts::PI * 0.01_f64.powi(2) / 4.0;
-            for re in [1.0, 100.0, 1000.0, 2100.0, 2300.0, 3000.0, 4000.0, 1e4, 1e6, 9.99e7] {
+            for re in [
+                1.0, 100.0, 1000.0, 2100.0, 2300.0, 3000.0, 4000.0, 1e4, 1e6, 9.99e7,
+            ] {
                 let mass = re * 0.001 * area / 0.01;
                 let speed = mass / (1000.0 * area);
-                let expected = published_darcy(re, roughness) * (2.0 / 0.01)
-                    * 1000.0 * speed * speed / 2.0;
-                let value = pipe.evaluate(&fluid(0.001), MassFlowRate::new(mass)).unwrap();
+                let expected =
+                    published_darcy(re, roughness) * (2.0 / 0.01) * 1000.0 * speed * speed / 2.0;
+                let value = pipe
+                    .evaluate(&fluid(0.001), MassFlowRate::new(mass))
+                    .unwrap();
                 assert!((value.pressure_drop_pa / expected - 1.0).abs() < 3e-13);
                 let h = mass * 1e-5;
-                let plus = pipe.evaluate(&fluid(0.001), MassFlowRate::new(mass + h)).unwrap();
-                let minus = pipe.evaluate(&fluid(0.001), MassFlowRate::new(mass - h)).unwrap();
+                let plus = pipe
+                    .evaluate(&fluid(0.001), MassFlowRate::new(mass + h))
+                    .unwrap();
+                let minus = pipe
+                    .evaluate(&fluid(0.001), MassFlowRate::new(mass - h))
+                    .unwrap();
                 let derivative = (plus.pressure_drop_pa - minus.pressure_drop_pa) / (2.0 * h);
                 assert!((derivative / value.dpressure_dmass_flow - 1.0).abs() < 2e-8);
                 assert!(value.dpressure_dmass_flow > 0.0);
-                let reverse = pipe.evaluate(&fluid(0.001), MassFlowRate::new(-mass)).unwrap();
+                let reverse = pipe
+                    .evaluate(&fluid(0.001), MassFlowRate::new(-mass))
+                    .unwrap();
                 assert_eq!(reverse.pressure_drop_pa, -value.pressure_drop_pa);
                 assert_eq!(reverse.dissipated_power_w, value.dissipated_power_w);
                 assert_eq!(reverse.dpressure_dmass_flow, value.dpressure_dmass_flow);
@@ -181,12 +219,16 @@ mod tests {
     #[test]
     fn churchill_rest_and_weak_flow_recover_original_poiseuille_bits() {
         let pipe = law(0.01);
-        let laminar = MaterialFlowResistance::circular_laminar(
-            Length::new(2.0), Length::new(0.01), 2300.0,
-        ).unwrap();
+        let laminar =
+            MaterialFlowResistance::circular_laminar(Length::new(2.0), Length::new(0.01), 2300.0)
+                .unwrap();
         for mass in [-1e-6, -1e-12, 0.0, 1e-12, 1e-6] {
-            let actual = pipe.evaluate(&fluid(0.001), MassFlowRate::new(mass)).unwrap();
-            let expected = laminar.evaluate(&fluid(0.001), MassFlowRate::new(mass)).unwrap();
+            let actual = pipe
+                .evaluate(&fluid(0.001), MassFlowRate::new(mass))
+                .unwrap();
+            let expected = laminar
+                .evaluate(&fluid(0.001), MassFlowRate::new(mass))
+                .unwrap();
             assert_eq!(actual.pressure_drop_pa, expected.pressure_drop_pa);
             assert_eq!(actual.dpressure_dmass_flow, expected.dpressure_dmass_flow);
             assert_eq!(actual.dissipated_power_w, expected.dissipated_power_w);
@@ -210,19 +252,37 @@ mod tests {
             assert_eq!(value.law, pipe);
         }
         for band in [(-1.0, 1e8), (0.0, 0.0), (0.0, 1.01e8), (1e4, 100.0)] {
-            assert!(MaterialFlowResistance::circular_churchill(
-                Length::new(1.0), Length::new(1.0), Length::new(0.0), band,
-            ).is_err());
+            assert!(
+                MaterialFlowResistance::circular_churchill(
+                    Length::new(1.0),
+                    Length::new(1.0),
+                    Length::new(0.0),
+                    band,
+                )
+                .is_err()
+            );
         }
         for roughness in [-1.0, 0.051, f64::NAN, f64::INFINITY] {
-            assert!(MaterialFlowResistance::circular_churchill(
-                Length::new(1.0), Length::new(1.0), Length::new(roughness), (0.0, 1e8),
-            ).is_err());
+            assert!(
+                MaterialFlowResistance::circular_churchill(
+                    Length::new(1.0),
+                    Length::new(1.0),
+                    Length::new(roughness),
+                    (0.0, 1e8),
+                )
+                .is_err()
+            );
         }
         let restricted = MaterialFlowResistance::circular_churchill(
-            Length::new(2.0), Length::new(0.01), Length::new(0.0), (2100.0, 4000.0),
-        ).unwrap();
-        assert!(matches!(restricted.evaluate(&fluid(0.003), MassFlowRate::new(mass)),
-            Err(ResistanceError::Reynolds { .. })));
+            Length::new(2.0),
+            Length::new(0.01),
+            Length::new(0.0),
+            (2100.0, 4000.0),
+        )
+        .unwrap();
+        assert!(matches!(
+            restricted.evaluate(&fluid(0.003), MassFlowRate::new(mass)),
+            Err(ResistanceError::Reynolds { .. })
+        ));
     }
 }

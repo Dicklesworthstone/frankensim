@@ -15,7 +15,11 @@ pub(super) fn inputs(
     length: Length,
 ) -> Result<CorrelationInputs, MaterialConvectionError> {
     let groups = settings.groups(transport, expansion_per_k, wall, reference, length)?;
-    Ok(CorrelationInputs::mixed(groups.reynolds, groups.rayleigh, groups.prandtl))
+    Ok(CorrelationInputs::mixed(
+        groups.reynolds,
+        groups.rayleigh,
+        groups.prandtl,
+    ))
 }
 
 /// Evaluate one laminar aiding mixed-convection card from one material snapshot.

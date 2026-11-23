@@ -24,11 +24,13 @@
 use fs_exec::Cx;
 use fs_math::det;
 
-use super::{BranchThermalModel, TransportError, TransportMarch, TransportNetwork, finite, poll, positive};
+use super::{
+    BranchThermalModel, TransportError, TransportMarch, TransportNetwork, finite, poll, positive,
+};
 
+mod circulation;
 pub mod design;
 mod feedback;
-mod circulation;
 // Opt-in signed-flow derivatives, separate from the fixed-flow controls above.
 mod flows;
 
@@ -128,25 +130,41 @@ impl<'flow> TransportNetwork<'flow> {
     /// sweeps. The derivatives hold hydraulics fixed and do not include the
     /// response of a shared solid. Nonfinite derivative arithmetic refuses.
     pub fn linearize<'network>(
-        &'network self, cx: &Cx<'_>, walls_k: &[f64],
+        &'network self,
+        cx: &Cx<'_>,
+        walls_k: &[f64],
     ) -> Result<TransportLinearization<'network, 'flow>, TransportError> {
         let primal = self.march(cx, walls_k)?;
         let mut segments = Vec::with_capacity(walls_k.len());
         for (branch, model) in self.models.iter().enumerate() {
             poll(cx)?;
             if let BranchThermalModel::Exchange(rows) = model {
-                let march = primal.branches[branch].march.as_ref()
-                    .ok_or(TransportError::InvalidInput("missing primal exchanger march"))?;
+                let march =
+                    primal.branches[branch]
+                        .march
+                        .as_ref()
+                        .ok_or(TransportError::InvalidInput(
+                            "missing primal exchanger march",
+                        ))?;
                 for (index, (row, state)) in rows.iter().zip(&march.segments).enumerate() {
                     poll(cx)?;
-                    let driving = finite(walls_k[self.offsets[branch] + index]
-                        - state.inlet_temperature_k, "segment linearization temperature difference")?;
-                    segments.push(segment_jacobian(state.ntu, state.effectiveness,
-                        row.area_m2() * row.htc_w_per_m2_k(), self.capacities[branch], driving)?);
+                    let driving = finite(
+                        walls_k[self.offsets[branch] + index] - state.inlet_temperature_k,
+                        "segment linearization temperature difference",
+                    )?;
+                    segments.push(segment_jacobian(
+                        state.ntu,
+                        state.effectiveness,
+                        row.area_m2() * row.htc_w_per_m2_k(),
+                        self.capacities[branch],
+                        driving,
+                    )?);
                 }
             }
         }
-        let mut mixers: Vec<MixingRow> = (0..self.order.len()).map(|_| MixingRow::default()).collect();
+        let mut mixers: Vec<MixingRow> = (0..self.order.len())
+            .map(|_| MixingRow::default())
+            .collect();
         let mut totals: Vec<f64> = self.external_capacity.iter().map(|c| c.max(0.0)).collect();
         let mut upstream = vec![0; self.models.len()];
         // This is the primal's arrival order, including the external supply
@@ -158,66 +176,114 @@ impl<'flow> TransportNetwork<'flow> {
                 poll(cx)?;
                 upstream[branch] = node;
                 let down = self.downstream[branch];
-                totals[down] = positive(totals[down] + self.capacities[branch], "mixing derivative capacity")?;
-                mixers[down].incoming.push((branch, self.capacities[branch]));
+                totals[down] = positive(
+                    totals[down] + self.capacities[branch],
+                    "mixing derivative capacity",
+                )?;
+                mixers[down]
+                    .incoming
+                    .push((branch, self.capacities[branch]));
             }
         }
         for (node, row) in mixers.iter_mut().enumerate() {
             poll(cx)?;
             if totals[node] > 0.0 {
                 row.supply = self.external_capacity[node].max(0.0) / totals[node];
-                for (_, weight) in &mut row.incoming { poll(cx)?; *weight /= totals[node]; }
+                for (_, weight) in &mut row.incoming {
+                    poll(cx)?;
+                    *weight /= totals[node];
+                }
             }
         }
         poll(cx)?;
-        Ok(TransportLinearization { network: self, primal, segments, mixers, upstream,
-            reference_node: self.inlet_temperatures.iter().position(Option::is_some) })
+        Ok(TransportLinearization {
+            network: self,
+            primal,
+            segments,
+            mixers,
+            upstream,
+            reference_node: self.inlet_temperatures.iter().position(Option::is_some),
+        })
     }
 }
 
 impl TransportLinearization<'_, '_> {
     /// The admitted primal to which every derivative is bound.
     #[must_use]
-    pub const fn primal(&self) -> &TransportMarch { &self.primal }
+    pub const fn primal(&self) -> &TransportMarch {
+        &self.primal
+    }
 
     /// Correctly sized zero perturbations; only declared supply slots may vary.
     #[must_use]
     pub fn zero_direction(&self) -> TransportDirection {
-        TransportDirection { walls_k: vec![0.0; self.segments.len()],
-            inlets_k: vec![0.0; self.mixers.len()], log_conductances: vec![0.0; self.segments.len()] }
+        TransportDirection {
+            walls_k: vec![0.0; self.segments.len()],
+            inlets_k: vec![0.0; self.mixers.len()],
+            log_conductances: vec![0.0; self.segments.len()],
+        }
     }
 
     /// Correctly sized zero objective weights.
     #[must_use]
     pub fn zero_objective(&self) -> TransportObjective {
-        TransportObjective { node_temperatures: vec![0.0; self.mixers.len()],
-            branch_outlets: vec![0.0; self.upstream.len()], references: vec![0.0; self.segments.len()],
-            wall_heat_rate: 0.0, external_heat_gain: 0.0, heat_imbalance: 0.0, hydraulic_energy_defect: 0.0 }
+        TransportObjective {
+            node_temperatures: vec![0.0; self.mixers.len()],
+            branch_outlets: vec![0.0; self.upstream.len()],
+            references: vec![0.0; self.segments.len()],
+            wall_heat_rate: 0.0,
+            external_heat_gain: 0.0,
+            heat_imbalance: 0.0,
+            hydraulic_energy_defect: 0.0,
+        }
     }
 
     /// Apply the full transport Jacobian, including any imposed return feedback.
     /// Supply directions denote fresh makeup temperatures when returns are bound.
-    pub fn apply(&self, cx: &Cx<'_>, direction: &TransportDirection) -> Result<TransportDifferential, TransportError> {
-        if self.network.feedback.is_some() { feedback::apply(self, cx, direction) }
-        else { self.apply_open(cx, direction) }
+    pub fn apply(
+        &self,
+        cx: &Cx<'_>,
+        direction: &TransportDirection,
+    ) -> Result<TransportDifferential, TransportError> {
+        if self.network.feedback.is_some() {
+            feedback::apply(self, cx, direction)
+        } else {
+            self.apply_open(cx, direction)
+        }
     }
 
-    fn apply_open(&self, cx: &Cx<'_>, direction: &TransportDirection) -> Result<TransportDifferential, TransportError> {
+    fn apply_open(
+        &self,
+        cx: &Cx<'_>,
+        direction: &TransportDirection,
+    ) -> Result<TransportDifferential, TransportError> {
         self.check_direction(cx, direction)?;
         let circulating = if self.network.circulation.is_some() {
             Some(circulation::temperatures(self, cx, direction)?)
-        } else { None };
-        let mut result = TransportDifferential {
-            node_temperatures_k: vec![None; self.mixers.len()], branch_outlets_k: vec![None; self.upstream.len()],
-            reference_temperatures_k: vec![0.0; self.segments.len()], wall_heat_rate_w: 0.0,
-            external_heat_gain_w: 0.0, heat_imbalance_w: 0.0, hydraulic_energy_defect_w: 0.0,
+        } else {
+            None
         };
-        let reference = self.reference_node.map_or(0.0, |node| direction.inlets_k[node]);
+        let mut result = TransportDifferential {
+            node_temperatures_k: vec![None; self.mixers.len()],
+            branch_outlets_k: vec![None; self.upstream.len()],
+            reference_temperatures_k: vec![0.0; self.segments.len()],
+            wall_heat_rate_w: 0.0,
+            external_heat_gain_w: 0.0,
+            heat_imbalance_w: 0.0,
+            hydraulic_energy_defect_w: 0.0,
+        };
+        let reference = self
+            .reference_node
+            .map_or(0.0, |node| direction.inlets_k[node]);
         for &node in &self.network.order {
             poll(cx)?;
-            if self.primal.node_temperatures_k[node].is_none() { continue; }
+            if self.primal.node_temperatures_k[node].is_none() {
+                continue;
+            }
             let mixer = &self.mixers[node];
-            let temperature = if let Some(values) = &circulating { values[node] } else {
+            let temperature = if let Some(values) = &circulating {
+                values[node]
+            } else {
                 let mut mixed = finite(mixer.supply * direction.inlets_k[node], "supply tangent")?;
                 for &(branch, weight) in &mixer.incoming {
                     poll(cx)?;
@@ -229,16 +295,29 @@ impl TransportLinearization<'_, '_> {
             };
             result.node_temperatures_k[node] = Some(temperature);
             let external = self.network.external_capacity[node];
-            let entering = if external > 0.0 { direction.inlets_k[node] } else { temperature };
-            add(&mut result.external_heat_gain_w, -external * (entering - reference))?;
-            add(&mut result.hydraulic_energy_defect_w,
-                self.network.capacity_residual[node] * (temperature - reference))?;
+            let entering = if external > 0.0 {
+                direction.inlets_k[node]
+            } else {
+                temperature
+            };
+            add(
+                &mut result.external_heat_gain_w,
+                -external * (entering - reference),
+            )?;
+            add(
+                &mut result.hydraulic_energy_defect_w,
+                self.network.capacity_residual[node] * (temperature - reference),
+            )?;
             for &branch in &self.network.outgoing[node] {
                 poll(cx)?;
                 let mut inlet = temperature;
                 for row in self.network.row_range(branch) {
                     poll(cx)?;
-                    let input = [inlet, direction.walls_k[row], direction.log_conductances[row]];
+                    let input = [
+                        inlet,
+                        direction.walls_k[row],
+                        direction.log_conductances[row],
+                    ];
                     let kernel = self.segments[row];
                     result.reference_temperatures_k[row] = dot(kernel.reference, input)?;
                     add(&mut result.wall_heat_rate_w, dot(kernel.heat, input)?)?;
@@ -247,55 +326,105 @@ impl TransportLinearization<'_, '_> {
                 result.branch_outlets_k[branch] = Some(inlet);
             }
         }
-        result.heat_imbalance_w = finite(result.external_heat_gain_w - result.wall_heat_rate_w, "heat imbalance tangent")?;
+        result.heat_imbalance_w = finite(
+            result.external_heat_gain_w - result.wall_heat_rate_w,
+            "heat imbalance tangent",
+        )?;
         poll(cx)?;
         Ok(result)
     }
 
     /// Differentiate one weighted output with respect to ALL controls, including
     /// imposed return feedback. No per-control primal runs are needed.
-    pub fn pullback(&self, cx: &Cx<'_>, objective: &TransportObjective) -> Result<TransportGradient, TransportError> {
-        if self.network.feedback.is_some() { feedback::pullback(self, cx, objective) }
-        else { self.pullback_open(cx, objective) }
+    pub fn pullback(
+        &self,
+        cx: &Cx<'_>,
+        objective: &TransportObjective,
+    ) -> Result<TransportGradient, TransportError> {
+        if self.network.feedback.is_some() {
+            feedback::pullback(self, cx, objective)
+        } else {
+            self.pullback_open(cx, objective)
+        }
     }
 
-    fn pullback_open(&self, cx: &Cx<'_>, objective: &TransportObjective) -> Result<TransportGradient, TransportError> {
+    fn pullback_open(
+        &self,
+        cx: &Cx<'_>,
+        objective: &TransportObjective,
+    ) -> Result<TransportGradient, TransportError> {
         self.check_objective(cx, objective)?;
-        let mut gradient = TransportGradient { walls: vec![0.0; self.segments.len()],
-            inlets: vec![0.0; self.mixers.len()], log_conductances: vec![0.0; self.segments.len()] };
+        let mut gradient = TransportGradient {
+            walls: vec![0.0; self.segments.len()],
+            inlets: vec![0.0; self.mixers.len()],
+            log_conductances: vec![0.0; self.segments.len()],
+        };
         let mut nodes = objective.node_temperatures.clone();
-        let heat_weight = finite(objective.wall_heat_rate - objective.heat_imbalance, "wall heat adjoint weight")?;
-        let external_weight = finite(objective.external_heat_gain + objective.heat_imbalance, "external heat adjoint weight")?;
+        let heat_weight = finite(
+            objective.wall_heat_rate - objective.heat_imbalance,
+            "wall heat adjoint weight",
+        )?;
+        let external_weight = finite(
+            objective.external_heat_gain + objective.heat_imbalance,
+            "external heat adjoint weight",
+        )?;
         let mut reference_weight = 0.0;
         for &node in &self.network.order {
             poll(cx)?;
-            if self.primal.node_temperatures_k[node].is_none() { continue; }
+            if self.primal.node_temperatures_k[node].is_none() {
+                continue;
+            }
             let external = self.network.external_capacity[node];
             let residual = self.network.capacity_residual[node];
-            if external > 0.0 { add(&mut gradient.inlets[node], -external * external_weight)?; }
-            else { add(&mut nodes[node], -external * external_weight)?; }
-            add(&mut nodes[node], residual * objective.hydraulic_energy_defect)?;
-            add(&mut reference_weight, external * external_weight - residual * objective.hydraulic_energy_defect)?;
+            if external > 0.0 {
+                add(&mut gradient.inlets[node], -external * external_weight)?;
+            } else {
+                add(&mut nodes[node], -external * external_weight)?;
+            }
+            add(
+                &mut nodes[node],
+                residual * objective.hydraulic_energy_defect,
+            )?;
+            add(
+                &mut reference_weight,
+                external * external_weight - residual * objective.hydraulic_energy_defect,
+            )?;
         }
-        if let Some(node) = self.reference_node { add(&mut gradient.inlets[node], reference_weight)?; }
+        if let Some(node) = self.reference_node {
+            add(&mut gradient.inlets[node], reference_weight)?;
+        }
         if self.network.circulation.is_some() {
             return circulation::pullback(self, cx, objective, nodes, gradient, heat_weight);
         }
         for &node in self.network.order.iter().rev() {
             poll(cx)?;
-            if self.primal.node_temperatures_k[node].is_none() { continue; }
+            if self.primal.node_temperatures_k[node].is_none() {
+                continue;
+            }
             let mixer = &self.mixers[node];
             add(&mut gradient.inlets[node], mixer.supply * nodes[node])?;
             for &(branch, fraction) in mixer.incoming.iter().rev() {
                 poll(cx)?;
-                let mut outlet_weight = finite(objective.branch_outlets[branch] + fraction * nodes[node], "branch adjoint")?;
+                let mut outlet_weight = finite(
+                    objective.branch_outlets[branch] + fraction * nodes[node],
+                    "branch adjoint",
+                )?;
                 for row in self.network.row_range(branch).rev() {
                     poll(cx)?;
                     let kernel = self.segments[row];
                     let weights = [outlet_weight, objective.references[row], heat_weight];
-                    gradient.walls[row] = dot([kernel.outlet[1], kernel.reference[1], kernel.heat[1]], weights)?;
-                    gradient.log_conductances[row] = dot([kernel.outlet[2], kernel.reference[2], kernel.heat[2]], weights)?;
-                    outlet_weight = dot([kernel.outlet[0], kernel.reference[0], kernel.heat[0]], weights)?;
+                    gradient.walls[row] = dot(
+                        [kernel.outlet[1], kernel.reference[1], kernel.heat[1]],
+                        weights,
+                    )?;
+                    gradient.log_conductances[row] = dot(
+                        [kernel.outlet[2], kernel.reference[2], kernel.heat[2]],
+                        weights,
+                    )?;
+                    outlet_weight = dot(
+                        [kernel.outlet[0], kernel.reference[0], kernel.heat[0]],
+                        weights,
+                    )?;
                 }
                 add(&mut nodes[self.upstream[branch]], outlet_weight)?;
             }
@@ -304,57 +433,99 @@ impl TransportLinearization<'_, '_> {
         Ok(gradient)
     }
 
-    fn check_direction(&self, cx: &Cx<'_>, direction: &TransportDirection) -> Result<(), TransportError> {
+    fn check_direction(
+        &self,
+        cx: &Cx<'_>,
+        direction: &TransportDirection,
+    ) -> Result<(), TransportError> {
         check_vector(cx, &direction.walls_k, self.segments.len())?;
         check_vector(cx, &direction.log_conductances, self.segments.len())?;
         check_vector(cx, &direction.inlets_k, self.mixers.len())?;
         for (node, &delta) in direction.inlets_k.iter().enumerate() {
             poll(cx)?;
             if self.network.inlet_temperatures[node].is_none() && delta != 0.0 {
-                return Err(TransportError::Node { node, reason: "only declared external supplies have inlet derivatives" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "only declared external supplies have inlet derivatives",
+                });
             }
         }
         Ok(())
     }
 
-    fn check_objective(&self, cx: &Cx<'_>, objective: &TransportObjective) -> Result<(), TransportError> {
+    fn check_objective(
+        &self,
+        cx: &Cx<'_>,
+        objective: &TransportObjective,
+    ) -> Result<(), TransportError> {
         check_vector(cx, &objective.node_temperatures, self.mixers.len())?;
         check_vector(cx, &objective.branch_outlets, self.upstream.len())?;
         check_vector(cx, &objective.references, self.segments.len())?;
-        check_vector(cx, &[objective.wall_heat_rate, objective.external_heat_gain,
-            objective.heat_imbalance, objective.hydraulic_energy_defect], 4)?;
+        check_vector(
+            cx,
+            &[
+                objective.wall_heat_rate,
+                objective.external_heat_gain,
+                objective.heat_imbalance,
+                objective.hydraulic_energy_defect,
+            ],
+            4,
+        )?;
         for (node, &weight) in objective.node_temperatures.iter().enumerate() {
             poll(cx)?;
             if self.primal.node_temperatures_k[node].is_none() && weight != 0.0 {
-                return Err(TransportError::Node { node, reason: "unknown stagnant temperature has no objective derivative" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "unknown stagnant temperature has no objective derivative",
+                });
             }
         }
         for (branch, &weight) in objective.branch_outlets.iter().enumerate() {
             poll(cx)?;
             if self.primal.branches[branch].outlet_temperature_k.is_none() && weight != 0.0 {
-                return Err(TransportError::Branch { branch, reason: "unknown stagnant outlet has no objective derivative" });
+                return Err(TransportError::Branch {
+                    branch,
+                    reason: "unknown stagnant outlet has no objective derivative",
+                });
             }
         }
         Ok(())
     }
 }
 
-fn segment_jacobian(x: f64, effectiveness: f64, conductance: f64, capacity: f64, driving: f64)
-    -> Result<SegmentJacobian, TransportError>
-{
+fn segment_jacobian(
+    x: f64,
+    effectiveness: f64,
+    conductance: f64,
+    capacity: f64,
+    driving: f64,
+) -> Result<SegmentJacobian, TransportError> {
     let attenuation = det::exp(-x);
     let g = effectiveness / x;
     let (one_minus_g, g_minus_a) = if x < 1.0e-3 {
-        (x * (0.5 + x * (-1.0/6.0 + x * (1.0/24.0 + x * (-1.0/120.0 + x * (1.0/720.0 - x/5040.0))))),
-         x * (0.5 + x * (-1.0/3.0 + x * (1.0/8.0 + x * (-1.0/30.0 + x * (1.0/144.0 - x/840.0))))))
-    } else { (1.0 - g, g - attenuation) };
+        (
+            x * (0.5
+                + x * (-1.0 / 6.0
+                    + x * (1.0 / 24.0 + x * (-1.0 / 120.0 + x * (1.0 / 720.0 - x / 5040.0))))),
+            x * (0.5
+                + x * (-1.0 / 3.0
+                    + x * (1.0 / 8.0 + x * (-1.0 / 30.0 + x * (1.0 / 144.0 - x / 840.0))))),
+        )
+    } else {
+        (1.0 - g, g - attenuation)
+    };
     let heat_wall = capacity * effectiveness;
     let kernel = SegmentJacobian {
         outlet: [attenuation, effectiveness, (x * attenuation) * driving],
         reference: [g, one_minus_g, g_minus_a * driving],
         heat: [-heat_wall, heat_wall, (conductance * attenuation) * driving],
     };
-    for value in kernel.outlet.into_iter().chain(kernel.reference).chain(kernel.heat) {
+    for value in kernel
+        .outlet
+        .into_iter()
+        .chain(kernel.reference)
+        .chain(kernel.heat)
+    {
         finite(value, "nonfinite segment derivative")?;
     }
     Ok(kernel)
@@ -362,18 +533,30 @@ fn segment_jacobian(x: f64, effectiveness: f64, conductance: f64, capacity: f64,
 
 fn check_vector(cx: &Cx<'_>, values: &[f64], expected: usize) -> Result<(), TransportError> {
     poll(cx)?;
-    if values.len() != expected { return Err(TransportError::InvalidInput("transport derivative shape mismatch")); }
-    for &value in values { poll(cx)?; finite(value, "nonfinite transport derivative input")?; }
+    if values.len() != expected {
+        return Err(TransportError::InvalidInput(
+            "transport derivative shape mismatch",
+        ));
+    }
+    for &value in values {
+        poll(cx)?;
+        finite(value, "nonfinite transport derivative input")?;
+    }
     Ok(())
 }
 
 fn dot(coefficients: [f64; 3], values: [f64; 3]) -> Result<f64, TransportError> {
-    finite(coefficients[0] * values[0] + coefficients[1] * values[1]
-        + coefficients[2] * values[2], "nonfinite transport derivative product")
+    finite(
+        coefficients[0] * values[0] + coefficients[1] * values[1] + coefficients[2] * values[2],
+        "nonfinite transport derivative product",
+    )
 }
 
 fn add(total: &mut f64, value: f64) -> Result<(), TransportError> {
-    *total = finite(*total + value, "nonfinite transport derivative accumulation")?;
+    *total = finite(
+        *total + value,
+        "nonfinite transport derivative accumulation",
+    )?;
     Ok(())
 }
 

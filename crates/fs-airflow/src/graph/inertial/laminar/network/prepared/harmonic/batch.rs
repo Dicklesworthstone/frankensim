@@ -75,8 +75,7 @@ impl<M: FluidTransport> LaminarNetwork<M> {
         for case in 0..reservoir_pressure_cases_pa.len() {
             poll(cx)?;
             let heads = branch_head_cases_pa.map(|cases| cases[case].as_slice());
-            let input =
-                self.harmonic_input_phasors(&reservoir_pressure_cases_pa[case], heads)?;
+            let input = self.harmonic_input_phasors(&reservoir_pressure_cases_pa[case], heads)?;
             responses.push(self.response_with_factor(cx, &factor, &input, tolerance)?);
         }
         poll(cx)?;

@@ -22,17 +22,19 @@ pub use mass_flow::GasMassFlowState;
 pub mod sphere;
 pub mod tube;
 
-/// Multiple finite gases and convective patches on the existing circuit/thermal assembly.
-pub mod network;
 /// Buoyancy-driven vertical-plate heat exchange at actual gas/body states.
 pub mod natural;
+/// Multiple finite gases and convective patches on the existing circuit/thermal assembly.
+pub mod network;
 pub use natural::NaturalGasSurface;
 
 use super::{ForcedConvectionSettings, MaterialConvectionError, evaluate_forced_from_material};
 use fs_convection::{CorrelationId, HeatTransferCoefficient, NusseltEvaluation, ThermalDirection};
-use fs_couple::cavity_phs::piston::{GasPiston, PistonGas, PistonGasState, PistonInput, PistonSolve};
 use fs_couple::cavity_phs::piston::thermal::{
     ConductanceSample, HeatExchangeSolve, ThermalPistonCandidate, ThermalPistonError,
+};
+use fs_couple::cavity_phs::piston::{
+    GasPiston, PistonGas, PistonGasState, PistonInput, PistonSolve,
 };
 use fs_couple::finite_gas_thermal::{
     ConvectionCoefficient, ConvectionError, FiniteGasThermalEnvironment, FiniteGasThermalReport,
@@ -90,7 +92,9 @@ impl GasConvectionEvaluation {
         } else if let Some(section) = &self.rectangular_section {
             section.nusselt
         } else {
-            self.section.as_ref().map_or(self.nusselt.evidence().value, |section| section.nusselt)
+            self.section
+                .as_ref()
+                .map_or(self.nusselt.evidence().value, |section| section.nusselt)
         }
     }
 
@@ -98,8 +102,14 @@ impl GasConvectionEvaluation {
         evaluation: super::MaterialConvection<'_, F>,
     ) -> Self {
         let (transport, nusselt, coefficient) = evaluation.into_parts();
-        Self { transport, nusselt, coefficient, section: None, tube_section: None,
-            rectangular_section: None }
+        Self {
+            transport,
+            nusselt,
+            coefficient,
+            section: None,
+            tube_section: None,
+            rectangular_section: None,
+        }
     }
 }
 
@@ -108,7 +118,8 @@ impl GasConvectionEvaluation {
 /// queries retain a typed wall temperature; their accepted phase state remains
 /// with the original uniform-body enthalpy report.
 #[derive(Debug)]
-pub struct FiniteGasConvectionSample<S = ResolvedThermochemicalGasState, W = EquilibriumPhaseState> {
+pub struct FiniteGasConvectionSample<S = ResolvedThermochemicalGasState, W = EquilibriumPhaseState>
+{
     pub gas: S,
     pub body: W,
     pub area_m2: f64,
@@ -118,29 +129,38 @@ pub struct FiniteGasConvectionSample<S = ResolvedThermochemicalGasState, W = Equ
 }
 
 fn invalid(message: &str) -> MaterialConvectionError {
-    MaterialError::Parameters { what: message.into() }.into()
+    MaterialError::Parameters {
+        what: message.into(),
+    }
+    .into()
 }
 
 impl ForcedGasSurface {
     fn validate(self) -> Result<(), MaterialConvectionError> {
-        if !self.area_m2.is_finite() || self.area_m2 < 0.0
+        if !self.area_m2.is_finite()
+            || self.area_m2 < 0.0
             || !self.characteristic_length.value().is_finite()
             || self.characteristic_length.value() <= 0.0
-            || !self.speed_m_s.is_finite() || self.speed_m_s < 0.0
+            || !self.speed_m_s.is_finite()
+            || self.speed_m_s < 0.0
             || (self.area_m2 > 0.0 && self.speed_m_s == 0.0)
         {
             return Err(invalid(
                 "finite gas forced convection requires nonnegative area, positive speed for active heat transfer and positive length",
             ));
         }
-        if self.area_m2 > 0.0 && matches!(self.correlation,
-            CorrelationId::CircularDuctLaminarChf | CorrelationId::RectangularDuctLaminarChf)
+        if self.area_m2 > 0.0
+            && matches!(
+                self.correlation,
+                CorrelationId::CircularDuctLaminarChf | CorrelationId::RectangularDuctLaminarChf
+            )
         {
             return Err(invalid(
                 "an isothermal finite body cannot impose a constant-heat-flux duct correlation",
             ));
         }
-        if self.area_m2 > 0.0 && self.correlation == CorrelationId::GnielinskiDeveloping
+        if self.area_m2 > 0.0
+            && self.correlation == CorrelationId::GnielinskiDeveloping
             && self.settings.aspect_ratio.is_some()
         {
             return Err(invalid(
@@ -159,17 +179,27 @@ impl ForcedGasSurface {
     /// G=h*A and Q=dt*G*(T_body-T_gas). This returns G and its sources only; the
     /// existing coupled solver owns Q and debits both sides exactly once.
     pub fn resolve<S: PistonGasState + ThermalFluidTransport>(
-        self, gas: &S, body: EquilibriumPhaseState,
+        self,
+        gas: &S,
+        body: EquilibriumPhaseState,
     ) -> Result<ConductanceSample<FiniteGasConvectionSample<S>>, MaterialConvectionError> {
         self.validate()?;
         let temperature = body.temperature_k();
         if !temperature.is_finite() || temperature <= 0.0 {
-            return Err(invalid("finite gas convection needs a positive body temperature"));
+            return Err(invalid(
+                "finite gas convection needs a positive body temperature",
+            ));
         }
         if self.area_m2 == 0.0 {
-            return Ok(ConductanceSample { conductance_w_k: 0.0,
-                source: FiniteGasConvectionSample { gas: gas.clone(), body,
-                    area_m2: 0.0, evaluation: None } });
+            return Ok(ConductanceSample {
+                conductance_w_k: 0.0,
+                source: FiniteGasConvectionSample {
+                    gas: gas.clone(),
+                    body,
+                    area_m2: 0.0,
+                    evaluation: None,
+                },
+            });
         }
         let mut settings = self.settings;
         if temperature > gas.temperature_k() {
@@ -177,17 +207,36 @@ impl ForcedGasSurface {
         } else if temperature < gas.temperature_k() {
             settings.direction = ThermalDirection::CoolingFluid;
         }
-        let evaluated = evaluate_forced_from_material(self.correlation, gas,
-            self.speed_m_s, self.characteristic_length, settings)?;
+        let evaluated = evaluate_forced_from_material(
+            self.correlation,
+            gas,
+            self.speed_m_s,
+            self.characteristic_length,
+            settings,
+        )?;
         let (transport, nusselt, coefficient) = evaluated.into_parts();
         let conductance = self.area_m2 * coefficient.value.value();
         if !conductance.is_finite() || conductance <= 0.0 {
-            return Err(invalid("finite gas convective conductance overflowed or vanished"));
+            return Err(invalid(
+                "finite gas convective conductance overflowed or vanished",
+            ));
         }
-        Ok(ConductanceSample { conductance_w_k: conductance,
-            source: FiniteGasConvectionSample { gas: gas.clone(), body, area_m2: self.area_m2,
-                evaluation: Some(GasConvectionEvaluation { transport, nusselt, coefficient,
-                    section: None, tube_section: None, rectangular_section: None }) } })
+        Ok(ConductanceSample {
+            conductance_w_k: conductance,
+            source: FiniteGasConvectionSample {
+                gas: gas.clone(),
+                body,
+                area_m2: self.area_m2,
+                evaluation: Some(GasConvectionEvaluation {
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: None,
+                    tube_section: None,
+                    rectangular_section: None,
+                }),
+            },
+        })
     }
 
     /// Couple a finite source-backed gas, inertial piston and finite enthalpy body.
@@ -205,19 +254,40 @@ impl ForcedGasSurface {
     /// midpoint in the returned convection sample, including actual EOS density.
     #[allow(clippy::too_many_arguments)]
     pub fn finite_body_candidate<G: PistonGas>(
-        self, piston: &GasPiston<G>, input: PistonInput, body: UniformEnthalpyStepInput<'_>,
-        controls: PistonSolve, exchange: HeatExchangeSolve, mut cancelled: impl FnMut() -> bool,
-    ) -> Result<ThermalPistonCandidate<FiniteGasConvectionSample<G::State>, G>, ThermalPistonError<MaterialConvectionError>>
-    where G::State: ThermalFluidTransport {
-        if cancelled() { return Err(ThermalPistonError::Cancelled); }
+        self,
+        piston: &GasPiston<G>,
+        input: PistonInput,
+        body: UniformEnthalpyStepInput<'_>,
+        controls: PistonSolve,
+        exchange: HeatExchangeSolve,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<
+        ThermalPistonCandidate<FiniteGasConvectionSample<G::State>, G>,
+        ThermalPistonError<MaterialConvectionError>,
+    >
+    where
+        G::State: ThermalFluidTransport,
+    {
+        if cancelled() {
+            return Err(ThermalPistonError::Cancelled);
+        }
         self.validate().map_err(ThermalPistonError::Interface)?;
-        if !body.surface_area_m2.is_finite() || body.surface_area_m2 <= 0.0
+        if !body.surface_area_m2.is_finite()
+            || body.surface_area_m2 <= 0.0
             || self.area_m2 > body.surface_area_m2
         {
-            return Err(ThermalPistonError::Invalid("convective patch exceeds the finite body's exposed area"));
+            return Err(ThermalPistonError::Invalid(
+                "convective patch exceeds the finite body's exposed area",
+            ));
         }
-        piston.thermal_candidate(input, body, controls, exchange,
-            |gas, wall| self.resolve(gas, wall), cancelled)
+        piston.thermal_candidate(
+            input,
+            body,
+            controls,
+            exchange,
+            |gas, wall| self.resolve(gas, wall),
+            cancelled,
+        )
     }
 
     /// Reciprocal convection for an isochoric gas and the existing lumped body
@@ -245,12 +315,15 @@ impl ForcedGasSurface {
         cx: &Cx<'_>,
         environment: &FiniteGasThermalEnvironment<'_, G>,
         body: UniformEnthalpyStepInput<'_>,
-    ) -> Result<UniformEnthalpyStep<FiniteGasThermalReport<Option<GasConvectionEvaluation>, G>>,
-        ConvectionError<MaterialConvectionError>>
-    {
-        cx.checkpoint().map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
+    ) -> Result<
+        UniformEnthalpyStep<FiniteGasThermalReport<Option<GasConvectionEvaluation>, G>>,
+        ConvectionError<MaterialConvectionError>,
+    > {
+        cx.checkpoint()
+            .map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
         self.validate().map_err(ConvectionError::Convection)?;
-        if !body.surface_area_m2.is_finite() || body.surface_area_m2 <= 0.0
+        if !body.surface_area_m2.is_finite()
+            || body.surface_area_m2 <= 0.0
             || (self.area_m2 != 0.0 && self.area_m2 != body.surface_area_m2)
         {
             return Err(ConvectionError::Thermal(ThermalPistonError::Invalid(
@@ -259,7 +332,10 @@ impl ForcedGasSurface {
         }
         environment.advance_with_convection_feedback(cx, body, |gas, heat_into_gas_j| {
             if self.area_m2 == 0.0 {
-                return Ok(ConvectionCoefficient { coefficient_w_per_m2_k: 0.0, source: None });
+                return Ok(ConvectionCoefficient {
+                    coefficient_w_per_m2_k: 0.0,
+                    source: None,
+                });
             }
             let mut settings = self.settings;
             settings.direction = if heat_into_gas_j > 0.0 {
@@ -267,12 +343,22 @@ impl ForcedGasSurface {
             } else {
                 ThermalDirection::CoolingFluid
             };
-            let mut evaluated = evaluate_forced_from_material(self.correlation, gas,
-                self.speed_m_s, self.characteristic_length, settings)?;
+            let mut evaluated = evaluate_forced_from_material(
+                self.correlation,
+                gas,
+                self.speed_m_s,
+                self.characteristic_length,
+                settings,
+            )?;
             if heat_into_gas_j == 0.0 && self.correlation == CorrelationId::DittusBoelter {
                 settings.direction = ThermalDirection::HeatingFluid;
-                let heating = evaluate_forced_from_material(self.correlation, gas,
-                    self.speed_m_s, self.characteristic_length, settings)?;
+                let heating = evaluate_forced_from_material(
+                    self.correlation,
+                    gas,
+                    self.speed_m_s,
+                    self.characteristic_length,
+                    settings,
+                )?;
                 if heating.coefficient().value.value() < evaluated.coefficient().value.value() {
                     evaluated = heating;
                 }
@@ -280,8 +366,14 @@ impl ForcedGasSurface {
             let (transport, nusselt, coefficient) = evaluated.into_parts();
             Ok(ConvectionCoefficient {
                 coefficient_w_per_m2_k: coefficient.value.value(),
-                source: Some(GasConvectionEvaluation { transport, nusselt, coefficient,
-                    section: None, tube_section: None, rectangular_section: None }),
+                source: Some(GasConvectionEvaluation {
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: None,
+                    tube_section: None,
+                    rectangular_section: None,
+                }),
             })
         })
     }

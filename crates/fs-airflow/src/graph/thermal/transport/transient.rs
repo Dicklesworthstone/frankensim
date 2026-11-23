@@ -331,8 +331,7 @@ impl GraphEnthalpyTransport {
         self.validate_storage(cx, thermal)?;
         let observer = self.wrap_observer(())?;
         let (next, advected, energy) =
-            thermal
-                .advance_observed(&observer, target_s, config, || thermal_checkpoint(cx))?;
+            thermal.advance_observed(&observer, target_s, config, || thermal_checkpoint(cx))?;
         self.validate_storage(cx, &next)?;
         Ok((next, energy, advected.audit()))
     }
@@ -358,13 +357,11 @@ impl GraphEnthalpyTransport {
         let advection = scheduled.as_ref().unwrap_or(&self.advection);
         Ok(match &self.reconstruction {
             Some(plan) => {
-                advection
-                    .endpoint_transport_with_reconstruction(thermal, plan, || {
-                        thermal_checkpoint(cx)
-                    })?
+                advection.endpoint_transport_with_reconstruction(thermal, plan, || {
+                    thermal_checkpoint(cx)
+                })?
             }
-            None => advection
-                .endpoint_transport(thermal, || thermal_checkpoint(cx))?,
+            None => advection.endpoint_transport(thermal, || thermal_checkpoint(cx))?,
         })
     }
 

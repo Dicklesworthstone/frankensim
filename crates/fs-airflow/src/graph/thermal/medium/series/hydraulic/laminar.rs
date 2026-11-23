@@ -97,8 +97,7 @@ impl MaterialFlowResistance {
                 det::ln(outer) - det::ln(inner)
             };
             let difference = 1.0 - ratio_squared;
-            let factor =
-                1.0 - ratio_squared * ratio_squared - difference * difference / logarithm;
+            let factor = 1.0 - ratio_squared * ratio_squared - difference * difference / logarithm;
             (8.0 / (PI * factor)) * (length.value() / outer) / outer / outer / outer
         };
         Self::try_new(viscous, 0.0, area, diameter, (0.0, maximum_reynolds))
@@ -294,8 +293,12 @@ mod tests {
     fn annular_pressure_matches_integrated_no_slip_velocity() {
         for ratio in [0.1_f64, 0.25, 0.5, 0.75, 0.9] {
             let law = MaterialFlowResistance::annular_laminar(
-                Length::new(1.0), Length::new(ratio), Length::new(1.0), 100.0,
-            ).unwrap();
+                Length::new(1.0),
+                Length::new(ratio),
+                Length::new(1.0),
+                100.0,
+            )
+            .unwrap();
             // Independently integrate the radial Stokes velocity, with both
             // stationary walls enforcing u=0. No conductance-series reuse.
             let count = 8192;
@@ -303,14 +306,21 @@ mod tests {
             let mut integral = 0.0;
             for j in 0..=count {
                 let r = ratio + f64::from(j) * dr;
-                let velocity = 0.25 * (1.0 - r * r
-                    + (1.0 - ratio * ratio) * r.ln() / (1.0 / ratio).ln());
-                let weight = if j == 0 || j == count { 1.0 }
-                    else if j % 2 == 0 { 2.0 } else { 4.0 };
+                let velocity =
+                    0.25 * (1.0 - r * r + (1.0 - ratio * ratio) * r.ln() / (1.0 / ratio).ln());
+                let weight = if j == 0 || j == count {
+                    1.0
+                } else if j % 2 == 0 {
+                    2.0
+                } else {
+                    4.0
+                };
                 integral += weight * r * velocity;
             }
             let flow_per_pressure = 2.0 * PI * dr * integral / 3.0;
-            let state = law.evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0)).unwrap();
+            let state = law
+                .evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0))
+                .unwrap();
             near(state.pressure_drop_pa, 1.0 / flow_per_pressure);
             near(state.dpressure_dmass_flow, state.pressure_drop_pa);
             near(state.dissipated_power_w, state.pressure_drop_pa);
@@ -326,10 +336,16 @@ mod tests {
             let gap = 1.0 - inner;
             let mean = 0.5 * (1.0 + inner);
             let law = MaterialFlowResistance::annular_laminar(
-                Length::new(2.0), Length::new(inner), Length::new(1.0), 100.0,
-            ).unwrap();
+                Length::new(2.0),
+                Length::new(inner),
+                Length::new(1.0),
+                100.0,
+            )
+            .unwrap();
             let q = 1e-6 * gap * gap;
-            let state = law.evaluate(&fluid(1000.0, 0.001), MassFlowRate::new(1000.0 * q)).unwrap();
+            let state = law
+                .evaluate(&fluid(1000.0, 0.001), MassFlowRate::new(1000.0 * q))
+                .unwrap();
             // Plane Poiseuille between walls separated by gap, unrolled over
             // circumference 2*pi*mean. Curvature changes this by O(gap^2).
             let pressure = 6.0 * 0.001 * 2.0 * q / (PI * mean * gap.powi(3));
@@ -341,20 +357,38 @@ mod tests {
 
     #[test]
     fn annular_vanishing_core_retains_logarithmic_drag_and_exact_empty_core_limit() {
-        let circular = MaterialFlowResistance::circular_laminar(
-            Length::new(1.0), Length::new(2.0), 100.0,
-        ).unwrap();
-        assert_eq!(circular, MaterialFlowResistance::annular_laminar(
-            Length::new(1.0), Length::new(0.0), Length::new(1.0), 100.0,
-        ).unwrap());
-        let reference = circular.evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0)).unwrap();
+        let circular =
+            MaterialFlowResistance::circular_laminar(Length::new(1.0), Length::new(2.0), 100.0)
+                .unwrap();
+        assert_eq!(
+            circular,
+            MaterialFlowResistance::annular_laminar(
+                Length::new(1.0),
+                Length::new(0.0),
+                Length::new(1.0),
+                100.0,
+            )
+            .unwrap()
+        );
+        let reference = circular
+            .evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0))
+            .unwrap();
         let mut previous = f64::INFINITY;
         for inner in [1e-16_f64, 1e-64, 1e-200] {
             let law = MaterialFlowResistance::annular_laminar(
-                Length::new(1.0), Length::new(inner), Length::new(1.0), 100.0,
-            ).unwrap();
-            let state = law.evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0)).unwrap();
-            near(state.pressure_drop_pa, reference.pressure_drop_pa / (1.0 + 1.0 / inner.ln()));
+                Length::new(1.0),
+                Length::new(inner),
+                Length::new(1.0),
+                100.0,
+            )
+            .unwrap();
+            let state = law
+                .evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1.0))
+                .unwrap();
+            near(
+                state.pressure_drop_pa,
+                reference.pressure_drop_pa / (1.0 + 1.0 / inner.ln()),
+            );
             assert!(state.pressure_drop_pa > reference.pressure_drop_pa);
             assert!(state.pressure_drop_pa < previous);
             previous = state.pressure_drop_pa;
@@ -362,37 +396,77 @@ mod tests {
         // A representable dimensional law must not lose the inner wall merely
         // because the radius ratio underflows or its reciprocal overflows.
         let law = MaterialFlowResistance::annular_laminar(
-            Length::new(1e100), Length::new(1e-250), Length::new(1e90), 100.0,
-        ).unwrap();
-        let state = law.evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1e90)).unwrap();
+            Length::new(1e100),
+            Length::new(1e-250),
+            Length::new(1e90),
+            100.0,
+        )
+        .unwrap();
+        let state = law
+            .evaluate(&fluid(1.0, 1.0), MassFlowRate::new(1e90))
+            .unwrap();
         let pressure = (8.0 / PI) * 1e-170 / (1.0 - 1.0 / (340.0 * 10.0_f64.ln()));
         assert!((state.pressure_drop_pa / pressure - 1.0).abs() < 2e-12);
     }
 
     #[test]
     fn annular_signed_flow_and_si_rescaling_share_the_original_material_law() {
-        let make = |scale| MaterialFlowResistance::annular_laminar(
-            Length::new(0.4 * scale), Length::new(0.003 * scale),
-            Length::new(0.005 * scale), 1000.0,
-        ).unwrap();
+        let make = |scale| {
+            MaterialFlowResistance::annular_laminar(
+                Length::new(0.4 * scale),
+                Length::new(0.003 * scale),
+                Length::new(0.005 * scale),
+                1000.0,
+            )
+            .unwrap()
+        };
         let material = fluid(1000.0, 0.001);
-        let reference = make(1.0).evaluate(&material, MassFlowRate::new(0.001)).unwrap();
+        let reference = make(1.0)
+            .evaluate(&material, MassFlowRate::new(0.001))
+            .unwrap();
         for scale in [1e-3, 3.0, 1e3] {
             for sign in [-1.0_f64, 0.0, 1.0] {
-                let value = make(scale).evaluate(&material, MassFlowRate::new(sign * 0.001 * scale)).unwrap();
+                let value = make(scale)
+                    .evaluate(&material, MassFlowRate::new(sign * 0.001 * scale))
+                    .unwrap();
                 near(value.reynolds, sign.abs() * reference.reynolds);
-                near(value.pressure_drop_pa * scale * scale, sign * reference.pressure_drop_pa);
-                near(value.dissipated_power_w * scale, sign.abs() * reference.dissipated_power_w);
-                near(value.dpressure_dmass_flow * scale.powi(3), reference.dpressure_dmass_flow);
+                near(
+                    value.pressure_drop_pa * scale * scale,
+                    sign * reference.pressure_drop_pa,
+                );
+                near(
+                    value.dissipated_power_w * scale,
+                    sign.abs() * reference.dissipated_power_w,
+                );
+                near(
+                    value.dpressure_dmass_flow * scale.powi(3),
+                    reference.dpressure_dmass_flow,
+                );
             }
         }
-        for (inner, outer) in [(-1.0, 1.0), (1.0, 1.0), (2.0, 1.0),
-            (0.0, 0.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
-            assert!(MaterialFlowResistance::annular_laminar(
-                Length::new(1.0), Length::new(inner), Length::new(outer), 100.0,
-            ).is_err());
+        for (inner, outer) in [
+            (-1.0, 1.0),
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (0.0, 0.0),
+            (f64::NAN, 1.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert!(
+                MaterialFlowResistance::annular_laminar(
+                    Length::new(1.0),
+                    Length::new(inner),
+                    Length::new(outer),
+                    100.0,
+                )
+                .is_err()
+            );
         }
-        assert!(make(1.0).evaluate(&material, MassFlowRate::new(10.0)).is_err());
+        assert!(
+            make(1.0)
+                .evaluate(&material, MassFlowRate::new(10.0))
+                .is_err()
+        );
     }
 
     #[test]

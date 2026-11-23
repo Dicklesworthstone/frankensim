@@ -1,17 +1,19 @@
 //! Add prescribed-fluid convection without replacing a complete heat owner.
+use super::super::links::SourceConvectiveLink;
 use super::{
     ConvectionHeatError, ConvectionHeatSample, ResolvedCellConvectionSources,
     SourceCellConvectionError, SourceConvectiveCell, add_convection_bounds, circuit_error,
     evaluate_source_cell_convection,
 };
-use super::super::links::SourceConvectiveLink;
 use fs_conduction::transient::deposition::{DepositionError, DepositionSimulation};
 use fs_couple::circuit_enthalpy::{
     CircuitEnthalpyError, CircuitThermalCoefficients,
     contacts::{
         ContactThermalCoefficients,
-        heat::{HeatAssembly, HeatNetworkError, PreparedHeatNetwork, ThermalContactPressure,
-            ThermalLinkMetric},
+        heat::{
+            HeatAssembly, HeatNetworkError, PreparedHeatNetwork, ThermalContactPressure,
+            ThermalLinkMetric,
+        },
     },
 };
 use fs_exec::Cx;
@@ -91,9 +93,12 @@ pub(super) fn admit_reference_convection_geometry(
     let mut mapped = BTreeSet::new();
     for metric in metrics {
         cx.checkpoint().map_err(|_| HeatNetworkError::Cancelled)?;
-        let link = thermal.links().get(&metric.link).ok_or(HeatNetworkError::Invalid(
-            "contact metric names no original thermal link",
-        ))?;
+        let link = thermal
+            .links()
+            .get(&metric.link)
+            .ok_or(HeatNetworkError::Invalid(
+                "contact metric names no original thermal link",
+            ))?;
         mapped.insert(link.a);
         mapped.insert(link.b);
     }
@@ -107,9 +112,12 @@ pub(super) fn admit_reference_convection_geometry(
     }
     for binding in links {
         cx.checkpoint().map_err(|_| HeatNetworkError::Cancelled)?;
-        let link = thermal.links().get(&binding.link).ok_or(HeatNetworkError::Invalid(
-            "finite convection names no original thermal link",
-        ))?;
+        let link = thermal
+            .links()
+            .get(&binding.link)
+            .ok_or(HeatNetworkError::Invalid(
+                "finite convection names no original thermal link",
+            ))?;
         if mapped.contains(&link.a) || mapped.contains(&link.b) {
             return Err(HeatNetworkError::Invalid(
                 "contact metric cannot infer transformed finite-coolant exchange geometry",

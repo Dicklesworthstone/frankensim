@@ -43,12 +43,15 @@ pub struct PrescribedMassFlowSphereGasSurface<'a, M: FilmGasSource = Thermochemi
 }
 impl<M: FilmGasSource> Copy for PrescribedMassFlowSphereGasSurface<'_, M> {}
 impl<M: FilmGasSource> Clone for PrescribedMassFlowSphereGasSurface<'_, M> {
-    fn clone(&self) -> Self { *self }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 /// Actual coupled gas/body states and the separate fluid-at-surface query.
 #[derive(Debug)]
-pub struct SphereGasConvectionSample<S = ResolvedThermochemicalGasState, W = EquilibriumPhaseState> {
+pub struct SphereGasConvectionSample<S = ResolvedThermochemicalGasState, W = EquilibriumPhaseState>
+{
     pub interface: FiniteGasConvectionSample<S, W>,
     /// None only for an explicitly insulated zero-area patch.
     pub surface_gas: Option<S>,
@@ -220,7 +223,8 @@ impl<'a, M: FilmGasSource> ForcedSphereGasSurface<'a, M> {
         if cancelled() {
             return Err(ThermalPistonError::Cancelled);
         }
-        self.bind_flow(flow, piston.gas().state()).map_err(ThermalPistonError::Interface)?;
+        self.bind_flow(flow, piston.gas().state())
+            .map_err(ThermalPistonError::Interface)?;
         self.validate().map_err(ThermalPistonError::Interface)?;
         if !body.surface_area_m2.is_finite()
             || body.surface_area_m2 <= 0.0
@@ -256,7 +260,10 @@ impl<'a, M: FilmGasSource> ForcedSphereGasSurface<'a, M> {
         wall: WallConvectionSolve,
     ) -> Result<
         UniformEnthalpyStep<
-            FiniteGasThermalReport<WallConvectionSample<SphereGasConvectionSample<M::State, Temperature>>, G>,
+            FiniteGasThermalReport<
+                WallConvectionSample<SphereGasConvectionSample<M::State, Temperature>>,
+                G,
+            >,
         >,
         ConvectionError<WallConvectionError<MaterialConvectionError>>,
     > {
@@ -272,18 +279,21 @@ impl<'a, M: FilmGasSource> ForcedSphereGasSurface<'a, M> {
         wall: WallConvectionSolve,
     ) -> Result<
         UniformEnthalpyStep<
-            FiniteGasThermalReport<WallConvectionSample<SphereGasConvectionSample<M::State, Temperature>>, G>,
+            FiniteGasThermalReport<
+                WallConvectionSample<SphereGasConvectionSample<M::State, Temperature>>,
+                G,
+            >,
         >,
         ConvectionError<WallConvectionError<MaterialConvectionError>>,
     > {
-        cx.checkpoint().map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
-        self.bind_flow(flow, environment.gas.state()).map_err(|error| {
-            ConvectionError::Convection(WallConvectionError::Source(error))
-        })?;
-        self.validate().map_err(|error| {
-            ConvectionError::Convection(WallConvectionError::Source(error))
-        })?;
-        if !body.surface_area_m2.is_finite() || body.surface_area_m2 <= 0.0
+        cx.checkpoint()
+            .map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
+        self.bind_flow(flow, environment.gas.state())
+            .map_err(|error| ConvectionError::Convection(WallConvectionError::Source(error)))?;
+        self.validate()
+            .map_err(|error| ConvectionError::Convection(WallConvectionError::Source(error)))?;
+        if !body.surface_area_m2.is_finite()
+            || body.surface_area_m2 <= 0.0
             || (self.area_m2 != 0.0 && self.area_m2 != body.surface_area_m2)
         {
             return Err(ConvectionError::Thermal(ThermalPistonError::Invalid(
@@ -291,25 +301,43 @@ impl<'a, M: FilmGasSource> ForcedSphereGasSurface<'a, M> {
             )));
         }
         environment.advance_with_wall_convection(cx, body, wall, |gas, temperature_k| {
-            let sample = self.resolve_at_temperature(flow, gas, temperature_k, Temperature::new(temperature_k))?;
-            let coefficient_w_per_m2_k = sample.source.interface.evaluation.as_ref()
+            let sample = self.resolve_at_temperature(
+                flow,
+                gas,
+                temperature_k,
+                Temperature::new(temperature_k),
+            )?;
+            let coefficient_w_per_m2_k = sample
+                .source
+                .interface
+                .evaluation
+                .as_ref()
                 .map_or(0.0, |value| value.coefficient.value.value());
-            Ok(ConvectionCoefficient { coefficient_w_per_m2_k, source: sample.source })
+            Ok(ConvectionCoefficient {
+                coefficient_w_per_m2_k,
+                source: sample.source,
+            })
         })
     }
 }
 
 impl<M: FilmGasSource> PrescribedMassFlowSphereGasSurface<'_, M> {
-    pub const fn mass_flow_kg_s(&self) -> f64 { self.flow.mass_flow_kg_s() }
-    pub const fn flow_area_m2(&self) -> f64 { self.flow.flow_area_m2() }
+    pub const fn mass_flow_kg_s(&self) -> f64 {
+        self.flow.mass_flow_kg_s()
+    }
+    pub const fn flow_area_m2(&self) -> f64 {
+        self.flow.flow_area_m2()
+    }
 
     /// Resolve actual bulk velocity and the original same-fluid wall viscosity.
     pub fn resolve(
         self,
         gas: &M::State,
         body: EquilibriumPhaseState,
-    ) -> Result<ConductanceSample<SphereGasConvectionSample<M::State>>, MaterialConvectionError> {
-        self.surface.resolve_at_temperature(Some(self.flow), gas, body.temperature_k(), body)
+    ) -> Result<ConductanceSample<SphereGasConvectionSample<M::State>>, MaterialConvectionError>
+    {
+        self.surface
+            .resolve_at_temperature(Some(self.flow), gas, body.temperature_k(), body)
     }
 
     /// Use the original finite gas/body/piston residual with per-trial velocity.
@@ -327,7 +355,13 @@ impl<M: FilmGasSource> PrescribedMassFlowSphereGasSurface<'_, M> {
         ThermalPistonError<MaterialConvectionError>,
     > {
         self.surface.finite_body_candidate_with(
-            Some(self.flow), piston, input, body, controls, exchange, cancelled,
+            Some(self.flow),
+            piston,
+            input,
+            body,
+            controls,
+            exchange,
+            cancelled,
         )
     }
 
@@ -347,7 +381,8 @@ impl<M: FilmGasSource> PrescribedMassFlowSphereGasSurface<'_, M> {
         >,
         ConvectionError<WallConvectionError<MaterialConvectionError>>,
     > {
-        self.surface.isochoric_body_candidate_with(Some(self.flow), cx, environment, body, wall)
+        self.surface
+            .isochoric_body_candidate_with(Some(self.flow), cx, environment, body, wall)
     }
 }
 

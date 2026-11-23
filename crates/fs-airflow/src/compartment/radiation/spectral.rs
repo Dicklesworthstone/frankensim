@@ -262,24 +262,32 @@ impl<'a> SpectralOptics<'a> {
         slab_bands: Vec<Vec<SlabPair>>,
     ) -> Result<Self, RadiationError> {
         let varying = Self::admit_bands(&bands, &soot)?;
-        if slab_bands.len() != bands.len() || surface_bands.len() != bands.len()
+        if slab_bands.len() != bands.len()
+            || surface_bands.len() != bands.len()
             || slab_bands.first().is_none_or(Vec::is_empty)
         {
-            return Err(RadiationError::Invalid("provide slab and non-port sources on every common band"));
+            return Err(RadiationError::Invalid(
+                "provide slab and non-port sources on every common band",
+            ));
         }
         let n = surface_bands[0].len() + 2 * slab_bands[0].len();
         if !(2..=MAX_RADIATION_SURFACES).contains(&n) {
-            return Err(RadiationError::Invalid("invalid spectral slab surface axis"));
+            return Err(RadiationError::Invalid(
+                "invalid spectral slab surface axis",
+            ));
         }
         for (band, pairs) in slab_bands.iter().enumerate() {
             slabs::admit_axis(n, pairs)?;
             if surface_bands[band].len() != surface_bands[0].len()
                 || pairs.len() != slab_bands[0].len()
                 || pairs.iter().zip(&slab_bands[0]).any(|(a, b)| {
-                    a.surfaces != b.surfaces || a.optics.layer_count() != b.optics.layer_count()
-                        || a.optics.layers().iter().zip(b.optics.layers()).any(|(x, y)| {
-                            x.thickness_m() != y.thickness_m()
-                        })
+                    a.surfaces != b.surfaces
+                        || a.optics.layer_count() != b.optics.layer_count()
+                        || a.optics
+                            .layers()
+                            .iter()
+                            .zip(b.optics.layers())
+                            .any(|(x, y)| x.thickness_m() != y.thickness_m())
                 })
             {
                 return Err(RadiationError::Invalid(
@@ -288,9 +296,13 @@ impl<'a> SpectralOptics<'a> {
             }
         }
         Ok(Self {
-            bands, soot, gray_surface_assumption: String::new(),
-            surface_bands: Some(surface_bands.into()), sheet_bands: None,
-            slab_bands: Some(slab_bands.into()), varying,
+            bands,
+            soot,
+            gray_surface_assumption: String::new(),
+            surface_bands: Some(surface_bands.into()),
+            sheet_bands: None,
+            slab_bands: Some(slab_bands.into()),
+            varying,
         })
     }
 
@@ -374,12 +386,16 @@ impl<'a> SpectralOptics<'a> {
         ))?;
         if slab_bands.len() != original.len()
             || slab_bands.iter().zip(original).any(|(updated, old)| {
-                updated.len() != old.len() || updated.iter().zip(old).any(|(a, b)| {
-                    a.surfaces != b.surfaces || a.optics.layer_count() != b.optics.layer_count()
-                        || a.optics.layers().iter().zip(b.optics.layers()).any(|(x, y)| {
-                            x.thickness_m() != y.thickness_m()
-                        })
-                })
+                updated.len() != old.len()
+                    || updated.iter().zip(old).any(|(a, b)| {
+                        a.surfaces != b.surfaces
+                            || a.optics.layer_count() != b.optics.layer_count()
+                            || a.optics
+                                .layers()
+                                .iter()
+                                .zip(b.optics.layers())
+                                .any(|(x, y)| x.thickness_m() != y.thickness_m())
+                    })
             })
         {
             return Err(RadiationError::Invalid(
@@ -621,8 +637,14 @@ impl ParticipatingEnclosure {
             ));
         }
         self.evaluate_spectral_state(
-            surface_temperatures, emissivities, &[], gas_temperatures,
-            optics, controls, work, &mut cancelled,
+            surface_temperatures,
+            emissivities,
+            &[],
+            gas_temperatures,
+            optics,
+            controls,
+            work,
+            &mut cancelled,
         )
     }
 
@@ -642,15 +664,26 @@ impl ParticipatingEnclosure {
         for path in self.paths() {
             checkpoint(&mut cancelled)?;
             for segment in &path.segments {
-                if segment.length.value() > 0.0 && room.layer(segment.layer).volume().value() == 0.0 {
-                    return Err(RadiationError::Invalid("optical path crosses an absent gas layer"));
+                if segment.length.value() > 0.0 && room.layer(segment.layer).volume().value() == 0.0
+                {
+                    return Err(RadiationError::Invalid(
+                        "optical path crosses an absent gas layer",
+                    ));
                 }
             }
         }
         self.evaluate_spectral_with_slabs(
-            surface_temperatures, emissivities, layer_temperatures,
-            [room.layer(Layer::Lower).temperature(), room.layer(Layer::Upper).temperature()],
-            optics, controls, work, cancelled,
+            surface_temperatures,
+            emissivities,
+            layer_temperatures,
+            [
+                room.layer(Layer::Lower).temperature(),
+                room.layer(Layer::Upper).temperature(),
+            ],
+            optics,
+            controls,
+            work,
+            cancelled,
         )
     }
 
@@ -670,11 +703,19 @@ impl ParticipatingEnclosure {
         cancelled: impl FnMut() -> bool,
     ) -> Result<SpectralRadiationReport<'a>, RadiationError> {
         if optics.slab_bands.is_none() {
-            return Err(RadiationError::Invalid("slab spectra require original slab source bands"));
+            return Err(RadiationError::Invalid(
+                "slab spectra require original slab source bands",
+            ));
         }
         self.evaluate_spectral_state(
-            surface_temperatures, emissivities, layer_temperatures, gas_temperatures,
-            optics, controls, work, cancelled,
+            surface_temperatures,
+            emissivities,
+            layer_temperatures,
+            gas_temperatures,
+            optics,
+            controls,
+            work,
+            cancelled,
         )
     }
 
@@ -715,12 +756,17 @@ impl ParticipatingEnclosure {
         }
         let n = self.geometry().len();
         let m = n + 2;
-        let original_slabs = optics.slab_bands().map_or(&[] as &[SlabPair], |bands| bands[0].as_slice());
+        let original_slabs = optics
+            .slab_bands()
+            .map_or(&[] as &[SlabPair], |bands| bands[0].as_slice());
         let (ports, layer_count) = slabs::admit_axis(n, original_slabs)?;
         let mut source_index = [0; MAX_RADIATION_SURFACES];
         let mut sources = 0;
         for i in 0..n {
-            if !ports[i] { source_index[i] = sources; sources += 1; }
+            if !ports[i] {
+                source_index[i] = sources;
+                sources += 1;
+            }
         }
         if let Some(bands) = &optics.surface_bands {
             for band in bands.iter() {
@@ -731,8 +777,12 @@ impl ParticipatingEnclosure {
                     ));
                 }
                 for (i, temperature) in surface_temperatures.iter().enumerate() {
-                    if ports[i] { continue; }
-                    let [lo, hi] = band[source_index[i]].temperature_range.map(Temperature::value);
+                    if ports[i] {
+                        continue;
+                    }
+                    let [lo, hi] = band[source_index[i]]
+                        .temperature_range
+                        .map(Temperature::value);
                     if !(lo..=hi).contains(&temperature.value()) {
                         return Err(RadiationError::Invalid(
                             "surface temperature is outside spectral emissivity validity",
@@ -748,7 +798,12 @@ impl ParticipatingEnclosure {
         }
         if let Some(bands) = &optics.slab_bands {
             for pairs in bands.iter() {
-                self.admit_slab_state(surface_temperatures, pairs, layer_temperatures, &mut cancelled)?;
+                self.admit_slab_state(
+                    surface_temperatures,
+                    pairs,
+                    layer_temperatures,
+                    &mut cancelled,
+                )?;
             }
         }
         let layer_begin = m + n + 1;
@@ -770,10 +825,10 @@ impl ParticipatingEnclosure {
             // temperature cannot choose the subtracted background or reject
             // the wavelength window for emission that is identically zero.
             let participating = if i < n {
-                !ports[i] && optics
-                    .surface_bands
-                    .as_ref()
-                    .is_none_or(|bands| bands.iter().any(|band| band[source_index[i]].value > 0.0))
+                !ports[i]
+                    && optics.surface_bands.as_ref().is_none_or(|bands| {
+                        bands.iter().any(|band| band[source_index[i]].value > 0.0)
+                    })
             } else {
                 optics.participating(i - n)
                     && self.paths().iter().any(|p| {
@@ -797,15 +852,18 @@ impl ParticipatingEnclosure {
             let mut records = Vec::with_capacity(temperatures.len());
             for (layer, &temperature) in temperatures.iter().enumerate() {
                 checkpoint(&mut cancelled)?;
-                let active = optics.slab_bands().is_some_and(|bands| bands.iter().any(|pairs| {
-                    pairs[stack].optics.layers()[layer].optical_depth() > 0.0
-                }));
+                let active = optics.slab_bands().is_some_and(|bands| {
+                    bands
+                        .iter()
+                        .any(|pairs| pairs[stack].optics.layers()[layer].optical_depth() > 0.0)
+                });
                 layer_values[offset] = temperature.value();
                 offset += 1;
                 let record = coverage_at(wavelengths, temperature, active)?;
                 if active {
                     reference = reference.min(temperature.value());
-                    maximum_omitted = maximum_omitted.max(record.shortwave_fraction + record.longwave_fraction);
+                    maximum_omitted =
+                        maximum_omitted.max(record.shortwave_fraction + record.longwave_fraction);
                 }
                 records.push(record);
             }
@@ -834,7 +892,9 @@ impl ParticipatingEnclosure {
             let mut values = [0.0; MAX_RADIATION_SURFACES];
             if let Some(bands) = &optics.surface_bands {
                 for i in 0..n {
-                    if !ports[i] { values[i] = bands[band][source_index[i]].value; }
+                    if !ports[i] {
+                        values[i] = bands[band][source_index[i]].value;
+                    }
                 }
             } else {
                 for (value, source) in values.iter_mut().zip(emissivities) {
@@ -844,19 +904,27 @@ impl ParticipatingEnclosure {
             let sheets = optics
                 .sheet_bands()
                 .map_or(&[] as &[SheetPair], |bands| bands[band].as_slice());
-            let slabs = optics.slab_bands().map_or(&[] as &[SlabPair], |bands| bands[band].as_slice());
+            let slabs = optics
+                .slab_bands()
+                .map_or(&[] as &[SlabPair], |bands| bands[band].as_slice());
             let begin = source.wavelengths[0].value().ln();
             let end = source.wavelengths[1].value().ln();
             if !optics.requires_wavelength_sampling() {
                 if slabs.is_empty() {
                     self.prepare_sheet_optics(
-                        &values[..n], sheets, optics.coefficients(band, source.wavelengths[0])?,
-                        &mut work.radiation, &mut cancelled,
+                        &values[..n],
+                        sheets,
+                        optics.coefficients(band, source.wavelengths[0])?,
+                        &mut work.radiation,
+                        &mut cancelled,
                     )?;
                 } else {
                     self.prepare_slab_optics(
-                        &values[..n], slabs, optics.coefficients(band, source.wavelengths[0])?,
-                        &mut work.radiation, &mut cancelled,
+                        &values[..n],
+                        slabs,
+                        optics.coefficients(band, source.wavelengths[0])?,
+                        &mut work.radiation,
+                        &mut cancelled,
                     )?;
                 }
                 factorizations += 1;
@@ -898,20 +966,32 @@ impl ParticipatingEnclosure {
                         work.radiation.layer_emission[offset] = if layer.optical_depth() == 0.0 {
                             0.0
                         } else {
-                            blackbody.difference(layer_values[offset], reference).map_err(|_| {
-                                RadiationError::Invalid("shared slab blackbody band evaluation refused")
-                            })?
+                            blackbody
+                                .difference(layer_values[offset], reference)
+                                .map_err(|_| {
+                                    RadiationError::Invalid(
+                                        "shared slab blackbody band evaluation refused",
+                                    )
+                                })?
                         };
                         offset += 1;
                     }
                 }
                 let (residual, _) = if slabs.is_empty() {
                     self.solve_sheet_emission(
-                        &values[..n], sheets, controls.algebraic, &mut work.radiation, &mut cancelled,
+                        &values[..n],
+                        sheets,
+                        controls.algebraic,
+                        &mut work.radiation,
+                        &mut cancelled,
                     )?
                 } else {
                     self.solve_slab_emission(
-                        &values[..n], slabs, controls.algebraic, &mut work.radiation, &mut cancelled,
+                        &values[..n],
+                        slabs,
+                        controls.algebraic,
+                        &mut work.radiation,
+                        &mut cancelled,
                     )?
                 };
                 for i in 0..m {
@@ -1039,8 +1119,13 @@ impl ParticipatingEnclosure {
                 left = right;
             }
         }
-        let balance = finite(work.totals[..m].iter()
-            .chain(&work.totals[layer_begin..channels]).copied().sum())?;
+        let balance = finite(
+            work.totals[..m]
+                .iter()
+                .chain(&work.totals[layer_begin..channels])
+                .copied()
+                .sum(),
+        )?;
         let surface_residual = work.totals[m + n];
         if balance.abs() > controls.algebraic.energy_residual_w
             || surface_residual > controls.algebraic.surface_residual_w_m2
@@ -1052,12 +1137,15 @@ impl ParticipatingEnclosure {
         }
         checkpoint(&mut cancelled)?;
         let mut offset = layer_begin;
-        let layer_heat_error_estimate_w = original_slabs.iter().map(|slab| {
-            let end = offset + slab.optics.layer_count();
-            let values = work.errors[offset..end].to_vec();
-            offset = end;
-            values
-        }).collect();
+        let layer_heat_error_estimate_w = original_slabs
+            .iter()
+            .map(|slab| {
+                let end = offset + slab.optics.layer_count();
+                let values = work.errors[offset..end].to_vec();
+                offset = end;
+                values
+            })
+            .collect();
         Ok(SpectralRadiationReport {
             surface_heat_power: work.totals[..n].iter().copied().map(Power::new).collect(),
             gas_heat_power: [Power::new(work.totals[n]), Power::new(work.totals[n + 1])],
@@ -1069,7 +1157,10 @@ impl ParticipatingEnclosure {
             optics: optics.clone(),
             coverage,
             layer_temperatures: layer_temperatures.to_vec(),
-            layer_heat_power: slabs::layer_powers(original_slabs, &work.totals[layer_begin..channels]),
+            layer_heat_power: slabs::layer_powers(
+                original_slabs,
+                &work.totals[layer_begin..channels],
+            ),
             layer_heat_error_estimate_w,
             layer_coverage,
             surface_residual_integral_w_m2: surface_residual,
@@ -1116,13 +1207,19 @@ impl SpectralSample<'_, '_> {
                 if self.optics.requires_wavelength_sampling() {
                     if self.slabs.is_empty() {
                         self.enclosure.prepare_sheet_optics(
-                            self.emissivities, self.sheets,
-                            self.optics.coefficients(band, Length::new(wavelength))?, work, cancelled,
+                            self.emissivities,
+                            self.sheets,
+                            self.optics.coefficients(band, Length::new(wavelength))?,
+                            work,
+                            cancelled,
                         )?;
                     } else {
                         self.enclosure.prepare_slab_optics(
-                            self.emissivities, self.slabs,
-                            self.optics.coefficients(band, Length::new(wavelength))?, work, cancelled,
+                            self.emissivities,
+                            self.slabs,
+                            self.optics.coefficients(band, Length::new(wavelength))?,
+                            work,
+                            cancelled,
                         )?;
                     }
                     *factorizations += 1;
@@ -1143,18 +1240,30 @@ impl SpectralSample<'_, '_> {
                         work.layer_emission[offset] = if layer.optical_depth() == 0.0 {
                             0.0
                         } else {
-                            planck_log_difference(wavelength, self.layer_temperatures[offset], self.reference)?
+                            planck_log_difference(
+                                wavelength,
+                                self.layer_temperatures[offset],
+                                self.reference,
+                            )?
                         };
                         offset += 1;
                     }
                 }
                 let (residual, _) = if self.slabs.is_empty() {
                     self.enclosure.solve_sheet_emission(
-                        self.emissivities, self.sheets, self.controls, work, cancelled,
+                        self.emissivities,
+                        self.sheets,
+                        self.controls,
+                        work,
+                        cancelled,
                     )?
                 } else {
                     self.enclosure.solve_slab_emission(
-                        self.emissivities, self.slabs, self.controls, work, cancelled,
+                        self.emissivities,
+                        self.slabs,
+                        self.controls,
+                        work,
+                        cancelled,
                     )?
                 };
                 *evaluations += 1;

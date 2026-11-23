@@ -13,10 +13,7 @@
 use fs_exec::Cx;
 use fs_material::liquid::ResolvedLiquidState;
 use fs_material::porous::permeability::{ContinuumDarcyGeometry, DarcyGasBarrier};
-use fs_material::porous::wet::liquid::{
-    WetPoreLiquidState,
-    transient::LiquidSaturationColumn,
-};
+use fs_material::porous::wet::liquid::{WetPoreLiquidState, transient::LiquidSaturationColumn};
 use fs_qty::{Area, Length, MassFlowRate, Pressure, Temperature};
 
 use super::super::LiquidHeatRegion;
@@ -107,8 +104,10 @@ impl<'a> PorousLiquidResistance<'a> {
         let viscous = geometry / area;
         let original_inertia = source.inertial_geometric_resistance();
         let inertial = original_inertia / area / area;
-        if !viscous.is_finite() || viscous <= 0.0
-            || !inertial.is_finite() || inertial < 0.0
+        if !viscous.is_finite()
+            || viscous <= 0.0
+            || !inertial.is_finite()
+            || inertial < 0.0
             || (original_inertia > 0.0 && inertial == 0.0)
         {
             return Err(ResistanceError::Invalid(
@@ -323,7 +322,10 @@ impl LiquidHeatPath<'_, '_> {
                 }
                 loss.porous = Some(PorousLiquidReceipt {
                     barrier: porous.source.barrier().clone(),
-                    liquid_states: porous.source.liquid_states().map(<[WetPoreLiquidState]>::to_vec),
+                    liquid_states: porous
+                        .source
+                        .liquid_states()
+                        .map(<[WetPoreLiquidState]>::to_vec),
                     inlet_pressure_pa: upstream,
                     outlet_pressure_pa: downstream,
                 });

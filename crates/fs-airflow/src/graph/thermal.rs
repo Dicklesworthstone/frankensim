@@ -16,10 +16,10 @@
 //! the solid without reducing opposing residuals to one scalar or treating
 //! branch acceleration as independent. It does not change the physical model.
 
-pub mod transport;
 pub mod coupled_transport;
 pub mod medium;
 pub mod natural_circulation;
+pub mod transport;
 
 use std::collections::BTreeSet;
 
@@ -29,8 +29,8 @@ use fs_exec::Cx;
 
 use crate::AirflowError;
 use crate::conjugate::{
-    AirPath, ConjugateConfig, ConjugateIteration, ConjugateSolution, IqnIlsConfig,
-    Relaxation, SolidRegionState, solve_conjugate_from, solve_conjugate_iqn_from,
+    AirPath, ConjugateConfig, ConjugateIteration, ConjugateSolution, IqnIlsConfig, Relaxation,
+    SolidRegionState, solve_conjugate_from, solve_conjugate_iqn_from,
 };
 
 /// A common-solid fixed point, retaining each branch's independent air state.
@@ -139,7 +139,12 @@ where
     F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
     solve_branches_driver(
-        cx, paths, config, initial_references_k, Some(acceleration_config), solid,
+        cx,
+        paths,
+        config,
+        initial_references_k,
+        Some(acceleration_config),
+        solid,
     )
 }
 
@@ -157,9 +162,9 @@ where
     let offsets = admit(paths, config, initial_references_k)?;
     if paths.len() == 1 {
         let solution = match acceleration_config {
-            Some(iqn) => solve_conjugate_iqn_from(
-                cx, &paths[0], config, initial_references_k, iqn, solid,
-            )?,
+            Some(iqn) => {
+                solve_conjugate_iqn_from(cx, &paths[0], config, initial_references_k, iqn, solid)?
+            }
             None => solve_conjugate_from(cx, &paths[0], config, initial_references_k, solid)?,
         };
         return Ok(ConjugateBranchesSolution {
@@ -181,9 +186,10 @@ where
         .iter()
         .map(|_| match config.relaxation {
             Relaxation::Fixed { .. } => None,
-            Relaxation::Aitken { omega_init, omega_max } => {
-                Some(AitkenRelaxation::new(omega_init, omega_max))
-            }
+            Relaxation::Aitken {
+                omega_init,
+                omega_max,
+            } => Some(AitkenRelaxation::new(omega_init, omega_max)),
         })
         .collect();
     let mut histories: Vec<Vec<ConjugateIteration>> = vec![Vec::new(); paths.len()];
@@ -211,9 +217,9 @@ where
             let states = &response[range];
             // This probe executes no solid work. It reuses every production
             // wiring and per-path balance check instead of forking their rules.
-            let accepted = match solve_conjugate_from(
-                cx, path, &probe_config, current, |_, _| Ok(states.to_vec()),
-            ) {
+            let accepted = match solve_conjugate_from(cx, path, &probe_config, current, |_, _| {
+                Ok(states.to_vec())
+            }) {
                 Ok(solution) => Some(solution),
                 Err(AirflowError::ConjugateNotConverged { .. }) => None,
                 Err(AirflowError::Cancelled { .. }) => {
@@ -227,26 +233,45 @@ where
             let march = match accepted.as_ref() {
                 Some(solution) => solution.march.clone(),
                 None => path.march(
-                    &states.iter().map(|state| state.mean_wall_temperature_k).collect::<Vec<_>>(),
+                    &states
+                        .iter()
+                        .map(|state| state.mean_wall_temperature_k)
+                        .collect::<Vec<_>>(),
                 )?,
             };
             let next = march.reference_temperatures_k();
-            let total_area = checked_sum("branch wetted area", path.segments().iter().map(|s| s.area_m2()))?;
+            let total_area = checked_sum(
+                "branch wetted area",
+                path.segments().iter().map(|s| s.area_m2()),
+            )?;
             let mut max_change = 0.0_f64;
             let mut scalar = 0.0;
             for ((&old, &new), segment) in current.iter().zip(&next).zip(path.segments()) {
                 let delta = checked("branch reference residual", new - old)?;
                 max_change = max_change.max(delta.abs());
-                scalar = checked("branch weighted reference residual", scalar + delta * (segment.area_m2() / total_area))?;
+                scalar = checked(
+                    "branch weighted reference residual",
+                    scalar + delta * (segment.area_m2() / total_area),
+                )?;
             }
             last_change = last_change.max(max_change);
-            let omega = checked("branch relaxation omega", match config.relaxation {
-                Relaxation::Fixed { omega } => omega,
-                Relaxation::Aitken { omega_init, .. } => relaxers[index]
-                    .as_mut().map_or(omega_init, |relaxer| relaxer.next_omega(scalar)),
-            })?;
-            let solid_total = checked_sum("branch solid heat rate", states.iter().map(|s| s.heat_rate_w))?;
-            let imbalance = checked("branch interface heat rate", solid_total - march.total_heat_rate_w)?;
+            let omega = checked(
+                "branch relaxation omega",
+                match config.relaxation {
+                    Relaxation::Fixed { omega } => omega,
+                    Relaxation::Aitken { omega_init, .. } => relaxers[index]
+                        .as_mut()
+                        .map_or(omega_init, |relaxer| relaxer.next_omega(scalar)),
+                },
+            )?;
+            let solid_total = checked_sum(
+                "branch solid heat rate",
+                states.iter().map(|s| s.heat_rate_w),
+            )?;
+            let imbalance = checked(
+                "branch interface heat rate",
+                solid_total - march.total_heat_rate_w,
+            )?;
             worst[index] = worst[index].max(imbalance.abs());
             histories[index].push(ConjugateIteration {
                 iteration,
@@ -284,7 +309,9 @@ where
             // The configured, potentially DIFFERENT branch omegas below then
             // supply startup relaxation. Secants store the actual map samples,
             // not the fallback proposal, so both cases share the same history.
-            let step = accelerator.step(&reference, &updated, 0.0).map_err(iqn_error)?;
+            let step = accelerator
+                .step(&reference, &updated, 0.0)
+                .map_err(iqn_error)?;
             if step.used_columns > 0 {
                 reference = step.values;
                 for history in &mut histories {
@@ -299,8 +326,10 @@ where
         // can change its wall temperature through the shared solid next time.
         for (index, &omega) in omegas.iter().enumerate() {
             for slot in offsets[index]..offsets[index + 1] {
-                reference[slot] = checked("relaxed branch reference temperature",
-                    reference[slot] + omega * (updated[slot] - reference[slot]))?;
+                reference[slot] = checked(
+                    "relaxed branch reference temperature",
+                    reference[slot] + omega * (updated[slot] - reference[slot]),
+                )?;
             }
         }
     }
@@ -327,20 +356,33 @@ fn iqn_error(error: IqnIlsError) -> AirflowError {
     AirflowError::InvalidConjugateInput { field, value_bits }
 }
 
-fn admit(paths: &[AirPath], config: &ConjugateConfig, initial: &[f64]) -> Result<Vec<usize>, AirflowError> {
+fn admit(
+    paths: &[AirPath],
+    config: &ConjugateConfig,
+    initial: &[f64],
+) -> Result<Vec<usize>, AirflowError> {
     if paths.is_empty() {
         return Err(AirflowError::EmptyAirPath);
     }
     for (field, value) in [
-        ("conjugate temperature tolerance", config.temperature_tolerance_k),
+        (
+            "conjugate temperature tolerance",
+            config.temperature_tolerance_k,
+        ),
         ("conjugate balance tolerance", config.balance_tolerance_w),
     ] {
         if !(value.is_finite() && value > 0.0) {
-            return Err(AirflowError::InvalidConjugateInput { field, value_bits: value.to_bits() });
+            return Err(AirflowError::InvalidConjugateInput {
+                field,
+                value_bits: value.to_bits(),
+            });
         }
     }
     if config.max_iterations == 0 {
-        return Err(AirflowError::InvalidConjugateInput { field: "conjugate max iterations", value_bits: 0 });
+        return Err(AirflowError::InvalidConjugateInput {
+            field: "conjugate max iterations",
+            value_bits: 0,
+        });
     }
     if !(0.0..1.0).contains(&config.balance_relative_tolerance) {
         return Err(AirflowError::InvalidConjugateInput {
@@ -350,11 +392,15 @@ fn admit(paths: &[AirPath], config: &ConjugateConfig, initial: &[f64]) -> Result
     }
     let (omega, cap) = match config.relaxation {
         Relaxation::Fixed { omega } => (omega, 2.0),
-        Relaxation::Aitken { omega_init, omega_max } => (omega_init, omega_max),
+        Relaxation::Aitken {
+            omega_init,
+            omega_max,
+        } => (omega_init, omega_max),
     };
     if !(omega.is_finite() && cap.is_finite() && omega > 0.0 && omega <= cap) {
         return Err(AirflowError::InvalidConjugateInput {
-            field: "conjugate relaxation omega", value_bits: omega.to_bits(),
+            field: "conjugate relaxation omega",
+            value_bits: omega.to_bits(),
         });
     }
     let mut names = BTreeSet::new();
@@ -362,21 +408,34 @@ fn admit(paths: &[AirPath], config: &ConjugateConfig, initial: &[f64]) -> Result
     for path in paths {
         for segment in path.segments() {
             if !names.insert(segment.region()) {
-                return Err(AirflowError::DuplicateAirSegment { region: segment.region().to_string() });
+                return Err(AirflowError::DuplicateAirSegment {
+                    region: segment.region().to_string(),
+                });
             }
         }
-        let end = offsets.last().copied().unwrap_or(0).checked_add(path.segments().len())
-            .ok_or(AirflowError::InvalidConjugateInput { field: "branch segment count", value_bits: u64::MAX })?;
+        let end = offsets
+            .last()
+            .copied()
+            .unwrap_or(0)
+            .checked_add(path.segments().len())
+            .ok_or(AirflowError::InvalidConjugateInput {
+                field: "branch segment count",
+                value_bits: u64::MAX,
+            })?;
         offsets.push(end);
     }
     let expected = offsets.last().copied().unwrap_or(0);
     if expected != initial.len() {
-        return Err(AirflowError::SolidResponseArity { expected, found: initial.len() });
+        return Err(AirflowError::SolidResponseArity {
+            expected,
+            found: initial.len(),
+        });
     }
     for &value in initial {
         if !value.is_finite() {
             return Err(AirflowError::InvalidConjugateInput {
-                field: "resumed reference temperature", value_bits: value.to_bits(),
+                field: "resumed reference temperature",
+                value_bits: value.to_bits(),
             });
         }
     }
@@ -385,17 +444,29 @@ fn admit(paths: &[AirPath], config: &ConjugateConfig, initial: &[f64]) -> Result
 
 fn checkpoint(cx: &Cx<'_>, iteration: usize, references: &[f64]) -> Result<(), AirflowError> {
     cx.checkpoint().map_err(|_| AirflowError::Cancelled {
-        iteration, references_k: references.to_vec(),
+        iteration,
+        references_k: references.to_vec(),
     })
 }
 
 fn checked(stage: &'static str, value: f64) -> Result<f64, AirflowError> {
-    if value.is_finite() { Ok(value) }
-    else { Err(AirflowError::NonFiniteCoupling { stage, value_bits: value.to_bits() }) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(AirflowError::NonFiniteCoupling {
+            stage,
+            value_bits: value.to_bits(),
+        })
+    }
 }
 
-fn checked_sum(stage: &'static str, values: impl IntoIterator<Item = f64>) -> Result<f64, AirflowError> {
-    values.into_iter().try_fold(0.0, |sum, value| checked(stage, sum + value))
+fn checked_sum(
+    stage: &'static str,
+    values: impl IntoIterator<Item = f64>,
+) -> Result<f64, AirflowError> {
+    values
+        .into_iter()
+        .try_fold(0.0, |sum, value| checked(stage, sum + value))
 }
 
 #[cfg(test)]

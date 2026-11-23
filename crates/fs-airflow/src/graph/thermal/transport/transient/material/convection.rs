@@ -9,13 +9,13 @@
 //! binds explicit upward orientation to actual gravity and signed native cell
 //! velocity. No generic blend, speed floor or empirical entrance length is used.
 
+/// Source-integrated solid paths and actual native wall/fluid surface films.
+pub mod conjugate;
+/// Section-integrated entrance heat on original finite walls and reservoirs.
+pub mod developing;
 mod laws;
 /// Original flow and material laws on prescribed wall reservoirs.
 pub mod reservoir;
-/// Section-integrated entrance heat on original finite walls and reservoirs.
-pub mod developing;
-/// Source-integrated solid paths and actual native wall/fluid surface films.
-pub mod conjugate;
 
 use super::*;
 use crate::graph::thermal::medium::convection::{
@@ -103,8 +103,14 @@ pub enum GraphConvectionLaw {
 
 impl GraphConvectionLaw {
     fn needs_surface_viscosity(self) -> bool {
-        matches!(self, Self::ForcedSphere { .. }
-            | Self::Forced { correlation: CorrelationId::SiederTateTurbulent, .. })
+        matches!(
+            self,
+            Self::ForcedSphere { .. }
+                | Self::Forced {
+                    correlation: CorrelationId::SiederTateTurbulent,
+                    ..
+                }
+        )
     }
 }
 
@@ -305,7 +311,11 @@ fn evaluate_link_surface<M: ThermalFluidTransport>(
 fn link_law_error(link: u64, error: laws::FlowConvectionError) -> GraphConvectionError {
     match error {
         laws::FlowConvectionError::Source(error) => GraphConvectionError::Source(error),
-        laws::FlowConvectionError::Geometry(source) => GraphConvectionError::Geometry { link, source },
-        laws::FlowConvectionError::Envelope(source) => GraphConvectionError::Envelope { link, source },
+        laws::FlowConvectionError::Geometry(source) => {
+            GraphConvectionError::Geometry { link, source }
+        }
+        laws::FlowConvectionError::Envelope(source) => {
+            GraphConvectionError::Envelope { link, source }
+        }
     }
 }

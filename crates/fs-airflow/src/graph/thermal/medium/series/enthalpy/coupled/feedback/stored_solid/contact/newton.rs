@@ -286,28 +286,39 @@ impl<'n, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'n, 'a, 'car
                         )?
                     }
                     StoredContactRadiation::MaterialClosedEnclosure {
-                        enclosure, patches, tolerance,
+                        enclosure,
+                        patches,
+                        tolerance,
                     } => {
                         let fixed = PointwiseEnclosureRadiation::new(
-                            cx, mapped.mesh, mapped.boundary, enclosure, tolerance,
+                            cx,
+                            mapped.mesh,
+                            mapped.boundary,
+                            enclosure,
+                            tolerance,
                         )?;
-                        let pointwise = MaterialPointwiseEnclosureRadiation::new(
-                            cx, &fixed, patches,
-                        )?;
+                        let pointwise =
+                            MaterialPointwiseEnclosureRadiation::new(cx, &fixed, patches)?;
                         contacts.advance_enthalpy_newton_with_material_enclosure_radiation(
                             cx, storage, mapped, old, dt, config, &pointwise,
                         )?
                     }
                     StoredContactRadiation::MaterialOpenEnclosure {
-                        enclosure, patches, ambient_temperature_k, tolerance,
+                        enclosure,
+                        patches,
+                        ambient_temperature_k,
+                        tolerance,
                     } => {
                         let fixed = PointwiseEnclosureRadiation::new_open(
-                            cx, mapped.mesh, mapped.boundary, enclosure,
-                            ambient_temperature_k, tolerance,
+                            cx,
+                            mapped.mesh,
+                            mapped.boundary,
+                            enclosure,
+                            ambient_temperature_k,
+                            tolerance,
                         )?;
-                        let pointwise = MaterialPointwiseEnclosureRadiation::new(
-                            cx, &fixed, patches,
-                        )?;
+                        let pointwise =
+                            MaterialPointwiseEnclosureRadiation::new(cx, &fixed, patches)?;
                         contacts.advance_enthalpy_newton_with_material_enclosure_radiation(
                             cx, storage, mapped, old, dt, config, &pointwise,
                         )?

@@ -375,7 +375,12 @@ fn evaluate(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<DiffusionState, SphericalDropletFilmError> {
     evaluate_at_temperature(
-        source, vapor, gas, previous, gas.state().state().temperature, cancelled,
+        source,
+        vapor,
+        gas,
+        previous,
+        gas.state().state().temperature,
+        cancelled,
     )
 }
 
@@ -405,7 +410,8 @@ fn evaluate_at_temperature(
     if !temperature_k.is_finite() || temperature_k <= 0.0 {
         return Err(GasFilmError::Invalid(
             "spherical molecular source needs a positive finite transport temperature",
-        ).into());
+        )
+        .into());
     }
     let point = query(source, temperature_k, bulk.pressure)?;
     poll(cancelled)?;

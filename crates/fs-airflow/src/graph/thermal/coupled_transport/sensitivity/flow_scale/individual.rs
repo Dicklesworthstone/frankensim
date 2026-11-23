@@ -5,7 +5,9 @@ use crate::graph::GraphSolution;
 impl CoupledLinearization<'_, '_> {
     /// Immutable hydraulic state used by this bound solid/air fixed point.
     #[must_use]
-    pub fn hydraulics(&self) -> &GraphSolution { self.air.hydraulics() }
+    pub fn hydraulics(&self) -> &GraphSolution {
+        self.air.hydraulics()
+    }
 
     /// Return the original thermal gradient and total signed-flow derivatives.
     ///
@@ -20,7 +22,10 @@ impl CoupledLinearization<'_, '_> {
     /// of the number of branches. The individual-flow producer refuses stagnant
     /// branches, reservoir sign switches and imposed return feedback.
     pub fn pullback_branch_flows(
-        &self, cx: &Cx<'_>, objective: &CoupledObjective, config: InterfaceSolveConfig,
+        &self,
+        cx: &Cx<'_>,
+        objective: &CoupledObjective,
+        config: InterfaceSolveConfig,
     ) -> Result<(CoupledGradient, Vec<f64>)> {
         let thermal = self.pullback(cx, objective, config)?;
         self.with_branch_flows(cx, objective, thermal)
@@ -29,7 +34,10 @@ impl CoupledLinearization<'_, '_> {
     /// The same total flow gradient with checked IQN-ILS interface acceleration.
     /// No primal iteration history or per-control solid solves are differentiated.
     pub fn pullback_branch_flows_iqn(
-        &self, cx: &Cx<'_>, objective: &CoupledObjective, config: InterfaceSolveConfig,
+        &self,
+        cx: &Cx<'_>,
+        objective: &CoupledObjective,
+        config: InterfaceSolveConfig,
         acceleration: IqnIlsConfig,
     ) -> Result<(CoupledGradient, Vec<f64>)> {
         let thermal = self.pullback_iqn(cx, objective, config, acceleration)?;
@@ -37,14 +45,23 @@ impl CoupledLinearization<'_, '_> {
     }
 
     fn with_branch_flows(
-        &self, cx: &Cx<'_>, objective: &CoupledObjective, thermal: CoupledGradient,
+        &self,
+        cx: &Cx<'_>,
+        objective: &CoupledObjective,
+        thermal: CoupledGradient,
     ) -> Result<(CoupledGradient, Vec<f64>)> {
         poll(cx)?;
         let mut weights = objective.air.clone();
         if weights.references.len() != thermal.interface_adjoint.len() {
-            return Err(CoupledSensitivityError::InvalidInput("flow pullback interface order mismatch"));
+            return Err(CoupledSensitivityError::InvalidInput(
+                "flow pullback interface order mismatch",
+            ));
         }
-        for (weight, multiplier) in weights.references.iter_mut().zip(&thermal.interface_adjoint) {
+        for (weight, multiplier) in weights
+            .references
+            .iter_mut()
+            .zip(&thermal.interface_adjoint)
+        {
             poll(cx)?;
             *weight = finite(*weight + multiplier)?;
         }

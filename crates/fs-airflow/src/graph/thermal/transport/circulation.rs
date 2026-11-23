@@ -6,8 +6,8 @@
 //! reachability then establishes uniqueness in each active component. These
 //! are frozen-flow sensible-heat equations, not buoyancy/temperature feedback.
 
-use super::*;
 use super::recirculation::solve_feedback;
+use super::*;
 
 /// Hard bound on simultaneous native circulation temperatures.
 pub const MAX_CIRCULATION_NODES: usize = 64;
@@ -19,16 +19,17 @@ pub(super) struct Circulation {
 }
 
 impl Circulation {
-    pub(super) fn new(network: &TransportNetwork<'_>, cx: &Cx<'_>)
-        -> Result<Self, TransportError> {
+    pub(super) fn new(network: &TransportNetwork<'_>, cx: &Cx<'_>) -> Result<Self, TransportError> {
         let n = network.order.len();
         let mut incoming_capacities = vec![0.0; n];
         for &node in &network.order {
             for &branch in &network.outgoing[node] {
                 poll(cx)?;
                 let down = network.downstream[branch];
-                incoming_capacities[down] = finite(incoming_capacities[down]
-                    + network.capacities[branch], "circulation incoming capacity")?;
+                incoming_capacities[down] = finite(
+                    incoming_capacities[down] + network.capacities[branch],
+                    "circulation incoming capacity",
+                )?;
             }
         }
         let mut matrix = vec![vec![0.0; n]; n];
@@ -38,8 +39,10 @@ impl Circulation {
             poll(cx)?;
             matrix[node][node] = 1.0;
             if incoming_capacities[node] == 0.0 && !network.outgoing[node].is_empty() {
-                return Err(TransportError::Node { node,
-                    reason: "closed circulation has outgoing flow without an incoming stream" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "closed circulation has outgoing flow without an incoming stream",
+                });
             }
             for &branch in &network.outgoing[node] {
                 poll(cx)?;
@@ -52,8 +55,10 @@ impl Circulation {
                         attenuation *= fs_math::det::exp(-row.ntu(network.capacities[branch]));
                     }
                 }
-                matrix[down][node] = finite(matrix[down][node] - weight * attenuation,
-                    "circulation mixing coefficient")?;
+                matrix[down][node] = finite(
+                    matrix[down][node] - weight * attenuation,
+                    "circulation mixing coefficient",
+                )?;
                 if attenuation < 1.0 && !anchored[down] {
                     anchored[down] = true;
                     ready.insert(down);
@@ -73,23 +78,36 @@ impl Circulation {
         }
         for node in 0..n {
             if incoming_capacities[node] > 0.0 && !anchored[node] {
-                return Err(TransportError::Node { node,
-                    reason: "closed circulation needs a numerically resolved wall-heat anchor in every active component" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "closed circulation needs a numerically resolved wall-heat anchor in every active component",
+                });
             }
         }
         // Reuse the existing bounded elimination and backward-residual gate.
         // This also refuses an anchor too weak to resolve the linear system.
         solve_feedback(cx, &matrix, &vec![0.0; n], false)?;
-        Ok(Self { matrix, incoming_capacities })
+        Ok(Self {
+            matrix,
+            incoming_capacities,
+        })
     }
 
-    pub(super) fn solve(&self, cx: &Cx<'_>, rhs: &[f64], transpose: bool)
-        -> Result<Vec<f64>, TransportError> {
+    pub(super) fn solve(
+        &self,
+        cx: &Cx<'_>,
+        rhs: &[f64],
+        transpose: bool,
+    ) -> Result<Vec<f64>, TransportError> {
         solve_feedback(cx, &self.matrix, rhs, transpose)
     }
 
-    pub(super) fn march(&self, network: &TransportNetwork<'_>, cx: &Cx<'_>, walls: &[f64])
-        -> Result<TransportMarch, TransportError> {
+    pub(super) fn march(
+        &self,
+        network: &TransportNetwork<'_>,
+        cx: &Cx<'_>,
+        walls: &[f64],
+    ) -> Result<TransportMarch, TransportError> {
         // Center at an actual wall. A uniform-wall equilibrium then has an
         // exactly zero RHS even when all heat anchors are weak. The declared
         // network reference still owns the separate energy-accounting chart.
@@ -105,13 +123,17 @@ impl Circulation {
                 let mut forcing = 0.0;
                 for (segment, &wall) in baseline.segments.iter().zip(local_walls) {
                     poll(cx)?;
-                    forcing = finite(forcing + ((wall - reference) - forcing)
-                        * segment.effectiveness, "circulation branch forcing")?;
+                    forcing = finite(
+                        forcing + ((wall - reference) - forcing) * segment.effectiveness,
+                        "circulation branch forcing",
+                    )?;
                 }
                 let down = network.downstream[branch];
                 let weight = network.capacities[branch] / self.incoming_capacities[down];
-                rhs[down] = finite(rhs[down] + weight * forcing,
-                    "circulation wall-temperature forcing")?;
+                rhs[down] = finite(
+                    rhs[down] + weight * forcing,
+                    "circulation wall-temperature forcing",
+                )?;
             }
         }
         let mut temperatures = self.solve(cx, &rhs, false)?;
@@ -121,8 +143,12 @@ impl Circulation {
         }
         // Re-march all physical branches and independently recompute every
         // mixer and the enclosing heat balance at the accepted node values.
-        network.march_once_with_nodes(cx, Some(walls), &network.inlet_temperatures,
-            Some(&temperatures))
+        network.march_once_with_nodes(
+            cx,
+            Some(walls),
+            &network.inlet_temperatures,
+            Some(&temperatures),
+        )
     }
 }
 

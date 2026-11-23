@@ -146,7 +146,9 @@ where
         checkpoint: &mut dyn FnMut() -> Result<(), DepositionError>,
     ) -> Result<(), SourceCellConvectionError<E>> {
         checkpoint()?;
-        if self.binding_indices.is_some() { return Ok(()); }
+        if self.binding_indices.is_some() {
+            return Ok(());
+        }
         if self.bindings.len() > self.maximum_cells {
             return Err(invalid("convective cells exceed their explicit work bound"));
         }
@@ -171,24 +173,39 @@ where
         checkpoint: &mut dyn FnMut() -> Result<(), DepositionError>,
     ) -> Result<(), SourceCellConvectionError<E>> {
         self.prepare_bindings(checkpoint)?;
-        if self.scheduled_cells.is_some() { return Ok(()); }
+        if self.scheduled_cells.is_some() {
+            return Ok(());
+        }
         let mut missing = BTreeSet::new();
-        for &id in self.binding_indices.as_ref().expect("prepared bindings").keys() {
+        for &id in self
+            .binding_indices
+            .as_ref()
+            .expect("prepared bindings")
+            .keys()
+        {
             checkpoint()?;
-            if !thermal.cells().contains_key(&id) { missing.insert(id); }
+            if !thermal.cells().contains_key(&id) {
+                missing.insert(id);
+            }
         }
         let mut scheduled = BTreeSet::new();
         if !missing.is_empty() {
             for timed in thermal.pending_events() {
                 checkpoint()?;
                 if let Event::Birth(cell) = &timed.event {
-                    if missing.remove(&cell.id) { scheduled.insert(cell.id); }
+                    if missing.remove(&cell.id) {
+                        scheduled.insert(cell.id);
+                    }
                 }
-                if missing.is_empty() { break; }
+                if missing.is_empty() {
+                    break;
+                }
             }
         }
         if !missing.is_empty() {
-            return Err(invalid("convective binding has no active cell or scheduled birth"));
+            return Err(invalid(
+                "convective binding has no active cell or scheduled birth",
+            ));
         }
         checkpoint()?;
         self.scheduled_cells = Some(scheduled);
@@ -204,8 +221,15 @@ where
         let scheduled = self.scheduled_cells.as_mut().expect("admitted schedule");
         // The common all-active case keeps the original borrowed evaluator path.
         if scheduled.is_empty() {
-            return with_checkpoint(checkpoint, |cancelled| evaluate_source_cell_convection(
-                thermal, self.bindings, self.maximum_cells, &mut self.resolve, cancelled));
+            return with_checkpoint(checkpoint, |cancelled| {
+                evaluate_source_cell_convection(
+                    thermal,
+                    self.bindings,
+                    self.maximum_cells,
+                    &mut self.resolve,
+                    cancelled,
+                )
+            });
         }
         let mut active = Vec::with_capacity(self.bindings.len().min(thermal.cells().len()));
         for binding in self.bindings {
@@ -217,8 +241,15 @@ where
                 return Err(invalid("previously active convective cell is missing"));
             }
         }
-        with_checkpoint(checkpoint, |cancelled| evaluate_source_cell_convection(
-            thermal, &active, self.maximum_cells, &mut self.resolve, cancelled))
+        with_checkpoint(checkpoint, |cancelled| {
+            evaluate_source_cell_convection(
+                thermal,
+                &active,
+                self.maximum_cells,
+                &mut self.resolve,
+                cancelled,
+            )
+        })
     }
 }
 
@@ -269,33 +300,50 @@ where
     ) -> Result<f64, Self::Error> {
         checkpoint()?;
         if self.source_epoch.map(|(time, _)| time) != Some(thermal.time_s()) {
-            return Err(invalid("convection timestep lacks its current source epoch"));
+            return Err(invalid(
+                "convection timestep lacks its current source epoch",
+            ));
         }
         Ok(thermal.limit_timestep_for_additional_conductances(
-            proposed_s, &self.source_conductances_w_k, checkpoint,
+            proposed_s,
+            &self.source_conductances_w_k,
+            checkpoint,
         )?)
     }
 
-    fn event(&mut self, event: &Event, thermal: &DepositionSimulation<'_>) -> Result<(), Self::Error> {
+    fn event(
+        &mut self,
+        event: &Event,
+        thermal: &DepositionSimulation<'_>,
+    ) -> Result<(), Self::Error> {
         // Admit only this birth, not an incomplete set of same-time births.
         // Even an advance ending exactly at birth must reject an unsupported
         // incoming film/wall state. Heat and CFL still wait for sources(), after
         // the native timeline has finished all same-time contact changes.
         if let Event::Birth(cell) = event {
             self.prepare_bindings(&mut || Ok(()))?;
-            if let Some(&index) = self.binding_indices.as_ref()
-                .expect("prepared bindings").get(&cell.id)
+            if let Some(&index) = self
+                .binding_indices
+                .as_ref()
+                .expect("prepared bindings")
+                .get(&cell.id)
             {
                 let binding = &self.bindings[index];
                 let wall = thermal.temperature_k(cell.id)?;
-                let material = resolve_cell_material(
-                    binding, wall, &mut self.resolve, &mut || false,
+                let material =
+                    resolve_cell_material(binding, wall, &mut self.resolve, &mut || false)?;
+                let law = binding.law.resolve(
+                    &material.thermal,
+                    material.surface.as_ref().map(|sample| &sample.thermal),
                 )?;
-                let law = binding.law.resolve(&material.thermal,
-                    material.surface.as_ref().map(|sample| &sample.thermal))?;
-                evaluate_convection_state(&material.thermal.transport(), wall,
-                    binding.reference_temperature, binding.characteristic_length, law)
-                    .map_err(ConvectionSourceError::Material)?;
+                evaluate_convection_state(
+                    &material.thermal.transport(),
+                    wall,
+                    binding.reference_temperature,
+                    binding.characteristic_length,
+                    law,
+                )
+                .map_err(ConvectionSourceError::Material)?;
                 if let Some(scheduled) = &mut self.scheduled_cells {
                     scheduled.remove(&cell.id);
                 }
@@ -342,20 +390,23 @@ where
 // cancellation seam. No source query or candidate state escapes an interruption.
 pub(super) fn with_checkpoint<T, E>(
     checkpoint: &mut dyn FnMut() -> Result<(), DepositionError>,
-    evaluate: impl FnOnce(&mut dyn FnMut() -> bool)
-        -> Result<T, SourceCellConvectionError<E>>,
+    evaluate: impl FnOnce(&mut dyn FnMut() -> bool) -> Result<T, SourceCellConvectionError<E>>,
 ) -> Result<T, SourceCellConvectionError<E>> {
     checkpoint()?;
     let mut interrupted = None;
     let result = evaluate(&mut || {
-        if interrupted.is_some() { return true; }
+        if interrupted.is_some() {
+            return true;
+        }
         if let Err(error) = checkpoint() {
             interrupted = Some(error);
             return true;
         }
         false
     });
-    if let Some(error) = interrupted { return Err(error.into()); }
+    if let Some(error) = interrupted {
+        return Err(error.into());
+    }
     checkpoint()?;
     result
 }

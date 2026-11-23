@@ -20,15 +20,13 @@
 //! droplet trajectory or sensible heat coefficient is inferred.
 
 use super::{
-    BinaryDiffusionSample, ClosedGasParcel, EvaporationError, EvaporationLaw,
-    GasDropletCandidate, GasEvaporationSolve, GasFilmError, GasFilmHeatSolve,
-    GasLiquidBinding, SourceSphericalDropletFilm, SphericalDropletFilmError,
-    SphericalDropletGeometry, SphericalDropletState, ThermochemicalGasModel,
-    evaluate_at_temperature, poll,
+    BinaryDiffusionSample, ClosedGasParcel, EvaporationError, EvaporationLaw, GasDropletCandidate,
+    GasEvaporationSolve, GasFilmError, GasFilmHeatSolve, GasLiquidBinding,
+    SourceSphericalDropletFilm, SphericalDropletFilmError, SphericalDropletGeometry,
+    SphericalDropletState, ThermochemicalGasModel, evaluate_at_temperature, poll,
 };
 use crate::graph::thermal::medium::mass_transfer::sphere::{
-    self, ForcedSphereFilm, ForcedSphereFilmError, ForcedSphereGeometry,
-    ForcedSphereMassTransfer,
+    self, ForcedSphereFilm, ForcedSphereFilmError, ForcedSphereGeometry, ForcedSphereMassTransfer,
 };
 use crate::graph::thermal::medium::mass_transfer::typed;
 use fs_material::evaporation::gas::droplet::{
@@ -193,7 +191,11 @@ impl<'film, 'm> SourceForcedSphericalDropletFilm<'film, 'm> {
                     point.with_quantity("pressure", typed(QuantityKind::Pressure), bulk.pressure)
                 })
                 .map_err(GasFilmError::Query)?;
-            Some(gas.model().evaluate(&point).map_err(GasFilmError::Material)?)
+            Some(
+                gas.model()
+                    .evaluate(&point)
+                    .map_err(GasFilmError::Material)?,
+            )
         };
         poll(&mut cancelled)?;
         let transport = film_state
@@ -410,14 +412,17 @@ impl<L: EvaporationLaw + ?Sized> EvaporationLaw for DiluteLaw<'_, L> {
     ) -> Result<SurfaceFlux, EvaporationError> {
         let bulk = film.vapor_partial_pressure_pa / film.total_pressure_pa;
         let surface = admitted_properties.saturation_pressure_pa / film.total_pressure_pa;
-        if !bulk.is_finite() || !surface.is_finite()
-            || bulk > self.maximum || surface > self.maximum
+        if !bulk.is_finite()
+            || !surface.is_finite()
+            || bulk > self.maximum
+            || surface > self.maximum
         {
             return Err(EvaporationError::Invalid(
                 "forced sphere phase evaluation leaves the authored dilute vapor domain",
             ));
         }
         film.temperature_k = self.film_temperature_k;
-        self.source.evaluate_film(admitted_properties, surface_temperature_k, film, kinetics)
+        self.source
+            .evaluate_film(admitted_properties, surface_temperature_k, film, kinetics)
     }
 }

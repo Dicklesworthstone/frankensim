@@ -52,7 +52,9 @@ impl<F: FluidTransport + ?Sized> MaterialRectangularDuctSection<'_, F> {
         &self.coefficient
     }
 
-    pub(crate) fn into_parts(self) -> (
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
         FluidTransportState,
         NusseltEvaluation,
         Evidence<HeatTransferCoefficient>,
@@ -66,7 +68,11 @@ impl<F: FluidTransport + ?Sized> MaterialRectangularDuctSection<'_, F> {
             self.coefficient,
             RectangularDuctSectionDetails {
                 hydraulic_diameter: self.hydraulic_diameter,
-                aspect_ratio, start: self.start, end: self.end, upstream, nusselt,
+                aspect_ratio,
+                start: self.start,
+                end: self.end,
+                upstream,
+                nusselt,
             },
         )
     }

@@ -16,10 +16,18 @@ struct Trial<'a> {
     inlet: &'a ResolvedLiquidState,
 }
 impl PumpState for Trial<'_> {
-    fn inlet_material(&self) -> &ResolvedLiquidState { self.inlet }
-    fn inlet_volume_flow_m3_s(&self) -> f64 { self.flow.evaluations()[0].volume_flow_m3_s }
-    fn driving_pressure_pa(&self) -> f64 { self.flow.driving_pressure_pa() }
-    fn flow_evaluations(&self) -> usize { 1 }
+    fn inlet_material(&self) -> &ResolvedLiquidState {
+        self.inlet
+    }
+    fn inlet_volume_flow_m3_s(&self) -> f64 {
+        self.flow.evaluations()[0].volume_flow_m3_s
+    }
+    fn driving_pressure_pa(&self) -> f64 {
+        self.flow.driving_pressure_pa()
+    }
+    fn flow_evaluations(&self) -> usize {
+        1
+    }
 }
 
 impl SeriesPressureFlow<ResolvedLiquidState> {
@@ -52,44 +60,91 @@ impl SeriesPressureFlow<ResolvedLiquidState> {
         gate: &CancelGate,
     ) -> core::result::Result<PumpOperatingPoint<'p, Self>, PumpOperatingError> {
         let checkpoint = || {
-            if cx.checkpoint().is_err() { gate.request(); }
+            if cx.checkpoint().is_err() {
+                gate.request();
+            }
             poll(gate).map_err(PumpOperatingError::Series)
         };
         checkpoint()?;
         if sections.is_empty() || sections.len() > series_budget.maximum_sections {
-            return Err(PumpOperatingError::Series(invalid("nonempty bounded pump series required")));
+            return Err(PumpOperatingError::Series(invalid(
+                "nonempty bounded pump series required",
+            )));
         }
         let mut snapshots = Vec::with_capacity(sections.len());
         for (index, section) in sections.iter().enumerate() {
             checkpoint()?;
-            snapshots.push(section.medium.transport_state().map_err(|source|
+            snapshots.push(section.medium.transport_state().map_err(|source| {
                 PumpOperatingError::Series(SeriesPressureError::Section {
-                    index, source: ResistanceError::Material(source),
-                }))?);
+                    index,
+                    source: ResistanceError::Material(source),
+                })
+            })?);
         }
         let matched = match_pump(cx, pump, controls, |drive| {
             checkpoint()?;
-            let borrowed = sections.iter().zip(&snapshots).map(|(section, snapshot)|
-                PressureSection { resistance: section.resistance, medium: snapshot }).collect();
+            let borrowed = sections
+                .iter()
+                .zip(&snapshots)
+                .map(|(section, snapshot)| PressureSection {
+                    resistance: section.resistance,
+                    medium: snapshot,
+                })
+                .collect();
             let flow = SeriesPressureFlow::solve(borrowed, drive.value(), series_budget, gate)
                 .map_err(PumpOperatingError::Series)?;
             checkpoint()?;
-            Ok(Trial { flow, inlet: &sections[0].medium })
+            Ok(Trial {
+                flow,
+                inlet: &sections[0].medium,
+            })
         })?;
-        let PumpOperatingPoint { curve, state, supply, network_pressure_pa,
-            pressure_residual_pa, network_evaluations, total_flow_evaluations,
-            total_solid_solves } = matched;
+        let PumpOperatingPoint {
+            curve,
+            state,
+            supply,
+            network_pressure_pa,
+            pressure_residual_pa,
+            network_evaluations,
+            total_flow_evaluations,
+            total_solid_solves,
+        } = matched;
         let Trial { flow, inlet: _ } = state;
-        let SeriesPressureFlow { sections: borrowed, evaluations, driving_pressure_pa,
-            mass_flow_kg_s, pressure_residual_pa: series_residual, dissipated_power_w,
-            dpressure_dmass_flow, gravity, hydrostatic, boussinesq } = flow;
+        let SeriesPressureFlow {
+            sections: borrowed,
+            evaluations,
+            driving_pressure_pa,
+            mass_flow_kg_s,
+            pressure_residual_pa: series_residual,
+            dissipated_power_w,
+            dpressure_dmass_flow,
+            gravity,
+            hydrostatic,
+            boussinesq,
+        } = flow;
         drop(borrowed);
         checkpoint()?;
-        let state = Self { sections, evaluations, driving_pressure_pa, mass_flow_kg_s,
-            pressure_residual_pa: series_residual, dissipated_power_w,
-            dpressure_dmass_flow, gravity, hydrostatic, boussinesq };
-        Ok(PumpOperatingPoint { curve, state, supply, network_pressure_pa,
-            pressure_residual_pa, network_evaluations, total_flow_evaluations,
-            total_solid_solves })
+        let state = Self {
+            sections,
+            evaluations,
+            driving_pressure_pa,
+            mass_flow_kg_s,
+            pressure_residual_pa: series_residual,
+            dissipated_power_w,
+            dpressure_dmass_flow,
+            gravity,
+            hydrostatic,
+            boussinesq,
+        };
+        Ok(PumpOperatingPoint {
+            curve,
+            state,
+            supply,
+            network_pressure_pa,
+            pressure_residual_pa,
+            network_evaluations,
+            total_flow_evaluations,
+            total_solid_solves,
+        })
     }
 }

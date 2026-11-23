@@ -6,9 +6,9 @@ use fs_conduction::adjoint::{
 };
 
 use super::{
-    AirPath, ConductionProblem, Cx, LinearAirMaximumSolve, LinearConfig,
-    LinearGoalAnalysisConfig, Result, RobinFeedbackAnalysisConfig, ThermalInterfaces,
-    bad, poll, prepare_linear_maximum, solve,
+    AirPath, ConductionProblem, Cx, LinearAirMaximumSolve, LinearConfig, LinearGoalAnalysisConfig,
+    Result, RobinFeedbackAnalysisConfig, ThermalInterfaces, bad, poll, prepare_linear_maximum,
+    solve,
 };
 
 /// Explicit additional work to prove a solid inverse before coupled correction.
@@ -109,13 +109,37 @@ pub fn solve_linear_maximum_with_spectral(
     control: LinearGoalSolveConfig,
     spectral: SpectralMaximumControl,
 ) -> Result<SpectralAirMaximumSolve> {
-    let PreparedMaximum { analyzer, initial_analysis, preparation } = prepare(
-        cx, problem, interfaces, paths, linear, initial_temperature, region_vertices,
-        solid_config, feedback_config, control, spectral,
+    let PreparedMaximum {
+        analyzer,
+        initial_analysis,
+        preparation,
+    } = prepare(
+        cx,
+        problem,
+        interfaces,
+        paths,
+        linear,
+        initial_temperature,
+        region_vertices,
+        solid_config,
+        feedback_config,
+        control,
+        spectral,
     )?;
-    let solution = solve::finish(cx, &analyzer, paths, initial_temperature, region_vertices, control)?;
+    let solution = solve::finish(
+        cx,
+        &analyzer,
+        paths,
+        initial_temperature,
+        region_vertices,
+        control,
+    )?;
     poll(cx)?;
-    Ok(SpectralAirMaximumSolve { solution, initial_analysis, preparation })
+    Ok(SpectralAirMaximumSolve {
+        solution,
+        initial_analysis,
+        preparation,
+    })
 }
 
 // Shared by numerical-only correction and physical in-loop admission. No
@@ -128,29 +152,53 @@ pub(super) struct PreparedMaximum<'m> {
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn prepare<'m>(
-    cx: &Cx<'_>, problem: ConductionProblem<'m>, interfaces: Option<&ThermalInterfaces>,
-    paths: &[AirPath], linear: LinearConfig, initial_temperature: &[f64],
-    region_vertices: &[usize], solid_config: LinearGoalAnalysisConfig,
-    feedback_config: RobinFeedbackAnalysisConfig, control: LinearGoalSolveConfig,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'m>,
+    interfaces: Option<&ThermalInterfaces>,
+    paths: &[AirPath],
+    linear: LinearConfig,
+    initial_temperature: &[f64],
+    region_vertices: &[usize],
+    solid_config: LinearGoalAnalysisConfig,
+    feedback_config: RobinFeedbackAnalysisConfig,
+    control: LinearGoalSolveConfig,
     spectral: SpectralMaximumControl,
 ) -> Result<PreparedMaximum<'m>> {
     solve::admit_control(cx, control)?;
-    if !spectral.initial_shift.is_finite() || spectral.initial_shift <= 0.0
+    if !spectral.initial_shift.is_finite()
+        || spectral.initial_shift <= 0.0
         || spectral.limits.max_shift_attempts == 0
     {
-        return Err(bad("spectral maximum control needs a positive finite shift and nonzero shift attempts"));
+        return Err(bad(
+            "spectral maximum control needs a positive finite shift and nonzero shift attempts",
+        ));
     }
     let mut analyzer = prepare_linear_maximum(
-        cx, problem, interfaces, paths, linear, initial_temperature,
-        solid_config, feedback_config,
+        cx,
+        problem,
+        interfaces,
+        paths,
+        linear,
+        initial_temperature,
+        solid_config,
+        feedback_config,
     )?;
     let initial_analysis = analyzer.analyze_maximum(cx, initial_temperature, region_vertices)?;
     if initial_analysis.free_vertices() > 0
-        && initial_analysis.coupled().solid_inverse_infinity_upper().is_none()
+        && initial_analysis
+            .coupled()
+            .solid_inverse_infinity_upper()
+            .is_none()
     {
         analyzer = analyzer.with_spectral_inverse(cx, spectral.initial_shift, spectral.limits)?;
     }
-    let preparation = analyzer.spectral_preparation().map(SpectralPreparationSummary::from_preparation);
+    let preparation = analyzer
+        .spectral_preparation()
+        .map(SpectralPreparationSummary::from_preparation);
     poll(cx)?;
-    Ok(PreparedMaximum { analyzer, initial_analysis, preparation })
+    Ok(PreparedMaximum {
+        analyzer,
+        initial_analysis,
+        preparation,
+    })
 }

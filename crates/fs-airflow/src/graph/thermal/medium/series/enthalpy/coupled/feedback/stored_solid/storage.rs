@@ -4,13 +4,12 @@
 //! always belongs to its original vertex; the heterogeneous owner's private
 //! uniform implementation is never exposed as a single-material model.
 
-use fs_conduction::{
-    AmbientRadiationConfig, AmbientRadiationPatch, ConductionProblem, ThermalInterfaces,
-};
 use fs_conduction::transient::enthalpy::{
     EnthalpyBackwardEuler, EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution,
-    heterogeneous::HeterogeneousEnthalpyBackwardEuler,
-    radiation::EnthalpyRadiationStepSolution,
+    heterogeneous::HeterogeneousEnthalpyBackwardEuler, radiation::EnthalpyRadiationStepSolution,
+};
+use fs_conduction::{
+    AmbientRadiationConfig, AmbientRadiationPatch, ConductionProblem, ThermalInterfaces,
 };
 use fs_exec::Cx;
 use fs_material::phase::EquilibriumEnthalpyPhaseCurve;
@@ -37,17 +36,26 @@ pub trait SolidEnthalpyStorage: sealed::Sealed + core::fmt::Debug {
     /// Delegate one physical interval to the existing enthalpy FEM owner.
     #[allow(clippy::too_many_arguments)]
     fn advance(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
         config: EnthalpyStepConfig,
     ) -> Result<EnthalpyStepSolution, EnthalpyError>;
 
     /// Delegate radiation to that SAME owner and immutable old enthalpy field.
     #[allow(clippy::too_many_arguments)]
     fn advance_with_ambient_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
-        config: EnthalpyStepConfig, patches: &[AmbientRadiationPatch],
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
+        patches: &[AmbientRadiationPatch],
         radiation: AmbientRadiationConfig,
     ) -> Result<EnthalpyRadiationStepSolution, EnthalpyError>;
 }
@@ -62,17 +70,26 @@ impl SolidEnthalpyStorage for EnthalpyBackwardEuler<'_, '_> {
     }
 
     fn advance(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
         config: EnthalpyStepConfig,
     ) -> Result<EnthalpyStepSolution, EnthalpyError> {
         EnthalpyBackwardEuler::advance(self, cx, problem, interfaces, old_h, dt_s, config)
     }
 
     fn advance_with_ambient_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
-        config: EnthalpyStepConfig, patches: &[AmbientRadiationPatch],
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
+        patches: &[AmbientRadiationPatch],
         radiation: AmbientRadiationConfig,
     ) -> Result<EnthalpyRadiationStepSolution, EnthalpyError> {
         EnthalpyBackwardEuler::advance_with_ambient_radiation(
@@ -91,8 +108,12 @@ impl SolidEnthalpyStorage for HeterogeneousEnthalpyBackwardEuler<'_, '_> {
     }
 
     fn advance(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
         config: EnthalpyStepConfig,
     ) -> Result<EnthalpyStepSolution, EnthalpyError> {
         HeterogeneousEnthalpyBackwardEuler::advance(
@@ -101,9 +122,14 @@ impl SolidEnthalpyStorage for HeterogeneousEnthalpyBackwardEuler<'_, '_> {
     }
 
     fn advance_with_ambient_radiation(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, old_h: &[f64], dt_s: f64,
-        config: EnthalpyStepConfig, patches: &[AmbientRadiationPatch],
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        old_h: &[f64],
+        dt_s: f64,
+        config: EnthalpyStepConfig,
+        patches: &[AmbientRadiationPatch],
         radiation: AmbientRadiationConfig,
     ) -> Result<EnthalpyRadiationStepSolution, EnthalpyError> {
         HeterogeneousEnthalpyBackwardEuler::advance_with_ambient_radiation(

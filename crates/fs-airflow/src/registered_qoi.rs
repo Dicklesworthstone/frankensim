@@ -133,17 +133,13 @@ impl QoiSemanticId {
             "thermal.surface_std_dev"
             | "surface_std_dev"
             | "surface_temperature_std_dev"
-            | "surface-temperature-std-dev" => {
-                Some(Self::SurfaceTemperatureStdDev)
-            }
+            | "surface-temperature-std-dev" => Some(Self::SurfaceTemperatureStdDev),
 
             "airflow.pressure_drop"
             | "pressure_drop"
             | "pressure-drop"
             | "delta_p"
-            | "system_resistance" => {
-                Some(Self::PressureDrop)
-            }
+            | "system_resistance" => Some(Self::PressureDrop),
 
             "airflow.fan_power" | "fan_power" | "fan-power" | "fan_input_power" | "p_fan" => {
                 Some(Self::FanPower)

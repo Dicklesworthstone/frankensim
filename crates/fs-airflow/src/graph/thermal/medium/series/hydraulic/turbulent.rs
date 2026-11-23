@@ -1,7 +1,7 @@
 //! Explicit developed rough-pipe resistance on the original fluid snapshot.
 
-use fs_math::det;
 use super::{Area, Length, MaterialFlowResistance, PipeFriction, ResistanceError, positive};
+use fs_math::det;
 
 impl MaterialFlowResistance {
     /// Fully developed Newtonian circular pipe, using Darcy-Weisbach loss and
@@ -32,25 +32,39 @@ impl MaterialFlowResistance {
         reynolds_range: (f64, f64),
     ) -> Result<Self, ResistanceError> {
         let (length, diameter, roughness) = (length.value(), diameter.value(), roughness.value());
-        if !positive(length) || !positive(diameter) || !roughness.is_finite()
-            || roughness < 0.0 || roughness > 0.05 * diameter
-            || !reynolds_range.0.is_finite() || !reynolds_range.1.is_finite()
-            || reynolds_range.0 < 4000.0 || reynolds_range.0 >= reynolds_range.1
+        if !positive(length)
+            || !positive(diameter)
+            || !roughness.is_finite()
+            || roughness < 0.0
+            || roughness > 0.05 * diameter
+            || !reynolds_range.0.is_finite()
+            || !reynolds_range.1.is_finite()
+            || reynolds_range.0 < 4000.0
+            || reynolds_range.0 >= reynolds_range.1
             || reynolds_range.1 > 1e8
         {
-            return Err(ResistanceError::Invalid("developed turbulent circular pipe geometry or Reynolds support"));
+            return Err(ResistanceError::Invalid(
+                "developed turbulent circular pipe geometry or Reynolds support",
+            ));
         }
         let area = core::f64::consts::FRAC_PI_4 * diameter * diameter;
         let geometry = (length / diameter) / area / (2.0 * area);
         let relative_roughness = roughness / diameter;
         if !positive(geometry) || (roughness > 0.0 && relative_roughness == 0.0) {
-            return Err(ResistanceError::Invalid("turbulent pipe geometry is unrepresentable"));
+            return Err(ResistanceError::Invalid(
+                "turbulent pipe geometry is unrepresentable",
+            ));
         }
-        let mut law = Self::try_new(0.0, geometry, Area::new(area), Length::new(diameter), reynolds_range)?;
+        let mut law = Self::try_new(
+            0.0,
+            geometry,
+            Area::new(area),
+            Length::new(diameter),
+            reynolds_range,
+        )?;
         law.pipe_friction = Some(PipeFriction::Colebrook(relative_roughness));
         Ok(law)
     }
-
 
     /// Numerical pressure-to-flow inverse of the original pipe law. Graph
     /// brackets may use it only inside their precomputed Reynolds endpoints;
@@ -58,32 +72,49 @@ impl MaterialFlowResistance {
     /// algebraic inverse; Churchill uses bounded Newton/bisection with the same
     /// exact derivative as the forward law and the admitted volume-flow bounds.
     pub(crate) fn turbulent_trial_volume_flow(
-        &self, transport: fs_material::fluid_transport::FluidTransportState,
-        rho: f64, pressure_magnitude: f64,
+        &self,
+        transport: fs_material::fluid_transport::FluidTransportState,
+        rho: f64,
+        pressure_magnitude: f64,
         volume_bounds: (f64, f64),
     ) -> Result<f64, ResistanceError> {
         let roughness = match self.pipe_friction {
             Some(PipeFriction::Colebrook(roughness)) => roughness,
             Some(PipeFriction::Churchill(_)) => {
-                return super::churchill::invert(self, transport, rho, pressure_magnitude, volume_bounds);
+                return super::churchill::invert(
+                    self,
+                    transport,
+                    rho,
+                    pressure_magnitude,
+                    volume_bounds,
+                );
             }
-            None => return Err(ResistanceError::Invalid("pipe friction required for nonlinear inverse")),
+            None => {
+                return Err(ResistanceError::Invalid(
+                    "pipe friction required for nonlinear inverse",
+                ));
+            }
         };
         if !positive(rho) || !positive(pressure_magnitude) {
-            return Err(ResistanceError::Invalid("positive density and pressure required for pipe inverse"));
+            return Err(ResistanceError::Invalid(
+                "positive density and pressure required for pipe inverse",
+            ));
         }
         // dp = (b rho) f Q^2 and Re = rho Q D / (mu A).
         // With t = Q sqrt(f), Colebrook gives Q directly:
         // Q = -2 t log10(eps/(3.7 D) + 2.51 mu A/(rho D t)).
         // Separate roots avoid forming a dimensional b*rho product.
-        let t = (det::sqrt(pressure_magnitude) / det::sqrt(self.inertial_geometry))
-            / det::sqrt(rho);
+        let t =
+            (det::sqrt(pressure_magnitude) / det::sqrt(self.inertial_geometry)) / det::sqrt(rho);
         let argument = roughness / 3.7
             + ((2.51 * transport.dynamic_viscosity_pa_s() / rho)
-                * (self.flow_area.value() / self.reynolds_length.value())) / t;
+                * (self.flow_area.value() / self.reynolds_length.value()))
+                / t;
         let q = (-2.0 * core::f64::consts::LOG10_E * det::ln(argument)) * t;
         if !positive(t) || !positive(argument) || !positive(q) {
-            return Err(ResistanceError::Invalid("Colebrook pressure inverse is unrepresentable"));
+            return Err(ResistanceError::Invalid(
+                "Colebrook pressure inverse is unrepresentable",
+            ));
         }
         Ok(q)
     }
@@ -93,7 +124,9 @@ impl MaterialFlowResistance {
     #[must_use]
     pub const fn relative_sand_roughness(&self) -> Option<f64> {
         match self.pipe_friction {
-            Some(PipeFriction::Colebrook(roughness) | PipeFriction::Churchill(roughness)) => Some(roughness),
+            Some(PipeFriction::Colebrook(roughness) | PipeFriction::Churchill(roughness)) => {
+                Some(roughness)
+            }
             None => None,
         }
     }
@@ -119,12 +152,21 @@ pub(super) fn colebrook(reynolds: f64, roughness: f64) -> Result<(f64, f64), Res
         if residual.abs() <= 8.0 * f64::EPSILON * x {
             return Ok((1.0 / (x * x), -2.0 * c / (1.0 + c)));
         }
-        if residual < 0.0 { lower = x; } else { upper = x; }
+        if residual < 0.0 {
+            lower = x;
+        } else {
+            upper = x;
+        }
         let candidate = x - residual / (1.0 + c);
-        x = if candidate > lower && candidate < upper { candidate }
-            else { lower + 0.5 * (upper - lower) };
+        x = if candidate > lower && candidate < upper {
+            candidate
+        } else {
+            lower + 0.5 * (upper - lower)
+        };
     }
-    Err(ResistanceError::Invalid("Colebrook friction did not close within its bounded iteration budget"))
+    Err(ResistanceError::Invalid(
+        "Colebrook friction did not close within its bounded iteration budget",
+    ))
 }
 
 #[cfg(test)]
@@ -134,8 +176,13 @@ mod tests {
     use fs_qty::MassFlowRate;
 
     fn law(roughness: f64) -> MaterialFlowResistance {
-        MaterialFlowResistance::circular_turbulent(Length::new(2.0), Length::new(0.01),
-            Length::new(roughness * 0.01), (4000.0, 1e8)).unwrap()
+        MaterialFlowResistance::circular_turbulent(
+            Length::new(2.0),
+            Length::new(0.01),
+            Length::new(roughness * 0.01),
+            (4000.0, 1e8),
+        )
+        .unwrap()
     }
     fn fluid(rho: f64, mu: f64) -> FluidTransportState {
         FluidTransportState::try_new(rho, 4000.0, 0.6, mu).unwrap()
@@ -150,14 +197,19 @@ mod tests {
                 let mass = re * 0.001 * pipe.flow_area().value() / 0.01;
                 let actual = pipe.evaluate(&medium, MassFlowRate::new(mass)).unwrap();
                 let velocity = mass / (1000.0 * pipe.flow_area().value());
-                let friction = actual.pressure_drop_pa / ((2.0 / 0.01) * 1000.0 * velocity * velocity / 2.0);
+                let friction =
+                    actual.pressure_drop_pa / ((2.0 / 0.01) * 1000.0 * velocity * velocity / 2.0);
                 // Independent original f-variable equation, using platform log.
                 let inverse = 1.0 / friction.sqrt();
                 let residual = inverse + 2.0 * (roughness / 3.7 + 2.51 * inverse / re).log10();
                 assert!(residual.abs() < 2e-12, "{roughness} {re}: {residual}");
                 let step = mass * 1e-5;
-                let plus = pipe.evaluate(&medium, MassFlowRate::new(mass + step)).unwrap();
-                let minus = pipe.evaluate(&medium, MassFlowRate::new(mass - step)).unwrap();
+                let plus = pipe
+                    .evaluate(&medium, MassFlowRate::new(mass + step))
+                    .unwrap();
+                let minus = pipe
+                    .evaluate(&medium, MassFlowRate::new(mass - step))
+                    .unwrap();
                 let tangent = (plus.pressure_drop_pa - minus.pressure_drop_pa) / (2.0 * step);
                 assert!((actual.dpressure_dmass_flow / tangent - 1.0).abs() < 1e-8);
                 // Constant-f differentiation would overestimate this tangent.
@@ -199,16 +251,32 @@ mod tests {
         let medium = fluid(1000.0, 0.001);
         for re in [0.0, 2300.0, 3999.0, 1.01e8] {
             let mass = re * 0.001 * pipe.flow_area().value() / 0.01;
-            assert!(matches!(pipe.evaluate(&medium, MassFlowRate::new(mass)),
-                Err(ResistanceError::Reynolds { .. })));
+            assert!(matches!(
+                pipe.evaluate(&medium, MassFlowRate::new(mass)),
+                Err(ResistanceError::Reynolds { .. })
+            ));
         }
         for roughness in [-0.001, 0.051, f64::NAN, f64::INFINITY] {
-            assert!(MaterialFlowResistance::circular_turbulent(Length::new(2.0), Length::new(1.0),
-                Length::new(roughness), (4000.0, 1e8)).is_err());
+            assert!(
+                MaterialFlowResistance::circular_turbulent(
+                    Length::new(2.0),
+                    Length::new(1.0),
+                    Length::new(roughness),
+                    (4000.0, 1e8)
+                )
+                .is_err()
+            );
         }
         for band in [(2300.0, 1e8), (4000.0, 1.01e8), (1e5, 1e4)] {
-            assert!(MaterialFlowResistance::circular_turbulent(Length::new(2.0), Length::new(1.0),
-                Length::new(0.001), band).is_err());
+            assert!(
+                MaterialFlowResistance::circular_turbulent(
+                    Length::new(2.0),
+                    Length::new(1.0),
+                    Length::new(0.001),
+                    band
+                )
+                .is_err()
+            );
         }
     }
 }

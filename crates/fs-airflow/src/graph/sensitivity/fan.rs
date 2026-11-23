@@ -13,13 +13,13 @@ use fs_exec::Cx;
 use fs_qty::{Pressure, VolumetricFlowRate};
 use fs_solver::SolveReport;
 
-use super::{
-    FlowWeight, GraphGradient, GraphLinearization, GraphSensitivityConfig,
-    GraphSensitivityError, GraphTangent, PressureWeight,
-};
 use super::super::{
-    GraphError, GraphFanConfig, GraphFanError, GraphSolution, GraphSolveConfig,
-    LossGraph, checkpoint, finite, periodic_checkpoint,
+    GraphError, GraphFanConfig, GraphFanError, GraphSolution, GraphSolveConfig, LossGraph,
+    checkpoint, finite, periodic_checkpoint,
+};
+use super::{
+    FlowWeight, GraphGradient, GraphLinearization, GraphSensitivityConfig, GraphSensitivityError,
+    GraphTangent, PressureWeight,
 };
 use crate::FanBank;
 
@@ -42,13 +42,19 @@ pub enum GraphFanSensitivityError {
 }
 
 impl From<GraphFanError> for GraphFanSensitivityError {
-    fn from(error: GraphFanError) -> Self { Self::OperatingPoint(error) }
+    fn from(error: GraphFanError) -> Self {
+        Self::OperatingPoint(error)
+    }
 }
 impl From<GraphSensitivityError> for GraphFanSensitivityError {
-    fn from(error: GraphSensitivityError) -> Self { Self::Hydraulic(error) }
+    fn from(error: GraphSensitivityError) -> Self {
+        Self::Hydraulic(error)
+    }
 }
 impl From<GraphError> for GraphFanSensitivityError {
-    fn from(error: GraphError) -> Self { Self::Hydraulic(error.into()) }
+    fn from(error: GraphError) -> Self {
+        Self::Hydraulic(error.into())
+    }
 }
 impl fmt::Display for GraphFanSensitivityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -139,17 +145,25 @@ impl LossGraph {
         let mut weights = Vec::with_capacity(self.branches().len());
         for (edge, branch) in self.branches().iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
-            let value = if branch.from == inlet { 1.0 }
-                else if branch.to == inlet { -1.0 } else { 0.0 };
+            let value = if branch.from == inlet {
+                1.0
+            } else if branch.to == inlet {
+                -1.0
+            } else {
+                0.0
+            };
             weights.push(FlowWeight::new(value));
         }
         let inlet_gradient = hydraulic.adjoint(
-            &vec![PressureWeight::new(0.0); self.node_count()], &weights, cx,
+            &vec![PressureWeight::new(0.0); self.node_count()],
+            &weights,
+            cx,
         )?;
         // solve_with_fan owns the boundary order: inlet, then zero-reference outlet.
         let flow_per_pressure = inlet_gradient.boundary_pressures[0].value();
         let feedback_denominator = finite(
-            1.0 - segment.slope * flow_per_pressure, "fan feedback denominator",
+            1.0 - segment.slope * flow_per_pressure,
+            "fan feedback denominator",
         )?;
         if flow_per_pressure <= 0.0 || feedback_denominator < 1.0 {
             return Err(GraphFanSensitivityError::NonDifferentiableFan(
@@ -158,8 +172,13 @@ impl LossGraph {
         }
         checkpoint(cx)?;
         Ok(GraphFanLinearization {
-            hydraulic, fan: point.fan, inlet, segment, speed_pressure,
-            inlet_gradient, feedback_denominator,
+            hydraulic,
+            fan: point.fan,
+            inlet,
+            segment,
+            speed_pressure,
+            inlet_gradient,
+            feedback_denominator,
         })
     }
 }
@@ -167,11 +186,15 @@ impl LossGraph {
 impl GraphFanLinearization<'_> {
     /// Accepted nominal network, retaining its physical metadata unchanged.
     #[must_use]
-    pub fn solution(&self) -> &GraphSolution { self.hydraulic.solution() }
+    pub fn solution(&self) -> &GraphSolution {
+        self.hydraulic.solution()
+    }
 
     /// Retained fan curve, arrangement and speed.
     #[must_use]
-    pub fn fan(&self) -> &FanBank { &self.fan }
+    pub fn fan(&self) -> &FanBank {
+        &self.fan
+    }
 
     /// Total derivative for resistance, log-speed and base-curve pressure controls.
     ///
@@ -186,7 +209,10 @@ impl GraphFanLinearization<'_> {
     ) -> Result<GraphFanTangent, GraphFanSensitivityError> {
         checkpoint(cx)?;
         if curve_pressure_direction.len() != self.fan.curve().points().len() {
-            return Err(GraphSensitivityError::InvalidInput("fan pressure direction length mismatch").into());
+            return Err(GraphSensitivityError::InvalidInput(
+                "fan pressure direction length mismatch",
+            )
+            .into());
         }
         finite(log_speed_ratio_direction, "fan log-speed direction")?;
         for (index, value) in curve_pressure_direction.iter().enumerate() {
@@ -195,30 +221,48 @@ impl GraphFanLinearization<'_> {
         }
         let k = self.segment.index;
         let t = self.segment.fraction;
-        let control = finite(self.speed_pressure * log_speed_ratio_direction
-            + self.fan.pressure_factor() * ((1.0 - t) * curve_pressure_direction[k].value()
-                + t * curve_pressure_direction[k + 1].value()), "fan control pressure")?;
-        let fixed = self.hydraulic.tangent(log_resistance_direction, &[Pressure::new(0.0); 2], cx)?;
-        let pressure = finite((self.segment.slope * fixed.node_outflows[self.inlet].value()
-            + control) / self.feedback_denominator, "moving inlet pressure")?;
+        let control = finite(
+            self.speed_pressure * log_speed_ratio_direction
+                + self.fan.pressure_factor()
+                    * ((1.0 - t) * curve_pressure_direction[k].value()
+                        + t * curve_pressure_direction[k + 1].value()),
+            "fan control pressure",
+        )?;
+        let fixed =
+            self.hydraulic
+                .tangent(log_resistance_direction, &[Pressure::new(0.0); 2], cx)?;
+        let pressure = finite(
+            (self.segment.slope * fixed.node_outflows[self.inlet].value() + control)
+                / self.feedback_denominator,
+            "moving inlet pressure",
+        )?;
         // Re-solve the complete tangent RHS, so its report belongs to the final
         // network derivative rather than to a superposition of two estimates.
         let network = self.hydraulic.tangent(
-            log_resistance_direction, &[Pressure::new(pressure), Pressure::new(0.0)], cx,
+            log_resistance_direction,
+            &[Pressure::new(pressure), Pressure::new(0.0)],
+            cx,
         )?;
         let flow = network.node_outflows[self.inlet];
         let feedback = finite(self.segment.slope * flow.value(), "fan flow feedback")?;
         let residual = finite(pressure - feedback - control, "differentiated fan balance")?;
         let scale = pressure.abs().max(feedback.abs()).max(control.abs());
-        let relative = if scale == 0.0 { 0.0 } else { residual.abs() / scale };
+        let relative = if scale == 0.0 {
+            0.0
+        } else {
+            residual.abs() / scale
+        };
         if relative > self.hydraulic.config.linear.tolerance {
             return Err(GraphFanSensitivityError::FeedbackDidNotConverge {
-                pressure_residual: Pressure::new(residual), relative_residual: relative,
+                pressure_residual: Pressure::new(residual),
+                relative_residual: relative,
             });
         }
         checkpoint(cx)?;
         Ok(GraphFanTangent {
-            network, fan_flow: flow, fan_pressure: Pressure::new(pressure),
+            network,
+            fan_flow: flow,
+            fan_pressure: Pressure::new(pressure),
             pressure_residual: Pressure::new(residual),
         })
     }
@@ -228,30 +272,47 @@ impl GraphFanLinearization<'_> {
     /// Caller weights and explicit objective dependence follow `GraphLinearization::adjoint`.
     /// Only the active segment's pressure samples have nonzero curve gradients.
     pub fn adjoint(
-        &self, pressure_weights: &[PressureWeight], flow_weights: &[FlowWeight], cx: &Cx<'_>,
+        &self,
+        pressure_weights: &[PressureWeight],
+        flow_weights: &[FlowWeight],
+        cx: &Cx<'_>,
     ) -> Result<GraphFanGradient, GraphFanSensitivityError> {
         checkpoint(cx)?;
         let objective = self.hydraulic.adjoint(pressure_weights, flow_weights, cx)?;
-        let multiplier = finite(objective.boundary_pressures[0].value()
-            / self.feedback_denominator, "fan adjoint multiplier")?;
+        let multiplier = finite(
+            objective.boundary_pressures[0].value() / self.feedback_denominator,
+            "fan adjoint multiplier",
+        )?;
         let influence = finite(multiplier * self.segment.slope, "fan resistance feedback")?;
         let mut log_resistances = Vec::with_capacity(objective.log_resistances.len());
-        for (edge, (&direct, &flow)) in objective.log_resistances.iter()
-            .zip(&self.inlet_gradient.log_resistances).enumerate()
+        for (edge, (&direct, &flow)) in objective
+            .log_resistances
+            .iter()
+            .zip(&self.inlet_gradient.log_resistances)
+            .enumerate()
         {
             periodic_checkpoint(edge, cx)?;
-            log_resistances.push(finite(direct + influence * flow, "total resistance gradient")?);
+            log_resistances.push(finite(
+                direct + influence * flow,
+                "total resistance gradient",
+            )?);
         }
         let log_speed_ratio = finite(multiplier * self.speed_pressure, "fan speed gradient")?;
         let mut curve_pressures = vec![PressureWeight::new(0.0); self.fan.curve().points().len()];
-        for (offset, weight) in [1.0 - self.segment.fraction, self.segment.fraction].into_iter().enumerate() {
+        for (offset, weight) in [1.0 - self.segment.fraction, self.segment.fraction]
+            .into_iter()
+            .enumerate()
+        {
             curve_pressures[self.segment.index + offset] = PressureWeight::new(finite(
-                multiplier * self.fan.pressure_factor() * weight, "fan curve pressure gradient",
+                multiplier * self.fan.pressure_factor() * weight,
+                "fan curve pressure gradient",
             )?);
         }
         checkpoint(cx)?;
         Ok(GraphFanGradient {
-            log_resistances, log_speed_ratio, curve_pressures,
+            log_resistances,
+            log_speed_ratio,
+            curve_pressures,
             objective_linear_report: objective.linear_report,
             inlet_linear_report: self.inlet_gradient.linear_report.clone(),
         })
@@ -259,20 +320,35 @@ impl GraphFanLinearization<'_> {
 }
 
 fn admit_segment(
-    fan: &FanBank, flow: f64, config: GraphFanConfig, cx: &Cx<'_>,
+    fan: &FanBank,
+    flow: f64,
+    config: GraphFanConfig,
+    cx: &Cx<'_>,
 ) -> Result<FanSegment, GraphFanSensitivityError> {
     let (low_speed, high_speed) = fan.curve().speed_ratio_domain;
     if !(fan.speed_ratio() > low_speed && fan.speed_ratio() < high_speed) {
-        return Err(GraphFanSensitivityError::NonDifferentiableFan("speed lies on a retained-domain boundary"));
+        return Err(GraphFanSensitivityError::NonDifferentiableFan(
+            "speed lies on a retained-domain boundary",
+        ));
     }
     if !fan.material_controls_are_interior() {
-        return Err(GraphFanSensitivityError::NonDifferentiableFan("fan material similarity lies on a retained-domain boundary"));
+        return Err(GraphFanSensitivityError::NonDifferentiableFan(
+            "fan material similarity lies on a retained-domain boundary",
+        ));
     }
     let factor = fan.flow_factor();
-    let margin = config.absolute_flow_tolerance.value().max(8.0 * f64::EPSILON * flow.abs());
-    let minimum = finite(fan.curve().admissible_min_flow().value() * factor, "fan derivative domain")?;
+    let margin = config
+        .absolute_flow_tolerance
+        .value()
+        .max(8.0 * f64::EPSILON * flow.abs());
+    let minimum = finite(
+        fan.curve().admissible_min_flow().value() * factor,
+        "fan derivative domain",
+    )?;
     if flow - minimum <= margin {
-        return Err(GraphFanSensitivityError::NonDifferentiableFan("flow is too close to the stall/domain boundary"));
+        return Err(GraphFanSensitivityError::NonDifferentiableFan(
+            "flow is too close to the stall/domain boundary",
+        ));
     }
     for (index, pair) in fan.curve().points().windows(2).enumerate() {
         periodic_checkpoint(index, cx)?;
@@ -280,17 +356,30 @@ fn admit_segment(
         let high = finite(pair[1].flow.value() * factor, "fan segment flow")?;
         if flow >= low && flow <= high {
             if flow - low <= margin || high - flow <= margin {
-                return Err(GraphFanSensitivityError::NonDifferentiableFan("flow is too close to a curve knot/domain endpoint"));
+                return Err(GraphFanSensitivityError::NonDifferentiableFan(
+                    "flow is too close to a curve knot/domain endpoint",
+                ));
             }
             let difference = pair[1].pressure.value() - pair[0].pressure.value();
-            let slope = finite(difference * fan.pressure_factor() / (high - low), "fan segment slope")?;
+            let slope = finite(
+                difference * fan.pressure_factor() / (high - low),
+                "fan segment slope",
+            )?;
             if slope > 0.0 || (difference != 0.0 && slope == 0.0) {
-                return Err(GraphFanSensitivityError::NonDifferentiableFan("fan slope is not representable"));
+                return Err(GraphFanSensitivityError::NonDifferentiableFan(
+                    "fan slope is not representable",
+                ));
             }
-            return Ok(FanSegment { index, fraction: (flow - low) / (high - low), slope });
+            return Ok(FanSegment {
+                index,
+                fraction: (flow - low) / (high - low),
+                slope,
+            });
         }
     }
-    Err(GraphFanSensitivityError::NonDifferentiableFan("no interior retained fan segment"))
+    Err(GraphFanSensitivityError::NonDifferentiableFan(
+        "no interior retained fan segment",
+    ))
 }
 
 #[cfg(test)]

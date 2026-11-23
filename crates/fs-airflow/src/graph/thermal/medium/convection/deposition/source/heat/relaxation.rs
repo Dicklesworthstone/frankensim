@@ -4,6 +4,7 @@
 pub mod pressure;
 
 use super::*;
+use fs_conduction::transient::deposition::advection::Advected;
 use fs_couple::air_path::cylinder::frame::modal::relaxation::temperature::heat::{
     FrameRelaxationThermalSystem, RelaxationHeatReport,
     electrical::RelaxationElectricalInput,
@@ -11,7 +12,6 @@ use fs_couple::air_path::cylinder::frame::modal::relaxation::temperature::heat::
 };
 use fs_couple::frame_vibration::thermal::FrameThermalSolve;
 use fs_exec::CancelGate;
-use fs_conduction::transient::deposition::advection::Advected;
 
 /// The accepted reservoir-fluid sources accompany the original complete
 /// mechanical/electrical/caloric report in `transport_source`. They are the
@@ -65,14 +65,30 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
         R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
     {
         owner.step_heat_network_with(
-            thermal, external_modal_forces, RelaxationHeatInput { network: self.heat, cx },
-            electrical, controls, energy_guess_j, gate, |trial| {
+            thermal,
+            external_modal_forces,
+            RelaxationHeatInput {
+                network: self.heat,
+                cx,
+            },
+            electrical,
+            controls,
+            energy_guess_j,
+            gate,
+            |trial| {
                 let ContactThermalCoefficients { bulk, contacts } = self.resolve(cx, trial)?;
-                let ConvectionHeatSample { heat, convection, .. } = bulk.source;
-                Ok(ContactThermalCoefficients { contacts, bulk: CircuitThermalCoefficients {
-                    resistors: bulk.resistors, sources_w: bulk.sources_w,
-                    conductances_w_k: bulk.conductances_w_k, source: (heat, convection),
-                } })
+                let ConvectionHeatSample {
+                    heat, convection, ..
+                } = bulk.source;
+                Ok(ContactThermalCoefficients {
+                    contacts,
+                    bulk: CircuitThermalCoefficients {
+                        resistors: bulk.resistors,
+                        sources_w: bulk.sources_w,
+                        conductances_w_k: bulk.conductances_w_k,
+                        source: (heat, convection),
+                    },
+                })
             },
         )
     }
@@ -86,7 +102,8 @@ pub struct FiniteRelaxationConvection<F, L = F> {
     pub reservoirs: ResolvedCellConvectionSources<F>,
     pub finite: ResolvedLinkConvection<L>,
 }
-pub type FiniteConvectiveRelaxationReport<F, L = F> = RelaxationHeatReport<FiniteRelaxationConvection<F, L>>;
+pub type FiniteConvectiveRelaxationReport<F, L = F> =
+    RelaxationHeatReport<FiniteRelaxationConvection<F, L>>;
 
 impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     /// Continue the complete material/circuit/frame trajectory with FINITE
@@ -116,17 +133,40 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     /// accepted histories, including finite coolant and field charge/flux.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub fn step_relaxation_with_links<F: ThermalFluidTransport, L: ThermalFluidTransport, M, E>(
-        &self, cx:&Cx<'_>,
-        owner:&mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal:&mut DepositionSimulation<'_>, external_modal_forces:&[f64],
-        electrical:Option<RelaxationElectricalInput<'_>>, controls:FrameThermalSolve,
-        energy_guess_j:&[f64], gate:&CancelGate, links:&[SourceConvectiveLink],
-        maximum_links:usize,
-        resolve_links:impl Fn(&SourceConvectiveLink,&DepositionSimulation<'_>,Temperature)->Result<L,E>,
-    )->Result<FiniteConvectiveRelaxationReport<F,L>,ConvectiveRelaxationError<E>>
-    where R:Fn(&SourceConvectiveCell,&DepositionSimulation<'_>,Temperature)->Result<F,E> {
-        self.step_relaxation_links_flow(cx,owner,thermal,external_modal_forces,electrical,
-            controls,energy_guess_j,gate,links,maximum_links,resolve_links,None)
+        &self,
+        cx: &Cx<'_>,
+        owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
+        thermal: &mut DepositionSimulation<'_>,
+        external_modal_forces: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        links: &[SourceConvectiveLink],
+        maximum_links: usize,
+        resolve_links: impl Fn(
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<L, E>,
+    ) -> Result<FiniteConvectiveRelaxationReport<F, L>, ConvectiveRelaxationError<E>>
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
+        self.step_relaxation_links_flow(
+            cx,
+            owner,
+            thermal,
+            external_modal_forces,
+            electrical,
+            controls,
+            energy_guess_j,
+            gate,
+            links,
+            maximum_links,
+            resolve_links,
+            None,
+        )
     }
 
     /// The same finite coolant/convection/circuit/material trajectory with
@@ -144,50 +184,129 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     /// This does not solve pumps, pressure, fluid momentum or moving mass.
     /// It preserves the original upwind spatial and first-order time limits.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub fn step_advected_relaxation_with_links<F: ThermalFluidTransport, L: ThermalFluidTransport, M, E>(
-        &self, cx:&Cx<'_>,
-        owner:&mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal:&mut DepositionSimulation<'_>, external_modal_forces:&[f64],
-        electrical:Option<RelaxationElectricalInput<'_>>, controls:FrameThermalSolve,
-        energy_guess_j:&[f64], gate:&CancelGate, links:&[SourceConvectiveLink],
-        maximum_links:usize,
-        resolve_links:impl Fn(&SourceConvectiveLink,&DepositionSimulation<'_>,Temperature)->Result<L,E>,
-        flow:&Advected<()>,
-    )->Result<FiniteConvectiveRelaxationReport<F,L>,ConvectiveRelaxationError<E>>
-    where R:Fn(&SourceConvectiveCell,&DepositionSimulation<'_>,Temperature)->Result<F,E> {
-        self.step_relaxation_links_flow(cx,owner,thermal,external_modal_forces,electrical,
-            controls,energy_guess_j,gate,links,maximum_links,resolve_links,Some(flow))
+    pub fn step_advected_relaxation_with_links<
+        F: ThermalFluidTransport,
+        L: ThermalFluidTransport,
+        M,
+        E,
+    >(
+        &self,
+        cx: &Cx<'_>,
+        owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
+        thermal: &mut DepositionSimulation<'_>,
+        external_modal_forces: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        links: &[SourceConvectiveLink],
+        maximum_links: usize,
+        resolve_links: impl Fn(
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<L, E>,
+        flow: &Advected<()>,
+    ) -> Result<FiniteConvectiveRelaxationReport<F, L>, ConvectiveRelaxationError<E>>
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
+        self.step_relaxation_links_flow(
+            cx,
+            owner,
+            thermal,
+            external_modal_forces,
+            electrical,
+            controls,
+            energy_guess_j,
+            gate,
+            links,
+            maximum_links,
+            resolve_links,
+            Some(flow),
+        )
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn step_relaxation_links_flow<F: ThermalFluidTransport, L: ThermalFluidTransport, M, E>(
-        &self, cx:&Cx<'_>,
-        owner:&mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal:&mut DepositionSimulation<'_>, external_modal_forces:&[f64],
-        electrical:Option<RelaxationElectricalInput<'_>>, controls:FrameThermalSolve,
-        energy_guess_j:&[f64], gate:&CancelGate, links:&[SourceConvectiveLink],
-        maximum_links:usize,
-        resolve_links:impl Fn(&SourceConvectiveLink,&DepositionSimulation<'_>,Temperature)->Result<L,E>,
-        flow:Option<&Advected<()>>,
-    )->Result<FiniteConvectiveRelaxationReport<F,L>,ConvectiveRelaxationError<E>>
-    where R:Fn(&SourceConvectiveCell,&DepositionSimulation<'_>,Temperature)->Result<F,E> {
-        let resolve = |trial:&DepositionSimulation<'_>| {
-                let ContactThermalCoefficients {bulk,contacts}=self.resolve_with_links(
-                    cx,trial,links,maximum_links,&resolve_links)?;
-                let ConvectionHeatSample {heat,convection,finite_convection}=bulk.source;
-                let finite=finite_convection.ok_or(ConvectionHeatError::Convection(
-                    SourceCellConvectionError::Convection(ConvectionSourceError::Invalid(
-                        "complete finite convection evaluation is absent"))))?;
-                Ok(ContactThermalCoefficients {contacts,bulk:CircuitThermalCoefficients {
-                    resistors:bulk.resistors,sources_w:bulk.sources_w,conductances_w_k:bulk.conductances_w_k,
-                    source:(heat,FiniteRelaxationConvection {reservoirs:convection,finite}),
-                }})
-            };
+        &self,
+        cx: &Cx<'_>,
+        owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
+        thermal: &mut DepositionSimulation<'_>,
+        external_modal_forces: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        links: &[SourceConvectiveLink],
+        maximum_links: usize,
+        resolve_links: impl Fn(
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<L, E>,
+        flow: Option<&Advected<()>>,
+    ) -> Result<FiniteConvectiveRelaxationReport<F, L>, ConvectiveRelaxationError<E>>
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
+        let resolve = |trial: &DepositionSimulation<'_>| {
+            let ContactThermalCoefficients { bulk, contacts } =
+                self.resolve_with_links(cx, trial, links, maximum_links, &resolve_links)?;
+            let ConvectionHeatSample {
+                heat,
+                convection,
+                finite_convection,
+            } = bulk.source;
+            let finite = finite_convection.ok_or(ConvectionHeatError::Convection(
+                SourceCellConvectionError::Convection(ConvectionSourceError::Invalid(
+                    "complete finite convection evaluation is absent",
+                )),
+            ))?;
+            Ok(ContactThermalCoefficients {
+                contacts,
+                bulk: CircuitThermalCoefficients {
+                    resistors: bulk.resistors,
+                    sources_w: bulk.sources_w,
+                    conductances_w_k: bulk.conductances_w_k,
+                    source: (
+                        heat,
+                        FiniteRelaxationConvection {
+                            reservoirs: convection,
+                            finite,
+                        },
+                    ),
+                },
+            })
+        };
         match flow {
-            Some(flow) => owner.step_heat_network_with_advection(thermal,external_modal_forces,
-                RelaxationHeatInput {network:self.heat,cx},electrical,controls,energy_guess_j,gate,flow,resolve),
-            None => owner.step_heat_network_with(thermal,external_modal_forces,
-                RelaxationHeatInput {network:self.heat,cx},electrical,controls,energy_guess_j,gate,resolve),
+            Some(flow) => owner.step_heat_network_with_advection(
+                thermal,
+                external_modal_forces,
+                RelaxationHeatInput {
+                    network: self.heat,
+                    cx,
+                },
+                electrical,
+                controls,
+                energy_guess_j,
+                gate,
+                flow,
+                resolve,
+            ),
+            None => owner.step_heat_network_with(
+                thermal,
+                external_modal_forces,
+                RelaxationHeatInput {
+                    network: self.heat,
+                    cx,
+                },
+                electrical,
+                controls,
+                energy_guess_j,
+                gate,
+                resolve,
+            ),
         }
     }
 }

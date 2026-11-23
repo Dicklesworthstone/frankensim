@@ -5,16 +5,16 @@
 //! and reservoir temperature while heat and Rayleigh forcing retain the full
 //! wall/reservoir difference. No additional thermal store or solver is created.
 
-/// Material fluid cooling in the complete shared heat/circuit solve.
-pub mod heat;
-/// Source-backed convection on the existing explicit thermal timeline.
-pub mod observer;
-/// Reciprocal convection on the original finite-cell thermal links.
-pub mod links;
 /// Quasi-steady enclosed gas layers between two finite isothermal walls.
 pub mod enclosure;
 /// Source-owned axial storage, conduction and finite-fluid cooling of fins.
 pub mod fin;
+/// Material fluid cooling in the complete shared heat/circuit solve.
+pub mod heat;
+/// Reciprocal convection on the original finite-cell thermal links.
+pub mod links;
+/// Source-backed convection on the existing explicit thermal timeline.
+pub mod observer;
 
 use super::*;
 use fs_material::fluid_transport::{ThermalFluidTransport, ThermalFluidTransportState};
@@ -124,44 +124,95 @@ impl SourceCellConvectionLaw {
     /// These original relations require a second query of the SAME fluid at
     /// its actual wall temperature. Only that state's viscosity is consumed.
     pub(crate) fn needs_surface_viscosity(self) -> bool {
-        matches!(self, Self::ForcedSphere { .. }
-            | Self::Forced { correlation: CorrelationId::SiederTateTurbulent
-                | CorrelationId::SiederTateLaminar, .. })
+        matches!(
+            self,
+            Self::ForcedSphere { .. }
+                | Self::Forced {
+                    correlation: CorrelationId::SiederTateTurbulent
+                        | CorrelationId::SiederTateLaminar,
+                    ..
+                }
+        )
     }
 
     pub(crate) fn needs_surface_transport(self) -> bool {
-        self.needs_surface_viscosity()
-            || matches!(self, Self::ForcedTubeSectionLiquidWall { .. })
+        self.needs_surface_viscosity() || matches!(self, Self::ForcedTubeSectionLiquidWall { .. })
     }
 
     // Admit prescribed strip geometry before invoking an external resolver.
     // The same native law also checks it when consuming a borrowed snapshot.
     pub(crate) fn admit_geometry(self, length: Length) -> Result<(), ConvectionSourceError> {
-        if let Self::ForcedPlateSection { correlation, speed_m_s, start } = self {
-            CellConvectionLaw::ForcedPlateSection { correlation, speed_m_s, start }
-                .admit_area(0.0, length)?;
-        }
-        if let Self::ForcedTubeSection { speed_m_s, start, end }
-            | Self::ForcedTubeSectionLiquidWall { speed_m_s, start, end } = self
+        if let Self::ForcedPlateSection {
+            correlation,
+            speed_m_s,
+            start,
+        } = self
         {
-            CellConvectionLaw::ForcedTubeSection { speed_m_s, start, end }
-                .admit_area(0.0, length)?;
+            CellConvectionLaw::ForcedPlateSection {
+                correlation,
+                speed_m_s,
+                start,
+            }
+            .admit_area(0.0, length)?;
         }
-        if let Self::ForcedLaminarTubeSection { speed_m_s, start, end } = self {
-            CellConvectionLaw::ForcedLaminarTubeSection { speed_m_s, start, end }
-                .admit_area(0.0, length)?;
+        if let Self::ForcedTubeSection {
+            speed_m_s,
+            start,
+            end,
         }
-        if let Self::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end } = self {
-            CellConvectionLaw::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end }
-                .admit_area(0.0, length)?;
+        | Self::ForcedTubeSectionLiquidWall {
+            speed_m_s,
+            start,
+            end,
+        } = self
+        {
+            CellConvectionLaw::ForcedTubeSection {
+                speed_m_s,
+                start,
+                end,
+            }
+            .admit_area(0.0, length)?;
+        }
+        if let Self::ForcedLaminarTubeSection {
+            speed_m_s,
+            start,
+            end,
+        } = self
+        {
+            CellConvectionLaw::ForcedLaminarTubeSection {
+                speed_m_s,
+                start,
+                end,
+            }
+            .admit_area(0.0, length)?;
+        }
+        if let Self::ForcedRectangularDuctSection {
+            speed_m_s,
+            aspect_ratio,
+            start,
+            end,
+        } = self
+        {
+            CellConvectionLaw::ForcedRectangularDuctSection {
+                speed_m_s,
+                aspect_ratio,
+                start,
+                end,
+            }
+            .admit_area(0.0, length)?;
         }
         if let Self::Forced {
-            correlation: CorrelationId::SiederTateTurbulent | CorrelationId::SiederTateLaminar
+            correlation:
+                CorrelationId::SiederTateTurbulent
+                | CorrelationId::SiederTateLaminar
                 | CorrelationId::GnielinskiDeveloping,
-            settings, ..
-        } = self {
+            settings,
+            ..
+        } = self
+        {
             if settings.aspect_ratio.is_some()
-                || settings.length_over_hydraulic_diameter
+                || settings
+                    .length_over_hydraulic_diameter
                     .is_none_or(|ratio| !ratio.is_finite() || ratio <= 0.0)
             {
                 return Err(ConvectionSourceError::Invalid(
@@ -176,19 +227,22 @@ impl SourceCellConvectionLaw {
         self,
         convention: ConvectionPropertyTemperature,
     ) -> Result<(), ConvectionSourceError> {
-        if self.needs_surface_viscosity()
-            && convention != ConvectionPropertyTemperature::Reservoir
+        if self.needs_surface_viscosity() && convention != ConvectionPropertyTemperature::Reservoir
         {
             return Err(ConvectionSourceError::Invalid(
                 "viscosity-corrected convection requires bulk properties plus separately resolved wall viscosity",
             ));
         }
-        if matches!(self, Self::Forced { correlation: CorrelationId::GnielinskiDeveloping, .. }
-            | Self::ForcedTubeSection { .. }
-            | Self::ForcedTubeSectionLiquidWall { .. }
-            | Self::ForcedLaminarTubeSection { .. }
-            | Self::ForcedRectangularDuctSection { .. })
-            && convention != ConvectionPropertyTemperature::Reservoir
+        if matches!(
+            self,
+            Self::Forced {
+                correlation: CorrelationId::GnielinskiDeveloping,
+                ..
+            } | Self::ForcedTubeSection { .. }
+                | Self::ForcedTubeSectionLiquidWall { .. }
+                | Self::ForcedLaminarTubeSection { .. }
+                | Self::ForcedRectangularDuctSection { .. }
+        ) && convention != ConvectionPropertyTemperature::Reservoir
         {
             return Err(ConvectionSourceError::Invalid(
                 "developing tube and rectangular-duct sections require actual bulk properties with their original held-property approximation",
@@ -201,8 +255,7 @@ impl SourceCellConvectionLaw {
                     | NaturalConvectionGeometry::HorizontalPlate(_)
                     | NaturalConvectionGeometry::Sphere,
                 ..
-            }
-                | Self::AidingVerticalPlate { .. }
+            } | Self::AidingVerticalPlate { .. }
                 | Self::ForcedPlateSection { .. }
         ) && convention != ConvectionPropertyTemperature::FilmMean
         {
@@ -233,9 +286,12 @@ impl SourceCellConvectionLaw {
         let bulk_query = bulk_material.query();
         let wall_query = wall_material.query();
         let absolute = QuantitySpec::semantic(SemanticType::new(
-            QuantityKind::AbsoluteTemperature, ValueForm::Static,
+            QuantityKind::AbsoluteTemperature,
+            ValueForm::Static,
         ));
-        let mut temperatures = bulk_query.axis_quantities().iter()
+        let mut temperatures = bulk_query
+            .axis_quantities()
+            .iter()
             .filter(|(_, quantity)| **quantity == absolute);
         let (temperature_axis, _) = temperatures.next().ok_or(
             ConvectionSourceError::Invalid(
@@ -294,11 +350,15 @@ impl SourceCellConvectionLaw {
             } => CellConvectionLaw::ForcedTube {
                 speed_m_s,
                 length_over_diameter: settings.length_over_hydraulic_diameter.ok_or(
-                    ConvectionSourceError::Invalid("Sieder-Tate requires an explicit heated length/diameter"),
+                    ConvectionSourceError::Invalid(
+                        "Sieder-Tate requires an explicit heated length/diameter",
+                    ),
                 )?,
-                surface_transport: surface.ok_or(ConvectionSourceError::Invalid(
-                    "Sieder-Tate is missing its original fluid evaluated at wall temperature",
-                ))?.transport(),
+                surface_transport: surface
+                    .ok_or(ConvectionSourceError::Invalid(
+                        "Sieder-Tate is missing its original fluid evaluated at wall temperature",
+                    ))?
+                    .transport(),
             },
             Self::Forced {
                 correlation: CorrelationId::SiederTateLaminar,
@@ -307,11 +367,15 @@ impl SourceCellConvectionLaw {
             } => CellConvectionLaw::ForcedLaminarTube {
                 speed_m_s,
                 length_over_diameter: settings.length_over_hydraulic_diameter.ok_or(
-                    ConvectionSourceError::Invalid("Sieder-Tate requires an explicit heated length/diameter"),
+                    ConvectionSourceError::Invalid(
+                        "Sieder-Tate requires an explicit heated length/diameter",
+                    ),
                 )?,
-                surface_transport: surface.ok_or(ConvectionSourceError::Invalid(
-                    "Sieder-Tate is missing its original fluid evaluated at wall temperature",
-                ))?.transport(),
+                surface_transport: surface
+                    .ok_or(ConvectionSourceError::Invalid(
+                        "Sieder-Tate is missing its original fluid evaluated at wall temperature",
+                    ))?
+                    .transport(),
             },
             Self::Forced {
                 correlation,
@@ -322,31 +386,65 @@ impl SourceCellConvectionLaw {
                 speed_m_s,
                 settings,
             },
-            Self::ForcedPlateSection { correlation, speed_m_s, start } => {
-                CellConvectionLaw::ForcedPlateSection { correlation, speed_m_s, start }
-            }
-            Self::ForcedTubeSection { speed_m_s, start, end } => {
-                CellConvectionLaw::ForcedTubeSection { speed_m_s, start, end }
-            }
-            Self::ForcedTubeSectionLiquidWall { speed_m_s, start, end } => {
-                CellConvectionLaw::ForcedTubeSectionLiquidWall {
-                    speed_m_s, start, end,
-                    surface_transport: surface.ok_or(ConvectionSourceError::Invalid(
+            Self::ForcedPlateSection {
+                correlation,
+                speed_m_s,
+                start,
+            } => CellConvectionLaw::ForcedPlateSection {
+                correlation,
+                speed_m_s,
+                start,
+            },
+            Self::ForcedTubeSection {
+                speed_m_s,
+                start,
+                end,
+            } => CellConvectionLaw::ForcedTubeSection {
+                speed_m_s,
+                start,
+                end,
+            },
+            Self::ForcedTubeSectionLiquidWall {
+                speed_m_s,
+                start,
+                end,
+            } => CellConvectionLaw::ForcedTubeSectionLiquidWall {
+                speed_m_s,
+                start,
+                end,
+                surface_transport: surface
+                    .ok_or(ConvectionSourceError::Invalid(
                         "liquid wall-Pr correction is missing the actual wall-temperature source",
-                    ))?.transport(),
-                }
-            }
-            Self::ForcedLaminarTubeSection { speed_m_s, start, end } => {
-                CellConvectionLaw::ForcedLaminarTubeSection { speed_m_s, start, end }
-            }
-            Self::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end } => {
-                CellConvectionLaw::ForcedRectangularDuctSection { speed_m_s, aspect_ratio, start, end }
-            }
+                    ))?
+                    .transport(),
+            },
+            Self::ForcedLaminarTubeSection {
+                speed_m_s,
+                start,
+                end,
+            } => CellConvectionLaw::ForcedLaminarTubeSection {
+                speed_m_s,
+                start,
+                end,
+            },
+            Self::ForcedRectangularDuctSection {
+                speed_m_s,
+                aspect_ratio,
+                start,
+                end,
+            } => CellConvectionLaw::ForcedRectangularDuctSection {
+                speed_m_s,
+                aspect_ratio,
+                start,
+                end,
+            },
             Self::ForcedSphere { speed_m_s } => CellConvectionLaw::ForcedSphere {
                 speed_m_s,
-                surface_transport: surface.ok_or(ConvectionSourceError::Invalid(
-                    "forced sphere is missing its original fluid evaluated at wall temperature",
-                ))?.transport(),
+                surface_transport: surface
+                    .ok_or(ConvectionSourceError::Invalid(
+                        "forced sphere is missing its original fluid evaluated at wall temperature",
+                    ))?
+                    .transport(),
             },
             Self::VerticalPlate { gravity_m_s2 } => CellConvectionLaw::VerticalPlate {
                 gravity_m_s2,
@@ -381,7 +479,8 @@ impl SourceConvectiveCell {
     // Admit authored inputs without querying fluid properties or a not-yet-born
     // cell. The observer uses the same checks for its complete future roster.
     fn admit(&self) -> Result<(), ConvectionSourceError> {
-        self.law.admit_property_temperature(self.property_temperature)?;
+        self.law
+            .admit_property_temperature(self.property_temperature)?;
         self.law.admit_geometry(self.characteristic_length)?;
         if !self.reference_temperature.value().is_finite()
             || self.reference_temperature.value() <= 0.0
@@ -419,12 +518,14 @@ pub struct SurfaceConvectionMaterialSample<F> {
 fn original_liquid<F: ThermalFluidTransport>(
     sample: &SurfaceConvectionMaterialSample<F>,
 ) -> Result<&ResolvedLiquidState, ConvectionSourceError> {
-    let liquid = sample.material.resolved_liquid_source().ok_or(
-        ConvectionSourceError::Invalid(
+    let liquid = sample
+        .material
+        .resolved_liquid_source()
+        .ok_or(ConvectionSourceError::Invalid(
             "liquid wall-Pr correction requires an original resolved liquid source",
-        ),
-    )?;
-    let thermal = liquid.thermal_transport_state()
+        ))?;
+    let thermal = liquid
+        .thermal_transport_state()
         .map_err(|error| ConvectionSourceError::Material(error.into()))?;
     if thermal != sample.thermal {
         return Err(ConvectionSourceError::Invalid(
@@ -442,16 +543,21 @@ pub(crate) fn material_at<F: ThermalFluidTransport, E>(
     resolve: impl FnOnce() -> Result<F, E>,
 ) -> Result<SurfaceConvectionMaterialSample<F>, SourceCellConvectionError<E>> {
     let material = resolve().map_err(|source| SourceCellConvectionError::Source {
-        cell, property_temperature_k: temperature_k, source,
+        cell,
+        property_temperature_k: temperature_k,
+        source,
     })?;
-    let thermal = material.thermal_transport_state()
+    let thermal = material
+        .thermal_transport_state()
         .map_err(|error| ConvectionSourceError::Material(error.into()))?;
-    let transport = material.transport_state()
+    let transport = material
+        .transport_state()
         .map_err(|error| ConvectionSourceError::Material(error.into()))?;
     if thermal.temperature_k() != temperature_k || thermal.transport() != transport {
         return Err(ConvectionSourceError::Invalid(
             "fluid source does not match the requested temperature and transport state",
-        ).into());
+        )
+        .into());
     }
     Ok(SurfaceConvectionMaterialSample { material, thermal })
 }
@@ -480,8 +586,12 @@ fn resolve_cell_material<F: ThermalFluidTransport, E>(
         Some(material_at(binding.cell, wall, || {
             resolve(binding, Temperature::new(wall))
         })?)
-    } else { None };
-    binding.law.admit_liquid_sources(&primary, surface.as_ref())?;
+    } else {
+        None
+    };
+    binding
+        .law
+        .admit_liquid_sources(&primary, surface.as_ref())?;
     Ok(CellConvectionMaterialSample {
         cell: binding.cell,
         property_temperature_k,
@@ -596,13 +706,20 @@ pub fn evaluate_source_cell_convection<F: ThermalFluidTransport, E>(
         let wall = thermal
             .temperature_k(binding.cell)
             .map_err(ConvectionSourceError::from)?;
-        materials.push(resolve_cell_material(binding, wall, &mut resolve, &mut cancelled)?);
+        materials.push(resolve_cell_material(
+            binding,
+            wall,
+            &mut resolve,
+            &mut cancelled,
+        )?);
     }
     let mut resolved = Vec::with_capacity(ordered.len());
     for (binding, material) in ordered.iter().zip(&materials) {
         check(&mut cancelled)?;
-        let law = binding.law.resolve(&material.thermal,
-            material.surface.as_ref().map(|sample| &sample.thermal))?;
+        let law = binding.law.resolve(
+            &material.thermal,
+            material.surface.as_ref().map(|sample| &sample.thermal),
+        )?;
         resolved.push(MaterialConvectiveCell {
             cell: binding.cell,
             fluid: &material.thermal,

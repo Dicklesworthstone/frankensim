@@ -130,11 +130,7 @@ impl<M: FluidTransport> LaminarNetwork<M> {
         Ok(())
     }
 
-    fn admit_harmonic_frequency(
-        &self,
-        cx: &Cx<'_>,
-        omega_rad_s: f64,
-    ) -> Result<(), HarmonicError> {
+    fn admit_harmonic_frequency(&self, cx: &Cx<'_>, omega_rad_s: f64) -> Result<(), HarmonicError> {
         poll(cx)?;
         for pipe in &self.branches {
             pipe.impedance_at(omega_rad_s).map_err(|_| {

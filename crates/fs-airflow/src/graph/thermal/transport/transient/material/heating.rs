@@ -158,7 +158,10 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
             cx,
             thermal,
             sources,
-            GraphFlow::QuasiSteady { hydraulics, duration_s },
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
         )
     }
 
@@ -172,11 +175,15 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
         let source_error = GraphHeatingError::Source;
         // This retains exact source identity and thermal state, original
         // resistance support at all native rates, topology and all work caps.
-        let admission = self.core.admit_flow(cx, thermal, sources, flow).map_err(source_error)?;
+        let admission = self
+            .core
+            .admit_flow(cx, thermal, sources, flow)
+            .map_err(source_error)?;
         let density = self.core.reference.density_kg_m3();
         for material in &sources.node_materials {
             poll(cx).map_err(source_error)?;
-            let transport = material.transport_state()
+            let transport = material
+                .transport_state()
                 .map_err(|error| source_error(SourceGraphError::Material(error)))?;
             if transport.density_kg_m3() != density {
                 return Err(source_error(SourceGraphError::Invalid(
@@ -186,7 +193,13 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
         }
 
         let duration_s = flow.duration_s();
-        let section_count: usize = self.core.inventory.branch_cells().iter().map(Vec::len).sum();
+        let section_count: usize = self
+            .core
+            .inventory
+            .branch_cells()
+            .iter()
+            .map(Vec::len)
+            .sum();
         let mut samples = Vec::with_capacity(section_count);
         let mut sources_w = BTreeMap::new();
         let mut thermal_heat_j = 0.0;
@@ -195,7 +208,8 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
             poll(cx).map_err(source_error)?;
             let branch_power_w = flow.pressure_drop(branch) * flow.average(branch);
             let branch_heat_j = duration_s * branch_power_w;
-            if !nonnegative(branch_power_w) || !nonnegative(branch_heat_j)
+            if !nonnegative(branch_power_w)
+                || !nonnegative(branch_heat_j)
                 || (branch_power_w > 0.0 && branch_heat_j == 0.0)
             {
                 return Err(source_error(SourceGraphError::Invalid(
@@ -214,8 +228,7 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
                 }
                 let power_w = admission.actual_losses[branch][section].dissipated_power_w;
                 let heat_j = duration_s * power_w;
-                if !nonnegative(power_w) || !nonnegative(heat_j)
-                    || (power_w > 0.0 && heat_j == 0.0)
+                if !nonnegative(power_w) || !nonnegative(heat_j) || (power_w > 0.0 && heat_j == 0.0)
                 {
                     return Err(source_error(SourceGraphError::Cell {
                         cell,
@@ -228,7 +241,13 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
                     // cells; no junction receives fictitious branch loss heat.
                     sources_w.insert(cell, power_w);
                 }
-                samples.push(GraphHeatingSample { cell, branch, section, power_w, heat_j });
+                samples.push(GraphHeatingSample {
+                    cell,
+                    branch,
+                    section,
+                    power_w,
+                    heat_j,
+                });
             }
         }
         let mechanical_loss_j = match flow {
@@ -236,15 +255,19 @@ impl<'s, 'm> LiquidGraphHeating<'s, 'm> {
             GraphFlow::QuasiSteady { .. } => native_branch_loss_j,
         };
         if [mechanical_loss_j, native_branch_loss_j, thermal_heat_j]
-            .into_iter().any(|energy| !nonnegative(energy))
+            .into_iter()
+            .any(|energy| !nonnegative(energy))
         {
             return Err(source_error(SourceGraphError::Invalid(
                 "finite nonnegative native hydraulic debit and thermal credit required",
             )));
         }
-        let allowed_j = 256.0 * f64::EPSILON
+        let allowed_j = 256.0
+            * f64::EPSILON
             * (1.0 + section_count as f64 + admission.actual_losses.len() as f64)
-            * mechanical_loss_j.max(native_branch_loss_j).max(thermal_heat_j)
+            * mechanical_loss_j
+                .max(native_branch_loss_j)
+                .max(thermal_heat_j)
                 .max(f64::MIN_POSITIVE);
         for credit in [native_branch_loss_j, thermal_heat_j] {
             let residual_j = credit - mechanical_loss_j;

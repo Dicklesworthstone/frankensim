@@ -6937,3 +6937,101 @@ source/API review passed. These new integration regressions remain uncompiled
 and unexecuted because the restored workspace lacks the original dependency
 constellation and numerical build recipe; no replacement harness or full Cargo
 result is claimed.
+
+
+## KM4.2 Reusable Commercial-Kitchen `fs-ports::Component` Adapters (`feature = "component"`)
+
+Feature `component` (`component = ["compartment-fire", "dep:fs-ports"]`) exposes
+`fs_airflow::component` containing five reusable `fs_ports::Component` owners wired
+to the canonical `kitchen_gas_v1` and `kitchen_liquid_v1` stream bases on the
+`"janaf-298.15K-formation"` enthalpy convention (zero edits to `fs-couple` or
+`fs-material`, zero foreign dependencies, safe Rust with `fs_math::det`
+transcendentals only):
+
+1. **`TwoZoneCompartmentComponent`** (`owner = "fs-airflow::TwoZoneCompartment"`,
+   `state_family = "two-zone-compartment-v1"`):
+   - Wraps `fs_gas::multicomponent::compartment::TwoZone` through
+     `crate::compartment::{janaf_layer_rates, layer_janaf_specific_enthalpy_j_kg, physical_internal_energy_j}`
+     so `TwoZone`'s `T_min`-referenced sensible energy gauge bridges identically into
+     `janaf-298.15K-formation` stream wires with `< 1e-11` energy, mass, and species
+     closure.
+   - Takes explicit barometric pressure `P_atm(z)` (no hardcoded sea-level constant)
+     and `[MRT_K, v_a_m_s]` radiant context, emitting coupled indoor WBGT probes via
+     `crate::wbgt::solve_indoor_wbgt_with_geometry` (never raw `T_wb` or raw `MRT`).
+2. **`StratifiedOpeningComponent`** (`owner = "fs-airflow::StratifiedOpening"`,
+   `state_family = "stratified-opening-v1"`):
+   - Wraps `crate::opening::solve_gosney_olama_infiltration` with Gosney–Olama
+     `C_d = 0.663` (overriding `SHARP_EDGED_ORIFICE_CD = 0.61`), KM0.4
+     `doorway-gosney-olama-infiltration` strip/air-curtain cards, explicit `P_atm(z)`,
+     door-open fraction `u in [0, 1]`, and exact analytical `PortTangent` (`jvp`/`vjp`)
+     that remains smooth and non-singular at `u = 0`.
+3. **`FanDuctComponent`** (`owner = "fs-airflow::FanDuct"`,
+   `state_family = "fan-duct-v1"`):
+   - Wraps crate-root `FanCurve`/`FanBank`/`LossNetwork` and
+     `crate::compartment::mechanical::FanModel` with density-affinity altitude scaling,
+     `ElectricalVoltageCurrent` supply port, `Heat` motor rejection port, and exact
+     shaft/motor heat conservation into the airstream or ambient.
+4. **`HeatExchangerComponent`** (`owner = "fs-airflow::HeatExchanger"`,
+   `state_family = "heat-exchanger-v1"`):
+   - Exact NTU-effectiveness air-to-air (`Counterflow`, `CoCurrent`,
+     `CrossflowUnmixed`, plus optional enthalpy-wheel `latent_effectiveness`) and
+     air-to-heat-port MUA/RTU tempering coil closing First Law (`< 1e-11`) and Second
+     Law (`S_gen >= 0`).
+5. **`LumpedCoolingCoilComponent`** (`owner = "fs-airflow::LumpedCoolingCoil"`,
+   `state_family = "lumped-cooling-coil-sw1-v1"`, fidelity rung **`[S-W1]`**):
+   - Thermostat-gated rated cooling & dehumidification coil consuming KM0.4
+     `lumped-cooling-coil-walkin` and `lumped-cooling-coil-blast-chiller` cards,
+     enforcing card `ValidityDomain` (`T_box`, `T_amb`, `P_atm`), hysteresis deadband,
+     scheduled defrost `next_event_s`, altitude & ambient derates, condenser heat
+     rejection `Q_cond = Q_evap + W_comp`, and multi-basis `kitchen_liquid_v1`
+     condensate drainage.
+
+### KM4.2 No-Claim & Fidelity Boundaries
+- All KM4.2 component outputs are tagged `PreOperationalDesignScreen`; they do not
+  certify OSHA/ISO heat-stress compliance, UL/NSF commercial refrigeration ratings, or
+  ASHRAE 154 hood-ventilation code compliance.
+- `LumpedCoolingCoilComponent` is explicitly a **Wave-1 `[S-W1]`** steady rated-card
+  evaporator/condenser model with **zero frost accumulation** and **zero two-phase
+  refrigerant dynamics**. Wave-2 upgrades to Peng–Robinson EOS frosting (`KM2.3`)
+  behind the identical port contract without changing assembly topology.
+- `TwoZoneCompartmentComponent` preserves the well-mixed low-Mach two-layer
+  assumptions of `TwoZone` and does not resolve 3D jet plumes or acoustic waves.
+
+
+## KM4.4 Type I / Type II Commercial Kitchen Exhaust Hood Component (`feature = "component"`)
+
+Feature `component` also exposes `fs_airflow::hood_component` containing
+`ExhaustHoodComponent` (`owner = "fs-airflow::ExhaustHood"`,
+`state_family = "exhaust-hood-plume-v1"`), wrapping the frozen first-principles
+kernels in `crate::hood_plume` (Heskestad 1984 buoyant plume entrainment,
+ASHRAE 154 smooth capture-and-containment & MUA depressurization, Stokes
+inertial-impaction baffle-filter grease capture) and `crate::wbgt` (ISO 7243 /
+Liljegren indoor WBGT) behind the shared `fs_ports::Component` contract on
+`kitchen_gas_v1` (`"janaf-298.15K-formation"` enthalpy convention):
+
+- Supports both **Type I** grease hoods (`LightDuty`, `MediumDuty`, `HeavyDuty`
+  with optional stainless baffle filter) and **Type II** condensate/heat hoods
+  (`TypeIICondensate`, refusing baffle grease filters).
+- Explicitly separates appliance convective heat `Q_c` (split by capture
+  efficiency `eta_cap(V_exh, Q_c, v_crossdraft, overhang, side_panels)`) from
+  radiant heat `Q_r` (always exiting on `room_radiant_out` into kitchen RTU
+  cooling load), quantifying gas-vs-induction exhaust CFM and cooling savings.
+- Tracks cumulative Type I baffle-deposited grease mass and JANAF thermal
+  inventory in persistent component state (`stored_mass_kg`,
+  `stored_carried_quantity`, `stored_energy_j`) so total mass, all 9
+  `kitchen_gas_v1` species (including `H2O` and `grease_vapor`), and total
+  enthalpy close to `< 1e-11` across `plume_in`, `mua_in`, `exhaust_out`, and
+  `room_spill_out`.
+- Emits coupled indoor WBGT probes (`0.7 * T_nw + 0.3 * T_g`) on `wbgt_probe`
+  using explicit barometric pressure `P_atm(z)` (altitude-aware, no hardcoded
+  sea-level pressure).
+
+### KM4.4 No-Claim & Fidelity Boundaries
+- All outputs are tagged `PreOperationalDesignScreen` (`HOOD_AUTHORITY_TAG`)
+  with explicit `NoRegulatoryCertification` notice: this component does NOT
+  certify UL 710 exhaust hood listing, UL 1046 grease-filter listing, NFPA 96
+  fire/grease-duct code compliance, UL 300 suppression, or OSHA/ASHRAE
+  regulatory compliance.
+- Represents an `[S]` reduced-order Heskestad/ASHRAE-154 capture-and-containment
+  law; 3D buoyant canopy/cross-draft benchmark comparison lives behind
+  `fs-lbm` `feature = "hood-lbm"` (`fs_lbm::hood_plume`).

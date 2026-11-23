@@ -29,6 +29,11 @@ pub mod compartment;
 #[cfg(feature = "component")]
 pub mod component;
 
+/// Reusable `fs-ports::Component` adapter for Type I / Type II commercial kitchen
+/// exhaust hoods (plume capture, baffle grease deposition, MUA balance, and WBGT).
+#[cfg(feature = "component")]
+pub mod hood_component;
+
 pub mod composite;
 pub mod conjugate;
 pub mod graph;
@@ -420,7 +425,10 @@ impl FanBank {
     /// composition. Such a bank cannot be rebound as original reference data.
     #[must_use]
     pub fn has_material_density(&self) -> bool {
-        !matches!(self.gas_scaling, graph::thermal::medium::fan::FanGasScaling::Unbound)
+        !matches!(
+            self.gas_scaling,
+            graph::thermal::medium::fan::FanGasScaling::Unbound
+        )
     }
 
     /// Common numerical inlet state retained through direct and nested
@@ -437,8 +445,13 @@ impl FanBank {
     pub(crate) fn material_pressure_limit(&self) -> Option<f64> {
         match &self.gas_scaling {
             graph::thermal::medium::fan::FanGasScaling::Unbound => None,
-            graph::thermal::medium::fan::FanGasScaling::Medium(binding) => Some(binding.domain().maximum_pressure_fraction),
-            graph::thermal::medium::fan::FanGasScaling::Composed { maximum_pressure_fraction, .. } => Some(*maximum_pressure_fraction),
+            graph::thermal::medium::fan::FanGasScaling::Medium(binding) => {
+                Some(binding.domain().maximum_pressure_fraction)
+            }
+            graph::thermal::medium::fan::FanGasScaling::Composed {
+                maximum_pressure_fraction,
+                ..
+            } => Some(*maximum_pressure_fraction),
         }
     }
 
@@ -455,7 +468,8 @@ impl FanBank {
             FanArrangement::Series => speed_squared * self.count as f64,
             FanArrangement::Parallel => speed_squared,
         };
-        self.gas_density_binding().map_or(factor, |gas| factor * gas.density_ratio())
+        self.gas_density_binding()
+            .map_or(factor, |gas| factor * gas.density_ratio())
     }
 
     fn domain(&self) -> Interval {
@@ -1792,7 +1806,9 @@ impl fmt::Display for AirflowError {
                 formatter,
                 "a {topology} fan-system composition needs at least two member banks"
             ),
-            Self::MaterialFanComposition { reason } => write!(formatter, "material fan composition: {reason}"),
+            Self::MaterialFanComposition { reason } => {
+                write!(formatter, "material fan composition: {reason}")
+            }
             Self::NoCommonSeriesDomain {
                 low_bits,
                 high_bits,

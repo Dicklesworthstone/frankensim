@@ -31,8 +31,10 @@ pub use recirculation::CaloricRecirculationConfig;
 mod circulation;
 pub use circulation::CaloricCirculationConfig;
 mod recovery;
-pub use recovery::{CaloricHeatRecoveryConfig, CaloricHeatRecoveryLink,
-    CaloricHeatRecoveryReport, CaloricRecoveredStream};
+pub use recovery::{
+    CaloricHeatRecoveryConfig, CaloricHeatRecoveryLink, CaloricHeatRecoveryReport,
+    CaloricRecoveredStream,
+};
 
 /// Source-caloric specialization of the existing admitted hydraulic network.
 /// The source is shared, never selected independently at a junction or branch.
@@ -67,8 +69,17 @@ impl<'a> CaloricTransportNetwork<'a> {
         inlets: &[TransportInlet],
         config: TransportConfig,
     ) -> Result<Self, TransportError> {
-        Self::new_inner(cx, flow, reference_density, reference_temperature, caloric,
-            models, inlets, config, None)
+        Self::new_inner(
+            cx,
+            flow,
+            reference_density,
+            reference_temperature,
+            caloric,
+            models,
+            inlets,
+            config,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -220,9 +231,13 @@ impl<'a> CaloricTransportNetwork<'a> {
         walls: Option<&[f64]>,
     ) -> Result<TransportMarch, TransportError> {
         if let Some(circulation) = &self.circulation {
-            return circulation.march(self, cx, walls.ok_or(TransportError::InvalidInput(
-                "closed source-caloric circulation needs actual wall temperatures",
-            ))?);
+            return circulation.march(
+                self,
+                cx,
+                walls.ok_or(TransportError::InvalidInput(
+                    "closed source-caloric circulation needs actual wall temperatures",
+                ))?,
+            );
         }
         if let Some(recovery) = &self.recovery {
             return recovery.march(self, cx, walls);
@@ -244,13 +259,20 @@ impl<'a> CaloricTransportNetwork<'a> {
     /// Shared by mass returns and finite thermal recovery; arithmetic and
     /// actual source branch gains retain the original return owner's order.
     fn inlet_enthalpy_response(
-        &self, cx: &Cx<'_>, source: usize, gains: &[f64],
+        &self,
+        cx: &Cx<'_>,
+        source: usize,
+        gains: &[f64],
     ) -> Result<Vec<f64>, TransportError> {
         let topology = &self.topology;
         if source >= self.external_mass.len() || gains.len() != topology.models.len() {
             return Err(TransportError::InvalidInput("source inlet response shape"));
         }
-        let mut mass: Vec<_> = self.external_mass.iter().map(|flow| flow.max(0.0)).collect();
+        let mut mass: Vec<_> = self
+            .external_mass
+            .iter()
+            .map(|flow| flow.max(0.0))
+            .collect();
         let mut values = vec![0.0; mass.len()];
         values[source] = 1.0;
         for &node in &topology.order {
@@ -258,11 +280,16 @@ impl<'a> CaloricTransportNetwork<'a> {
             for &branch in &topology.outgoing[node] {
                 poll(cx)?;
                 let down = topology.downstream[branch];
-                let total = positive(mass[down]+topology.mass_flows[branch], "response mixing mass")?;
-                let arriving = values[node]*gains[branch];
-                values[down] = finite(values[down]
-                    +(arriving-values[down])*(topology.mass_flows[branch]/total),
-                    "return enthalpy response")?;
+                let total = positive(
+                    mass[down] + topology.mass_flows[branch],
+                    "response mixing mass",
+                )?;
+                let arriving = values[node] * gains[branch];
+                values[down] = finite(
+                    values[down]
+                        + (arriving - values[down]) * (topology.mass_flows[branch] / total),
+                    "return enthalpy response",
+                )?;
                 mass[down] = total;
             }
         }

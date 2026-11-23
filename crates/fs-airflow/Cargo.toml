@@ -106,3 +106,7 @@ required-features = ["compartment-fire"]
 [[test]]
 name = "kitchen_airflow_components"
 required-features = ["component"]
+
+[[test]]
+name = "exhaust_hood_plume"
+required-features = ["component"]

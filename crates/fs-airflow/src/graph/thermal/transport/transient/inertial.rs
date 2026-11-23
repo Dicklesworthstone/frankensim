@@ -299,12 +299,26 @@ pub fn advance_inertial_graph_affine<'m, P, T, E>(
         &InertialGraphReport,
     ) -> Result<InertialGraphHeat<T>, E>,
 ) -> Result<
-    (InertialGraph, DepositionSimulation<'m>, InertialThermalReport<P, T>),
+    (
+        InertialGraph,
+        DepositionSimulation<'m>,
+        InertialThermalReport<P, T>,
+    ),
     InertialThermalError<E>,
 > {
-    advance_inertial_graph_with_inventory(cx, problem, inventory,
-        InertialAdvectionRule::AffineSwept, thermal, target_s, controls,
-        energy_guess_j, average_flow_guess_m3_s, resolve, exchange)
+    advance_inertial_graph_with_inventory(
+        cx,
+        problem,
+        inventory,
+        InertialAdvectionRule::AffineSwept,
+        thermal,
+        target_s,
+        controls,
+        energy_guess_j,
+        average_flow_guess_m3_s,
+        resolve,
+        exchange,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -463,21 +477,31 @@ fn advance_inertial_graph_with_inventory<'m, P, T, E>(
                     .map_err(InertialThermalError::Exchange)?;
                 thermal_checkpoint(cx)?;
                 let binding = match (inventory, advection_rule) {
-                    (Some(inventory), InertialAdvectionRule::AffineSwept) => inventory.bind_affine(
-                        cx, &response.graph,
-                        &momentum.report().initial_flows_m3_s,
-                        &momentum.report().average_volume_flows_m3_s,
-                        &momentum.report().final_flows_m3_s,
-                        candidate, coefficients.mass_boundaries, problem.maximum_connections,
-                    )?,
-                    (None, InertialAdvectionRule::AffineSwept) => GraphEnthalpyTransport::from_affine_volume_flows(
-                        cx, &response.graph,
-                        &momentum.report().initial_flows_m3_s,
-                        &momentum.report().average_volume_flows_m3_s,
-                        &momentum.report().final_flows_m3_s,
-                        problem.momentum.reference_density(), problem.node_cells,
-                        candidate, coefficients.mass_boundaries, problem.maximum_connections,
-                    )?,
+                    (Some(inventory), InertialAdvectionRule::AffineSwept) => inventory
+                        .bind_affine(
+                            cx,
+                            &response.graph,
+                            &momentum.report().initial_flows_m3_s,
+                            &momentum.report().average_volume_flows_m3_s,
+                            &momentum.report().final_flows_m3_s,
+                            candidate,
+                            coefficients.mass_boundaries,
+                            problem.maximum_connections,
+                        )?,
+                    (None, InertialAdvectionRule::AffineSwept) => {
+                        GraphEnthalpyTransport::from_affine_volume_flows(
+                            cx,
+                            &response.graph,
+                            &momentum.report().initial_flows_m3_s,
+                            &momentum.report().average_volume_flows_m3_s,
+                            &momentum.report().final_flows_m3_s,
+                            problem.momentum.reference_density(),
+                            problem.node_cells,
+                            candidate,
+                            coefficients.mass_boundaries,
+                            problem.maximum_connections,
+                        )?
+                    }
                     (Some(inventory), InertialAdvectionRule::SignedMean) => inventory.bind(
                         cx,
                         &response.graph,
@@ -486,16 +510,18 @@ fn advance_inertial_graph_with_inventory<'m, P, T, E>(
                         coefficients.mass_boundaries,
                         problem.maximum_connections,
                     )?,
-                    (None, InertialAdvectionRule::SignedMean) => GraphEnthalpyTransport::from_volume_flows(
-                        cx,
-                        &response.graph,
-                        &momentum.report().average_volume_flows_m3_s,
-                        problem.momentum.reference_density(),
-                        problem.node_cells,
-                        candidate,
-                        coefficients.mass_boundaries,
-                        problem.maximum_connections,
-                    )?,
+                    (None, InertialAdvectionRule::SignedMean) => {
+                        GraphEnthalpyTransport::from_volume_flows(
+                            cx,
+                            &response.graph,
+                            &momentum.report().average_volume_flows_m3_s,
+                            problem.momentum.reference_density(),
+                            problem.node_cells,
+                            candidate,
+                            coefficients.mass_boundaries,
+                            problem.maximum_connections,
+                        )?
+                    }
                 };
                 let advected = binding.endpoint_transport(cx, candidate)?;
                 let BoundaryStepCoefficients { bulk, boundaries } = coefficients.heat;

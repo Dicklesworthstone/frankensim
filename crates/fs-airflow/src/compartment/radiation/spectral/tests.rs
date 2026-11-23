@@ -478,9 +478,19 @@ fn g1_fixed_optical_bands_recover_original_gray_operator_and_reuse_factors() {
     assert_eq!(report.factorizations, 1);
     assert_eq!(report.wavelength_evaluations, 0);
     assert_eq!(report.accepted_panels, 0);
-    assert!(report.surface_heat_error_estimate_w.iter().all(|&e| e == 0.0));
+    assert!(
+        report
+            .surface_heat_error_estimate_w
+            .iter()
+            .all(|&e| e == 0.0)
+    );
     assert_eq!(report.gas_heat_error_estimate_w, [0.0; 2]);
-    assert!(report.radiosity_error_estimate_w_m2.iter().all(|&e| e == 0.0));
+    assert!(
+        report
+            .radiosity_error_estimate_w_m2
+            .iter()
+            .all(|&e| e == 0.0)
+    );
     conserved(&report);
 
     let split = SpectralOptics::new(

@@ -15,10 +15,12 @@ use fs_couple::AitkenRelaxation;
 use fs_couple::iqn_ils::{IqnIls, IqnIlsConfig};
 use fs_exec::Cx;
 
-use crate::AirflowError;
-use crate::conjugate::{AirPath, ConjugateConfig, RegionBalance, Relaxation, SolidRegionState, solve_conjugate_from};
 use super::transport::{TransportError, TransportMarch, TransportNetwork};
 use super::{admit, checked, checked_sum, iqn_error};
+use crate::AirflowError;
+use crate::conjugate::{
+    AirPath, ConjugateConfig, RegionBalance, Relaxation, SolidRegionState, solve_conjugate_from,
+};
 
 /// A mutually consistent solid response and transported air state.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,12 +48,21 @@ pub(super) trait CoupledTransportModel {
     fn initial_references(&self, cx: &Cx<'_>) -> Result<Vec<f64>, TransportError>;
     fn march(&self, cx: &Cx<'_>, walls: &[f64]) -> Result<TransportMarch, TransportError>;
     fn admission_path(&self, branch: usize, inlet: f64) -> Result<AirPath, TransportError>;
-    fn probe(&self, cx: &Cx<'_>, branch: usize, path: &AirPath, config: &ConjugateConfig,
-        references: &[f64], states: &[SolidRegionState]) -> Result<Vec<RegionBalance>, TransportError>;
+    fn probe(
+        &self,
+        cx: &Cx<'_>,
+        branch: usize,
+        path: &AirPath,
+        config: &ConjugateConfig,
+        references: &[f64],
+        states: &[SolidRegionState],
+    ) -> Result<Vec<RegionBalance>, TransportError>;
 }
 
 impl CoupledTransportModel for TransportNetwork<'_> {
-    fn topology(&self) -> &TransportNetwork<'_> { self }
+    fn topology(&self) -> &TransportNetwork<'_> {
+        self
+    }
     fn initial_references(&self, cx: &Cx<'_>) -> Result<Vec<f64>, TransportError> {
         TransportNetwork::initial_references(self, cx)
     }
@@ -61,10 +72,20 @@ impl CoupledTransportModel for TransportNetwork<'_> {
     fn admission_path(&self, branch: usize, inlet: f64) -> Result<AirPath, TransportError> {
         self.path(branch, inlet)
     }
-    fn probe(&self, cx: &Cx<'_>, _branch: usize, path: &AirPath, config: &ConjugateConfig,
-        references: &[f64], states: &[SolidRegionState]) -> Result<Vec<RegionBalance>, TransportError> {
-        Ok(solve_conjugate_from(cx, path, config, references,
-            |_, _| Ok(states.to_vec()))?.balance.regions)
+    fn probe(
+        &self,
+        cx: &Cx<'_>,
+        _branch: usize,
+        path: &AirPath,
+        config: &ConjugateConfig,
+        references: &[f64],
+        states: &[SolidRegionState],
+    ) -> Result<Vec<RegionBalance>, TransportError> {
+        Ok(
+            solve_conjugate_from(cx, path, config, references, |_, _| Ok(states.to_vec()))?
+                .balance
+                .regions,
+        )
     }
 }
 
@@ -78,9 +99,13 @@ impl CoupledTransportModel for TransportNetwork<'_> {
 /// before solid work, and returns no partially converged result. Cancellation
 /// from any nested operation retains the complete current reference vector.
 pub fn solve_coupled_transport<F>(
-    cx: &Cx<'_>, network: &TransportNetwork<'_>, config: &ConjugateConfig, solid: F,
+    cx: &Cx<'_>,
+    network: &TransportNetwork<'_>,
+    config: &ConjugateConfig,
+    solid: F,
 ) -> Result<CoupledTransportSolution, TransportError>
-where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
+where
+    F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
     let initial = network.initial_references(cx)?;
     solve_coupled_transport_from(cx, network, config, &initial, solid)
@@ -94,10 +119,14 @@ where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 /// # Errors
 /// As for `solve_coupled_transport`, plus invalid resumed temperatures or arity.
 pub fn solve_coupled_transport_from<F>(
-    cx: &Cx<'_>, network: &TransportNetwork<'_>, config: &ConjugateConfig,
-    initial_references_k: &[f64], solid: F,
+    cx: &Cx<'_>,
+    network: &TransportNetwork<'_>,
+    config: &ConjugateConfig,
+    initial_references_k: &[f64],
+    solid: F,
 ) -> Result<CoupledTransportSolution, TransportError>
-where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
+where
+    F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
     solve_driver(cx, network, config, initial_references_k, None, solid)
 }
@@ -114,10 +143,14 @@ where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 /// and attributed non-finite accelerator arithmetic. A real solid or transport
 /// refusal remains terminal, never a request to retry with different physics.
 pub fn solve_coupled_transport_iqn<F>(
-    cx: &Cx<'_>, network: &TransportNetwork<'_>, config: &ConjugateConfig,
-    acceleration: IqnIlsConfig, solid: F,
+    cx: &Cx<'_>,
+    network: &TransportNetwork<'_>,
+    config: &ConjugateConfig,
+    acceleration: IqnIlsConfig,
+    solid: F,
 ) -> Result<CoupledTransportSolution, TransportError>
-where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
+where
+    F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
     let initial = network.initial_references(cx)?;
     solve_coupled_transport_iqn_from(cx, network, config, &initial, acceleration, solid)
@@ -131,24 +164,42 @@ where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 /// # Errors
 /// As for [`solve_coupled_transport_iqn`], plus malformed initial references.
 pub fn solve_coupled_transport_iqn_from<F>(
-    cx: &Cx<'_>, network: &TransportNetwork<'_>, config: &ConjugateConfig,
-    initial_references_k: &[f64], acceleration: IqnIlsConfig, solid: F,
+    cx: &Cx<'_>,
+    network: &TransportNetwork<'_>,
+    config: &ConjugateConfig,
+    initial_references_k: &[f64],
+    acceleration: IqnIlsConfig,
+    solid: F,
 ) -> Result<CoupledTransportSolution, TransportError>
-where F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
+where
+    F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
-    solve_driver(cx, network, config, initial_references_k, Some(acceleration), solid)
+    solve_driver(
+        cx,
+        network,
+        config,
+        initial_references_k,
+        Some(acceleration),
+        solid,
+    )
 }
 
 pub(super) fn solve_driver<N, F>(
-    cx: &Cx<'_>, model: &N, config: &ConjugateConfig,
-    initial_references_k: &[f64], acceleration: Option<IqnIlsConfig>, mut solid: F,
+    cx: &Cx<'_>,
+    model: &N,
+    config: &ConjugateConfig,
+    initial_references_k: &[f64],
+    acceleration: Option<IqnIlsConfig>,
+    mut solid: F,
 ) -> Result<CoupledTransportSolution, TransportError>
-where N: CoupledTransportModel,
+where
+    N: CoupledTransportModel,
     F: FnMut(&Cx<'_>, &[f64]) -> Result<Vec<SolidRegionState>, AirflowError>,
 {
     checkpoint(cx, 0, initial_references_k)?;
     let network = model.topology();
-    let seed = model.initial_references(cx)
+    let seed = model
+        .initial_references(cx)
         .map_err(|error| at_iteration(error, 0, initial_references_k))?;
     let mut active = Vec::new();
     let mut admission_paths = Vec::new();
@@ -163,18 +214,30 @@ where N: CoupledTransportModel,
     admit(&admission_paths, config, initial_references_k)?;
     for &reference in initial_references_k {
         if reference <= 0.0 {
-            return Err(TransportError::InvalidInput("resumed absolute reference temperatures must be positive"));
+            return Err(TransportError::InvalidInput(
+                "resumed absolute reference temperatures must be positive",
+            ));
         }
     }
-    let mut accelerator = acceleration.map(|policy| IqnIls::new(initial_references_k.len(), policy))
-        .transpose().map_err(iqn_error)?;
+    let mut accelerator = acceleration
+        .map(|policy| IqnIls::new(initial_references_k.len(), policy))
+        .transpose()
+        .map_err(iqn_error)?;
     let probe_config = ConjugateConfig {
-        max_iterations: 1, relaxation: Relaxation::Fixed { omega: 1.0 }, ..*config
+        max_iterations: 1,
+        relaxation: Relaxation::Fixed { omega: 1.0 },
+        ..*config
     };
-    let mut relaxers: Vec<Option<AitkenRelaxation>> = active.iter().map(|_| match config.relaxation {
-        Relaxation::Fixed { .. } => None,
-        Relaxation::Aitken { omega_init, omega_max } => Some(AitkenRelaxation::new(omega_init, omega_max)),
-    }).collect();
+    let mut relaxers: Vec<Option<AitkenRelaxation>> = active
+        .iter()
+        .map(|_| match config.relaxation {
+            Relaxation::Fixed { .. } => None,
+            Relaxation::Aitken {
+                omega_init,
+                omega_max,
+            } => Some(AitkenRelaxation::new(omega_init, omega_max)),
+        })
+        .collect();
     let mut reference = initial_references_k.to_vec();
     let mut last_change = 0.0_f64;
     // The temperature step alone cannot bound watts: at a large h*A a step
@@ -189,10 +252,18 @@ where N: CoupledTransportModel,
             .map_err(|error| at_iteration(TransportError::Airflow(error), iteration, &reference))?;
         checkpoint(cx, iteration, &reference)?;
         if response.len() != reference.len() {
-            return Err(AirflowError::SolidResponseArity { expected: reference.len(), found: response.len() }.into());
+            return Err(AirflowError::SolidResponseArity {
+                expected: reference.len(),
+                found: response.len(),
+            }
+            .into());
         }
-        let walls: Vec<f64> = response.iter().map(|state| state.mean_wall_temperature_k).collect();
-        let transport = model.march(cx, &walls)
+        let walls: Vec<f64> = response
+            .iter()
+            .map(|state| state.mean_wall_temperature_k)
+            .collect();
+        let transport = model
+            .march(cx, &walls)
             .map_err(|error| at_iteration(error, iteration, &reference))?;
         let next = &transport.reference_temperatures_k;
         let mut accepted = true;
@@ -202,31 +273,64 @@ where N: CoupledTransportModel,
         last_change = 0.0;
         for (ordinal, (branch, range)) in active.iter().enumerate() {
             checkpoint(cx, iteration, &reference)?;
-            let inlet = transport.branches[*branch].inlet_temperature_k
-                .ok_or(TransportError::Branch { branch: *branch, reason: "heated branch has no transported inlet" })?;
+            let inlet =
+                transport.branches[*branch]
+                    .inlet_temperature_k
+                    .ok_or(TransportError::Branch {
+                        branch: *branch,
+                        reason: "heated branch has no transported inlet",
+                    })?;
             let path = model.admission_path(*branch, inlet)?;
             let states = &response[range.clone()];
-            match model.probe(cx, *branch, &path, &probe_config, &reference[range.clone()], states) {
+            match model.probe(
+                cx,
+                *branch,
+                &path,
+                &probe_config,
+                &reference[range.clone()],
+                states,
+            ) {
                 Ok(regions) => balances.extend(regions),
-                Err(TransportError::Airflow(AirflowError::ConjugateNotConverged { .. })) => accepted = false,
-                Err(TransportError::Airflow(error @ AirflowError::ConjugateBalanceUnclosed { .. })) => {
+                Err(TransportError::Airflow(AirflowError::ConjugateNotConverged { .. })) => {
+                    accepted = false
+                }
+                Err(TransportError::Airflow(
+                    error @ AirflowError::ConjugateBalanceUnclosed { .. },
+                )) => {
                     accepted = false;
                     unclosed = Some(error);
                 }
                 Err(error) => return Err(at_iteration(error, iteration, &reference)),
             }
-            let total_area = checked_sum("transport branch wetted area", path.segments().iter().map(|segment| segment.area_m2()))?;
+            let total_area = checked_sum(
+                "transport branch wetted area",
+                path.segments().iter().map(|segment| segment.area_m2()),
+            )?;
             let mut scalar = 0.0;
-            for ((&old, &new), segment) in reference[range.clone()].iter().zip(&next[range.clone()]).zip(path.segments()) {
+            for ((&old, &new), segment) in reference[range.clone()]
+                .iter()
+                .zip(&next[range.clone()])
+                .zip(path.segments())
+            {
                 let delta = checked("transport reference residual", new - old)?;
                 last_change = last_change.max(delta.abs());
-                scalar = checked("transport weighted reference residual", scalar + delta * (segment.area_m2() / total_area))?;
+                scalar = checked(
+                    "transport weighted reference residual",
+                    scalar + delta * (segment.area_m2() / total_area),
+                )?;
             }
-            let omega = checked("transport relaxation omega", match config.relaxation {
-                Relaxation::Fixed { omega } => omega,
-                Relaxation::Aitken { omega_init, omega_max: _ } => relaxers[ordinal].as_mut()
-                    .map_or(omega_init, |relaxer| relaxer.next_omega(scalar)),
-            })?;
+            let omega = checked(
+                "transport relaxation omega",
+                match config.relaxation {
+                    Relaxation::Fixed { omega } => omega,
+                    Relaxation::Aitken {
+                        omega_init,
+                        omega_max: _,
+                    } => relaxers[ordinal]
+                        .as_mut()
+                        .map_or(omega_init, |relaxer| relaxer.next_omega(scalar)),
+                },
+            )?;
             omegas.push(omega);
         }
         checkpoint(cx, iteration, &reference)?;
@@ -238,8 +342,11 @@ where N: CoupledTransportModel,
             // Publish the references actually used by this solid response,
             // not the next proposed vector. No unaudited final solve is needed.
             return Ok(CoupledTransportSolution {
-                reference_temperatures_k: reference, solid: response, transport,
-                region_balances: balances, iterations: iteration + 1,
+                reference_temperatures_k: reference,
+                solid: response,
+                transport,
+                region_balances: balances,
+                iterations: iteration + 1,
                 max_reference_change_k: last_change,
             });
         }
@@ -265,9 +372,14 @@ where N: CoupledTransportModel,
         for ((_, range), omega) in active.iter().zip(omegas) {
             for slot in range.clone() {
                 checkpoint(cx, iteration, &reference)?;
-                let updated = checked("relaxed transport reference", reference[slot] + omega * (next[slot] - reference[slot]))?;
+                let updated = checked(
+                    "relaxed transport reference",
+                    reference[slot] + omega * (next[slot] - reference[slot]),
+                )?;
                 if updated <= 0.0 {
-                    return Err(TransportError::InvalidInput("relaxation produced a nonpositive absolute temperature"));
+                    return Err(TransportError::InvalidInput(
+                        "relaxation produced a nonpositive absolute temperature",
+                    ));
                 }
                 relaxed[slot] = updated;
             }
@@ -275,22 +387,32 @@ where N: CoupledTransportModel,
         checkpoint(cx, iteration, &reference)?;
         reference = relaxed;
     }
-    if let Some(error) = unclosed { return Err(error.into()); }
+    if let Some(error) = unclosed {
+        return Err(error.into());
+    }
     Err(AirflowError::ConjugateNotConverged {
-        iterations: config.max_iterations, max_change_bits: last_change.to_bits(),
+        iterations: config.max_iterations,
+        max_change_bits: last_change.to_bits(),
         tolerance_bits: config.temperature_tolerance_k.to_bits(),
-    }.into())
+    }
+    .into())
 }
 
 fn checkpoint(cx: &Cx<'_>, iteration: usize, reference: &[f64]) -> Result<(), TransportError> {
     cx.checkpoint().map_err(|_| cancelled(iteration, reference))
 }
 fn cancelled(iteration: usize, reference: &[f64]) -> TransportError {
-    AirflowError::Cancelled { iteration, references_k: reference.to_vec() }.into()
+    AirflowError::Cancelled {
+        iteration,
+        references_k: reference.to_vec(),
+    }
+    .into()
 }
 fn at_iteration(error: TransportError, iteration: usize, reference: &[f64]) -> TransportError {
     match error {
-        TransportError::Interrupted | TransportError::Airflow(AirflowError::Cancelled { .. }) => cancelled(iteration, reference),
+        TransportError::Interrupted | TransportError::Airflow(AirflowError::Cancelled { .. }) => {
+            cancelled(iteration, reference)
+        }
         other => other,
     }
 }

@@ -22,8 +22,7 @@ use fs_exec::Cx;
 use fs_material::fluid_transport::ThermalFluidTransport;
 use fs_qty::Temperature;
 
-impl<R, F: ThermalFluidTransport, E> HeatAssembly
-    for SourceConvectionHeatNetwork<'_, '_, '_, '_, R>
+impl<R, F: ThermalFluidTransport, E> HeatAssembly for SourceConvectionHeatNetwork<'_, '_, '_, '_, R>
 where
     R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
 {
@@ -42,7 +41,8 @@ where
         admit_disjoint_reservoirs(cx, self.cells, cells)
             .map_err(ConvectionHeatError::<E>::from)
             .map_err(circuit_error)?;
-        self.heat.admit_additional_reservoir_convection(cx, cells)
+        self.heat
+            .admit_additional_reservoir_convection(cx, cells)
             .map_err(|error| error.map_source(ConvectionHeatError::<E>::from))
     }
 
@@ -50,10 +50,14 @@ where
         &self,
         sample: &Self::Sample,
         checkpoint: &mut dyn FnMut() -> Result<(), fs_thermal::enthalpy::DepositionError>,
-    ) -> Result<std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>,
-        CircuitEnthalpyError<Self::Error>> {
-        sample.explicit_source_conductance_bounds_w_k(checkpoint)
-            .map_err(ConvectionHeatError::<E>::from).map_err(circuit_error)
+    ) -> Result<
+        std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>,
+        CircuitEnthalpyError<Self::Error>,
+    > {
+        sample
+            .explicit_source_conductance_bounds_w_k(checkpoint)
+            .map_err(ConvectionHeatError::<E>::from)
+            .map_err(circuit_error)
     }
 
     fn resolve_heat(
@@ -148,17 +152,22 @@ where
         cx: &Cx<'_>,
         cells: &std::collections::BTreeSet<fs_thermal::enthalpy::CellId>,
     ) -> Result<(), CircuitEnthalpyError<Self::Error>> {
-        self.network.admit_additional_reservoir_convection(cx, cells)
+        self.network
+            .admit_additional_reservoir_convection(cx, cells)
     }
 
     fn explicit_source_conductance_bounds_w_k(
         &self,
         sample: &Self::Sample,
         checkpoint: &mut dyn FnMut() -> Result<(), fs_thermal::enthalpy::DepositionError>,
-    ) -> Result<std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>,
-        CircuitEnthalpyError<Self::Error>> {
-        sample.explicit_source_conductance_bounds_w_k(checkpoint)
-            .map_err(ConvectionHeatError::<E>::from).map_err(circuit_error)
+    ) -> Result<
+        std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>,
+        CircuitEnthalpyError<Self::Error>,
+    > {
+        sample
+            .explicit_source_conductance_bounds_w_k(checkpoint)
+            .map_err(ConvectionHeatError::<E>::from)
+            .map_err(circuit_error)
     }
 
     fn resolve_heat(

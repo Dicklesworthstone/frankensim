@@ -58,12 +58,8 @@ fn single_and_series_networks_retain_original_complex_impedance() {
         let omega = 17.0;
         let first = pipe(cx, 0.15, 0.001);
         let z0 = first.impedance_at(omega).unwrap().conj();
-        let single = LaminarNetwork::try_new(
-            cx,
-            topology(2, &[[0, 1]], &[0, 1]),
-            vec![first],
-        )
-        .unwrap();
+        let single =
+            LaminarNetwork::try_new(cx, topology(2, &[[0, 1]], &[0, 1]), vec![first]).unwrap();
         let pressure = C64::new(80.0, -25.0);
         let response = single
             .harmonic_response(cx, omega, &[pressure, C64::ZERO], budget())
@@ -76,12 +72,9 @@ fn single_and_series_networks_retain_original_complex_impedance() {
         let b = pipe(cx, 0.25, 0.003);
         let impedance =
             a.impedance_at(omega).unwrap().conj() + b.impedance_at(omega).unwrap().conj();
-        let series = LaminarNetwork::try_new(
-            cx,
-            topology(3, &[[0, 1], [1, 2]], &[0, 2]),
-            vec![a, b],
-        )
-        .unwrap();
+        let series =
+            LaminarNetwork::try_new(cx, topology(3, &[[0, 1], [1, 2]], &[0, 2]), vec![a, b])
+                .unwrap();
         let response = series
             .harmonic_response(cx, omega, &[pressure, C64::ZERO], budget())
             .unwrap();
@@ -203,13 +196,7 @@ fn malformed_ports_batches_and_out_of_band_frequency_refuse() {
         );
         assert!(
             network
-                .harmonic_response_with_heads(
-                    cx,
-                    10.0,
-                    &[C64::ZERO; 2],
-                    &[C64::ZERO; 2],
-                    budget(),
-                )
+                .harmonic_response_with_heads(cx, 10.0, &[C64::ZERO; 2], &[C64::ZERO; 2], budget(),)
                 .is_err()
         );
         assert!(

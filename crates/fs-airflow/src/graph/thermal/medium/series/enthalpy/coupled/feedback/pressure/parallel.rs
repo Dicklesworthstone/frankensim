@@ -7,10 +7,10 @@
 //! here. Junction losses must be included in the authored branch resistances;
 //! no junction geometry, recirculation or transient storage is inferred.
 
-/// Common-solid feedback over all pressure-driven material branches.
-pub mod solid;
 /// Equipment-source operating points over the same thermal network.
 pub mod pump;
+/// Common-solid feedback over all pressure-driven material branches.
+pub mod solid;
 
 use std::collections::BTreeSet;
 
@@ -19,11 +19,13 @@ use fs_material::liquid::ResolvedLiquidState;
 use fs_material::phase::EquilibriumPhaseState;
 use fs_qty::{Pressure, Temperature};
 
-use super::porous::{LiquidResistanceModel, path_outlet_pressure};
 use super::MaterialFlowResistance;
-use super::{LiquidEnthalpyError, LiquidFeedbackBudget, LiquidFeedbackError,
-    LiquidHeatMarch, LiquidHeatPath, LiquidResistanceSection, PressureDrivenBudget,
-    PressureDrivenError, PressureDrivenSolution, checkpoint, positive};
+use super::porous::{LiquidResistanceModel, path_outlet_pressure};
+use super::{
+    LiquidEnthalpyError, LiquidFeedbackBudget, LiquidFeedbackError, LiquidHeatMarch,
+    LiquidHeatPath, LiquidResistanceSection, PressureDrivenBudget, PressureDrivenError,
+    PressureDrivenSolution, checkpoint, positive,
+};
 
 /// Hard bound on simultaneously retained hydraulic branches.
 pub const MAX_PARALLEL_LIQUID_BRANCHES: usize = 64;
@@ -59,7 +61,9 @@ impl ParallelPressureBudget {
             || !self.maximum_neglected_hydraulic_power_w.is_finite()
             || self.maximum_neglected_hydraulic_power_w < 0.0
         {
-            return Err(ParallelPressureError::Invalid("invalid whole-network work or omitted-power allowance"));
+            return Err(ParallelPressureError::Invalid(
+                "invalid whole-network work or omitted-power allowance",
+            ));
         }
         Ok(())
     }
@@ -71,13 +75,19 @@ pub enum ParallelPressureError {
     /// Incompatible source/inlet, region ownership or numerical configuration.
     Invalid(&'static str),
     /// The original named branch refused its material, correlation or flow solve.
-    Branch { branch: String, source: PressureDrivenError },
+    Branch {
+        branch: String,
+        source: PressureDrivenError,
+    },
     /// Shared source, caloric, cancellation or solid-solver refusal.
     Physics(PressureDrivenError),
     /// The shared thermal-evaluation allowance was exhausted.
     FlowBudget { performed: usize, maximum: usize },
     /// The common-solid calculation exhausted its joint convergence budget.
-    CouplingNotConverged { iterations: usize, residuals: solid::ParallelLiquidResiduals },
+    CouplingNotConverged {
+        iterations: usize,
+        residuals: solid::ParallelLiquidResiduals,
+    },
     /// Branch-local allowances cannot hide excessive aggregate omitted power.
     NeglectedDissipation { power_w: f64, allowance_w: f64 },
 }
@@ -88,13 +98,19 @@ impl core::fmt::Display for ParallelPressureError {
 }
 impl std::error::Error for ParallelPressureError {}
 impl From<PressureDrivenError> for ParallelPressureError {
-    fn from(error: PressureDrivenError) -> Self { Self::Physics(error) }
+    fn from(error: PressureDrivenError) -> Self {
+        Self::Physics(error)
+    }
 }
 impl From<LiquidEnthalpyError> for ParallelPressureError {
-    fn from(error: LiquidEnthalpyError) -> Self { Self::Physics(error.into()) }
+    fn from(error: LiquidEnthalpyError) -> Self {
+        Self::Physics(error.into())
+    }
 }
 impl From<LiquidFeedbackError> for ParallelPressureError {
-    fn from(error: LiquidFeedbackError) -> Self { Self::Physics(error.into()) }
+    fn from(error: LiquidFeedbackError) -> Self {
+        Self::Physics(error.into())
+    }
 }
 
 /// Named branch result at the common manifold pressure.
@@ -148,11 +164,14 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     /// objects are accepted; pointer identity is not required. Mixing unrelated
     /// material cards, phases or enthalpy reference conventions is not supported.
     pub fn try_new(
-        cx: &Cx<'_>, branches: &[ParallelLiquidBranch<'p, 'a, 'card, H>],
+        cx: &Cx<'_>,
+        branches: &[ParallelLiquidBranch<'p, 'a, 'card, H>],
     ) -> Result<Self, ParallelPressureError> {
         checkpoint(cx)?;
         if branches.is_empty() || branches.len() > MAX_PARALLEL_LIQUID_BRANCHES {
-            return Err(ParallelPressureError::Invalid("parallel branch count is outside its bounded nonempty domain"));
+            return Err(ParallelPressureError::Invalid(
+                "parallel branch count is outside its bounded nonempty domain",
+            ));
         }
         let first = branches[0].path;
         let mut names = BTreeSet::new();
@@ -161,11 +180,15 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
         for branch in branches {
             checkpoint(cx)?;
             if branch.name.trim().is_empty() || !names.insert(branch.name) {
-                return Err(ParallelPressureError::Invalid("parallel branch names must be nonempty and unique"));
+                return Err(ParallelPressureError::Invalid(
+                    "parallel branch names must be nonempty and unique",
+                ));
             }
             if let Some(value) = path_outlet_pressure(branch.resistances)? {
                 if outlet_pressure.is_some_and(|previous| previous != value) {
-                    return Err(ParallelPressureError::Invalid("parallel porous branches require one absolute outlet manifold pressure"));
+                    return Err(ParallelPressureError::Invalid(
+                        "parallel porous branches require one absolute outlet manifold pressure",
+                    ));
                 }
                 outlet_pressure = Some(value);
             }
@@ -177,23 +200,35 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
                 || path.law.temperature_axis() != first.law.temperature_axis()
                 || path.law.viscosity_basis() != first.law.viscosity_basis()
             {
-                return Err(ParallelPressureError::Invalid("parallel manifolds require the same liquid source, caloric chart and inlet"));
+                return Err(ParallelPressureError::Invalid(
+                    "parallel manifolds require the same liquid source, caloric chart and inlet",
+                ));
             }
-            path.admit_resistances(branch.resistances).map_err(|source| ParallelPressureError::Branch {
-                branch: branch.name.to_owned(), source,
-            })?;
+            path.admit_resistances(branch.resistances)
+                .map_err(|source| ParallelPressureError::Branch {
+                    branch: branch.name.to_owned(),
+                    source,
+                })?;
             for section in &path.sections {
                 if !regions.insert(section.name.as_str()) {
-                    return Err(ParallelPressureError::Invalid("a solid wall region cannot belong to two parallel streams"));
+                    return Err(ParallelPressureError::Invalid(
+                        "a solid wall region cannot belong to two parallel streams",
+                    ));
                 }
                 if regions.len() > MAX_PARALLEL_LIQUID_REGIONS {
-                    return Err(ParallelPressureError::Invalid("whole-network region count exceeds its bound"));
+                    return Err(ParallelPressureError::Invalid(
+                        "whole-network region count exceeds its bound",
+                    ));
                 }
             }
         }
         let region_count = regions.len();
         checkpoint(cx)?;
-        Ok(Self { branches: branches.to_vec(), region_count, deposit_hydraulic_heat: false })
+        Ok(Self {
+            branches: branches.to_vec(),
+            region_count,
+            deposit_hydraulic_heat: false,
+        })
     }
 
     /// Deposit every branch's declared hydraulic loss through the original
@@ -217,11 +252,15 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
 
     /// Number of wall rows in the complete branch-major interface.
     #[must_use]
-    pub const fn region_count(&self) -> usize { self.region_count }
+    pub const fn region_count(&self) -> usize {
+        self.region_count
+    }
 
     /// Original descriptions with their independent, supported flow brackets.
     #[must_use]
-    pub fn branches(&self) -> &[ParallelLiquidBranch<'p, 'a, 'card, H>] { &self.branches }
+    pub fn branches(&self) -> &[ParallelLiquidBranch<'p, 'a, 'card, H>] {
+        &self.branches
+    }
 
     /// Solve branch flow redistribution at common pressure and supplied walls.
     /// Every branch reuses the existing pressure/material/enthalpy solver; there
@@ -230,8 +269,12 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     /// follows this network's explicit selection. Kinetic-energy recovery and
     /// junction geometry are not inferred.
     pub fn solve_pressure_driven(
-        &self, cx: &Cx<'_>, walls: &[f64], drive: Pressure,
-        local: LiquidFeedbackBudget, budget: ParallelPressureBudget,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        drive: Pressure,
+        local: LiquidFeedbackBudget,
+        budget: ParallelPressureBudget,
     ) -> Result<ParallelLiquidSolution<'a>, ParallelPressureError> {
         let mut performed = 0;
         self.march_metered(cx, walls, drive, local, budget, &mut performed)
@@ -239,26 +282,44 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
 
     // A coupled owner shares this exact meter across all wall/source trials.
     fn march_metered(
-        &self, cx: &Cx<'_>, walls: &[f64], drive: Pressure,
-        local: LiquidFeedbackBudget, budget: ParallelPressureBudget, performed: &mut usize,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        drive: Pressure,
+        local: LiquidFeedbackBudget,
+        budget: ParallelPressureBudget,
+        performed: &mut usize,
     ) -> Result<ParallelLiquidSolution<'a>, ParallelPressureError> {
         checkpoint(cx)?;
         budget.admit()?;
         local.admit()?;
-        if self.deposit_hydraulic_heat && (budget.maximum_neglected_hydraulic_power_w != 0.0
-            || self.branches.iter().any(|b| b.pressure_budget.maximum_neglected_hydraulic_power_w != 0.0))
+        if self.deposit_hydraulic_heat
+            && (budget.maximum_neglected_hydraulic_power_w != 0.0
+                || self
+                    .branches
+                    .iter()
+                    .any(|b| b.pressure_budget.maximum_neglected_hydraulic_power_w != 0.0))
         {
             return Err(ParallelPressureError::Invalid(
-                "deposited hydraulic heat requires zero branch and network omission allowances"));
+                "deposited hydraulic heat requires zero branch and network omission allowances",
+            ));
         }
         if walls.len() != self.region_count {
-            return Err(ParallelPressureError::Invalid("one wall temperature per branch-major region is required"));
+            return Err(ParallelPressureError::Invalid(
+                "one wall temperature per branch-major region is required",
+            ));
         }
         // Admit all descriptions/walls before executing even the first branch.
         let first = self.branches[0].path;
-        for branch in &self.branches { branch.pressure_budget.admit(drive)?; }
-        for &wall in walls { super::super::state_at_temperature(first.source.curve(), wall)?; }
-        let inlet_material = first.law.at_temperature(Temperature::new(first.inlet.temperature_k()))
+        for branch in &self.branches {
+            branch.pressure_budget.admit(drive)?;
+        }
+        for &wall in walls {
+            super::super::state_at_temperature(first.source.curve(), wall)?;
+        }
+        let inlet_material = first
+            .law
+            .at_temperature(Temperature::new(first.inlet.temperature_k()))
             .map_err(LiquidFeedbackError::from)?;
         let start = *performed;
         let mut results = Vec::with_capacity(self.branches.len());
@@ -271,7 +332,10 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
             checkpoint(cx)?;
             let remaining = budget.max_flow_evaluations.saturating_sub(*performed);
             if remaining < 2 {
-                return Err(ParallelPressureError::FlowBudget { performed: *performed, maximum: budget.max_flow_evaluations });
+                return Err(ParallelPressureError::FlowBudget {
+                    performed: *performed,
+                    maximum: budget.max_flow_evaluations,
+                });
             }
             let count = branch.path.sections.len();
             let branch_budget = PressureDrivenBudget {
@@ -279,47 +343,94 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
                 ..branch.pressure_budget
             };
             let solution = if self.deposit_hydraulic_heat {
-                branch.path.solve_pressure_driven_with_dissipation(cx, &walls[offset..offset+count],
-                    branch.resistances, drive, local, branch_budget)
+                branch.path.solve_pressure_driven_with_dissipation(
+                    cx,
+                    &walls[offset..offset + count],
+                    branch.resistances,
+                    drive,
+                    local,
+                    branch_budget,
+                )
             } else {
-                branch.path.solve_pressure_driven(cx, &walls[offset..offset+count],
-                    branch.resistances, drive, local, branch_budget)
+                branch.path.solve_pressure_driven(
+                    cx,
+                    &walls[offset..offset + count],
+                    branch.resistances,
+                    drive,
+                    local,
+                    branch_budget,
+                )
             }
-                .map_err(|source| ParallelPressureError::Branch { branch: branch.name.to_owned(), source })?;
+            .map_err(|source| ParallelPressureError::Branch {
+                branch: branch.name.to_owned(),
+                source,
+            })?;
             *performed += solution.flow_evaluations;
             offset += count;
             mass += solution.mass_flow_kg_per_s;
             heat += solution.thermal.total_heat_rate_w;
             power += solution.hydraulics.total_dissipated_power_w;
-            let outlet = solution.thermal.regions.last()
-                .ok_or(ParallelPressureError::Invalid("a solved branch lost its outlet state"))?.outlet;
+            let outlet = solution
+                .thermal
+                .regions
+                .last()
+                .ok_or(ParallelPressureError::Invalid(
+                    "a solved branch lost its outlet state",
+                ))?
+                .outlet;
             enthalpy_gain += solution.mass_flow_kg_per_s
                 * (outlet.specific_enthalpy_j_kg() - first.inlet.specific_enthalpy_j_kg());
-            if !positive(mass) || !heat.is_finite() || !power.is_finite() || !enthalpy_gain.is_finite() {
-                return Err(ParallelPressureError::Invalid("aggregate parallel mass, heat or hydraulic power is unrepresentable"));
+            if !positive(mass)
+                || !heat.is_finite()
+                || !power.is_finite()
+                || !enthalpy_gain.is_finite()
+            {
+                return Err(ParallelPressureError::Invalid(
+                    "aggregate parallel mass, heat or hydraulic power is unrepresentable",
+                ));
             }
             if !self.deposit_hydraulic_heat && power > budget.maximum_neglected_hydraulic_power_w {
                 return Err(ParallelPressureError::NeglectedDissipation {
-                    power_w: power, allowance_w: budget.maximum_neglected_hydraulic_power_w,
+                    power_w: power,
+                    allowance_w: budget.maximum_neglected_hydraulic_power_w,
                 });
             }
-            results.push(ParallelLiquidBranchState { name: branch.name.to_owned(), solution });
+            results.push(ParallelLiquidBranchState {
+                name: branch.name.to_owned(),
+                solution,
+            });
         }
         // Subtract the common enthalpy reference BEFORE weighting. Thus a large
         // arbitrary enthalpy origin cannot overflow individual mdot*h products.
-        let mixed_h = first.inlet.specific_enthalpy_j_kg() + enthalpy_gain/mass;
-        let mixed_outlet = first.source.curve().state_at_specific_enthalpy(mixed_h)
+        let mixed_h = first.inlet.specific_enthalpy_j_kg() + enthalpy_gain / mass;
+        let mixed_outlet = first
+            .source
+            .curve()
+            .state_at_specific_enthalpy(mixed_h)
             .map_err(LiquidEnthalpyError::from)?;
-        let inlet_volume = mass/inlet_material.density_kg_m3();
+        let inlet_volume = mass / inlet_material.density_kg_m3();
         if !positive(inlet_volume) {
-            return Err(ParallelPressureError::Invalid("common inlet volume flow is unrepresentable"));
+            return Err(ParallelPressureError::Invalid(
+                "common inlet volume flow is unrepresentable",
+            ));
         }
         checkpoint(cx)?;
-        Ok(ParallelLiquidSolution { branches: results, inlet_material, driving_pressure_pa: drive.value(),
-            total_mass_flow_kg_per_s: mass, inlet_volume_flow_m3_per_s: inlet_volume,
-            mixed_outlet, total_heat_rate_w: heat, total_dissipated_power_w: power,
-            deposited_hydraulic_power_w: if self.deposit_hydraulic_heat { power } else { 0.0 },
+        Ok(ParallelLiquidSolution {
+            branches: results,
+            inlet_material,
+            driving_pressure_pa: drive.value(),
+            total_mass_flow_kg_per_s: mass,
+            inlet_volume_flow_m3_per_s: inlet_volume,
+            mixed_outlet,
+            total_heat_rate_w: heat,
+            total_dissipated_power_w: power,
+            deposited_hydraulic_power_w: if self.deposit_hydraulic_heat {
+                power
+            } else {
+                0.0
+            },
             total_enthalpy_gain_w: enthalpy_gain,
-            flow_evaluations: *performed-start })
+            flow_evaluations: *performed - start,
+        })
     }
 }

@@ -1,16 +1,20 @@
 //! Original liquid calorics and transport on distributed finite graph storage.
 
 use super::conduction::{GraphConductionError, GraphConductiveLink, ResolvedGraphConduction};
-use super::convection::{GraphConvectionError, GraphConvectiveLink, GraphSourceHeat};
 use super::convection::conjugate::{
     GraphConjugateError, PreparedGraphConjugateLinks, ResolvedGraphSurfaceConjugateHeat,
 };
-use super::heating::{GraphHeatingError, LiquidGraphHeating};
-use super::convection::reservoir::{GraphConvectiveReservoir, GraphReservoirConvectionError, GraphReservoirHeat};
-use super::convection::developing::{GraphDevelopingConvectionError, GraphDevelopingHeat, GraphDevelopingSection};
 use super::convection::developing::conjugate::{
     PreparedGraphDevelopingConjugateLinks, ResolvedGraphDevelopingConjugateHeat,
 };
+use super::convection::developing::{
+    GraphDevelopingConvectionError, GraphDevelopingHeat, GraphDevelopingSection,
+};
+use super::convection::reservoir::{
+    GraphConvectiveReservoir, GraphReservoirConvectionError, GraphReservoirHeat,
+};
+use super::convection::{GraphConvectionError, GraphConvectiveLink, GraphSourceHeat};
+use super::heating::{GraphHeatingError, LiquidGraphHeating};
 use super::*;
 use crate::graph::thermal::medium::series::enthalpy::admit_liquid_caloric_source;
 use fs_material::liquid::ResolvedLiquidState;
@@ -303,7 +307,12 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         maximum_reservoirs: usize,
     ) -> Result<GraphReservoirHeat<ResolvedLiquidState>, GraphReservoirConvectionError> {
         self.evaluate_reservoir_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), bindings, maximum_reservoirs,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            bindings,
+            maximum_reservoirs,
         )
     }
 
@@ -326,7 +335,10 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
             cx,
             thermal,
             sources,
-            GraphFlow::QuasiSteady { hydraulics, duration_s },
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
             bindings,
             maximum_reservoirs,
         )
@@ -342,7 +354,9 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         bindings: &[GraphConvectiveReservoir],
         maximum_reservoirs: usize,
     ) -> Result<GraphReservoirHeat<ResolvedLiquidState>, GraphReservoirConvectionError> {
-        let admission = self.core.admit_flow(cx, thermal, sources, flow)
+        let admission = self
+            .core
+            .admit_flow(cx, thermal, sources, flow)
             .map_err(GraphReservoirConvectionError::Source)?;
         let convection = convection::reservoir::evaluate(
             &self.core,
@@ -353,7 +367,10 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
             maximum_reservoirs,
             |t| self.law.at_temperature(t).map_err(SourceGraphError::Liquid),
         )?;
-        Ok(GraphReservoirHeat { admission, convection })
+        Ok(GraphReservoirHeat {
+            admission,
+            convection,
+        })
     }
 
     /// Original developing-duct film at the conducting wall's solved surface.
@@ -367,9 +384,15 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         report: &InertialGraphReport,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError> {
+    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError>
+    {
         self.evaluate_developing_conjugate_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), prepared, config,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            prepared,
+            config,
         )
     }
 
@@ -385,10 +408,18 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         duration_s: f64,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError> {
+    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError>
+    {
         self.evaluate_developing_conjugate_flow(
-            cx, thermal, sources, GraphFlow::QuasiSteady { hydraulics, duration_s },
-            prepared, config,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
+            prepared,
+            config,
         )
     }
 
@@ -401,14 +432,24 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         flow: GraphFlow<'_>,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError> {
-        let admission = self.core.admit_flow(cx, thermal, sources, flow)
-            .map_err(|error| GraphConjugateError::Developing(
-                GraphDevelopingConvectionError::Source(error),
-            ))?;
-        prepared.resolve(&self.core, cx, thermal, flow, admission, config,
+    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedLiquidState>, GraphConjugateError>
+    {
+        let admission = self
+            .core
+            .admit_flow(cx, thermal, sources, flow)
+            .map_err(|error| {
+                GraphConjugateError::Developing(GraphDevelopingConvectionError::Source(error))
+            })?;
+        prepared.resolve(
+            &self.core,
+            cx,
+            thermal,
+            flow,
+            admission,
+            config,
             convection::developing::DevelopingFluid::Liquid,
-            |t| self.law.at_temperature(t).map_err(SourceGraphError::Liquid))
+            |t| self.law.at_temperature(t).map_err(SourceGraphError::Liquid),
+        )
     }
 
     /// Section-integrated original duct relation at the actual inertial endpoint.
@@ -424,7 +465,12 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         maximum_sections: usize,
     ) -> Result<GraphDevelopingHeat<ResolvedLiquidState>, GraphDevelopingConvectionError> {
         self.evaluate_developing_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), bindings, maximum_sections,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            bindings,
+            maximum_sections,
         )
     }
 
@@ -443,8 +489,15 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         maximum_sections: usize,
     ) -> Result<GraphDevelopingHeat<ResolvedLiquidState>, GraphDevelopingConvectionError> {
         self.evaluate_developing_flow(
-            cx, thermal, sources, GraphFlow::QuasiSteady { hydraulics, duration_s },
-            bindings, maximum_sections,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
+            bindings,
+            maximum_sections,
         )
     }
 
@@ -458,13 +511,23 @@ impl<'a, 'card> LiquidGraphSources<'a, 'card> {
         bindings: &[GraphDevelopingSection],
         maximum_sections: usize,
     ) -> Result<GraphDevelopingHeat<ResolvedLiquidState>, GraphDevelopingConvectionError> {
-        let admission = self.core.admit_flow(cx, thermal, sources, flow)
+        let admission = self
+            .core
+            .admit_flow(cx, thermal, sources, flow)
             .map_err(GraphDevelopingConvectionError::Source)?;
         let convection = convection::developing::evaluate(
-            &self.core, cx, thermal, flow, bindings, maximum_sections,
+            &self.core,
+            cx,
+            thermal,
+            flow,
+            bindings,
+            maximum_sections,
             convection::developing::DevelopingFluid::Liquid,
             |t| self.law.at_temperature(t).map_err(SourceGraphError::Liquid),
         )?;
-        Ok(GraphDevelopingHeat { admission, convection })
+        Ok(GraphDevelopingHeat {
+            admission,
+            convection,
+        })
     }
 }

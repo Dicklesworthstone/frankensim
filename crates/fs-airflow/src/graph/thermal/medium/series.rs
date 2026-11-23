@@ -10,15 +10,15 @@ pub mod enthalpy;
 pub mod hydraulic;
 
 use fs_convection::{
-    CorrelationId, CorrelationRobinBoundary, HeatTransferCoefficient,
-    NusseltEvaluation, ThermalConductivity, ThermalDirection,
+    CorrelationId, CorrelationRobinBoundary, HeatTransferCoefficient, NusseltEvaluation,
+    ThermalConductivity, ThermalDirection,
 };
 use fs_evidence::Evidence;
 use fs_material::fluid_transport::{FluidTransport, FluidTransportState};
 use fs_qty::{Temperature, VolumetricFlowRate};
 
-use crate::conjugate::AirPath;
 use super::{FlowHeatGeometry, FrozenFlowMedium, MaterialFlowChannel, MediumFlowError, positive};
+use crate::conjugate::AirPath;
 
 /// Bound on synchronous compilation, checked before allocation.
 pub const MAX_MATERIAL_FLOW_SECTIONS: usize = 1024;
@@ -53,7 +53,10 @@ impl<'a> FrozenFlowMedium<'a> {
     /// unsupported correlations, invalid geometry and all material/solver errors.
     /// A late region refusal returns no partial path and mutates no input.
     pub fn channel_series(
-        self, flow: VolumetricFlowRate, inlet: Temperature, sections: &[FlowHeatSection<'_>],
+        self,
+        flow: VolumetricFlowRate,
+        inlet: Temperature,
+        sections: &[FlowHeatSection<'_>],
     ) -> Result<MaterialFlowPath<'a>, MediumFlowError> {
         if sections.is_empty() || sections.len() > MAX_MATERIAL_FLOW_SECTIONS {
             return Err(MediumFlowError::Invalid {
@@ -71,15 +74,44 @@ impl<'a> FrozenFlowMedium<'a> {
             // Reuse the actual production compiler and all of its source,
             // geometry, constant-wall-temperature and correlation admission.
             // Its isolated probe path is not exposed as another coolant inlet.
-            let MaterialFlowChannel { medium, transport, geometry, evaluation, coefficient, path } =
-                self.channel(section.region, flow, inlet, section.geometry, section.correlation, section.direction)?;
+            let MaterialFlowChannel {
+                medium,
+                transport,
+                geometry,
+                evaluation,
+                coefficient,
+                path,
+            } = self.channel(
+                section.region,
+                flow,
+                inlet,
+                section.geometry,
+                section.correlation,
+                section.direction,
+            )?;
             segments.extend_from_slice(path.segments());
-            exchanges.push(MaterialHeatExchange { medium, transport, geometry, evaluation, coefficient });
+            exchanges.push(MaterialHeatExchange {
+                medium,
+                transport,
+                geometry,
+                evaluation,
+                coefficient,
+            });
         }
         // The existing path owner checks duplicate/invalid region names and
         // total exchange area/capacity. Do not implement a second admission rule.
-        let path = AirPath::new(inlet.value(), mass_flow, state.specific_heat_j_kg_k(), segments)?;
-        Ok(MaterialFlowPath { medium: self, exchanges, path, mass_flow_kg_per_s: mass_flow })
+        let path = AirPath::new(
+            inlet.value(),
+            mass_flow,
+            state.specific_heat_j_kg_k(),
+            segments,
+        )?;
+        Ok(MaterialFlowPath {
+            medium: self,
+            exchanges,
+            path,
+            mass_flow_kg_per_s: mass_flow,
+        })
     }
 }
 
@@ -96,26 +128,40 @@ pub struct MaterialHeatExchange<'a> {
 impl<'a> MaterialHeatExchange<'a> {
     /// Original source medium, with receipts for source-resolved variants.
     #[must_use]
-    pub const fn medium(&self) -> FrozenFlowMedium<'a> { self.medium }
+    pub const fn medium(&self) -> FrozenFlowMedium<'a> {
+        self.medium
+    }
     /// The same checked snapshot used by all other flow and heat calculations.
     #[must_use]
-    pub const fn transport_state(&self) -> &FluidTransportState { &self.transport }
+    pub const fn transport_state(&self) -> &FluidTransportState {
+        &self.transport
+    }
     /// Local flow and wall geometry.
     #[must_use]
-    pub const fn geometry(&self) -> &FlowHeatGeometry { &self.geometry }
+    pub const fn geometry(&self) -> &FlowHeatGeometry {
+        &self.geometry
+    }
     /// Original correlation evidence; material uncertainty is not promoted into it.
     #[must_use]
-    pub const fn coefficient(&self) -> &Evidence<HeatTransferCoefficient> { &self.coefficient }
+    pub const fn coefficient(&self) -> &Evidence<HeatTransferCoefficient> {
+        &self.coefficient
+    }
     /// Original Nusselt evaluation, including admitted dimensionless groups.
     #[must_use]
-    pub const fn correlation(&self) -> &NusseltEvaluation { &self.evaluation }
+    pub const fn correlation(&self) -> &NusseltEvaluation {
+        &self.evaluation
+    }
     /// Lower this coefficient with the effective reference supplied by a
     /// conjugate solve. Conductivity and length cannot be independently replaced.
-    pub fn robin_boundary(&self, reference: Temperature) -> Result<CorrelationRobinBoundary, MediumFlowError> {
+    pub fn robin_boundary(
+        &self,
+        reference: Temperature,
+    ) -> Result<CorrelationRobinBoundary, MediumFlowError> {
         positive("absolute Robin reference temperature", reference.value())?;
         Ok(self.evaluation.robin_boundary(
             ThermalConductivity::new(self.transport.thermal_conductivity_w_m_k()),
-            self.geometry.characteristic_length, reference,
+            self.geometry.characteristic_length,
+            reference,
         )?)
     }
 }
@@ -131,14 +177,22 @@ pub struct MaterialFlowPath<'a> {
 impl<'a> MaterialFlowPath<'a> {
     /// One conserved mass flow used by the complete path, kg/s.
     #[must_use]
-    pub const fn mass_flow_kg_per_s(&self) -> f64 { self.mass_flow_kg_per_s }
+    pub const fn mass_flow_kg_per_s(&self) -> f64 {
+        self.mass_flow_kg_per_s
+    }
     /// The complete path, directly accepted by existing conjugate solvers.
     #[must_use]
-    pub const fn path(&self) -> &AirPath { &self.path }
+    pub const fn path(&self) -> &AirPath {
+        &self.path
+    }
     /// Original source medium; no detached row gains its authority.
     #[must_use]
-    pub const fn medium(&self) -> FrozenFlowMedium<'a> { self.medium }
+    pub const fn medium(&self) -> FrozenFlowMedium<'a> {
+        self.medium
+    }
     /// Per-region laws in exactly `path().segments()` order.
     #[must_use]
-    pub fn exchanges(&self) -> &[MaterialHeatExchange<'a>] { &self.exchanges }
+    pub fn exchanges(&self) -> &[MaterialHeatExchange<'a>] {
+        &self.exchanges
+    }
 }

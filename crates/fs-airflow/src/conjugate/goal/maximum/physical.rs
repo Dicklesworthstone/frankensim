@@ -1,13 +1,15 @@
 //! Adopt a full solid/air correction only after production-law reassembly.
 //! Goal convergence, physical acceptance and failed attempts stay distinct.
 
-use std::collections::BTreeMap;
-use fs_conduction::{ConductionError, ConductionSolution, ThermalBoundary};
-use fs_conduction::adjoint::LinearGoalSolveConfig;
+use super::{
+    AirPath, ConductionProblem, Cx, LinearAirMaximumSolve, LinearConfig, LinearGoalAnalysisConfig,
+    Result, RobinFeedbackAnalysisConfig, SpectralAirMaximumSolve, SpectralMaximumControl,
+    ThermalInterfaces, bad, finite, poll, solve, spectral,
+};
 use crate::conjugate::AirMarch;
-use super::{AirPath, ConductionProblem, Cx, LinearAirMaximumSolve, LinearConfig,
-    LinearGoalAnalysisConfig, Result, RobinFeedbackAnalysisConfig, SpectralAirMaximumSolve,
-    SpectralMaximumControl, ThermalInterfaces, bad, finite, poll, solve, spectral};
+use fs_conduction::adjoint::LinearGoalSolveConfig;
+use fs_conduction::{ConductionError, ConductionSolution, ThermalBoundary};
+use std::collections::BTreeMap;
 
 /// Explicit physical acceptance, in addition to the original solution's
 /// absolute residual threshold. No tolerance is inferred from the goal bound.
@@ -30,11 +32,17 @@ impl PhysicalCoolingGates {
             || !(self.balance_tolerance_w.is_finite() && self.balance_tolerance_w >= 0.0)
             || !(self.balance_relative_tolerance.is_finite()
                 && (0.0..1.0).contains(&self.balance_relative_tolerance))
-        { return Err(bad("invalid physical cooling energy, reference or watt gates")); }
+        {
+            return Err(bad(
+                "invalid physical cooling energy, reference or watt gates",
+            ));
+        }
         Ok(())
     }
     fn watts(self, scale: f64) -> Result<f64> {
-        Ok(self.balance_tolerance_w.max(finite(self.balance_relative_tolerance * scale)?))
+        Ok(self
+            .balance_tolerance_w
+            .max(finite(self.balance_relative_tolerance * scale)?))
     }
 }
 
@@ -44,11 +52,23 @@ pub enum PhysicalCoolingRefusal {
     /// Independent physical solid assembly, residual, material or energy refusal.
     Solid(ConductionError),
     /// Reintegrated walls changed a branch reference beyond its kelvin gate.
-    Reference { branch: usize, delta_k: f64, limit_k: f64 },
+    Reference {
+        branch: usize,
+        delta_k: f64,
+        limit_k: f64,
+    },
     /// At least one segment disagreed with its independently integrated Robin flux.
-    Interface { branch: usize, imbalance_w: f64, limit_w: f64 },
+    Interface {
+        branch: usize,
+        imbalance_w: f64,
+        limit_w: f64,
+    },
     /// The branch's total heat did not match its inlet/outlet enthalpy change.
-    Enthalpy { branch: usize, imbalance_w: f64, limit_w: f64 },
+    Enthalpy {
+        branch: usize,
+        imbalance_w: f64,
+        limit_w: f64,
+    },
     /// All Robin parts, INCLUDING non-air boundaries, disagree with the domain total.
     Decomposition { imbalance_w: f64, limit_w: f64 },
 }
@@ -142,11 +162,18 @@ fn refuse(cx: &Cx<'_>, refusal: PhysicalCoolingRefusal) -> Result<CandidateAccep
 /// value with all correction work retained; it is never numerical goal success.
 #[allow(clippy::too_many_arguments)]
 pub fn polish_linear_maximum_with_spectral(
-    cx: &Cx<'_>, problem: ConductionProblem<'_>, interfaces: Option<&ThermalInterfaces>,
-    paths: &[AirPath], linear: LinearConfig, original: &ConductionSolution,
-    vertices: &[usize], solid_config: LinearGoalAnalysisConfig,
-    feedback_config: RobinFeedbackAnalysisConfig, control: LinearGoalSolveConfig,
-    spectral_control: SpectralMaximumControl, gates: PhysicalCoolingGates,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'_>,
+    interfaces: Option<&ThermalInterfaces>,
+    paths: &[AirPath],
+    linear: LinearConfig,
+    original: &ConductionSolution,
+    vertices: &[usize],
+    solid_config: LinearGoalAnalysisConfig,
+    feedback_config: RobinFeedbackAnalysisConfig,
+    control: LinearGoalSolveConfig,
+    spectral_control: SpectralMaximumControl,
+    gates: PhysicalCoolingGates,
 ) -> Result<PhysicalAirMaximumPolish> {
     poll(cx)?;
     gates.admit()?;
@@ -154,22 +181,54 @@ pub fn polish_linear_maximum_with_spectral(
     if !(threshold.is_finite() && threshold >= 0.0)
         || original.report.elements != problem.mesh.element_count()
         || original.temperature.len() != problem.mesh.vertex_count()
-    { return Err(bad("original physical solution has an invalid residual threshold or mesh shape")); }
-    let spectral::PreparedMaximum { analyzer, initial_analysis, preparation } = spectral::prepare(
-        cx, problem, interfaces, paths, linear, &original.temperature, vertices,
-        solid_config, feedback_config, control, spectral_control,
+    {
+        return Err(bad(
+            "original physical solution has an invalid residual threshold or mesh shape",
+        ));
+    }
+    let spectral::PreparedMaximum {
+        analyzer,
+        initial_analysis,
+        preparation,
+    } = spectral::prepare(
+        cx,
+        problem,
+        interfaces,
+        paths,
+        linear,
+        &original.temperature,
+        vertices,
+        solid_config,
+        feedback_config,
+        control,
+        spectral_control,
     )?;
     let mut accepted = None;
     let mut physical_refusal = None;
     let mut physical_checks = 0_usize;
     let mut physical_rejections = 0_usize;
     let solid = analyzer.solve_maximum_to_goal_admitted(
-        cx, &original.temperature, vertices, control, |temperature, analysis| -> Result<bool> {
-            let (_, candidate_air) = solve::air_from_temperature(cx, &analyzer, paths, temperature)?;
-            physical_checks = physical_checks.checked_add(1).ok_or_else(|| bad("physical check count overflow"))?;
-            match revalidate_candidate(cx, problem, interfaces, paths, original, temperature,
-                &candidate_air, analysis.meets_absolute_tolerance(control.absolute_tolerance), gates)?
-            {
+        cx,
+        &original.temperature,
+        vertices,
+        control,
+        |temperature, analysis| -> Result<bool> {
+            let (_, candidate_air) =
+                solve::air_from_temperature(cx, &analyzer, paths, temperature)?;
+            physical_checks = physical_checks
+                .checked_add(1)
+                .ok_or_else(|| bad("physical check count overflow"))?;
+            match revalidate_candidate(
+                cx,
+                problem,
+                interfaces,
+                paths,
+                original,
+                temperature,
+                &candidate_air,
+                analysis.meets_absolute_tolerance(control.absolute_tolerance),
+                gates,
+            )? {
                 Ok(candidate) => {
                     accepted = Some(candidate);
                     physical_refusal = None;
@@ -183,38 +242,83 @@ pub fn polish_linear_maximum_with_spectral(
             }
         },
     )?;
-    let (wall_temperatures_k, air) = solve::air_from_temperature(cx, &analyzer, paths, &solid.temperature)?;
+    let (wall_temperatures_k, air) =
+        solve::air_from_temperature(cx, &analyzer, paths, &solid.temperature)?;
     // Non-success returns the best NUMERICAL candidate. Its physical check may
     // differ from the last rejected trial, so never attach that trial's refusal.
     if accepted.is_none() {
-        physical_checks = physical_checks.checked_add(1).ok_or_else(|| bad("physical check count overflow"))?;
-        match revalidate_candidate(cx, problem, interfaces, paths, original, &solid.temperature,
-            &air, solid.analysis.meets_absolute_tolerance(control.absolute_tolerance), gates)?
-        {
-            Ok(candidate) => { accepted = Some(candidate); physical_refusal = None; }
-            Err(refusal) => { physical_rejections += 1; physical_refusal = Some(refusal); }
+        physical_checks = physical_checks
+            .checked_add(1)
+            .ok_or_else(|| bad("physical check count overflow"))?;
+        match revalidate_candidate(
+            cx,
+            problem,
+            interfaces,
+            paths,
+            original,
+            &solid.temperature,
+            &air,
+            solid
+                .analysis
+                .meets_absolute_tolerance(control.absolute_tolerance),
+            gates,
+        )? {
+            Ok(candidate) => {
+                accepted = Some(candidate);
+                physical_refusal = None;
+            }
+            Err(refusal) => {
+                physical_rejections += 1;
+                physical_refusal = Some(refusal);
+            }
         }
     }
     let correction = SpectralAirMaximumSolve {
-        solution: LinearAirMaximumSolve { solid, wall_temperatures_k, air },
-        initial_analysis, preparation,
+        solution: LinearAirMaximumSolve {
+            solid,
+            wall_temperatures_k,
+            air,
+        },
+        initial_analysis,
+        preparation,
     };
     poll(cx)?;
-    Ok(PhysicalAirMaximumPolish { correction, accepted, physical_refusal,
-        physical_checks, physical_rejections })
+    Ok(PhysicalAirMaximumPolish {
+        correction,
+        accepted,
+        physical_refusal,
+        physical_checks,
+        physical_rejections,
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn revalidate_candidate(
-    cx: &Cx<'_>, problem: ConductionProblem<'_>, interfaces: Option<&ThermalInterfaces>,
-    paths: &[AirPath], original: &ConductionSolution, temperature: &[f64],
-    candidate_air: &[AirMarch], goal_met: bool, gates: PhysicalCoolingGates,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'_>,
+    interfaces: Option<&ThermalInterfaces>,
+    paths: &[AirPath],
+    original: &ConductionSolution,
+    temperature: &[f64],
+    candidate_air: &[AirMarch],
+    goal_met: bool,
+    gates: PhysicalCoolingGates,
 ) -> Result<CandidateAcceptance> {
-    let references: Vec<_> = candidate_air.iter().flat_map(|air| &air.segments)
-        .map(|row| (row.region.as_str(), row.reference_temperature_k)).collect();
+    let references: Vec<_> = candidate_air
+        .iter()
+        .flat_map(|air| &air.segments)
+        .map(|row| (row.region.as_str(), row.reference_temperature_k))
+        .collect();
     let port_count = references.len();
-    let physical = original.revalidate_linear_robin_temperature(cx, problem, interfaces,
-        temperature, &references, original.report.residual_threshold, gates.energy_relative_tolerance);
+    let physical = original.revalidate_linear_robin_temperature(
+        cx,
+        problem,
+        interfaces,
+        temperature,
+        &references,
+        original.report.residual_threshold,
+        gates.energy_relative_tolerance,
+    );
     let (solid, boundary) = match physical {
         Ok(physical) => physical,
         Err(error @ ConductionError::Cancelled { .. }) => return Err(error.into()),
@@ -230,17 +334,24 @@ fn revalidate_candidate(
         robin_total = finite(robin_total + row.heat_rate_w)?;
     }
     let mut walls = Vec::new();
-    walls.try_reserve_exact(port_count).map_err(|_| bad("physical wall allocation refused"))?;
+    walls
+        .try_reserve_exact(port_count)
+        .map_err(|_| bad("physical wall allocation refused"))?;
     let mut air = Vec::new();
-    air.try_reserve_exact(paths.len()).map_err(|_| bad("physical air allocation refused"))?;
+    air.try_reserve_exact(paths.len())
+        .map_err(|_| bad("physical air allocation refused"))?;
     let mut branches = Vec::new();
-    branches.try_reserve_exact(paths.len()).map_err(|_| bad("physical branch allocation refused"))?;
+    branches
+        .try_reserve_exact(paths.len())
+        .map_err(|_| bad("physical branch allocation refused"))?;
     for (branch, path) in paths.iter().enumerate() {
         poll(cx)?;
         let start = walls.len();
         for segment in path.segments() {
             poll(cx)?;
-            let flux = fluxes.get(segment.region()).ok_or_else(|| bad("missing physical air-region flux"))?;
+            let flux = fluxes
+                .get(segment.region())
+                .ok_or_else(|| bad("missing physical air-region flux"))?;
             walls.push(finite(flux.mean_wall_temperature_k)?);
         }
         let marched = path.march(&walls[start..])?;
@@ -249,39 +360,84 @@ fn revalidate_candidate(
         let mut scale = 0.0_f64;
         for row in &marched.segments {
             poll(cx)?;
-            let flux = fluxes.get(row.region.as_str()).ok_or_else(|| bad("missing marched-region flux"))?;
-            reference_delta = reference_delta.max(finite(row.reference_temperature_k - flux.mean_reference_temperature_k)?.abs());
+            let flux = fluxes
+                .get(row.region.as_str())
+                .ok_or_else(|| bad("missing marched-region flux"))?;
+            reference_delta = reference_delta.max(
+                finite(row.reference_temperature_k - flux.mean_reference_temperature_k)?.abs(),
+            );
             imbalance = imbalance.max(finite(row.heat_rate_w - flux.heat_rate_w)?.abs());
             scale = scale.max(row.heat_rate_w.abs()).max(flux.heat_rate_w.abs());
         }
         let limit = gates.watts(scale)?;
-        let enthalpy = finite(path.capacity_rate_w_per_k()
-            * finite(marched.outlet_temperature_k - path.inlet_temperature_k())?)?;
+        let enthalpy = finite(
+            path.capacity_rate_w_per_k()
+                * finite(marched.outlet_temperature_k - path.inlet_temperature_k())?,
+        )?;
         let enthalpy_error = finite(enthalpy - marched.total_heat_rate_w)?.abs();
         if reference_delta > gates.reference_tolerance_k {
-            return refuse(cx, PhysicalCoolingRefusal::Reference {
-                branch, delta_k: reference_delta, limit_k: gates.reference_tolerance_k });
+            return refuse(
+                cx,
+                PhysicalCoolingRefusal::Reference {
+                    branch,
+                    delta_k: reference_delta,
+                    limit_k: gates.reference_tolerance_k,
+                },
+            );
         }
         if imbalance > limit {
-            return refuse(cx, PhysicalCoolingRefusal::Interface { branch, imbalance_w: imbalance, limit_w: limit });
+            return refuse(
+                cx,
+                PhysicalCoolingRefusal::Interface {
+                    branch,
+                    imbalance_w: imbalance,
+                    limit_w: limit,
+                },
+            );
         }
         if enthalpy_error > limit {
-            return refuse(cx, PhysicalCoolingRefusal::Enthalpy { branch, imbalance_w: enthalpy_error, limit_w: limit });
+            return refuse(
+                cx,
+                PhysicalCoolingRefusal::Enthalpy {
+                    branch,
+                    imbalance_w: enthalpy_error,
+                    limit_w: limit,
+                },
+            );
         }
-        branches.push(PhysicalBranchCheck { reference_delta_k: reference_delta,
-            interface_imbalance_w: imbalance, enthalpy_imbalance_w: enthalpy_error, watt_limit: limit });
+        branches.push(PhysicalBranchCheck {
+            reference_delta_k: reference_delta,
+            interface_imbalance_w: imbalance,
+            enthalpy_imbalance_w: enthalpy_error,
+            watt_limit: limit,
+        });
         air.push(marched);
     }
     let decomposition = finite(robin_total - solid.report.energy.robin_out_w)?.abs();
     let limit = gates.watts(robin_total.abs().max(solid.report.energy.robin_out_w.abs()))?;
     if decomposition > limit {
-        return refuse(cx, PhysicalCoolingRefusal::Decomposition { imbalance_w: decomposition, limit_w: limit });
+        return refuse(
+            cx,
+            PhysicalCoolingRefusal::Decomposition {
+                imbalance_w: decomposition,
+                limit_w: limit,
+            },
+        );
     }
-    let changed = solid.temperature.iter().zip(&original.temperature).any(|(a, b)| a.to_bits() != b.to_bits());
+    let changed = solid
+        .temperature
+        .iter()
+        .zip(&original.temperature)
+        .any(|(a, b)| a.to_bits() != b.to_bits());
     poll(cx)?;
     Ok(Ok(AcceptedLinearCooling {
-        solid, boundary, wall_temperatures_k: walls, air, branches,
-        robin_decomposition_imbalance_w: decomposition, stored_goal_met: goal_met,
+        solid,
+        boundary,
+        wall_temperatures_k: walls,
+        air,
+        branches,
+        robin_decomposition_imbalance_w: decomposition,
+        stored_goal_met: goal_met,
         temperature_changed: changed,
     }))
 }

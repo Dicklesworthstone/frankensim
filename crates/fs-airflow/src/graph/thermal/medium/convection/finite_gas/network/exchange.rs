@@ -1,19 +1,20 @@
 //! Mixed material gas heat laws on the original reacting/radiative assembly.
 //! Each patch selects its actual law; no material-name or phase-name dispatch.
-use super::*;
 use super::super::{
     NaturalGasSurface,
     film::{FilmGasConvectionSample, FilmGasSurface},
     sphere::{ForcedSphereGasSurface, SphereGasConvectionSample},
     tube::{ForcedTubeGasSurface, TubeGasConvectionSample},
 };
+use super::*;
 use fs_couple::cavity_phs::piston::thermal::ConductanceSample;
 use fs_couple::cavity_phs::piston::thermal::boundary::network::material::GasConductionGeometry;
 use fs_couple::cavity_phs::piston::thermal::boundary::ports::network::material::{
-    MaterialContact, exchange::{MaterialExchangeSample, PreparedMaterialExchangeNetwork, gas_law::GasSurface},
+    MaterialContact,
+    exchange::{MaterialExchangeSample, PreparedMaterialExchangeNetwork, gas_law::GasSurface},
     reactive::{ChamberReaction, ReactiveExchangeCandidate, ReactiveExchangeError},
-    state::{ChamberDrive, MaterialExchangeState},
     state::flow::{MaterialFlowAdvance, MaterialGasLawFlowError},
+    state::{ChamberDrive, MaterialExchangeState},
 };
 use fs_exec::Cx;
 use fs_material::state_point::ResolvedMaterialStatePoint;
@@ -23,8 +24,10 @@ use fs_material::thermochemical_gas::energy::parcel::transfer::nozzle::network::
 };
 use fs_material::thermochemical_gas::energy::parcel::transfer::{
     nozzle::network::snapshot::SnapshotNozzleLink,
-    species::{diffusion::network::DiffusionNetworkLink,
-        network::transport::{GasTransportPaths, GasTransportSolve, GasTransportStep}},
+    species::{
+        diffusion::network::DiffusionNetworkLink,
+        network::transport::{GasTransportPaths, GasTransportSolve, GasTransportStep},
+    },
 };
 
 /// Constitutive choice for a disjoint physical patch, not an object preset.
@@ -79,61 +82,102 @@ impl GasHeatLaw<'_> {
     fn area(self) -> Result<f64, &'static str> {
         match self {
             Self::Conduction(geometry) => {
-                if ![geometry.area_m2, geometry.gas_distance_m, geometry.cell_distance_m]
-                    .iter().all(|v| v.is_finite())
-                    || geometry.area_m2 < 0.0 || geometry.gas_distance_m <= 0.0
-                    || geometry.cell_distance_m <= 0.0 {
+                if ![
+                    geometry.area_m2,
+                    geometry.gas_distance_m,
+                    geometry.cell_distance_m,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+                    || geometry.area_m2 < 0.0
+                    || geometry.gas_distance_m <= 0.0
+                    || geometry.cell_distance_m <= 0.0
+                {
                     return Err("valid conductive patch area and positive layer lengths required");
                 }
                 Ok(geometry.area_m2)
             }
             Self::ForcedConvection(surface) => {
-                surface.validate().map_err(|_| "invalid forced-convection geometry")?;
+                surface
+                    .validate()
+                    .map_err(|_| "invalid forced-convection geometry")?;
                 Ok(surface.area_m2)
             }
             Self::NaturalConvection(surface) => {
-                surface.validate().map_err(|_| "invalid natural-convection geometry")?;
+                surface
+                    .validate()
+                    .map_err(|_| "invalid natural-convection geometry")?;
                 Ok(surface.area_m2)
             }
-            Self::FilmConvection(surface) => surface.law.area()
+            Self::FilmConvection(surface) => surface
+                .law
+                .area()
                 .map_err(|_| "invalid film-convection geometry"),
             Self::ForcedSphereConvection(surface) => {
-                surface.validate().map_err(|_| "invalid forced-sphere geometry")?;
+                surface
+                    .validate()
+                    .map_err(|_| "invalid forced-sphere geometry")?;
                 Ok(surface.area_m2)
             }
             Self::ForcedTubeConvection(surface) => {
-                surface.validate().map_err(|_| "invalid forced-tube geometry")?;
+                surface
+                    .validate()
+                    .map_err(|_| "invalid forced-tube geometry")?;
                 Ok(surface.area_m2)
             }
         }
     }
 
     fn resolve(
-        self, prepared: &PreparedMaterialExchangeNetwork<'_, '_>, contact: Contact,
-        thermal: &DepositionSimulation<'_>, source: &MaterialExchangeSample,
+        self,
+        prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+        contact: Contact,
+        thermal: &DepositionSimulation<'_>,
+        source: &MaterialExchangeSample,
         gas: &ResolvedThermochemicalGasState,
     ) -> Result<ConductanceSample<GasHeatSample>, GasHeatError> {
         if let Self::Conduction(geometry) = self {
-            let sample = prepared.resolve_conductive_gas_contact(
-                MaterialContact { contact, geometry }, thermal, source, gas)
+            let sample = prepared
+                .resolve_conductive_gas_contact(
+                    MaterialContact { contact, geometry },
+                    thermal,
+                    source,
+                    gas,
+                )
                 .map_err(GasHeatError::Conduction)?;
-            return Ok(ConductanceSample { conductance_w_k: sample.conductance_w_k,
-                source: GasHeatSample::Conduction(sample.source) });
+            return Ok(ConductanceSample {
+                conductance_w_k: sample.conductance_w_k,
+                source: GasHeatSample::Conduction(sample.source),
+            });
         }
-        let phase = source.bulk.cells.iter().find(|c| c.cell == contact.cell)
-            .ok_or_else(|| GasHeatError::Convection(
-                invalid("gas patch lacks its actual cell phase")))?.phase;
+        let phase = source
+            .bulk
+            .cells
+            .iter()
+            .find(|c| c.cell == contact.cell)
+            .ok_or_else(|| {
+                GasHeatError::Convection(invalid("gas patch lacks its actual cell phase"))
+            })?
+            .phase;
         match self {
-            Self::ForcedConvection(surface) => convection_sample(
-                surface.resolve(gas, phase), GasHeatSample::ForcedConvection),
+            Self::ForcedConvection(surface) => {
+                convection_sample(surface.resolve(gas, phase), GasHeatSample::ForcedConvection)
+            }
             Self::NaturalConvection(surface) => convection_sample(
-                surface.resolve(gas, phase), GasHeatSample::NaturalConvection),
-            Self::FilmConvection(surface) => convection_sample(
-                surface.resolve(gas, phase), GasHeatSample::FilmConvection),
+                surface.resolve(gas, phase),
+                GasHeatSample::NaturalConvection,
+            ),
+            Self::FilmConvection(surface) => {
+                convection_sample(surface.resolve(gas, phase), GasHeatSample::FilmConvection)
+            }
             Self::ForcedSphereConvection(surface) => convection_sample(
-                surface.resolve(gas, phase), GasHeatSample::ForcedSphereConvection),
+                surface.resolve(gas, phase),
+                GasHeatSample::ForcedSphereConvection,
+            ),
             Self::ForcedTubeConvection(surface) => convection_sample(
-                surface.resolve(gas, phase), GasHeatSample::ForcedTubeConvection),
+                surface.resolve(gas, phase),
+                GasHeatSample::ForcedTubeConvection,
+            ),
             Self::Conduction(_) => unreachable!("conduction returned above"),
         }
     }
@@ -144,24 +188,40 @@ fn convection_sample<S>(
     retain: impl FnOnce(S) -> GasHeatSample,
 ) -> Result<ConductanceSample<GasHeatSample>, GasHeatError> {
     let sample = sample.map_err(GasHeatError::Convection)?;
-    Ok(ConductanceSample { conductance_w_k: sample.conductance_w_k, source: retain(sample.source) })
+    Ok(ConductanceSample {
+        conductance_w_k: sample.conductance_w_k,
+        source: retain(sample.source),
+    })
 }
 
 fn flow_patches<'a, 'source>(
-    cx: &Cx<'_>, patches: &'a [ExchangeContact<'source>], controls: NetworkSolve,
-) -> Result<(BTreeMap<u64, &'a ExchangeContact<'source>>, Vec<GasSurface>), MaterialGasLawFlowError<GasHeatError>> {
+    cx: &Cx<'_>,
+    patches: &'a [ExchangeContact<'source>],
+    controls: NetworkSolve,
+) -> Result<
+    (BTreeMap<u64, &'a ExchangeContact<'source>>, Vec<GasSurface>),
+    MaterialGasLawFlowError<GasHeatError>,
+> {
     if patches.len() > controls.maximum_contacts {
-        return Err(MaterialGasLawFlowError::Invalid("mixed heat-law contact capacity exceeded"));
+        return Err(MaterialGasLawFlowError::Invalid(
+            "mixed heat-law contact capacity exceeded",
+        ));
     }
     let mut mapped = BTreeMap::new();
     let mut surfaces = Vec::with_capacity(patches.len());
     for patch in patches {
-        cx.checkpoint().map_err(|_| MaterialGasLawFlowError::Cancelled)?;
+        cx.checkpoint()
+            .map_err(|_| MaterialGasLawFlowError::Cancelled)?;
         let area = patch.law.area().map_err(MaterialGasLawFlowError::Invalid)?;
         if mapped.insert(patch.contact.id, patch).is_some() {
-            return Err(MaterialGasLawFlowError::Invalid("duplicate mixed heat-law contact ID"));
+            return Err(MaterialGasLawFlowError::Invalid(
+                "duplicate mixed heat-law contact ID",
+            ));
         }
-        surfaces.push(GasSurface { contact: patch.contact, area_m2: area });
+        surfaces.push(GasSurface {
+            contact: patch.contact,
+            area_m2: area,
+        });
     }
     Ok((mapped, surfaces))
 }
@@ -203,18 +263,27 @@ fn flow_patches<'a, 'source>(
 /// boundary-layer solve or a stronger temporal order than the original assembly.
 #[allow(clippy::too_many_arguments)]
 pub fn step_candidate<'m>(
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    thermal: &DepositionSimulation<'m>, target_s: f64,
-    circuit: &MaterialCircuit, ports: &[f64], chambers: &[Chamber<'_>],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    controls: NetworkSolve, guess_j: &[f64],
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    thermal: &DepositionSimulation<'m>,
+    target_s: f64,
+    circuit: &MaterialCircuit,
+    ports: &[f64],
+    chambers: &[Chamber<'_>],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    controls: NetworkSolve,
+    guess_j: &[f64],
 ) -> Result<ReactiveExchangeCandidate<'m, GasHeatSample>, ReactiveExchangeError<GasHeatError>> {
     let check = || -> Result<(), ReactiveExchangeError<GasHeatError>> {
-        cx.checkpoint().map_err(|_| ReactiveExchangeError::Cancelled)
+        cx.checkpoint()
+            .map_err(|_| ReactiveExchangeError::Cancelled)
     };
     check()?;
     if patches.len() > controls.maximum_contacts || chambers.len() > controls.maximum_chambers {
-        return Err(ReactiveExchangeError::Invalid("mixed heat-law chamber/contact capacity exceeded"));
+        return Err(ReactiveExchangeError::Invalid(
+            "mixed heat-law chamber/contact capacity exceeded",
+        ));
     }
     let mut mapped = BTreeMap::new();
     let mut surfaces = Vec::with_capacity(patches.len());
@@ -222,16 +291,33 @@ pub fn step_candidate<'m>(
         check()?;
         let area = patch.law.area().map_err(ReactiveExchangeError::Invalid)?;
         if mapped.insert(patch.contact.id, patch).is_some() {
-            return Err(ReactiveExchangeError::Invalid("duplicate mixed heat-law contact ID"));
+            return Err(ReactiveExchangeError::Invalid(
+                "duplicate mixed heat-law contact ID",
+            ));
         }
-        surfaces.push(GasSurface { contact: patch.contact, area_m2: area });
+        surfaces.push(GasSurface {
+            contact: patch.contact,
+            area_m2: area,
+        });
     }
-    prepared.reactive_with_gas_law_candidate(cx, thermal, target_s, circuit,
-        ports, chambers, reactions, &surfaces, controls, guess_j,
-        |contact, state, source, gas| mapped[&contact.id].law.resolve(
-            prepared, contact, state, source, gas))
+    prepared.reactive_with_gas_law_candidate(
+        cx,
+        thermal,
+        target_s,
+        circuit,
+        ports,
+        chambers,
+        reactions,
+        &surfaces,
+        controls,
+        guess_j,
+        |contact, state, source, gas| {
+            mapped[&contact.id]
+                .law
+                .resolve(prepared, contact, state, source, gas)
+        },
+    )
 }
-
 
 /// Preview conservative nozzle transport followed by the same mixed conductive
 /// and convective heat laws, optional chemistry, finite electrical/thermal
@@ -239,35 +325,79 @@ pub fn step_candidate<'m>(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn flow_step_candidate<'m>(
     state: &MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    links: &[GasNetworkLink], flow_controls: GasNetworkSolve,
-    controls: NetworkSolve, guess_j: &[f64],
-) -> Result<(MaterialExchangeState<'m>, MaterialFlowAdvance<GasNetworkStep, GasHeatSample>),
-    MaterialGasLawFlowError<GasHeatError>> {
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    links: &[GasNetworkLink],
+    flow_controls: GasNetworkSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<
+    (
+        MaterialExchangeState<'m>,
+        MaterialFlowAdvance<GasNetworkStep, GasHeatSample>,
+    ),
+    MaterialGasLawFlowError<GasHeatError>,
+> {
     let (mapped, surfaces) = flow_patches(cx, patches, controls)?;
-    state.flow_step_with_gas_law_candidate(prepared,cx,target_s,ports,drives,
-        reactions,&surfaces,links,flow_controls,controls,guess_j,
-        |contact, thermal, source, gas| mapped[&contact.id].law.resolve(
-            prepared, contact, thermal, source, gas))
+    state.flow_step_with_gas_law_candidate(
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        &surfaces,
+        links,
+        flow_controls,
+        controls,
+        guess_j,
+        |contact, thermal, source, gas| {
+            mapped[&contact.id]
+                .law
+                .resolve(prepared, contact, thermal, source, gas)
+        },
+    )
 }
 
 /// Publish the complete transport/reaction/mixed-heat assembly atomically.
 #[allow(clippy::too_many_arguments)]
 pub fn advance_with_flow<'m>(
     state: &mut MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    links: &[GasNetworkLink], flow_controls: GasNetworkSolve,
-    controls: NetworkSolve, guess_j: &[f64],
-) -> Result<MaterialFlowAdvance<GasNetworkStep, GasHeatSample>,
-    MaterialGasLawFlowError<GasHeatError>> {
-    let (next,report)=flow_step_candidate(state,prepared,cx,target_s,ports,drives,
-        reactions,patches,links,flow_controls,controls,guess_j)?;
-    cx.checkpoint().map_err(|_|MaterialGasLawFlowError::Cancelled)?;
-    *state=next;
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    links: &[GasNetworkLink],
+    flow_controls: GasNetworkSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<MaterialFlowAdvance<GasNetworkStep, GasHeatSample>, MaterialGasLawFlowError<GasHeatError>>
+{
+    let (next, report) = flow_step_candidate(
+        state,
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        patches,
+        links,
+        flow_controls,
+        controls,
+        guess_j,
+    )?;
+    cx.checkpoint()
+        .map_err(|_| MaterialGasLawFlowError::Cancelled)?;
+    *state = next;
     Ok(report)
 }
 
@@ -288,17 +418,43 @@ pub fn advance_with_flow<'m>(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn transport_step_candidate<'m>(
     state: &MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    nozzles: &[SnapshotNozzleLink], diffusion: &[DiffusionNetworkLink<'_>],
-    transport_controls: GasTransportSolve, controls: NetworkSolve, guess_j: &[f64],
-) -> Result<(MaterialExchangeState<'m>, MaterialFlowAdvance<GasTransportStep, GasHeatSample>),
-    MaterialGasLawFlowError<GasHeatError>> {
-    transport_paths_step_candidate(state, prepared, cx, target_s, ports, drives,
-        reactions, patches, GasTransportPaths {
-            nozzles, diffusion, ..GasTransportPaths::default()
-        }, transport_controls, controls, guess_j)
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    nozzles: &[SnapshotNozzleLink],
+    diffusion: &[DiffusionNetworkLink<'_>],
+    transport_controls: GasTransportSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<
+    (
+        MaterialExchangeState<'m>,
+        MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
+    ),
+    MaterialGasLawFlowError<GasHeatError>,
+> {
+    transport_paths_step_candidate(
+        state,
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        patches,
+        GasTransportPaths {
+            nozzles,
+            diffusion,
+            ..GasTransportPaths::default()
+        },
+        transport_controls,
+        controls,
+        guess_j,
+    )
 }
 
 /// Preview nozzle, porous, molecular and membrane transport before the same
@@ -312,18 +468,43 @@ pub fn transport_step_candidate<'m>(
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn transport_paths_step_candidate<'m>(
     state: &MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    paths: GasTransportPaths<'_>, transport_controls: GasTransportSolve,
-    controls: NetworkSolve, guess_j: &[f64],
-) -> Result<(MaterialExchangeState<'m>, MaterialFlowAdvance<GasTransportStep, GasHeatSample>),
-    MaterialGasLawFlowError<GasHeatError>> {
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    paths: GasTransportPaths<'_>,
+    transport_controls: GasTransportSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<
+    (
+        MaterialExchangeState<'m>,
+        MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
+    ),
+    MaterialGasLawFlowError<GasHeatError>,
+> {
     let (mapped, surfaces) = flow_patches(cx, patches, controls)?;
-    state.transport_paths_step_with_gas_law_candidate(prepared, cx, target_s, ports,
-        drives, reactions, &surfaces, paths, transport_controls,
-        controls, guess_j, |contact, thermal, source, gas|
-            mapped[&contact.id].law.resolve(prepared, contact, thermal, source, gas))
+    state.transport_paths_step_with_gas_law_candidate(
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        &surfaces,
+        paths,
+        transport_controls,
+        controls,
+        guess_j,
+        |contact, thermal, source, gas| {
+            mapped[&contact.id]
+                .law
+                .resolve(prepared, contact, thermal, source, gas)
+        },
+    )
 }
 
 /// Publish combined species transport, mixed gas heat laws and every original
@@ -331,17 +512,39 @@ pub fn transport_paths_step_candidate<'m>(
 #[allow(clippy::too_many_arguments)]
 pub fn advance_with_transport<'m>(
     state: &mut MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    nozzles: &[SnapshotNozzleLink], diffusion: &[DiffusionNetworkLink<'_>],
-    transport_controls: GasTransportSolve, controls: NetworkSolve, guess_j: &[f64],
-) -> Result<MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
-    MaterialGasLawFlowError<GasHeatError>> {
-    let (next, report) = transport_step_candidate(state, prepared, cx, target_s,
-        ports, drives, reactions, patches, nozzles, diffusion, transport_controls,
-        controls, guess_j)?;
-    cx.checkpoint().map_err(|_| MaterialGasLawFlowError::Cancelled)?;
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    nozzles: &[SnapshotNozzleLink],
+    diffusion: &[DiffusionNetworkLink<'_>],
+    transport_controls: GasTransportSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<
+    MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
+    MaterialGasLawFlowError<GasHeatError>,
+> {
+    let (next, report) = transport_step_candidate(
+        state,
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        patches,
+        nozzles,
+        diffusion,
+        transport_controls,
+        controls,
+        guess_j,
+    )?;
+    cx.checkpoint()
+        .map_err(|_| MaterialGasLawFlowError::Cancelled)?;
     *state = next;
     Ok(report)
 }
@@ -351,17 +554,37 @@ pub fn advance_with_transport<'m>(
 #[allow(clippy::too_many_arguments)]
 pub fn advance_with_transport_paths<'m>(
     state: &mut MaterialExchangeState<'m>,
-    prepared: &PreparedMaterialExchangeNetwork<'_, '_>, cx: &Cx<'_>,
-    target_s: f64, ports: &[f64], drives: &[ChamberDrive],
-    reactions: &[ChamberReaction<'_>], patches: &[ExchangeContact<'_>],
-    paths: GasTransportPaths<'_>, transport_controls: GasTransportSolve,
-    controls: NetworkSolve, guess_j: &[f64],
-) -> Result<MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
-    MaterialGasLawFlowError<GasHeatError>> {
-    let (next, report) = transport_paths_step_candidate(state, prepared, cx,
-        target_s, ports, drives, reactions, patches, paths, transport_controls,
-        controls, guess_j)?;
-    cx.checkpoint().map_err(|_| MaterialGasLawFlowError::Cancelled)?;
+    prepared: &PreparedMaterialExchangeNetwork<'_, '_>,
+    cx: &Cx<'_>,
+    target_s: f64,
+    ports: &[f64],
+    drives: &[ChamberDrive],
+    reactions: &[ChamberReaction<'_>],
+    patches: &[ExchangeContact<'_>],
+    paths: GasTransportPaths<'_>,
+    transport_controls: GasTransportSolve,
+    controls: NetworkSolve,
+    guess_j: &[f64],
+) -> Result<
+    MaterialFlowAdvance<GasTransportStep, GasHeatSample>,
+    MaterialGasLawFlowError<GasHeatError>,
+> {
+    let (next, report) = transport_paths_step_candidate(
+        state,
+        prepared,
+        cx,
+        target_s,
+        ports,
+        drives,
+        reactions,
+        patches,
+        paths,
+        transport_controls,
+        controls,
+        guess_j,
+    )?;
+    cx.checkpoint()
+        .map_err(|_| MaterialGasLawFlowError::Cancelled)?;
     *state = next;
     Ok(report)
 }
