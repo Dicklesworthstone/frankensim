@@ -134,12 +134,12 @@ impl FieldEnvelopeKey {
         let food_geom_hash = hash_food_geometry(mesh.box_spec(), cells);
         let eps_bucket_hash = hash_eps_buckets(cells, buckets);
 
-        let mut master = Blake3Hasher::new();
-        master.update(b"fs-em.cavity.field-envelope.v1");
-        master.update(cavity_geom_hash.as_bytes());
-        master.update(food_geom_hash.as_bytes());
-        master.update(eps_bucket_hash.as_bytes());
-        let digest = master.finalize();
+        let mut envelope_hasher = Blake3Hasher::new();
+        envelope_hasher.update(b"fs-em.cavity.field-envelope.v1");
+        envelope_hasher.update(cavity_geom_hash.as_bytes());
+        envelope_hasher.update(food_geom_hash.as_bytes());
+        envelope_hasher.update(eps_bucket_hash.as_bytes());
+        let digest = envelope_hasher.finalize();
 
         Ok(Self {
             cavity_geom_hash,
