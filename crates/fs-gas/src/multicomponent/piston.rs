@@ -18,8 +18,8 @@ use fs_qty::Time;
 
 mod two_chambers;
 pub use two_chambers::{
-    SharedPistonGasReport, SharedPistonHeatReport, SharedPistonThermal,
-    SharedPistonThermalError, SharedPistonThermalStepReport,
+    SharedPistonGasReport, SharedPistonHeatReport, SharedPistonThermal, SharedPistonThermalError,
+    SharedPistonThermalStepReport,
 };
 
 impl MixtureEuler1d {

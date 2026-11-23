@@ -105,10 +105,7 @@ impl CaloricLaw for FrozenGas {
         // This adapter still admits its pressure-bearing trial state, while
         // the ideal-gas derivative itself has no pressure dependence.
         if !positive(p) {
-            return Err(FrozenIdealGasMixtureErrorV1::InvalidPressure {
-                bits: p.to_bits(),
-            }
-            .into());
+            return Err(FrozenIdealGasMixtureErrorV1::InvalidPressure { bits: p.to_bits() }.into());
         }
         let properties = self
             .source()

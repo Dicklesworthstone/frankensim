@@ -12,8 +12,8 @@
 //! caloric approximation or inferred transport coefficient is introduced.
 //! Van-Brunt, Farrell and Monroe, arXiv:2109.05082, section 6.3.
 
-use super::{ThermalConductivityConvention, face_query, reference_state};
 use super::super::{material_input, poll};
+use super::{ThermalConductivityConvention, face_query, reference_state};
 use crate::multicomponent::dissipation::{
     DissipationError, TransportCoefficients, TransportLaw, validate_binary,
 };
@@ -121,40 +121,69 @@ impl<L: TransportLaw> MaterialBinarySoretDufourTransport<L> {
         let models = law.source().models();
         if models.len() != 2
             || source.species[0] == source.species[1]
-            || source.species.iter().any(|id| !models.iter().any(|m| m.species() == id))
+            || source
+                .species
+                .iter()
+                .any(|id| !models.iter().any(|m| m.species() == id))
             || source.property.quantity() != QuantitySpec::dimensional(Dims::NONE)
         {
             return Err(DissipationError::Invalid(
                 "binary thermal factor requires two original species and a dimensionless property",
             ));
         }
-        let first_species = if &source.species[0] == models[0].species() { 0 } else { 1 };
+        let first_species = if &source.species[0] == models[0].species() {
+            0
+        } else {
+            1
+        };
         let molar_masses_kg_mol = [
-            models[0].molar_mass().value(), models[1].molar_mass().value(),
+            models[0].molar_mass().value(),
+            models[1].molar_mass().value(),
         ];
         let (temperature, pressure, fractions) =
             reference_state(law.source(), &mut composition_axes, &reference_query)?;
         let (query, canonical) = face_query(
-            &reference_query, &composition_axes, temperature, pressure, &fractions,
+            &reference_query,
+            &composition_axes,
+            temperature,
+            pressure,
+            &fractions,
         )?;
-        let requirement = ScalarPropertyRequirement::try_with_key(
-            &source.property, ScalarAdmissibility::Finite,
-        ).map_err(|e| material_input("thermal diffusion factor requirement", e))?;
+        let requirement =
+            ScalarPropertyRequirement::try_with_key(&source.property, ScalarAdmissibility::Finite)
+                .map_err(|e| material_input("thermal diffusion factor requirement", e))?;
         let material = resolve_material_state_point(
-            &source.material, &query, &[requirement], source.selection.clone(),
-        ).map_err(|e| material_input("thermal diffusion factor source", e))?;
+            &source.material,
+            &query,
+            &[requirement],
+            source.selection.clone(),
+        )
+        .map_err(|e| material_input("thermal diffusion factor source", e))?;
         let factor = factor(&source, &material)?;
-        let heats = kinetic_heats(factor, temperature, &canonical,
-            molar_masses_kg_mol, first_species)?;
+        let heats = kinetic_heats(
+            factor,
+            temperature,
+            &canonical,
+            molar_masses_kg_mol,
+            first_species,
+        )?;
         poll(&mut cancelled)?;
         Ok(Self {
-            law, convention, source, composition_axes, reference_query,
-            molar_masses_kg_mol, first_species,
+            law,
+            convention,
+            source,
+            composition_axes,
+            reference_query,
+            molar_masses_kg_mol,
+            first_species,
             resolved: ResolvedBinaryThermalDiffusionFactor {
-                temperature, pressure,
+                temperature,
+                pressure,
                 requested_fractions: [fractions[0], fractions[1]],
                 mole_fractions: [canonical[0], canonical[1]],
-                factor, heats, material,
+                factor,
+                heats,
+                material,
             },
             binary_workspace: [0.0; 4],
         })
@@ -189,19 +218,34 @@ impl<L: TransportLaw> MaterialBinarySoretDufourTransport<L> {
     ) -> Result<ResolvedBinaryThermalDiffusionFactor, DissipationError> {
         poll(cancelled)?;
         let (query, canonical) = face_query(
-            &self.reference_query, &self.composition_axes, temperature, pressure, fractions,
+            &self.reference_query,
+            &self.composition_axes,
+            temperature,
+            pressure,
+            fractions,
         )?;
-        let material = self.resolved.material.at_query_point(&self.source.material, &query)
+        let material = self
+            .resolved
+            .material
+            .at_query_point(&self.source.material, &query)
             .map_err(|e| material_input("thermal diffusion factor refresh", e))?;
         let factor = factor(&self.source, &material)?;
-        let heats = kinetic_heats(factor, temperature, &canonical,
-            self.molar_masses_kg_mol, self.first_species)?;
+        let heats = kinetic_heats(
+            factor,
+            temperature,
+            &canonical,
+            self.molar_masses_kg_mol,
+            self.first_species,
+        )?;
         poll(cancelled)?;
         Ok(ResolvedBinaryThermalDiffusionFactor {
-            temperature, pressure,
+            temperature,
+            pressure,
             requested_fractions: [fractions[0], fractions[1]],
             mole_fractions: [canonical[0], canonical[1]],
-            factor, heats, material,
+            factor,
+            heats,
+            material,
         })
     }
 }
@@ -219,7 +263,9 @@ impl<L: TransportLaw> TransportLaw for MaterialBinarySoretDufourTransport<L> {
     ) -> Result<TransportCoefficients, DissipationError> {
         poll(cancelled)?;
         if binary_diffusivities.len() != 4 {
-            return Err(DissipationError::Invalid("binary thermal factor output axis"));
+            return Err(DissipationError::Invalid(
+                "binary thermal factor output axis",
+            ));
         }
         let candidate = if self.resolved.matches(temperature, pressure, fractions) {
             None
@@ -228,8 +274,11 @@ impl<L: TransportLaw> TransportLaw for MaterialBinarySoretDufourTransport<L> {
         };
         let resolved = candidate.as_ref().unwrap_or(&self.resolved);
         let coefficients = self.law.evaluate(
-            temperature, pressure, &resolved.mole_fractions,
-            &mut self.binary_workspace, cancelled,
+            temperature,
+            pressure,
+            &resolved.mole_fractions,
+            &mut self.binary_workspace,
+            cancelled,
         )?;
         validate_binary(&self.binary_workspace, 2)?;
         poll(cancelled)?;
@@ -249,7 +298,9 @@ impl<L: TransportLaw> TransportLaw for MaterialBinarySoretDufourTransport<L> {
     ) -> Result<bool, DissipationError> {
         poll(cancelled)?;
         if output_j_kg.len() != 2 {
-            return Err(DissipationError::Invalid("binary thermal factor heat output axis"));
+            return Err(DissipationError::Invalid(
+                "binary thermal factor heat output axis",
+            ));
         }
         let candidate = if self.resolved.matches(temperature, pressure, fractions) {
             None
@@ -272,8 +323,11 @@ fn factor(
     source: &BinaryThermalDiffusionFactorMaterial,
     resolved: &ResolvedMaterialStatePoint,
 ) -> Result<f64, DissipationError> {
-    let property = resolved.property_by_key(&source.property)
-        .ok_or(DissipationError::Invalid("missing binary thermal diffusion factor"))?;
+    let property = resolved
+        .property_by_key(&source.property)
+        .ok_or(DissipationError::Invalid(
+            "missing binary thermal diffusion factor",
+        ))?;
     if !property.has_only_fixed_external_conditions(Some("temperature"), false) {
         return Err(DissipationError::Invalid(
             "thermal diffusion factor requires static local T,p,composition and external-condition support",
@@ -291,7 +345,8 @@ fn kinetic_heats(
 ) -> Result<[MassSpecificEnergyQuantityV1; 2], DissipationError> {
     let second = 1 - first;
     // mean(M)/(M_1 M_2) = x_1/M_2 + x_2/M_1 avoids a molar-mass product.
-    let difference = (factor * R) * temperature.value()
+    let difference = (factor * R)
+        * temperature.value()
         * (x[first] / masses[second] + x[second] / masses[first]);
     if !difference.is_finite() || (factor != 0.0 && difference == 0.0) {
         return Err(DissipationError::Invalid(
@@ -299,7 +354,8 @@ fn kinetic_heats(
         ));
     }
     let mut heats = [
-        MassSpecificEnergyQuantityV1::new(0.0), MassSpecificEnergyQuantityV1::new(0.0),
+        MassSpecificEnergyQuantityV1::new(0.0),
+        MassSpecificEnergyQuantityV1::new(0.0),
     ];
     heats[first] = MassSpecificEnergyQuantityV1::new(difference);
     Ok(heats)

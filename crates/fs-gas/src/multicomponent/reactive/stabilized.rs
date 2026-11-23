@@ -184,13 +184,20 @@ impl MolecularMethod<'_> {
                             "open molecular entropy requires prescribed exterior accounting",
                         ));
                     }
-                    let (physical, report, inventory) =
-                        operator.advance_entropy_consistent_with_reservoir_inventory_for(
-                            flow, duration, *controls, *entropy, reservoirs, &mut *cancelled,
+                    let (physical, report, inventory) = operator
+                        .advance_entropy_consistent_with_reservoir_inventory_for(
+                            flow,
+                            duration,
+                            *controls,
+                            *entropy,
+                            reservoirs,
+                            &mut *cancelled,
                         )?;
                     account.observe_molecular_inventory(flow.gas(), &inventory, cancelled)?;
                     return Ok(MolecularHalf {
-                        physical, stabilized: None, entropy: None,
+                        physical,
+                        stabilized: None,
+                        entropy: None,
                         exterior_entropy: Some(report),
                     });
                 }
@@ -204,7 +211,11 @@ impl MolecularMethod<'_> {
                     exterior_entropy: None,
                 })
             }
-            Self::EntropyStabilized { controls, entropy, evaluations } => {
+            Self::EntropyStabilized {
+                controls,
+                entropy,
+                evaluations,
+            } => {
                 if reservoirs.iter().any(Option::is_some) {
                     let account = coupled.ok_or(ReactiveError::Invalid(
                         "open stabilized entropy requires its complete reacting account",
@@ -214,20 +225,32 @@ impl MolecularMethod<'_> {
                             "open stabilized entropy requires prescribed exterior accounting",
                         ));
                     }
-                    let (report, measured, inventory) =
-                        operator.advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
-                            flow, duration, *controls, *entropy, reservoirs, evaluations,
+                    let (report, measured, inventory) = operator
+                        .advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
+                            flow,
+                            duration,
+                            *controls,
+                            *entropy,
+                            reservoirs,
+                            evaluations,
                             &mut *cancelled,
                         )?;
                     account.observe_molecular_inventory(flow.gas(), &inventory, cancelled)?;
                     return Ok(MolecularHalf {
-                        physical: report.transport, stabilized: Some(report), entropy: None,
+                        physical: report.transport,
+                        stabilized: Some(report),
+                        entropy: None,
                         exterior_entropy: Some(measured),
                     });
                 }
-                let (report, entropy_report) =
-                    operator.advance_stabilized_entropy_consistent_budget(
-                        flow, duration, *controls, *entropy, evaluations, cancelled,
+                let (report, entropy_report) = operator
+                    .advance_stabilized_entropy_consistent_budget(
+                        flow,
+                        duration,
+                        *controls,
+                        *entropy,
+                        evaluations,
+                        cancelled,
                     )?;
                 Ok(MolecularHalf {
                     physical: report.transport,
@@ -336,7 +359,10 @@ impl ReactingEuler1d {
         controls.validate()?;
         dissipation_controls.validate()?;
         let mut account = super::entropy::CoupledEntropy::new(
-            &self.accepted, controls.transport, entropy, &mut cancelled,
+            &self.accepted,
+            controls.transport,
+            entropy,
+            &mut cancelled,
         )?;
         let step = self.stabilized_step_inner(
             operator,
@@ -399,8 +425,15 @@ impl ReactingEuler1d {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveStepReport, ReactiveError> {
         self.stabilized_step_inner(
-            operator, maximum_duration, controls, dissipation_controls, reservoirs,
-            evaluations, budget, None, cancelled,
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            reservoirs,
+            evaluations,
+            budget,
+            None,
+            cancelled,
         )
     }
 
@@ -418,8 +451,16 @@ impl ReactingEuler1d {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveStepReport, ReactiveError> {
         self.stabilized_step_inner_forced(
-            operator, maximum_duration, controls, dissipation_controls, reservoirs,
-            evaluations, budget, entropy, None, cancelled,
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            reservoirs,
+            evaluations,
+            budget,
+            entropy,
+            None,
+            cancelled,
         )
     }
 
@@ -502,10 +543,18 @@ impl ReactingEuler1d {
         poll(&mut cancelled)?;
         controls.validate()?;
         let mut account = super::entropy::IntervalEntropy::new(
-            &self.accepted, controls.step.transport, entropy, &mut cancelled,
+            &self.accepted,
+            controls.step.transport,
+            entropy,
+            &mut cancelled,
         )?;
         let coupled = self.advance_stabilized_for_inner(
-            operator, duration, controls, [None; 2], Some(&mut account), &mut cancelled,
+            operator,
+            duration,
+            controls,
+            [None; 2],
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok(account.complete(coupled))
     }
@@ -535,10 +584,18 @@ impl ReactingEuler1d {
         poll(&mut cancelled)?;
         controls.validate()?;
         let mut account = super::entropy::IntervalEntropy::new(
-            &self.accepted, controls.step.transport, entropy, &mut cancelled,
+            &self.accepted,
+            controls.step.transport,
+            entropy,
+            &mut cancelled,
         )?;
         let coupled = self.advance_stabilized_to_inner(
-            operator, target, controls, [None; 2], Some(&mut account), &mut cancelled,
+            operator,
+            target,
+            controls,
+            [None; 2],
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok(account.complete(coupled))
     }
@@ -567,9 +624,7 @@ impl ReactingEuler1d {
         reservoirs: [Option<Cell<'_>>; 2],
         cancelled: impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveIntervalReport, ReactiveError> {
-        self.advance_stabilized_for_inner(
-            operator, duration, controls, reservoirs, None, cancelled,
-        )
+        self.advance_stabilized_for_inner(operator, duration, controls, reservoirs, None, cancelled)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -651,9 +706,7 @@ impl ReactingEuler1d {
         reservoirs: [Option<Cell<'_>>; 2],
         cancelled: impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveIntervalReport, ReactiveError> {
-        self.advance_stabilized_to_inner(
-            operator, target, controls, reservoirs, None, cancelled,
-        )
+        self.advance_stabilized_to_inner(operator, target, controls, reservoirs, None, cancelled)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -723,15 +776,16 @@ impl ReactingEuler1d {
                     if account.has_exterior_states() {
                         // Even a zero interval admits the original stationary
                         // baths and molecular operator under the same RHS budget.
-                        operator.advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
-                            &mut self.accepted,
-                            Time::new(0.0),
-                            controls.dissipation,
-                            account.controls(),
-                            reservoirs,
-                            &mut evaluations,
-                            &mut cancelled,
-                        )?;
+                        operator
+                            .advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
+                                &mut self.accepted,
+                                Time::new(0.0),
+                                controls.dissipation,
+                                account.controls(),
+                                reservoirs,
+                                &mut evaluations,
+                                &mut cancelled,
+                            )?;
                     } else {
                         operator.advance_stabilized_entropy_consistent_budget(
                             &mut self.accepted,
@@ -759,7 +813,9 @@ impl ReactingEuler1d {
                 let remaining = target.value() - previous_time;
                 let mut step_entropy = match entropy.as_deref() {
                     Some(account) => Some(account.new_step(
-                        &self.accepted, controls.step.transport, &mut cancelled,
+                        &self.accepted,
+                        controls.step.transport,
+                        &mut cancelled,
                     )?),
                     None => None,
                 };
@@ -786,7 +842,9 @@ impl ReactingEuler1d {
                 }
                 if let Some(account) = entropy.as_deref_mut() {
                     account.accept_step(
-                        step_entropy.as_ref().expect("entropy interval retained its step account"),
+                        step_entropy
+                            .as_ref()
+                            .expect("entropy interval retained its step account"),
                         &mut cancelled,
                     )?;
                 }
@@ -813,7 +871,10 @@ impl ReactingEuler1d {
                 account.check_candidate(
                     &self.interval_initial,
                     &self.accepted,
-                    [chemistry.minimum_temperature_k, chemistry.maximum_temperature_k],
+                    [
+                        chemistry.minimum_temperature_k,
+                        chemistry.maximum_temperature_k,
+                    ],
                     &mut cancelled,
                 )?;
             }
@@ -905,7 +966,9 @@ impl IntervalLedger {
             .add(report.transport.area_momentum_impulse);
         let source = report.transport.source_change;
         for (total, value) in self.mechanical_source.iter_mut().zip([
-            source.impulse, source.work, source.energy_residual,
+            source.impulse,
+            source.work,
+            source.energy_residual,
         ]) {
             total.add(value);
         }
@@ -967,8 +1030,14 @@ impl IntervalLedger {
         self.chemistry.species_change_kg = sources.species_masses;
         self.chemistry.referenced_energy_change_j = sources.energy;
         self.chemistry.entropy_change_j_k = self.entropy.value;
-        if self.mechanical_source.iter().any(|sum| !sum.value.is_finite()) {
-            return Err(ReactiveError::Invalid("non-finite reacting mechanical source account"));
+        if self
+            .mechanical_source
+            .iter()
+            .any(|sum| !sum.value.is_finite())
+        {
+            return Err(ReactiveError::Invalid(
+                "non-finite reacting mechanical source account",
+            ));
         }
         let source_change = ForceChange {
             impulse: self.mechanical_source[0].value,

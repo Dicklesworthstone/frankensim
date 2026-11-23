@@ -10,8 +10,8 @@ mod exterior;
 pub use exterior::ReactiveExteriorEntropyReport;
 
 use super::{
-    Cell, Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas, MolecularEntropyControl,
-    poll, positive, scalar,
+    Cell, Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas,
+    MolecularEntropyControl, poll, positive, scalar,
 };
 
 /// Original-to-final state entropy of a complete closed reacting-flow step or interval.
@@ -72,7 +72,9 @@ impl ReactiveEntropyAccount {
         controls: MolecularEntropyControl,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, FlowError> {
-        Ok(Self::from_tracker(EntropyTracker::new(initial, controls, cancelled)?))
+        Ok(Self::from_tracker(EntropyTracker::new(
+            initial, controls, cancelled,
+        )?))
     }
 
     /// Retain the existing original storage/source account when a composition
@@ -101,7 +103,9 @@ impl ReactiveEntropyAccount {
     }
 
     fn reset_endpoint(&mut self) {
-        self.state.current_temperature.copy_from_slice(&self.state.initial_temperature);
+        self.state
+            .current_temperature
+            .copy_from_slice(&self.state.initial_temperature);
         self.state.trial_entropy = Dd::ZERO;
         self.state.trial_mass.fill(Dd::ZERO);
         self.state.trial_relative = 0.0;
@@ -146,11 +150,16 @@ impl ReactiveEntropyAccount {
     ) -> Result<ReactionInventory, FlowError> {
         poll(cancelled)?;
         if inventory.species_count != self.species_count {
-            return Err(FlowError::EntropyDomain("reacting entropy source species axis"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy source species axis",
+            ));
         }
-        let rejected_entropy_steps = self.rejected_entropy_steps
+        let rejected_entropy_steps = self
+            .rejected_entropy_steps
             .checked_add(inventory.rejected_entropy_steps)
-            .ok_or(FlowError::EntropyDomain("reacting entropy rejection counter overflow"))?;
+            .ok_or(FlowError::EntropyDomain(
+                "reacting entropy rejection counter overflow",
+            ))?;
         let mut change = self.chemical_change;
         let mut throughput = self.chemical_throughput;
         for k in 0..self.species_count {
@@ -183,17 +192,20 @@ impl ReactiveEntropyAccount {
             || after.len() < self.species_count
             || !positive(volume)
         {
-            return Err(FlowError::EntropyDomain("reacting entropy source dimensions or volume"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy source dimensions or volume",
+            ));
         }
         let mut change = self.chemical_change;
         let mut throughput = self.chemical_throughput;
         let volume = Dd::from_f64(volume);
         for k in 0..self.species_count {
             poll(cancelled)?;
-            if !before[k].is_finite() || before[k] < 0.0
-                || !after[k].is_finite() || after[k] < 0.0
+            if !before[k].is_finite() || before[k] < 0.0 || !after[k].is_finite() || after[k] < 0.0
             {
-                return Err(FlowError::EntropyDomain("reacting entropy source species state"));
+                return Err(FlowError::EntropyDomain(
+                    "reacting entropy source species state",
+                ));
             }
             let increment = volume * (Dd::from_f64(after[k]) - Dd::from_f64(before[k]));
             let absolute = if after[k] >= before[k] {
@@ -228,7 +240,9 @@ impl ReactiveEntropyAccount {
             || initial.mesh != candidate.mesh
             || initial.boundaries != candidate.boundaries
         {
-            return Err(FlowError::EntropyDomain("reacting entropy candidate owner or dimensions"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy candidate owner or dimensions",
+            ));
         }
         self.check_candidate_rows(&initial.states, candidate, temperature_bounds, cancelled)
     }
@@ -246,9 +260,10 @@ impl ReactiveEntropyAccount {
     ) -> Result<ReactiveEntropyReport, FlowError> {
         self.reset_endpoint();
         let check = self.check_candidate_inner(initial, candidate, temperature_bounds, cancelled);
-        if matches!(&check, Err(
-            FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. })
+        ) {
             self.rejected_entropy_steps += 1;
         }
         check
@@ -269,9 +284,10 @@ impl ReactiveEntropyAccount {
             self.collect_candidate_cells(gas, cells, temperature_bounds, cancelled)?;
             self.admit_collected(gas, cancelled)
         })();
-        if matches!(&check, Err(
-            FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. })
+        ) {
             self.rejected_entropy_steps += 1;
         }
         check
@@ -290,12 +306,21 @@ impl ReactiveEntropyAccount {
         let n = self.species_count;
         let width = n + 2;
         if initial.len() != candidate.states.len() {
-            return Err(FlowError::EntropyDomain("reacting entropy candidate owner or dimensions"));
-        }
-        let cells = initial.chunks_exact(width).zip(candidate.states.chunks_exact(width))
-            .zip(candidate.mesh.volumes()).map(|((old, new), &volume)| (
-                crate::multicomponent::cell(old, n), crate::multicomponent::cell(new, n), volume,
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy candidate owner or dimensions",
             ));
+        }
+        let cells = initial
+            .chunks_exact(width)
+            .zip(candidate.states.chunks_exact(width))
+            .zip(candidate.mesh.volumes())
+            .map(|((old, new), &volume)| {
+                (
+                    crate::multicomponent::cell(old, n),
+                    crate::multicomponent::cell(new, n),
+                    volume,
+                )
+            });
         self.collect_candidate_cells(gas, cells, temperature_bounds, cancelled)
     }
 
@@ -308,35 +333,53 @@ impl ReactiveEntropyAccount {
     ) -> Result<(), FlowError> {
         let n = self.species_count;
         if gas.species_count() != n || !self.state.matches_source(gas) {
-            return Err(FlowError::EntropyDomain("reacting entropy candidate source"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy candidate source",
+            ));
         }
-        if temperature_bounds.is_some_and(|[lower, upper]| {
-            !positive(lower) || !positive(upper) || lower > upper
-        }) {
-            return Err(FlowError::EntropyDomain("reacting entropy temperature interval"));
+        if temperature_bounds
+            .is_some_and(|[lower, upper]| !positive(lower) || !positive(upper) || lower > upper)
+        {
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy temperature interval",
+            ));
         }
         let mut count = 0;
         for (i, (old, new, volume)) in cells.into_iter().enumerate() {
             poll(cancelled)?;
-            if i >= self.state.initial_temperature.len() || !positive(volume)
-                || old.partial_densities.len() != n || new.partial_densities.len() != n
+            if i >= self.state.initial_temperature.len()
+                || !positive(volume)
+                || old.partial_densities.len() != n
+                || new.partial_densities.len() != n
             {
-                return Err(FlowError::EntropyDomain("reacting entropy candidate storage dimensions"));
+                return Err(FlowError::EntropyDomain(
+                    "reacting entropy candidate storage dimensions",
+                ));
             }
-            let primitive = gas.decode_cell(new, Some(self.state.initial_temperature[i]), cancelled)?;
+            let primitive =
+                gas.decode_cell(new, Some(self.state.initial_temperature[i]), cancelled)?;
             if let Some([lower, upper]) = temperature_bounds
                 && !(lower..=upper).contains(&primitive.temperature)
             {
-                return Err(FlowError::EntropyDomain("final molecular state is outside chemistry interval"));
+                return Err(FlowError::EntropyDomain(
+                    "final molecular state is outside chemistry interval",
+                ));
             }
             self.state.candidate_cell(
-                gas, i, old.partial_densities, new.partial_densities,
-                primitive.temperature, volume, cancelled,
+                gas,
+                i,
+                old.partial_densities,
+                new.partial_densities,
+                primitive.temperature,
+                volume,
+                cancelled,
             )?;
             count += 1;
         }
         if count != self.state.initial_temperature.len() {
-            return Err(FlowError::EntropyDomain("reacting entropy candidate storage count"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy candidate storage count",
+            ));
         }
         Ok(())
     }
@@ -361,10 +404,13 @@ impl ReactiveEntropyAccount {
     ) -> Result<ReactiveEntropyReport, FlowError> {
         let n = self.species_count;
         let relative = self.state.inventory_with_reaction(
-            n, true, Some((&self.chemical_change, &self.chemical_throughput)),
+            n,
+            true,
+            Some((&self.chemical_change, &self.chemical_throughput)),
         )?;
         let (reference, reference_residual, chemical_reference) =
-            self.state.reference_changes(gas, Some(&self.chemical_change), cancelled)?;
+            self.state
+                .reference_changes(gas, Some(&self.chemical_change), cancelled)?;
         let change = scalar(self.state.trial_entropy + chemical_reference)?;
         if change < -self.state.controls.absolute_tolerance_j_k {
             return Err(FlowError::EntropyDecrease {

@@ -6,7 +6,9 @@
 //! Each source half holds its supplied chamber volumes fixed; a composing owner
 //! may move them between halves and separately account for mechanical work.
 
-use super::{Orifice, ValveControl, ValveError, ValveExchange, ValveLink, MAX_VALVE_LINKS, pair, poll};
+use super::{
+    MAX_VALVE_LINKS, Orifice, ValveControl, ValveError, ValveExchange, ValveLink, pair, poll,
+};
 use crate::multicomponent::network::{Accumulator, MixtureNetwork1d, NetworkTotals, Plenum};
 use crate::multicomponent::{Conserved, MAX_SPECIES, MixtureGas, allocated, positive};
 use fs_qty::Time;
@@ -22,7 +24,9 @@ pub struct ValveSolve {
     pub maximum_iterations: usize,
 }
 impl Default for ValveSolve {
-    fn default() -> Self { ValveControl::default().into() }
+    fn default() -> Self {
+        ValveControl::default().into()
+    }
 }
 impl From<ValveControl> for ValveSolve {
     fn from(value: ValveControl) -> Self {
@@ -39,7 +43,9 @@ impl ValveSolve {
             || !positive(self.relative_mass_tolerance)
             || self.relative_mass_tolerance > 1e-3
             || !(1..=128).contains(&self.maximum_iterations)
-        { return Err(ValveError::Invalid("valve source root controls")); }
+        {
+            return Err(ValveError::Invalid("valve source root controls"));
+        }
         Ok(())
     }
     fn pair_controls(self) -> ValveControl {
@@ -110,15 +116,21 @@ impl NetworkValveOperator {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Self, ValveError> {
         poll(&mut cancelled)?;
-        if links.len() > MAX_VALVE_LINKS { return Err(ValveError::Invalid("valve link count")); }
+        if links.len() > MAX_VALVE_LINKS {
+            return Err(ValveError::Invalid("valve link count"));
+        }
         for link in &links {
             poll(&mut cancelled)?;
-            if link.first == link.second || link.first >= network.plenums().len()
+            if link.first == link.second
+                || link.first >= network.plenums().len()
                 || link.second >= network.plenums().len()
-            { return Err(ValveError::Invalid("valve plenum topology")); }
+            {
+                return Err(ValveError::Invalid("valve plenum topology"));
+            }
         }
         let mut candidate = Vec::new();
-        candidate.try_reserve_exact(network.plenums().len())
+        candidate
+            .try_reserve_exact(network.plenums().len())
             .map_err(|_| ValveError::Invalid("valve plenum allocation"))?;
         let mut accepted_plenum_volumes = allocated(network.plenums().len(), 0.0)?;
         for (index, p) in network.plenums().iter().enumerate() {
@@ -126,23 +138,43 @@ impl NetworkValveOperator {
             accepted_plenum_volumes[index] = p.volume_m3();
             let mut partial_densities = allocated(network.gas().species_count(), 0.0)?;
             partial_densities.copy_from_slice(p.state().partial_densities);
-            candidate.push(Plenum::new(p.volume_m3(), Conserved {
-                partial_densities, momentum: 0.0, energy: p.state().energy,
-            })?);
+            candidate.push(Plenum::new(
+                p.volume_m3(),
+                Conserved {
+                    partial_densities,
+                    momentum: 0.0,
+                    energy: p.state().energy,
+                },
+            )?);
         }
         let empty = ValveExchange::zero(network.gas().species_count());
         let exchanges = allocated(links.len(), empty)?;
         let trial_exchanges = allocated(links.len(), empty)?;
         poll(&mut cancelled)?;
-        Ok(Self { gas: network.gas().clone(), links, candidate, accepted_plenum_volumes, exchanges, trial_exchanges,
-            last_report: None, trial_report: None, trial_active: false })
+        Ok(Self {
+            gas: network.gas().clone(),
+            links,
+            candidate,
+            accepted_plenum_volumes,
+            exchanges,
+            trial_exchanges,
+            last_report: None,
+            trial_report: None,
+            trial_active: false,
+        })
     }
     /// Original source bank, caloric domain and energy gauges.
-    pub fn gas(&self) -> &MixtureGas { &self.gas }
+    pub fn gas(&self) -> &MixtureGas {
+        &self.gas
+    }
     /// Original deterministic valve order and current settings.
-    pub fn links(&self) -> &[ValveLink] { &self.links }
+    pub fn links(&self) -> &[ValveLink] {
+        &self.links
+    }
     /// Last accepted source-only report, unchanged by a failed composition.
-    pub const fn last_report(&self) -> Option<ValveSourceReport> { self.last_report }
+    pub const fn last_report(&self) -> Option<ValveSourceReport> {
+        self.last_report
+    }
     /// Actual accepted link exchanges, summed over both halves when composed.
     pub fn accepted_exchanges(&self) -> Option<&[ValveExchange]> {
         self.last_report.map(|_| self.exchanges.as_slice())
@@ -150,7 +182,10 @@ impl NetworkValveOperator {
     /// Change an opening exactly between accepted steps. Historical receipts
     /// remain historical; a refused index leaves both settings and receipts intact.
     pub fn set_orifice(&mut self, index: usize, orifice: Orifice) -> Result<(), ValveError> {
-        let link = self.links.get_mut(index).ok_or(ValveError::Invalid("valve index"))?;
+        let link = self
+            .links
+            .get_mut(index)
+            .ok_or(ValveError::Invalid("valve index"))?;
         link.orifice = orifice;
         self.trial_active = false;
         Ok(())
@@ -171,7 +206,8 @@ impl NetworkValveOperator {
         Ok(report)
     }
     pub(in crate::multicomponent::network) fn begin_trial(
-        &mut self, cancelled: &mut impl FnMut() -> bool,
+        &mut self,
+        cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), ValveError> {
         self.trial_active = false;
         self.trial_report = None;
@@ -228,9 +264,16 @@ impl NetworkValveOperator {
     ) -> Result<ValveSourceReport, ValveError> {
         poll(cancelled)?;
         controls.validate()?;
-        if !self.trial_active || !duration.value().is_finite() || duration.value() < 0.0
-            || self.gas != *network.gas() || self.candidate.len() != network.plenums().len()
-        { return Err(ValveError::Invalid("valve interval, source or plenum ownership")); }
+        if !self.trial_active
+            || !duration.value().is_finite()
+            || duration.value() < 0.0
+            || self.gas != *network.gas()
+            || self.candidate.len() != network.plenums().len()
+        {
+            return Err(ValveError::Invalid(
+                "valve interval, source or plenum ownership",
+            ));
+        }
         let n = self.gas.species_count();
         let mut before = Accumulator::new(n);
         for (candidate, source) in self.candidate.iter_mut().zip(&network.plenums) {
@@ -240,7 +283,10 @@ impl NetworkValveOperator {
             }
             candidate.volume_m3 = source.volume_m3();
             before.add_cell(source.state(), source.volume_m3())?;
-            candidate.state.partial_densities.copy_from_slice(source.state().partial_densities);
+            candidate
+                .state
+                .partial_densities
+                .copy_from_slice(source.state().partial_densities);
             candidate.state.energy = source.state().energy;
         }
         let mut iterations = 0;
@@ -251,15 +297,23 @@ impl NetworkValveOperator {
                 poll(cancelled)?;
                 let index = if reverse { self.links.len() - 1 - j } else { j };
                 let link = self.links[index];
-                let update = pair::solve(&self.gas,
+                let update = pair::solve(
+                    &self.gas,
                     [&self.candidate[link.first], &self.candidate[link.second]],
-                    link.orifice, duration.value(), controls.pair_controls(), cancelled)?;
+                    link.orifice,
+                    duration.value(),
+                    controls.pair_controls(),
+                    cancelled,
+                )?;
                 self.trial_exchanges[index].add(update.exchange)?;
                 iterations += update.exchange.iterations;
                 choked += update.exchange.choked_endpoints;
                 maximum = maximum.max(update.exchange.maximum_mass_residual_kg);
                 for (side, index) in [link.first, link.second].into_iter().enumerate() {
-                    self.candidate[index].state.partial_densities.copy_from_slice(&update.states[side][..n]);
+                    self.candidate[index]
+                        .state
+                        .partial_densities
+                        .copy_from_slice(&update.states[side][..n]);
                     self.candidate[index].state.energy = update.states[side][n + 1];
                 }
             }
@@ -271,12 +325,23 @@ impl NetworkValveOperator {
         }
         let before = before.totals();
         let after = after.totals();
-        let mut residual = NetworkTotals { species_masses: [0.0; MAX_SPECIES], species_count: n,
-            energy: after.energy - before.energy };
-        for k in 0..n { residual.species_masses[k] = after.species_masses[k] - before.species_masses[k]; }
-        let report = ValveSourceReport { elapsed: duration, sweeps: 1, iterations,
-            choked_endpoints: choked, maximum_mass_residual_kg: maximum,
-            absolute_energy_residual_j: residual.absolute_energy(&self.gas)?, conservation_residual: residual };
+        let mut residual = NetworkTotals {
+            species_masses: [0.0; MAX_SPECIES],
+            species_count: n,
+            energy: after.energy - before.energy,
+        };
+        for k in 0..n {
+            residual.species_masses[k] = after.species_masses[k] - before.species_masses[k];
+        }
+        let report = ValveSourceReport {
+            elapsed: duration,
+            sweeps: 1,
+            iterations,
+            choked_endpoints: choked,
+            maximum_mass_residual_kg: maximum,
+            absolute_energy_residual_j: residual.absolute_energy(&self.gas)?,
+            conservation_residual: residual,
+        };
         let complete = match self.trial_report {
             None => report,
             Some(old) => combine(old, report)?,
@@ -285,7 +350,10 @@ impl NetworkValveOperator {
         // Everything after the last poll is infallible. No prefix of the plenum
         // bank or accepted receipt bank can become visible on refusal.
         for (destination, source) in network.plenums.iter_mut().zip(&self.candidate) {
-            destination.state.partial_densities.copy_from_slice(source.state().partial_densities);
+            destination
+                .state
+                .partial_densities
+                .copy_from_slice(source.state().partial_densities);
             destination.state.energy = source.state().energy;
         }
         network.last_report = None;
@@ -295,7 +363,9 @@ impl NetworkValveOperator {
     pub(in crate::multicomponent::network) fn publish_trial_report(&mut self) {
         if self.trial_active {
             if let Some(report) = self.trial_report {
-                for (accepted, candidate) in self.accepted_plenum_volumes.iter_mut().zip(&self.candidate) {
+                for (accepted, candidate) in
+                    self.accepted_plenum_volumes.iter_mut().zip(&self.candidate)
+                {
                     *accepted = candidate.volume_m3();
                 }
                 core::mem::swap(&mut self.exchanges, &mut self.trial_exchanges);
@@ -305,21 +375,42 @@ impl NetworkValveOperator {
         self.trial_active = false;
     }
 }
-fn combine(mut a: ValveSourceReport, b: ValveSourceReport) -> Result<ValveSourceReport, ValveError> {
+fn combine(
+    mut a: ValveSourceReport,
+    b: ValveSourceReport,
+) -> Result<ValveSourceReport, ValveError> {
     a.elapsed = Time::new(a.elapsed.value() + b.elapsed.value());
-    a.sweeps = a.sweeps.checked_add(b.sweeps).ok_or(ValveError::Invalid("valve sweep count overflow"))?;
-    a.iterations = a.iterations.checked_add(b.iterations).ok_or(ValveError::Invalid("valve iteration count overflow"))?;
-    a.choked_endpoints = a.choked_endpoints.checked_add(b.choked_endpoints).ok_or(ValveError::Invalid("valve choke count overflow"))?;
+    a.sweeps = a
+        .sweeps
+        .checked_add(b.sweeps)
+        .ok_or(ValveError::Invalid("valve sweep count overflow"))?;
+    a.iterations = a
+        .iterations
+        .checked_add(b.iterations)
+        .ok_or(ValveError::Invalid("valve iteration count overflow"))?;
+    a.choked_endpoints = a
+        .choked_endpoints
+        .checked_add(b.choked_endpoints)
+        .ok_or(ValveError::Invalid("valve choke count overflow"))?;
     a.maximum_mass_residual_kg = a.maximum_mass_residual_kg.max(b.maximum_mass_residual_kg);
     a.absolute_energy_residual_j += b.absolute_energy_residual_j;
     a.conservation_residual.energy += b.conservation_residual.energy;
     for k in 0..a.conservation_residual.species_count {
         a.conservation_residual.species_masses[k] += b.conservation_residual.species_masses[k];
     }
-    if !a.elapsed.value().is_finite() || !a.absolute_energy_residual_j.is_finite()
+    if !a.elapsed.value().is_finite()
+        || !a.absolute_energy_residual_j.is_finite()
         || !a.conservation_residual.energy.is_finite()
-        || !a.conservation_residual.species_masses.iter().all(|x| x.is_finite())
-    { return Err(ValveError::Invalid("composed valve source balance overflow")); }
+        || !a
+            .conservation_residual
+            .species_masses
+            .iter()
+            .all(|x| x.is_finite())
+    {
+        return Err(ValveError::Invalid(
+            "composed valve source balance overflow",
+        ));
+    }
     Ok(a)
 }
 

@@ -130,8 +130,14 @@ pub(super) fn advance(
     controls: DiffuseRecombinationEvolutionSolve,
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<DiffuseRecombinationEvolutionResult, Error> {
-    let mut column =
-        Column::new(cells, area, incident_beams, duration, controls, &mut cancelled)?;
+    let mut column = Column::new(
+        cells,
+        area,
+        incident_beams,
+        duration,
+        controls,
+        &mut cancelled,
+    )?;
     let mut points = buffer(cells.len(), Point::default())?;
     let mut statistics = buffer(cells.len(), CollisionalRadiativeBalance::default())?;
     for (c, problem) in column.problems.iter().enumerate() {
@@ -315,9 +321,14 @@ impl<'a> Column<'a> {
         radiation_controls.maximum_work = radiation_controls
             .maximum_work
             .min(controls.maximum_radiation_work);
-        let field =
-            Workspace::with_illumination(&frozen, area, incident_beams, radiation_controls, cancelled)
-                .map_err(radiation_error)?;
+        let field = Workspace::with_illumination(
+            &frozen,
+            area,
+            incident_beams,
+            radiation_controls,
+            cancelled,
+        )
+        .map_err(radiation_error)?;
         let work = field.preparation_work();
         if work > controls.maximum_radiation_work {
             return Err(Error::RadiationBudget);
@@ -568,8 +579,7 @@ impl<'a> Column<'a> {
         let incident_energy = accounts.faces[0][1] + accounts.faces[n][3];
         let photon_residual = (radiative_extent * Dd::from_f64(NA) + escaped - incident).to_f64();
         let photon_allowance = NA * self.controls.chemistry.absolute_amount_tolerance_mol
-            + 128.0 * f64::EPSILON
-                * (NA * net_traffic + escaped.to_f64() + incident.to_f64());
+            + 128.0 * f64::EPSILON * (NA * net_traffic + escaped.to_f64() + incident.to_f64());
         if !photon_residual.is_finite()
             || !photon_allowance.is_finite()
             || photon_residual.abs() > photon_allowance
@@ -594,9 +604,8 @@ impl<'a> Column<'a> {
         // subtraction has throughput-scale roundoff even though expm1 retains
         // much smaller physical absorption. Mirror the photon audit allowance
         // only for these two interface comparisons, and report it explicitly.
-        let boundary_energy_roundoff = 128.0
-            * f64::EPSILON
-            * (escaped_energy + incident_energy).to_f64();
+        let boundary_energy_roundoff =
+            128.0 * f64::EPSILON * (escaped_energy + incident_energy).to_f64();
         let boundary_energy_allowance =
             self.controls.chemistry.energy_tolerance_j + boundary_energy_roundoff;
         if !boundary_energy_allowance.is_finite() {

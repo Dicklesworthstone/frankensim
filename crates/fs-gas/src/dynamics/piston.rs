@@ -317,8 +317,15 @@ impl Euler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep, PistonError> {
         self.step_with_piston_suspension(
-            piston, maximum_duration, gas_controls, load, None, controls, cancelled,
-        ).map(|step| step.piston)
+            piston,
+            maximum_duration,
+            gas_controls,
+            load,
+            None,
+            controls,
+            cancelled,
+        )
+        .map(|step| step.piston)
     }
 
     /// Couple a stationary spring and viscous damper to the SAME pressure solve.
@@ -343,7 +350,13 @@ impl Euler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<SuspendedPistonStep, PistonError> {
         self.step_with_piston_suspension(
-            piston, maximum_duration, gas_controls, load, Some(suspension), controls, cancelled,
+            piston,
+            maximum_duration,
+            gas_controls,
+            load,
+            Some(suspension),
+            controls,
+            cancelled,
         )
     }
 
@@ -360,9 +373,9 @@ impl Euler1d {
     ) -> Result<SuspendedPistonStep, PistonError> {
         poll(&mut cancelled)?;
         validate(*piston, maximum_duration, gas_controls, load, controls)?;
-        let suspension = suspension.map(|law| {
-            law.bind(self.mesh.positions()[self.states.len()])
-        }).transpose()?;
+        let suspension = suspension
+            .map(|law| law.bind(self.mesh.positions()[self.states.len()]))
+            .transpose()?;
         let [lo, hi] = controls.midpoint_velocity_bracket_m_s;
         if self.boundaries
             != (Boundaries::Ends {
@@ -444,11 +457,19 @@ impl Euler1d {
                 let exchange = MechanicalExchange::from(&gas);
                 let end = self.states.len();
                 let displacement = moving.mesh.positions()[end] - self.mesh.positions()[end];
-                let trial_load = suspension.map_or(Ok(load), |spring| {
-                    spring.load(load, speed, displacement)
-                })?;
-                mechanical_report(gas, exchange, *piston, trial_load, speed, displacement, area)
-            }).and_then(|report| suspension::finish(suspension, report, load, dt, controls));
+                let trial_load =
+                    suspension.map_or(Ok(load), |spring| spring.load(load, speed, displacement))?;
+                mechanical_report(
+                    gas,
+                    exchange,
+                    *piston,
+                    trial_load,
+                    speed,
+                    displacement,
+                    area,
+                )
+            })
+            .and_then(|report| suspension::finish(suspension, report, load, dt, controls));
             match result {
                 Ok(mut step) => {
                     let report = &mut step.piston;

@@ -6,8 +6,8 @@ use crate::dynamics::piston::{
     MechanicalExchange, Piston, PistonControl, PistonLoad, PistonStep, PistonSuspension,
     SuspendedPistonStep, mechanical_report, solve, suspension, validate,
 };
-use crate::multicomponent::dissipation::{DissipationControl, DissipationOperator, TransportLaw};
 use crate::multicomponent::Error as FlowError;
+use crate::multicomponent::dissipation::{DissipationControl, DissipationOperator, TransportLaw};
 use crate::multicomponent::reactive::piston::molecular::MovingMolecularTrial;
 use crate::multicomponent::reactive::{
     ReactingEuler1d, ReactiveError, ReactiveStepControl, ReactiveStepReport, poll, positive, sum,
@@ -76,9 +76,20 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep<ReactiveSharedPistonGasReport>, ReactiveError> {
         self.step_with_shared_piston_dissipation_suspension(
-            right, left_operator, right_operator, piston, maximum_duration, controls,
-            dissipation_controls, external_force_n, None, piston_controls, [None; 2], cancelled,
-        ).map(|step| step.piston)
+            right,
+            left_operator,
+            right_operator,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            external_force_n,
+            None,
+            piston_controls,
+            [None; 2],
+            cancelled,
+        )
+        .map(|step| step.piston)
     }
 
     /// Advance two independently accelerated reacting molecular chambers.
@@ -110,11 +121,23 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep<ReactiveSharedPistonGasReport>, ReactiveError> {
         self.step_with_shared_piston_dissipation_suspension(
-            right, left_operator, right_operator, piston, maximum_duration, controls,
-            dissipation_controls, external_force_n, None, piston_controls,
-            [Some((forces[0], force_controls[0])), Some((forces[1], force_controls[1]))],
+            right,
+            left_operator,
+            right_operator,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            external_force_n,
+            None,
+            piston_controls,
+            [
+                Some((forces[0], force_controls[0])),
+                Some((forces[1], force_controls[1])),
+            ],
             cancelled,
-        ).map(|step| step.piston)
+        )
+        .map(|step| step.piston)
     }
 
     /// Couple both original reacting molecular fields to a suspended piston.
@@ -150,9 +173,18 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<SuspendedPistonStep<ReactiveSharedPistonGasReport>, ReactiveError> {
         self.step_with_shared_piston_dissipation_suspension(
-            right, left_operator, right_operator, piston, maximum_duration, controls,
-            dissipation_controls, external_force_n, Some(suspension), piston_controls,
-            [None; 2], cancelled,
+            right,
+            left_operator,
+            right_operator,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            external_force_n,
+            Some(suspension),
+            piston_controls,
+            [None; 2],
+            cancelled,
         )
     }
 
@@ -168,7 +200,8 @@ impl ReactingEuler1d {
     /// every accepted owner and both geometry bindings.
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_shared_suspended_piston_dissipation_and_body_force<
-        L: TransportLaw, R: TransportLaw,
+        L: TransportLaw,
+        R: TransportLaw,
     >(
         &mut self,
         right: &mut ReactingEuler1d,
@@ -186,9 +219,20 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<SuspendedPistonStep<ReactiveSharedPistonGasReport>, ReactiveError> {
         self.step_with_shared_piston_dissipation_suspension(
-            right, left_operator, right_operator, piston, maximum_duration, controls,
-            dissipation_controls, external_force_n, Some(suspension), piston_controls,
-            [Some((forces[0], force_controls[0])), Some((forces[1], force_controls[1]))],
+            right,
+            left_operator,
+            right_operator,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            external_force_n,
+            Some(suspension),
+            piston_controls,
+            [
+                Some((forces[0], force_controls[0])),
+                Some((forces[1], force_controls[1])),
+            ],
             cancelled,
         )
     }
@@ -215,11 +259,12 @@ impl ReactingEuler1d {
                 force_controls.admit::<FlowError>()?;
                 if force.admit::<FlowError>(flow.cell_count(), &mut cancelled)? {
                     for i in 0..flow.cell_count() {
-                        let primitive = flow.gas().primitive(
-                            flow.cell(i).expect("admitted cell"), &mut cancelled,
-                        )?;
+                        let primitive = flow
+                            .gas()
+                            .primitive(flow.cell(i).expect("admitted cell"), &mut cancelled)?;
                         force_controls.admit_velocity::<FlowError>(
-                            primitive.velocity, primitive.sound_speed,
+                            primitive.velocity,
+                            primitive.sound_speed,
                         )?;
                     }
                 } else {
@@ -331,9 +376,11 @@ impl ReactingEuler1d {
                 let exchange = MechanicalExchange {
                     duration_s: duration,
                     momentum_change: sum([
-                        left.after.momentum - before[0].momentum
+                        left.after.momentum
+                            - before[0].momentum
                             - left.flow.transport.source_change.impulse,
-                        right_report.after.momentum - before[1].momentum
+                        right_report.after.momentum
+                            - before[1].momentum
                             - right_report.flow.transport.source_change.impulse,
                     ]),
                     energy_change: sum([
@@ -375,7 +422,8 @@ impl ReactingEuler1d {
                     area,
                 )
                 .map_err(ReactiveError::from)
-            }).and_then(|report| {
+            })
+            .and_then(|report| {
                 suspension::finish(suspension, report, load, duration, piston_controls)
                     .map_err(ReactiveError::from)
             });

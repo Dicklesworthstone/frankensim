@@ -15,8 +15,8 @@ use super::{
     Cell, Error as FlowError, MAX_COMPONENTS, MAX_SPECIES, MixtureEuler1d, StepControl,
     StepReport as TransportStepReport, Totals, allocated, positive, sum,
 };
-use crate::chemistry::{IsochoricKineticsError, IsochoricReactor};
 use crate::body_force::{BodyForce, ForceChange, ForceControl};
+use crate::chemistry::{IsochoricKineticsError, IsochoricReactor};
 pub use crate::chemistry::{IsochoricKineticsMethod, IsochoricKineticsSolve};
 use fs_qty::{Amount, Time};
 pub use fs_thermochem::kinetics::IdealGasKineticsV1;
@@ -24,32 +24,31 @@ pub use fs_thermochem::kinetics::IdealGasKineticsV1;
 mod cell;
 mod forcing;
 mod gravity;
-pub use gravity::ReactiveGravityStep;
 pub use cell::CellChemistry;
+pub use gravity::ReactiveGravityStep;
 mod entropy;
 pub use entropy::{
     ReactiveEntropyReport, ReactiveEntropyStepReport, ReactiveExteriorEntropyReport,
     ReactiveExteriorEntropyStepReport, SplitExteriorMolecularEntropyReport,
-    StabilizedReactiveExteriorEntropyStepReport, StabilizedReactiveExteriorEntropyIntervalReport,
-    SplitMolecularEntropyReport,
+    SplitMolecularEntropyReport, StabilizedReactiveExteriorEntropyIntervalReport,
+    StabilizedReactiveExteriorEntropyStepReport,
 };
 mod reservoir;
 mod stabilized;
 pub use stabilized::{
-    SplitStabilizedDissipationReport, StabilizedReactiveIntervalControl,
-    StabilizedReactiveEntropyIntervalReport, StabilizedReactiveEntropyStepReport,
-    StabilizedReactiveIntervalReport,
-    StabilizedReactiveStepReport,
+    SplitStabilizedDissipationReport, StabilizedReactiveEntropyIntervalReport,
+    StabilizedReactiveEntropyStepReport, StabilizedReactiveIntervalControl,
+    StabilizedReactiveIntervalReport, StabilizedReactiveStepReport,
 };
 mod inertial_walls;
 pub use inertial_walls::ReactiveInertialWallsStep;
 mod piston;
 pub use piston::{
-    ReactiveSharedPistonGasReport, ReactiveSharedPistonStep, ReactiveSharedPistonThermalStep,
-};
-pub use piston::{
     PistonThermalEnds, PistonThermalReport, ReactivePistonStep, SplitPistonThermalReport,
     ThermalReactiveStepReport,
+};
+pub use piston::{
+    ReactiveSharedPistonGasReport, ReactiveSharedPistonStep, ReactiveSharedPistonThermalStep,
 };
 
 /// Transport stability and bounded retries of the complete coupled step.
@@ -77,7 +76,9 @@ impl ReactiveStepControl {
             || self.transport.cfl > 0.45
             || self.transport.maximum_halvings > 32
         {
-            return Err(ReactiveError::Invalid("reacting duration, CFL or retry controls"));
+            return Err(ReactiveError::Invalid(
+                "reacting duration, CFL or retry controls",
+            ));
         }
         Ok(())
     }
@@ -354,7 +355,8 @@ impl ReactingEuler1d {
             [None; 2],
             None,
             cancelled,
-        ).map(|(report, _)| report)
+        )
+        .map(|(report, _)| report)
     }
 
     /// Advance molecular diffusion, viscosity and heat conduction together with
@@ -380,7 +382,8 @@ impl ReactingEuler1d {
             [None; 2],
             None,
             cancelled,
-        ).map(|(report, _)| report)
+        )
+        .map(|(report, _)| report)
     }
 
     /// Advance finite-rate chemistry, body acceleration and conservative flow.
@@ -418,7 +421,8 @@ impl ReactingEuler1d {
             Some((force, force_controls)),
             None,
             cancelled,
-        ).map(|(report, _)| report)
+        )
+        .map(|(report, _)| report)
     }
 
     /// Compose the original molecular half steps with reacting forced flow.
@@ -451,7 +455,8 @@ impl ReactingEuler1d {
             Some((force, force_controls)),
             None,
             cancelled,
-        ).map(|(report, _)| report)
+        )
+        .map(|(report, _)| report)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -490,8 +495,16 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>), ReactiveError> {
         self.step_inner_forced(
-            maximum_duration, controls, operator, molecular, reservoirs,
-            interval_budget, entropy, None, None, cancelled,
+            maximum_duration,
+            controls,
+            operator,
+            molecular,
+            reservoirs,
+            interval_budget,
+            entropy,
+            None,
+            None,
+            cancelled,
         )
     }
 
@@ -528,14 +541,19 @@ impl ReactingEuler1d {
             ));
         }
         if gravity.is_some()
-            && (forcing.is_some() || entropy.is_some() || operator.is_some()
+            && (forcing.is_some()
+                || entropy.is_some()
+                || operator.is_some()
                 || reservoirs.iter().any(Option::is_some))
         {
             return Err(ReactiveError::Invalid(
                 "reacting gravity requires closed inviscid transport without additional forcing or entropy accounting",
             ));
         }
-        if entropy.as_ref().is_some_and(|account| account.has_exterior_states()) {
+        if entropy
+            .as_ref()
+            .is_some_and(|account| account.has_exterior_states())
+        {
             // Only the dedicated entropy entry interprets these borrowed cells
             // as moving exterior traces. Legacy reservoir admission is unchanged.
             if operator.is_some() {
@@ -574,7 +592,8 @@ impl ReactingEuler1d {
                     "reacting time increment cannot advance the clock",
                 ));
             }
-            self.trial.copy_physical_with_motion_from(&self.accepted, &mut cancelled)?;
+            self.trial
+                .copy_physical_with_motion_from(&self.accepted, &mut cancelled)?;
             if let Some(account) = entropy.as_deref_mut() {
                 account.begin_attempt();
             }
@@ -603,7 +622,8 @@ impl ReactingEuler1d {
                     entropy.as_deref_mut(),
                     &mut cancelled,
                 )?;
-                let (transport, transport_entropy) = if let Some((force, force_controls)) = forcing {
+                let (transport, transport_entropy) = if let Some((force, force_controls)) = forcing
+                {
                     (
                         self.trial.step_with_body_force_and_reservoirs(
                             Time::new(duration),
@@ -667,8 +687,7 @@ impl ReactingEuler1d {
                     )?),
                     None => None,
                 };
-                if (second.is_some() || forcing.is_some() || gravity.is_some())
-                    && entropy.is_none()
+                if (second.is_some() || forcing.is_some() || gravity.is_some()) && entropy.is_none()
                 {
                     // The molecular source bank can admit a wider temperature
                     // path than the reactor. In particular, viscous heating
@@ -690,7 +709,8 @@ impl ReactingEuler1d {
                         }
                         if let Some((_, force_controls)) = forcing {
                             force_controls.admit_velocity::<FlowError>(
-                                primitive.velocity, primitive.sound_speed,
+                                primitive.velocity,
+                                primitive.sound_speed,
                             )?;
                         }
                     }
@@ -740,8 +760,15 @@ impl ReactingEuler1d {
                 }
                 Ok((transport, true, dissipation, stabilized)) => {
                     let after = self.trial.totals();
-                    let complete = coupled_report(&self.trial.gas, before, after,
-                        transport, report, dissipation, retry)?;
+                    let complete = coupled_report(
+                        &self.trial.gas,
+                        before,
+                        after,
+                        transport,
+                        report,
+                        dissipation,
+                        retry,
+                    )?;
                     if let Some(account) = gravity.as_deref_mut() {
                         account.finish(&self.accepted, &self.trial, complete, &mut cancelled)?;
                     }
@@ -750,7 +777,11 @@ impl ReactingEuler1d {
                     return Ok((complete, stabilized));
                 }
                 Err(ReactiveError::Cancelled) => return Err(ReactiveError::Cancelled),
-                Err(error @ ReactiveError::Dissipation(DissipationError::OperatorWorkLimit { .. })) => {
+                Err(
+                    error @ ReactiveError::Dissipation(DissipationError::OperatorWorkLimit {
+                        ..
+                    }),
+                ) => {
                     return Err(error);
                 }
                 Err(error) => {
@@ -786,9 +817,14 @@ fn coupled_report(
         }
     }
     let (conservation_residual, mass_residual_kg, absolute_energy_residual_j) = coupled_balance(
-        gas, before, after, transport.boundary_change,
+        gas,
+        before,
+        after,
+        transport.boundary_change,
         Totals::from_values(&molecular_boundary[..n + 2], n),
-        transport.area_momentum_impulse, transport.source_change, &chemistry,
+        transport.area_momentum_impulse,
+        transport.source_change,
+        &chemistry,
     )?;
     Ok(ReactiveStepReport {
         elapsed: transport.elapsed,
@@ -803,7 +839,6 @@ fn coupled_report(
         absolute_energy_residual_j,
     })
 }
-
 
 // One endpoint balance owner for accepted steps and complete stationary windows.
 #[allow(clippy::too_many_arguments)]
@@ -845,7 +880,10 @@ fn coupled_balance(
             - molecular_boundary.get(k)
     }));
     let absolute_energy_residual_j = sum(core::iter::once(
-        after.energy - before.energy - transport_boundary.energy - molecular_boundary.get(n + 1)
+        after.energy
+            - before.energy
+            - transport_boundary.energy
+            - molecular_boundary.get(n + 1)
             - source_change.work,
     )
     .chain((0..n).map(|k| {
@@ -864,7 +902,11 @@ fn coupled_balance(
             "non-finite coupled extensive balance",
         ));
     }
-    Ok((Totals::from_values(&residual[..n + 2], n), mass_residual_kg, absolute_energy_residual_j))
+    Ok((
+        Totals::from_values(&residual[..n + 2], n),
+        mass_residual_kg,
+        absolute_energy_residual_j,
+    ))
 }
 
 fn react_cells(

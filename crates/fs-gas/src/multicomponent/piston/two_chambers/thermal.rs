@@ -386,18 +386,24 @@ impl<'law> SharedPistonThermal<'law> {
         cancelled: impl FnMut() -> bool,
     ) -> Result<SuspendedPistonStep<SharedPistonThermalStepReport>, SharedPistonThermalError> {
         let step = self.advance_trial(
-            left, right, piston, maximum_duration, gas_controls, heat_controls,
-            external_force_n, suspension, damping_heat_fraction_to_wall,
-            piston_controls, equilibrium, cancelled,
+            left,
+            right,
+            piston,
+            maximum_duration,
+            gas_controls,
+            heat_controls,
+            external_force_n,
+            suspension,
+            damping_heat_fraction_to_wall,
+            piston_controls,
+            equilibrium,
+            cancelled,
         )?;
         self.publish_trial_heat(step.piston.gas.heat);
         Ok(step)
     }
 
-    pub(in crate::multicomponent) fn publish_trial_heat(
-        &mut self,
-        report: SharedPistonHeatReport,
-    ) {
+    pub(in crate::multicomponent) fn publish_trial_heat(&mut self, report: SharedPistonHeatReport) {
         self.group.accepted.storage.thermal = self.group.candidate;
         self.last_report = Some(report);
     }

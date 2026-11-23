@@ -290,7 +290,11 @@ fn ramped_stabilized_windows_share_absolute_time_and_preserve_cold_isomer_chemis
         // Equal-caloric isomers react without changing temperature; diffusion
         // redistributes their mode while preserving its global reaction mean.
         let expected_mean = 0.5 + 0.1 * (-4.0 * end).exp();
-        near(simulation.flow().totals().species_masses[0], initial.mass() * expected_mean, 3e-7);
+        near(
+            simulation.flow().totals().species_masses[0],
+            initial.mass() * expected_mean,
+            3e-7,
+        );
         for i in 0..cells {
             let q = simulation.flow().cell(i).unwrap();
             let p = simulation.flow().gas().primitive(q, || false).unwrap();
@@ -300,7 +304,11 @@ fn ramped_stabilized_windows_share_absolute_time_and_preserve_cold_isomer_chemis
     }
     let end = simulation.flow().time().value();
     near(impulse, initial.mass() * (velocity_at(end) - 0.7), 3e-11);
-    near(work, 0.5 * initial.mass() * (velocity_at(end).powi(2) - 0.49), 3e-10);
+    near(
+        work,
+        0.5 * initial.mass() * (velocity_at(end).powi(2) - 0.49),
+        3e-10,
+    );
     let laplacian =
         4.0 * (cells * cells) as f64 * (core::f64::consts::PI / cells as f64).sin().powi(2);
     let mean = 0.5 + 0.1 * (-4.0 * end).exp();
@@ -313,5 +321,8 @@ fn ramped_stabilized_windows_share_absolute_time_and_preserve_cold_isomer_chemis
         error += (simulation.flow().cell(i).unwrap().partial_densities[0] - expected).abs()
             / cells as f64;
     }
-    assert!(error < 1e-3, "accelerated reaction/diffusion/advection L1={error:e}");
+    assert!(
+        error < 1e-3,
+        "accelerated reaction/diffusion/advection L1={error:e}"
+    );
 }

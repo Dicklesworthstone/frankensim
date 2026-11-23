@@ -1,7 +1,7 @@
 //! Independent coupled chemistry, physical-energy and network-owner checks.
-mod molecular;
-mod forcing;
 mod entropy;
+mod forcing;
+mod molecular;
 mod moving;
 mod stabilized;
 use super::{ReactingNetwork1d, ReactiveNetworkError, ReactiveNetworkReport};
@@ -453,7 +453,6 @@ fn reacting_network_admission_checks_original_source_and_every_plenum_temperatur
         Err(ReactiveNetworkError::Cancelled)
     ));
 }
-
 
 #[test]
 fn pressure_reservoirs_drive_species_through_the_atomic_reacting_transaction() {

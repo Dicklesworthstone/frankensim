@@ -12,9 +12,14 @@ pub(super) fn evaluate(
 ) -> Result<ValveFlow, ValveError> {
     poll(&mut cancelled)?;
     if states.iter().any(|q| q.momentum != 0.0) {
-        return Err(ValveError::Invalid("valve endpoints must be stationary compact volumes"));
+        return Err(ValveError::Invalid(
+            "valve endpoints must be stationary compact volumes",
+        ));
     }
-    let p = [gas.primitive(states[0], &mut cancelled)?, gas.primitive(states[1], &mut cancelled)?];
+    let p = [
+        gas.primitive(states[0], &mut cancelled)?,
+        gas.primitive(states[1], &mut cancelled)?,
+    ];
     admitted(gas, states, p, orifice, &mut cancelled)
 }
 
@@ -39,33 +44,44 @@ pub(super) fn admitted(
         return Ok(ValveFlow::zero(n));
     }
     if let Some(opening) = orifice.pressure_opening {
-        let fraction = opening.fraction(Pressure::new(p[donor].pressure - p[1 - donor].pressure))?;
+        let fraction =
+            opening.fraction(Pressure::new(p[donor].pressure - p[1 - donor].pressure))?;
         if fraction == 0.0 {
             poll(cancelled)?;
             return Ok(ValveFlow::zero(n));
         }
         area *= fraction;
         if area == 0.0 {
-            return Err(ValveError::Invalid("nonzero pressure-actuated orifice area underflowed"));
+            return Err(ValveError::Invalid(
+                "nonzero pressure-actuated orifice area underflowed",
+            ));
         }
     }
     let law = LocalCaloric::new(gas, states[donor].partial_densities)?;
-    let (exit, choked) = nozzle::state(&law, p[donor], p[1 - donor].pressure, cancelled)
-        .map_err(|error| match error {
+    let (exit, choked) = nozzle::state(&law, p[donor], p[1 - donor].pressure, cancelled).map_err(
+        |error| match error {
             WallError::Source(e) => ValveError::from(e),
             WallError::Cancelled => ValveError::Cancelled,
             WallError::Invalid(reason) => ValveError::Invalid(reason),
-            WallError::CaloricPath(reason) => ValveError::Flow(FlowError::CharacteristicPath(reason)),
+            WallError::CaloricPath(reason) => {
+                ValveError::Flow(FlowError::CharacteristicPath(reason))
+            }
             WallError::Iterations => ValveError::Flow(FlowError::TemperatureIterations),
-        })?;
+        },
+    )?;
     let magnitude = (area * exit.density) * exit.velocity;
-    if !positive(magnitude) { return Err(ValveError::Invalid("unrepresentable nonzero valve flow")); }
+    if !positive(magnitude) {
+        return Err(ValveError::Invalid("unrepresentable nonzero valve flow"));
+    }
     let sign = if donor == 0 { 1.0 } else { -1.0 };
     let mut out = ValveFlow::zero(n);
     for k in 0..n {
-        out.species_kg_s[k] = sign * magnitude * (states[donor].partial_densities[k] / p[donor].density);
+        out.species_kg_s[k] =
+            sign * magnitude * (states[donor].partial_densities[k] / p[donor].density);
         if states[donor].partial_densities[k] > 0.0 && out.species_kg_s[k] == 0.0 {
-            return Err(ValveError::Invalid("nonzero valve species rate underflowed"));
+            return Err(ValveError::Invalid(
+                "nonzero valve species rate underflowed",
+            ));
         }
     }
     out.mass_kg_s = sum(out.species_kg_s[..n].iter().copied());
@@ -76,9 +92,15 @@ pub(super) fn admitted(
     out.donor = Some(donor);
     out.exit = Some(exit);
     out.choked = choked;
-    if !out.energy_w.is_finite() || out.mass_kg_s == 0.0 || !out.mass_kg_s.is_finite()
+    if !out.energy_w.is_finite()
+        || out.mass_kg_s == 0.0
+        || !out.mass_kg_s.is_finite()
         || !out.species_kg_s[..n].iter().all(|x| x.is_finite())
-    { return Err(ValveError::Invalid("valve species or enthalpy rate overflow")); }
+    {
+        return Err(ValveError::Invalid(
+            "valve species or enthalpy rate overflow",
+        ));
+    }
     poll(cancelled)?;
     Ok(out)
 }

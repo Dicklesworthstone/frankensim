@@ -1,8 +1,8 @@
 //! One common-speed root for pressure, longitudinal stress and chemical energy.
 
 use super::super::{
-    ChemistryReport, FlowError, ReactingEuler1d, ReactiveError, ReactiveStepControl, ReactiveStepReport,
-    SplitDissipationReport, coupled_report, poll, positive, react_cells, sum,
+    ChemistryReport, FlowError, ReactingEuler1d, ReactiveError, ReactiveStepControl,
+    ReactiveStepReport, SplitDissipationReport, coupled_report, poll, positive, react_cells, sum,
 };
 use crate::body_force::{BodyForce, ForceControl};
 use crate::dynamics::piston::{
@@ -152,10 +152,8 @@ impl ReactingEuler1d {
                 ));
             }
             if let Some((_, force_controls)) = forcing {
-                force_controls.admit_velocity::<FlowError>(
-                    primitive.velocity,
-                    primitive.sound_speed,
-                )?;
+                force_controls
+                    .admit_velocity::<FlowError>(primitive.velocity, primitive.sound_speed)?;
             }
         }
         let after = if heat.is_some() {
@@ -313,9 +311,16 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep<ReactiveStepReport>, ReactiveError> {
         self.step_with_piston_molecular(
-            operator, None, piston, maximum_duration, controls,
-            dissipation_controls, load, piston_controls,
-            Some((force, force_controls)), cancelled,
+            operator,
+            None,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            load,
+            piston_controls,
+            Some((force, force_controls)),
+            cancelled,
         )
         .map(|report| report.map_gas(|gas| gas.flow))
     }
@@ -378,9 +383,8 @@ impl ReactingEuler1d {
                 &mut cancelled,
             )?;
             if let Some((_, force_controls)) = forcing {
-                force_controls.admit_velocity::<FlowError>(
-                    primitive.velocity, primitive.sound_speed,
-                )?;
+                force_controls
+                    .admit_velocity::<FlowError>(primitive.velocity, primitive.sound_speed)?;
             }
             let relative = primitive
                 .velocity
@@ -441,7 +445,8 @@ impl ReactingEuler1d {
                 };
                 let exchange = MechanicalExchange {
                     duration_s: duration,
-                    momentum_change: gas.after.momentum - gas.before.momentum
+                    momentum_change: gas.after.momentum
+                        - gas.before.momentum
                         - gas.flow.transport.source_change.impulse,
                     energy_change: gas.accounted_energy_change_j,
                     left_impulse: gas.boundary_impulse_n_s[0],

@@ -19,7 +19,13 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_with_body_forces_and_sources(
-            maximum_duration, controls, forces, NetworkSources::default(), None, None, cancelled,
+            maximum_duration,
+            controls,
+            forces,
+            NetworkSources::default(),
+            None,
+            None,
+            cancelled,
         )
     }
 
@@ -41,10 +47,18 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_forcing_method::<ConstantTransport>(
-            maximum_duration, controls, None,
-            MolecularMethod::Explicit(DissipationControl::default()), sources,
-            volume_rates_m3_s, reservoirs, Some(forces), None, cancelled,
-        ).map(|(report, _)| report)
+            maximum_duration,
+            controls,
+            None,
+            MolecularMethod::Explicit(DissipationControl::default()),
+            sources,
+            volume_rates_m3_s,
+            reservoirs,
+            Some(forces),
+            None,
+            cancelled,
+        )
+        .map(|(report, _)| report)
     }
 
     /// Add native molecular diffusion, heat and viscosity to the forced reacting step.
@@ -67,10 +81,18 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_forcing_method(
-            maximum_duration, controls, Some(operator),
-            MolecularMethod::Explicit(dissipation_controls), sources,
-            volume_rates_m3_s, reservoirs, Some(forces), None, cancelled,
-        ).map(|(report, _)| report)
+            maximum_duration,
+            controls,
+            Some(operator),
+            MolecularMethod::Explicit(dissipation_controls),
+            sources,
+            volume_rates_m3_s,
+            reservoirs,
+            Some(forces),
+            None,
+            cancelled,
+        )
+        .map(|(report, _)| report)
     }
 
     /// Use the original RKL2 molecular stages with the same acceleration history.
@@ -97,15 +119,25 @@ impl ReactingNetwork1d {
         dissipation_controls.validate()?;
         let mut evaluations = 0;
         let (coupled, diagnostics) = self.step_forcing_method(
-            maximum_duration, controls, Some(operator),
+            maximum_duration,
+            controls,
+            Some(operator),
             MolecularMethod::Stabilized {
-                controls: dissipation_controls, evaluations: &mut evaluations,
+                controls: dissipation_controls,
+                evaluations: &mut evaluations,
             },
-            sources, volume_rates_m3_s, reservoirs, Some(forces), None, &mut cancelled,
+            sources,
+            volume_rates_m3_s,
+            reservoirs,
+            Some(forces),
+            None,
+            &mut cancelled,
         )?;
         Ok(StabilizedReactiveNetworkReport {
             coupled,
-            dissipation: diagnostics.stabilized.expect("both molecular halves used RKL2"),
+            dissipation: diagnostics
+                .stabilized
+                .expect("both molecular halves used RKL2"),
             operator_evaluations: evaluations,
         })
     }

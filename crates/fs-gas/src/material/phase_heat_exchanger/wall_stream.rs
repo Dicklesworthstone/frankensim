@@ -9,8 +9,8 @@ pub use response::MixtureWallStreamResponse;
 
 use super::{
     MAX_HEAT_EXCHANGER_DUTY_EVALUATIONS, MAX_HEAT_EXCHANGER_PT_EVALUATIONS,
-    MixtureHeatExchangerError as Error, MixtureHeatExchangerInlet, Work,
-    phase_error, poll, positive,
+    MixtureHeatExchangerError as Error, MixtureHeatExchangerInlet, Work, phase_error, poll,
+    positive,
 };
 use crate::chemistry::ThermalConductance;
 use fs_material::thermochemical_gas::nonideal::flash::equilibrium::{
@@ -55,13 +55,20 @@ impl MixtureWallStreamControl {
 
     /// Admit the original source policy and bounded numeric controls.
     pub fn validate(self) -> Result<(), Error> {
-        self.equilibrium.validate().map_err(|e| phase_error(0, 0, e))?;
+        self.equilibrium
+            .validate()
+            .map_err(|e| phase_error(0, 0, e))?;
         let [lo, hi] = self.duty_bracket_w;
-        if !lo.is_finite() || !hi.is_finite() || lo > 0.0 || hi < 0.0 || lo >= hi
+        if !lo.is_finite()
+            || !hi.is_finite()
+            || lo > 0.0
+            || hi < 0.0
+            || lo >= hi
             || !positive(self.absolute_power_tolerance_w)
             || !self.relative_power_tolerance.is_finite()
             || !(0.0..1.0).contains(&self.relative_power_tolerance)
-            || !self.entropy_tolerance_w_k.is_finite() || self.entropy_tolerance_w_k < 0.0
+            || !self.entropy_tolerance_w_k.is_finite()
+            || self.entropy_tolerance_w_k < 0.0
             || !(1..=MAX_HEAT_EXCHANGER_DUTY_EVALUATIONS).contains(&self.maximum_duty_evaluations)
             || !(1..=MAX_HEAT_EXCHANGER_PT_EVALUATIONS).contains(&self.maximum_pt_evaluations)
         {
@@ -95,22 +102,40 @@ impl<'m> PreparedMixtureWallStream<'m> {
     ) -> Result<Self, Error> {
         poll(&mut cancelled)?;
         controls.validate()?;
-        if !positive(inlet.temperature.value()) || !positive(inlet.pressure.value())
+        if !positive(inlet.temperature.value())
+            || !positive(inlet.pressure.value())
             || !positive(inlet.mass_flow.value())
         {
-            return Err(Error::Invalid("positive mixed-stream inlet and flow required"));
+            return Err(Error::Invalid(
+                "positive mixed-stream inlet and flow required",
+            ));
         }
-        controls.equilibrium.enthalpy.enthalpy_tolerance_j_kg = controls.equilibrium
-            .enthalpy.enthalpy_tolerance_j_kg
+        controls.equilibrium.enthalpy.enthalpy_tolerance_j_kg = controls
+            .equilibrium
+            .enthalpy
+            .enthalpy_tolerance_j_kg
             .min(0.125 * controls.absolute_power_tolerance_w / inlet.mass_flow.value());
-        controls.equilibrium.enthalpy.maximum_flash_evaluations = controls.equilibrium
-            .enthalpy.maximum_flash_evaluations.min(controls.maximum_pt_evaluations);
+        controls.equilibrium.enthalpy.maximum_flash_evaluations = controls
+            .equilibrium
+            .enthalpy
+            .maximum_flash_evaluations
+            .min(controls.maximum_pt_evaluations);
         controls.validate()?;
-        let path = inlet.model.prepare_phase_enthalpy_path(
-            inlet.temperature, inlet.pressure, inlet.pressure,
-            controls.equilibrium, &mut cancelled,
-        ).map_err(|e| phase_error(0, 0, e))?;
-        Ok(Self { inlet, path, controls })
+        let path = inlet
+            .model
+            .prepare_phase_enthalpy_path(
+                inlet.temperature,
+                inlet.pressure,
+                inlet.pressure,
+                controls.equilibrium,
+                &mut cancelled,
+            )
+            .map_err(|e| phase_error(0, 0, e))?;
+        Ok(Self {
+            inlet,
+            path,
+            controls,
+        })
     }
 
     /// Original PT selections consumed when preparing the immutable inlet.
@@ -150,7 +175,9 @@ impl<'m> PreparedMixtureWallStream<'m> {
         let tw = wall_temperature.value();
         let g = conductance.value();
         if !positive(tw) || !g.is_finite() || g < 0.0 {
-            return Err(Error::Invalid("positive wall temperature and nonnegative conductance required"));
+            return Err(Error::Invalid(
+                "positive wall temperature and nonnegative conductance required",
+            ));
         }
         let gap = tw - self.inlet.temperature.value();
         let initial_flux = g * gap;
@@ -159,14 +186,21 @@ impl<'m> PreparedMixtureWallStream<'m> {
         }
         let mut controls = self.controls;
         if initial_flux != 0.0 {
-            controls.absolute_power_tolerance_w =
-                controls.absolute_power_tolerance_w.min(0.125 * initial_flux.abs());
+            controls.absolute_power_tolerance_w = controls
+                .absolute_power_tolerance_w
+                .min(0.125 * initial_flux.abs());
         }
         if !positive(controls.absolute_power_tolerance_w) {
-            return Err(Error::Invalid("unrepresentable wall-stream power tolerance"));
+            return Err(Error::Invalid(
+                "unrepresentable wall-stream power tolerance",
+            ));
         }
-        let maximum_duty = controls.maximum_duty_evaluations.min(remaining_duty_evaluations);
-        let maximum_pt = controls.maximum_pt_evaluations.min(remaining_pt_evaluations);
+        let maximum_duty = controls
+            .maximum_duty_evaluations
+            .min(remaining_duty_evaluations);
+        let maximum_pt = controls
+            .maximum_pt_evaluations
+            .min(remaining_pt_evaluations);
         let mut work = Work::default();
         let mut evaluate = |q: f64, work: &mut Work| {
             poll(&mut cancelled)?;
@@ -178,7 +212,9 @@ impl<'m> PreparedMixtureWallStream<'m> {
             if !increment.is_finite() || q != 0.0 && increment == 0.0 {
                 return Err(Error::Invalid("unrepresentable stream enthalpy increment"));
             }
-            let outlet = self.path.solve_increment(increment, maximum_pt - work.pt, &mut cancelled)
+            let outlet = self
+                .path
+                .solve_increment(increment, maximum_pt - work.pt, &mut cancelled)
                 .map_err(|e| phase_error(0, work.pt, e))?;
             work.pt += outlet.pt_evaluations();
             work.eos += outlet.eos_evaluation_upper_bound();
@@ -186,7 +222,11 @@ impl<'m> PreparedMixtureWallStream<'m> {
             if !flux.is_finite() || !(q - flux).is_finite() {
                 return Err(Error::Invalid("unrepresentable mixed-stream contact power"));
             }
-            Ok(Trial { duty: q, flux, outlet })
+            Ok(Trial {
+                duty: q,
+                flux,
+                outlet,
+            })
         };
         let initial = evaluate(0.0, &mut work)?;
         let accepted = if initial_flux == 0.0 {
@@ -205,11 +245,16 @@ impl<'m> PreparedMixtureWallStream<'m> {
             };
             let mut candidate = endpoint;
             loop {
-                let tolerance = 0.5 * controls.tolerance(candidate.duty.abs().max(candidate.flux.abs()));
+                let tolerance =
+                    0.5 * controls.tolerance(candidate.duty.abs().max(candidate.flux.abs()));
                 if !positive(tolerance) {
-                    return Err(Error::Invalid("unrepresentable wall-stream closure tolerance"));
+                    return Err(Error::Invalid(
+                        "unrepresentable wall-stream closure tolerance",
+                    ));
                 }
-                if candidate.residual().abs() <= tolerance { break candidate; }
+                if candidate.residual().abs() <= tolerance {
+                    break candidate;
+                }
                 if lower[1] > 0.0 || upper[1] < 0.0 {
                     return Err(Error::NotBracketed {
                         duty_bracket_w: [lower[0], upper[0]],
@@ -217,9 +262,15 @@ impl<'m> PreparedMixtureWallStream<'m> {
                     });
                 }
                 let fraction = -lower[1] / (upper[1] - lower[1]);
-                let fraction = if (0.05..0.95).contains(&fraction) { fraction } else { 0.5 };
+                let fraction = if (0.05..0.95).contains(&fraction) {
+                    fraction
+                } else {
+                    0.5
+                };
                 let q = lower[0] + fraction * (upper[0] - lower[0]);
-                if q == lower[0] || q == upper[0] { return Err(Error::NoConvergence); }
+                if q == lower[0] || q == upper[0] {
+                    return Err(Error::NoConvergence);
+                }
                 candidate = evaluate(q, &mut work)?;
                 if candidate.residual() < 0.0 {
                     lower = [q, candidate.residual()];
@@ -228,15 +279,23 @@ impl<'m> PreparedMixtureWallStream<'m> {
                 }
             }
         };
-        let power = self.inlet.mass_flow.value() * accepted.outlet.accepted_increment_j_kg()
-            .ok_or(Error::Invalid("missing source enthalpy increment"))?;
-        let entropy = self.inlet.mass_flow.value() * accepted.outlet.entropy_change_j_kg_k()
-            .ok_or(Error::Invalid("missing source entropy increment"))?;
+        let power = self.inlet.mass_flow.value()
+            * accepted
+                .outlet
+                .accepted_increment_j_kg()
+                .ok_or(Error::Invalid("missing source enthalpy increment"))?;
+        let entropy = self.inlet.mass_flow.value()
+            * accepted
+                .outlet
+                .entropy_change_j_kg_k()
+                .ok_or(Error::Invalid("missing source entropy increment"))?;
         let target_residual = power - accepted.duty;
         let contact_residual = power - accepted.flux;
         let tolerance = controls.tolerance(power.abs().max(accepted.flux.abs()));
-        if !positive(tolerance) || [target_residual, contact_residual].iter()
-            .any(|r| !r.is_finite() || r.abs() > tolerance)
+        if !positive(tolerance)
+            || [target_residual, contact_residual]
+                .iter()
+                .any(|r| !r.is_finite() || r.abs() > tolerance)
         {
             return Err(Error::Balance {
                 energy_residual_w: target_residual,
@@ -248,7 +307,8 @@ impl<'m> PreparedMixtureWallStream<'m> {
         let production = entropy + wall_entropy;
         if !production.is_finite() || production < -controls.entropy_tolerance_w_k {
             return Err(Error::Entropy {
-                production_w_k: production, tolerance_w_k: controls.entropy_tolerance_w_k,
+                production_w_k: production,
+                tolerance_w_k: controls.entropy_tolerance_w_k,
             });
         }
         poll(&mut cancelled)?;
@@ -268,8 +328,16 @@ impl<'m> PreparedMixtureWallStream<'m> {
     }
 }
 
-struct Trial { duty: f64, flux: f64, outlet: PhaseEnthalpySolution }
-impl Trial { fn residual(&self) -> f64 { self.duty - self.flux } }
+struct Trial {
+    duty: f64,
+    flux: f64,
+    outlet: PhaseEnthalpySolution,
+}
+impl Trial {
+    fn residual(&self) -> f64 {
+        self.duty - self.flux
+    }
+}
 
 /// A steady outlet, source-integrated heat and entropy, and actual work receipts.
 #[derive(Clone, Debug, PartialEq)]
@@ -311,18 +379,33 @@ pub fn exchange_mixture_stream_with_wall(
 ) -> Result<MixtureWallStreamStep, Error> {
     let prepared = PreparedMixtureWallStream::new(inlet, controls, &mut cancelled)?;
     let preparation_pt = prepared.preparation_pt_evaluations();
-    let mut result = prepared.evaluate(
-        wall_temperature, conductance, controls.maximum_duty_evaluations,
-        controls.maximum_pt_evaluations - preparation_pt, &mut cancelled,
-    ).map_err(|e| match e {
-        Error::WorkLimit { duty_evaluations, pt_evaluations } => Error::WorkLimit {
-            duty_evaluations, pt_evaluations: preparation_pt + pt_evaluations,
-        },
-        Error::Equilibrium { side, completed_pt_evaluations, source } => Error::Equilibrium {
-            side, completed_pt_evaluations: preparation_pt + completed_pt_evaluations, source,
-        },
-        other => other,
-    })?;
+    let mut result = prepared
+        .evaluate(
+            wall_temperature,
+            conductance,
+            controls.maximum_duty_evaluations,
+            controls.maximum_pt_evaluations - preparation_pt,
+            &mut cancelled,
+        )
+        .map_err(|e| match e {
+            Error::WorkLimit {
+                duty_evaluations,
+                pt_evaluations,
+            } => Error::WorkLimit {
+                duty_evaluations,
+                pt_evaluations: preparation_pt + pt_evaluations,
+            },
+            Error::Equilibrium {
+                side,
+                completed_pt_evaluations,
+                source,
+            } => Error::Equilibrium {
+                side,
+                completed_pt_evaluations: preparation_pt + completed_pt_evaluations,
+                source,
+            },
+            other => other,
+        })?;
     result.pt_evaluations += preparation_pt;
     result.eos_evaluation_upper_bound += prepared.preparation_eos_evaluation_upper_bound();
     Ok(result)

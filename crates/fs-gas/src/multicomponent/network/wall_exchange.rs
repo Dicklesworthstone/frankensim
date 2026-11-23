@@ -652,7 +652,14 @@ impl<'law> NetworkWallOperator<'law> {
             // integrated profile also resolves its material face inside the film.
             let gas_sensitivity_bound_w_per_k = self.endpoint_conductance_bound(index, contact)?;
             let mut resolve = |candidate, temperatures, checkpoint: &mut dyn FnMut() -> bool| {
-                self.endpoint_conductance(index, candidate, temperatures, duration, controls, checkpoint)
+                self.endpoint_conductance(
+                    index,
+                    candidate,
+                    temperatures,
+                    duration,
+                    controls,
+                    checkpoint,
+                )
             };
             let conduction = crate::multicomponent::wall_exchange::WallEndpointConduction {
                 gas_sensitivity_bound_w_per_k,

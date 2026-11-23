@@ -1,7 +1,9 @@
 //! Native first-order inviscid evolution with original-mixture entropy admission.
 
 use super::*;
-use crate::multicomponent::{ExteriorMixtureEntropyReport, MixtureEntropyControl, MixtureEntropyReport};
+use crate::multicomponent::{
+    ExteriorMixtureEntropyReport, MixtureEntropyControl, MixtureEntropyReport,
+};
 
 impl MixtureEuler1d {
     /// Advance one native SSP-RK2 step with an original-source entropy-stable
@@ -51,12 +53,13 @@ impl MixtureEuler1d {
                 "entropy-consistent flow requires fixed constant-area geometry",
             ));
         }
-        if !matches!(self.boundaries,
+        if !matches!(
+            self.boundaries,
             Boundaries::Periodic
-            | Boundaries::Ends {
-                left: Boundary::Reflecting,
-                right: Boundary::Reflecting,
-            }
+                | Boundaries::Ends {
+                    left: Boundary::Reflecting,
+                    right: Boundary::Reflecting,
+                }
         ) {
             return Err(Error::EntropyDomain(
                 "entropy-consistent flow requires periodic or stationary reflecting ends",
@@ -64,8 +67,13 @@ impl MixtureEuler1d {
         }
         let mut account = EntropyTracker::new(self, entropy, &mut cancelled)?;
         let report = self.advance_inner::<true>(
-            maximum_duration, controls, [None; 2], None, None,
-            Some(&mut account), &mut cancelled,
+            maximum_duration,
+            controls,
+            [None; 2],
+            None,
+            None,
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok((report, account.report()))
     }
@@ -112,19 +120,26 @@ impl MixtureEuler1d {
         if exterior_states.iter().all(Option::is_none) {
             let (step, closed) =
                 self.step_entropy_consistent(maximum_duration, controls, entropy, cancelled)?;
-            return Ok((step, ExteriorMixtureEntropyReport {
-                source_entropy_change_j_k: closed.source_entropy_change_j_k,
-                boundary_entropy_input_j_k: [0.0; 2],
-                entropy_generation_j_k: closed.entropy_change_j_k,
-                source_entropy_generation_j_k: closed.source_entropy_change_j_k,
-                reference_entropy_residual_j_k: closed.reference_entropy_residual_j_k,
-                minimum_step_entropy_generation_j_k: closed.minimum_step_entropy_change_j_k,
-                maximum_relative_species_residual: closed.maximum_relative_species_residual,
-                rejected_entropy_steps: closed.rejected_entropy_steps,
-            }));
+            return Ok((
+                step,
+                ExteriorMixtureEntropyReport {
+                    source_entropy_change_j_k: closed.source_entropy_change_j_k,
+                    boundary_entropy_input_j_k: [0.0; 2],
+                    entropy_generation_j_k: closed.entropy_change_j_k,
+                    source_entropy_generation_j_k: closed.source_entropy_change_j_k,
+                    reference_entropy_residual_j_k: closed.reference_entropy_residual_j_k,
+                    minimum_step_entropy_generation_j_k: closed.minimum_step_entropy_change_j_k,
+                    maximum_relative_species_residual: closed.maximum_relative_species_residual,
+                    rejected_entropy_steps: closed.rejected_entropy_steps,
+                },
+            ));
         }
         let (report, measured, _) = self.step_entropy_consistent_with_exterior_inventory(
-            maximum_duration, controls, entropy, exterior_states, cancelled,
+            maximum_duration,
+            controls,
+            entropy,
+            exterior_states,
+            cancelled,
         )?;
         Ok((report, measured))
     }
@@ -139,13 +154,18 @@ impl MixtureEuler1d {
         entropy: MixtureEntropyControl,
         exterior_states: [Option<Cell<'_>>; 2],
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(
-        StepReport,
-        ExteriorMixtureEntropyReport,
-        crate::multicomponent::dissipation::entropy::ExteriorTransportInventory,
-    ), Error> {
+    ) -> Result<
+        (
+            StepReport,
+            ExteriorMixtureEntropyReport,
+            crate::multicomponent::dissipation::entropy::ExteriorTransportInventory,
+        ),
+        Error,
+    > {
         if exterior_states.iter().all(Option::is_none) {
-            return Err(Error::EntropyDomain("exterior transfer inventory requires a prescribed end"));
+            return Err(Error::EntropyDomain(
+                "exterior transfer inventory requires a prescribed end",
+            ));
         }
         poll(&mut cancelled)?;
         if controls.reconstruction != Reconstruction::FirstOrder {
@@ -182,12 +202,20 @@ impl MixtureEuler1d {
         let mut account =
             EntropyTracker::new_with_exterior_states(self, entropy, admitted, &mut cancelled)?;
         let report = self.advance_inner::<true>(
-            maximum_duration, controls, admitted, None, None,
-            Some(&mut account), &mut cancelled,
+            maximum_duration,
+            controls,
+            admitted,
+            None,
+            None,
+            Some(&mut account),
+            &mut cancelled,
         )?;
-        Ok((report, account.exterior_report(), account.exterior_transport_inventory()))
+        Ok((
+            report,
+            account.exterior_report(),
+            account.exterior_transport_inventory(),
+        ))
     }
-
 }
 
 #[cfg(test)]

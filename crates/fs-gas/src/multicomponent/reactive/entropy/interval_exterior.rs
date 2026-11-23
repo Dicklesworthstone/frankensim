@@ -1,10 +1,10 @@
 //! Complete prescribed-exterior durations through the original interval owner.
 
-use super::*;
 use super::super::stabilized::{
     StabilizedReactiveEntropyIntervalReport, StabilizedReactiveIntervalControl,
     StabilizedReactiveIntervalReport,
 };
+use super::*;
 
 /// A completely admitted open reacting duration or represented clock target.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,17 +93,28 @@ impl ReactingEuler1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveExteriorEntropyIntervalReport, ReactiveError> {
         if exterior_states.iter().all(Option::is_none) {
-            return self.advance_stabilized_entropy_consistent_for(
-                operator, duration, controls, entropy, cancelled,
-            ).map(StabilizedReactiveExteriorEntropyIntervalReport::from_closed);
+            return self
+                .advance_stabilized_entropy_consistent_for(
+                    operator, duration, controls, entropy, cancelled,
+                )
+                .map(StabilizedReactiveExteriorEntropyIntervalReport::from_closed);
         }
         poll(&mut cancelled)?;
         controls.validate()?;
         let mut account = IntervalEntropy::new_with_exterior_states(
-            &self.accepted, controls.step.transport, entropy, exterior_states, &mut cancelled,
+            &self.accepted,
+            controls.step.transport,
+            entropy,
+            exterior_states,
+            &mut cancelled,
         )?;
         let coupled = self.advance_stabilized_for_inner(
-            operator, duration, controls, exterior_states, Some(&mut account), &mut cancelled,
+            operator,
+            duration,
+            controls,
+            exterior_states,
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok(account.complete_exterior(coupled))
     }
@@ -132,17 +143,28 @@ impl ReactingEuler1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveExteriorEntropyIntervalReport, ReactiveError> {
         if exterior_states.iter().all(Option::is_none) {
-            return self.advance_stabilized_entropy_consistent_to(
-                operator, target, controls, entropy, cancelled,
-            ).map(StabilizedReactiveExteriorEntropyIntervalReport::from_closed);
+            return self
+                .advance_stabilized_entropy_consistent_to(
+                    operator, target, controls, entropy, cancelled,
+                )
+                .map(StabilizedReactiveExteriorEntropyIntervalReport::from_closed);
         }
         poll(&mut cancelled)?;
         controls.validate()?;
         let mut account = IntervalEntropy::new_with_exterior_states(
-            &self.accepted, controls.step.transport, entropy, exterior_states, &mut cancelled,
+            &self.accepted,
+            controls.step.transport,
+            entropy,
+            exterior_states,
+            &mut cancelled,
         )?;
         let coupled = self.advance_stabilized_to_inner(
-            operator, target, controls, exterior_states, Some(&mut account), &mut cancelled,
+            operator,
+            target,
+            controls,
+            exterior_states,
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok(account.complete_exterior(coupled))
     }

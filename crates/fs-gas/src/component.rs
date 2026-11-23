@@ -175,7 +175,8 @@ fn stream_basis(parcel: &ClosedGasParcel) -> StreamBasis {
         StableId::new(medium).expect("hex catalog identity is a stable id"),
         StableId::new(datum).expect("hex caloric identity is a stable id"),
         quantities,
-    ).expect("the admitted mixture has distinct species")
+    )
+    .expect("the admitted mixture has distinct species")
 }
 
 impl StreamPlan {
@@ -213,7 +214,10 @@ impl GasCavity {
     /// # Errors
     /// Original source, temperature-branch, derivative or control refusal at
     /// the unchanged state. No material parameters or source ranges are inferred.
-    pub fn new(reference: ClosedGasParcel, controls: GasEnergySolve) -> Result<Self, GasEnergyError> {
+    pub fn new(
+        reference: ClosedGasParcel,
+        controls: GasEnergySolve,
+    ) -> Result<Self, GasEnergyError> {
         reference.discrete_gradient_heat_volume(reference.volume_m3(), 0.0, controls, || false)?;
         Ok(Self {
             reference,
@@ -293,7 +297,9 @@ impl GasCavity {
     /// cavity.
     pub fn streaming(mut self, mass_tolerance_kg: f64) -> Result<Self, GasEnergyError> {
         if !(mass_tolerance_kg.is_finite() && mass_tolerance_kg > 0.0) {
-            return Err(invalid("a streaming gas cavity requires a positive mass tolerance"));
+            return Err(invalid(
+                "a streaming gas cavity requires a positive mass tolerance",
+            ));
         }
         if self.insulated {
             return Err(invalid("an insulated gas cavity takes no stream port"));
@@ -360,7 +366,9 @@ impl GasCavity {
         }
         match inputs {
             [flow] if flow.is_finite() => Ok([*flow, 0.0]),
-            _ => Err(invalid("an insulated gas cavity requires one finite port value")),
+            _ => Err(invalid(
+                "an insulated gas cavity requires one finite port value",
+            )),
         }
     }
 
@@ -378,7 +386,9 @@ impl GasCavity {
         }
         // This also checks unchanged mass, composition, complete source model
         // and auxiliary query coordinates before the native proposal.
-        let stored_old = self.reference.stored_energy_change_to(old, || cx.is_cancel_requested())?;
+        let stored_old = self
+            .reference
+            .stored_energy_change_to(old, || cx.is_cancel_requested())?;
         let displaced = dt_s * compression;
         let heat = dt_s * heat_rate;
         let volume = old.volume_m3() - displaced;
@@ -387,7 +397,9 @@ impl GasCavity {
             || (compression != 0.0 && displaced == 0.0)
             || (heat_rate != 0.0 && heat == 0.0)
         {
-            return Err(invalid("gas cavity volume or heat increment is unrepresentable"));
+            return Err(invalid(
+                "gas cavity volume or heat increment is unrepresentable",
+            ));
         }
         let trial = old.discrete_gradient_heat_volume(volume, heat, self.controls, || {
             cx.is_cancel_requested()
@@ -454,9 +466,10 @@ impl GasCavity {
             energy_tolerance_j: old.mass_kg().max(old.mass_kg() + entering_kg)
                 * self.controls.energy_tolerance_j_kg,
         };
-        let candidate = old.exchange_species_boundary(self.reference.model(), &rows, solve, || {
-            cx.is_cancel_requested()
-        })?;
+        let candidate =
+            old.exchange_species_boundary(self.reference.model(), &rows, solve, || {
+                cx.is_cancel_requested()
+            })?;
         let (gas, _, step) = candidate.into_parts();
         Ok(Some((gas, Some(step))))
     }
@@ -514,7 +527,9 @@ impl GasCavity {
             || (compression != 0.0 && displaced == 0.0)
             || (heat_rate != 0.0 && heat == 0.0)
         {
-            return Err(invalid("gas cavity volume or heat increment is unrepresentable"));
+            return Err(invalid(
+                "gas cavity volume or heat increment is unrepresentable",
+            ));
         }
         let trial = held.discrete_gradient_heat_volume(volume, heat, self.controls, || {
             cx.is_cancel_requested()
@@ -595,7 +610,10 @@ impl GasCavity {
             / step.final_volume_m3)
             * theta_q;
         let matrix = [
-            [-dt_s * step.pressure_final_volume_derivative_pa_m3, dt_s * pressure_q],
+            [
+                -dt_s * step.pressure_final_volume_derivative_pa_m3,
+                dt_s * pressure_q,
+            ],
             [-dt_s * theta_v, dt_s * theta_q],
         ];
         if matrix.iter().flatten().any(|entry| !entry.is_finite()) {
@@ -618,7 +636,9 @@ impl GasCavity {
         cx: &Cx<'_>,
     ) -> Result<(), GasEnergyError> {
         let ([seed], [slot]) = (seed, slot) else {
-            return Err(invalid("an insulated gas cavity has one tangent value a side"));
+            return Err(invalid(
+                "an insulated gas cavity has one tangent value a side",
+            ));
         };
         let value = self.jacobian(old, dt_s, inputs, cx)?[0][0] * seed;
         if !value.is_finite() {
@@ -686,9 +706,9 @@ impl Component for GasCavity {
         let step = trial.step();
         let pressure = step.work_pressure_pa;
         let theta = trial.thermodynamic_mean().state().temperature;
-        let stored_new = self.reference.stored_energy_change_to(trial.endpoint(), || {
-            cx.is_cancel_requested()
-        })?;
+        let stored_new = self
+            .reference
+            .stored_energy_change_to(trial.endpoint(), || cx.is_cancel_requested())?;
         let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
         // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
         // while the kernel independently books the prescribed dt*f on the wire.
@@ -702,7 +722,9 @@ impl Component for GasCavity {
             + rounding * step.work_by_gas_j.abs()
             + rounding * (pressure * old.volume_m3()).abs()
             + rounding * (pressure * step.final_volume_m3).abs();
-        let residual = step.energy_residual_j.abs()
+        let residual = step
+            .energy_residual_j
+            .abs()
             .max(step.gibbs_residual_j.abs())
             .max(theta * step.entropy_residual_j_k.abs());
         if !(allowance.is_finite() && residual.is_finite()) {

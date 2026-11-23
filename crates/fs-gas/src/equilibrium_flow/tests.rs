@@ -12,14 +12,14 @@ use fs_thermochem::{
 use std::collections::BTreeMap;
 
 mod nozzle;
-mod nozzle_prepared;
-mod nozzle_pair_anchor;
-#[cfg(feature = "material")]
-mod nozzle_material;
 #[cfg(feature = "material")]
 mod nozzle_blowdown;
 #[cfg(feature = "material")]
+mod nozzle_material;
+#[cfg(feature = "material")]
 mod nozzle_pair;
+mod nozzle_pair_anchor;
+mod nozzle_prepared;
 
 const R: f64 = UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 const T0: f64 = 1000.0;

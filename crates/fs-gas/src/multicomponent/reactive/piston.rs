@@ -11,11 +11,11 @@ use fs_qty::Time;
 pub(super) mod molecular;
 mod thermal;
 mod two_chambers;
-pub use two_chambers::{
-    ReactiveSharedPistonGasReport, ReactiveSharedPistonStep, ReactiveSharedPistonThermalStep,
-};
 pub use thermal::{
     PistonThermalEnds, PistonThermalReport, SplitPistonThermalReport, ThermalReactiveStepReport,
+};
+pub use two_chambers::{
+    ReactiveSharedPistonGasReport, ReactiveSharedPistonStep, ReactiveSharedPistonThermalStep,
 };
 
 /// One atomic chemistry/pressure-wave/piston step on moving physical volumes.

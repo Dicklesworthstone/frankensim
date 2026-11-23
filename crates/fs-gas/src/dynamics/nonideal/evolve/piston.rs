@@ -229,12 +229,17 @@ impl RealGasEuler1d {
                             if let Some(peak) = interior {
                                 // The reciprocal wall root may choose any speed in
                                 // this original bracket. Bound its entire family.
-                                let relative = peak.velocity.abs()
+                                let relative = peak
+                                    .velocity
+                                    .abs()
                                     .max((peak.velocity - lo).abs())
                                     .max((peak.velocity - hi).abs());
-                                let local = (relative + peak.sound_speed) * area / self.mesh.volumes()[i];
+                                let local =
+                                    (relative + peak.sound_speed) * area / self.mesh.volumes()[i];
                                 if !positive(local) {
-                                    return Err(PistonError::Invalid("unrepresentable source-interior CFL"));
+                                    return Err(PistonError::Invalid(
+                                        "unrepresentable source-interior CFL",
+                                    ));
                                 }
                                 cfl_gate(local * dt, gas_controls.cfl)?;
                                 source_cfl = source_cfl.max(local * dt);
@@ -338,9 +343,16 @@ impl RealGasEuler1d {
                             &mut cancelled,
                         )?;
                         if let Some(peak) = interior {
-                            let local = moving.relative_signal_rate(&moving.mesh, i, peak.velocity, peak.sound_speed);
+                            let local = moving.relative_signal_rate(
+                                &moving.mesh,
+                                i,
+                                peak.velocity,
+                                peak.sound_speed,
+                            );
                             if !positive(local) {
-                                return Err(PistonError::Invalid("unrepresentable source-interior CFL"));
+                                return Err(PistonError::Invalid(
+                                    "unrepresentable source-interior CFL",
+                                ));
                             }
                             cfl_gate(local * dt, gas_controls.cfl)?;
                             source_cfl = source_cfl.max(local * dt);

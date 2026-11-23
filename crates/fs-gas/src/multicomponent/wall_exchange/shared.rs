@@ -263,7 +263,16 @@ impl Group<'_> {
         work: &Work,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<f64, WallExchangeError> {
-        self.bound_from(state, bound, 0.0, temperature, lower, control, work, cancelled)
+        self.bound_from(
+            state,
+            bound,
+            0.0,
+            temperature,
+            lower,
+            control,
+            work,
+            cancelled,
+        )
     }
 
     // The caller supplies an original supported energy endpoint on the inside
@@ -509,9 +518,8 @@ impl Group<'_> {
             )?;
         }
         let wall_initial = self.after(0.0, work)?.temperature;
-        let supported = self.supported_heat_interval(
-            gas, wall_initial, duration, control, work, cancelled,
-        )?;
+        let supported =
+            self.supported_heat_interval(gas, wall_initial, duration, control, work, cancelled)?;
         let mut iterations = 0;
         let mut accepted_change = 0.0;
         let initial = if let Some([low, high]) = supported {
@@ -526,14 +534,21 @@ impl Group<'_> {
                 (high, 0)
             } else {
                 solve_scalar(
-                    low, high, 0.0_f64.clamp(low, high), control,
+                    low,
+                    high,
+                    0.0_f64.clamp(low, high),
+                    control,
                     |change, checkpoint| {
                         if checkpoint() {
                             return Err(WallExchangeError::Cancelled);
                         }
-                        if change == low { Ok(lower) }
-                        else if change == high { Ok(upper) }
-                        else { self.evaluate(gas, change, duration, control, work, checkpoint) }
+                        if change == low {
+                            Ok(lower)
+                        } else if change == high {
+                            Ok(upper)
+                        } else {
+                            self.evaluate(gas, change, duration, control, work, checkpoint)
+                        }
                     },
                     cancelled,
                 )?

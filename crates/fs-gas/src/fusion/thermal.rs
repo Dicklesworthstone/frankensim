@@ -70,8 +70,8 @@ pub(super) fn admit_exchange_resolution(
         imposed_powers[0] / capacities[0],
         imposed_powers[1] / capacities[1],
     ];
-    let differential_power = imposed_rates[0] != imposed_rates[1]
-        || imposed_rates.iter().any(|rate| !rate.is_finite());
+    let differential_power =
+        imposed_rates[0] != imposed_rates[1] || imposed_rates.iter().any(|rate| !rate.is_finite());
     let particles = transport.particles.is_some_and(|law| {
         law.injection_rates_mol_s().iter().any(|rate| *rate > 0.0)
             || law.removal_hazards().iter().any(|rate| rate.value() > 0.0)

@@ -113,7 +113,11 @@ fn finite_walls_match_two_body_heat_exchange_and_refine_toward_exponential() {
     let mut independent_wall_change = 0.0;
     for i in 0..2 {
         let cell = n.branches()[0].cell(i).unwrap();
-        close(g.primitive(cell, || false).unwrap().temperature, expected_gas, 2e-10);
+        close(
+            g.primitive(cell, || false).unwrap().temperature,
+            expected_gas,
+            2e-10,
+        );
         close(
             wall_temperature(wall.branch_contacts(0).unwrap()[i]),
             expected_wall,
@@ -126,10 +130,18 @@ fn finite_walls_match_two_body_heat_exchange_and_refine_toward_exponential() {
         independent_wall_change += wall_temperature(wall.branch_contacts(0).unwrap()[i]) - 5.0;
     }
     let cell = n.plenums()[0].state();
-    close(g.primitive(cell, || false).unwrap().temperature, expected_gas, 2e-10);
+    close(
+        g.primitive(cell, || false).unwrap().temperature,
+        expected_gas,
+        2e-10,
+    );
     assert_eq!(cell.partial_densities, before.1[0].partial_densities);
     assert_eq!(cell.momentum, 0.0);
-    close(wall_temperature(wall.plenum_contacts()[0]), expected_wall, 2e-10);
+    close(
+        wall_temperature(wall.plenum_contacts()[0]),
+        expected_wall,
+        2e-10,
+    );
     independent_gas_change += n.plenums()[0].volume_m3() * (cell.energy - before.1[0].energy);
     independent_wall_change += wall_temperature(wall.plenum_contacts()[0]) - 5.0;
     close(independent_gas_change + independent_wall_change, 0.0, 3e-11);
@@ -169,10 +181,13 @@ fn linear_and_darcy_wall_drag_convert_kinetic_energy_once_and_keep_branch_impuls
             let g = gas(1, false, formation);
             let mut n = network(&g, &[initial_speed, -initial_speed], false);
             let before = fields(&n);
-            let mut wall = uniform_operator(&n, WallContact {
-                drag,
-                thermal: WallThermal::Adiabatic,
-            });
+            let mut wall = uniform_operator(
+                &n,
+                WallContact {
+                    drag,
+                    thermal: WallThermal::Adiabatic,
+                },
+            );
             let report = wall
                 .advance_for(&mut n, Time::new(dt), controls(), || false)
                 .unwrap();
@@ -188,18 +203,28 @@ fn linear_and_darcy_wall_drag_convert_kinetic_energy_once_and_keep_branch_impuls
                     close(primitive.velocity, sign * expected_speed, 2e-12);
                     close(
                         primitive.temperature,
-                        2.0 + (initial_speed * initial_speed - expected_speed * expected_speed) / 5.0,
+                        2.0 + (initial_speed * initial_speed - expected_speed * expected_speed)
+                            / 5.0,
                         2e-10,
                     );
                     assert_eq!(cell.partial_densities, old.partial_densities);
                     assert_eq!(cell.energy, old.energy, "drag added total energy twice");
                     impulse += volume * (old.momentum - cell.momentum);
-                    kinetic_loss += volume * 0.5
+                    kinetic_loss += volume
+                        * 0.5
                         * (old.momentum * old.momentum - cell.momentum * cell.momentum)
                         / cell.density();
                 }
-                close(wall.accepted_branch_impulses().unwrap()[branch], impulse, 3e-12);
-                close(impulse, sign * 0.4 * (initial_speed - expected_speed), 3e-12);
+                close(
+                    wall.accepted_branch_impulses().unwrap()[branch],
+                    impulse,
+                    3e-12,
+                );
+                close(
+                    impulse,
+                    sign * 0.4 * (initial_speed - expected_speed),
+                    3e-12,
+                );
             }
             assert!(wall.accepted_branch_impulses().unwrap()[0] > 0.0);
             assert!(wall.accepted_branch_impulses().unwrap()[1] < 0.0);
@@ -235,11 +260,17 @@ fn reservoir_heat_closes_external_balance_and_inadmissible_heat_never_publishes(
     for i in 0..2 {
         let cell = n.branches()[0].cell(i).unwrap();
         close(g.primitive(cell, || false).unwrap().temperature, 3.0, 2e-10);
-        energy += n.branches()[0].mesh().volumes()[i]
-            * (after.0[0][i].energy - before.0[0][i].energy);
+        energy +=
+            n.branches()[0].mesh().volumes()[i] * (after.0[0][i].energy - before.0[0][i].energy);
         assert_eq!(wall.branch_contacts(0).unwrap()[i], contact);
     }
-    close(g.primitive(n.plenums()[0].state(), || false).unwrap().temperature, 3.0, 2e-10);
+    close(
+        g.primitive(n.plenums()[0].state(), || false)
+            .unwrap()
+            .temperature,
+        3.0,
+        2e-10,
+    );
     energy += n.plenums()[0].volume_m3() * (after.1[0].energy - before.1[0].energy);
     close(energy, 1.5, 3e-11);
     close(report.heat_to_gas_j, energy, 3e-11);
@@ -267,7 +298,11 @@ fn reservoir_heat_closes_external_balance_and_inadmissible_heat_never_publishes(
     let mut hot_wall = uniform_operator(&n, hot);
     let unchanged = fields(&n);
     let clock = n.time();
-    assert!(hot_wall.advance_for(&mut n, Time::new(1.0), controls(), || false).is_err());
+    assert!(
+        hot_wall
+            .advance_for(&mut n, Time::new(1.0), controls(), || false)
+            .is_err()
+    );
     assert_eq!(fields(&n), unchanged);
     assert_eq!(n.time(), clock);
     assert!(hot_wall.last_report().is_none());
@@ -281,16 +316,20 @@ fn late_wall_cancellation_preserves_storage_temperatures_and_reports_then_reuses
     let make = || {
         let mut n = network(&g, &[0.0], true);
         let mut wall = uniform_operator(&n, lumped());
-        wall.advance_for(&mut n, Time::new(0.02), controls(), || false).unwrap();
-        n.step(Time::new(0.001), StepControl::default(), || false).unwrap();
+        wall.advance_for(&mut n, Time::new(0.02), controls(), || false)
+            .unwrap();
+        n.step(Time::new(0.001), StepControl::default(), || false)
+            .unwrap();
         (n, wall)
     };
     let (mut reference, mut reference_wall) = make();
     let mut polls = 0;
-    reference_wall.advance_for(&mut reference, Time::new(0.03), controls(), || {
-        polls += 1;
-        false
-    }).unwrap();
+    reference_wall
+        .advance_for(&mut reference, Time::new(0.03), controls(), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
     assert!(polls > 1);
     let (mut n, mut wall) = make();
     let before = fields(&n);
@@ -317,23 +356,41 @@ fn late_wall_cancellation_preserves_storage_temperatures_and_reports_then_reuses
     assert_eq!(wall.branch_contacts(0).unwrap(), branch_contacts);
     assert_eq!(wall.plenum_contacts(), plenum_contacts);
     assert_eq!(wall.accepted_branch_impulses().unwrap(), impulses);
-    wall.advance_for(&mut n, Time::new(0.03), controls(), || false).unwrap();
+    wall.advance_for(&mut n, Time::new(0.03), controls(), || false)
+        .unwrap();
     let current = fields(&n);
     let expected = fields(&reference);
-    for (a, b) in current.0.iter().flatten().chain(&current.1)
+    for (a, b) in current
+        .0
+        .iter()
+        .flatten()
+        .chain(&current.1)
         .zip(expected.0.iter().flatten().chain(&expected.1))
     {
         assert_eq!(a.partial_densities, b.partial_densities);
         close(a.momentum, b.momentum, 3e-12);
         close(a.energy, b.energy, 3e-11);
     }
-    for (a, b) in wall.branch_contacts(0).unwrap().iter().chain(wall.plenum_contacts())
-        .zip(reference_wall.branch_contacts(0).unwrap().iter().chain(reference_wall.plenum_contacts()))
+    for (a, b) in wall
+        .branch_contacts(0)
+        .unwrap()
+        .iter()
+        .chain(wall.plenum_contacts())
+        .zip(
+            reference_wall
+                .branch_contacts(0)
+                .unwrap()
+                .iter()
+                .chain(reference_wall.plenum_contacts()),
+        )
     {
         close(wall_temperature(*a), wall_temperature(*b), 3e-11);
     }
     assert_eq!(n.time(), reference.time());
-    assert!(n.last_report().is_none(), "stale advection report survived source mutation");
+    assert!(
+        n.last_report().is_none(),
+        "stale advection report survived source mutation"
+    );
 }
 
 #[test]
@@ -355,7 +412,8 @@ fn thermal_exchange_uses_original_variable_mixture_heat_capacity() {
         },
         controls(),
         || false,
-    ).unwrap();
+    )
+    .unwrap();
     // Independent integration of the fixture's two original polynomials:
     // rho*Cv(T)=2.16+0.07*T and T0=2, so the BE equation is
     // 0.007*T²+2.432*T-20.892=0. Use a cancellation-safe positive root.
@@ -365,30 +423,34 @@ fn thermal_exchange_uses_original_variable_mixture_heat_capacity() {
         momentum: update.momentum,
         energy: update.energy,
     };
-    close(g.primitive(after, || false).unwrap().temperature, expected, 2e-9);
+    close(
+        g.primitive(after, || false).unwrap().temperature,
+        expected,
+        2e-9,
+    );
     let expected_heat = 2.0 * (10.0 - expected);
     close((update.energy - q.energy) * 0.2, expected_heat, 2e-10);
     close(update.report.thermal_residual_j, 0.0, 2e-10);
 }
 
-mod coupled;
-mod moving_wall;
-mod recoil;
-mod recoil_partition;
-mod shared_partition;
-mod shared_recoil;
-mod transport;
 #[cfg(feature = "material")]
 mod caloric;
 #[cfg(feature = "material")]
 mod conduction;
+mod coupled;
 #[cfg(feature = "material")]
 mod integrated_conduction;
 #[cfg(feature = "material")]
 mod integrated_reservoir_conduction;
 #[cfg(feature = "material")]
 mod integrated_shared_conduction;
+mod moving_wall;
 #[cfg(feature = "material")]
 mod phase_conduction;
-mod thermal_law;
+mod recoil;
+mod recoil_partition;
 mod shared;
+mod shared_partition;
+mod shared_recoil;
+mod thermal_law;
+mod transport;

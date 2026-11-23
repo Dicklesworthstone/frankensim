@@ -7,8 +7,8 @@
 use super::evolve::totals;
 use super::moving::{attempt, attempt_with_body_force, geometry_error, reported_step_with_source};
 use super::{
-    Boundaries, Boundary, Error, MixtureEuler1d, Reconstruction, StepControl, StepReport, poll,
-    allocated, positive,
+    Boundaries, Boundary, Error, MixtureEuler1d, Reconstruction, StepControl, StepReport,
+    allocated, poll, positive,
 };
 use crate::body_force::{BodyForce, ForceChange, ForceControl};
 use crate::dynamics::MovingWorkspace;
@@ -65,7 +65,13 @@ impl MixtureEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<InertialWallsStep<StepReport>, PistonError> {
         self.step_with_inertial_walls_inner(
-            walls, maximum_duration, gas_controls, loads, controls, None, cancelled,
+            walls,
+            maximum_duration,
+            gas_controls,
+            loads,
+            controls,
+            None,
+            cancelled,
         )
     }
 
@@ -98,8 +104,13 @@ impl MixtureEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<InertialWallsStep<StepReport>, PistonError> {
         self.step_with_inertial_walls_inner(
-            walls, maximum_duration, gas_controls, loads, controls,
-            Some((force, force_controls)), cancelled,
+            walls,
+            maximum_duration,
+            gas_controls,
+            loads,
+            controls,
+            Some((force, force_controls)),
+            cancelled,
         )
     }
 
@@ -222,16 +233,25 @@ impl MixtureEuler1d {
                             reconstruction,
                             &mut self.work,
                             moving,
-                            self.body_force_stage.as_mut().expect("source workspace initialized"),
+                            self.body_force_stage
+                                .as_mut()
+                                .expect("source workspace initialized"),
                             force,
                             force_controls,
                             &mut cancelled,
                         )?,
                         None => {
                             let (a, b) = attempt(
-                                &self.gas, &self.states, &self.mesh, self.boundaries,
-                                dt, gas_controls.cfl, reconstruction,
-                                &mut self.work, moving, &mut cancelled,
+                                &self.gas,
+                                &self.states,
+                                &self.mesh,
+                                self.boundaries,
+                                dt,
+                                gas_controls.cfl,
+                                reconstruction,
+                                &mut self.work,
+                                moving,
+                                &mut cancelled,
                             )?;
                             (a, b, ForceChange::default(), 0.0)
                         }
@@ -243,7 +263,14 @@ impl MixtureEuler1d {
                         &mut cancelled,
                     )?;
                     let gas = reported_step_with_source(
-                        before, after, [a, b], dt, area, species, source_change, source_rate,
+                        before,
+                        after,
+                        [a, b],
+                        dt,
+                        area,
+                        species,
+                        source_change,
+                        source_rate,
                     )?;
                     let mut exchange = MechanicalExchange::from(&gas);
                     // The shared wall balance concerns pressure transfer.

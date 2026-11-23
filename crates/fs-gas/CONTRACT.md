@@ -10356,3 +10356,46 @@ has no identity words, writes nothing and reads nothing. The kernel's own
 save and resume of a piston on a cavity is fs-cli's test on
 `examples/system/n2_gas_spring.json`, through the binary; fs-gas's tests
 cannot seal a snapshot, since fs-blake3 is not among its test dependencies.
+
+## Commercial Kitchen Gas Burner (`burner`, KM4.3)
+
+`fs_gas::burner` provides source-backed commercial kitchen gas combustion
+equilibrium, emergent impinging-jet and radiative pan-vs-exhaust heat splitting,
+complete 53-species / 325-reaction GRI-Mech 3.0 `[F]` rich-CO auditing, and
+(behind `feature = "component"`) `CombustionBurnerComponent` on the shared
+`fs-ports::Component` contract.
+
+- **Source & enthalpy datum:** All `[S]`-mode flame/exhaust equilibrium solves
+  and `[F]`-mode stiff kinetics audits reuse `fs-thermochem`'s pinned Cantera
+  3.2.0 GRI-Mech 3.0 NASA-9 models (`Gri30Calorics::ContinuousAt300K`) with
+  consistent atomic weights (`C=12.011, H=1.008, N=14.007, O=15.999` g/mol).
+  Every stream port (`fuel_stream`, `air_stream`, `exhaust_stream`) declares
+  `fs_ports::component::kitchen_gas_v1()` on `"janaf-298.15K-formation"` so
+  chemical heat release appears identically in `fs-system::Ledger` without
+  phantom heat sources.
+- **Emergent pan-vs-exhaust energy split:** Net thermal efficiency is never
+  hardcoded. Pan heat (`pan_heat` port, `Heat` `EffortIn`) emerges from
+  adiabatic flame equilibrium `T_ad(phi)`, momentum-conserving flame-jet
+  velocity (`u_hot = u_cold * sqrt(rho_in / rho_flame)` plus buoyant
+  acceleration across `H_gap`), Martin (1977) Eq. (21) impinging-jet convective
+  Nusselt transfer with single-stream NTU effectiveness, and Smith-Shen-Friedman
+  (1982) 3-gray-gas WSGGM `CO2`/`H2O` gas-band radiation (plus self-consistent
+  porous ceramic-plaque radiative balance for `BurnerStyle::Infrared`). Remaining
+  enthalpy leaves on `exhaust_stream` at equilibrated `T_exhaust`.
+- **Altitude & flammability:** Fixed-orifice firing rate scales explicitly with
+  supplied ambient barometric pressure `P_atm(z)` (never hardcoded to sea
+  level). Equivalence ratios outside the fuel's Zabetakis flammability envelope
+  refuse cleanly with `BurnerError::FlameOut` (zero NaN/panic).
+- **Reactive elemental conservation & snapshots:** `CombustionBurnerComponent`
+  declares `carried_production` and `reaction_basis` (`ElementalMatrix` over
+  `[C, H, N, O]` and GRI-Mech 3.0 molar masses for the 7 reacting
+  `kitchen_gas_v1` species) audited via `audit_carried_reactions` and
+  `audit_carried_step_with_production`, and declares literal
+  `StateIdentityCharterV2` (`owner: "fs-gas::CombustionBurner"`,
+  `state_family: "combustion-burner-v1"`, `codec_version: 1`) with a 15-word
+  `encode_state`/`decode_state` codec and hardware `identity_words`.
+- **No-claim boundary (`PreOperationalDesignScreen`):** All burner outputs are
+  pre-operational engineering design screens only. This module does not certify
+  UL/ANSI Z83.11 burner CO emissions, NFPA 54 gas safety, soot/yellow-tipping
+  luminosity, flame lift/flashback stability maps, or `C4H10` wire transport
+  (which lies outside `kitchen_gas_v1`'s 9-species schema).

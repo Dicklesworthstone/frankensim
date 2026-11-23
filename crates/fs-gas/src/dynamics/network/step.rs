@@ -2,12 +2,12 @@ use super::super::evolve::{forward, operator, totals};
 use super::super::{
     Boundaries, Conserved, Error, Reconstruction, StepControl, StepReport, Totals, poll, positive,
 };
+use super::thermal::BranchSource;
 use super::{
     Accumulator, BranchEnd, GasNetwork1d, NetworkGravityReport, NetworkStepReport,
     NetworkThermalReport, NetworkTotals, NetworkWallOperator, PlenumBoundaryWork,
     PlenumThermalOperator, PortExchange,
 };
-use super::thermal::BranchSource;
 use crate::multicomponent::network::wall_exchange::NetworkWallReport;
 use crate::multicomponent::wall_exchange::WallControl;
 use fs_qty::Time;
@@ -160,7 +160,9 @@ impl GasNetwork1d {
     ) -> Result<bool, Error> {
         poll(cancelled)?;
         if volume_rates_m3_s.len() != self.plenums.len() {
-            return Err(Error::Invalid("one volume rate is required for every plenum"));
+            return Err(Error::Invalid(
+                "one volume rate is required for every plenum",
+            ));
         }
         let mut moving = false;
         for &rate in volume_rates_m3_s {
@@ -284,7 +286,13 @@ impl GasNetwork1d {
                 controls.reconstruction
             };
             let trial = self
-                .attempt(dt, controls.cfl, reconstruction, volume_rates, &mut cancelled)
+                .attempt(
+                    dt,
+                    controls.cfl,
+                    reconstruction,
+                    volume_rates,
+                    &mut cancelled,
+                )
                 .and_then(|maximum_rate| {
                     let heat = match &mut thermal {
                         Some((operator, controls)) => Some(operator.prepare(
@@ -621,8 +629,8 @@ impl GasNetwork1d {
                     return Err(Error::Invalid("unrepresentable mechanical plenum power"));
                 }
                 let mass = stage_volume * q.density + dt * self.work.plenum_rhs[i][0];
-                let energy = stage_volume * q.energy
-                    + dt * (self.work.plenum_rhs[i][1] + pressure_power);
+                let energy =
+                    stage_volume * q.energy + dt * (self.work.plenum_rhs[i][1] + pressure_power);
                 let next = Conserved {
                     density: if second {
                         (0.5 * initial_volume * plenum.state.density + 0.5 * mass) / final_volume
@@ -641,8 +649,8 @@ impl GasNetwork1d {
                     Some(self.work.plenum_primitive[i].temperature),
                     cancelled,
                 )?;
-                let work = self.work.plenum_work_candidate[i].work_on_gas_j
-                    + (0.5 * dt) * pressure_power;
+                let work =
+                    self.work.plenum_work_candidate[i].work_on_gas_j + (0.5 * dt) * pressure_power;
                 if !work.is_finite() {
                     return Err(Error::Invalid("unrepresentable mechanical plenum work"));
                 }
@@ -872,12 +880,15 @@ impl GasNetwork1d {
             // Every term was accumulated AFTER subtracting the same potential
             // reference. Merely differencing absolute potential storage would
             // discard small resolved gravity work under a large common datum.
-            let total_residual =
-                (after.energy - before.energy - boundary_change.energy - heat_to_gas - wall_work
-                    - boundary_work_on_gas_j)
-                    + (after_centered_potential_energy
-                        - potential_before
-                        - boundary_centered_potential_energy_change);
+            let total_residual = (after.energy
+                - before.energy
+                - boundary_change.energy
+                - heat_to_gas
+                - wall_work
+                - boundary_work_on_gas_j)
+                + (after_centered_potential_energy
+                    - potential_before
+                    - boundary_centered_potential_energy_change);
             let absolute_conservation_residual =
                 total_residual + frame.reference() * conservation_residual.mass;
             if !total_residual.is_finite()

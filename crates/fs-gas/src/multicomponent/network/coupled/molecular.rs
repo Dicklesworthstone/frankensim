@@ -151,7 +151,12 @@ impl MolecularMethod<'_> {
                     ));
                 }
                 let (report, measured) = operator.advance_stabilized_entropy_for_trial(
-                    network, duration, *controls, *entropy, evaluations, cancelled,
+                    network,
+                    duration,
+                    *controls,
+                    *entropy,
+                    evaluations,
+                    cancelled,
                 )?;
                 Ok(MolecularHalf {
                     physical: report.transport,

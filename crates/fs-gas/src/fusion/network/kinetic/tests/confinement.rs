@@ -9,10 +9,9 @@ use fs_qty::Volume;
 fn g1_kinetic_rigid_and_volume_paths_resolve_stiff_thermal_heating() {
     // No fast particles or enabled reactions: this isolates the shared
     // Maxwellian confinement equation inside both kinetic entrypoints.
-    let grid = AlphaEnergyGrid::new(
-        vec![Energy::new(KEV_J), Energy::new(100.0 * KEV_J)],
-        || false,
-    )
+    let grid = AlphaEnergyGrid::new(vec![Energy::new(KEV_J), Energy::new(100.0 * KEV_J)], || {
+        false
+    })
     .unwrap();
     let (initial, alpha) = scenario(0.0, &grid);
     let duration = 0.1;

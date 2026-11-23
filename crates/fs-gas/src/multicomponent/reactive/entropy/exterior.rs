@@ -1,10 +1,10 @@
 //! Prescribed exterior entropy in the original atomic reacting composition.
 
 use super::*;
-use crate::multicomponent::{ExteriorMixtureEntropyReport, MixtureGas};
 use crate::multicomponent::dissipation::ReservoirMolecularEntropyReport;
 use crate::multicomponent::dissipation::entropy::ExteriorTransportInventory;
 pub use crate::multicomponent::dissipation::entropy::reactive::ReactiveExteriorEntropyReport;
+use crate::multicomponent::{ExteriorMixtureEntropyReport, MixtureGas};
 
 /// Original-source entropy receipts of both complete molecular bath intervals.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,9 +51,15 @@ impl ReactiveExteriorEntropyStepReport {
                 boundary_entropy_input_j_k: [0.0; 2],
                 entropy_generation_j_k: closed.transport_entropy.entropy_change_j_k,
                 source_entropy_generation_j_k: closed.transport_entropy.source_entropy_change_j_k,
-                reference_entropy_residual_j_k: closed.transport_entropy.reference_entropy_residual_j_k,
-                minimum_step_entropy_generation_j_k: closed.transport_entropy.minimum_step_entropy_change_j_k,
-                maximum_relative_species_residual: closed.transport_entropy.maximum_relative_species_residual,
+                reference_entropy_residual_j_k: closed
+                    .transport_entropy
+                    .reference_entropy_residual_j_k,
+                minimum_step_entropy_generation_j_k: closed
+                    .transport_entropy
+                    .minimum_step_entropy_change_j_k,
+                maximum_relative_species_residual: closed
+                    .transport_entropy
+                    .maximum_relative_species_residual,
                 rejected_entropy_steps: closed.transport_entropy.rejected_entropy_steps,
             },
             dissipation_entropy: closed.dissipation_entropy.map(|halves| {
@@ -127,13 +133,16 @@ impl ReactingEuler1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveExteriorEntropyStepReport, ReactiveError> {
         if exterior_states.iter().all(Option::is_none) {
-            let closed = self.step_entropy_consistent(
-                maximum_duration, controls, entropy, cancelled,
-            )?;
+            let closed =
+                self.step_entropy_consistent(maximum_duration, controls, entropy, cancelled)?;
             return Ok(ReactiveExteriorEntropyStepReport::from_closed(closed));
         }
         let mut account = CoupledEntropy::new_with_exterior_states(
-            &self.accepted, controls.transport, entropy, exterior_states, &mut cancelled,
+            &self.accepted,
+            controls.transport,
+            entropy,
+            exterior_states,
+            &mut cancelled,
         )?;
         let (coupled, _) = self.step_inner::<ConstantTransport>(
             maximum_duration,
@@ -180,38 +189,56 @@ impl CoupledEntropy {
         if transport.reconstruction != Reconstruction::FirstOrder {
             return Err(FlowError::EntropyDomain(
                 "entropy-consistent reacting flow requires first-order reconstruction",
-            ).into());
+            )
+            .into());
         }
         if flow.mesh.uniform_cross_section().is_none() {
             return Err(FlowError::EntropyDomain(
                 "entropy-consistent reacting flow requires fixed constant-area geometry",
-            ).into());
+            )
+            .into());
         }
         let Boundaries::Ends { left, right } = flow.boundaries else {
             return Err(FlowError::EntropyDomain(
                 "prescribed reacting exterior states require physical ends",
-            ).into());
+            )
+            .into());
         };
         for (end, boundary) in [left, right].into_iter().enumerate() {
             if !matches!(boundary, Boundary::Reflecting | Boundary::Transmissive) {
                 return Err(FlowError::EntropyDomain(
                     "reacting exterior entropy requires reflecting or transmissive ends",
-                ).into());
+                )
+                .into());
             }
             if exterior_states[end].is_none() && boundary != Boundary::Reflecting {
                 return Err(FlowError::EntropyDomain(
                     "an open reacting end requires its exterior thermodynamic state",
-                ).into());
+                )
+                .into());
             }
         }
         let account = ReactiveEntropyAccount::new_with_exterior_states(
-            flow, controls, exterior_states, cancelled,
+            flow,
+            controls,
+            exterior_states,
+            cancelled,
         )?;
         let mut exterior = Vec::new();
-        exterior.try_reserve_exact(1).map_err(|_| FlowError::Allocation)?;
-        exterior.push(ExteriorCoupling { transport: None, completed: None });
+        exterior
+            .try_reserve_exact(1)
+            .map_err(|_| FlowError::Allocation)?;
+        exterior.push(ExteriorCoupling {
+            transport: None,
+            completed: None,
+        });
         poll(cancelled)?;
-        Ok(Self { controls, account, completed: None, exterior })
+        Ok(Self {
+            controls,
+            account,
+            completed: None,
+            exterior,
+        })
     }
 
     /// A local coupled step retains its own original state and inventory while
@@ -229,20 +256,32 @@ impl CoupledEntropy {
         {
             return Err(FlowError::EntropyDomain(
                 "reacting interval entropy requires first-order fixed constant-area transport",
-            ).into());
+            )
+            .into());
         }
-        let account = ReactiveEntropyAccount::new_step_in_basis(
-            flow, original, controls, cancelled,
-        )?;
+        let account =
+            ReactiveEntropyAccount::new_step_in_basis(flow, original, controls, cancelled)?;
         let mut exterior = Vec::new();
-        exterior.try_reserve_exact(1).map_err(|_| FlowError::Allocation)?;
-        exterior.push(ExteriorCoupling { transport: None, completed: None });
+        exterior
+            .try_reserve_exact(1)
+            .map_err(|_| FlowError::Allocation)?;
+        exterior.push(ExteriorCoupling {
+            transport: None,
+            completed: None,
+        });
         poll(cancelled)?;
-        Ok(Self { controls, account, completed: None, exterior })
+        Ok(Self {
+            controls,
+            account,
+            completed: None,
+            exterior,
+        })
     }
 
     pub(super) fn completed_exterior_entropy(&self) -> Option<ReactiveExteriorEntropyReport> {
-        self.exterior.first().and_then(|exterior| exterior.completed.as_ref())
+        self.exterior
+            .first()
+            .and_then(|exterior| exterior.completed.as_ref())
             .map(|(report, _, _)| *report)
     }
 
@@ -259,16 +298,19 @@ impl CoupledEntropy {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(TransportStepReport, Option<MixtureEntropyReport>), ReactiveError> {
         if let Some(exterior) = self.exterior.first_mut() {
-            let (transport, report, inventory) =
-                flow.step_entropy_consistent_with_exterior_inventory(
-                    duration, controls, self.controls, exterior_states, cancelled,
+            let (transport, report, inventory) = flow
+                .step_entropy_consistent_with_exterior_inventory(
+                    duration,
+                    controls,
+                    self.controls,
+                    exterior_states,
+                    cancelled,
                 )?;
             exterior.transport = Some((report, inventory));
             Ok((transport, None))
         } else {
-            let (transport, report) = flow.step_entropy_consistent(
-                duration, controls, self.controls, cancelled,
-            )?;
+            let (transport, report) =
+                flow.step_entropy_consistent(duration, controls, self.controls, cancelled)?;
             Ok((transport, Some(report)))
         }
     }
@@ -282,7 +324,8 @@ impl CoupledEntropy {
         inventory: &ExteriorTransportInventory,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), ReactiveError> {
-        self.account.observe_molecular_inventory(gas, inventory, cancelled)?;
+        self.account
+            .observe_molecular_inventory(gas, inventory, cancelled)?;
         Ok(())
     }
 
@@ -296,12 +339,14 @@ impl CoupledEntropy {
     ) -> Result<(), ReactiveError> {
         let dissipation_entropy = match molecular {
             [None, None] => None,
-            [Some(first), Some(second)] => Some(SplitExteriorMolecularEntropyReport {
-                first, second,
-            }),
-            _ => return Err(ReactiveError::Invalid(
-                "incomplete reacting exterior molecular entropy receipts",
-            )),
+            [Some(first), Some(second)] => {
+                Some(SplitExteriorMolecularEntropyReport { first, second })
+            }
+            _ => {
+                return Err(ReactiveError::Invalid(
+                    "incomplete reacting exterior molecular entropy receipts",
+                ));
+            }
         };
         let exterior = self.exterior.first_mut().ok_or(ReactiveError::Invalid(
             "missing reacting exterior entropy account",
@@ -310,17 +355,32 @@ impl CoupledEntropy {
             "missing reacting exterior transport inventory",
         ))?;
         let entropy = self.account.check_candidate_with_exterior(
-            initial, candidate, temperature_bounds, inventory, cancelled,
+            initial,
+            candidate,
+            temperature_bounds,
+            inventory,
+            cancelled,
         )?;
         exterior.completed = Some((entropy, *transport, dissipation_entropy));
         Ok(())
     }
 
     /// Every fallible contraction and report reduction precedes native swap.
-    pub(super) fn complete_exterior(self, coupled: ReactiveStepReport) -> ReactiveExteriorEntropyStepReport {
-        let (entropy, transport_entropy, dissipation_entropy) = self.exterior.into_iter().next()
+    pub(super) fn complete_exterior(
+        self,
+        coupled: ReactiveStepReport,
+    ) -> ReactiveExteriorEntropyStepReport {
+        let (entropy, transport_entropy, dissipation_entropy) = self
+            .exterior
+            .into_iter()
+            .next()
             .and_then(|exterior| exterior.completed)
             .expect("accepted reacting exterior step retained complete entropy admission");
-        ReactiveExteriorEntropyStepReport { coupled, entropy, transport_entropy, dissipation_entropy }
+        ReactiveExteriorEntropyStepReport {
+            coupled,
+            entropy,
+            transport_entropy,
+            dissipation_entropy,
+        }
     }
 }

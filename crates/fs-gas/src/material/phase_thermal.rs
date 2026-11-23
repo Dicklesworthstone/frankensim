@@ -27,10 +27,9 @@ use fs_qty::Time;
 mod pair;
 pub use pair::{
     IsobaricMixturePairThermalControl, IsobaricMixturePairThermalStep,
-    MixedMixturePairThermalControl, MixedMixturePairThermalStep,
-    MixturePairThermalControl, MixturePairThermalStep,
-    exchange_isobaric_mixture_pair, exchange_isochoric_isobaric_mixture_pair,
-    exchange_isochoric_mixture_pair,
+    MixedMixturePairThermalControl, MixedMixturePairThermalStep, MixturePairThermalControl,
+    MixturePairThermalStep, exchange_isobaric_mixture_pair,
+    exchange_isochoric_isobaric_mixture_pair, exchange_isochoric_mixture_pair,
 };
 
 /// Explicit heat bracket and source work for one original-law thermal interval.

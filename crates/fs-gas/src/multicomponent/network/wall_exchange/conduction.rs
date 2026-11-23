@@ -1,8 +1,8 @@
 //! Source-qualified solid resistance on the original gas/wall heat transaction.
 
 use super::{NetworkWallOperator, WallContact, WallExchangeError, WallThermal, poll};
-use crate::multicomponent::{allocated, positive};
 use crate::multicomponent::wall_exchange::{MaterialWallCaloric, WallControl, WallHeatResponse};
+use crate::multicomponent::{allocated, positive};
 use fs_material::thermal::conduction::ReservoirLayerGeometry;
 use fs_material::thermal::transport::PreparedThermalTransport;
 use fs_qty::{Area, Length};
@@ -116,7 +116,9 @@ impl MaterialWallConduction {
     }
 
     fn with_source(
-        source: ConductionSource, length: Length, area: Area,
+        source: ConductionSource,
+        length: Length,
+        area: Area,
     ) -> Result<Self, WallExchangeError> {
         let length_over_area = length.value() / area.value();
         if !positive(length.value()) || !positive(area.value()) || !positive(length_over_area) {
@@ -215,18 +217,23 @@ impl MaterialWallConduction {
         let (conductivity, film) = match &self.source {
             ConductionSource::Temperature(source) => {
                 let (temperature, film) = thermal_state(thermal)?;
-                let sample = source.at_temperature(temperature)
+                let sample = source
+                    .at_temperature(temperature)
                     .map_err(WallExchangeError::Conduction)?;
                 (sample.conductivity_w_m_k(), film)
             }
             ConductionSource::Phase(source) => {
                 source.admit_caloric(caloric)?;
                 // The original law checks its mass, h-domain and caloric state.
-                caloric.expect("phase source admitted its caloric binding")
+                caloric
+                    .expect("phase source admitted its caloric binding")
                     .temperature_k(thermal)?;
                 let WallThermal::Caloric {
-                    specific_energy_j_kg, conductance_w_per_k, ..
-                } = thermal else {
+                    specific_energy_j_kg,
+                    conductance_w_per_k,
+                    ..
+                } = thermal
+                else {
                     return Err(WallExchangeError::Invalid(
                         "phase conductivity requires the original enthalpy coordinate",
                     ));
@@ -313,9 +320,8 @@ impl NetworkWallOperator<'_> {
                         "implicit wall conductivity requires original caloric storage",
                     ));
                 }
-                let (_, film) = layer.conductance(
-                    self.contacts[index].thermal, self.caloric[index].as_ref(),
-                )?;
+                let (_, film) = layer
+                    .conductance(self.contacts[index].thermal, self.caloric[index].as_ref())?;
                 bindings[index] = Some(BoundWallConduction {
                     layer,
                     fixed_film_w_k: film,
@@ -376,9 +382,9 @@ impl NetworkWallOperator<'_> {
                     "integrated wall profile requires both endpoint temperatures",
                 ));
             }
-            let (solid, film) = binding.layer.conductance(
-                contact.thermal, self.caloric[index].as_ref(),
-            )?;
+            let (solid, film) = binding
+                .layer
+                .conductance(contact.thermal, self.caloric[index].as_ref())?;
             // Stable harmonic combination without overflowing Gfilm * Gsolid
             // or taking the reciprocal of an exactly disabled gas film.
             let smaller = film.min(solid);
@@ -394,7 +400,9 @@ impl NetworkWallOperator<'_> {
     }
 
     pub(super) fn implicit_conduction(&self, index: usize) -> bool {
-        self.conduction.as_ref().and_then(|all| all[index].as_ref())
+        self.conduction
+            .as_ref()
+            .and_then(|all| all[index].as_ref())
             .is_some_and(|binding| {
                 binding.layer.evaluation == WallConductionEvaluation::ImplicitEndpoint
             })
@@ -406,7 +414,10 @@ impl NetworkWallOperator<'_> {
         contact: WallContact,
     ) -> Result<Option<f64>, WallExchangeError> {
         let film = endpoint_film(contact)?;
-        Ok(self.conduction.as_ref().and_then(|all| all[index].as_ref())
+        Ok(self
+            .conduction
+            .as_ref()
+            .and_then(|all| all[index].as_ref())
             .and_then(|binding| binding.layer.integrated_profile.as_ref())
             .map(|profile| profile.gas_conductance_bound(film)))
     }
@@ -420,12 +431,18 @@ impl NetworkWallOperator<'_> {
         control: WallControl,
         cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<WallHeatResponse, WallExchangeError> {
-        if let Some(profile) = self.conduction.as_ref()
+        if let Some(profile) = self
+            .conduction
+            .as_ref()
             .and_then(|all| all[index].as_ref())
             .and_then(|binding| binding.layer.integrated_profile.as_ref())
         {
             return profile.evaluate(
-                temperatures_k, endpoint_film(contact)?, duration, control, cancelled,
+                temperatures_k,
+                endpoint_film(contact)?,
+                duration,
+                control,
+                cancelled,
             );
         }
         let contact = self.conduction_contact(index, contact)?;
@@ -444,7 +461,9 @@ impl NetworkWallOperator<'_> {
         contact: WallContact,
     ) -> Result<(), WallExchangeError> {
         if let Some(binding) = self.conduction.as_ref().and_then(|all| all[index].as_ref()) {
-            binding.layer.conductance(contact.thermal, self.caloric[index].as_ref())?;
+            binding
+                .layer
+                .conductance(contact.thermal, self.caloric[index].as_ref())?;
         }
         Ok(())
     }
@@ -452,9 +471,18 @@ impl NetworkWallOperator<'_> {
 
 fn endpoint_film(contact: WallContact) -> Result<f64, WallExchangeError> {
     match contact.thermal {
-        WallThermal::Lumped { conductance_w_per_k, .. }
-        | WallThermal::Caloric { conductance_w_per_k, .. }
-        | WallThermal::Reservoir { conductance_w_per_k, .. } => Ok(conductance_w_per_k),
+        WallThermal::Lumped {
+            conductance_w_per_k,
+            ..
+        }
+        | WallThermal::Caloric {
+            conductance_w_per_k,
+            ..
+        }
+        | WallThermal::Reservoir {
+            conductance_w_per_k,
+            ..
+        } => Ok(conductance_w_per_k),
         _ => Err(WallExchangeError::Invalid(
             "implicit conductivity requires a thermal contact",
         )),

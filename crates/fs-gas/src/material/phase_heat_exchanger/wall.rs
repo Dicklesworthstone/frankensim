@@ -5,8 +5,8 @@
 //! The stored wall coordinate and its mechanical interpretation remain explicit.
 
 use super::{
-    MAX_HEAT_EXCHANGER_DUTY_EVALUATIONS, MixtureHeatExchangerError,
-    MixtureHeatExchangerInlet, positive,
+    MAX_HEAT_EXCHANGER_DUTY_EVALUATIONS, MixtureHeatExchangerError, MixtureHeatExchangerInlet,
+    positive,
     wall_stream::{MixtureWallStreamControl, MixtureWallStreamStep, PreparedMixtureWallStream},
 };
 use crate::chemistry::ThermalConductance;
@@ -89,16 +89,23 @@ impl FiniteWallStreamControl {
     /// Validate controls without changing any physical owner.
     pub fn validate(self) -> Result<(), FiniteWallStreamError> {
         let [lo, hi] = self.wall_heat_bracket_j;
-        if !lo.is_finite() || !hi.is_finite() || lo > 0.0 || hi < 0.0 || lo >= hi
+        if !lo.is_finite()
+            || !hi.is_finite()
+            || lo > 0.0
+            || hi < 0.0
+            || lo >= hi
             || !positive(self.absolute_energy_tolerance_j)
             || !self.relative_energy_tolerance.is_finite()
             || !(0.0..1.0).contains(&self.relative_energy_tolerance)
-            || !self.entropy_tolerance_j_k.is_finite() || self.entropy_tolerance_j_k < 0.0
+            || !self.entropy_tolerance_j_k.is_finite()
+            || self.entropy_tolerance_j_k < 0.0
             || !(1..=MAX_FINITE_WALL_EVALUATIONS).contains(&self.maximum_wall_evaluations)
             || !(1..=MAX_FINITE_WALL_DUTY_EVALUATIONS).contains(&self.maximum_duty_evaluations)
             || !(1..=MAX_FINITE_WALL_PT_EVALUATIONS).contains(&self.maximum_pt_evaluations)
         {
-            return Err(FiniteWallStreamError::Invalid("finite wall-stream controls"));
+            return Err(FiniteWallStreamError::Invalid(
+                "finite wall-stream controls",
+            ));
         }
         Ok(())
     }
@@ -126,9 +133,16 @@ pub enum FiniteWallStreamError {
         source: MixtureHeatExchangerError,
     },
     /// Whole-advance allowance exhausted before another bounded query.
-    WorkLimit { wall_evaluations: usize, duty_evaluations: usize, pt_evaluations: usize },
+    WorkLimit {
+        wall_evaluations: usize,
+        duty_evaluations: usize,
+        pt_evaluations: usize,
+    },
     /// The admitted original wall heat interval does not bracket the balance.
-    NotBracketed { wall_heat_bracket_j: [f64; 2], residual_j: [f64; 2] },
+    NotBracketed {
+        wall_heat_bracket_j: [f64; 2],
+        residual_j: [f64; 2],
+    },
     /// Floating-point heat resolution exhausted before physical closure.
     NoConvergence,
     /// Actual original wall storage or native stream heat failed closure.
@@ -139,7 +153,10 @@ pub enum FiniteWallStreamError {
         mechanical_energy_residual_j: f64,
     },
     /// Original combined entropy change violated the declared allowance.
-    Entropy { production_j_k: f64, tolerance_j_k: f64 },
+    Entropy {
+        production_j_k: f64,
+        tolerance_j_k: f64,
+    },
     /// Cancellation before atomic wall publication.
     Cancelled,
 }
@@ -209,15 +226,31 @@ pub struct FiniteWallStreamStep {
 }
 
 #[derive(Default)]
-struct Work { wall: usize, streams: usize, duty: usize, pt: usize, eos: usize }
+struct Work {
+    wall: usize,
+    streams: usize,
+    duty: usize,
+    pt: usize,
+    eos: usize,
+}
 impl Work {
     fn exhausted(&self) -> Error {
-        Error::WorkLimit { wall_evaluations: self.wall, duty_evaluations: self.duty, pt_evaluations: self.pt }
+        Error::WorkLimit {
+            wall_evaluations: self.wall,
+            duty_evaluations: self.duty,
+            pt_evaluations: self.pt,
+        }
     }
     fn stream_error(&self, port: usize, source: MixtureHeatExchangerError) -> Error {
-        if source == MixtureHeatExchangerError::Cancelled { Error::Cancelled } else {
-            Error::Stream { port, completed_duty_evaluations: self.duty,
-                completed_pt_evaluations: self.pt, source }
+        if source == MixtureHeatExchangerError::Cancelled {
+            Error::Cancelled
+        } else {
+            Error::Stream {
+                port,
+                completed_duty_evaluations: self.duty,
+                completed_pt_evaluations: self.pt,
+                source,
+            }
         }
     }
 }
@@ -262,28 +295,51 @@ pub fn advance_wall_with_mixture_streams(
     controls.validate()?;
     let dt = duration.value();
     if !dt.is_finite() || dt < 0.0 || !(1..=2).contains(&ports.len()) {
-        return Err(Error::Invalid("finite nonnegative duration and one or two flowing ports required"));
+        return Err(Error::Invalid(
+            "finite nonnegative duration and one or two flowing ports required",
+        ));
     }
     let conductance = match wall.thermal {
-        WallThermal::Lumped { conductance_w_per_k, .. }
-        | WallThermal::Caloric { conductance_w_per_k, .. } => conductance_w_per_k,
+        WallThermal::Lumped {
+            conductance_w_per_k,
+            ..
+        }
+        | WallThermal::Caloric {
+            conductance_w_per_k,
+            ..
+        } => conductance_w_per_k,
         _ => return Err(Error::Unsupported("finite original material wall required")),
     };
     if conductance != 0.0 {
-        return Err(Error::Invalid("shared wall conductance belongs exclusively to ports"));
+        return Err(Error::Invalid(
+            "shared wall conductance belongs exclusively to ports",
+        ));
     }
-    let source = wall.heat_storage.as_ref().ok_or(Error::Unsupported("original material storage required"))?;
-    let initial = source.bind_contact(WallContact { drag: WallDrag::None, thermal: wall.thermal }).map_err(wall_error)?;
+    let source = wall
+        .heat_storage
+        .as_ref()
+        .ok_or(Error::Unsupported("original material storage required"))?;
+    let initial = source
+        .bind_contact(WallContact {
+            drag: WallDrag::None,
+            thermal: wall.thermal,
+        })
+        .map_err(wall_error)?;
     let initial_temperature = source.temperature_k(initial.thermal).map_err(wall_error)?;
     let basis = source.storage_basis();
     let _ = mechanical_account(source, initial, initial, mechanical_constraint, 0.0)?;
     let _ = wall_entropy(source, initial, initial)?;
     for (index, port) in ports.iter().enumerate() {
         if !port.conductance.value().is_finite() || port.conductance.value() < 0.0 {
-            return Err(Error::Invalid("nonnegative finite port conductance required"));
+            return Err(Error::Invalid(
+                "nonnegative finite port conductance required",
+            ));
         }
         port.controls.validate().map_err(|source| Error::Stream {
-            port: index, completed_duty_evaluations: 0, completed_pt_evaluations: 0, source,
+            port: index,
+            completed_duty_evaluations: 0,
+            completed_pt_evaluations: 0,
+            source,
         })?;
     }
     let mut work = Work::default();
@@ -291,13 +347,17 @@ pub fn advance_wall_with_mixture_streams(
     for (index, port) in ports.iter().enumerate() {
         poll(&mut cancelled)?;
         let remaining = controls.maximum_pt_evaluations - work.pt;
-        if remaining == 0 { return Err(work.exhausted()); }
+        if remaining == 0 {
+            return Err(work.exhausted());
+        }
         let mut control = port.controls;
         if dt != 0.0 {
             // Each port's native root/contact gets a share of the energy budget.
-            control.absolute_power_tolerance_w = control.absolute_power_tolerance_w
+            control.absolute_power_tolerance_w = control
+                .absolute_power_tolerance_w
                 .min(0.125 * controls.absolute_energy_tolerance_j / dt / ports.len() as f64);
-            control.relative_power_tolerance = control.relative_power_tolerance
+            control.relative_power_tolerance = control
+                .relative_power_tolerance
                 .min(0.125 * controls.relative_energy_tolerance);
         }
         control.maximum_pt_evaluations = control.maximum_pt_evaluations.min(remaining);
@@ -309,20 +369,28 @@ pub fn advance_wall_with_mixture_streams(
     }
     let mut evaluate = |heat: f64, work: &mut Work| -> Result<Trial, Error> {
         poll(&mut cancelled)?;
-        if work.wall == controls.maximum_wall_evaluations { return Err(work.exhausted()); }
+        if work.wall == controls.maximum_wall_evaluations {
+            return Err(work.exhausted());
+        }
         work.wall += 1;
         let point = source.after(initial, heat).map_err(wall_error)?;
         let mut streams = Vec::with_capacity(ports.len());
         let mut integrated_heat = [0.0; 2];
         let mut scale = point.energy_change_j.abs();
         for (index, (port, prepared)) in ports.iter().zip(&prepared).enumerate() {
-            if work.duty == controls.maximum_duty_evaluations { return Err(work.exhausted()); }
+            if work.duty == controls.maximum_duty_evaluations {
+                return Err(work.exhausted());
+            }
             work.streams += 1;
-            let stream = prepared.evaluate(
-                Temperature::new(point.temperature_k), port.conductance,
-                controls.maximum_duty_evaluations - work.duty,
-                controls.maximum_pt_evaluations - work.pt, &mut cancelled,
-            ).map_err(|e| work.stream_error(index, e))?;
+            let stream = prepared
+                .evaluate(
+                    Temperature::new(point.temperature_k),
+                    port.conductance,
+                    controls.maximum_duty_evaluations - work.duty,
+                    controls.maximum_pt_evaluations - work.pt,
+                    &mut cancelled,
+                )
+                .map_err(|e| work.stream_error(index, e))?;
             work.duty += stream.duty_evaluations;
             work.pt += stream.pt_evaluations;
             work.eos += stream.eos_evaluation_upper_bound;
@@ -336,10 +404,23 @@ pub fn advance_wall_with_mixture_streams(
             scale = scale.max(integrated.abs());
             streams.push(stream);
         }
-        let residual = sum_three(point.energy_change_j, integrated_heat[0], integrated_heat[1]);
-        if !residual.is_finite() { return Err(Error::Invalid("unrepresentable wall energy residual")); }
-        Ok(Trial { proposed_heat: heat, contact: point.contact, temperature: point.temperature_k,
-            change: point.energy_change_j, streams, residual, scale })
+        let residual = sum_three(
+            point.energy_change_j,
+            integrated_heat[0],
+            integrated_heat[1],
+        );
+        if !residual.is_finite() {
+            return Err(Error::Invalid("unrepresentable wall energy residual"));
+        }
+        Ok(Trial {
+            proposed_heat: heat,
+            contact: point.contact,
+            temperature: point.temperature_k,
+            change: point.energy_change_j,
+            streams,
+            residual,
+            scale,
+        })
     };
     let zero = evaluate(0.0, &mut work)?;
     let accepted = if dt == 0.0 || zero.residual.abs() <= 0.5 * controls.tolerance(zero.scale) {
@@ -351,7 +432,9 @@ pub fn advance_wall_with_mixture_streams(
         let mut source_low: f64 = 0.0;
         let mut source_high: f64 = 0.0;
         for port in ports {
-            let limits = source.heat_limits(initial, port.inlet.temperature.value()).map_err(wall_error)?;
+            let limits = source
+                .heat_limits(initial, port.inlet.temperature.value())
+                .map_err(wall_error)?;
             source_low = source_low.min(-limits[1]);
             source_high = source_high.max(-limits[0]);
         }
@@ -369,55 +452,106 @@ pub fn advance_wall_with_mixture_streams(
         let mut candidate = endpoint;
         loop {
             let tolerance = 0.5 * controls.tolerance(candidate.scale);
-            if !positive(tolerance) { return Err(Error::Invalid("unrepresentable wall energy tolerance")); }
-            if candidate.residual.abs() <= tolerance { break candidate; }
+            if !positive(tolerance) {
+                return Err(Error::Invalid("unrepresentable wall energy tolerance"));
+            }
+            if candidate.residual.abs() <= tolerance {
+                break candidate;
+            }
             if lower[1] > 0.0 || upper[1] < 0.0 {
                 return Err(Error::NotBracketed {
-                    wall_heat_bracket_j: [lower[0], upper[0]], residual_j: [lower[1], upper[1]],
+                    wall_heat_bracket_j: [lower[0], upper[0]],
+                    residual_j: [lower[1], upper[1]],
                 });
             }
             let fraction = -lower[1] / (upper[1] - lower[1]);
-            let fraction = if (0.05..0.95).contains(&fraction) { fraction } else { 0.5 };
+            let fraction = if (0.05..0.95).contains(&fraction) {
+                fraction
+            } else {
+                0.5
+            };
             let heat = lower[0] + fraction * (upper[0] - lower[0]);
-            if heat == lower[0] || heat == upper[0] { return Err(Error::NoConvergence); }
+            if heat == lower[0] || heat == upper[0] {
+                return Err(Error::NoConvergence);
+            }
             candidate = evaluate(heat, &mut work)?;
-            if candidate.residual < 0.0 { lower = [heat, candidate.residual]; }
-            else { upper = [heat, candidate.residual]; }
+            if candidate.residual < 0.0 {
+                lower = [heat, candidate.residual];
+            } else {
+                upper = [heat, candidate.residual];
+            }
         }
     };
     let target_residual = accepted.change - accepted.proposed_heat;
-    let maximum_contact_residual = accepted.streams.iter()
-        .map(|s| dt * s.heat_transfer_residual_w.abs()).fold(0.0, f64::max);
+    let maximum_contact_residual = accepted
+        .streams
+        .iter()
+        .map(|s| dt * s.heat_transfer_residual_w.abs())
+        .fold(0.0, f64::max);
     let tolerance = controls.tolerance(accepted.scale);
-    let (pressure_work, internal_change, volume) =
-        mechanical_account(source, initial, accepted.contact, mechanical_constraint, accepted.change)?;
+    let (pressure_work, internal_change, volume) = mechanical_account(
+        source,
+        initial,
+        accepted.contact,
+        mechanical_constraint,
+        accepted.change,
+    )?;
     let mechanical_residual = sum_three(internal_change, pressure_work, -accepted.change);
     if !positive(tolerance)
-        || [accepted.residual, target_residual, maximum_contact_residual, mechanical_residual].iter()
-            .any(|r| !r.is_finite() || r.abs() > tolerance)
+        || [
+            accepted.residual,
+            target_residual,
+            maximum_contact_residual,
+            mechanical_residual,
+        ]
+        .iter()
+        .any(|r| !r.is_finite() || r.abs() > tolerance)
     {
-        return Err(Error::Balance { energy_residual_j: accepted.residual,
+        return Err(Error::Balance {
+            energy_residual_j: accepted.residual,
             wall_target_residual_j: target_residual,
             maximum_contact_residual_j: maximum_contact_residual,
-            mechanical_energy_residual_j: mechanical_residual });
+            mechanical_energy_residual_j: mechanical_residual,
+        });
     }
     let entropy_wall = wall_entropy(source, initial, accepted.contact)?;
-    let stream_heat: Vec<_> = accepted.streams.iter().map(|s| dt * s.enthalpy_flow_change_w).collect();
-    let stream_entropy: Vec<_> = accepted.streams.iter().map(|s| dt * s.entropy_flow_change_w_k).collect();
-    let production = sum_three(entropy_wall, stream_entropy[0], stream_entropy.get(1).copied().unwrap_or(0.0));
+    let stream_heat: Vec<_> = accepted
+        .streams
+        .iter()
+        .map(|s| dt * s.enthalpy_flow_change_w)
+        .collect();
+    let stream_entropy: Vec<_> = accepted
+        .streams
+        .iter()
+        .map(|s| dt * s.entropy_flow_change_w_k)
+        .collect();
+    let production = sum_three(
+        entropy_wall,
+        stream_entropy[0],
+        stream_entropy.get(1).copied().unwrap_or(0.0),
+    );
     let temporal_defect = entropy_wall - accepted.change / accepted.temperature;
     if !temporal_defect.is_finite() {
-        return Err(Error::Invalid("unrepresentable original wall temporal entropy defect"));
+        return Err(Error::Invalid(
+            "unrepresentable original wall temporal entropy defect",
+        ));
     }
     if !production.is_finite() || production < -controls.entropy_tolerance_j_k {
-        return Err(Error::Entropy { production_j_k: production, tolerance_j_k: controls.entropy_tolerance_j_k });
+        return Err(Error::Entropy {
+            production_j_k: production,
+            tolerance_j_k: controls.entropy_tolerance_j_k,
+        });
     }
     poll(&mut cancelled)?;
     // This is the only mutation. A zero-time query preserves even cache fields.
-    if dt != 0.0 { wall.thermal = accepted.contact.thermal; }
+    if dt != 0.0 {
+        wall.thermal = accepted.contact.thermal;
+    }
     Ok(FiniteWallStreamStep {
-        elapsed: duration, streams: accepted.streams,
-        wall_storage_basis: basis, mechanical_constraint,
+        elapsed: duration,
+        streams: accepted.streams,
+        wall_storage_basis: basis,
+        mechanical_constraint,
         wall_temperature_k: [initial_temperature, accepted.temperature],
         wall_storage_change_j: accepted.change,
         wall_pressure_volume_work_j: pressure_work,
@@ -432,48 +566,84 @@ pub fn advance_wall_with_mixture_streams(
         stream_entropy_change_j_k: stream_entropy,
         entropy_production_j_k: production,
         wall_temporal_entropy_defect_j_k: temporal_defect,
-        wall_evaluations: work.wall, stream_evaluations: work.streams,
-        duty_evaluations: work.duty, pt_evaluations: work.pt,
+        wall_evaluations: work.wall,
+        stream_evaluations: work.streams,
+        duty_evaluations: work.duty,
+        pt_evaluations: work.pt,
         eos_evaluation_upper_bound: work.eos,
     })
 }
 
 fn wall_entropy(
-    source: &MaterialWallCaloric<'_>, before: WallContact, after: WallContact,
+    source: &MaterialWallCaloric<'_>,
+    before: WallContact,
+    after: WallContact,
 ) -> Result<f64, Error> {
     let entropy = if let Some(law) = source.thermal_law() {
         let (mass, initial) = energy_state(before)?;
         let (_, final_energy) = energy_state(after)?;
-        mass * law.specific_entropy_change_j_kg_k(initial, final_energy)
+        mass * law
+            .specific_entropy_change_j_kg_k(initial, final_energy)
             .map_err(|e| wall_error(e.into()))?
-            .ok_or(Error::Unsupported("original wall entropy integral required"))?
+            .ok_or(Error::Unsupported(
+                "original wall entropy integral required",
+            ))?
     } else if let Some(capacity) = source.storage() {
-        capacity.sensible_entropy_change_j_k(
-            source.temperature_k(before.thermal).map_err(wall_error)?,
-            source.temperature_k(after.thermal).map_err(wall_error)?,
-        ).map_err(|e| wall_error(e.into()))?
-    } else { return Err(Error::Unsupported("original wall entropy integral required")); };
-    if !entropy.is_finite() { return Err(Error::Invalid("nonfinite original wall entropy")); }
+        capacity
+            .sensible_entropy_change_j_k(
+                source.temperature_k(before.thermal).map_err(wall_error)?,
+                source.temperature_k(after.thermal).map_err(wall_error)?,
+            )
+            .map_err(|e| wall_error(e.into()))?
+    } else {
+        return Err(Error::Unsupported(
+            "original wall entropy integral required",
+        ));
+    };
+    if !entropy.is_finite() {
+        return Err(Error::Invalid("nonfinite original wall entropy"));
+    }
     Ok(entropy)
 }
 
 fn mechanical_account(
-    source: &MaterialWallCaloric<'_>, before: WallContact, after: WallContact,
-    constraint: WallStreamMechanicalConstraint, change: f64,
+    source: &MaterialWallCaloric<'_>,
+    before: WallContact,
+    after: WallContact,
+    constraint: WallStreamMechanicalConstraint,
+    change: f64,
 ) -> Result<(f64, f64, Option<[f64; 2]>), Error> {
     match (source.storage_basis(), constraint) {
-        (ThermalStorageBasis::InternalEnergy, WallStreamMechanicalConstraint::IsochoricInternalEnergy)
-        | (ThermalStorageBasis::Enthalpy, WallStreamMechanicalConstraint::NegligibleExpansionEnthalpy) =>
-            Ok((0.0, change, None)),
-        (ThermalStorageBasis::Enthalpy, WallStreamMechanicalConstraint::IsobaricEnthalpy { pressure }) => {
-            if !positive(pressure.value()) { return Err(Error::Invalid("positive authored wall pressure required")); }
-            let law = source.thermal_law().ok_or(Error::Unsupported("isobaric wall requires original density law"))?;
+        (
+            ThermalStorageBasis::InternalEnergy,
+            WallStreamMechanicalConstraint::IsochoricInternalEnergy,
+        )
+        | (
+            ThermalStorageBasis::Enthalpy,
+            WallStreamMechanicalConstraint::NegligibleExpansionEnthalpy,
+        ) => Ok((0.0, change, None)),
+        (
+            ThermalStorageBasis::Enthalpy,
+            WallStreamMechanicalConstraint::IsobaricEnthalpy { pressure },
+        ) => {
+            if !positive(pressure.value()) {
+                return Err(Error::Invalid("positive authored wall pressure required"));
+            }
+            let law = source.thermal_law().ok_or(Error::Unsupported(
+                "isobaric wall requires original density law",
+            ))?;
             let (mass, initial) = energy_state(before)?;
             let (_, final_energy) = energy_state(after)?;
             let density = |energy| -> Result<f64, Error> {
-                let rho = law.bulk_density_kg_m3(energy).map_err(|e| wall_error(e.into()))?
-                    .ok_or(Error::Unsupported("original wall density required for pressure-volume work"))?;
-                if !positive(rho) { return Err(Error::Invalid("positive original wall density required")); }
+                let rho = law
+                    .bulk_density_kg_m3(energy)
+                    .map_err(|e| wall_error(e.into()))?
+                    .ok_or(Error::Unsupported(
+                        "original wall density required for pressure-volume work",
+                    ))?;
+                if !positive(rho) {
+                    return Err(Error::Invalid("positive original wall density required"));
+                }
                 Ok(rho)
             };
             let rho0 = density(initial)?;
@@ -483,29 +653,49 @@ fn mechanical_account(
             let delta_volume = (rho0 - rho1) / rho1 * volumes[0];
             let work = pressure.value() * delta_volume;
             let internal = change - work;
-            if volumes.iter().any(|v| !positive(*v)) || !delta_volume.is_finite()
-                || !work.is_finite() || !internal.is_finite()
+            if volumes.iter().any(|v| !positive(*v))
+                || !delta_volume.is_finite()
+                || !work.is_finite()
+                || !internal.is_finite()
                 || rho0 != rho1 && delta_volume == 0.0
                 || delta_volume != 0.0 && work == 0.0
             {
-                return Err(Error::Invalid("unrepresentable original wall pressure-volume account"));
+                return Err(Error::Invalid(
+                    "unrepresentable original wall pressure-volume account",
+                ));
             }
             Ok((work, internal, Some(volumes)))
         }
-        _ => Err(Error::Unsupported("wall storage and explicit mechanical constraint are incompatible")),
+        _ => Err(Error::Unsupported(
+            "wall storage and explicit mechanical constraint are incompatible",
+        )),
     }
 }
 fn energy_state(contact: WallContact) -> Result<(f64, f64), Error> {
     match contact.thermal {
-        WallThermal::Caloric { mass_kg, specific_energy_j_kg, .. } => Ok((mass_kg, specific_energy_j_kg)),
-        _ => Err(Error::Unsupported("original mass and specific-energy wall state required")),
+        WallThermal::Caloric {
+            mass_kg,
+            specific_energy_j_kg,
+            ..
+        } => Ok((mass_kg, specific_energy_j_kg)),
+        _ => Err(Error::Unsupported(
+            "original mass and specific-energy wall state required",
+        )),
     }
 }
 fn wall_error(error: WallExchangeError) -> Error {
-    if error == WallExchangeError::Cancelled { Error::Cancelled } else { Error::Wall(error) }
+    if error == WallExchangeError::Cancelled {
+        Error::Cancelled
+    } else {
+        Error::Wall(error)
+    }
 }
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), Error> {
-    if cancelled() { Err(Error::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(Error::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 // Retain the rounding error from both additions in a three-term balance.

@@ -380,7 +380,10 @@ impl RealGasCaloric<'_> {
                 temperature,
             )
             .map_err(RealGasFlowError::from)?;
-        Ok((caloric.internal_energy_change_j_kg(), caloric.final_cv_j_kg_k()))
+        Ok((
+            caloric.internal_energy_change_j_kg(),
+            caloric.final_cv_j_kg_k(),
+        ))
     }
 }
 
@@ -403,11 +406,16 @@ impl WallGasCaloric for RealGasCaloric<'_> {
         mut cancelled: &mut dyn FnMut() -> bool,
     ) -> Result<WallGasState, WallExchangeError> {
         poll(&mut cancelled)?;
-        let state = Conserved { density: self.density, momentum, energy };
+        let state = Conserved {
+            density: self.density,
+            momentum,
+            energy,
+        };
         if !state.finite() || !self.gas.domain.admits_density(self.density) {
             return Err(RealGasFlowError::Invalid(
                 "conserved density outside real-gas domain or nonfinite state",
-            ).into());
+            )
+            .into());
         }
         // Match RealGas::resolve's specific total/kinetic subtraction. The
         // source-relative caloric query never subtracts formation energies.
@@ -416,9 +424,9 @@ impl WallGasCaloric for RealGasCaloric<'_> {
         let kinetic = (0.5 * velocity) * velocity;
         let relative_energy = specific_total - kinetic;
         if !velocity.is_finite() || !relative_energy.is_finite() {
-            return Err(RealGasFlowError::Invalid(
-                "unrepresentable real-gas specific energy",
-            ).into());
+            return Err(
+                RealGasFlowError::Invalid("unrepresentable real-gas specific energy").into(),
+            );
         }
         if let Some(temperature) = self.hint.filter(|&t| self.gas.domain.admits_temperature(t)) {
             let (thermal, _) = self.caloric(temperature)?;
@@ -438,13 +446,15 @@ impl WallGasCaloric for RealGasCaloric<'_> {
         // shortcut as RealGas::resolve. Conserved energy is never altered.
         let roundoff = (8.0 * f64::EPSILON * specific_total.abs()
             + 8.0 * f64::EPSILON * kinetic.abs())
-            .min(energy_controls.energy_tolerance_j_kg);
+        .min(energy_controls.energy_tolerance_j_kg);
         if self.density.to_bits() == reference.density_kg_m3().to_bits()
             && relative_energy.abs() <= roundoff
         {
             poll(&mut cancelled)?;
             return Ok(WallGasState {
-                density: self.density, velocity, temperature: reference.temperature_k(),
+                density: self.density,
+                velocity,
+                temperature: reference.temperature_k(),
             });
         }
         // The original increment inversion does not absorb nonzero relative
@@ -452,7 +462,9 @@ impl WallGasCaloric for RealGasCaloric<'_> {
         let tolerance = if relative_energy == 0.0 {
             energy_controls.energy_tolerance_j_kg
         } else {
-            energy_controls.energy_tolerance_j_kg.min(0.5 * relative_energy.abs())
+            energy_controls
+                .energy_tolerance_j_kg
+                .min(0.5 * relative_energy.abs())
         };
         // Solve a one-kilogram caloric balance: the numerical Delta u and Cv
         // values are joules and J/K for that unit mass. A zero equation scale
@@ -466,13 +478,24 @@ impl WallGasCaloric for RealGasCaloric<'_> {
         };
         control.validate()?;
         let (minimum, maximum) = if self.density != reference.density_kg_m3() {
-            (energy_controls.minimum_temperature_k, energy_controls.maximum_temperature_k)
+            (
+                energy_controls.minimum_temperature_k,
+                energy_controls.maximum_temperature_k,
+            )
         } else if relative_energy > 0.0 {
-            (reference.temperature_k(), energy_controls.maximum_temperature_k)
+            (
+                reference.temperature_k(),
+                energy_controls.maximum_temperature_k,
+            )
         } else {
-            (energy_controls.minimum_temperature_k, reference.temperature_k())
+            (
+                energy_controls.minimum_temperature_k,
+                reference.temperature_k(),
+            )
         };
-        let initial = self.hint.filter(|&t| self.gas.domain.admits_temperature(t))
+        let initial = self
+            .hint
+            .filter(|&t| self.gas.domain.admits_temperature(t))
             .unwrap_or(reference.temperature_k());
         let sample = |temperature| -> Result<_, WallExchangeError> {
             let (internal, cv) = self.specific_caloric(temperature)?;
@@ -480,7 +503,8 @@ impl WallGasCaloric for RealGasCaloric<'_> {
             if !residual.is_finite() || !positive(cv) {
                 return Err(RealGasFlowError::Invalid(
                     "unrepresentable original real-gas caloric inversion",
-                ).into());
+                )
+                .into());
             }
             Ok((residual, Some(cv), 0.0))
         };
@@ -513,7 +537,8 @@ impl WallGasCaloric for RealGasCaloric<'_> {
                     }
                 },
                 &mut cancelled,
-            )?.0
+            )?
+            .0
         };
         poll(&mut cancelled)?;
         Ok(WallGasState {

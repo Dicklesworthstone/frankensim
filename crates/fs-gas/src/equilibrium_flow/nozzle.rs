@@ -249,26 +249,59 @@ pub fn equilibrium_nozzle_flow(
     let area = effective_area.value();
     validate_flow_inputs(p0, back, area, controls)?;
     let mut path = EquilibriumIsentropeV1::new(
-        chemistry, stagnation_temperature, stagnation_pressure, feed,
-        controls.isentropic, &mut cancelled,
-    ).map_err(|source| chemistry_error(p0, 1, source))?;
+        chemistry,
+        stagnation_temperature,
+        stagnation_pressure,
+        feed,
+        controls.isentropic,
+        &mut cancelled,
+    )
+    .map_err(|source| chemistry_error(p0, 1, source))?;
     let inlet = path.reference_state().clone();
-    let mut stagnation = path.current_sample().expect("new isentrope has its reference");
+    let mut stagnation = path
+        .current_sample()
+        .expect("new isentrope has its reference");
     stagnation.composition_iterations = 0;
     let work = Work {
         pressure: 1,
         composition: inlet.equilibrium().composition_iterations(),
         temperature: 0,
     };
-    let resolved = resolve_on_path(&mut path, stagnation, None, back, area, controls, work, &mut cancelled)?;
-    publish_on_path(&mut path, inlet, stagnation, resolved, back, area, &mut cancelled)
+    let resolved = resolve_on_path(
+        &mut path,
+        stagnation,
+        None,
+        back,
+        area,
+        controls,
+        work,
+        &mut cancelled,
+    )?;
+    publish_on_path(
+        &mut path,
+        inlet,
+        stagnation,
+        resolved,
+        back,
+        area,
+        &mut cancelled,
+    )
 }
 
-fn validate_flow_inputs(p0: f64, back: f64, area: f64, controls: EquilibriumNozzleControl)
-    -> Result<(), Error> {
+fn validate_flow_inputs(
+    p0: f64,
+    back: f64,
+    area: f64,
+    controls: EquilibriumNozzleControl,
+) -> Result<(), Error> {
     controls.validate()?;
-    if !positive(p0) || !back.is_finite() || back < 0.0 || back > p0
-        || !area.is_finite() || area < 0.0 {
+    if !positive(p0)
+        || !back.is_finite()
+        || back < 0.0
+        || back > p0
+        || !area.is_finite()
+        || area < 0.0
+    {
         return Err(Error::Invalid(
             "positive stagnation pressure, nonnegative area and nonincreasing back pressure required",
         ));
@@ -294,7 +327,16 @@ pub(crate) fn resolve_on_isentrope(
     controls: EquilibriumNozzleControl,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<ResolvedNozzle, Error> {
-    resolve_on_path(path, stagnation, Some(anchor), back, area, controls, Work::default(), cancelled)
+    resolve_on_path(
+        path,
+        stagnation,
+        Some(anchor),
+        back,
+        area,
+        controls,
+        Work::default(),
+        cancelled,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -311,12 +353,18 @@ fn resolve_on_path(
     poll(cancelled)?;
     validate_flow_inputs(stagnation.pressure.value(), back, area, controls)?;
     if !stagnation.entropy_change_j_k.is_finite()
-        || stagnation.entropy_change_j_k.abs() > controls.isentropic.entropy_tolerance_j_k {
-        return Err(Error::Balance("stagnation state is outside the immutable source isentrope"));
+        || stagnation.entropy_change_j_k.abs() > controls.isentropic.entropy_tolerance_j_k
+    {
+        return Err(Error::Balance(
+            "stagnation state is outside the immutable source isentrope",
+        ));
     }
     if anchor.is_some_and(|anchor| anchor.sample() != stagnation)
-        || (anchor.is_none() && stagnation.specific_enthalpy_change_j_kg != 0.0) {
-        return Err(Error::Balance("nozzle caloric reference differs from its stagnation sample"));
+        || (anchor.is_none() && stagnation.specific_enthalpy_change_j_kg != 0.0)
+    {
+        return Err(Error::Balance(
+            "nozzle caloric reference differs from its stagnation sample",
+        ));
     }
     let initial = trial(stagnation, 0.0, false)?;
     let moving = area > 0.0 && back < stagnation.pressure.value();
@@ -325,19 +373,31 @@ fn resolve_on_path(
     }
     let mut current = initial;
     let (mut accepted, bracket) = crate::nozzle::resolve(
-        initial, back, controls.pressure_search(),
+        initial,
+        back,
+        controls.pressure_search(),
         |pressure, cancelled| {
             current = query(path, pressure, anchor, controls, &mut work, cancelled)?;
             Ok(current)
-        }, cancelled,
-    ).map_err(search_error)?;
+        },
+        cancelled,
+    )
+    .map_err(search_error)?;
     // The search can select the earlier endpoint of its final bracket. Reuse
     // current work when possible; otherwise charge a genuine original SP query.
     if accepted != current {
-        accepted = query(path, accepted.pressure(), anchor, controls, &mut work, cancelled)?;
+        accepted = query(
+            path,
+            accepted.pressure(),
+            anchor,
+            controls,
+            &mut work,
+            cancelled,
+        )?;
     }
     if let Some(bracket) = bracket
-        && accepted.sonic.abs() > controls.pressure_search().sonic_tolerance(&accepted) {
+        && accepted.sonic.abs() > controls.pressure_search().sonic_tolerance(&accepted)
+    {
         return Err(Error::NotConverged {
             pressure_bracket_pa: bracket,
             sonic_residual_m2_s2: accepted.sonic,
@@ -359,19 +419,24 @@ pub(crate) fn publish_on_path(
 ) -> Result<EquilibriumNozzleFlow, Error> {
     if inlet.equilibrium().temperature() != stagnation.temperature
         || inlet.equilibrium().pressure() != stagnation.pressure
-        || inlet.response() != stagnation.response {
-        return Err(Error::Balance("published inlet differs from the accepted stagnation state"));
+        || inlet.response() != stagnation.response
+    {
+        return Err(Error::Balance(
+            "published inlet differs from the accepted stagnation state",
+        ));
     }
     let accepted = resolved.accepted;
     let outlet = if resolved.velocity_m_s == 0.0 {
         inlet.clone()
     } else {
-        path.publish_current(&mut *cancelled)
-            .map_err(|source| chemistry_error(accepted.pressure(), resolved.work.pressure, source))?
+        path.publish_current(&mut *cancelled).map_err(|source| {
+            chemistry_error(accepted.pressure(), resolved.work.pressure, source)
+        })?
     };
     if outlet.equilibrium().temperature() != accepted.sample.temperature
         || outlet.equilibrium().pressure() != accepted.sample.pressure
-        || outlet.response() != accepted.sample.response {
+        || outlet.response() != accepted.sample.response
+    {
         return Err(Error::Balance(
             "published source state differs from the accepted nozzle trial",
         ));
@@ -409,34 +474,46 @@ fn query(
 ) -> Result<Trial, Error> {
     poll(cancelled)?;
     if work.pressure >= controls.maximum_pressure_evaluations {
-        return Err(Error::WorkLimit { pressure_evaluations: work.pressure });
+        return Err(Error::WorkLimit {
+            pressure_evaluations: work.pressure,
+        });
     }
     work.pressure += 1;
-    let sample = path.sample(Pressure::new(pressure), &mut *cancelled)
+    let sample = path
+        .sample(Pressure::new(pressure), &mut *cancelled)
         .map_err(|source| chemistry_error(pressure, work.pressure, source))?;
     work.composition += sample.composition_iterations;
     work.temperature += sample.temperature_iterations;
     let dh = match anchor {
-        Some(anchor) => path.specific_enthalpy_change_from(anchor, &mut *cancelled)
+        Some(anchor) => path
+            .specific_enthalpy_change_from(anchor, &mut *cancelled)
             .map_err(|source| chemistry_error(pressure, work.pressure, source))?,
         None => sample.specific_enthalpy_change_j_kg,
     };
     trial(sample, dh, true)
 }
 
-fn trial(sample: EquilibriumIsentropeSampleV1, dh: f64, moving: bool)
-    -> Result<Trial, Error> {
+fn trial(sample: EquilibriumIsentropeSampleV1, dh: f64, moving: bool) -> Result<Trial, Error> {
     let velocity_squared = -2.0 * dh;
     let sound = sample.response.sound_speed_m_s;
     let sonic = sound * sound - velocity_squared;
-    if !positive(sample.response.density_kg_m3) || !positive(sound)
-        || !velocity_squared.is_finite() || velocity_squared < 0.0
-        || !sonic.is_finite() || (moving && (dh >= 0.0 || velocity_squared == 0.0)) {
+    if !positive(sample.response.density_kg_m3)
+        || !positive(sound)
+        || !velocity_squared.is_finite()
+        || velocity_squared < 0.0
+        || !sonic.is_finite()
+        || (moving && (dh >= 0.0 || velocity_squared == 0.0))
+    {
         return Err(Error::Balance(
             "expansion must resolve positive original enthalpy release and reacting acoustics",
         ));
     }
-    Ok(Trial { sample, enthalpy_change_j_kg: dh, velocity_squared, sonic })
+    Ok(Trial {
+        sample,
+        enthalpy_change_j_kg: dh,
+        velocity_squared,
+        sonic,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -453,21 +530,33 @@ fn finish_scalar(
     let rate = area * flux;
     let dh = accepted.enthalpy_change_j_kg;
     let residual = (Dd::from_f64(dh)
-        + Dd::from_f64(0.5) * Dd::from_f64(velocity) * Dd::from_f64(velocity)).to_f64();
-    let tolerance = controls.absolute_energy_tolerance_j_kg
-        + controls.relative_energy_tolerance * dh.abs();
+        + Dd::from_f64(0.5) * Dd::from_f64(velocity) * Dd::from_f64(velocity))
+    .to_f64();
+    let tolerance =
+        controls.absolute_energy_tolerance_j_kg + controls.relative_energy_tolerance * dh.abs();
     let mach = velocity / accepted.sample.response.sound_speed_m_s;
-    if !flux.is_finite() || !rate.is_finite() || !mach.is_finite()
-        || !residual.is_finite() || !tolerance.is_finite() || residual.abs() > tolerance
-        || (velocity > 0.0 && (flux == 0.0 || (area > 0.0 && rate == 0.0))) {
+    if !flux.is_finite()
+        || !rate.is_finite()
+        || !mach.is_finite()
+        || !residual.is_finite()
+        || !tolerance.is_finite()
+        || residual.abs() > tolerance
+        || (velocity > 0.0 && (flux == 0.0 || (area > 0.0 && rate == 0.0)))
+    {
         return Err(Error::Balance(
             "unrepresentable nozzle flow or source stagnation-enthalpy balance",
         ));
     }
     poll(cancelled)?;
     Ok(ResolvedNozzle {
-        accepted, bracket, mass_flow_kg_s: rate, mass_flux_kg_m2_s: flux,
-        velocity_m_s: velocity, mach_number: mach, energy_residual_j_kg: residual, work,
+        accepted,
+        bracket,
+        mass_flow_kg_s: rate,
+        mass_flux_kg_m2_s: flux,
+        velocity_m_s: velocity,
+        mach_number: mach,
+        energy_residual_j_kg: residual,
+        work,
     })
 }
 

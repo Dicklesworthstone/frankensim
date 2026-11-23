@@ -60,7 +60,12 @@ impl MixtureNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<NetworkStepReport, Error> {
         self.step_with_body_forces_and_boundaries(
-            maximum_duration, controls, forces, None, None, cancelled,
+            maximum_duration,
+            controls,
+            forces,
+            None,
+            None,
+            cancelled,
         )
     }
 
@@ -91,8 +96,13 @@ impl MixtureNetwork1d {
             _ => None,
         };
         self.step_forcing_impl(
-            maximum_duration, controls, volume_rates, reservoirs,
-            active.then_some(forces), None, cancelled,
+            maximum_duration,
+            controls,
+            volume_rates,
+            reservoirs,
+            active.then_some(forces),
+            None,
+            cancelled,
         )
     }
 
@@ -104,7 +114,9 @@ impl MixtureNetwork1d {
         poll(cancelled)?;
         forces.controls.admit::<Error>()?;
         if forces.branches.len() != self.branches.len() {
-            return Err(Error::Invalid("one body-force law per network branch required"));
+            return Err(Error::Invalid(
+                "one body-force law per network branch required",
+            ));
         }
         let mut active = false;
         for (branch, force) in self.branches.iter().zip(forces.branches) {
@@ -136,7 +148,9 @@ impl MixtureNetwork1d {
             let destination = if second {
                 &mut branch.work.candidate
             } else {
-                let forced = branch.body_force_stage.as_mut()
+                let forced = branch
+                    .body_force_stage
+                    .as_mut()
                     .expect("active network force buffers were admitted");
                 forced.copy_from_slice(&branch.states);
                 forced
@@ -144,28 +158,38 @@ impl MixtureNetwork1d {
             let mut branch_rate = 0.0_f64;
             for (i, next) in destination.chunks_exact_mut(m).enumerate() {
                 let peak = update(
-                    &branch.gas, next, &mut branch.work.primitive[i], i,
+                    &branch.gas,
+                    next,
+                    &mut branch.work.primitive[i],
+                    i,
                     forces.branches[index],
                     [branch.time, if second { 0.5 * dt } else { 0.0 }, 0.5 * dt],
-                    forces.controls, branch.mesh.volumes()[i], &mut exchange, cancelled,
+                    forces.controls,
+                    branch.mesh.volumes()[i],
+                    &mut exchange,
+                    cancelled,
                 )?;
-                let area = 0.5 * branch.mesh.face_areas()[i]
-                    + 0.5 * branch.mesh.face_areas()[i + 1];
+                let area =
+                    0.5 * branch.mesh.face_areas()[i] + 0.5 * branch.mesh.face_areas()[i + 1];
                 let scale = area / branch.mesh.volumes()[i];
                 for state in core::iter::once(branch.work.primitive[i]).chain(peak) {
                     let rate = (state.velocity.abs() + state.sound_speed) * scale;
                     let observed = dt * rate;
-                    if !observed.is_finite()
-                        || observed > cfl * (1.0 + 64.0 * f64::EPSILON)
-                    {
-                        return Err(Error::CflExceeded { observed, maximum: cfl });
+                    if !observed.is_finite() || observed > cfl * (1.0 + 64.0 * f64::EPSILON) {
+                        return Err(Error::CflExceeded {
+                            observed,
+                            maximum: cfl,
+                        });
                     }
                     branch_rate = branch_rate.max(rate);
                 }
             }
             let receipt = &mut self.work.branch_sources[index];
-            if second { receipt.second = exchange.finish(); }
-            else { receipt.first = exchange.finish(); }
+            if second {
+                receipt.second = exchange.finish();
+            } else {
+                receipt.first = exchange.finish();
+            }
             receipt.maximum_rate = receipt.maximum_rate.max(branch_rate);
             maximum_rate = maximum_rate.max(branch_rate);
         }

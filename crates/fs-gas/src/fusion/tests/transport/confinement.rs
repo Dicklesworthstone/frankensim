@@ -233,7 +233,10 @@ fn g1_stiff_confinement_resolves_continuous_heating_in_each_pool() {
             || false,
         )
         .unwrap();
-        let before = [initial.heavy_internal_energy(), initial.electron_internal_energy()];
+        let before = [
+            initial.heavy_internal_energy(),
+            initial.electron_internal_energy(),
+        ];
         let after = [
             result.state().heavy_internal_energy(),
             result.state().electron_internal_energy(),
@@ -242,8 +245,18 @@ fn g1_stiff_confinement_resolves_continuous_heating_in_each_pool() {
         // U-Uext = P*tau*(1-exp(-t/tau)). Saturated coarse/fine split maps
         // previously agreed within 7e-9 J while losing this entire 10 J store.
         let expected = power * tau * -(-duration / tau).exp_m1();
-        close(after[pool].value() - before[pool].value(), expected, 5e-5, 1e-7);
-        close(after[1 - pool].value(), before[1 - pool].value(), 2e-13, 1e-7);
+        close(
+            after[pool].value() - before[pool].value(),
+            expected,
+            5e-5,
+            1e-7,
+        );
+        close(
+            after[1 - pool].value(),
+            before[1 - pool].value(),
+            2e-13,
+            1e-7,
+        );
         let outgoing = [
             result.balance().heavy_transport_energy_out_j,
             result.balance().electron_transport_energy_out_j,

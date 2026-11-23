@@ -44,31 +44,54 @@ impl ValvedNetwork1d {
         let valves = NetworkValveOperator::new(&network, links, &mut cancelled)?;
         let trial = duplicate(&network, &mut cancelled)?;
         poll(&mut cancelled)?;
-        Ok(Self { accepted: network, trial, valves, last_report: None })
+        Ok(Self {
+            accepted: network,
+            trial,
+            valves,
+            last_report: None,
+        })
     }
     /// Exact original common source bank and energy references.
-    pub fn gas(&self) -> &MixtureGas { self.accepted.gas() }
+    pub fn gas(&self) -> &MixtureGas {
+        self.accepted.gas()
+    }
     /// Accepted original branches; no independent mutable handle is exposed.
-    pub fn branches(&self) -> &[MixtureEuler1d] { self.accepted.branches() }
+    pub fn branches(&self) -> &[MixtureEuler1d] {
+        self.accepted.branches()
+    }
     /// Accepted original compact volumes, including valve-connected plenums.
-    pub fn plenums(&self) -> &[Plenum] { self.accepted.plenums() }
+    pub fn plenums(&self) -> &[Plenum] {
+        self.accepted.plenums()
+    }
     /// Retained deterministic valve topology and current settings.
-    pub fn links(&self) -> &[ValveLink] { self.valves.links() }
+    pub fn links(&self) -> &[ValveLink] {
+        self.valves.links()
+    }
     /// Common accepted physical clock.
-    pub fn time(&self) -> Time { self.accepted.time() }
+    pub fn time(&self) -> Time {
+        self.accepted.time()
+    }
     /// Complete accepted species and energy storage.
-    pub fn totals(&self) -> NetworkTotals { self.accepted.totals() }
+    pub fn totals(&self) -> NetworkTotals {
+        self.accepted.totals()
+    }
     /// Last complete accepted report, unchanged after a refused trial.
-    pub const fn last_report(&self) -> Option<ValvedNetworkReport> { self.last_report }
+    pub const fn last_report(&self) -> Option<ValvedNetworkReport> {
+        self.last_report
+    }
     /// Integrated inter-plenum transfers from both accepted half sweeps.
-    pub fn accepted_valve_exchanges(&self) -> Option<&[ValveExchange]> { self.valves.accepted_exchanges() }
+    pub fn accepted_valve_exchanges(&self) -> Option<&[ValveExchange]> {
+        self.valves.accepted_exchanges()
+    }
     /// Intermediate advective branch/plenum exchanges, excluding valve links.
     pub fn accepted_port_exchanges(&self) -> Option<&[PortExchange]> {
-        self.last_report.map(|_| self.accepted.port_exchanges.as_slice())
+        self.last_report
+            .map(|_| self.accepted.port_exchanges.as_slice())
     }
     /// Intermediate branch advection balances, before the final valve half.
     pub fn accepted_branch_transport_reports(&self) -> Option<&[StepReport]> {
-        self.last_report.map(|_| self.accepted.branch_reports.as_slice())
+        self.last_report
+            .map(|_| self.accepted.branch_reports.as_slice())
     }
     /// Change an opening exactly between accepted steps without changing fields.
     pub fn set_orifice(&mut self, index: usize, orifice: Orifice) -> Result<(), ValveError> {
@@ -89,26 +112,53 @@ impl ValvedNetwork1d {
     ) -> Result<ValvedNetworkReport, ValveError> {
         poll(&mut cancelled)?;
         controls.validate()?;
-        if !positive(maximum_duration.value()) { return Err(ValveError::Invalid("valve duration")); }
+        if !positive(maximum_duration.value()) {
+            return Err(ValveError::Invalid("valve duration"));
+        }
         let before = checked_totals(&self.accepted, &mut cancelled)?;
-        let mut dt = initial_duration(&self.accepted, &mut self.trial,
-            maximum_duration.value(), controls.transport.cfl, &mut cancelled)?;
+        let mut dt = initial_duration(
+            &self.accepted,
+            &mut self.trial,
+            maximum_duration.value(),
+            controls.transport.cfl,
+            &mut cancelled,
+        )?;
         let mut last = ValveError::Invalid("no admitted valve composition");
         for retry in 0..=controls.maximum_coupling_retries {
             poll(&mut cancelled)?;
             let time = self.time().value();
-            if !positive(dt) || !positive(time + dt - time) || !(time + dt).is_finite()
+            if !positive(dt)
+                || !positive(time + dt - time)
+                || !(time + dt).is_finite()
                 || !positive(0.5 * dt)
-            { return Err(ValveError::Invalid("valve increment cannot advance represented clock")); }
+            {
+                return Err(ValveError::Invalid(
+                    "valve increment cannot advance represented clock",
+                ));
+            }
             reset(&mut self.trial, &self.accepted, &mut cancelled)?;
             self.valves.begin_trial(&mut cancelled)?;
             let attempt = (|| {
-                let first = self.valves.advance_for_trial(&mut self.trial,
-                    Time::new(0.5 * dt), controls.into(), false, &mut cancelled)?;
-                let transport = self.trial.step(Time::new(dt), controls.transport, &mut cancelled)?;
-                if transport.elapsed.value() != dt { return Ok((transport, None)); }
-                let second = self.valves.advance_for_trial(&mut self.trial,
-                    Time::new(0.5 * dt), controls.into(), true, &mut cancelled)?;
+                let first = self.valves.advance_for_trial(
+                    &mut self.trial,
+                    Time::new(0.5 * dt),
+                    controls.into(),
+                    false,
+                    &mut cancelled,
+                )?;
+                let transport =
+                    self.trial
+                        .step(Time::new(dt), controls.transport, &mut cancelled)?;
+                if transport.elapsed.value() != dt {
+                    return Ok((transport, None));
+                }
+                let second = self.valves.advance_for_trial(
+                    &mut self.trial,
+                    Time::new(0.5 * dt),
+                    controls.into(),
+                    true,
+                    &mut cancelled,
+                )?;
                 Ok::<_, ValveError>((transport, Some(SplitNetworkValveReport { first, second })))
             })();
             match attempt {
@@ -119,19 +169,32 @@ impl ValvedNetwork1d {
                 Ok((transport, Some(valves))) => {
                     let after = checked_totals(&self.trial, &mut cancelled)?;
                     let n = self.gas().species_count();
-                    let mut residual = NetworkTotals { species_masses: [0.0; MAX_SPECIES],
-                        species_count: n, energy: after.energy - before.energy - transport.boundary_change.energy };
+                    let mut residual = NetworkTotals {
+                        species_masses: [0.0; MAX_SPECIES],
+                        species_count: n,
+                        energy: after.energy - before.energy - transport.boundary_change.energy,
+                    };
                     for k in 0..n {
-                        residual.species_masses[k] = after.species_masses[k] - before.species_masses[k]
+                        residual.species_masses[k] = after.species_masses[k]
+                            - before.species_masses[k]
                             - transport.boundary_change.species_masses[k];
                     }
                     let physical = residual.absolute_energy(self.gas())?;
                     if !residual.energy.is_finite()
                         || !residual.species_masses[..n].iter().all(|x| x.is_finite())
-                    { return Err(ValveError::Invalid("complete valve balance overflow")); }
-                    let report = ValvedNetworkReport { elapsed: Time::new(dt), coupling_retries: retry,
-                        transport, valves, before, after, conservation_residual: residual,
-                        absolute_energy_residual_j: physical };
+                    {
+                        return Err(ValveError::Invalid("complete valve balance overflow"));
+                    }
+                    let report = ValvedNetworkReport {
+                        elapsed: Time::new(dt),
+                        coupling_retries: retry,
+                        transport,
+                        valves,
+                        before,
+                        after,
+                        conservation_residual: residual,
+                        absolute_energy_residual_j: physical,
+                    };
                     poll(&mut cancelled)?;
                     self.valves.publish_trial_report();
                     core::mem::swap(&mut self.accepted, &mut self.trial);
@@ -139,9 +202,15 @@ impl ValvedNetwork1d {
                     return Ok(report);
                 }
                 Err(ValveError::Cancelled) => return Err(ValveError::Cancelled),
-                Err(error) => { last = error; dt *= 0.5; }
+                Err(error) => {
+                    last = error;
+                    dt *= 0.5;
+                }
             }
         }
-        Err(ValveError::RetryLimit { attempts: controls.maximum_coupling_retries + 1, last: Box::new(last) })
+        Err(ValveError::RetryLimit {
+            attempts: controls.maximum_coupling_retries + 1,
+            last: Box::new(last),
+        })
     }
 }

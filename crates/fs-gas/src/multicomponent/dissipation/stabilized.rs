@@ -338,7 +338,14 @@ pub(super) fn advance<L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<StabilizedDissipationReport, DissipationError> {
     advance_inner::<false, L>(
-        owner, flow, duration, controls, reservoirs, evaluations, None, cancelled,
+        owner,
+        flow,
+        duration,
+        controls,
+        reservoirs,
+        evaluations,
+        None,
+        cancelled,
     )
 }
 
@@ -372,7 +379,14 @@ pub(super) fn advance_entropy_consistent_budget<L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<StabilizedDissipationReport, DissipationError> {
     advance_inner::<true, L>(
-        owner, flow, duration, controls, reservoirs, evaluations, Some(account), cancelled,
+        owner,
+        flow,
+        duration,
+        controls,
+        reservoirs,
+        evaluations,
+        Some(account),
+        cancelled,
     )
 }
 
@@ -531,7 +545,13 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                 check_rate(step, a.rate, limit)?;
                 if let Some(account) = &mut entropy {
                     account.begin_stabilized_quadrature(
-                        scheme, &mut entropy_weights, &a, step, end_areas, n, cancelled,
+                        scheme,
+                        &mut entropy_weights,
+                        &a,
+                        step,
+                        end_areas,
+                        n,
+                        cancelled,
                     )?;
                 }
                 forward(
@@ -588,8 +608,11 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                     }
                     if let Some(account) = &mut entropy {
                         account.observe_stabilized_quadrature(
-                            &evaluated, step * entropy_weights[j - 1],
-                            end_areas, n, cancelled,
+                            &evaluated,
+                            step * entropy_weights[j - 1],
+                            end_areas,
+                            n,
+                            cancelled,
                         )?;
                     }
                     let [mu, nu, mu_tilde, gamma_tilde] = scheme.coefficients(j)?;
@@ -627,8 +650,13 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                     // exact endpoint. No extra constitutive or EOS query is
                     // needed, and refused endpoints cannot alter the anchor.
                     account.check_stabilized_candidate(
-                        gas, mesh.volumes(), &work.current, &work.stage,
-                        &work.primitive, &previous_ends, cancelled,
+                        gas,
+                        mesh.volumes(),
+                        &work.current,
+                        &work.stage,
+                        &work.primitive,
+                        &previous_ends,
+                        cancelled,
                     )?;
                 }
                 Ok::<_, DissipationError>(())

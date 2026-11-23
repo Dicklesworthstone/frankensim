@@ -191,7 +191,15 @@ impl RealGasEuler1d {
                             &mut cancelled,
                         )?;
                         if let Some(peak) = interior {
-                            source_cfl(peak, &self.mesh, moving, i, dt, controls.cfl, &mut source_rate)?;
+                            source_cfl(
+                                peak,
+                                &self.mesh,
+                                moving,
+                                i,
+                                dt,
+                                controls.cfl,
+                                &mut source_rate,
+                            )?;
                         }
                         source_cfl(
                             forced.primitive[i],
@@ -237,7 +245,15 @@ impl RealGasEuler1d {
                             &mut cancelled,
                         )?;
                         if let Some(peak) = interior {
-                            source_cfl(peak, &moving.mesh, moving, i, dt, controls.cfl, &mut source_rate)?;
+                            source_cfl(
+                                peak,
+                                &moving.mesh,
+                                moving,
+                                i,
+                                dt,
+                                controls.cfl,
+                                &mut source_rate,
+                            )?;
                         }
                         source_cfl(
                             self.work.candidate_primitive[i],

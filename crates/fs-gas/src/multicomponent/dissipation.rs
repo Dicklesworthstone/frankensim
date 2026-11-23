@@ -9,14 +9,16 @@
 //! require additional closures. An explicit diffusion-only constructor admits
 //! fixed varying areas while refusing shear and bulk viscosity at every state.
 
-pub(super) mod evolve;
 pub(in crate::multicomponent) mod entropy;
+pub(super) mod evolve;
 mod face;
 mod law;
 pub(in crate::multicomponent) mod reservoir;
 pub(in crate::multicomponent) mod stabilized;
 
-pub use entropy::{MolecularEntropyControl, MolecularEntropyReport, ReservoirMolecularEntropyReport};
+pub use entropy::{
+    MolecularEntropyControl, MolecularEntropyReport, ReservoirMolecularEntropyReport,
+};
 pub use face::{PlanarTransport, SpatialTransport, TransportFaceReport, WallThermalCondition};
 #[cfg(feature = "material")]
 pub(crate) use law::validate_binary;
@@ -178,12 +180,22 @@ impl From<FlowError> for DissipationError {
         match error {
             FlowError::Cancelled => Self::Cancelled,
             FlowError::EntropyDomain(reason) => Self::Invalid(reason),
-            FlowError::EntropyDecrease { change_j_k, tolerance_j_k } => {
-                Self::EntropyDecrease { change_j_k, tolerance_j_k }
-            }
-            FlowError::SpeciesInventoryDrift { species, residual_kg, tolerance_kg } => {
-                Self::SpeciesInventoryDrift { species, residual_kg, tolerance_kg }
-            }
+            FlowError::EntropyDecrease {
+                change_j_k,
+                tolerance_j_k,
+            } => Self::EntropyDecrease {
+                change_j_k,
+                tolerance_j_k,
+            },
+            FlowError::SpeciesInventoryDrift {
+                species,
+                residual_kg,
+                tolerance_kg,
+            } => Self::SpeciesInventoryDrift {
+                species,
+                residual_kg,
+                tolerance_kg,
+            },
             other => Self::Flow(other),
         }
     }

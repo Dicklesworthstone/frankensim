@@ -113,9 +113,7 @@ impl<'law> NetworkWallOperator<'law> {
                 }
             };
             if conductance != 0.0 || wall.ports.is_empty() {
-                return Err(WallExchangeError::Invalid(
-                    "shared wall films or ports",
-                ));
+                return Err(WallExchangeError::Invalid("shared wall films or ports"));
             }
             wall.storage.thermal = contact.thermal;
             let mut indices = allocated(wall.ports.len(), 0)?;

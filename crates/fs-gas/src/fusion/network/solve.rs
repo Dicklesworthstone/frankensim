@@ -600,25 +600,32 @@ impl<'a> Problem<'a> {
                         .zip(law.exterior_temperatures())
                         .any(|(&temperature, exterior)| temperature != exterior.value())
                 })
-                || FusionReactionV1::ALL.iter().enumerate().any(|(r, reaction)| {
-                    sources.events[r].is_some()
-                        && reaction.reactants().iter().all(|&species| {
-                            old.amounts[self.plasma.indices()[species_slot(species)]].value > 0.0
-                        })
-                }));
+                || FusionReactionV1::ALL
+                    .iter()
+                    .enumerate()
+                    .any(|(r, reaction)| {
+                        sources.events[r].is_some()
+                            && reaction.reactants().iter().all(|&species| {
+                                old.amounts[self.plasma.indices()[species_slot(species)]].value
+                                    > 0.0
+                            })
+                    }));
         if self.transport.energy_confinement.is_some() || sources.thermal.conductance_w_k > 0.0 {
             let indices = self.plasma.indices();
-            let reacting = FusionReactionV1::ALL.iter().enumerate().any(|(r, reaction)| {
-                sources.events[r].is_some()
-                    && reaction
-                        .reactants()
-                        .iter()
-                        .all(|&s| old.amounts[indices[species_slot(s)]].value > 0.0)
-            });
+            let reacting = FusionReactionV1::ALL
+                .iter()
+                .enumerate()
+                .any(|(r, reaction)| {
+                    sources.events[r].is_some()
+                        && reaction
+                            .reactants()
+                            .iter()
+                            .all(|&s| old.amounts[indices[species_slot(s)]].value > 0.0)
+                });
             // Existing kinetic alphas and births can heat both baths through
             // the collision owner surrounding this same source step.
-            let kinetic_heat = self.kinetic_alphas
-                && (old.kinetic_alpha_amount.value > 0.0 || reacting);
+            let kinetic_heat =
+                self.kinetic_alphas && (old.kinetic_alpha_amount.value > 0.0 || reacting);
             let electron_products = reacting
                 && sources.events.iter().enumerate().any(|(r, event)| {
                     event.is_some()

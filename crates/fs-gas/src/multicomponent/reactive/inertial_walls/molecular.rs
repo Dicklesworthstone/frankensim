@@ -216,7 +216,9 @@ impl ReactingEuler1d {
                 reactive: gas.flow,
                 before: gas.before,
                 after: gas.after,
-                heat: gas.heat.expect("forced thermal two-wall trial supplies heat"),
+                heat: gas
+                    .heat
+                    .expect("forced thermal two-wall trial supplies heat"),
                 gas_energy_change_j: gas.gas_energy_change_j,
             })
         })
@@ -350,7 +352,8 @@ impl ReactingEuler1d {
                     };
                     let exchange = MechanicalExchange {
                         duration_s: duration,
-                        momentum_change: gas.after.momentum - gas.before.momentum
+                        momentum_change: gas.after.momentum
+                            - gas.before.momentum
                             - gas.flow.transport.source_change.impulse,
                         energy_change: gas.accounted_energy_change_j,
                         boundary_impulse: gas.boundary_impulse_n_s,

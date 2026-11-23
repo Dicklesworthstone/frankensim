@@ -6,8 +6,8 @@ use crate::multicomponent::dissipation::{
 };
 use crate::multicomponent::reactive::ReactiveSharedPistonGasReport;
 
-mod suspension;
 mod forcing;
+mod suspension;
 
 fn molecular_step(
     left: &mut ReactingEuler1d,

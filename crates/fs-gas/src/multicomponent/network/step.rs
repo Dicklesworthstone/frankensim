@@ -4,8 +4,8 @@ use super::super::{
     Totals, cell, poll, positive, sum,
 };
 use super::{
-    Accumulator, BranchEnd, MixtureNetwork1d, NetworkStepReport, NetworkTotals, PlenumBoundaryWork,
-    PortExchange, NetworkBodyForces,
+    Accumulator, BranchEnd, MixtureNetwork1d, NetworkBodyForces, NetworkStepReport, NetworkTotals,
+    PlenumBoundaryWork, PortExchange,
 };
 use crate::multicomponent::dissipation::entropy::EntropyTracker;
 use fs_qty::Time;
@@ -227,7 +227,13 @@ impl MixtureNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<NetworkStepReport, Error> {
         self.step_forcing_impl(
-            maximum_duration, controls, volume_rates, reservoirs, None, entropy, cancelled,
+            maximum_duration,
+            controls,
+            volume_rates,
+            reservoirs,
+            None,
+            entropy,
+            cancelled,
         )
     }
 
@@ -415,7 +421,9 @@ impl MixtureNetwork1d {
         if let Some(account) = entropy.as_deref_mut() {
             account.begin_network_attempt();
         }
-        self.work.branch_sources.fill(super::forcing::BranchSource::default());
+        self.work
+            .branch_sources
+            .fill(super::forcing::BranchSource::default());
         // Admit actual, represented geometry before evaluating either stage.
         for (i, plenum) in self.plenums.iter().enumerate() {
             poll(cancelled)?;
@@ -441,24 +449,55 @@ impl MixtureNetwork1d {
             None => 0.0,
         };
         let forced = forces.is_some();
-        let a = self.evaluate(false, forced, reconstruction, volume_rates, reservoirs, cancelled)?;
+        let a = self.evaluate(
+            false,
+            forced,
+            reconstruction,
+            volume_rates,
+            reservoirs,
+            cancelled,
+        )?;
         admit_cfl(a, dt, cfl)?;
         self.forward_stage(false, forced, dt, volume_rates, None, cancelled)?;
-        let b = self.evaluate(true, forced, reconstruction, volume_rates, reservoirs, cancelled)?;
+        let b = self.evaluate(
+            true,
+            forced,
+            reconstruction,
+            volume_rates,
+            reservoirs,
+            cancelled,
+        )?;
         admit_cfl(b, dt, cfl)?;
-        self.forward_stage(true, forced, dt, volume_rates, entropy.as_deref_mut(), cancelled)?;
+        self.forward_stage(
+            true,
+            forced,
+            dt,
+            volume_rates,
+            entropy.as_deref_mut(),
+            cancelled,
+        )?;
         if let Some(forces) = forces {
             source_rate = source_rate.max(self.force_half(forces, dt, cfl, true, cancelled)?);
         }
         if let Some(account) = entropy {
-            let stages = self.branches.iter().enumerate().filter_map(|(index, branch)| {
-                let mask = self.entropy_exterior_ends(index);
-                mask.into_iter().any(|end| end).then(|| (
-                    &self.work.stages_a[index], &self.work.stages_b[index],
-                    [branch.mesh.face_areas()[0], branch.mesh.face_areas()[branch.cell_count()]],
-                    mask,
-                ))
-            });
+            let stages = self
+                .branches
+                .iter()
+                .enumerate()
+                .filter_map(|(index, branch)| {
+                    let mask = self.entropy_exterior_ends(index);
+                    mask.into_iter().any(|end| end).then(|| {
+                        (
+                            &self.work.stages_a[index],
+                            &self.work.stages_b[index],
+                            [
+                                branch.mesh.face_areas()[0],
+                                branch.mesh.face_areas()[branch.cell_count()],
+                            ],
+                            mask,
+                        )
+                    })
+                });
             account.admit_network_transport_step(self.gas(), dt, stages, cancelled)?;
         }
         Ok(a.max(b).max(source_rate))
@@ -514,7 +553,9 @@ impl MixtureNetwork1d {
             let q = if second {
                 &branch.work.stage[index * m..(index + 1) * m]
             } else if forced {
-                &branch.body_force_stage.as_ref()
+                &branch
+                    .body_force_stage
+                    .as_ref()
                     .expect("admitted network force buffer")[index * m..(index + 1) * m]
             } else {
                 &branch.states[index * m..(index + 1) * m]
@@ -583,7 +624,10 @@ impl MixtureNetwork1d {
             let current = if second {
                 branch.work.stage.as_slice()
             } else if forced {
-                branch.body_force_stage.as_deref().expect("admitted network force buffer")
+                branch
+                    .body_force_stage
+                    .as_deref()
+                    .expect("admitted network force buffer")
             } else {
                 branch.states.as_slice()
             };
@@ -664,7 +708,10 @@ impl MixtureNetwork1d {
             // The SSP convex average must use the first accelerated field.
             // Accepted storage stays untouched until the common publication.
             let initial = if forced {
-                branch.body_force_stage.as_deref().expect("admitted network force buffer")
+                branch
+                    .body_force_stage
+                    .as_deref()
+                    .expect("admitted network force buffer")
             } else {
                 branch.states.as_slice()
             };
@@ -864,8 +911,13 @@ impl MixtureNetwork1d {
                     - branch_before.get(k)
                     - end[k]
                     - if k == n { impulse } else { 0.0 }
-                    - if k == n { source_change.impulse }
-                        else if k == n + 1 { source_change.work } else { 0.0 };
+                    - if k == n {
+                        source_change.impulse
+                    } else if k == n + 1 {
+                        source_change.work
+                    } else {
+                        0.0
+                    };
             }
             if !end[..m]
                 .iter()
@@ -882,8 +934,10 @@ impl MixtureNetwork1d {
             }
             self.work.branch_report_candidate[index] = StepReport {
                 elapsed: Time::new(dt),
-                maximum_cfl: dt * a.signal_rate.max(b.signal_rate)
-                    .max(self.work.branch_sources[index].maximum_rate),
+                maximum_cfl: dt
+                    * a.signal_rate
+                        .max(b.signal_rate)
+                        .max(self.work.branch_sources[index].maximum_rate),
                 halvings,
                 hll_fallback_faces: a.fallbacks + b.fallbacks,
                 limited_cells: a.limited + b.limited,
@@ -948,10 +1002,16 @@ impl MixtureNetwork1d {
             .plenum_work_candidate
             .iter()
             .map(|x| x.work_on_gas_j));
-        let body_force_work_j = sum(self.work.branch_sources.iter().map(|source| source.change().work));
-        let body_force_energy_residual_j = sum(
-            self.work.branch_sources.iter().map(|source| source.change().energy_residual),
-        );
+        let body_force_work_j = sum(self
+            .work
+            .branch_sources
+            .iter()
+            .map(|source| source.change().work));
+        let body_force_energy_residual_j = sum(self
+            .work
+            .branch_sources
+            .iter()
+            .map(|source| source.change().energy_residual));
         let mut species_masses = [0.0; MAX_SPECIES];
         for (k, value) in species_masses[..n].iter_mut().enumerate() {
             *value = after.species_masses[k]
@@ -961,11 +1021,15 @@ impl MixtureNetwork1d {
         let conservation_residual = NetworkTotals {
             species_masses,
             species_count: n,
-            energy: after.energy - before.energy - boundary_change.energy
-                - boundary_work_on_gas_j - body_force_work_j,
+            energy: after.energy
+                - before.energy
+                - boundary_change.energy
+                - boundary_work_on_gas_j
+                - body_force_work_j,
         };
         if !conservation_residual.energy.is_finite()
-            || !body_force_work_j.is_finite() || !body_force_energy_residual_j.is_finite()
+            || !body_force_work_j.is_finite()
+            || !body_force_energy_residual_j.is_finite()
             || !conservation_residual.species_masses[..n]
                 .iter()
                 .all(|x| x.is_finite())
