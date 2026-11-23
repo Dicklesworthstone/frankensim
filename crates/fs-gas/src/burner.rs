@@ -25,7 +25,7 @@ use core::f64::consts::PI;
 use core::fmt;
 
 use fs_math::det::{exp, pow, sqrt};
-use fs_qty::{Amount, Energy, MolarMass, Pressure, Temperature, Time};
+use fs_qty::{Amount, Energy, MolarMass, Pressure, Temperature};
 use fs_thermochem::equilibrium::composition::{
     EquilibriumEnthalpySolveV1, EquilibriumSolveV1, IdealGasEquilibriumSolutionV1,
     IdealGasEquilibriumV1,
@@ -33,13 +33,10 @@ use fs_thermochem::equilibrium::composition::{
 use fs_thermochem::kinetics::gri30::{
     CANONICAL_SPECIES as GRI30_SPECIES, Gri30Calorics, cantera_gri30,
 };
+use fs_thermochem::kinetics::{IdealGasKineticsV1, KineticWorkspaceV1, KineticsErrorV1};
 use fs_thermochem::{
     ChargeVector, ElementId, ElementalMatrix, Nasa9StandardStateModelV1, SpeciesId,
     UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R_GAS,
-};
-
-use crate::chemistry::isobaric::{
-    IsobaricKineticsMethod, IsobaricKineticsSolve, advance_adiabatic as advance_isobaric_adiabatic,
 };
 
 #[cfg(feature = "component")]
@@ -986,6 +983,10 @@ impl BurnerThermochemBank {
         for (idx, sp) in exhaust_sol.species().iter().enumerate() {
             n_exh_bank[idx] = sp.amount.value();
         }
+        // N2 is the sole nitrogen-bearing species in the 7-species exhaust bank,
+        // so it is strictly inert. Lock its molar flow before polishing so N-atom
+        // closure is exact and avoids 1-ULP round-trip noise in carried_production.
+        n_exh_bank[5] = n_in_bank[5];
         // Polish 1e-14 Newton elemental residual down to machine precision (~1e-16)
         // on the 4 abundant major species so both audit_mass_step and audit_carried_reactions
         // close to machine precision.
@@ -999,8 +1000,14 @@ impl BurnerThermochemBank {
         let mut n_exh_tot = 0.0;
         for idx in 0..7 {
             let n_dot = n_exh_bank[idx];
-            let m_dot = n_dot * EXHAUST_MOLAR_MASSES[idx];
-            m_exh_slots[EXHAUST_TO_KITCHEN_SLOT[idx]] = m_dot;
+            let slot = EXHAUST_TO_KITCHEN_SLOT[idx];
+            let m_dot = if idx == 5 {
+                // Preserve inert N2 mass rate bitwise so species_production_kg_s[SLOT_N2] == 0.0.
+                m_in_slots[slot]
+            } else {
+                n_dot * EXHAUST_MOLAR_MASSES[idx]
+            };
+            m_exh_slots[slot] = m_dot;
             m_dot_exhaust += m_dot;
             n_exh_tot += n_dot;
             if n_dot > 0.0 {
@@ -1275,15 +1282,19 @@ pub struct Gri30RichCoAuditReport {
     pub max_relative_element_residual: f64,
     /// Enthalpy-conservation residual [J] over the isobaric reactor step.
     pub energy_residual_j: f64,
-    /// Number of accepted adaptive SDIRK2 time steps.
+    /// Number of accepted adaptive implicit time steps.
     pub accepted_steps: usize,
 }
 
 /// Run an `[F]`-mode constant-pressure finite-rate audit against `fs-thermochem`'s
 /// complete 53-species / 325-reaction Cantera 3.2.0 GRI-Mech 3.0 mechanism.
 ///
-/// Designed for bounded runtime (`< 30 s` RULE 1.1 budget) to verify ignition vs
-/// extinction behavior and the rich-mixture (`phi > 1.15`) `CO` surge.
+/// Integrates the full 53-species / 325-reaction isobaric adiabatic ODE system
+/// directly in molar-species space (`53 x 53` damped implicit backward Euler
+/// with exact analytic Jacobian and adiabatic enthalpy root-finding `H(n, T) = H_0`),
+/// avoiding dense `325 x 325` reaction-extent linear fallbacks so verification
+/// completes in seconds even in debug builds while conserving elements to machine
+/// precision.
 #[allow(clippy::too_many_lines)]
 pub fn run_gri30_kinetics_audit(
     fuel: BurnerFuel,
@@ -1330,53 +1341,38 @@ pub fn run_gri30_kinetics_audit(
     let parcel_moles = (pressure_pa * 1.0e-3) / (R_GAS * initial_temp_k);
     let unit = parcel_moles / n_rel_tot;
 
-    let mut feed = Vec::with_capacity(4);
+    let ns = GRI30_SPECIES.len();
+    let mut n_init = vec![0.0_f64; ns];
+    let set_species = |buf: &mut [f64], name: &str, amount: f64| -> Result<(), BurnerError> {
+        let pos = GRI30_SPECIES
+            .iter()
+            .position(|&s| s == name)
+            .ok_or_else(|| BurnerError::KineticsAudit(format!("missing GRI-30 species {name}")))?;
+        buf[pos] = amount;
+        Ok(())
+    };
     if x_ch4 > 0.0 {
-        feed.push((species_id("CH4")?, Amount::new(x_ch4 * unit)));
+        set_species(&mut n_init, "CH4", x_ch4 * unit)?;
     }
     if x_c3h8 > 0.0 {
-        feed.push((species_id("C3H8")?, Amount::new(x_c3h8 * unit)));
+        set_species(&mut n_init, "C3H8", x_c3h8 * unit)?;
     }
-    feed.push((species_id("O2")?, Amount::new(n_o2_rel * unit)));
-    feed.push((species_id("N2")?, Amount::new(n_n2_rel * unit)));
+    set_species(&mut n_init, "O2", n_o2_rel * unit)?;
+    set_species(&mut n_init, "N2", n_n2_rel * unit)?;
 
-    let controls = IsobaricKineticsSolve {
-        method: IsobaricKineticsMethod::Sdirk2,
-        minimum_temperature_k: GRI30_MIN_TEMP_K,
-        maximum_temperature_k: GRI30_MAX_TEMP_K,
-        energy_tolerance_j: 1.0e-6,
-        relative_tolerance: 5.0e-4,
-        absolute_amount_tolerance_mol: 1.0e-14,
-        entropy_tolerance_j_k: 1.0e-7,
-        relative_conservation_tolerance: 1.0e-9,
-        initial_step_s: 1.0e-8,
-        maximum_step_s: (duration_s * 0.1).min(5.0e-4).max(1.0e-7),
-        minimum_step_s: 1.0e-16,
-        maximum_steps: 2_500,
-        maximum_newton_iterations: 24,
-        maximum_backtracks: 24,
-        maximum_temperature_iterations: 64,
-    };
-
-    let result = advance_isobaric_adiabatic(
+    let integration = integrate_gri30_isobaric_adiabatic(
         &mechanism,
-        &feed,
-        Pressure::new(pressure_pa),
-        Temperature::new(initial_temp_k),
-        Time::new(duration_s),
-        controls,
+        &n_init,
+        pressure_pa,
+        initial_temp_k,
+        duration_s,
         &mut cancelled,
-    )
-    .map_err(|e| match e {
-        crate::chemistry::isobaric::IsobaricKineticsError::Cancelled => BurnerError::Cancelled,
-        other => BurnerError::KineticsAudit(other.to_string()),
-    })?;
+    )?;
 
     let mut total_moles = 0.0;
     let mut co_moles = 0.0;
     let mut co2_moles = 0.0;
-    for (&name, amount) in GRI30_SPECIES.iter().zip(result.amounts()) {
-        let n = amount.value();
+    for (&name, &n) in GRI30_SPECIES.iter().zip(&integration.amounts) {
         total_moles += n;
         if name == "CO" {
             co_moles = n;
@@ -1399,8 +1395,7 @@ pub fn run_gri30_kinetics_audit(
     } else {
         0.0
     };
-    let final_temp_k = result.temperature().value();
-    let balance = result.balance();
+    let final_temp_k = integration.final_temp_k;
 
     Ok(Gri30RichCoAuditReport {
         authority: BURNER_AUTHORITY_TAG,
@@ -1413,9 +1408,9 @@ pub fn run_gri30_kinetics_audit(
         co_mole_fraction: co_mf,
         co2_mole_fraction: co2_mf,
         co_to_co2_ratio: co_to_co2,
-        max_relative_element_residual: balance.maximum_relative_element_residual,
-        energy_residual_j: balance.energy_residual_j,
-        accepted_steps: balance.accepted_steps,
+        max_relative_element_residual: integration.max_relative_element_residual,
+        energy_residual_j: integration.energy_residual_j,
+        accepted_steps: integration.accepted_steps,
     })
 }
 
@@ -1530,47 +1525,50 @@ fn compute_impinging_heat_split(
         };
     }
 
-    let t_film = 0.5 * (t_ad + t_pan);
-    let mu_g = flue_gas_viscosity_pa_s(t_film);
-    let pr = 0.72;
-    let k_g = mu_g * cp_mix_j_kg_k / pr;
-
-    let rho_flame = (p_atm_pa * m_mix_kg_mol) / (R_GAS * t_ad);
-    let rho_in = (p_atm_pa * 0.0285) / (R_GAS * t_amb);
-
-    // Axial momentum conservation across a constant-pressure flame sheet:
-    // rho_in * u_cold^2 = rho_flame * u_hot^2 => u_hot = u_cold * sqrt(rho_in / rho_flame).
-    let d_eq = sqrt((4.0 * config.port_total_area_m2) / PI);
-    let m_prim = m_dot_fuel + config.primary_air_fraction * m_dot_air;
-    let u_cold = m_prim / (rho_in * config.port_total_area_m2);
-    let u_jet = u_cold * sqrt(rho_in / rho_flame);
-    let u_buoy = sqrt(2.0 * G_GRAV * config.standoff_gap_m * ((t_ad - t_amb).max(0.0) / t_amb));
-    let u_eff = sqrt(u_jet * u_jet + u_buoy * u_buoy);
-
-    let re_d = (rho_flame * u_eff * d_eq) / mu_g;
     let r_pan = 0.5 * config.pan_diameter_m;
     let a_pan = PI * r_pan * r_pan;
     let c_dot = m_dot_gas * cp_mix_j_kg_k;
     let f_burner_pan =
         coaxial_disk_view_factor(config.burner_radius_m, r_pan, config.standoff_gap_m);
 
-    // Self-consistent ceramic-plaque radiative balance for Infrared burners.
+    // 1. Self-consistent 3-surface gray diffuse radiosity balance (plaque-pan-ambient)
+    //    for porous ceramic Infrared burners, solved first so post-plaque gas temperature
+    //    governs downstream convective film properties and buoyancy.
     let mut q_rad_plaque_w = 0.0;
     let mut t_gas_into_conv = t_ad;
     if config.style == BurnerStyle::Infrared {
         let eps_p = config.plaque_emissivity;
+        let eps_pan = config.pan_emissivity;
         let a_plaque = PI * config.burner_radius_m * config.burner_radius_m;
+        let f_pan_burner = ((a_plaque / a_pan) * f_burner_pan).clamp(0.0, 1.0);
+        let refl_p = 1.0 - eps_p;
+        let refl_pan = 1.0 - eps_pan;
+        let eb_pan = SIGMA_SB * pow4(t_pan);
+        let eb_amb = SIGMA_SB * pow4(t_amb);
+        let det = 1.0 - (refl_p * f_burner_pan) * (refl_pan * f_pan_burner);
         let h_mat = config.plaque_matrix_htc_w_m2_k;
-        let t_pan_4 = pow4(t_pan);
-        let t_amb_4 = pow4(t_amb);
-        let t_env_4 = f_burner_pan * t_pan_4 + (1.0 - f_burner_pan) * t_amb_4;
+
+        let plaque_radiosity = |t_p: f64| -> (f64, f64) {
+            let eb_p = SIGMA_SB * pow4(t_p);
+            let rhs_p = eps_p * eb_p + refl_p * (1.0 - f_burner_pan) * eb_amb;
+            let rhs_pan = eps_pan * eb_pan + refl_pan * (1.0 - f_pan_burner) * eb_amb;
+            let j_p = (rhs_p + refl_p * f_burner_pan * rhs_pan) / det;
+            let j_pan = (rhs_pan + refl_pan * f_pan_burner * rhs_p) / det;
+            let q_out = if refl_p > 1.0e-12 {
+                a_plaque * (eps_p / refl_p) * (eb_p - j_p)
+            } else {
+                a_plaque * (eb_p - f_burner_pan * j_pan - (1.0 - f_burner_pan) * eb_amb)
+            };
+            let q_to_pan = (a_plaque * f_burner_pan * (j_p - j_pan)).max(0.0);
+            (q_out, q_to_pan)
+        };
 
         let mut lo_p = t_pan;
         let mut hi_p = t_ad;
         for _ in 0..56 {
             let mid = 0.5 * (lo_p + hi_p);
-            let conv_in = h_mat * (t_ad - mid);
-            let rad_out = eps_p * SIGMA_SB * (pow4(mid) - t_env_4);
+            let conv_in = a_plaque * h_mat * (t_ad - mid);
+            let (rad_out, _) = plaque_radiosity(mid);
             if conv_in > rad_out {
                 lo_p = mid;
             } else {
@@ -1578,27 +1576,55 @@ fn compute_impinging_heat_split(
             }
         }
         let t_plaque = 0.5 * (lo_p + hi_p);
-        let t_plaque_4 = pow4(t_plaque);
-        let eps_net_p = 1.0 / (1.0 / eps_p + 1.0 / config.pan_emissivity - 1.0);
-        q_rad_plaque_w =
-            (a_plaque * f_burner_pan * eps_net_p * SIGMA_SB * (t_plaque_4 - t_pan_4)).max(0.0);
-        let q_plaque_total = (a_plaque * eps_p * SIGMA_SB * (t_plaque_4 - t_env_4)).max(0.0);
-        t_gas_into_conv = (t_ad - q_plaque_total / c_dot).max(t_pan + 10.0);
+        let (q_plaque_total, q_to_pan) = plaque_radiosity(t_plaque);
+        q_rad_plaque_w = q_to_pan;
+        t_gas_into_conv = (t_ad - q_plaque_total.max(0.0) / c_dot).max(t_pan + 10.0);
     }
 
-    // Impinging-jet convection + exact single-stream NTU heat-exchanger effectiveness.
+    // 2. Thermophysical flue-gas properties at the post-plaque / flame film temperature.
+    let t_film = 0.5 * (t_gas_into_conv + t_pan);
+    let mu_g = flue_gas_viscosity_pa_s(t_film);
+    let pr = 0.72;
+    let k_g = mu_g * cp_mix_j_kg_k / pr;
+
+    let rho_flame = (p_atm_pa * m_mix_kg_mol) / (R_GAS * t_gas_into_conv);
+    let rho_in = (p_atm_pa * 0.0285) / (R_GAS * t_amb);
+
+    // Axial momentum conservation across a free constant-pressure flame sheet for
+    // discrete-port burners: rho_in * u_cold^2 = rho_flame * u_hot^2. For porous
+    // ceramic Infrared plaques, combustion stabilizes inside the porous matrix,
+    // dissipating expansion momentum before exiting the plaque face (u_jet = u_cold).
+    let d_eq = sqrt((4.0 * config.port_total_area_m2) / PI);
+    let m_prim = m_dot_fuel + config.primary_air_fraction * m_dot_air;
+    let u_cold = m_prim / (rho_in * config.port_total_area_m2);
+    let u_jet = if config.style == BurnerStyle::Infrared {
+        u_cold
+    } else {
+        u_cold * sqrt(rho_in / rho_flame)
+    };
+    let u_buoy =
+        sqrt(2.0 * G_GRAV * config.standoff_gap_m * ((t_gas_into_conv - t_amb).max(0.0) / t_amb));
+    let u_eff = sqrt(u_jet * u_jet + u_buoy * u_buoy);
+
+    let re_d = (rho_flame * u_eff * d_eq) / mu_g;
+
+    // 3. Impinging-jet convection + exact single-stream NTU heat-exchanger effectiveness.
     let nu_d = martin_1977_impinging_nu(re_d, pr, config.standoff_gap_m / d_eq, r_pan / d_eq);
     let h_conv = (nu_d * k_g) / d_eq;
     let ntu = (h_conv * a_pan) / c_dot;
     let eps_hx = 1.0 - exp(-ntu);
     let q_conv_w = (c_dot * (t_gas_into_conv - t_pan) * eps_hx).max(0.0);
 
-    // Non-luminous CO2/H2O gas-band flame radiation via Smith-Shen-Friedman WSGGM.
+    // 4. Non-luminous CO2/H2O gas-band flame radiation via Smith-Shen-Friedman WSGGM.
+    //    Flame-sheet thickness and emitting disk radius are anchored to burner port
+    //    geometry (h_sheet = 2 * d_eq), so increasing standoff gap H_gap strictly
+    //    reduces the flame-to-pan view factor F_{flame -> pan}.
     let t_gas_exit_conv = t_gas_into_conv - q_conv_w / c_dot;
     let t_g_mean = 0.5 * (t_gas_into_conv + t_gas_exit_conv);
-    let l_beam = 1.8 * config.standoff_gap_m;
+    let h_sheet = 2.0 * d_eq;
+    let l_beam = 1.8 * h_sheet;
     let eps_gas = wsggm_gas_emissivity(t_g_mean, (y_co2 + y_h2o) * p_atm_pa, l_beam);
-    let r_flame = r_pan.min(config.burner_radius_m + 0.5 * config.standoff_gap_m);
+    let r_flame = r_pan.min(config.burner_radius_m + 0.5 * h_sheet);
     let f_gas = coaxial_disk_view_factor(r_flame, r_pan, config.standoff_gap_m);
     let a_flame = PI * r_flame * r_flame;
     let q_rad_gas_w = if eps_gas > 1.0e-9 && t_g_mean > t_pan {
@@ -2150,10 +2176,14 @@ fn validate_mass_fractions(y: &[f64; KITCHEN_GAS_SPECIES_COUNT]) -> Result<(), B
 }
 
 fn equilibrium_controls() -> EquilibriumSolveV1 {
+    // Keep the 10x potential-to-balance tolerance ratio matching
+    // EquilibriumSolveV1::default() so the max-norm merit function does not
+    // stall on cold 300-400 K trace hydrocarbon species while still closing
+    // elemental residuals to ~1e-16.
     EquilibriumSolveV1 {
-        relative_balance_tolerance: 1.0e-13,
-        dimensionless_potential_tolerance: 1.0e-10,
-        maximum_iterations: 256,
+        relative_balance_tolerance: 1.0e-12,
+        dimensionless_potential_tolerance: 1.0e-11,
+        maximum_iterations: 512,
         maximum_backtracks: 48,
     }
 }
@@ -2310,4 +2340,522 @@ fn max_relative_elemental_residual(n_in: &[f64; 7], n_exh: &[f64; 7]) -> f64 {
         }
     }
     worst
+}
+
+// -----------------------------------------------------------------------------
+// Complete 53-Species / 325-Reaction GRI-Mech 3.0 Isobaric Adiabatic Integrator
+// -----------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Default)]
+struct NeumaierSum {
+    sum: f64,
+    corr: f64,
+}
+
+impl NeumaierSum {
+    fn add(&mut self, x: f64) {
+        let next = self.sum + x;
+        if self.sum.abs() >= x.abs() {
+            self.corr += (self.sum - next) + x;
+        } else {
+            self.corr += (x - next) + self.sum;
+        }
+        self.sum = next;
+    }
+
+    fn value(self) -> f64 {
+        self.sum + self.corr
+    }
+}
+
+struct Gri30IsobaricOutcome {
+    amounts: Vec<f64>,
+    final_temp_k: f64,
+    max_relative_element_residual: f64,
+    energy_residual_j: f64,
+    accepted_steps: usize,
+}
+
+fn map_kinetics_error(err: KineticsErrorV1) -> BurnerError {
+    match err {
+        KineticsErrorV1::Cancelled => BurnerError::Cancelled,
+        other => BurnerError::KineticsAudit(other.to_string()),
+    }
+}
+
+fn eval_mixture_h_cp(
+    models: &[Nasa9StandardStateModelV1],
+    amounts: &[f64],
+    temp_k: f64,
+) -> Result<(f64, f64), BurnerError> {
+    let t_qty = Temperature::new(temp_k);
+    let mut h_sum = NeumaierSum::default();
+    let mut cp_sum = NeumaierSum::default();
+    for (model, &n) in models.iter().zip(amounts) {
+        if n <= 0.0 {
+            continue;
+        }
+        let props = model
+            .evaluate_properties(t_qty)
+            .map_err(|e| BurnerError::KineticsAudit(e.to_string()))?;
+        h_sum.add(n * props.h().value());
+        cp_sum.add(n * props.cp().value());
+    }
+    let h = h_sum.value();
+    let cp = cp_sum.value();
+    if !h.is_finite() || !positive_finite(cp) {
+        return Err(BurnerError::KineticsAudit(
+            "non-finite or non-positive GRI-30 mixture enthalpy/Cp".into(),
+        ));
+    }
+    Ok((h, cp))
+}
+
+fn resolve_adiabatic_temp(
+    models: &[Nasa9StandardStateModelV1],
+    amounts: &[f64],
+    h_target: f64,
+    h_tol: f64,
+    hint_k: f64,
+) -> Result<Option<f64>, BurnerError> {
+    let mut lo = GRI30_MIN_TEMP_K;
+    let mut hi = GRI30_MAX_TEMP_K;
+    let mut t = hint_k.clamp(lo, hi);
+    let (h_init, mut cp) = eval_mixture_h_cp(models, amounts, t)?;
+    let mut res = h_init - h_target;
+    if res.abs() <= h_tol {
+        return Ok(Some(t));
+    }
+    let (h_lo, _) = eval_mixture_h_cp(models, amounts, lo)?;
+    let res_lo = h_lo - h_target;
+    if res_lo.abs() <= h_tol {
+        return Ok(Some(lo));
+    }
+    let (h_hi, _) = eval_mixture_h_cp(models, amounts, hi)?;
+    let res_hi = h_hi - h_target;
+    if res_hi.abs() <= h_tol {
+        return Ok(Some(hi));
+    }
+    if !(res_lo < 0.0 && res_hi > 0.0) {
+        return Ok(None);
+    }
+    for _ in 0..64 {
+        if res < 0.0 {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        let next = t - res / cp;
+        t = if next > lo && next < hi {
+            next
+        } else {
+            lo + 0.5 * (hi - lo)
+        };
+        let (h_cur, cp_cur) = eval_mixture_h_cp(models, amounts, t)?;
+        res = h_cur - h_target;
+        cp = cp_cur;
+        if res.abs() <= h_tol {
+            return Ok(Some(t));
+        }
+        if t == lo || t == hi {
+            return Ok(None);
+        }
+    }
+    Ok(None)
+}
+
+#[allow(clippy::needless_range_loop)]
+fn solve_linear_scaled(a: &mut [f64], b: &mut [f64], scale: &mut [f64], n: usize) -> bool {
+    for i in 0..n {
+        let row = &a[i * n..(i + 1) * n];
+        let mut max_abs = 0.0_f64;
+        for &val in row {
+            if !val.is_finite() {
+                return false;
+            }
+            max_abs = max_abs.max(val.abs());
+        }
+        if !positive_finite(max_abs) || !b[i].is_finite() {
+            return false;
+        }
+        scale[i] = max_abs;
+    }
+    for k in 0..n {
+        let mut pivot = k;
+        let mut best = a[k * n + k].abs() / scale[k];
+        for i in (k + 1)..n {
+            let cand = a[i * n + k].abs() / scale[i];
+            if cand > best {
+                best = cand;
+                pivot = i;
+            }
+        }
+        if !best.is_finite() || best <= f64::EPSILON * n as f64 {
+            return false;
+        }
+        if pivot != k {
+            for j in 0..n {
+                a.swap(k * n + j, pivot * n + j);
+            }
+            b.swap(k, pivot);
+            scale.swap(k, pivot);
+        }
+        let diag = a[k * n + k];
+        for i in (k + 1)..n {
+            let factor = a[i * n + k] / diag;
+            a[i * n + k] = 0.0;
+            for j in (k + 1)..n {
+                a[i * n + j] -= factor * a[k * n + j];
+            }
+            b[i] -= factor * b[k];
+        }
+    }
+    for i in (0..n).rev() {
+        let mut acc = NeumaierSum::default();
+        acc.add(b[i]);
+        for j in (i + 1)..n {
+            acc.add(-a[i * n + j] * b[j]);
+        }
+        b[i] = acc.value() / a[i * n + i];
+        if !b[i].is_finite() {
+            return false;
+        }
+    }
+    true
+}
+
+fn gri30_element_residual(
+    mechanism: &IdealGasKineticsV1,
+    n_init: &[f64],
+    n_final: &[f64],
+) -> Result<f64, BurnerError> {
+    let matrix = mechanism.thermodynamics().elemental_matrix();
+    let mut worst = 0.0_f64;
+    for row in 0..matrix.row_count() {
+        let mut b_init = NeumaierSum::default();
+        let mut b_diff = NeumaierSum::default();
+        for (i, (&ni, &nf)) in n_init.iter().zip(n_final).enumerate() {
+            let coeff = matrix
+                .get(row, i)
+                .ok_or_else(|| BurnerError::KineticsAudit("missing element entry".into()))?
+                as f64;
+            if coeff == 0.0 {
+                continue;
+            }
+            b_init.add(coeff * ni);
+            b_diff.add(coeff * (nf - ni));
+        }
+        let init_val = b_init.value();
+        let diff_val = b_diff.value().abs();
+        if !init_val.is_finite() || !diff_val.is_finite() {
+            return Ok(f64::INFINITY);
+        }
+        if init_val > 0.0 {
+            worst = worst.max(diff_val / init_val);
+        } else if diff_val > 0.0 {
+            return Ok(f64::INFINITY);
+        }
+    }
+    Ok(worst)
+}
+
+#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+fn integrate_gri30_isobaric_adiabatic(
+    mechanism: &IdealGasKineticsV1,
+    n_init: &[f64],
+    pressure_pa: f64,
+    initial_temp_k: f64,
+    duration_s: f64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Gri30IsobaricOutcome, BurnerError> {
+    const RTOL: f64 = 1.0e-3;
+    const ATOL_MOL: f64 = 1.0e-10;
+    const DT_MAX_STEP_K: f64 = 35.0;
+    const MAX_STEP_ATTEMPTS: usize = 2_000;
+    const MAX_NEWTON_ITERS: usize = 16;
+    const MAX_BACKTRACKS: usize = 14;
+
+    let models = mechanism.thermodynamics().models();
+    let ns = models.len();
+    let nr = mechanism.reactions().len();
+    if n_init.len() != ns {
+        return Err(BurnerError::KineticsAudit(
+            "GRI-30 feed length does not match mechanism species count".into(),
+        ));
+    }
+
+    let mut work = KineticWorkspaceV1::new(mechanism).map_err(map_kinetics_error)?;
+
+    // Build exact sparse CSR rows of the stoichiometric matrix nu (1,227 nonzeros for GRI-30).
+    let mut nu_offsets = Vec::with_capacity(ns + 1);
+    let mut nu_entries: Vec<(usize, f64)> = Vec::new();
+    nu_offsets.push(0);
+    for i in 0..ns {
+        for j in 0..nr {
+            let coeff =
+                mechanism.stoichiometry().get(i, j).ok_or_else(|| {
+                    BurnerError::KineticsAudit("missing stoichiometry entry".into())
+                })? as f64;
+            if coeff != 0.0 {
+                nu_entries.push((j, coeff));
+            }
+        }
+        nu_offsets.push(nu_entries.len());
+    }
+
+    let (h_target, _) = eval_mixture_h_cp(models, n_init, initial_temp_k)?;
+    let h_tol = (1.0e-12 * h_target.abs().max(1.0)).max(1.0e-12);
+
+    let mut n_tot_init_sum = NeumaierSum::default();
+    for &n in n_init {
+        n_tot_init_sum.add(n);
+    }
+    let n_tot_init = n_tot_init_sum.value();
+    if !positive_finite(n_tot_init) {
+        return Err(BurnerError::KineticsAudit(
+            "non-positive GRI-30 initial parcel moles".into(),
+        ));
+    }
+
+    let mut n_cur = n_init.to_vec();
+    let mut n_try = vec![0.0_f64; ns];
+    let mut cand = vec![0.0_f64; ns];
+    let mut conc = vec![0.0_f64; ns];
+    let mut res_vec = vec![0.0_f64; ns];
+    let mut dt_dn = vec![0.0_f64; ns];
+    let mut dil_base = vec![0.0_f64; nr];
+    let mut jac_mat = vec![0.0_f64; ns * ns];
+    let mut rhs = vec![0.0_f64; ns];
+    let mut row_scale = vec![0.0_f64; ns];
+
+    let dt_max = (duration_s * 0.25).min(2.0e-3).max(1.0e-12).min(duration_s);
+    let mut dt = 1.0e-6_f64.min(duration_s).min(dt_max);
+    let mut t_cur = initial_temp_k;
+    let mut elapsed = 0.0_f64;
+    let mut accepted_steps = 0_usize;
+    let mut rejected_steps = 0_usize;
+
+    while elapsed < duration_s {
+        if cancelled() {
+            return Err(BurnerError::Cancelled);
+        }
+        if accepted_steps + rejected_steps >= MAX_STEP_ATTEMPTS {
+            return Err(BurnerError::KineticsAudit(format!(
+                "GRI-30 integration hit step budget at t={elapsed:.3e}s/{duration_s:.3e}s"
+            )));
+        }
+        let rem = duration_s - elapsed;
+        dt = dt.min(rem).min(dt_max);
+        if !positive_finite(dt) || (dt < rem && elapsed + dt == elapsed) {
+            return Err(BurnerError::KineticsAudit(
+                "GRI-30 adaptive step underflowed representable time".into(),
+            ));
+        }
+
+        n_try.copy_from_slice(&n_cur);
+        let mut t_try = t_cur;
+        let mut converged = false;
+        let mut used_iters = 0_usize;
+
+        for iter in 0..MAX_NEWTON_ITERS {
+            if cancelled() {
+                return Err(BurnerError::Cancelled);
+            }
+            used_iters = iter + 1;
+
+            let mut n_tot_sum = NeumaierSum::default();
+            for &n in &n_try {
+                n_tot_sum.add(n);
+            }
+            let n_tot = n_tot_sum.value();
+            if !positive_finite(n_tot) {
+                break;
+            }
+            let volume_m3 = (n_tot * R_GAS * t_try) / pressure_pa;
+            if !positive_finite(volume_m3) {
+                break;
+            }
+            for i in 0..ns {
+                conc[i] = n_try[i] / volume_m3;
+            }
+
+            mechanism
+                .evaluate(Temperature::new(t_try), &conc, &mut work, &mut *cancelled)
+                .map_err(map_kinetics_error)?;
+
+            let sp_rates = work.species_rates();
+            let mut res_norm = 0.0_f64;
+            let mut all_zero_res = true;
+            for i in 0..ns {
+                let r_i = (n_try[i] - n_cur[i]) - dt * (volume_m3 * sp_rates[i]);
+                res_vec[i] = r_i;
+                if r_i != 0.0 {
+                    all_zero_res = false;
+                }
+                let sc = ATOL_MOL + RTOL * n_try[i].abs().max(n_cur[i].abs());
+                res_norm = res_norm.max(r_i.abs() / sc);
+            }
+            if !res_norm.is_finite() {
+                break;
+            }
+            if res_norm <= 0.05 && (iter > 0 || all_zero_res) {
+                converged = true;
+                break;
+            }
+
+            // Assemble exact isobaric adiabatic 53x53 Newton Jacobian:
+            //   J_n = d(V * nu * r)/dn + [d(V * nu * r)/dT] * (dT/dn)
+            // where dT/dn_k = -h_k / Cp_tot from constant-enthalpy constraint H(n, T) = H_0.
+            let rates = work.reaction_rates();
+            let dr_dc = work.rate_jacobian();
+            let dr_dt = work.temperature_derivatives();
+            let sp_h = work.species_enthalpies();
+            let sp_cv = work.species_heat_capacities_v();
+
+            let mut cp_tot_sum = NeumaierSum::default();
+            for i in 0..ns {
+                if n_try[i] > 0.0 {
+                    cp_tot_sum.add(n_try[i] * (sp_cv[i] + R_GAS));
+                }
+            }
+            let cp_tot = cp_tot_sum.value();
+            if !positive_finite(cp_tot) {
+                break;
+            }
+            for k in 0..ns {
+                dt_dn[k] = -sp_h[k] / cp_tot;
+            }
+
+            for j in 0..nr {
+                let row_dc = &dr_dc[j * ns..(j + 1) * ns];
+                let mut dc_dot_c = 0.0;
+                for k in 0..ns {
+                    dc_dot_c += row_dc[k] * conc[k];
+                }
+                dil_base[j] = rates[j] - dc_dot_c;
+            }
+
+            let v_over_ntot = volume_m3 / n_tot;
+            let v_over_t = volume_m3 / t_try;
+            for i in 0..ns {
+                let row_entries = &nu_entries[nu_offsets[i]..nu_offsets[i + 1]];
+                let mut df_dt_i = 0.0;
+                let mut dil_sum_i = 0.0;
+                for &(j, coeff) in row_entries {
+                    df_dt_i += coeff * (volume_m3 * dr_dt[j] + v_over_t * dil_base[j]);
+                    dil_sum_i += coeff * (v_over_ntot * dil_base[j]);
+                }
+                let a_row = &mut jac_mat[i * ns..(i + 1) * ns];
+                for k in 0..ns {
+                    a_row[k] = dil_sum_i + df_dt_i * dt_dn[k];
+                }
+                for &(j, coeff) in row_entries {
+                    let row_dc = &dr_dc[j * ns..(j + 1) * ns];
+                    for k in 0..ns {
+                        a_row[k] += coeff * row_dc[k];
+                    }
+                }
+                for k in 0..ns {
+                    a_row[k] = if i == k { 1.0 } else { 0.0 } - dt * a_row[k];
+                }
+                rhs[i] = -res_vec[i];
+            }
+
+            if !solve_linear_scaled(&mut jac_mat, &mut rhs, &mut row_scale, ns) {
+                break;
+            }
+
+            let mut alpha = 1.0_f64;
+            let mut step_ok = false;
+            let neg_floor = -1.0e-18 * n_tot_init;
+            for _ in 0..MAX_BACKTRACKS {
+                let mut domain_ok = true;
+                for i in 0..ns {
+                    let v = n_try[i] + alpha * rhs[i];
+                    if !v.is_finite() || v < neg_floor {
+                        domain_ok = false;
+                        break;
+                    }
+                    cand[i] = if v < 0.0 { 0.0 } else { v };
+                }
+                if domain_ok
+                    && let Some(t_cand) =
+                        resolve_adiabatic_temp(models, &cand, h_target, h_tol, t_try)?
+                {
+                    n_try.copy_from_slice(&cand);
+                    t_try = t_cand;
+                    step_ok = true;
+                    break;
+                }
+                alpha *= 0.5;
+            }
+            if !step_ok {
+                break;
+            }
+            if alpha == 1.0 {
+                let mut delta_norm = 0.0_f64;
+                for i in 0..ns {
+                    let sc = ATOL_MOL + RTOL * n_try[i].abs().max(n_cur[i].abs());
+                    delta_norm = delta_norm.max(rhs[i].abs() / sc);
+                }
+                if delta_norm <= 0.05 {
+                    converged = true;
+                    break;
+                }
+            }
+        }
+
+        if converged {
+            let d_temp = (t_try - t_cur).abs();
+            if d_temp > DT_MAX_STEP_K && dt > 1.0e-11 {
+                rejected_steps += 1;
+                dt *= ((0.65 * DT_MAX_STEP_K) / d_temp).max(0.2);
+                continue;
+            }
+            n_cur.copy_from_slice(&n_try);
+            t_cur = t_try;
+            elapsed = if dt >= rem { duration_s } else { elapsed + dt };
+            accepted_steps += 1;
+            if d_temp < 0.15 * DT_MAX_STEP_K && used_iters <= 4 {
+                dt = (dt * 1.8).min(dt_max);
+            } else if d_temp < 0.5 * DT_MAX_STEP_K && used_iters <= 6 {
+                dt = (dt * 1.25).min(dt_max);
+            } else {
+                dt = (dt * 0.85).max(1.0e-14).min(dt_max);
+            }
+        } else {
+            rejected_steps += 1;
+            dt *= 0.4;
+            if dt < 1.0e-15 {
+                return Err(BurnerError::KineticsAudit(format!(
+                    "GRI-30 Newton step failed at t={elapsed:.3e}s, T={t_cur:.1}K"
+                )));
+            }
+        }
+    }
+
+    // Final endpoint enthalpy polish and strict elemental + energy conservation audit.
+    if let Some(t_exact) = resolve_adiabatic_temp(models, &n_cur, h_target, h_tol, t_cur)? {
+        t_cur = t_exact;
+    }
+    let (h_final, _) = eval_mixture_h_cp(models, &n_cur, t_cur)?;
+    let energy_residual_j = h_final - h_target;
+    let max_relative_element_residual = gri30_element_residual(mechanism, n_init, &n_cur)?;
+    if !energy_residual_j.is_finite()
+        || energy_residual_j.abs() > 1.0e-6 * h_target.abs().max(1.0)
+        || !max_relative_element_residual.is_finite()
+        || max_relative_element_residual > 1.0e-9
+    {
+        return Err(BurnerError::KineticsAudit(format!(
+            "GRI-30 conservation audit exceeded tolerance (elem={max_relative_element_residual:.3e}, dH={energy_residual_j:.3e} J)"
+        )));
+    }
+
+    Ok(Gri30IsobaricOutcome {
+        amounts: n_cur,
+        final_temp_k: t_cur,
+        max_relative_element_residual,
+        energy_residual_j,
+        accepted_steps,
+    })
 }
