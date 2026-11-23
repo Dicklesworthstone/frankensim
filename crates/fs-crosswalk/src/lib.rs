@@ -6,9 +6,11 @@
 //! readable CROSSWALK that maps every evidence-package field onto the
 //! regulator's EXISTING vocabulary — ASME V&V 10 (computational solid
 //! mechanics), V&V 20 (computational fluid dynamics & heat transfer), V&V 40
-//! (credibility of in-silico medical-device models), and FAA/EASA
-//! certification-by-analysis (CbA) — so the artifact lands in the standards'
-//! own terms instead of demanding the regulator learn ours.
+//! (credibility of in-silico medical-device models), FAA/EASA
+//! certification-by-analysis (CbA), and the commercial foodservice
+//! pre-operational design screen (ASTM Committee F26, ASHRAE 154, UL 710,
+//! FDA Food Code 2022, USDA FSIS Appendix A) — so the artifact lands in the
+//! standards' own terms instead of demanding the reviewer learn ours.
 //!
 //! It OWNS risk R9 (standards-body latency): because every field is either
 //! mapped to a named clause or EXPLICITLY flagged as having no counterpart, the
@@ -19,10 +21,12 @@
 //!
 //! The mapping is versioned ([`CROSSWALK_VERSION`]) alongside the package
 //! format. NOTE: the mappings below are a first-party reading of the standards
-//! for engineering use; they are not an official ASME/FAA/EASA determination.
+//! for engineering use; they are not an official ASME/FAA/EASA/ASTM/ASHRAE/UL/
+//! FDA/USDA determination, and every foodservice row carries a non-waivable
+//! `PreOperationalDesignScreen` / `NoRegulatoryCertification` firewall.
 
 /// The crosswalk vocabulary version.
-pub const CROSSWALK_VERSION: u32 = 6;
+pub const CROSSWALK_VERSION: u32 = 7;
 
 /// Evidence-package schema whose concepts this crosswalk describes.
 ///
@@ -108,15 +112,20 @@ pub enum Standard {
     AsmeVvV40,
     /// FAA/EASA certification-by-analysis.
     FaaEasaCbA,
+    /// Commercial foodservice pre-operational design screen (ASTM F26, ASHRAE 154,
+    /// UL 710, FDA Food Code 2022, USDA FSIS Appendix A) — strictly
+    /// `PreOperationalDesignScreen`, never regulatory certification.
+    FoodservicePreOperationalDesignScreen,
 }
 
 impl Standard {
     /// Every standard, in order.
-    pub const ALL: [Standard; 4] = [
+    pub const ALL: [Standard; 5] = [
         Standard::AsmeVvV10,
         Standard::AsmeVvV20,
         Standard::AsmeVvV40,
         Standard::FaaEasaCbA,
+        Standard::FoodservicePreOperationalDesignScreen,
     ];
 
     /// A stable slug.
@@ -127,6 +136,9 @@ impl Standard {
             Standard::AsmeVvV20 => "asme-vv-20",
             Standard::AsmeVvV40 => "asme-vv-40",
             Standard::FaaEasaCbA => "faa-easa-cba",
+            Standard::FoodservicePreOperationalDesignScreen => {
+                "foodservice-pre-operational-design-screen"
+            }
         }
     }
 
@@ -144,6 +156,9 @@ impl Standard {
                 "ASME V&V 40 (Credibility of Computational Modeling for Medical Devices)"
             }
             Standard::FaaEasaCbA => "FAA/EASA Certification by Analysis",
+            Standard::FoodservicePreOperationalDesignScreen => {
+                "Commercial Foodservice Pre-Operational Design Screen (ASTM Committee F26 / ASHRAE 154 / UL 710 / FDA Food Code 2022 / USDA FSIS Appendix A -- PreOperationalDesignScreen / NoRegulatoryCertification)"
+            }
         }
     }
 }
@@ -209,10 +224,12 @@ use PackageConcept::{
     AnchoringDataset, Certificate, ClaimOrigin, EstimatedColor, FalsifierLog, MerkleRoot,
     Provenance, RegimeTag, Signature, ValidatedColor, VerifiedColor, WaiverAuthorization,
 };
-use Standard::{AsmeVvV10, AsmeVvV20, AsmeVvV40, FaaEasaCbA};
+use Standard::{
+    AsmeVvV10, AsmeVvV20, AsmeVvV40, FaaEasaCbA, FoodservicePreOperationalDesignScreen,
+};
 
-/// The canonical crosswalk: every `(concept, standard)` pair (12 × 4).
-const CROSSWALK: [CrosswalkEntry; 48] = [
+/// The canonical crosswalk: every `(concept, standard)` pair (12 × 5).
+const CROSSWALK: [CrosswalkEntry; 60] = [
     // Verified color — certified numerical error bounds = SOLUTION VERIFICATION.
     m(
         VerifiedColor,
@@ -237,6 +254,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         FaaEasaCbA,
         "Numerical accuracy substantiation of the analysis method",
         "the certified bound is the accuracy substantiation",
+    ),
+    m(
+        VerifiedColor,
+        FoodservicePreOperationalDesignScreen,
+        "ASTM Committee F26 conservation-ledger and numerical balance screen (F1275, F1361, F1496, F1521, F1704, F2144, F2861)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: certified a-posteriori numerical and conservation-ledger bounds quantify solver error on energy, mass, and airflow balances before physical ASTM F26 bench testing; does not substitute for accredited ASTM F26 laboratory certification",
     ),
     // Validated color — matched to data within a regime = VALIDATION.
     m(
@@ -263,6 +286,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Validation of the computational method against test evidence",
         "the CbA validation step",
     ),
+    m(
+        ValidatedColor,
+        FoodservicePreOperationalDesignScreen,
+        "ASTM F26 appliance efficiency and ASHRAE 154 / UL 710 capture-containment holdout screen",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: holdout calibration against published ASTM F1275/F1361/F1496/F1521/F1704/F2144/F2861, ASHRAE 154, and UL 710 referent data bounds engineering design error within the declared kitchen regime; not an official laboratory listing or code approval",
+    ),
     // Estimated color — a conjecture with dispersion = UNCERTAINTY.
     m(
         EstimatedColor,
@@ -287,6 +316,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         FaaEasaCbA,
         "Analysis uncertainty / declared conservatism",
         "estimated results carry explicit conservatism assumptions",
+    ),
+    m(
+        EstimatedColor,
+        FoodservicePreOperationalDesignScreen,
+        "Pre-operational thermal/ventilation uncertainty and conformal dispersion screen (FDA Food Code 2022 sec. 3-501.14 / USDA FSIS Appendix A)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: estimated uncertainty and conformal bounds expose unreduced model-form and material-card dispersion for cooling and lethality design screening; never usable as an operational HACCP, FDA Food Code 2022, or USDA FSIS Appendix A compliance determination",
     ),
     // Certificate — the raw bound payload and its portable witness, when present.
     m(
@@ -313,6 +348,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Documented accuracy metric",
         "the certificate and portable witness carry the reported accuracy evidence; the mapping alone does not establish semantic re-verification",
     ),
+    m(
+        Certificate,
+        FoodservicePreOperationalDesignScreen,
+        "Auditable numerical bound, conservation-ledger, and portable witness record (ASTM F26 / ASHRAE 154)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: the raw error certificate and portable witness record numerical and conservation-ledger bounds for pre-operational kitchen design review; the mapping alone does not establish semantic re-verification or third-party UL 710 / ASTM F26 certification",
+    ),
     // Falsifier log — adversarial negative results.
     nc(
         FalsifierLog,
@@ -335,6 +376,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         FaaEasaCbA,
         "Documented limitations & applicability boundaries",
         "falsifier results bound the method's applicability",
+    ),
+    m(
+        FalsifierLog,
+        FoodservicePreOperationalDesignScreen,
+        "Adversarial failure-envelope and no-claim disclosure log (UL 710 / FDA Food Code 2022 sec. 3-501.14 / USDA FSIS Appendix A)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: falsifier records document where cooking, cooling, lethality, or hood-capture models break down (no-claim disclosures and boundary failures) so engineers reject unsuitable kitchen layouts before physical commissioning",
     ),
     // Regime tag — the validity domain.
     m(
@@ -361,6 +408,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Validation envelope / applicability range",
         "regime = the certified analysis envelope",
     ),
+    m(
+        RegimeTag,
+        FoodservicePreOperationalDesignScreen,
+        "Operating envelope, kitchen geometry, and load-regime applicability (ASHRAE 154 / UL 710 / ASTM F1704)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: regime tags bound the validated appliance geometry, exhaust-hood airflow, fuel/electrical load, and food-matrix domain over which pre-operational screening predictions apply",
+    ),
     // Anchoring dataset — the reference/experimental data.
     m(
         AnchoringDataset,
@@ -385,6 +438,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         FaaEasaCbA,
         "Substantiating test evidence",
         "the dataset is the substantiating test data",
+    ),
+    m(
+        AnchoringDataset,
+        FoodservicePreOperationalDesignScreen,
+        "Reference bench-test and holdout calibration corpus (ASTM F1275, F1361, F1496, F1521, F1704, F2144, F2861 / USDA FSIS Appendix A)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: anchoring datasets supply physical bench measurements, thermophysical material cards, and lethality/cooling reference curves for holdout calibration without conferring accredited test-house listing",
     ),
     // Provenance — code version + lockfile.
     m(
@@ -411,6 +470,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Tool qualification & configuration control records",
         "provenance supports tool qualification",
     ),
+    m(
+        Provenance,
+        FoodservicePreOperationalDesignScreen,
+        "Simulation configuration, kitchen geometry, material-card, and solver traceability (ASTM F26 / ASHRAE 154)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: code version, dependency lockfile, and optional structural source-manifest identity bind kitchen geometry, material cards, and conservation-ledger provenance for B2B engineering diligence and insurance review",
+    ),
     // Merkle root — content-addressed integrity (a modern software concept).
     nc(
         MerkleRoot,
@@ -431,6 +496,11 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         MerkleRoot,
         FaaEasaCbA,
         "hash-based data integrity is not a named CbA concept (data integrity is handled procedurally)",
+    ),
+    nc(
+        MerkleRoot,
+        FoodservicePreOperationalDesignScreen,
+        "PreOperationalDesignScreen / NoRegulatoryCertification: content-addressed cryptographic hash integrity is not a named ASTM F26, ASHRAE 154, UL 710, FDA Food Code 2022, or USDA FSIS Appendix A concept; records integrity is procedural",
     ),
     // Signature — attestation.
     m(
@@ -457,6 +527,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Authorized sign-off / statement of compliance",
         "release-purpose signature authentication binds the exact means-of-compliance package and policy context; checker admission and signer identity remain separate decisions",
     ),
+    m(
+        Signature,
+        FoodservicePreOperationalDesignScreen,
+        "Engineering pre-operational design-screen sign-off (ASHRAE 154 / UL 710 / ASTM F26)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: a policy-authenticated release-purpose signature binds review intent to the exact package root and policy context; checker admission, signer authority, code-official approval, and HACCP sign-off are not established by this row",
+    ),
     // Claim origin — typed, re-verified traceability to an evidence source.
     nc(
         ClaimOrigin,
@@ -480,6 +556,12 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         "Analysis-data traceability and configuration control",
         "the re-verified origin ties each analysis assertion to its controlled evidence source",
     ),
+    m(
+        ClaimOrigin,
+        FoodservicePreOperationalDesignScreen,
+        "Typed traceability to material cards, holdout calibration datasets, and conservation derivations (ASTM F26 / FDA Food Code 2022 sec. 3-501.14)",
+        "PreOperationalDesignScreen / NoRegulatoryCertification: re-verified claim origins distinguish certified conservation bounds and anchored holdout calibration from unanchored estimates and no-claim disclosures during pre-operational engineering review",
+    ),
     // Waiver authorization — explicit exception authority, not scientific proof.
     nc(
         WaiverAuthorization,
@@ -501,6 +583,11 @@ const CROSSWALK: [CrosswalkEntry; 48] = [
         FaaEasaCbA,
         "Approved deviations, limitations, and conditions of use",
         "an authenticated, unexpired waiver records the configured policy's bounded exception; it does not identify a responsible person or prove the waived claim",
+    ),
+    nc(
+        WaiverAuthorization,
+        FoodservicePreOperationalDesignScreen,
+        "PreOperationalDesignScreen / NoRegulatoryCertification: an authenticated package waiver records a bounded internal engineering exception only and has no counterpart as a regulatory variance under FDA Food Code 2022 sec. 3-501.14, USDA FSIS Appendix A, ASHRAE 154, or UL 710",
     ),
 ];
 

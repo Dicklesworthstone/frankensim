@@ -8,7 +8,7 @@ evidence-package fields onto the regulator's existing standards language.
 Layer UTIL (pure data + audit; no dependencies). It owns risk R9
 (standards-body latency): every field is mapped or explicitly flagged, so the
 package doubles as internal-QA / B2B diligence collateral regardless of
-standards-body pace. `CROSSWALK_VERSION = 6` identifies this vocabulary and
+standards-body pace. `CROSSWALK_VERSION = 7` identifies this vocabulary and
 `SUPPORTED_PACKAGE_FORMAT = 9` makes package compatibility explicit without a
 dependency cycle.
 
@@ -19,11 +19,15 @@ dependency cycle.
   log, regime tag, anchoring dataset, provenance (including the optional exact
   source-manifest citation), Merkle
   root, signature, re-verified claim origin, and authenticated waiver
-  authorization); `Standard` (4) — ASME V&V 10 / 20 / 40 and FAA/EASA CbA.
+  authorization); `Standard` (5) — ASME V&V 10 / 20 / 40, FAA/EASA CbA, and
+  `FoodservicePreOperationalDesignScreen` (commercial foodservice pre-operational
+  design screen referencing ASTM Committee F26, ASHRAE 154, UL 710, FDA Food
+  Code 2022, and USDA FSIS Appendix A under a non-waivable
+  `PreOperationalDesignScreen / NoRegulatoryCertification` firewall).
   Both expose `ALL` and `label()`; `Standard::full_name()`.
 - `CrosswalkEntry { concept, standard, counterpart }`; `Counterpart` is
   `Mapped { clause, note }` or `NoCounterpart { reason }`.
-- `crosswalk()` — all 48 rows. `for_concept` / `for_standard` slices;
+- `crosswalk()` — all 60 rows. `for_concept` / `for_standard` slices;
   `lookup(concept, standard)` — the single row.
 - `audit() -> CrosswalkAudit` — every `(concept, standard)` pair must have
   exactly one row (mapped or an explicit no-counterpart); `ok()` iff no gaps.
@@ -32,13 +36,17 @@ dependency cycle.
 
 ## Invariants
 
-- COMPLETENESS: all 12 × 4 = 48 pairs are covered; `mapped + no_counterpart ==
-  48`, no gaps.
+- COMPLETENESS: all 12 × 5 = 60 pairs are covered; `mapped + no_counterpart ==
+  60`, no gaps.
 - HONESTY: a concept with no named counterpart in a standard is flagged
   `NoCounterpart` (with a reason), never force-mapped — the crosswalk contains
-  real no-counterpart rows (content-addressed integrity in the ASME standards;
+  real no-counterpart rows (content-addressed integrity across all standards;
   adversarial falsification logs in V&V 10/20; typed claim origins in V&V
-  10/20; authenticated waivers in all ASME vocabularies).
+  10/20; authenticated waivers in all ASME vocabularies and in the foodservice
+  pre-operational design screen).
+- HACCP / CERTIFICATION FIREWALL: every `FoodservicePreOperationalDesignScreen`
+  row explicitly carries both `PreOperationalDesignScreen` and
+  `NoRegulatoryCertification`, and names zero commercial kitchen OEM brands.
 
 ## Error model
 
@@ -62,12 +70,27 @@ None.
 
 ## Conformance tests
 
-`tests/crosswalk.rs` (Proposal 12): explicit package/vocabulary
-compatibility versions; full coverage + no silent gaps; honesty (explicit
-no-counterpart rows exist, verified-color does map);
-per-concept (×4) and per-standard (×12) slices; representative validation,
-claim-origin, waiver, and portable-witness decisions; unique labels;
-deterministic JSON.
+`tests/crosswalk.rs` (Proposal 12 + KM7.6): explicit package/vocabulary
+compatibility versions (`CROSSWALK_VERSION == 7`, `SUPPORTED_PACKAGE_FORMAT ==
+9`); full coverage + no silent gaps (`60` entries across `5` standards); honesty
+(explicit no-counterpart rows exist, verified-color does map); per-concept (×5)
+and per-standard (×12) slices; representative validation, claim-origin, waiver,
+and portable-witness decisions; mechanical verification of
+`PreOperationalDesignScreen` and `NoRegulatoryCertification` on every
+foodservice row plus zero OEM brand names; unique labels; deterministic JSON.
+
+## Vocabulary v7: commercial foodservice pre-operational design screen on schema v9
+
+Crosswalk vocabulary v7 adds `Standard::FoodservicePreOperationalDesignScreen`
+while holding `SUPPORTED_PACKAGE_FORMAT = 9` unchanged so existing format-9
+`.fspkg` bundles remain backward compatible. All 12 `PackageConcept` rows map
+package provenance, kitchen geometry, thermophysical material cards,
+conservation ledgers, uncertainty/conformal bounds, holdout calibration, and
+no-claim disclosures onto ASTM Committee F26 (F1275, F1361, F1496, F1521,
+F1704, F2144, F2861), ASHRAE 154, UL 710, FDA Food Code 2022 (section
+3-501.14), and USDA FSIS Appendix A, with `MerkleRoot` and
+`WaiverAuthorization` explicitly marked `NoCounterpart`. Every row carries the
+non-waivable `PreOperationalDesignScreen / NoRegulatoryCertification` boundary.
 
 ## Vocabulary v6: source-manifest provenance on schema v9
 
@@ -129,3 +152,8 @@ mistake.
 - Clause references are indicative concept names, not verbatim clause numbers
   (which move between standard editions); the crosswalk is versioned so it can
   track a specific edition.
+- `Standard::FoodservicePreOperationalDesignScreen` is strictly a
+  `PreOperationalDesignScreen` / `NoRegulatoryCertification` engineering mapping.
+  It is never an operational HACCP plan, FDA Food Code 2022 or USDA FSIS
+  Appendix A compliance approval, UL 710 listing, ASHRAE 154 code sign-off, or
+  accredited ASTM Committee F26 laboratory certification.
