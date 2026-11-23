@@ -86,6 +86,19 @@ impl CavitySolveConfig {
                 "krylov_restart and krylov_max_cycles must be >= 1",
             ));
         }
+        if !(self.pivot_threshold.is_finite()
+            && self.pivot_threshold > 0.0
+            && self.pivot_threshold <= 0.5)
+        {
+            return Err(CavityError::InvalidGeometry(
+                "pivot_threshold must be finite and in (0, 0.5]",
+            ));
+        }
+        if self.max_factor_bytes == 0 {
+            return Err(CavityError::InvalidGeometry(
+                "max_factor_bytes must be >= 1",
+            ));
+        }
         Ok(())
     }
 }
@@ -437,6 +450,16 @@ pub fn analytical_pec_box_modes(
     lz_m: f64,
     count: usize,
 ) -> Vec<AnalyticalCavityMode> {
+    if count == 0
+        || !(lx_m.is_finite()
+            && lx_m > 0.0
+            && ly_m.is_finite()
+            && ly_m > 0.0
+            && lz_m.is_finite()
+            && lz_m > 0.0)
+    {
+        return Vec::new();
+    }
     let mut modes = Vec::new();
     let max_idx = 6usize;
     for m in 0..=max_idx {
@@ -583,10 +606,10 @@ fn run_subspace_sweep(
     let rotated = rotate_basis(&next_basis, &evecs, q_dim);
 
     let mut residuals = Vec::with_capacity(num_modes);
-    for m_idx in 0..num_modes {
+    for (vec, &lam) in rotated.iter().zip(&evals).take(num_modes) {
         residuals.push(ritz_mode_residual(
-            &rotated[m_idx],
-            evals[m_idx],
+            vec,
+            lam,
             &ops_eig.k_curl,
             &ops_eig.m_mat,
         ));
@@ -610,6 +633,14 @@ pub fn compute_empty_pec_eigenmodes(
     }
     if config.num_modes == 0 {
         return Err(CavityError::EigenSolverFailed("num_modes must be >= 1"));
+    }
+    if config.max_iters == 0 {
+        return Err(CavityError::EigenSolverFailed("max_iters must be >= 1"));
+    }
+    if !(config.ritz_tol.is_finite() && config.ritz_tol > 0.0) {
+        return Err(CavityError::EigenSolverFailed(
+            "ritz_tol must be finite and positive",
+        ));
     }
     let n_phys = mesh.n_free_hcurl().saturating_sub(mesh.n_free_h1());
     if config.num_modes > n_phys {
@@ -824,12 +855,14 @@ fn jacobi_symmetric_eigen(matrix: &[f64], q: usize) -> Result<(Vec<f64>, Vec<f64
     }
     for _sweep in 0..80 {
         let mut max_off = 0.0_f64;
+        let mut max_diag = 0.0_f64;
         for p in 0..q {
+            max_diag = max_diag.max(a[p * q + p].abs());
             for r in (p + 1)..q {
                 max_off = max_off.max(a[p * q + r].abs());
             }
         }
-        if max_off <= 1e-14 {
+        if max_off <= 1e-14 * max_diag.max(1.0) {
             break;
         }
         for p in 0..q {

@@ -221,6 +221,7 @@ fn induction_g1_analytical_semi_infinite_and_finite_slab_skin_depth_joule_power(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
     let dt_s = 0.10; // >= 0.05 s cutout_response_s (< 0.2 s)
 
@@ -355,8 +356,8 @@ fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
         InductionDiagnosticStatus::CutoutLowImpedance
     );
     assert!(state_al.status.is_cutout());
-    assert_eq!(state_al.last_pan_power_w, 0.0);
-    assert_eq!(out_al[0], 0.0); // 0 A bus draw
+    assert_eq!(state_al.last_pan_power_w.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(out_al[0].to_bits(), 0.0_f64.to_bits()); // 0 A bus draw
     assert!(out_al[1..5].iter().all(|&q| q == 0.0));
 
     // 4. Lifted cast iron pan (gap = 25 mm > 20 mm): trips pan-lift cutout -> 0 W within < 0.2 s!
@@ -377,8 +378,8 @@ fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
     })
     .unwrap();
     assert_eq!(state_lift.status, InductionDiagnosticStatus::CutoutPanLift);
-    assert_eq!(state_lift.last_pan_power_w, 0.0);
-    assert_eq!(out_lift[0], 0.0);
+    assert_eq!(state_lift.last_pan_power_w.to_bits(), 0.0_f64.to_bits());
+    assert_eq!(out_lift[0].to_bits(), 0.0_f64.to_bits());
 
     // 5. Undersized pan (D_pan = 0.07 m < D_min = 0.10 m): trips small-object cutout -> 0 W!
     let tiny_pan = InductionCoilComponent::new(InductionCoilConfig::commercial_3500w(
@@ -403,7 +404,7 @@ fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
         state_tiny.status,
         InductionDiagnosticStatus::CutoutUndersizedPan
     );
-    assert_eq!(state_tiny.last_pan_power_w, 0.0);
+    assert_eq!(state_tiny.last_pan_power_w.to_bits(), 0.0_f64.to_bits());
 
     // 6. Ferromagnetic Curie-point collapse (T_pan = 1100 K > T_C = 1043 K):
     //    permeability collapses to 1.0, skin depth jumps > 5x, cutout trips!
@@ -431,7 +432,7 @@ fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
         state_curie.last_skin_depth_m > 5.0 * state_ci2.last_skin_depth_m,
         "skin depth must jump sharply above Curie temperature"
     );
-    assert_eq!(state_curie.last_pan_power_w, 0.0);
+    assert_eq!(state_curie.last_pan_power_w.to_bits(), 0.0_f64.to_bits());
 
     // 7. Coil over-temperature linear derating (halfway between 393.15 K and 433.15 K -> ~50% power).
     let hot_coil_state = InductionCoilState::new(413.15);
@@ -460,6 +461,7 @@ fn induction_cookware_coupling_safety_cutouts_curie_derating_and_cache() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn dielectric_g0_conformance_and_g1_analytical_layered_reflection_absorption() {
     // G1 Analytical Oracle: homogeneous lossy dielectric slab in free space at 2.45 GHz.
     // Independent closed-form Fabry-Perot complex reflection & transmission:
@@ -503,21 +505,18 @@ fn dielectric_g0_conformance_and_g1_analytical_layered_reflection_absorption() {
 
     assert!(
         (sol_coherent.reflected_power_fraction - r_analytic).abs() < 1.0e-6,
-        "coherent R={} vs analytical {}",
+        "coherent R={} vs analytical {r_analytic}",
         sol_coherent.reflected_power_fraction,
-        r_analytic
     );
     assert!(
         (sol_coherent.transmitted_power_fraction - t_analytic).abs() < 1.0e-6,
-        "coherent T={} vs analytical {}",
+        "coherent T={} vs analytical {t_analytic}",
         sol_coherent.transmitted_power_fraction,
-        t_analytic
     );
     assert!(
         (sol_coherent.absorbed_power_fraction - a_analytic).abs() < 1.0e-6,
-        "coherent A={} vs analytical {}",
+        "coherent A={} vs analytical {a_analytic}",
         sol_coherent.absorbed_power_fraction,
-        a_analytic
     );
 
     // Optically thick slab (6 * D_p): coherent plane wave matches Lambert-Beer to < 1%!
@@ -637,6 +636,7 @@ fn dielectric_g0_conformance_and_g1_analytical_layered_reflection_absorption() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn dielectric_frozen_slab_thawing_runaway_and_inverter_vs_magnetron_comparison() {
     // 1. Frozen-slab microwave thawing runaway:
     //    6 cells of 5 mm each (30 mm thick food slab) on a 0.35 m x 0.35 m commercial
@@ -770,13 +770,20 @@ fn dielectric_frozen_slab_thawing_runaway_and_inverter_vs_magnetron_comparison()
     let mut s_mid = DielectricHeating1dState::new();
     s_mid.cycle_clock_s = 5.0;
     s_mid.last_duty_fraction = 0.5;
-    assert_eq!(comp_mag.next_event_s(&s_mid), Some(10.0));
+    assert_eq!(
+        comp_mag.next_event_s(&s_mid).map(f64::to_bits),
+        Some(10.0_f64.to_bits())
+    );
     s_mid.cycle_clock_s = 20.0;
-    assert_eq!(comp_mag.next_event_s(&s_mid), Some(10.0));
+    assert_eq!(
+        comp_mag.next_event_s(&s_mid).map(f64::to_bits),
+        Some(10.0_f64.to_bits())
+    );
     assert_eq!(comp_inv.next_event_s(&s_mid), None);
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn planted_negatives_edge_focus_refusal_and_invalid_inputs_rejected() {
     // 1. Mandatory 1D EdgeFocusRefusal when L_edge / D_p == 2.0 < 4.0 (e.g. 915 MHz or small tray).
     let props = DielectricLayerProperties {
@@ -821,7 +828,7 @@ fn planted_negatives_edge_focus_refusal_and_invalid_inputs_rejected() {
             ..
         } => {
             assert!((ratio - 2.0).abs() < 1.0e-9);
-            assert_eq!(min_required_ratio, 4.0);
+            assert_eq!(min_required_ratio.to_bits(), 4.0_f64.to_bits());
         }
         other => panic!("expected EdgeFocusRefusal, got {other:?}"),
     }

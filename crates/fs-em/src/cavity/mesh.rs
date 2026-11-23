@@ -557,13 +557,9 @@ impl CavityMesh3d {
     ) -> Result<Self, CavityError> {
         box_spec.validate()?;
         let r = box_spec.order;
+        let ((n_h1_x, n_h1_y, n_h1_z), (n_l2_x, n_l2_y, n_l2_z)) =
+            precheck_hcurl_capacity(&box_spec, port)?;
         let ops_1d = Reference1dOperators::new(r);
-        let (n_h1_x, n_h1_y, n_h1_z) = (
-            box_spec.nx * r + 1,
-            box_spec.ny * r + 1,
-            box_spec.nz * r + 1,
-        );
-        let (n_l2_x, n_l2_y, n_l2_z) = (box_spec.nx * r, box_spec.ny * r, box_spec.nz * r);
 
         let mut next_hcurl = 0usize;
         let ex_free = build_ex_free_map(&box_spec, port, (n_l2_x, n_h1_y, n_h1_z), &mut next_hcurl);
@@ -712,7 +708,6 @@ impl CavityMesh3d {
         inv_mu: f64,
     ) {
         let [sx, sy, sz] = scales;
-        let (nh, nl) = (self.ops_1d.n_h1, self.ops_1d.n_l2);
 
         // Diagonal blocks: (Ex, Ex), (Ey, Ey), (Ez, Ez).
         let c_ex_y = inv_mu * (sx * sz / sy);
@@ -1430,8 +1425,9 @@ impl CavityMesh3d {
                         ly: &ly_ids,
                         lz: &lz_ids,
                     };
-                    let energy_sq =
-                        self.cell_field_norm_sq(&ids, e_re) + self.cell_field_norm_sq(&ids, e_im);
+                    let energy_sq = (self.cell_field_norm_sq(&ids, e_re)
+                        + self.cell_field_norm_sq(&ids, e_im))
+                    .max(0.0);
                     let p_w = prefactor * loss * energy_sq;
                     cell_power_w[cell] = p_w;
                     cell_q[cell] = p_w / vol;
@@ -1512,6 +1508,76 @@ struct CellAxisIds<'a> {
     lx: &'a [usize],
     ly: &'a [usize],
     lz: &'a [usize],
+}
+
+type AxisGridDims = ((usize, usize, usize), (usize, usize, usize));
+
+/// Pre-check exact free H(curl) DOF count and H1 grid volume before allocating
+/// index maps so oversized meshes refuse immediately under RULE 1.1.
+fn precheck_hcurl_capacity(
+    box_spec: &CavityBoxSpec,
+    port: Option<WaveguidePortSpec>,
+) -> Result<AxisGridDims, CavityError> {
+    let r = box_spec.order;
+    let (Some(n_l2_x), Some(n_l2_y), Some(n_l2_z)) = (
+        box_spec.nx.checked_mul(r),
+        box_spec.ny.checked_mul(r),
+        box_spec.nz.checked_mul(r),
+    ) else {
+        return Err(CavityError::DofCapExceeded {
+            free_dofs: usize::MAX,
+            max_free_dofs: MAX_FREE_DOFS_3D,
+        });
+    };
+    let (Some(n_h1_x), Some(n_h1_y), Some(n_h1_z)) = (
+        n_l2_x.checked_add(1),
+        n_l2_y.checked_add(1),
+        n_l2_z.checked_add(1),
+    ) else {
+        return Err(CavityError::DofCapExceeded {
+            free_dofs: usize::MAX,
+            max_free_dofs: MAX_FREE_DOFS_3D,
+        });
+    };
+
+    let int_x = n_l2_x.saturating_sub(1);
+    let int_y = n_l2_y.saturating_sub(1);
+    let int_z = n_l2_z.saturating_sub(1);
+    let interior_hcurl = n_l2_x
+        .saturating_mul(int_y)
+        .saturating_mul(int_z)
+        .saturating_add(int_x.saturating_mul(n_l2_y).saturating_mul(int_z))
+        .saturating_add(int_x.saturating_mul(int_y).saturating_mul(n_l2_z));
+    let port_hcurl = match port {
+        Some(p) => {
+            let nb_l2 = (p.broad_cell_end - p.broad_cell_start).saturating_mul(r);
+            let nn_l2 = (p.narrow_cell_end - p.narrow_cell_start).saturating_mul(r);
+            nb_l2
+                .saturating_mul(nn_l2.saturating_sub(1))
+                .saturating_add(nb_l2.saturating_sub(1).saturating_mul(nn_l2))
+        }
+        None => 0,
+    };
+    let predicted_hcurl = interior_hcurl.saturating_add(port_hcurl);
+    if predicted_hcurl == 0 {
+        return Err(CavityError::InvalidGrid(
+            "cavity mesh has zero interior H(curl) degrees of freedom",
+        ));
+    }
+    if predicted_hcurl > MAX_FREE_DOFS_3D {
+        return Err(CavityError::DofCapExceeded {
+            free_dofs: predicted_hcurl,
+            max_free_dofs: MAX_FREE_DOFS_3D,
+        });
+    }
+    let h1_grid_nodes = n_h1_x.saturating_mul(n_h1_y).saturating_mul(n_h1_z);
+    if h1_grid_nodes > MAX_FREE_DOFS_3D.saturating_mul(64) {
+        return Err(CavityError::DofCapExceeded {
+            free_dofs: h1_grid_nodes,
+            max_free_dofs: MAX_FREE_DOFS_3D,
+        });
+    }
+    Ok(((n_h1_x, n_h1_y, n_h1_z), (n_l2_x, n_l2_y, n_l2_z)))
 }
 
 fn is_h1_strictly_interior_cavity(dof: usize, n_cells: usize) -> bool {

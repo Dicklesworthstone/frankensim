@@ -33,10 +33,10 @@
 
 #![deny(unsafe_code)]
 
-use core::cell::RefCell;
 use core::f64::consts::PI;
 use core::fmt;
 use core::num::NonZeroUsize;
+use std::sync::{Mutex, PoisonError};
 
 use fs_evidence::ValidityDomain;
 use fs_exec::Cx;
@@ -480,6 +480,7 @@ impl InductionCoilConfig {
     ///
     /// # Errors
     /// [`InductionCoilError::InvalidConfig`] on any non-physical setting.
+    #[allow(clippy::too_many_lines)]
     pub fn validate(&self) -> Result<(), InductionCoilError> {
         if !(self.rated_power_w.is_finite() && self.rated_power_w > 0.0) {
             return Err(InductionCoilError::InvalidConfig(
@@ -808,6 +809,16 @@ pub fn multilayer_surface_impedance_ohm(
     Ok((z_total, bottom_delta, bottom_sigma, bottom_mu_r))
 }
 
+/// Canonical IEEE-754 bit pattern mapping `-0.0` to `+0.0`.
+#[inline]
+fn canonical_f64_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
 /// Deterministic 256-bit content hash (SplitMix64 sponge over canonical little-endian
 /// `u64` words; zero external crate dependencies).
 fn content_hash_u64(words: &[u64]) -> [u64; 4] {
@@ -850,6 +861,7 @@ struct EddyMapCache {
     misses: u64,
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_resolved_material(
     sigma_s_m: f64,
     mu_h_m: f64,
@@ -1321,7 +1333,7 @@ fn solve_planar_eddy_map(
 pub struct InductionCoilComponent {
     config: InductionCoilConfig,
     ports: [PortSpec; 7],
-    cache: RefCell<EddyMapCache>,
+    cache: Mutex<EddyMapCache>,
 }
 
 impl InductionCoilComponent {
@@ -1358,7 +1370,7 @@ impl InductionCoilComponent {
         Ok(Self {
             config,
             ports,
-            cache: RefCell::new(EddyMapCache::default()),
+            cache: Mutex::new(EddyMapCache::default()),
         })
     }
 
@@ -1371,19 +1383,30 @@ impl InductionCoilComponent {
     /// Number of pure content-hash eddy-map cache hits since construction.
     #[must_use]
     pub fn cache_hits(&self) -> u64 {
-        self.cache.borrow().hits
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .hits
     }
 
     /// Number of eddy-map recomputations (cache misses) since construction.
     #[must_use]
     pub fn cache_misses(&self) -> u64 {
-        self.cache.borrow().misses
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .misses
     }
 
     /// Content hash of the most recently cached 2D planar eddy map, if any.
     #[must_use]
     pub fn last_map_hash(&self) -> Option<[u64; 4]> {
-        self.cache.borrow().entry.as_ref().map(|e| e.content_hash)
+        self.cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry
+            .as_ref()
+            .map(|e| e.content_hash)
     }
 
     /// Look up or compute the normalized 2D planar eddy power-density map
@@ -1401,23 +1424,23 @@ impl InductionCoilComponent {
         let tol = self.config.map_cache_delta_tol;
         let sigma_bucket = (det::ln(sigma_s_m) / tol).floor() as i64;
         let mu_bucket = (det::ln(mu_r) / tol).floor() as i64;
-        let freq_bits = frequency_hz.to_bits();
-        let gap_bits = gap_m.to_bits();
+        let freq_bits = canonical_f64_bits(frequency_hz);
+        let gap_bits = canonical_f64_bits(gap_m);
 
         let hash_words = [
             sigma_bucket as u64,
             mu_bucket as u64,
             freq_bits,
             gap_bits,
-            self.config.cookware.diameter_m.to_bits(),
-            self.config.coil_outer_diameter_m.to_bits(),
-            self.config.coil_inner_diameter_m.to_bits(),
+            canonical_f64_bits(self.config.cookware.diameter_m),
+            canonical_f64_bits(self.config.coil_outer_diameter_m),
+            canonical_f64_bits(self.config.coil_inner_diameter_m),
             self.config.radial_rings as u64,
         ];
         let digest = content_hash_u64(&hash_words);
 
         {
-            let mut cache = self.cache.borrow_mut();
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(entry) = &cache.entry
                 && entry.content_hash == digest
                 && entry.sigma_bucket == sigma_bucket
@@ -1437,7 +1460,7 @@ impl InductionCoilComponent {
         let (ring_weights, fem_flux_coupling) =
             solve_planar_eddy_map(&self.config, frequency_hz, gap_m, sigma_rep, mu_rep, cx)?;
 
-        let mut cache = self.cache.borrow_mut();
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.misses = cache.misses.saturating_add(1);
         cache.entry = Some(CachedEddyMap {
             content_hash: digest,
@@ -1520,14 +1543,14 @@ impl Component for InductionCoilComponent {
 
     fn encode_state(&self, state: &Self::State, words: &mut Vec<u64>) -> bool {
         words.extend_from_slice(&[
-            state.coil_temp_k.to_bits(),
-            state.fault_elapsed_s.to_bits(),
+            canonical_f64_bits(state.coil_temp_k),
+            canonical_f64_bits(state.fault_elapsed_s),
             state.status as u64,
-            state.last_pan_power_w.to_bits(),
-            state.last_ambient_loss_w.to_bits(),
-            state.last_skin_depth_m.to_bits(),
-            state.last_reflected_resistance_ohm.to_bits(),
-            state.last_coupling_efficiency.to_bits(),
+            canonical_f64_bits(state.last_pan_power_w),
+            canonical_f64_bits(state.last_ambient_loss_w),
+            canonical_f64_bits(state.last_skin_depth_m),
+            canonical_f64_bits(state.last_reflected_resistance_ohm),
+            canonical_f64_bits(state.last_coupling_efficiency),
         ]);
         true
     }
@@ -1645,6 +1668,12 @@ impl Component for InductionCoilComponent {
             return Err(InductionCoilError::InvalidInput {
                 quantity: "old.coil_temp_k",
                 value: old.coil_temp_k,
+            });
+        }
+        if !(old.fault_elapsed_s.is_finite() && old.fault_elapsed_s >= 0.0) {
+            return Err(InductionCoilError::InvalidInput {
+                quantity: "old.fault_elapsed_s",
+                value: old.fault_elapsed_s,
             });
         }
         if !inputs.iter().all(|v| v.is_finite()) {

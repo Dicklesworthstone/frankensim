@@ -119,6 +119,9 @@ impl FieldEnvelopeKey {
         buckets: &EpsBucketSpec,
     ) -> Result<Self, CavityError> {
         buckets.validate()?;
+        if !(frequency_hz.is_finite() && frequency_hz > 0.0) {
+            return Err(CavityError::InvalidFrequency(frequency_hz));
+        }
         if cells.len() != mesh.cell_count() {
             return Err(CavityError::InvalidGeometry(
                 "cell material slice length does not match mesh cell_count",
@@ -360,6 +363,11 @@ pub fn compute_heating_uniformity(
     let mut food_vals = Vec::new();
     for (mat, &q) in cells.iter().zip(q_w_m3) {
         if mat.is_load() && (mat.eps_double_prime_dipolar > 0.0 || mat.sigma_ionic_s_m > 0.0) {
+            if !(q.is_finite() && q >= 0.0) {
+                return Err(CavityError::InvalidGeometry(
+                    "food cell power density must be finite and non-negative",
+                ));
+            }
             food_vals.push(q);
         }
     }
@@ -458,11 +466,19 @@ pub fn run_turntable_averaged_heating(
             "turntable num_angles must be >= 1",
         ));
     }
+    if !(turntable.center_x_m.is_finite() && turntable.center_y_m.is_finite()) {
+        return Err(CavityError::InvalidGeometry(
+            "turntable center coordinates must be finite",
+        ));
+    }
     let bx = mesh.box_spec();
     if food_frame_cells.len() != bx.cell_count() {
         return Err(CavityError::InvalidGeometry(
             "food_frame_cells length does not match mesh cell_count",
         ));
+    }
+    for (idx, mat) in food_frame_cells.iter().enumerate() {
+        mat.validate(idx)?;
     }
 
     let n_cells = bx.cell_count();
@@ -608,9 +624,9 @@ pub fn penetration_depth_m(
     }
     let omega = 2.0 * PI * frequency_hz;
     let loss_tan = eps_double_prime_total / eps_prime;
-    let root = det::sqrt(1.0 + loss_tan * loss_tan);
-    let bracket = (loss_tan * loss_tan) / (root + 1.0);
-    let alpha = (omega / SPEED_OF_LIGHT_M_PER_S) * det::sqrt(0.5 * eps_prime * bracket);
+    let root = det::hypot(1.0, loss_tan);
+    let alpha =
+        (omega / SPEED_OF_LIGHT_M_PER_S) * loss_tan * det::sqrt(0.5 * eps_prime / (root + 1.0));
     Ok((alpha, 1.0 / (2.0 * alpha)))
 }
 

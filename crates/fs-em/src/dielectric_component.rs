@@ -361,10 +361,11 @@ pub fn attenuation_and_penetration_depth(
     }
     let omega = 2.0 * PI * frequency_hz;
     let loss_tan = eps_double_prime_total / eps_prime;
-    // Use cancellation-free identity: sqrt(1 + tan^2) - 1 = tan^2 / (sqrt(1 + tan^2) + 1).
-    let root = det::sqrt(1.0 + loss_tan * loss_tan);
-    let bracket = (loss_tan * loss_tan) / (root + 1.0);
-    let alpha = (omega / SPEED_OF_LIGHT_M_PER_S) * det::sqrt(0.5 * eps_prime * bracket);
+    // Overflow- and underflow-free identity:
+    //   sqrt(0.5 * eps' * (sqrt(1 + tan^2) - 1)) = tan * sqrt(0.5 * eps' / (hypot(1, tan) + 1)).
+    let root = det::hypot(1.0, loss_tan);
+    let alpha =
+        (omega / SPEED_OF_LIGHT_M_PER_S) * loss_tan * det::sqrt(0.5 * eps_prime / (root + 1.0));
     if !(alpha.is_finite() && alpha > 0.0) {
         return Err(DielectricHeatingError::InvalidInput {
             quantity: "attenuation constant alpha [1/m]",
@@ -870,19 +871,28 @@ impl DielectricHeating1dState {
     }
 }
 
+/// Canonical IEEE-754 bit pattern mapping `-0.0` to `+0.0`.
+#[inline]
+fn canonical_f64_bits(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0_f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
 /// Exact time-averaged ON fraction over `[clock_s, clock_s + dt_s]` for a
 /// periodic magnetron duty cycle (`ON` on `[0, duty * period_s)`, `OFF` on
 /// `[duty * period_s, period_s)`), plus updated phase clock modulo `period_s`.
 fn duty_cycle_step(clock_s: f64, dt_s: f64, duty: f64, period_s: f64) -> (f64, f64) {
     let t_on = duty * period_s;
     let total = clock_s + dt_s;
-    let full_cycles = (total / period_s).floor();
-    let end_phase = (total - full_cycles * period_s).clamp(0.0, period_s);
-    let end_phase = if end_phase >= period_s {
-        0.0
-    } else {
-        end_phase
-    };
+    let mut full_cycles = (total / period_s).floor();
+    let mut end_phase = (total - full_cycles * period_s).clamp(0.0, period_s);
+    if end_phase >= period_s {
+        full_cycles += 1.0;
+        end_phase = 0.0;
+    }
 
     if duty <= 0.0 {
         return (0.0, end_phase);
@@ -1083,14 +1093,14 @@ impl Component for DielectricHeating1dComponent {
 
     fn encode_state(&self, state: &Self::State, words: &mut Vec<u64>) -> bool {
         words.extend_from_slice(&[
-            state.cycle_clock_s.to_bits(),
-            state.last_duty_fraction.to_bits(),
-            state.last_rf_active_fraction.to_bits(),
-            state.last_food_power_w.to_bits(),
-            state.last_ambient_loss_w.to_bits(),
-            state.last_reflected_fraction.to_bits(),
-            state.last_transmitted_fraction.to_bits(),
-            state.last_effective_dp_m.to_bits(),
+            canonical_f64_bits(state.cycle_clock_s),
+            canonical_f64_bits(state.last_duty_fraction),
+            canonical_f64_bits(state.last_rf_active_fraction),
+            canonical_f64_bits(state.last_food_power_w),
+            canonical_f64_bits(state.last_ambient_loss_w),
+            canonical_f64_bits(state.last_reflected_fraction),
+            canonical_f64_bits(state.last_transmitted_fraction),
+            canonical_f64_bits(state.last_effective_dp_m),
         ]);
         true
     }

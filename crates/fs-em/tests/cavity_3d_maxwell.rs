@@ -16,7 +16,7 @@
 //!   invalid geometry, RULE 1.1 DOF-cap breaches, and cancelled `Cx`.
 
 use core::ops::ControlFlow;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use fs_em::cavity::{
     CavityBoxSpec, CavityEigenConfig, CavityError, CavityMesh3d, CavitySolveConfig, CellDielectric,
@@ -43,7 +43,6 @@ impl<T: Send> Reduce for Slot<T> {
 
 struct OneShotKernel<F, R> {
     func: Mutex<Option<F>>,
-    gate: Option<Arc<CancelGate>>,
     _marker: core::marker::PhantomData<fn() -> R>,
 }
 
@@ -59,9 +58,6 @@ where
     }
 
     fn run(&self, _tile: u64, cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
-        if let Some(gate) = &self.gate {
-            gate.request();
-        }
         let f = self
             .func
             .lock()
@@ -76,7 +72,6 @@ fn with_cx<R: Send + 'static>(f: impl FnOnce(&Cx<'_>) -> R + Send) -> R {
     let pool = TilePool::for_host(1, 32);
     let kernel = OneShotKernel {
         func: Mutex::new(Some(f)),
-        gate: None,
         _marker: core::marker::PhantomData,
     };
     pool.run(&kernel)
@@ -86,18 +81,12 @@ fn with_cx<R: Send + 'static>(f: impl FnOnce(&Cx<'_>) -> R + Send) -> R {
 }
 
 fn with_cancelled_cx<R: Send + 'static>(f: impl FnOnce(&Cx<'_>) -> R + Send) -> R {
-    let pool = TilePool::for_host(1, 33);
-    let gate = Arc::new(CancelGate::new());
-    let kernel = OneShotKernel {
-        func: Mutex::new(Some(f)),
-        gate: Some(Arc::clone(&gate)),
-        _marker: core::marker::PhantomData,
-    };
-    pool.run_with_gate(&kernel, &gate)
-        .0
-        .expect("kernel catches solver cancellation as typed CavityError")
-        .0
-        .expect("single tile produced output")
+    with_cx(|cx| {
+        let gate = CancelGate::new_clock_free();
+        gate.request();
+        let cancelled = Cx::new(&gate, cx.arena(), cx.stream_key(), cx.budget(), cx.mode());
+        f(&cancelled)
+    })
 }
 
 fn standard_side_fed_cavity() -> (CavityBoxSpec, WaveguidePortSpec, Vec<CellDielectric>) {
