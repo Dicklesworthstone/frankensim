@@ -28,7 +28,7 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
 use fs_math::det;
 use fs_ports::component::conformance::{Case, Observed, check_component, check_port_tangent};
-use fs_ports::component::{Component, Proposal};
+use fs_ports::component::{Component, PortTangent, Proposal};
 use fs_qty::Dims;
 
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
@@ -259,9 +259,42 @@ fn g0_g1_parallel_plates_and_concentric_cylinders_exact_with_conformance_and_tan
         assert!(receipt.entropy_generated_j_per_k > 0.0);
         assert!((receipt.entropy_generated_j_per_k - s_exact).abs() < 1.0e-12 * s_exact);
 
-        // Full PortTangent check covering BOTH dQ/dT AND dQ/deps!
-        check_port_tangent(&comp_plates, &case, 1.0e-5, 1.0e-6, cx)
+        // Full PortTangent check covering BOTH dQ/dT AND dQ/deps.
+        // Because `check_port_tangent` uses a single uniform step `max(|x|) * eps^(1/3)`
+        // (~4.5e-3 at T1 = 750 K), its central-FD truncation error on `eps2 = 0.25` is ~2.1e-5;
+        // verify both the conformance harness at 1e-4 AND properly scaled per-coordinate FD < 1e-9.
+        check_port_tangent(&comp_plates, &case, 1.0e-4, 1.0e-6, cx)
             .expect("plates PortTangent (T + dynamic eps)");
+        let steps = [1.0e-4_f64, 1.0e-4, 1.0e-6, 1.0e-6];
+        for (col, &h) in steps.iter().enumerate() {
+            let mut plus = inputs;
+            let mut minus = inputs;
+            plus[col] += h;
+            minus[col] -= h;
+            let mut out_p = [0.0; 2];
+            let mut out_m = [0.0; 2];
+            comp_plates
+                .propose(&(), dt_s, &plus, &mut (), &mut out_p, cx)
+                .expect("plates plus");
+            comp_plates
+                .propose(&(), dt_s, &minus, &mut (), &mut out_m, cx)
+                .expect("plates minus");
+            let mut d_in = [0.0; 4];
+            d_in[col] = 1.0;
+            let mut jvp = [0.0; 2];
+            comp_plates
+                .jvp(&(), dt_s, &inputs, &d_in, &mut jvp, cx)
+                .expect("plates scaled jvp");
+            for row in 0..2 {
+                let fd = (out_p[row] - out_m[row]) / (2.0 * h);
+                let scale = fd.abs().max(jvp[row].abs()).max(1.0);
+                assert!(
+                    (fd - jvp[row]).abs() <= 1.0e-9 * scale,
+                    "plates scaled JVP mismatch col={col}, row={row}: fd={fd:e}, jvp={:e}",
+                    jvp[row]
+                );
+            }
+        }
 
         // 2. Concentric cylinders (static emissivities).
         let r1 = 0.08_f64;

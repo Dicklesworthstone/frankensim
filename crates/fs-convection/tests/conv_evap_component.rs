@@ -213,7 +213,11 @@ fn g0_scaled_port_tangent_jvp_and_vjp_adjoint_checks() {
     with_cx(|cx| {
         let active_coords = [0_usize, 1, 12, 14, 16, 17, 18, 23];
         for &col in &active_coords {
-            let h = 1.0e-5 * inputs[col].abs().max(1.0e-2);
+            let h = if (14..23).contains(&col) {
+                (1.0e-5 * inputs[col].abs().max(1.0e-2)).min(5.0e-7)
+            } else {
+                1.0e-5 * inputs[col].abs().max(1.0e-2)
+            };
             let mut plus = inputs.clone();
             let mut minus = inputs.clone();
             plus[col] += h;

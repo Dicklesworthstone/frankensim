@@ -39,15 +39,16 @@
 #![warn(missing_docs)]
 
 use core::fmt;
+use core::num::NonZeroUsize;
 
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
+use fs_ports::StableId;
 use fs_ports::component::{
     Class, Component, ContractViolation, EndOfStep, PortLayout, PortRole, PortSpec, Proposal,
     Receipt, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, STREAM_PRESSURE,
     STREAM_SPECIFIC_ENTHALPY, kitchen_gas_v1,
 };
-use fs_ports::{PortKind, StableId};
 
 use crate::component::{
     AirflowComponentError, KITCHEN_GAS_MAX_TEMP_K, KITCHEN_GAS_MIN_TEMP_K,
@@ -573,57 +574,49 @@ impl ExhaustHoodComponent {
     /// invalid droplet/slot parameters, or malformed port specifications.
     pub fn new(config: ExhaustHoodConfig) -> Result<Self, ExhaustHoodError> {
         config.validate()?;
-        let gas_basis = kitchen_gas_v1();
+        let gas_basis = kitchen_gas_v1()?;
+        let non_zero = |w: usize| {
+            NonZeroUsize::new(w).ok_or(ExhaustHoodError::InvalidConfig("signal width must be > 0"))
+        };
         let ports = vec![
-            PortSpec::stream(
+            PortSpec::identified_stream(
                 stable_id("plume_in")?,
                 PortRole::EffortIn,
                 gas_basis.clone(),
             )?,
-            PortSpec::stream(stable_id("mua_in")?, PortRole::EffortIn, gas_basis.clone())?,
-            PortSpec::stream(
+            PortSpec::identified_stream(
+                stable_id("mua_in")?,
+                PortRole::EffortIn,
+                gas_basis.clone(),
+            )?,
+            PortSpec::identified_stream(
                 stable_id("exhaust_out")?,
                 PortRole::EffortIn,
                 gas_basis.clone(),
             )?,
-            PortSpec::stream(stable_id("room_spill_out")?, PortRole::EffortIn, gas_basis)?,
-            PortSpec::power(
-                stable_id("appliance_conv_heat")?,
-                PortKind::Heat,
-                PortRole::FlowIn,
-            )?,
-            PortSpec::power(
-                stable_id("appliance_rad_heat")?,
-                PortKind::Heat,
-                PortRole::FlowIn,
-            )?,
-            PortSpec::power(
-                stable_id("room_radiant_out")?,
-                PortKind::Heat,
+            PortSpec::identified_stream(
+                stable_id("room_spill_out")?,
                 PortRole::EffortIn,
+                gas_basis,
             )?,
-            PortSpec::signal(
+            PortSpec::heat(stable_id("appliance_conv_heat")?, PortRole::FlowIn)?,
+            PortSpec::heat(stable_id("appliance_rad_heat")?, PortRole::FlowIn)?,
+            PortSpec::heat(stable_id("room_radiant_out")?, PortRole::EffortIn)?,
+            PortSpec::signal_in(
                 stable_id("operating_inputs")?,
-                PortRole::SignalIn,
-                HOOD_OPERATING_INPUT_WIDTH,
-            )?,
-            PortSpec::signal(
+                non_zero(HOOD_OPERATING_INPUT_WIDTH)?,
+            ),
+            PortSpec::signal_in(
                 stable_id("room_wbgt_context")?,
-                PortRole::SignalIn,
-                HOOD_WBGT_CONTEXT_WIDTH,
-            )?,
-            PortSpec::signal(
+                non_zero(HOOD_WBGT_CONTEXT_WIDTH)?,
+            ),
+            PortSpec::signal_out(
                 stable_id("hood_diagnostics")?,
-                PortRole::SignalOut,
-                HOOD_DIAGNOSTICS_WIDTH,
-            )?,
-            PortSpec::signal(
-                stable_id("wbgt_probe")?,
-                PortRole::SignalOut,
-                HOOD_WBGT_PROBE_WIDTH,
-            )?,
+                non_zero(HOOD_DIAGNOSTICS_WIDTH)?,
+            ),
+            PortSpec::signal_out(stable_id("wbgt_probe")?, non_zero(HOOD_WBGT_PROBE_WIDTH)?),
         ];
-        let layout = PortLayout::from_ports(&ports);
+        let layout = PortLayout::new(&ports)?;
         Ok(Self {
             config,
             ports,
@@ -1063,16 +1056,19 @@ impl Component for ExhaustHoodComponent {
         m_exh_out_sp[SLOT_GAS_GREASE_VAPOR] = m_grease_duct;
         let h_exh_out_w = h_exh_pre_w - m_grease_dep * h_grease_filter;
 
-        // 6. Update cumulative baffle grease-film mass & thermal inventory identically.
+        // 6. Update cumulative baffle grease-film mass & thermal inventory via exact
+        // nonlinear enthalpy inversion so `e_new - e_old == dm_grease * h_grease_filter`
+        // holds to machine precision even across steps with varying filter temperatures.
         let dm_grease = dt_s * m_grease_dep;
         let m_old = old.deposited_grease_kg;
         let m_new = m_old + dm_grease;
+        let e_old = m_old * grease_specific_enthalpy_janaf(old.deposited_grease_temp_k)?;
+        let e_target = e_old + dm_grease * h_grease_filter;
         let t_grease_new = if m_new > 0.0 {
-            ((m_old * old.deposited_grease_temp_k) + (dm_grease * t_filter_k)) / m_new
+            kitchen_gas_temperature_k(e_target / m_new, &PURE_GREASE_WIRE_FRACTIONS)?
         } else {
             t_filter_k
         };
-        let e_old = m_old * grease_specific_enthalpy_janaf(old.deposited_grease_temp_k)?;
         let e_new = m_new * grease_specific_enthalpy_janaf(t_grease_new)?;
 
         // 7. Evaluate coupled indoor WBGT probe for kitchen work zone.
@@ -1175,11 +1171,18 @@ impl Component for ExhaustHoodComponent {
         let port_energy_in_j =
             dt_s * (h_plume_in_w + h_mua_in_w + h_room_port_w - h_exh_out_w + q_c + q_r - q_r);
         let residual_j = (stored_change_j - port_energy_in_j).abs();
+        let port_energy_scale_j = dt_s
+            * (h_plume_in_w.abs()
+                + h_mua_in_w.abs()
+                + h_room_port_w.abs()
+                + h_exh_out_w.abs()
+                + q_c
+                + q_r);
         let scale_j = e_old
             .abs()
             .max(e_new.abs())
             .max(port_energy_in_j.abs())
-            .max((dt_s * (q_c + q_r)).abs())
+            .max(port_energy_scale_j)
             .max(1.0);
         let tol_j = 1.0e-11 * scale_j;
 

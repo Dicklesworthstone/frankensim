@@ -245,7 +245,7 @@ None. Workspace unsafe-code denial applies.
 
 ## Feature flags
 
-None.
+- `component` (off by default): enables `fs_convection::component` (`ConvectionEvaporationInterface`), coupling Nusselt correlations via the Chilton–Colburn analogy with `fs_thermal::evaporation` Stefan binary-film transfer behind `fs-ports` (requires optional `fs-ports`, `fs-exec`, `fs-thermal`, and `fs-matdb`).
 
 ## Conformance tests
 

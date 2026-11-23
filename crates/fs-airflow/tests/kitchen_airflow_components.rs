@@ -1283,7 +1283,7 @@ fn coupled_walkin_stage1_btu_wall_25_pans_vs_idle_and_g0_conservation() {
                       door_duty: f64,
                       steps: usize,
                       dt_s: f64|
-     -> (f64, f64, f64, f64) {
+     -> (f64, f64, f64, f64, f64) {
         let mut box_state = box_comp
             .initial_state(275.37, 275.37, &y_box_init, &y_box_init)
             .unwrap();

@@ -398,7 +398,7 @@ pub fn run_hood_capture_3d(
     gate: &CancelGate,
 ) -> Result<HoodLbmBenchmarkReport, HoodLbmError> {
     config.validate()?;
-    if gate.is_cancelled() {
+    if gate.is_requested() {
         return Err(HoodLbmError::Cancelled);
     }
 

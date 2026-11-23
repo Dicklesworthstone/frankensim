@@ -1058,6 +1058,12 @@ impl TwoZoneCompartmentComponent {
         &self.config
     }
 
+    /// Borrow the computed port wire layout.
+    #[must_use]
+    pub const fn layout(&self) -> &PortLayout {
+        &self.layout
+    }
+
     /// Build a valid initial compartment state at explicit pressure, layer temperatures,
     /// and `kitchen_gas_v1` wire-order mass fractions.
     pub fn initial_state(

@@ -210,7 +210,7 @@ fn hood_capture_3d_planted_negatives_and_cancellation() {
 
     // 5. Tripped CancelGate must refuse immediately with HoodLbmError::Cancelled.
     let cancelled = CancelGate::new();
-    cancelled.cancel();
+    cancelled.request();
     assert!(matches!(
         run_hood_capture_3d(
             HoodLbmConfig::standard_medium_duty(1.5, 0.0, false),

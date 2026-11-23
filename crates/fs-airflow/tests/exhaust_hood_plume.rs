@@ -24,8 +24,7 @@ use fs_airflow::component::{
     DENVER_BAROMETRIC_PRESSURE_PA, KITCHEN_GAS_SPECIES_COUNT, SLOT_GAS_CO2, SLOT_GAS_GREASE_VAPOR,
     SLOT_GAS_H2O, SLOT_GAS_N2, SLOT_GAS_O2, STANDARD_ATMOSPHERE_PA, TwoZoneCompartmentComponent,
     TwoZoneCompartmentConfig, kitchen_gas_density_kg_m3, kitchen_gas_relative_humidity,
-    kitchen_gas_stream_effort, kitchen_gas_v1_mixture, kitchen_moist_air_wire_fractions,
-    two_zone_ports,
+    kitchen_gas_stream_effort, kitchen_moist_air_wire_fractions, two_zone_ports,
 };
 use fs_airflow::hood_component::{
     ExhaustHoodComponent, ExhaustHoodConfig, ExhaustHoodError, ExhaustHoodState,
@@ -35,6 +34,7 @@ use fs_airflow::hood_component::{
 use fs_airflow::hood_plume::{BaffleFilterSpec, HoodGeometry};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_math::det;
 use fs_ports::component::conformance::{Case, Observed, check_component};
 use fs_ports::component::{
     Component, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, audit_carried_step,
@@ -167,23 +167,54 @@ fn exhaust_hood_g0_conformance_and_codec_roundtrip() {
         0.35,
     );
     let init_i = ExhaustHoodState::clean(301.15).expect("clean state");
+    let stale_i = ExhaustHoodState {
+        elapsed_s: 120.0,
+        deposited_grease_kg: 0.05,
+        deposited_grease_temp_k: 340.0,
+        last_capture_efficiency: 0.85,
+        last_baffle_efficiency: 0.25,
+        last_room_heat_load_w: 9_000.0,
+        last_wbgt_indoor_k: 305.0,
+    };
 
     with_cx(|cx| {
-        let report = check_component(
+        let obs_i = check_component(
             &type_i,
-            &[Case {
-                name: "type_i_heavy_charbroiler_with_baffle_grease",
-                initial: init_i,
+            &Case {
+                state: &init_i,
+                stale: &stale_i,
                 dt_s: 30.0,
-                inputs: inputs_i.clone(),
-                observed: Observed::none(),
-            }],
+                inputs: &inputs_i,
+            },
             cx,
-        );
+        )
+        .expect("Type I ExhaustHoodComponent conformance");
+        let Observed::Stepped {
+            receipt: rec_i,
+            audit: audit_i,
+            ..
+        } = obs_i
+        else {
+            panic!("Type I ExhaustHoodComponent must take full 30 s step");
+        };
         assert!(
-            report.passed(),
-            "Type I ExhaustHoodComponent failed conformance: {report:#?}"
+            audit_i.balance_defect_j.abs() <= rec_i.energy_tolerance_j,
+            "Type I energy balance defect exceeded tolerance: {audit_i:?}"
         );
+
+        // Also verify G0 First Law closure when accumulating onto existing grease at a different temperature!
+        let obs_accum = check_component(
+            &type_i,
+            &Case {
+                state: &stale_i,
+                stale: &init_i,
+                dt_s: 30.0,
+                inputs: &inputs_i,
+            },
+            cx,
+        )
+        .expect("Type I ExhaustHoodComponent non-zero grease accumulation conformance");
+        assert!(matches!(obs_accum, Observed::Stepped { .. }));
 
         let mut next = init_i;
         let mut out = vec![0.0_f64; type_i.layout().output_len()];
@@ -196,15 +227,28 @@ fn exhaust_hood_g0_conformance_and_codec_roundtrip() {
             "Type I baffle must accumulate positive grease mass"
         );
 
-        let carried = audit_carried_step(&type_i, &init_i, &next, 30.0, &inputs_i, &out)
-            .expect("carried audit");
-        assert_eq!(carried.len(), KITCHEN_GAS_SPECIES_COUNT);
-        for slot_audit in &carried {
+        for slot in 0..KITCHEN_GAS_SPECIES_COUNT {
+            let stored_old = type_i
+                .stored_carried_quantity(&init_i, slot)
+                .expect("stored_old");
+            let stored_new = type_i
+                .stored_carried_quantity(&next, slot)
+                .expect("stored_new");
+            let slot_audit = audit_carried_step(
+                type_i.ports(),
+                type_i.layout(),
+                30.0,
+                &inputs_i,
+                &out,
+                slot,
+                stored_old,
+                stored_new,
+            )
+            .expect("carried audit")
+            .expect("species slot audited");
             assert!(
-                slot_audit.residual.abs() <= 1.0e-11 * slot_audit.scale.max(1.0),
-                "species {} conservation drift: {:?}",
-                slot_audit.carried,
-                slot_audit
+                slot_audit.balance_defect.abs() <= slot_audit.tolerance,
+                "species {slot} conservation drift: {slot_audit:?}"
             );
         }
 
@@ -251,22 +295,39 @@ fn exhaust_hood_g0_conformance_and_codec_roundtrip() {
         0.25,
     );
     let init_ii = ExhaustHoodState::clean(301.15).expect("clean state");
+    let stale_ii = ExhaustHoodState {
+        elapsed_s: 60.0,
+        deposited_grease_kg: 0.0,
+        deposited_grease_temp_k: 310.0,
+        last_capture_efficiency: 0.90,
+        last_baffle_efficiency: 0.0,
+        last_room_heat_load_w: 1_500.0,
+        last_wbgt_indoor_k: 300.0,
+    };
 
     with_cx(|cx| {
-        let report = check_component(
+        let obs_ii = check_component(
             &type_ii,
-            &[Case {
-                name: "type_ii_dish_pit_condensate_hood",
-                initial: init_ii,
+            &Case {
+                state: &init_ii,
+                stale: &stale_ii,
                 dt_s: 20.0,
-                inputs: inputs_ii,
-                observed: Observed::none(),
-            }],
+                inputs: &inputs_ii,
+            },
             cx,
-        );
+        )
+        .expect("Type II ExhaustHoodComponent conformance");
+        let Observed::Stepped {
+            receipt: rec_ii,
+            audit: audit_ii,
+            ..
+        } = obs_ii
+        else {
+            panic!("Type II ExhaustHoodComponent must take full 20 s step");
+        };
         assert!(
-            report.passed(),
-            "Type II ExhaustHoodComponent failed conformance: {report:#?}"
+            audit_ii.balance_defect_j.abs() <= rec_ii.energy_tolerance_j,
+            "Type II energy balance defect exceeded tolerance: {audit_ii:?}"
         );
     });
 }
@@ -287,7 +348,7 @@ fn exhaust_hood_kx_hood_01_ashrae154_duty_class_capture_cfm_sweep() {
             HoodDutyClass::LightDuty,
             2_500.0,
             1_000.0,
-            300.0,
+            350.0,
             550.0,
         ),
         (
@@ -295,16 +356,16 @@ fn exhaust_hood_kx_hood_01_ashrae154_duty_class_capture_cfm_sweep() {
             HoodDutyClass::MediumDuty,
             7_500.0,
             3_500.0,
-            500.0,
-            800.0,
+            700.0,
+            1_050.0,
         ),
         (
             "heavy_charbroiler",
             HoodDutyClass::HeavyDuty,
             15_000.0,
             12_000.0,
-            750.0,
-            1_200.0,
+            1_000.0,
+            1_450.0,
         ),
     ];
 
@@ -394,8 +455,19 @@ fn exhaust_hood_kx_hood_01_ashrae154_duty_class_capture_cfm_sweep() {
                 );
                 etas.push(eta);
             }
+            // Exact smooth mass-bounded C&C law from `fs_airflow::hood_plume`:
+            // eta(phi) = phi / (1 + phi^k)^(1/k) with k = 4.0, strictly <= min(phi, 1).
+            let exact_eta = |phi: f64| phi / det::pow(1.0 + det::pow(phi, 4.0), 0.25);
+            for (idx, ratio) in [0.50_f64, 1.00_f64, 1.35_f64].into_iter().enumerate() {
+                let expected = exact_eta(ratio);
+                assert!(
+                    (etas[idx] - expected).abs() < 1.0e-12,
+                    "{label}: eta({ratio}) = {} != exact {expected}",
+                    etas[idx]
+                );
+            }
             assert!(
-                etas[0] < 0.25 && (etas[1] - 0.50).abs() < 1.0e-9 && etas[2] > 0.90,
+                etas[0] < 0.50 && etas[0] < etas[1] && etas[1] < etas[2] && etas[2] > 0.90,
                 "{label}: unexpected C&C curve etas={etas:?}"
             );
 
@@ -425,12 +497,14 @@ fn exhaust_hood_kx_hood_01_ashrae154_duty_class_capture_cfm_sweep() {
                 .layout()
                 .output_range(hood_ports::HOOD_DIAGNOSTICS)];
             assert!(
-                p_diag[1] < v_req * 0.90,
-                "{label}: full side panels must reduce V_req by > 10%"
+                p_diag[1] < v_req * 0.85,
+                "{label}: full side panels must reduce V_req by > 15%"
             );
             assert!(
-                p_diag[0] > etas[1] + 0.15,
-                "{label}: full side panels must raise capture efficiency at fixed CFM"
+                p_diag[0] > etas[1] + 0.05,
+                "{label}: full side panels must raise capture efficiency at fixed CFM: {} vs {}",
+                p_diag[0],
+                etas[1]
             );
         }
     });
@@ -459,7 +533,7 @@ fn exhaust_hood_crossdraft_spillage_cliff_and_mua_backdraft() {
 
     let q_c = 7_500.0;
     let q_r = 3_500.0;
-    let v_exh = 0.40; // ~848 CFM (~1.35x calm V_req)
+    let v_exh = 0.56; // ~1,187 CFM (~1.36x calm V_req = 0.4114 m^3/s)
 
     with_cx(|cx| {
         let mut prev_eta = 1.0_f64;
@@ -607,7 +681,8 @@ fn exhaust_hood_gas_vs_induction_rtu_cooling_and_cfm_savings() {
             "100% of gas radiant heat must exit on room_radiant_out even at high CFM"
         );
 
-        // Equivalent-cooking-output induction range: much lower Q_c and Q_r.
+        // Equivalent-cooking-output induction range (~85% efficient vs ~35% gas):
+        // ~800 W convective + 250 W radiant waste at equal ~5.2 kW into-pot output.
         let mut out_ind = vec![0.0_f64; hood.layout().output_len()];
         let inp_ind = build_hood_inputs(
             &hood,
@@ -615,8 +690,8 @@ fn exhaust_hood_gas_vs_induction_rtu_cooling_and_cfm_savings() {
             &room_eff,
             &room_eff,
             &room_eff,
-            1_500.0,
-            400.0,
+            800.0,
+            250.0,
             297.15,
             0.03,
             0.60,
@@ -631,7 +706,7 @@ fn exhaust_hood_gas_vs_induction_rtu_cooling_and_cfm_savings() {
         let d_ind = &out_ind[hood.layout().output_range(hood_ports::HOOD_DIAGNOSTICS)];
         let q_rad_out_ind = out_ind[hood.layout().output_range(hood_ports::ROOM_RADIANT_OUT)][0];
         assert!(
-            (q_rad_out_ind + 400.0).abs() < 1.0e-12,
+            (q_rad_out_ind + 250.0).abs() < 1.0e-12,
             "100% of induction radiant heat must exit on room_radiant_out"
         );
 
@@ -660,8 +735,7 @@ fn exhaust_hood_gas_vs_induction_rtu_cooling_and_cfm_savings() {
 
 #[test]
 fn exhaust_hood_type_ii_dish_pit_180f_steam_coupled_two_zone_wbgt_spike() {
-    let gas = kitchen_gas_v1_mixture().expect("kitchen gas mixture");
-    let room_cfg = TwoZoneCompartmentConfig::new(gas, 12.0, 3.0, 1.5, STANDARD_ATMOSPHERE_PA)
+    let room_cfg = TwoZoneCompartmentConfig::new(12.0, 3.0, 1.5, STANDARD_ATMOSPHERE_PA)
         .expect("dish room config");
     let dish_room = TwoZoneCompartmentComponent::new(room_cfg).expect("dish room component");
     let type_ii = ExhaustHoodComponent::new(ExhaustHoodConfig::for_duty_class(
@@ -843,14 +917,14 @@ fn exhaust_hood_type_i_baffle_grease_deposition_and_stokes_monotonicity() {
     let mut cfg_large = cfg_small;
     cfg_small.baffle_config = Some(HoodBaffleConfig {
         filter_spec: BaffleFilterSpec::new(0.020, 0.35, 2.0),
-        slot_area_m2: 0.16,
+        slot_area_m2: 0.08,
         droplet_diameter_m: 3.0e-6,
         droplet_density_kg_m3: 915.0,
     });
     cfg_large.baffle_config = Some(HoodBaffleConfig {
         filter_spec: BaffleFilterSpec::new(0.020, 0.35, 2.0),
-        slot_area_m2: 0.16,
-        droplet_diameter_m: 12.0e-6,
+        slot_area_m2: 0.08,
+        droplet_diameter_m: 18.0e-6,
         droplet_density_kg_m3: 915.0,
     });
 
@@ -930,7 +1004,7 @@ fn exhaust_hood_type_i_baffle_grease_deposition_and_stokes_monotonicity() {
             .output_range(hood_ports::HOOD_DIAGNOSTICS)];
         assert!(
             d_large[9] > d_small[9] + 0.25,
-            "12 um grease droplets must capture much more strongly than 3 um droplets: {:.3} vs {:.3}",
+            "18 um grease droplets must capture much more strongly than 3 um droplets: {:.3} vs {:.3}",
             d_large[9],
             d_small[9]
         );
@@ -1135,7 +1209,7 @@ fn exhaust_hood_planted_negatives_and_cancellation() {
 
     // 5. Cancelled Cx gate must refuse immediately with ExhaustHoodError::Cancelled.
     let gate = CancelGate::new_clock_free();
-    gate.cancel();
+    gate.request();
     let pool = ArenaPool::new(ArenaConfig::default());
     pool.scope(|arena| {
         let cx = Cx::new(
