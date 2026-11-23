@@ -435,66 +435,85 @@ impl EnclosureRadiosityComponent {
                 bands,
                 default_band_emissivities,
             } => {
-                let rows = spectral_emissivity_rows(
-                    n,
-                    bands.len(),
-                    self.dynamic_emissivities,
+                self.fill_spectral_jacobian(
+                    cx,
+                    temps,
                     inputs,
+                    bands,
                     default_band_emissivities,
-                );
-                if !self.dynamic_emissivities {
-                    let sol = solve_multibody_spectral_radiosity(
-                        cx,
-                        &self.view_factors,
-                        temps,
-                        bands,
-                        &rows,
-                        true,
-                    )?;
-                    let jac_t = sol.heat_temperature_jacobian_w_k.ok_or_else(|| {
-                        config_err(
-                            "multibody spectral radiosity omitted requested Jacobian".to_string(),
-                        )
-                    })?;
-                    for i in 0..n {
-                        jac[i][..n].copy_from_slice(&jac_t[i]);
-                    }
-                } else {
-                    for (b, (&band, &eps_b)) in bands.iter().zip(rows.iter()).enumerate() {
-                        let sol_b = solve_multibody_spectral_radiosity(
-                            cx,
-                            &self.view_factors,
-                            temps,
-                            &[band],
-                            &[eps_b],
-                            true,
-                        )?;
-                        let jac_t = sol_b.heat_temperature_jacobian_w_k.ok_or_else(|| {
-                            config_err("band spectral radiosity omitted Jacobian".to_string())
-                        })?;
-                        for i in 0..n {
-                            for j in 0..n {
-                                jac[i][j] += jac_t[i][j];
-                            }
-                        }
-                        let mut e_primes = Vec::with_capacity(n);
-                        for &t in temps {
-                            e_primes.push(band.evaluate(t)?.temperature_derivative_w_m2_k);
-                        }
-                        fill_emissivity_columns(
-                            &self.view_factors,
-                            eps_b,
-                            &sol_b.bands[0].net_outward_flux_w_m2,
-                            &jac_t,
-                            |k| e_primes[k],
-                            n + b * n,
-                            &mut jac,
-                        )?;
-                    }
-                }
+                    &mut jac,
+                )?;
             }
         }
         Ok(jac)
+    }
+
+    fn fill_spectral_jacobian(
+        &self,
+        cx: &Cx<'_>,
+        temps: &[f64],
+        inputs: &[f64],
+        bands: &[BlackbodyBand],
+        default_band_emissivities: &[Vec<f64>],
+        jac: &mut [Vec<f64>],
+    ) -> Result<(), ConductionError> {
+        let n = self.view_factors.len();
+        let rows = spectral_emissivity_rows(
+            n,
+            bands.len(),
+            self.dynamic_emissivities,
+            inputs,
+            default_band_emissivities,
+        );
+        if !self.dynamic_emissivities {
+            let sol = solve_multibody_spectral_radiosity(
+                cx,
+                &self.view_factors,
+                temps,
+                bands,
+                &rows,
+                true,
+            )?;
+            let jac_t = sol.heat_temperature_jacobian_w_k.ok_or_else(|| {
+                config_err("multibody spectral radiosity omitted requested Jacobian".to_string())
+            })?;
+            for i in 0..n {
+                jac[i][..n].copy_from_slice(&jac_t[i]);
+            }
+            return Ok(());
+        }
+        for (b, (&band, &eps_b)) in bands.iter().zip(rows.iter()).enumerate() {
+            let sol_b = solve_multibody_spectral_radiosity(
+                cx,
+                &self.view_factors,
+                temps,
+                &[band],
+                &[eps_b],
+                true,
+            )?;
+            let jac_t = sol_b.heat_temperature_jacobian_w_k.ok_or_else(|| {
+                config_err("band spectral radiosity omitted Jacobian".to_string())
+            })?;
+            for i in 0..n {
+                for j in 0..n {
+                    jac[i][j] += jac_t[i][j];
+                }
+            }
+            let mut e_primes = Vec::with_capacity(n);
+            for &t in temps {
+                e_primes.push(band.evaluate(t)?.temperature_derivative_w_m2_k);
+            }
+            fill_emissivity_columns(
+                &self.view_factors,
+                eps_b,
+                &sol_b.bands[0].net_outward_flux_w_m2,
+                &jac_t,
+                |k| e_primes[k],
+                n + b * n,
+                jac,
+            )?;
+        }
+        Ok(())
     }
 }
 
