@@ -347,6 +347,16 @@ impl BladeCuttingComponent {
     ) -> Result<CutStepOutcome, CuttingError> {
         input.validate()?;
         require_pos("state.edge_radius_m", state.edge_radius_m)?;
+        require_nonneg(
+            "state.cumulative_cut_length_m",
+            state.cumulative_cut_length_m,
+        )?;
+        require_nonneg("state.cumulative_sliding_m", state.cumulative_sliding_m)?;
+        require_nonneg("state.cumulative_work_j", state.cumulative_work_j)?;
+        require_nonneg(
+            "state.cumulative_bruised_moisture_kg",
+            state.cumulative_bruised_moisture_kg,
+        )?;
 
         let rho = state.edge_radius_m;
         let xi = input.slice_push_ratio();

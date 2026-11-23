@@ -238,6 +238,12 @@ impl GraterShredderComponent {
     ) -> Result<GraterStepOutcome, CuttingError> {
         input.validate()?;
         require_pos("state.tooth_edge_radius_m", state.tooth_edge_radius_m)?;
+        require_nonneg(
+            "state.cumulative_shredded_mass_kg",
+            state.cumulative_shredded_mass_kg,
+        )?;
+        require_nonneg("state.cumulative_sliding_m", state.cumulative_sliding_m)?;
+        require_nonneg("state.cumulative_work_j", state.cumulative_work_j)?;
 
         let rho_edge = state.tooth_edge_radius_m;
         let vol_m3 = input.mass_kg / self.food.density_kg_m3;

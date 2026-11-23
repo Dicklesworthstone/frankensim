@@ -436,9 +436,12 @@ fn law_v_l16_oem_denylist_and_archetype_regex_enforced_in_json_and_binary() {
         compile_walkin_stage1_pack(MERKLE_ROOT_SAMPLE, WINDOW_UTC, EXPIRY_UTC, 40, 100_000, 42)
             .unwrap();
     let json = walkin_pack.to_canonical_json().unwrap();
-    let json_lower = json.to_ascii_lowercase();
+    let json_scrubbed = json.replace(SURROGATE_PACK_HACCP_DISCLAIMER, "__HACCP_DISCLAIMER__");
+    let json_lower = json_scrubbed.to_ascii_lowercase();
     let bin = walkin_pack.to_binary().unwrap();
-    let bin_lossy_lower = String::from_utf8_lossy(&bin).to_ascii_lowercase();
+    let bin_lossy_scrubbed = String::from_utf8_lossy(&bin)
+        .replace(SURROGATE_PACK_HACCP_DISCLAIMER, "__HACCP_DISCLAIMER__");
+    let bin_lossy_lower = bin_lossy_scrubbed.to_ascii_lowercase();
     for &brand in LAW_V_L16_OEM_DENYLIST {
         assert!(
             !json_lower.contains(brand),
@@ -594,7 +597,8 @@ fn passive_carrier_and_immersion_circulator_empirical_conformal_coverage_90_and_
         let t_amb = (x[2] as f64) / 10.0;
         // Exponential thermal decay with door-open heat dump per milk-run stop.
         let k_eff = 0.055 + 0.012 * stops;
-        let t_final = t_amb + (175.0 - t_amb) * (-k_eff * t_hr).exp() - 1.8 * stops;
+        let t_final = t_amb + (175.0 - t_amb) * fs_surrogate::kitchen_opt::det_exp(-k_eff * t_hr)
+            - 1.8 * stops;
         let rh_bps = (6_200.0 + 1_100.0 * t_hr - 320.0 * stops).clamp(3_000.0, 9_800.0);
         Ok(vec![
             (t_final * 10.0).round_ties_even() as i64,

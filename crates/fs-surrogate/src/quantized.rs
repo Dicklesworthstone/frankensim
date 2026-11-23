@@ -1690,18 +1690,30 @@ pub const LAW_V_L16_OEM_DENYLIST: &[&str] = &[
     "subzero",
 ];
 
-/// Enforce Law V-L16: reject any OEM brand token (case-insensitive ASCII scan).
+/// Enforce Law V-L16: reject any OEM brand token using case-insensitive ASCII
+/// alphabetic word-boundary matching (so `"PreOperationalDesignScreen"` does not
+/// false-positive on `"rational"` while `"ARCH-RATIONAL-COMBI"`, `"rational"`,
+/// `"blodgett_cavity_temp"`, and `"ARCH-ALTO-SHAAM-HOLD"` are all refused).
 ///
 /// # Errors
 /// [`QuantizedError::OemBrandLeak`] naming the matched brand token and field.
 pub fn assert_oem_clean(field: &str, text: &str) -> Result<(), QuantizedError> {
     let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
     for &token in LAW_V_L16_OEM_DENYLIST {
-        if lower.contains(token) {
-            return Err(QuantizedError::OemBrandLeak {
-                token,
-                field: field.to_string(),
-            });
+        let mut start = 0usize;
+        while let Some(rel) = lower[start..].find(token) {
+            let pos = start + rel;
+            let end = pos + token.len();
+            let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphabetic();
+            let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphabetic();
+            if left_ok && right_ok {
+                return Err(QuantizedError::OemBrandLeak {
+                    token,
+                    field: field.to_string(),
+                });
+            }
+            start = pos + 1;
         }
     }
     Ok(())
@@ -2633,6 +2645,43 @@ impl FldtSurrogatePackV1 {
                 reason: "surrogate pack BLAKE3 integrity check failed".to_string(),
             });
         }
+        self.query_preverified_at_utc(x, decision_tolerances, now_utc)
+    }
+
+    /// High-throughput pure-integer certify-or-escalate query for callers holding
+    /// an already-sealed or wire-verified [`FldtSurrogatePackV1`] (from
+    /// [`Self::seal`], [`Self::from_canonical_json`], [`Self::from_binary`], or
+    /// [`Self::verify_integrity`]).
+    ///
+    /// Enforces header contract invariants, optional UTC expiry, exact `i128`
+    /// box + `A x <= b` convex-hull membership, bounded joint conformal
+    /// half-widths, and checked `i128` evaluation without re-encoding and
+    /// re-hashing the full pack payload on every call.
+    ///
+    /// # Errors
+    /// [`QuantizedError`] on dimension mismatch or arithmetic overflow.
+    pub fn query_preverified_at_utc(
+        &self,
+        x: &[i64],
+        decision_tolerances: &[i64],
+        now_utc: Option<&str>,
+    ) -> Result<QuantizedDecision, QuantizedError> {
+        if decision_tolerances.len() != self.evaluator.output_dim() {
+            return Err(QuantizedError::DimMismatch {
+                what: "decision_tolerances",
+                expected: self.evaluator.output_dim(),
+                found: decision_tolerances.len(),
+            });
+        }
+        if self.header.schema_id != SURROGATE_PACK_SCHEMA_ID
+            || self.header.schema_version != SURROGATE_PACK_SCHEMA_VERSION
+            || self.header.color != SURROGATE_PACK_COLOR
+            || self.header.haccp_disclaimer != SURROGATE_PACK_HACCP_DISCLAIMER
+        {
+            return Ok(QuantizedDecision::Escalate {
+                reason: "surrogate pack header contract invariant failed".to_string(),
+            });
+        }
         if let Some(now) = now_utc {
             if validate_utc_timestamp(now).is_err() {
                 return Ok(QuantizedDecision::Escalate {
@@ -2866,7 +2915,10 @@ impl FldtSurrogatePackV1 {
                     axes.push(ax);
                 }
                 let val_len = rd.read_u32()? as usize;
-                if val_len > MAX_RECTILINEAR_NODES.saturating_mul(k.max(1)) {
+                let remaining = body.len().saturating_sub(rd.pos);
+                if val_len > MAX_RECTILINEAR_NODES.saturating_mul(k.max(1))
+                    || val_len.saturating_mul(8) > remaining
+                {
                     return Err(QuantizedError::InvalidGrid(
                         "binary rectilinear table too large",
                     ));

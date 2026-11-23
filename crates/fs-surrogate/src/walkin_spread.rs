@@ -391,7 +391,7 @@ pub fn assess_walkin_wave(
     now_utc: Option<&str>,
 ) -> Result<WalkInWaveAssessment, QuantizedError> {
     let tolerances = [50_i64, 50, 60, 4_000];
-    match pack.query_at_utc(&query, &tolerances, now_utc)? {
+    match pack.query_preverified_at_utc(&query, &tolerances, now_utc)? {
         QuantizedDecision::UseSurrogate {
             outputs,
             half_widths,

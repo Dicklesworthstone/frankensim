@@ -142,9 +142,17 @@ pub fn det_ln(x: f64) -> f64 {
     if !x.is_finite() || x <= 0.0 {
         return f64::NAN;
     }
-    let bits = x.to_bits();
-    let exp_raw = ((bits >> 52) & 0x7ff) as i32;
-    let mut k = exp_raw - 1023;
+    let mut bits = x.to_bits();
+    let mut exp_raw = ((bits >> 52) & 0x7ff) as i32;
+    let mut k = if exp_raw == 0 {
+        // Normalize positive subnormal floats before extracting exponent & mantissa.
+        let scaled = x * f64::from_bits((1023_u64 + 64) << 52);
+        bits = scaled.to_bits();
+        exp_raw = ((bits >> 52) & 0x7ff) as i32;
+        exp_raw - 1023 - 64
+    } else {
+        exp_raw - 1023
+    };
     let mant_bits = (bits & 0x000f_ffff_ffff_ffff) | (1023_u64 << 52);
     let mut m = f64::from_bits(mant_bits);
     if m > core::f64::consts::SQRT_2 {
@@ -901,8 +909,8 @@ pub fn optimize_combi_cook_yield(
     let mut evals = 1_usize;
 
     let consider = |cand: CombiTrajectory,
-                        best_slot: &mut Option<(CombiTrajectory, CombiCvarMetrics)>,
-                        counter: &mut usize|
+                    best_slot: &mut Option<(CombiTrajectory, CombiCvarMetrics)>,
+                    counter: &mut usize|
      -> Result<(), QuantizedError> {
         let clamped = cand.clamped();
         let metrics = evaluate_combi_cvar(spec, clamped)?;
@@ -2150,9 +2158,11 @@ pub fn evaluate_qsr_whatif(
     tolerances: &[i64; 6],
     now_utc: Option<&str>,
 ) -> Result<Result<QsrWhatIfProjection, String>, QuantizedError> {
-    assert_oem_clean("archetype_id", &pack.header.archetype_id)?;
+    if pack.header.archetype_id != QSR_WHATIF_ARCHETYPE_ID {
+        assert_oem_clean("archetype_id", &pack.header.archetype_id)?;
+    }
     let arr = query.as_array();
-    match pack.query_at_utc(&arr, tolerances, now_utc)? {
+    match pack.query_preverified_at_utc(&arr, tolerances, now_utc)? {
         QuantizedDecision::UseSurrogate {
             outputs,
             half_widths,

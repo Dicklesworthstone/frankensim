@@ -23,6 +23,9 @@ use super::{
 /// Domain separator for BLAKE3 digests of [`CuttingWorkTransferRecord`].
 pub const CUTTING_SPLIT_RECEIPT_DOMAIN: &str = "org.frankensim.fs-solid.cutting-split.receipt.v1";
 
+/// Maximum recursive bisection stages permitted per call (`2^12 = 4096` pieces, RULE 1.1 bound).
+pub const MAX_RECURSIVE_SPLIT_STAGES: usize = 12;
+
 /// Coordinate axis perpendicular to a planar blade split.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SplitAxis {
@@ -203,7 +206,10 @@ impl FoodPieceState {
             specific_heat_j_kg_k: decode_finite_f64_word(owner, "specific_heat_j_kg_k", words[8])?,
             elements_mol,
         };
-        piece.validate()?;
+        piece.validate().map_err(|e| CuttingError::StateDecode {
+            owner,
+            detail: e.to_string(),
+        })?;
         Ok(piece)
     }
 }
@@ -334,10 +340,14 @@ impl EpochTopologicalSplit {
             food_temp_k: parent.temperature_k,
             piece_mass_kg: parent.mass_kg,
         };
-        let outcome = blade.execute_cut(blade_state, &cut_input)?;
+        let mut working_blade = *blade_state;
+        let outcome = blade.execute_cut(&mut working_blade, &cut_input)?;
         let e = outcome.energy;
         let daughters =
             build_split_daughters(parent, plane, [dims0, dims1], e.thermal_enthalpy_deposit_j);
+        daughters[0].validate()?;
+        daughters[1].validate()?;
+        *blade_state = working_blade;
 
         let mut work_record = CuttingWorkTransferRecord {
             parent_node: parent.piece_id.clone(),
@@ -383,6 +393,16 @@ impl EpochTopologicalSplit {
                 detail: "at least one split axis is required".to_string(),
             });
         }
+        if axes.len() > MAX_RECURSIVE_SPLIT_STAGES {
+            return Err(CuttingError::InvalidInput {
+                field: "axes",
+                detail: format!(
+                    "recursive split depth {} exceeds RULE 1.1 cap ({MAX_RECURSIVE_SPLIT_STAGES})",
+                    axes.len()
+                ),
+            });
+        }
+        let mut working_blade = *blade_state;
         let mut current = vec![parent.clone()];
         let mut records = Vec::new();
         for (stage, &axis) in axes.iter().enumerate() {
@@ -398,7 +418,7 @@ impl EpochTopologicalSplit {
                         format!("{}_s{stage}b", piece.piece_id),
                     ],
                 };
-                let res = Self::apply_planar_split(piece, &plane, blade, blade_state)?;
+                let res = Self::apply_planar_split(piece, &plane, blade, &mut working_blade)?;
                 records.push(res.work_record);
                 let [c0, c1] = res.daughters;
                 next.push(c0);
@@ -406,6 +426,7 @@ impl EpochTopologicalSplit {
             }
             current = next;
         }
+        *blade_state = working_blade;
         let aggregate_audit = audit_conservation(parent, &current, &records);
         Ok(RecursiveSplitOutcome {
             pieces: current,

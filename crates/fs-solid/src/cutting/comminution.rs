@@ -205,6 +205,7 @@ impl ComminutionBatchState {
             });
         }
         let mut masses = Vec::with_capacity(n);
+        let mut total_mass = 0.0_f64;
         for &w in &words[1..=n] {
             let m = decode_finite_f64_word(owner, "bin_mass_kg", w)?;
             if m < 0.0 {
@@ -213,7 +214,14 @@ impl ComminutionBatchState {
                     detail: "negative bin mass in encoded state".to_string(),
                 });
             }
+            total_mass += m;
             masses.push(m);
+        }
+        if !(total_mass.is_finite() && total_mass > 0.0) {
+            return Err(CuttingError::StateDecode {
+                owner,
+                detail: "decoded batch total mass must be finite and positive".to_string(),
+            });
         }
         let base = 1 + n;
         let temperature_k = decode_finite_f64_word(owner, "temperature_k", words[base])?;
@@ -307,9 +315,11 @@ impl ComminutionBatchComponent {
         let mut selection_rates = vec![0.0_f64; n];
         for (j, rate) in selection_rates.iter_mut().enumerate().skip(1) {
             let ratio = config.bin_diameters_m[j] / config.selection_ref_diameter_m;
-            *rate = config.selection_rate_ref_inv_s
+            let val = config.selection_rate_ref_inv_s
                 * speed_ratio
                 * det::exp(config.selection_exponent * det::ln(ratio));
+            require_nonneg("selection_rate", val)?;
+            *rate = val;
         }
 
         let mut breakage_cols = Vec::with_capacity(n);
@@ -354,21 +364,32 @@ impl ComminutionBatchComponent {
         &self,
         state: &ComminutionBatchState,
     ) -> Result<ComminutionMetrics, CuttingError> {
-        if state.bin_masses_kg.len() != self.config.bin_diameters_m.len() {
+        self.metrics_for_masses(&state.bin_masses_kg)
+    }
+
+    fn metrics_for_masses(
+        &self,
+        bin_masses_kg: &[f64],
+    ) -> Result<ComminutionMetrics, CuttingError> {
+        if bin_masses_kg.len() != self.config.bin_diameters_m.len() {
             return Err(CuttingError::InvalidInput {
                 field: "bin_masses_kg",
                 detail: "state bin count disagrees with component bin_diameters_m".to_string(),
             });
         }
-        let total = state.total_mass_kg();
-        require_pos("total_mass_kg", total)?;
-        let mut inv_d_sum = 0.0;
-        for (&m, &d) in state.bin_masses_kg.iter().zip(&self.config.bin_diameters_m) {
+        let mut total = 0.0_f64;
+        let mut inv_d_sum = 0.0_f64;
+        for (&m, &d) in bin_masses_kg.iter().zip(&self.config.bin_diameters_m) {
+            require_nonneg("bin_masses_kg", m)?;
+            total += m;
             inv_d_sum += m / d;
         }
+        require_pos("total_mass_kg", total)?;
+        require_pos("inv_d_sum", inv_d_sum)?;
         let d32_m = total / inv_d_sum;
+        require_pos("d32_m", d32_m)?;
         let av = 6.0 / d32_m;
-        let d50_m = compute_d50(&state.bin_masses_kg, &self.config.bin_diameters_m, total);
+        let d50_m = compute_d50(bin_masses_kg, &self.config.bin_diameters_m, total);
         Ok(ComminutionMetrics {
             total_mass_kg: total,
             d50_m,
@@ -385,6 +406,10 @@ impl ComminutionBatchComponent {
         dt_s: f64,
     ) -> Result<ComminutionStepOutcome, CuttingError> {
         require_pos("dt_s", dt_s)?;
+        require_pos("state.temperature_k", state.temperature_k)?;
+        require_nonneg("state.elapsed_s", state.elapsed_s)?;
+        require_nonneg("state.cumulative_work_j", state.cumulative_work_j)?;
+        require_nonneg("state.cumulative_fracture_j", state.cumulative_fracture_j)?;
         let before = self.metrics(state)?;
         let m0 = before.total_mass_kg;
 
@@ -404,6 +429,8 @@ impl ComminutionBatchComponent {
         let h = dt_s / f64::from(substeps);
         let n = state.bin_masses_kg.len();
 
+        // Integrate into a local buffer so any conservation/numeric failure leaves `state` unchanged.
+        let mut masses = state.bin_masses_kg.clone();
         let mut k1 = vec![0.0_f64; n];
         let mut k2 = vec![0.0_f64; n];
         let mut k3 = vec![0.0_f64; n];
@@ -411,26 +438,26 @@ impl ComminutionBatchComponent {
         let mut tmp = vec![0.0_f64; n];
 
         for _ in 0..substeps {
-            self.eval_rhs(&state.bin_masses_kg, &mut k1);
+            self.eval_rhs(&masses, &mut k1);
             for i in 0..n {
-                tmp[i] = state.bin_masses_kg[i] + 0.5 * h * k1[i];
+                tmp[i] = masses[i] + 0.5 * h * k1[i];
             }
             self.eval_rhs(&tmp, &mut k2);
             for i in 0..n {
-                tmp[i] = state.bin_masses_kg[i] + 0.5 * h * k2[i];
+                tmp[i] = masses[i] + 0.5 * h * k2[i];
             }
             self.eval_rhs(&tmp, &mut k3);
             for i in 0..n {
-                tmp[i] = state.bin_masses_kg[i] + h * k3[i];
+                tmp[i] = masses[i] + h * k3[i];
             }
             self.eval_rhs(&tmp, &mut k4);
             for i in 0..n {
                 let dm = (h / 6.0) * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
-                state.bin_masses_kg[i] = (state.bin_masses_kg[i] + dm).max(0.0);
+                masses[i] = (masses[i] + dm).max(0.0);
             }
         }
 
-        let after = self.metrics(state)?;
+        let after = self.metrics_for_masses(&masses)?;
         let rel_mass_err = (after.total_mass_kg - m0).abs() / m0;
         if rel_mass_err > 1e-12 {
             return Err(CuttingError::ConservationViolation {
@@ -448,8 +475,12 @@ impl ComminutionBatchComponent {
             (self.food.fracture_toughness_gc_j_m2 * delta_area).min(mechanical_work_j);
         let thermal_heat_j = mechanical_work_j - fracture_work_j;
         let delta_temp_k = thermal_heat_j / (m0 * self.food.specific_heat_j_kg_k);
+        let next_temp_k = state.temperature_k + delta_temp_k;
+        require_nonneg("delta_temp_k", delta_temp_k)?;
+        require_pos("next_temperature_k", next_temp_k)?;
 
-        state.temperature_k += delta_temp_k;
+        state.bin_masses_kg = masses;
+        state.temperature_k = next_temp_k;
         state.elapsed_s += dt_s;
         state.cumulative_work_j += mechanical_work_j;
         state.cumulative_fracture_j += fracture_work_j;
@@ -507,5 +538,5 @@ fn compute_d50(masses: &[f64], diams: &[f64], total: f64) -> f64 {
             return diams[i - 1] + frac * (d - diams[i - 1]);
         }
     }
-    *diams.last().unwrap_or(&0.0)
+    diams.last().copied().unwrap_or(0.0)
 }

@@ -51,8 +51,9 @@ pub use grater::{
 };
 #[cfg(feature = "cutting-split")]
 pub use split::{
-    CuttingWorkTransferRecord, EpochTopologicalSplit, FoodPieceState, RecursiveSplitOutcome,
-    SplitAxis, SplitConservationAudit, SplitPlaneSpec, TopologicalSplitResult,
+    CuttingWorkTransferRecord, EpochTopologicalSplit, FoodPieceState, MAX_RECURSIVE_SPLIT_STAGES,
+    RecursiveSplitOutcome, SplitAxis, SplitConservationAudit, SplitPlaneSpec,
+    TopologicalSplitResult,
 };
 
 /// Law identifier matching `data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting`.
