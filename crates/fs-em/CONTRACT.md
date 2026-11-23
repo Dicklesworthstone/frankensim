@@ -9203,3 +9203,30 @@ gradients (`||K_curl G|| = 0`), preventing spurious curl-free eigenmodes.
   above-cutoff TE10 propagation, a hard `MAX_FREE_DOFS_3D = 6_000` RULE 1.1 cap,
   and cooperative `fs_exec::Cx` cancellation. Does not claim curved cavity CAD
   walls, nonlinear plasma breakdown, or coupled moving-metal stirrer meshes.
+
+
+### Commercial induction and 1D microwave/RF dielectric heating components (`component`)
+
+`fs_em::induction_component` and `fs_em::dielectric_component` (opt-in feature
+`component`, `KM3.1`) provide two `fs_ports::Component` implementations backed
+by `fs-em`'s native leaf solvers:
+
+- **`InductionCoilComponent` (`induction_component.rs`):** Composes planar
+  eddy-current / multilayer transfer-matrix surface impedance with a
+  temperature-dependent ferromagnetic permeability and Curie-point model,
+  cookware compatibility cutouts (pan-lift, undersized cookware, low reflected
+  impedance, Curie loss), coil over-temperature derating, and a `Send + Sync`
+  quantized eddy-map cache (`Mutex<EddyMapCache>`). Conserves electrical power
+  between coil/inverter loss and pan Joule heating (`P_elec == P_pan + P_loss`).
+- **`DielectricHeating1dComponent` (`dielectric_component.rs`):** Solves 1D
+  stratified lossy-dielectric propagation (`PlanarDielectricLayers` coherent
+  plane wave or Lambert-Beer attenuation) with frozen/mushy/thawed Debye + ionic
+  permittivity, inverter continuous vs pulsed magnetron duty-cycle modulation
+  (with exact `next_event_s` phase transitions), and mandatory
+  `DielectricHeatingError::EdgeFocusRefusal` whenever `L_edge / D_p < 4.0`
+  (requiring escalation to 3D `cavity-3d`).
+- **No-claim & safety boundaries:** Both components honor cooperative
+  `fs_exec::Cx` cancellation, transactional `propose` semantics, canonical
+  state word encoding (`-0.0 -> +0.0`), and strict passive/finite input domain
+  validation. Does not claim 3D cavity standing waves inside the 1D component
+  (refused at `L_edge / D_p < 4.0`) or nonlinear ferro-hysteresis loops.
