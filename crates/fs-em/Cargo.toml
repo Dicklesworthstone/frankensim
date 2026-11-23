@@ -22,6 +22,9 @@ harmonic-exposure = ["dep:fs-fft"]
 # Executable fs-ports::Component adapters for induction heating and 1D
 # microwave/RF dielectric heating (KM3.1).
 component = ["plane-wave", "dep:fs-exec", "dep:fs-evidence"]
+# Frontier [F] 3D time-harmonic vector curl-curl Maxwell cavity solver on
+# H(curl) 1-forms (KM3.2).
+cavity-3d = ["dep:fs-exec"]
 
 [dependencies]
 fs-evidence = { path = "../fs-evidence", optional = true }
@@ -55,3 +58,7 @@ workspace = true
 [[test]]
 name = "kitchen_induction_and_microwave"
 required-features = ["component"]
+
+[[test]]
+name = "cavity_3d_maxwell"
+required-features = ["cavity-3d"]

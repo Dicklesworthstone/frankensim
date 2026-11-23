@@ -10767,3 +10767,83 @@ groups remain uncompiled and unexecuted under the workspace resource limits.
 The normal remains fixed and original transverse marker-collinearity admission
 is retained. This owner does not provide arbitrary finite attitudes, rolling,
 material-marker migration, detached trajectories or moving thermal faces.
+
+## Commercial kitchen multi-agent spatial-contact flow (KM6.4)
+
+`kitchen_flow` provides a deterministic, pure-safe-Rust multi-agent crew,
+rolling `20.5" x 26"` (`521 x 660 mm`) speed-rack, and dynamic appliance
+door-swing spatial-contact flow engine with zero hardcoded `yield_sec`
+formulas and zero aisle-width lookups.
+
+- **Collision & broad-phase contract:** Cooks are modeled as floor-plane
+  capsules (`r ~ 0.24 m`), rolling speed racks as exact `Obb2D` bodies obeying
+  non-holonomic caster turning radii (`R_min`) and pan-load rolling inertia,
+  and hinged/sliding doors (`OvenDoor`, `CombiDoor`, `WalkInDoor`,
+  `ReachInDoor`) as swept circular arcs (`angle(t) = theta_0 + s * u(t) *
+  theta_max`) with exact sagitta enclosure. Every simulation tick runs
+  `fs-contact::broad_phase::sweep_candidates` and audits exact narrow-phase
+  clearance (`max_penetration_mm < 1.0`, hard-refusing violations).
+- **Bidirectional `KM4.2` thermal coupling:** Door opening trajectories
+  `u(t) in [0, 1]` are held open whenever aisle/apron congestion obstructs the
+  physical `26"` sheet-pan extraction zone or door-closing swing arc, feeding
+  realized `u(t)` dwell directly into exact Gosney–Olama (`C_d = 0.663`)
+  doorway counterflow infiltration (`J` and `BTU`).
+- **Max-plus critical-path analytics & replay:** Realized station transit,
+  wait, yield, doorway conflict, and process intervals feed into exact
+  max-plus tropical critical-path analysis (`makespan_lo`/`makespan_hi`,
+  `p50`/`p95` dock-out ticks, slack, bottleneck, Karp cycle mean). Canonical
+  zero-`serde` RFC 8259 JSON emission produces `fldt.catering.sim_replay.v1`
+  with FIPS 180-4 SHA-256 (`r2_replay_sha256`) and Pass-P9 structured numeric
+  congestion-contour JSON (strictly zero raw SVG/HTML, zero video bytes, zero
+  PII, and Law V-L16 OEM denylist enforced).
+- **No-claim boundaries:** Upper-body reach/carry lumbar torque proxies are
+  explicitly tagged `Color::Estimated` (`PreOperationalDesignScreen/
+  NoClinicalOrOshaCertification`); no clinical injury or OSHA compliance claim
+  is made. Transcendentals route exclusively through `fs_math::det` with zero
+  `unsafe` and zero external runtime dependencies. Focused tests live in
+  `crates/fs-mbd/tests/kitchen_spatial_flow.rs` and
+  `crates/fs-cli/tests/kitchen_spatial_replay.rs`.
+
+## Articulated commercial kitchen staff IK, tool manipulation & zero-collision locomotion (KM10.6)
+
+`kitchen_human` extends `kitchen_flow` with dimension-exact `p05`/`p50`/`p95`
+anthropometric 29-bone articulated staff kinematics, coordinated two-handed
+culinary tool manipulation, bidirectional 1-to-1 physics signal coupling,
+continuous 3D multi-capsule zero-collision locomotion, and the backward-compatible
+byte-free `fldt.catering.sim_replay.v2` canonical wire codec:
+
+- **Anthropometric & Blender rig parity:** Bone names (`CANONICAL_BONE_NAMES`,
+  29 articulated bones), segment lengths, swept collision capsules, and NASA-STD-3000
+  / ISO 7250 joint ROM bounds (`JointRomLimits::CANONICAL`) match
+  `assets/kitchens/specs/anthropometrics.tsv` and
+  `assets/kitchens/staff/staff_rig_manifest.json` (`chef_rig_{p05,p50,p95}.glb`,
+  synthetic generic heads only, zero real faces/biometric PII).
+- **Whole-body IK, foot-lock gait, gaze & CoM balance:** Analytic + damped-least-squares
+  whole-body IK guarantees `0` joint-ROM violations, stance-foot floor locking
+  (`z_foot = 0.0 ± 0.001 m`, stance foot-skate `< 5 mm`), finite bounded joint
+  angular velocities (`<= 8.0 rad/s`), dynamic neck/head gaze tracking of the active
+  work target, and whole-body projected Center-of-Mass balance strictly inside the
+  bipedal support polygon during leans over griddles, fryers, and deep steam kettles.
+- **Two-handed culinary manipulation & safety margins:** Enforces `pinch_grip_R`
+  knife driving (`slice_xi`) with `claw_grip_L` offset `>= 25 mm` behind the blade
+  plane, left-hand skillet stabilization during right-hand stir (`stir_rpm`) / pour
+  (`pour_u`), automatic symmetric dual-hand hold for heavy loads (`> 5 kg` stockpots
+  & full hotel pans), dual-hand lock on `20.5" x 26"` speed-rack rear uprights with
+  non-holonomic caster steering, and mandatory `>= 120 mm` forearm clearance around
+  active deep-fryer oil vats and open flames (`LowerLiftFryBasket` `basket_z`,
+  `OpenCloseDoor` circular hinge arc `door_u`).
+- **Hard zero-collision & wire invariants:** Every tick runs `fs-contact` broad-phase
+  plus exact 3D multi-capsule, held-object OBB, dynamic door-arc, and rolling
+  speed-rack checks enforcing `max_penetration_mm < 1.0` across `36"`/`38"`/`48"`
+  aisles (`verify_external_trajectory_clearance` hard-refuses overlapping paths).
+  Canonical zero-`serde` `fldt.catering.sim_replay.v2` encodes quantized `i16`
+  smallest-three skeletal quaternions (`< 0.0005 rad` geodesic accuracy) and seals
+  the payload with a pure-Rust trailing BLAKE3 digest + FIPS 180-4 SHA-256 while
+  enforcing Law V-L16 OEM denylist, zero-PII, and zero-video-bytes gates.
+- **No-claim boundaries:** Lumbar (`L5/S1`) and shoulder ergonomic torque proxies
+  are strictly tagged `Color::Estimated` (`PreOperationalDesignScreen/
+  NoClinicalOrOshaCertification`); no clinical injury or OSHA compliance claim is
+  made. All transcendentals route strictly through `fs_math::det` with zero `unsafe`
+  and zero external runtime dependencies. Focused tests live in
+  `crates/fs-mbd/tests/kitchen_human_motion.rs` and
+  `tools/blender_kitchen/tests/test_staff_rig.py`.

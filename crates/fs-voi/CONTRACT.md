@@ -128,3 +128,26 @@ lower-cost/action-id tie law.
   the unknown. Missing comparable models remain `Unpriced`.
 - `reduction` is the fractional uncertainty cut an action achieves; calibrating
   it from real action outcomes is later work.
+
+
+## KM7.2 Commercial-Kitchen Decision-Directed Active Sensing Planner (`kitchen_sensing`)
+
+Module `fs_voi::kitchen_sensing` combines full multi-alternative
+`expected_opportunity_loss` EVPI over per-family `unknowns.tsv` uncertainty bounds
+with `fs-tropical` critical-path schedule slack to schedule weekly T-1 station
+crew measurements:
+
+- **Hard Crew-Burden Ceiling (`V-L9`):** Never emits more than
+  `MAX_WEEKLY_PROMPTS = 3` prompts per week (`InvalidConfig` if caller requests
+  `> 3`).
+- **Global `STOP` Gate:** Uses full-menu `expected_opportunity_loss` (never the
+  top-two surrogate) to emit `SensingPlanDecision::Stop` (`0` prompts) whenever
+  total weekly `EOL < $25/wk` (configurable threshold).
+- **Schedule-Slack Gating & Positive-Net-Value Ranking:** Defers candidates whose
+  station lacks sufficient tropical schedule slack (`schedule_slack_minutes <
+  required_measurement_minutes`) or whose EVPI reduction does not exceed crew
+  measurement labor cost, ranking remaining candidates deterministically by
+  slack-weighted EVPI per dollar.
+- **No-Claim Boundaries:** All outputs carry `Color::Estimated`,
+  `PreOperationalDesignScreen / NoRegulatoryCertification`, and Law V-L16 OEM
+  brand screening.

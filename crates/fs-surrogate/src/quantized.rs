@@ -2412,7 +2412,7 @@ fn json_obj_get<'a>(
         .ok_or_else(|| QuantizedError::CodecError(format!("missing required JSON key `{key}`")))
 }
 
-fn json_as_obj(v: &PackJson, ctx: &str) -> Result<&[(String, PackJson)], QuantizedError> {
+fn json_as_obj<'a>(v: &'a PackJson, ctx: &str) -> Result<&'a [(String, PackJson)], QuantizedError> {
     match v {
         PackJson::Object(m) => Ok(m.as_slice()),
         _ => Err(QuantizedError::CodecError(format!(
@@ -2421,7 +2421,7 @@ fn json_as_obj(v: &PackJson, ctx: &str) -> Result<&[(String, PackJson)], Quantiz
     }
 }
 
-fn json_as_arr(v: &PackJson, ctx: &str) -> Result<&[PackJson], QuantizedError> {
+fn json_as_arr<'a>(v: &'a PackJson, ctx: &str) -> Result<&'a [PackJson], QuantizedError> {
     match v {
         PackJson::Array(a) => Ok(a.as_slice()),
         _ => Err(QuantizedError::CodecError(format!(

@@ -4909,6 +4909,37 @@ production and new tests, and focused whitespace checks passed. These new Rust
 tests have not been compiled or executed in this session; no full-crate or
 runtime validation is claimed.
 
+## Frontier `[F]` 3D Boussinesq Exhaust-Hood Plume Capture Benchmark (`feature = "hood-lbm"`, KM4.4)
+
+Feature `hood-lbm` (`hood-lbm = []`, zero additional dependencies) exposes
+`fs_lbm::hood_plume` providing a deterministic, fast (`< 10 s` on `12 x 8 x 10`
+voxels) 3D steady eddy-viscous Boussinesq buoyant plume capture benchmark built
+directly on `crate::conjugate::fv_natural_convection`:
+
+- `run_hood_capture_3d(HoodLbmConfig, &CancelGate) -> Result<HoodLbmBenchmarkReport, HoodLbmError>`:
+  constructs a physical conducting stainless-steel canopy ceiling with central
+  exhaust throat suction (`-exhaust_suction_pa` on `ZMax`), front/rear overhang
+  valence skirts, optional solid side panels, volumetric appliance convective
+  heat source `Q_c`, and lateral cross-draft inlet on `XMin` (or open ambient
+  outlet at `v_cd == 0`).
+- Extracts direct 3D throat capture efficiency `eta_capture_3d = Q_exhaust_3d / Q_c`,
+  lateral spillover, exact global finite-volume energy balance relative residual,
+  and discrete divergence, and compares quantitatively against the `[S]`
+  Heskestad (1984) + ASHRAE 154 capture-and-containment reference
+  (`s_model_capture_reference`) evaluated at the exact 3D-solved exhaust volume
+  flow `V_exh_3d`.
+- `run_crossdraft_sweep_3d` sweeps lateral cross-draft velocities to map the 3D
+  plume spillage cliff against the `[S]` reference curve.
+
+### KM4.4 `hood-lbm` No-Claim & Fidelity Boundaries
+- Explicitly tagged `[F]` (`HOOD_LBM_FIDELITY_RUNG`) and
+  `PreOperationalDesignScreen` (`HOOD_LBM_AUTHORITY_TAG`) with explicit
+  `NoRegulatoryCertification` notice: does NOT certify UL 710, UL 1046, NFPA 96,
+  UL 300, or OSHA/ASHRAE regulatory compliance.
+- Uses a steady constant eddy-viscosity Boussinesq closure (`nu_eff`, `Pr_t`)
+  on staircase voxels (`O(dx)`); makes no transient LES/DNS vortex-shedding or
+  mesh-independent certification claim from a single coarse grid.
+
 ## Parts
 
 | Part | Bytes | `##` sections | First section | Last section |

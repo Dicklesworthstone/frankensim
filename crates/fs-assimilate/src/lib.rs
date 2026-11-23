@@ -34,6 +34,10 @@ mod robust;
 pub mod dimensioned;
 pub mod factor;
 pub mod groups;
+/// Commercial-kitchen nightly closed-loop assimilation (`Q > 0` drift floor,
+/// `TrustTier::Authoritative` quarantine, hierarchical studentized dish-family
+/// conformal pooling, and `M3 -> M2` fouling/drift demotion; `KM7.2`).
+pub mod kitchen;
 
 pub use nonlinear::{
     FiniteDifferenceProbe, FiniteDifferenceSettings, LinearizationDisposition,

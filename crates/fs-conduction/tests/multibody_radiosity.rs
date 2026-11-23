@@ -161,7 +161,8 @@ fn dynamic_emissivity_and_two_band_spectral_kitchen_ir_exchange() {
     // Surface 0: 1100 K quartz IR lamp; Surface 1: 350 K food/pan; Surface 2: 330 K stainless hood/cavity.
     let temps = [1100.0, 350.0, 330.0];
     let near_ir = BlackbodyBand::new(0.2e-6, 3.0e-6).unwrap();
-    let far_ir = BlackbodyBand::new(3.0e-6, 150.0e-6).unwrap();
+    // 0.2..200 um captures 99.951% of 330 K blackbody emission (150 um omits 0.113% at 330 K).
+    let far_ir = BlackbodyBand::new(3.0e-6, 200.0e-6).unwrap();
     let bands = [near_ir, far_ir];
 
     with_cx(|cx| {
@@ -191,7 +192,7 @@ fn dynamic_emissivity_and_two_band_spectral_kitchen_ir_exchange() {
         assert!(selective.entropy_generation_rate_w_k > 0.0);
         assert!(
             selective.maximum_omitted_blackbody_fraction < 1e-3,
-            "0.2..150 um window should capture >99.9% of 330..1100 K blackbody emission"
+            "0.2..200 um window should capture >99.9% of 330..1100 K blackbody emission"
         );
         // Near-IR band carries substantial flux from the 1100 K lamp (Wien peak ~2.63 um).
         assert!(selective.bands[0].net_outward_heat_w[0] > 0.2 * selective.net_outward_heat_w[0]);

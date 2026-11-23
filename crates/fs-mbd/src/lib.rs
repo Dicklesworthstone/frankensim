@@ -34,6 +34,11 @@ pub mod goddard;
 /// Conservative uniform and spatial gravity on the native rigid-body state.
 pub mod gravity;
 pub mod howe;
+/// Commercial kitchen multi-agent crew, `20.5" x 26"` speed-rack & dynamic door-swing spatial-contact flow (`KM6.4`).
+pub mod kitchen_flow;
+/// Anthropometric 3D commercial kitchen staff whole-body IK, two-handed tool-grasp manipulation,
+/// bidirectional physics coupling, zero-collision locomotion & `fldt.catering.sim_replay.v2` (`KM10.6`).
+pub mod kitchen_human;
 /// Exact held linear drag, spherical spin decay and integrated source work.
 pub mod linear_drag;
 pub mod otis;

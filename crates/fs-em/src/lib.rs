@@ -77,6 +77,9 @@ pub mod induction_component;
 /// Executable `fs_ports::Component` adapter for 1D microwave/RF dielectric heating.
 #[cfg(feature = "component")]
 pub mod dielectric_component;
+/// Frontier `[F]` 3D time-harmonic vector curl-curl Maxwell cavity solver on H(curl) 1-forms.
+#[cfg(feature = "cavity-3d")]
+pub mod cavity;
 /// Three-dimensional magnetic, Ohmic and dielectric fields on shared tetrahedra.
 pub mod spatial;
 pub mod transfer;

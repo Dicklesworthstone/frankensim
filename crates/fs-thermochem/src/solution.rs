@@ -892,7 +892,10 @@ impl core::fmt::Display for ExcessGibbsErrorV1 {
                 "temperature {temperature_k} K outside excess-Gibbs domain [{min_k}, {max_k}] K"
             ),
             Self::InvalidPressure { pressure_pa } => {
-                write!(f, "pressure {pressure_pa} Pa must be finite and strictly positive")
+                write!(
+                    f,
+                    "pressure {pressure_pa} Pa must be finite and strictly positive"
+                )
             }
             Self::InvalidComposition(msg) => write!(f, "invalid liquid/vapor composition: {msg}"),
             Self::InvalidOptions(msg) => write!(f, "invalid VLE solver options: {msg}"),
@@ -1047,7 +1050,11 @@ impl ExcessGibbsEvaluationV1 {
                     self.d_ln_gamma_dx[i * n + j] * delta_x[j],
                 );
             }
-            neumaier_add(&mut total, &mut comp, self.mole_fractions[i] * (d_lng_i + c_i));
+            neumaier_add(
+                &mut total,
+                &mut comp,
+                self.mole_fractions[i] * (d_lng_i + c_i),
+            );
         }
         Ok(total + comp)
     }
@@ -1364,7 +1371,10 @@ impl VaporPressureLawV1 {
     }
 
     /// Evaluate `(P^sat(T), dP^sat/dT)` at `temperature`.
-    pub fn evaluate(self, temperature: Temperature) -> Result<VaporPressurePointV1, ExcessGibbsErrorV1> {
+    pub fn evaluate(
+        self,
+        temperature: Temperature,
+    ) -> Result<VaporPressurePointV1, ExcessGibbsErrorV1> {
         let t = temperature.value();
         if !t.is_finite() || t <= 0.0 {
             return Err(ExcessGibbsErrorV1::TemperatureOutOfDomain {
@@ -1796,7 +1806,10 @@ impl<M: ExcessGibbsModelV1> ModifiedRaoultVleV1<M> {
             ));
         }
 
-        let eval_bubble = |t_k: f64| -> Result<(f64, f64, ExcessGibbsEvaluationV1, Vec<f64>), ExcessGibbsErrorV1> {
+        let eval_bubble = |t_k: f64| -> Result<
+            (f64, f64, ExcessGibbsEvaluationV1, Vec<f64>),
+            ExcessGibbsErrorV1,
+        > {
             let temp = Temperature::new(t_k);
             let eg = self.model.evaluate(temp, &x)?;
             let mut p_calc = 0.0;
@@ -1986,7 +1999,10 @@ impl<M: ExcessGibbsModelV1> ModifiedRaoultVleV1<M> {
         let mut last_rel = f64::INFINITY;
         let mut use_secant = true;
         for iter in 1..=options.maximum_iterations {
-            let t = if use_secant && g_lo.is_finite() && g_hi.is_finite() && (g_hi - g_lo).abs() > 0.0
+            let t = if use_secant
+                && g_lo.is_finite()
+                && g_hi.is_finite()
+                && (g_hi - g_lo).abs() > 0.0
             {
                 let sec = lo - g_lo * (hi - lo) / (g_hi - g_lo);
                 let margin = 0.05 * (hi - lo);
@@ -2111,14 +2127,13 @@ impl<M: ExcessGibbsModelV1> ModifiedRaoultVleV1<M> {
         }
 
         // 2. Dew-point pressure test (only possible if every present species is volatile).
-        let all_present_volatile = (0..n).all(|i| z[i] == 0.0 || self.vapor_pressures[i].is_volatile());
+        let all_present_volatile =
+            (0..n).all(|i| z[i] == 0.0 || self.vapor_pressures[i].is_volatile());
         let mut x_init = z.clone();
         if all_present_volatile {
             let (p_dew, eg_dew, _) = self.dew_pressure_at_t(temperature, &z)?;
             if p <= p_dew * (1.0 + options.relative_residual_tolerance) {
-                let k_dew = (0..n)
-                    .map(|i| eg_dew.gamma[i] * p_sat[i] / p)
-                    .collect();
+                let k_dew = (0..n).map(|i| eg_dew.gamma[i] * p_sat[i] / p).collect();
                 return Ok(IsothermalFlashV1 {
                     temperature,
                     pressure,
@@ -2141,11 +2156,13 @@ impl<M: ExcessGibbsModelV1> ModifiedRaoultVleV1<M> {
             }
         }
 
-        // 3. Two-phase Rachford-Rice + successive substitution.
+        // 3. Two-phase Rachford-Rice + bounded Wegstein-accelerated ln(K) substitution.
         let mut x = x_init;
         let eg0 = self.model.evaluate(temperature, &x)?;
         let mut k_vals: Vec<f64> = (0..n).map(|i| eg0.gamma[i] * p_sat[i] / p).collect();
         let mut y = vec![0.0; n];
+        let mut prev_u: Option<Vec<f64>> = None;
+        let mut prev_gu: Option<Vec<f64>> = None;
         let mut last_res = f64::INFINITY;
 
         for iter in 1..=options.maximum_iterations {
@@ -2192,13 +2209,57 @@ impl<M: ExcessGibbsModelV1> ModifiedRaoultVleV1<M> {
                     iterations: iter,
                 });
             }
+            let u: Vec<f64> = k_vals
+                .iter()
+                .map(|&ki| if ki > 0.0 { ln(ki) } else { 0.0 })
+                .collect();
+            let gu: Vec<f64> = k_new
+                .iter()
+                .map(|&ki| if ki > 0.0 { ln(ki) } else { 0.0 })
+                .collect();
+            let mut k_next = vec![0.0; n];
             if res > last_res {
                 for i in 0..n {
-                    k_vals[i] = 0.5 * k_vals[i] + 0.5 * k_new[i];
+                    k_next[i] = if k_new[i] > 0.0 && k_vals[i] > 0.0 {
+                        exp(0.5 * (u[i] + gu[i]))
+                    } else {
+                        k_new[i]
+                    };
+                }
+            } else if let (Some(pu), Some(pgu)) = (&prev_u, &prev_gu) {
+                for i in 0..n {
+                    if k_new[i] <= 0.0 || k_vals[i] <= 0.0 {
+                        k_next[i] = k_new[i];
+                        continue;
+                    }
+                    let du = u[i] - pu[i];
+                    let dgu = gu[i] - pgu[i];
+                    if du.abs() > 1e-15 {
+                        let slope = dgu / du;
+                        let denom = 1.0 - slope;
+                        let w = if denom.abs() > 1e-12 {
+                            (1.0 / denom).clamp(0.1, 1.5)
+                        } else {
+                            0.5
+                        };
+                        let u_next = check_finite(u[i] + w * (gu[i] - u[i]), "Wegstein ln(K)")?;
+                        k_next[i] = check_finite(exp(u_next), "Wegstein K")?;
+                    } else {
+                        k_next[i] = k_new[i];
+                    }
                 }
             } else {
-                k_vals = k_new;
+                for i in 0..n {
+                    k_next[i] = if k_new[i] > 0.0 && k_vals[i] > 0.0 {
+                        exp(0.5 * (u[i] + gu[i]))
+                    } else {
+                        k_new[i]
+                    };
+                }
             }
+            prev_u = Some(u);
+            prev_gu = Some(gu);
+            k_vals = k_next;
             last_res = res;
         }
 
