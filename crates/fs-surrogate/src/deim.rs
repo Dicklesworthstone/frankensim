@@ -57,6 +57,9 @@ fn pod_basis(
                 found: s.len(),
             });
         }
+        if !s.iter().all(|v| v.is_finite()) {
+            return Err(SurrogateError::NonFinite);
+        }
     }
     if !(energy > 0.0 && energy <= 1.0) || max_rank == 0 {
         return Err(SurrogateError::BadThreshold);
@@ -324,6 +327,9 @@ impl<F: Fn(f64) -> f64> GalerkinDeimRom<F> {
                 found: b.len(),
             });
         }
+        if !b.iter().all(|v| v.is_finite()) {
+            return Err(SurrogateError::NonFinite);
+        }
         let ns = snapshots.len() as f64;
         let mut mean = vec![0.0; n];
         for s in snapshots {
@@ -332,6 +338,9 @@ impl<F: Fn(f64) -> f64> GalerkinDeimRom<F> {
                     expected: n,
                     found: s.len(),
                 });
+            }
+            if !s.iter().all(|v| v.is_finite()) {
+                return Err(SurrogateError::NonFinite);
             }
             for (m, x) in mean.iter_mut().zip(s) {
                 *m += x / ns;

@@ -17,6 +17,7 @@ fs-blake3 = { path = "../fs-blake3", optional = true }
 fs-evidence = { path = "../fs-evidence", optional = true }
 fs-exec = { path = "../fs-exec", optional = true }
 fs-ladder = { path = "../fs-ladder", optional = true }
+fs-rand = { path = "../fs-rand", optional = true }
 
 [features]
 # [F]-gated per the Ambition-Tag rule (bead knh1.4, Proposal A).
@@ -32,6 +33,13 @@ graph-escalation = [
     "dep:fs-blake3",
     "dep:fs-evidence",
     "dep:fs-ladder",
+]
+# [F]-gated exact-integer Q32.32 surrogate evaluator, joint L_inf conformal
+# calibration, and QMC-training / i.i.d.-calibration samplers (KM7.1).
+quantized-pack = [
+    "dep:fs-blake3",
+    "dep:fs-evidence",
+    "dep:fs-rand",
 ]
 
 [dev-dependencies]
@@ -50,3 +58,7 @@ required-features = ["abstraction-ladder"]
 [[test]]
 name = "escalation"
 required-features = ["graph-escalation"]
+
+[[test]]
+name = "quantized_pack"
+required-features = ["quantized-pack"]

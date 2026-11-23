@@ -372,3 +372,72 @@ fn deim_g5_replays_bit_identically() {
     assert_eq!(a, b);
     assert_eq!(a.error_constant().to_bits(), b.error_constant().to_bits());
 }
+
+#[test]
+fn rom_and_forecast_bands_reject_non_finite_and_truncated_inputs() {
+    use fs_surrogate::{ConformalBand, ForecastBands, SurrogateError};
+
+    // Non-finite snapshots & infinite ridge refused cleanly.
+    assert_eq!(
+        dmd(
+            &[vec![1.0, f64::NAN], vec![2.0, 3.0]],
+            0.1,
+            DmdRank::Fixed(1)
+        ),
+        Err(SurrogateError::NonFinite)
+    );
+    assert_eq!(
+        edmd(&[(vec![1.0, 2.0], vec![1.0, 2.0])], 1, f64::INFINITY, 0.1),
+        Err(SurrogateError::BadThreshold)
+    );
+    assert_eq!(
+        edmd(&[(vec![1.0, f64::NAN], vec![1.0, 2.0])], 1, 0.0, 0.1),
+        Err(SurrogateError::NonFinite)
+    );
+    assert_eq!(
+        deim(&[vec![1.0, f64::INFINITY], vec![2.0, 3.0]], 0.99, 2),
+        Err(SurrogateError::NonFinite)
+    );
+
+    // ForecastBands::covers must NOT silently pass on truncated slices, mismatched
+    // inner dimensions, or NaN state entries; max_half_width must propagate NaN.
+    let bands = ForecastBands {
+        bands: vec![
+            ConformalBand {
+                half_width: 0.5,
+                alpha: 0.1,
+            },
+            ConformalBand {
+                half_width: 0.5,
+                alpha: 0.1,
+            },
+        ],
+        simultaneous: false,
+    };
+    assert!(!bands.covers(&[], &[]));
+    assert!(!bands.covers(&[vec![0.0]], &[vec![0.0]]));
+    assert!(!bands.covers(
+        &[vec![0.0, 0.0], vec![0.0]],
+        &[vec![0.0, 0.0], vec![0.0, 0.0]]
+    ));
+    assert!(!bands.covers(&[vec![f64::NAN], vec![0.0]], &[vec![0.0], vec![0.0]]));
+    assert!(bands.covers(
+        &[vec![0.0, 0.1], vec![0.0, 0.1]],
+        &[vec![0.0, 0.0], vec![0.0, 0.0]]
+    ));
+
+    let nan_bands = ForecastBands {
+        bands: vec![
+            ConformalBand {
+                half_width: 0.2,
+                alpha: 0.1,
+            },
+            ConformalBand {
+                half_width: f64::NAN,
+                alpha: 0.1,
+            },
+        ],
+        simultaneous: false,
+    };
+    assert!(nan_bands.max_half_width().is_nan());
+}

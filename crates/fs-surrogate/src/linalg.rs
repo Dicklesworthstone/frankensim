@@ -6,8 +6,14 @@
 #![allow(clippy::needless_range_loop)]
 
 /// Gaussian elimination with partial pivoting: solve `A x = b` for one RHS.
-/// `None` when `A` is singular to working precision.
+/// `None` when `A` is singular to working precision or inputs are non-finite.
 pub(crate) fn lu_solve(a: &[f64], n: usize, b: &[f64]) -> Option<Vec<f64>> {
+    if n == 0 {
+        return (a.is_empty() && b.is_empty()).then(Vec::new);
+    }
+    if a.len() != n.checked_mul(n)? || b.len() != n || !a.iter().chain(b).all(|v| v.is_finite()) {
+        return None;
+    }
     let mut m = a.to_vec();
     let mut x = b.to_vec();
     let scale = m.iter().fold(0.0f64, |s, v| s.max(v.abs()));
@@ -70,6 +76,17 @@ pub(crate) fn inverse(a: &[f64], n: usize) -> Option<Vec<f64>> {
 /// Cholesky solve of `(G + ridge·I) x = b` for SPD-ish `G`, escalating the
 /// ridge by ×10 until the factorization succeeds (at most 12 times).
 pub(crate) fn ridge_solve(g: &[f64], n: usize, b: &[f64], ridge: f64) -> Option<Vec<f64>> {
+    if n == 0 {
+        return (g.is_empty() && b.is_empty()).then(Vec::new);
+    }
+    if g.len() != n.checked_mul(n)?
+        || b.len() != n
+        || !ridge.is_finite()
+        || ridge < 0.0
+        || !g.iter().chain(b).all(|v| v.is_finite())
+    {
+        return None;
+    }
     let dmax = (0..n)
         .fold(0.0f64, |s, i| s.max(g[i * n + i].abs()))
         .max(1e-300);
@@ -95,7 +112,9 @@ pub(crate) fn ridge_solve(g: &[f64], n: usize, b: &[f64], ridge: f64) -> Option<
                 }
                 x[i] = s / l[i * n + i];
             }
-            return Some(x);
+            if x.iter().all(|v| v.is_finite()) {
+                return Some(x);
+            }
         }
         lam = if lam == 0.0 { 1e-14 } else { lam * 10.0 };
     }
@@ -141,21 +160,32 @@ fn cholesky(a: &[f64], n: usize) -> Option<Vec<f64>> {
 )]
 pub(crate) fn eigenvalues_real(a_in: &[f64], n: usize) -> Option<Vec<(f64, f64)>> {
     if n == 0 {
-        return Some(Vec::new());
+        return a_in.is_empty().then(Vec::new);
+    }
+    if a_in.len() != n.checked_mul(n)? || !a_in.iter().all(|v| v.is_finite()) {
+        return None;
     }
     let mut a = a_in.to_vec();
-    // Householder → upper Hessenberg.
+    // Householder → upper Hessenberg (scale column by infinity norm to prevent
+    // intermediate square overflow on large-magnitude matrices).
     for k in 0..n.saturating_sub(2) {
         let len = n - k - 1;
         let mut v: Vec<f64> = (0..len).map(|i| a[(k + 1 + i) * n + k]).collect();
+        let vmax = v.iter().map(|x| x.abs()).fold(0.0f64, f64::max);
+        if vmax == 0.0 || !vmax.is_finite() {
+            continue;
+        }
+        for x in &mut v {
+            *x /= vmax;
+        }
         let norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if norm == 0.0 {
+        if norm == 0.0 || !norm.is_finite() {
             continue;
         }
         let alpha = if v[0] > 0.0 { -norm } else { norm };
         v[0] -= alpha;
         let vn = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if vn == 0.0 {
+        if vn == 0.0 || !vn.is_finite() {
             continue;
         }
         for x in &mut v {
@@ -258,9 +288,14 @@ pub(crate) fn eigenvalues_real(a_in: &[f64], n: usize) -> Option<Vec<(f64, f64)>
                         q = a[ix(m + 1, m + 1)] - z - rr - ss;
                         r = a[ix(m + 2, m + 1)];
                         let s = p.abs() + q.abs() + r.abs();
-                        p /= s;
-                        q /= s;
-                        r /= s;
+                        if !s.is_finite() {
+                            return None;
+                        }
+                        if s != 0.0 {
+                            p /= s;
+                            q /= s;
+                            r /= s;
+                        }
                         if m == l {
                             break;
                         }
@@ -350,6 +385,9 @@ pub(crate) fn eigenvalues_real(a_in: &[f64], n: usize) -> Option<Vec<(f64, f64)>
         }
     }
     let mut out: Vec<(f64, f64)> = (1..=n).map(|i| (wr[i], wi[i])).collect();
+    if !out.iter().all(|(re, im)| re.is_finite() && im.is_finite()) {
+        return None;
+    }
     // Deterministic order: descending modulus, then by real, then imaginary.
     out.sort_by(|a, b| {
         let ma = a.0.hypot(a.1);
@@ -413,5 +451,34 @@ mod tests {
         let y = ridge_solve(&a, 2, &[1.0, 2.0], 0.0).unwrap();
         assert!((x[0] - y[0]).abs() < 1e-14 && (x[1] - y[1]).abs() < 1e-14);
         assert!(lu_solve(&[1.0, 2.0, 2.0, 4.0], 2, &[1.0, 1.0]).is_none());
+    }
+
+    #[test]
+    fn linalg_rejects_non_finite_and_handles_extreme_scale_without_overflow() {
+        assert!(lu_solve(&[f64::NAN, 0.0, 0.0, 1.0], 2, &[1.0, 1.0]).is_none());
+        assert!(lu_solve(&[1.0, 0.0, 0.0, 1.0], 2, &[f64::INFINITY, 1.0]).is_none());
+        assert!(ridge_solve(&[1.0, 0.0, 0.0, 1.0], 2, &[1.0, 1.0], f64::INFINITY).is_none());
+        assert!(ridge_solve(&[1.0, 0.0, 0.0, f64::NAN], 2, &[1.0, 1.0], 0.0).is_none());
+        assert!(eigenvalues_real(&[1.0, f64::NAN, 0.0, 2.0], 2).is_none());
+
+        // 3x3 matrix scaled by 1e200: naive Householder squaring `x * x` overflows f64 (> 1e308),
+        // whereas infinity-norm pre-scaling recovers exact scaled eigenvalues cleanly.
+        let s = 1e200;
+        let big = [
+            2.0 * s,
+            1.0 * s,
+            0.0,
+            0.0,
+            3.0 * s,
+            1.0 * s,
+            0.0,
+            0.0,
+            5.0 * s,
+        ];
+        let ev = eigenvalues_real(&big, 3).unwrap();
+        assert_eq!(ev.len(), 3);
+        assert!((ev[0].0 / (5.0 * s) - 1.0).abs() < 1e-12);
+        assert!((ev[1].0 / (3.0 * s) - 1.0).abs() < 1e-12);
+        assert!((ev[2].0 / (2.0 * s) - 1.0).abs() < 1e-12);
     }
 }
