@@ -14,6 +14,7 @@
 //! `!Send` by design.
 
 pub mod decision;
+pub mod epoch;
 pub mod estimate;
 pub mod gemm_tune;
 pub mod governor;
@@ -28,6 +29,13 @@ pub use decision::{
     AppliedSafetyFactor, DECISION_ASSESSMENT_IDENTITY_DOMAIN, DECISION_ASSESSMENT_IDENTITY_VERSION,
     DecisionAssessment, DecisionAssessmentError, DecisionRequirement, EvidenceRef,
     RequirementAuthority, RequirementAuthorityKind,
+};
+pub use epoch::{
+    CONSERVATION_REL_EPS_FACTOR, ConservationQuantity, CuttingWorkRecord,
+    EPOCH_LEDGER_CHAIN_DOMAIN, EPOCH_RECEIPT_DOMAIN, EPOCH_STATE_DIGEST_DOMAIN,
+    EpochBoundaryTrigger, EpochError, EpochLedger, EpochOrchestrator, EpochOrigin, EpochPlan,
+    EpochRunSummary, EpochSpec, EpochSystemBridge, EpochTransferReceipt, EpochTransition,
+    MemberStateSnapshot, SplitPiece, StateTransferOp, snapshots_digest, verify_transfer,
 };
 
 pub use estimate::{

@@ -16,8 +16,6 @@
 //! (exercised here via a dev-dependency in conformance tests).
 
 pub mod acoustic;
-/// Reduced physical sources lowered to the common acoustic descriptions.
-pub mod reed_source;
 pub mod bc;
 pub mod design;
 pub mod ensemble;
@@ -27,6 +25,7 @@ mod flux;
 pub mod frame;
 pub mod gesture;
 pub mod ir;
+pub mod kitchen;
 pub mod payload;
 pub mod performance;
 #[cfg(feature = "rans-rung")]
@@ -37,10 +36,12 @@ pub mod rans_card;
 pub mod rans_solver;
 #[cfg(feature = "rans-rung")]
 pub mod rans_validation;
-pub mod scenario;
+/// Reduced physical sources lowered to the common acoustic descriptions.
+pub mod reed_source;
 mod sample;
 /// Executable samples of the existing typed scalar payloads.
 pub mod scalar;
+pub mod scenario;
 pub mod sensor;
 pub mod signal;
 /// Executable Cartesian samples of the existing typed tensor payloads.
@@ -56,8 +57,8 @@ pub use acoustic::{
 };
 pub use bc::{BcKind, BcValue, BoundaryCondition, Compat, Physics};
 pub use ensemble::{
-    DEFAULT_REALIZATION_BUDGET, Realization, RealizationBudget, SpectralDiscretization, SpectrumModel,
-    StochasticEnsemble,
+    DEFAULT_REALIZATION_BUDGET, Realization, RealizationBudget, SpectralDiscretization,
+    SpectrumModel, StochasticEnsemble,
 };
 pub use entity::{
     Binding, BindingRow, BindingTable, ContactSide, Correspondence, DEFAULT_ENTITY_BUDGET, Datum,

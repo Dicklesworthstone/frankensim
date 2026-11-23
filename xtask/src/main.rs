@@ -36,6 +36,7 @@
 //! - `check-claims`   — README hashes/crates/sentinels must exist in code (bead 06yc).
 //! - `check-closures` — closed bug beads must cite regression evidence or a disposition (bead hx4p).
 //! - `check-citable-producers` — exhaustively inventory authority-gated `citation_eligible` sinks.
+//! - `check-kitchen-claims` — validate `kitchen-claims.json` and `data/vv-corpus/kitchen/kitchen-v1.tsv` (D21, D25, RULE 1.1, determinism ceilings, evidence/corpus resolution; bead `frankensim-kdt-root-pgmp3.9.1`).
 //! - `check-all`      — all of the above; non-zero exit on any violation.
 //!                      `--only <a,b>` restricts the verdict/exit code to named checks.
 //! - `lock-constellation` / `check-constellation` — pin/verify the Franken library states.
@@ -67,6 +68,7 @@ mod depgraph;
 mod enumeration;
 mod identities;
 mod instrument_claims;
+mod kitchen_claims;
 mod manifest_fixture;
 mod matdb_pack;
 mod maturity;
@@ -8678,6 +8680,11 @@ fn main() -> ExitCode {
             policy_notes = report.decisions;
             (report.violations, vec![instrument_claims::CHECK])
         }
+        "check-kitchen-claims" => {
+            let report = kitchen_claims::check(&root);
+            policy_notes = report.decisions;
+            (report.violations, vec![kitchen_claims::CHECK])
+        }
         "check-critical-path" => {
             let report = critical_path::check_critical_path(&root);
             policy_notes = report.decisions;
@@ -8761,6 +8768,9 @@ fn main() -> ExitCode {
             let instrument_claims_report = instrument_claims::check(&root);
             v.extend(instrument_claims_report.violations);
             policy_notes.extend(instrument_claims_report.decisions);
+            let kitchen_claims_report = kitchen_claims::check(&root);
+            v.extend(kitchen_claims_report.violations);
+            policy_notes.extend(kitchen_claims_report.decisions);
             let critical_path_report = critical_path::check_critical_path(&root);
             v.extend(critical_path_report.violations);
             policy_notes.extend(critical_path_report.decisions);
@@ -8825,6 +8835,7 @@ fn main() -> ExitCode {
                     "capability-matrix",
                     "capability-maturity",
                     instrument_claims::CHECK,
+                    kitchen_claims::CHECK,
                     critical_path::CHECK,
                     moonshot_policy::CHECK,
                     "claim-integrity-gate",
@@ -8846,7 +8857,7 @@ fn main() -> ExitCode {
             eprintln!(
                 "unknown command {other:?}; use check-layers|check-deps|check-contracts|\
                  check-unsafe|check-powi|check-obs-events|check-casual-print|check-terminology|\
-                 check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
+                 check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
                  check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
                  check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|depgraph-receipt|matdb-pack|matdb-catalog"

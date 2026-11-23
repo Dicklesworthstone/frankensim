@@ -386,7 +386,7 @@ impl Group<'_> {
                         )?;
                         profile_endpoint =
                             Some((temperatures[1], response.temperature_derivative_w_per_k));
-                        Ok(response)
+                        Ok::<_, WallExchangeError>(response)
                     };
                 Some(exchange_caloric_with_reservoir_conduction(
                     &caloric,

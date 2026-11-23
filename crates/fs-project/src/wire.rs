@@ -29,14 +29,14 @@ use crate::spec::{
     Envelope, Fan, FanCurveDecl, FanCurvePoint, FanEfficiency, FanEfficiencyBasis,
     FanToleranceBasis, GeometryArtifact, GeometryAssignment, InterfaceCardBinding, InterfaceState,
     MaterialBinding, MaterialTolerance, Metadata, OutputRequest, PerfectContactBinding,
-    PowerDissipation, ProjectSpec, RadiatingSurface, RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection,
-    RequirementSeverity, RequirementSource, RequirementSourceKind, SafetyFactorPolicy, Seeds,
-    SolverSettings, SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit,
-    TransientBoundaryTarget, TransientBoundarySchedule, TransientBoundaryStep,
-    TransientEnthalpy, TransientEnthalpyKnot, TransientInitialTemperature,
-    TransientPhaseConductivity, TransientPowerStep, TransientRegionCapacity,
-    TransientRegionEnthalpy, TransientRegionPower, TransientSurfaceCapacity,
-    UnitsDoctrine, Vent, Versions,
+    PowerDissipation, ProjectSpec, RadiatingSurface, RadiationEmissivityResponse,
+    RadiationSpatialModel, RequirementDirection, RequirementSeverity, RequirementSource,
+    RequirementSourceKind, SafetyFactorPolicy, Seeds, SolverSettings, SurfaceOffset,
+    ThermalBoundary, ThermalBoundaryCondition, ThermalLimit, TransientBoundarySchedule,
+    TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy, TransientEnthalpyKnot,
+    TransientInitialTemperature, TransientPhaseConductivity, TransientPowerStep,
+    TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
+    TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions,
 };
 
 /// Domain for canonical `.fsim` byte hashing.
@@ -715,29 +715,48 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
     if let Some(transient) = &setup.transient {
         let mut capacities = vec![sym("capacities")];
         for row in &transient.capacities {
-            capacities.push(list(vec![sym("capacity"), kw("region"), text(&row.region),
-                kw("volumetric-heat-capacity"), qty(row.volumetric_heat_capacity)?,
-                kw("source"), text(&row.source)]));
+            capacities.push(list(vec![
+                sym("capacity"),
+                kw("region"),
+                text(&row.region),
+                kw("volumetric-heat-capacity"),
+                qty(row.volumetric_heat_capacity)?,
+                kw("source"),
+                text(&row.source),
+            ]));
         }
         declaration.push(kw("transient"));
         let initial_temperature = match transient.initial_temperature {
             TransientInitialTemperature::Uniform(temperature) => qty(temperature)?,
             TransientInitialTemperature::FromRegionalEnthalpy => sym("from-regional-enthalpy"),
         };
-        let mut time = vec![sym("transient"),
-            kw("initial-temperature"), initial_temperature,
-            kw("horizon"), qty(transient.horizon)?,
-            kw("max-step"), qty(transient.max_step)?,
-            kw("max-steps"), int(i64::from(transient.max_steps)),
-            kw("energy-tolerance"), qty(transient.energy_tolerance)?,
-            kw("capacities"), list(capacities)];
+        let mut time = vec![
+            sym("transient"),
+            kw("initial-temperature"),
+            initial_temperature,
+            kw("horizon"),
+            qty(transient.horizon)?,
+            kw("max-step"),
+            qty(transient.max_step)?,
+            kw("max-steps"),
+            int(i64::from(transient.max_steps)),
+            kw("energy-tolerance"),
+            qty(transient.energy_tolerance)?,
+            kw("capacities"),
+            list(capacities),
+        ];
         if !transient.surface_capacities.is_empty() {
             let mut surfaces = vec![sym("surface-capacities")];
             for row in &transient.surface_capacities {
-                surfaces.push(list(vec![sym("surface-capacity"),
-                    kw("target"), text(&row.target),
-                    kw("areal-heat-capacity"), qty(row.areal_heat_capacity)?,
-                    kw("source"), text(&row.source)]));
+                surfaces.push(list(vec![
+                    sym("surface-capacity"),
+                    kw("target"),
+                    text(&row.target),
+                    kw("areal-heat-capacity"),
+                    qty(row.areal_heat_capacity)?,
+                    kw("source"),
+                    text(&row.source),
+                ]));
             }
             time.extend([kw("surface-capacities"), list(surfaces)]);
         }
@@ -749,11 +768,23 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
             for schedule in &transient.power_schedules {
                 let mut steps = vec![sym("steps")];
                 for step in &schedule.steps {
-                    steps.push(list(vec![sym("step"), kw("until"), qty(step.until)?,
-                        kw("watts"), qty(step.watts)?]));
+                    steps.push(list(vec![
+                        sym("step"),
+                        kw("until"),
+                        qty(step.until)?,
+                        kw("watts"),
+                        qty(step.watts)?,
+                    ]));
                 }
-                schedules.push(list(vec![sym("schedule"), kw("region"), text(&schedule.region),
-                    kw("source"), text(&schedule.source), kw("steps"), list(steps)]));
+                schedules.push(list(vec![
+                    sym("schedule"),
+                    kw("region"),
+                    text(&schedule.region),
+                    kw("source"),
+                    text(&schedule.source),
+                    kw("steps"),
+                    list(steps),
+                ]));
             }
             time.extend([kw("power-schedules"), list(schedules)]);
         }
@@ -762,12 +793,25 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
             for schedule in &transient.boundary_schedules {
                 let mut steps = vec![sym("steps")];
                 for step in &schedule.steps {
-                    steps.push(list(vec![sym("step"), kw("until"), qty(step.until)?,
-                        kw("value"), qty(step.value)?]));
+                    steps.push(list(vec![
+                        sym("step"),
+                        kw("until"),
+                        qty(step.until)?,
+                        kw("value"),
+                        qty(step.value)?,
+                    ]));
                 }
-                schedules.push(list(vec![sym("schedule"), kw("target"), text(&schedule.target),
-                    kw("kind"), sym(schedule.kind.name()), kw("source"), text(&schedule.source),
-                    kw("steps"), list(steps)]));
+                schedules.push(list(vec![
+                    sym("schedule"),
+                    kw("target"),
+                    text(&schedule.target),
+                    kw("kind"),
+                    sym(schedule.kind.name()),
+                    kw("source"),
+                    text(&schedule.source),
+                    kw("steps"),
+                    list(steps),
+                ]));
             }
             time.extend([kw("boundary-schedules"), list(schedules)]);
         }
@@ -2627,15 +2671,36 @@ fn read_cooling(
                 conduction = read_conduction(inner, out);
             }
             Some(("fan-efficiency", inner)) => {
-                let pairs = read_pairs(inner, "fan-efficiency", &["static", "total", "half-width", "outlet-area-per-fan", "source", "source-id"], out);
+                let pairs = read_pairs(
+                    inner,
+                    "fan-efficiency",
+                    &[
+                        "static",
+                        "total",
+                        "half-width",
+                        "outlet-area-per-fan",
+                        "source",
+                        "source-id",
+                    ],
+                    out,
+                );
                 let (basis, nominal) = match (field(&pairs, "static"), field(&pairs, "total")) {
-                    (Some(value), None) => (FanEfficiencyBasis::Static, expect_float(Some(value), "fan-efficiency.static", out)),
-                    (None, Some(value)) => (FanEfficiencyBasis::Total, expect_float(Some(value), "fan-efficiency.total", out)),
+                    (Some(value), None) => (
+                        FanEfficiencyBasis::Static,
+                        expect_float(Some(value), "fan-efficiency.static", out),
+                    ),
+                    (None, Some(value)) => (
+                        FanEfficiencyBasis::Total,
+                        expect_float(Some(value), "fan-efficiency.total", out),
+                    ),
                     _ => {
                         out.push(Violation {
                             code: "project-fan-efficiency-basis",
-                            what: "fan efficiency must declare exactly one pressure basis".to_string(),
-                            fix: "use :static or :total; total power also needs :outlet-area-per-fan".to_string(),
+                            what: "fan efficiency must declare exactly one pressure basis"
+                                .to_string(),
+                            fix:
+                                "use :static or :total; total power also needs :outlet-area-per-fan"
+                                    .to_string(),
                         });
                         (FanEfficiencyBasis::Static, 0.0)
                     }
@@ -2643,11 +2708,20 @@ fn read_cooling(
                 fan_efficiency = Some(FanEfficiency {
                     nominal,
                     basis,
-                    half_width: expect_float(field(&pairs, "half-width"), "fan-efficiency.half-width", out),
-                    outlet_area_per_fan: field(&pairs, "outlet-area-per-fan")
-                        .map(|node| expect_qty(Some(node), "fan-efficiency.outlet-area-per-fan", out)),
+                    half_width: expect_float(
+                        field(&pairs, "half-width"),
+                        "fan-efficiency.half-width",
+                        out,
+                    ),
+                    outlet_area_per_fan: field(&pairs, "outlet-area-per-fan").map(|node| {
+                        expect_qty(Some(node), "fan-efficiency.outlet-area-per-fan", out)
+                    }),
                     source: expect_str(field(&pairs, "source"), "fan-efficiency.source", out),
-                    source_id: expect_str(field(&pairs, "source-id"), "fan-efficiency.source-id", out),
+                    source_id: expect_str(
+                        field(&pairs, "source-id"),
+                        "fan-efficiency.source-id",
+                        out,
+                    ),
                 });
             }
             _ => {
@@ -2685,7 +2759,14 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
     let pairs = read_pairs(
         body,
         "conduction",
-        &["adiabatic-remainder", "regions", "boundaries", "radiation", "enclosure-radiation", "transient"],
+        &[
+            "adiabatic-remainder",
+            "regions",
+            "boundaries",
+            "radiation",
+            "enclosure-radiation",
+            "transient",
+        ],
         out,
     );
     let adiabatic_remainder = expect_boolean(
@@ -2882,11 +2963,20 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
                         let b_pairs = read_pairs(
                             b_body,
                             "natural-convection",
-                            &["target", "characteristic-length", "ambient-temperature", "correlation"],
+                            &[
+                                "target",
+                                "characteristic-length",
+                                "ambient-temperature",
+                                "correlation",
+                            ],
                             out,
                         );
                         boundaries.push(ThermalBoundary {
-                            target: expect_str(field(&b_pairs, "target"), "conduction.boundary.target", out),
+                            target: expect_str(
+                                field(&b_pairs, "target"),
+                                "conduction.boundary.target",
+                                out,
+                            ),
                             condition: ThermalBoundaryCondition::NaturalConvection {
                                 characteristic_length: expect_qty(
                                     field(&b_pairs, "characteristic-length"),
@@ -2936,66 +3026,109 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
 
 fn read_transient(node: &Node, out: &mut Vec<Violation>) -> Option<ConductionTransient> {
     let Some(("transient", body)) = section_name(node) else {
-        out.push(Violation { code: "project-malformed-clause",
+        out.push(Violation {
+            code: "project-malformed-clause",
             what: "conduction.transient must be a `(transient ...)` declaration".to_string(),
-            fix: "declare initial temperature, time/work limits and regional heat capacities".to_string() });
+            fix: "declare initial temperature, time/work limits and regional heat capacities"
+                .to_string(),
+        });
         return None;
     };
-    let pairs = read_pairs(body, "transient", &["initial-temperature", "horizon", "max-step",
-        "max-steps", "energy-tolerance", "capacities", "surface-capacities",
-        "enthalpy", "power-schedules", "boundary-schedules"], out);
+    let pairs = read_pairs(
+        body,
+        "transient",
+        &[
+            "initial-temperature",
+            "horizon",
+            "max-step",
+            "max-steps",
+            "energy-tolerance",
+            "capacities",
+            "surface-capacities",
+            "enthalpy",
+            "power-schedules",
+            "boundary-schedules",
+        ],
+        out,
+    );
     let max_steps = match field(&pairs, "max-steps") {
-        Some(Node { kind: NodeKind::Int(value), .. }) => u32::try_from(*value).unwrap_or_default(),
+        Some(Node {
+            kind: NodeKind::Int(value),
+            ..
+        }) => u32::try_from(*value).unwrap_or_default(),
         _ => 0,
     };
     if max_steps == 0 {
-        out.push(Violation { code: "project-malformed-clause",
+        out.push(Violation {
+            code: "project-malformed-clause",
             what: "transient.max-steps must be a positive integer fitting u32".to_string(),
-            fix: "declare the total coarse and fine time-step budget".to_string() });
+            fix: "declare the total coarse and fine time-step budget".to_string(),
+        });
     }
     let mut capacities = Vec::new();
     match field(&pairs, "capacities").and_then(section_name) {
         Some(("capacities", rows)) => {
             for node in rows {
                 let Some(("capacity", body)) = section_name(node) else {
-                    out.push(Violation { code: "project-malformed-clause",
+                    out.push(Violation {
+                        code: "project-malformed-clause",
                         what: "transient.capacities rows must be `(capacity ...)`".to_string(),
-                        fix: "declare region, volumetric-heat-capacity and source".to_string() });
+                        fix: "declare region, volumetric-heat-capacity and source".to_string(),
+                    });
                     continue;
                 };
-                let fields = read_pairs(body, "transient.capacity", &["region", "volumetric-heat-capacity", "source"], out);
+                let fields = read_pairs(
+                    body,
+                    "transient.capacity",
+                    &["region", "volumetric-heat-capacity", "source"],
+                    out,
+                );
                 capacities.push(TransientRegionCapacity {
                     region: expect_str(field(&fields, "region"), "transient.capacity.region", out),
-                    volumetric_heat_capacity: expect_qty(field(&fields, "volumetric-heat-capacity"), "transient.capacity.volumetric-heat-capacity", out),
+                    volumetric_heat_capacity: expect_qty(
+                        field(&fields, "volumetric-heat-capacity"),
+                        "transient.capacity.volumetric-heat-capacity",
+                        out,
+                    ),
                     source: expect_str(field(&fields, "source"), "transient.capacity.source", out),
                 });
             }
         }
-        _ => out.push(Violation { code: "project-malformed-clause",
+        _ => out.push(Violation {
+            code: "project-malformed-clause",
             what: "transient.capacities must be a `(capacities ...)` list".to_string(),
-            fix: "declare one sourced capacity per conduction region".to_string() }),
+            fix: "declare one sourced capacity per conduction region".to_string(),
+        }),
     }
     Some(ConductionTransient {
         initial_temperature: match field(&pairs, "initial-temperature") {
-            Some(Node { kind: NodeKind::Symbol(value), .. })
-                if value == "from-regional-enthalpy" =>
-            {
+            Some(Node {
+                kind: NodeKind::Symbol(value),
+                ..
+            }) if value == "from-regional-enthalpy" => {
                 TransientInitialTemperature::FromRegionalEnthalpy
             }
             node => TransientInitialTemperature::Uniform(expect_qty(
-                node, "transient.initial-temperature", out,
+                node,
+                "transient.initial-temperature",
+                out,
             )),
         },
         horizon: expect_qty(field(&pairs, "horizon"), "transient.horizon", out),
         max_step: expect_qty(field(&pairs, "max-step"), "transient.max-step", out),
         max_steps,
-        energy_tolerance: expect_qty(field(&pairs, "energy-tolerance"), "transient.energy-tolerance", out),
+        energy_tolerance: expect_qty(
+            field(&pairs, "energy-tolerance"),
+            "transient.energy-tolerance",
+            out,
+        ),
         capacities,
         surface_capacities: field(&pairs, "surface-capacities")
             .map_or_else(Vec::new, |node| read_surface_capacities(node, out)),
         enthalpy: field(&pairs, "enthalpy").and_then(|node| read_enthalpy(node, out)),
-        boundary_schedules: field(&pairs, "boundary-schedules")
-            .map_or_else(Vec::new, |node| read_transient_boundary_schedules(node, out)),
+        boundary_schedules: field(&pairs, "boundary-schedules").map_or_else(Vec::new, |node| {
+            read_transient_boundary_schedules(node, out)
+        }),
         power_schedules: field(&pairs, "power-schedules")
             .map_or_else(Vec::new, |node| read_transient_power_schedules(node, out)),
     })
@@ -3020,12 +3153,19 @@ fn read_surface_capacities(node: &Node, out: &mut Vec<Violation>) -> Vec<Transie
             });
             continue;
         };
-        let fields = read_pairs(body, "transient.surface-capacity",
-            &["target", "areal-heat-capacity", "source"], out);
+        let fields = read_pairs(
+            body,
+            "transient.surface-capacity",
+            &["target", "areal-heat-capacity", "source"],
+            out,
+        );
         surfaces.push(TransientSurfaceCapacity {
             target: expect_str(field(&fields, "target"), "surface-capacity.target", out),
-            areal_heat_capacity: expect_qty(field(&fields, "areal-heat-capacity"),
-                "surface-capacity.areal-heat-capacity", out),
+            areal_heat_capacity: expect_qty(
+                field(&fields, "areal-heat-capacity"),
+                "surface-capacity.areal-heat-capacity",
+                out,
+            ),
             source: expect_str(field(&fields, "source"), "surface-capacity.source", out),
         });
     }
@@ -3227,12 +3367,16 @@ fn read_phase_conductivity(
     })
 }
 
-fn read_transient_power_schedules(node: &Node, out: &mut Vec<Violation>) -> Vec<TransientRegionPower> {
+fn read_transient_power_schedules(
+    node: &Node,
+    out: &mut Vec<Violation>,
+) -> Vec<TransientRegionPower> {
     let Some(("power-schedules", schedules)) = section_name(node) else {
         out.push(Violation {
             code: "project-malformed-clause",
             what: "transient.power-schedules must be a `(power-schedules ...)` list".to_string(),
-            fix: "declare sourced regional schedules or omit power-schedules for static power".to_string(),
+            fix: "declare sourced regional schedules or omit power-schedules for static power"
+                .to_string(),
         });
         return Vec::new();
     };
@@ -3241,12 +3385,18 @@ fn read_transient_power_schedules(node: &Node, out: &mut Vec<Violation>) -> Vec<
         let Some(("schedule", body)) = section_name(schedule) else {
             out.push(Violation {
                 code: "project-malformed-clause",
-                what: "transient.power-schedules rows must be `(schedule ...)` declarations".to_string(),
+                what: "transient.power-schedules rows must be `(schedule ...)` declarations"
+                    .to_string(),
                 fix: "declare region, source and steps".to_string(),
             });
             continue;
         };
-        let fields = read_pairs(body, "transient.power-schedule", &["region", "source", "steps"], out);
+        let fields = read_pairs(
+            body,
+            "transient.power-schedule",
+            &["region", "source", "steps"],
+            out,
+        );
         let mut steps = Vec::new();
         match field(&fields, "steps").and_then(section_name) {
             Some(("steps", rows)) => {
@@ -3254,27 +3404,46 @@ fn read_transient_power_schedules(node: &Node, out: &mut Vec<Violation>) -> Vec<
                     let Some(("step", body)) = section_name(step) else {
                         out.push(Violation {
                             code: "project-malformed-clause",
-                            what: "power schedule steps must be `(step ...)` declarations".to_string(),
-                            fix: "declare each interval's until time and delivered watts".to_string(),
+                            what: "power schedule steps must be `(step ...)` declarations"
+                                .to_string(),
+                            fix: "declare each interval's until time and delivered watts"
+                                .to_string(),
                         });
                         continue;
                     };
                     let fields = read_pairs(body, "transient.power-step", &["until", "watts"], out);
                     steps.push(TransientPowerStep {
-                        until: expect_qty(field(&fields, "until"), "transient.power-step.until", out),
-                        watts: expect_qty(field(&fields, "watts"), "transient.power-step.watts", out),
+                        until: expect_qty(
+                            field(&fields, "until"),
+                            "transient.power-step.until",
+                            out,
+                        ),
+                        watts: expect_qty(
+                            field(&fields, "watts"),
+                            "transient.power-step.watts",
+                            out,
+                        ),
                     });
                 }
             }
             _ => out.push(Violation {
                 code: "project-malformed-clause",
                 what: "each power schedule requires a `(steps ...)` list".to_string(),
-                fix: "declare positive-duration intervals ending exactly at the horizon".to_string(),
+                fix: "declare positive-duration intervals ending exactly at the horizon"
+                    .to_string(),
             }),
         }
         result.push(TransientRegionPower {
-            region: expect_str(field(&fields, "region"), "transient.power-schedule.region", out),
-            source: expect_str(field(&fields, "source"), "transient.power-schedule.source", out),
+            region: expect_str(
+                field(&fields, "region"),
+                "transient.power-schedule.region",
+                out,
+            ),
+            source: expect_str(
+                field(&fields, "source"),
+                "transient.power-schedule.source",
+                out,
+            ),
             steps,
         });
     }
@@ -3315,7 +3484,8 @@ fn read_radiation_emissivity_response(
         out.push(Violation {
             code: "project-malformed-clause",
             what: format!("`{context}` expected a source-response symbol"),
-            fix: "use symbol `local-temperature` or omit the field for a fixed emissivity sample".to_string(),
+            fix: "use symbol `local-temperature` or omit the field for a fixed emissivity sample"
+                .to_string(),
         });
         return None;
     };
@@ -3422,7 +3592,9 @@ fn read_radiation(node: &Node, out: &mut Vec<Violation>) -> Option<ConductionRad
             out,
         ),
         emissivity_response: read_radiation_emissivity_response(
-            field(&pairs, "emissivity-response"), "radiation.emissivity-response", out,
+            field(&pairs, "emissivity-response"),
+            "radiation.emissivity-response",
+            out,
         ),
         surfaces,
         max_iterations,
@@ -3931,28 +4103,48 @@ fn read_outputs(body: &[Node], out: &mut Vec<Violation>) -> Vec<OutputRequest> {
 }
 
 fn read_transient_boundary_schedules(
-    node: &Node, out: &mut Vec<Violation>,
+    node: &Node,
+    out: &mut Vec<Violation>,
 ) -> Vec<TransientBoundarySchedule> {
-    let malformed = |out: &mut Vec<Violation>, what: &str| out.push(Violation {
-        code: "project-malformed-clause", what: what.to_string(),
-        fix: "declare boundary schedules with target, kind, source and held steps".to_string(),
-    });
+    let malformed = |out: &mut Vec<Violation>, what: &str| {
+        out.push(Violation {
+            code: "project-malformed-clause",
+            what: what.to_string(),
+            fix: "declare boundary schedules with target, kind, source and held steps".to_string(),
+        })
+    };
     let Some(("boundary-schedules", schedules)) = section_name(node) else {
-        malformed(out, "transient.boundary-schedules must be a (boundary-schedules ...) list");
+        malformed(
+            out,
+            "transient.boundary-schedules must be a (boundary-schedules ...) list",
+        );
         return Vec::new();
     };
     let mut result = Vec::new();
     for schedule in schedules {
         let Some(("schedule", body)) = section_name(schedule) else {
-            malformed(out, "boundary history rows must be (schedule ...) declarations");
+            malformed(
+                out,
+                "boundary history rows must be (schedule ...) declarations",
+            );
             continue;
         };
-        let fields = read_pairs(body, "transient.boundary-schedule",
-            &["target", "kind", "source", "steps"], out);
+        let fields = read_pairs(
+            body,
+            "transient.boundary-schedule",
+            &["target", "kind", "source", "steps"],
+            out,
+        );
         let kind = match field(&fields, "kind").map(|node| &node.kind) {
-            Some(NodeKind::Symbol(name)) if name == "fixed-temperature" => TransientBoundaryTarget::FixedTemperature,
-            Some(NodeKind::Symbol(name)) if name == "heat-flux" => TransientBoundaryTarget::HeatFlux,
-            Some(NodeKind::Symbol(name)) if name == "convection-temperature" => TransientBoundaryTarget::ConvectionTemperature,
+            Some(NodeKind::Symbol(name)) if name == "fixed-temperature" => {
+                TransientBoundaryTarget::FixedTemperature
+            }
+            Some(NodeKind::Symbol(name)) if name == "heat-flux" => {
+                TransientBoundaryTarget::HeatFlux
+            }
+            Some(NodeKind::Symbol(name)) if name == "convection-temperature" => {
+                TransientBoundaryTarget::ConvectionTemperature
+            }
             _ => {
                 malformed(out, "unsupported prescribed boundary history kind");
                 continue;
@@ -3960,22 +4152,45 @@ fn read_transient_boundary_schedules(
         };
         let mut steps = Vec::new();
         match field(&fields, "steps").and_then(section_name) {
-            Some(("steps", rows)) => for row in rows {
-                let Some(("step", body)) = section_name(row) else {
-                    malformed(out, "boundary history intervals must be (step ...) declarations");
-                    continue;
-                };
-                let fields = read_pairs(body, "transient.boundary-step", &["until", "value"], out);
-                steps.push(TransientBoundaryStep {
-                    until: expect_qty(field(&fields, "until"), "transient.boundary-step.until", out),
-                    value: expect_qty(field(&fields, "value"), "transient.boundary-step.value", out),
-                });
-            },
+            Some(("steps", rows)) => {
+                for row in rows {
+                    let Some(("step", body)) = section_name(row) else {
+                        malformed(
+                            out,
+                            "boundary history intervals must be (step ...) declarations",
+                        );
+                        continue;
+                    };
+                    let fields =
+                        read_pairs(body, "transient.boundary-step", &["until", "value"], out);
+                    steps.push(TransientBoundaryStep {
+                        until: expect_qty(
+                            field(&fields, "until"),
+                            "transient.boundary-step.until",
+                            out,
+                        ),
+                        value: expect_qty(
+                            field(&fields, "value"),
+                            "transient.boundary-step.value",
+                            out,
+                        ),
+                    });
+                }
+            }
             _ => malformed(out, "boundary history requires a (steps ...) list"),
         }
         result.push(TransientBoundarySchedule {
-            target: expect_str(field(&fields, "target"), "transient.boundary-schedule.target", out),
-            kind, source: expect_str(field(&fields, "source"), "transient.boundary-schedule.source", out),
+            target: expect_str(
+                field(&fields, "target"),
+                "transient.boundary-schedule.target",
+                out,
+            ),
+            kind,
+            source: expect_str(
+                field(&fields, "source"),
+                "transient.boundary-schedule.source",
+                out,
+            ),
             steps,
         });
     }

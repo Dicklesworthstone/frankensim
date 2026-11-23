@@ -1846,7 +1846,11 @@ impl ProjectSpec {
                 }
             }
         }
-        if let Some(efficiency) = self.cooling.as_ref().and_then(|cooling| cooling.fan_efficiency.as_ref()) {
+        if let Some(efficiency) = self
+            .cooling
+            .as_ref()
+            .and_then(|cooling| cooling.fan_efficiency.as_ref())
+        {
             let low = efficiency.nominal - efficiency.half_width;
             let high = efficiency.nominal + efficiency.half_width;
             if !(efficiency.nominal.is_finite()
@@ -2129,7 +2133,11 @@ impl ProjectSpec {
                             let target = &boundary.target;
                             for (what, qty, dims) in [
                                 ("characteristic length", characteristic_length, dims::LENGTH),
-                                ("ambient temperature", ambient_temperature, dims::TEMPERATURE),
+                                (
+                                    "ambient temperature",
+                                    ambient_temperature,
+                                    dims::TEMPERATURE,
+                                ),
                             ] {
                                 check_dims(
                                     out,
@@ -2141,7 +2149,10 @@ impl ProjectSpec {
                                 if !(qty.value.is_finite() && qty.value > 0.0) {
                                     out.push(violation(
                                         "project-conduction-natural-range",
-                                        format!("natural convection {what} on `{target}` is {}", qty.value),
+                                        format!(
+                                            "natural convection {what} on `{target}` is {}",
+                                            qty.value
+                                        ),
                                         "declare a finite positive quantity",
                                     ));
                                 }
@@ -2163,7 +2174,9 @@ impl ProjectSpec {
                             if correlation.is_empty() {
                                 out.push(violation(
                                     "project-conduction-natural-correlation",
-                                    format!("natural convection on `{target}` names no correlation card"),
+                                    format!(
+                                        "natural convection on `{target}` names no correlation card"
+                                    ),
                                     "name an fs-convection natural-convection card",
                                 ));
                             }
@@ -2334,13 +2347,21 @@ impl ProjectSpec {
         if let Err(finding) = transient.coarse_step_ends_s() {
             out.push(finding);
         }
-        let regions: BTreeSet<_> = conduction.regions.iter().map(|row| row.region.as_str()).collect();
+        let regions: BTreeSet<_> = conduction
+            .regions
+            .iter()
+            .map(|row| row.region.as_str())
+            .collect();
         let mut seen = BTreeSet::new();
         for capacity in &transient.capacities {
-            if !regions.contains(capacity.region.as_str()) || !seen.insert(capacity.region.as_str()) {
+            if !regions.contains(capacity.region.as_str()) || !seen.insert(capacity.region.as_str())
+            {
                 out.push(violation(
                     "project-conduction-transient-capacity-region",
-                    format!("capacity region `{}` is unknown or repeated", capacity.region),
+                    format!(
+                        "capacity region `{}` is unknown or repeated",
+                        capacity.region
+                    ),
                     "declare exactly one capacity for each conduction region",
                 ));
             }
@@ -2365,8 +2386,12 @@ impl ProjectSpec {
         }
         let mut surface_targets = BTreeSet::new();
         for capacity in &transient.surface_capacities {
-            if conduction.boundaries.iter()
-                .filter(|boundary| boundary.target == capacity.target).count() != 1
+            if conduction
+                .boundaries
+                .iter()
+                .filter(|boundary| boundary.target == capacity.target)
+                .count()
+                != 1
                 || !surface_targets.insert(capacity.target.as_str())
             {
                 out.push(violation(
@@ -2470,16 +2495,28 @@ impl ProjectSpec {
         }
         let mut boundary_targets = BTreeSet::new();
         for schedule in &transient.boundary_schedules {
-            let mut matches = conduction.boundaries.iter()
+            let mut matches = conduction
+                .boundaries
+                .iter()
                 .filter(|boundary| boundary.target == schedule.target);
             let boundary = matches.next();
-            let admitted = boundary.is_some_and(|boundary| matches!(
-                (schedule.kind, &boundary.condition),
-                (TransientBoundaryTarget::FixedTemperature, ThermalBoundaryCondition::FixedTemperature { .. })
-                    | (TransientBoundaryTarget::HeatFlux, ThermalBoundaryCondition::HeatFlux { .. })
-                    | (TransientBoundaryTarget::ConvectionTemperature, ThermalBoundaryCondition::Convection { .. })
-            ));
-            if !admitted || matches.next().is_some()
+            let admitted = boundary.is_some_and(|boundary| {
+                matches!(
+                    (schedule.kind, &boundary.condition),
+                    (
+                        TransientBoundaryTarget::FixedTemperature,
+                        ThermalBoundaryCondition::FixedTemperature { .. }
+                    ) | (
+                        TransientBoundaryTarget::HeatFlux,
+                        ThermalBoundaryCondition::HeatFlux { .. }
+                    ) | (
+                        TransientBoundaryTarget::ConvectionTemperature,
+                        ThermalBoundaryCondition::Convection { .. }
+                    )
+                )
+            });
+            if !admitted
+                || matches.next().is_some()
                 || !boundary_targets.insert(schedule.target.as_str())
             {
                 out.push(violation(
@@ -2496,13 +2533,19 @@ impl ProjectSpec {
                 ));
             }
             if schedule.kind == TransientBoundaryTarget::ConvectionTemperature
-                && envelope.is_some_and(|envelope| schedule.steps.iter().any(|step|
-                    step.value.value < envelope.ambient_lo.value
-                        || step.value.value > envelope.ambient_hi.value))
+                && envelope.is_some_and(|envelope| {
+                    schedule.steps.iter().any(|step| {
+                        step.value.value < envelope.ambient_lo.value
+                            || step.value.value > envelope.ambient_hi.value
+                    })
+                })
             {
                 out.push(violation(
                     "project-conduction-transient-boundary-envelope",
-                    format!("convection history for `{}` leaves the declared ambient envelope", schedule.target),
+                    format!(
+                        "convection history for `{}` leaves the declared ambient envelope",
+                        schedule.target
+                    ),
                     "declare an ambient envelope that covers every prescribed reservoir state",
                 ));
             }
@@ -2535,8 +2578,10 @@ impl ProjectSpec {
     ) {
         if radiation.emissivity_response.is_some()
             && (radiation.spatial_model != Some(RadiationSpatialModel::Pointwise)
-                || !conduction.transient.as_ref().is_some_and(|time|
-                    time.enthalpy.is_some() && time.capacities.is_empty()))
+                || !conduction
+                    .transient
+                    .as_ref()
+                    .is_some_and(|time| time.enthalpy.is_some() && time.capacities.is_empty()))
         {
             out.push(violation(
                 "project-radiation-emissivity-response",
@@ -2606,8 +2651,7 @@ impl ProjectSpec {
                 ));
             }
             if !conduction.boundaries.iter().any(|boundary| {
-                boundary.target == surface.target
-                    && boundary.condition.supports_ambient_radiation()
+                boundary.target == surface.target && boundary.condition.supports_ambient_radiation()
             }) {
                 out.push(violation(
                     "project-radiation-target-boundary",
@@ -2815,7 +2859,9 @@ impl ProjectSpec {
 
     fn check_surface_offsets(&self, out: &mut Vec<Violation>) {
         for artifact in self.geometry.iter().flatten() {
-            let Some(offset) = &artifact.surface_offset else { continue };
+            let Some(offset) = &artifact.surface_offset else {
+                continue;
+            };
             if !(offset.offset_m.is_finite() && offset.offset_m > 0.0 && offset.offset_m < 1.0) {
                 out.push(violation(
                     "project-geometry-offset-invalid",
@@ -2826,7 +2872,9 @@ impl ProjectSpec {
                     "declare a finite positive offset half-width in metres, or omit it",
                 ));
             }
-            if !is_canonical_binding_text(&offset.basis) || !is_canonical_binding_text(&offset.source) {
+            if !is_canonical_binding_text(&offset.basis)
+                || !is_canonical_binding_text(&offset.source)
+            {
                 out.push(violation(
                     "project-geometry-offset-source-invalid",
                     format!(
@@ -3143,11 +3191,16 @@ impl ProjectSpec {
     fn check_references(&self, ids: &BTreeMap<String, EntityId>, out: &mut Vec<Violation>) {
         for output in self.outputs.iter().flatten() {
             if let Some(region) = &output.region
-                && !ids.get(region).is_some_and(|id| id.kind() == EntityKind::Surface)
+                && !ids
+                    .get(region)
+                    .is_some_and(|id| id.kind() == EntityKind::Surface)
             {
                 out.push(violation(
                     "project-output-region",
-                    format!("output `{}` names region `{region}`, which is not a declared surface", output.name),
+                    format!(
+                        "output `{}` names region `{region}`, which is not a declared surface",
+                        output.name
+                    ),
                     "declare `(surface :parent <part> :name ...)` in the assembly and name it here",
                 ));
             }
@@ -3244,7 +3297,10 @@ impl ProjectSpec {
                 for boundary in &conduction.boundaries {
                     check_ref(ids, out, "thermal boundary".to_string(), &boundary.target);
                     if let Some(id) = ids.get(&boundary.target)
-                        && !matches!(id.kind(), EntityKind::Region | EntityKind::Interface | EntityKind::Surface)
+                        && !matches!(
+                            id.kind(),
+                            EntityKind::Region | EntityKind::Interface | EntityKind::Surface
+                        )
                     {
                         out.push(violation(
                             "project-conduction-boundary-target-kind",
@@ -3325,7 +3381,10 @@ impl ProjectSpec {
                     ));
                 }
                 if let Some(id) = ids.get(&assignment.target)
-                    && !matches!(id.kind(), EntityKind::Region | EntityKind::Interface | EntityKind::Surface)
+                    && !matches!(
+                        id.kind(),
+                        EntityKind::Region | EntityKind::Interface | EntityKind::Surface
+                    )
                 {
                     out.push(violation(
                         "project-assignment-target-kind",
@@ -3365,8 +3424,10 @@ impl ProjectSpec {
             artifacts.insert(assignment.artifact.as_str());
         }
         for (name, id) in ids {
-            if matches!(id.kind(), EntityKind::Region | EntityKind::Interface | EntityKind::Surface)
-                && !targets.contains(name.as_str())
+            if matches!(
+                id.kind(),
+                EntityKind::Region | EntityKind::Interface | EntityKind::Surface
+            ) && !targets.contains(name.as_str())
             {
                 out.push(violation(
                     "project-assignment-target-unbound",

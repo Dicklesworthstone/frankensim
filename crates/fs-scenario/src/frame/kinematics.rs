@@ -340,9 +340,7 @@ impl<'a> PreparedSignal<'a> {
                     let rate = derivative.eval_with_checkpoint(time_s, &mut || poll(checkpoint))?;
                     let acceleration =
                         second.eval_with_checkpoint(time_s, &mut || poll(checkpoint))?;
-                    if (time_s == start || time_s == end)
-                        && (rate != 0.0 || acceleration != 0.0)
-                    {
+                    if (time_s == start || time_s == end) && (rate != 0.0 || acceleration != 0.0) {
                         return Err(corner());
                     }
                     (rate, acceleration)
@@ -677,8 +675,7 @@ impl PreparedFrameKinematics<'_> {
                     let offset = direction.scale(value);
                     origin = origin + offset;
                     linear = linear + direction.scale(rate);
-                    linear_acceleration =
-                        linear_acceleration + direction.scale(acceleration);
+                    linear_acceleration = linear_acceleration + direction.scale(acceleration);
                     pose = Motor::translator(offset.x, offset.y, offset.z).compose(&pose);
                 }
                 _ => {
@@ -837,8 +834,10 @@ impl FrameKinematics {
         finite_vector(relative_acceleration, "local relative acceleration")?;
         let rotation = Quat::from_rotor(&self.pose);
         let offset = finite_vector(rotation.rotate(point), "rotated local point")?;
-        let relative_velocity_world =
-            finite_vector(rotation.rotate(relative_velocity), "rotated relative velocity")?;
+        let relative_velocity_world = finite_vector(
+            rotation.rotate(relative_velocity),
+            "rotated relative velocity",
+        )?;
         let position_world = finite_vector(self.origin + offset, "WORLD point position")?;
         let velocity_world = finite_vector(
             self.linear + self.angular.cross(offset) + relative_velocity_world,
@@ -919,8 +918,7 @@ impl FrameKinematics {
         point: Vec3,
         relative_velocity: Vec3,
     ) -> Result<FramePointKinematics, FrameKinematicsError> {
-        let motion =
-            self.point_motion_in_world(point, relative_velocity, Vec3::default())?;
+        let motion = self.point_motion_in_world(point, relative_velocity, Vec3::default())?;
         Ok(FramePointKinematics {
             position_world: motion.position_world,
             velocity_world: motion.velocity_world,

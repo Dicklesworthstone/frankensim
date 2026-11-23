@@ -19,8 +19,13 @@ dielectric-hysteresis = ["fs-material/experimental-dielectric-hysteresis", "dep:
 resolved-leaky-dielectric = []
 plane-wave = ["dep:fs-fft", "dep:fs-matdb"]
 harmonic-exposure = ["dep:fs-fft"]
+# Executable fs-ports::Component adapters for induction heating and 1D
+# microwave/RF dielectric heating (KM3.1).
+component = ["plane-wave", "dep:fs-exec", "dep:fs-evidence"]
 
 [dependencies]
+fs-evidence = { path = "../fs-evidence", optional = true }
+fs-exec = { path = "../fs-exec", optional = true }
 fs-math = { path = "../fs-math" }
 fs-feec = { path = "../fs-feec" }
 fs-fft = { path = "../fs-fft", optional = true }
@@ -46,3 +51,7 @@ fs-mbd = { path = "../fs-mbd" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "kitchen_induction_and_microwave"
+required-features = ["component"]

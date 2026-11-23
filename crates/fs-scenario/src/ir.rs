@@ -2189,8 +2189,11 @@ fn as_frame(sx: &Sx, wire: DimensionWire) -> Result<Frame, ScenarioError> {
         }
         "translating" => {
             if rest.len() != 2 {
-                return Err(err_node(&items[3], "translating motion needs direction and displacement")
-                    .prepend_path(".motion"));
+                return Err(err_node(
+                    &items[3],
+                    "translating motion needs direction and displacement",
+                )
+                .prepend_path(".motion"));
             }
             let direction = as_vec3(&rest[0]).field("motion.direction")?;
             FrameMotion::Translating {

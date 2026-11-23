@@ -71,6 +71,12 @@ pub mod planar;
 /// Separate from the mesh magnetoquasistatic field owners.
 #[cfg(feature = "plane-wave")]
 pub mod plane_wave;
+/// Executable `fs_ports::Component` adapter for 2D planar induction heating coils.
+#[cfg(feature = "component")]
+pub mod induction_component;
+/// Executable `fs_ports::Component` adapter for 1D microwave/RF dielectric heating.
+#[cfg(feature = "component")]
+pub mod dielectric_component;
 /// Three-dimensional magnetic, Ohmic and dielectric fields on shared tetrahedra.
 pub mod spatial;
 pub mod transfer;

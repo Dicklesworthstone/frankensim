@@ -124,9 +124,16 @@ pub(super) fn read(node: &Node, out: &mut Vec<Violation>) -> Option<ConductionEn
         malformed(out, "enclosure-radiation.surfaces must be a surfaces list");
         return None;
     };
-    let minimum = if field(&pairs, "ambient-temperature").is_some() { 1 } else { 2 };
+    let minimum = if field(&pairs, "ambient-temperature").is_some() {
+        1
+    } else {
+        2
+    };
     if !(minimum..=64).contains(&nodes.len()) {
-        malformed(out, "enclosure-radiation requires at most 64 surfaces, at least two when closed or one with an explicit black environment");
+        malformed(
+            out,
+            "enclosure-radiation requires at most 64 surfaces, at least two when closed or one with an explicit black environment",
+        );
         return None;
     }
     let mut surfaces = Vec::with_capacity(nodes.len());
@@ -272,7 +279,9 @@ pub(super) fn read(node: &Node, out: &mut Vec<Violation>) -> Option<ConductionEn
             out,
         ),
         emissivity_response: read_radiation_emissivity_response(
-            field(&pairs, "emissivity-response"), "enclosure.emissivity-response", out,
+            field(&pairs, "emissivity-response"),
+            "enclosure.emissivity-response",
+            out,
         ),
         surfaces,
         view_factors,

@@ -926,7 +926,11 @@ impl Scenario {
                 "frame identity bytes",
             )?;
             if let FrameMotion::Tilt { angle: signal, .. }
-            | FrameMotion::Translating { displacement: signal, .. } = &frame.motion {
+            | FrameMotion::Translating {
+                displacement: signal,
+                ..
+            } = &frame.motion
+            {
                 checked_count_add(
                     &mut signal_scalars,
                     signal.validation_dynamic_scalars().ok_or(

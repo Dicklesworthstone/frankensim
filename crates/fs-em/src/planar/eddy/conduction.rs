@@ -168,7 +168,11 @@ impl Conduction {
         drives: Option<(&[f64], &[f64])>,
         check: &dyn Fn() -> bool,
     ) -> Result<JouleHeat, ConductionError> {
-        assert_eq!(offsets.len(), self.cells.len());
+        if offsets.len() != self.cells.len() {
+            return Err(ConductionError::Invalid(
+                "cell-local offsets must match conductive cell count",
+            ));
+        }
         if let Some((electric, targets)) = drives {
             if electric.len() != self.regions.len()
                 || targets.len() != self.regions.len()
@@ -466,6 +470,15 @@ mod tests {
         assert!(matches!(
             conductor.heat(&[0.0; 5], 0.2, 0.3, 1e-10, &|| true),
             Err(ConductionError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn heat_with_offsets_rejects_mismatched_offset_count_without_panicking() {
+        let conductor = conductor();
+        assert!(matches!(
+            conductor.heat_with_offsets(&[0.0; 5], &[], 0.2, 0.3, 1e-10, None, &|| false),
+            Err(ConductionError::Invalid(_))
         ));
     }
 }

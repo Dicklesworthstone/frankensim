@@ -409,6 +409,27 @@
       "deprecation_horizon": "a predecessor Performance version stays decodable for one major version after its successor is released"
     },
     {
+      "id": "scenario.kitchen",
+      "title": "The pure KitchenAssembly and CulinaryGesture canonical JSON IR",
+      "owner": "fs-scenario",
+      "version_kind": "integer-const",
+      "version_constant": "KITCHEN_ASSEMBLY_SCHEMA_VERSION",
+      "version_location": "crates/fs-scenario/src/kitchen.rs",
+      "current_version": "1",
+      "lockstep": [],
+      "surface": [
+        "bounded zero-serde RFC 8259 canonical JSON encoding and BLAKE3 content hash of KitchenAssembly and CulinaryGesture timelines",
+        "room shell (FixedShellLayer, metric mm), elevation-derived barometric pressure p_ref_pa(z), ambient climate, Type I/II exhaust hood footprints, 1-phase/3-phase NEC 210.20 electrical circuits, and NG/LPG gas headers",
+        "generic NSF/ARCH equipment archetypes, cookware vessels, initial food batches, WalkInPhysicalSpec, CarrierTransitBatchInput, and Law V-L16 zero-OEM wire sanitization",
+        "discrete and guard-triggered CulinaryGesture timelines lowering to TimeSignal profiles and EpochPlan descriptors"
+      ],
+      "minor_bump": "documentation clarifications only; canonical JSON bytes, key ordering, and BLAKE3 digest preimages must remain unchanged",
+      "major_bump": "any field, tag, canonical key ordering, or hash preimage change requires a new integer version and an explicit predecessor migration or named refusal",
+      "migration_obligation": "no-predecessor",
+      "migration_evidence": [],
+      "deprecation_horizon": "none: version 1 is the initial freeze"
+    },
+    {
       "id": "matdb.pack",
       "title": "The FSMATPK material pack family",
       "owner": "fs-matdb",

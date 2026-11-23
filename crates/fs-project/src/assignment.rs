@@ -461,7 +461,10 @@ pub fn resolve_geometry_assignments(
 
     let mut expected_targets = BTreeSet::new();
     for (name, id) in &ids {
-        if matches!(id.kind(), EntityKind::Region | EntityKind::Interface | EntityKind::Surface) {
+        if matches!(
+            id.kind(),
+            EntityKind::Region | EntityKind::Interface | EntityKind::Surface
+        ) {
             expected_targets.insert(name.as_str());
         }
     }
@@ -480,7 +483,10 @@ pub fn resolve_geometry_assignments(
             ));
             continue;
         };
-        if !matches!(id.kind(), EntityKind::Region | EntityKind::Interface | EntityKind::Surface) {
+        if !matches!(
+            id.kind(),
+            EntityKind::Region | EntityKind::Interface | EntityKind::Surface
+        ) {
             result.violations.push(violation(
                 "project-assignment-target-kind",
                 format!(
@@ -1724,7 +1730,8 @@ mod containment_tests {
     }
 
     #[test]
-    fn exact_containment_admits_in_plane_combination_where_legacy_f64_normal_rounds_off_zero_and_refuses_one_ulp_off_plane() {
+    fn exact_containment_admits_in_plane_combination_where_legacy_f64_normal_rounds_off_zero_and_refuses_one_ulp_off_plane()
+     {
         // u and v have dyadic coordinates at 2^-27, so their products in
         // cross3(u, v) lose 2^-54 bits in f64 while w = 0.25 * u + 0.25 * v is
         // representable with zero rounding error and lies strictly inside the

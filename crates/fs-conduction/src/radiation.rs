@@ -84,6 +84,13 @@ pub use pointwise::{
 pub use prepared::PreparedRadiosity;
 pub use equilibrium::EnclosureEquilibriumReport;
 pub use convection::{ConvectiveEnclosureSolution, solve_with_convective_gray_diffuse_enclosure};
+/// Mesh-independent multi-body gray and spectral radiosity over admitted view factors.
+pub mod multibody;
+pub use multibody::{
+    MultiBodyRadiositySolution, MultiBodySpectralRadiositySolution, SpectralBandRadiosityReport,
+    solve_multibody_gray_radiosity, solve_multibody_gray_radiosity_with_tangent,
+    solve_multibody_spectral_radiosity,
+};
 pub mod view_factors;
 pub use ambient::{
     AmbientRadiationConfig, AmbientRadiationPatch, AmbientRadiationPatchReport,
@@ -747,6 +754,79 @@ impl ViewFactorMatrix {
         })
     }
 
+    /// Closed-form diffuse view factors for two long concentric cylindrical
+    /// surfaces of common axial length (end effects omitted).
+    ///
+    /// The inner convex cylinder sees only the outer cylinder (`F12 = 1`),
+    /// while the outer concave cylinder sees the inner cylinder with the radius
+    /// ratio `F21 = r1 / r2` and itself with `F22 = 1 - r1 / r2`.
+    pub fn concentric_cylinders(
+        inner_radius_m: f64,
+        outer_radius_m: f64,
+        length_m: f64,
+    ) -> Result<Self, ConductionError> {
+        if !(inner_radius_m.is_finite() && inner_radius_m > 0.0) {
+            return Err(radiation_error(
+                "concentric-cylinders",
+                format!("inner radius {inner_radius_m} m must be finite and positive"),
+                "supply a positive finite inner-cylinder radius",
+            ));
+        }
+        if !(outer_radius_m.is_finite() && outer_radius_m > inner_radius_m) {
+            return Err(radiation_error(
+                "concentric-cylinders",
+                format!(
+                    "outer radius {outer_radius_m} m must be finite and exceed inner radius {inner_radius_m} m"
+                ),
+                "supply a finite outer-cylinder radius larger than the inner cylinder",
+            ));
+        }
+        if !(length_m.is_finite() && length_m > 0.0) {
+            return Err(radiation_error(
+                "concentric-cylinders",
+                format!("axial length {length_m} m must be finite and positive"),
+                "supply a positive finite axial length",
+            ));
+        }
+        let surface_scale = 2.0 * core::f64::consts::PI * length_m;
+        let inner_area_m2 = surface_scale * inner_radius_m;
+        let outer_area_m2 = surface_scale * outer_radius_m;
+        if !(inner_area_m2.is_finite()
+            && inner_area_m2 > 0.0
+            && outer_area_m2.is_finite()
+            && outer_area_m2 > 0.0)
+        {
+            return Err(radiation_error(
+                "concentric-cylinders",
+                "cylinder dimensions leave the finite positive surface-area domain",
+                "supply radii and length whose 2 pi r L areas remain finite and positive",
+            ));
+        }
+        let inner_to_outer = inner_radius_m / outer_radius_m;
+        if !(inner_to_outer.is_finite() && inner_to_outer > 0.0 && inner_to_outer < 1.0) {
+            return Err(radiation_error(
+                "concentric-cylinders",
+                "outer-to-inner view factor underflows or saturates the f64 domain",
+                "supply distinct radii whose ratio remains representable inside (0, 1)",
+            ));
+        }
+        Self::admit(
+            vec![inner_area_m2, outer_area_m2],
+            vec![vec![0.0, 1.0], vec![inner_to_outer, 1.0 - inner_to_outer]],
+            ViewFactorEvidence::Analytic {
+                geometry: "concentric-cylinders-v1".to_string(),
+            },
+            ViewFactorTolerance::default(),
+        )
+        .map_err(|error| {
+            radiation_error(
+                "concentric-cylinders",
+                format!("closed-form enclosure is not representable: {error}"),
+                "supply radii whose closed-form factors satisfy the admitted reciprocity tolerance",
+            )
+        })
+    }
+
     /// Number of enclosure surfaces.
     #[must_use]
     pub fn len(&self) -> usize {
@@ -1144,7 +1224,7 @@ impl GrayDiffuseEnclosure {
 // Both the closed-surface model and an open model completed by an explicitly
 // black bath use the SAME radiosity and stable heat equations. Callers admit
 // physical temperatures and retain the material evidence before this kernel.
-fn solve_radiosity_system(
+pub(crate) fn solve_radiosity_system(
     cx: &Cx<'_>,
     surface_temperatures_k: &[f64],
     emissivity: impl Fn(usize) -> f64,

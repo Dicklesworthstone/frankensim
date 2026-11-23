@@ -14,12 +14,22 @@ const STUDY: &str = r#"(fsim-uncertainty-study
 
 fn base() -> ProjectSpec {
     let mut project = crate::parse_sexpr_migrating(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../data/reference-project/cooling-radiation.fsim"
-    ))).unwrap().decoded.spec;
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/reference-project/cooling-radiation.fsim"
+    )))
+    .unwrap()
+    .decoded
+    .spec;
     let envelope = project.envelope.as_mut().unwrap();
     envelope.ambient_lo.value = 290.0;
     envelope.ambient_hi.value = 310.0;
-    let setup = project.cooling.as_mut().unwrap().conduction.as_mut().unwrap();
+    let setup = project
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap();
     setup.boundaries[0].condition = ThermalBoundaryCondition::NaturalConvection {
         characteristic_length: QtyAny::new(0.06, dims::LENGTH),
         ambient_temperature: QtyAny::new(297.0, dims::TEMPERATURE),
@@ -46,13 +56,29 @@ fn boundary_temperature_samples_change_only_the_two_explicit_physical_inputs() {
     let bound = study.bind(&original).unwrap();
     for values in [[295.0, 287.0], [299.0, 281.0], [295.0, 287.0]] {
         let mut expected = original.clone();
-        let setup = expected.cooling.as_mut().unwrap().conduction.as_mut().unwrap();
-        let ThermalBoundaryCondition::NaturalConvection { ambient_temperature, .. }
-            = &mut setup.boundaries[0].condition else { panic!("natural boundary"); };
+        let setup = expected
+            .cooling
+            .as_mut()
+            .unwrap()
+            .conduction
+            .as_mut()
+            .unwrap();
+        let ThermalBoundaryCondition::NaturalConvection {
+            ambient_temperature,
+            ..
+        } = &mut setup.boundaries[0].condition
+        else {
+            panic!("natural boundary");
+        };
         ambient_temperature.value = values[0];
-        setup.radiation.as_mut().unwrap().surfaces[0].reservoir_temperature.value = values[1];
+        setup.radiation.as_mut().unwrap().surfaces[0]
+            .reservoir_temperature
+            .value = values[1];
         let sample = bound.sample_project(&values).unwrap();
-        assert_eq!(sample, expected, "no envelope/card/query/ownership mutation or accumulated samples");
+        assert_eq!(
+            sample, expected,
+            "no envelope/card/query/ownership mutation or accumulated samples"
+        );
         let roundtrip = crate::parse_sexpr(&crate::print_sexpr(&sample).unwrap()).unwrap();
         assert_eq!(roundtrip.spec, sample);
     }
@@ -68,34 +94,79 @@ fn boundary_temperature_samples_change_only_the_two_explicit_physical_inputs() {
 #[test]
 fn boundary_temperature_inputs_require_units_domains_and_exact_law_ownership() {
     let original = base();
-    for (old, new) in [(":low 294K", ":low 294"), (":low 280K", ":low 280W"),
-        (":low 280K", ":low 0K"), (":high 288K", ":high 279K")] {
+    for (old, new) in [
+        (":low 294K", ":low 294"),
+        (":low 280K", ":low 280W"),
+        (":low 280K", ":low 0K"),
+        (":high 288K", ":high 279K"),
+    ] {
         assert!(UncertaintyStudy::parse(&STUDY.replace(old, new)).is_err());
     }
-    for source in [STUDY.replace(":low 294K", ":low 280K"),
+    for source in [
+        STUDY.replace(":low 294K", ":low 280K"),
         STUDY.replace("\"radiator\"", "\"air\""),
-        STUDY.replace("natural-convection-ambient", "convection-temperature")] {
-        assert!(UncertaintyStudy::parse(&source).unwrap().bind(&original).is_err());
+        STUDY.replace("natural-convection-ambient", "convection-temperature"),
+    ] {
+        assert!(
+            UncertaintyStudy::parse(&source)
+                .unwrap()
+                .bind(&original)
+                .is_err()
+        );
     }
     let mut no_radiation = original.clone();
-    no_radiation.cooling.as_mut().unwrap().conduction.as_mut().unwrap().radiation = None;
-    assert!(UncertaintyStudy::parse(STUDY).unwrap().bind(&no_radiation).is_err());
-    let duplicate = STUDY.replace(":name \"reservoir\" :target radiation-reservoir-temperature :entity \"radiator\"",
-        ":name \"second-ambient\" :target natural-convection-ambient :entity \"air\"");
+    no_radiation
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap()
+        .radiation = None;
+    assert!(
+        UncertaintyStudy::parse(STUDY)
+            .unwrap()
+            .bind(&no_radiation)
+            .is_err()
+    );
+    let duplicate = STUDY.replace(
+        ":name \"reservoir\" :target radiation-reservoir-temperature :entity \"radiator\"",
+        ":name \"second-ambient\" :target natural-convection-ambient :entity \"air\"",
+    );
     assert!(UncertaintyStudy::parse(&duplicate).is_err());
-    let fixed = STUDY.replace(":high 300K", ":high 294K").replace(":high 288K", ":high 280K")
+    let fixed = STUDY
+        .replace(":high 300K", ":high 294K")
+        .replace(":high 288K", ":high 280K")
         .replace(":max-solves 1", ":max-solves 0");
     let study = UncertaintyStudy::parse(&fixed).unwrap();
-    assert_eq!(study.mean_control().unwrap().probe_count(study.parameters()), 0);
+    assert_eq!(
+        study
+            .mean_control()
+            .unwrap()
+            .probe_count(study.parameters()),
+        0
+    );
     assert!(study.bind(&original).is_ok());
 }
 
 fn open_base() -> ProjectSpec {
     let mut project = crate::parse_sexpr_migrating(include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"), "/../../data/reference-project/cooling-enclosure.fsim"
-    ))).unwrap().decoded.spec;
-    let enclosure = project.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
-        .enclosure_radiation.as_mut().unwrap();
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/reference-project/cooling-enclosure.fsim"
+    )))
+    .unwrap()
+    .decoded
+    .spec;
+    let enclosure = project
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap()
+        .enclosure_radiation
+        .as_mut()
+        .unwrap();
     enclosure.ambient_temperature = Some(QtyAny::new(285.0, dims::TEMPERATURE));
     enclosure.view_factors = vec![vec![0.0, 0.35], vec![0.35, 0.0]];
     assert!(project.validate().is_empty());
@@ -103,8 +174,11 @@ fn open_base() -> ProjectSpec {
 }
 
 fn open_study() -> String {
-    STUDY.replace("natural-convection-ambient :entity \"air\" :low 294K :high 300K",
-        "power :entity \"body\" :low 4W :high 6W")
+    STUDY
+        .replace(
+            "natural-convection-ambient :entity \"air\" :low 294K :high 300K",
+            "power :entity \"body\" :low 4W :high 6W",
+        )
         .replace("\"radiator\"", "\"enclosure-environment\"")
 }
 
@@ -118,10 +192,25 @@ fn open_enclosure_samples_change_one_bath_without_rebinding_sources_or_convectio
     for values in [[4.5, 280.0], [5.5, 288.0], [4.5, 280.0]] {
         let mut expected = original.clone();
         expected.power.as_mut().unwrap()[0].watts.value = values[0];
-        expected.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
-            .enclosure_radiation.as_mut().unwrap().ambient_temperature.as_mut().unwrap().value = values[1];
+        expected
+            .cooling
+            .as_mut()
+            .unwrap()
+            .conduction
+            .as_mut()
+            .unwrap()
+            .enclosure_radiation
+            .as_mut()
+            .unwrap()
+            .ambient_temperature
+            .as_mut()
+            .unwrap()
+            .value = values[1];
         let sample = bound.sample_project(&values).unwrap();
-        assert_eq!(sample, expected, "all surface cards, queries, views and fluid temperatures stay fixed");
+        assert_eq!(
+            sample, expected,
+            "all surface cards, queries, views and fluid temperatures stay fixed"
+        );
         let bytes = crate::print_sexpr(&sample).unwrap();
         assert_ne!(bytes, source, "sample identity includes its physical bath");
         assert_eq!(crate::parse_sexpr(&bytes).unwrap().spec, sample);
@@ -135,21 +224,51 @@ fn open_enclosure_samples_change_one_bath_without_rebinding_sources_or_convectio
 #[test]
 fn open_enclosure_bath_binding_refuses_missing_closed_and_ambiguous_owners() {
     let original = open_base();
-    let bind = |project: &ProjectSpec| UncertaintyStudy::parse(&open_study()).unwrap().bind(project);
+    let bind = |project: &ProjectSpec| {
+        UncertaintyStudy::parse(&open_study())
+            .unwrap()
+            .bind(project)
+    };
     let mut closed = original.clone();
-    let enclosure = closed.cooling.as_mut().unwrap().conduction.as_mut().unwrap()
-        .enclosure_radiation.as_mut().unwrap();
+    let enclosure = closed
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap()
+        .enclosure_radiation
+        .as_mut()
+        .unwrap();
     enclosure.ambient_temperature = None;
     enclosure.view_factors = vec![vec![0.0, 1.0], vec![1.0, 0.0]];
     assert!(closed.validate().is_empty());
     assert!(bind(&closed).is_err());
     let mut absent = original.clone();
-    absent.cooling.as_mut().unwrap().conduction.as_mut().unwrap().enclosure_radiation = None;
+    absent
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap()
+        .enclosure_radiation = None;
     assert!(bind(&absent).is_err());
     let mut ambiguous = original.clone();
-    ambiguous.cooling.as_mut().unwrap().conduction.as_mut().unwrap().radiation =
-        base().cooling.unwrap().conduction.unwrap().radiation;
+    ambiguous
+        .cooling
+        .as_mut()
+        .unwrap()
+        .conduction
+        .as_mut()
+        .unwrap()
+        .radiation = base().cooling.unwrap().conduction.unwrap().radiation;
     assert!(bind(&ambiguous).is_err());
-    assert!(UncertaintyStudy::parse(&open_study().replace("enclosure-environment", "cold-patch"))
-        .unwrap().bind(&original).is_err(), "a physical patch is not an independent enclosure bath");
+    assert!(
+        UncertaintyStudy::parse(&open_study().replace("enclosure-environment", "cold-patch"))
+            .unwrap()
+            .bind(&original)
+            .is_err(),
+        "a physical patch is not an independent enclosure bath"
+    );
 }

@@ -11,6 +11,15 @@
 /// Hydrostatic two-layer wall openings with simultaneous directional exchange.
 pub mod stratified;
 
+/// Gosney–Olama (1975) bi-directional doorway and walk-in infiltration kernel.
+pub mod opening;
+
+/// Type I / Type II commercial kitchen exhaust hood plume, C&C, MUA, and baffle-grease physics.
+pub mod hood_plume;
+
+/// Coupled steady indoor wet-bulb globe temperature (WBGT) heat-stress kernel.
+pub mod wbgt;
+
 /// Conservative two-zone rooms, pressure-coupled vents and thermal walls.
 #[cfg(feature = "compartment-fire")]
 pub mod compartment;
