@@ -668,21 +668,41 @@ impl<'a> JsonParser<'a> {
                         detail: format!("unescaped control char at {}", self.pos),
                     });
                 }
-                _ => {
-                    // Advance one full UTF-8 character safely.
-                    let rest = core::str::from_utf8(&self.bytes[self.pos..]).map_err(|_| {
+                c if c < 0x80 => {
+                    out.push(c as char);
+                    self.pos += 1;
+                }
+                lead => {
+                    // Advance one full multi-byte UTF-8 scalar in O(1) without
+                    // re-validating the entire remaining JSON suffix.
+                    let width = if (lead & 0xE0) == 0xC0 {
+                        2
+                    } else if (lead & 0xF0) == 0xE0 {
+                        3
+                    } else if (lead & 0xF8) == 0xF0 {
+                        4
+                    } else {
+                        return Err(KitchenFlowError::ReplayCodec {
+                            detail: format!("invalid UTF-8 leading byte at {}", self.pos),
+                        });
+                    };
+                    let slice = self.bytes.get(self.pos..self.pos + width).ok_or_else(|| {
                         KitchenFlowError::ReplayCodec {
-                            detail: format!("invalid UTF-8 in string at {}", self.pos),
+                            detail: format!("truncated UTF-8 sequence in string at {}", self.pos),
                         }
                     })?;
-                    let ch = rest
+                    let s =
+                        core::str::from_utf8(slice).map_err(|_| KitchenFlowError::ReplayCodec {
+                            detail: format!("invalid UTF-8 in string at {}", self.pos),
+                        })?;
+                    let ch = s
                         .chars()
                         .next()
                         .ok_or_else(|| KitchenFlowError::ReplayCodec {
                             detail: format!("unexpected EOF in string at {}", self.pos),
                         })?;
                     out.push(ch);
-                    self.pos += ch.len_utf8();
+                    self.pos += width;
                 }
             }
         }

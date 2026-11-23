@@ -22,7 +22,7 @@ use fs_math::det;
 use crate::Vec3;
 use crate::kitchen_flow::replay::{
     ReplayActorSample, ReplayDoorSample, ReplayJsonValue, ReplayRackSample,
-    ReplayThermalZoneSample, SIM_REPLAY_SCHEMA_ID, assert_replay_json_clean, find_oem_brand_leak,
+    ReplayThermalZoneSample, SIM_REPLAY_SCHEMA_ID, assert_replay_json_clean,
     find_pii_or_video_bytes_leak, parse_canonical_json, sha256_hex, write_canonical_json,
 };
 use crate::kitchen_human::{ERGONOMIC_EVIDENCE_COLOR, ERGONOMIC_NO_CLAIM, KitchenHumanError};
@@ -752,53 +752,48 @@ fn actor_v1_to_json(a: &ReplayActorSample) -> ReplayJsonValue {
     let mut m = BTreeMap::new();
     m.insert(
         "active_task_id".to_string(),
-        a.active_task_id
-            .as_ref()
-            .map_or(ReplayJsonValue::Null, |s| {
-                ReplayJsonValue::String(s.clone())
-            }),
+        ReplayJsonValue::String(a.active_task_id.clone()),
     );
     m.insert(
         "actor_id".to_string(),
         ReplayJsonValue::String(a.actor_id.clone()),
     );
     m.insert(
-        "carrying_mass_kg".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(a.carrying_mass_kg)),
+        "carrying_kg_x10".to_string(),
+        ReplayJsonValue::Int(a.carrying_kg_x10),
     );
     m.insert(
-        "state".to_string(),
-        ReplayJsonValue::String(a.state.clone()),
+        "lumbar_torque_nm_x10".to_string(),
+        ReplayJsonValue::Int(a.lumbar_torque_nm_x10),
     );
     m.insert(
-        "x_m".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(a.x_m)),
+        "theta_mrad".to_string(),
+        ReplayJsonValue::Int(i64::from(a.theta_mrad)),
     );
-    m.insert(
-        "y_m".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(a.y_m)),
-    );
-    m.insert(
-        "yaw_rad".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(a.yaw_rad)),
-    );
+    m.insert("x_mm".to_string(), ReplayJsonValue::Int(i64::from(a.x_mm)));
+    m.insert("y_mm".to_string(), ReplayJsonValue::Int(i64::from(a.y_mm)));
+    m.insert("yielding".to_string(), ReplayJsonValue::Bool(a.yielding));
     ReplayJsonValue::Object(m)
 }
 
 fn door_v1_to_json(d: &ReplayDoorSample) -> ReplayJsonValue {
     let mut m = BTreeMap::new();
     m.insert(
-        "angle_rad".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(d.angle_rad)),
+        "angle_mrad".to_string(),
+        ReplayJsonValue::Int(i64::from(d.angle_mrad)),
     );
     m.insert(
         "door_id".to_string(),
         ReplayJsonValue::String(d.door_id.clone()),
     );
+    m.insert(
+        "infiltration_w".to_string(),
+        ReplayJsonValue::Int(d.infiltration_w),
+    );
     m.insert("kind".to_string(), ReplayJsonValue::String(d.kind.clone()));
     m.insert(
-        "open_fraction_u".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(d.open_fraction_u)),
+        "u_milli".to_string(),
+        ReplayJsonValue::Int(i64::from(d.u_milli)),
     );
     ReplayJsonValue::Object(m)
 }
@@ -814,25 +809,20 @@ fn rack_v1_to_json(r: &ReplayRackSample) -> ReplayJsonValue {
         ReplayJsonValue::String(r.rack_id.clone()),
     );
     m.insert(
-        "theta_rad".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(r.theta_rad)),
+        "theta_mrad".to_string(),
+        ReplayJsonValue::Int(i64::from(r.theta_mrad)),
     );
-    m.insert(
-        "x_m".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(r.x_m)),
-    );
-    m.insert(
-        "y_m".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(r.y_m)),
-    );
+    m.insert("x_mm".to_string(), ReplayJsonValue::Int(i64::from(r.x_mm)));
+    m.insert("y_mm".to_string(), ReplayJsonValue::Int(i64::from(r.y_mm)));
     ReplayJsonValue::Object(m)
 }
 
 fn thermal_v1_to_json(z: &ReplayThermalZoneSample) -> ReplayJsonValue {
     let mut m = BTreeMap::new();
+    m.insert("band".to_string(), ReplayJsonValue::String(z.band.clone()));
     m.insert(
-        "cumulative_infiltration_btu".to_string(),
-        ReplayJsonValue::Float(round_fixed_4(z.cumulative_infiltration_btu)),
+        "temp_deci_c".to_string(),
+        ReplayJsonValue::Int(i64::from(z.temp_deci_c)),
     );
     m.insert(
         "zone_id".to_string(),
@@ -1156,15 +1146,10 @@ pub fn encode_replay_v2(
         ReplayJsonValue::String(body_blake3.clone()),
     );
     let sealed_value = ReplayJsonValue::Object(root_map);
+    assert_replay_json_clean(&sealed_value).map_err(KitchenHumanError::from_flow)?;
     let canonical_json =
         write_canonical_json(&sealed_value).map_err(KitchenHumanError::from_flow)?;
 
-    if let Some(tok) = find_oem_brand_leak(&canonical_json) {
-        return Err(KitchenHumanError::OemBrandLeak {
-            field: "replay_v2_json",
-            token: tok,
-        });
-    }
     if let Some(tok) = find_pii_or_video_bytes_leak(&canonical_json) {
         return Err(KitchenHumanError::PrivacyOrVideoBytesForbidden {
             field: "replay_v2_json",
@@ -1381,59 +1366,99 @@ pub fn decode_replay_v2(input: &str) -> Result<SimReplayPayloadV2, KitchenHumanE
         let mut actors = Vec::new();
         for av in get_arr(fm, "actors")? {
             let am = get_obj(av, "actor")?;
-            let active_task_id = match am.get("active_task_id") {
-                Some(ReplayJsonValue::Null) | None => None,
-                Some(ReplayJsonValue::String(s)) => Some(s.clone()),
-                _ => {
-                    return Err(KitchenHumanError::ReplayCodec {
-                        detail: "invalid active_task_id".to_string(),
-                    });
+            let x_mm = i32::try_from(get_i64(am, "x_mm")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "actor x_mm out of i32 range".to_string(),
                 }
-            };
+            })?;
+            let y_mm = i32::try_from(get_i64(am, "y_mm")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "actor y_mm out of i32 range".to_string(),
+                }
+            })?;
+            let theta_mrad = i32::try_from(get_i64(am, "theta_mrad")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "actor theta_mrad out of i32 range".to_string(),
+                }
+            })?;
             actors.push(ReplayActorSample {
                 actor_id: get_str(am, "actor_id")?.to_string(),
-                x_m: get_f64(am, "x_m")?,
-                y_m: get_f64(am, "y_m")?,
-                yaw_rad: get_f64(am, "yaw_rad")?,
-                state: get_str(am, "state")?.to_string(),
-                active_task_id,
-                carrying_mass_kg: get_f64(am, "carrying_mass_kg")?,
+                x_mm,
+                y_mm,
+                theta_mrad,
+                active_task_id: get_str(am, "active_task_id")?.to_string(),
+                carrying_kg_x10: get_i64(am, "carrying_kg_x10")?,
+                lumbar_torque_nm_x10: get_i64(am, "lumbar_torque_nm_x10")?,
+                yielding: get_bool(am, "yielding")?,
             });
         }
 
         let mut doors = Vec::new();
         for dv in get_arr(fm, "doors")? {
             let dm = get_obj(dv, "door")?;
+            let u_milli = u16::try_from(get_i64(dm, "u_milli")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "door u_milli out of u16 range".to_string(),
+                }
+            })?;
+            let angle_mrad = i32::try_from(get_i64(dm, "angle_mrad")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "door angle_mrad out of i32 range".to_string(),
+                }
+            })?;
             doors.push(ReplayDoorSample {
                 door_id: get_str(dm, "door_id")?.to_string(),
                 kind: get_str(dm, "kind")?.to_string(),
-                open_fraction_u: get_f64(dm, "open_fraction_u")?,
-                angle_rad: get_f64(dm, "angle_rad")?,
+                u_milli,
+                angle_mrad,
+                infiltration_w: get_i64(dm, "infiltration_w")?,
             });
         }
 
         let mut racks = Vec::new();
         for rv in get_arr(fm, "racks")? {
             let rm = get_obj(rv, "rack")?;
+            let x_mm = i32::try_from(get_i64(rm, "x_mm")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "rack x_mm out of i32 range".to_string(),
+                }
+            })?;
+            let y_mm = i32::try_from(get_i64(rm, "y_mm")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "rack y_mm out of i32 range".to_string(),
+                }
+            })?;
+            let theta_mrad = i32::try_from(get_i64(rm, "theta_mrad")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "rack theta_mrad out of i32 range".to_string(),
+                }
+            })?;
+            let pan_count = u16::try_from(get_i64(rm, "pan_count")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "rack pan_count out of u16 range".to_string(),
+                }
+            })?;
             racks.push(ReplayRackSample {
                 rack_id: get_str(rm, "rack_id")?.to_string(),
-                x_m: get_f64(rm, "x_m")?,
-                y_m: get_f64(rm, "y_m")?,
-                theta_rad: get_f64(rm, "theta_rad")?,
-                pan_count: u32::try_from(get_i64(rm, "pan_count")?).map_err(|_| {
-                    KitchenHumanError::ReplayCodec {
-                        detail: "negative rack pan_count".to_string(),
-                    }
-                })?,
+                x_mm,
+                y_mm,
+                theta_mrad,
+                pan_count,
             });
         }
 
         let mut thermal_zones = Vec::new();
         for zv in get_arr(fm, "thermal_zones")? {
             let zm = get_obj(zv, "thermal_zone")?;
+            let temp_deci_c = i32::try_from(get_i64(zm, "temp_deci_c")?).map_err(|_| {
+                KitchenHumanError::ReplayCodec {
+                    detail: "thermal_zone temp_deci_c out of i32 range".to_string(),
+                }
+            })?;
             thermal_zones.push(ReplayThermalZoneSample {
                 zone_id: get_str(zm, "zone_id")?.to_string(),
-                cumulative_infiltration_btu: get_f64(zm, "cumulative_infiltration_btu")?,
+                temp_deci_c,
+                band: get_str(zm, "band")?.to_string(),
             });
         }
 

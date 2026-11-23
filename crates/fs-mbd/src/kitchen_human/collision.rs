@@ -11,10 +11,10 @@ use fs_math::det;
 use crate::Vec3;
 use crate::kitchen_flow::geometry::{
     BROAD_PHASE_PADDING_M, DoorGeometry, Obb2D, SPEED_RACK_LENGTH_M, SPEED_RACK_WIDTH_M, Vec2,
-    circle_vs_circle_penetration, circle_vs_obb_penetration, circle_vs_room_walls_penetration,
-    make_broad_phase_item, obb_vs_obb_penetration, obb_vs_room_walls_penetration,
-    run_kitchen_broad_phase, swept_circle_vs_circle_penetration, swept_circle_vs_obb_penetration,
-    swept_obb_vs_circle_penetration, swept_obb_vs_obb_penetration,
+    circle_vs_obb_penetration, circle_vs_room_walls_penetration, make_broad_phase_item,
+    obb_vs_obb_penetration, obb_vs_room_walls_penetration, run_kitchen_broad_phase,
+    shortest_angle_delta, swept_circle_vs_circle_penetration, swept_circle_vs_obb_penetration,
+    swept_obb_vs_obb_penetration, wrap_angle_rad,
 };
 use crate::kitchen_human::ik::{
     AnthropometricProfile, BoneId, SkeletonPose, v3_add, v3_scale, v3_sub,
@@ -22,6 +22,94 @@ use crate::kitchen_human::ik::{
 use crate::kitchen_human::{
     HumanFixtureHull, KitchenHumanError, MAX_ADMITTED_HUMAN_PENETRATION_MM,
 };
+
+/// Conservative candidate-move clearance buffer [m] (`2.0 mm`) enforced during
+/// locomotion & speed-rack candidate selection so realized penetration stays
+/// strictly below the `1.0 mm` hard ceiling.
+pub(crate) const CANDIDATE_SAFETY_MARGIN_M: f64 = 0.002;
+
+/// Maximum linear displacement [m] per continuous moving-vs-moving swept substep.
+const MOVING_SWEPT_MAX_SUBSTEP_M: f64 = 0.035;
+
+/// Maximum continuous moving-vs-moving swept substeps per tick.
+const MOVING_SWEPT_MAX_SUBSTEPS: usize = 32;
+
+/// Exact continuous swept penetration depth [m] between two linearly moving circles
+/// `a0 -> a1` (`r1`) and `b0 -> b1` (`r2`), reduced analytically in relative coordinates.
+#[must_use]
+fn swept_moving_circle_vs_moving_circle_penetration(
+    a0: Vec2,
+    a1: Vec2,
+    r1: f64,
+    b0: Vec2,
+    b1: Vec2,
+    r2: f64,
+) -> f64 {
+    swept_circle_vs_circle_penetration(a0.sub(b0), a1.sub(b1), r1, Vec2::ZERO, r2)
+}
+
+/// Continuous swept penetration depth [m] between two simultaneously moving/rotating OBBs.
+#[must_use]
+fn swept_moving_obb_vs_moving_obb_penetration(a0: Obb2D, a1: Obb2D, b0: Obb2D, b1: Obb2D) -> f64 {
+    let da_lin = a0.center.distance_to(a1.center);
+    let da_th = shortest_angle_delta(a0.theta_rad, a1.theta_rad);
+    let da_rot = da_th.abs() * a0.circumradius().max(a1.circumradius());
+    let db_lin = b0.center.distance_to(b1.center);
+    let db_th = shortest_angle_delta(b0.theta_rad, b1.theta_rad);
+    let db_rot = db_th.abs() * b0.circumradius().max(b1.circumradius());
+    let motion = (da_lin + db_lin).max(da_rot + db_rot);
+    let steps =
+        ((motion / MOVING_SWEPT_MAX_SUBSTEP_M).ceil() as usize).clamp(1, MOVING_SWEPT_MAX_SUBSTEPS);
+    let mut max_pen = 0.0_f64;
+    for k in 0..=steps {
+        let t = (k as f64) / (steps as f64);
+        let cur_a = Obb2D::new(
+            a0.center.lerp(a1.center, t),
+            a0.half_length_m,
+            a0.half_width_m,
+            wrap_angle_rad(a0.theta_rad + t * da_th),
+        );
+        let cur_b = Obb2D::new(
+            b0.center.lerp(b1.center, t),
+            b0.half_length_m,
+            b0.half_width_m,
+            wrap_angle_rad(b0.theta_rad + t * db_th),
+        );
+        max_pen = max_pen.max(obb_vs_obb_penetration(cur_a, cur_b));
+    }
+    max_pen
+}
+
+/// Continuous swept penetration depth [m] between a moving/rotating OBB and a moving circle.
+#[must_use]
+fn swept_moving_obb_vs_moving_circle_penetration(
+    a0: Obb2D,
+    a1: Obb2D,
+    c0: Vec2,
+    c1: Vec2,
+    circle_radius: f64,
+) -> f64 {
+    let da_lin = a0.center.distance_to(a1.center);
+    let da_th = shortest_angle_delta(a0.theta_rad, a1.theta_rad);
+    let da_rot = da_th.abs() * a0.circumradius().max(a1.circumradius());
+    let dc_lin = c0.distance_to(c1);
+    let motion = (da_lin + dc_lin).max(da_rot + dc_lin);
+    let steps =
+        ((motion / MOVING_SWEPT_MAX_SUBSTEP_M).ceil() as usize).clamp(1, MOVING_SWEPT_MAX_SUBSTEPS);
+    let mut max_pen = 0.0_f64;
+    for k in 0..=steps {
+        let t = (k as f64) / (steps as f64);
+        let cur_a = Obb2D::new(
+            a0.center.lerp(a1.center, t),
+            a0.half_length_m,
+            a0.half_width_m,
+            wrap_angle_rad(a0.theta_rad + t * da_th),
+        );
+        let cur_c = c0.lerp(c1, t);
+        max_pen = max_pen.max(circle_vs_obb_penetration(cur_c, circle_radius, cur_a));
+    }
+    max_pen
+}
 
 /// 3D collision capsule aligned along bone segment `[p0, p1]` with radius `radius_m`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -414,8 +502,9 @@ pub fn candidate_cook_move_penetration_m(
         if other_idx == cook_idx {
             continue;
         }
-        let p =
-            swept_circle_vs_circle_penetration(pos_prev, pos_next, radius_m, o_prev, o_next, o_rad);
+        let p = swept_moving_circle_vs_moving_circle_penetration(
+            pos_prev, pos_next, radius_m, o_prev, o_next, o_rad,
+        );
         if p > worst {
             worst = p;
         }
@@ -442,7 +531,7 @@ pub fn candidate_rack_move_penetration_m(
     let mut worst = obb_vs_room_walls_penetration(next_obb, room_w, room_d);
 
     for fx in fixtures {
-        let p = swept_obb_vs_obb_penetration(prev_obb, next_obb, fx.footprint, fx.footprint);
+        let p = swept_obb_vs_obb_penetration(prev_obb, next_obb, fx.footprint);
         if p > worst {
             worst = p;
         }
@@ -452,7 +541,7 @@ pub fn candidate_rack_move_penetration_m(
         for sub in 0..=4 {
             let u = door.prev_u + (sub as f64) * 0.25 * (door.open_u - door.prev_u);
             let dobb = door.geometry.panel_obb_at(u);
-            let p = swept_obb_vs_obb_penetration(prev_obb, next_obb, dobb, dobb);
+            let p = swept_obb_vs_obb_penetration(prev_obb, next_obb, dobb);
             if p > worst {
                 worst = p;
             }
@@ -463,7 +552,12 @@ pub fn candidate_rack_move_penetration_m(
         if other_idx == rack_idx {
             continue;
         }
-        let p = swept_obb_vs_obb_penetration(prev_obb, next_obb, other.prev_obb(), other.obb());
+        let p = swept_moving_obb_vs_moving_obb_penetration(
+            prev_obb,
+            next_obb,
+            other.prev_obb(),
+            other.obb(),
+        );
         if p > worst {
             worst = p;
         }
@@ -473,7 +567,9 @@ pub fn candidate_rack_move_penetration_m(
         if pusher_cook_idx == Some(c_idx) {
             continue;
         }
-        let p = swept_obb_vs_circle_penetration(prev_obb, next_obb, c_prev, c_next, c_rad);
+        let p = swept_moving_obb_vs_moving_circle_penetration(
+            prev_obb, next_obb, c_prev, c_next, c_rad,
+        );
         if p > worst {
             worst = p;
         }
@@ -513,49 +609,64 @@ pub fn audit_multi_cook_frame_clearance(
     for (i, pose) in poses.iter().enumerate() {
         let cur = Vec2::new(pose.root_pos.x, pose.root_pos.y);
         let prev = prev_positions.get(i).copied().unwrap_or(cur);
-        let r = cook_nav_radius_m(profiles[i]) + 0.12 + BROAD_PHASE_PADDING_M;
-        sweep_items.push(make_broad_phase_item(
-            BP_COOK + i as u64,
-            prev,
-            cur,
-            r,
-            profiles[i].standing_height_m,
-        ));
+        let r = cook_nav_radius_m(profiles[i]) + 0.12;
+        sweep_items.push(
+            make_broad_phase_item(BP_COOK + i as u64, prev, cur, r, BROAD_PHASE_PADDING_M)
+                .map_err(|e| KitchenHumanError::BroadPhase {
+                    detail: e.to_string(),
+                })?,
+        );
     }
     for (i, rack) in racks.iter().enumerate() {
-        sweep_items.push(make_broad_phase_item(
-            BP_RACK + i as u64,
-            rack.prev_center,
-            rack.center,
-            rack.obb().circumradius() + BROAD_PHASE_PADDING_M,
-            rack.height_m,
-        ));
+        sweep_items.push(
+            make_broad_phase_item(
+                BP_RACK + i as u64,
+                rack.prev_center,
+                rack.center,
+                rack.obb().circumradius(),
+                BROAD_PHASE_PADDING_M,
+            )
+            .map_err(|e| KitchenHumanError::BroadPhase {
+                detail: e.to_string(),
+            })?,
+        );
     }
     for (i, door) in doors.iter().enumerate() {
         let obb0 = door.geometry.panel_obb_at(door.prev_u);
         let obb1 = door.geometry.panel_obb_at(door.open_u);
-        sweep_items.push(make_broad_phase_item(
-            BP_DOOR + i as u64,
-            obb0.center,
-            obb1.center,
-            obb1.circumradius() + BROAD_PHASE_PADDING_M,
-            door.z_max_m,
-        ));
+        sweep_items.push(
+            make_broad_phase_item(
+                BP_DOOR + i as u64,
+                obb0.center,
+                obb1.center,
+                obb1.circumradius(),
+                BROAD_PHASE_PADDING_M,
+            )
+            .map_err(|e| KitchenHumanError::BroadPhase {
+                detail: e.to_string(),
+            })?,
+        );
     }
     for (i, fx) in fixtures.iter().enumerate() {
-        sweep_items.push(make_broad_phase_item(
-            BP_FIXTURE + i as u64,
-            fx.footprint.center,
-            fx.footprint.center,
-            fx.footprint.circumradius() + BROAD_PHASE_PADDING_M,
-            fx.height_m,
-        ));
+        sweep_items.push(
+            make_broad_phase_item(
+                BP_FIXTURE + i as u64,
+                fx.footprint.center,
+                fx.footprint.center,
+                fx.footprint.circumradius(),
+                BROAD_PHASE_PADDING_M,
+            )
+            .map_err(|e| KitchenHumanError::BroadPhase {
+                detail: e.to_string(),
+            })?,
+        );
     }
 
-    let bp_report =
-        run_kitchen_broad_phase(&sweep_items).map_err(|e| KitchenHumanError::BroadPhase {
+    let bp_report = run_kitchen_broad_phase(&sweep_items, || false).map_err(|e| {
+        KitchenHumanError::BroadPhase {
             detail: e.to_string(),
-        })?;
+        }
+    })?;
 
     // 2. Exact narrow-phase 3D multi-capsule + swept torso + held-object OBB + rack + door audit
     let mut max_pen_m = 0.0_f64;
@@ -696,7 +807,9 @@ pub fn audit_multi_cook_frame_clearance(
             let prev_j = prev_positions.get(j).copied().unwrap_or(cur_j);
             let rj = cook_nav_radius_m(profiles[j]);
 
-            let swept_p = swept_circle_vs_circle_penetration(prev_i, cur_i, ri, prev_j, cur_j, rj);
+            let swept_p = swept_moving_circle_vs_moving_circle_penetration(
+                prev_i, cur_i, ri, prev_j, cur_j, rj,
+            );
             if swept_p > 0.0 {
                 record(swept_p, format!("{}<>{}", cook_ids[i], cook_ids[j]));
             }
@@ -761,7 +874,7 @@ pub fn audit_multi_cook_frame_clearance(
             }
         }
         for j in (i + 1)..racks.len() {
-            let rp = swept_obb_vs_obb_penetration(
+            let rp = swept_moving_obb_vs_moving_obb_penetration(
                 racks[i].prev_obb(),
                 obb_i,
                 racks[j].prev_obb(),
@@ -877,7 +990,7 @@ pub fn verify_external_trajectory_clearance(
 
             for j in (i + 1)..positions.len() {
                 let rj = cook_nav_radius_m(profiles[j]);
-                let cp = swept_circle_vs_circle_penetration(
+                let cp = swept_moving_circle_vs_moving_circle_penetration(
                     prev[i],
                     positions[i],
                     ri,
@@ -982,7 +1095,7 @@ pub fn step_zero_collision_locomotion(
                 cook_idx,
                 cur_pos,
                 cand,
-                nav_r,
+                nav_r + CANDIDATE_SAFETY_MARGIN_M,
                 room_w,
                 room_d,
                 fixtures,
@@ -992,7 +1105,7 @@ pub fn step_zero_collision_locomotion(
                 other_cooks,
             );
             // Require strictly >= 2 mm safety margin during candidate selection (< 1 mm hard limit!)
-            if pen > -0.002 {
+            if pen > 0.0 {
                 continue;
             }
             // Score: distance to goal + tiny deflection penalty + proactive right-side pass when head-on

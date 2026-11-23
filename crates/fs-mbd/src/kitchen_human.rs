@@ -1395,10 +1395,25 @@ pub fn simulate_kitchen_human(
                                 let next_cook_pos = next_center
                                     .sub(Vec2::unit_from_angle(next_theta).scale(rear_offset));
 
+                                let prev_rack_obb = racks[r_idx].obb();
+                                let pad = collision::CANDIDATE_SAFETY_MARGIN_M;
+                                let prev_rack_padded = Obb2D::new(
+                                    prev_rack_obb.center,
+                                    prev_rack_obb.half_length_m + pad,
+                                    prev_rack_obb.half_width_m + pad,
+                                    prev_rack_obb.theta_rad,
+                                );
+                                let cand_rack_padded = Obb2D::new(
+                                    cand_rack_obb.center,
+                                    cand_rack_obb.half_length_m + pad,
+                                    cand_rack_obb.half_width_m + pad,
+                                    cand_rack_obb.theta_rad,
+                                );
+
                                 let rack_pen = collision::candidate_rack_move_penetration_m(
                                     r_idx,
-                                    racks[r_idx].obb(),
-                                    cand_rack_obb,
+                                    prev_rack_padded,
+                                    cand_rack_padded,
                                     Some(idx),
                                     scene.room_width_m,
                                     scene.room_depth_m,
@@ -1411,7 +1426,7 @@ pub fn simulate_kitchen_human(
                                     idx,
                                     staff_rt[idx].pos,
                                     next_cook_pos,
-                                    cook_nav_radius_m(prof),
+                                    cook_nav_radius_m(prof) + pad,
                                     scene.room_width_m,
                                     scene.room_depth_m,
                                     &scene.fixtures,
@@ -1420,7 +1435,7 @@ pub fn simulate_kitchen_human(
                                     Some(r_idx),
                                     &cook_pos_snap,
                                 );
-                                if rack_pen <= -0.002 && cook_pen <= -0.002 {
+                                if rack_pen <= 0.0 && cook_pen <= 0.0 {
                                     racks[r_idx].center = next_center;
                                     racks[r_idx].theta_rad = next_theta;
                                     staff_rt[idx].pos = next_cook_pos;
@@ -1628,12 +1643,13 @@ pub fn simulate_kitchen_human(
             .enumerate()
             .map(|(i, s)| ReplayActorSample {
                 actor_id: s.actor_id.clone(),
-                x_m: frame_poses[i].root_pos.x,
-                y_m: frame_poses[i].root_pos.y,
-                yaw_rad: frame_poses[i].root_yaw_rad,
-                state: frame_targets[i].action_label.clone(),
-                active_task_id: Some(frame_targets[i].action_label.clone()),
-                carrying_mass_kg: frame_targets[i].carried_mass_kg,
+                x_mm: (frame_poses[i].root_pos.x * 1000.0).round() as i32,
+                y_mm: (frame_poses[i].root_pos.y * 1000.0).round() as i32,
+                theta_mrad: (frame_poses[i].root_yaw_rad * 1000.0).round() as i32,
+                active_task_id: frame_targets[i].action_label.clone(),
+                carrying_kg_x10: (frame_targets[i].carried_mass_kg * 10.0).round() as i64,
+                lumbar_torque_nm_x10: (frame_poses[i].lumbar_torque_nm * 10.0).round() as i64,
+                yielding: frame_targets[i].torso_yaw_bias_rad.abs() > 1.0e-3,
             })
             .collect();
 
@@ -1644,8 +1660,9 @@ pub fn simulate_kitchen_human(
             .map(|(i, ds)| ReplayDoorSample {
                 door_id: ds.door_id.clone(),
                 kind: ds.kind.wire_name().to_string(),
-                open_fraction_u: doors[i].open_u,
-                angle_rad: doors[i].geometry.angle_at(doors[i].open_u),
+                u_milli: (doors[i].open_u.clamp(0.0, 1.0) * 1000.0).round() as u16,
+                angle_mrad: (doors[i].geometry.angle_at(doors[i].open_u) * 1000.0).round() as i32,
+                infiltration_w: 0,
             })
             .collect();
 
@@ -1653,10 +1670,10 @@ pub fn simulate_kitchen_human(
             .iter()
             .map(|r| ReplayRackSample {
                 rack_id: r.rack_id.clone(),
-                x_m: r.center.x,
-                y_m: r.center.y,
-                theta_rad: r.theta_rad,
-                pan_count: r.pan_count,
+                x_mm: (r.center.x * 1000.0).round() as i32,
+                y_mm: (r.center.y * 1000.0).round() as i32,
+                theta_mrad: (r.theta_rad * 1000.0).round() as i32,
+                pan_count: u16::try_from(r.pan_count).unwrap_or(u16::MAX),
             })
             .collect();
 
@@ -1665,7 +1682,8 @@ pub fn simulate_kitchen_human(
             .iter()
             .map(|ds| ReplayThermalZoneSample {
                 zone_id: ds.door_id.clone(),
-                cumulative_infiltration_btu: 0.0,
+                temp_deci_c: 220,
+                band: "nominal".to_string(),
             })
             .collect();
 
