@@ -71,6 +71,22 @@ use crate::{ConductionError, ConductionProblem, ScalarField, ThermalBc, ThermalB
 
 pub mod enthalpy;
 pub use enthalpy::EnthalpyBody;
+/// Wave-1 purely observational USDA pasteurization, danger-zone, and Maillard probe.
+pub mod lethality_probe;
+pub use lethality_probe::{
+    FDA_DANGER_ZONE_HIGH_K, FDA_DANGER_ZONE_LOW_K, LethalityBasis, LethalityProbeState,
+    MAILLARD_LAW_ID, MaillardKineticsSpec, PASTEURIZATION_LAW_ID, PROBE_AUTHORITY_CLASS,
+    PROBE_REGULATORY_DISCLAIMER, PasteurizationSpec, ProbeAuthorityMetadata, ProbeReadout,
+    ThermalLethalityAndSurfaceKineticsProbe,
+};
+/// Multi-body gray and N-band spectral diffuse radiosity [`Component`] adapter.
+pub mod radiosity;
+pub use radiosity::{
+    COOKWARE_SURFACE_LAW_ID, EnclosureRadiosityComponent, KITCHEN_FAR_IR_MAX_M,
+    KITCHEN_IR_SPLIT_M, KITCHEN_NEAR_IR_MIN_M, RadiosityEvaluation, RadiosityMode,
+    cookware_emissivity_from_card, heat_lamp_enclosure_view_factors,
+    parallel_rectangles_view_factor,
+};
 pub mod resistance_law;
 pub use resistance_law::TraceResistanceLaw;
 

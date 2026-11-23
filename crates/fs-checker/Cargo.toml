@@ -25,3 +25,7 @@ fs-robust = { path = "../fs-robust" }
 
 [lints]
 workspace = true
+
+[[bin]]
+name = "fs-checker"
+path = "src/bin/fs_checker.rs"

@@ -62,3 +62,7 @@ required-features = ["graph-escalation"]
 [[test]]
 name = "quantized_pack"
 required-features = ["quantized-pack"]
+
+[[test]]
+name = "walkin_spread_and_wire"
+required-features = ["quantized-pack"]

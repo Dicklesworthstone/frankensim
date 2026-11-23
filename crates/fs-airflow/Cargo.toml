@@ -13,6 +13,7 @@ layer = "L3"
 [features]
 default = []
 compartment-fire = ["dep:fs-gas", "dep:fs-thermochem"]
+component = ["compartment-fire", "dep:fs-ports"]
 transient-transport = []
 
 [dependencies]
@@ -42,6 +43,7 @@ fs-lbm = { path = "../fs-lbm", features = ["enthalpy-coupling"] }
 fs-math = { path = "../fs-math" }
 # Native energy-audited fluid inertance; no duplicate momentum integrator.
 fs-phs = { path = "../fs-phs" }
+fs-ports = { path = "../fs-ports", optional = true }
 # One resolved medium supplies hydraulics, convection and transported heat.
 fs-material = { path = "../fs-material" }
 # Source-integrated wall layers retain their original conductivity line.
@@ -100,3 +102,7 @@ required-features = ["compartment-fire"]
 name = "coupled_compartment_fire"
 path = "examples/coupled_compartment_fire.rs"
 required-features = ["compartment-fire"]
+
+[[test]]
+name = "kitchen_airflow_components"
+required-features = ["component"]

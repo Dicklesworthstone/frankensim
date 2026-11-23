@@ -24,6 +24,11 @@ pub mod wbgt;
 #[cfg(feature = "compartment-fire")]
 pub mod compartment;
 
+/// Reusable `fs-ports::Component` adapters for commercial kitchen compartments,
+/// Gosney–Olama openings, fan-duct networks, heat exchangers, and Wave-1 lumped cooling coils.
+#[cfg(feature = "component")]
+pub mod component;
+
 pub mod composite;
 pub mod conjugate;
 pub mod graph;

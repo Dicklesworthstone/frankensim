@@ -41,6 +41,9 @@ pub mod escalation;
 #[cfg(feature = "quantized-pack")]
 pub mod quantized;
 
+#[cfg(feature = "quantized-pack")]
+pub mod walkin_spread;
+
 /// A structured failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SurrogateError {
