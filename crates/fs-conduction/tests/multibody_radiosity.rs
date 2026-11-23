@@ -91,6 +91,8 @@ fn isothermal_enclosure_has_zero_net_flux_and_zero_entropy_generation() {
 fn gray_parallel_plates_cylinders_and_spheres_match_closed_form_oracles() {
     let t1 = 750.0_f64;
     let t2 = 350.0_f64;
+    let t1_4 = (t1 * t1) * (t1 * t1);
+    let t2_4 = (t2 * t2) * (t2 * t2);
     let e1 = 0.82_f64;
     let e2 = 0.25_f64;
 
@@ -100,7 +102,7 @@ fn gray_parallel_plates_cylinders_and_spheres_match_closed_form_oracles() {
         let vf_plates = ViewFactorMatrix::infinite_parallel_plates(area).unwrap();
         let sol_plates =
             solve_multibody_gray_radiosity(cx, &vf_plates, &[t1, t2], &[e1, e2]).unwrap();
-        let q_exact_plates = area * SIGMA * (t1.powi(4) - t2.powi(4)) / (1.0 / e1 + 1.0 / e2 - 1.0);
+        let q_exact_plates = area * SIGMA * (t1_4 - t2_4) / (1.0 / e1 + 1.0 / e2 - 1.0);
         assert!(
             (sol_plates.report.net_outward_heat_w[0] - q_exact_plates).abs()
                 < 1e-10 * q_exact_plates.abs()
@@ -120,8 +122,7 @@ fn gray_parallel_plates_cylinders_and_spheres_match_closed_form_oracles() {
         let vf_cyl = ViewFactorMatrix::concentric_cylinders(r1, r2, length).unwrap();
         let sol_cyl = solve_multibody_gray_radiosity(cx, &vf_cyl, &[t1, t2], &[e1, e2]).unwrap();
         let a1 = 2.0 * core::f64::consts::PI * r1 * length;
-        let q_exact_cyl =
-            a1 * SIGMA * (t1.powi(4) - t2.powi(4)) / (1.0 / e1 + (r1 / r2) * (1.0 / e2 - 1.0));
+        let q_exact_cyl = a1 * SIGMA * (t1_4 - t2_4) / (1.0 / e1 + (r1 / r2) * (1.0 / e2 - 1.0));
         assert!(
             (sol_cyl.report.net_outward_heat_w[0] - q_exact_cyl).abs() < 1e-10 * q_exact_cyl.abs()
         );
@@ -134,8 +135,8 @@ fn gray_parallel_plates_cylinders_and_spheres_match_closed_form_oracles() {
         let vf_sph = ViewFactorMatrix::concentric_spheres(r1, r2).unwrap();
         let sol_sph = solve_multibody_gray_radiosity(cx, &vf_sph, &[t1, t2], &[e1, e2]).unwrap();
         let a1_sph = 4.0 * core::f64::consts::PI * r1 * r1;
-        let q_exact_sph = a1_sph * SIGMA * (t1.powi(4) - t2.powi(4))
-            / (1.0 / e1 + (r1 / r2).powi(2) * (1.0 / e2 - 1.0));
+        let q_exact_sph =
+            a1_sph * SIGMA * (t1_4 - t2_4) / (1.0 / e1 + (r1 / r2).powi(2) * (1.0 / e2 - 1.0));
         assert!(
             (sol_sph.report.net_outward_heat_w[0] - q_exact_sph).abs() < 1e-10 * q_exact_sph.abs()
         );

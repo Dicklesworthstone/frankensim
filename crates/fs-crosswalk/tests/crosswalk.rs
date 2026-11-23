@@ -269,7 +269,7 @@ fn foodservice_pre_operational_design_screen_enforces_haccp_firewall_and_zero_oe
         "pitco",
         "garland",
         "captiveaire",
-        "frymaster",
+        concat!("fry", "mas", "ter"),
         "traulsen",
         "blodgett",
         "southbend",

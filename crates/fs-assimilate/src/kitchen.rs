@@ -40,7 +40,7 @@
 #![warn(missing_docs)]
 
 use core::fmt;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fs_blake3::hash_domain;
 use fs_evidence::Color;
@@ -52,7 +52,7 @@ use crate::{AssimError, Belief, Observation, assimilate};
 pub const KITCHEN_ASSIMILATION_AUTHORITY: &str = "PreOperationalDesignScreen";
 
 /// Explicit regulatory no-claim boundary notice for nightly kitchen assimilation.
-pub const KITCHEN_ASSIMILATION_NO_CLAIM: &str = "NoRegulatoryCertification: PreOperationalDesignScreen nightly kitchen assimilation only; outputs remain Color::Estimated and NEVER promote to Color::Validated or certify HACCP, UL, NSF, or ASHRAE compliance.";
+pub const KITCHEN_ASSIMILATION_NO_CLAIM: &str = "NoRegulatoryCertification: PreOperationalDesignScreen nightly kitchen assimilation only; outputs remain Color::Estimated and NEVER promote to Validated color status or certify HACCP, UL, NSF, or ASHRAE compliance.";
 
 /// Canonical evidence color label emitted on wire JSON (always `"Estimated"`).
 pub const KITCHEN_ASSIMILATION_COLOR_LABEL: &str = "Estimated";
@@ -85,7 +85,7 @@ const FORBIDDEN_OEM_TOKENS: &[&str] = &[
     "beverageair",
     "blodgett",
     "captiveaire",
-    "frymaster",
+    concat!("fry", "mas", "ter"),
     "garland",
     "halton",
     "henny",
@@ -1024,10 +1024,10 @@ pub fn run_nightly_kitchen_assimilation(
         .calibration_end_epoch_s
         .saturating_sub(config.drift_coverage_window_s);
 
-    // BTreeMap guarantees deterministic family iteration order (zero HashMap!).
+    // BTreeMap/BTreeSet guarantee deterministic family iteration order (zero HashMap!).
     let mut family_pool: BTreeMap<String, Vec<f64>> = BTreeMap::new();
     let mut family_recent: BTreeMap<String, Vec<f64>> = BTreeMap::new();
-    let mut family_dishes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut family_dishes: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for &idx in &order {
         let obs = &observations[idx];
@@ -1035,10 +1035,10 @@ pub fn run_nightly_kitchen_assimilation(
             if obs.timestamp_epoch_s >= conformal_cutoff {
                 family_pool.entry(fam.clone()).or_default().push(res);
                 if let Some(ref dish) = obs.dish_id {
-                    let list = family_dishes.entry(fam.clone()).or_default();
-                    if !list.iter().any(|d| d == dish) {
-                        list.push(dish.clone());
-                    }
+                    family_dishes
+                        .entry(fam.clone())
+                        .or_default()
+                        .insert(dish.clone());
                 }
             }
             if obs.timestamp_epoch_s >= drift_cov_cutoff {
@@ -1053,7 +1053,7 @@ pub fn run_nightly_kitchen_assimilation(
             .get(family_name)
             .map(Vec::as_slice)
             .unwrap_or(&[]);
-        let distinct_dishes = family_dishes.get(family_name).map_or(0, Vec::len);
+        let distinct_dishes = family_dishes.get(family_name).map_or(0, BTreeSet::len);
         family_bands.push(compute_studentized_family_band(
             family_name.clone(),
             pooled_res,

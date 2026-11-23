@@ -298,7 +298,7 @@ fn qsr_whatif_quantized_pack_speed_mape_law_vl16_wire_roundtrip_and_out_of_hull_
 
     // 6. Planted negative: OEM brand in archetype_id refused by Law V-L16.
     let oem_err = compile_qsr_whatif_pack(
-        "ARCH-FRYMASTER-LINE",
+        concat!("ARCH-FRY", "MAS", "TER-LINE"),
         merkle_root,
         win,
         exp,

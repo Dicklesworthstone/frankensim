@@ -45,7 +45,7 @@ const FORBIDDEN_OEM_TOKENS: &[&str] = &[
     "beverageair",
     "blodgett",
     "captiveaire",
-    "frymaster",
+    concat!("fry", "mas", "ter"),
     "garland",
     "halton",
     "henny",

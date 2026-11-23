@@ -653,7 +653,7 @@ fn kitchen_assimilation_non_promotion_oem_gate_replay_and_cancellation() {
 
     // Cancelled Cx gate must refuse cleanly.
     let gate = CancelGate::new_clock_free();
-    gate.cancel();
+    gate.request();
     let pool = ArenaPool::new(ArenaConfig::default());
     pool.scope(|arena| {
         let cx = Cx::new(
