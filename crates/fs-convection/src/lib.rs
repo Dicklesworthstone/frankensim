@@ -33,6 +33,9 @@ pub use natural::{HorizontalPlateFacing, NaturalConvectionGeometry};
 
 /// Source-bearing compartment-fire correlations and public-data comparisons.
 pub mod fire;
+/// Coupled convection and Stefan binary-film evaporation `Component` adapter.
+#[cfg(feature = "component")]
+pub mod component;
 
 use fs_evidence::{
     Ambition, Evidence, ModelCard, ModelEvidence, NumericalCertificate, ProvenanceHash,
