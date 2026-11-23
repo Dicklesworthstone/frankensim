@@ -38,6 +38,8 @@ pub mod cohesive;
 pub mod contact;
 pub mod continuation;
 pub mod cutfront;
+/// Atkins blade cutting, rotary slicing, grating/shredding, PSD comminution & topological splits.
+pub mod cutting;
 /// Thermoviscoelastic deposited strips with retained history and release geometry.
 pub mod deposition;
 /// Transactional ductile-initiation gates on native plastic continuum steps.

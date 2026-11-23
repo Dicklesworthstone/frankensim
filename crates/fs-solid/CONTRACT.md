@@ -14341,3 +14341,36 @@ zero-dimensional motion, signed actuator work, gauge-preserving rigid
 translation, incompatible volume, support-map admission and cancellation.
 These are discrete implementation
 checks, not continuum convergence or physical calibration.
+
+## Culinary blade cutting, rotary slicing, grating, PSD comminution, and topological splits (KM5.1)
+
+`cutting` adds `[S]` deterministic food-cutting and mechanical size-reduction operators
+plus `[F]` feature-gated (`cutting-split`) planar topological splits without adding
+runtime dependencies to `fs-solid`:
+
+- `cutting::blade::BladeCuttingComponent` implements Atkins (2004, 2006) slice-push
+  fracture mechanics with `xi = v_slice / v_push`, Archard edge-radius dulling
+  `Delta_rho = K_a * sigma_y * Delta_s_slide`, cellular-bruising free-moisture release,
+  exact Round-2 Physics #8 work/heat splitting
+  (`W_mech = G_c * Delta_A + Q_fric + W_plast`, `Q_thermal = Q_fric + beta * W_plast`,
+  `E_nonthermal = G_c * Delta_A + (1 - beta) * W_plast`, blunt crushing flag when
+  `rho > G_c / sigma_y`), and high-`xi` commercial rotary-slicer mode emitting
+  monodisperse slabs (`delta_dial in [0.5, 15] mm`) with Jaeger moving-heat-source
+  flank heating and fat-smearing detection.
+- `cutting::grater::GraterShredderComponent` models multi-tooth box graters and
+  shredding discs emitting monodisperse ribbons (`L_c = r_hole / 2`, `A/V ~ 2 / r_hole`)
+  with flank friction heating distinguishing chilled hard-cheese clean shredding from
+  warm soft-cheese melting/clumping.
+- `cutting::comminution::ComminutionBatchComponent` integrates the binned
+  population-balance breakage/selection ODE `dm_i/dt = sum_{j>i} b_ij S_j m_j - S_i m_i`
+  with exact column-stochastic `b_ij`, `< 1e-12` mass closure, Sauter/median PSD
+  metrics (`d_50`, `d_32`, `A/V`, `L_c`), and shaft-power viscous/impeller shear heating.
+  Explicit no-claim boundary: this is a population-balance model and makes no claim of
+  DEM individual-particle collision or trajectory tracking.
+- `cutting::split::EpochTopologicalSplit` (`#[cfg(feature = "cutting-split")]`, `[F]`)
+  executes deterministic `1 -> 2 -> 4 -> 8` planar bisections conserving exact mass,
+  moisture, elemental moles, kinetic energy, and Round-2 #8 enthalpy while emitting
+  BLAKE3-digested `CuttingWorkTransferRecord`s aligned 1-to-1 with `fs-session` KM6.2.
+- All stateful cutting components declare literal `StateIdentityCharterV2` values with
+  deterministic `u64` word codecs, `#![deny(unsafe_code)]`, `#![warn(missing_docs)]`,
+  `fs_math::det` transcendentals only, and zero OEM brand identifiers (Law V-L16).
