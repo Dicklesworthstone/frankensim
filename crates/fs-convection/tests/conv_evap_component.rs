@@ -158,7 +158,7 @@ fn g1_flat_plate_chilton_colburn_stefan_evaporation_matches_analytical_benchmark
 }
 
 #[test]
-fn g0_component_conformance_conservation_and_scaled_port_tangent_checks() {
+fn g0_component_conformance_conservation_and_codec() {
     let cfg = flat_plate_laminar_config(true, 0.95);
     let iface = ConvectionEvaporationInterface::new(cfg).expect("interface");
     let inputs = build_inputs(340.0, 410.0, 101_325.0, 0.015, Some(0.95));
@@ -189,17 +189,38 @@ fn g0_component_conformance_conservation_and_scaled_port_tangent_checks() {
         let h_fg = water_vapor_enthalpy_janaf_j_kg(340.0) - water_liquid_enthalpy_janaf_j_kg(340.0);
         assert!(((h_l_rate + h_g_rate) + m_dot * h_fg).abs() <= 1.0e-10 * h_g_rate.abs());
 
-        // Exact scaled central-FD verification of PortTangent::jvp and adjoint dot-product test for vjp.
+        let mut words = Vec::new();
+        assert!(iface.encode_state(&(), &mut words));
+        assert!(words.is_empty());
+        assert_eq!(iface.decode_state(&words), Some(()));
+        assert_eq!(iface.decode_state(&[42]), None);
+        let mut id_a = Vec::new();
+        let mut id_b = Vec::new();
+        iface.identity_words(&mut id_a);
+        iface.identity_words(&mut id_b);
+        assert_eq!(id_a, id_b);
+        assert!(!id_a.is_empty());
+    });
+}
+
+#[test]
+fn g0_scaled_port_tangent_jvp_and_vjp_adjoint_checks() {
+    let cfg = flat_plate_laminar_config(true, 0.95);
+    let iface = ConvectionEvaporationInterface::new(cfg).expect("interface");
+    let inputs = build_inputs(340.0, 410.0, 101_325.0, 0.015, Some(0.95));
+    let out_len = 23_usize;
+
+    with_cx(|cx| {
         let active_coords = [0_usize, 1, 12, 14, 16, 17, 18, 23];
         for &col in &active_coords {
-            let h = 1.0e-6 * inputs[col].abs().max(1.0e-3);
+            let h = 1.0e-5 * inputs[col].abs().max(1.0e-2);
             let mut plus = inputs.clone();
             let mut minus = inputs.clone();
             plus[col] += h;
             minus[col] -= h;
 
-            let mut out_p = vec![0.0; outputs.len()];
-            let mut out_m = vec![0.0; outputs.len()];
+            let mut out_p = vec![0.0; out_len];
+            let mut out_m = vec![0.0; out_len];
             iface
                 .propose(&(), 1.5, &plus, &mut (), &mut out_p, cx)
                 .expect("plus");
@@ -209,12 +230,12 @@ fn g0_component_conformance_conservation_and_scaled_port_tangent_checks() {
 
             let mut d_in = vec![0.0; inputs.len()];
             d_in[col] = 1.0;
-            let mut d_out = vec![0.0; outputs.len()];
+            let mut d_out = vec![0.0; out_len];
             iface
                 .jvp(&(), 1.5, &inputs, &d_in, &mut d_out, cx)
                 .expect("jvp");
 
-            for row in 0..outputs.len() {
+            for row in 0..out_len {
                 let fd = (out_p[row] - out_m[row]) / (2.0 * h);
                 let scale = fd.abs().max(d_out[row].abs()).max(1.0);
                 assert!(
@@ -235,10 +256,8 @@ fn g0_component_conformance_conservation_and_scaled_port_tangent_checks() {
                 }
             })
             .collect();
-        let bar_out: Vec<f64> = (0..outputs.len())
-            .map(|i| -0.21 * ((i as f64) + 1.0))
-            .collect();
-        let mut j_d = vec![0.0; outputs.len()];
+        let bar_out: Vec<f64> = (0..out_len).map(|i| -0.21 * ((i as f64) + 1.0)).collect();
+        let mut j_d = vec![0.0; out_len];
         let mut jt_bar = vec![0.0; inputs.len()];
         iface
             .jvp(&(), 1.5, &inputs, &d_in, &mut j_d, cx)
@@ -252,19 +271,6 @@ fn g0_component_conformance_conservation_and_scaled_port_tangent_checks() {
             (lhs - rhs).abs() <= 1.0e-12 * lhs.abs().max(rhs.abs()).max(1.0),
             "VJP/JVP adjoint mismatch: lhs={lhs:e}, rhs={rhs:e}"
         );
-
-        // State codec & identity words determinism.
-        let mut words = Vec::new();
-        assert!(iface.encode_state(&(), &mut words));
-        assert!(words.is_empty());
-        assert_eq!(iface.decode_state(&words), Some(()));
-        assert_eq!(iface.decode_state(&[42]), None);
-        let mut id_a = Vec::new();
-        let mut id_b = Vec::new();
-        iface.identity_words(&mut id_a);
-        iface.identity_words(&mut id_b);
-        assert_eq!(id_a, id_b);
-        assert!(!id_a.is_empty());
     });
 }
 
