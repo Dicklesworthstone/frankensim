@@ -14,7 +14,8 @@
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::conformance::{
-    Case, Failure, Observed, check_component, check_load_line,
+    Case, Failure, LadderSide, Observed, OrderGate, RefinementLadder, check_component,
+    check_load_line, check_temporal_order,
 };
 use fs_ports::component::{Class, Component, LoadLine, Proposal, Receipt};
 use fs_tribo::stribeck_friction::{HystereticFriction, HystereticFrictionState};
@@ -2567,4 +2568,187 @@ fn a_friction_law_names_its_rung_and_every_coefficient() {
     }
     assert_eq!(identities.len(), 21);
     all_differ(&identities);
+}
+
+/// Closed-form temporal-order and friction-law curve-point oracles for
+/// `SlidingInterface`, `FrictionInterface`, and `FrictionLaw` gated through
+/// `check_temporal_order` and `fs_mms::OrderGate` with JSONL output
+/// (bead `frankensim-rc-1109-root-3gc12.14.1`).
+#[test]
+fn sliding_and_friction_interfaces_pass_temporal_order_and_curve_point_oracles() {
+    // 1. SlidingInterface: temperature-weakening Coulomb friction under smooth
+    // T(t) = 300 + 25 (1 - cos(w t)) => mu(T(t)) = 0.55 + 0.25 cos(w t).
+    // Exact dissipated work: W(T) = N |v| (0.55 T + 0.25 sin(w T) / w).
+    let rate = [0.6, -0.8];
+    let speed = f64::hypot(rate[0], rate[1]);
+    let w_t = 5.0;
+    let horizon_s = 0.4;
+    let step_counts = [20, 40, 80, 160];
+    let sliding = SlidingInterface::new(weakening, drive(rate)).expect("sliding interface");
+    let start_sliding = sliding.start(300.0).expect("start sliding");
+    let temp_at = |t: f64| 300.0 + 25.0 * (1.0 - (w_t * t).cos());
+    let exact_work = |t: f64| LOAD_N * speed * (0.55 * t + 0.25 * (w_t * t).sin() / w_t);
+
+    let sliding_mid = with_cx(|cx| {
+        check_temporal_order(
+            &sliding,
+            "fs_tribo::SlidingInterface::temp_weakening_midpoint",
+            &start_sliding,
+            horizon_s,
+            &step_counts,
+            2.0,
+            |t, dt, inputs| {
+                inputs[0] = temp_at(t + 0.5 * dt);
+            },
+            |state, t| (state.work_j() - exact_work(t)).abs(),
+            cx,
+        )
+    })
+    .expect("SlidingInterface midpoint passes 2nd-order fs-mms gate");
+    assert!((sliding_mid.verdict.fit.observed - 2.0).abs() <= 0.05);
+    let mid_jsonl = sliding_mid.verdict.json_line(true);
+    assert!(mid_jsonl.contains("\"pass\":true"));
+    println!("{mid_jsonl}");
+
+    let sliding_zoh = with_cx(|cx| {
+        check_temporal_order(
+            &sliding,
+            "fs_tribo::SlidingInterface::temp_weakening_zoh",
+            &start_sliding,
+            horizon_s,
+            &step_counts,
+            1.0,
+            |t, _dt, inputs| {
+                inputs[0] = temp_at(t);
+            },
+            |state, t| (state.work_j() - exact_work(t)).abs(),
+            cx,
+        )
+    })
+    .expect("SlidingInterface ZOH passes 1st-order fs-mms gate");
+    assert!((sliding_zoh.verdict.fit.observed - 1.0).abs() <= 0.05);
+    let zoh_jsonl = sliding_zoh.verdict.json_line(true);
+    assert!(zoh_jsonl.contains("\"pass\":true"));
+    println!("{zoh_jsonl}");
+
+    // 2. FrictionInterface: prescribed smooth time-varying slip velocity
+    // v_a(t) = 1.0 + 0.4 sin(w t), v_b(t) = 0.0 => exact cumulative slip
+    // s(T) = T + (0.4 / w) (1 - cos(w T)).
+    let w_v = 6.0;
+    let friction = FrictionInterface::new(
+        |kelvin| {
+            Ok(FrictionLaw::Coulomb {
+                static_mu: mu(kelvin),
+                kinetic_mu: mu(kelvin),
+            })
+        },
+        pressed(),
+    )
+    .expect("friction interface");
+    let start_friction = friction.start(300.0, 1.0).expect("start friction");
+    let exact_slip = |t: f64| t + (0.4 / w_v) * (1.0 - (w_v * t).cos());
+
+    let friction_mid = with_cx(|cx| {
+        check_temporal_order(
+            &friction,
+            "fs_tribo::FrictionInterface::harmonic_slip_midpoint",
+            &start_friction,
+            horizon_s,
+            &step_counts,
+            2.0,
+            |t, dt, inputs| {
+                inputs[0] = 1.0 + 0.4 * (w_v * (t + 0.5 * dt)).sin();
+                inputs[1] = 0.0;
+                inputs[2] = 300.0;
+            },
+            |state, t| (state.tangential().slip_m()[0] - exact_slip(t)).abs(),
+            cx,
+        )
+    })
+    .expect("FrictionInterface midpoint passes 2nd-order fs-mms gate");
+    assert!((friction_mid.verdict.fit.observed - 2.0).abs() <= 0.05);
+    let fmid_jsonl = friction_mid.verdict.json_line(true);
+    assert!(fmid_jsonl.contains("\"pass\":true"));
+    println!("{fmid_jsonl}");
+
+    let friction_zoh = with_cx(|cx| {
+        check_temporal_order(
+            &friction,
+            "fs_tribo::FrictionInterface::harmonic_slip_zoh",
+            &start_friction,
+            horizon_s,
+            &step_counts,
+            1.0,
+            |t, _dt, inputs| {
+                inputs[0] = 1.0 + 0.4 * (w_v * t).sin();
+                inputs[1] = 0.0;
+                inputs[2] = 300.0;
+            },
+            |state, t| (state.tangential().slip_m()[0] - exact_slip(t)).abs(),
+            cx,
+        )
+    })
+    .expect("FrictionInterface ZOH passes 1st-order fs-mms gate");
+    assert!((friction_zoh.verdict.fit.observed - 1.0).abs() <= 0.05);
+    let fzoh_jsonl = friction_zoh.verdict.json_line(true);
+    assert!(fzoh_jsonl.contains("\"pass\":true"));
+    println!("{fzoh_jsonl}");
+
+    // 3. FrictionLaw curve-point and analytic-slope order oracle across
+    // Hyperbolic (Woodhouse-Galluzzo 2025 eq. 13), Stribeck, and ShiftedPower.
+    let rosin = FrictionLaw::rosin_woodhouse_galluzzo_2025_eq13();
+    let stribeck = FrictionLaw::Stribeck {
+        static_mu: 0.65,
+        kinetic_mu: 0.25,
+        characteristic_speed: 0.15,
+        viscous_per_speed: 0.04,
+    };
+    let shifted = FrictionLaw::ShiftedPower {
+        static_mu: 0.72,
+        kinetic_mu: 0.22,
+        characteristic_speed: 0.18,
+        exponent: 1.5,
+    };
+
+    for (name, law, v0, exact_at_v0) in [
+        (
+            "fs_tribo::FrictionLaw::rosin_woodhouse_galluzzo_eq13_slope",
+            rosin,
+            0.25_f64,
+            0.2_f64 * (0.25_f64 + 0.011_f64).powf(-0.4),
+        ),
+        (
+            "fs_tribo::FrictionLaw::stribeck_slope",
+            stribeck,
+            0.20_f64,
+            0.25 + (0.65 - 0.25) * (-(0.20_f64 / 0.15).powi(2)).exp() + 0.04 * 0.20,
+        ),
+        (
+            "fs_tribo::FrictionLaw::shifted_power_slope",
+            shifted,
+            0.30_f64,
+            0.22 + (0.72 - 0.22) / (1.0 + 0.30 / 0.18_f64).powf(1.5),
+        ),
+    ] {
+        let (mu_v0, slope_v0) = law.kinetic_coefficient_and_slope(v0).expect("law sample");
+        close(mu_v0, exact_at_v0, 1.0e-13 * exact_at_v0.abs().max(1.0));
+        let hs = vec![1.0e-2, 5.0e-3, 2.5e-3, 1.25e-3];
+        let errors: Vec<f64> = hs
+            .iter()
+            .map(|&h| {
+                let plus = law.kinetic_coefficient(v0 + h).expect("v+h");
+                let minus = law.kinetic_coefficient(v0 - h).expect("v-h");
+                let fd = (plus - minus) / (2.0 * h);
+                (fd - slope_v0).abs()
+            })
+            .collect();
+        let ladder = RefinementLadder::new(hs, errors).expect("valid ladder");
+        let verdict = OrderGate { theoretical: 2.0 }
+            .check(name, LadderSide::Primal, &ladder)
+            .expect("central FD converges to analytic d(mu)/dv at order 2.0");
+        assert!((verdict.fit.observed - 2.0).abs() <= 0.05, "{verdict:?}");
+        let jsonl = verdict.json_line(true);
+        assert!(jsonl.contains("\"pass\":true"));
+        println!("{jsonl}");
+    }
 }
