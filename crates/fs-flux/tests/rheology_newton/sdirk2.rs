@@ -26,7 +26,7 @@ fn sdirk2_viscous_mode_is_second_order_and_damps_unresolved_stiff_decay() {
     let penalty = k * k * (4.0 / 3.0 + 4.0);
     let strain = 4.0 * k * k;
     let decay = nu * (params.sigma * penalty - strain) / mass;
-    let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
+    let gamma = fs_time::SDIRK2_GAMMA;
     let amplification = |z: f64| (1.0 - (1.0 - 2.0 * gamma) * z) / (1.0 + gamma * z).powi(2);
     let law = |_, _, _, _| FluxViscosityTangent {
         nu,
@@ -185,4 +185,101 @@ fn sdirk2_uses_each_stages_rheology_force_and_boundary_time() {
             error: FluxNewtonError::Invalid(_)
         })
     ));
+}
+
+#[test]
+fn sdirk2_viscous_mode_matches_fs_time_stage_contract() {
+    struct ViscousModeBlock {
+        decay: f64,
+    }
+    impl fs_time::StageBlock for ViscousModeBlock {
+        fn dimension(&self) -> usize {
+            1
+        }
+        fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+            out[0] = v[0];
+        }
+        fn rhs(
+            &self,
+            _t: f64,
+            y: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.decay * y[0];
+            Ok(())
+        }
+        fn rhs_jvp(
+            &self,
+            _t: f64,
+            _y: &[f64],
+            v: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.decay * v[0];
+            Ok(())
+        }
+    }
+
+    assert_eq!(
+        FluxSdirk2Stage::First.time_fraction().to_bits(),
+        fs_time::SDIRK2_GAMMA.to_bits()
+    );
+    let mesh = mesh(1);
+    let system = FluxSystem::new(&mesh);
+    let params = FluxParams {
+        sigma: 15.0,
+        tol: 1e-12,
+        ..FluxParams::default()
+    };
+    let moment = 2 * mesh
+        .edges
+        .iter()
+        .position(|edge| edge.tris.1 != usize::MAX)
+        .unwrap()
+        + 1;
+    let nu = 0.03;
+    let k = 6.0 * core::f64::consts::SQRT_2;
+    let mass = k * k * 2.0 / 6.0;
+    let penalty = k * k * (4.0 / 3.0 + 4.0);
+    let strain = 4.0 * k * k;
+    let decay = nu * (params.sigma * penalty - strain) / mass;
+    let dt = 0.25 / decay;
+    let law = |_, _, _, _| FluxViscosityTangent {
+        nu,
+        derivative: 0.0,
+    };
+    let controls = FluxNewtonControls {
+        residual_tolerance: 1e-11,
+        ..FluxNewtonControls::default()
+    };
+    let mut previous = vec![0.0; system.n_u];
+    previous[moment] = 0.1;
+    let mut shared = [0.1_f64];
+    let block = ViscousModeBlock { decay };
+    let solve = fs_time::ImplicitSolveConfig::default();
+    for s in 0..4 {
+        let step = system
+            .sdirk2_rheology_newton_step(
+                params,
+                &law,
+                &|_, _| [0.0; 2],
+                &|_, _| [0.0; 2],
+                &previous,
+                dt,
+                false,
+                controls,
+            )
+            .unwrap();
+        fs_time::sdirk2_step_controlled(&block, dt * s as f64, &mut shared, dt, solve, &mut || {
+            false
+        })
+        .unwrap();
+        previous.copy_from_slice(&step.endpoint.solution.x[..system.n_u]);
+        assert!(
+            (previous[moment] - shared[0]).abs() < 5e-11,
+            "step {s}: flux={} fs_time={}",
+            previous[moment],
+            shared[0]
+        );
+    }
 }

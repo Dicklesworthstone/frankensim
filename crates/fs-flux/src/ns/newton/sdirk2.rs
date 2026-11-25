@@ -4,7 +4,7 @@ use super::{FluxNewtonControls, FluxNewtonError, FluxNewtonStep};
 use crate::ns::linearization::FluxViscosityTangent;
 use crate::ns::{FluxParams, FluxSystem};
 
-const GAMMA: f64 = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+use fs_time::{SDIRK2_A21, SDIRK2_GAMMA as GAMMA};
 
 /// The physical time at which one SDIRK2 stage's external data are supplied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,7 +169,7 @@ impl FluxSystem<'_> {
                 "SDIRK2 stage velocity count mismatch",
             ));
         }
-        let ratio = (1.0 - GAMMA) / GAMMA;
+        let ratio = SDIRK2_A21 / GAMMA;
         let history: Vec<_> = previous
             .iter()
             .zip(first)
