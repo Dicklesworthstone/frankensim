@@ -37,8 +37,9 @@ pub type SiDims = [i8; 6];
 /// CODATA 2018 exact Stefan-Boltzmann constant, W/(m^2 K^4).
 pub const STEFAN_BOLTZMANN_W_M2_K4: f64 = 5.670_374_419e-8;
 
-/// L-stable stiffly accurate 2-stage SDIRK parameter `gamma = 1 - 1/sqrt(2)`.
-pub const SDIRK2_GAMMA: f64 = 0.292_893_218_813_452_5;
+/// L-stable stiffly accurate 2-stage SDIRK parameter `gamma = 1 - 1/sqrt(2)`,
+/// delegated to the single workspace definition in `fs-time`.
+pub const SDIRK2_GAMMA: f64 = fs_time::SDIRK2_GAMMA;
 
 /// SI exponents for energy `[J = m^2 kg s^-2]`.
 pub const HEAT_EXTENSIVE_DIMS: SiDims = [2, 1, -2, 0, 0, 0];
@@ -1769,7 +1770,7 @@ pub mod finite_cell {
 
         // Stage 2: V (S(u2) - S*(u0, u1)) / (g dt) + F(u2) = 0
         // where S* = S(u0) + ((1 - g) / g) * (S(u1) - S(u0)).
-        let coeff = (1.0 - g) / g;
+        let coeff = fs_time::SDIRK2_A21 / g;
         let mut s_star = Vec::with_capacity(cells);
         for c in 0..cells {
             let s1 = op.storage.eval(stage1.potential[c])?;
@@ -1794,11 +1795,11 @@ pub mod finite_cell {
         let mut face_outward = [0.0; 6];
         for f in 0..6 {
             face_outward[f] =
-                (1.0 - g) * stage1.balance.face_outward[f] + g * stage2.balance.face_outward[f];
+                fs_time::SDIRK2_A21 * stage1.balance.face_outward[f] + g * stage2.balance.face_outward[f];
         }
         let boundary_outward_total: f64 = face_outward.iter().sum();
         let source_total =
-            (1.0 - g) * stage1.balance.source_total + g * stage2.balance.source_total;
+            fs_time::SDIRK2_A21 * stage1.balance.source_total + g * stage2.balance.source_total;
         let residual = stored_change + dt_s * boundary_outward_total - dt_s * source_total;
         let scale = stored_change
             .abs()

@@ -17,6 +17,7 @@ fs-math = { path = "../fs-math" }
 fs-ports = { path = "../fs-ports" }
 fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
+fs-time = { path = "../fs-time" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

@@ -1514,3 +1514,91 @@ fn a_backward_euler_sliver_inherits_the_unspent_allowance() {
         .unwrap();
     assert_eq!(last.cells(), whole.cells());
 }
+
+#[test]
+fn sdirk2_matches_fs_time_stage_contract_on_two_cell_conduction() {
+    struct TwoCellLinearBlock {
+        cap: [f64; 2],
+        g: f64,
+    }
+    impl fs_time::StageBlock for TwoCellLinearBlock {
+        fn dimension(&self) -> usize {
+            2
+        }
+        fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+            out[0] = self.cap[0] * v[0];
+            out[1] = self.cap[1] * v[1];
+        }
+        fn rhs(
+            &self,
+            _t: f64,
+            y: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            let q = self.g * (y[0] - y[1]);
+            out[0] = -q;
+            out[1] = q;
+            Ok(())
+        }
+        fn rhs_jvp(
+            &self,
+            _t: f64,
+            _y: &[f64],
+            v: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            let dq = self.g * (v[0] - v[1]);
+            out[0] = -dq;
+            out[1] = dq;
+            Ok(())
+        }
+    }
+
+    assert_eq!(GAMMA.to_bits(), fs_time::SDIRK2_GAMMA.to_bits());
+    assert_eq!(SDIRK2_A21.to_bits(), fs_time::SDIRK2_A21.to_bits());
+
+    // Law::constant(3.0, 1.0): c_p = 3 J/(kg K), masses 2 kg and 5 kg -> C = [6, 15] J/K, G = 1 W/K.
+    let law = Law::constant(3.0, 1.0);
+    let (thermal, observer) = network(
+        &law,
+        &[600.0, 200.0],
+        &[2.0, 5.0],
+        &[(0, 1, 1.0)],
+        None,
+        vec![],
+    );
+    let solver = chain(&thermal, &observer, &law);
+    let mut workspace = ImplicitConductionWorkspace::new(2).unwrap();
+    let dt = 0.25;
+    let steps = 4usize;
+    let (thermal_end, report) = solver
+        .advance_sdirk2_to(
+            &thermal,
+            dt * steps as f64,
+            controls(dt),
+            &mut workspace,
+            || Ok(()),
+        )
+        .unwrap();
+    assert_eq!(report.energy.substeps, steps);
+
+    let block = TwoCellLinearBlock {
+        cap: [6.0, 15.0],
+        g: 1.0,
+    };
+    let mut y = [600.0, 200.0];
+    let mut t = 0.0;
+    let solve = fs_time::ImplicitSolveConfig::default();
+    for _ in 0..steps {
+        fs_time::sdirk2_step_controlled(&block, t, &mut y, dt, solve, &mut || false).unwrap();
+        t += dt;
+    }
+
+    for (i, (&cell_id, expected_t)) in thermal_end.cells().keys().zip(y.iter()).enumerate() {
+        let actual_t = thermal_end.temperature_k(cell_id).unwrap();
+        assert!(
+            (actual_t - expected_t).abs() < 1e-11,
+            "cell {i} mismatch vs fs-time SDIRK2: thermal={actual_t}, fs_time={expected_t}"
+        );
+    }
+}

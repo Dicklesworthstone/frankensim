@@ -9,8 +9,7 @@
 //! the second solve. Both stages share the original material/domain, Newton,
 //! sparse/direct linear solve, residual, entropy and cancellation gates.
 use super::*;
-
-const GAMMA: f64 = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+use fs_time::{SDIRK2_A21, SDIRK2_GAMMA as GAMMA};
 
 // The first-stage weight GAMMA*dt and time of a step from `start_s` to `end_s`,
 // or None when f64 has no stage time strictly inside the step. The step solve
@@ -184,7 +183,7 @@ impl ImplicitConductionChain<'_> {
         // They are used for an uncertainty reduction only if entropy decreases;
         // no additional constitutive solve or caloric integral is introduced.
         let first_endpoint = passive.then_some(first_endpoint);
-        let carried = heat.scaled((1.0 - GAMMA) / GAMMA, &mut *checkpoint)?;
+        let carried = heat.scaled(SDIRK2_A21 / GAMMA, &mut *checkpoint)?;
         let second = self.solve_stage(
             thermal,
             target_s,
