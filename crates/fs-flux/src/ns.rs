@@ -33,8 +33,13 @@ pub mod linearization;
 pub mod material;
 /// Bounded damped Newton integration of stiff generalized-Newtonian flow.
 pub mod newton;
+/// Tiled parallel BDM1–P0 field assembly over `fs_exec::TilePool`.
+pub mod parallel;
 /// Spatial intrinsic-permeability tensors in the existing Stokes operator.
 pub mod porous;
+pub use parallel::{
+    CELL_TILE, FACE_TILE, assembly_workers, with_assembly_workers, with_parallel_workers,
+};
 /// Estimated planar Smagorinsky stress on the original implicit flow solver.
 #[cfg(feature = "experimental-sgs")]
 pub mod sgs;
@@ -600,6 +605,31 @@ impl<'m> FluxSystem<'m> {
         inertia_weights: Option<&[[f64; 6]]>,
         conservative: Option<&boundary::conservative::ConservativeMomentum>,
     ) -> (Csr, Vec<f64>) {
+        let workers = parallel::assembly_workers();
+        if workers > 1
+            && self.mesh.tris.len() > parallel::CELL_TILE
+            && self.n > 0
+            && reactions.is_none()
+            && conservative.is_none()
+        {
+            if let Some(assembled) = parallel::assemble_operator_with_inertia_tiled(
+                self,
+                params,
+                viscosity,
+                f,
+                g,
+                advect,
+                inv_dt,
+                uprev,
+                history_rotation,
+                boundary,
+                resistance,
+                inertia_weights,
+                workers,
+            ) {
+                return assembled;
+            }
+        }
         let mesh = self.mesh;
         let nu = params.nu;
         let symmetric_stress = viscosity.is_some();

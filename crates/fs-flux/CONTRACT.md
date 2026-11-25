@@ -49,6 +49,18 @@ concrete issue. Native integration compilation and execution remain unverified.
 
 ## Public types and semantics
 
+- `ns::parallel` (`CELL_TILE`, `FACE_TILE`, `assembly_workers`,
+  `with_assembly_workers`, `with_parallel_workers`): tiled parallel BDM1–P0
+  assembly over `fs_exec::TilePool` with lazy row-banded `TripletBand`
+  buffers finalized via `fs_sparse::assemble_banded_tiles`. Cell, face (SIP,
+  Navier slip, traction, weak velocity), and upwind DG convection passes run
+  in one `TilePool` dispatch with fixed `256`-cell / `256`-edge tile sizes
+  independent of worker count; RHS deltas fold in exact serial order and
+  triplets merge in global insertion order, preserving bit-identical `(Csr,
+  Vec<f64>)` and `solve_sparse` FGMRES solutions across worker counts.
+  Default worker count is `1` (zero pool overhead); worker spawn refusal falls
+  back to serial assembly; reaction-extraction and conservative-momentum
+  operators retain the serial path.
 - `TriMesh` (`trimesh`): triangles + a GLOBALLY ORIENTED edge table
   (`Edge { verts a<b, tris, len, normal, mid }`, normal owned by the
   lower-index adjacent triangle; `tri_edges[t][k] = (edge, ±1)` with
