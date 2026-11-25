@@ -506,17 +506,26 @@ pub fn parse_grade_ledger(
         }
 
         let mut measures = Vec::with_capacity(raw_measures.len());
+        let mut seen_measure_ids = BTreeSet::new();
         let mut computed_tally = RowTally::default();
         for mval in raw_measures {
             let mobj = mval
                 .as_object()
                 .ok_or_else(|| err(line_no, "measure entry must be an object"))?;
             let id = req_nonempty_str(mobj, "id", line_no)?;
+            if !seen_measure_ids.insert(id.clone()) {
+                return Err(err(line_no, format!("duplicate measure id `{id}`")));
+            }
             let unit = req_str(mobj, "unit", line_no)?.to_owned();
             let not_applicable = opt_str(mobj, "not_applicable", line_no)?;
             let gap = opt_f64(mobj, "gap", line_no)?;
-            let ruler_values = req_f64_vec(mobj, "ruler_values", line_no)?;
-            let ruler_strict_values = req_f64_vec(mobj, "ruler_strict_values", line_no)?;
+            if let Some(g) = gap
+                && g < 0.0
+            {
+                return Err(err(line_no, format!("measure `{id}` has negative gap {g}")));
+            }
+            let ruler_values = req_nonneg_f64_vec(mobj, "ruler_values", line_no)?;
+            let ruler_strict_values = req_nonneg_f64_vec(mobj, "ruler_strict_values", line_no)?;
             let ruler_max = opt_f64(mobj, "ruler_max", line_no)?;
             let ruler_strict_max = opt_f64(mobj, "ruler_strict_max", line_no)?;
             let inside_loose = opt_bool(mobj, "inside_loose", line_no)?;
@@ -627,6 +636,21 @@ pub fn parse_grade_ledger(
             measures,
             tally: computed_tally,
         });
+    }
+
+    // Fail closed if any note declared in held-out-notes.json lacks a kept ledger row
+    // (prevents silently dropping a poorly scoring held-out or tuned note).
+    for (fam, fspec) in &splits.families {
+        for note_id in fspec.tuned.iter().chain(fspec.held_out.iter()) {
+            if !seen_kept.contains(&(fam.clone(), note_id.clone())) {
+                return Err(err(
+                    0,
+                    format!(
+                        "declared note `{fam}/{note_id}` in held-out split manifest has no kept ledger row"
+                    ),
+                ));
+            }
+        }
     }
 
     Ok(rows)
@@ -825,17 +849,21 @@ fn req_usize(
     key: &str,
     line: usize,
 ) -> Result<usize, GradeLedgerError> {
+    const MAX_EXACT_F64_INT: f64 = 9_007_199_254_740_992.0; // 2^53
     let n = obj
         .get(key)
         .and_then(JsonVal::as_f64)
         .ok_or_else(|| err(line, format!("missing integer `{key}`")))?;
-    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 {
-        return Err(err(line, format!("field `{key}` must be nonnegative integer")));
+    if !n.is_finite() || n < 0.0 || n.fract() != 0.0 || n > MAX_EXACT_F64_INT {
+        return Err(err(
+            line,
+            format!("field `{key}` must be a representable nonnegative integer"),
+        ));
     }
     Ok(n as usize)
 }
 
-fn req_f64_vec(
+fn req_nonneg_f64_vec(
     obj: &BTreeMap<String, JsonVal>,
     key: &str,
     line: usize,
@@ -848,8 +876,8 @@ fn req_f64_vec(
     for v in arr {
         let n = v
             .as_f64()
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| err(line, format!("non-finite entry in `{key}`")))?;
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .ok_or_else(|| err(line, format!("non-finite or negative entry in `{key}`")))?;
         out.push(n);
     }
     Ok(out)
@@ -913,15 +941,19 @@ impl JsonVal {
     }
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
 
 fn parse_json(src: &str) -> Result<JsonVal, String> {
     let mut p = Parser {
         bytes: src.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     let val = p.parse_val()?;
     p.skip_ws();
@@ -1015,12 +1047,18 @@ impl<'a> Parser<'a> {
                     other => return Err(format!("invalid escape byte 0x{other:02x}")),
                 }
             } else {
-                // Copy UTF-8 scalar directly from source slice.
+                // Copy UTF-8 scalar directly from source slice; RFC 8259 forbids unescaped < 0x20.
                 let start = self.pos;
                 while self.pos < self.bytes.len()
                     && self.bytes[self.pos] != b'"'
                     && self.bytes[self.pos] != b'\\'
                 {
+                    if self.bytes[self.pos] < 0x20 {
+                        return Err(format!(
+                            "unescaped control byte 0x{:02x} in JSON string at offset {}",
+                            self.bytes[self.pos], self.pos
+                        ));
+                    }
                     self.pos += 1;
                 }
                 let s = std::str::from_utf8(&self.bytes[start..self.pos])
@@ -1062,11 +1100,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_arr(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting exceeds cap {MAX_JSON_DEPTH}"));
+        }
         self.pos += 1; // '['
         let mut items = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Arr(items));
         }
         loop {
@@ -1076,6 +1119,7 @@ impl<'a> Parser<'a> {
                 Some(b',') => self.pos += 1,
                 Some(b']') => {
                     self.pos += 1;
+                    self.depth -= 1;
                     return Ok(JsonVal::Arr(items));
                 }
                 other => return Err(format!("expected ',' or ']' at offset {}, got {other:?}", self.pos)),
@@ -1084,11 +1128,16 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_obj(&mut self) -> Result<JsonVal, String> {
+        self.depth += 1;
+        if self.depth > MAX_JSON_DEPTH {
+            return Err(format!("JSON nesting exceeds cap {MAX_JSON_DEPTH}"));
+        }
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
         if self.peek() == Some(b'}') {
             self.pos += 1;
+            self.depth -= 1;
             return Ok(JsonVal::Obj(map));
         }
         loop {
@@ -1100,12 +1149,15 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             let val = self.parse_val()?;
-            map.insert(key, val);
+            if map.insert(key.clone(), val).is_some() {
+                return Err(format!("duplicate JSON object key `{key}`"));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => self.pos += 1,
                 Some(b'}') => {
                     self.pos += 1;
+                    self.depth -= 1;
                     return Ok(JsonVal::Obj(map));
                 }
                 other => return Err(format!("expected ',' or '}}' at offset {}, got {other:?}", self.pos)),

@@ -104,8 +104,8 @@ fn grade_ledger_validator_refuses_tampered_verdicts_and_insufficient_held_out() 
         "min_held_out_fraction": 0.25,
         "families": {
             "testfam": {
-                "graded_note_count": 4,
-                "tuned": ["A3", "C4", "E4"],
+                "graded_note_count": 2,
+                "tuned": ["A3"],
                 "held_out": ["G4"],
                 "predeclared_future_held_out": []
             }
@@ -113,28 +113,68 @@ fn grade_ledger_validator_refuses_tampered_verdicts_and_insufficient_held_out() 
     }"#;
     let splits = parse_held_out_splits(valid_splits).expect("valid splits");
 
-    let valid_row = r#"{"schema":"frankensim.instrument-grade-ledger.v1","row_id":"testfam/G4/current","family":"testfam","note_id":"G4","note":"G4","dynamic":"mf","split":"held_out","variant_status":"kept","variant_id":"current","graded_utc":"2026-11-25T00:00:00Z","rendered_utc":"2026-11-25T00:00:00Z","commit":"abc1234","description_hash":"deadbeef","card_hashes":{"card.tsv":"cafebabe"},"binary_id":"music_render@abc1234","grader_version":"decompose-4/instrgrade-7","reference_id":"ref-1","measures":[{"id":"spec_db","unit":"dB","gap":5.0,"ruler_values":[4.0,6.0],"ruler_strict_values":[4.0],"ruler_max":6.0,"ruler_strict_max":4.0,"inside_loose":true,"inside_strict":false}],"tally":{"measures":1,"loose":{"inside":1,"outside":0,"no_ruler":0},"strict":{"inside":0,"outside":1,"no_ruler":0}}}"#;
-    let parsed = parse_grade_ledger(valid_row, &splits).expect("valid row");
-    assert_eq!(parsed.len(), 1);
+    let tuned_row = r#"{"schema":"frankensim.instrument-grade-ledger.v1","row_id":"testfam/A3/current","family":"testfam","note_id":"A3","note":"A3","dynamic":"mf","split":"tuned","variant_status":"kept","variant_id":"current","graded_utc":"2026-11-25T00:00:00Z","rendered_utc":"2026-11-25T00:00:00Z","commit":"abc1234","description_hash":"deadbeef","card_hashes":{"card.tsv":"cafebabe"},"binary_id":"music_render@abc1234","grader_version":"decompose-4/instrgrade-7","reference_id":"ref-0","measures":[{"id":"spec_db","unit":"dB","gap":3.0,"ruler_values":[4.0,6.0],"ruler_strict_values":[4.0],"ruler_max":6.0,"ruler_strict_max":4.0,"inside_loose":true,"inside_strict":true}],"tally":{"measures":1,"loose":{"inside":1,"outside":0,"no_ruler":0},"strict":{"inside":1,"outside":0,"no_ruler":0}}}"#;
+    let held_row = r#"{"schema":"frankensim.instrument-grade-ledger.v1","row_id":"testfam/G4/current","family":"testfam","note_id":"G4","note":"G4","dynamic":"mf","split":"held_out","variant_status":"kept","variant_id":"current","graded_utc":"2026-11-25T00:00:00Z","rendered_utc":"2026-11-25T00:00:00Z","commit":"abc1234","description_hash":"deadbeef","card_hashes":{"card.tsv":"cafebabe"},"binary_id":"music_render@abc1234","grader_version":"decompose-4/instrgrade-7","reference_id":"ref-1","measures":[{"id":"spec_db","unit":"dB","gap":5.0,"ruler_values":[4.0,6.0],"ruler_strict_values":[4.0],"ruler_max":6.0,"ruler_strict_max":4.0,"inside_loose":true,"inside_strict":false}],"tally":{"measures":1,"loose":{"inside":1,"outside":0,"no_ruler":0},"strict":{"inside":0,"outside":1,"no_ruler":0}}}"#;
+    let complete = format!("{tuned_row}\n{held_row}");
+    let parsed = parse_grade_ledger(&complete, &splits).expect("valid rows");
+    assert_eq!(parsed.len(), 2);
     let summary = summarize_families(&parsed);
-    // Loose is Close (1/1), strict is Off (0/1), so combined badge is Off (stricter wins).
-    assert_eq!(summary["testfam"].badge, FamilyBadge::Off);
+    // Loose is Close (2/2), strict is Mixed (1/2), so combined badge is Mixed.
+    assert_eq!(summary["testfam"].badge, FamilyBadge::Mixed);
+    assert_eq!(summary["testfam"].tuned.notes, 1);
     assert_eq!(summary["testfam"].held_out.notes, 1);
-    assert_eq!(summary["testfam"].tuned.notes, 0);
+    assert_eq!(summary["testfam"].held_out.badge, FamilyBadge::Off);
 
-    // 1. Tampered inside_loose verdict must be refused.
-    let tampered = valid_row.replace("\"inside_loose\":true", "\"inside_loose\":false");
+    // 1. Omitting a declared held-out note from the ledger must be refused.
+    assert!(parse_grade_ledger(tuned_row, &splits).is_err());
+
+    // 2. Tampered inside_loose verdict must be refused.
+    let tampered = format!(
+        "{tuned_row}\n{}",
+        held_row.replace("\"inside_loose\":true", "\"inside_loose\":false")
+    );
     assert!(parse_grade_ledger(&tampered, &splits).is_err());
 
-    // 2. Wrong split label relative to held-out-notes.json must be refused.
-    let wrong_split = valid_row.replace("\"split\":\"held_out\"", "\"split\":\"tuned\"");
+    // 3. Wrong split label relative to held-out-notes.json must be refused.
+    let wrong_split = format!(
+        "{tuned_row}\n{}",
+        held_row.replace("\"split\":\"held_out\"", "\"split\":\"tuned\"")
+    );
     assert!(parse_grade_ledger(&wrong_split, &splits).is_err());
 
-    // 3. Duplicate row_id must be refused.
-    let dup = format!("{valid_row}\n{valid_row}");
+    // 4. Duplicate row_id must be refused.
+    let dup = format!("{complete}\n{held_row}");
     assert!(parse_grade_ledger(&dup, &splits).is_err());
 
-    // 4. Held-out fraction below 25% (1 of 5 = 20%) must be refused.
+    // 5. Duplicate measure id inside a row must be refused.
+    let dup_measure = format!(
+        "{tuned_row}\n{}",
+        held_row
+            .replace(
+                "\"measures\":[{\"id\":\"spec_db\",\"unit\":\"dB\",\"gap\":5.0,\"ruler_values\":[4.0,6.0],\"ruler_strict_values\":[4.0],\"ruler_max\":6.0,\"ruler_strict_max\":4.0,\"inside_loose\":true,\"inside_strict\":false}]",
+                "\"measures\":[{\"id\":\"spec_db\",\"unit\":\"dB\",\"gap\":5.0,\"ruler_values\":[4.0,6.0],\"ruler_strict_values\":[4.0],\"ruler_max\":6.0,\"ruler_strict_max\":4.0,\"inside_loose\":true,\"inside_strict\":false},{\"id\":\"spec_db\",\"unit\":\"dB\",\"gap\":5.0,\"ruler_values\":[4.0,6.0],\"ruler_strict_values\":[4.0],\"ruler_max\":6.0,\"ruler_strict_max\":4.0,\"inside_loose\":true,\"inside_strict\":false}]"
+            )
+            .replace("\"measures\":1", "\"measures\":2")
+            .replace("\"inside\":1", "\"inside\":2")
+            .replace("\"outside\":1", "\"outside\":2")
+    );
+    assert!(parse_grade_ledger(&dup_measure, &splits).is_err());
+
+    // 6. Negative gap must be refused.
+    let neg_gap = format!(
+        "{tuned_row}\n{}",
+        held_row.replace("\"gap\":5.0", "\"gap\":-1.0")
+    );
+    assert!(parse_grade_ledger(&neg_gap, &splits).is_err());
+
+    // 7. Duplicate JSON object key must be refused.
+    let dup_key = format!(
+        "{tuned_row}\n{}",
+        held_row.replace("\"inside_loose\":true", "\"inside_loose\":false,\"inside_loose\":true")
+    );
+    assert!(parse_grade_ledger(&dup_key, &splits).is_err());
+
+    // 8. Held-out fraction below 25% (1 of 5 = 20%) must be refused.
     let bad_splits = r#"{
         "schema": "frankensim.instrument-held-out-splits.v1",
         "min_held_out_fraction": 0.25,

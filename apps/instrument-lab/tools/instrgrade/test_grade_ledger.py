@@ -145,6 +145,55 @@ class GradeLedgerTests(unittest.TestCase):
             self.assertEqual(verdict["ledger"]["tuned"], summary["tuned"])
             self.assertEqual(verdict["ledger"]["held_out"], summary["held_out"])
 
+    def test_append_or_supersede_preserves_unique_kept_row_and_dropped_trials(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            ledger_file = tmp_dir / "ledger.jsonl"
+            splits_file = tmp_dir / "splits.json"
+            splits_file.write_text(
+                json.dumps(
+                    {
+                        "schema": gl.SPLITS_SCHEMA,
+                        "min_held_out_fraction": 0.25,
+                        "families": {
+                            "demo": {
+                                "graded_note_count": 2,
+                                "tuned": ["C4"],
+                                "held_out": ["G4"],
+                                "predeclared_future_held_out": [],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sample = next(r for r in self.rows if r["variant_status"] == "kept")
+            row_c4_v1 = {**sample, "family": "demo", "note_id": "C4", "note": "C4", "split": "tuned",
+                         "variant_status": "kept", "variant_id": "current", "row_id": "demo/C4/current",
+                         "graded_utc": "2026-11-24T00:00:00Z"}
+            row_g4_v1 = {**sample, "family": "demo", "note_id": "G4", "note": "G4", "split": "held_out",
+                         "variant_status": "kept", "variant_id": "current", "row_id": "demo/G4/current",
+                         "graded_utc": "2026-11-24T00:00:00Z"}
+            row_c4_drop = {**row_c4_v1, "variant_status": "dropped", "variant_id": "dropped-trial1",
+                           "row_id": "demo/C4/dropped-trial1", "graded_utc": "2026-11-25T00:00:00Z"}
+            row_c4_v2 = {**row_c4_v1, "variant_status": "kept", "variant_id": "current",
+                         "row_id": "demo/C4/current", "graded_utc": "2026-11-25T01:00:00Z"}
+
+            gl.append_or_supersede_row(ledger_file, row_c4_v1)
+            gl.append_or_supersede_row(ledger_file, row_g4_v1)
+            gl.append_or_supersede_row(ledger_file, row_c4_drop)
+            gl.append_or_supersede_row(ledger_file, row_c4_v2)
+
+            self.assertEqual(gl.verify_files(ledger_file, splits_file), [])
+            loaded = [json.loads(l) for l in ledger_file.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(len(loaded), 4)
+            summary = gl.summarize_ledger(loaded)["demo"]
+            self.assertEqual(summary["variants_kept"], 2)
+            self.assertEqual(summary["variants_superseded"], 1)
+            self.assertEqual(summary["variants_dropped"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

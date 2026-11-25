@@ -1791,7 +1791,9 @@ def cmd_pair(a):
                 split = "held_out"
         desc_hash, card_hashes = gl.hash_family_inputs(repo_root, a.family)
         now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        variant_id = getattr(a, "variant_id", None) or f"{a.variant_status}-{now_utc.replace(':', '').replace('-', '')}"
+        variant_id = getattr(a, "variant_id", None) or (
+            "current" if a.variant_status == "kept" else f"{a.variant_status}-{now_utc.replace(':', '').replace('-', '')}"
+        )
         row = gl.ledger_row_from_pair(
             a.family,
             name,
@@ -1804,10 +1806,8 @@ def cmd_pair(a):
             card_hashes=card_hashes,
         )
         ledger_path = Path(a.append_ledger)
-        ledger_path.parent.mkdir(parents=True, exist_ok=True)
-        with ledger_path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
-        print(f"grade-ledger: appended {row['row_id']} (split={split}, status={a.variant_status}) to {ledger_path}")
+        written = gl.append_or_supersede_row(ledger_path, row)
+        print(f"grade-ledger: appended {written['row_id']} (split={split}, status={a.variant_status}) to {ledger_path}")
 
 
 def _batch_job(args):

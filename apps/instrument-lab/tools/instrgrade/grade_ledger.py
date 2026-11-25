@@ -463,27 +463,41 @@ def verify_row(row: dict[str, Any]) -> list[str]:
         errs.append("measures must be a non-empty list")
         return errs
 
+    seen_mids: set[str] = set()
     for m in measures:
+        mid = m.get("id")
+        if not isinstance(mid, str) or not mid.strip():
+            errs.append("measure missing non-empty id")
+            continue
+        if mid in seen_mids:
+            errs.append(f"duplicate measure id `{mid}`")
+        seen_mids.add(mid)
         not_app = m.get("not_applicable")
         gap = None if not_app else finite_float(m.get("gap"))
+        if gap is not None and gap < 0.0:
+            errs.append(f"measure {mid}: negative gap {gap}")
         loose = [finite_float(v) for v in (m.get("ruler_values") or [])]
         loose_clean = [v for v in loose if v is not None]
+        if any(v < 0.0 for v in loose_clean):
+            errs.append(f"measure {mid}: negative loose ruler value")
         strict = [finite_float(v) for v in (m.get("ruler_strict_values") or [])]
         strict_clean = [v for v in strict if v is not None]
+        if any(v < 0.0 for v in strict_clean):
+            errs.append(f"measure {mid}: negative strict ruler value")
         exp_max = max(loose_clean) if loose_clean else None
         exp_smax = max(strict_clean) if strict_clean else None
         exp_in = None if not_app else measure_inside(gap, loose_clean)
         exp_sin = None if not_app else measure_inside(gap, strict_clean)
         if m.get("ruler_max") != exp_max:
-            errs.append(f"measure {m.get('id')}: ruler_max mismatch ({m.get('ruler_max')} != {exp_max})")
+            errs.append(f"measure {mid}: ruler_max mismatch ({m.get('ruler_max')} != {exp_max})")
         if m.get("ruler_strict_max") != exp_smax:
             errs.append(
-                f"measure {m.get('id')}: ruler_strict_max mismatch ({m.get('ruler_strict_max')} != {exp_smax})"
+                f"measure {mid}: ruler_strict_max mismatch ({m.get('ruler_strict_max')} != {exp_smax})"
             )
         if m.get("inside_loose") != exp_in:
-            errs.append(f"measure {m.get('id')}: inside_loose mismatch")
+            errs.append(f"measure {mid}: inside_loose mismatch")
         if m.get("inside_strict") != exp_sin:
-            errs.append(f"measure {m.get('id')}: inside_strict mismatch")
+            errs.append(f"measure {mid}: inside_strict mismatch")
 
     exp_tally = compute_tally(measures)
     if row.get("tally") != exp_tally:
@@ -592,11 +606,61 @@ def verify_files(ledger_path: Path, splits_path: Path) -> list[str]:
         if tuned & held:
             errors.append(f"splits[{fam}]: overlapping tuned and held_out notes {sorted(tuned & held)}")
         total = len(tuned) + len(held)
-        if total >= 2 and len(held) / total < MIN_HELD_OUT_FRACTION:
+        if total >= 2 and len(held) * 4 < total:
             errors.append(
                 f"splits[{fam}]: held_out share {len(held)}/{total} < {MIN_HELD_OUT_FRACTION}"
             )
+        for nid in sorted(tuned | held):
+            if (fam, nid) not in kept_by_fam_note:
+                errors.append(f"splits[{fam}]: declared note {nid!r} has no kept row in {ledger_path.name}")
     return errors
+
+
+def append_or_supersede_row(ledger_path: Path, new_row: dict[str, Any]) -> dict[str, Any]:
+    """Atomically append `new_row`, superseding any existing kept row for the same (family, note_id)."""
+    errs = verify_row(new_row)
+    if errs:
+        raise ValueError(f"refusing invalid ledger row: {'; '.join(errs)}")
+    existing: list[dict[str, Any]] = []
+    if ledger_path.is_file():
+        existing = [
+            json.loads(line)
+            for line in ledger_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    used_ids = {r["row_id"] for r in existing}
+    if new_row["variant_status"] == "kept":
+        fam, nid = new_row["family"], new_row["note_id"]
+        for r in existing:
+            if r["family"] == fam and r["note_id"] == nid and r["variant_status"] == "kept":
+                stamp = str(r.get("graded_utc") or "prior").replace(":", "").replace("-", "")
+                base_vid = f"superseded-{stamp}"
+                vid = base_vid
+                suffix = 1
+                while f"{fam}/{nid}/{vid}" in used_ids:
+                    suffix += 1
+                    vid = f"{base_vid}-{suffix}"
+                r["variant_status"] = "superseded"
+                r["variant_id"] = vid
+                r["row_id"] = f"{fam}/{nid}/{vid}"
+                used_ids.add(r["row_id"])
+    row_to_write = dict(new_row)
+    if row_to_write["row_id"] in used_ids:
+        fam, nid, base_vid = row_to_write["family"], row_to_write["note_id"], row_to_write["variant_id"]
+        suffix = 2
+        while f"{fam}/{nid}/{base_vid}-{suffix}" in used_ids:
+            suffix += 1
+        row_to_write["variant_id"] = f"{base_vid}-{suffix}"
+        row_to_write["row_id"] = f"{fam}/{nid}/{row_to_write['variant_id']}"
+    existing.append(row_to_write)
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ledger_path.with_suffix(ledger_path.suffix + ".tmp")
+    with tmp.open("w", encoding="utf-8") as fh:
+        for r in existing:
+            fh.write(json.dumps(r, separators=(",", ":"), sort_keys=False))
+            fh.write("\n")
+    tmp.replace(ledger_path)
+    return row_to_write
 
 
 def main(argv: list[str] | None = None) -> int:
