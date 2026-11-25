@@ -116,5 +116,70 @@ fn sdirk2_prescribed_stage_storage_and_sources_are_integrated_once() {
     });
 }
 
+#[test]
+fn sdirk2_matches_fs_time_stage_contract_on_tetrahedron_eigenmode() {
+    struct ScalarDecayBlock {
+        lambda: f64,
+    }
+    impl fs_time::StageBlock for ScalarDecayBlock {
+        fn dimension(&self) -> usize {
+            1
+        }
+        fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+            out[0] = v[0];
+        }
+        fn rhs(
+            &self,
+            _t: f64,
+            y: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.lambda * y[0];
+            Ok(())
+        }
+        fn rhs_jvp(
+            &self,
+            _t: f64,
+            _y: &[f64],
+            v: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.lambda * v[0];
+            Ok(())
+        }
+    }
+
+    assert_eq!(SDIRK2_GAMMA.to_bits(), fs_time::SDIRK2_GAMMA.to_bits());
+    let mesh = tetrahedron();
+    let boundary = adiabatic(&mesh);
+    let curve = sensible_curve();
+    let conductivity = ConductivityModel::isotropic_declared(3.0).unwrap();
+    let source = ScalarField::Uniform(0.0);
+    let lambda = 1.2;
+    let dt = 0.25;
+    let steps = 4usize;
+
+    let mut y = [20.0];
+    let block = ScalarDecayBlock { lambda };
+    let solve = fs_time::ImplicitSolveConfig::default();
+    for s in 0..steps {
+        fs_time::sdirk2_step_controlled(&block, dt * s as f64, &mut y, dt, solve, &mut || false)
+            .unwrap();
+    }
+
+    with_cx(|cx| {
+        let engine =
+            EnthalpyBackwardEuler::uniform(cx, &mesh, &curve, REFERENCE_DENSITY, budget()).unwrap();
+        let p = input(problem(&mesh, &boundary, &conductivity, &source));
+        let mut h = vec![350.0, 450.0, 250.0, 350.0];
+        for _ in 0..steps {
+            let report = engine.advance_sdirk2(cx, [p; 2], &h, dt, config()).unwrap();
+            h = report.second_stage.specific_enthalpy_j_kg;
+        }
+        let mode_amp = h[1] / 5.0 + 280.0 - 350.0;
+        close(mode_amp, y[0], 2e-9);
+    });
+}
+
 #[path = "sdirk_entropy.rs"]
 mod entropy;
