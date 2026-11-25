@@ -30,7 +30,7 @@ fn second_order_fixed_steps_match_independent_relaxation_and_stability_function(
         let steps = (duration / dt) as usize;
         assert_eq!(result.balance().accepted_steps, steps);
         assert_eq!(result.balance().rejected_steps, 0);
-        let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
+        let gamma = fs_time::SDIRK2_GAMMA;
         let z = -4.0 * dt * 0.5;
         let stability = (1.0 + (1.0 - 2.0 * gamma) * z) / (1.0 - gamma * z).powi(2);
         let expected = 0.5 * (1.0 - stability.powi((2 * steps) as i32));
@@ -246,4 +246,77 @@ fn sdirk_hydrogen_matches_real_cantera_with_less_stiff_integration_work() {
             );
         }
     }
+}
+
+#[test]
+fn sdirk_isomer_relaxation_matches_fs_time_stage_contract() {
+    struct IsomerBlock {
+        k: f64,
+    }
+    impl fs_time::StageBlock for IsomerBlock {
+        fn dimension(&self) -> usize {
+            2
+        }
+        fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+            out[0] = v[0];
+            out[1] = v[1];
+        }
+        fn rhs(
+            &self,
+            _t: f64,
+            y: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            let r = self.k * (y[0] - y[1]);
+            out[0] = -r;
+            out[1] = r;
+            Ok(())
+        }
+        fn rhs_jvp(
+            &self,
+            _t: f64,
+            _y: &[f64],
+            v: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            let dr = self.k * (v[0] - v[1]);
+            out[0] = -dr;
+            out[1] = dr;
+            Ok(())
+        }
+    }
+
+    let mechanism = isomers(0.0, 2.0);
+    let dt = 0.0625;
+    let duration = 0.5;
+    let solve = IsochoricKineticsSolve {
+        initial_step_s: dt,
+        maximum_step_s: dt,
+        ..sdirk_controls(0.05)
+    };
+    let result = run(&mechanism, 500.0, duration, solve);
+    // Notice fs-gas takes 2 half-steps per adaptive trial (0.5 * dt) on fixed-step runs.
+    let substeps = 2 * ((duration / dt) as usize);
+    let sub_dt = duration / substeps as f64;
+    let mut y = [1.0_f64, 0.0_f64];
+    let block = IsomerBlock { k: 2.0 };
+    let cfg = fs_time::ImplicitSolveConfig::default();
+    for s in 0..substeps {
+        fs_time::sdirk2_step_controlled(&block, sub_dt * s as f64, &mut y, sub_dt, cfg, &mut || {
+            false
+        })
+        .unwrap();
+    }
+    assert!(
+        (result.amounts()[0].value() - y[0]).abs() < 1e-12,
+        "species 0 mismatch: gas={} fs_time={}",
+        result.amounts()[0].value(),
+        y[0]
+    );
+    assert!(
+        (result.amounts()[1].value() - y[1]).abs() < 1e-12,
+        "species 1 mismatch: gas={} fs_time={}",
+        result.amounts()[1].value(),
+        y[1]
+    );
 }
