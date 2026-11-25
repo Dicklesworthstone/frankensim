@@ -37,6 +37,9 @@ pub mod cohesive;
 #[cfg(feature = "contact")]
 pub mod contact;
 pub mod continuation;
+/// Component-mode synthesis (Craig--Bampton + Rubin residual flexibility),
+/// multi-rung solid fidelity policy, and energy-conserving rung handover.
+pub mod craig_bampton;
 pub mod cutfront;
 /// Atkins blade cutting, rotary slicing, grating/shredding, PSD comminution & topological splits.
 pub mod cutting;

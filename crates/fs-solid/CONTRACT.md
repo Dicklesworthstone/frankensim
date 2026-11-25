@@ -1,5 +1,26 @@
 # fs-solid CONTRACT
 
+## Multi-rung Craig--Bampton component-mode synthesis and fidelity policy (`craig_bampton`)
+
+`craig_bampton::SolidPartModel` owns a single symmetric `(K, M, C)` finite-element solid description
+with declared port DOFs and optional `SolidThermalDilation`, lowering cleanly onto three rungs
+(`SolidRung::Rigid`, `SolidRung::Reduced { fixed_modes, residual_flexibility }`, `SolidRung::FullFe`)
+as `ReducedSolidBlock`. Static constraint modes (`Psi_c = -K_ii^{-1} K_ib` via sparse `SymbolicLdlt`)
+preserve exact static port compliance across all rungs; fixed-interface normal modes (`fs_modal::eigh_gen_dense`)
+and optional M-orthonormal Rubin inertia-relief residual-flexibility modes reduce dynamic mobility error
+monotonically. Every rung maps via an exact diagonal symplectic scaling onto a structurally passive
+`fs_phs::sparse::SparsePortHamiltonian` with identical physical port variables and energy.
+
+`handover_state` transfers canonical PHS states between any two rungs of the same part using exact
+`K`-orthogonal displacement and `M`-orthogonal velocity projection: nested prolongation (`Rigid -> Reduced -> FullFe`)
+conserves mechanical energy to roundoff (`omitted_energy_j == 0`), while restriction reports the exact
+nonnegative omitted-subspace energy (`E_after + E_omitted == E_before`). `SolidFidelityLadder` measures
+adjacent and reference port-mobility discrepancies over a declared `ProbeBand`, populates a real
+`fs_ladder::FidelityGraph` with `EdgeEvidenceResolver` support (`query_cheapest_adequate`), and executes
+a certify-or-escalate policy (`select_rung`) that returns `FidelityVerdict::LiveBudgetCapped` with
+explicitly disclosed discrepancy whenever a live DOF cap binds. Verified by 5 tests in
+`crates/fs-solid/tests/craig_bampton.rs` (cantilever beam and `ShellPlate` assembly).
+
 ## Native directional material tangents and local diagonals
 
 Prepared finite-strain tetrahedral tangent actions call each original law's

@@ -139,6 +139,8 @@ pub mod circuit_enthalpy;
 pub mod constitutive_graph;
 /// Sparse port-Hamiltonian Component adapter (`Component`, `PortTangent`, `StageResidual`).
 pub mod sparse_phs;
+/// Multi-rung solid fidelity bridge (`Rigid`, `Reduced`, `FullFe` -> drop-in Component).
+pub mod solid_fidelity;
 /// Full opening/shear path work coupled to the actual mechanical compliance.
 pub mod cohesive_contact;
 /// Original hereditary material history coupled to inertia and finite self-heating.

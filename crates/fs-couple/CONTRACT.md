@@ -17,6 +17,21 @@
 
 ## New sections (newest first)
 
+### Multi-rung solid fidelity Component bridge (`solid_fidelity`) and sparse PHS Higham rounding bound (`sparse_phs`)
+
+- `solid_fidelity::solid_rung_component` lowers any `fs_solid::craig_bampton::ReducedSolidBlock`
+  (`Rigid`, `Reduced`, or `FullFe`) directly onto `SparsePortHamiltonianComponent` (`Component` +
+  `PortTangent` + `StageResidual`), preserving identical power ports and `heat` outlet across rungs so
+  live capped runs and full-FE references execute on the exact same `fs_system::System` topology.
+- `sparse_phs::SparsePortHamiltonianComponent::build_receipt` includes the `O(nnz)` Higham quadratic-form
+  cancellation magnitude `0.5 * |x|^T |Q| |x|` for both endpoint states in its arithmetic rounding floor,
+  preventing false `EndpointEnergy` rejections on stiff finite-element stiffness operators while preserving
+  exact First- and Second-Law accounting.
+- Verified in `crates/fs-couple/tests/solid_fidelity.rs` (cantilever full conformance + live `Reduced -> FullFe`
+  energy-conserving handover inside `fs_system::System`; watch hairspring coupled to balance inertia at two
+  rungs with measured mobility and time-domain discrepancy; Sitka spruce guitar top at a live DOF-capped rung
+  vs `FullFe` with disclosed discrepancy) and `crates/fs-couple/tests/sparse_phs.rs`.
+
 ### Constitutive-graph and sparse port-Hamiltonian Component adapters (`constitutive_graph`, `sparse_phs`)
 
 - `constitutive_graph::MaterialGraphResidual::jacobian_transpose_apply` computes exact

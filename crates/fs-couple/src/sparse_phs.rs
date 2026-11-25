@@ -294,8 +294,12 @@ impl SparsePortHamiltonianComponent {
         let residual_tol = self.config.tolerance * rhs_norm + 64.0 * f64::EPSILON * state_scale;
 
         let work_mag = self.system.port_work_magnitude(&e_mid, &inputs[..m], dt_s)?;
+        let quad_mag_old = abs_quad_magnitude(self.system.q(), old);
+        let quad_mag_new = abs_quad_magnitude(self.system.q(), next);
         let magnitude = energy_old.abs()
             + energy_new.abs()
+            + quad_mag_old
+            + quad_mag_new
             + delta_h.abs()
             + supplied.abs()
             + dissipated.abs()
@@ -827,4 +831,21 @@ impl StageResidual for SparsePortHamiltonianComponent {
         new.extend_from_slice(z);
         Ok(receipt)
     }
+}
+
+fn abs_quad_magnitude(q: &fs_sparse::Csr, x: &[f64]) -> f64 {
+    let mut total = 0.0_f64;
+    for row in 0..q.nrows() {
+        let xi = x[row].abs();
+        if xi == 0.0 {
+            continue;
+        }
+        let (cols, vals) = q.row(row);
+        let mut row_abs = 0.0_f64;
+        for (&col, &val) in cols.iter().zip(vals) {
+            row_abs = val.abs().mul_add(x[col].abs(), row_abs);
+        }
+        total = xi.mul_add(row_abs, total);
+    }
+    0.5 * total
 }
