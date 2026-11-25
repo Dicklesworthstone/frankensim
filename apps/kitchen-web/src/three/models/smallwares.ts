@@ -129,6 +129,24 @@ function paint(w: number, h: number, f: (x: number, y: number) => readonly [numb
   x.putImageData(img, 0, 0);
   return c;
 }
+/** `paint`, its colour written into `o` (0..255 each) rather than returned, so that no texel allocates. */
+function paintInto(w: number, h: number, f: (x: number, y: number, o: Float64Array) => void): HTMLCanvasElement {
+  const [c, x] = canvas(w, h);
+  const img = x.createImageData(w, h);
+  const d = img.data;
+  const o = new Float64Array(3);
+  for (let j = 0; j < h; j++)
+    for (let i = 0; i < w; i++) {
+      f(i, j, o);
+      const k = (j * w + i) * 4;
+      d[k] = o[0];
+      d[k + 1] = o[1];
+      d[k + 2] = o[2];
+      d[k + 3] = 255;
+    }
+  x.putImageData(img, 0, 0);
+  return c;
+}
 
 /** Value noise that tiles every P lattice cells in x and in y, 0..1. */
 function pnoise(seed: number, P: number): (x: number, y: number) => number {
@@ -2024,6 +2042,27 @@ function ramp(at: readonly number[], c: readonly RGB[], k: number): [number, num
   const l = c[c.length - 1];
   return [l[0], l[1], l[2]];
 }
+/** `ramp`, written into out[0..2] (for per-texel loops, which should not allocate). */
+function rampInto(at: readonly number[], c: readonly RGB[], k: number, out: Float64Array): void {
+  if (k <= at[0]) {
+    out[0] = c[0][0];
+    out[1] = c[0][1];
+    out[2] = c[0][2];
+    return;
+  }
+  for (let i = 1; i < at.length; i++)
+    if (k <= at[i]) {
+      const t = (k - at[i - 1]) / (at[i] - at[i - 1]);
+      out[0] = lerp(c[i - 1][0], c[i][0], t);
+      out[1] = lerp(c[i - 1][1], c[i][1], t);
+      out[2] = lerp(c[i - 1][2], c[i][2], t);
+      return;
+    }
+  const l = c[c.length - 1];
+  out[0] = l[0];
+  out[1] = l[1];
+  out[2] = l[2];
+}
 const adiff = (a: number, b: number) => {
   let d = (a - b) % TAU;
   if (d > PI) d -= TAU;
@@ -2108,28 +2147,32 @@ class Cells {
     const gz = (z - this.z0) / this.c + 1;
     const ix = Math.floor(gx);
     const iz = Math.floor(gz);
+    const { px, pz, nx, nz } = this;
+    const ids = this.id;
     let f1 = 1e9;
     let f2 = 1e9;
     let id = 0;
     let id2 = 0;
-    for (let dj = -1; dj <= 1; dj++) {
-      const jj = iz + dj;
-      if (jj < 0 || jj >= this.nz) continue;
-      for (let di = -1; di <= 1; di++) {
-        const ii = ix + di;
-        if (ii < 0 || ii >= this.nx) continue;
-        const k = jj * this.nx + ii;
-        const dx = this.px[k] - gx;
-        const dz = this.pz[k] - gz;
+    // The 3 × 3 cells round (ix, iz) that lie in the grid, row by row (the order decides ties).
+    const j0 = iz > 0 ? iz - 1 : 0;
+    const j1 = iz + 1 < nz ? iz + 1 : nz - 1;
+    const i0 = ix > 0 ? ix - 1 : 0;
+    const i1 = ix + 1 < nx ? ix + 1 : nx - 1;
+    for (let jj = j0; jj <= j1; jj++) {
+      const row = jj * nx;
+      for (let ii = i0; ii <= i1; ii++) {
+        const k = row + ii;
+        const dx = px[k] - gx;
+        const dz = pz[k] - gz;
         const d = dx * dx + dz * dz;
         if (d < f1) {
           f2 = f1;
           id2 = id;
           f1 = d;
-          id = this.id[k];
+          id = ids[k];
         } else if (d < f2) {
           f2 = d;
-          id2 = this.id[k];
+          id2 = ids[k];
         }
       }
     }
@@ -2226,7 +2269,15 @@ class Ribeye {
     }
   }
   private look(t: Float32Array, th: number): number {
-    const f = ((((th / TAU) % 1) + 1) % 1) * this.nT;
+    // ((v % 1) + 1) % 1, without the float remainders where v is known small: for |v| < 1, v % 1 is v, and w = v + 1
+    // (below 2 when v ≤ 0.5) leaves w - 1 (exact) or w itself as the remainder.
+    const v = th / TAU;
+    let fr: number;
+    if (v > -1 && v <= 0.5) {
+      const w = v + 1;
+      fr = w >= 1 ? w - 1 : w;
+    } else fr = ((v % 1) + 1) % 1;
+    const f = fr * this.nT;
     const i = Math.floor(f);
     return lerp(t[i % this.nT], t[(i + 1) % this.nT], f - i);
   }
@@ -2241,6 +2292,14 @@ class Ribeye {
     const Z = z / this.sz + this.oz;
     const th = Math.atan2(Z, X);
     return [th, this.look(this.Rt, th) - Math.hypot(X, Z)];
+  }
+  /** `polar`, written into out[0] (angle) and out[1] (depth). */
+  polarInto(x: number, z: number, out: Float64Array): void {
+    const X = x / this.sx + this.ox;
+    const Z = z / this.sz + this.oz;
+    const th = Math.atan2(Z, X);
+    out[0] = th;
+    out[1] = this.look(this.Rt, th) - Math.hypot(X, Z);
   }
   fatW(th: number): number {
     return this.look(this.fatT, th);
@@ -2548,27 +2607,84 @@ const steakBuilder: Builder = (s, e) => {
       sz0 = Math.min(sz0, z - 0.002);
       sz1 = Math.max(sz1, z + 0.002);
     }
-  const streakD = (x: number, z: number): [number, number] => {
-    let best = 1;
-    let along = 0;
-    if (x < sx0 || x > sx1 || z < sz0 || z > sz1) return [best, along];
-    for (const pts of streaks)
-      for (let k = 0; k < pts.length - 1; k++) {
+  // The streaks' segments, flattened, and each streak's box padded as the whole set's is.
+  const segN = streaks.reduce((n, pts) => n + pts.length - 1, 0);
+  const sgX = new Float64Array(segN);
+  const sgZ = new Float64Array(segN);
+  const sgDX = new Float64Array(segN);
+  const sgDZ = new Float64Array(segN);
+  const sgL2 = new Float64Array(segN);
+  const sgK = new Float64Array(segN);
+  const sgN = new Float64Array(segN);
+  const stEnd: number[] = [];
+  const stBox: number[] = [];
+  {
+    let o = 0;
+    for (const pts of streaks) {
+      let bx0 = Infinity;
+      let bx1 = -Infinity;
+      let bz0 = Infinity;
+      let bz1 = -Infinity;
+      for (let k = 0; k < pts.length - 1; k++, o++) {
         const [x0, z0] = pts[k];
         const [x1, z1] = pts[k + 1];
-        const dx = x1 - x0;
-        const dz = z1 - z0;
-        const t = clamp(((x - x0) * dx + (z - z0) * dz) / (dx * dx + dz * dz), 0, 1);
-        const dd = Math.hypot(x - x0 - dx * t, z - z0 - dz * t);
-        if (dd < best) {
-          best = dd;
-          along = (k + t) / (pts.length - 1);
+        sgX[o] = x0;
+        sgZ[o] = z0;
+        sgDX[o] = x1 - x0;
+        sgDZ[o] = z1 - z0;
+        sgL2[o] = sgDX[o] * sgDX[o] + sgDZ[o] * sgDZ[o];
+        sgK[o] = k;
+        sgN[o] = pts.length - 1;
+      }
+      for (const [x, z] of pts) {
+        bx0 = Math.min(bx0, x - 0.002);
+        bx1 = Math.max(bx1, x + 0.002);
+        bz0 = Math.min(bz0, z - 0.002);
+        bz1 = Math.max(bz1, z + 0.002);
+      }
+      stEnd.push(o);
+      stBox.push(bx0, bx1, bz0, bz1);
+    }
+  }
+  /**
+   * The nearest streak to (x, z): its distance and how far along it (0..1), into sdOut. Only a distance under the
+   * streak's width (at most 1.05 mm) is ever used; a streak whose box, padded by 2 mm, misses the point cannot be that
+   * near, nor nearer than one that is, so it is passed over (the nearest found is the same whenever it matters).
+   */
+  const sdOut = new Float64Array(2);
+  const streakD = (x: number, z: number): void => {
+    let best = 1;
+    let along = 0;
+    if (!(x < sx0 || x > sx1 || z < sz0 || z > sz1))
+      for (let s = 0, o = 0; s < stEnd.length; s++) {
+        const end = stEnd[s];
+        if (x < stBox[s * 4] || x > stBox[s * 4 + 1] || z < stBox[s * 4 + 2] || z > stBox[s * 4 + 3]) {
+          o = end;
+          continue;
+        }
+        for (; o < end; o++) {
+          const x0 = sgX[o];
+          const z0 = sgZ[o];
+          const dx = sgDX[o];
+          const dz = sgDZ[o];
+          const t = clamp(((x - x0) * dx + (z - z0) * dz) / sgL2[o], 0, 1);
+          const dd = Math.hypot(x - x0 - dx * t, z - z0 - dz * t);
+          if (dd < best) {
+            best = dd;
+            along = (sgK[o] + t) / sgN[o];
+          }
         }
       }
-    return [best, along];
+    sdOut[0] = best;
+    sdOut[1] = along;
   };
+  const cosTa = Math.cos(ta);
+  const sinTa = Math.sin(ta);
+  const po = new Float64Array(2);
   const tissue = (x: number, z: number, k: number) => {
-    const [th, d0] = rib.polar(x, z);
+    rib.polarInto(x, z, po);
+    const th = po[0];
+    const d0 = po[1];
     // Organic boundaries: each line between tissues wanders by a millimetre or so.
     const d = d0 + 0.0011 * (fbm(nEdge, x * 300, z * 300, 2) - 0.5);
     const fw = rib.fatW(th);
@@ -2585,14 +2701,19 @@ const steakBuilder: Builder = (s, e) => {
     // The kernel: a lens of fat in the seam; the complexus: a small muscle at the cap's end, rimmed with fat.
     const ux = x - kcx;
     const uz = z - kcz;
-    const al = ux * Math.cos(ta) + uz * Math.sin(ta);
-    const ac = -ux * Math.sin(ta) + uz * Math.cos(ta);
-    if ((al / 0.0125) ** 2 + (ac / 0.0058) ** 2 < 0.75 + 0.5 * fbm(nEdge, x * 160 + 40, z * 160, 2)) fat = 1;
-    const cpx = (((x - cxx) / 0.0078) ** 2 + ((z - cxz) / 0.0056) ** 2) / (0.7 + 0.6 * fbm(nEdge, x * 140, z * 140 + 70, 2));
-    if (cpx < 1) {
-      mus = 2;
-      fat = Math.max(0, fat - 0.6);
-    } else if (cpx < 1.22 && fat < 1) fat = Math.max(fat, 0.9 * smooth(0.3, 0.55, fbm(nEdge, x * 400, z * 400, 2)));
+    const al = ux * cosTa + uz * sinTa;
+    const ac = -ux * sinTa + uz * cosTa;
+    // (fbm is 0..1, so the lens's wander reaches 1.25 at most and the complexus's divisor 1.3: past those, no test.)
+    const kq = (al / 0.0125) ** 2 + (ac / 0.0058) ** 2;
+    if (kq < 1.3 && kq < 0.75 + 0.5 * fbm(nEdge, x * 160 + 40, z * 160, 2)) fat = 1;
+    const cq = ((x - cxx) / 0.0078) ** 2 + ((z - cxz) / 0.0056) ** 2;
+    if (cq < 1.6) {
+      const cpx = cq / (0.7 + 0.6 * fbm(nEdge, x * 140, z * 140 + 70, 2));
+      if (cpx < 1) {
+        mus = 2;
+        fat = Math.max(0, fat - 0.6);
+      } else if (cpx < 1.22 && fat < 1) fat = Math.max(fat, 0.9 * smooth(0.3, 0.55, fbm(nEdge, x * 400, z * 400, 2)));
+    }
     // Marbling: fat laid down in the walls between bundles of fibres, a lacy network, denser in the cap and toward
     // the eye's rim, the eye's heart leaner; flecks of fat cells between; a few long streaks.
     const wx = x + 0.0055 * (fbm(nWarp, x * 70, z * 70, 3) - 0.5) + 0.0016 * (fbm(nWarp, x * 260 + 9, z * 260, 2) - 0.5);
@@ -2615,9 +2736,11 @@ const steakBuilder: Builder = (s, e) => {
       if (p2 < dens * 0.35) marb = Math.max(marb, smooth(0.00014, 0.00004, e2) * smooth(0.35, 0.6, along) * 0.8);
       const rf = 0.00014 + 0.00055 * hash2(Math.round(wo[2] * 1e6), 3, 5) * (0.4 + dens);
       if (wo[2] < dens * 0.3) marb = Math.max(marb, smooth(rf, rf * 0.4, wo[0]) * 0.9);
-      const [sd, sa] = streakD(x, z);
-      const sw = 0.0009 * (1 - sa) + 0.00015;
-      if (mus === 0) marb = Math.max(marb, smooth(sw, sw * 0.5, sd));
+      if (mus === 0) {
+        streakD(x, z);
+        const sw = 0.0009 * (1 - sdOut[1]) + 0.00015;
+        marb = Math.max(marb, smooth(sw, sw * 0.5, sdOut[0]));
+      }
       fat = Math.max(fat, marb);
     }
     // The raw colour: cherry red, the cap a shade deeper and the complexus darker, each bundle a little different.
@@ -2629,26 +2752,29 @@ const steakBuilder: Builder = (s, e) => {
       fid = wo[2];
     }
     const lv = fbm(nFine, x * 60, z * 60, 3);
-    const base: RGB = mus === 1 ? [124, 20, 30] : mus === 2 ? [106, 17, 26] : [134, 22, 30];
+    const base0 = mus === 1 ? 124 : mus === 2 ? 106 : 134;
+    const base1 = mus === 1 ? 20 : mus === 2 ? 17 : 22;
+    const base2 = mus === 1 ? 30 : mus === 2 ? 26 : 30;
     const sh = (0.9 + 0.14 * lv + 0.04 * (fid - 0.5)) * (1 - 0.035 * fas);
     // Fat: creamy, layered in the cap's edge, pink where a thin fleck lets the lean show through.
     const fatTone = ef ? 1 - 0.04 * Math.sin(d * 2400 + 6 * fbm(nEdge, x * 90, z * 90, 2)) : 1;
-    const fatC: RGB = fw < 0.0016 && ef ? [220, 196, 196] : [240 * fatTone, 231 * fatTone, 212 * fatTone];
+    const pink = fw < 0.0016 && ef;
     const fa = fat;
-    fR[k] = clamp(lerp(base[0] * sh, fatC[0], fa), 0, 255);
-    fG[k] = clamp(lerp(base[1] * sh, fatC[1], fa), 0, 255);
-    fB[k] = clamp(lerp(base[2] * sh, fatC[2], fa), 0, 255);
+    fR[k] = clamp(lerp(base0 * sh, pink ? 220 : 240 * fatTone, fa), 0, 255);
+    fG[k] = clamp(lerp(base1 * sh, pink ? 196 : 231 * fatTone, fa), 0, 255);
+    fB[k] = clamp(lerp(base2 * sh, pink ? 196 : 212 * fatTone, fa), 0, 255);
     fF[k] = Math.round(fat * 255);
     fEF[k] = ef ? 255 : 0;
     const fine = fbm(nFine, x * 850, z * 850, 3);
-    fSpot[k] = Math.round(spotOf(x, z) * 255);
+    const spot = spotOf(x, z);
+    fSpot[k] = Math.round(spot * 255);
     fFine[k] = Math.round(fine * 255);
     // Relief: fat stands a hair proud of the lean, the bundles' walls are faint grooves. The crust: blistered and
     // craggy, its high spots where the pan touched hardest.
     hRaw[k] = 0.00006 * fat - 0.000018 * fas + 0.00005 * (lv - 0.5);
     if (cCr) cCr.at(x, z, wo);
     const blister = cCr ? smooth(0.0007, 0.0, wo[0]) * (wo[2] < 0.55 ? 1 : 0.3) : 0;
-    hCrust[k] = 0.00014 * (fine - 0.5) + 0.00009 * blister + 0.0001 * (spotOf(x, z) - 0.5);
+    hCrust[k] = 0.00014 * (fine - 0.5) + 0.00009 * blister + 0.0001 * (spot - 0.5);
   };
   for (let j = 0; j < FH; j++)
     for (let i = 0; i < FW; i++) tissue(-a + (i + 0.5) / pxm, -b + (1 - (j + 0.5) / FH) * 2 * b, j * FW + i);
@@ -2956,11 +3082,14 @@ const bouleBuilder: Builder = (s, e) => {
   const RS = 0.46;
   const PHI = 0.5;
   const PHIE = 0.44;
-  const score = (p: number, q: number): P2 => {
+  /** The score's (distance across it, angle along it) at material point (p, q), into out[0], out[1]. */
+  const score = (p: number, q: number, out: Float64Array): void => {
     const wx = p - C0 * cdx;
     const wz = q - C0 * cdz;
-    return [Math.hypot(wx, wz) - RS, Math.atan2(-cdx * wz + cdz * wx, -cdx * wx - cdz * wz)];
+    out[0] = Math.hypot(wx, wz) - RS;
+    out[1] = Math.atan2(-cdx * wz + cdz * wx, -cdx * wx - cdz * wz);
   };
+  const sc = new Float64Array(2);
   const gEnd = (phi: number) => {
     const t = Math.abs(phi) / PHI;
     return t >= 1 ? 0 : Math.sqrt(1 - t * t);
@@ -2985,8 +3114,9 @@ const bouleBuilder: Builder = (s, e) => {
     let h = 0.0011 * (fbm(nLump, p * 7 + 2, q * 7 + 5, 3) - 0.5) * smooth(0, 0.008, yb);
     const rf = ringFade(s0);
     if (rf > 0) h -= 0.00042 * (1 - 0.45 * f) * rf * (0.5 + 0.5 * Math.cos(TAU * ringPhase(s0, th)));
-    const [ds, phi] = score(p, q);
-    const g = gEnd(phi);
+    score(p, q, sc);
+    const ds = sc[0];
+    const g = gEnd(sc[1]);
     if (g > 0 && ds > -0.1 && ds < 0.2) {
       const d = ds * L;
       const W = (0.0016 + 0.017 * f) * g;
@@ -3226,7 +3356,9 @@ const bouleBuilder: Builder = (s, e) => {
       const s0 = Math.min(1, Math.hypot(p, q));
       const th = Math.atan2(q, p);
       lS[k] = s0;
-      const [ds, phi] = score(p, q);
+      score(p, q, sc);
+      const ds = sc[0];
+      const phi = sc[1];
       lD[k] = ds;
       lG[k] = phi;
       const rp = ringPhase(s0, th);
@@ -3243,12 +3375,12 @@ const bouleBuilder: Builder = (s, e) => {
       lTear[k] = Math.round(fbm(nSt, p * 95 + 40, q * 95, 2) * 255);
     }
   const tex = new LiveCanvas(TW, TW);
-  const bumpC = paint(TW, TW, (i, j) => {
+  const bumpC = paintInto(TW, TW, (i, j, o) => {
     const k = j * TW + i;
-    const b = 150 - lRing[k] * 0.22 + (lFine[k] - 128) * 0.35 - lBl[k] * 0.16 + (lFl[k] - 128) * 0.08;
-    return [b, b, b];
+    o[0] = o[1] = o[2] = 150 - lRing[k] * 0.22 + (lFine[k] - 128) * 0.35 - lBl[k] * 0.16 + (lFl[k] - 128) * 0.08;
   });
   const mat = phys({ map: tex.tex, bumpMap: canvasTex(bumpC, false), bumpScale: 1.3, roughness: 0.66, clearcoat: 0, clearcoatRoughness: 0.5, metalness: 0 }, "own");
+  const rc = new Float64Array(3);
   const repaint = () => {
     const f = fOf();
     const c = crust;
@@ -3256,16 +3388,16 @@ const bouleBuilder: Builder = (s, e) => {
     const d = tex.img.data;
     const flourT = 0.42 + 0.2 * f;
     const flourC: RGB = [lerp(242, 226, c), lerp(238, 206, c), lerp(228, 166, c)];
+    const col = rc;
     for (let k = 0; k < NP; k++) {
       const fine = lFine[k] / 255;
       const bl = lBl[k] / 255;
-      let col: [number, number, number];
       const z = zone[k];
       if (z) {
         const uu = lS[k];
         const g = gEnd(lG[k]);
         const kk = z === 1 ? c * (1.02 + 0.34 * uu * uu * g + 0.16 * (fine - 0.5) + 0.06 * bl) : c * (0.72 + 0.4 * uu * uu + 0.16 * (lSt[k] / 255 - 0.5));
-        col = ramp(CRUST_K, CRUST_C, kk);
+        rampInto(CRUST_K, CRUST_C, kk, col);
       } else {
         const s0 = lS[k];
         const ring = lRing[k] / 255;
@@ -3285,13 +3417,16 @@ const bouleBuilder: Builder = (s, e) => {
             kk = lerp(kk, ko, open);
           } else kk += c * 0.2 * g * smooth(W + 0.004, W, dm);
         }
-        col = ramp(CRUST_K, CRUST_C, kk);
+        rampInto(CRUST_K, CRUST_C, kk, col);
         // Rice flour from the banneton: in the cane's grooves and in patches, thinning as the dough stretches.
         // The spring tears the flour into dashes, the more the further down the sides the dough stretched.
-        const tear = smooth(0.3 + 0.25 * f * smooth(0.1, 0.5, s0), 0.5 + 0.25 * f * smooth(0.1, 0.5, s0), lTear[k] / 255);
+        const st = smooth(0.1, 0.5, s0);
+        const tear = smooth(0.3 + 0.25 * f * st, 0.5 + 0.25 * f * st, lTear[k] / 255);
         const fa = smooth(flourT, flourT + 0.22, ring * (0.35 + 0.9 * fl)) * 0.9 * tear * (1 - 0.45 * smooth(0.3, 0.58, s0)) + smooth(0.7, 0.86, fl) * 0.14 * smooth(0.04, 0.12, s0) * (1 - smooth(0.5, 0.62, s0));
         const a = clamp01(fa) * (1 - open) * (1 - 0.25 * c);
-        col = [lerp(col[0], flourC[0], a), lerp(col[1], flourC[1], a), lerp(col[2], flourC[2], a)];
+        col[0] = lerp(col[0], flourC[0], a);
+        col[1] = lerp(col[1], flourC[1], a);
+        col[2] = lerp(col[2], flourC[2], a);
       }
       d[k * 4] = clamp(col[0], 0, 255);
       d[k * 4 + 1] = clamp(col[1], 0, 255);
