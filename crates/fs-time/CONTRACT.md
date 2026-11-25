@@ -1513,3 +1513,29 @@ Four focused tests cover an internal extremum, prefix restriction and invalid
 queries, exact constant ranges, identical original/observed trajectories and RHS
 counts, late observer refusal, and cancellation after observation without
 committing the in-flight step.
+
+## Unified stage contract (`stage`, bead `frankensim-rc-1109-root-3gc12.7.1`)
+
+`stage` defines each supported time-integration scheme's coefficients once in
+the workspace (`SDIRK2_GAMMA`, `SDIRK2_A21`, `SDIRK2_EMBEDDED_B1`,
+`SDIRK2_EMBEDDED_B2`, `SDIRK2_EMBEDDED_DIFF`, `AVF_GAUSS3_NODES`,
+`AVF_GAUSS3_WEIGHTS`, `second_order_galpha_coefficients`,
+`first_order_galpha_coefficients`), reused by `galpha` and `stiff`.
+
+- Plain-data run configuration: `StageScheme`, `StepControlPlan`, and
+  `IntegratorPlan` record scheme and step-control choices as data rather than
+  encoding integrators in module structure.
+- Stage-residual driver: `StageBlock` (plus `FirstOrderStageAdapter`) supports
+  `backward_euler_step_controlled`, `sdirk2_step_controlled`,
+  `stage_step_controlled`, and `sdirk2_adaptive_integrate` with an L-stable
+  2-stage SDIRK2 step and an A-stable 1st-order embedded companion (`R̂(∞) = 1/3`).
+- Exact-energy discrete gradient: `DiscreteGradientBlock`,
+  `DiscreteGradientWorkspace`, `discrete_gradient_step_with_workspace`, and
+  `discrete_gradient_step_controlled` execute 3-point Gauss–Legendre AVF with
+  symmetric Gonzalez energy projection so `H(y_{n+1}) - H(y_n) = W_ext - D_step`
+  closes to Newton/roundoff tolerance for Hamiltonian and port-Hamiltonian
+  systems without per-step workspace allocation.
+- `tests/stage_contract.rs` verifies `fs-mms` `OrderGate` ladders for Backward
+  Euler, SDIRK2, generalized-α, DiscreteGradient, and Lie-group SO(3), 1e6-step
+  Duffing energy exactness, damped-driven PHS First-Law closure, L-stability at
+  `λ h = 1e6`, and atomic cancellation refusal.

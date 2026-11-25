@@ -33,7 +33,7 @@ impl Imex2 {
     /// If (I − γhL) is singular (h out of the scheme's range).
     #[must_use]
     pub fn new(l_mat: &[f64], n: usize, h: f64) -> Imex2 {
-        let gamma = 1.0 - std::f64::consts::FRAC_1_SQRT_2; // ARS(2,2,2)
+        let gamma = crate::stage::SDIRK2_GAMMA; // ARS(2,2,2) shares the canonical SDIRK2 gamma
         let mut m = vec![0.0f64; n * n];
         for i in 0..n {
             for j in 0..n {
@@ -312,7 +312,7 @@ impl OperatorImex2 {
         Self {
             n,
             h,
-            gamma: 1.0 - std::f64::consts::FRAC_1_SQRT_2,
+            gamma: crate::stage::SDIRK2_GAMMA,
             solve,
         }
     }
