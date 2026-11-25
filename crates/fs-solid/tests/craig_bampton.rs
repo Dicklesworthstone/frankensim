@@ -626,4 +626,64 @@ fn craig_bampton_refuses_invalid_inputs_cleanly() {
         SolidFidelityLadder::build(&model, &[SolidRung::Rigid, SolidRung::Rigid], band),
         Err(CraigBamptonError::Invalid { .. })
     ));
+
+    // Fresh-eyes hardening:
+    // 1. Part names containing spaces sanitize cleanly for fs-ladder::FidelityGraph.
+    // 2. Tiny ULP asymmetry (< 1e-10) is accepted and bitwise symmetrized on admission.
+    // 3. Handover refuses mismatched part identity even when full_dim and port_dofs match.
+    let k_ulp = vec![
+        20.0,
+        -10.0 + 1.0e-13,
+        -10.0,
+        20.0,
+    ];
+    let m_ulp = vec![1.0, 0.0, 0.0, 1.0];
+    let c_ulp = vec![0.1, 0.0, 0.0, 0.1];
+    let spaced = SolidPartModel::new(
+        "watch hairspring 28800 vph",
+        2,
+        k_ulp,
+        m_ulp,
+        c_ulp,
+        vec![0],
+        None,
+    )
+    .expect("part with spaces and ULP asymmetry should admit");
+    assert_eq!(spaced.stiffness()[1], spaced.stiffness()[2]);
+    let rigid_sp = spaced.build_rung(SolidRung::Rigid).unwrap();
+    let full_sp = spaced.build_rung(SolidRung::FullFe).unwrap();
+    let ladder_sp = SolidFidelityLadder::build(
+        &spaced,
+        &[SolidRung::Rigid, SolidRung::FullFe],
+        ProbeBand {
+            f_min_hz: 0.2,
+            f_max_hz: 2.0,
+            samples: 5,
+        },
+    )
+    .expect("ladder should sanitize part name with spaces for FidelityGraph");
+    assert_eq!(ladder_sp.fidelity_graph().nodes().len(), 2);
+
+    // Cross-part handover must be refused even with identical dimension and port_dofs.
+    let other = SolidPartModel::new(
+        "different-part",
+        2,
+        spaced.stiffness().to_vec(),
+        spaced.mass().to_vec(),
+        spaced.damping().to_vec(),
+        vec![0],
+        None,
+    )
+    .unwrap();
+    let x_sp = rigid_sp.encode_phs_state(&[1.0e-3], &[0.0]).unwrap();
+    assert!(matches!(
+        handover_state(&other, &rigid_sp, &full_sp, &x_sp),
+        Err(CraigBamptonError::Dimension { .. })
+    ));
+
+    // Non-finite inputs to expand_to_full must be refused.
+    assert!(matches!(
+        rigid_sp.expand_to_full(&[f64::NAN], &[0.0]),
+        Err(CraigBamptonError::NonFinite { .. })
+    ));
 }

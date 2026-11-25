@@ -253,9 +253,9 @@ impl SolidPartModel {
     pub fn new(
         name: impl Into<String>,
         n: usize,
-        stiffness: Vec<f64>,
-        mass: Vec<f64>,
-        damping: Vec<f64>,
+        mut stiffness: Vec<f64>,
+        mut mass: Vec<f64>,
+        mut damping: Vec<f64>,
         port_dofs: Vec<usize>,
         thermal: Option<SolidThermalDilation>,
     ) -> Result<Self, CraigBamptonError> {
@@ -276,6 +276,9 @@ impl SolidPartModel {
         check_dense_symmetric(&stiffness, n, "K")?;
         check_dense_symmetric(&mass, n, "M")?;
         check_dense_symmetric(&damping, n, "C")?;
+        symmetrize_in_place(&mut stiffness, n);
+        symmetrize_in_place(&mut mass, n);
+        symmetrize_in_place(&mut damping, n);
         if cholesky(&mass, n).is_err() {
             return Err(CraigBamptonError::Factor {
                 what: "mass matrix M is not symmetric positive definite",
@@ -649,18 +652,23 @@ impl SolidPartModel {
             }
         }
 
-        // Solve interior generalized eigenproblem K_ii phi = lambda M_ii phi.
-        let pairs = eigh_gen_dense(&k_ii, &m_ii, ni)?;
+        // Solve interior generalized eigenproblem K_ii phi = lambda M_ii phi
+        // only when fixed-interface modes are requested (`Rigid` skips the O(ni^3) solve).
         let mut fixed_freqs_hz = Vec::with_capacity(fixed_modes);
+        let mut fixed_lambdas = Vec::with_capacity(fixed_modes);
         let mut phi_i: Vec<Vec<f64>> = Vec::with_capacity(fixed_modes);
-        for pair in pairs.iter().take(fixed_modes) {
-            if !(pair.lambda.is_finite() && pair.lambda > 0.0) {
-                return Err(CraigBamptonError::Factor {
-                    what: "interior eigenproblem yielded non-positive fixed-interface eigenvalue",
-                });
+        if fixed_modes > 0 {
+            let pairs = eigh_gen_dense(&k_ii, &m_ii, ni)?;
+            for pair in pairs.iter().take(fixed_modes) {
+                if !(pair.lambda.is_finite() && pair.lambda > 0.0) {
+                    return Err(CraigBamptonError::Factor {
+                        what: "interior eigenproblem yielded non-positive fixed-interface eigenvalue",
+                    });
+                }
+                fixed_freqs_hz.push(pair.lambda.sqrt() / TAU);
+                fixed_lambdas.push(pair.lambda);
+                phi_i.push(pair.phi.clone());
             }
-            fixed_freqs_hz.push(pair.lambda.sqrt() / TAU);
-            phi_i.push(pair.phi.clone());
         }
 
         // Inertial coupling matrix L_ib = M_ib + M_ii Psi_c (ni x nb).
@@ -689,7 +697,7 @@ impl SolidPartModel {
             total_dyn_flex_trace += dot(&l_col, &kinv_l).max(0.0);
             let mut res_col = kinv_l.clone();
             for (j, phi) in phi_i.iter().enumerate() {
-                let lam = pairs[j].lambda;
+                let lam = fixed_lambdas[j];
                 let coeff = dot(phi, &l_col) / lam;
                 for row in 0..ni {
                     res_col[row] -= coeff * phi[row];
@@ -1202,6 +1210,11 @@ impl ReducedSolidBlock {
                 what: "reduced vector length mismatch",
             });
         }
+        if q.iter().chain(v).any(|x| !x.is_finite()) {
+            return Err(CraigBamptonError::NonFinite {
+                what: "reduced (q, v) in expand_to_full",
+            });
+        }
         let u_full = mat_vec(&self.basis, self.full_dim, self.reduced_dim, q);
         let v_full = mat_vec(&self.basis, self.full_dim, self.reduced_dim, v);
         Ok((u_full, v_full))
@@ -1270,7 +1283,13 @@ pub fn handover_state(
     to: &ReducedSolidBlock,
     state_from: &[f64],
 ) -> Result<(Vec<f64>, HandoverReceipt), CraigBamptonError> {
-    if from.full_dim != model.n || to.full_dim != model.n || from.port_dofs != to.port_dofs {
+    if from.full_dim != model.n
+        || to.full_dim != model.n
+        || from.part_name != model.name
+        || to.part_name != model.name
+        || from.port_dofs != model.port_dofs
+        || to.port_dofs != model.port_dofs
+    {
         return Err(CraigBamptonError::Dimension {
             what: "handover source and target rungs must belong to the same solid part",
         });
@@ -1573,7 +1592,8 @@ impl SolidFidelityLadder {
 
         // Populate a real fs-ladder FidelityGraph with cost/discrepancy edges
         // scoped to the declared frequency band QoI.
-        let mut graph = FidelityGraph::new(format!("solid-fidelity:{}", model.name))?;
+        let graph_name = sanitize_ladder_graph_name(&model.name);
+        let mut graph = FidelityGraph::new(graph_name)?;
         let mut model_ids = Vec::with_capacity(blocks.len());
         for block in &blocks {
             let label = block.rung.label();
@@ -1859,6 +1879,34 @@ fn check_dense_symmetric(a: &[f64], n: usize, what: &'static str) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn symmetrize_in_place(a: &mut [f64], n: usize) {
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let avg = 0.5 * (a[i * n + j] + a[j * n + i]);
+            a[i * n + j] = avg;
+            a[j * n + i] = avg;
+        }
+    }
+}
+
+fn sanitize_ladder_graph_name(part_name: &str) -> String {
+    let mut sanitized = String::from("solid-fidelity:");
+    for ch in part_name.chars() {
+        if sanitized.len() >= 120 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | ':' | '/') {
+            sanitized.push(ch);
+        } else {
+            sanitized.push('-');
+        }
+    }
+    if sanitized.len() == "solid-fidelity:".len() {
+        sanitized.push_str("part");
+    }
+    sanitized
 }
 
 fn extract_submatrix(a: &[f64], n: usize, rows: &[usize], cols: &[usize]) -> Vec<f64> {
