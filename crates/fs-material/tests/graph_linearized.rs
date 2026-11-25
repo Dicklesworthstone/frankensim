@@ -193,3 +193,168 @@ fn nonfinite_state_input_and_tangent_actions_refuse() {
         Err(GraphError::NonFinite { .. })
     ));
 }
+
+#[test]
+fn graph_adjoint_matches_linearize_transpose_on_chain_and_diamond_fanout() {
+    // 1. Chain fixture (a -> b): verify <J dx, bar_y> == <dx, J^T bar_y>
+    //    with cotangents on BOTH intermediate node a and terminal node b.
+    let (graph, version, state, external) = fixture();
+    let direction = BTreeMap::from([(key("a", "x"), 0.75), (key("b", "y"), -1.25)]);
+    let cotangent = BTreeMap::from([(key("a", "value"), -0.4), (key("b", "value"), 1.3)]);
+    let lin = graph
+        .linearize(version, &state, &external, &direction, || false)
+        .unwrap();
+    let adj = graph
+        .adjoint(version, &state, &external, &cotangent, || false)
+        .unwrap();
+    assert_eq!(adj.value, lin.value);
+
+    let lhs: f64 = cotangent
+        .iter()
+        .map(|(k, &bar_y)| bar_y * lin.output_direction[k])
+        .sum();
+    let rhs: f64 = direction
+        .iter()
+        .map(|(k, &dx)| dx * adj.input_cotangent[k])
+        .sum();
+    let scale = lhs.abs().max(rhs.abs()).max(1.0);
+    assert!(
+        (lhs - rhs).abs() < 1e-13 * scale,
+        "chain dot-product mismatch: lhs={lhs}, rhs={rhs}"
+    );
+
+    // 2. Diamond fan-out DAG: a -> b, a -> c, (b, c) -> d.
+    let mut diamond = ConstitutiveGraph::new();
+    diamond
+        .add_node("d", Box::new(MemoryLaw::new(true)))
+        .unwrap();
+    diamond
+        .add_node("c", Box::new(MemoryLaw::new(true)))
+        .unwrap();
+    diamond
+        .add_node("b", Box::new(MemoryLaw::new(false)))
+        .unwrap();
+    diamond
+        .add_node("a", Box::new(MemoryLaw::new(false)))
+        .unwrap();
+    for (from, from_port, to, to_port) in [
+        ("a", "value", "b", "x"),
+        ("a", "value", "c", "x"),
+        ("b", "value", "d", "x"),
+        ("c", "value", "d", "y"),
+    ] {
+        diamond
+            .connect(Edge {
+                from: from.into(),
+                from_port: from_port.into(),
+                to: to.into(),
+                to_port: to_port.into(),
+            })
+            .unwrap();
+    }
+    let (d_ver, d_state) = diamond
+        .state_schema()
+        .encode(&[&[0.3], &[0.5], &[0.7], &[1.1]])
+        .unwrap();
+    let d_ext = BTreeMap::from([(key("a", "x"), 1.5), (key("c", "y"), -2.25)]);
+    let d_dir = BTreeMap::from([(key("a", "x"), -0.6), (key("c", "y"), 0.9)]);
+    let d_bar = BTreeMap::from([
+        (key("a", "value"), 0.2),
+        (key("b", "value"), -0.5),
+        (key("d", "value"), 1.7),
+    ]);
+    let d_lin = diamond
+        .linearize(d_ver, &d_state, &d_ext, &d_dir, || false)
+        .unwrap();
+    let d_adj = diamond
+        .adjoint(d_ver, &d_state, &d_ext, &d_bar, || false)
+        .unwrap();
+    assert_eq!(d_adj.value, d_lin.value);
+    let d_lhs: f64 = d_bar
+        .iter()
+        .map(|(k, &bar_y)| bar_y * d_lin.output_direction[k])
+        .sum();
+    let d_rhs: f64 = d_dir
+        .iter()
+        .map(|(k, &dx)| dx * d_adj.input_cotangent[k])
+        .sum();
+    let d_scale = d_lhs.abs().max(d_rhs.abs()).max(1.0);
+    assert!(
+        (d_lhs - d_rhs).abs() < 1e-13 * d_scale,
+        "diamond dot-product mismatch: lhs={d_lhs}, rhs={d_rhs}"
+    );
+
+    // Independent central finite difference of scalar objective <d_bar, outputs>.
+    let eps = 1e-6;
+    for target in [key("a", "x"), key("c", "y")] {
+        let mut plus = d_ext.clone();
+        let mut minus = d_ext.clone();
+        *plus.get_mut(&target).unwrap() += eps;
+        *minus.get_mut(&target).unwrap() -= eps;
+        let f_plus: f64 = d_bar
+            .iter()
+            .map(|(k, &w)| w * diamond.execute(d_ver, &d_state, &plus).unwrap().outputs[k])
+            .sum();
+        let f_minus: f64 = d_bar
+            .iter()
+            .map(|(k, &w)| w * diamond.execute(d_ver, &d_state, &minus).unwrap().outputs[k])
+            .sum();
+        let fd = (f_plus - f_minus) / (2.0 * eps);
+        let analytic = d_adj.input_cotangent[&target];
+        assert!(
+            (fd - analytic).abs() < 1e-6 * analytic.abs().max(1.0),
+            "FD mismatch for {target:?}: fd={fd}, analytic={analytic}"
+        );
+    }
+}
+
+#[test]
+fn graph_adjoint_handles_empty_cotangent_and_refuses_invalid_or_cancelled() {
+    let (graph, version, state, external) = fixture();
+    let zero = graph
+        .adjoint(version, &state, &external, &BTreeMap::new(), || false)
+        .unwrap();
+    assert_eq!(zero.input_cotangent[&key("a", "x")], 0.0);
+    assert_eq!(zero.input_cotangent[&key("b", "y")], 0.0);
+
+    // Unknown output port refuses.
+    assert!(matches!(
+        graph.adjoint(
+            version,
+            &state,
+            &external,
+            &BTreeMap::from([(key("a", "nonexistent"), 1.0)]),
+            || false
+        ),
+        Err(GraphError::UnknownEndpoint { .. })
+    ));
+
+    // Nonfinite cotangent refuses.
+    assert!(matches!(
+        graph.adjoint(
+            version,
+            &state,
+            &external,
+            &BTreeMap::from([(key("b", "value"), f64::INFINITY)]),
+            || false
+        ),
+        Err(GraphError::NonFinite { .. })
+    ));
+
+    // Cooperative cancellation refuses cleanly without mutating state.
+    let mut polls = 0;
+    assert!(matches!(
+        graph.adjoint(
+            version,
+            &state,
+            &external,
+            &BTreeMap::from([(key("b", "value"), 1.0)]),
+            || {
+                polls += 1;
+                polls >= 6
+            }
+        ),
+        Err(GraphError::Cancelled)
+    ));
+    assert_eq!(state, vec![5.0, 7.0]);
+}

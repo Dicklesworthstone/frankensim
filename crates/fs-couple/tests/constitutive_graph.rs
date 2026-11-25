@@ -563,3 +563,219 @@ fn equation_dimensions_evaluation_budget_and_source_failure_cannot_become_conver
         ));
     });
 }
+
+struct OffsetCaloric {
+    declaration: NodeDeclaration,
+    dt_over_capacity: f64,
+}
+impl LawNode for OffsetCaloric {
+    fn declaration(&self) -> &NodeDeclaration {
+        &self.declaration
+    }
+    fn evaluate(&self, state: &[f64], inputs: &[f64]) -> Result<NodeOutput, GraphError> {
+        // inputs: [heat (W), offset (K)]
+        let next = state[0] + inputs[1] + self.dt_over_capacity * inputs[0];
+        Ok(NodeOutput {
+            outputs: vec![next],
+            next_state: vec![next],
+            dissipation_rate: None,
+        })
+    }
+    fn tangent(&self, _state: &[f64], _inputs: &[f64]) -> Option<Vec<f64>> {
+        Some(vec![self.dt_over_capacity, 1.0])
+    }
+}
+
+fn electrothermal_component_graph() -> ConstitutiveGraph {
+    let mut graph = ConstitutiveGraph::new();
+    let mut resistor = declaration(
+        "synthetic-resistor",
+        &[("temperature", K), ("current", A)],
+        &[("voltage", V), ("heat", W)],
+        &[],
+    );
+    resistor.energy = EnergyBehavior::NonNegativeDissipation;
+    graph
+        .add_node(
+            "resistor",
+            Box::new(Resistor {
+                declaration: resistor,
+                reference_ohm: 2.0,
+                alpha_per_k: 0.001,
+            }),
+        )
+        .unwrap();
+    graph
+        .add_node(
+            "thermal",
+            Box::new(OffsetCaloric {
+                declaration: declaration(
+                    "finite-capacity-offset",
+                    &[("heat", W), ("offset", K)],
+                    &[("temperature", K)],
+                    &["temperature"],
+                ),
+                dt_over_capacity: 0.2,
+            }),
+        )
+        .unwrap();
+    graph
+        .connect(Edge {
+            from: "resistor".into(),
+            from_port: "heat".into(),
+            to: "thermal".into(),
+            to_port: "heat".into(),
+        })
+        .unwrap();
+    graph
+}
+
+#[test]
+fn residual_jacobian_transpose_matches_jacobian_apply_and_component_conforms() {
+    use fs_ports::StableId;
+    use fs_ports::component::Component;
+    use fs_ports::component::conformance::{
+        Case, check_component, check_port_tangent, check_stage_residual,
+    };
+    use fs_system::SystemBuilder;
+
+    with_cx(|cx, _| {
+        // 1. MaterialGraphResidual::jacobian_transpose_apply exact dot-product test.
+        let graph = electrothermal_graph();
+        let state = vec![300.0];
+        let residual = MaterialGraphResidual::new(
+            cx,
+            &graph,
+            graph.state_schema().version(),
+            &state,
+            BTreeMap::new(),
+            unknowns(),
+            equations(),
+            controls(),
+        )
+        .unwrap();
+        let x = [1.02, 0.96];
+        let dx = [0.35, -0.75];
+        let bar_r = [-0.6, 1.15];
+        let mut j_dx = [0.0; 2];
+        let mut jt_bar = [0.0; 2];
+        residual.jacobian_apply(&x, &dx, &mut j_dx);
+        residual.jacobian_transpose_apply(&x, &bar_r, &mut jt_bar);
+        assert!(!residual.has_failed());
+        let lhs: f64 = j_dx.iter().zip(&bar_r).map(|(a, b)| a * b).sum();
+        let rhs: f64 = dx.iter().zip(&jt_bar).map(|(a, b)| a * b).sum();
+        assert!(
+            (lhs - rhs).abs() < 1e-13 * lhs.abs().max(rhs.abs()).max(1.0),
+            "residual transpose mismatch: lhs={lhs}, rhs={rhs}"
+        );
+
+        // 2. Closed nonlinear ConstitutiveGraphComponent with Component, PortTangent, StageResidual.
+        let component = ConstitutiveGraphComponent::new(
+            electrothermal_component_graph(),
+            BTreeMap::new(),
+            vec![ConstitutiveInputPort {
+                id: StableId::new("temp_offset").unwrap(),
+                target: key("thermal", "offset"),
+                dims: K,
+            }],
+            vec![
+                ConstitutiveOutputPort {
+                    id: StableId::new("voltage").unwrap(),
+                    source: MaterialValue::Output(key("resistor", "voltage")),
+                    dims: V,
+                },
+                ConstitutiveOutputPort {
+                    id: StableId::new("temperature").unwrap(),
+                    source: MaterialValue::Output(key("thermal", "temperature")),
+                    dims: K,
+                },
+                ConstitutiveOutputPort {
+                    id: StableId::new("current").unwrap(),
+                    source: MaterialValue::Input(key("resistor", "current")),
+                    dims: A,
+                },
+            ],
+            unknowns(),
+            equations(),
+            vec![1.0, 1.0],
+            controls(),
+        )
+        .unwrap();
+
+        let state = vec![300.0];
+        let stale = vec![285.0];
+        let inputs = [4.0];
+        let dt_s = 0.05;
+        let case = Case {
+            state: &state,
+            stale: &stale,
+            dt_s,
+            inputs: &inputs,
+        };
+        check_component(&component, &case, cx).expect("closed ConstitutiveGraphComponent check_component");
+        check_port_tangent(&component, &case, 1e-5, 1e-9, cx)
+            .expect("closed ConstitutiveGraphComponent check_port_tangent");
+        let z_sol = component.solve_stage(&state, dt_s, &inputs, cx).unwrap();
+        check_stage_residual(&component, &case, &z_sol, 1e-5, 1e-9, cx)
+            .expect("closed ConstitutiveGraphComponent check_stage_residual");
+
+        // State codec round-trip.
+        let mut words = Vec::new();
+        assert!(component.encode_state(&state, &mut words));
+        assert_eq!(component.decode_state(&words), Some(state.clone()));
+
+        // Compose inside fs-system::System with full tangent + stage residual registration.
+        let mut builder = SystemBuilder::new();
+        let node = builder
+            .add_with_tangent_and_stage_residual("mat", component, state.clone())
+            .unwrap();
+        builder
+            .boundary(
+                builder.port(node, "temp_offset").unwrap(),
+                Box::new(|_, _, values| values[0] = 4.0),
+            )
+            .unwrap();
+        let mut system = builder.seal().unwrap();
+        system.step(dt_s, cx).unwrap();
+        let updated = system.state::<Vec<f64>>(node).unwrap();
+        assert!(
+            updated[0] > 304.0,
+            "expected Joule heating + 4K offset to raise temperature above 304 K, got {}",
+            updated[0]
+        );
+
+        // 3. Open-loop (0 unknowns) registered hyperelastic card component conforms on Component + PortTangent.
+        let fixed_h: BTreeMap<PortKey, f64> = (1..9)
+            .map(|i| (key("solid", &format!("H_{}{}", i / 3, i % 3)), 0.0))
+            .collect();
+        let open_loop = ConstitutiveGraphComponent::new(
+            hyperelastic_graph(3e5),
+            fixed_h,
+            vec![ConstitutiveInputPort {
+                id: StableId::new("h00").unwrap(),
+                target: key("solid", "H_00"),
+                dims: Dims::NONE,
+            }],
+            vec![ConstitutiveOutputPort {
+                id: StableId::new("p00").unwrap(),
+                source: MaterialValue::Output(key("solid", "P_00")),
+                dims: PA,
+            }],
+            vec![],
+            vec![],
+            vec![],
+            controls(),
+        )
+        .unwrap();
+        let empty: Vec<f64> = vec![];
+        let open_case = Case {
+            state: &empty,
+            stale: &empty,
+            dt_s: 0.01,
+            inputs: &[0.25],
+        };
+        check_component(&open_loop, &open_case, cx).expect("open-loop hyperelastic check_component");
+        check_port_tangent(&open_loop, &open_case, 1e-5, 1e-6, cx)
+            .expect("open-loop hyperelastic check_port_tangent");
+    });
+}

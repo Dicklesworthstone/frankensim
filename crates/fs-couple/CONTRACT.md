@@ -17,6 +17,25 @@
 
 ## New sections (newest first)
 
+### Constitutive-graph and sparse port-Hamiltonian Component adapters (`constitutive_graph`, `sparse_phs`)
+
+- `constitutive_graph::MaterialGraphResidual::jacobian_transpose_apply` computes exact
+  reverse-mode transposed residual Jacobian actions via `ConstitutiveGraph::adjoint`.
+- `constitutive_graph::ConstitutiveGraphComponent` adapts a `ConstitutiveGraph` and optional
+  closed algebraic feedback equations onto `Component` (`Class::Smooth`, typed `SignalIn` /
+  `SignalOut` ports with checked `fs_qty::Dims`, state codec and full parameter `identity_words`),
+  `PortTangent` (exact forward and reverse-mode Implicit Function Theorem via matrix-free FGMRES
+  on `linearize` and `adjoint`), and `StageResidual` (`unknowns`, `initial_guess`, `residual`,
+  `jvp_z`, exact reverse-mode `vjp_z`, and `accept`). Tested in `crates/fs-couple/tests/constitutive_graph.rs`.
+- `sparse_phs::SparsePortHamiltonianComponent` adapts `fs_phs::sparse::SparsePortHamiltonian`
+  onto `Component` (`Class::Smooth`, `EndOfStep::Midpoint`, `m` scalar power ports plus mandatory
+  `heat` outlet, state codec and CSR `identity_words`), `PortTangent` (matrix-free primal and
+  transposed sparse FGMRES solves for `M(dt)` and `M(dt)^T`), and `StageResidual` (exact
+  midpoint `residual`, `jvp_z`, `vjp_z`, and `accept`), with zero dense `n x n` allocation.
+  Tested in `crates/fs-couple/tests/sparse_phs.rs` against dense `fs_phs::step`, the full
+  conformance kit (`check_component`, `check_port_tangent`, `check_stage_residual`), and a
+  256-state sparse chain coupled to `HeatCapacity` inside `fs_system::System`.
+
 ### Moisture slab as a shared scalar-diffusion instance (`moisture::shared_diffusion`)
 
 `MoistureSlab::to_diffusion_operator`, `MoistureSlab::advance_shared_diffusion`,

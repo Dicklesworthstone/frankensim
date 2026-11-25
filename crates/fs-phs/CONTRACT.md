@@ -1,5 +1,19 @@
 # fs-phs — Contract
 
+## Sparse quadratic port-Hamiltonian blocks (`sparse::SparsePortHamiltonian`)
+
+`sparse::SparsePortHamiltonian` represents `dx/dt = (J - R) Q x + G u`, `y = G^T Q x`,
+`H(x) = 1/2 x^T Q x` using canonical `fs_sparse::Csr` operators `(J, R, Q, G)` and their
+precomputed exact transposes, never allocating a dense `n x n` matrix. Admission checks
+shape, finiteness, `O(nnz)` exact-transpose skew-symmetry of `J` and symmetry of `R`/`Q`,
+and positive semidefiniteness of `R`/`Q` via an `O(nnz)` Gershgorin fast-path with sparse
+multifrontal `fs_sparse::SymbolicLdlt` Sylvester-inertia fallback on `symmetrize(A) + 2 * PSD_TOL * scale * I`.
+Matrix-free helpers supply `hamiltonian`, cancellation-stable `delta_hamiltonian_polarized`,
+`dissipation_rate` (refusing negative rates beyond floating-point rounding), `midpoint_rhs`,
+`midpoint_residual`, and checkpointed `apply_midpoint_operator` / `apply_midpoint_operator_transpose`
+for `M(dt) = I - (dt/2)(J - R)Q` and its exact transpose `M(dt)^T`. Tested in
+`crates/fs-phs/tests/sparse.rs`.
+
 ## Squirrel-cage induction motor and generator
 
 `circuit::induction::InductionMotor` retains seven original states: two
