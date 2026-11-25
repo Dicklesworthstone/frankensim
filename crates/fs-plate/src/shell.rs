@@ -6,9 +6,14 @@
 //! solver are used. Legacy assembly entry points retain their lumped pencils.
 //! Moderate rotations, facet-local material axes; no plastic forming model.
 
+use crate::parallel::{
+    SHELL_TILE, assembly_workers, band_bounds, cached_host_pool, push_banded,
+};
 use crate::{PlateError, PlateSection, dkt_stiffness};
+use core::ops::ControlFlow;
+use fs_exec::{CancelGate, Cancelled, Cx, RunError, TileKernel, TilePlan};
 use fs_modal::{SliceOptions, SliceReport, slice_window};
-use fs_sparse::{Coo, Csr};
+use fs_sparse::{Coo, Csr, TripletBand, assemble_banded_tiles};
 
 /// Independent effective-sheet membrane and bending sections.
 pub mod section;
@@ -387,6 +392,24 @@ fn assemble_with_reference_inertia_and_body_acceleration<S: Section>(
     if let Some(response) = body_acceleration.as_deref_mut() {
         response.initialize(ndof);
     }
+    let workers = assembly_workers();
+    if workers > 1 && mesh.tris.len() > SHELL_TILE {
+        if let Some(result) = assemble_shell_tiled(
+            mesh,
+            sections,
+            uniform,
+            drilling_alpha,
+            inertia,
+            nodal_thickness,
+            reference_inertia,
+            &dof_map,
+            free,
+            body_acceleration.as_deref_mut(),
+            workers,
+        ) {
+            return result;
+        }
+    }
     let mut k = Coo::new(free,free);
     let mut mass = if inertia == CstDktMass::Lumped { vec![0.0;free] } else { Vec::new() };
     let mut consistent = Coo::new(free,free);
@@ -470,6 +493,311 @@ fn assemble_with_reference_inertia_and_body_acceleration<S: Section>(
         m.push(i,i,value);
     }
     Ok(ShellModel { k:k.assemble(),m:m.assemble(),dof_map,free })
+}
+
+struct ShellTileChunk {
+    first_error: Option<PlateError>,
+    k_bands: Vec<TripletBand>,
+    m_bands: Vec<TripletBand>,
+    lumped_deltas: Vec<(usize, f64)>,
+    body_accel_deltas: Vec<(usize, usize, f64)>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn assemble_shell_tiled<S: Section>(
+    mesh: &ShellMesh,
+    sections: &[S],
+    uniform: bool,
+    drilling_alpha: f64,
+    inertia: CstDktMass,
+    nodal_thickness: Option<&[f64]>,
+    reference_inertia: Option<ReferenceInertia<'_>>,
+    dof_map: &[Option<usize>],
+    free: usize,
+    mut body_acceleration: Option<&mut ShellBodyAcceleration>,
+    workers: usize,
+) -> Option<Result<ShellModel, PlateError>> {
+    let host = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let active_workers = workers.max(1).min(host);
+    let num_bands = active_workers.min(free).max(1);
+    let want_accel = body_acceleration.is_some();
+
+    struct ShellAssembleKernel<'a, S: Section> {
+        mesh: &'a ShellMesh,
+        sections: &'a [S],
+        uniform: bool,
+        drilling_alpha: f64,
+        inertia: CstDktMass,
+        nodal_thickness: Option<&'a [f64]>,
+        reference_inertia: Option<ReferenceInertia<'a>>,
+        dof_map: &'a [Option<usize>],
+        free: usize,
+        num_bands: usize,
+        want_accel: bool,
+    }
+
+    impl<S: Section> TileKernel for ShellAssembleKernel<'_, S> {
+        type Out = Vec<ShellTileChunk>;
+
+        fn tiles(&self) -> TilePlan {
+            let count = self.mesh.tris.len().div_ceil(SHELL_TILE);
+            TilePlan::new("fs-plate:cst-dkt-shell-assemble", count as u64)
+        }
+
+        fn run(&self, tile: u64, _cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+            let nt = self.mesh.tris.len();
+            let lo = (tile as usize).saturating_mul(SHELL_TILE).min(nt);
+            let hi = lo.saturating_add(SHELL_TILE).min(nt);
+            let len = hi - lo;
+            let nb = self.num_bands;
+            let free = self.free;
+            let k_init_cap = (len * 162).max(64);
+            let m_init_cap = if self.inertia == CstDktMass::Consistent {
+                (len * 162).max(64)
+            } else {
+                0
+            };
+
+            let mut chunk = ShellTileChunk {
+                first_error: None,
+                k_bands: (0..nb).map(|_| TripletBand::with_capacity(0)).collect(),
+                m_bands: if self.inertia == CstDktMass::Consistent {
+                    (0..nb).map(|_| TripletBand::with_capacity(0)).collect()
+                } else {
+                    Vec::new()
+                },
+                lumped_deltas: if self.inertia == CstDktMass::Lumped {
+                    Vec::with_capacity(len * 18)
+                } else {
+                    Vec::new()
+                },
+                body_accel_deltas: Vec::new(),
+            };
+
+            'facets: for e in lo..hi {
+                let tri = &self.mesh.tris[e];
+                let section = &self.sections[if self.uniform { 0 } else { e }];
+                let g = match self.mesh.facet(e) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        chunk.first_error = Some(err);
+                        break 'facets;
+                    }
+                };
+                let local = match local_stiffness_with_alpha(&g, section, e, self.drilling_alpha) {
+                    Ok(l) => l,
+                    Err(err) => {
+                        chunk.first_error = Some(err);
+                        break 'facets;
+                    }
+                };
+                let local_mass = if self.inertia == CstDktMass::Consistent {
+                    let res = match (self.nodal_thickness, self.reference_inertia) {
+                        (thickness, Some(field)) => field.consistent_mass_at(
+                            e,
+                            &g,
+                            section.plate(),
+                            thickness.map(|h| tri.map(|i| h[i])),
+                        ),
+                        (Some(h), None) => self::inertia::consistent_mass_with_thickness(
+                            &g,
+                            section.plate(),
+                            tri.map(|i| h[i]),
+                        ),
+                        (None, None) => self::inertia::consistent_mass(&g, section.plate()),
+                    };
+                    match res {
+                        Ok(me) => Some(me),
+                        Err(err) => {
+                            chunk.first_error = Some(err);
+                            break 'facets;
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                for i in 0..18 {
+                    let full_i = 6 * tri[i / 6] + i % 6;
+                    let ri = self.dof_map[full_i];
+                    if ri.is_none() && !self.want_accel {
+                        continue;
+                    }
+                    for j in 0..18 {
+                        let full_j = 6 * tri[j / 6] + j % 6;
+                        let cj = self.dof_map[full_j];
+                        if cj.is_none() && !self.want_accel {
+                            continue;
+                        }
+                        let bi = 6 * (i / 6) + 3 * ((i % 6) / 3);
+                        let bj = 6 * (j / 6) + 3 * ((j % 6) / 3);
+                        if let (Some(ri), Some(cj)) = (ri, cj) {
+                            let mut value = 0.0;
+                            for p in 0..3 {
+                                for q in 0..3 {
+                                    value += g.frame[p][i % 3]
+                                        * local[(bi + p) * 18 + bj + q]
+                                        * g.frame[q][j % 3];
+                                }
+                            }
+                            if !value.is_finite() {
+                                chunk.first_error = Some(PlateError::BadSection {
+                                    what: "shell stiffness overflow",
+                                });
+                                break 'facets;
+                            }
+                            push_banded(&mut chunk.k_bands, ri, cj, value, free, nb, k_init_cap);
+                        }
+                        if let Some(me) = &local_mass {
+                            if i <= j {
+                                let mut value = 0.0;
+                                for p in 0..3 {
+                                    for q in 0..3 {
+                                        value += g.frame[p][i % 3]
+                                            * me[(bi + p) * 18 + bj + q]
+                                            * g.frame[q][j % 3];
+                                    }
+                                }
+                                if !value.is_finite() {
+                                    chunk.first_error = Some(PlateError::BadSection {
+                                        what: "shell inertia rotation overflow",
+                                    });
+                                    break 'facets;
+                                }
+                                if value != 0.0 {
+                                    if let (Some(ri), Some(cj)) = (ri, cj) {
+                                        push_banded(
+                                            &mut chunk.m_bands,
+                                            ri,
+                                            cj,
+                                            value,
+                                            free,
+                                            nb,
+                                            m_init_cap,
+                                        );
+                                        if i != j {
+                                            push_banded(
+                                                &mut chunk.m_bands,
+                                                cj,
+                                                ri,
+                                                value,
+                                                free,
+                                                nb,
+                                                m_init_cap,
+                                            );
+                                        }
+                                    }
+                                    if self.want_accel {
+                                        chunk.body_accel_deltas.push((full_i, full_j, value));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.inertia == CstDktMass::Lumped {
+                    let section = section.plate();
+                    let m = section.density * section.thickness * g.area_m2 / 3.0;
+                    let jr = m * section.thickness * section.thickness / 12.0;
+                    for &node in tri {
+                        for c in 0..6 {
+                            if let Some(idx) = self.dof_map[6 * node + c] {
+                                chunk.lumped_deltas.push((idx, if c < 3 { m } else { jr }));
+                            }
+                            if c < 3 && self.want_accel {
+                                chunk.body_accel_deltas.push((6 * node + c, 6 * node + c, m));
+                            }
+                        }
+                    }
+                }
+            }
+
+            ControlFlow::Continue(vec![chunk])
+        }
+    }
+
+    let kernel = ShellAssembleKernel {
+        mesh,
+        sections,
+        uniform,
+        drilling_alpha,
+        inertia,
+        nodal_thickness,
+        reference_inertia,
+        dof_map,
+        free,
+        num_bands,
+        want_accel,
+    };
+    let pool = cached_host_pool(active_workers);
+    let gate = CancelGate::new();
+    let (result, _report) = pool.run_with_gate(&kernel, &gate);
+    let chunks = match result {
+        Ok(chunks) => chunks,
+        Err(RunError::WorkerSpawn { .. }) => return None,
+        Err(other) => panic!("unexpected TilePool refusal during fs-plate shell assembly: {other}"),
+    };
+
+    let mut mass = if inertia == CstDktMass::Lumped {
+        vec![0.0; free]
+    } else {
+        Vec::new()
+    };
+    for chunk in &chunks {
+        if let Some(err) = &chunk.first_error {
+            return Some(Err(err.clone()));
+        }
+        if let Some(response) = body_acceleration.as_deref_mut() {
+            for &(i, j, v) in &chunk.body_accel_deltas {
+                if let Err(err) = response.accumulate_symmetric(i, j, v) {
+                    return Some(Err(err));
+                }
+            }
+        }
+        for &(idx, v) in &chunk.lumped_deltas {
+            mass[idx] += v;
+        }
+    }
+
+    let bounds = band_bounds(free, num_bands);
+    let k_refs: Vec<&[TripletBand]> = chunks.iter().map(|c| c.k_bands.as_slice()).collect();
+    if inertia == CstDktMass::Consistent {
+        let m_refs: Vec<&[TripletBand]> = chunks.iter().map(|c| c.m_bands.as_slice()).collect();
+        let m = assemble_banded_tiles(free, free, &bounds, &m_refs);
+        if (0..free).any(|r| {
+            !m.get(r, r).is_finite()
+                || m.get(r, r) <= 0.0
+                || m.row(r).1.iter().any(|v| !v.is_finite())
+        }) {
+            return Some(Err(PlateError::BadSection {
+                what: "shell contains unrepresented or overflowing consistent inertia",
+            }));
+        }
+        let k = assemble_banded_tiles(free, free, &bounds, &k_refs);
+        return Some(Ok(ShellModel {
+            k,
+            m,
+            dof_map: dof_map.to_vec(),
+            free,
+        }));
+    }
+
+    let mut m_coo = Coo::new(free, free);
+    for (i, &value) in mass.iter().enumerate() {
+        if !value.is_finite() || value <= 0.0 {
+            return Some(Err(PlateError::BadSection {
+                what: "shell contains unrepresented mass or isolated free nodes",
+            }));
+        }
+        m_coo.push(i, i, value);
+    }
+    let k = assemble_banded_tiles(free, free, &bounds, &k_refs);
+    Some(Ok(ShellModel {
+        k,
+        m: m_coo.assemble(),
+        dof_map: dof_map.to_vec(),
+        free,
+    }))
 }
 fn local_stiffness_with_alpha<S: Section>(g:&FacetGeometry, s:&S, element:usize, drilling_alpha:f64) -> Result<[f64;324],PlateError> {
     let mut k=[0.0;324];

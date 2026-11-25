@@ -1614,6 +1614,25 @@ fn assemble_mitc3p_impl(
             what: "no free shell coordinates",
         });
     }
+    let workers = crate::parallel::assembly_workers();
+    if workers > 1 && mesh.tris.len() > crate::parallel::SHELL_TILE {
+        if let Some(result) = assemble_mitc_tiled(
+            mesh,
+            directors,
+            sections,
+            reference_inertia,
+            drilling_alpha,
+            mass,
+            frames.clone(),
+            dof_map.clone(),
+            full,
+            free,
+            &mut cancelled,
+            workers,
+        ) {
+            return result;
+        }
+    }
     let mut k = Coo::new(free, free);
     // The same admitted node/facet counts bound this subset of K as well.
     let mut fixed_stiffness = Coo::new(free, free);
@@ -1792,6 +1811,434 @@ fn assemble_mitc3p_impl(
         reference_inertia: reference_inertia.map(<[_]>::to_vec),
         body_acceleration,
     })
+}
+
+struct MitcDrillFacet {
+    tri: [usize; 3],
+    area_m2: f64,
+    frame: [[f64; 3]; 3],
+    gradient: [[f64; 2]; 3],
+    a66: f64,
+    node_drill_inertia: [f64; 3],
+}
+
+struct MitcTileChunk {
+    first_error: Option<PlateError>,
+    k_bands: Vec<fs_sparse::TripletBand>,
+    m_bands: Vec<fs_sparse::TripletBand>,
+    body_accel_deltas: Vec<(usize, usize, f64)>,
+    drill_facets: Vec<MitcDrillFacet>,
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn assemble_mitc_tiled(
+    mesh: &ShellMesh,
+    directors: &NodalDirectors,
+    sections: &[ShearShellSection],
+    reference_inertia: Option<&[[ShearShellInertia; 3]]>,
+    drilling_alpha: f64,
+    mass: ShellMass,
+    frames: Vec<[[f64; 3]; 3]>,
+    dof_map: Vec<Option<usize>>,
+    full: usize,
+    free: usize,
+    cancelled: &mut impl FnMut() -> bool,
+    workers: usize,
+) -> Option<Result<MitcShellModel, PlateError>> {
+    use crate::parallel::{SHELL_TILE, band_bounds, cached_host_pool, push_banded};
+    use core::ops::ControlFlow;
+    use fs_exec::{CancelGate, Cancelled, Cx, RunError, TileKernel, TilePlan};
+    use fs_sparse::{TripletBand, assemble_banded_tiles};
+
+    if cancelled() {
+        return Some(Err(PlateError::Cancelled));
+    }
+
+    let host = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let active_workers = workers.max(1).min(host);
+    let num_bands = active_workers.min(free).max(1);
+
+    struct MitcAssembleKernel<'a> {
+        mesh: &'a ShellMesh,
+        directors: &'a NodalDirectors,
+        sections: &'a [ShearShellSection],
+        reference_inertia: Option<&'a [[ShearShellInertia; 3]]>,
+        mass: ShellMass,
+        frames: &'a [[[f64; 3]; 3]],
+        dof_map: &'a [Option<usize>],
+        free: usize,
+        num_bands: usize,
+    }
+
+    impl TileKernel for MitcAssembleKernel<'_> {
+        type Out = Vec<MitcTileChunk>;
+
+        fn tiles(&self) -> TilePlan {
+            let count = self.mesh.tris.len().div_ceil(SHELL_TILE);
+            TilePlan::new("fs-plate:mitc-shell-assemble", count as u64)
+        }
+
+        fn run(&self, tile: u64, _cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+            let nt = self.mesh.tris.len();
+            let lo = (tile as usize).saturating_mul(SHELL_TILE).min(nt);
+            let hi = lo.saturating_add(SHELL_TILE).min(nt);
+            let len = hi - lo;
+            let nb = self.num_bands;
+            let free = self.free;
+            let init_cap = (len * 162).max(64);
+
+            let mut chunk = MitcTileChunk {
+                first_error: None,
+                k_bands: (0..nb).map(|_| TripletBand::with_capacity(0)).collect(),
+                m_bands: (0..nb).map(|_| TripletBand::with_capacity(0)).collect(),
+                body_accel_deltas: Vec::with_capacity(len * 72),
+                drill_facets: Vec::with_capacity(len),
+            };
+
+            'facets: for e in lo..hi {
+                let tri = &self.mesh.tris[e];
+                let g = match self.mesh.facet(e) {
+                    Ok(g) => g,
+                    Err(err) => {
+                        chunk.first_error = Some(err);
+                        break 'facets;
+                    }
+                };
+                let corners = self.reference_inertia.map(|field| &field[e]);
+                let mats = if let Some(corners) = corners {
+                    element::matrices_with_inertia(
+                        self.mesh,
+                        tri,
+                        &g,
+                        tri.map(|i| self.directors.vectors[i]),
+                        &self.sections[e],
+                        Some(corners),
+                        self.mass,
+                        &mut || false,
+                    )
+                } else {
+                    element::matrices(
+                        self.mesh,
+                        tri,
+                        &g,
+                        tri.map(|i| self.directors.vectors[i]),
+                        &self.sections[e],
+                        self.mass,
+                        &mut || false,
+                    )
+                };
+                let (ke, me) = match mats {
+                    Ok(m) => m,
+                    Err(err) => {
+                        chunk.first_error = Some(err);
+                        break 'facets;
+                    }
+                };
+                let facet_inertia = inertia::FacetInertia::new(&self.sections[e], corners);
+                for i in 0..18 {
+                    for j in i..18 {
+                        if (i % 6 < 3 || j % 6 < 3) && me[i][j] != 0.0 {
+                            if !me[i][j].is_finite() {
+                                chunk.first_error = Some(PlateError::BadSection {
+                                    what: "nonfinite shell body-acceleration mass entry",
+                                });
+                                break 'facets;
+                            }
+                            chunk.body_accel_deltas.push((
+                                6 * tri[i / 6] + i % 6,
+                                6 * tri[j / 6] + j % 6,
+                                me[i][j],
+                            ));
+                        }
+                    }
+                }
+                for i in 0..18 {
+                    let ni = tri[i / 6];
+                    let bi = i % 6;
+                    let Some(row) = self.dof_map[6 * ni + bi] else {
+                        continue;
+                    };
+                    for j in 0..18 {
+                        let nj = tri[j / 6];
+                        let bj = j % 6;
+                        let Some(col) = self.dof_map[6 * nj + bj] else {
+                            continue;
+                        };
+                        let mut kv = 0.0;
+                        let mut mv = 0.0;
+                        for p in 0..3 {
+                            for q in 0..3 {
+                                let li = 6 * (i / 6) + 3 * (bi / 3) + p;
+                                let lj = 6 * (j / 6) + 3 * (bj / 3) + q;
+                                let rotation =
+                                    self.frames[ni][bi % 3][p] * self.frames[nj][bj % 3][q];
+                                kv += rotation * ke[li][lj];
+                                mv += rotation * me[li][lj];
+                            }
+                        }
+                        if !kv.is_finite() || !mv.is_finite() {
+                            chunk.first_error = Some(PlateError::BadSection {
+                                what: "nonfinite MITC assembly entry",
+                            });
+                            break 'facets;
+                        }
+                        if kv != 0.0 {
+                            push_banded(&mut chunk.k_bands, row, col, kv, free, nb, init_cap);
+                        }
+                        if mv != 0.0 {
+                            push_banded(&mut chunk.m_bands, row, col, mv, free, nb, init_cap);
+                        }
+                    }
+                }
+                let node_drill_inertia = if self.mass == ShellMass::Consistent {
+                    [
+                        facet_inertia.at_node(0, g.area_m2)[2],
+                        facet_inertia.at_node(1, g.area_m2)[2],
+                        facet_inertia.at_node(2, g.area_m2)[2],
+                    ]
+                } else {
+                    [0.0; 3]
+                };
+                chunk.drill_facets.push(MitcDrillFacet {
+                    tri: *tri,
+                    area_m2: g.area_m2,
+                    frame: g.frame,
+                    gradient: g.gradient,
+                    a66: self.sections[e].matrices().0[8],
+                    node_drill_inertia,
+                });
+            }
+
+            ControlFlow::Continue(vec![chunk])
+        }
+    }
+
+    let kernel = MitcAssembleKernel {
+        mesh,
+        directors,
+        sections,
+        reference_inertia,
+        mass,
+        frames: &frames,
+        dof_map: &dof_map,
+        free,
+        num_bands,
+    };
+    let pool = cached_host_pool(active_workers);
+    let gate = CancelGate::new();
+    let (result, _report) = pool.run_with_gate(&kernel, &gate);
+    let chunks = match result {
+        Ok(chunks) => chunks,
+        Err(RunError::WorkerSpawn { .. }) => return None,
+        Err(other) => panic!("unexpected TilePool refusal during MITC shell assembly: {other}"),
+    };
+    if cancelled() {
+        return Some(Err(PlateError::Cancelled));
+    }
+
+    let mut body_acceleration = ShellBodyAcceleration::empty();
+    body_acceleration.initialize(full);
+    let mut drill = vec![BTreeMap::<usize, f64>::new(); mesh.nodes.len()];
+    let mut node_area = vec![0.0; mesh.nodes.len()];
+    let mut drill_scale = vec![0.0; mesh.nodes.len()];
+    let mut drill_inertia = if mass == ShellMass::Consistent {
+        vec![0.0; mesh.nodes.len()]
+    } else {
+        Vec::new()
+    };
+
+    for chunk in &chunks {
+        if let Some(err) = &chunk.first_error {
+            return Some(Err(err.clone()));
+        }
+        for &(i, j, v) in &chunk.body_accel_deltas {
+            if let Err(err) = body_acceleration.accumulate_symmetric(i, j, v) {
+                return Some(Err(err));
+            }
+        }
+        for f in &chunk.drill_facets {
+            let weight = f.area_m2 / 3.0;
+            for (corner, &node) in f.tri.iter().enumerate() {
+                node_area[node] += weight;
+                drill_scale[node] += weight * f.a66;
+                if mass == ShellMass::Consistent {
+                    drill_inertia[node] += f.node_drill_inertia[corner];
+                }
+                for c in 0..3 {
+                    *drill[node].entry(6 * node + 3 + c).or_default() += weight * f.frame[2][c];
+                }
+                for (a, &source) in f.tri.iter().enumerate() {
+                    for c in 0..3 {
+                        let spin = 0.5
+                            * (f.gradient[a][0] * f.frame[1][c]
+                                - f.gradient[a][1] * f.frame[0][c]);
+                        *drill[node].entry(6 * source + c).or_default() -= weight * spin;
+                    }
+                }
+            }
+        }
+    }
+
+    struct MitcDrillChunk {
+        first_error: Option<PlateError>,
+        k_bands: Vec<TripletBand>,
+        m_bands: Vec<TripletBand>,
+        fixed_bands: Vec<TripletBand>,
+    }
+
+    struct MitcDrillKernel<'a> {
+        drill: &'a [BTreeMap<usize, f64>],
+        node_area: &'a [f64],
+        drill_scale: &'a [f64],
+        drill_inertia: &'a [f64],
+        frames: &'a [[[f64; 3]; 3]],
+        directors: &'a [[f64; 3]],
+        dof_map: &'a [Option<usize>],
+        drilling_alpha: f64,
+        mass: ShellMass,
+        free: usize,
+        num_bands: usize,
+    }
+
+    impl TileKernel for MitcDrillKernel<'_> {
+        type Out = Vec<MitcDrillChunk>;
+
+        fn tiles(&self) -> TilePlan {
+            let count = self.drill.len().div_ceil(SHELL_TILE);
+            TilePlan::new("fs-plate:mitc-shell-drill", count as u64)
+        }
+
+        fn run(&self, tile: u64, _cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+            let nn = self.drill.len();
+            let lo = (tile as usize).saturating_mul(SHELL_TILE).min(nn);
+            let hi = lo.saturating_add(SHELL_TILE).min(nn);
+            let len = hi - lo;
+            let nb = self.num_bands;
+            let free = self.free;
+            let init_cap = (len * 180).max(64);
+            let mut chunk = MitcDrillChunk {
+                first_error: None,
+                k_bands: (0..nb).map(|_| TripletBand::with_capacity(0)).collect(),
+                m_bands: if self.mass == ShellMass::Consistent {
+                    (0..nb).map(|_| TripletBand::with_capacity(0)).collect()
+                } else {
+                    Vec::new()
+                },
+                fixed_bands: (0..nb).map(|_| TripletBand::with_capacity(0)).collect(),
+            };
+
+            'nodes: for node in lo..hi {
+                let free_drill_sq: f64 = (0..3)
+                    .filter(|&a| self.dof_map[6 * node + 3 + a].is_some())
+                    .map(|a| {
+                        let d_proj = dot(self.frames[node][a], self.directors[node]);
+                        d_proj * d_proj
+                    })
+                    .sum();
+                if free_drill_sq <= 0.25 {
+                    continue;
+                }
+                let mut row = BTreeMap::<usize, f64>::new();
+                for (&full_dof, &value) in &self.drill[node] {
+                    let n = full_dof / 6;
+                    let block = 3 * ((full_dof % 6) / 3);
+                    let global = full_dof % 3;
+                    for a in 0..3 {
+                        if let Some(i) = self.dof_map[6 * n + block + a] {
+                            *row.entry(i).or_default() +=
+                                self.frames[n][a][global] * value / self.node_area[node];
+                        }
+                    }
+                }
+                let scale = self.drilling_alpha * self.drill_scale[node];
+                for (&i, &a) in &row {
+                    for (&j, &b) in &row {
+                        let stiffness = scale * a * b;
+                        push_banded(&mut chunk.k_bands, i, j, stiffness, free, nb, init_cap);
+                        push_banded(&mut chunk.fixed_bands, i, j, stiffness, free, nb, init_cap);
+                        if self.mass == ShellMass::Consistent {
+                            let value = self.drill_inertia[node] * a * b;
+                            if !value.is_finite() {
+                                chunk.first_error = Some(PlateError::BadSection {
+                                    what: "nonfinite MITC drilling inertia",
+                                });
+                                break 'nodes;
+                            }
+                            if value != 0.0 {
+                                push_banded(&mut chunk.m_bands, i, j, value, free, nb, init_cap);
+                            }
+                        }
+                    }
+                }
+            }
+            ControlFlow::Continue(vec![chunk])
+        }
+    }
+
+    let drill_kernel = MitcDrillKernel {
+        drill: &drill,
+        node_area: &node_area,
+        drill_scale: &drill_scale,
+        drill_inertia: &drill_inertia,
+        frames: &frames,
+        directors: &directors.vectors,
+        dof_map: &dof_map,
+        drilling_alpha,
+        mass,
+        free,
+        num_bands,
+    };
+    let (drill_result, _drill_report) = pool.run_with_gate(&drill_kernel, &gate);
+    let drill_chunks = match drill_result {
+        Ok(c) => c,
+        Err(RunError::WorkerSpawn { .. }) => return None,
+        Err(other) => panic!("unexpected TilePool refusal during MITC drilling assembly: {other}"),
+    };
+    if cancelled() {
+        return Some(Err(PlateError::Cancelled));
+    }
+    for dc in &drill_chunks {
+        if let Some(err) = &dc.first_error {
+            return Some(Err(err.clone()));
+        }
+    }
+
+    let bounds = band_bounds(free, num_bands);
+    let mut k_refs: Vec<&[TripletBand]> = Vec::with_capacity(chunks.len() + drill_chunks.len());
+    let mut m_refs: Vec<&[TripletBand]> = Vec::with_capacity(chunks.len() + drill_chunks.len());
+    let mut fixed_refs: Vec<&[TripletBand]> = Vec::with_capacity(drill_chunks.len());
+    for chunk in &chunks {
+        k_refs.push(chunk.k_bands.as_slice());
+        m_refs.push(chunk.m_bands.as_slice());
+    }
+    for dc in &drill_chunks {
+        k_refs.push(dc.k_bands.as_slice());
+        if mass == ShellMass::Consistent {
+            m_refs.push(dc.m_bands.as_slice());
+        }
+        fixed_refs.push(dc.fixed_bands.as_slice());
+    }
+    let pencil = ShellModel {
+        k: assemble_banded_tiles(free, free, &bounds, &k_refs),
+        m: assemble_banded_tiles(free, free, &bounds, &m_refs),
+        dof_map,
+        free,
+    };
+    if cancelled() {
+        return Some(Err(PlateError::Cancelled));
+    }
+    let fixed_stiffness = assemble_banded_tiles(free, free, &bounds, &fixed_refs);
+    Some(Ok(MitcShellModel {
+        pencil,
+        fixed_stiffness,
+        frames,
+        mass_model: mass,
+        mesh: mesh.clone(),
+        directors: directors.clone(),
+        sections: sections.to_vec(),
+        reference_inertia: reference_inertia.map(<[_]>::to_vec),
+        body_acceleration,
+    }))
 }
 
 /// Positive-definite static solve with physical world loads and output. A
