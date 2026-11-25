@@ -102,7 +102,7 @@ impl MoistureRadial {
             [reference, upper],
         )?;
         let (operator, _, coupling) = self.system(
-            (1.0 - GAMMA) * dt_s,
+            fs_time::SDIRK2_A21 * dt_s,
             boundaries,
             &profile,
             &first.moisture,

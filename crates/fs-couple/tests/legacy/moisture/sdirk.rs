@@ -65,7 +65,7 @@ fn g1_sdirk2_nonlinear_stages_use_original_rates_and_weighted_surface_water() {
     with_cx(|cx| {
         let initial = slab(card([0.01, 0.04], 0.3), 1.0, vec![0.1], cx);
         let dt = 2.0;
-        let gamma = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+        let gamma = fs_time::SDIRK2_GAMMA;
         // Independent positive root of x-base=h*4*(.01+.1*x)*(.2-x).
         let root = |base: f64, h: f64| {
             let a = 0.4 * h;
@@ -154,7 +154,7 @@ fn g4_sdirk2_refuses_nonphysical_stiff_drying_without_clipping_or_mutation() {
             .advance_sdirk2(10.0, &faces(0.0), config(), nonlinear(), cx)
             .unwrap();
         assert!(next.moisture()[0] > 0.0 && next.moisture()[0] < 0.2);
-        let gamma = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+        let gamma = fs_time::SDIRK2_GAMMA;
         let z = 0.4; // dt*4D/L² for two equal prescribed faces.
         let decay = (1.0 - (1.0 - 2.0 * gamma) * z) / (1.0 + gamma * z).powi(2);
         near(next.moisture()[0], 0.2 * decay, 2e-13);
@@ -231,5 +231,87 @@ fn g4_sdirk2_cancelled_or_invalid_controls_publish_no_state() {
         });
         assert_eq!(initial.moisture(), &[0.1; 8]);
         assert_eq!(initial.time_s(), 0.0);
+    });
+}
+
+#[test]
+fn g1_sdirk2_neumann_mode_matches_fs_time_stage_contract() {
+    struct ScalarDecayBlock {
+        lambda: f64,
+    }
+    impl fs_time::StageBlock for ScalarDecayBlock {
+        fn dimension(&self) -> usize {
+            1
+        }
+        fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+            out[0] = v[0];
+        }
+        fn rhs(
+            &self,
+            _t: f64,
+            y: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.lambda * y[0];
+            Ok(())
+        }
+        fn rhs_jvp(
+            &self,
+            _t: f64,
+            _y: &[f64],
+            v: &[f64],
+            out: &mut [f64],
+        ) -> Result<(), fs_time::TimeSolveError> {
+            out[0] = -self.lambda * v[0];
+            Ok(())
+        }
+    }
+
+    with_cx(|cx| {
+        let n = 16;
+        let diffusivity = 0.02;
+        let total = 8.0;
+        let steps = 8usize;
+        let dt = total / steps as f64;
+        let wave = |i: usize| (core::f64::consts::PI * (i as f64 + 0.5) / n as f64).cos();
+        let mut state = slab(
+            card([diffusivity; 2], 0.3),
+            1.0,
+            (0..n).map(|i| 0.15 + 0.05 * wave(i)).collect(),
+            cx,
+        );
+        let lambda = 4.0
+            * diffusivity
+            * (n * n) as f64
+            * (core::f64::consts::PI / (2.0 * n as f64)).sin().powi(2);
+        let mut y = [0.05_f64];
+        let block = ScalarDecayBlock { lambda };
+        let solve = fs_time::ImplicitSolveConfig::default();
+        for s in 0..steps {
+            let (next, _) = state
+                .advance_sdirk2(
+                    dt,
+                    &[MoistureFace::Sealed, MoistureFace::Sealed],
+                    config(),
+                    nonlinear(),
+                    cx,
+                )
+                .unwrap();
+            state = next;
+            fs_time::sdirk2_step_controlled(&block, dt * s as f64, &mut y, dt, solve, &mut || {
+                false
+            })
+            .unwrap();
+        }
+        let max_err = state
+            .moisture()
+            .iter()
+            .enumerate()
+            .map(|(i, &m)| (m - (0.15 + y[0] * wave(i))).abs())
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_err < 1e-11,
+            "legacy moisture SDIRK2 diverged from fs-time stage contract: max_err={max_err:e}"
+        );
     });
 }
