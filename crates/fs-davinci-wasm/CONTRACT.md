@@ -62,3 +62,6 @@ composition.
 The connected exhibit geometry and host-side cup contact are pedagogical
 models. This browser seam is not a calibrated commercial manipulator, safety
 controller, or clinical device model.
+
+Classification: **kinematic illustration** — prescribed joint-coordinate
+admission and interface predicate with zero time-integrated dynamics.

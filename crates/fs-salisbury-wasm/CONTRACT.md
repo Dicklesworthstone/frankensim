@@ -44,3 +44,6 @@ radius ratios are explicitly illustrative visitor-study inputs.
 Unit tests cover successful topology/torque serialization, the Claim 2 boolean
 probe, and typed refusal for invalid physical inputs. `fs-mbd` owns the G0
 equation and joint-topology tests.
+
+Classification: **closed-form illustration** — static tendon torque relation
+and joint topology with zero time-integrated dynamics.

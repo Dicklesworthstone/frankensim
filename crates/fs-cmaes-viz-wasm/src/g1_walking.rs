@@ -547,6 +547,84 @@ impl Default for G1WalkingConfig {
     }
 }
 
+/// How configured obstacles interact with the G1 body colliders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum G1ObstacleResponse {
+    /// Terminate the rollout on first body-sphere penetration past the
+    /// declared skin depth (preserves legacy adversarial guard receipts).
+    #[default]
+    TerminateOnBreach,
+    /// Exert unilateral viscoelastic normal repulsion and regularized
+    /// Coulomb friction wrenches on colliding links through articulated
+    /// `free_floating_forward_dynamics` without terminating on contact.
+    ContactForces,
+}
+
+const OBSTACLE_CONTACT_STIFFNESS_N_PER_M: f64 = 14_000.0;
+const OBSTACLE_CONTACT_DAMPING_N_S_PER_M: f64 = 320.0;
+const OBSTACLE_CONTACT_MU: f64 = 0.45;
+const OBSTACLE_CONTACT_V_REG_MPS: f64 = 0.02;
+const OBSTACLE_CONTACT_MAX_FORCE_N: f64 = 2_500.0;
+
+/// Exact sphere-vs-yawed-box contact query returning `(penetration_m, outward_normal_world, contact_point_world)`.
+fn sphere_box_contact(
+    p: &[f64; 3],
+    r: f64,
+    center_m: &[f64; 3],
+    half: &[f64; 3],
+    yaw_rad: f64,
+) -> Option<(f64, Vec3, Vec3)> {
+    let dx = p[0] - center_m[0];
+    let dy = p[1] - center_m[1];
+    let dz = p[2] - center_m[2];
+    let (s, c) = det::sin_cos(yaw_rad);
+    // world -> box frame: rotate by -yaw about Z
+    let lx = c * dx + s * dy;
+    let ly = -s * dx + c * dy;
+    let lz = dz;
+    let qx = lx.clamp(-half[0], half[0]);
+    let qy = ly.clamp(-half[1], half[1]);
+    let qz = lz.clamp(-half[2], half[2]);
+    let ddx = lx - qx;
+    let ddy = ly - qy;
+    let ddz = lz - qz;
+    let outside_sq = ddx * ddx + ddy * ddy + ddz * ddz;
+    let (depth, n_local, q_local) = if outside_sq > 1.0e-24 {
+        let d = outside_sq.sqrt();
+        let depth = r - d;
+        if depth <= 0.0 {
+            return None;
+        }
+        (depth, [ddx / d, ddy / d, ddz / d], [qx, qy, qz])
+    } else {
+        let mx = half[0] - lx.abs();
+        let my = half[1] - ly.abs();
+        let mz = half[2] - lz.abs();
+        if mx <= my && mx <= mz {
+            let sign = if lx >= 0.0 { 1.0 } else { -1.0 };
+            (r + mx, [sign, 0.0, 0.0], [sign * half[0], ly, lz])
+        } else if my <= mz {
+            let sign = if ly >= 0.0 { 1.0 } else { -1.0 };
+            (r + my, [0.0, sign, 0.0], [lx, sign * half[1], lz])
+        } else {
+            let sign = if lz >= 0.0 { 1.0 } else { -1.0 };
+            (r + mz, [0.0, 0.0, sign], [lx, ly, sign * half[2]])
+        }
+    };
+    // box -> world frame: rotate by +yaw about Z
+    let normal_world = Vec3::new(
+        c * n_local[0] - s * n_local[1],
+        s * n_local[0] + c * n_local[1],
+        n_local[2],
+    );
+    let contact_world = Vec3::new(
+        center_m[0] + c * q_local[0] - s * q_local[1],
+        center_m[1] + s * q_local[0] + c * q_local[1],
+        center_m[2] + q_local[2],
+    );
+    Some((depth, normal_world, contact_world))
+}
+
 /// World-oriented box obstacle for body-collision guarding. Walls,
 /// furniture, and other solid geometry the robot must never pass through.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -844,6 +922,7 @@ impl From<fs_ga::GaError> for G1WalkingError {
 #[derive(Debug, Clone)]
 pub struct G1WalkingEvaluator {
     config: G1WalkingConfig,
+    obstacle_response: G1ObstacleResponse,
     catalog: CatalogRobotModel,
     interface: InterfaceSystemRef,
     friction: FrictionLaw,
@@ -905,6 +984,7 @@ impl G1WalkingEvaluator {
         let step_count = rounded_step_count(&config)?;
         Ok(Self {
             config,
+            obstacle_response: G1ObstacleResponse::TerminateOnBreach,
             catalog,
             interface,
             friction,
@@ -913,6 +993,17 @@ impl G1WalkingEvaluator {
             total_mass_kg,
             step_count,
         })
+    }
+
+    /// Select how configured obstacles interact with body colliders.
+    ///
+    /// [`G1ObstacleResponse::ContactForces`] exerts real unilateral normal
+    /// repulsion and Coulomb friction wrenches on colliding links through
+    /// articulated forward dynamics without terminating on contact.
+    #[must_use]
+    pub const fn with_obstacle_response(mut self, response: G1ObstacleResponse) -> Self {
+        self.obstacle_response = response;
+        self
     }
 
     /// Fixed controls admitted by this evaluator.
@@ -1163,6 +1254,62 @@ impl G1WalkingEvaluator {
                 );
                 push_impulse_n_s += push_force_n * self.config.step_s;
             }
+            if self.obstacle_response == G1ObstacleResponse::ContactForces
+                && !self.config.obstacles.is_empty()
+            {
+                for obs in &self.config.obstacles {
+                    let contact_exempt = obs.role == BodyRole::Support;
+                    for &(link, radius) in &BODY_COLLIDER_SPHERES {
+                        if contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
+                            continue;
+                        }
+                        let pose = kinematics.world_from_link[link];
+                        let p = pose.translation();
+                        let Some((depth, normal_world, contact_world)) = sphere_box_contact(
+                            &[p.x, p.y, p.z],
+                            radius,
+                            &obs.center_m,
+                            &obs.half_extents_m,
+                            obs.yaw_rad,
+                        ) else {
+                            continue;
+                        };
+                        if depth > maximum_body_penetration_m {
+                            maximum_body_penetration_m = depth;
+                        }
+                        let r_world = contact_world - p;
+                        let rot = pose.rotation();
+                        let twist = kinematics.body_twist[link];
+                        let v_world = rot.rotate(twist.linear)?
+                            + rot.rotate(twist.angular)?.cross(r_world);
+                        let v_n = v_world.dot(normal_world);
+                        let f_n = (OBSTACLE_CONTACT_STIFFNESS_N_PER_M * depth
+                            - OBSTACLE_CONTACT_DAMPING_N_S_PER_M * v_n)
+                            .clamp(0.0, OBSTACLE_CONTACT_MAX_FORCE_N);
+                        if f_n <= 0.0 {
+                            continue;
+                        }
+                        let v_t = v_world - normal_world.scale(v_n);
+                        let vt_norm = vec_norm(v_t);
+                        let f_t = if vt_norm > 1.0e-12 {
+                            let f_t_mag = OBSTACLE_CONTACT_MU
+                                * f_n
+                                * (vt_norm / (vt_norm + OBSTACLE_CONTACT_V_REG_MPS));
+                            v_t.scale(-f_t_mag / vt_norm)
+                        } else {
+                            Vec3::new(0.0, 0.0, 0.0)
+                        };
+                        let f_world = normal_world.scale(f_n) + f_t;
+                        let f_body = rot.inverse().rotate(f_world)?;
+                        let r_body = rot.inverse().rotate(r_world)?;
+                        let previous = external[link];
+                        external[link] = Wrench::new(
+                            previous.torque + r_body.cross(f_body),
+                            previous.force + f_body,
+                        );
+                    }
+                }
+            }
             let phase_signal = g1_policy_phase_basis(observation.phase_rad)?[1];
             let (desired_contact, target_clearance_m) =
                 gait_targets(self.config.task, phase_signal);
@@ -1313,7 +1460,9 @@ impl G1WalkingEvaluator {
             // configured obstacle. First penetration beyond the skin depth
             // terminates the rollout — the body physically cannot pass
             // through solid geometry.
-            if !prepared_bodies.is_empty() {
+            if self.obstacle_response == G1ObstacleResponse::TerminateOnBreach
+                && !prepared_bodies.is_empty()
+            {
                 // Collider centres are read once per step. The geometry itself
                 // is fs-scene's: this experiment owns no collision mathematics.
                 let mut colliders = [([0.0_f64; 3], 0.0_f64); BODY_COLLIDER_SPHERES.len()];
@@ -2627,4 +2776,44 @@ fn debug_curriculum_authority_sweep() {
             challenge_receipt.completed_steps,
         );
     }
+}
+
+#[test]
+fn walking_into_wall_with_contact_forces_blocks_without_body_obstacle_termination()
+-> Result<(), G1WalkingError> {
+    let wall = ObstacleBox {
+        center_m: [0.30, 0.0, 0.60],
+        half_extents_m: [0.05, 2.0, 1.20],
+        yaw_rad: 0.0,
+        role: BodyRole::KeepOut,
+    };
+    let curriculum = g1_walking_curriculum_mean();
+    let clear_eval = G1WalkingEvaluator::new(G1WalkingConfig::default())?;
+    let clear = clear_eval.evaluate(&curriculum)?;
+
+    let contact_eval = G1WalkingEvaluator::new(G1WalkingConfig {
+        obstacles: vec![wall],
+        ..G1WalkingConfig::default()
+    })?
+    .with_obstacle_response(G1ObstacleResponse::ContactForces);
+    let first = contact_eval.evaluate(&curriculum)?;
+    let second = contact_eval.evaluate(&curriculum)?;
+    assert_eq!(first, second);
+    assert_ne!(
+        first.termination_reason,
+        G1TerminationReason::BodyObstacle,
+        "contact-force obstacle mode must never terminate with BodyObstacle"
+    );
+    assert!(
+        first.maximum_body_penetration_m > 0.0 && first.maximum_body_penetration_m < 0.08,
+        "wall must physically contact and resist body without tunneling: max_pen={:.4} m",
+        first.maximum_body_penetration_m
+    );
+    assert!(
+        first.distance_m < clear.distance_m - 0.05,
+        "wall contact forces must arrest forward walk: blocked={:.3} m vs clear={:.3} m",
+        first.distance_m,
+        clear.distance_m
+    );
+    Ok(())
 }

@@ -89,7 +89,8 @@ fn from_vec3(v: Vec3) -> [f64; 3] {
 #[inline]
 fn exp_midpoint_rot_scale(theta: f64) -> f64 {
     if theta > 1.0e-6 {
-        2.0 * (0.5 * theta).tan() / theta
+        let half = 0.5 * theta;
+        2.0 * (det::sin(half) / det::cos(half)) / theta
     } else {
         let t2 = theta * theta;
         1.0 + t2 / 12.0 + t2 * t2 / 120.0
@@ -377,15 +378,16 @@ impl TableContactState {
                 u += 0.5 * k * pen_table * pen_table;
             }
         }
-        // Keep-out obstacle 3-D AABB contact (bounding sphere of object against obstacle box)
+        // Keep-out obstacle 3-D AABB contact (horizontal radius r_obj, vertical clearance 0.5*dim[2])
         let r_obj = 0.5 * card.dimensions_m[0].max(card.dimensions_m[1]);
+        let extra_z = (0.5 * card.dimensions_m[2] - r_obj).max(0.0);
         for obs in &card.obstacles {
             let min_x = obs.center_m[0] - obs.half_extents_m[0];
             let max_x = obs.center_m[0] + obs.half_extents_m[0];
             let min_y = obs.center_m[1] - obs.half_extents_m[1];
             let max_y = obs.center_m[1] + obs.half_extents_m[1];
-            let min_z = obs.center_m[2] - obs.half_extents_m[2];
-            let max_z = obs.center_m[2] + obs.half_extents_m[2];
+            let min_z = obs.center_m[2] - obs.half_extents_m[2] - extra_z;
+            let max_z = obs.center_m[2] + obs.half_extents_m[2] + extra_z;
             let sx = self.pos_world_m[0] - self.pos_world_m[0].clamp(min_x, max_x);
             let sy = self.pos_world_m[1] - self.pos_world_m[1].clamp(min_y, max_y);
             let sz = self.pos_world_m[2] - self.pos_world_m[2].clamp(min_z, max_z);
@@ -549,13 +551,14 @@ impl Component for TableObstacleContactComponent {
 
         // 2. Keep-out obstacle boxes (exact 3-D cancellation-free chain-rule discrete gradient)
         let r_obj = 0.5 * self.card.dimensions_m[0].max(self.card.dimensions_m[1]);
+        let extra_z = (0.5 * self.card.dimensions_m[2] - r_obj).max(0.0);
         for obs in &self.card.obstacles {
             let min_x = obs.center_m[0] - obs.half_extents_m[0];
             let max_x = obs.center_m[0] + obs.half_extents_m[0];
             let min_y = obs.center_m[1] - obs.half_extents_m[1];
             let max_y = obs.center_m[1] + obs.half_extents_m[1];
-            let min_z = obs.center_m[2] - obs.half_extents_m[2];
-            let max_z = obs.center_m[2] + obs.half_extents_m[2];
+            let min_z = obs.center_m[2] - obs.half_extents_m[2] - extra_z;
+            let max_z = obs.center_m[2] + obs.half_extents_m[2] + extra_z;
             let sx0 = x0[0] - x0[0].clamp(min_x, max_x);
             let sy0 = x0[1] - x0[1].clamp(min_y, max_y);
             let sz0 = x0[2] - x0[2].clamp(min_z, max_z);
@@ -576,26 +579,25 @@ impl Component for TableObstacleContactComponent {
                 continue;
             }
             obs_contact = true;
+            if !(d0 > 1.0e-12 && d1 > 1.0e-12) {
+                return Err(TableContactError::RigidBody(
+                    "object center penetrated inside keep-out obstacle interior".to_string(),
+                ));
+            }
             let f_el_1d = unilateral_quadratic_secant(k, p0, p1);
-            let (fx_o, fy_o, fz_o) = if d0 > 1.0e-12 && d1 > 1.0e-12 {
-                let sec_r = unilateral_quadratic_secant(1.0, x0[0] - max_x, x1[0] - max_x);
-                let sec_l = unilateral_quadratic_secant(1.0, min_x - x0[0], min_x - x1[0]);
-                let g_x = 2.0 * (sec_r - sec_l);
-                let sec_t = unilateral_quadratic_secant(1.0, x0[1] - max_y, x1[1] - max_y);
-                let sec_b = unilateral_quadratic_secant(1.0, min_y - x0[1], min_y - x1[1]);
-                let g_y = 2.0 * (sec_t - sec_b);
-                let sec_hi = unilateral_quadratic_secant(1.0, x0[2] - max_z, x1[2] - max_z);
-                let sec_lo = unilateral_quadratic_secant(1.0, min_z - x0[2], min_z - x1[2]);
-                let g_z = 2.0 * (sec_hi - sec_lo);
-                let inv_d = 1.0 / (d0 + d1);
-                (
-                    f_el_1d * g_x * inv_d,
-                    f_el_1d * g_y * inv_d,
-                    f_el_1d * g_z * inv_d,
-                )
-            } else {
-                (0.0, 0.0, 0.0)
-            };
+            let sec_r = unilateral_quadratic_secant(1.0, x0[0] - max_x, x1[0] - max_x);
+            let sec_l = unilateral_quadratic_secant(1.0, min_x - x0[0], min_x - x1[0]);
+            let g_x = 2.0 * (sec_r - sec_l);
+            let sec_t = unilateral_quadratic_secant(1.0, x0[1] - max_y, x1[1] - max_y);
+            let sec_b = unilateral_quadratic_secant(1.0, min_y - x0[1], min_y - x1[1]);
+            let g_y = 2.0 * (sec_t - sec_b);
+            let sec_hi = unilateral_quadratic_secant(1.0, x0[2] - max_z, x1[2] - max_z);
+            let sec_lo = unilateral_quadratic_secant(1.0, min_z - x0[2], min_z - x1[2]);
+            let g_z = 2.0 * (sec_hi - sec_lo);
+            let inv_d = 1.0 / (d0 + d1);
+            let fx_o = f_el_1d * g_x * inv_d;
+            let fy_o = f_el_1d * g_y * inv_d;
+            let fz_o = f_el_1d * g_z * inv_d;
             f_el[0] += fx_o;
             f_el[1] += fy_o;
             f_el[2] += fz_o;
@@ -615,10 +617,21 @@ impl Component for TableObstacleContactComponent {
                 let s_ramp = pen_pos / (pen_pos + DAMP_SMOOTH_M);
                 let vn = v_mid[0] * nx + v_mid[1] * ny + v_mid[2] * nz_c;
                 let f_el_n = fx_o * nx + fy_o * ny + fz_o * nz_c;
-                let f_dn = (-c * s_ramp * vn).max(-f_el_n);
-                let fdx = f_dn * nx;
-                let fdy = f_dn * ny;
-                let fdz = f_dn * nz_c;
+                let f_dn = if vn < 0.0 {
+                    -c * s_ramp * vn
+                } else {
+                    (-c * s_ramp * vn).max(-f_el_n.max(0.0))
+                };
+                let n_comp_o = (f_el_n + f_dn).max(0.0);
+                // Strictly passive regularized tangential Coulomb friction along obstacle wall
+                let vt_x = v_mid[0] - vn * nx;
+                let vt_y = v_mid[1] - vn * ny;
+                let vt_z = v_mid[2] - vn * nz_c;
+                let vt_o = (vt_x * vt_x + vt_y * vt_y + vt_z * vt_z).sqrt();
+                let coeff_o = mu * n_comp_o * tanh_over_x(vt_o / v_reg) / v_reg;
+                let fdx = f_dn * nx - coeff_o * vt_x;
+                let fdy = f_dn * ny - coeff_o * vt_y;
+                let fdz = f_dn * nz_c - coeff_o * vt_z;
                 f_diss[0] += fdx;
                 f_diss[1] += fdy;
                 f_diss[2] += fdz;

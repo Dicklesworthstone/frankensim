@@ -122,7 +122,8 @@ fn from_vec3(v: Vec3) -> [f64; 3] {
 #[inline]
 fn exp_midpoint_rot_scale(theta: f64) -> f64 {
     if theta > 1.0e-6 {
-        2.0 * (0.5 * theta).tan() / theta
+        let half = 0.5 * theta;
+        2.0 * (det::sin(half) / det::cos(half)) / theta
     } else {
         let t2 = theta * theta;
         1.0 + t2 / 12.0 + t2 * t2 / 120.0
@@ -189,7 +190,8 @@ pub fn euler_from_quat(q: UnitQuaternion) -> [f64; 3] {
     let cos_phi = 1.0 - 2.0 * (x * x + y * y);
     let phi = det::atan2(sin_phi, cos_phi);
     let sin_theta = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
-    let theta = sin_theta.asin();
+    let cos_theta = (1.0 - sin_theta * sin_theta).max(0.0).sqrt();
+    let theta = det::atan2(sin_theta, cos_theta);
     let sin_psi = 2.0 * (w * z + x * y);
     let cos_psi = 1.0 - 2.0 * (y * y + z * z);
     let psi = det::atan2(sin_psi, cos_psi);
@@ -663,7 +665,7 @@ impl FlyerAeroPropulsionComponent {
                 nz(1),
             )
             .expect("aero.engine_drive"),
-            PortSpec::signal_in(sid("control"), nz(3)),
+            PortSpec::signal_in(sid("control"), nz(2)),
             PortSpec::heat(sid("heat"), PortRole::EffortIn).expect("aero.heat"),
         ];
         Self {
@@ -707,20 +709,20 @@ impl Component for FlyerAeroPropulsionComponent {
         cx: &Cx<'_>,
     ) -> Result<Proposal, Self::Error> {
         check_step_and_inputs(dt_s, inputs, cx)?;
-        // Inputs layout (14 scalars):
+        // Inputs layout (13 scalars):
         // [0..3]  airframe_force FlowIn:  -v_mid_world
         // [3..6]  airframe_torque FlowIn: -omega_mid_body
         // [6..9]  wind_inflow FlowIn:     +v_wind_world
         // [9]     engine_drive EffortIn:  Q_drive_total_nm
-        // [10..13] control SignalIn:      [delta_canard_rad, warp_cmd_rad, throttle_frac]
-        // [13]    heat EffortIn:          T_amb_k
+        // [10..12] control SignalIn:      [delta_canard_rad, warp_cmd_rad]
+        // [12]    heat EffortIn:          T_amb_k
         let v_mid_world = [-inputs[0], -inputs[1], -inputs[2]];
         let omega_mid_body = [-inputs[3], -inputs[4], -inputs[5]];
         let v_wind_world = [inputs[6], inputs[7], inputs[8]];
         let q_drive_nm = inputs[9];
         let delta_canard_rad = inputs[10].clamp(-0.55, 0.55);
         let warp_cmd_rad = inputs[11].clamp(-0.148, 0.148);
-        let t_amb_k = inputs[13];
+        let t_amb_k = inputs[12];
         if !(t_amb_k > 0.0) {
             return Err(FlyerSystemError::InvalidTemperature(t_amb_k));
         }
@@ -1265,6 +1267,7 @@ impl Component for FlyerRailSkidContactComponent {
         let mut rail_normal_total = 0.0_f64;
         let mut any_rail_contact = false;
         let mut any_rail_pen_at_end = false;
+        let mut max_rail_p1 = f64::NEG_INFINITY;
         if !old.rail_released {
             let z_rail0 = rail_surface_z(&self.card, x0[0]);
             let z_rail1 = rail_surface_z(&self.card, x1[0]);
@@ -1281,6 +1284,7 @@ impl Component for FlyerRailSkidContactComponent {
                 let rw1 = from_vec3(q1.rotate_body_to_world(to_vec3(r_body)));
                 let p0 = (x0[2] + rw0[2]) - z_rail0;
                 let p1 = (x1[2] + rw1[2]) - z_rail1;
+                max_rail_p1 = max_rail_p1.max(p1);
                 if p0 > 0.0 {
                     u0 += 0.5 * self.card.rail_point_stiffness_n_per_m * p0 * p0;
                 }
@@ -1329,10 +1333,14 @@ impl Component for FlyerRailSkidContactComponent {
                     tau_diss_body = v3_add(tau_diss_body, tau_d_b);
                 }
             }
-            // Release rail truck once completely unloaded at end of step (V_rail == 0 identically!)
+            // Release rail truck once completely unloaded and lifted >2 cm clear (or past rail end);
+            // V_rail == 0 identically at release so stored_energy_j stays C^0 continuous.
             let _ = max_rail_pen;
         }
-        let next_rail_released = old.rail_released || (!any_rail_pen_at_end && !any_rail_contact);
+        let next_rail_released = old.rail_released
+            || (!any_rail_pen_at_end
+                && !any_rail_contact
+                && (max_rail_p1 < -0.02 || x1[0] > self.card.rail_length_m + 1.0));
 
         // 3. Optional 1904 Huffman Prairie catapult derrick falling weight (conservative potential!)
         if let Some(cat) = self.card.catapult {
@@ -1609,7 +1617,7 @@ impl FlyerFlightSystem {
             )
             .expect("boundary aero.engine_drive");
         }
-        // Pilot control signal boundary (canard, wing-warp, throttle)
+        // Pilot control signal boundary (canard, wing-warp; engine torque enters on engine_drive)
         {
             let ctrl = Rc::clone(&controls);
             b.boundary(
@@ -1618,7 +1626,6 @@ impl FlyerFlightSystem {
                     let c = ctrl.borrow();
                     out[0] = c.delta_canard_rad;
                     out[1] = c.warp_cmd_rad;
-                    out[2] = c.throttle;
                 }),
             )
             .expect("boundary aero.control");
@@ -1887,7 +1894,7 @@ mod tests {
             .design()
             .drive_at(aero_state.omega_prop_rad_s)
             .unwrap();
-        // Inputs: -v_mid (3), -omega_mid (3), +v_wind (3), Q_drive (1), [dc, warp, thr] (3), T_amb (1)
+        // Inputs: -v_mid (3), -omega_mid (3), +v_wind (3), Q_drive (1), [dc, warp] (2), T_amb (1)
         let aero_inputs = [
             -card.initial_vel_world_mps[0],
             -0.2,
@@ -1901,7 +1908,6 @@ mod tests {
             drive_pt.prop_torque_nm,
             card.initial_canard_rad,
             0.04,
-            1.0,
             card.ambient_temp_k,
         ];
         let aero_obs = with_cx(&gate, |cx| {

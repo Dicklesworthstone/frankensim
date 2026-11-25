@@ -83,3 +83,6 @@ standing-wave profile. It makes no claim about absolute voltage, current,
 energy, impedance, coupling, Q, loss, load, air breakdown, corona, or streamer
 length. Physics claims belong to `fs-flux`'s contract and evidence artifacts —
 never to this renderer.
+
+Classification: **closed-form illustration** — steady distributed quarter-wave
+relation with zero time-integrated dynamics.

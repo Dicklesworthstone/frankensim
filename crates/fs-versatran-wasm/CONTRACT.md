@@ -86,3 +86,6 @@ pressure, flow, force, torque, speed, payload, cycle timing, accuracy,
 controller gains, a recorded program, actuator feedback, or commercial/safety
 performance. It neither reconstructs gripper jaws nor claims calibrated AMF
 hardware behavior.
+
+Classification: **kinematic illustration** — prescribed joint-coordinate
+admission with zero time-integrated dynamics.

@@ -128,3 +128,7 @@ flip rankings on near-ties.
 `wasm-pack build --target web --release`. Native tests: `cargo test`
 (invariant and behavior checks, including sweep-raises-Mdd and
 stiffer-deck-deflects-less).
+
+Classification: **closed-form illustration** — standalone analytic teaching
+surrogates with zero `fs-*` dependencies and disclosed model floors (no core
+physics solve or time integration).

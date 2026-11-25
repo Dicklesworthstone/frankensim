@@ -12,6 +12,10 @@ use fs_mbd::daimler::{DaimlerMarineError, DaimlerMarineParams, step_daimler_mari
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// discrete shaft-selector topology only; no time-integrated dynamics are solved.
+pub const DEMO_CLASSIFICATION: &str = "kinematic illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -129,5 +133,12 @@ mod tests {
         let refusal = daimler_marine_step(2, false);
         assert!(refusal.contains("\"code\":\"input-outside-domain\""));
         assert!(!refusal.contains("\"ok\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_kinematic_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "kinematic illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("kinematic illustration"));
     }
 }

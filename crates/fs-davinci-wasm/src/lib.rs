@@ -12,6 +12,10 @@ use fs_mbd::davinci::{DaVinciTopologyError, DaVinciTopologyParams, step_davinci_
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// joint-coordinate admission and compatibility predicate only; no time-integrated dynamics.
+pub const DEMO_CLASSIFICATION: &str = "kinematic illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -135,5 +139,12 @@ mod tests {
         let refusal = davinci_topology_step(0.0, 0.0, 0.0, 0.0, 0.0, 1.2, true);
         assert!(refusal.contains("\"code\":\"input-outside-domain\""));
         assert!(!refusal.contains("\"ok\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_kinematic_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "kinematic illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("kinematic illustration"));
     }
 }

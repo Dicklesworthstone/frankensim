@@ -47,3 +47,6 @@ temperature-dependent resistance, material aging, useful visible-light
 efficacy, and lifetime. The US 223,898 source prints resistance and geometry
 examples but not a calibrated commercial operating point; exhibit choices are
 identified as declared or illustrative inputs.
+
+Classification: **closed-form illustration** — steady equilibrium radiative
+balance with zero time-integrated dynamics.

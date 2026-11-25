@@ -310,6 +310,46 @@ impl ConvexSupportMap for ConvexOrientedBox {
         self.slack
     }
 
+    fn contained_ball_radius(&self, center: Point3) -> Option<f64> {
+        if !(center.x.is_finite() && center.y.is_finite() && center.z.is_finite()) {
+            return None;
+        }
+        let d = center.delta_from(self.center);
+        let d_norm = norm_upper(d);
+        if !d_norm.is_finite() {
+            return None;
+        }
+        // Dual basis n_i satisfies n_i · axes[j] = delta_ij even up to FRAME_TOLERANCE,
+        // so (h_i - |n_i · d|) / ||n_i|| is the exact Euclidean distance to the ±h_i faces.
+        let det = cross(self.axes[0], self.axes[1]).dot(self.axes[2]);
+        if !(det.is_finite() && det > 0.5) {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let duals = [
+            cross(self.axes[1], self.axes[2]).scale(inv_det),
+            cross(self.axes[2], self.axes[0]).scale(inv_det),
+            cross(self.axes[0], self.axes[1]).scale(inv_det),
+        ];
+        let extents = [
+            self.half_extents.x,
+            self.half_extents.y,
+            self.half_extents.z,
+        ];
+        let guard = (self.slack + (d_norm * 2f64.powi(-40)).next_up()).next_up();
+        let mut radius = f64::INFINITY;
+        for (dual, extent) in duals.into_iter().zip(extents) {
+            let n_norm_hi = norm_upper(dual);
+            if !(n_norm_hi.is_finite() && n_norm_hi > 0.0) {
+                return None;
+            }
+            let proj = d.dot(dual).abs().next_up();
+            let face_dist = ((extent - proj) / n_norm_hi - guard).next_down();
+            radius = radius.min(face_dist);
+        }
+        (radius > 0.0 && radius.is_finite()).then_some(radius)
+    }
+
     fn name(&self) -> &'static str {
         "convex/oriented-box"
     }
@@ -612,5 +652,72 @@ mod tests {
         assert!(ConvexOrientedBox::new(center, scaled, extents).is_err());
         assert!(ConvexOrientedBox::new(center, left_handed, extents).is_err());
         assert!(ConvexOrientedBox::new(center, AXES, Vec3::new(1.0, 0.0, 1.0)).is_err());
+    }
+
+    #[test]
+    fn oriented_box_contained_ball_radius_and_epa_penetration_work_under_rotation() {
+        use crate::{convex_overlap_witness, convex_penetration_depth};
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let rot45 = [
+            Vec3::new(s, s, 0.0),
+            Vec3::new(-s, s, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        let a = ConvexOrientedBox::new(
+            Point3::new(0.0, 0.0, 0.0),
+            rot45,
+            Vec3::new(0.5, 0.25, 0.2),
+        )
+        .expect("valid rotated box A");
+        // Center distance to nearest face is 0.2 (z half-extent)
+        let r_center = a
+            .contained_ball_radius(Point3::new(0.0, 0.0, 0.0))
+            .expect("center is strictly inside rotated box");
+        assert!((r_center - 0.2).abs() < 1.0e-9, "got {r_center}");
+        // Boundary and exterior points must return None
+        assert!(a.contained_ball_radius(Point3::new(0.0, 0.0, 0.2)).is_none());
+        assert!(a.contained_ball_radius(Point3::new(1.0, 0.0, 0.0)).is_none());
+
+        // Overlap A with an axis-aligned box B shifted along +X so penetration is known
+        let b = ConvexOrientedBox::new(
+            Point3::new(0.35, 0.0, 0.0),
+            [
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ],
+            Vec3::new(0.2, 0.2, 0.2),
+        )
+        .expect("valid box B");
+        let common = Point3::new(0.20, 0.0, 0.0);
+        let witness = convex_overlap_witness(&a, &b, common)
+            .expect("overlapping oriented boxes must admit a certified common ball");
+        assert!(witness.inradius_lower() > 0.02);
+
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        let pen = pool
+            .scope(|arena| {
+                let cx = Cx::new(
+                    &gate,
+                    arena,
+                    StreamKey {
+                        seed: 7,
+                        kernel_id: 1,
+                        tile: 0,
+                        iteration: 0,
+                    },
+                    Budget::INFINITE,
+                    ExecMode::Deterministic,
+                );
+                convex_penetration_depth(&a, &b, &witness, 32, &cx)
+            })
+            .expect("EPA penetration depth must succeed on overlapping OBBs");
+        assert!(pen.lo > 0.05 && pen.hi >= pen.lo);
+        // Minkowski A - B outward normal points +X (toward B), so -normal pushes A away from B
+        assert!(pen.normal[0] > 0.5, "expected +X normal, got {:?}", pen.normal);
     }
 }

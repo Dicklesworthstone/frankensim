@@ -17,6 +17,10 @@ use fs_mbd::tri_wheel_cluster::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// six discrete stair-contact teaching poses only; no time-integrated dynamics.
+pub const DEMO_CLASSIFICATION: &str = "kinematic illustration";
+
 const INCH_M: f64 = 0.0254;
 const SYSTEM_CENTRE_OFFSET_M: f64 = 21.0 * INCH_M;
 const CLUSTER_RADIUS_M: f64 = 5.581 * INCH_M;
@@ -290,5 +294,12 @@ mod tests {
     fn rejects_unknown_state_indices() {
         let output = kamen_cluster_step(6);
         assert!(output.contains("\"code\":\"state-outside-domain\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_kinematic_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "kinematic illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("kinematic illustration"));
     }
 }

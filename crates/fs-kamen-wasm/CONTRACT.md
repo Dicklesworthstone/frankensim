@@ -21,3 +21,6 @@ boundary is deliberately narrow: three rigid equal wheels, one planar carrier,
 horizontal level/tread contacts, ideal sharp stair corners, and no force,
 friction, tire compliance, impact, motor, controller, sensor, or riser-side
 contact calculation. Unsupported or penetrating poses are typed refusals.
+
+Classification: **kinematic illustration** — six discrete static teaching
+poses with zero force or time-integrated dynamics.
