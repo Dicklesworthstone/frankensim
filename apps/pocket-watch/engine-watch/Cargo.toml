@@ -15,9 +15,13 @@ crate-type = ["cdylib", "rlib"]
 layer = "L6"
 
 [dependencies]
+fs-alloc = { path = "../../../crates/fs-alloc" }
 fs-blake3 = { path = "../../../crates/fs-blake3" }
+fs-exec = { path = "../../../crates/fs-exec" }
 fs-math = { path = "../../../crates/fs-math" }
 fs-qty = { path = "../../../crates/fs-qty" }
+fs-ports = { path = "../../../crates/fs-ports" }
+fs-system = { path = "../../../crates/fs-system" }
 fs-material = { path = "../../../crates/fs-material" }
 fs-thermochem = { path = "../../../crates/fs-thermochem" }
 fs-convection = { path = "../../../crates/fs-convection" }
@@ -26,6 +30,7 @@ fs-vkplate = { path = "../../../crates/fs-vkplate" }
 fs-tribo = { path = "../../../crates/fs-tribo" }
 fs-contact = { path = "../../../crates/fs-contact" }
 fs-modal = { path = "../../../crates/fs-modal" }
+fs-nlmodal = { path = "../../../crates/fs-nlmodal" }
 fs-duct = { path = "../../../crates/fs-duct" }
 fs-aeroac = { path = "../../../crates/fs-aeroac" }
 fs-psycho = { path = "../../../crates/fs-psycho" }

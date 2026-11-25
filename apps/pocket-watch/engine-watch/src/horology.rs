@@ -124,6 +124,16 @@ pub struct MovementEnvironment {
     pub hairspring_magnetisation: f64,
     /// Magnetic torque on the steel pallet lever about its arbor [N m].
     pub lever_magnetic_torque_nm: f64,
+    /// Irreversible C36000 brass mainplate/train creep & melt slump (`0..=1`).
+    pub brass_slump: f64,
+    /// Irreversible Glucydur balance-wheel thermal creep / melt warp (`0..=1`).
+    pub balance_warp: f64,
+    /// Irreversible hairspring thermal / Joule plastic warp (`0..=1`).
+    pub hairspring_warp: f64,
+    /// Irreversible carbonized Pennzane oil varnish coked above flash point (`0..=1`).
+    pub oil_coke: f64,
+    /// Holm micro-spot-weld torque resisting escapement motion from HV arcs [N·m].
+    pub arc_weld_nm: f64,
 }
 
 impl Default for MovementEnvironment {
@@ -141,6 +151,11 @@ impl Default for MovementEnvironment {
             grad_b_balance_t_m: 0.0,
             hairspring_magnetisation: 0.0,
             lever_magnetic_torque_nm: 0.0,
+            brass_slump: 0.0,
+            balance_warp: 0.0,
+            hairspring_warp: 0.0,
+            oil_coke: 0.0,
+            arc_weld_nm: 0.0,
         }
     }
 }
@@ -318,6 +333,20 @@ impl Mainspring {
         self.stiffness(t_k) * TAU * (n + self.preform_turns) * peel * (1.0 - self.set_fraction)
     }
 
+    /// Exact elastic potential energy stored in the coiled mainspring [J]:
+    /// `∫₀ⁿ τ(x, T) · 2π dx`, matching [`Self::torque_at`] analytically.
+    #[must_use]
+    pub fn stored_energy_j(&self, t_k: f64) -> f64 {
+        let n = self.turns.max(0.0);
+        if n <= 0.0 {
+            return 0.0;
+        }
+        let a = self.peel_turns;
+        let np = self.preform_turns;
+        let integral = 0.5 * n * n + np * n + a * (n + np + a) * (-n / a).exp() - a * (np + a);
+        (self.stiffness(t_k) * TAU * TAU * (1.0 - self.set_fraction) * integral).max(0.0)
+    }
+
     /// Turns at which the bridle starts to slip.
     #[must_use]
     pub fn slip_turns(&self, t_k: f64) -> f64 {
@@ -381,6 +410,33 @@ impl Mainspring {
         }
         out
     }
+
+    /// Wind state as a fraction of the 20 °C slip turns.
+    #[must_use]
+    pub fn wind_fraction(&self) -> f64 {
+        (self.turns / self.slip_turns(T_REF_K).max(1e-9)).clamp(0.0, 1.0)
+    }
+
+    /// Power reserve [h]: barrel turns left above the torque at which the
+    /// amplitude would fall below ~150°, at one barrel turn per 7.8 h.
+    #[must_use]
+    pub fn power_reserve_h(&self) -> f64 {
+        let stop = self.slip_torque_nm * 0.35;
+        let delivered = |n: f64| self.torque_at(n, T_REF_K) * (1.0 - self.coil_friction);
+        if delivered(self.turns) < stop {
+            return 0.0;
+        }
+        let (mut lo, mut hi) = (0.0, self.turns);
+        for _ in 0..40 {
+            let mid = 0.5 * (lo + hi);
+            if delivered(mid) >= stop {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        (self.turns - hi).max(0.0) * train::BARREL_TO_CENTER
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -394,6 +450,8 @@ pub enum WatchOperatingStatus {
     SeizedByThermalOrCryoClearance = 5,
     PinnedByMagneticField = 6,
     FloodedStalledByOil = 7,
+    SeizedArcWelded = 8,
+    SeizedThermalMelt = 9,
 }
 
 impl WatchOperatingStatus {
@@ -408,6 +466,8 @@ impl WatchOperatingStatus {
             Self::SeizedByThermalOrCryoClearance => "SEIZED — THERMAL / CRYOGENIC CLEARANCE LOSS",
             Self::PinnedByMagneticField => "STALLED — PALLET FORK MAGNETICALLY PINNED",
             Self::FloodedStalledByOil => "STALLED — VISCOUS OIL FLOOD OVERDAMPING",
+            Self::SeizedArcWelded => "SEIZED — MICRO-SPOT-WELDED BY HV ARC",
+            Self::SeizedThermalMelt => "SEIZED — WARPED / MELTED MOVEMENT",
         }
     }
 }
@@ -429,6 +489,10 @@ pub enum AcousticEvent {
     BridleSlip { lab_time_s: f64, energy_j: f64 },
     /// A bench drop or knock on the case.
     Shock { lab_time_s: f64, g_peak: f64 },
+    /// High-voltage plasma arc breakdown snap across the movement/case.
+    ArcDischarge { lab_time_s: f64, energy_j: f64 },
+    /// Sapphire exhibition crystal Hasselman thermal-shock crack propagation.
+    SapphireCrack { lab_time_s: f64, intensity: f64 },
 }
 
 /// Energy lost per balance cycle at the current amplitude, by mechanism [J].
@@ -450,6 +514,10 @@ pub struct LossBreakdown {
     pub train_liquid_gold_nm: f64,
     pub train_solid_gold_nm: f64,
     pub train_ice_nm: f64,
+    /// HV micro-spot-weld torque resisting the escapement [N m].
+    pub arc_weld_nm: f64,
+    /// Thermal creep / brass melt warp torque resisting the train/balance [N m].
+    pub thermal_warp_nm: f64,
 }
 
 impl LossBreakdown {
@@ -488,18 +556,45 @@ struct Fluid {
     mu: f64,
 }
 
-/// Factory regulation, done once at build time: the hairspring's active
-/// length relative to its free (elastic-only) length that brings each alloy
-/// [compensated, carbon steel] to zero rate in the factory position (20 °C,
-/// pendant up, delivery wind). [`Horology::regulate`] finds it by running the
-/// full escapement and measuring the rate it keeps; the test
-/// `factory_regulation_constants_are_current` re-runs it and fails if the
-/// escapement has changed and these need updating.
-pub const REGULATION_FACTOR: [f64; 2] = [0.999_859_933, 0.999_863_198];
+/// Physical active hairspring strip lengths [m] set by the factory regulator
+/// curb pins for `[compensated Nivarox, carbon steel]`.
+///
+/// The beat rate (18,000 vph / 2.5 Hz) emerges at runtime purely from this
+/// physical strip geometry (`E(T) b h³ / (12 L)`), the Glucydur/gold balance
+/// inertia, and the contact dynamics of the Swiss lever escapement — never by
+/// back-solving stiffness from `NOMINAL_FREQ_HZ`.
+pub const FACTORY_HAIRSPRING_ACTIVE_LENGTH_M: [f64; 2] = [0.143_752_619, 0.163_847_497];
+
+/// Continuous boundary / mixed / hydrodynamic / glassy lubrication law for the
+/// synthetic ruby pallet stones on hardened steel escape teeth, driven by live
+/// Pennzane VFT viscosity `oil_visc_pa_s` and remaining factory jewel oil film
+/// `pivot_oil` (`0` = burnt off, `1` = fresh).
+#[must_use]
+pub fn pallet_friction_coefficients(oil_visc_pa_s: f64, pivot_oil: f64) -> (f64, f64) {
+    let oil_cov = pivot_oil.clamp(0.0, 1.0);
+    let mu = oil_visc_pa_s.max(1.0e-6);
+    // Hamrock–Dowson EHL film-parameter scaling relative to fresh Pennzane at
+    // 20 °C (~0.25 Pa·s): transitions smoothly from dry ruby-on-steel
+    // (0.28 / 0.20) to boundary/mixed oiled contact (0.17 / 0.12).
+    let lambda = oil_cov * (mu / 0.25).powf(0.7);
+    let film_blend = lambda / (lambda + 0.08);
+    let mut mu_s = 0.28 + (0.17 - 0.28) * film_blend;
+    let mut mu_k = 0.20 + (0.12 - 0.20) * film_blend;
+    // Cryogenic vitrification: as Pennzane approaches its glass transition
+    // (10^2 → 10^6 Pa·s), glassy shear adhesion raises stone friction smoothly
+    // to (0.45 / 0.30).
+    if mu > 1.0e2 {
+        let t = ((mu.log10() - 2.0) / 4.0).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        let glass_weight = smooth * (0.25 + 0.75 * oil_cov);
+        mu_s += (0.45 - mu_s) * glass_weight;
+        mu_k += (0.30 - mu_k) * glass_weight;
+    }
+    (mu_s, mu_k)
+}
 
 fn regulated_length(compensated: bool) -> f64 {
-    let balance = BalanceDesign::pocket_tourbillon();
-    Horology::free_length(&balance, Horology::alloy_for(compensated)) * REGULATION_FACTOR[usize::from(!compensated)]
+    FACTORY_HAIRSPRING_ACTIVE_LENGTH_M[usize::from(!compensated)]
 }
 
 /// Default state of wind on delivery, as a fraction of the slip turns.
@@ -528,6 +623,7 @@ pub struct Horology {
     pub click_lever_angle_rad: f64,
     pub crown_wheel_angle_rad: f64,
     pub mainspring_coil_radii_mm: [f64; MAINSPRING_COILS],
+    coil_radii_cached_turns: f64,
     pub mainspring_torque_nm: f64,
     pub escape_drive_nm: f64,
     /// Factory oil remaining at the jewels (0 = burnt off).
@@ -576,14 +672,23 @@ pub struct Horology {
     shock_count: u32,
     /// What stopped the watch, kept while it stays stopped.
     stop_cause: Option<(WatchOperatingStatus, f64)>,
+    /// Mechanical energy dissipated on the balance during the last step [J].
+    pub last_step_dissipated_balance_j: f64,
+    /// Mechanical energy dissipated on the escapement during the last step [J].
+    pub last_step_dissipated_esc_j: f64,
 }
 
 impl Horology {
     /// A regulated watch, wound to [`DELIVERY_WIND`], at 10:10:30.
     #[must_use]
     pub fn new() -> Self {
-        let length = regulated_length(true);
-        Self::build([length, f64::NAN], true)
+        Self::build(FACTORY_HAIRSPRING_ACTIVE_LENGTH_M, true)
+    }
+
+    /// Physical active length of the currently installed hairspring [m].
+    #[must_use]
+    pub fn active_hairspring_length_m(&self) -> f64 {
+        self.hairspring_length_m[usize::from(!self.compensated)]
     }
 
     fn alloy(&self) -> &'static HairspringAlloy {
@@ -595,8 +700,9 @@ impl Horology {
         if compensated { &lib.nivarox_hairspring } else { &lib.carbon_steel_hairspring }
     }
 
-    /// Hairspring length giving `NOMINAL_FREQ_HZ` for the free balance at
-    /// 20 °C: the starting guess before the escapement error is regulated out.
+    /// Bench-calibration helper (tests only): hairspring length giving
+    /// `NOMINAL_FREQ_HZ` for the free balance at 20 °C before escapement error.
+    #[cfg(test)]
     fn free_length(balance: &BalanceDesign, alloy: &HairspringAlloy) -> f64 {
         let (_, i) = balance.mass_and_inertia();
         let w = TAU * NOMINAL_FREQ_HZ;
@@ -605,8 +711,10 @@ impl Horology {
             / (12.0 * k)
     }
 
-    /// Run the movement in the factory position and adjust the hairspring's
-    /// active length (the regulator index) until the measured rate is zero.
+    /// Bench-calibration helper (tests only): run the movement in the factory
+    /// position and adjust the hairspring's curb-pin active length until the
+    /// measured rate is zero.
+    #[cfg(test)]
     pub fn regulate(compensated: bool) -> f64 {
         let balance = BalanceDesign::pocket_tourbillon();
         let alloy = Self::alloy_for(compensated);
@@ -627,6 +735,15 @@ impl Horology {
             }
         }
         length
+    }
+
+    /// Bench-calibration helper (tests only): build a movement with explicit
+    /// physical hairspring strip lengths `[compensated_m, steel_m]` so emergence
+    /// tests can verify `ω ∝ L^(-1/2)` directly from geometry.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_hairspring_lengths(lengths: [f64; 2], compensated: bool) -> Self {
+        Self::build(lengths, compensated)
     }
 
     fn build(lengths: [f64; 2], compensated: bool) -> Self {
@@ -664,6 +781,7 @@ impl Horology {
             click_lever_angle_rad: 0.0,
             crown_wheel_angle_rad: 0.0,
             mainspring_coil_radii_mm: [0.0; MAINSPRING_COILS],
+            coil_radii_cached_turns: f64::NAN,
             mainspring_torque_nm: 0.0,
             escape_drive_nm: 0.0,
             pivot_oil: 1.0,
@@ -707,42 +825,159 @@ impl Horology {
             shock: None,
             shock_count: 0,
             stop_cause: None,
+            last_step_dissipated_balance_j: 0.0,
+            last_step_dissipated_esc_j: 0.0,
         };
         let env = MovementEnvironment::default();
-        h.loads = h.assemble_loads(&env);
+        h.loads = h.assemble_loads(&env, None);
         h.pivot_friction_ref = h.balance_pivot_friction_nm.max(1e-15);
         h.update_kinematics();
         h
     }
 
+    /// Total stored mechanical energy in the escapement & balance (kinetic + hairspring elastic) [J].
+    #[must_use]
+    pub fn mechanical_energy_j(&self) -> f64 {
+        self.esc.mechanical_energy_j(&self.loads)
+    }
+
+    /// Overwrite all dynamic state from `other` while reusing preallocated buffers.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        self.esc.copy_state_from(&other.esc);
+        self.mainspring = other.mainspring;
+        self.balance = other.balance;
+        self.compensated = other.compensated;
+        self.hairspring_length_m = other.hairspring_length_m;
+        self.balance_mass_kg = other.balance_mass_kg;
+        self.balance_inertia_ref = other.balance_inertia_ref;
+        self.k_ref = other.k_ref;
+        self.lab_origin_s = other.lab_origin_s;
+        self.psi_origin = other.psi_origin;
+        self.lab_time_s = other.lab_time_s;
+        self.watch_displayed_time_s = other.watch_displayed_time_s;
+        self.barrel_arbor_angle_rad = other.barrel_arbor_angle_rad;
+        self.barrel_wheel_angle_rad = other.barrel_wheel_angle_rad;
+        self.center_wheel_angle_rad = other.center_wheel_angle_rad;
+        self.third_wheel_angle_rad = other.third_wheel_angle_rad;
+        self.tourbillon_cage_angle_rad = other.tourbillon_cage_angle_rad;
+        self.moonphase_angle_rad = other.moonphase_angle_rad;
+        self.click_lever_angle_rad = other.click_lever_angle_rad;
+        self.crown_wheel_angle_rad = other.crown_wheel_angle_rad;
+        self.mainspring_coil_radii_mm = other.mainspring_coil_radii_mm;
+        self.coil_radii_cached_turns = other.coil_radii_cached_turns;
+        self.mainspring_torque_nm = other.mainspring_torque_nm;
+        self.escape_drive_nm = other.escape_drive_nm;
+        self.pivot_oil = other.pivot_oil;
+        self.beats.clear();
+        self.beats.extend(other.beats.iter().copied());
+        self.last_lock_s = other.last_lock_s;
+        self.total_beats = other.total_beats;
+        self.measured_rate_s_per_day = other.measured_rate_s_per_day;
+        self.rate_sigma_s_per_day = other.rate_sigma_s_per_day;
+        self.rate_valid = other.rate_valid;
+        self.measured_beat_error_ms = other.measured_beat_error_ms;
+        self.theoretical_rate_s_per_day = other.theoretical_rate_s_per_day;
+        self.balance_amplitude_deg = other.balance_amplitude_deg;
+        self.swing_peak = other.swing_peak;
+        self.swing_dir = other.swing_dir;
+        self.last_peaks = other.last_peaks;
+        self.last_peak_s = other.last_peak_s;
+        self.drain.clear();
+        self.drain.extend_from_slice(&other.drain);
+        self.impacts.clear();
+        self.beat_drive_work0 = other.beat_drive_work0;
+        self.beat_impulse_work0 = other.beat_impulse_work0;
+        self.last_impulse_energy_j = other.last_impulse_energy_j;
+        self.escapement_efficiency = other.escapement_efficiency;
+        self.pin_arc = other.pin_arc;
+        self.measured_lift_deg = other.measured_lift_deg;
+        self.loads = other.loads;
+        self.losses = other.losses;
+        self.balance_q = other.balance_q;
+        self.balance_pivot_friction_nm = other.balance_pivot_friction_nm;
+        self.inertia_ratio = other.inertia_ratio;
+        self.stiffness_ratio = other.stiffness_ratio;
+        self.pivot_friction_multiplier = other.pivot_friction_multiplier;
+        self.pivot_friction_ref = other.pivot_friction_ref;
+        self.min_clearance_um = other.min_clearance_um;
+        self.gold_jam_factor = other.gold_jam_factor;
+        self.balance_aero_drag_s_inv = other.balance_aero_drag_s_inv;
+        self.rate_sensitivity_s_day_per_k = other.rate_sensitivity_s_day_per_k;
+        self.status = other.status;
+        self.cosc = other.cosc.clone();
+        self.beats_since_cosc = other.beats_since_cosc;
+        self.cosc_e_value = other.cosc_e_value;
+        self.shock = other.shock;
+        self.shock_count = other.shock_count;
+        self.stop_cause = other.stop_cause;
+        self.last_step_dissipated_balance_j = other.last_step_dissipated_balance_j;
+        self.last_step_dissipated_esc_j = other.last_step_dissipated_esc_j;
+    }
+
+    /// Compare observable dynamic state (for component conformance checks and
+    /// collision-free proposal memoization).
+    #[must_use]
+    pub fn physical_eq(&self, other: &Self) -> bool {
+        let shock_key = |s: Option<ShockPulse>| {
+            s.map(|p| (p.start_s, p.duration_s, p.peak_m_s2, p.dir))
+        };
+        self.esc.physical_eq(&other.esc)
+            && self.compensated == other.compensated
+            && self.hairspring_length_m[0].to_bits() == other.hairspring_length_m[0].to_bits()
+            && self.hairspring_length_m[1].to_bits() == other.hairspring_length_m[1].to_bits()
+            && self.mainspring.turns == other.mainspring.turns
+            && self.mainspring.set_fraction == other.mainspring.set_fraction
+            && self.pivot_oil == other.pivot_oil
+            && self.lab_time_s == other.lab_time_s
+            && self.watch_displayed_time_s == other.watch_displayed_time_s
+            && self.barrel_arbor_angle_rad == other.barrel_arbor_angle_rad
+            && self.crown_wheel_angle_rad == other.crown_wheel_angle_rad
+            && self.tourbillon_cage_angle_rad == other.tourbillon_cage_angle_rad
+            && self.click_lever_angle_rad == other.click_lever_angle_rad
+            && self.total_beats == other.total_beats
+            && self.measured_rate_s_per_day == other.measured_rate_s_per_day
+            && self.balance_amplitude_deg == other.balance_amplitude_deg
+            && self.status == other.status
+            && self.shock_count == other.shock_count
+            && shock_key(self.shock) == shock_key(other.shock)
+            && self.loads.i_balance == other.loads.i_balance
+            && self.loads.k_hairspring == other.loads.k_hairspring
+            && self.loads.theta_eq == other.loads.theta_eq
+            && self.last_step_dissipated_balance_j == other.last_step_dissipated_balance_j
+            && self.last_step_dissipated_esc_j == other.last_step_dissipated_esc_j
+    }
+
     /// Fit `t_k = a + T k + d s_k` (s_k = ±1 by pallet side, so a beat error
     /// does not leak into the residual) to the recorded lock drops. Returns
     /// the rate (s/day) and its standard error. With `skip_transient`, beats
-    /// in the first 2 s of the record are ignored.
+    /// in the first 2 s of the record are ignored. Zero heap allocations.
     fn fit_rate(&self, skip_transient: bool) -> Option<(f64, f64)> {
         let t_first = self.beats.front()?.lab_time_s;
-        let pts: Vec<(f64, f64, f64)> = self
-            .beats
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| !skip_transient || b.lab_time_s - t_first > 2.0)
-            .map(|(k, b)| (k as f64, if b.side == 0 { 1.0 } else { -1.0 }, b.lab_time_s))
-            .collect();
-        if pts.len() < 8 {
-            return None;
-        }
-        let t0 = pts[0].2;
-        // Normal equations for the basis [1, k, s].
+        let mut count = 0usize;
+        let mut t0 = 0.0_f64;
         let mut a = [[0.0_f64; 3]; 3];
         let mut rhs = [0.0_f64; 3];
-        for &(k, sd, t) in &pts {
+        for (idx, b) in self.beats.iter().enumerate() {
+            if skip_transient && b.lab_time_s - t_first <= 2.0 {
+                continue;
+            }
+            if count == 0 {
+                t0 = b.lab_time_s;
+            }
+            count += 1;
+            let k = idx as f64;
+            let sd = if b.side == 0 { 1.0 } else { -1.0 };
+            let dt = b.lab_time_s - t0;
             let basis = [1.0, k, sd];
             for i in 0..3 {
-                rhs[i] += basis[i] * (t - t0);
+                rhs[i] += basis[i] * dt;
                 for j in 0..3 {
                     a[i][j] += basis[i] * basis[j];
                 }
             }
+        }
+        if count < 8 {
+            return None;
         }
         let det3 = |m: &[[f64; 3]; 3]| {
             m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
@@ -763,12 +998,17 @@ impl Horology {
         if slope <= 0.0 {
             return None;
         }
-        let n = pts.len() as f64;
-        let res: f64 = pts
-            .iter()
-            .map(|&(k, sd, t)| (t - t0) - (c0 + slope * k + c2 * sd))
-            .map(|r| r * r)
-            .sum();
+        let n = count as f64;
+        let mut res = 0.0_f64;
+        for (idx, b) in self.beats.iter().enumerate() {
+            if skip_transient && b.lab_time_s - t_first <= 2.0 {
+                continue;
+            }
+            let k = idx as f64;
+            let sd = if b.side == 0 { 1.0 } else { -1.0 };
+            let r = (b.lab_time_s - t0) - (c0 + slope * k + c2 * sd);
+            res += r * r;
+        }
         let sigma_t = (res / (n - 3.0).max(1.0)).sqrt();
         // Var(slope) = σ² (AᵀA)⁻¹₁₁, the (1,1) cofactor over the determinant.
         let cof11 = a[0][0] * a[2][2] - a[0][2] * a[2][0];
@@ -860,11 +1100,56 @@ impl Horology {
         events.push(AcousticEvent::Shock { lab_time_s: self.lab_time_s, g_peak });
     }
 
-    /// Advance the movement by `dt` in the environment `env`.
+    /// Advance the movement by `dt` in the environment `env` (standalone path,
+    /// using the internal mainspring and going train).
     pub fn step(&mut self, dt: f64, env: &MovementEnvironment, events: &mut Vec<AcousticEvent>) {
-        self.age_materials(env, dt);
-        let base = self.assemble_loads(env);
+        let _ = self.step_inner(dt, None, env, events, || false);
+    }
+
+    /// Advance the escapement & balance under an externally supplied escape-wheel
+    /// drive torque from `GoingTrain` over a `Carrier::Power` bond, polling
+    /// `is_cancelled` at bounded intervals.
+    ///
+    /// Returns the total escape-wheel angle increment `Δψ` [rad] over `dt`.
+    ///
+    /// # Errors
+    /// Returns `Err(())` if `is_cancelled()` becomes true.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_driven_cancellable(
+        &mut self,
+        dt: f64,
+        escape_drive_nm: f64,
+        mainspring_turns: f64,
+        mainspring_set_fraction: f64,
+        mainspring_torque_nm: f64,
+        env: &MovementEnvironment,
+        events: &mut Vec<AcousticEvent>,
+        is_cancelled: impl FnMut() -> bool,
+    ) -> Result<f64, ()> {
+        self.drain.clear();
+        self.mainspring.turns = mainspring_turns;
+        self.mainspring.set_fraction = mainspring_set_fraction;
+        self.mainspring_torque_nm = mainspring_torque_nm;
+        self.step_inner(dt, Some(escape_drive_nm), env, events, is_cancelled)
+    }
+
+    fn step_inner(
+        &mut self,
+        dt: f64,
+        external_escape_drive_nm: Option<f64>,
+        env: &MovementEnvironment,
+        events: &mut Vec<AcousticEvent>,
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<f64, ()> {
+        if is_cancelled() {
+            return Err(());
+        }
+        self.age_materials(env, dt, external_escape_drive_nm.is_none());
+        let base = self.assemble_loads(env, external_escape_drive_nm);
         self.loads = base;
+        let psi_start = self.esc.q[2];
+        let mut total_diss_bal = 0.0_f64;
+        let mut total_diss_esc = 0.0_f64;
         let mut remaining = dt;
         while remaining > 1e-12 {
             let in_shock = self.shock.is_some_and(|s| self.lab_time_s - s.start_s < s.duration_s);
@@ -877,19 +1162,26 @@ impl Horology {
             }
             let psi0 = self.esc.q[2];
             self.impacts.clear();
-            self.esc.advance(h, &l, &mut self.impacts);
+            self.esc.advance_with_cancel(h, &l, &mut self.impacts, &mut is_cancelled)?;
+            total_diss_bal += self.esc.last_step_dissipated_balance_j;
+            total_diss_esc += self.esc.last_step_dissipated_esc_j;
             remaining -= h;
             self.lab_time_s = self.lab_origin_s + self.esc.time_s;
-            // The barrel lets down as the escape wheel advances.
-            let d_psi = self.esc.q[2] - psi0;
-            self.mainspring.turns = (self.mainspring.turns - d_psi / (TAU * train::RATIO)).max(0.0);
+            if external_escape_drive_nm.is_none() {
+                // Standalone mode: let the internal mainspring down directly.
+                let d_psi = self.esc.q[2] - psi0;
+                self.mainspring.turns = (self.mainspring.turns - d_psi / (TAU * train::RATIO)).max(0.0);
+            }
             self.track_pin_arc();
             self.process_impacts(events);
             self.track_swing();
         }
+        self.last_step_dissipated_balance_j = total_diss_bal;
+        self.last_step_dissipated_esc_j = total_diss_esc;
         self.update_measurements();
         self.update_kinematics();
         self.diagnose(env);
+        Ok(self.esc.q[2] - psi_start)
     }
 
     fn add_shock_loads(&self, l: &mut EscapementLoads, env: &MovementEnvironment) {
@@ -924,23 +1216,25 @@ impl Horology {
     }
 
     /// Slow material changes: factory oil burning off, mainspring tempering.
-    fn age_materials(&mut self, env: &MovementEnvironment, dt: f64) {
+    fn age_materials(&mut self, env: &MovementEnvironment, dt: f64, age_mainspring: bool) {
         let t = env.balance.temperature_k.max(env.escapement.temperature_k);
         // Pennzane evaporation/decomposition (activation 130 kJ/mol).
         let k_evap = 3.0e9 * (-1.3e5 / (R_GAS * t)).exp();
         self.pivot_oil *= (-k_evap * dt).exp();
-        // Stress relaxation of the hardened spring steel (activation 180 kJ/mol):
-        // a blued mainspring held above ~700 K loses its set.
-        let tb = env.barrel.temperature_k;
-        let k_set = 1.0e10 * (-1.8e5 / (R_GAS * tb)).exp();
-        let s = self.mainspring.set_fraction;
-        self.mainspring.set_fraction = (s + (0.9 - s) * (1.0 - (-k_set * dt).exp())).min(0.9);
+        if age_mainspring {
+            // Stress relaxation of the hardened spring steel (activation 180 kJ/mol):
+            // a blued mainspring held above ~700 K loses its set.
+            let tb = env.barrel.temperature_k;
+            let k_set = 1.0e10 * (-1.8e5 / (R_GAS * tb)).exp();
+            let s = self.mainspring.set_fraction;
+            self.mainspring.set_fraction = (s + (0.9 - s) * (1.0 - (-k_set * dt).exp())).min(0.9);
+        }
     }
 
     /// Recompute the derived readouts (rate sensitivity, Q, aero drag, …)
     /// for `env` without advancing the oscillator.
     pub fn refresh_derived(&mut self, env: &MovementEnvironment) {
-        let _ = self.assemble_loads(env);
+        let _ = self.assemble_loads(env, None);
     }
 
     /// Relubricate the jewels after the excess oil is cleaned out.
@@ -963,23 +1257,28 @@ impl Horology {
 
     /// Assemble every load on the three escapement bodies from the part
     /// geometry and the environment.
-    fn assemble_loads(&mut self, env: &MovementEnvironment) -> EscapementLoads {
+    fn assemble_loads(&mut self, env: &MovementEnvironment, external_escape_drive_nm: Option<f64>) -> EscapementLoads {
         let lib = library();
         let b = self.balance;
         let tb = env.balance.temperature_k;
         let i_bal = self.balance_inertia(tb);
         let alloy = *self.alloy();
 
-        // --- Hairspring stiffness: temperature, magnetism, oil and ice bridges.
+        // --- Hairspring stiffness: temperature, magnetism, plastic warp, oil and ice bridges.
         let mut k = self.hairspring_k(tb);
         let m = env.hairspring_magnetisation.clamp(-1.0, 1.0);
         k *= 1.0 + alloy.magnetic_stiffening_at_sat * m * m;
+        let hs_warp = env.hairspring_warp.clamp(0.0, 1.0);
+        if hs_warp > 0.0 {
+            k *= (1.0 - 0.18 * hs_warp).max(0.2);
+        }
         let gap = b.coil_gap_m();
         let spring_wet = |depth: f64| ((depth - b.hairspring_bottom_z_m) / b.hairspring_width_m).clamp(0.0, 1.0);
         let oil_bridge = 0.5 * spring_wet(env.balance.oil_m);
         let ice_bridge = ((2.0 * env.balance.frost_m - 0.5 * gap) / (0.5 * gap)).clamp(0.0, 1.0);
         let gold_bridge = spring_wet(env.balance.liquid_gold_m + env.balance.solid_gold_m);
-        let bridged = (oil_bridge + ice_bridge + gold_bridge).min(0.98);
+        let warp_bridge = if hs_warp > 0.35 { ((hs_warp - 0.35) / 0.65).clamp(0.0, 0.5) } else { 0.0 };
+        let bridged = (oil_bridge + ice_bridge + gold_bridge + warp_bridge).min(0.98);
         k /= 1.0 - bridged;
         let w0 = (k / i_bal).sqrt();
 
@@ -1076,10 +1375,11 @@ impl Horology {
         }
 
         // --- Jewelled pivots: Coulomb friction under the dead weight, Petroff
-        // shear of the factory oil in the journal.
+        // shear of the factory oil in the journal, plus carbonized oil varnish if coked.
         let g = env.gravity_m_s2;
         let g_in = (g[0] * g[0] + g[1] * g[1]).sqrt();
-        let mu_j = b.jewel_mu_dry + (b.jewel_mu_oiled - b.jewel_mu_dry) * self.pivot_oil;
+        let coke = env.oil_coke.clamp(0.0, 1.0);
+        let mu_j = b.jewel_mu_dry + (b.jewel_mu_oiled - b.jewel_mu_dry) * self.pivot_oil + 0.35 * coke;
         let w_radial = self.balance_mass_kg * g_in;
         let w_axial = self.balance_mass_kg * g[2].abs();
         // Hertz contact of the rounded pivot end on the sapphire endstone.
@@ -1104,7 +1404,7 @@ impl Horology {
                 * self.pivot_oil
         } else {
             0.0
-        };
+        } + 8.0e-11 * coke;
         c_bal += c_petroff;
         losses.pivot_oil = per_cycle(c_petroff, 0.0, 0.0);
 
@@ -1142,21 +1442,37 @@ impl Horology {
         // Frost growing from both faces bridges the gap below the rim when 2s > g.
         let ice_fill = ((2.0 * env.balance.frost_m - b.gap_below_m) / (0.1 * b.gap_below_m)).clamp(0.0, 1.0);
         let tau_ice = ice_fill * ICE_SHEAR_PA * grip(1.0, 0.0) * 0.1;
-        let tau_bal = tau_pivot + tau_solid_gold + tau_mushy + tau_ice;
+        // High-temperature Glucydur balance-rim creep rub against bridges and
+        // HV arc contact micro-spot-weld drag.
+        let bal_warp = env.balance_warp.clamp(0.0, 1.0);
+        let tau_warp_bal = if bal_warp > 0.25 {
+            ((bal_warp - 0.25) / 0.25).clamp(0.0, 2.0) * 1.8e-5
+        } else {
+            0.0
+        };
+        let arc_weld = env.arc_weld_nm.max(0.0);
+        let tau_bal = tau_pivot + tau_solid_gold + tau_mushy + tau_ice + tau_warp_bal + 0.3 * arc_weld;
         losses.solid_gold = per_cycle(0.0, 0.0, tau_solid_gold + tau_mushy);
         losses.ice = per_cycle(0.0, 0.0, tau_ice);
         losses.balance_solid_gold_nm = tau_solid_gold + tau_mushy;
         losses.balance_ice_nm = tau_ice;
 
-        // --- Poise.
-        let (pa, ph) = self.poise_terms([g[0], g[1]]);
+        // --- Poise (plus permanent eccentricity from balance-wheel thermal creep).
+        let (mut pa, ph) = self.poise_terms([g[0], g[1]]);
+        if bal_warp > 0.0 {
+            pa -= 2.5e-8 * bal_warp * g_in;
+        }
 
         // --- Going train and escape wheel.
-        let t_barrel = env.barrel.temperature_k;
-        let ms = self.mainspring.torque_at(self.mainspring.turns, t_barrel);
-        self.mainspring_torque_nm = ms;
-        let eta = train_efficiency(train::MESH_MU);
-        let drive = ms * (1.0 - self.mainspring.coil_friction) * eta / train::RATIO;
+        let drive = if let Some(ext_drive) = external_escape_drive_nm {
+            ext_drive.max(0.0)
+        } else {
+            let t_barrel = env.barrel.temperature_k;
+            let ms = self.mainspring.torque_at(self.mainspring.turns, t_barrel);
+            self.mainspring_torque_nm = ms;
+            let eta = train_efficiency(train::MESH_MU);
+            ms * (1.0 - self.mainspring.coil_friction) * eta / train::RATIO
+        };
         self.escape_drive_nm = drive;
         // Pivot friction of the escape wheel and of the cage (referred down by
         // the cage ratio).
@@ -1224,21 +1540,22 @@ impl Horology {
         // Liquid resistance at a typical escape-wheel speed during impulse
         // and drop (12° in ~10 ms ≈ 20 rad/s).
         let w_esc = 20.0;
+        let brass_slump = env.brass_slump.clamp(0.0, 1.0);
+        let tau_brass_train = brass_slump * brass_slump * 2.5e-5;
         losses.train_liquid_gold_nm = esc_mushy + esc_c * w_esc + esc_cq * w_esc * w_esc;
         losses.train_solid_gold_nm = esc_yield_gold;
         losses.train_ice_nm = esc_ice;
+        losses.arc_weld_nm = arc_weld;
+        losses.thermal_warp_nm = tau_brass_train + tau_warp_bal;
         self.losses = losses;
 
-        // Pallet friction from the state of the oil on the stones.
+        // Continuous boundary / mixed / hydrodynamic / glassy pallet lubrication
+        // (plus coked oil varnish adhesion above flash point).
         let te = env.escapement.temperature_k;
         let oil_visc = lib.oil.viscosity(te);
-        let (mu_s, mu_k) = if oil_visc > 1.0e5 {
-            (0.45, 0.3) // glassy oil glues the stones
-        } else if self.pivot_oil < 0.2 {
-            (0.28, 0.2)
-        } else {
-            (0.17, 0.12)
-        };
+        let (mu_s_base, mu_k_base) = pallet_friction_coefficients(oil_visc, self.pivot_oil);
+        let mu_s = (mu_s_base + 0.22 * coke).min(0.65);
+        let mu_k = (mu_k_base + 0.18 * coke).min(0.55);
 
         // Derived quantities for the panels.
         let e_cycle = 0.5 * k * amp * amp;
@@ -1250,10 +1567,10 @@ impl Horology {
         self.inertia_ratio = i_bal / self.balance_inertia_ref;
         self.stiffness_ratio = k / self.k_ref;
         self.pivot_friction_multiplier = tau_pivot / self.pivot_friction_ref.max(1e-15);
-        let frost_gap = b.gap_below_m - 2.0 * env.balance.frost_m;
-        let coil_gap = gap - 2.0 * env.balance.frost_m;
+        let frost_gap = b.gap_below_m * (1.0 - 0.85 * bal_warp) - 2.0 * env.balance.frost_m;
+        let coil_gap = gap * (1.0 - 0.9 * hs_warp) - 2.0 * env.balance.frost_m;
         self.min_clearance_um = clearance.min(frost_gap).min(coil_gap) * 1.0e6;
-        let train_block = esc_yield_gold + esc_mushy + esc_ice;
+        let train_block = esc_yield_gold + esc_mushy + esc_ice + tau_brass_train + arc_weld;
         self.gold_jam_factor = ((esc_yield_gold + esc_mushy + esc_cq) / (drive + 1e-15))
             .max((tau_solid_gold + tau_mushy) / (k * 30.0 * DEG))
             .max(losses.liquid_gold / (losses.total() + 1e-30))
@@ -1273,14 +1590,14 @@ impl Horology {
         EscapementLoads {
             i_balance: i_bal,
             k_hairspring: k,
-            theta_eq: 0.0,
+            theta_eq: if hs_warp > 0.0 { 0.65 * hs_warp } else { 0.0 },
             balance_viscous: c_bal,
             balance_quadratic: cq_bal,
             balance_coulomb: tau_bal,
             balance_poise_amp: pa,
             balance_poise_phase: ph,
             lever_torque: env.lever_magnetic_torque_nm,
-            lever_coulomb: lever_pivots,
+            lever_coulomb: lever_pivots + 0.6 * arc_weld,
             lever_viscous: 1.0e-14,
             escape_drive: drive,
             escape_viscous: esc_c,
@@ -1312,7 +1629,9 @@ impl Horology {
                 impulse_n_s: im.normal_impulse_n_s,
             });
             let is_drop = im.is_lock && matches!(im.kind, ContactKind::EntryStoneTooth | ContactKind::ExitStoneTooth);
-            if !is_drop || lab - self.last_lock_s < 0.02 {
+            // Reject sub-5 nJ unlocking micro-grazes (real lock drops dissipate ~40–140 nJ)
+            // so a 0.3 nJ graze on unlocking never triggers the 20 ms debounce and masks the real lock drop.
+            if !is_drop || im.dissipated_j < 5.0e-9 || lab - self.last_lock_s < 0.02 {
                 continue;
             }
             let side = u8::from(matches!(im.kind, ContactKind::ExitStoneTooth));
@@ -1378,21 +1697,28 @@ impl Horology {
         if let Some((rate, sigma)) = self.fit_rate(false) {
             self.measured_rate_s_per_day = rate;
             self.rate_sigma_s_per_day = sigma;
-            self.rate_valid = self.beats.len() >= 20;
+            // Certify chronometer compliance after 20 clean beats, and flag a statistically
+            // clear (>2σ) COSC excursion as soon as an 8-beat linear fit resolves it.
+            let clearly_out = rate < -4.0 - 2.0 * sigma || rate > 6.0 + 2.0 * sigma;
+            self.rate_valid = self.beats.len() >= 20 || (self.beats.len() >= 8 && clearly_out);
         }
-        // Beat error: half the difference of the mean tick and tock intervals.
+        // Beat error: half the difference of the mean tick and tock intervals (zero alloc).
         let (mut s0, mut n0, mut s1, mut n1) = (0.0, 0.0, 0.0, 0.0);
-        for w in self.beats.iter().collect::<Vec<_>>().windows(2) {
-            let d = w[1].lab_time_s - w[0].lab_time_s;
-            if d > 0.5 * NOMINAL_BEAT_PERIOD_S && d < 2.0 * NOMINAL_BEAT_PERIOD_S {
-                if w[0].side == 0 {
-                    s0 += d;
-                    n0 += 1.0;
-                } else {
-                    s1 += d;
-                    n1 += 1.0;
+        let mut prev: Option<BeatRecord> = None;
+        for &cur in &self.beats {
+            if let Some(p) = prev {
+                let d = cur.lab_time_s - p.lab_time_s;
+                if d > 0.5 * NOMINAL_BEAT_PERIOD_S && d < 2.0 * NOMINAL_BEAT_PERIOD_S {
+                    if p.side == 0 {
+                        s0 += d;
+                        n0 += 1.0;
+                    } else {
+                        s1 += d;
+                        n1 += 1.0;
+                    }
                 }
             }
+            prev = Some(cur);
         }
         if n0 > 0.0 && n1 > 0.0 {
             self.measured_beat_error_ms = 0.5 * (s0 / n0 - s1 / n1).abs() * 1.0e3;
@@ -1417,7 +1743,12 @@ impl Horology {
         self.center_wheel_angle_rad = t / 3600.0 * TAU;
         self.barrel_wheel_angle_rad = -self.center_wheel_angle_rad / train::BARREL_TO_CENTER;
         self.moonphase_angle_rad = (0.35 + t / (29.530_589 * SECONDS_PER_DAY)) * TAU;
-        self.mainspring_coil_radii_mm = self.mainspring.coil_radii_mm();
+        if !self.coil_radii_cached_turns.is_finite()
+            || (self.mainspring.turns - self.coil_radii_cached_turns).abs() > 1.0e-3
+        {
+            self.mainspring_coil_radii_mm = self.mainspring.coil_radii_mm();
+            self.coil_radii_cached_turns = self.mainspring.turns;
+        }
         self.click_lever_angle_rad *= 0.6;
     }
 
@@ -1472,6 +1803,18 @@ impl Horology {
             WatchOperatingStatus::PinnedByMagneticField,
             (env.lever_magnetic_torque_nm.abs() / (draw_torque + 1e-15)).max(env.hairspring_magnetisation.abs() / 0.1),
         );
+        consider(
+            WatchOperatingStatus::SeizedArcWelded,
+            (l.arc_weld_nm / drive) * 8.0,
+        );
+        consider(
+            WatchOperatingStatus::SeizedThermalMelt,
+            (l.thermal_warp_nm / drive).max(if env.balance_warp > 0.35 || env.brass_slump > 0.35 {
+                4.0
+            } else {
+                0.0
+            }),
+        );
         consider(WatchOperatingStatus::FloodedStalledByOil, l.oil_flood / deliverable);
         let reserve = self.power_reserve_h();
         let unwound = if reserve <= 0.0 { 50.0 } else { (0.5 / reserve).min(5.0) };
@@ -1488,6 +1831,13 @@ impl Horology {
         self.status = status;
     }
 
+    /// Lock drops recorded in the most recent driven step (or since last drain):
+    /// `[lab_time_s, side, energy_nJ]` triples.
+    #[must_use]
+    pub fn timegrapher_records(&self) -> &[f64] {
+        &self.drain
+    }
+
     /// Lock drops since the last call: `[lab_time_s, side, energy_nJ]` triples.
     pub fn drain_timegrapher(&mut self) -> Vec<f64> {
         core::mem::take(&mut self.drain)
@@ -1497,32 +1847,13 @@ impl Horology {
     /// amplitude would fall below ~150°, at one barrel turn per 7.8 h.
     #[must_use]
     pub fn power_reserve_h(&self) -> f64 {
-        let stop = self.mainspring.slip_torque_nm * 0.35;
-        let ms = &self.mainspring;
-        let delivered = |n: f64| ms.torque_at(n, T_REF_K) * (1.0 - ms.coil_friction);
-        // Below the stopping torque at the present wind (a spring that has lost
-        // its set may never reach it again) there is no reserve at all.
-        if delivered(ms.turns) < stop {
-            return 0.0;
-        }
-        // The output torque rises monotonically with wind: bisect for the
-        // turns at which it falls to the stopping torque.
-        let (mut lo, mut hi) = (0.0, ms.turns);
-        for _ in 0..40 {
-            let mid = 0.5 * (lo + hi);
-            if delivered(mid) >= stop {
-                hi = mid;
-            } else {
-                lo = mid;
-            }
-        }
-        (ms.turns - hi).max(0.0) * train::BARREL_TO_CENTER
+        self.mainspring.power_reserve_h()
     }
 
     /// Wind state as a fraction of the slip turns.
     #[must_use]
     pub fn wind_fraction(&self) -> f64 {
-        (self.mainspring.turns / self.mainspring.slip_turns(T_REF_K).max(1e-9)).clamp(0.0, 1.0)
+        self.mainspring.wind_fraction()
     }
 
     /// 16-value escapement state for the front end (see `escapement_state`).
@@ -1672,11 +2003,11 @@ mod tests {
         h.set_compensated(false);
         let mut env = MovementEnvironment::default();
         env.balance.temperature_k = T_REF_K + 10.0;
-        let _ = h.assemble_loads(&env);
+        let _ = h.assemble_loads(&env, None);
         let s = h.rate_sensitivity_s_day_per_k;
         assert!(s < -9.0 && s > -13.0, "steel sensitivity {s}");
         h.set_compensated(true);
-        let _ = h.assemble_loads(&env);
+        let _ = h.assemble_loads(&env, None);
         assert!(h.rate_sensitivity_s_day_per_k.abs() < 0.5, "nivarox {}", h.rate_sensitivity_s_day_per_k);
     }
 
@@ -1712,17 +2043,19 @@ mod tests {
 
     #[test]
     fn factory_regulation_constants_are_current() {
-        let balance = BalanceDesign::pocket_tourbillon();
-        for (i, compensated) in [true, false].into_iter().enumerate() {
-            let free = Horology::free_length(&balance, Horology::alloy_for(compensated));
-            let factor = Horology::regulate(compensated) / free;
+        let reg = [Horology::regulate(true), Horology::regulate(false)];
+        println!(
+            "FACTORY_HAIRSPRING_ACTIVE_LENGTH_M = [{:.9}, {:.9}]",
+            reg[0], reg[1]
+        );
+        for i in 0..2 {
             // 0.5 s/day of rate is a length error of 2 × 0.5 / 86400.
-            let tol = 2.0 * 0.5 / SECONDS_PER_DAY;
-            println!("REGULATION_FACTOR[{i}] = {factor:.9}");
+            let tol = reg[i] * (2.0 * 0.5 / SECONDS_PER_DAY);
             assert!(
-                (factor - REGULATION_FACTOR[i]).abs() < tol,
-                "re-bake REGULATION_FACTOR[{i}] = {factor:.9} (was {})",
-                REGULATION_FACTOR[i]
+                (reg[i] - FACTORY_HAIRSPRING_ACTIVE_LENGTH_M[i]).abs() < tol,
+                "re-bake FACTORY_HAIRSPRING_ACTIVE_LENGTH_M[{i}] = {:.9} (was {})",
+                reg[i],
+                FACTORY_HAIRSPRING_ACTIVE_LENGTH_M[i]
             );
         }
     }

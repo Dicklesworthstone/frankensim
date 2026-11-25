@@ -52,6 +52,71 @@ pub mod ln2 {
     pub const P_TRIPLE_PA: f64 = 12_520.0;
 }
 
+/// C36000 free-cutting brass melting constants (CDA datasheet / ASM Handbook Vol. 2).
+pub mod brass_phase {
+    /// Solidus temperature [K] (885 °C).
+    pub const T_SOLIDUS_K: f64 = 1_158.15;
+    /// Liquidus temperature [K] (915 °C).
+    pub const T_LIQUIDUS_K: f64 = 1_188.15;
+    /// Latent heat of fusion [J/kg] (~168 kJ/kg for Cu-36Zn).
+    pub const LATENT_J_KG: f64 = 168_000.0;
+    /// Liquid-to-solid heat capacity ratio above liquidus.
+    pub const CP_LIQUID_RATIO: f64 = 1.15;
+    /// Room-temperature electrical resistivity of C36000 brass (26% IACS) [Ω·m].
+    pub const RHO_ELEC_REF_OHM_M: f64 = 6.63e-8;
+    /// Temperature coefficient of electrical resistivity [1/K].
+    pub const TCR_ELEC_PER_K: f64 = 1.6e-3;
+
+    /// Equilibrium brass liquid fraction at `t_k`.
+    #[must_use]
+    pub fn liquid_fraction_at(t_k: f64) -> f64 {
+        ((t_k - T_SOLIDUS_K) / (T_LIQUIDUS_K - T_SOLIDUS_K)).clamp(0.0, 1.0)
+    }
+
+    /// Electrical resistivity of C36000 brass at `(t_k, liquid_fraction)` [Ω·m].
+    #[must_use]
+    pub fn electrical_resistivity(t_k: f64, liquid_fraction: f64) -> f64 {
+        let dt = (t_k - super::T_REF_K).max(-220.0);
+        let solid = (RHO_ELEC_REF_OHM_M * (1.0 + TCR_ELEC_PER_K * dt)).max(1.5e-8);
+        solid * (1.0 + 0.65 * liquid_fraction.clamp(0.0, 1.0))
+    }
+}
+
+/// Paschen's Law dielectric breakdown voltage [V] in dry air for pressure `p_pa` [Pa]
+/// and electrode gap `gap_m` [m] (A = 11.25 (Pa·m)⁻¹, B = 273.8 V/(Pa·m), γ_se = 0.02),
+/// transitioning smoothly to a vacuum field-emission ceiling below the Paschen minimum.
+#[must_use]
+pub fn paschen_breakdown_voltage_v(p_pa: f64, gap_m: f64) -> f64 {
+    const A_AIR: f64 = 11.25;
+    const B_AIR: f64 = 273.8;
+    // ln(ln(1 + 1/γ_se)) for γ_se = 0.02: ln(ln(51)) = ln(3.9318) ≈ 1.3691.
+    const LN_LN_GAMMA: f64 = 1.369_105;
+    let d = gap_m.max(2.0e-4);
+    let pd = (p_pa.max(0.0) * d).max(0.0);
+    // Paschen minimum occurs at A * pd = e^(1 + LN_LN_GAMMA) ≈ 10.69 -> pd_min ≈ 0.95 Pa·m (V_min ≈ 327 V).
+    let vacuum_fe_v = (1.8e7 * d).clamp(4_500.0, 45_000.0);
+    if pd <= 0.36 {
+        return vacuum_fe_v;
+    }
+    let denom = (A_AIR * pd).ln() - LN_LN_GAMMA;
+    if denom <= 0.12 {
+        return vacuum_fe_v;
+    }
+    let v_paschen = B_AIR * pd / denom;
+    v_paschen.min(vacuum_fe_v).max(327.0)
+}
+
+/// Hasselman thermal-shock surface stress [Pa] in sapphire (`Al₂O₃`) across a
+/// temperature step `delta_t_k`: `σ_th = E α ΔT / (1 - ν)`. Fracture strength ≈ 400 MPa.
+#[must_use]
+pub fn sapphire_thermal_shock_stress_pa(delta_t_k: f64) -> f64 {
+    let s = &library().sapphire;
+    s.e * s.alpha * delta_t_k.abs() / (1.0 - s.nu)
+}
+
+/// Tensile fracture strength of synthetic sapphire exhibition crystal [Pa].
+pub const SAPPHIRE_FRACTURE_STRESS_PA: f64 = 400.0e6;
+
 /// Saturation temperature of LN₂ at chamber pressure `p_pa` (Clausius–Clapeyron
 /// through the 1 atm boiling point, clamped at the triple point).
 #[must_use]
@@ -409,10 +474,17 @@ impl GoldAlloy {
     #[must_use]
     pub fn conductivity(&self, t_k: f64, liquid_fraction: f64) -> f64 {
         let t = t_k.max(30.0);
+        let rho = self.electrical_resistivity(t, liquid_fraction);
+        LORENZ_L0 * t / rho
+    }
+
+    /// Electrical resistivity [Ω·m] from Matthiessen's rule plus the ~1.5× liquid jump.
+    #[must_use]
+    pub fn electrical_resistivity(&self, t_k: f64, liquid_fraction: f64) -> f64 {
+        let t = t_k.max(30.0);
         let rho_solid =
             self.residual_resistivity_ohm_m + self.phonon_resistivity_ref_ohm_m * t / T_REF_K;
-        let rho = rho_solid * (1.0 + 0.5 * liquid_fraction.clamp(0.0, 1.0));
-        LORENZ_L0 * t / rho
+        rho_solid * (1.0 + 0.5 * liquid_fraction.clamp(0.0, 1.0))
     }
 
     /// Liquid viscosity: Arrhenius with gold's 15.9 kJ/mol activation energy and

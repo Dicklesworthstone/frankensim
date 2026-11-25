@@ -2,7 +2,7 @@
 /* eslint-disable */
 
 /**
- * Top-level coupled simulation of the pocket watch.
+ * Top-level coupled simulation of the pocket watch backed by [`fs_system::System`].
  */
 export class PocketWatchSim {
     free(): void;
@@ -11,6 +11,15 @@ export class PocketWatchSim {
      * Air damping of the balance as a decay rate [1/s].
      */
     balance_aero_drag_s_inv(): number;
+    /**
+     * Whether the Bassine case shell eigenmodes were certified by `fs_plate::shell::modes_shell`.
+     */
+    case_shell_fem_certified(): boolean;
+    /**
+     * Lowest FEM-certified flexural eigenfrequency of the 18k gold Bassine case shell [Hz]
+     * (`fs_plate::shell::modes_shell`).
+     */
+    case_shell_fundamental_hz(): number;
     /**
      * The case-band shell, 64 × 8 nodes × `[x, y, z, thickness, T, melt]`
      * (mm, K, 0–1).
@@ -35,12 +44,15 @@ export class PocketWatchSim {
      */
     crown_wheel_angle_rad(): number;
     /**
-     * The 16-value escapement state: θ, θ̇, φ, φ̇, ψ, ψ̇ (balance, lever and
-     * escape wheel in the cage frame), the active-contact mask (bit 0 entry
-     * stone, 1 exit stone, 2 pin/fork, 3 banking, 4 guard), the last impulse
-     * energy [µJ], escapement efficiency, measured lift [deg], balance Q,
-     * escape-wheel drive [µN m], barrel torque [mN m], power reserve [h],
-     * balance pivot friction [nN m] and the air share of the losses.
+     * Live multi-material damage & HV-arc telemetry (14 values):
+     * `[0] crystal_crack (0–1), [1] balance_warp (0–1), [2] hairspring_warp (0–1),
+     *  [3] oil_coke (0–1), [4] max_brass_melt (0–1), [5] brass_slump_avg (0–1),
+     *  [6] arc_active (0/1), [7] arc_current_a, [8] arc_power_w,
+     *  [9..12] arc_strike_mm, [12] paschen_v_bd_kv, [13] arc_weld_unm`.
+     */
+    damage_and_arc_state(): Float64Array;
+    /**
+     * The 16-value escapement state.
      */
     escapement_state(): Float64Array;
     /**
@@ -52,9 +64,33 @@ export class PocketWatchSim {
      */
     grid_n(): number;
     /**
+     * Number of `fs_ports::component::Component` instances sealed in the system graph.
+     */
+    ledger_component_count(): number;
+    /**
+     * Cumulative physical mechanical + acoustic dissipation routed to thermal continuum [J].
+     */
+    ledger_dissipated_j(): number;
+    /**
+     * Double-double First-Law energy residual of the sealed watch system [J].
+     */
+    ledger_energy_residual_j(): number;
+    /**
+     * Cumulative Second-Law entropy generated across all components and connections [J/K].
+     */
+    ledger_entropy_generated_j_per_k(): number;
+    /**
+     * Total accepted `fs_system::System::step` calls.
+     */
+    ledger_steps(): bigint;
+    /**
      * Mainspring coil radii inside the barrel [mm], innermost first.
      */
     mainspring_coils_mm(): Float32Array;
+    /**
+     * Instantaneous mechanical + acoustic dissipation heat rate entering the thermal grid [W].
+     */
+    mechanical_heat_w(): number;
     /**
      * ISO 532-1 loudness level at the microphone [phon] (`fs-psycho`).
      */
@@ -84,8 +120,7 @@ export class PocketWatchSim {
      */
     rate_interval_lo_s_day(): number;
     /**
-     * Rate change per kelvin of the balance and hairspring [s/day/K], from
-     * the alloy's thermoelastic coefficient and the balance's expansion.
+     * Rate change per kelvin of the balance and hairspring [s/day/K].
      */
     rate_sensitivity_s_day_per_k(): number;
     /**
@@ -119,6 +154,11 @@ export class PocketWatchSim {
      */
     set_gravity_vector(gx: number, gy: number, gz: number): void;
     /**
+     * High-voltage electrode probe: voltage 0–25 kV and tip position in watch coordinates [mm].
+     * Breaks down across the air gap strictly when `kv * 1e3 >= paschen_breakdown_voltage_v(p, d)`.
+     */
+    set_hv_arc(kv: number, x_mm: number, y_mm: number, z_mm: number): void;
+    /**
      * Liquid-nitrogen pour: rate 0–1 and spout position [mm].
      */
     set_liquid_nitrogen(pour_rate: number, x_mm: number, y_mm: number, z_mm: number): void;
@@ -140,6 +180,11 @@ export class PocketWatchSim {
      */
     snapshot(): Float64Array;
     /**
+     * Second 64×64 plan-grid effects buffer (`grid_n()² × 4` `f32`):
+     * `[brass_slump 0–1, oil_um, frost_um, joule_glow 0–1.5]`.
+     */
+    spatial_grid_effects_snapshot(): Float32Array;
+    /**
      * The plan grid, `grid_n()²` cells row-major from (−span, −span), each
      * `[T K, melt 0–1, case slump 0–1, liquid gold mm, frozen gold mm,
      * frost µm, oil µm]`.
@@ -154,10 +199,9 @@ export class PocketWatchSim {
      */
     status_label(): string;
     /**
-     * Advance the coupled simulation by `dt_s` seconds (clamped to 0.1 ms –
-     * 100 ms), in slices of at most 10 ms: the fields first (placing the
-     * lever and cage for the magnet), then the movement in the environment
-     * the fields leave, then the sound sources it produced.
+     * Advance the coupled 7-component watch system by `dt_s` seconds (clamped
+     * to 0.1 ms – 100 ms), in atomic `fs_system::System::step` slices of at
+     * most 10 ms.
      */
     step(dt_s: number): void;
     /**
@@ -170,13 +214,19 @@ export class PocketWatchSim {
      */
     trigger_degauss(): void;
     /**
+     * Trigger a single high-voltage capacitor-bank discharge (`1.0 µF` -> `112.5 J` at `15 kV`)
+     * at watch coordinates `[x_mm, y_mm, z_mm]`, routing exact electrical work, Joule heating,
+     * Ampere transient field, and Holm micro-spot-welding through `ElectrothermalArcComponent`.
+     */
+    trigger_hv_zap(kv: number, x_mm: number, y_mm: number, z_mm: number): void;
+    /**
      * A drop or knock: a half-sine acceleration pulse of `g_peak` (10–5000 g)
      * applied to the movement and the liquids on it.
      */
     trigger_mechanical_shock(g_peak: number): void;
     /**
-     * Turn the crown by `delta_turns` (the crown-to-barrel gearing and the
-     * click are simulated; the bridle slips past full wind).
+     * Turn the crown by `delta_turns` (steps the convergence system so manual
+     * winding work and click/bridle dissipation close in `fs_system::Ledger`).
      */
     wind_crown(delta_turns: number): void;
 }
@@ -187,15 +237,24 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_pocketwatchsim_free: (a: number, b: number) => void;
     readonly pocketwatchsim_balance_aero_drag_s_inv: (a: number) => number;
+    readonly pocketwatchsim_case_shell_fem_certified: (a: number) => number;
+    readonly pocketwatchsim_case_shell_fundamental_hz: (a: number) => number;
     readonly pocketwatchsim_case_shell_snapshot: (a: number) => [number, number];
     readonly pocketwatchsim_clean_excess_oil: (a: number) => void;
     readonly pocketwatchsim_click_lever_angle_rad: (a: number) => number;
     readonly pocketwatchsim_cosc_e_value: (a: number) => number;
     readonly pocketwatchsim_crown_wheel_angle_rad: (a: number) => number;
+    readonly pocketwatchsim_damage_and_arc_state: (a: number) => [number, number];
     readonly pocketwatchsim_escapement_state: (a: number) => [number, number];
     readonly pocketwatchsim_grid_half_span_mm: (a: number) => number;
     readonly pocketwatchsim_grid_n: (a: number) => number;
+    readonly pocketwatchsim_ledger_component_count: (a: number) => number;
+    readonly pocketwatchsim_ledger_dissipated_j: (a: number) => number;
+    readonly pocketwatchsim_ledger_energy_residual_j: (a: number) => number;
+    readonly pocketwatchsim_ledger_entropy_generated_j_per_k: (a: number) => number;
+    readonly pocketwatchsim_ledger_steps: (a: number) => bigint;
     readonly pocketwatchsim_mainspring_coils_mm: (a: number) => [number, number];
+    readonly pocketwatchsim_mechanical_heat_w: (a: number) => number;
     readonly pocketwatchsim_mic_loudness_phon: (a: number) => number;
     readonly pocketwatchsim_mic_loudness_sone: (a: number) => number;
     readonly pocketwatchsim_mic_sharpness_acum: (a: number) => number;
@@ -211,17 +270,20 @@ export interface InitOutput {
     readonly pocketwatchsim_set_blowtorch: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_set_compensated_hairspring: (a: number, b: number) => void;
     readonly pocketwatchsim_set_gravity_vector: (a: number, b: number, c: number, d: number) => void;
+    readonly pocketwatchsim_set_hv_arc: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_set_liquid_nitrogen: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_set_magnet: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly pocketwatchsim_set_microphone: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_set_oil_pour: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_snapshot: (a: number) => [number, number];
+    readonly pocketwatchsim_spatial_grid_effects_snapshot: (a: number) => [number, number];
     readonly pocketwatchsim_spatial_grid_snapshot: (a: number) => [number, number];
     readonly pocketwatchsim_state_digest_hex: (a: number) => [number, number];
     readonly pocketwatchsim_status_label: (a: number) => [number, number];
     readonly pocketwatchsim_step: (a: number, b: number) => void;
     readonly pocketwatchsim_timegrapher_drain: (a: number) => [number, number];
     readonly pocketwatchsim_trigger_degauss: (a: number) => void;
+    readonly pocketwatchsim_trigger_hv_zap: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly pocketwatchsim_trigger_mechanical_shock: (a: number, b: number) => void;
     readonly pocketwatchsim_wind_crown: (a: number, b: number) => void;
     readonly __wbindgen_externrefs: WebAssembly.Table;

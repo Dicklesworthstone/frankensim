@@ -42,8 +42,10 @@ use fs_qty::Length as ConvLength;
 
 use crate::horology::{MovementEnvironment, PartField};
 use crate::materials::{
-    G0_M_S2, GoldAlloy, MU0, P_ATM_PA, STEFAN_BOLTZMANN, T_REF_K, air_state, blued_steel_interference_rgb, debye_fraction,
-    ice_saturation_pressure_pa, library, ln2, ln2_saturation_temperature_k, steel_temper_oxide_rate_nm2_s,
+    G0_M_S2, GoldAlloy, MU0, P_ATM_PA, SAPPHIRE_FRACTURE_STRESS_PA, STEFAN_BOLTZMANN, T_REF_K,
+    air_state, blued_steel_interference_rgb, brass_phase, debye_fraction,
+    ice_saturation_pressure_pa, library, ln2, ln2_saturation_temperature_k,
+    sapphire_thermal_shock_stress_pa, steel_temper_oxide_rate_nm2_s,
 };
 
 pub const NODE_COUNT: usize = 12;
@@ -62,7 +64,7 @@ pub const CASE_SHELL_NODES: usize = CASE_SHELL_N_THETA * CASE_SHELL_N_Z;
 pub const TOURBILLON_CENTER_MM: [f64; 2] = [0.0, -11.0];
 pub const BARREL_CENTER_MM: [f64; 2] = [0.0, 11.5];
 const CASE_INNER_R_MM: f64 = 22.2;
-const CASE_OUTER_R_MM: f64 = 27.6;
+pub const CASE_OUTER_R_MM: f64 = 27.6;
 const WELL_R_MM: f64 = 7.5;
 /// Floor of the tourbillon aperture below the dial surface (z = 0) [mm].
 const WELL_FLOOR_MM: f64 = -1.0;
@@ -136,6 +138,10 @@ pub struct PerturbationInputs {
     pub ambient_pressure_atm: f64,
     /// Gravity / centrifuge acceleration in g, watch frame.
     pub gravity_g_vec: [f64; 3],
+    /// High-voltage electrode potential [kV] (0–25 kV; arcs when exceeding Paschen V_bd).
+    pub hv_arc_kv: f64,
+    /// High-voltage electrode tip position in watch coordinates [mm].
+    pub hv_arc_pos_mm: [f64; 3],
 }
 
 impl Default for PerturbationInputs {
@@ -155,6 +161,8 @@ impl Default for PerturbationInputs {
             air_jet_pos_mm: [0.0, -20.0, 3.0],
             ambient_pressure_atm: 1.0,
             gravity_g_vec: [0.0, -1.0, 0.0],
+            hv_arc_kv: 0.0,
+            hv_arc_pos_mm: [0.0, -11.0, 3.2],
         }
     }
 }
@@ -205,6 +213,12 @@ pub struct SpatialCell {
     pub temperature_k: f64,
     /// Liquid fraction of the gold in the column.
     pub melt_fraction: f64,
+    /// Liquid fraction of C36000 brass in the column (1158–1188 K).
+    pub brass_melt_fraction: f64,
+    /// Irreversible thermal creep / melt slump of structural brass (`0..=1`).
+    pub brass_slump: f64,
+    /// Transient localized electric-arc Joule glow intensity (`0..=1`).
+    pub joule_glow: f64,
     /// Gold that has melted out of the case and run here [kg].
     pub gold_kg: f64,
     /// Poured oil on the surface [m³].
@@ -287,18 +301,48 @@ fn column_table() -> &'static ColumnTable {
             t.push(x);
             x += if x < 400.0 { 10.0 } else { 50.0 };
         }
-        // The room-temperature reference must be a node, so that a column at
-        // zero enthalpy inverts to exactly 293.15 K and an idle watch is still.
+        // The room-temperature reference and C36000 brass solidus/liquidus knots
+        // must be nodes so room-temp enthalpy is 0 and brass fusion (1158–1188 K)
+        // has a sharp, energy-exact latent heat plateau.
         t.push(T_REF_K);
+        for &tb in &[
+            brass_phase::T_SOLIDUS_K,
+            brass_phase::T_SOLIDUS_K + 10.0,
+            brass_phase::T_SOLIDUS_K + 20.0,
+            brass_phase::T_LIQUIDUS_K,
+        ] {
+            t.push(tb);
+        }
         t.sort_by(f64::total_cmp);
         t.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
         let hg: Vec<f64> = t.iter().map(|&tk| gold.enthalpy_at(tk)).collect();
-        // ∫ D(θ/T)/D(θ/293) dT from 293 K.
-        let shape = |tk: f64| debye_fraction(BRASS_DEBYE_K / tk.max(10.0)) / debye_fraction(BRASS_DEBYE_K / T_REF_K);
+        // ∫ cp_brass(T)/cp_brass(293 K) dT + brass latent heat of fusion across
+        // [T_SOLIDUS_K, T_LIQUIDUS_K] (168 kJ/kg / cp_ref ≈ 442 K equivalent).
+        let brass_cp_ref = library().brass.cp.max(1.0);
+        let brass_latent_k = brass_phase::LATENT_J_KG / brass_cp_ref;
+        let brass_mush_dt = brass_phase::T_LIQUIDUS_K - brass_phase::T_SOLIDUS_K;
+        let shape = |tk: f64| {
+            if tk >= brass_phase::T_LIQUIDUS_K {
+                brass_phase::CP_LIQUID_RATIO
+            } else {
+                debye_fraction(BRASS_DEBYE_K / tk.max(10.0)) / debye_fraction(BRASS_DEBYE_K / T_REF_K)
+            }
+        };
         let integrate = |a: f64, b: f64| {
             let n = ((b - a).abs() / 2.0).ceil().max(1.0) as usize;
             let h = (b - a) / n as f64;
-            (0..n).map(|i| 0.5 * (shape(a + i as f64 * h) + shape(a + (i as f64 + 1.0) * h)) * h).sum::<f64>()
+            let sensible: f64 = (0..n)
+                .map(|i| 0.5 * (shape(a + i as f64 * h) + shape(a + (i as f64 + 1.0) * h)) * h)
+                .sum();
+            let lo = a.min(b).max(brass_phase::T_SOLIDUS_K);
+            let hi = a.max(b).min(brass_phase::T_LIQUIDUS_K);
+            let latent = if hi > lo {
+                let sign = if b >= a { 1.0 } else { -1.0 };
+                sign * brass_latent_k * ((hi - lo) / brass_mush_dt)
+            } else {
+                0.0
+            };
+            sensible + latent
         };
         // One cumulative pass outward from the reference node (which is in
         // the table), so the cost is linear in the temperature range.
@@ -323,6 +367,7 @@ impl ColumnTable {
         m_gold * hg + c_other * ho
     }
 
+    #[cfg(test)]
     fn temperature(&self, m_gold: f64, c_other: f64, h: f64) -> f64 {
         let at = |k: usize| m_gold * self.hg[k] + c_other * self.ho[k];
         let n = self.t.len();
@@ -376,6 +421,17 @@ impl ColumnTable {
             return self.t[lo + 1];
         }
         self.t[lo] + (self.t[lo + 1] - self.t[lo]) * (h - h0) / (h1 - h0)
+    }
+
+    /// Cached piecewise-linear bracket `(h_lo, h_hi, t_lo, inv_cap)` for segment `seg`.
+    #[inline]
+    fn segment_bracket(&self, m_gold: f64, c_other: f64, seg: u32) -> (f64, f64, f64, f64) {
+        let lo = (seg as usize).min(self.t.len() - 2);
+        let h0 = m_gold * self.hg[lo] + c_other * self.ho[lo];
+        let h1 = m_gold * self.hg[lo + 1] + c_other * self.ho[lo + 1];
+        let t0 = self.t[lo];
+        let inv_cap = if h1 > h0 { (self.t[lo + 1] - t0) / (h1 - h0) } else { 0.0 };
+        (h0, h1, t0, inv_cap)
     }
 
     /// Smallest dH/dT over segment `seg` and its two neighbours [J/K]: a
@@ -463,8 +519,7 @@ struct BoilingTable {
     p_pa: f64,
     g: f64,
     q: Vec<f64>,
-    /// Steepest slope of the curve [W/(m² K)].
-    max_slope: f64,
+    dq_dt: Vec<f64>,
 }
 
 impl BoilingTable {
@@ -473,31 +528,34 @@ impl BoilingTable {
     const N: usize = 256;
 
     fn build(p_pa: f64, g: f64) -> Self {
-        let q: Vec<f64> = (0..Self::N)
-            .map(|k| {
-                let x = Self::LN_LO + (Self::LN_HI - Self::LN_LO) * k as f64 / (Self::N - 1) as f64;
-                ln2_boiling_flux(x.exp(), p_pa, g)
-            })
-            .collect();
-        // Steepest |dq/dΔT| of the curve (the 0.1 K linear ramp included):
-        // the stiffest a wetted cell's boiling can be.
-        let mut max_slope = q[0] / 0.1;
-        for k in 0..Self::N - 1 {
-            let x0 = (Self::LN_LO + (Self::LN_HI - Self::LN_LO) * k as f64 / (Self::N - 1) as f64).exp();
-            let x1 = (Self::LN_LO + (Self::LN_HI - Self::LN_LO) * (k + 1) as f64 / (Self::N - 1) as f64).exp();
-            max_slope = max_slope.max(((q[k + 1] - q[k]) / (x1 - x0)).abs());
+        let mut x = Vec::with_capacity(Self::N);
+        let mut q = Vec::with_capacity(Self::N);
+        for k in 0..Self::N {
+            let lx = Self::LN_LO + (Self::LN_HI - Self::LN_LO) * k as f64 / (Self::N - 1) as f64;
+            let dt = lx.exp();
+            x.push(dt);
+            q.push(ln2_boiling_flux(dt, p_pa, g));
         }
-        Self { p_pa, g, q, max_slope }
+        let mut dq_dt = Vec::with_capacity(Self::N - 1);
+        for k in 0..Self::N - 1 {
+            dq_dt.push((q[k + 1] - q[k]) / (x[k + 1] - x[k]));
+        }
+        Self { p_pa, g, q, dq_dt }
     }
 
-    fn flux(&self, dt_sat: f64) -> f64 {
-        if dt_sat <= 0.1 {
-            return if dt_sat > 0.0 { self.q[0] * dt_sat / 0.1 } else { 0.0 };
+    #[inline]
+    fn flux_and_slope(&self, dt_sat: f64) -> (f64, f64) {
+        if dt_sat <= 0.0 {
+            return (0.0, 0.0);
         }
-        let f = (dt_sat.ln() - Self::LN_LO) / (Self::LN_HI - Self::LN_LO) * (Self::N - 1) as f64;
-        let i = (f.floor() as usize).min(Self::N - 2);
+        if dt_sat <= 0.1 {
+            let s = self.q[0] / 0.1;
+            return (s * dt_sat, s);
+        }
+        let f = (dt_sat.ln() - Self::LN_LO) * ((Self::N - 1) as f64 / (Self::LN_HI - Self::LN_LO));
+        let i = (f as usize).min(Self::N - 2);
         let w = (f - i as f64).clamp(0.0, 1.0);
-        self.q[i] + w * (self.q[i + 1] - self.q[i])
+        (self.q[i] + w * (self.q[i + 1] - self.q[i]), self.dq_dt[i])
     }
 }
 
@@ -509,6 +567,7 @@ impl BoilingTable {
 struct ConvectionTable {
     pressure_pa: f64,
     vertical: bool,
+    g: f64,
     dts: [f64; 9],
     h: [f64; 9],
 }
@@ -543,7 +602,7 @@ impl ConvectionTable {
                 nu_l * k / length
             });
         }
-        Self { pressure_pa, vertical, dts, h }
+        Self { pressure_pa, vertical, g, dts, h }
     }
 
     fn eval(&self, dt: f64) -> f64 {
@@ -561,44 +620,106 @@ impl ConvectionTable {
     }
 }
 
+/// Exact energy and entropy accounting of one thermal-continuum step.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ThermalStepBudget {
+    /// Heat absorbed from the blowtorch [J] (positive into the watch).
+    pub torch_j: f64,
+    /// Heat removed by liquid-nitrogen boiling [J] (positive magnitude out).
+    pub ln2_boil_j: f64,
+    /// Heat exchanged with the compressed-air jet [J] (signed into the watch).
+    pub air_jet_j: f64,
+    /// Net heat exchanged with the ambient bench (air jet + natural convection
+    /// + radiation + frost latent heat − enthalpy carried off by dripped gold) [J].
+    pub ambient_j: f64,
+    /// Mechanical dissipation heat injected via `Carrier::Heat` ports [J].
+    pub mech_in_j: f64,
+    /// Non-negative physical entropy generated by conduction and surface heat transfer [J/K].
+    pub entropy_generated_j_per_k: f64,
+}
+
 /// Reused per-cell buffers of the virtual-pipe solver (one substep would
-/// otherwise allocate and zero seven grid-sized arrays).
+/// otherwise allocate and zero grid-sized arrays).
 #[derive(Clone)]
 struct PipeScratch {
     depth: Vec<f64>,
     head: Vec<f64>,
     nu: Vec<f64>,
+    sigma: Vec<f64>,
+    oil_nu: Vec<f64>,
+    oil_sigma: Vec<f64>,
     out_v: Vec<f64>,
     in_v: Vec<f64>,
     s_out: Vec<f64>,
     s_in: Vec<f64>,
     moves: Vec<(usize, usize, f64)>,
+    dirty: Vec<u32>,
+    stamp: u32,
 }
 
 impl Default for PipeScratch {
     fn default() -> Self {
         let z = || vec![0.0; GRID_CELLS];
-        Self { depth: z(), head: z(), nu: z(), out_v: z(), in_v: z(), s_out: z(), s_in: z(), moves: Vec::with_capacity(512) }
+        Self {
+            depth: z(),
+            head: z(),
+            nu: z(),
+            sigma: z(),
+            oil_nu: z(),
+            oil_sigma: z(),
+            out_v: z(),
+            in_v: z(),
+            s_out: z(),
+            s_in: z(),
+            moves: Vec::with_capacity(512),
+            dirty: vec![0u32; GRID_CELLS],
+            stamp: 0,
+        }
     }
 }
 
-/// Reused per-cell buffers of the explicit heat solve, and the parts of it
-/// that hold still within one step (the nozzles and the oxide film do not
-/// move between substeps).
+/// Reused per-cell buffers of the thermal solve, and the parts of it
+/// that hold still within one step (the nozzles, oxide film, active edge list,
+/// and zero-allocation LN₂ / deposit scratch).
 #[derive(Clone, Default)]
 struct ThermalScratch {
     /// Conductance thickness k·t of each column [W/K].
     kt: Vec<f64>,
     dq: Vec<f64>,
+    /// Sum of incident face conductances per column [W/K].
+    d_cond: Vec<f64>,
+    /// Precomputed harmonic face conductance `2 k_u k_v / (k_u + k_v)` per active edge [W/K].
+    edge_g: Vec<f64>,
+    /// Whether `edge_g`/`d_cond`/`h_stable_ambient` hold the exact unmelted ambient (`T_REF_K`) values.
+    edge_g_ambient: bool,
+    h_stable_ambient: f64,
+    /// Distributed mechanical dissipation heat rate per column [W].
+    mech_q: Vec<f64>,
     /// Torch and air-jet film coefficients [W/(m² K)].
     torch_h: Vec<f64>,
     jet_h: Vec<f64>,
-    /// Oxide part of the gold emissivity.
+    torch_h_nonzero: bool,
+    jet_h_nonzero: bool,
+    /// Oxide part of the gold emissivity (cached per cell, updated only on T > 420 K).
     eps_ox: Vec<f64>,
     /// Enthalpy-table segment each column last inverted in.
     seg: Vec<u32>,
+    /// Contiguous L1-cache-friendly conduction buffers: T, 1/T, and cached
+    /// piecewise-linear enthalpy segment brackets `(h_lo, h_hi, t_lo, inv_cap)`.
+    t_buf: Vec<f64>,
+    inv_t: Vec<f64>,
+    h_lo: Vec<f64>,
+    h_hi: Vec<f64>,
+    t_lo: Vec<f64>,
+    inv_cap: Vec<f64>,
     /// Columns inside the watch.
     active: Vec<u32>,
+    /// Active interior face pairs `(u, v)` for branchless conduction.
+    edges: Vec<(u32, u32)>,
+    /// Preallocated scratch for zero-allocation LN₂ flow and Gaussian deposition.
+    ln2_head: Vec<f64>,
+    ln2_next: Vec<f64>,
+    deposit_buf: Vec<(usize, f64)>,
 }
 
 impl ThermalScratch {
@@ -606,16 +727,62 @@ impl ThermalScratch {
         let table = column_table();
         let z = || vec![0.0; GRID_CELLS];
         let mut seg = vec![0u32; GRID_CELLS];
-        for (c, s) in grid.iter().zip(&mut seg) {
+        let mut eps_ox = vec![0.0; GRID_CELLS];
+        for ((c, s), eox) in grid.iter().zip(&mut seg).zip(&mut eps_ox) {
             table.temperature_hunt(c.struct_gold_kg + c.gold_kg, c.c_other.max(1.0e-5), c.enthalpy_j, s);
+            *eox = GoldAlloy::oxide_emissivity(c.oxide_nm);
         }
-        let active = (0..GRID_CELLS).filter(|&i| grid[i].kind != CellKind::Outside).map(|i| i as u32).collect();
-        Self { kt: z(), dq: z(), torch_h: z(), jet_h: z(), eps_ox: z(), seg, active }
+        let active: Vec<u32> = (0..GRID_CELLS)
+            .filter(|&i| grid[i].kind != CellKind::Outside)
+            .map(|i| i as u32)
+            .collect();
+        let mut edges = Vec::with_capacity(active.len() * 2);
+        for gy in 0..GRID_N {
+            for gx in 0..GRID_N {
+                let i = gy * GRID_N + gx;
+                if grid[i].kind == CellKind::Outside {
+                    continue;
+                }
+                if gx + 1 < GRID_N && grid[i + 1].kind != CellKind::Outside {
+                    edges.push((i as u32, (i + 1) as u32));
+                }
+                if gy + 1 < GRID_N && grid[i + GRID_N].kind != CellKind::Outside {
+                    edges.push((i as u32, (i + GRID_N) as u32));
+                }
+            }
+        }
+        let edge_g = vec![0.0; edges.len()];
+        Self {
+            kt: z(),
+            dq: z(),
+            d_cond: z(),
+            edge_g,
+            edge_g_ambient: false,
+            h_stable_ambient: H_THERMAL_MAX_S,
+            mech_q: z(),
+            torch_h: z(),
+            jet_h: z(),
+            torch_h_nonzero: false,
+            jet_h_nonzero: false,
+            eps_ox,
+            seg,
+            t_buf: vec![T_REF_K; GRID_CELLS],
+            inv_t: vec![1.0 / T_REF_K; GRID_CELLS],
+            h_lo: z(),
+            h_hi: z(),
+            t_lo: z(),
+            inv_cap: z(),
+            active,
+            edges,
+            ln2_head: z(),
+            ln2_next: z(),
+            deposit_buf: Vec::with_capacity(256),
+        }
     }
 }
 
-/// Longest explicit thermal substep [s]; shorter when the stability bound
-/// of the current fields is.
+/// Longest explicit thermal substep [s]; shorter when the conduction stability
+/// bound of the current fields is.
 const H_THERMAL_MAX_S: f64 = 10.0e-3;
 
 /// Complete field state of the watch.
@@ -634,17 +801,20 @@ pub struct MultiphysicsState {
     /// Torch + air-jet dynamic pressure on each cell [Pa], refreshed once
     /// per flow call (the nozzles do not move within it).
     gas_q: Vec<f64>,
+    gas_q_nonzero: bool,
     pipe: PipeScratch,
     th: ThermalScratch,
     part_cells: [Vec<usize>; 5],
+    case_band_cells: Vec<usize>,
     crown_cells: Vec<usize>,
     convection: ConvectionTable,
     boiling: BoilingTable,
     /// Hairspring magnetisation M/Mₛ (play-operator state).
     pub hairspring_magnetisation: f64,
-    degauss_t: f64,
+    pub degauss_t: f64,
     pub shock_envelope_g: f64,
     pub hairspring_oxide_nm: f64,
+    cached_oxide_nm: f64,
     // Outputs.
     pub environment: MovementEnvironment,
     pub b_field_escapement_mt: f64,
@@ -654,6 +824,30 @@ pub struct MultiphysicsState {
     pub air_cooling_power_w: f64,
     pub dripped_gold_g: f64,
     pub blued_steel_rgb: [f64; 3],
+    pub last_mech_heat_w: f64,
+    /// Irreversible Hasselman thermal-shock fracture of the sapphire exhibition crystal (`0..=1`).
+    pub crystal_crack_damage: f64,
+    /// One-step delta in crystal crack damage (triggers acoustic sapphire-crack transient).
+    pub last_crystal_crack_jump: f64,
+    /// Irreversible Glucydur BeCu balance-wheel thermal creep / melt warp (`0..=1`).
+    pub balance_warp: f64,
+    /// Irreversible steel/Nivarox hairspring thermal / Joule plastic warp (`0..=1`).
+    pub hairspring_warp: f64,
+    /// Irreversible carbonized oil varnish coked above Pennzane flash point (`0..=1`).
+    pub oil_coke_level: f64,
+    /// Maximum brass melt fraction currently present on the grid (`0..=1`).
+    pub max_brass_melt: f64,
+    /// Authoritative HV arc telemetry mirrored from `ElectrothermalArcComponent`.
+    pub arc_active: bool,
+    pub arc_current_a: f64,
+    pub arc_power_w: f64,
+    pub arc_strike_mm: [f64; 3],
+    pub arc_weld_nm: f64,
+    pub paschen_v_bd_kv: f64,
+    has_hot_oxide: bool,
+    has_melted_case: bool,
+    has_gold_flow: bool,
+    has_oil_flow: bool,
     quiet: bool,
 }
 
@@ -757,6 +951,9 @@ impl MultiphysicsState {
                 enthalpy_j: 0.0,
                 temperature_k: T_REF_K,
                 melt_fraction: 0.0,
+                brass_melt_fraction: 0.0,
+                brass_slump: 0.0,
+                joule_glow: 0.0,
                 gold_kg: 0.0,
                 oil_m3: 0.0,
                 ln2_kg: 0.0,
@@ -804,6 +1001,7 @@ impl MultiphysicsState {
             .collect();
 
         let mut part_cells: [Vec<usize>; 5] = Default::default();
+        let mut case_band_cells = Vec::new();
         let mut crown_cells = Vec::new();
         for (i, c) in grid.iter().enumerate() {
             match c.region {
@@ -812,6 +1010,9 @@ impl MultiphysicsState {
                 Region::Escapement => part_cells[PART_ESCAPEMENT].push(i),
                 Region::Balance => part_cells[PART_BALANCE].push(i),
                 Region::Train => part_cells[PART_PLATE].push(i),
+                Region::CaseTop | Region::CaseLeft | Region::CaseRight | Region::CaseBottom => {
+                    case_band_cells.push(i);
+                }
                 _ => {}
             }
             if c.in_crown {
@@ -830,8 +1031,10 @@ impl MultiphysicsState {
             oil_qx: vec![0.0; GRID_CELLS],
             oil_qy: vec![0.0; GRID_CELLS],
             gas_q: vec![0.0; GRID_CELLS],
+            gas_q_nonzero: false,
             pipe: PipeScratch::default(),
             part_cells,
+            case_band_cells,
             crown_cells,
             convection: ConvectionTable::build(P_ATM_PA, true, G0_M_S2),
             boiling: BoilingTable::build(P_ATM_PA, G0_M_S2),
@@ -839,6 +1042,7 @@ impl MultiphysicsState {
             degauss_t: -1.0,
             shock_envelope_g: 0.0,
             hairspring_oxide_nm: 2.0,
+            cached_oxide_nm: f64::NAN,
             environment: MovementEnvironment::default(),
             b_field_escapement_mt: 0.0,
             remanent_magnetization_mt: 0.0,
@@ -847,10 +1051,170 @@ impl MultiphysicsState {
             air_cooling_power_w: 0.0,
             dripped_gold_g: 0.0,
             blued_steel_rgb: [0.0; 3],
+            last_mech_heat_w: 0.0,
+            crystal_crack_damage: 0.0,
+            last_crystal_crack_jump: 0.0,
+            balance_warp: 0.0,
+            hairspring_warp: 0.0,
+            oil_coke_level: 0.0,
+            max_brass_melt: 0.0,
+            arc_active: false,
+            arc_current_a: 0.0,
+            arc_power_w: 0.0,
+            arc_strike_mm: [0.0, -11.0, 2.5],
+            arc_weld_nm: 0.0,
+            paschen_v_bd_kv: 7.5,
+            has_hot_oxide: false,
+            has_melted_case: false,
+            has_gold_flow: false,
+            has_oil_flow: false,
             quiet: false,
         };
         s.refresh_outputs(0.0, 0.0);
         s
+    }
+
+    /// Total stored enthalpy over all active columns of the watch [J]
+    /// (Neumaier compensated sum so micro-watt mechanical heating is never
+    /// lost beside multi-kilojoule thermal excursions).
+    #[must_use]
+    pub fn total_enthalpy_j(&self) -> f64 {
+        let mut sum = 0.0_f64;
+        let mut comp = 0.0_f64;
+        for &iu in &self.th.active {
+            let term = self.grid[iu as usize].enthalpy_j;
+            let t = sum + term;
+            if sum.abs() >= term.abs() {
+                comp += (sum - t) + term;
+            } else {
+                comp += (term - t) + sum;
+            }
+            sum = t;
+        }
+        sum + comp
+    }
+
+    /// Representative temperatures `[barrel, train, escapement, balance, case]` [K]
+    /// for the five `Carrier::Heat` ports of `ThermalContinuumComponent`.
+    #[must_use]
+    pub fn heat_port_temperatures_k(&self) -> [f64; 5] {
+        let avg = |cells: &[usize]| -> f64 {
+            if cells.is_empty() {
+                return T_REF_K;
+            }
+            let sum: f64 = cells.iter().map(|&i| self.grid[i].temperature_k).sum();
+            (sum / cells.len() as f64).max(1.0)
+        };
+        [
+            avg(&self.part_cells[PART_BARREL]),
+            avg(&self.part_cells[PART_TRAIN]),
+            avg(&self.part_cells[PART_ESCAPEMENT]),
+            avg(&self.part_cells[PART_BALANCE]),
+            avg(&self.case_band_cells),
+        ]
+    }
+
+    /// Overwrite all physical state from `other` without heap allocations,
+    /// skipping untouched zero flux arrays when no liquids or jets are active.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        self.grid.copy_from_slice(&other.grid);
+        self.case_shell.copy_from_slice(&other.case_shell);
+        self.nodes = other.nodes;
+        self.inputs = other.inputs;
+        if self.has_gold_flow || other.has_gold_flow {
+            self.gold_qx.copy_from_slice(&other.gold_qx);
+            self.gold_qy.copy_from_slice(&other.gold_qy);
+        }
+        if self.has_oil_flow || other.has_oil_flow {
+            self.oil_qx.copy_from_slice(&other.oil_qx);
+            self.oil_qy.copy_from_slice(&other.oil_qy);
+        }
+        if self.gas_q_nonzero || other.gas_q_nonzero {
+            self.gas_q.copy_from_slice(&other.gas_q);
+        }
+        self.gas_q_nonzero = other.gas_q_nonzero;
+        if self.has_hot_oxide || other.has_hot_oxide {
+            self.th.eps_ox.copy_from_slice(&other.th.eps_ox);
+        }
+        if self.has_melted_case || other.has_melted_case {
+            self.th.edge_g_ambient = false;
+        }
+        self.th.seg.copy_from_slice(&other.th.seg);
+        if (self.convection.pressure_pa - other.convection.pressure_pa).abs() > 1e-9
+            || self.convection.vertical != other.convection.vertical
+            || (self.convection.g - other.convection.g).abs() > 1e-6 * other.convection.g.max(0.1)
+        {
+            self.convection = other.convection.clone();
+        }
+        if (self.boiling.p_pa - other.boiling.p_pa).abs() > 1e-9
+            || (self.boiling.g - other.boiling.g).abs() > 1e-9
+        {
+            self.boiling = other.boiling.clone();
+        }
+        self.hairspring_magnetisation = other.hairspring_magnetisation;
+        self.degauss_t = other.degauss_t;
+        self.shock_envelope_g = other.shock_envelope_g;
+        self.hairspring_oxide_nm = other.hairspring_oxide_nm;
+        self.cached_oxide_nm = other.cached_oxide_nm;
+        self.environment = other.environment;
+        self.b_field_escapement_mt = other.b_field_escapement_mt;
+        self.remanent_magnetization_mt = other.remanent_magnetization_mt;
+        self.ln2_boiling_power_w = other.ln2_boiling_power_w;
+        self.blowtorch_heating_power_w = other.blowtorch_heating_power_w;
+        self.air_cooling_power_w = other.air_cooling_power_w;
+        self.dripped_gold_g = other.dripped_gold_g;
+        self.blued_steel_rgb = other.blued_steel_rgb;
+        self.last_mech_heat_w = other.last_mech_heat_w;
+        self.crystal_crack_damage = other.crystal_crack_damage;
+        self.last_crystal_crack_jump = other.last_crystal_crack_jump;
+        self.balance_warp = other.balance_warp;
+        self.hairspring_warp = other.hairspring_warp;
+        self.oil_coke_level = other.oil_coke_level;
+        self.max_brass_melt = other.max_brass_melt;
+        self.arc_active = other.arc_active;
+        self.arc_current_a = other.arc_current_a;
+        self.arc_power_w = other.arc_power_w;
+        self.arc_strike_mm = other.arc_strike_mm;
+        self.arc_weld_nm = other.arc_weld_nm;
+        self.paschen_v_bd_kv = other.paschen_v_bd_kv;
+        self.has_hot_oxide = other.has_hot_oxide;
+        self.has_melted_case = other.has_melted_case;
+        self.has_gold_flow = other.has_gold_flow;
+        self.has_oil_flow = other.has_oil_flow;
+        self.quiet = other.quiet;
+    }
+
+    /// Compare observable physical fields (for `check_component` purity checks).
+    #[must_use]
+    pub fn physical_eq(&self, other: &Self) -> bool {
+        self.quiet == other.quiet
+            && self.hairspring_oxide_nm == other.hairspring_oxide_nm
+            && self.dripped_gold_g == other.dripped_gold_g
+            && self.ln2_boiling_power_w == other.ln2_boiling_power_w
+            && self.blowtorch_heating_power_w == other.blowtorch_heating_power_w
+            && self.air_cooling_power_w == other.air_cooling_power_w
+            && self.shock_envelope_g == other.shock_envelope_g
+            && self.crystal_crack_damage == other.crystal_crack_damage
+            && self.balance_warp == other.balance_warp
+            && self.hairspring_warp == other.hairspring_warp
+            && self.oil_coke_level == other.oil_coke_level
+            && self.max_brass_melt == other.max_brass_melt
+            && self.arc_active == other.arc_active
+            && self.arc_current_a == other.arc_current_a
+            && self.arc_weld_nm == other.arc_weld_nm
+            && self.environment == other.environment
+            && self.grid.iter().zip(&other.grid).all(|(a, b)| {
+                a.enthalpy_j == b.enthalpy_j
+                    && a.temperature_k == b.temperature_k
+                    && a.struct_gold_kg == b.struct_gold_kg
+                    && a.gold_kg == b.gold_kg
+                    && a.brass_melt_fraction == b.brass_melt_fraction
+                    && a.brass_slump == b.brass_slump
+                    && a.oil_m3 == b.oil_m3
+                    && a.ln2_kg == b.ln2_kg
+                    && a.frost_kg_m2 == b.frost_kg_m2
+                    && a.oxide_nm == b.oxide_nm
+            })
     }
 
     fn gravity(&self) -> [f64; 3] {
@@ -876,19 +1240,27 @@ impl MultiphysicsState {
         for i in 0..GRID_CELLS {
             let hg = self.grid[i].gold_depth_m() * self.grid[i].mobile_fraction();
             let ho = self.grid[i].oil_depth_m();
-            self.gold_qy[i] -= dv * hg * DX;
-            self.oil_qy[i] -= dv * ho * DX;
+            if hg > 0.0 {
+                self.gold_qy[i] -= dv * hg * DX;
+                self.has_gold_flow = true;
+            }
+            if ho > 0.0 {
+                self.oil_qy[i] -= dv * ho * DX;
+                self.has_oil_flow = true;
+            }
         }
         self.quiet = false;
     }
 
-    /// Ultrasonic clean: wash out all poured oil and melt off the frost.
+    /// Ultrasonic clean: wash out all poured oil and carbonized oil varnish.
     pub fn ultrasonic_clean_and_relubricate(&mut self) {
         for c in &mut self.grid {
             c.oil_m3 = 0.0;
         }
         self.oil_qx.fill(0.0);
         self.oil_qy.fill(0.0);
+        self.has_oil_flow = false;
+        self.oil_coke_level = 0.0;
     }
 
     /// Re-run the field solve on the next step (inputs such as gravity or
@@ -900,24 +1272,92 @@ impl MultiphysicsState {
     /// Re-sample the movement environment from the current fields without
     /// advancing time (a setter changed pressure, gravity or the air jet).
     pub fn refresh_environment(&mut self) {
-        self.refresh_outputs(0.0, 0.0);
+        self.refresh_environment_only();
+        self.refresh_display_nodes();
     }
 
     fn tools_active(&self) -> bool {
         let i = &self.inputs;
-        i.blowtorch_power > 0.0 || i.ln2_pour_rate > 0.0 || i.oil_pour_rate > 0.0 || i.air_jet_power > 0.0
+        i.blowtorch_power > 0.0
+            || i.ln2_pour_rate > 0.0
+            || i.oil_pour_rate > 0.0
+            || i.air_jet_power > 0.0
+            || i.hv_arc_kv > 0.0
     }
 
-    /// Advance the fields by `dt`. `cage_angle` and `lever_angle` place the
-    /// steel lever for the magnetic torque.
+    /// Advance the fields by `dt` (standalone path, including magnetics and
+    /// display-node aggregation).
     pub fn step(&mut self, dt: f64, cage_angle: f64, lever_angle: f64) {
+        let _ = self.step_thermal_only(dt, [0.0; 5], (0.0, [0.0, 0.0]), || false);
+        self.update_magnetics(dt, cage_angle, lever_angle);
+        self.refresh_display_nodes();
+    }
+
+    /// Sample column temperature [K] at watch-frame `(x_mm, y_mm)` (falls back to `T_REF_K`).
+    #[must_use]
+    pub fn sample_temperature_at_mm(&self, x_mm: f64, y_mm: f64) -> f64 {
+        if let Some(idx) = cell_at(x_mm, y_mm) {
+            let c = &self.grid[idx];
+            if c.kind != CellKind::Outside {
+                return c.temperature_k;
+            }
+        }
+        T_REF_K
+    }
+
+    /// Local electrical resistivity [Ω·m] of the metal surface under `(x_mm, y_mm)`
+    /// (18k gold on the case band, C36000 brass in the interior).
+    #[must_use]
+    pub fn target_resistivity_ohm_m(&self, x_mm: f64, y_mm: f64) -> f64 {
+        let gold = &library().gold;
+        if let Some(idx) = cell_at(x_mm, y_mm) {
+            let c = &self.grid[idx];
+            return match c.kind {
+                CellKind::Band => gold.electrical_resistivity(c.temperature_k, c.melt_fraction),
+                CellKind::Interior => {
+                    brass_phase::electrical_resistivity(c.temperature_k, c.brass_melt_fraction)
+                }
+                CellKind::Outside => gold.electrical_resistivity(T_REF_K, 0.0),
+            };
+        }
+        gold.electrical_resistivity(T_REF_K, 0.0)
+    }
+
+    /// Advance the thermal, phase-change, liquid-film, LN₂, frost, oxide,
+    /// brass-creep, sapphire thermal-shock, oil-coking, and case-shell fields by
+    /// `dt`, injecting mechanical dissipation heat rates
+    /// `[barrel, train, escapement, balance, case]` [W] plus localized HV-arc
+    /// Joule heating `(arc_heat_w, [x_mm, y_mm])`, returning exact First- and
+    /// Second-Law energy/entropy totals.
+    ///
+    /// # Errors
+    /// Returns `Err(())` if `is_cancelled()` becomes true.
+    pub fn step_thermal_only(
+        &mut self,
+        dt: f64,
+        mech_heat_w: [f64; 5],
+        arc_heat: (f64, [f64; 2]),
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<ThermalStepBudget, ()> {
+        if is_cancelled() {
+            return Err(());
+        }
+        let (arc_heat_w, arc_xy_mm) = arc_heat;
+        let mech_total_w: f64 = mech_heat_w.iter().copied().sum();
+        let total_heat_in_w = mech_total_w + arc_heat_w;
+        self.last_mech_heat_w = mech_total_w;
+        self.last_crystal_crack_jump = 0.0;
         let vertical = {
             let g = self.inputs.gravity_g_vec;
             g[0].hypot(g[1]) >= g[2].abs()
         };
         let g_mag = self.gravity().iter().map(|x| x * x).sum::<f64>().sqrt();
-        if (self.convection.pressure_pa - self.pressure_pa()).abs() > 1.0 || self.convection.vertical != vertical {
-            self.convection = ConvectionTable::build(self.pressure_pa(), vertical, g_mag.max(0.1));
+        let g_eff = g_mag.max(0.1);
+        if (self.convection.pressure_pa - self.pressure_pa()).abs() > 1.0
+            || self.convection.vertical != vertical
+            || (self.convection.g - g_eff).abs() > 1e-3 * g_eff
+        {
+            self.convection = ConvectionTable::build(self.pressure_pa(), vertical, g_eff);
         }
         if self.inputs.ln2_pour_rate > 0.0 || self.grid.iter().any(|c| c.ln2_kg > 0.0) {
             let (p, g) = (self.pressure_pa(), g_mag.max(0.1 * G0_M_S2));
@@ -925,56 +1365,246 @@ impl MultiphysicsState {
                 self.boiling = BoilingTable::build(p, g);
             }
         }
-        if self.quiet && !self.tools_active() {
-            self.update_magnetics(dt, cage_angle, lever_angle);
+        let mut budget = ThermalStepBudget::default();
+        if self.quiet && !self.tools_active() && total_heat_in_w.abs() <= 1.0e-15 {
             self.shock_envelope_g *= (-dt / 0.3).exp();
-            self.refresh_outputs(cage_angle, lever_angle);
-            return;
+            self.blowtorch_heating_power_w = 0.0;
+            self.ln2_boiling_power_w = 0.0;
+            self.air_cooling_power_w = 0.0;
+            self.refresh_environment_only();
+            return Ok(budget);
         }
-        // Thermal substeps within the explicit stability limit of the
-        // current fields.
+        // Thermal substeps within the explicit conduction stability bound;
+        // stiff local surface terms (LN₂ nucleate boiling, torch, radiation,
+        // oil vaporization) are solved pointwise semi-implicitly with local scalar substeps.
         let mut th = std::mem::take(&mut self.th);
-        let h_stable = self.prepare_thermal(&mut th);
-        let n_th = (dt / h_stable).ceil().max(1.0) as usize;
-        let h_th = dt / n_th as f64;
-        let (mut torch_w, mut ln2_w, mut air_w) = (0.0, 0.0, 0.0);
-        for _ in 0..n_th {
-            let (a, b, c) = self.thermal_substep(h_th, &mut th);
-            torch_w += a * h_th;
-            ln2_w += b * h_th;
-            air_w += c * h_th;
-            self.melt_case();
-        }
-        self.th = th;
-        self.blowtorch_heating_power_w = torch_w / dt;
-        self.ln2_boiling_power_w = ln2_w / dt;
-        self.air_cooling_power_w = air_w / dt;
-        // Copper oxide on hot gold (parabolic growth; slow, so once per step).
-        for c in &mut self.grid {
-            if c.kind != CellKind::Outside && c.temperature_k > 420.0 {
-                let k_ox = 0.3 * steel_temper_oxide_rate_nm2_s(c.temperature_k);
-                if k_ox > 0.0 {
-                    c.oxide_nm = (c.oxide_nm * c.oxide_nm + k_ox * dt).sqrt();
+        th.mech_q.fill(0.0);
+        let region_slices: [&[usize]; 5] = [
+            &self.part_cells[PART_BARREL],
+            &self.part_cells[PART_TRAIN],
+            &self.part_cells[PART_ESCAPEMENT],
+            &self.part_cells[PART_BALANCE],
+            &self.case_band_cells,
+        ];
+        for (q_w, cells) in mech_heat_w.iter().copied().zip(region_slices) {
+            if q_w != 0.0 && !cells.is_empty() {
+                let per_cell = q_w / cells.len() as f64;
+                for &idx in cells {
+                    th.mech_q[idx] += per_cell;
                 }
             }
         }
-        self.flow_liquids(dt);
+        // Decay electric-arc plasma hotspot glow across active cells.
+        let glow_decay = (-dt / 0.14).exp();
+        let mut any_glow = false;
+        for &iu in &th.active {
+            let c = &mut self.grid[iu as usize];
+            if c.joule_glow > 0.0 {
+                c.joule_glow *= glow_decay;
+                if c.joule_glow < 1.0e-4 {
+                    c.joule_glow = 0.0;
+                } else {
+                    any_glow = true;
+                }
+            }
+        }
+        // Distribute localized HV-arc Joule heating over a 2.0 mm Gaussian strike
+        // footprint, strictly normalized over active cells so First-Law energy
+        // entering the grid equals `arc_heat_w * dt` to machine precision.
+        if arc_heat_w != 0.0 {
+            let sigma = 2.0_f64;
+            let cut2 = 16.0 * sigma * sigma;
+            let inv_2s2 = 1.0 / (2.0 * sigma * sigma);
+            th.deposit_buf.clear();
+            let mut sum = 0.0_f64;
+            let mut nearest_idx = th.active[0] as usize;
+            let mut nearest_r2 = f64::INFINITY;
+            for &iu in &th.active {
+                let i = iu as usize;
+                let c = &self.grid[i];
+                let dx = c.x_mm - arc_xy_mm[0];
+                let dy = c.y_mm - arc_xy_mm[1];
+                let r2 = dx * dx + dy * dy;
+                if r2 < nearest_r2 {
+                    nearest_r2 = r2;
+                    nearest_idx = i;
+                }
+                if r2 < cut2 {
+                    let w = (-r2 * inv_2s2).exp();
+                    th.deposit_buf.push((i, w));
+                    sum += w;
+                }
+            }
+            if sum > 0.0 {
+                let inv_sum = 1.0 / sum;
+                for &(i, w) in &th.deposit_buf {
+                    let wn = w * inv_sum;
+                    th.mech_q[i] += arc_heat_w * wn;
+                    if arc_heat_w > 0.0 {
+                        let c = &mut self.grid[i];
+                        c.joule_glow = (c.joule_glow + (arc_heat_w * wn / 0.45).min(1.5)).min(1.5);
+                        any_glow = true;
+                    }
+                }
+            } else {
+                th.mech_q[nearest_idx] += arc_heat_w;
+                if arc_heat_w > 0.0 {
+                    self.grid[nearest_idx].joule_glow = 1.5;
+                    any_glow = true;
+                }
+            }
+        }
+        let h_stable = self.prepare_thermal(&mut th);
+        let n_th = (dt / h_stable).ceil().max(1.0) as usize;
+        let h_th = dt / n_th as f64;
+        // Operator-split thermal integration:
+        // 1. Exact zero-sum explicit inter-cell conduction over precomputed edge
+        //    conductances (`n_th` ultra-tight passes with zero surface overhead).
+        for step_idx in 0..n_th {
+            if step_idx & 3 == 0 && is_cancelled() {
+                self.th = th;
+                return Err(());
+            }
+            budget.entropy_generated_j_per_k += self.conduction_substep(h_th, &mut th);
+        }
+        // 2. Single-pass pointwise semi-implicit surface integration over `dt`
+        //    (torch, air jet, LN₂ boiling with adaptive local scalar micro-steps
+        //    only on locally stiff cells, convection, radiation, frost, oil
+        //    flash-point vaporization/coking, and routed mechanical/arc heat).
+        let (surf, any_hot_band, any_hot_oxide, oil_coke_delta) = self.surface_substep(dt, &mut th);
+        budget.torch_j += surf.torch_j;
+        budget.ln2_boil_j += surf.ln2_boil_j;
+        budget.air_jet_j += surf.air_jet_j;
+        budget.ambient_j += surf.ambient_j;
+        budget.mech_in_j += surf.mech_in_j;
+        budget.entropy_generated_j_per_k += surf.entropy_generated_j_per_k;
+        if oil_coke_delta > 0.0 {
+            self.oil_coke_level = (self.oil_coke_level + oil_coke_delta).min(1.0);
+        }
+        if any_hot_band {
+            self.melt_case();
+        }
+        self.blowtorch_heating_power_w = budget.torch_j / dt;
+        self.ln2_boiling_power_w = budget.ln2_boil_j / dt;
+        self.air_cooling_power_w = budget.air_jet_j / dt;
+        // Copper oxide on hot gold (parabolic growth; runs only when any cell > 420 K).
+        if any_hot_oxide {
+            self.has_hot_oxide = true;
+            for &iu in &th.active {
+                let i = iu as usize;
+                let c = &mut self.grid[i];
+                if c.temperature_k > 420.0 {
+                    let k_ox = 0.3 * steel_temper_oxide_rate_nm2_s(c.temperature_k);
+                    if k_ox > 0.0 {
+                        c.oxide_nm = (c.oxide_nm * c.oxide_nm + k_ox * dt).sqrt();
+                        th.eps_ox[i] = GoldAlloy::oxide_emissivity(c.oxide_nm);
+                    }
+                }
+            }
+        }
+        // Multi-material high-temperature creep/melt (C36000 brass mainplate/train,
+        // Glucydur BeCu balance wheel, steel/Nivarox hairspring) and sapphire
+        // Hasselman thermal-shock fracture tracking.
+        let g_fac = (g_mag / G0_M_S2).clamp(0.15, 6.0);
+        let mut max_brass_melt = 0.0_f64;
+        let mut t_int_min = f64::INFINITY;
+        let mut t_int_max = 0.0_f64;
+        for &iu in &th.active {
+            let c = &mut self.grid[iu as usize];
+            if c.kind == CellKind::Interior {
+                t_int_min = t_int_min.min(c.temperature_k);
+                t_int_max = t_int_max.max(c.temperature_k);
+                if c.brass_m > 0.0 {
+                    max_brass_melt = max_brass_melt.max(c.brass_melt_fraction);
+                    if c.temperature_k > 800.0 || c.brass_melt_fraction > 0.0 {
+                        let creep = if c.brass_melt_fraction > 0.0 {
+                            0.22 * c.brass_melt_fraction * c.brass_melt_fraction + 0.02
+                        } else {
+                            let th_b = ((c.temperature_k - 800.0)
+                                / (brass_phase::T_SOLIDUS_K - 800.0))
+                                .clamp(0.0, 1.0);
+                            0.015 * th_b * th_b * th_b
+                        };
+                        c.brass_slump = (c.brass_slump + creep * g_fac * dt).min(1.0);
+                    }
+                }
+            }
+        }
+        self.max_brass_melt = max_brass_melt;
+        let t_bal_live = if self.part_cells[PART_BALANCE].is_empty() {
+            T_REF_K
+        } else {
+            let sum: f64 = self.part_cells[PART_BALANCE]
+                .iter()
+                .map(|&i| self.grid[i].temperature_k)
+                .sum();
+            sum / self.part_cells[PART_BALANCE].len() as f64
+        };
+        if t_bal_live > 760.0 {
+            let th_bal = ((t_bal_live - 760.0) / 495.0).clamp(0.0, 1.5);
+            let warp_rate = 0.05 * th_bal * th_bal * th_bal
+                + if t_bal_live > 1_255.0 { 0.35 } else { 0.0 };
+            self.balance_warp = (self.balance_warp + warp_rate * g_fac * dt).min(1.0);
+        }
+        if t_bal_live > 860.0 {
+            let th_hs = ((t_bal_live - 860.0) / 400.0).clamp(0.0, 1.5);
+            self.hairspring_warp = (self.hairspring_warp + 0.08 * th_hs * th_hs * dt).min(1.0);
+        }
+        if arc_heat_w > 12.0 {
+            let d_tb = (arc_xy_mm[0] - TOURBILLON_CENTER_MM[0])
+                .hypot(arc_xy_mm[1] - TOURBILLON_CENTER_MM[1]);
+            if d_tb < 7.5 {
+                let prox = (1.0 - d_tb / 7.5).clamp(0.0, 1.0);
+                self.hairspring_warp =
+                    (self.hairspring_warp + 0.0025 * arc_heat_w * prox * dt).min(1.0);
+            }
+        }
+        if t_int_max > t_int_min {
+            let dt_spatial = t_int_max - t_int_min;
+            let dt_quench = if self.ln2_boiling_power_w > 20.0 && t_int_max > 350.0 {
+                (self.ln2_boiling_power_w / 120.0).min(1.0) * (t_int_max - 77.355) * 0.45
+            } else {
+                0.0
+            };
+            let sigma_pa = sapphire_thermal_shock_stress_pa(dt_spatial.max(dt_quench));
+            if sigma_pa > SAPPHIRE_FRACTURE_STRESS_PA {
+                let excess = (sigma_pa / SAPPHIRE_FRACTURE_STRESS_PA - 1.0).clamp(0.0, 4.0);
+                let target = (0.28 + 0.32 * excess).clamp(0.0, 1.0);
+                if target > self.crystal_crack_damage {
+                    let prev = self.crystal_crack_damage;
+                    let rate = 1.4 * (0.35 + excess);
+                    self.crystal_crack_damage = (prev
+                        + (target - prev) * (1.0 - (-rate * dt).exp()))
+                    .min(1.0);
+                    self.last_crystal_crack_jump = (self.crystal_crack_damage - prev).max(0.0);
+                }
+            }
+        }
+        self.th = th;
+        let dripped_h_j = self.flow_liquids(dt);
+        // Enthalpy carried off the bezel by dripping molten gold leaves to the bench.
+        budget.ambient_j -= dripped_h_j;
         self.flow_ln2(dt);
-        self.update_magnetics(dt, cage_angle, lever_angle);
         self.update_case_shell(dt);
         self.shock_envelope_g *= (-dt / 0.3).exp();
         // Hairspring temper colour.
         let tb = self.environment.balance.temperature_k;
-        let x = self.hairspring_oxide_nm;
-        self.hairspring_oxide_nm = (x * x + steel_temper_oxide_rate_nm2_s(tb) * dt).sqrt();
-        self.refresh_outputs(cage_angle, lever_angle);
-        // Quiescent once nothing is happening: skip the grid until a tool acts.
-        let calm = self.grid.iter().all(|c| {
-            c.kind == CellKind::Outside
-                || ((c.temperature_k - T_REF_K).abs() < 0.05 && c.ln2_kg <= 0.0 && c.frost_kg_m2 <= 0.0)
-        });
-        let still = self.gold_qx.iter().chain(&self.gold_qy).chain(&self.oil_qx).chain(&self.oil_qy).all(|q| q.abs() < 1e-14);
-        self.quiet = calm && still && !self.tools_active();
+        if tb > 390.0 {
+            let x = self.hairspring_oxide_nm;
+            self.hairspring_oxide_nm = (x * x + steel_temper_oxide_rate_nm2_s(tb) * dt).sqrt();
+        }
+        self.refresh_environment_only();
+        // Quiescent once nothing is happening: skip the grid until a tool or heat load acts.
+        let calm = total_heat_in_w.abs() <= 1.0e-15
+            && !any_glow
+            && !self.has_gold_flow
+            && !self.has_oil_flow
+            && self.th.active.iter().all(|&iu| {
+                let c = &self.grid[iu as usize];
+                (c.temperature_k - T_REF_K).abs() < 0.05 && c.ln2_kg <= 0.0 && c.frost_kg_m2 <= 0.0
+            });
+        self.quiet = calm && !self.tools_active();
+        Ok(budget)
     }
 
     /// Torch and jet footprints: film coefficient [W/(m² K)] and stagnation
@@ -1036,75 +1666,216 @@ impl MultiphysicsState {
         }
     }
 
-    /// Fill the per-step parts of the heat solve (nozzle footprints, oxide
-    /// emissivity, table segments) and return the explicit stability bound
-    /// [s]: forward Euler on C dT/dt = −D T + … is stable for h < C/D in
-    /// every column (Gershgorin), with D the column's face conductances plus
-    /// the linearised film, radiation and boiling coefficients and C a floor
-    /// on its capacity (sensible heat only, so a column leaving the mushy
-    /// zone mid-step stays inside the bound).
+    /// Precompute active face conductances (`edge_g`), incident conductance sums
+    /// (`d_cond`), nozzle footprints, and return the explicit inter-cell
+    /// conduction stability bound [s].
     fn prepare_thermal(&self, th: &mut ThermalScratch) -> f64 {
         let table = column_table();
-        let n = GRID_N;
-        let a = CELL_AREA;
         let torch_on = self.inputs.blowtorch_power > 0.0;
         let jet_on = self.inputs.air_jet_power > 0.0;
+        if torch_on {
+            for &iu in &th.active {
+                let i = iu as usize;
+                th.torch_h[i] = self.torch_at(&self.grid[i]).0;
+            }
+            th.torch_h_nonzero = true;
+        } else if th.torch_h_nonzero {
+            th.torch_h.fill(0.0);
+            th.torch_h_nonzero = false;
+        }
+        if jet_on {
+            for &iu in &th.active {
+                let i = iu as usize;
+                th.jet_h[i] = self.jet_at(&self.grid[i]).0;
+            }
+            th.jet_h_nonzero = true;
+        } else if th.jet_h_nonzero {
+            th.jet_h.fill(0.0);
+            th.jet_h_nonzero = false;
+        }
+        // Fast path when the entire unmelted watch is within ±0.05 K of ambient
+        // (e.g. normal running, vacuum, magnet, shock, oil flood): gold k(T)
+        // varies by < 1e-5 over 0.05 K, so computing exact T_REF_K face
+        // conductances once and reusing them is deterministic, pure, and skips
+        // 5,300 divisions + 2,700 enthalpy table hunts per 10 ms slice.
+        let all_ambient = !self.has_melted_case
+            && th.active.iter().all(|&iu| {
+                let c = &self.grid[iu as usize];
+                (c.temperature_k - T_REF_K).abs() < 0.05 && c.gold_kg == 0.0
+            });
+        if all_ambient {
+            if !th.edge_g_ambient {
+                let lib = library();
+                let gold = &lib.gold;
+                let k_gold_amb = gold.conductivity(T_REF_K, 0.0);
+                let inv_rho_area = 1.0 / (gold.rho_solid_ref * CELL_AREA);
+                for &iu in &th.active {
+                    let i = iu as usize;
+                    let c = &self.grid[i];
+                    let tg = c.struct_gold_kg * inv_rho_area;
+                    th.kt[i] = k_gold_amb * tg + lib.brass.k * c.brass_m;
+                }
+                th.d_cond.fill(0.0);
+                for (e, &(iu, iv)) in th.edges.iter().enumerate() {
+                    let (u, v) = (iu as usize, iv as usize);
+                    let (ku, kv) = (th.kt[u], th.kt[v]);
+                    let denom = ku + kv;
+                    let g = if denom > 0.0 { 2.0 * ku * kv / denom } else { 0.0 };
+                    th.edge_g[e] = g;
+                    th.d_cond[u] += g;
+                    th.d_cond[v] += g;
+                }
+                let mut h_min = H_THERMAL_MAX_S;
+                for &iu in &th.active {
+                    let i = iu as usize;
+                    let c = &self.grid[i];
+                    let m_gold = c.struct_gold_kg;
+                    let c_other = c.c_other.max(1.0e-5);
+                    table.temperature_hunt(m_gold, c_other, c.enthalpy_j, &mut th.seg[i]);
+                    let (h0, h1, t0, icap) = table.segment_bracket(m_gold, c_other, th.seg[i]);
+                    th.h_lo[i] = h0;
+                    th.h_hi[i] = h1;
+                    th.t_lo[i] = t0;
+                    th.inv_cap[i] = icap;
+                    let d_cond = th.d_cond[i];
+                    if d_cond > 0.0 {
+                        let cap = table.capacity_floor(m_gold, c_other, th.seg[i]);
+                        h_min = h_min.min(cap / d_cond);
+                    }
+                }
+                th.h_stable_ambient = (0.9 * h_min).max(2.0e-4);
+                th.edge_g_ambient = true;
+            }
+            for &iu in &th.active {
+                let i = iu as usize;
+                let c = &self.grid[i];
+                let t = c.temperature_k;
+                if th.t_buf[i] != t {
+                    th.t_buf[i] = t;
+                    th.inv_t[i] = if t > 0.0 { 1.0 / t } else { 0.0 };
+                }
+                if c.enthalpy_j < th.h_lo[i] || c.enthalpy_j > th.h_hi[i] {
+                    let m_gold = c.struct_gold_kg;
+                    let c_other = c.c_other.max(1.0e-5);
+                    table.temperature_hunt(m_gold, c_other, c.enthalpy_j, &mut th.seg[i]);
+                    let (h0, h1, t0, icap) = table.segment_bracket(m_gold, c_other, th.seg[i]);
+                    th.h_lo[i] = h0;
+                    th.h_hi[i] = h1;
+                    th.t_lo[i] = t0;
+                    th.inv_cap[i] = icap;
+                }
+            }
+            return th.h_stable_ambient;
+        }
+        th.edge_g_ambient = false;
         self.fill_conductance(th);
+        th.d_cond.fill(0.0);
+        for (e, &(iu, iv)) in th.edges.iter().enumerate() {
+            let (u, v) = (iu as usize, iv as usize);
+            let (ku, kv) = (th.kt[u], th.kt[v]);
+            let denom = ku + kv;
+            let g = if denom > 0.0 { 2.0 * ku * kv / denom } else { 0.0 };
+            th.edge_g[e] = g;
+            th.d_cond[u] += g;
+            th.d_cond[v] += g;
+        }
         let mut h_min = H_THERMAL_MAX_S;
         for &iu in &th.active {
             let i = iu as usize;
             let c = &self.grid[i];
-            th.torch_h[i] = if torch_on { self.torch_at(c).0 } else { 0.0 };
-            th.jet_h[i] = if jet_on { self.jet_at(c).0 } else { 0.0 };
-            th.eps_ox[i] = GoldAlloy::oxide_emissivity(c.oxide_nm);
-            // Gold may have run in or out since the last substep.
             let m_gold = c.struct_gold_kg + c.gold_kg;
             let c_other = c.c_other.max(1.0e-5);
             table.temperature_hunt(m_gold, c_other, c.enthalpy_j, &mut th.seg[i]);
-            let (gx, gy) = (i % n, i / n);
-            let k0 = th.kt[i];
-            let face = |j: usize| {
-                let kj = th.kt[j];
-                if kj > 0.0 {
-                    2.0 * k0 * kj / (k0 + kj)
-                } else {
-                    0.0
-                }
-            };
-            let mut d = 0.0;
-            if gx > 0 {
-                d += face(i - 1);
-            }
-            if gx + 1 < n {
-                d += face(i + 1);
-            }
-            if gy > 0 {
-                d += face(i - n);
-            }
-            if gy + 1 < n {
-                d += face(i + n);
-            }
-            let t = c.temperature_k;
-            let h_nat = self.convection.eval(t - T_REF_K);
-            d += (th.torch_h[i] + th.jet_h[i] + 2.0 * 1.5 * h_nat) * a;
-            d += 4.0 * 1.3 * STEFAN_BOLTZMANN * t.powi(3) * a;
-            if c.ln2_kg > 0.0 {
-                d += self.boiling.max_slope * a;
-            }
-            let cap = table.capacity_floor(m_gold, c_other, th.seg[i]);
-            if d > 0.0 {
-                h_min = h_min.min(cap / d);
+            let (h0, h1, t0, icap) = table.segment_bracket(m_gold, c_other, th.seg[i]);
+            th.h_lo[i] = h0;
+            th.h_hi[i] = h1;
+            th.t_lo[i] = t0;
+            th.inv_cap[i] = icap;
+            th.t_buf[i] = c.temperature_k;
+            th.inv_t[i] = if c.temperature_k > 0.0 { 1.0 / c.temperature_k } else { 0.0 };
+            let d_cond = th.d_cond[i];
+            if d_cond > 0.0 {
+                let cap = table.capacity_floor(m_gold, c_other, th.seg[i]);
+                h_min = h_min.min(cap / d_cond);
             }
         }
-        (0.9 * h_min).max(2.0e-5)
+        (0.9 * h_min).max(2.0e-4)
     }
 
-    /// One explicit thermal step. Returns (torch, LN₂, air-jet) powers [W].
-    fn thermal_substep(&mut self, h: f64, th: &mut ThermalScratch) -> (f64, f64, f64) {
+    /// Ultra-tight pure inter-cell conduction substep using L1-contiguous
+    /// `t_buf`/`inv_t` (zero divisions in the edge loop) and cached piecewise-linear
+    /// segment inversion (single FMA for 99.5% of active cells).
+    fn conduction_substep(&mut self, h: f64, th: &mut ThermalScratch) -> f64 {
+        let table = column_table();
+        let gold = &library().gold;
+        let t_solidus = gold.t_solidus_k;
+        let dq = &mut th.dq;
+        dq.fill(0.0);
+        let t_buf = &mut th.t_buf;
+        let inv_t = &mut th.inv_t;
+        let mut entropy_rate = 0.0_f64;
+        for (e, &(iu, iv)) in th.edges.iter().enumerate() {
+            let gface = th.edge_g[e];
+            let (u, v) = (iu as usize, iv as usize);
+            let tu = t_buf[u];
+            let tv = t_buf[v];
+            let dt_uv = tv - tu;
+            if dt_uv == 0.0 || gface == 0.0 {
+                continue;
+            }
+            let q = gface * dt_uv;
+            dq[u] += q;
+            dq[v] -= q;
+            entropy_rate += q * dt_uv * inv_t[u] * inv_t[v];
+        }
+        for &iu in &th.active {
+            let i = iu as usize;
+            let qi = dq[i];
+            if qi == 0.0 {
+                continue;
+            }
+            let c = &mut self.grid[i];
+            let h_new = c.enthalpy_j + qi * h;
+            c.enthalpy_j = h_new;
+            let t_new = if h_new >= th.h_lo[i] && h_new <= th.h_hi[i] {
+                th.t_lo[i] + (h_new - th.h_lo[i]) * th.inv_cap[i]
+            } else {
+                let m_gold = c.struct_gold_kg + c.gold_kg;
+                let c_other = c.c_other.max(1.0e-5);
+                let t = table.temperature_hunt(m_gold, c_other, h_new, &mut th.seg[i]);
+                let (h0, h1, t0, icap) = table.segment_bracket(m_gold, c_other, th.seg[i]);
+                th.h_lo[i] = h0;
+                th.h_hi[i] = h1;
+                th.t_lo[i] = t0;
+                th.inv_cap[i] = icap;
+                t
+            };
+            c.temperature_k = t_new;
+            t_buf[i] = t_new;
+            inv_t[i] = if t_new > 0.0 { 1.0 / t_new } else { 0.0 };
+            c.melt_fraction = if t_new > t_solidus && (c.struct_gold_kg + c.gold_kg) > 0.0 {
+                gold.liquid_fraction_at(t_new)
+            } else {
+                0.0
+            };
+            c.brass_melt_fraction = if t_new > brass_phase::T_SOLIDUS_K && c.brass_m > 0.0 {
+                brass_phase::liquid_fraction_at(t_new)
+            } else {
+                0.0
+            };
+        }
+        entropy_rate * h
+    }
+
+    /// Single-pass pointwise semi-implicit surface integration over `dt` (torch,
+    /// air jet, LN₂ pool boiling, natural convection, grey-body radiation, frost,
+    /// oil flash-point vaporization/coking, and routed mechanical/arc heat),
+    /// with adaptive local micro-steps only on locally stiff cells and zero
+    /// redundant surface evaluations.
+    fn surface_substep(&mut self, dt: f64, th: &mut ThermalScratch) -> (ThermalStepBudget, bool, bool, f64) {
         let lib = library();
         let table = column_table();
         let gold = &lib.gold;
-        let n = GRID_N;
         let t_amb = T_REF_K;
         let p_pa = self.pressure_pa();
         let t_sat = ln2_saturation_temperature_k(p_pa);
@@ -1112,102 +1883,197 @@ impl MultiphysicsState {
         let rho_v_amb = ROOM_RH * WATER_P_SAT_293_PA * (p_pa / P_ATM_PA) * M_WATER / (R_GAS * t_amb);
         let air = air_state(t_amb, p_pa);
         let rho_cp_air = air.map_or(0.0, |a| a.density * a.specific_heat_cp);
-        self.fill_conductance(th);
-        let kt = &th.kt;
-        let dq = &mut th.dq;
-        dq.fill(0.0);
-        for gy in 0..n {
-            for gx in 0..n {
-                let i = gy * n + gx;
-                if kt[i] <= 0.0 {
-                    continue;
-                }
-                if gx + 1 < n && kt[i + 1] > 0.0 {
-                    let gface = 2.0 * kt[i] * kt[i + 1] / (kt[i] + kt[i + 1]);
-                    let q = gface * (self.grid[i + 1].temperature_k - self.grid[i].temperature_k);
-                    dq[i] += q;
-                    dq[i + 1] -= q;
-                }
-                if gy + 1 < n && kt[i + n] > 0.0 {
-                    let gface = 2.0 * kt[i] * kt[i + n] / (kt[i] + kt[i + n]);
-                    let q = gface * (self.grid[i + n].temperature_k - self.grid[i].temperature_k);
-                    dq[i] += q;
-                    dq[i + n] -= q;
-                }
-            }
-        }
-        let (mut torch_w, mut ln2_w, mut air_w) = (0.0, 0.0, 0.0);
+        let mut budget = ThermalStepBudget::default();
+        let mut any_hot_band = false;
+        let mut any_hot_oxide = false;
+        let mut oil_coke_delta = 0.0_f64;
+        let a = CELL_AREA;
+        let t_amb4 = t_amb.powi(4);
+        let torch_on = th.torch_h_nonzero;
+        let jet_on = th.jet_h_nonzero;
+        let inv_ln2_cover = 1.0 / (ln2::RHO_LIQUID * a * 0.2e-3);
+
         for &iu in &th.active {
             let i = iu as usize;
-            let (h_torch, h_jet) = (th.torch_h[i], th.jet_h[i]);
+            let h_torch = if torch_on { th.torch_h[i] } else { 0.0 };
+            let h_jet = if jet_on { th.jet_h[i] } else { 0.0 };
+            let q_mech = th.mech_q[i];
+            budget.mech_in_j += q_mech * dt;
             let c = &mut self.grid[i];
-            let t = c.temperature_k;
-            let a = CELL_AREA;
-            let mut q = dq[i];
-            if h_torch > 0.0 {
-                let p = h_torch * (flame_t - t) * a;
-                q += p;
-                torch_w += p;
+            let t0 = c.temperature_k;
+            // Fast skip for ambient cells with zero external forcing, zero LN2, zero frost, and zero mech heat.
+            if h_torch == 0.0
+                && h_jet == 0.0
+                && q_mech == 0.0
+                && c.ln2_kg == 0.0
+                && c.frost_kg_m2 == 0.0
+                && t0 == t_amb
+            {
+                continue;
             }
-            if h_jet > 0.0 {
-                let p = h_jet * (t_amb - t) * a;
-                q += p;
-                air_w += p;
-            }
-            // LN₂ boiling under the covered part of the cell.
-            let cover = (c.ln2_kg / (ln2::RHO_LIQUID * a * 0.2e-3)).clamp(0.0, 1.0);
-            if c.ln2_kg > 0.0 {
-                let flux = self.boiling.flux(t - t_sat);
-                let mut p = flux * a * cover;
-                // Each kilogram boiled also carries off the sensible heat of
-                // its vapour, which leaves near the film temperature (the
-                // same modified latent heat the Berenson flux uses).
-                let hfg_eff = ln2::LATENT_J_KG + 0.4 * 1_040.0 * (t - t_sat).max(0.0);
-                let boil_max = c.ln2_kg * hfg_eff / h;
-                p = p.min(boil_max);
-                c.ln2_kg -= p * h / hfg_eff;
-                if c.ln2_kg < 1e-12 {
-                    c.ln2_kg = 0.0;
-                }
-                q -= p;
-                ln2_w += p;
-            }
-            // Natural convection on both faces and grey-body radiation.
-            let gold_frac = if c.kind == CellKind::Band { 1.0 } else { 0.0 };
-            let eps_gold = gold.emissivity_with_oxide(c.melt_fraction, th.eps_ox[i]);
-            let eps = gold_frac * 2.0 * eps_gold + (1.0 - gold_frac) * (0.35 + eps_gold);
-            let h_nat = self.convection.eval(t - t_amb);
-            q -= h_nat * (t - t_amb) * 2.0 * a * (1.0 - 0.5 * cover);
-            q -= eps * STEFAN_BOLTZMANN * (t.powi(4) - t_amb.powi(4)) * a;
-            // Frost: vapour deposits below the ice saturation point.
-            if rho_cp_air > 0.0 {
-                let p_ice = if t < 273.15 { ice_saturation_pressure_pa(t) } else { f64::INFINITY };
-                let rho_v_s = if p_ice.is_finite() { p_ice * M_WATER / (R_GAS * t.max(1.0)) } else { f64::INFINITY };
-                let h_m = h_nat / rho_cp_air * 1.1;
-                if rho_v_s < rho_v_amb {
-                    let m = h_m * (rho_v_amb - rho_v_s) * (1.0 - cover);
-                    c.frost_kg_m2 += m * h;
-                    q += m * ICE_LATENT_SUB_J_KG * a;
-                } else if c.frost_kg_m2 > 0.0 {
-                    if t >= 273.15 {
-                        let melt = (c.frost_kg_m2 * 0.2).max(1e-5 * h);
-                        let dm = melt.min(c.frost_kg_m2);
-                        c.frost_kg_m2 -= dm;
-                        q -= dm * ICE_LATENT_FUS_J_KG * a / h;
-                    } else {
-                        let m = (h_m * (rho_v_s - rho_v_amb)).min(c.frost_kg_m2 / h);
-                        c.frost_kg_m2 -= m * h;
-                        q -= m * ICE_LATENT_SUB_J_KG * a;
-                    }
-                }
-            }
-            c.enthalpy_j += q * h;
             let m_gold = c.struct_gold_kg + c.gold_kg;
             let c_other = c.c_other.max(1.0e-5);
-            c.temperature_k = table.temperature_hunt(m_gold, c_other, c.enthalpy_j, &mut th.seg[i]);
-            c.melt_fraction = if m_gold > 0.0 { gold.liquid_fraction_at(c.temperature_k) } else { 0.0 };
+            let is_band = c.kind == CellKind::Band;
+            let eps_ox_i = th.eps_ox[i];
+
+            // Compute initial local surface coefficients ONCE (reused directly on iter == 0!).
+            let mut cover = (c.ln2_kg * inv_ln2_cover).clamp(0.0, 1.0);
+            let mut eps = {
+                let eps_gold = gold.emissivity_with_oxide(c.melt_fraction, eps_ox_i);
+                if is_band { 2.0 * eps_gold } else { 0.35 + eps_gold }
+            };
+            let mut h_nat = self.convection.eval(t0 - t_amb);
+            let mut g_conv = 2.0 * h_nat * (1.0 - 0.5 * cover) * a;
+            let mut g_rad = 4.0 * eps * STEFAN_BOLTZMANN * (t0 * t0 * t0) * a;
+            let (mut boil_flux, mut boil_slope) = if c.ln2_kg > 0.0 && t0 > t_sat {
+                self.boiling.flux_and_slope(t0 - t_sat)
+            } else {
+                (0.0, 0.0)
+            };
+            let mut cap = table.capacity_floor(m_gold, c_other, th.seg[i]).max(1.0e-9);
+            let g_lin0 = (h_torch + h_jet) * a + g_conv + g_rad;
+            let g_boil0 = boil_slope.abs() * a * cover;
+            let n_loc = (((g_lin0 + g_boil0) * dt / (0.35 * cap)).ceil() as usize).clamp(1, 32);
+            let h_loc = dt / n_loc as f64;
+
+            for iter in 0..n_loc {
+                let t = c.temperature_k;
+                if iter > 0 {
+                    cover = (c.ln2_kg * inv_ln2_cover).clamp(0.0, 1.0);
+                    eps = {
+                        let eps_gold = gold.emissivity_with_oxide(c.melt_fraction, eps_ox_i);
+                        if is_band { 2.0 * eps_gold } else { 0.35 + eps_gold }
+                    };
+                    h_nat = self.convection.eval(t - t_amb);
+                    g_conv = 2.0 * h_nat * (1.0 - 0.5 * cover) * a;
+                    g_rad = 4.0 * eps * STEFAN_BOLTZMANN * (t * t * t) * a;
+                    (boil_flux, boil_slope) = if c.ln2_kg > 0.0 && t > t_sat {
+                        self.boiling.flux_and_slope(t - t_sat)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    cap = table.capacity_floor(m_gold, c_other, th.seg[i]).max(1.0e-9);
+                }
+                let g_boil_pos = boil_slope.max(0.0) * a * cover;
+                let damp = 1.0 / (1.0 + h_loc * ((h_torch + h_jet) * a + g_conv + g_rad + g_boil_pos) / cap);
+                let mut q_cell = q_mech;
+                if h_torch > 0.0 {
+                    let p = h_torch * (flame_t - t) * a * damp;
+                    q_cell += p;
+                    budget.torch_j += p * h_loc;
+                    if p > 0.0 && t > 0.0 && t < flame_t {
+                        budget.entropy_generated_j_per_k += p * h_loc * (1.0 / t - 1.0 / flame_t);
+                    }
+                }
+                if h_jet > 0.0 {
+                    let p = h_jet * (t_amb - t) * a * damp;
+                    q_cell += p;
+                    budget.air_jet_j += p * h_loc;
+                    budget.ambient_j += p * h_loc;
+                    if t > 0.0 {
+                        budget.entropy_generated_j_per_k += (p * h_loc * (1.0 / t - 1.0 / t_amb)).max(0.0);
+                    }
+                }
+                if c.ln2_kg > 0.0 && t > t_sat {
+                    let mut p = boil_flux * a * cover * damp;
+                    let hfg_eff = ln2::LATENT_J_KG + 0.4 * 1_040.0 * (t - t_sat).max(0.0);
+                    let boil_max = c.ln2_kg * hfg_eff / h_loc;
+                    p = p.min(boil_max);
+                    c.ln2_kg -= p * h_loc / hfg_eff;
+                    if c.ln2_kg < 1e-12 {
+                        c.ln2_kg = 0.0;
+                    }
+                    q_cell -= p;
+                    budget.ln2_boil_j += p * h_loc;
+                    if p > 0.0 && t > t_sat && t_sat > 0.0 {
+                        budget.entropy_generated_j_per_k += p * h_loc * (1.0 / t_sat - 1.0 / t);
+                    }
+                }
+                if t != t_amb {
+                    let p_conv = g_conv * (t - t_amb) * damp;
+                    let t2 = t * t;
+                    let p_rad = eps * STEFAN_BOLTZMANN * (t2 * t2 - t_amb4) * a * damp;
+                    let p_amb = p_conv + p_rad;
+                    q_cell -= p_amb;
+                    budget.ambient_j -= p_amb * h_loc;
+                    if t > 0.0 {
+                        budget.entropy_generated_j_per_k +=
+                            ((p_amb * h_loc) * (1.0 / t_amb - 1.0 / t)).max(0.0);
+                    }
+                }
+                if rho_cp_air > 0.0 && (t < 273.15 || c.frost_kg_m2 > 0.0) {
+                    let p_ice = if t < 273.15 { ice_saturation_pressure_pa(t) } else { f64::INFINITY };
+                    let rho_v_s = if p_ice.is_finite() { p_ice * M_WATER / (R_GAS * t.max(1.0)) } else { f64::INFINITY };
+                    let h_m = h_nat / rho_cp_air * 1.1;
+                    if rho_v_s < rho_v_amb {
+                        let m = h_m * (rho_v_amb - rho_v_s) * (1.0 - cover);
+                        c.frost_kg_m2 += m * h_loc;
+                        let p_frost = m * ICE_LATENT_SUB_J_KG * a;
+                        q_cell += p_frost;
+                        budget.ambient_j += p_frost * h_loc;
+                    } else if c.frost_kg_m2 > 0.0 {
+                        if t >= 273.15 {
+                            let melt = (c.frost_kg_m2 * 0.2 * (h_loc / dt)).max(1e-5 * h_loc);
+                            let dm = melt.min(c.frost_kg_m2);
+                            c.frost_kg_m2 -= dm;
+                            let p_melt = dm * ICE_LATENT_FUS_J_KG * a / h_loc;
+                            q_cell -= p_melt;
+                            budget.ambient_j -= p_melt * h_loc;
+                        } else {
+                            let m = (h_m * (rho_v_s - rho_v_amb)).min(c.frost_kg_m2 / h_loc);
+                            c.frost_kg_m2 -= m * h_loc;
+                            let p_sub = m * ICE_LATENT_SUB_J_KG * a;
+                            q_cell -= p_sub;
+                            budget.ambient_j -= p_sub * h_loc;
+                        }
+                    }
+                }
+                if c.oil_m3 > 0.0 && t > 480.0 {
+                    // Pennzane synthetic watch oil vaporization & thermal cracking
+                    // above its 573 K flash point (exact latent heat booked to ambient).
+                    const OIL_LATENT_J_KG: f64 = 280_000.0;
+                    let evap_rate = 0.02 * ((t - 480.0) / 40.0).exp().min(80.0);
+                    let max_dv_thermal = (cap * (t - 475.0).max(0.0))
+                        / (lib.oil.density_ref * OIL_LATENT_J_KG);
+                    let dv = (c.oil_m3 * (1.0 - (-evap_rate * h_loc).exp()))
+                        .min(c.oil_m3)
+                        .min(max_dv_thermal);
+                    c.oil_m3 -= dv;
+                    if c.oil_m3 < 1.0e-15 {
+                        c.oil_m3 = 0.0;
+                    }
+                    let p_evap = dv * lib.oil.density_ref * OIL_LATENT_J_KG / h_loc;
+                    q_cell -= p_evap;
+                    budget.ambient_j -= p_evap * h_loc;
+                    if p_evap > 0.0 && t > t_amb {
+                        budget.entropy_generated_j_per_k +=
+                            ((p_evap * h_loc) * (1.0 / t_amb - 1.0 / t)).max(0.0);
+                    }
+                    if t > lib.oil.flash_point_k {
+                        oil_coke_delta += dv * 1.2e7;
+                    }
+                }
+                c.enthalpy_j += q_cell * h_loc;
+                c.temperature_k = table.temperature_hunt(m_gold, c_other, c.enthalpy_j, &mut th.seg[i]);
+                c.melt_fraction = if m_gold > 0.0 && c.temperature_k > gold.t_solidus_k {
+                    gold.liquid_fraction_at(c.temperature_k)
+                } else {
+                    0.0
+                };
+                c.brass_melt_fraction = if c.brass_m > 0.0 && c.temperature_k > brass_phase::T_SOLIDUS_K {
+                    brass_phase::liquid_fraction_at(c.temperature_k)
+                } else {
+                    0.0
+                };
+            }
+            if is_band && c.melt_fraction > 0.5 && c.struct_gold_kg > 0.0 {
+                any_hot_band = true;
+            }
+            if c.temperature_k > 420.0 {
+                any_hot_oxide = true;
+            }
         }
-        (torch_w, ln2_w, air_w)
+        (budget, any_hot_band, any_hot_oxide, oil_coke_delta)
     }
 
     /// Structural case gold whose column is half molten loses its shape and
@@ -1217,7 +2083,11 @@ impl MultiphysicsState {
             if c.struct_gold_kg > 0.0 && c.melt_fraction > 0.5 && c.kind == CellKind::Band {
                 c.gold_kg += c.struct_gold_kg;
                 c.struct_gold_kg = 0.0;
+                self.has_melted_case = true;
             }
+        }
+        if self.has_melted_case {
+            self.th.edge_g_ambient = false;
         }
     }
 
@@ -1236,14 +2106,25 @@ impl MultiphysicsState {
         }
     }
 
-    /// Virtual-pipe shallow-layer flow of the gold and the oil.
-    fn flow_liquids(&mut self, dt: f64) {
-        let any = self.grid.iter().any(|c| (c.gold_kg > 0.0 && c.mobile_fraction() > 0.0) || c.oil_m3 > 0.0)
-            || self.inputs.oil_pour_rate > 0.0;
+    /// Virtual-pipe shallow-layer flow of the gold and the oil. Returns the
+    /// total enthalpy [J] carried off the watch by molten gold dripping out.
+    fn flow_liquids(&mut self, dt: f64) -> f64 {
+        let any = self.th.active.iter().any(|&iu| {
+            let c = &self.grid[iu as usize];
+            (c.gold_kg > 0.0 && c.mobile_fraction() > 0.0) || c.oil_m3 > 0.0
+        }) || self.inputs.oil_pour_rate > 0.0;
         if !any {
-            self.gold_qx.fill(0.0);
-            self.gold_qy.fill(0.0);
-            return;
+            if self.has_gold_flow {
+                self.gold_qx.fill(0.0);
+                self.gold_qy.fill(0.0);
+                self.has_gold_flow = false;
+            }
+            if self.has_oil_flow {
+                self.oil_qx.fill(0.0);
+                self.oil_qy.fill(0.0);
+                self.has_oil_flow = false;
+            }
+            return 0.0;
         }
         // Oil pour source: a dropper stream of 0.25 mL/s at full rate.
         if self.inputs.oil_pour_rate > 0.0 {
@@ -1251,58 +2132,127 @@ impl MultiphysicsState {
             let rate = 0.25e-6 * self.inputs.oil_pour_rate;
             self.deposit(p, 1.2, |c, w| c.oil_m3 += rate * dt * w);
         }
-        // Substeps: CFL on the gravity-wave and flow speeds.
+        // Substeps: CFL on the actual gravity-wave and advection speeds.
         let g = self.gravity();
         let gmag = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt().max(1.0);
         let mut hmax: f64 = 1e-4;
-        for c in &self.grid {
-            hmax = hmax.max(c.gold_depth_m() * c.mobile_fraction()).max(c.oil_depth_m());
-        }
-        let c_wave = (gmag * hmax).sqrt() + 1.0;
-        let n_sub = ((dt / (0.4 * DX / c_wave)).ceil() as usize).clamp(1, 400);
-        let h = dt / n_sub as f64;
-        for i in 0..GRID_CELLS {
+        let mut umax: f64 = 0.0;
+        let mut gold_moves = false;
+        let mut oil_moves = false;
+        for &iu in &self.th.active {
+            let i = iu as usize;
             let c = &self.grid[i];
-            self.gas_q[i] = self.torch_at(c).1 + self.jet_at(c).1;
+            let gd = c.gold_depth_m() * c.mobile_fraction();
+            let od = c.oil_depth_m();
+            if gd > 0.0 {
+                gold_moves = true;
+                hmax = hmax.max(gd);
+                let qg = self.gold_qx[i].abs().max(self.gold_qy[i].abs());
+                if qg > 0.0 {
+                    umax = umax.max(qg / (DX * gd.max(1e-5)));
+                }
+            }
+            if od > 0.0 {
+                oil_moves = true;
+                hmax = hmax.max(od);
+                let qo = self.oil_qx[i].abs().max(self.oil_qy[i].abs());
+                if qo > 0.0 {
+                    umax = umax.max(qo / (DX * od.max(1e-5)));
+                }
+            }
         }
-        // A layer with nothing that can move is skipped (its face fluxes are
-        // zero); gold that freezes mid-call simply stops moving.
-        let gold_moves = self.grid.iter().any(|c| c.gold_kg > 0.0 && c.mobile_fraction() > 0.0);
-        let oil_moves = self.grid.iter().any(|c| c.oil_m3 > 0.0);
+        let c_wave = (gmag * hmax).sqrt() + umax.clamp(0.15, 2.5);
+        let n_sub = ((dt / (0.4 * DX / c_wave)).ceil() as usize).clamp(1, 200);
+        let h = dt / n_sub as f64;
+        if self.inputs.blowtorch_power > 0.0 || self.inputs.air_jet_power > 0.0 {
+            for &iu in &self.th.active {
+                let i = iu as usize;
+                let c = &self.grid[i];
+                self.gas_q[i] = self.torch_at(c).1 + self.jet_at(c).1;
+            }
+            self.gas_q_nonzero = true;
+        } else if self.gas_q_nonzero {
+            self.gas_q.fill(0.0);
+            self.gas_q_nonzero = false;
+        }
         if !gold_moves {
-            self.gold_qx.fill(0.0);
-            self.gold_qy.fill(0.0);
+            if self.has_gold_flow {
+                self.gold_qx.fill(0.0);
+                self.gold_qy.fill(0.0);
+                self.has_gold_flow = false;
+            }
+        } else {
+            self.has_gold_flow = true;
         }
         if !oil_moves {
-            self.oil_qx.fill(0.0);
-            self.oil_qy.fill(0.0);
+            if self.has_oil_flow {
+                self.oil_qx.fill(0.0);
+                self.oil_qy.fill(0.0);
+                self.has_oil_flow = false;
+            }
+        } else {
+            self.has_oil_flow = true;
         }
         let mut sc = std::mem::take(&mut self.pipe);
+        // Oil advection does not alter column temperatures, so when no molten
+        // gold moves we can precompute oil viscosity & surface tension once per
+        // slice (bit-identical to per-substep evaluation, avoiding n_sub× exp()).
+        let oil_precomputed = oil_moves && !gold_moves;
+        if oil_precomputed {
+            let lib = library();
+            let rho_o = lib.oil.density_ref;
+            let mut prev_t = f64::NAN;
+            let mut prev_nu = 0.0;
+            let mut prev_sigma = 0.0;
+            for &iu in &self.th.active {
+                let i = iu as usize;
+                let t = self.grid[i].temperature_k;
+                if t != prev_t {
+                    prev_t = t;
+                    prev_nu = lib.oil.viscosity(t) / rho_o;
+                    prev_sigma = lib.oil.surface_tension(t);
+                }
+                sc.oil_nu[i] = prev_nu;
+                sc.oil_sigma[i] = prev_sigma;
+            }
+        }
+        let mut dripped_h_j = 0.0_f64;
         for _ in 0..n_sub {
             if gold_moves {
-                self.pipe_substep(h, true, &mut sc);
+                dripped_h_j += self.pipe_substep(h, true, false, &mut sc);
             }
             if oil_moves {
-                self.pipe_substep(h, false, &mut sc);
+                self.pipe_substep(h, false, oil_precomputed, &mut sc);
             }
         }
         self.pipe = sc;
         // Liquids fall off a dial that faces down.
         if g[2] > 0.5 {
+            let gold = &library().gold;
+            let table = column_table();
             let k = (g[2] / G0_M_S2) * 2.0;
-            for c in &mut self.grid {
-                if c.kind != CellKind::Outside {
-                    let f = (-k * dt).exp();
-                    let lost = c.gold_kg * c.mobile_fraction() * (1.0 - f);
+            let f = (-k * dt).exp();
+            for &iu in &self.th.active {
+                let i = iu as usize;
+                let c = &mut self.grid[i];
+                let lost = c.gold_kg * c.mobile_fraction() * (1.0 - f);
+                if lost > 0.0 {
+                    let hm = gold.enthalpy_at(c.temperature_k) * lost;
                     c.gold_kg -= lost;
+                    c.enthalpy_j -= hm;
+                    dripped_h_j += hm;
                     self.dripped_gold_g += lost * 1e3;
-                    c.oil_m3 *= f;
+                    let m = c.struct_gold_kg + c.gold_kg;
+                    c.temperature_k = table.temperature_hunt(m, c.c_other.max(1e-5), c.enthalpy_j, &mut self.th.seg[i]);
+                    c.melt_fraction = if m > 0.0 { gold.liquid_fraction_at(c.temperature_k) } else { 0.0 };
                 }
+                c.oil_m3 *= f;
             }
         }
+        dripped_h_j
     }
 
-    fn pipe_substep(&mut self, h: f64, is_gold: bool, sc: &mut PipeScratch) {
+    fn pipe_substep(&mut self, h: f64, is_gold: bool, oil_precomputed: bool, sc: &mut PipeScratch) -> f64 {
         let lib = library();
         let gold = &lib.gold;
         let table = column_table();
@@ -1311,49 +2261,72 @@ impl MultiphysicsState {
         let g_ax = g[2].abs();
         let (rho_g, rho_o) = (gold.rho_solid_ref * 0.95, lib.oil.density_ref);
         let rho = if is_gold { rho_g } else { rho_o };
-        // Depths everywhere (cheap); the wet bounding box bounds the rest.
-        let PipeScratch { depth, head, nu, out_v, in_v, s_out, s_in, moves } = sc;
+        let PipeScratch {
+            depth,
+            head,
+            nu,
+            sigma,
+            oil_nu,
+            oil_sigma,
+            out_v,
+            in_v,
+            s_out,
+            s_in,
+            moves,
+            dirty,
+            stamp,
+        } = sc;
         let mut lo = (n, n);
         let mut hi = (0usize, 0usize);
-        for i in 0..GRID_CELLS {
+        for &iu in &self.th.active {
+            let i = iu as usize;
             let c = &self.grid[i];
             let d = if is_gold { c.gold_depth_m() } else { c.oil_depth_m() };
             depth[i] = d;
-            if d > 0.0 && c.kind != CellKind::Outside {
+            if d > 0.0 {
                 let (gx, gy) = (i % n, i / n);
                 lo = (lo.0.min(gx), lo.1.min(gy));
                 hi = (hi.0.max(gx), hi.1.max(gy));
             }
         }
         if lo.0 > hi.0 {
-            return;
+            return 0.0;
         }
         let (x0, y0) = (lo.0.saturating_sub(2), lo.1.saturating_sub(2));
         let (x1, y1) = ((hi.0 + 2).min(n - 1), (hi.1 + 2).min(n - 1));
-        // Head over the box and one cell beyond (the box's outer faces);
-        // mobility only where there is liquid to move.
+        // Head, viscosity, and live temperature-dependent surface tension over
+        // the wet box and one cell beyond.
         for gy in y0..=(y1 + 1).min(n - 1) {
             for gx in x0..=(x1 + 1).min(n - 1) {
                 let i = gy * n + gx;
                 let c = &self.grid[i];
                 let d = depth[i];
                 let below = if is_gold { 0.0 } else { c.gold_depth_m() };
-                nu[i] = if d >= 1.0e-7 {
-                    let mu = if is_gold {
-                        gold.effective_viscosity(c.temperature_k, c.melt_fraction)
-                    } else {
-                        lib.oil.viscosity(c.temperature_k)
-                    };
-                    mu / rho
+                if !is_gold && oil_precomputed {
+                    sigma[i] = oil_sigma[i];
+                    nu[i] = if d >= 1.0e-7 { oil_nu[i] } else { 0.0 };
                 } else {
-                    0.0
-                };
+                    sigma[i] = if is_gold {
+                        gold.surface_tension(c.temperature_k)
+                    } else {
+                        lib.oil.surface_tension(c.temperature_k)
+                    };
+                    nu[i] = if d >= 1.0e-7 {
+                        let mu = if is_gold {
+                            gold.effective_viscosity(c.temperature_k, c.melt_fraction)
+                        } else {
+                            lib.oil.viscosity(c.temperature_k)
+                        };
+                        mu / rho
+                    } else {
+                        0.0
+                    };
+                }
                 let bed = if c.kind == CellKind::Outside { -10.0e-3 } else { c.bed_mm * 1.0e-3 + below };
                 head[i] = -(g[0] * c.x_mm + g[1] * c.y_mm) * 1.0e-3 + g_ax * (bed + d) + self.gas_q[i] / rho;
             }
         }
-        // Capillary pressure of the free surface: −(σ/ρ)∇²h over wet cells.
-        let sigma_over_rho = if is_gold { gold.surface_tension(1_200.0) / rho_g } else { 0.03 / rho_o };
+        // Capillary pressure of the free surface: −(σ(T)/ρ)∇²h over wet cells.
         for gy in y0..=y1 {
             for gx in x0..=x1 {
                 let i = gy * n + gx;
@@ -1366,13 +2339,21 @@ impl MultiphysicsState {
                         lap += depth[j] - depth[i];
                     }
                 }
-                head[i] -= sigma_over_rho * lap / (DX * DX);
+                head[i] -= (sigma[i] / rho) * lap / (DX * DX);
             }
         }
         let h_pin = if is_gold { 1.0e-3 } else { 0.0 };
         let (qx, qy) = if is_gold { (&mut self.gold_qx, &mut self.gold_qy) } else { (&mut self.oil_qx, &mut self.oil_qy) };
         let face = |q: &mut f64, a: usize, b: usize| {
-            let dh = head[a] - head[b];
+            // Include thin-film Marangoni thermocapillary head term when both
+            // adjacent cells are wet: fluid is drawn toward higher σ(T) (cooler side).
+            let marangoni_dh = if depth[a] >= 1.0e-7 && depth[b] >= 1.0e-7 {
+                let h_eff = (0.5 * (depth[a] + depth[b])).max(2.0e-4);
+                1.5 * (sigma[b] - sigma[a]) / (rho * h_eff)
+            } else {
+                0.0
+            };
+            let dh = head[a] - head[b] + marangoni_dh;
             let (src, dst) = if dh >= 0.0 { (a, b) } else { (b, a) };
             let hf = depth[src];
             let is_out = |k: usize| self.grid[k].kind == CellKind::Outside;
@@ -1382,8 +2363,8 @@ impl MultiphysicsState {
             }
             let u = q.abs() / (DX * hf);
             let fric = 3.0 * nu[src] / (hf * hf) + 0.01 * u / hf;
-            *q = (*q + h * hf * (head[a] - head[b])) / (1.0 + h * fric);
-            // A layer cannot flow against its head.
+            *q = (*q + h * hf * dh) / (1.0 + h * fric);
+            // A layer cannot flow against its driving head.
             if (*q > 0.0) != (dh > 0.0) {
                 *q = 0.0;
             }
@@ -1453,16 +2434,17 @@ impl MultiphysicsState {
                 }
             }
         }
+        let mut dripped_h_j = 0.0_f64;
         for &(s, d, vol) in moves.iter() {
             if is_gold {
-                let rho = rho_g;
-                let m = (vol * rho).min(self.grid[s].gold_kg);
+                let m = (vol * rho_g).min(self.grid[s].gold_kg);
                 let ts = self.grid[s].temperature_k;
                 let hm = gold.enthalpy_at(ts) * m;
                 self.grid[s].gold_kg -= m;
                 self.grid[s].enthalpy_j -= hm;
                 if self.grid[d].kind == CellKind::Outside {
                     self.dripped_gold_g += m * 1.0e3;
+                    dripped_h_j += hm;
                 } else {
                     self.grid[d].gold_kg += m;
                     self.grid[d].enthalpy_j += hm;
@@ -1475,49 +2457,66 @@ impl MultiphysicsState {
                 }
             }
         }
-        // Columns that gained or lost gold re-equilibrate their temperature.
-        if is_gold {
+        // Columns that gained or lost gold re-equilibrate their temperature
+        // once per touched cell via segment-hunting (zero binary search).
+        if is_gold && !moves.is_empty() {
+            *stamp = stamp.wrapping_add(1);
+            if *stamp == 0 {
+                dirty.fill(0);
+                *stamp = 1;
+            }
+            let cur_stamp = *stamp;
             for &(s, d, _) in moves.iter() {
                 for k in [s, d] {
+                    if dirty[k] == cur_stamp {
+                        continue;
+                    }
+                    dirty[k] = cur_stamp;
                     let c = &mut self.grid[k];
                     if c.kind == CellKind::Outside {
                         continue;
                     }
                     let m = c.struct_gold_kg + c.gold_kg;
-                    c.temperature_k = table.temperature(m, c.c_other.max(1e-5), c.enthalpy_j);
+                    c.temperature_k = table.temperature_hunt(m, c.c_other.max(1e-5), c.enthalpy_j, &mut self.th.seg[k]);
                     c.melt_fraction = if m > 0.0 { gold.liquid_fraction_at(c.temperature_k) } else { 0.0 };
                 }
             }
         }
+        dripped_h_j
     }
 
     /// Spread `f(cell, weight)` over a Gaussian footprint of width `sigma_mm`
-    /// centred under `p` (weights sum to one over the case).
+    /// centred under `p` (weights sum to one over the case). Zero heap allocations.
     fn deposit(&mut self, p: [f64; 3], sigma_mm: f64, mut f: impl FnMut(&mut SpatialCell, f64)) {
-        let mut w = Vec::new();
+        let mut buf = std::mem::take(&mut self.th.deposit_buf);
+        buf.clear();
         let mut sum = 0.0;
-        for (i, c) in self.grid.iter().enumerate() {
-            if c.kind == CellKind::Outside {
-                continue;
-            }
-            let r2 = (c.x_mm - p[0]).powi(2) + (c.y_mm - p[1]).powi(2);
-            if r2 < 16.0 * sigma_mm * sigma_mm {
-                let wi = (-r2 / (2.0 * sigma_mm * sigma_mm)).exp();
-                w.push((i, wi));
+        let cut2 = 16.0 * sigma_mm * sigma_mm;
+        let inv_2s2 = 1.0 / (2.0 * sigma_mm * sigma_mm);
+        for &iu in &self.th.active {
+            let i = iu as usize;
+            let c = &self.grid[i];
+            let dx = c.x_mm - p[0];
+            let dy = c.y_mm - p[1];
+            let r2 = dx * dx + dy * dy;
+            if r2 < cut2 {
+                let wi = (-r2 * inv_2s2).exp();
+                buf.push((i, wi));
                 sum += wi;
             }
         }
-        if sum <= 0.0 {
-            return;
+        if sum > 0.0 {
+            let inv_sum = 1.0 / sum;
+            for &(i, wi) in &buf {
+                f(&mut self.grid[i], wi * inv_sum);
+            }
+            self.quiet = false;
         }
-        for (i, wi) in w {
-            f(&mut self.grid[i], wi / sum);
-        }
-        self.quiet = false;
+        self.th.deposit_buf = buf;
     }
 
     /// Liquid nitrogen: the pour, and its run-off as Leidenfrost drops and
-    /// rivulets along gravity, dripping off the edge.
+    /// rivulets along gravity, dripping off the edge. Zero heap allocations.
     fn flow_ln2(&mut self, dt: f64) {
         if self.inputs.ln2_pour_rate > 0.0 {
             let p = self.inputs.ln2_pos_mm;
@@ -1526,7 +2525,7 @@ impl MultiphysicsState {
             // several jet diameters across.
             self.deposit(p, 4.0, |c, w| c.ln2_kg += rate * dt * w);
         }
-        if !self.grid.iter().any(|c| c.ln2_kg > 0.0) {
+        if !self.th.active.iter().any(|&iu| self.grid[iu as usize].ln2_kg > 0.0) {
             return;
         }
         let g = self.gravity();
@@ -1537,84 +2536,161 @@ impl MultiphysicsState {
         let n = GRID_N;
         let frac = (u * dt / DX).min(0.9);
         let (fx, fy) = if g_ip > 0.0 { (g[0] / g_ip, g[1] / g_ip) } else { (0.0, 0.0) };
-        // The face-normal share of gravity levels the free surface: liquid
-        // runs down head differences (bed + depth), fills recesses such as
-        // the tourbillon well, and spills over the bezel lip only when deeper
-        // than it.
         let normal = (g[2].abs() / g_mag).clamp(0.0, 1.0);
         const LIP_M: f64 = 0.6e-3;
         let rho_a = ln2::RHO_LIQUID * CELL_AREA;
-        let head: Vec<f64> = self.grid.iter().map(|c| c.bed_mm * 1e-3 + c.ln2_kg / rho_a).collect();
-        let mut next: Vec<f64> = self.grid.iter().map(|c| c.ln2_kg).collect();
-        for gy in 0..n {
-            for gx in 0..n {
-                let i = gy * n + gx;
-                let m = self.grid[i].ln2_kg;
-                if m <= 0.0 {
-                    continue;
-                }
-                let send = |j: Option<usize>, amt: f64, next: &mut Vec<f64>| {
-                    next[i] -= amt;
-                    if let Some(j) = j {
-                        if self.grid[j].kind != CellKind::Outside {
-                            next[j] += amt;
-                        }
+        let inv_rho_a = 1.0 / rho_a;
+        let mut head = std::mem::take(&mut self.th.ln2_head);
+        let mut next = std::mem::take(&mut self.th.ln2_next);
+        for i in 0..GRID_CELLS {
+            let c = &self.grid[i];
+            head[i] = c.bed_mm * 1e-3 + c.ln2_kg * inv_rho_a;
+            next[i] = c.ln2_kg;
+        }
+        for &iu in &self.th.active {
+            let i = iu as usize;
+            let m = self.grid[i].ln2_kg;
+            if m <= 0.0 {
+                continue;
+            }
+            let (gx, gy) = (i % n, i / n);
+            let send = |j: Option<usize>, amt: f64, next: &mut [f64]| {
+                next[i] -= amt;
+                if let Some(j) = j {
+                    if self.grid[j].kind != CellKind::Outside {
+                        next[j] += amt;
                     }
-                };
-                let xn = if fx >= 0.0 { (gx + 1 < n).then(|| i + 1) } else { (gx > 0).then(|| i - 1) };
-                let yn = if fy >= 0.0 { (gy + 1 < n).then(|| i + n) } else { (gy > 0).then(|| i - n) };
-                send(xn, m * frac * fx.abs(), &mut next);
-                send(yn, m * frac * fy.abs(), &mut next);
-                if normal > 0.05 {
-                    let depth = m / rho_a;
-                    for j in [(gx > 0).then(|| i - 1), (gx + 1 < n).then(|| i + 1), (gy > 0).then(|| i - n), (gy + 1 < n).then(|| i + n)]
-                        .into_iter()
-                        .flatten()
-                    {
-                        let dh = if self.grid[j].kind == CellKind::Outside {
-                            depth - LIP_M
-                        } else {
-                            head[i] - head[j]
-                        };
-                        if dh > 0.0 {
-                            // Relax a fifth of the step in head per step (stable for 4 neighbours).
-                            send(Some(j), (0.2 * normal * dh * rho_a).min(0.24 * m), &mut next);
-                        }
+                }
+            };
+            let xn = if fx >= 0.0 { (gx + 1 < n).then(|| i + 1) } else { (gx > 0).then(|| i - 1) };
+            let yn = if fy >= 0.0 { (gy + 1 < n).then(|| i + n) } else { (gy > 0).then(|| i - n) };
+            send(xn, m * frac * fx.abs(), &mut next);
+            send(yn, m * frac * fy.abs(), &mut next);
+            if normal > 0.05 {
+                let depth = m * inv_rho_a;
+                for j in [(gx > 0).then(|| i - 1), (gx + 1 < n).then(|| i + 1), (gy > 0).then(|| i - n), (gy + 1 < n).then(|| i + n)]
+                    .into_iter()
+                    .flatten()
+                {
+                    let dh = if self.grid[j].kind == CellKind::Outside {
+                        depth - LIP_M
+                    } else {
+                        head[i] - head[j]
+                    };
+                    if dh > 0.0 {
+                        // Relax a fifth of the step in head per step (stable for 4 neighbours).
+                        send(Some(j), (0.2 * normal * dh * rho_a).min(0.24 * m), &mut next);
                     }
                 }
             }
         }
-        for (c, m) in self.grid.iter_mut().zip(next) {
-            c.ln2_kg = if c.kind == CellKind::Outside { 0.0 } else { m.max(0.0) };
+        for &iu in &self.th.active {
+            let i = iu as usize;
+            self.grid[i].ln2_kg = next[i].max(0.0);
         }
+        self.th.ln2_head = head;
+        self.th.ln2_next = next;
     }
+}
 
-    /// Dipole field of the N42 magnet [T] at `p` (watch frame, mm).
+/// Dipole field of the N42 magnet [T] at watch-frame point `p` [mm].
+#[must_use]
+pub fn n42_dipole_field_t(enabled: bool, strength: f64, m_pos: [f64; 3], p: [f64; 3]) -> [f64; 3] {
+    if !enabled || strength <= 0.0 {
+        return [0.0; 3];
+    }
+    let lib = library();
+    // Ø12 × 6 mm cylinder at room temperature; strength scales its volume.
+    let vol = PI * 36.0e-6 * 6.0e-3 * strength;
+    let moment = lib.n42.remanence_t(T_REF_K) * vol / MU0;
+    // Axis points from the magnet at the tourbillon.
+    let mut axis = [TOURBILLON_CENTER_MM[0] - m_pos[0], TOURBILLON_CENTER_MM[1] - m_pos[1], -m_pos[2]];
+    let al = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt().max(1e-9);
+    axis = axis.map(|a| a / al);
+    let r = [(p[0] - m_pos[0]) * 1e-3, (p[1] - m_pos[1]) * 1e-3, (p[2] - m_pos[2]) * 1e-3];
+    let rl = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt().max(4.0e-3);
+    let rh = r.map(|x| x / rl);
+    let mdotr = axis[0] * rh[0] + axis[1] * rh[1] + axis[2] * rh[2];
+    let k = MU0 * moment / (4.0 * PI * rl.powi(3));
+    [0, 1, 2].map(|j| k * (3.0 * mdotr * rh[j] - axis[j]))
+}
+
+#[must_use]
+pub fn n42_dipole_mag_t(enabled: bool, strength: f64, m_pos: [f64; 3], p: [f64; 3]) -> f64 {
+    let b = n42_dipole_field_t(enabled, strength, m_pos, p);
+    (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt()
+}
+
+/// Magnetic torque on the soft-steel pallet lever about its arbor [N m].
+#[must_use]
+pub fn pallet_lever_magnetic_torque_nm(
+    enabled: bool,
+    strength: f64,
+    m_pos: [f64; 3],
+    cage_angle: f64,
+    lever_angle: f64,
+) -> f64 {
+    if !enabled || strength <= 0.0 {
+        return 0.0;
+    }
+    let tc = TOURBILLON_CENTER_MM;
+    let steel_rho = library().steel.rho;
+    let lumps: [([f64; 2], f64); 4] = [
+        ([0.0, 3.0], 2.0e-6),
+        ([0.0, 1.2], 2.0e-6),
+        ([1.4, -0.65], 2.0e-6),
+        ([-1.4, -0.65], 2.0e-6),
+    ];
+    let arbor_cage = [0.0, -4.2522];
+    let rot = |v: [f64; 2], a: f64| [v[0] * a.cos() - v[1] * a.sin(), v[0] * a.sin() + v[1] * a.cos()];
+    let to_watch = |v: [f64; 2]| {
+        let w = rot(v, -cage_angle);
+        [tc[0] + w[0], tc[1] + w[1], 0.2]
+    };
+    let pivot = to_watch(arbor_cage);
+    let mut tau = 0.0;
+    for (off, mass) in lumps {
+        let local = rot(off, lever_angle);
+        let p = to_watch([arbor_cage[0] + local[0], arbor_cage[1] + local[1]]);
+        let bm = n42_dipole_mag_t(enabled, strength, m_pos, p);
+        let m_mag = (bm / (MU0 * 0.3)).min(1.6 / MU0);
+        let d = 0.1;
+        let gx = (n42_dipole_mag_t(enabled, strength, m_pos, [p[0] + d, p[1], p[2]])
+            - n42_dipole_mag_t(enabled, strength, m_pos, [p[0] - d, p[1], p[2]]))
+            / (2.0 * d * 1e-3);
+        let gy = (n42_dipole_mag_t(enabled, strength, m_pos, [p[0], p[1] + d, p[2]])
+            - n42_dipole_mag_t(enabled, strength, m_pos, [p[0], p[1] - d, p[2]]))
+            / (2.0 * d * 1e-3);
+        let v = mass / steel_rho;
+        let f = [v * m_mag * gx, v * m_mag * gy];
+        let r = [(p[0] - pivot[0]) * 1e-3, (p[1] - pivot[1]) * 1e-3];
+        tau += r[0] * f[1] - r[1] * f[0];
+    }
+    tau
+}
+
+/// Degauss coil constants exported for [`crate::system::MagneticsComponent`].
+pub const DEGAUSS_PEAK_FIELD_T: f64 = DEGAUSS_PEAK_T;
+pub const DEGAUSS_DECAY_TAU_S: f64 = DEGAUSS_TAU_S;
+pub const DEGAUSS_TOTAL_DURATION_S: f64 = DEGAUSS_DURATION_S;
+
+impl MultiphysicsState {
     fn magnet_field(&self, p: [f64; 3]) -> [f64; 3] {
-        let i = &self.inputs;
-        if !i.magnet_enabled || i.magnet_strength <= 0.0 {
-            return [0.0; 3];
-        }
-        let lib = library();
-        // Ø12 × 6 mm cylinder at room temperature; strength scales its volume.
-        let vol = PI * 36.0e-6 * 6.0e-3 * i.magnet_strength;
-        let moment = lib.n42.remanence_t(T_REF_K) * vol / MU0;
-        let m_pos = i.magnet_pos_mm;
-        // Axis points from the magnet at the tourbillon.
-        let mut axis = [TOURBILLON_CENTER_MM[0] - m_pos[0], TOURBILLON_CENTER_MM[1] - m_pos[1], -m_pos[2]];
-        let al = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt().max(1e-9);
-        axis = axis.map(|a| a / al);
-        let r = [(p[0] - m_pos[0]) * 1e-3, (p[1] - m_pos[1]) * 1e-3, (p[2] - m_pos[2]) * 1e-3];
-        let rl = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt().max(4.0e-3);
-        let rh = r.map(|x| x / rl);
-        let mdotr = axis[0] * rh[0] + axis[1] * rh[1] + axis[2] * rh[2];
-        let k = MU0 * moment / (4.0 * PI * rl.powi(3));
-        [0, 1, 2].map(|j| k * (3.0 * mdotr * rh[j] - axis[j]))
+        n42_dipole_field_t(
+            self.inputs.magnet_enabled,
+            self.inputs.magnet_strength,
+            self.inputs.magnet_pos_mm,
+            p,
+        )
     }
 
     fn b_mag(&self, p: [f64; 3]) -> f64 {
-        let b = self.magnet_field(p);
-        (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt()
+        n42_dipole_mag_t(
+            self.inputs.magnet_enabled,
+            self.inputs.magnet_strength,
+            self.inputs.magnet_pos_mm,
+            p,
+        )
     }
 
     fn update_magnetics(&mut self, dt: f64, cage_angle: f64, lever_angle: f64) {
@@ -1622,7 +2698,6 @@ impl MultiphysicsState {
         let p_bal = [tc[0], tc[1], 0.6];
         let b = self.magnet_field(p_bal);
         let b_signed = b[0];
-        // AC degauss: a decaying 50 Hz field swept through the play operator.
         let hs = if self.inputs.compensated_hairspring {
             &library().nivarox_hairspring
         } else {
@@ -1654,7 +2729,6 @@ impl MultiphysicsState {
         let b_abs = (b[0] * b[0] + b[1] * b[1] + b[2] * b[2]).sqrt();
         self.b_field_escapement_mt = b_abs * 1.0e3;
         self.remanent_magnetization_mt = m.abs() * hs.saturation_t * 1.0e3;
-        // Gradient magnitude at the balance (central differences, 0.2 mm).
         let d = 0.2;
         let grad = [
             (self.b_mag([p_bal[0] + d, p_bal[1], p_bal[2]]) - self.b_mag([p_bal[0] - d, p_bal[1], p_bal[2]])) / (2.0 * d * 1e-3),
@@ -1665,50 +2739,13 @@ impl MultiphysicsState {
         self.environment.b_balance_t = b_abs;
         self.environment.grad_b_balance_t_m = grad_mag;
         self.environment.hairspring_magnetisation = m;
-        self.environment.lever_magnetic_torque_nm = self.lever_torque(cage_angle, lever_angle);
-    }
-
-    /// Magnetic torque on the soft-steel pallet lever: each lump of steel is
-    /// magnetised by the local field (demagnetising factor 0.3, saturating at
-    /// 1.6 T) and pulled up the gradient of |B|; the torque is taken about the
-    /// lever arbor, in the cage that carries it.
-    fn lever_torque(&self, cage_angle: f64, lever_angle: f64) -> f64 {
-        if !self.inputs.magnet_enabled {
-            return 0.0;
-        }
-        let tc = TOURBILLON_CENTER_MM;
-        let steel_rho = library().steel.rho;
-        // Lever lumps in the cage frame relative to its arbor [mm] and mass [kg].
-        let lumps: [([f64; 2], f64); 4] = [
-            ([0.0, 3.0], 2.0e-6),
-            ([0.0, 1.2], 2.0e-6),
-            ([1.4, -0.65], 2.0e-6),
-            ([-1.4, -0.65], 2.0e-6),
-        ];
-        let arbor_cage = [0.0, -4.2522];
-        let rot = |v: [f64; 2], a: f64| [v[0] * a.cos() - v[1] * a.sin(), v[0] * a.sin() + v[1] * a.cos()];
-        let to_watch = |v: [f64; 2]| {
-            let w = rot(v, -cage_angle);
-            [tc[0] + w[0], tc[1] + w[1], 0.2]
-        };
-        let pivot = to_watch(arbor_cage);
-        let mut tau = 0.0;
-        for (off, mass) in lumps {
-            let local = rot(off, lever_angle);
-            let p = to_watch([arbor_cage[0] + local[0], arbor_cage[1] + local[1]]);
-            let bm = self.b_mag(p);
-            let m_mag = (bm / (MU0 * 0.3)).min(1.6 / MU0);
-            let d = 0.1;
-            let gx = (self.b_mag([p[0] + d, p[1], p[2]]) - self.b_mag([p[0] - d, p[1], p[2]])) / (2.0 * d * 1e-3);
-            let gy = (self.b_mag([p[0], p[1] + d, p[2]]) - self.b_mag([p[0], p[1] - d, p[2]])) / (2.0 * d * 1e-3);
-            let v = mass / steel_rho;
-            let f = [v * m_mag * gx, v * m_mag * gy];
-            let r = [(p[0] - pivot[0]) * 1e-3, (p[1] - pivot[1]) * 1e-3];
-            // Watch-frame torque; the cage frame is turned by −cage_angle,
-            // which leaves a z torque unchanged.
-            tau += r[0] * f[1] - r[1] * f[0];
-        }
-        tau
+        self.environment.lever_magnetic_torque_nm = pallet_lever_magnetic_torque_nm(
+            self.inputs.magnet_enabled,
+            self.inputs.magnet_strength,
+            self.inputs.magnet_pos_mm,
+            cage_angle,
+            lever_angle,
+        );
     }
 
     fn update_case_shell(&mut self, dt: f64) {
@@ -1724,11 +2761,25 @@ impl MultiphysicsState {
             let frac = if c.struct_gold0_kg > 0.0 { c.struct_gold_kg / c.struct_gold0_kg } else { 1.0 };
             node.thickness_mm = node.ref_thickness_mm * frac.max(0.0);
             // Viscous slab sag under self-weight: v ≈ ρ g L² / (8 μ).
-            let mu = gold.effective_viscosity(c.temperature_k, c.melt_fraction);
-            let v = (gold.rho_solid_ref * gm * l * l / (8.0 * mu)).min(0.05);
-            node.sag_mm = (node.sag_mm + v * dt * 1.0e3).min(if frac < 0.05 { 9.0 } else { 6.0 });
-            for k in 0..3 {
-                node.pos_mm[k] = node.ref_pos_mm[k] + gh[k] * node.sag_mm;
+            // Below 650 K, gold creep viscosity exceeds 10^20 Pa·s (zero sag).
+            if c.temperature_k > 650.0 || c.melt_fraction > 0.0 {
+                let mu = gold.effective_viscosity(c.temperature_k, c.melt_fraction);
+                let v = (gold.rho_solid_ref * gm * l * l / (8.0 * mu)).min(0.05);
+                node.sag_mm = (node.sag_mm + v * dt * 1.0e3).min(if frac < 0.05 { 9.0 } else { 6.0 });
+            }
+            // Apply real thermal expansion (1 + α ΔT), inward hoop collapse as
+            // structural gold melts away, and gravity-aligned viscous sag.
+            if (c.temperature_k - T_REF_K).abs() > 1.0e-3 || frac < 0.9999 || node.sag_mm > 0.0 {
+                let expand = 1.0 + gold.alpha * (c.temperature_k - T_REF_K);
+                let hoop_inward_mm = (1.0 - frac.clamp(0.0, 1.0)) * 1.45 + 0.12 * node.sag_mm;
+                let r_ref = node.ref_pos_mm[0].hypot(node.ref_pos_mm[1]).max(1.0);
+                let radial_scale =
+                    ((r_ref * expand - hoop_inward_mm).max(CASE_INNER_R_MM * 0.85)) / r_ref;
+                node.pos_mm[0] = node.ref_pos_mm[0] * radial_scale + gh[0] * node.sag_mm;
+                node.pos_mm[1] = node.ref_pos_mm[1] * radial_scale + gh[1] * node.sag_mm;
+                node.pos_mm[2] = node.ref_pos_mm[2] * expand + gh[2] * node.sag_mm;
+            } else {
+                node.pos_mm = node.ref_pos_mm;
             }
         }
     }
@@ -1763,9 +2814,9 @@ impl MultiphysicsState {
         f
     }
 
-    fn refresh_outputs(&mut self, _cage_angle: f64, _lever_angle: f64) {
-        let lib = library();
-        let gold = &lib.gold;
+    /// Sample only the movement's part environments and cached hairspring
+    /// temper colour (fast: called every inner coupling slice).
+    pub fn refresh_environment_only(&mut self) {
         let floor = WELL_FLOOR_MM;
         let mut env = self.environment;
         env.balance = self.sample_part(&self.part_cells[PART_BALANCE], floor);
@@ -1793,12 +2844,65 @@ impl MultiphysicsState {
         } else {
             0.0
         };
+        // Average brass creep/slump across train and escapement plates.
+        let train_n = (self.part_cells[PART_TRAIN].len()
+            + self.part_cells[PART_ESCAPEMENT].len()
+            + self.part_cells[PART_PLATE].len())
+        .max(1) as f64;
+        let brass_slump_sum: f64 = self.part_cells[PART_TRAIN]
+            .iter()
+            .chain(&self.part_cells[PART_ESCAPEMENT])
+            .chain(&self.part_cells[PART_PLATE])
+            .map(|&idx| self.grid[idx].brass_slump)
+            .sum();
+        env.brass_slump = (brass_slump_sum / train_n).clamp(0.0, 1.0);
+        env.balance_warp = self.balance_warp;
+        env.hairspring_warp = self.hairspring_warp;
+        env.oil_coke = self.oil_coke_level;
+        env.arc_weld_nm = self.arc_weld_nm;
         self.environment = env;
+        if !self.cached_oxide_nm.is_finite() || (self.hairspring_oxide_nm - self.cached_oxide_nm).abs() > 1.0e-4 {
+            self.blued_steel_rgb = blued_steel_interference_rgb(self.hairspring_oxide_nm, 0.85);
+            self.cached_oxide_nm = self.hairspring_oxide_nm;
+        }
+    }
 
-        // Twelve region nodes.
+    /// Second 64×64 spatial texture snapshot (`GRID_N² × 4` `f32`) for the 3D
+    /// renderer: `[brass_slump 0–1, oil_um, frost_um, joule_glow 0–1.5]`.
+    #[must_use]
+    pub fn spatial_grid_effects_snapshot(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.grid.len() * 4);
+        for c in &self.grid {
+            out.extend_from_slice(&[
+                c.brass_slump as f32,
+                (c.oil_depth_m() * 1.0e6) as f32,
+                c.frost_um() as f32,
+                c.joule_glow as f32,
+            ]);
+        }
+        out
+    }
+
+    /// Average melt fraction of the 18k gold case-band cells (`0..=1`).
+    #[must_use]
+    pub fn case_band_melt_fraction(&self) -> f64 {
+        if self.case_band_cells.is_empty() {
+            return 0.0;
+        }
+        let sum: f64 = self.case_band_cells.iter().map(|&i| self.grid[i].melt_fraction).sum();
+        sum / self.case_band_cells.len() as f64
+    }
+
+    /// Compute the 12 display `ThermalPhaseNode`s from the current active grid
+    /// without mutating state (called once per outer snapshot, not per inner slice).
+    #[must_use]
+    pub fn compute_display_nodes(&self) -> [ThermalPhaseNode; NODE_COUNT] {
+        let lib = library();
+        let gold = &lib.gold;
         let mut acc = [ThermalPhaseNode::default(); NODE_COUNT];
         let mut cnt = [0.0_f64; NODE_COUNT];
-        for c in &self.grid {
+        for &iu in &self.th.active {
+            let c = &self.grid[iu as usize];
             let mut slots: [Option<usize>; 2] = [None, None];
             slots[0] = match c.region {
                 Region::Outside => None,
@@ -1821,8 +2925,16 @@ impl MultiphysicsState {
             for k in slots.into_iter().flatten() {
                 let a = &mut acc[k];
                 a.temperature_k += c.temperature_k;
-                a.melt_fraction += c.melt_fraction;
-                a.plastic_slump += c.case_slump_frac();
+                a.melt_fraction += if k >= 5 {
+                    c.melt_fraction.max(c.brass_melt_fraction)
+                } else {
+                    c.melt_fraction
+                };
+                a.plastic_slump += if k >= 5 {
+                    c.case_slump_frac().max(c.brass_slump)
+                } else {
+                    c.case_slump_frac()
+                };
                 a.molten_gold_g += c.gold_kg * c.mobile_fraction() * 1.0e3;
                 a.frozen_gold_g += c.gold_kg * (1.0 - c.mobile_fraction()) * 1.0e3;
                 a.ln2_film_g += c.ln2_kg * 1.0e3;
@@ -1843,8 +2955,17 @@ impl MultiphysicsState {
             let eps = if k <= 3 { gold.emissivity(a.melt_fraction, 50.0) } else { 0.4 };
             a.incandescence_rgb = lib.blackbody.display_rgb(a.temperature_k, eps);
         }
-        self.nodes = acc;
-        self.blued_steel_rgb = blued_steel_interference_rgb(self.hairspring_oxide_nm, 0.85);
+        acc
+    }
+
+    /// Aggregate all active grid cells into `self.nodes`.
+    pub fn refresh_display_nodes(&mut self) {
+        self.nodes = self.compute_display_nodes();
+    }
+
+    fn refresh_outputs(&mut self, _cage_angle: f64, _lever_angle: f64) {
+        self.refresh_environment_only();
+        self.refresh_display_nodes();
     }
 
     /// Loudness of the degauss coil, 0–1, following its field amplitude.
@@ -1994,5 +3115,19 @@ mod tests {
             m.step(0.05, 0.3, -0.09);
         }
         assert!(m.hairspring_magnetisation.abs() < 0.05, "degaussed: {}", m.hairspring_magnetisation);
+    }
+
+    #[test]
+    fn gravity_changes_natural_convection_table() {
+        let mut m = MultiphysicsState::new();
+        let h_1g = m.convection.eval(80.0);
+        m.inputs.gravity_g_vec = [0.0, -4.0, 0.0];
+        let _ = m.step_thermal_only(0.01, [1.0e-5; 5], (0.0, [0.0, 0.0]), || false).expect("4g step");
+        let h_4g = m.convection.eval(80.0);
+        m.inputs.gravity_g_vec = [0.0, 0.0, 0.0];
+        let _ = m.step_thermal_only(0.01, [1.0e-5; 5], (0.0, [0.0, 0.0]), || false).expect("0g step");
+        let h_0g = m.convection.eval(80.0);
+        assert!(h_4g > h_1g * 1.3, "4g centrifuge ({h_4g}) should enhance natural convection over 1g ({h_1g})");
+        assert!(h_0g < h_1g * 0.5, "0g free-fall ({h_0g}) should suppress natural convection below 1g ({h_1g})");
     }
 }

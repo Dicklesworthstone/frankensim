@@ -205,6 +205,11 @@
             <span class="tool-label">Mic</span>
             <span class="tool-tip" aria-hidden="true"><b>Place the microphone</b><kbd>7</kbd></span>
           </button>
+          <button data-tool="arc" class="tool-btn" type="button" role="radio" aria-checked="false" data-tone="arc">
+            <svg aria-hidden="true"><use href="#i-bolt" /></svg>
+            <span class="tool-label">HV Arc</span>
+            <span class="tool-tip" aria-hidden="true"><b>High-voltage arc · 0–25 kV</b><kbd>8</kbd></span>
+          </button>
         </div>
         <div class="rail-sep" aria-hidden="true"></div>
         <div class="tool-group rail-actions">
@@ -337,10 +342,11 @@
               <div class="chips" role="group" aria-label="Quick aim">
                 <span class="chips-label">Aim</span>
                 <button data-torch-aim="0,-24,2" class="chip active" type="button" aria-pressed="true">6h case</button>
+                <button data-torch-aim="0,-6,1.5" class="chip" type="button" aria-pressed="false">Mainplate</button>
                 <button data-torch-aim="0,24,2" class="chip" type="button" aria-pressed="false">12h crown</button>
                 <button data-torch-aim="-24,0,2" class="chip" type="button" aria-pressed="false">9h flank</button>
               </div>
-              <p class="note">The 750 yellow-gold case melts between 1158 and 1168 K (885–895 °C).</p>
+              <p class="note">18k gold melts at 1158–1168 K; C36000 brass mainplate &amp; wheels melt at 1158–1188 K and warp under gravity.</p>
             </div>
 
             <div id="subtool-ln2" class="subtool" data-tone="cryo">
@@ -402,6 +408,31 @@
                 <span class="field-label">Power</span>
                 <input id="slider-air-power" type="range" min="0" max="1" step="0.01" value="0" aria-label="Compressed air jet power" />
               </label>
+            </div>
+
+            <div id="subtool-arc" class="subtool" data-tone="arc">
+              <div class="subtool-head">
+                <span class="subtool-icon" aria-hidden="true"><svg><use href="#i-bolt" /></svg></span>
+                <span class="subtool-name">High-voltage arc <small>Paschen breakdown · 1.0 µF bank</small></span>
+                <strong id="lbl-arc-status" class="mono">0.0 kV · 0.0 A</strong>
+              </div>
+              <label class="field">
+                <span class="field-label">Probe voltage <output id="lbl-arc-paschen" class="mono">V_bd 7.5 kV</output></span>
+                <input id="slider-arc-kv" type="range" min="0" max="25" step="0.5" value="0" aria-label="High-voltage probe kilovolts" />
+              </label>
+              <div class="chips" role="group" aria-label="HV probe target">
+                <span class="chips-label">Aim</span>
+                <button data-arc-aim="0,-11,3.5" class="chip active" type="button" aria-pressed="true">Tourbillon</button>
+                <button data-arc-aim="0,-24,3.5" class="chip" type="button" aria-pressed="false">6h case</button>
+                <button data-arc-aim="0,0,3.5" class="chip" type="button" aria-pressed="false">Center</button>
+              </div>
+              <div class="btn-row split">
+                <span class="note">Holm weld <b id="lbl-arc-weld" class="mono">0.0 µN·m</b></span>
+                <button id="btn-hv-zap" class="btn btn-sm" type="button" title="Discharge 1.0 µF capacitor bank at 15 kV (112.5 J)">
+                  <svg aria-hidden="true"><use href="#i-bolt" /></svg>15 kV Cap Zap
+                </button>
+              </div>
+              <p class="note">Breaks down when V ≥ Paschen V<sub>bd</sub>(p·d). Lower bell-jar pressure for low-voltage glow discharge; a direct zap magnetizes steel and micro-welds the escapement.</p>
             </div>
 
             <div id="subtool-chamber" class="subtool" data-tone="neutral">
@@ -483,6 +514,20 @@
                 <span class="preset-top"><b>Drop shock + 4 g</b><span class="tag" data-tone="gold">Inertial</span></span>
                 <span class="preset-desc">A 500 g Incabloc jewel impact under a 4 g centrifuge load.</span>
                 <span class="preset-ff mono">fast-forward 2 s</span>
+              </button>
+              <button data-preset="hv-arc-zap" class="preset-btn" type="button" aria-pressed="false">
+                <span class="preset-top"><b>15 kV HV arc zap</b><span class="tag" data-tone="arc">Electrothermal</span></span>
+                <span class="preset-desc">Fire a 112 J capacitive plasma discharge across the tourbillon: Paschen breakdown, Ampere magnetic surge, Joule flash and Holm contact micro-welding.</span>
+              </button>
+              <button data-preset="melt-brass-movement" class="preset-btn" type="button" aria-pressed="false">
+                <span class="preset-top"><b>Melt the brass movement</b><span class="tag" data-tone="torch">Multi-material</span></span>
+                <span class="preset-desc">Flood oil then torch the brass movement: oil flashes and cokes past 573 K, C36000 brass melts and slumps past 1158 K, and the balance &amp; hairspring visibly warp.</span>
+                <span class="preset-ff mono">fast-forward 85 s</span>
+              </button>
+              <button data-preset="shatter-sapphire" class="preset-btn" type="button" aria-pressed="false">
+                <span class="preset-top"><b>Shatter sapphire crystal</b><span class="tag" data-tone="cryo">Thermal shock</span></span>
+                <span class="preset-desc">Close the exhibition sapphire crystal, heat the movement hot, then quench with 77 K LN₂ so Hasselman stress exceeds 400 MPa and fractures the corundum.</span>
+                <span class="preset-ff mono">fast-forward 32 s</span>
               </button>
             </div>
           </section>
@@ -618,6 +663,43 @@
               </dl>
             </div>
 
+            <div class="card" id="ledger-card">
+              <div class="card-head">
+                <h3>Convergence ledger</h3>
+                <span id="ledger-badge" class="badge mono">fs-system · 7 components</span>
+              </div>
+              <dl class="kv">
+                <div><dt title="Double-double First-Law energy balance residual across all 7 sealed components and external heat sinks">First-Law residual</dt><dd id="ledger-residual" class="mono" data-tone="ok">0.00e+0 J</dd></div>
+                <div><dt title="Cumulative Second-Law entropy produced by mechanical friction, electrical arcs, contact losses, conduction and boiling">Second-Law ΔS</dt><dd id="ledger-entropy" class="mono">0.00 nJ/K</dd></div>
+                <div><dt title="Live mechanical and structural dissipation routed via Carrier::Heat into the 64 × 64 thermal grid">Mechanical → heat</dt><dd id="ledger-mech-heat" class="mono">0.0 µW</dd></div>
+                <div><dt title="Cumulative mechanical, modal and electrical arc energy converted to heat inside the sealed system">Total dissipated</dt><dd id="ledger-dissipated" class="mono">0.0 µJ</dd></div>
+                <div><dt title="Accepted atomic fs_system::System::step slices">System steps</dt><dd id="ledger-steps" class="mono">0</dd></div>
+                <div><dt title="Lowest certified 18k gold Bassine shell eigenmode from fs_plate::shell::modes_shell">Case FEM f₁</dt><dd id="ledger-fem-f1" class="mono">— Hz</dd></div>
+                <div><dt title="Irreversible Hasselman sapphire fracture (0–100%) and C36000 brass / Glucydur creep warp">Crack · warp</dt><dd id="dmg-crack-warp" class="mono">0% · 0%</dd></div>
+                <div><dt title="Pennzane oil coking varnish (>573 K) and HV arc Holm contact micro-weld torque">Coke · HV weld</dt><dd id="dmg-coke-weld" class="mono">0% · 0.0 µN·m</dd></div>
+              </dl>
+              <details class="origin-disclosure">
+                <summary>Subsystem origin &amp; model boundaries</summary>
+                <div class="table-wrap">
+                  <table class="origin-table">
+                    <thead>
+                      <tr><th scope="col">Subsystem</th><th scope="col">Origin</th><th scope="col">Crates</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr><th>System step &amp; ledger</th><td>Core solve</td><td>fs-system, fs-ports, fs-exec, fs-alloc</td></tr>
+                      <tr><th>Case shell modes &amp; audio</th><td>Core solve</td><td>fs-plate, fs-nlmodal, fs-modal, fs-duct, fs-vkplate, fs-aeroac, fs-psycho</td></tr>
+                      <tr><th>HV arc &amp; Paschen breakdown</th><td>Component</td><td>fs-ports, fs-system, fs-material</td></tr>
+                      <tr><th>Escapement &amp; balance</th><td>Component</td><td>fs-contact, fs-tribo, fs-eproc, fs-ports</td></tr>
+                      <tr><th>Barrel, train &amp; magnetics</th><td>Component</td><td>fs-ports, fs-system</td></tr>
+                      <tr><th>64×64 thermal, gold/brass melt, oil, frost &amp; cracks</th><td>Component</td><td>fs-convection, fs-material, fs-thermochem, fs-render</td></tr>
+                      <tr><th>Torch footprint &amp; coil bridge</th><td>Scripted</td><td>2D Gaussian flame/arc footprint, coil-bridge factor</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="origin-note">Not modelled: 12:1 motion works, power-reserve differential, 3D FEA stress on individual gear teeth, and exterior 3D acoustic BEM radiation (mic uses clamped 1/r over FEM modes).</p>
+              </details>
+            </div>
+
             <div class="card">
               <div class="card-head">
                 <h3>Thermal &amp; phase ledger</h3>
@@ -685,7 +767,7 @@
             <ul class="help-list keys">
               <li><span>Pan · orbit</span><span><kbd>←</kbd><kbd>↑</kbd><kbd>→</kbd><kbd>↓</kbd> · <kbd>Shift</kbd>+arrows</span></li>
               <li><span>Zoom · reframe</span><span><kbd>+</kbd> <kbd>−</kbd> · <kbd>0</kbd></span></li>
-              <li><span>Tools</span><span><kbd>1</kbd>–<kbd>7</kbd></span></li>
+              <li><span>Tools</span><span><kbd>1</kbd>–<kbd>8</kbd></span></li>
               <li><span>Back to orbit</span><span><kbd>Esc</kbd></span></li>
               <li><span>Stop perturbations</span><span><kbd>X</kbd></span></li>
               <li><span>Shock · wind · reset</span><span><kbd>S</kbd> <kbd>W</kbd> <kbd>R</kbd></span></li>
@@ -696,7 +778,7 @@
             </ul>
           </section>
         </div>
-        <p class="note">The movement, its materials and every perturbation run in a Rust/WebAssembly multiphysics engine (heat, phase change, oil films, magnetism, escapement dynamics, acoustics). The picture is drawn from its state each frame.</p>
+        <p class="note">Seven coupled Rust/WebAssembly <code>fs-ports</code> components (HV Paschen electrothermal arc, magnetics, barrel, going train, Swiss lever escapement, FEM <code>fs-nlmodal</code> Bassine case shell, and 64×64 thermal/phase/liquid continuum) are stepped atomically by <code>fs-system</code> with First- and Second-Law conservation accounting. The picture is drawn from its accepted state each frame.</p>
       </dialog>
 
       <div id="sr-announcer" class="sr-only" aria-live="polite"></div>
