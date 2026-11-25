@@ -64,6 +64,17 @@ fn equilibrate(matrix: &Csr, rhs: &[f64]) -> (Csr, Vec<f64>) {
     )
 }
 
+pub(super) struct PressureOrigin {
+    pub(super) shifted_rhs: Vec<f64>,
+    pub(super) offsets: Vec<f64>,
+    /// True when at least one translated row stands above per-row cancellation
+    /// roundoff of `rhs - A * [0; offsets]`. When false, constant component
+    /// pressures already balance the load up to assembly roundoff, so dividing
+    /// a post-restoration defect by `||shifted_rhs||` would only divide
+    /// roundoff by roundoff.
+    pub(super) has_resolved_load: bool,
+}
+
 /// Translate the pressure unknowns, without changing the assembled operator
 /// or the physical traction datum. A large common pressure is an affine load,
 /// not a suitable convergence scale for the much smaller flow-driving load.
@@ -74,7 +85,7 @@ pub(super) fn pressure_origin(
     system: &FluxSystem<'_>,
     matrix: &Csr,
     rhs: &[f64],
-) -> (Vec<f64>, Vec<f64>) {
+) -> PressureOrigin {
     let count = system.pressure_roots.len();
     let mut offsets = vec![0.0; count];
     let mut pinned = vec![false; count];
@@ -119,30 +130,81 @@ pub(super) fn pressure_origin(
     if offsets.iter().all(|offset| *offset == 0.0) {
         // Preserve the original load bits and arithmetic when no translation
         // is needed, including the usual zero-pinned closed components.
-        return (rhs.to_vec(), offsets);
+        return PressureOrigin {
+            shifted_rhs: rhs.to_vec(),
+            offsets,
+            has_resolved_load: false,
+        };
     }
-    let shifted_rhs: Vec<_> = rhs
-        .iter()
-        .enumerate()
-        .map(|(row, &right)| {
-            let (columns, values) = matrix.row(row);
-            let mut shifted = Dd::from_f64(right);
+    let mut has_resolved_load = false;
+    let mut mixed_components: Vec<(usize, Dd)> = Vec::new();
+    let mut shifted_rhs = Vec::with_capacity(rhs.len());
+    for (row, &right) in rhs.iter().enumerate() {
+        let (columns, values) = matrix.row(row);
+        let mut single_component = None;
+        let mut single_response = Dd::from_f64(0.0);
+        let mut mixed = false;
+        for (&column, &value) in columns.iter().zip(values) {
+            if column < system.n_u {
+                continue;
+            }
+            let current = system.pressure_component[column - system.n_u];
+            if single_component.is_some_and(|previous| previous != current) {
+                mixed = true;
+                break;
+            }
+            single_component = Some(current);
+            single_response = single_response + Dd::from_f64(value);
+        }
+        let (shifted, shift_abs) = if !mixed {
+            if let Some(component) = single_component {
+                let shift = single_response * Dd::from_f64(offsets[component]);
+                ((Dd::from_f64(right) - shift).to_f64(), shift.to_f64().abs())
+            } else {
+                (right, 0.0)
+            }
+        } else {
+            mixed_components.clear();
             for (&column, &value) in columns.iter().zip(values) {
-                if column >= system.n_u {
-                    shifted = shifted
-                        - Dd::from_f64(value)
-                            * Dd::from_f64(offsets[system.pressure_component[column - system.n_u]]);
+                if column < system.n_u {
+                    continue;
+                }
+                let current = system.pressure_component[column - system.n_u];
+                if let Some((_, sum)) = mixed_components.iter_mut().find(|(c, _)| *c == current) {
+                    *sum = *sum + Dd::from_f64(value);
+                } else {
+                    mixed_components.push((current, Dd::from_f64(value)));
                 }
             }
-            shifted.to_f64()
-        })
-        .collect();
-    if shifted_rhs.iter().any(|value| !value.is_finite()) {
-        // An optional origin must never make an otherwise representable
-        // original system overflow. Retain the original coordinates then.
-        return (rhs.to_vec(), vec![0.0; count]);
+            let mut shifted_dd = Dd::from_f64(right);
+            let mut shift_abs = 0.0_f64;
+            for &(component, response) in &mixed_components {
+                let shift = response * Dd::from_f64(offsets[component]);
+                shifted_dd = shifted_dd - shift;
+                shift_abs += shift.to_f64().abs();
+            }
+            (shifted_dd.to_f64(), shift_abs)
+        };
+        if !shifted.is_finite() {
+            // An optional origin must never make an otherwise representable
+            // original system overflow. Retain the original coordinates then.
+            return PressureOrigin {
+                shifted_rhs: rhs.to_vec(),
+                offsets: vec![0.0; count],
+                has_resolved_load: false,
+            };
+        }
+        let row_scale = right.abs() + shift_abs;
+        if shifted.abs() > 64.0 * f64::EPSILON * row_scale {
+            has_resolved_load = true;
+        }
+        shifted_rhs.push(shifted);
     }
-    (shifted_rhs, offsets)
+    PressureOrigin {
+        shifted_rhs,
+        offsets,
+        has_resolved_load,
+    }
 }
 
 /// Recheck the pressure values that actually survive datum restoration.
@@ -308,7 +370,26 @@ impl FluxSystem<'_> {
             params.tol.is_finite() && params.tol > 0.0,
             "positive finite tolerance required"
         );
-        let (shifted_rhs, pressure_offsets) = pressure_origin(self, matrix, rhs);
+        let origin = pressure_origin(self, matrix, rhs);
+        let shifted_rhs = origin.shifted_rhs;
+        let pressure_offsets = origin.offsets;
+        if !origin.has_resolved_load && pressure_offsets.iter().any(|offset| *offset != 0.0) {
+            let mut x = vec![0.0; self.n];
+            for (cell, &component) in self.pressure_component.iter().enumerate() {
+                x[self.n_u + cell] = pressure_offsets[component];
+            }
+            let mut work = vec![0.0; self.n];
+            let (original_residual, scaled_residual) = residuals(matrix, rhs, &x, &mut work);
+            if original_residual <= params.tol && scaled_residual <= params.tol {
+                return FluxSolution {
+                    x,
+                    n_u: self.n_u,
+                    iters: 0,
+                    rel_residual: original_residual,
+                    scaled_rel_residual: scaled_residual,
+                };
+            }
+        }
         let (scaled_matrix, scaled_rhs) = equilibrate(matrix, &shifted_rhs);
         let preconditioner = FlowPreconditioner(FlowBlocks::new(&scaled_matrix, self.n_u));
         let operator = CsrOp::general(scaled_matrix);
@@ -349,26 +430,31 @@ impl FluxSystem<'_> {
         // round a small gradient away. The original-load norm would conceal
         // that defect, so evaluate the same translated equations again. Reuse
         // the now-unused equilibrated load instead of allocating another field.
-        let mut returned_shifted = scaled_rhs;
-        let (returned_residual, returned_scaled_residual) = returned_pressure_residuals(
-            self,
-            matrix,
-            &shifted_rhs,
-            &pressure_offsets,
-            &state.x,
-            &mut returned_shifted,
-            &mut work,
-        );
         let (original_residual, scaled_residual) = residuals(matrix, rhs, &state.x, &mut work);
+        let scaled_rel_residual = if origin.has_resolved_load {
+            let mut returned_shifted = scaled_rhs;
+            let (returned_residual, returned_scaled_residual) = returned_pressure_residuals(
+                self,
+                matrix,
+                &shifted_rhs,
+                &pressure_offsets,
+                &state.x,
+                &mut returned_shifted,
+                &mut work,
+            );
+            scaled_residual
+                .max(shifted_residual)
+                .max(returned_residual)
+                .max(returned_scaled_residual)
+        } else {
+            scaled_residual
+        };
         FluxSolution {
             x: state.x,
             n_u: self.n_u,
             iters: state.iters,
             rel_residual: original_residual,
-            scaled_rel_residual: scaled_residual
-                .max(shifted_residual)
-                .max(returned_residual)
-                .max(returned_scaled_residual),
+            scaled_rel_residual,
         }
     }
 }

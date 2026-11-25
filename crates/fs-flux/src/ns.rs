@@ -70,6 +70,45 @@ fn viscous_normal(grad: [[f64; 2]; 2], n: [f64; 2], symmetric: bool) -> [f64; 2]
     }
 }
 
+/// Integrate natural total traction against BDM1 basis function `local_dof`
+/// on boundary edge `edge` at two-point Gauss site `q` (`0` or `1`).
+///
+/// Projecting onto `{normal, tangent}` uses the exact defining BDM1 normal
+/// traces (`1` on `2*edge`, `±2*sqrt(3)` on `2*edge+1`, `0` on the other four
+/// cell DOFs), matching the exact `B^T` pressure block without Vandermonde
+/// roundoff leaking normal pressure loads into interior or odd DOFs.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn total_traction_dof_load(
+    edge: usize,
+    global_dof: usize,
+    q: usize,
+    weight: f64,
+    normal: [f64; 2],
+    traction: [f64; 2],
+    basis: &crate::bdm::CellBasis,
+    local_dof: usize,
+    point: [f64; 2],
+) -> f64 {
+    let tangent = [-normal[1], normal[0]];
+    let normal_traction = traction[0] * normal[0] + traction[1] * normal[1];
+    let tangential_traction = traction[0] * tangent[0] + traction[1] * tangent[1];
+    let normal_trace = if global_dof == 2 * edge {
+        1.0
+    } else if global_dof == 2 * edge + 1 {
+        let linear = 2.0 * 3.0_f64.sqrt();
+        if q == 0 { -linear } else { linear }
+    } else {
+        0.0
+    };
+    let tangential_term = if tangential_traction == 0.0 {
+        0.0
+    } else {
+        let vi = eval_basis(basis, local_dof, point);
+        tangential_traction * (vi[0] * tangent[0] + vi[1] * tangent[1])
+    };
+    weight * (normal_traction * normal_trace + tangential_term)
+}
+
 // Shared with the retained transport records; two sites per sign branch.
 const CONVECTION_EDGE_QUADRATURE_CAPACITY: usize = 4;
 
@@ -835,8 +874,17 @@ impl<'m> FluxSystem<'m> {
                         for i in 0..6 {
                             let gi = self.dof(t0, i);
                             if con[gi].is_none() || reactions.is_some() {
-                                let vi = eval_basis(&self.bases[t0], i, gx);
-                                rhs[gi] += w * (traction[0] * vi[0] + traction[1] * vi[1]);
+                                rhs[gi] += total_traction_dof_load(
+                                    e,
+                                    gi,
+                                    q,
+                                    w,
+                                    n,
+                                    traction,
+                                    &self.bases[t0],
+                                    i,
+                                    gx,
+                                );
                             }
                         }
                     }
@@ -1156,8 +1204,9 @@ impl<'m> FluxSystem<'m> {
     ) -> Result<FluxSolution, boundary::StokesBoundaryError> {
         if self.n <= 1500 {
             let original_rhs = rhs;
-            let (shifted_rhs, pressure_offsets) = sparse::pressure_origin(self, a, rhs);
-            let rhs = shifted_rhs.as_slice();
+            let origin = sparse::pressure_origin(self, a, rhs);
+            let rhs = origin.shifted_rhs.as_slice();
+            let pressure_offsets = origin.offsets;
             let mut flat = a.to_dense();
             let mut x = rhs.to_vec();
             // Isolate prescribed velocity moments and pressure pins before
@@ -1218,26 +1267,30 @@ impl<'m> FluxSystem<'m> {
                 for (cell, &component) in self.pressure_component.iter().enumerate() {
                     x[self.n_u + cell] += pressure_offsets[component];
                 }
-                // LU owns its factors. Reuse the now-unused dense input as
-                // returned-pressure scratch; no additional field is allocated.
-                flat.truncate(self.n);
-                let (returned_residual, returned_scaled_residual) =
-                    sparse::returned_pressure_residuals(
-                        self,
-                        a,
-                        rhs,
-                        &pressure_offsets,
-                        &x,
-                        &mut flat,
-                        &mut ax,
-                    );
                 let (original_residual, original_scaled_residual) =
                     sparse::residuals(a, original_rhs, &x, &mut ax);
                 rel_residual = original_residual;
-                scaled_rel_residual = original_scaled_residual
-                    .max(shifted_residual)
-                    .max(returned_residual)
-                    .max(returned_scaled_residual);
+                scaled_rel_residual = if origin.has_resolved_load {
+                    // LU owns its factors. Reuse the now-unused dense input as
+                    // returned-pressure scratch; no additional field is allocated.
+                    flat.truncate(self.n);
+                    let (returned_residual, returned_scaled_residual) =
+                        sparse::returned_pressure_residuals(
+                            self,
+                            a,
+                            rhs,
+                            &pressure_offsets,
+                            &x,
+                            &mut flat,
+                            &mut ax,
+                        );
+                    original_scaled_residual
+                        .max(shifted_residual)
+                        .max(returned_residual)
+                        .max(returned_scaled_residual)
+                } else {
+                    original_scaled_residual
+                };
             }
             return Ok(FluxSolution {
                 x,

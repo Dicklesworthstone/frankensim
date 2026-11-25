@@ -17,7 +17,7 @@ use super::boundary::{AdmittedBoundary, OpenBoundaryPolicy};
 use super::porous::CellResistance;
 use super::{
     FluxParams, FluxSystem, convection_boundary_trace, convection_cell_matrix,
-    convection_edge_quadrature, positive_viscosity, viscous_normal,
+    convection_edge_quadrature, positive_viscosity, total_traction_dof_load, viscous_normal,
 };
 use crate::bdm::{edge_gauss_pub, eval_basis, tri_quad};
 use fs_exec::{CancelGate, Cancelled, Cx, ExecMode, PoolConfig, RunError, TileKernel, TilePlan, TilePool};
@@ -462,9 +462,20 @@ pub(super) fn assemble_operator_with_inertia_tiled(
                             for i in 0..6 {
                                 let gi = sys.dof(t0, i);
                                 if self.con[gi].is_none() {
-                                    let vi = eval_basis(&sys.bases[t0], i, gx);
-                                    rhs_deltas
-                                        .push((gi, w * (traction[0] * vi[0] + traction[1] * vi[1])));
+                                    rhs_deltas.push((
+                                        gi,
+                                        total_traction_dof_load(
+                                            e,
+                                            gi,
+                                            q,
+                                            w,
+                                            nrm,
+                                            traction,
+                                            &sys.bases[t0],
+                                            i,
+                                            gx,
+                                        ),
+                                    ));
                                 }
                             }
                         }

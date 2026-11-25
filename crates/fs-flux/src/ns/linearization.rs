@@ -283,23 +283,25 @@ pub(super) fn rheology_residual(
     let mut residual = vec![0.0; system.n];
     let (original, mut scaled) = super::sparse::residuals(matrix, rhs, state, &mut residual);
     if translate_pressure {
-        let (shifted_rhs, offsets) = super::sparse::pressure_origin(system, matrix, rhs);
+        let origin = super::sparse::pressure_origin(system, matrix, rhs);
         let mut shifted_state = vec![0.0; system.n];
         let (shifted, shifted_scaled) = super::sparse::returned_pressure_residuals(
             system,
             matrix,
-            &shifted_rhs,
-            &offsets,
+            &origin.shifted_rhs,
+            &origin.offsets,
             state,
             &mut shifted_state,
             &mut residual,
         );
-        scaled = if scaled.is_finite() && shifted.is_finite() && shifted_scaled.is_finite() {
-            scaled.max(shifted).max(shifted_scaled)
-        } else {
-            f64::INFINITY
-        };
-        for (value, load) in residual.iter_mut().zip(shifted_rhs) {
+        if origin.has_resolved_load {
+            scaled = if scaled.is_finite() && shifted.is_finite() && shifted_scaled.is_finite() {
+                scaled.max(shifted).max(shifted_scaled)
+            } else {
+                f64::INFINITY
+            };
+        }
+        for (value, load) in residual.iter_mut().zip(origin.shifted_rhs) {
             *value -= load;
         }
     } else {

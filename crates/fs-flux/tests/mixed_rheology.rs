@@ -826,9 +826,11 @@ fn g1_mixed_newton_resolves_pressure_driven_thickening_and_datum_shifts() {
     let mesh = TriMesh::from_mesh2(&Mesh2::triangles(1.0, 1.0, 2, 2));
     let sys = FluxSystem::new(&mesh);
     let initial = vec![0.0; sys.n_u];
+    // Keep linear tolerance above the absolute pressure quantum at datum 100_007
+    // (ulp(100_007) ≈ 1.46e-11 vs driving load 2.0 => ~5.7e-12 minimum returned
+    // shifted residual) while staying 200× tighter than the nonlinear gate.
     let params = FluxParams {
         nu: f64::NAN,
-        tol: 1e-12,
         ..FluxParams::default()
     };
     let controls = FluxNewtonControls {
@@ -840,7 +842,9 @@ fn g1_mixed_newton_resolves_pressure_driven_thickening_and_datum_shifts() {
         derivative: 0.4 * rate,
     };
     let wall = |_: [f64; 2]| [0.0; 2];
-    for pressure in [7.0, 100_007.0] {
+    for pressure in [7.0_f64, 100_007.0] {
+        let pressure_ulp = f64::from_bits(pressure.to_bits() + 1) - pressure;
+        assert!(pressure_ulp < params.tol * 2.0);
         let traction = |_: [f64; 2], normal: [f64; 2]| {
             let reservoir = pressure + if normal[0] > 0.5 { -2.0 } else { 2.0 };
             [-reservoir * normal[0], -reservoir * normal[1]]

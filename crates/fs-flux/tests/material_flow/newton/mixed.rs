@@ -43,17 +43,19 @@ fn material_mixed_newton_resolves_pressure_driven_thickening_in_physical_units()
     };
     for density in [2.0, 7.0] {
         let reference = transport(density, 0.2 * density);
+        // Default linear_tolerance (1e-10) stays above the f64 pressure quantum
+        // at datum 100_007 (ulp(p) / (2*rho) ≈ 7.3e-12) and 200× tighter than
+        // controls.residual_tolerance (2e-8).
         let owner = MaterialFluxSystem::new(
             &system,
             &reference,
-            MaterialFluxNumerics {
-                linear_tolerance: 1e-12,
-                ..MaterialFluxNumerics::default()
-            },
+            MaterialFluxNumerics::default(),
         )
         .unwrap();
-        for pressure_per_density in [7.0, 100_007.0] {
-            let pressure = density * pressure_per_density;
+        for pressure_per_density in [7.0_f64, 100_007.0] {
+            let pressure: f64 = density * pressure_per_density;
+            let pressure_ulp = f64::from_bits(pressure.to_bits() + 1) - pressure;
+            assert!(pressure_ulp < MaterialFluxNumerics::default().linear_tolerance * 2.0 * density);
             let traction = |_: [f64; 2], normal: [f64; 2]| {
                 let reservoir = pressure + density * if normal[0] > 0.5 { -2.0 } else { 2.0 };
                 [-reservoir * normal[0], -reservoir * normal[1]]

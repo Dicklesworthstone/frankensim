@@ -157,6 +157,16 @@ concrete issue. Native integration compilation and execution remain unverified.
   The actually returned pressures are translated back for a final residual
   check, so a gradient lost when adding the datum refuses convergence even
   when the internal translated solve met tolerance. This reuses solver scratch.
+  Natural total-traction assembly splits each edge traction onto `{normal,
+  tangent}` and uses the exact BDM1 normal traces (`1` on the mean normal DOF,
+  `±2√3` on the linear normal DOF, `0` on the other four cell DOFs) so normal
+  pressure loads match `B^T` without Vandermonde leakage. When every translated
+  row lies within its own per-row constant-pressure cancellation floor
+  (`64 * eps * (|rhs_r| + sum_c |(sum_{j in c} A_{rj}) * offset_c|)`), no
+  driving load exists beneath the datum and convergence is judged by the
+  original unshifted equations rather than dividing cancellation roundoff by
+  itself; an unrepresentable nonzero gradient row with zero net constant
+  response remains above that floor and still refuses.
   Dense LU uses the translated load for prescribed-column elimination and the
   same two residual corrections. Zero origins preserve the original load bits,
   dense arithmetic and diagnostics. After factorization, the dense input buffer
