@@ -48,7 +48,7 @@ pub use interop::{InteropError, WEIGHT_KEY, csr_to_graph_snapshot, graph_snapsho
 #[cfg(feature = "fnp-interop")]
 pub use interop_fnp::{FnpInteropError, csr_to_dense_array, dense_array_to_csr};
 pub use ordering_nd::{NdOptions, NdOrdering, SeparatorTree, nd_order, nd_order_with_coordinates};
-pub use perf::CsrCompact;
+pub use perf::{CsrCompact, TripletBand, assemble_banded_tiles};
 pub use sell::{Sell, SellError};
 
 /// Crate version, re-exported for provenance stamping (the Five Explicits'

@@ -5,7 +5,8 @@
 //! Callers provide independent linear-system verification before selecting a
 //! named Krylov method.
 
-use crate::{LinearOp, OperatorApplyError, SolveReport, StallDiagnosis, dot, norm2};
+use crate::op::parallel::{dot, norm2};
+use crate::{LinearOp, OperatorApplyError, SolveReport, StallDiagnosis};
 use fs_exec::Cx;
 use fs_sparse::precond::Precond;
 use std::cell::{Cell, RefCell};

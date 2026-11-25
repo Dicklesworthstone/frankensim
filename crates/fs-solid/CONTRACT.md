@@ -14395,3 +14395,17 @@ runtime dependencies to `fs-solid`:
 - All stateful cutting components declare literal `StateIdentityCharterV2` values with
   deterministic `u64` word codecs, `#![deny(unsafe_code)]`, `#![warn(missing_docs)]`,
   `fs_math::det` transcendentals only, and zero OEM brand identifiers (Law V-L16).
+
+## Tiled parallel tetrahedral assembly and SoA matrix-free action (`linear3::parallel`)
+
+`linear3::parallel` adds thread-scoped parallel assembly
+(`with_assembly_workers`, `with_parallel_workers`,
+`TetLinearElasticProblem::assemble_with_workers`) and an opt-in
+Structure-of-Arrays matrix-free stiffness operator (`TetElasticSoaOperator`
+implementing `fs_solver::LinearOp` and `apply_controlled`). Fixed
+`ASSEMBLY_TILE = 512` element tiles execute on a once-probed `fs_exec::TilePool`
+sharing the caller's `CancelGate`; tiles emit pre-banded `TripletBand` buffers
+finalized in parallel through `fs_sparse::assemble_banded_tiles`, keeping every
+CSR entry, volume, mass total, quality minimum, refusal order, and fixed-shard
+matrix-free action bit-identical across worker counts on the same ISA. Default
+execution remains single-worker.

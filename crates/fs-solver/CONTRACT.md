@@ -542,3 +542,20 @@ checks, not empirical or interval validation.
 ## Parameter continuation through original correctors
 
 `continuation::follow` schedules a caller-owned, independently admitted nonlinear corrector from an accepted parameter-zero state to exactly parameter one. Accepted states alone seed later trials; numerical `Retry` refusals halve the increment, successful steps grow within the caller's bound, and terminal source errors propagate unchanged. Increment and attempt exhaustion return no partial target state. Bounded checkpoints include the final acceptance. This scheduler introduces no residual, tangent, nonlinear root solver, physical time/work, stability selection or pseudo-arclength equation; original correctors retain their source, residual and per-attempt work limits. Six focused native tests cover a nonlinear branch with a bounded corrector basin, original-source refusal, a missing branch beyond a fold, final cancellation/retry, exact final-parameter/remainder behavior and attempt/control boundaries. All six passed on the exact production module.
+
+## Planned parallel SpMV, SELL/compact adapters, and deterministic Krylov inner products
+
+`op::parallel` (`SolverExecPlan`, `with_solver_workers`, `with_solver_exec`,
+`CompactCsrOp`, `SellOp`, `dot`, `norm2`) binds thread-scoped parallel SpMV and
+inner-product execution to the Krylov stack (`CgState`, `MinresState`,
+`PminresState`, `GmresState`, `FgmresState`, `checked_cg`, `LsqrState`,
+`mixed_cg_refine`). The default plan is single-worker `ExecMode::Deterministic`,
+using zero-allocation 64-element fixed-chunk reductions and serial SpMV. Under
+multi-worker `ExecMode::Deterministic`, `CsrOp`, `CompactCsrOp`, and `SellOp`
+dispatch `Csr::spmv_sharded`, `CsrCompact::spmv_sharded`, and
+`Sell::spmv_chunked_sharded` above `spmv_min_nnz`, while `dot` and `norm2`
+compute fixed 64-element chunk partials in parallel and fold in ascending chunk
+index order; every operator apply, inner product, and Krylov iterate is
+bit-identical across worker counts and across all three matrix formats on the
+same ISA. Opting into `ExecMode::Fast` is explicitly recorded on
+`SolverExecPlan` and permits per-worker partial reassociation in `dot`/`norm2`.
