@@ -2423,6 +2423,22 @@ fn step_mobile_cook(
         push_force_eff,
     );
 
+    let desired_dir = target_wp.sub(cur_ref);
+    let desired_norm = desired_dir.norm();
+    let base_ang = if desired_norm > 1.0e-6 {
+        det::atan2(desired_dir.y, desired_dir.x)
+    } else {
+        cooks[c_idx].theta_rad
+    };
+    let (pulling_rack, travel_u) = if let Some(r_idx) = attached {
+        let fwd_u = Vec2::unit_from_angle(racks[r_idx].theta_rad);
+        let pulling = desired_norm > 1.0e-6 && desired_dir.dot(fwd_u) < -0.5 * desired_norm;
+        let tu = if pulling { fwd_u.scale(-1.0) } else { fwd_u };
+        (pulling, tu)
+    } else {
+        (false, Vec2::unit_from_angle(base_ang))
+    };
+
     // If currently in an active geometric retreat to clear an open doorway / narrow aisle,
     // keep backing cleanly until clear, then enter a polite yield hold.
     if cooks[c_idx].retreat_ticks_remaining > 0 {
@@ -2462,7 +2478,7 @@ fn step_mobile_cook(
         ));
         if cooks[c_idx].retreat_ticks_remaining == 0 || !moved_back {
             cooks[c_idx].retreat_ticks_remaining = 0;
-            cooks[c_idx].wait_hold_ticks = 120;
+            cooks[c_idx].wait_hold_ticks = 24;
             let new_ref = attached.map_or(cooks[c_idx].pos, |r| racks[r].pos);
             cooks[c_idx].best_wp_dist_m = new_ref.distance_to(target_wp);
             cooks[c_idx].stall_ticks = 0;
@@ -2473,14 +2489,12 @@ fn step_mobile_cook(
     // Polite yield hold after backing clear of a congested narrow aisle or open doorway:
     // re-checks forward corridor clearance every tick and resumes immediately once clear!
     if cooks[c_idx].wait_hold_ticks > 0 {
-        let heading = attached.map_or(cooks[c_idx].theta_rad, |r| racks[r].theta_rad);
         let fwd_check = dist_to_wp.min(if attached.is_some() { 2.0 } else { 1.4 });
         let corridor_clear = if let Some(r_idx) = attached {
             let rspec = &layout.racks[r_idx];
+            let heading = racks[r_idx].theta_rad;
             let r0_obb = rspec.obb_at(racks[r_idx].pos, heading);
-            let s_rpos = racks[r_idx]
-                .pos
-                .add(Vec2::unit_from_angle(heading).scale(fwd_check));
+            let s_rpos = racks[r_idx].pos.add(travel_u.scale(fwd_check));
             let s_robb = rspec.obb_at(s_rpos, heading);
             let s_cpos =
                 cook_pos_behind_rack(s_rpos, heading, 0.5 * rspec.length_m, cook_spec.radius_m);
@@ -2498,9 +2512,7 @@ fn step_mobile_cook(
             )
             .is_none()
         } else {
-            let s_cpos = cooks[c_idx]
-                .pos
-                .add(Vec2::unit_from_angle(heading).scale(fwd_check));
+            let s_cpos = cooks[c_idx].pos.add(travel_u.scale(fwd_check));
             check_candidate_move_detailed(
                 c_idx,
                 cooks[c_idx].pos,
@@ -2557,24 +2569,13 @@ fn step_mobile_cook(
         cooks[c_idx].stall_ticks = cooks[c_idx].stall_ticks.saturating_add(1);
     }
 
-    let desired_dir = target_wp.sub(cur_ref);
-    let base_ang = if desired_dir.norm() > 1.0e-6 {
-        det::atan2(desired_dir.y, desired_dir.x)
-    } else {
-        cooks[c_idx].theta_rad
-    };
-
     if cooks[c_idx].stall_ticks >= 6 {
         cooks[c_idx].stall_ticks = 0;
         cooks[c_idx].speed_m_s = 0.0;
         cooks[c_idx].yielding = true;
         cooks[c_idx].total_yield_s += dt;
         tracker.aisle_yield_s += dt;
-        let back_ang = attached.map_or_else(
-            || wrap_angle_rad(base_ang + core::f64::consts::PI),
-            |r| wrap_angle_rad(racks[r].theta_rad + core::f64::consts::PI),
-        );
-        cooks[c_idx].retreat_dir = Vec2::unit_from_angle(back_ang);
+        cooks[c_idx].retreat_dir = travel_u.scale(-1.0);
         cooks[c_idx].retreat_ticks_remaining = if attached.is_some() { 8 } else { 4 };
         let blocker = cooks[c_idx]
             .last_blocker
@@ -2592,27 +2593,26 @@ fn step_mobile_cook(
             },
             cooks[c_idx].pos,
         ));
+        if attached.is_none() {
+            replan_around_dynamic_blockers(
+                c_idx, cur_ref, final_goal, attached, layout, cooks, racks, doors, nav,
+            );
+        }
         return;
     }
 
     // Long-range lookahead detects open doors, extraction aprons, and oncoming crew early so
     // non-holonomic 20.5"x26" speed racks smoothly lane-change when room exists (e.g. 48")
     // while detecting true geometric obstruction in tight corridors (e.g. 36").
-    let ref_heading = attached.map_or(base_ang, |r| racks[r].theta_rad);
     let fwd_long = dist_to_wp.min(if attached.is_some() { 2.0 } else { 1.4 });
     let ahead_blk = if let Some(r_idx) = attached {
         let rspec = &layout.racks[r_idx];
-        let r0_obb = rspec.obb_at(racks[r_idx].pos, ref_heading);
-        let l_rpos = racks[r_idx]
-            .pos
-            .add(Vec2::unit_from_angle(ref_heading).scale(fwd_long));
-        let l_robb = rspec.obb_at(l_rpos, ref_heading);
-        let l_cpos = cook_pos_behind_rack(
-            l_rpos,
-            ref_heading,
-            0.5 * rspec.length_m,
-            cook_spec.radius_m,
-        );
+        let heading = racks[r_idx].theta_rad;
+        let r0_obb = rspec.obb_at(racks[r_idx].pos, heading);
+        let l_rpos = racks[r_idx].pos.add(travel_u.scale(fwd_long));
+        let l_robb = rspec.obb_at(l_rpos, heading);
+        let l_cpos =
+            cook_pos_behind_rack(l_rpos, heading, 0.5 * rspec.length_m, cook_spec.radius_m);
         check_candidate_move_detailed(
             c_idx,
             cooks[c_idx].pos,
@@ -2626,9 +2626,7 @@ fn step_mobile_cook(
             true,
         )
     } else {
-        let l_cpos = cooks[c_idx]
-            .pos
-            .add(Vec2::unit_from_angle(ref_heading).scale(fwd_long));
+        let l_cpos = cooks[c_idx].pos.add(travel_u.scale(fwd_long));
         check_candidate_move_detailed(
             c_idx,
             cooks[c_idx].pos,
@@ -2646,8 +2644,7 @@ fn step_mobile_cook(
     let mut first_blocker: Option<String> = ahead_blk.as_ref().map(|(id, _)| id.clone());
     let away_perp: Option<Vec2> = ahead_blk.and_then(|(_, opt_pos)| {
         opt_pos.map(|bp| {
-            let fwd_u = Vec2::unit_from_angle(ref_heading);
-            let mut perp = fwd_u.perp_ccw();
+            let mut perp = travel_u.perp_ccw();
             if bp.sub(cur_ref).dot(perp) > 0.0 {
                 perp = perp.scale(-1.0);
             }
@@ -2657,71 +2654,90 @@ fn step_mobile_cook(
 
     // Assemble candidate next poses:
     // (a) Standard non-holonomic rolling / walking steering angles;
-    // (b) 4-swivel-caster parallel lane-crabbing for speed racks when avoiding an ahead obstacle;
+    // (b) 4-swivel-caster parallel lane-crabbing & narrow-aisle pulling for speed racks;
     // (c) Parallel glide along current corridor heading.
     let offsets_deg: [f64; 9] = [0.0, 14.0, -14.0, 28.0, -28.0, 48.0, -48.0, 72.0, -72.0];
     let mut best_pose: Option<(f64, Vec2, Option<(usize, Obb2D, Obb2D)>, f64)> = None;
 
-    for &deg in &offsets_deg {
-        let ang = wrap_angle_rad(base_ang + deg * core::f64::consts::PI / 180.0);
-        for &speed_frac in &[1.0_f64, 0.55_f64] {
-            let step_len = ds_nom * speed_frac;
-            if let Some((cand_c, cand_r, cand_th)) = propose_pose(
-                c_idx, attached, ang, step_len, dt, layout, cooks, racks, false,
-            ) {
-                if let Some((b_id, _)) = check_candidate_move_detailed(
-                    c_idx,
-                    cooks[c_idx].pos,
-                    cand_c,
-                    cand_r,
-                    layout,
-                    cooks,
-                    racks,
-                    doors,
-                    0.0,
-                    false,
+    if !pulling_rack {
+        for &deg in &offsets_deg {
+            let ang = wrap_angle_rad(base_ang + deg * core::f64::consts::PI / 180.0);
+            for &speed_frac in &[1.0_f64, 0.55_f64] {
+                let step_len = ds_nom * speed_frac;
+                if let Some((cand_c, cand_r, cand_th)) = propose_pose(
+                    c_idx, attached, ang, step_len, dt, layout, cooks, racks, false,
                 ) {
-                    if deg == 0.0 && speed_frac == 1.0 && first_blocker.is_none() {
-                        first_blocker = Some(b_id);
+                    if let Some((b_id, _)) = check_candidate_move_detailed(
+                        c_idx,
+                        cooks[c_idx].pos,
+                        cand_c,
+                        cand_r,
+                        layout,
+                        cooks,
+                        racks,
+                        doors,
+                        0.0,
+                        false,
+                    ) {
+                        if deg == 0.0 && speed_frac == 1.0 && first_blocker.is_none() {
+                            first_blocker = Some(b_id);
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                let score = score_candidate_pose(
-                    c_idx,
-                    cur_ref,
-                    target_wp,
-                    cand_c,
-                    cand_r,
-                    cand_th,
-                    deg.abs(),
-                    away_perp,
-                    layout,
-                    cooks,
-                    racks,
-                    doors,
-                );
-                if best_pose.is_none_or(|(bs, _, _, _)| score > bs) {
-                    best_pose = Some((score, cand_c, cand_r, cand_th));
+                    let cand_travel_u = Vec2::unit_from_angle(cand_th);
+                    let score = score_candidate_pose(
+                        c_idx,
+                        cur_ref,
+                        target_wp,
+                        cand_c,
+                        cand_r,
+                        cand_th,
+                        cand_travel_u,
+                        deg.abs(),
+                        away_perp,
+                        layout,
+                        cooks,
+                        racks,
+                        doors,
+                    );
+                    if best_pose.is_none_or(|(bs, _, _, _)| score > bs) {
+                        best_pose = Some((score, cand_c, cand_r, cand_th));
+                    }
                 }
             }
         }
     }
 
-    // Swivel-caster parallel lane-crabbing + straight parallel glide for speed racks.
+    // Swivel-caster parallel lane-crabbing (including fine alignment steps for 48" corridors
+    // past open combi doors) + straight parallel push/pull glide along corridor axis.
     if let Some(r_idx) = attached {
         let rspec = &layout.racks[r_idx];
         let r0_pos = racks[r_idx].pos;
         let r0_th = racks[r_idx].theta_rad;
         let r0_obb = rspec.obb_at(r0_pos, r0_th);
-        let fwd_u = Vec2::unit_from_angle(r0_th);
+        let eff_ds = if pulling_rack { 0.85 * ds_nom } else { ds_nom };
 
-        let mut crab_targets: Vec<(Vec2, f64)> = vec![(r0_pos.add(fwd_u.scale(ds_nom)), 1.0)];
-        if let Some(perp) = away_perp {
+        let mut crab_targets: Vec<(Vec2, f64)> = vec![
+            (r0_pos.add(travel_u.scale(eff_ds)), 1.0),
+            (r0_pos.add(travel_u.scale(0.55 * eff_ds)), 2.0),
+        ];
+        let lat_basis = away_perp.unwrap_or_else(|| travel_u.perp_ccw());
+        if away_perp.is_some() || pulling_rack {
             for &lat_sign in &[1.0_f64, -1.0_f64] {
-                for &(ff, lf) in &[(0.75_f64, 0.45_f64), (0.45, 0.65), (0.0, 0.65)] {
-                    let delta = fwd_u
-                        .scale(ds_nom * ff)
-                        .add(perp.scale(ds_nom * lat_sign * lf));
+                for &(ff, lf) in &[
+                    (0.95_f64, 0.06_f64),
+                    (0.90, 0.12),
+                    (0.85, 0.22),
+                    (0.75, 0.35),
+                    (0.70, 0.50),
+                    (0.45, 0.65),
+                    (0.0, 0.65),
+                    (0.0, 0.25),
+                    (0.0, 0.10),
+                ] {
+                    let delta = travel_u
+                        .scale(eff_ds * ff)
+                        .add(lat_basis.scale(eff_ds * lat_sign * lf));
                     crab_targets.push((r0_pos.add(delta), 5.0));
                 }
             }
@@ -2748,8 +2764,8 @@ fn step_mobile_cook(
                 continue;
             }
             let score = score_candidate_pose(
-                c_idx, cur_ref, target_wp, c1_pos, cand_r, r0_th, deg_pen, away_perp, layout,
-                cooks, racks, doors,
+                c_idx, cur_ref, target_wp, c1_pos, cand_r, r0_th, travel_u, deg_pen, away_perp,
+                layout, cooks, racks, doors,
             );
             if best_pose.is_none_or(|(bs, _, _, _)| score > bs) {
                 best_pose = Some((score, c1_pos, cand_r, r0_th));
@@ -2807,44 +2823,70 @@ fn step_mobile_cook(
 
     // After 2 blocked ticks, back up cleanly away from the blockage (e.g. out of a narrow chute
     // or open door extraction zone) so higher-priority cooks & doors can complete without deadlock!
+    // Free-walking cooks also immediately re-plan around parked speed racks or blocked exits.
     if cooks[c_idx].blocked_ticks >= 2 {
-        let back_ang = attached.map_or_else(
-            || wrap_angle_rad(base_ang + core::f64::consts::PI),
-            |r| wrap_angle_rad(racks[r].theta_rad + core::f64::consts::PI),
-        );
-        cooks[c_idx].retreat_dir = Vec2::unit_from_angle(back_ang);
+        cooks[c_idx].retreat_dir = travel_u.scale(-1.0);
         cooks[c_idx].retreat_ticks_remaining = if attached.is_some() { 8 } else { 4 };
+        if attached.is_none() {
+            replan_around_dynamic_blockers(
+                c_idx, cur_ref, final_goal, attached, layout, cooks, racks, doors, nav,
+            );
+        }
     }
 
     // After 8 blocked ticks, re-plan around congested dynamic obstacles/open doors via A*
     // in case an alternate corridor around an island is open!
     if cooks[c_idx].blocked_ticks >= 8 && cooks[c_idx].blocked_ticks % 8 == 0 {
-        let mut soft_blockers = Vec::new();
-        for (j, other) in cooks.iter().enumerate() {
-            if j != c_idx {
-                soft_blockers.push((other.pos, layout.cooks[j].radius_m + 0.20));
-            }
-        }
-        for (d_idx, d) in doors.iter().enumerate() {
-            if d.u > 0.05 {
-                let p = layout.doors[d_idx].geometry.panel_obb_at(d.u);
-                soft_blockers.push((p.center, p.circumradius() + 0.15));
-            }
-        }
-        let clear_r = attached.map_or(cook_spec.radius_m + 0.005, |r_idx| {
-            0.5 * layout.racks[r_idx].width_m + 0.005
-        });
-        cooks[c_idx].waypoints = nav.plan_waypoints(
-            cur_ref,
-            final_goal,
-            attached.is_some(),
-            clear_r,
-            layout,
-            &soft_blockers,
+        replan_around_dynamic_blockers(
+            c_idx, cur_ref, final_goal, attached, layout, cooks, racks, doors, nav,
         );
-        cooks[c_idx].wp_index = 0;
-        cooks[c_idx].best_wp_dist_m = f64::INFINITY;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn replan_around_dynamic_blockers(
+    c_idx: usize,
+    cur_ref: Vec2,
+    final_goal: Vec2,
+    attached: Option<usize>,
+    layout: &KitchenLayout,
+    cooks: &mut [CookState],
+    racks: &[RackState],
+    doors: &[DoorState],
+    nav: &NavGrid,
+) {
+    let cook_spec = &layout.cooks[c_idx];
+    let mut soft_blockers = Vec::new();
+    for (j, other) in cooks.iter().enumerate() {
+        if j != c_idx {
+            soft_blockers.push((other.pos, layout.cooks[j].radius_m + 0.20));
+        }
+    }
+    for (r_idx, rack) in racks.iter().enumerate() {
+        if attached != Some(r_idx) {
+            let robb = layout.racks[r_idx].obb_at(rack.pos, rack.theta_rad);
+            soft_blockers.push((rack.pos, robb.circumradius() + 0.12));
+        }
+    }
+    for (d_idx, d) in doors.iter().enumerate() {
+        if d.u > 0.05 {
+            let p = layout.doors[d_idx].geometry.panel_obb_at(d.u);
+            soft_blockers.push((p.center, p.circumradius() + 0.15));
+        }
+    }
+    let clear_r = attached.map_or(cook_spec.radius_m + 0.005, |r_idx| {
+        0.5 * layout.racks[r_idx].width_m + 0.005
+    });
+    cooks[c_idx].waypoints = nav.plan_waypoints(
+        cur_ref,
+        final_goal,
+        attached.is_some(),
+        clear_r,
+        layout,
+        &soft_blockers,
+    );
+    cooks[c_idx].wp_index = 0;
+    cooks[c_idx].best_wp_dist_m = f64::INFINITY;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2855,6 +2897,7 @@ fn score_candidate_pose(
     cand_c: Vec2,
     cand_r: Option<(usize, Obb2D, Obb2D)>,
     cand_th: f64,
+    cand_travel_u: Vec2,
     deg_pen: f64,
     away_perp: Option<Vec2>,
     layout: &KitchenLayout,
@@ -2868,7 +2911,7 @@ fn score_candidate_pose(
 
     let look_ok = if let Some((r_idx, _, r1_obb)) = cand_r {
         let rspec = &layout.racks[r_idx];
-        let s_rpos = r1_obb.center.add(Vec2::unit_from_angle(cand_th).scale(fwd));
+        let s_rpos = r1_obb.center.add(cand_travel_u.scale(fwd));
         let s_robb = rspec.obb_at(s_rpos, cand_th);
         let s_cpos = cook_pos_behind_rack(
             s_rpos,
@@ -2890,7 +2933,7 @@ fn score_candidate_pose(
         )
         .is_none()
     } else {
-        let s_cpos = cand_c.add(Vec2::unit_from_angle(cand_th).scale(fwd));
+        let s_cpos = cand_c.add(cand_travel_u.scale(fwd));
         check_candidate_move_detailed(
             c_idx, cand_c, s_cpos, None, layout, cooks, racks, doors, 0.0, true,
         )
@@ -2927,8 +2970,8 @@ fn propose_pose(
         let r0_obb = rspec.obb_at(r0_pos, r0_th);
 
         if reversing {
-            // Pull rack straight back along its current longitudinal heading (non-holonomic reverse).
-            let rev_vec = Vec2::unit_from_angle(wrap_angle_rad(r0_th + core::f64::consts::PI));
+            // Translate rack cleanly along the retreat axis without rotating it in a narrow aisle.
+            let rev_vec = Vec2::unit_from_angle(desired_ang);
             let r1_pos = r0_pos.add(rev_vec.scale(step_len));
             let c1_pos =
                 cook_pos_behind_rack(r1_pos, r0_th, 0.5 * rspec.length_m, cook_spec.radius_m);

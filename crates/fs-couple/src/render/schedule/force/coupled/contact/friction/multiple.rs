@@ -894,10 +894,13 @@ impl MultiFrictionModalSystem {
             })
             .collect();
         // In the reaction iteration's held pass, the partition the previous
-        // trial resolved goes first, while it still holds a consistent state.
+        // trial resolved goes first while it still holds a consistent state,
+        // provided a nonzero active-set budget was granted.
         let held = match &self.held_partition {
-            Some(held) => active_set::held_partition(&a, &f, &normal, &lawrefs, dt, held)?,
-            None => None,
+            Some(held) if self.active_set_budget > 0 => {
+                active_set::held_partition(&a, &f, &normal, &lawrefs, dt, held)?
+            }
+            _ => None,
         };
         let resolution = match held {
             Some((tractions, regimes)) => active_set::Resolution::Solved(tractions, regimes),

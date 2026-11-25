@@ -293,7 +293,9 @@ pub fn find_oem_brand_leak(text: &str) -> Option<&'static str> {
 /// Scan text for forbidden PII, biometric, or raw video/image byte markers.
 #[must_use]
 pub fn find_pii_or_video_bytes_leak(text: &str) -> Option<&'static str> {
-    let lower = text.to_ascii_lowercase();
+    let lower = text
+        .to_ascii_lowercase()
+        .replace("\"no_video_bytes\":true", "");
     for &token in FORBIDDEN_PII_AND_BYTE_TOKENS {
         if lower.contains(token) {
             return Some(token);
@@ -407,7 +409,11 @@ pub fn assert_replay_json_clean(value: &ReplayJsonValue) -> Result<(), KitchenFl
                         token,
                     });
                 }
-                if let Some(token) = find_pii_or_video_bytes_leak(k) {
+                let is_safe_no_video_attestation =
+                    k == "no_video_bytes" && matches!(v, ReplayJsonValue::Bool(true));
+                if !is_safe_no_video_attestation
+                    && let Some(token) = find_pii_or_video_bytes_leak(k)
+                {
                     return Err(KitchenFlowError::PrivacyOrVideoBytesForbidden {
                         field: "replay_json_key",
                         token,

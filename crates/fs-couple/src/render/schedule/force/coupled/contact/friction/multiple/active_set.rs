@@ -749,8 +749,10 @@ pub(super) fn solve_active_set_condensed(
 pub(super) const ENUMERATION_MAX_PORTS: usize = 5;
 
 /// The plain rescue: the walk, then its last resort. Only when the walk exhausts
-/// on at most [`ENUMERATION_MAX_PORTS`] ports does [`nearest_consistent_partition`]
-/// run. A step the walk resolves returns the walk's tractions bit for bit. A step
+/// with a nonzero `budget` on at most [`ENUMERATION_MAX_PORTS`] ports does
+/// [`nearest_consistent_partition`] run. A zero pivot budget (`budget == 0`)
+/// returns the walk's zero-pivot exhaustion immediately without enumerating.
+/// A step the walk resolves returns the walk's tractions bit for bit. A step
 /// with no consistent partition, or with a tie that event order does not break,
 /// returns the walk's own exhaustion, payload and all.
 ///
@@ -769,7 +771,7 @@ pub(super) fn solve_active_set_with_hysteresis(
     budget: usize,
 ) -> Result<Resolution, ModalFrictionError> {
     let walked = solve_active_set(a, f, normal, law, dt, seed, budget)?;
-    if matches!(walked, Resolution::Solved(..)) || f.len() > ENUMERATION_MAX_PORTS {
+    if matches!(walked, Resolution::Solved(..)) || budget == 0 || f.len() > ENUMERATION_MAX_PORTS {
         return Ok(walked);
     }
     Ok(match nearest_consistent_partition(a, f, normal, law, dt, previous)? {
@@ -2490,6 +2492,20 @@ mod tests {
             }
             Resolution::Exhausted { pivots, last_set, worst } => panic!(
                 "the consistent state must be rescued: {pivots} pivots, last set {last_set}, worst {worst:?}"),
+        }
+    }
+
+    #[test]
+    fn zero_budget_starves_hysteretic_rescue_and_refuses_without_enumeration() {
+        // frankensim-kva2b: a caller that grants zero active-set budget must get a
+        // zero-pivot exhaustion rather than silently falling through to 3^p enumeration.
+        let law = FrictionLaw::rosin_woodhouse_galluzzo_2025_eq13();
+        let laws = [&law, &law, &law];
+        let seed = [ModalFrictionRegime::Sticking, ModalFrictionRegime::Sticking, ModalFrictionRegime::Sliding];
+        let previous = [Branch::Stuck, Branch::Stuck, Branch::SlidePos];
+        match solve_active_set_with_hysteresis(&E5_LINE, &E5_FREE_SLIP, &E5_NORMAL, &laws, E5_DT, &seed, &previous, 0).unwrap() {
+            Resolution::Exhausted { pivots, .. } => assert_eq!(pivots, 0),
+            Resolution::Solved(t, _) => panic!("zero budget must not bypass into enumeration, got {t:?}"),
         }
     }
 }
