@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	chen-2022-tp316h-316h-steel-dry-impact-interface
+redistribution	permitted	Materials 2022, 15(8), 2881 (DOI 10.3390/ma15082881, PMC9025214) is open access under CC BY 4.0; attributed factual rows only, no figures or text reproduced
+citation	Chen, X., Wang, L., Yu, Q., Zhang, F., Mo, K., Ming, S., and Cai, Z., Experimental and Numerical Analysis on the Impact Wear Behavior of TP316H Steel, Materials 15(8), 2881 (2022), DOI 10.3390/ma15082881, PMC9025214
+license	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+source	primary	interface.tsv	interface-tsv-v1

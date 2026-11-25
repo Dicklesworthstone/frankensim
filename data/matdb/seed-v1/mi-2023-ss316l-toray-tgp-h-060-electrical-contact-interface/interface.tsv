@@ -1,0 +1,9 @@
+frankensim.matdb-source.v1
+surface_a	Type 316L austenitic stainless steel	composition, heat lot and temper unstated by source	50 mm x 50 mm x 0.1 mm bare 316L stainless-steel sheet ultrasonically cleaned 15 min each in deionized water, anhydrous ethanol and acetone; roughness Ra unstated by source; native air-formed passive oxide film present	1	mi-2023-bare-ss316l-sheet-face
+surface_b	Toray TGP-H-060 carbon paper	commercial Toray carbon-fiber gas diffusion paper, lot and PTFE treatment unstated by source	two pieces of Toray TGP-H-060 carbon paper sandwiching the 316L specimen	1	mi-2023-toray-tgp-h-060-face
+context	dry-electrical-contact	-	ambient-laboratory-air-temperature-and-humidity-unstated	as-cleaned-bare-substrate-before-corrosion-testing
+observation	bare-ss316l-icr-1p4mpa	bare 50 mm x 50 mm x 0.1 mm 316L stainless-steel sheet sandwiched between two pieces of Toray TGP-H-060 carbon paper	optimized Wang sandwich method for interfacial contact resistance under compressive load	Source Section 2.5 (Figure 8b discussion) prints 132.8 mOhm*cm^2 for bare 316L stainless steel at a compaction pressure of 1.4 MPa, converted identically to 1.328e-5 Ohm*m^2 (1 mOhm*cm^2 = 1e-7 Ohm*m^2). Figure 8a plots ICR versus pressure, but only the 1.4 MPa value is printed numerically in the text; no curve is digitized or fitted here. Replicate count, measurement uncertainty, room temperature, relative humidity, electrode contact area and applied test current are unstated by the source. No thermal contact resistance, friction, coated-plate or other-pressure authority.
+scalar	contact-resistance-1p4mpa	bare-ss316l-icr-1p4mpa	electrical_contact_resistance	1.328e-5	Ohm*m^2	constant
+uncertainty	contact-resistance-1p4mpa	unstated	-	-	-	-
+validity	contact-resistance-1p4mpa	normal_pressure	1400000	1400000	Pa
+validity	contact-resistance-1p4mpa	source_temperature_ambient_unstated	1	1	1

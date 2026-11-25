@@ -3413,6 +3413,50 @@ Bare-joint references:
 - <https://ntrs.nasa.gov/citations/19660028516>
 - <https://ntrs.nasa.gov/api/citations/19660028516/downloads/19660028516.pdf>
 
+## Electrical contact resistance interfaces (Zhong 2024, Mi 2023, Fredebeul-Beverungen 2024)
+
+These are the first seed packs carrying `electrical_contact_resistance` (`Ohm*m^2`,
+`Dims([4, 1, -3, 0, -2, 0])`), resolving directly through
+`fs_material::electrical_interface::resolve_electrical_interface_state`. All five
+come from open-access CC BY 4.0 Wang/Jin sandwich-method measurements of metallic
+bipolar-plate interfaces against carbon-paper gas diffusion layers:
+
+| Pack | Ordered pair | Compaction pressure [MPa] | R'' [Ohm*m^2] | Uncertainty |
+|---|---|---|---|---|
+| `zhong-2024-ss304-carbon-paper-electrical-contact-interface/` | 304SS / carbon paper | 1.4 | `1.448e-5` | `+/- 5.4e-7` (1 sigma, `n=3`) |
+| `zhong-2024-hastelloy-x-carbon-paper-electrical-contact-interface/` | Hastelloy X / carbon paper | 1.4 | `7.4e-7` | `+/- 3.0e-8` (1 sigma, `n=3`) |
+| `mi-2023-ss316l-toray-tgp-h-060-electrical-contact-interface/` | Bare 316L SS / Toray TGP-H-060 | 1.4 | `1.328e-5` | unstated |
+| `mi-2023-ss316l-crti-ac-ti2-toray-tgp-h-060-electrical-contact-interface/` | Cr,Ti-doped a-C (Ti-2) on 316L / Toray TGP-H-060 | 1.4 | `3.1e-7` | unstated |
+| `fredebeul-beverungen-2024-ss316l-magcr-freudenberg-h14-electrical-contact-interface/` | MagCr-5-50 Cr on 316L / Freudenberg H14 | 1.5 | `1.81e-7` | unstated |
+
+- **Conversion.** Printed values in `mOhm*cm^2` convert identically via `1 mOhm*cm^2 = 1e-7 Ohm*m^2`.
+- **Validity and boundaries.** Each pack holds only the numerically printed pressure point (`normal_pressure` = `1.4 MPa` or `1.5 MPa`, plus `contact_area = 4 cm^2` for Fredebeul-Beverungen 2024 and explicit unstated ambient/room temperature flag). Pressure curves shown only as plots in the sources are not digitized or fitted. Post-corrosion ICR states are kept out of these fresh-surface claims.
+
+## Steel-on-brass and oil-lubricated steel-on-steel friction interfaces (Bougoffa 2024, Lineira del Rio 2025)
+
+Six ordered CC BY 4.0 interface packs expand friction coverage to `100Cr6` steel on `CuZn37Pb2` leaded brass (dry and Neutral-100 oil bath) and `100Cr6` bearing steel lubricated by four mineral base and formulated transmission oils:
+
+| Pack | Pair and third body | Conditions | `kinetic-friction-coefficient` | Uncertainty |
+|---|---|---|---|---|
+| `bougoffa-2024-100cr6-cuzn37pb2-dry-air-interface/` | `100Cr6` ball / `CuZn37Pb2` brass (dry) | `293.15 K`, `1800 s`, 6 mm track: `25 N`, `100 N` | `0.39`, `0.28` | unstated |
+| `bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil-interface/` | `100Cr6` disc / `CuZn37Pb2` pin (Neutral 100 oil, `0.034 Pa*s`) | `50 N`, `0.40 m/s`, `1800 s`: `323.15 K`, `473.15 K` | `0.24`, `0.39` | unstated |
+| `lineira-del-rio-2025-100cr6-giii3-oil-interface/` | `100Cr6` ball / 3 pins (REPSOL G-III 3 mineral oil) | `393.15 K`, `9.4 N`, `1.1 GPa`, `3.55 s^-1`, `340 m` | `0.152` | `+/- 0.004` (1 sigma, `n=3`) |
+| `lineira-del-rio-2025-100cr6-giii4-oil-interface/` | `100Cr6` ball / 3 pins (REPSOL G-III 4 mineral oil) | `393.15 K`, `9.4 N`, `1.1 GPa`, `3.55 s^-1`, `340 m` | `0.144` | `+/- 0.003` (1 sigma, `n=3`) |
+| `lineira-del-rio-2025-100cr6-atf-cvt-oil-interface/` | `100Cr6` ball / 3 pins (REPSOL ATF CVT oil) | `393.15 K`, `9.4 N`, `1.1 GPa`, `3.55 s^-1`, `340 m` | `0.121` | `+/- 0.012` (1 sigma, `n=3`) |
+| `lineira-del-rio-2025-100cr6-atf-dct-oil-interface/` | `100Cr6` ball / 3 pins (REPSOL ATF DCT oil) | `393.15 K`, `9.4 N`, `1.1 GPa`, `3.55 s^-1`, `340 m` | `0.123` | `+/- 0.003` (1 sigma, `n=3`) |
+
+- **Bougoffa 2024 boundaries.** Only the numerically printed load endpoints (`25 N`, `100 N`) and temperature endpoints (`50 C`, `200 C`) are encoded as separate point claims with no interpolation across unprinted intermediate states. Unstated speed/roughness details in Section 3.2.3 are flagged explicitly.
+- **Lineira del Rio 2025 boundaries.** Only the four oils newly measured in Table 8 (`G-III 3`, `G-III 4`, `ATF CVT`, `ATF DCT`) are packed; `PAO6`, `PAO8`, `ATF VI` and `G-III 6` cite prior non-CC-BY papers and are excluded.
+
+## Normal restitution interfaces (Chen 2022, Sandeep 2020)
+
+Two ordered CC BY 4.0 interface packs provide the first `coefficient-of-restitution` curves in `seed-v1`:
+
+| Pack | Ordered impact pair | Velocity domain [m/s] | `coefficient-of-restitution` knots | Notes |
+|---|---|---|---|---|
+| `chen-2022-tp316h-316h-steel-dry-impact-interface/` | `TP316H` steel tube / `316H` steel rod (dry) | `0.0897..0.1179` | `0.78, 0.75, 0.73, 0.68, 0.65` | Constant `3.50 mJ` energy branch; `impact_mass` co-varies `0.9..0.5 kg` |
+| `sandeep-2020-glass-brass-n2-air-impact-interface/` | Smooth glass sphere (2, 3, 4 mm) / Brass (N2) block (air) | `1.74..2.43` | 2 mm: `0.80..0.76`; 3 mm: `0.79..0.76`; 4 mm: `0.77..0.75` | `n=10` trials/point; global smooth-glass SD range `0.004..0.013` noted in observation |
+
 To compile the sources into canonical runtime packs:
 
 ```bash

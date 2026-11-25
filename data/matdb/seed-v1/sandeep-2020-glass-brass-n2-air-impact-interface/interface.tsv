@@ -1,0 +1,20 @@
+frankensim.matdb-source.v1
+surface_a	Commercial smooth spherical glass balls	source Table 1: density 2.60 t/m^3 (2600 kg/m^3), Young's modulus 58 GPa, Poisson ratio 0.30; glass chemistry unstated by source	smooth spherical surfaces of 2, 3 and 4 mm nominal diameter; Table 1 RMS roughness Sq: 95 +/- 28 nm (2 mm), 58 +/- 18 nm (3 mm), 67 +/- 23 nm (4 mm)	1	sandeep-2020-smooth-glass-sphere-face
+surface_b	Brass (source designation N2)	source Table 1: density 8.50 t/m^3 (8500 kg/m^3), Young's modulus 100 GPa, Poisson ratio 0.35; alloy composition and temper unstated by source	flat machined base block, Table 1 RMS surface roughness Sq 50 nm	1	sandeep-2020-brass-n2-block-face
+context	dry-normal-impact-contact	-	ambient-laboratory-air-inside-perspex-chamber-temperature-unstated	fresh-single-drop-rebound-ten-trials-per-state
+observation	smooth-glass-on-brass-n2	2, 3 and 4 mm smooth spherical glass grains dropped vertically onto a flat Brass (N2) block from drop heights 155, 217 and 300 mm (impact velocities 1.74, 2.06 and 2.43 m/s)	in-house micromechanical drop-impact apparatus with twin-solenoid release and high-speed photography of drop and rebound heights; 10 trials per grain size and velocity (Section 2 and Table 2)	Source Table 2 prints mean normal coefficients of restitution across 10 trials per point for smooth glass spheres on Brass (N2) at impact velocities 1.74, 2.06 and 2.43 m/s: 2 mm (0.80, 0.78, 0.76), 3 mm (0.79, 0.77, 0.76) and 4 mm (0.77, 0.76, 0.75). Section 3 notes visible plastic indentation on the ductile brass block after impact and reports a global standard-deviation range of 0.004 to 0.013 across all smooth-glass combinations (brass, granite and rubber combined) without printing per-cell standard deviations, so per-claim uncertainty is left unstated here. Rough 3 mm glass (Sq = 387 +/- 81 nm; 0.74 at 1.74 m/s, 0.72 at 2.43 m/s) and the granite and rubber blocks are not mixed into this smooth-glass/brass-N2 pack. Linear interpolation between velocity knots is this pack's choice. Ambient temperature, relative humidity and brass block dimensions are unstated by the source. No sliding friction, oblique-impact, steel-on-brass or other-diameter authority.
+curve	cor-2mm-smooth	smooth-glass-on-brass-n2	coefficient-of-restitution	impact_velocity	m/s	1	1.74:0.80,2.06:0.78,2.43:0.76	linear
+curve	cor-3mm-smooth	smooth-glass-on-brass-n2	coefficient-of-restitution	impact_velocity	m/s	1	1.74:0.79,2.06:0.77,2.43:0.76	linear
+curve	cor-4mm-smooth	smooth-glass-on-brass-n2	coefficient-of-restitution	impact_velocity	m/s	1	1.74:0.77,2.06:0.76,2.43:0.75	linear
+uncertainty	cor-2mm-smooth	unstated	-	-	-	-
+uncertainty	cor-3mm-smooth	unstated	-	-	-	-
+uncertainty	cor-4mm-smooth	unstated	-	-	-	-
+validity	cor-2mm-smooth	impact_velocity	1.74	2.43	m/s
+validity	cor-2mm-smooth	grain_diameter	0.002	0.002	m
+validity	cor-2mm-smooth	source_temperature_ambient_unstated	1	1	1
+validity	cor-3mm-smooth	impact_velocity	1.74	2.43	m/s
+validity	cor-3mm-smooth	grain_diameter	0.003	0.003	m
+validity	cor-3mm-smooth	source_temperature_ambient_unstated	1	1	1
+validity	cor-4mm-smooth	impact_velocity	1.74	2.43	m/s
+validity	cor-4mm-smooth	grain_diameter	0.004	0.004	m
+validity	cor-4mm-smooth	source_temperature_ambient_unstated	1	1	1
