@@ -623,3 +623,28 @@ fn adaptive_sdirk2_refuses_when_step_floor_cannot_meet_tolerance() {
         "refused adaptive integration must leave input state untouched"
     );
 }
+
+#[test]
+fn adaptive_sdirk2_merges_unrepresentable_ulp_sliver_at_endpoint() {
+    // 0.0 + 9 * 0.1 = 0.9 - eps leaves an unrepresentable sliver after the 10th
+    // 0.1 step against t_end = 1.0 (0.9999999999999999 vs 1.0). The adaptive
+    // driver must merge that sliver rather than failing with InvalidStageTime.
+    let stiff = StiffDecay { lambda: 1.0 };
+    let plan = IntegratorPlan {
+        scheme: StageScheme::Sdirk2,
+        control: StepControlPlan::EmbeddedAdaptive {
+            h_initial: 0.1,
+            h_min: 1e-6,
+            h_max: 0.1 + 1e-12,
+            rtol: 1e-2,
+            atol: 1e-2,
+            safety: 0.9,
+        },
+        solve: ImplicitSolveConfig::default(),
+    };
+    let mut y = vec![1.0_f64];
+    let report =
+        sdirk2_adaptive_integrate(&plan, &stiff, 0.0, 1.0, &mut y, 256, &mut || false).unwrap();
+    assert_eq!(report.t_end, 1.0);
+    assert!((y[0] - (-1.0_f64).exp()).abs() < 2e-3);
+}

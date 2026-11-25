@@ -988,6 +988,12 @@ where
         });
     }
     let n = block.dimension();
+    if n == 0 {
+        return Err(TimeSolveError::ModelRefused {
+            phase: "adaptive setup",
+            reason: "adaptive stage block dimension must be positive".to_owned(),
+        });
+    }
     if y.len() != n {
         return Err(TimeSolveError::Dimension {
             role: "adaptive state",
@@ -1013,19 +1019,62 @@ where
             });
         }
         let rem = t_end - cur_t;
-        let is_final = h >= rem;
-        let step_h = if is_final { rem } else { h };
+        // Avoid leaving an unrepresentable ULP sliver after a non-final step
+        // where cur_t_next + SDIRK2_GAMMA * sliver == cur_t_next.
+        let (is_final, step_h) = if h >= rem {
+            (true, rem)
+        } else {
+            let candidate_next = cur_t + h;
+            let leftover = t_end - candidate_next;
+            let leftover_stage = SDIRK2_GAMMA.mul_add(leftover, candidate_next);
+            let sliver_unrepresentable = !(leftover > 0.0
+                && leftover_stage.is_finite()
+                && leftover_stage > candidate_next
+                && leftover_stage < t_end);
+            if sliver_unrepresentable {
+                if rem <= h_max {
+                    (true, rem)
+                } else {
+                    (false, 0.5 * rem)
+                }
+            } else {
+                (false, h)
+            }
+        };
         let mut trial_y = cur_y.clone();
         match sdirk2_step_controlled(block, cur_t, &mut trial_y, step_h, plan.solve, cancelled) {
             Ok((_receipt, err_vec)) => {
-                // Scaled WRMS error norm against atol + rtol * max(|y_n|, |y_{n+1}|).
-                let mut sum_sq = 0.0;
+                // Scale-safe WRMS error norm against atol + rtol * max(|y_n|, |y_{n+1}|),
+                // avoiding overflow/underflow in ratio * ratio and rejecting NaN.
+                let mut max_ratio = 0.0f64;
+                let mut ratios = Vec::with_capacity(n);
                 for i in 0..n {
                     let sc = atol + rtol * cur_y[i].abs().max(trial_y[i].abs());
-                    let ratio = err_vec[i] / sc;
-                    sum_sq += ratio * ratio;
+                    let ratio = (err_vec[i] / sc).abs();
+                    if !ratio.is_finite() {
+                        return Err(TimeSolveError::ModelRefused {
+                            phase: "adaptive error norm",
+                            reason: format!(
+                                "non-finite scaled error ratio on component {i}"
+                            ),
+                        });
+                    }
+                    max_ratio = max_ratio.max(ratio);
+                    ratios.push(ratio);
                 }
-                let err_wrms = (sum_sq / (n as f64)).sqrt();
+                let err_wrms = if max_ratio == 0.0 {
+                    0.0
+                } else {
+                    let inv = 1.0 / max_ratio;
+                    let scaled_sq: f64 = ratios.iter().map(|&r| (r * inv) * (r * inv)).sum();
+                    max_ratio * (scaled_sq / (n as f64)).sqrt()
+                };
+                if !err_wrms.is_finite() {
+                    return Err(TimeSolveError::ModelRefused {
+                        phase: "adaptive error norm",
+                        reason: "non-finite WRMS error norm".to_owned(),
+                    });
+                }
                 if err_wrms <= 1.0 {
                     cur_t = if is_final { t_end } else { cur_t + step_h };
                     cur_y = trial_y;
@@ -1062,8 +1111,17 @@ where
                 }
             }
             Err(TimeSolveError::NotConverged(_)) if step_h > h_min => {
+                let next_h = (0.5 * step_h).max(h_min);
+                if next_h >= step_h {
+                    return Err(TimeSolveError::ModelRefused {
+                        phase: "adaptive step floor",
+                        reason: format!(
+                            "nonlinear stage failed to converge at step floor h_min={h_min}"
+                        ),
+                    });
+                }
                 rejected_steps += 1;
-                h = (0.5 * step_h).max(h_min);
+                h = next_h;
             }
             Err(err) => return Err(err),
         }
