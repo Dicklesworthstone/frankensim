@@ -22,7 +22,10 @@ use super::{
     triangle_weak_influence, triangle_weak_influence_with_rule,
 };
 use crate::{BemError, panel3d::SpherePanels};
-use fs_exec::CancelGate;
+use core::ops::ControlFlow;
+use fs_exec::{
+    CancelGate, Cancelled, Cx, ParkedTilePool, PoolConfig, RunError, TileKernel, TilePlan, TilePool,
+};
 use fs_fmm::{
     ComplexBudget, DirectionalOptions, FmmC64, FmmError, HelmholtzAdjointDouble, HelmholtzDouble,
     HelmholtzHypersingular, HelmholtzSingle, MAX_COMPLEX_COEFFICIENT_SLOTS, MAX_TRANSLATION_WORK,
@@ -35,6 +38,7 @@ use fs_solver::{
 };
 use std::{
     cell::{Cell, RefCell},
+    sync::OnceLock,
     time::Instant,
 };
 
@@ -360,6 +364,86 @@ pub(crate) trait NearRows: Sync {
     fn stamp(&self) -> u64;
 }
 
+fn cached_host_pool(workers: usize) -> TilePool {
+    static BASE_CFG: OnceLock<PoolConfig> = OnceLock::new();
+    let max_hw = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let effective = workers.clamp(1, max_hw);
+    let mut cfg = BASE_CFG
+        .get_or_init(|| PoolConfig::for_host(1, 0x4653_4245_4D50_4F4C))
+        .clone();
+    cfg.workers = effective;
+    cfg.quantum_weights.clear();
+    TilePool::new(cfg)
+}
+
+fn contiguous_ranges(len: usize, max_parts: usize) -> Vec<(usize, usize)> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let parts = max_parts.min(len).max(1);
+    let mut out = Vec::with_capacity(parts);
+    for p in 0..parts {
+        let start = p * len / parts;
+        let end = (p + 1) * len / parts;
+        if start < end {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+struct RangeTileKernel<F> {
+    plan: TilePlan,
+    ranges: Vec<(usize, usize)>,
+    body: F,
+}
+
+impl<T, F> TileKernel for RangeTileKernel<F>
+where
+    T: Send,
+    F: Fn(usize, usize, &Cx<'_>) -> ControlFlow<Cancelled, T> + Sync,
+{
+    type Out = Vec<T>;
+
+    fn tiles(&self) -> TilePlan {
+        self.plan.clone()
+    }
+
+    fn run(&self, tile: u64, cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+        if let Err(cancelled) = cx.checkpoint() {
+            return ControlFlow::Break(cancelled);
+        }
+        let (start, end) = self.ranges[tile as usize];
+        let value = (self.body)(start, end, cx)?;
+        if let Err(cancelled) = cx.checkpoint() {
+            return ControlFlow::Break(cancelled);
+        }
+        ControlFlow::Continue(vec![value])
+    }
+}
+
+pub(crate) trait PooledApply {
+    fn apply_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        x: &[C64],
+        gate: &CancelGate,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError>;
+}
+
+struct DirectRadiationApply<'a, 's>(&'a IterativeRadiation<'s>);
+
+impl PooledApply for DirectRadiationApply<'_, '_> {
+    fn apply_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        x: &[C64],
+        gate: &CancelGate,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError> {
+        self.0.apply_with_pool(x, gate, parked)
+    }
+}
+
 /// This owner's one sparse near-field mechanism: target rows, ascending
 /// columns, one value per declared operator per stored pair, applied
 /// matrix-free beside the FMM passes. Plain CBIE stores its exact dense
@@ -415,42 +499,70 @@ impl NearTable {
         };
         let mut cols = Vec::new();
         cols.try_reserve_exact(pairs).map_err(|_| refused.clone())?;
-        cols.resize(pairs, 0u32);
         let mut values = Vec::new();
         values.try_reserve_exact(pairs * ops).map_err(|_| refused)?;
-        values.resize(pairs * ops, C64::ZERO);
         let workers = workers.clamp(1, n.max(1));
-        let cancelled = core::sync::atomic::AtomicBool::new(false);
-        {
-            let (mut c_rest, mut v_rest) = (&mut cols[..], &mut values[..]);
-            std::thread::scope(|scope| {
-                for w in 0..workers {
-                    let (start, end) = (w * n / workers, (w + 1) * n / workers);
-                    let entries = row_start[end] - row_start[start];
-                    let (c_head, c_tail) = core::mem::take(&mut c_rest).split_at_mut(entries);
-                    let (v_head, v_tail) = core::mem::take(&mut v_rest).split_at_mut(entries * ops);
-                    (c_rest, v_rest) = (c_tail, v_tail);
-                    let (row_start, cancelled) = (&row_start, &cancelled);
-                    scope.spawn(move || {
-                        let base = row_start[start];
-                        for i in start..end {
-                            if (i - start) % 256 == 0 && gate.is_requested() {
-                                cancelled.store(true, core::sync::atomic::Ordering::Relaxed);
-                                return;
-                            }
-                            let range = row_start[i] - base..row_start[i + 1] - base;
-                            fill(
-                                i,
-                                &mut c_head[range.clone()],
-                                &mut v_head[range.start * ops..range.end * ops],
-                            );
-                        }
-                    });
+        if workers <= 1 || n <= 1 {
+            cols.resize(pairs, 0u32);
+            values.resize(pairs * ops, C64::ZERO);
+            for i in 0..n {
+                if i % 256 == 0 && gate.is_requested() {
+                    return Err(IterativeError::Cancelled { matvecs: 0 });
                 }
-            });
-        }
-        if cancelled.into_inner() {
-            return Err(IterativeError::Cancelled { matvecs: 0 });
+                let range = row_start[i]..row_start[i + 1];
+                fill(
+                    i,
+                    &mut cols[range.clone()],
+                    &mut values[range.start * ops..range.end * ops],
+                );
+            }
+        } else {
+            let pool = cached_host_pool(workers);
+            let parts = (pool.workers() * 4).min(n);
+            let ranges = contiguous_ranges(n, parts);
+            let row_start_ref = &row_start;
+            let kernel = RangeTileKernel {
+                plan: TilePlan::new("fs_bem.near_table.build", ranges.len() as u64),
+                ranges,
+                body: move |start: usize,
+                            end: usize,
+                            cx: &Cx<'_>|
+                      -> ControlFlow<Cancelled, (Vec<u32>, Vec<C64>)> {
+                    let base = row_start_ref[start];
+                    let entries = row_start_ref[end] - base;
+                    let mut c_buf = vec![0u32; entries];
+                    let mut v_buf = vec![C64::ZERO; entries * ops];
+                    for i in start..end {
+                        if (i - start) % 256 == 0 {
+                            if let Err(cancelled) = cx.checkpoint() {
+                                return ControlFlow::Break(cancelled);
+                            }
+                        }
+                        let range = row_start_ref[i] - base..row_start_ref[i + 1] - base;
+                        fill(
+                            i,
+                            &mut c_buf[range.clone()],
+                            &mut v_buf[range.start * ops..range.end * ops],
+                        );
+                    }
+                    ControlFlow::Continue((c_buf, v_buf))
+                },
+            };
+            let (res, _report) =
+                pool.with_parked_crew_local(|parked| parked.run_with_gate(&kernel, gate));
+            let chunks = match res {
+                Ok(chunks) => chunks,
+                Err(RunError::Cancelled { .. }) => {
+                    return Err(IterativeError::Cancelled { matvecs: 0 });
+                }
+                Err(other) => {
+                    panic!("unexpected TilePool error during NearTable::build: {other:?}")
+                }
+            };
+            for (c_buf, v_buf) in chunks {
+                cols.extend_from_slice(&c_buf);
+                values.extend_from_slice(&v_buf);
+            }
         }
         for i in 0..n {
             let row = &cols[row_start[i]..row_start[i + 1]];
@@ -474,8 +586,20 @@ impl NearTable {
     }
 
     /// `y_i = sum_j (sum over operators c_o T_o,ij) x_j`, rows on the declared
-    /// workers. An undeclared operator contributes nothing.
+    /// workers (inline with zero thread spawn when `workers <= 1`).
     fn apply(&self, coefficients: &[(NearOperator, C64)], x: &[C64], workers: usize) -> Vec<C64> {
+        self.apply_pooled::<()>(coefficients, x, workers, None)
+    }
+
+    /// [`Self::apply`] dispatched onto an optional caller-owned parked
+    /// [`TilePool`] crew (zero OS thread spawns across GMRES iterations).
+    fn apply_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        coefficients: &[(NearOperator, C64)],
+        x: &[C64],
+        workers: usize,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Vec<C64> {
         let ops = self.operators.len();
         let terms: Vec<(usize, C64)> = self
             .operators
@@ -502,22 +626,38 @@ impl NearTable {
             sum
         };
         let n = self.row_start.len() - 1;
-        let mut out = vec![C64::ZERO; n];
-        let workers = workers.clamp(1, n.max(1));
-        let mut rest = &mut out[..];
-        std::thread::scope(|scope| {
-            for w in 0..workers {
-                let (start, end) = (w * n / workers, (w + 1) * n / workers);
-                let (head, tail) = core::mem::take(&mut rest).split_at_mut(end - start);
-                rest = tail;
-                let row = &row;
-                scope.spawn(move || {
-                    for (slot, i) in head.iter_mut().zip(start..end) {
-                        *slot = row(i);
-                    }
-                });
-            }
-        });
+        if n == 0 {
+            return Vec::new();
+        }
+        let eff_workers = parked.map_or(workers, ParkedTilePool::workers);
+        if eff_workers <= 1 || n < 64 {
+            return (0..n).map(row).collect();
+        }
+        let parts = (eff_workers * 4).min(n);
+        let ranges = contiguous_ranges(n, parts);
+        let kernel = RangeTileKernel {
+            plan: TilePlan::new("fs_bem.near_table.apply", ranges.len() as u64),
+            ranges,
+            body: |start: usize, end: usize, _cx: &Cx<'_>| -> ControlFlow<Cancelled, Vec<C64>> {
+                ControlFlow::Continue((start..end).map(&row).collect())
+            },
+        };
+        let gate = CancelGate::new_clock_free();
+        let chunks = if let Some(crew) = parked {
+            crew.run_with_gate(&kernel, &gate)
+                .0
+                .expect("NearTable::apply tile kernel cannot cancel")
+        } else {
+            cached_host_pool(workers).with_parked_crew_local(|crew| {
+                crew.run_with_gate(&kernel, &gate)
+                    .0
+                    .expect("NearTable::apply tile kernel cannot cancel")
+            })
+        };
+        let mut out = Vec::with_capacity(n);
+        for chunk in chunks {
+            out.extend_from_slice(&chunk);
+        }
         out
     }
 
@@ -588,6 +728,7 @@ pub struct IterativeRadiation<'a> {
     near_cache_bytes: usize,
     setup_s: f64,
     stamp: u64,
+    pool: Option<TilePool>,
 }
 
 /// Clone is a numerical checkpoint at a completed GMRES restart boundary.
@@ -825,6 +966,7 @@ impl<'a> IterativeRadiation<'a> {
             near_cache_bytes: 0,
             setup_s: started.elapsed().as_secs_f64(),
             stamp,
+            pool: (options.workers > 1).then(|| cached_host_pool(options.workers)),
         })
     }
 
@@ -891,6 +1033,7 @@ impl<'a> IterativeRadiation<'a> {
                 near_cache_bytes: 0,
                 setup_s: started.elapsed().as_secs_f64(),
                 stamp,
+                pool: (options.workers > 1).then(|| cached_host_pool(options.workers)),
             });
         }
         let points = || surface.centroids().to_vec();
@@ -1110,6 +1253,7 @@ impl<'a> IterativeRadiation<'a> {
             near_cache_bytes,
             setup_s: started.elapsed().as_secs_f64(),
             stamp,
+            pool: (options.workers > 1).then(|| cached_host_pool(options.workers)),
         })
     }
 
@@ -1140,6 +1284,21 @@ impl<'a> IterativeRadiation<'a> {
         q: &[C64],
         gate: &CancelGate,
     ) -> Result<Vec<C64>, IterativeError> {
+        if let Some(pool) = &self.pool {
+            pool.with_parked_crew_local(|parked| {
+                self.boundary_rhs_from_flux_pooled(q, gate, Some(parked))
+            })
+        } else {
+            self.boundary_rhs_from_flux_pooled::<()>(q, gate, None)
+        }
+    }
+
+    pub(crate) fn boundary_rhs_from_flux_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        q: &[C64],
+        gate: &CancelGate,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError> {
         poll(gate)?;
         if q.len() != self.surface.areas().len() || q.iter().any(|&z| !finite(z)) {
             return Err(IterativeError::Invalid {
@@ -1155,7 +1314,7 @@ impl<'a> IterativeRadiation<'a> {
                 ..
             } => (diagonal_b, near, single, adjoint),
             Layers::PlainCbie(cbie) => {
-                let rhs = cbie.single_layer(self.k, &self.options, &q, gate)?;
+                let rhs = cbie.single_layer_pooled(self.k, &self.options, &q, gate, parked)?;
                 if rhs.iter().any(|v| !finite(*v)) {
                     return Err(IterativeError::Invalid {
                         what: "nonfinite radiation right-hand side",
@@ -1164,8 +1323,13 @@ impl<'a> IterativeRadiation<'a> {
                 return Ok(rhs);
             }
             Layers::BurtonMillerCloud(cloud) => {
-                let rhs =
-                    cloud.apply_b(self.alpha, &q, self.surface.areas(), self.options.workers)?;
+                let rhs = cloud.apply_b_pooled(
+                    self.alpha,
+                    &q,
+                    self.surface.areas(),
+                    self.options.workers,
+                    parked,
+                )?;
                 poll(gate)?;
                 if rhs.iter().any(|v| !finite(*v)) {
                     return Err(IterativeError::Invalid {
@@ -1180,18 +1344,25 @@ impl<'a> IterativeRadiation<'a> {
             .zip(self.surface.areas())
             .map(|(&q, &a)| q.scale(a))
             .collect();
-        let single = single.potentials(&weighted)?;
+        let single = match parked {
+            Some(crew) => single.potentials_pooled(&weighted, crew)?,
+            None => single.potentials(&weighted)?,
+        };
         poll(gate)?;
-        let adjoint = adjoint.potentials(&weighted)?;
+        let adjoint = match parked {
+            Some(crew) => adjoint.potentials_pooled(&weighted, crew)?,
+            None => adjoint.potentials(&weighted)?,
+        };
         poll(gate)?;
         let mut rhs_complex: Vec<_> = (0..q.len())
             .map(|i| single[i] + self.alpha * adjoint[i] + diagonal_b[i] * q[i])
             .collect();
         if let Some(table) = near {
-            let extra = table.apply(
+            let extra = table.apply_pooled(
                 &[(NearOperator::Single, C64::ONE)],
                 &q,
                 self.options.workers,
+                parked,
             );
             for (value, extra) in rhs_complex.iter_mut().zip(extra) {
                 *value = *value + extra;
@@ -1278,6 +1449,19 @@ impl<'a> IterativeRadiation<'a> {
 
     /// Original unpreconditioned complex A application, including self closure.
     pub fn apply(&self, pressure: &[C64], gate: &CancelGate) -> Result<Vec<C64>, IterativeError> {
+        if let Some(pool) = &self.pool {
+            pool.with_parked_crew_local(|parked| self.apply_with_pool(pressure, gate, Some(parked)))
+        } else {
+            self.apply_with_pool::<()>(pressure, gate, None)
+        }
+    }
+
+    pub(crate) fn apply_with_pool<Caps: Send + Sync + 'static>(
+        &self,
+        pressure: &[C64],
+        gate: &CancelGate,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError> {
         poll(gate)?;
         if pressure.len() != self.surface.areas().len() {
             return Err(IterativeError::Invalid {
@@ -1297,21 +1481,28 @@ impl<'a> IterativeRadiation<'a> {
                     .zip(self.surface.areas())
                     .map(|(&p, &a)| p.scale(a))
                     .collect();
-                let d = double.potentials(&weighted)?;
+                let d = match parked {
+                    Some(crew) => double.potentials_pooled(&weighted, crew)?,
+                    None => double.potentials(&weighted)?,
+                };
                 poll(gate)?;
-                let h = mixed.potentials(&weighted)?;
+                let h = match parked {
+                    Some(crew) => mixed.potentials_pooled(&weighted, crew)?,
+                    None => mixed.potentials(&weighted)?,
+                };
                 poll(gate)?;
                 let mut out: Vec<_> = (0..pressure.len())
                     .map(|i| d[i] + self.alpha * h[i] + diagonal_a[i] * pressure[i])
                     .collect();
                 if let Some(table) = near {
-                    let extra = table.apply(
+                    let extra = table.apply_pooled(
                         &[
                             (NearOperator::Double, C64::ONE),
                             (NearOperator::Hypersingular, self.alpha),
                         ],
                         pressure,
                         self.options.workers,
+                        parked,
                     );
                     for (value, extra) in out.iter_mut().zip(extra) {
                         *value = *value + extra;
@@ -1320,12 +1511,17 @@ impl<'a> IterativeRadiation<'a> {
                 out
             }
             Layers::PlainCbie(cbie) => {
-                let far = cbie.double.far_potentials(&cbie.charges(pressure))?;
+                let charges = cbie.charges(pressure);
+                let far = match parked {
+                    Some(crew) => cbie.double.far_potentials_pooled(&charges, crew)?,
+                    None => cbie.double.far_potentials(&charges)?,
+                };
                 poll(gate)?;
-                let mut out = cbie.table.apply(
+                let mut out = cbie.table.apply_pooled(
                     &[(NearOperator::Double, C64::ONE)],
                     pressure,
                     self.options.workers,
+                    parked,
                 );
                 for (i, value) in out.iter_mut().enumerate() {
                     *value = *value + far[i] - pressure[i].scale(0.5);
@@ -1333,7 +1529,7 @@ impl<'a> IterativeRadiation<'a> {
                 out
             }
             Layers::BurtonMillerCloud(cloud) => {
-                let out = cloud.apply_a(self.alpha, pressure, self.options.workers)?;
+                let out = cloud.apply_a_pooled(self.alpha, pressure, self.options.workers, parked)?;
                 poll(gate)?;
                 out
             }
@@ -1344,7 +1540,11 @@ impl<'a> IterativeRadiation<'a> {
                 .into_iter()
                 .map(|v| v.scale(1.0 / (self.medium.density * self.medium.sound_speed)))
                 .collect();
-            let b = self.boundary_rhs(&velocity, gate)?;
+            let q: Vec<_> = velocity
+                .iter()
+                .map(|&v| v * C64::new(0.0, self.k * self.medium.sound_speed * self.medium.density))
+                .collect();
+            let b = self.boundary_rhs_from_flux_pooled(&q, gate, parked)?;
             for (a, b) in out.iter_mut().zip(b) {
                 *a = *a + b;
             }
@@ -1379,18 +1579,37 @@ impl<'a> IterativeRadiation<'a> {
         gate: &CancelGate,
         cancel: &mut impl FnMut(usize) -> bool,
     ) -> Result<SolveReport, IterativeError> {
-        self.advance_with_operator(state, cycles, gate, cancel, &|x, gate| self.apply(x, gate))
+        let apply = DirectRadiationApply(self);
+        self.advance_with_operator(state, cycles, gate, cancel, &apply)
     }
 
     // Right preconditioning, restart checkpoints, actual residual recomputation,
     // cancellation and failure accounting have one owner for both coordinates.
-    fn advance_with_operator(
+    pub(crate) fn advance_with_operator<F: PooledApply>(
         &self,
         state: &mut IterativeState,
         cycles: usize,
         gate: &CancelGate,
         cancel: &mut impl FnMut(usize) -> bool,
-        complex_apply: &dyn Fn(&[C64], &CancelGate) -> Result<Vec<C64>, IterativeError>,
+        complex_apply: &F,
+    ) -> Result<SolveReport, IterativeError> {
+        if let Some(pool) = &self.pool {
+            pool.with_parked_crew_local(|parked| {
+                self.advance_loop(state, cycles, gate, cancel, complex_apply, Some(parked))
+            })
+        } else {
+            self.advance_loop::<(), F>(state, cycles, gate, cancel, complex_apply, None)
+        }
+    }
+
+    fn advance_loop<Caps: Send + Sync + 'static, F: PooledApply>(
+        &self,
+        state: &mut IterativeState,
+        cycles: usize,
+        gate: &CancelGate,
+        cancel: &mut impl FnMut(usize) -> bool,
+        complex_apply: &F,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
     ) -> Result<SolveReport, IterativeError> {
         if state.stamp != self.stamp {
             return Err(IterativeError::Invalid {
@@ -1401,6 +1620,7 @@ impl<'a> IterativeRadiation<'a> {
         let op = RealOp {
             owner: self,
             complex_apply,
+            parked,
             gate,
             first_error: RefCell::new(None),
             matvecs: Cell::new(0),
@@ -1844,12 +2064,13 @@ impl CbieLayers {
 
     /// The dense owner's S q: the near rows plus a far-field single layer on
     /// the same cloud and leaf capacity, hence the same tree and partition.
-    fn single_layer(
+    fn single_layer_pooled<Caps: Send + Sync + 'static>(
         &self,
         k: f64,
         options: &IterativeOptions,
         q: &[C64],
         gate: &CancelGate,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
     ) -> Result<Vec<C64>, IterativeError> {
         let kernel = HelmholtzSingle { k };
         let mut single = FmmC64::new_far_field_within(
@@ -1860,11 +2081,18 @@ impl CbieLayers {
             options.budget(),
         )?;
         single.set_workers(options.workers)?;
-        let far = single.far_potentials(&self.charges(q))?;
+        let charges = self.charges(q);
+        let far = match parked {
+            Some(crew) => single.far_potentials_pooled(&charges, crew)?,
+            None => single.far_potentials(&charges)?,
+        };
         poll(gate)?;
-        let mut out = self
-            .table
-            .apply(&[(NearOperator::Single, C64::ONE)], q, options.workers);
+        let mut out = self.table.apply_pooled(
+            &[(NearOperator::Single, C64::ONE)],
+            q,
+            options.workers,
+            parked,
+        );
         for (value, &f) in out.iter_mut().zip(&far) {
             *value = *value + f;
         }
@@ -2109,22 +2337,33 @@ impl BmCloudLayers {
                 (d0, n0)
             };
             let workers = options.workers.clamp(1, n.max(1));
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = (0..workers)
-                    .map(|w| {
-                        let row = &row;
-                        scope.spawn(move || {
-                            (w * n / workers..(w + 1) * n / workers)
-                                .map(row)
-                                .collect::<Vec<_>>()
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .flat_map(|h| h.join().expect("near static row worker panicked"))
-                    .collect()
-            })
+            if workers <= 1 || n <= 1 {
+                (0..n).map(row).collect()
+            } else {
+                let pool = cached_host_pool(workers);
+                let parts = (pool.workers() * 4).min(n);
+                let ranges = contiguous_ranges(n, parts);
+                let kernel = RangeTileKernel {
+                    plan: TilePlan::new("fs_bem.near_statics", ranges.len() as u64),
+                    ranges,
+                    body: |start: usize,
+                           end: usize,
+                           _cx: &Cx<'_>|
+                           -> ControlFlow<Cancelled, Vec<(f64, f64)>> {
+                        ControlFlow::Continue((start..end).map(&row).collect())
+                    },
+                };
+                let no_cancel = CancelGate::new_clock_free();
+                pool.with_parked_crew_local(|parked| {
+                    parked
+                        .run_with_gate(&kernel, &no_cancel)
+                        .0
+                        .expect("near_statics tile kernel cannot cancel")
+                })
+                .into_iter()
+                .flatten()
+                .collect()
+            }
         };
         // D' keeps its centroid rows: the point D_0 sum closes it.
         poll(gate)?;
@@ -2210,17 +2449,30 @@ impl BmCloudLayers {
     }
 
     /// The dense rule's A p.
-    fn apply_a(&self, alpha: C64, p: &[C64], workers: usize) -> Result<Vec<C64>, IterativeError> {
+    fn apply_a_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        alpha: C64,
+        p: &[C64],
+        workers: usize,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError> {
         let charges = self.charges(p);
-        let d = self.double.far_potentials(&charges)?;
-        let h = self.mixed.far_potentials(&charges)?;
-        let mut out = self.table.apply(
+        let d = match parked {
+            Some(crew) => self.double.far_potentials_pooled(&charges, crew)?,
+            None => self.double.far_potentials(&charges)?,
+        };
+        let h = match parked {
+            Some(crew) => self.mixed.far_potentials_pooled(&charges, crew)?,
+            None => self.mixed.far_potentials(&charges)?,
+        };
+        let mut out = self.table.apply_pooled(
             &[
                 (NearOperator::Double, C64::ONE),
                 (NearOperator::Hypersingular, alpha),
             ],
             p,
             workers,
+            parked,
         );
         for (i, value) in out.iter_mut().enumerate() {
             *value = *value + d[i] + alpha * h[i] + self.diagonal_a[i] * p[i];
@@ -2229,19 +2481,27 @@ impl BmCloudLayers {
     }
 
     /// The dense rule's B q, with D' on its centroid rows.
-    fn apply_b(
+    fn apply_b_pooled<Caps: Send + Sync + 'static>(
         &self,
         alpha: C64,
         q: &[C64],
         areas: &[f64],
         workers: usize,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
     ) -> Result<Vec<C64>, IterativeError> {
-        let s = self.single.far_potentials(&self.charges(q))?;
+        let charges = self.charges(q);
+        let s = match parked {
+            Some(crew) => self.single.far_potentials_pooled(&charges, crew)?,
+            None => self.single.far_potentials(&charges)?,
+        };
         let weighted: Vec<C64> = q.iter().zip(areas).map(|(&q, &a)| q.scale(a)).collect();
-        let adjoint = self.adjoint.potentials(&weighted)?;
-        let mut out = self
-            .table
-            .apply(&[(NearOperator::Single, C64::ONE)], q, workers);
+        let adjoint = match parked {
+            Some(crew) => self.adjoint.potentials_pooled(&weighted, crew)?,
+            None => self.adjoint.potentials(&weighted)?,
+        };
+        let mut out =
+            self.table
+                .apply_pooled(&[(NearOperator::Single, C64::ONE)], q, workers, parked);
         for (i, value) in out.iter_mut().enumerate() {
             *value = *value + s[i] + alpha * adjoint[i] + self.diagonal_b[i] * q[i];
         }
@@ -2249,16 +2509,17 @@ impl BmCloudLayers {
     }
 }
 
-struct RealOp<'a, 's> {
+struct RealOp<'a, 's, 'p, Caps: Send + Sync + 'static, F: PooledApply> {
     owner: &'a IterativeRadiation<'s>,
-    complex_apply: &'a dyn Fn(&[C64], &CancelGate) -> Result<Vec<C64>, IterativeError>,
+    complex_apply: &'a F,
+    parked: Option<&'a ParkedTilePool<'p, Caps>>,
     gate: &'a CancelGate,
     first_error: RefCell<Option<IterativeError>>,
     matvecs: Cell<usize>,
     offset: usize,
     cancel: RefCell<&'a mut dyn FnMut(usize) -> bool>,
 }
-impl LinearOp for RealOp<'_, '_> {
+impl<Caps: Send + Sync + 'static, F: PooledApply> LinearOp for RealOp<'_, '_, '_, Caps, F> {
     fn n(&self) -> usize {
         2 * self.owner.surface.areas().len()
     }
@@ -2274,7 +2535,11 @@ impl LinearOp for RealOp<'_, '_> {
         }
         .and_then(|()| {
             self.matvecs.set(self.matvecs.get() + 1);
-            (self.complex_apply)(&self.owner.inverse(&unstack(x)), self.gate)
+            self.complex_apply.apply_pooled(
+                &self.owner.inverse(&unstack(x)),
+                self.gate,
+                self.parked,
+            )
         });
         match result {
             Ok(v) => y.copy_from_slice(&stack(&v)),
