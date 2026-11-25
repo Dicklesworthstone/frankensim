@@ -5,6 +5,11 @@
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::ContentHash;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_mesh::structured_hex::{HexElements, HexMeshBudget, extruded_box_hex};
+use fs_solid::linear::Formulation;
+use fs_solid::linear3::hex::{HexConnectivity, HexElasticProblem, HexFamily, HexQuadrature};
+use fs_solid::linear3::hex8::Hex8ElasticProblem;
+use fs_solid::linear3::tet10::{QuadraticTetProblem, TetQuadrature, promote_p1_to_p2};
 use fs_solid::linear3::{
     TetAssemblyBudget, TetElasticError, TetElasticMaterial, TetElasticSoaOperator,
     TetLinearElasticProblem, TetMaterialField, TetStaticSolveConfig, TetThermalStrainField,
@@ -497,6 +502,404 @@ fn scaling_sweep_3d_tet_assembly_and_spmv() {
             base_csr_ms / csr_ms,
             base_compact_ms / compact_ms,
             base_sell_ms / sell_ms,
+        );
+    }
+}
+
+fn cube_hex8_mesh(
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    warp: f64,
+) -> (Vec<[f64; 3]>, Vec<[usize; 8]>, Vec<usize>) {
+    let (px, py, pz) = (nx + 1, ny + 1, nz + 1);
+    let idx = |i: usize, j: usize, k: usize| i * py * pz + j * pz + k;
+    let mut nodes = Vec::with_capacity(px * py * pz);
+    let mut fixed = Vec::new();
+    for i in 0..px {
+        for j in 0..py {
+            for k in 0..pz {
+                let id = idx(i, j, k);
+                let x = i as f64 / nx as f64;
+                let y = j as f64 / ny as f64;
+                let z = k as f64 / nz as f64;
+                let interior = i > 0 && i < nx && j > 0 && j < ny && k > 0 && k < nz;
+                let dx = if interior {
+                    warp * (y * std::f64::consts::PI).sin() * (z * std::f64::consts::PI).sin()
+                } else {
+                    0.0
+                };
+                nodes.push([x + dx, y, z]);
+                if i == 0 {
+                    fixed.push(3 * id);
+                    fixed.push(3 * id + 1);
+                    fixed.push(3 * id + 2);
+                }
+            }
+        }
+    }
+    let mut hexes = Vec::with_capacity(nx * ny * nz);
+    for i in 0..nx {
+        for j in 0..ny {
+            for k in 0..nz {
+                // Canonical HEX8 corners: z- face (CCW), then z+ face (CCW).
+                hexes.push([
+                    idx(i, j, k),
+                    idx(i + 1, j, k),
+                    idx(i + 1, j + 1, k),
+                    idx(i, j + 1, k),
+                    idx(i, j, k + 1),
+                    idx(i + 1, j, k + 1),
+                    idx(i + 1, j + 1, k + 1),
+                    idx(i, j + 1, k + 1),
+                ]);
+            }
+        }
+    }
+    (nodes, hexes, fixed)
+}
+
+#[test]
+fn isoparametric_hex8_standard_and_bbar_bitwise_parity_and_cancellation() {
+    // 4x4x4 = 64 warped bricks (> ISOPARAMETRIC_ASSEMBLY_TILE = 32 -> 2 tiles).
+    let (nodes, hexes, fixed) = cube_hex8_mesh(4, 4, 4, 0.03);
+    assert!(hexes.len() > 32);
+    let material = TetElasticMaterial::try_new(7850.0, 210.0e9, 0.30, [4u8; 32]).expect("steel");
+    let corner_densities: Vec<[f64; 8]> = hexes
+        .iter()
+        .map(|h| h.map(|n| 7600.0 + 400.0 * nodes[n][0] + 150.0 * nodes[n][1]))
+        .collect();
+
+    for formulation in [Formulation::Standard, Formulation::BBar] {
+        let problem = Hex8ElasticProblem {
+            nodes_m: &nodes,
+            hexahedra: &hexes,
+            materials: TetMaterialField::Uniform(&material),
+            formulation,
+            fixed_dofs: &fixed,
+            budget: TetAssemblyBudget::standard(),
+            stiffness_points_per_dir: 2,
+        };
+        let serial = with_cx(|cx| problem.assemble(cx)).expect("serial hex8");
+        let serial_k = csr_bits(&serial.stiffness);
+        let serial_m = csr_bits(&serial.mass);
+        let serial_vols = vec_bits(&serial.element_volumes_m3);
+
+        for workers in [1usize, 2, 4, 8] {
+            let par = with_assembly_workers(workers, || with_cx(|cx| problem.assemble(cx)))
+                .expect("parallel hex8");
+            assert_eq!(csr_bits(&par.stiffness), serial_k, "hex8 {formulation:?} K w={workers}");
+            assert_eq!(csr_bits(&par.mass), serial_m, "hex8 {formulation:?} M w={workers}");
+            assert_eq!(par.free_dofs, serial.free_dofs);
+            assert_eq!(par.total_mass_kg.to_bits(), serial.total_mass_kg.to_bits());
+            assert_eq!(
+                par.minimum_scaled_jacobian.to_bits(),
+                serial.minimum_scaled_jacobian.to_bits()
+            );
+            assert_eq!(vec_bits(&par.element_volumes_m3), serial_vols);
+        }
+
+        // Graded Q1 corner density bitwise parity.
+        let graded_serial =
+            with_cx(|cx| problem.assemble_with_reference_density(&corner_densities, cx))
+                .expect("graded serial hex8");
+        let graded_m = csr_bits(&graded_serial.mass);
+        for workers in [2usize, 4] {
+            let graded_par = with_assembly_workers(workers, || {
+                with_cx(|cx| problem.assemble_with_reference_density(&corner_densities, cx))
+            })
+            .expect("graded parallel hex8");
+            assert_eq!(csr_bits(&graded_par.mass), graded_m);
+            assert_eq!(
+                graded_par.total_mass_kg.to_bits(),
+                graded_serial.total_mass_kg.to_bits()
+            );
+        }
+    }
+
+    // Pre-requested cancellation gate refuses promptly.
+    let problem = Hex8ElasticProblem {
+        nodes_m: &nodes,
+        hexahedra: &hexes,
+        materials: TetMaterialField::Uniform(&material),
+        formulation: Formulation::BBar,
+        fixed_dofs: &fixed,
+        budget: TetAssemblyBudget::standard(),
+        stiffness_points_per_dir: 2,
+    };
+    let gate = CancelGate::new();
+    gate.request();
+    assert_eq!(
+        with_assembly_workers(4, || with_cx_gate(&gate, |cx| problem.assemble(cx))).unwrap_err(),
+        TetElasticError::Cancelled
+    );
+}
+
+#[test]
+fn isoparametric_tet10_and_hex20_bitwise_parity_and_error_ordering() {
+    // 3x3x3x6 = 162 TET10 elements (> 5 tiles of 32).
+    let (p1_nodes, p1_tets, _) = cube_tet_mesh(3, 3, 3);
+    let (tet10_nodes, tet10_elems) =
+        with_cx(|cx| promote_p1_to_p2(&p1_nodes, &p1_tets, None, cx)).expect("promote tet10");
+    let mut tet10_fixed = Vec::new();
+    for (id, p) in tet10_nodes.iter().enumerate() {
+        if p[0] <= 1e-12 {
+            tet10_fixed.push(3 * id);
+            tet10_fixed.push(3 * id + 1);
+            tet10_fixed.push(3 * id + 2);
+        }
+    }
+    let material = TetElasticMaterial::try_new(2700.0, 70.0e9, 0.33, [5u8; 32]).expect("al");
+    let tet10_problem = QuadraticTetProblem {
+        nodes_m: &tet10_nodes,
+        elements: &tet10_elems,
+        materials: TetMaterialField::Uniform(&material),
+        fixed_dofs: &tet10_fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: TetQuadrature {
+            stiffness_points_per_dir: 3,
+            mass_points_per_dir: 4,
+        },
+    };
+    let serial = with_cx(|cx| tet10_problem.assemble(cx)).expect("serial tet10");
+    let serial_k = csr_bits(&serial.stiffness);
+    let serial_m = csr_bits(&serial.mass);
+    let serial_vols = vec_bits(&serial.element_volumes_m3);
+
+    for workers in [1usize, 2, 4, 8] {
+        let par = with_assembly_workers(workers, || with_cx(|cx| tet10_problem.assemble(cx)))
+            .expect("parallel tet10");
+        assert_eq!(csr_bits(&par.stiffness), serial_k, "tet10 K w={workers}");
+        assert_eq!(csr_bits(&par.mass), serial_m, "tet10 M w={workers}");
+        assert_eq!(par.free_dofs, serial.free_dofs);
+        assert_eq!(par.total_mass_kg.to_bits(), serial.total_mass_kg.to_bits());
+        assert_eq!(
+            par.minimum_scaled_jacobian.to_bits(),
+            serial.minimum_scaled_jacobian.to_bits()
+        );
+        assert_eq!(vec_bits(&par.element_volumes_m3), serial_vols);
+    }
+
+    // Earliest element error parity across tiles: invert a midside node in tile 2
+    // AND another in tile 4 so tile 2's earliest error must win identically to serial.
+    let mut bad_nodes = tet10_nodes.clone();
+    let e_tile2 = tet10_elems[70];
+    bad_nodes[e_tile2[4]] = bad_nodes[e_tile2[0]];
+    let e_tile4 = tet10_elems[135];
+    bad_nodes[e_tile4[4]] = bad_nodes[e_tile4[0]];
+    let bad_problem = QuadraticTetProblem {
+        nodes_m: &bad_nodes,
+        elements: &tet10_elems,
+        materials: TetMaterialField::Uniform(&material),
+        fixed_dofs: &tet10_fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: TetQuadrature {
+            stiffness_points_per_dir: 3,
+            mass_points_per_dir: 4,
+        },
+    };
+    let serial_err = with_cx(|cx| bad_problem.assemble(cx)).unwrap_err();
+    for workers in [2usize, 4] {
+        let par_err = with_assembly_workers(workers, || with_cx(|cx| bad_problem.assemble(cx)))
+            .unwrap_err();
+        assert_eq!(par_err, serial_err, "tet10 error parity w={workers}");
+    }
+
+    // 4x3x3 = 36 HEX20 bricks (> 32 -> 2 tiles) bitwise parity.
+    let mesh = with_cx(|cx| {
+        extruded_box_hex(
+            [4, 3, 3],
+            [1.0, 0.6, 0.5],
+            HexFamily::Serendipity20,
+            HexMeshBudget {
+                maximum_nodes: 100_000,
+                maximum_elements: 10_000,
+            },
+            cx,
+        )
+    })
+    .expect("hex20 mesh");
+    let HexElements::Hex20(hex20_elems) = &mesh.elements else {
+        unreachable!("requested Serendipity20");
+    };
+    let mut hex20_fixed = Vec::new();
+    for (id, p) in mesh.nodes_m.iter().enumerate() {
+        if p[0] <= 1e-12 {
+            hex20_fixed.push(3 * id);
+            hex20_fixed.push(3 * id + 1);
+            hex20_fixed.push(3 * id + 2);
+        }
+    }
+    let hex20_problem = HexElasticProblem {
+        nodes_m: &mesh.nodes_m,
+        family: HexFamily::Serendipity20,
+        elements: HexConnectivity::Hex20(hex20_elems),
+        materials: TetMaterialField::Uniform(&material),
+        fixed_dofs: &hex20_fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: HexQuadrature { points_per_dir: 3 },
+    };
+    let h20_serial = with_cx(|cx| hex20_problem.assemble(cx)).expect("serial hex20");
+    let h20_k = csr_bits(&h20_serial.stiffness);
+    let h20_m = csr_bits(&h20_serial.mass);
+    for workers in [2usize, 4] {
+        let h20_par = with_assembly_workers(workers, || with_cx(|cx| hex20_problem.assemble(cx)))
+            .expect("parallel hex20");
+        assert_eq!(csr_bits(&h20_par.stiffness), h20_k, "hex20 K w={workers}");
+        assert_eq!(csr_bits(&h20_par.mass), h20_m, "hex20 M w={workers}");
+        assert_eq!(
+            h20_par.total_mass_kg.to_bits(),
+            h20_serial.total_mass_kg.to_bits()
+        );
+    }
+}
+
+/// Bounded release-mode scaling benchmark (strictly <= 8 workers, < 512 MiB RAM)
+/// proving measured speed-up with bitwise identity across 1, 2, 4, and 8
+/// workers for higher-order isoparametric `HEX8` (B-bar), `TET10`, and `HEX20`
+/// assembly (`frankensim-rc-1109-root-3gc12.15.2`).
+#[test]
+#[ignore = "release scaling benchmark; run with --release -- --ignored --nocapture"]
+fn scaling_sweep_isoparametric_hex8_tet10_hex20() {
+    use std::time::Instant;
+
+    let material = TetElasticMaterial::try_new(7850.0, 210.0e9, 0.30, [6u8; 32]).expect("steel");
+
+    // 1. HEX8 B-bar: 12x12x12 = 1,728 bricks (54 tiles of 32).
+    let (h8_nodes, h8_elems, h8_fixed) = cube_hex8_mesh(12, 12, 12, 0.02);
+    let h8_prob = Hex8ElasticProblem {
+        nodes_m: &h8_nodes,
+        hexahedra: &h8_elems,
+        materials: TetMaterialField::Uniform(&material),
+        formulation: Formulation::BBar,
+        fixed_dofs: &h8_fixed,
+        budget: TetAssemblyBudget::standard(),
+        stiffness_points_per_dir: 2,
+    };
+    let h8_ref = with_cx(|cx| h8_prob.assemble(cx)).expect("h8 ref");
+    let h8_k = csr_bits(&h8_ref.stiffness);
+    let h8_m = csr_bits(&h8_ref.mass);
+
+    // 2. TET10: 8x8x8x6 = 3,072 quadratic tets (96 tiles of 32).
+    let (p1_nodes, p1_tets, _) = cube_tet_mesh(8, 8, 8);
+    let (t10_nodes, t10_elems) =
+        with_cx(|cx| promote_p1_to_p2(&p1_nodes, &p1_tets, None, cx)).expect("t10 promote");
+    let mut t10_fixed = Vec::new();
+    for (id, p) in t10_nodes.iter().enumerate() {
+        if p[0] <= 1e-12 {
+            t10_fixed.push(3 * id);
+            t10_fixed.push(3 * id + 1);
+            t10_fixed.push(3 * id + 2);
+        }
+    }
+    let t10_prob = QuadraticTetProblem {
+        nodes_m: &t10_nodes,
+        elements: &t10_elems,
+        materials: TetMaterialField::Uniform(&material),
+        fixed_dofs: &t10_fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: TetQuadrature {
+            stiffness_points_per_dir: 3,
+            mass_points_per_dir: 4,
+        },
+    };
+    let t10_ref = with_cx(|cx| t10_prob.assemble(cx)).expect("t10 ref");
+    let t10_k = csr_bits(&t10_ref.stiffness);
+    let t10_m = csr_bits(&t10_ref.mass);
+
+    // 3. HEX20: 8x8x8 = 512 serendipity bricks (16 tiles of 32).
+    let h20_mesh = with_cx(|cx| {
+        extruded_box_hex(
+            [8, 8, 8],
+            [1.0, 1.0, 1.0],
+            HexFamily::Serendipity20,
+            HexMeshBudget {
+                maximum_nodes: 200_000,
+                maximum_elements: 20_000,
+            },
+            cx,
+        )
+    })
+    .expect("h20 mesh");
+    let HexElements::Hex20(h20_elems) = &h20_mesh.elements else {
+        unreachable!("requested Serendipity20");
+    };
+    let mut h20_fixed = Vec::new();
+    for (id, p) in h20_mesh.nodes_m.iter().enumerate() {
+        if p[0] <= 1e-12 {
+            h20_fixed.push(3 * id);
+            h20_fixed.push(3 * id + 1);
+            h20_fixed.push(3 * id + 2);
+        }
+    }
+    let h20_prob = HexElasticProblem {
+        nodes_m: &h20_mesh.nodes_m,
+        family: HexFamily::Serendipity20,
+        elements: HexConnectivity::Hex20(h20_elems),
+        materials: TetMaterialField::Uniform(&material),
+        fixed_dofs: &h20_fixed,
+        budget: TetAssemblyBudget::standard(),
+        quadrature: HexQuadrature { points_per_dir: 3 },
+    };
+    let h20_ref = with_cx(|cx| h20_prob.assemble(cx)).expect("h20 ref");
+    let h20_k = csr_bits(&h20_ref.stiffness);
+    let h20_m = csr_bits(&h20_ref.mass);
+
+    println!(
+        "hex8_bbar: elems={} free_dofs={} nnz={}; tet10: elems={} free_dofs={} nnz={}; hex20: elems={} free_dofs={} nnz={}",
+        h8_elems.len(),
+        h8_ref.free_dofs.len(),
+        h8_ref.stiffness.nnz(),
+        t10_elems.len(),
+        t10_ref.free_dofs.len(),
+        t10_ref.stiffness.nnz(),
+        h20_elems.len(),
+        h20_ref.free_dofs.len(),
+        h20_ref.stiffness.nnz(),
+    );
+
+    let (mut base_h8, mut base_t10, mut base_h20) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for workers in [1usize, 2, 4, 8] {
+        let mut best_h8 = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let asm = with_assembly_workers(workers, || with_cx(|cx| h8_prob.assemble(cx)))
+                .expect("h8");
+            best_h8 = best_h8.min(t0.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(csr_bits(&asm.stiffness), h8_k);
+            assert_eq!(csr_bits(&asm.mass), h8_m);
+        }
+
+        let mut best_t10 = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let asm = with_assembly_workers(workers, || with_cx(|cx| t10_prob.assemble(cx)))
+                .expect("t10");
+            best_t10 = best_t10.min(t0.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(csr_bits(&asm.stiffness), t10_k);
+            assert_eq!(csr_bits(&asm.mass), t10_m);
+        }
+
+        let mut best_h20 = f64::INFINITY;
+        for _ in 0..3 {
+            let t0 = Instant::now();
+            let asm = with_assembly_workers(workers, || with_cx(|cx| h20_prob.assemble(cx)))
+                .expect("h20");
+            best_h20 = best_h20.min(t0.elapsed().as_secs_f64() * 1e3);
+            assert_eq!(csr_bits(&asm.stiffness), h20_k);
+            assert_eq!(csr_bits(&asm.mass), h20_m);
+        }
+
+        if workers == 1 {
+            base_h8 = best_h8;
+            base_t10 = best_t10;
+            base_h20 = best_h20;
+        }
+        println!(
+            "{{\"workers\":{workers},\"hex8_bbar_ms\":{best_h8:.2},\"hex8_speedup\":{:.2},\"tet10_ms\":{best_t10:.2},\"tet10_speedup\":{:.2},\"hex20_ms\":{best_h20:.2},\"hex20_speedup\":{:.2},\"bitwise_equal\":true}}",
+            base_h8 / best_h8,
+            base_t10 / best_t10,
+            base_h20 / best_h20,
         );
     }
 }

@@ -75,7 +75,7 @@ std::thread_local! {
     static ASSEMBLY_WORKERS: Cell<usize> = const { Cell::new(1) };
 }
 
-fn cached_host_pool(workers: usize) -> TilePool {
+pub(super) fn cached_host_pool(workers: usize) -> TilePool {
     static HOST_CONFIG: OnceLock<PoolConfig> = OnceLock::new();
     let mut cfg = HOST_CONFIG
         .get_or_init(|| PoolConfig::for_host(1, 0))
@@ -117,7 +117,7 @@ pub fn with_parallel_workers<R>(workers: usize, f: impl FnOnce() -> R) -> R {
 }
 
 #[inline]
-fn band_bounds(nrows: usize, num_bands: usize) -> Vec<usize> {
+pub(super) fn band_bounds(nrows: usize, num_bands: usize) -> Vec<usize> {
     let mut bounds = Vec::with_capacity(num_bands + 1);
     for b in 0..=num_bands {
         let bound = ((b as u128) * (nrows as u128)).div_ceil(num_bands as u128) as usize;
@@ -127,7 +127,7 @@ fn band_bounds(nrows: usize, num_bands: usize) -> Vec<usize> {
 }
 
 #[inline]
-fn band_of_row(row: usize, nrows: usize, num_bands: usize) -> usize {
+pub(super) fn band_of_row(row: usize, nrows: usize, num_bands: usize) -> usize {
     (((row as u128) * (num_bands as u128)) / (nrows as u128)) as usize
 }
 
