@@ -18,6 +18,14 @@
       "date": "2026-09-24",
       "bead": "frankensim-rc-root-q61wp.78",
       "reason": "Records the re-promotion (performed 2026-09-02 under q61wp.13 without an event) and re-backs it: scripts/e2e/cooling_01.sh --retain from a clean local checkout at b98d4c1ff (66/66 checks, 7/7 stages); the lane now refuses to retain when the tracked source differs from HEAD, and xtask check-maturity reports the L3 executed receipt at that HEAD."
+    },
+    {
+      "capability": "thermal.conduction-solve",
+      "from": "L3",
+      "to": "L2",
+      "date": "2026-11-24",
+      "bead": "frankensim-rc-1109-root-3gc12.3.3",
+      "reason": "Demoted to L2 and receipt flagged stale: spine-e2e-summary.json (2026-09-24, HEAD b98d4c1ff) predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and over 13k subsequent commits touching the solve path. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD."
     }
   ],
   "capabilities": [
@@ -316,9 +324,9 @@
     {
       "id": "thermal.conduction-solve",
       "title": "Steady conduction FEM solve on solids",
-      "level": "L3",
+      "level": "L2",
       "owner": "jemanuel",
-      "last_review": "2026-09-02",
+      "last_review": "2026-11-24",
       "crates": ["fs-conduction", "fs-feec", "fs-solid"],
       "evidence": [
         {
@@ -336,7 +344,8 @@
         {
           "kind": "receipt",
           "ref": "spine-e2e-summary.json",
-          "stage": "conduction"
+          "stage": "conduction",
+          "stale": true
         },
         {
           "kind": "test",
@@ -359,7 +368,7 @@
           "ref": "crates/fs-conduction/tests/adjoint.rs::ift_gradient_matches_central_differences"
         }
       ],
-      "notes": "L3 asserts that the pipeline executes conduction end to end with retained receipts, not that the answer is converged or validated. Under the receipt rule (bead frankensim-rc-root-q61wp.13): the cited lane drives the real `frankensim` binary through validate/import/solve/report/package on the tracked reference project and its retained receipt (spine-e2e-summary.json) lists the conduction stage as executed at a HEAD at or after the lane's own commit, with the seven-stage run, the export verbs, determinism repeat and resume drills green. What L3 covers: the single-command pipeline through all seven stages; the heterogeneous steady conduction solve with card-backed matching-P1 contact; the declared-Robin and the one-branch conjugate airflow path (card-bounded convection, frozen dry-air properties) when a project declares it; the retained QoI/report/package projections. What it does NOT cover: L4 corpus validation (every row is Estimated), CFD or transient thermal physics, multi-branch air networks, mesh-convergence claims, cross-ISA bit-exactness outside the declared platforms, or any authority beyond what each stage receipt records; the QoI verdict in the retained run is Indeterminate with eight explicit NO-DATA terms."
+      "notes": "Demoted from L3 to L2 on 2026-11-24 (bead frankensim-rc-1109-root-3gc12.3.3): the historical L3 receipt (spine-e2e-summary.json at HEAD b98d4c1ff, 2026-09-24) is flagged stale because it predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and subsequent solve-path changes. L2 remains backed by independent MMS, analytic slab, and IFT adjoint tests. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD; no L4 corpus validation exists."
     },
     {
       "id": "ledger.design-ledger",
@@ -390,6 +399,250 @@
         }
       ],
       "notes": "Builds again as of the safe-step propagation (bead f85xj.2.39): the browser payload now carries an interval-derived certified sign margin at schema v3 instead of a nominal |f|/L quotient; v3 also crosses the typed surface-localization record through the ABI (bead frankensim-o33vo). Still L1: two campaign tests (grammarforge, sensorforge) are red from an earlier code-first slice, so no test evidence is cited yet."
+    },
+    {
+      "id": "coupled.multiphysics",
+      "title": "Coupled multiphysics composition kernel and legacy pairings",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-couple", "fs-system", "fs-ports", "fs-material", "fs-thermal"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-system/CONTRACT.md"
+        },
+        {
+          "kind": "contract",
+          "ref": "crates/fs-couple/CONTRACT.md"
+        },
+        {
+          "kind": "contract",
+          "ref": "crates/fs-thermal/CONTRACT.md"
+        }
+      ],
+      "notes": "L1: not built or verified as one whole-repository program. Legacy fs-couple pairings carry bespoke self-consistency tests; convergence onto the shared composition kernel (fs-ports/fs-system) and canonical ScalarDiffusionOperator (fs-thermal::diffusion) is in progress under epic frankensim-rc-1109-root-3gc12."
+    },
+    {
+      "id": "instruments.bowed-strings",
+      "title": "Bowed-string acoustic rendering (violin, viola, cello, double-bass)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-couple", "fs-modal", "fs-plate", "fs-render"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-couple/CONTRACT.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "data/instruments/grades/violin/bowed-card-sweep-ramp-da31fbd67.jsonl"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-couple/tests/bowed_gates.rs::stick_slip_and_helmholtz_corner_emerge_at_the_string_fundamental"
+        }
+      ],
+      "notes": "L2 from committed bowed-string gate tests and sweep tables in data/instruments/grades/{violin,viola,cello,double-bass}/ (Schelleng-window Helmholtz/raucous diagnostics). Not L3 or L4: perceptual grading against reference recordings and full-ensemble E2E replay remain open under epic frankensim-rc-1109-root-3gc12 (.10.1, .12.*)."
+    },
+    {
+      "id": "instruments.clarinet-reed",
+      "title": "Reed-woodwind acoustic rendering (clarinet / single-reed bore)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-couple", "fs-duct", "fs-modal", "fs-render"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-couple/CONTRACT.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "data/instruments/grades/clarinet/reed-21notes-cf77507e0.json"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-couple/tests/cane_reed_card.rs::cr_002_threshold_and_brightness_follow_cane_and_lay"
+        }
+      ],
+      "notes": "L2 from cane-reed card tests and the committed instrgrade-2 grade ledger (data/instruments/grades/clarinet/reed-21notes-cf77507e0.json: 21/21 clarinet notes graded, 141/315 loose and 120/315 strict measures inside reference rulers). Not L3 or L4: perceptual indistinguishability and L3 ledger-replayed E2E remain open."
+    },
+    {
+      "id": "instruments.struck-bars",
+      "title": "Struck-bar acoustic rendering (xylophone, marimba, vibraphone)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-couple", "fs-solid", "fs-bem", "fs-render"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-couple/CONTRACT.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "data/instruments/grades/bars/bar-s1-after.json"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-couple/tests/bar_s1_linear3_bar.rs::bar_s1_material_strike_radiated_render_replays_and_time_axis_is_live"
+        }
+      ],
+      "notes": "L2 from 3-D undercut bar modal/BEM strike tests and committed instrgrade-2 before/after grades in data/instruments/grades/bars/bar-s1-after.json (Db5 mf tuned -1 cent, 43.0 dB vs 30.6 dB before). Not L3 or L4: wood and mallet material loss remain declared scenarios pending measured coupons."
+    },
+    {
+      "id": "instruments.ungraded-families",
+      "title": "Ungraded instrument families (flute/flue, brass, plucked/piano, percussion, voice)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-couple", "fs-duct", "fs-aeroac", "fs-modal", "fs-render"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-couple/CONTRACT.md"
+        },
+        {
+          "kind": "doc",
+          "ref": "data/instruments/ledger.tsv"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-couple/tests/flue_gates.rs::fg_003_overblowing_ladder_walks_fundamental_to_octave"
+        }
+      ],
+      "notes": "L1: description packs under data/instruments/descriptions/ and self-consistency tests exist for flute/flue/organ, brass, guitar/piano, drums/timpani, and voice, but no committed grade-ledger runs exist under data/instruments/grades/ for these families yet."
+    },
+    {
+      "id": "cli.cooling-cht",
+      "title": "Conjugate heat transfer CLI verb (frankensim cooling-cht)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-cli", "fs-lbm", "fs-conduction", "fs-matdb"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-cli/CONTRACT.md"
+        },
+        {
+          "kind": "contract",
+          "ref": "crates/fs-lbm/CONTRACT.md"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/tests/cooling_cht.rs::convection_exponential_resolves_the_graded_boundary_layer_in_both_directions"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/tests/cooling_cht.rs::pressure_opening_scene_drives_the_native_flow_and_thermal_reservoirs"
+        }
+      ],
+      "notes": "L2: file-driven frankensim cooling-cht verb with card-backed material properties, graded boundary-layer convection, and pressure-opening reservoir tests. Not L3 or L4: no current retained L3 e2e receipt or external experimental validation corpus."
+    },
+    {
+      "id": "cli.electrothermal",
+      "title": "Coupled electrothermal CLI verb (frankensim electrothermal)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-cli", "fs-lbm", "fs-em", "fs-matdb"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-cli/CONTRACT.md"
+        },
+        {
+          "kind": "contract",
+          "ref": "crates/fs-em/CONTRACT.md"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/tests/material_electrothermal.rs::g1_g3_card_only_swaps_propagate_through_current_joule_heat_and_temperature"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-cli/tests/material_electrothermal.rs::g0_final_temperature_cannot_escape_the_source_curve_support"
+        }
+      ],
+      "notes": "L2: frankensim electrothermal verb solving coupled current, Joule heating, and temperature with pinned card-backed resistivity/conductivity support tests. Not L3 or L4: no current retained L3 e2e receipt or external experimental validation corpus."
+    },
+    {
+      "id": "demos.pocket-watch",
+      "title": "Chronometer browser demo (apps/pocket-watch)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-mbd", "fs-plate", "fs-system"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/pocket-watch/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: compiled Rust/WASM engine-watch using 21 fs-* crates on the fs-system convergence kernel and fs-plate FEM shell modes, with disclosed analytical escapement and audio synthesis boundaries in its UI origin table). Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.2."
+    },
+    {
+      "id": "demos.wright-flyer",
+      "title": "Wright Flyer browser demo (apps/wright-flyer)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-mbd", "fs-system"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/wright-flyer/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: compiled Rust/WASM fs-flyer-wasm flight-dynamics loop using fs-system and fs-mbd with published airfoil/propeller tables; idle/attract ?demo=1 mode is explicitly labelled kinematic illustration). Full assembly-driven convergence remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
+    },
+    {
+      "id": "demos.observatory",
+      "title": "Observatory browser demo (apps/observatory)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-wasm"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/observatory/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: mixed browser/WASM showcase pairing reduced fs-wasm flagship kernels with client-side visualisers, disclosed in its per-module origin table). Not a certified continuum solve or L2/L3 verified workflow."
+    },
+    {
+      "id": "demos.instrument-lab",
+      "title": "Instrument Lab browser demo (apps/instrument-lab)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-modal", "fs-plate"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/instrument-lab/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: compiled WASM drum engine alongside fitted kit presets, an in-app reduced piano model, and scripted MIDI/gain controls explicitly disclosed in its README and UI origin table). Not L2/L3 verified."
+    },
+    {
+      "id": "demos.instrument-explorer",
+      "title": "Instrument Explorer browser demo (apps/instrument-explorer)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-11-24",
+      "crates": ["fs-modal", "fs-render"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/instrument-explorer/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: browser WebAudio and geometry playback of pre-rendered offline music_render instrument outputs, explicitly disclosed in its README and About origin table). Performs no live physics integration in the browser."
     }
   ]
 }

@@ -1,5 +1,7 @@
 # Comprehensive Bridge Plan for FrankenSim
 
+> **Plan status (2026-11-24):** Superseded as the active execution plan by convergence epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`); retained as historical September 2026 bridge evidence.
+
 **Status:** refreshed 2026-09-24 against `6c33d6a18` (delta below); previously refreshed 2026-09-04 against `34f9fc0a8d2dc1e03b5d215db13aae76436d889a`. The current execution delta below supersedes the dated September 1–3 status statements; earlier measurements remain historical evidence.
 **Inputs:** `docs/REALITY_CHECK_2026-09-01.md` (Phase 1: where the code really is), the steering epic `frankensim-rc-root-q61wp` (.1–.43, label `reality-check-2026-09`), the five owner decisions of 2026-09-01, and the landings of 2026-09-01/02: the report stage and `run`; the finned heatsink solving seven stages; the fs-mesh facet-recovery fix; the A8 gap-table truth fix.
 **Purpose:** the Phase 2 document of the reality check — a plan that closes **every** gap between `COMPREHENSIVE_PLAN_FOR_FRANKENSIM.md` (plus its addendum) and the code, granular enough that each item becomes a self-contained bead and no reader needs this document afterwards. The plan is the measuring stick; the code is the ground truth; every item names the code it starts from.

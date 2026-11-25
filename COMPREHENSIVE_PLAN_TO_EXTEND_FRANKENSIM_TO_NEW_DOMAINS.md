@@ -1,5 +1,7 @@
 # COMPREHENSIVE PLAN TO EXTEND FRANKENSIM TO NEW DOMAINS
 
+> **Plan status (2026-11-24):** Superseded as an independent feature-stream plan by convergence epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`, Operating Rule 1: compose, do not enumerate); new coupled physics must land as Components, interface laws, or assembly descriptions rather than bespoke pairings.
+
 > Mechanisms, Contact, Flexible Bodies, Tribology, Electromagnetics, Power
 > Electronics, Control, Thermal/Reactive Flow, Acoustics, Degradation, and
 > Coupled Machines on a Sheaf-Cohomological and Port-Thermodynamic Spine.

@@ -1,5 +1,7 @@
 # Comprehensive Plan for Optimal Music-Oriented Building Blocks
 
+> **Plan status (2026-11-24):** Active musical-acoustics physics reference; convergence onto the shared composition kernel and library engines is governed by epic `frankensim-rc-1109-root-3gc12` (`.6.*`, `.9.*`, `.10.1`, `.12.*`, label `reality-check-2026-11-09`).
+
 > Nameless physics. Emergent sound. **Menus, not winners.**
 > Each filling (woodwind, brass, jet-pipe, string, piano, voice,
 > circuit, shell) carries several *orthogonal images* of the
