@@ -90,6 +90,18 @@ test("HUD renders the period triad and surfaces the rig flags", () => {
     pose: computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
   });
   assert.equal(clean.length, 4, "no flags when clean");
+  const preview = hudLines({
+    airspeedMps: 10.73,
+    elapsedS: 3,
+    engineRpm: 540,
+    camera: "arrival (preview)",
+    pose: computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
+    scriptedPreview: true,
+  });
+  assert.ok(
+    preview.some((l) => /KINEMATIC ILLUSTRATION.*no physics/i.test(l)),
+    "scripted preview must disclose that no physics solve is running",
+  );
 });
 
 test("all camera presets work against scripted state", async () => {

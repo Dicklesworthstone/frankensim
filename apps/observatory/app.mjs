@@ -271,9 +271,26 @@ function help() {
   }
   box.append(table, element('p', 'The viewport shows two uniform-temperature layers, not a continuous spatial solution. Cold and heated audio are separate, short frozen-state recordings. All lighting, the ground grid and the exaggerated transverse scale are visual aids.'));
 }
+function appendOriginTable(box) {
+  box.append(element('h3', 'Where each part comes from'));
+  const t = element('table', null, 'evidence-table');
+  for (const [part, origin] of [
+    ['Temperatures, stress & receiver pressure', 'Core solve — fs-couple heated_section_sound run as a local native process (server.mjs, protocol.mjs)'],
+    ['Imported mesh fields', 'Data from fs-viz VTU writer, displayed verbatim without inventing values (import-vtu.mjs)'],
+    ['Cutaway, traces, spectrum & listening', 'Display and signal analysis only; cutaway transverse scale is exaggerated and each layer is uniform (app.mjs, visuals.mjs)'],
+    ['Test fixtures', 'Test doubles, not physics evidence (tests/)'],
+  ]) {
+    const r = element('tr'); r.append(element('th', part), element('td', origin)); t.append(r);
+  }
+  box.append(t);
+}
 function evidence() {
   const box = modal('Evidence, not decoration'), s = current?.snapshot;
-  if (!s) {box.append(element('p', 'No accepted result is loaded. The model is a geometry preview; the dashboard deliberately leaves numerical readouts empty.')); return;}
+  if (!s) {
+    box.append(element('p', 'No accepted result is loaded. The model is a geometry preview; the dashboard deliberately leaves numerical readouts empty.'));
+    appendOriginTable(box);
+    return;
+  }
   box.append(element('p', `${current.origin}: ${s.source.model}`), element('p', s.source.material));
   if (current.origin !== 'Local engine') box.append(element('p', 'This data was imported or restored. Its stated source is not authenticated, even when it names a native solver.'));
   if (s.inputs) {
@@ -283,6 +300,7 @@ function evidence() {
   box.append(element('h3', 'Model boundaries'));
   s.source.notes.forEach(note => box.append(element('p', note)));
   box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
+  appendOriginTable(box);
 }
 function commands() {
   const box = modal('Jump to an action'), input = element('input'), list = element('div');

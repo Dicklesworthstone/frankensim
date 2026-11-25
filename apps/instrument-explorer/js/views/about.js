@@ -8,7 +8,18 @@ export function title() {
 export async function render(root) {
   root.replaceChildren(h('article.about', null,
     h('h1', null, 'About this explorer'),
-    h('p', null, 'FrankenSim renders musical instruments from first principles: the geometry of the instrument, the measured properties of its materials and of the air, and the physics that couples them. Nothing is sampled, and no parameter is tuned to make a render resemble a recording. This explorer puts those renders next to real recordings of the same notes, with the grading, the qualification work and the history behind them.'),
+    h('p', null, 'FrankenSim renders musical instruments from physical models: geometry, material cards, gas state and coupled dynamics. Nothing is sampled, and each part below states whether it comes from a core physics solve, a continuous lab render, or scripted phrase assembly. This explorer puts those renders next to real recordings of the same notes, with the grading, the qualification work and the history behind them.'),
+    h('h2', null, 'Where the sound comes from'),
+    h('div.tablewrap', null, h('table.claims', null,
+      h('thead', null, h('tr', null, h('th', null, 'Part'), h('th', null, 'Origin'), h('th', null, 'Where'))),
+      h('tbody', null, [
+        ['Each note of a planned phrase', 'Core solve — individual music_render job (fs-couple) on the committed instrument description', 'tools/phrases/phrases.py'],
+        ['Trumpet phrases', 'Core solve — single continuous render where mouth pressure and lip pre-stress evolve inside the simulation', 'tools/phrases/phrasekit.py (native)'],
+        ['Piano and kit phrases', 'Continuous renders from Instrument Lab (see its origin table; live kit defaults to recording-fitted presets unless packs are imported)', 'apps/instrument-lab'],
+        ['Joins between separately rendered notes (detaché, tongued, cut, legato)', 'Scripted — notes placed at written onset times with 30–80 ms fades or crossfades; detaché shortens a string rigidly without a finger', 'tools/phrases/phrasekit.py (HOW)'],
+        ['Phrase playback level', 'Scripted — each phrase is scaled to a −1 dBFS peak', 'tools/phrases/phrasekit.py'],
+        ['Measured pitch, spectrograms, grades & badges', 'Measured on rendered audio and reference recordings', 'tools/phrases/pitchlib.py, tools/build.py'],
+      ].map(([part, origin, where]) => h('tr', null, h('td', null, part), h('td', null, origin), h('td.mono', null, where)))))),
     h('h2', null, 'What the badges mean'),
     h('ul.badgelist', null, Object.keys(BADGES).map(b => h('li', null, badge(b), ' ', {
       close: 'every graded measure of every graded note is inside the spread between real recordings.',

@@ -16,6 +16,8 @@ export interface HudState {
   camera: string;
   /** Pose flags from the rig. */
   pose: FlyerPose;
+  /** True when rendering the idle / `?demo=1` scripted preview (no physics solve). */
+  scriptedPreview?: boolean;
 }
 
 /** Format the period triad + modern slots as display lines (tested pure). */
@@ -27,6 +29,9 @@ export function hudLines(s: HudState): string[] {
     `engine ${Math.round(s.engineRpm)} rpm`,
     `camera ${s.camera}`,
   ];
+  if (s.scriptedPreview) {
+    lines.push("KINEMATIC ILLUSTRATION — scripted preview (no physics solve)");
+  }
   if (s.pose.clamped) {
     lines.push("CONTROL AT STOP");
   }

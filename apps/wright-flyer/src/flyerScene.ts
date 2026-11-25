@@ -713,8 +713,9 @@ export function createFlyerSceneRenderer(
         airspeedMps: 10.73,
         elapsedS,
         engineRpm: Math.min(1025, elapsedS * 180),
-        camera: manual ? `${preset} (manual)` : preset,
+        camera: manual ? `${preset} (manual preview)` : `${preset} (preview)`,
         pose,
+        scriptedPreview: true,
       }).join("\n");
       // Attract-mode dials: scripted demo numbers where they exist,
       // rest position elsewhere (no fabricated altitude/pitch).
@@ -726,7 +727,7 @@ export function createFlyerSceneRenderer(
         dcRad: pose.canardRad,
         warpRad: pose.warpTipRad,
       });
-      phaseEl.set(null, "info");
+      phaseEl.set("KINEMATIC ILLUSTRATION — scripted preview (no physics)", "info");
       // Attract-mode diorama: the machine idles at the rail head, so
       // Orville stands at the wingtip; gulls and the fire still live.
       dressing.animate(elapsedS, {

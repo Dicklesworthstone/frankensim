@@ -155,5 +155,11 @@ test("origin table labels core, scripted, display-only, and unavailable subsyste
   }
   assert.match(NOT_MODELLED_NOTE, /ground effect/i);
   assert.match(NOT_MODELLED_NOTE, /skid contact/i);
+  assert.ok(
+    ORIGIN_ROWS.some(
+      (r) => /attract|demo=1/i.test(r.part) && r.origin === "scripted" && /kinematic illustration/i.test(r.detail),
+    ),
+    "origin table must explicitly disclose the attract / ?demo=1 kinematic illustration",
+  );
   jlog("origin-table", `"rows":${ORIGIN_ROWS.length}`);
 });

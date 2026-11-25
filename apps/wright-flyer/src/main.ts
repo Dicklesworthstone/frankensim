@@ -162,7 +162,7 @@ function buildMenu(container: HTMLElement): void {
   const demo = document.createElement("a");
   demo.id = "wf-demo-link";
   demo.href = "?demo=1";
-  demo.textContent = "just watch the scripted demo";
+  demo.textContent = "just watch the kinematic illustration (scripted preview, no physics)";
   card.appendChild(demo);
   const journeyBtn = document.createElement("button");
   journeyBtn.className = "wf-opt-btn";

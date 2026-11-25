@@ -49,7 +49,20 @@
           <button id="cancel" class="button danger" hidden>Cancel experiment</button>
           <div id="setup" class="setup" hidden><strong>Viewer mode is ready.</strong><p>Import results now, or build the native engine to run this experiment.</p><code>cargo build --release -p fs-couple --example heated_section_sound</code><button id="copy-build" class="text-button">Copy build command ↗</button></div>
           <p class="inspector-note">Material and strain limits are enforced by the solver. Refused runs never replace accepted data.</p>
-          <details class="model-details"><summary>What this model does</summary><p>Two uniform-temperature layers on fixed geometry. Cold and heated sound are separate 50 ms observations of the same pluck. No continuous heated audio, phase change, buckling, or heat/work closure.</p></details>
+          <details class="model-details"><summary>What this model does &amp; origin</summary>
+            <p>Two uniform-temperature layers on fixed geometry. Cold and heated sound are separate 50 ms observations of the same pluck. No continuous heated audio, phase change, buckling, or heat/work closure.</p>
+            <div style="overflow-x:auto">
+              <table class="evidence-table">
+                <thead><tr><th>Part</th><th>Origin</th></tr></thead>
+                <tbody>
+                  <tr><th>Temperatures, stress &amp; pressure</th><td>Core solve (<code>fs-couple</code> <code>heated_section_sound</code>; <code>server.mjs</code>)</td></tr>
+                  <tr><th>Imported mesh fields</th><td>Data from <code>fs-viz</code> VTU writer, verbatim (<code>import-vtu.mjs</code>)</td></tr>
+                  <tr><th>Cutaway, traces &amp; playback</th><td>Display &amp; signal analysis only (<code>app.mjs</code>, <code>visuals.mjs</code>)</td></tr>
+                  <tr><th>Test fixtures</th><td>Test doubles, not physics evidence (<code>tests/</code>)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
         </aside>
         <div class="stage-column">
           <section class="panel scene-panel" aria-labelledby="scene-heading">

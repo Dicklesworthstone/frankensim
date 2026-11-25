@@ -155,6 +155,11 @@ export const ORIGIN_ROWS: readonly {
     detail: "Page illustrations labelled ILLUSTRATION / APPROX; fs-flyer field service not called",
   },
   {
+    part: "Attract / ?demo=1 preview",
+    origin: "scripted",
+    detail: "Kinematic illustration at the rail head; no physics solver runs until Launch",
+  },
+  {
     part: "Flight audio",
     origin: "display only",
     detail: "Two-oscillator engine tone driven by prop RPM and airspeed (not acoustics)",
