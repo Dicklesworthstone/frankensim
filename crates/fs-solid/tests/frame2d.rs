@@ -125,7 +125,7 @@ fn frame_g1_portal_lateral_stiffness_matches_closed_form() {
 fn frame_g2_corotational_pure_bending_rolls_into_a_half_circle() {
     // Tip moment M = πEI/L bends the cantilever into a half circle of
     // radius L/π: tip at (0, 2L/π), tip rotation π.
-    let l = 2.0;
+    let l = 2.0_f64;
     let (mut f, tip) = cantilever(Geometry::Corotational, l, 20);
     let mut load = vec![0.0; f.ndof()];
     load[3 * tip + 2] = std::f64::consts::PI * E * I / l;
@@ -787,4 +787,53 @@ fn frame_g3_added_member_invalidates_the_damping_reference() {
             .unwrap(),
         fresh.newmark(&ground, 0.002, (0.0, 1.0), damping).unwrap(),
     );
+}
+
+#[test]
+fn frame_newmark_matches_fs_time_generalized_alpha_on_linear_sdof() {
+    // 1-DOF linear cantilever (base fixed, tip axial & rotation fixed, tip transverse free)
+    // with stiffness k = 12 EI / L^3 and lumped mass m = 100 kg under constant tip force F.
+    let l = 2.0_f64;
+    let ei = 1.0e5;
+    let m = 100.0;
+    let k = 12.0 * ei / l.powi(3);
+    let a0 = 0.2;
+    let a1 = 0.004;
+    let c = a0 * m + a1 * k;
+    let force_n = 500.0;
+    let dt = 0.002;
+    let steps = 40usize;
+
+    let mut frame = Frame2d::new(Geometry::Linear);
+    let base = frame.add_node(0.0, 0.0);
+    let tip = frame.add_node(l, 0.0);
+    frame.fix(base, [true, true, true]);
+    frame.fix(tip, [true, false, true]);
+    frame
+        .add_element(base, tip, 3, 0.0, &|| SectionModel::Elastic {
+            ea: 1.0e8,
+            ei,
+        })
+        .unwrap();
+    frame.add_mass(tip, m);
+    let mut load = vec![0.0; frame.ndof()];
+    load[3 * tip + 1] = force_n;
+    let ground = vec![0.0; steps + 1];
+    let hist = frame
+        .newmark_with_load(&ground, dt, (0.0, 1.0), Rayleigh { a0, a1 }, &load)
+        .unwrap();
+
+    let ga = fs_time::GeneralizedAlpha::new(&[m], &[c], &[k], 1, dt, 1.0);
+    let mut q = [0.0_f64];
+    let mut v = [0.0_f64];
+    let mut a = [force_n / m];
+    for step in 1..=steps {
+        fs_time::galpha_step(&ga, &mut q, &mut v, &mut a, &[force_n]);
+        let actual_u = hist.u[step][3 * tip + 1];
+        assert!(
+            (actual_u - q[0]).abs() < 1.0e-11,
+            "step {step}: frame u={actual_u} vs fs-time ga={}",
+            q[0]
+        );
+    }
 }

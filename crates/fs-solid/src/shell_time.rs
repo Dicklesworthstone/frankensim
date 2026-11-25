@@ -12,6 +12,7 @@
 
 use fs_blake3::{ContentHash, hash_domain};
 use fs_la::{LuWorkspace, LuWorkspaceError};
+use fs_time::{NEWMARK_AVERAGE_ACCEL_BETA, NEWMARK_AVERAGE_ACCEL_GAMMA, NewmarkParameters};
 use std::fmt;
 
 /// Schema identifier for shell transient time integration receipts.
@@ -110,8 +111,8 @@ impl Default for ShellTimeConfig {
             dt_s: 1.0e-4,
             duration_s: 1.0e-2,
             max_steps: 10_000,
-            beta: 0.25,
-            gamma: 0.50,
+            beta: NEWMARK_AVERAGE_ACCEL_BETA,
+            gamma: NEWMARK_AVERAGE_ACCEL_GAMMA,
         }
     }
 }
@@ -446,8 +447,8 @@ impl<'a> PreparedNewmark<'a> {
         config: &ShellTimeConfig,
     ) -> Result<Self, ShellTimeError> {
         let dt = config.dt_s;
-        let displacement_scale = config.beta * dt * dt;
-        let velocity_scale = config.gamma * dt;
+        let newmark = NewmarkParameters::new(config.gamma, config.beta);
+        let (velocity_scale, displacement_scale) = newmark.effective_mass_weights(dt);
         let mut effective_mass = mass.to_vec();
         for i in 0..mass.len() {
             effective_mass[i] += displacement_scale * stiffness[i];
@@ -606,8 +607,7 @@ impl<'a> PreparedNewmark<'a> {
     ) -> Result<NewmarkStep, ShellTimeError> {
         let n = self.n;
         let dt = self.config.dt_s;
-        let beta = self.config.beta;
-        let gamma = self.config.gamma;
+        let newmark = NewmarkParameters::new(self.config.gamma, self.config.beta);
         // Reconstruct a missing old load in the row passes already needed for
         // predictors, energy and viscous work. This single O(n) workspace avoids
         // separate old-state products/traversals of all three dense operators.
@@ -621,9 +621,13 @@ impl<'a> PreparedNewmark<'a> {
         let mut du_predict = vec![0.0; n];
         let mut v_predict = vec![0.0; n];
         for i in 0..n {
-            du_predict[i] =
-                dt * (current.velocity[i] + dt * (0.5 - beta) * current.acceleration[i]);
-            v_predict[i] = current.velocity[i] + dt * (1.0 - gamma) * current.acceleration[i];
+            du_predict[i] = newmark.displacement_predictor_increment(
+                current.velocity[i],
+                current.acceleration[i],
+                dt,
+            );
+            v_predict[i] =
+                newmark.velocity_predictor(current.velocity[i], current.acceleration[i], dt);
         }
         let mut rhs = f_next.to_vec();
         for i in 0..n {
@@ -658,10 +662,14 @@ impl<'a> PreparedNewmark<'a> {
             // Add each complete increment once. Rounded absolute positions never
             // enter the velocity or acceleration update.
             u_next[i] = current.displacement[i]
-                + dt * (current.velocity[i]
-                    + dt * ((0.5 - beta) * current.acceleration[i] + beta * a_next[i]));
+                + newmark.displacement_increment_factored(
+                    current.velocity[i],
+                    current.acceleration[i],
+                    a_next[i],
+                    dt,
+                );
             v_next[i] = current.velocity[i]
-                + dt * ((1.0 - gamma) * current.acceleration[i] + gamma * a_next[i]);
+                + newmark.velocity_increment(current.acceleration[i], a_next[i], dt);
         }
         for (field, values) in [("displacement", &u_next), ("velocity", &v_next)] {
             if values.iter().any(|v| !v.is_finite()) {

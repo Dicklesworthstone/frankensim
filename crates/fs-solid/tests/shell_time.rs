@@ -792,3 +792,57 @@ fn shell_time_work_retains_small_quadratic_energy_change_on_large_preload() {
     );
     assert!((result.work.applied_work_j - 1.0).abs() < 1.0e-14);
 }
+
+#[test]
+fn shell_time_newmark_matches_fs_time_generalized_alpha_average_accel() {
+    // At rho_inf = 1.0 (alpha_m = alpha_f = 0.5, gamma = 0.5, beta = 0.25),
+    // generalized-alpha and average-acceleration Newmark share the exact same
+    // linear recurrence for constant or zero forcing (both satisfy M a_mid + C v_mid + K u_mid = f
+    // because initial acceleration is equilibrated: M a0 + C v0 + K u0 = f).
+    let (n, mass, damping, stiffness) = sample_system();
+    let config = ShellTimeConfig {
+        dt_s: 2.0e-3,
+        duration_s: 0.2,
+        max_steps: 1_000,
+        ..Default::default()
+    };
+    assert_eq!(config.beta, fs_time::NEWMARK_AVERAGE_ACCEL_BETA);
+    assert_eq!(config.gamma, fs_time::NEWMARK_AVERAGE_ACCEL_GAMMA);
+
+    let f_const = vec![1.5, -0.75];
+    let mut prepared = PreparedNewmark::new(n, &mass, Some(&damping), &stiffness, &config).unwrap();
+    let mut state = prepared
+        .initialize(0.0, &[1.0, 0.5], &[0.5, -0.5], &f_const)
+        .unwrap();
+
+    let ga = fs_time::GeneralizedAlpha::new(&mass, &damping, &stiffness, n, config.dt_s, 1.0);
+    assert_eq!(ga.newmark(), (config.gamma, config.beta));
+    let mut q = state.displacement.clone();
+    let mut v = state.velocity.clone();
+    let mut a = state.acceleration.clone();
+
+    for step in 0..50 {
+        state = prepared.step(&state, &f_const).unwrap();
+        fs_time::galpha_step(&ga, &mut q, &mut v, &mut a, &f_const);
+        for i in 0..n {
+            assert!(
+                (state.displacement[i] - q[i]).abs() < 1.0e-12,
+                "step {step} dof {i} disp: shell={} ga={}",
+                state.displacement[i],
+                q[i]
+            );
+            assert!(
+                (state.velocity[i] - v[i]).abs() < 1.0e-12,
+                "step {step} dof {i} vel: shell={} ga={}",
+                state.velocity[i],
+                v[i]
+            );
+            assert!(
+                (state.acceleration[i] - a[i]).abs() < 1.0e-11,
+                "step {step} dof {i} acc: shell={} ga={}",
+                state.acceleration[i],
+                a[i]
+            );
+        }
+    }
+}
