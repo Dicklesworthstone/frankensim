@@ -1,0 +1,243 @@
+{
+  "schema": "frankensim.instrument-provenance-table.v1",
+  "bead": "frankensim-rc-1109-root-3gc12.12.3",
+  "updated_utc": "2026-11-25",
+  "provenance_classes": [
+    "measured-with-source",
+    "derived-from-physics",
+    "empirical-whole-instrument-law",
+    "borrowed-from-specimen",
+    "hand-set",
+    "fitted-to-recording"
+  ],
+  "specimen_mismatches": [
+    {
+      "family": "piano",
+      "modelled_specimen": "Reconstructed Steinway Model D (Boutillon, Ege & Paulello 2012 Fig. 2 soundboard; Chabassier & Durufle INRIA RT-0425 scale)",
+      "recorded_specimen": "University of Iowa MIS Steinway Model B (Piano.pp/mf/ff.A3, Piano.mf.C6)",
+      "unknowns_path": "data/instruments/descriptions/piano/unknowns.tsv",
+      "tracking_bead": "frankensim-gi0p1"
+    },
+    {
+      "family": "guitar",
+      "modelled_specimen": "Domingo Esteso classical guitar body geometry and bracing",
+      "recorded_specimen": "Raimundo classical guitar reference recordings",
+      "unknowns_path": "data/instruments/descriptions/guitar/unknowns.tsv",
+      "tracking_bead": "frankensim-irp-v5-instrument-realism-pexfp.226"
+    },
+    {
+      "family": "horn",
+      "modelled_specimen": "Composite: Engelbert Schmid reflectometer bore + Eduard Kruspe bell silhouette (Met 503607) + Paxman 3A mouthpiece (MIMEd 16358) + baroque/historic bore components",
+      "recorded_specimen": "Modern orchestral French horn recordings",
+      "unknowns_path": "data/instruments/descriptions/horn/horn-bb-open.head",
+      "tracking_bead": "frankensim-irp-v5-instrument-realism-pexfp.258"
+    },
+    {
+      "family": "drum-kit",
+      "modelled_specimen": "Nominal cylinder shells (14x6, 18x18, 12x7, 14x14), Canopus Vintage 20-strand wires, Stagg SH-HM14R / Paiste 18\" Innovations / Paiste 20\" PST 5 retail weights",
+      "recorded_specimen": "Salamander Drumkit (A. Holm, CC BY-SA 3.0) thick unlathed rope-tuned shells, unnamed wires and heads",
+      "unknowns_path": "data/instruments/descriptions/kit/unknowns.tsv",
+      "tracking_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "family": "timpani",
+      "modelled_specimen": "Fleischer Kolberg Pauke Nr. 2 kettle B with 0.2 mm PET head",
+      "recorded_specimen": "VCSL Timpani 2B recordings (maker, size, head, mallet, and microphone undocumented)",
+      "unknowns_path": "data/instruments/descriptions/timpani/unknowns.tsv",
+      "tracking_bead": "frankensim-irp-v5-instrument-realism-pexfp.376"
+    },
+    {
+      "family": "voice",
+      "modelled_specimen": "Assaneo et al. (2011) Spanish acoustically inverted 10-tube vowels; Ishizaka & Flanagan (1972) two-mass fold; Shadle (1985) 2.54 cm Tygon tube obstacle",
+      "recorded_specimen": "DVTD / Story (2008) human speaker vowels and fricatives",
+      "unknowns_path": "data/instruments/descriptions/voice/status.json",
+      "tracking_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    }
+  ],
+  "entries": [
+    {
+      "instrument": "grand-piano",
+      "parameter": "wrapped_string_scale_midi_24_107",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "empirical-whole-instrument-law",
+      "source": "Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (homogenized 6-string fit)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "grand-piano",
+      "parameter": "wire_young_modulus_pa_and_steel_density",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "measured-with-source",
+      "source": "Chabassier & Durufle (2012) INRIA RT-0425 sec. 3 (E = 2.02e11 Pa, rho = 7850 kg/m^3)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "grand-piano",
+      "parameter": "hammer_mass_stiffness_relaxation_and_string_damping_rt0425",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "empirical-whole-instrument-law",
+      "source": "Chabassier & Durufle (2012) INRIA RT-0425 eqs. (2)-(6)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "grand-piano",
+      "parameter": "end_key_extrapolations_a0_b0_c8",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "hand-set",
+      "source": "Explicit end extensions anchored on Steinway Model D A0 = 2.010 m",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "grand-piano",
+      "parameter": "detune_cents_0.8_duplex_ratio_3.03_felt_patch_and_prony",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "hand-set",
+      "source": "Estimated unison detuning, duplex ratio, felt contact area/thickness, and legacy Prony spectrum (unknowns.tsv u-unison-detune)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "grand-piano",
+      "parameter": "board_modal_damping_ratio_0.015",
+      "card_path": "data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv",
+      "provenance_class": "hand-set",
+      "source": "Authored uniform soundboard modal damping zeta = 0.015 (unknowns.tsv u-board-damping)",
+      "replacement_bead": "frankensim-gi0p1"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "head_film_gauges_mylar_bronze_cusn8_sheets",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "measured-with-source",
+      "source": "Standard mil PET film gauges; handbook PET/B20; Aurubis PNA 283 & Matthey CuSn8 v22E datasheets",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "stick_tip_effective_mass_kg",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "derived-from-physics",
+      "source": "Z5A hickory stick contact-effective mass integration (0.00724314 kg)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "preset_drum_tensions_t60_strike_xy_stick_loss_and_wires",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "fitted-to-recording",
+      "source": "fs-vkplate 96ccf8f1b fitted to Salamander Drumkit overhead recordings (FITTED_DRUM_RECEIPT, FITTED_WIRES_RECEIPT)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "preset_ride_20_thicknesses_t60_and_hihat_rim_waviness_loss",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "fitted-to-recording",
+      "source": "fs-vkplate 96ccf8f1b fitted to Salamander Drumkit overhead recordings (FITTED_CYMBAL_INTERFACE)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "card_drum_pitch_tuned_tensions",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "fitted-to-recording",
+      "source": "Ruling 7486 rule 1 drummer pitch tuning to Salamander late-tail fundamentals (snare 150.4 Hz, kick 40.6 Hz, rack tom 133.95 Hz, floor tom 60.4 Hz)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "card_drum_strike_xy_kick_beater_muffle_and_declared_stick_loss",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "hand-set",
+      "source": "fs-vkplate 88cccbb78 declared estimates (ruling 7486, ruling 8318)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.11.11"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "bronze_rim_friction_0.6",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "borrowed-from-specimen",
+      "source": "Buckley (1972) NASA TN D-6912 fig. 2 Cu-10Sn pin-on-disk average (not lathed B20 hi-hat rim)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.11.11"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "card_crash_card_ride_card_hihat_mass_scaled_thicknesses_and_canopus_strands",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "borrowed-from-specimen",
+      "source": "Retail weight listings for Paiste 18\" Innovations, Paiste 20\" PST 5, Stagg SH-HM14R, Canopus Vintage 20 strands (MB 14574, MB 14839)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "drum-kit",
+      "parameter": "skrodzka_2006_table_1_batter_modal_damping",
+      "card_path": "data/instruments/descriptions/kit/salamander-kit.preset.tsv",
+      "provenance_class": "borrowed-from-specimen",
+      "source": "Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3) Table 1 (36 cm steel snare with Powerstroke 3 heads)",
+      "replacement_bead": "frankensim-rc-1109-root-3gc12.12.7"
+    },
+    {
+      "instrument": "voice",
+      "parameter": "ishizaka_flanagan_1972_nonlinear_fold_constants",
+      "card_path": "data/instruments/descriptions/voice/ishizaka-flanagan-1972.preset.tsv",
+      "provenance_class": "empirical-whole-instrument-law",
+      "source": "Ishizaka & Flanagan (1972) BSTJ 51(6) eqs. (1)-(2), p. 1250 (eta_k, eta_h, h/k = 3)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "voice",
+      "parameter": "shadle_1985_circular_plug_viscous_k3_table",
+      "card_path": "data/instruments/descriptions/voice/ishizaka-flanagan-1972.preset.tsv",
+      "provenance_class": "measured-with-source",
+      "source": "Shadle (1985) MIT RLE TR 506 Table 2.2 p. 38",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "voice",
+      "parameter": "sondhi_schroeter_re_crit_1700",
+      "card_path": "data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv",
+      "provenance_class": "empirical-whole-instrument-law",
+      "source": "Sondhi & Schroeter (1987) IEEE Trans. ASSP 35(7):955-967",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "voice",
+      "parameter": "oldham_ukpoho_trend_and_stevens_shadle_1985_upper_curve",
+      "card_path": "data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv",
+      "provenance_class": "measured-with-source",
+      "source": "Oldham & Ukpoho Fig. 9 (Guedel 2005 Fig. 10); Stevens Acoustic Phonetics Fig. 2.33(a) / Shadle (1985) TR 506",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "voice",
+      "parameter": "assaneo_2011_spanish_10tube_vowels_a_u",
+      "card_path": "data/instruments/descriptions/voice/assaneo-2011-vowels.preset.tsv",
+      "provenance_class": "empirical-whole-instrument-law",
+      "source": "Assaneo et al. (2011) PLOS ONE e28317 Table 2 (CC-BY-4.0, acoustically inverted 10-tube)",
+      "replacement_bead": null
+    },
+    {
+      "instrument": "cello",
+      "parameter": "shell_wood_loss_multiplier_3.25",
+      "card_path": "data/instruments/descriptions/cello/status.json",
+      "provenance_class": "hand-set",
+      "source": "Empirical 3.25x wood loss scale factor standing in for unmodelled joints/varnish/radiation on non-skin renders",
+      "replacement_bead": "frankensim-irp-v5-instrument-realism-pexfp.308"
+    },
+    {
+      "instrument": "viola",
+      "parameter": "string_structural_loss_borrowed_from_cello",
+      "card_path": "data/instruments/descriptions/viola/status.json",
+      "provenance_class": "borrowed-from-specimen",
+      "source": "Viola cards borrow cello string structural loss parameters pending viola-string coupon measurements",
+      "replacement_bead": "frankensim-irp-v5-instrument-realism-pexfp.304"
+    },
+    {
+      "instrument": "timpani",
+      "parameter": "head_internal_loss_zero_and_tension_tuned_to_vcsl_112.1hz",
+      "card_path": "data/instruments/descriptions/timpani/unknowns.tsv",
+      "provenance_class": "fitted-to-recording",
+      "source": "PET head internal loss omitted (zero) and installed tension solved to match VCSL Timpani 2B 112.1 Hz principal",
+      "replacement_bead": "frankensim-irp-v5-instrument-realism-pexfp.376"
+    }
+  ]
+}

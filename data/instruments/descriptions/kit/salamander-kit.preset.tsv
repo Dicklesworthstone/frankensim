@@ -1,0 +1,58 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	drum-kit-salamander	-	fitted-to-recording	Salamander Drumkit (A. Holm, CC BY-SA 3.0); fs-vkplate commits 88cccbb78 and 96ccf8f1b; rulings 7486, 7520, 7865, 8318, 10862, MB 13551, MB 14574, MB 14839	Preset drum-kit dimensions, tensions, T60 decay pairs, striker/rim interfaces, and card-route replacements moved out of crates/fs-vkplate/src/kit.rs with explicit per-row provenance.
+scalar	stick_tip_kg	0.00724314	kg	derived-from-physics	Z5A hickory stick profile integration (crates/fs-couple/examples/percussion)	Effective tip mass of a hickory stick in a short impact.
+scalar	hihat_fitted_stick_tip_radius_m	0.004	m	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)	Fitted hi-hat stick-tip radius; card route uses 0.005 m declared estimate.
+scalar	hihat_declared_stick_tip_radius_m	0.005	m	hand-set	fs-vkplate 88cccbb78 (ruling 7486)	Declared hi-hat stick-tip radius on the card route.
+scalar	hihat_fitted_rim_waviness_m	7.5e-5	m	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)	Two-lobe rim waviness half-amplitude (0.15 mm peak-to-peak).
+scalar	hihat_declared_rim_waviness_m	0.0	m	hand-set	fs-vkplate ruling 7486	Flat rims on the card route (no measured hi-hat rim waviness).
+scalar	mylar_e_pa	4.0e9	Pa	measured-with-source	Handbook PET/Mylar film modulus	Fallback head film Young modulus when no material pack is bound.
+scalar	mylar_nu	0.38	1	measured-with-source	Handbook PET/Mylar Poisson ratio	Fallback head film Poisson ratio.
+scalar	mylar_rho_kg_m3	1390.0	kg/m^3	measured-with-source	Handbook PET/Mylar density	Fallback head film mass density.
+scalar	bronze_e_pa	1.05e11	Pa	measured-with-source	Handbook B20 cymbal bronze modulus	Handbook B20 bronze Young modulus (not a specimen coupon).
+scalar	bronze_nu	0.33	1	measured-with-source	Handbook B20 cymbal bronze Poisson ratio	Handbook B20 bronze Poisson ratio.
+scalar	bronze_rho_kg_m3	8600.0	kg/m^3	measured-with-source	Handbook B20 cymbal bronze density	Handbook B20 bronze density.
+scalar	cusn8_e_pa	1.15e11	Pa	measured-with-source	Aurubis PNA 283 / Matthey CuSn8 v22E datasheets (MB 13551)	CuSn8 (Paiste 2002 bronze) sheet Young modulus.
+scalar	cusn8_nu	0.33	1	borrowed-from-specimen	Borrowed from B20 handbook value (MB 13551)	Not printed on Aurubis or Matthey CuSn8 sheets.
+scalar	cusn8_rho_kg_m3	8800.0	kg/m^3	measured-with-source	Aurubis PNA 283 / Matthey CuSn8 v22E datasheets (MB 13551)	CuSn8 sheet density.
+scalar	preset_hickory_e_pa	12.0e9	Pa	measured-with-source	Handbook hickory elastic modulus	Fallback stick wood modulus when no hickory material card is bound.
+scalar	preset_hickory_nu	0.3	1	hand-set	fs-vkplate preset hickory Poisson ratio	Fallback stick wood Poisson ratio.
+scalar	fitted_stick_loss_s_m	0.05	s/m	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)	Hunt-Crossley stick contact loss adopted by grade.
+scalar	declared_stick_loss_s_m	0.2	s/m	hand-set	fs-vkplate 88cccbb78 (ruling 7486)	Declared card-route stick Hunt-Crossley loss estimate.
+scalar	bronze_rim_friction	0.6	1	borrowed-from-specimen	Buckley (1972) NASA TN D-6912 fig. 2, Cu-10Sn pin-on-disk (rulings 7520, 10862)	Dry kinetic average on polished Cu-10Sn pin at 2.5 N, 0.05 m/s; not a lathed B20 hi-hat rim.
+scalar	hihat_rim_law_k	2.0e9	N/m^1.5	hand-set	fs-vkplate 88cccbb78 reference-cell rim stiffness	Normal contact stiffness per reference cell for hi-hat rims.
+scalar	hihat_rim_law_alpha	1.5	1	derived-from-physics	Hertz normal contact exponent	Hertzian exponent for rim closure.
+scalar	hihat_fitted_rim_mu_s_m	0.08	s/m	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)	Fitted Hunt-Crossley rim closure loss.
+scalar	hihat_declared_rim_mu_s_m	0.0	s/m	derived-from-physics	fs-vkplate ruling 7865	Zero separate rim closure loss on card route so friction does not double-count dissipation.
+scalar	kick_hoop_rise_m	0.02	m	hand-set	fs-vkplate ruling 8318	Declared distance kick hoops stand beyond the shell radius.
+scalar	cymbal_hole_radius_m	0.0065	m	measured-with-source	Standard 13 mm cymbal mounting center hole	Center-hole radius of suspended and hi-hat cymbals.
+scalar	wire_loss_reference_speed_m_s	0.1	m/s	hand-set	MB 14513 ruling 1(b)	Log-center reference impact speed for viscoelastic snare-wire retardation read.
+scalar	ply1_m	2.54e-4	m	measured-with-source	Standard 10 mil single-ply PET drumhead gauge	Single-ply 10 mil drumhead film thickness.
+scalar	ply2_m	3.56e-4	m	measured-with-source	Standard two-ply 7 mil PET drumhead gauge	Two-ply 14 mil (2 x 7 mil) drumhead film thickness.
+scalar	snare_side_m	7.62e-5	m	measured-with-source	Standard 3 mil snare-side resonant film gauge	Snare-side 3 mil film thickness.
+scalar	reso_m	1.9e-4	m	measured-with-source	Standard 7.5 mil clear resonant drumhead gauge	Tom resonant 7.5 mil film thickness.
+wires	estimated	18,0.004,0.36,0.004,0.8,0.22,0.35,3.0e7,1.5,0.35	1,m,m,kg/m,N,N/m,s,N/m^1.5,1,s/m	fitted-to-recording	fs-vkplate 96ccf8f1b (FITTED_WIRES_RECEIPT)	strands,spacing,length,mass_per_m,tension,preload_per_m,t60,contact_k,contact_alpha,contact_mu.
+wires	card	20,0.004,0.36,0.004,2.0,0.25,0.35,2.0e7,1.5,2.0	1,m,m,kg/m,N,N/m,s,N/m^1.5,1,s/m	borrowed-from-specimen	Canopus Vintage 20 strands (MB 14839) + 88cccbb78 declared estimates (ruling 7486)	Strand count from Canopus Vintage coil; length, spacing, tension, preload, loss are declared estimates.
+drum	snare 14x6	0.1703,0.1524,2.54e-4,1450.0,150.0,0.50,3000.0,0.45,7.62e-5,2250.0,150.0,0.50,3000.0,0.45,3.5e-3,2,0.072,0.025,0.0060,0.005,0.0,0.35,0.25,0.9,-0.65	m,m,m,N/m,Hz,s,Hz,s,m,N/m,Hz,s,Hz,s,m,1,m,m,kg,m,m,m,m,m,m	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b	radius,depth,b_t,b_T,b_f0,b_t0,b_f1,b_t1,r_t,r_T,r_f0,r_t0,r_f1,r_t1,grid,oversample,sx,sy,stick_m,stick_tip_r,foot,mic_x,mic_y,mic_z,floor_z.
+drum	kick 18x18	0.221,0.4572,3.56e-4,358.0,45.0,0.48,4000.0,0.18,2.54e-4,253.0,45.0,0.48,4000.0,0.18,4.5e-3,1,0.055,0.015,0.032,5.5e9,2.25,0.04,0.0,0.0,-0.16,0.07,22.0,0.0,1.221,0.1,-0.241	m,m,m,N/m,Hz,s,Hz,s,m,N/m,Hz,s,Hz,s,m,1,m,m,kg,N/m^a,1,s/m,m,m,m,m,Ns/m^3,m,m,m,m	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b & ruling 8318	radius,depth,batter(6),reso(6),grid,oversample,sx,sy,beater_m,k,alpha,mu,foot,muf_x,muf_y,muf_r,muf_c,mic_x,mic_y,mic_z,floor_y.
+drum	rack tom 12x7	0.146,0.1778,2.54e-4,1300.0,139.0,1.55,2500.0,0.25,1.9e-4,975.0,139.0,1.55,2500.0,0.25,4.0e-3,1,0.04015,0.0,0.00724314,0.005,0.0,0.35,0.25,0.9,-0.75	m,m,m,N/m,Hz,s,Hz,s,m,N/m,Hz,s,Hz,s,m,1,m,m,kg,m,m,m,m,m,m	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b	strike_x = 0.275 * 0.146 = 0.04015 m.
+drum	floor tom 14x14	0.1703,0.3556,3.56e-4,410.0,69.0,1.5,3500.0,0.28,1.9e-4,215.0,69.0,1.5,3500.0,0.28,4.2e-3,1,0.073229,0.0,0.00724314,0.005,0.0,0.35,0.25,0.9,-0.55	m,m,m,N/m,Hz,s,Hz,s,m,N/m,Hz,s,Hz,s,m,1,m,m,kg,m,m,m,m,m,m	fitted-to-recording	Salamander Drumkit / fs-vkplate 96ccf8f1b	strike_x = 0.43 * 0.1703 = 0.073229 m.
+card_drum	snare 14x6	1646.0,2080.0,1330.0,0.06,0.02	N/m,N/m,N/m,m,m	fitted-to-recording	Ruling 7486 rule 1 pitch tuning to Salamander 150.4 Hz + 88cccbb78 strike estimate	batter_T,ratio_num,ratio_den,strike_x,strike_y (reso_T = batter_T * ratio_num / ratio_den).
+card_drum	kick 18x18	375.5,253.0,358.0,0.0,0.02,0.12,1.0e8,2.5,0.3,0.03,25.0	N/m,N/m,N/m,m,m,kg,N/m^2.5,1,s/m,m,Ns/m^3	fitted-to-recording	Ruling 7486 rule 1 pitch tuning to Salamander 40.6 Hz + 88cccbb78 beater/muffle estimates	batter_T,ratio_num,ratio_den,strike_x,strike_y,beater_m,beater_k,beater_alpha,beater_mu,beater_foot,muffle_c.
+card_drum	rack tom 12x7	1530.0,950.0,1270.0,0.35,0.146,0.0	N/m,N/m,N/m,1,m,m	fitted-to-recording	Ruling 7486 rule 1 pitch tuning to Salamander 133.95 Hz + 88cccbb78 strike estimate	batter_T,ratio_num,ratio_den,strike_frac,radius,strike_y.
+card_drum	floor tom 14x14	478.0,175.0,330.0,0.35,0.1703,0.0	N/m,N/m,N/m,1,m,m	fitted-to-recording	Ruling 7486 rule 1 pitch tuning to Salamander 60.4 Hz + 88cccbb78 strike estimate	batter_T,ratio_num,ratio_den,strike_frac,radius,strike_y.
+cymbal	splash 8	0.1016,0.68e-3,1.5e-3,0.039,0.008,0.014,4.5e-3,500.0,6.8,10000.0,3.1,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	hand-set	fs-vkplate declared estimate	radius,bow_t,bell_t,bell_r,bow_rise,bell_rise,grid,f0,t0,f1,t1,alloy.
+cymbal	crash 18	0.2286,0.95e-3,1.6e-3,0.075,0.025,0.015,6.0e-3,500.0,10.0,10000.0,2.0,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	hand-set	fs-vkplate declared estimate	Nominal 18-inch crash shell in B20 bronze.
+cymbal	card_crash	0.2286,0.892e-3,1.502e-3,0.075,0.025,0.015,6.0e-3,500.0,10.0,10000.0,2.0,cusn8	m,m,m,m,m,m,m,Hz,s,Hz,s,-	borrowed-from-specimen	Paiste 18" Innovations Medium Crash 1472 g listing (MB 14574) + CuSn8 sheet (MB 13551)	Thicknesses scaled to match 1472 g weight in CuSn8; profile and T60 remain declared estimates.
+cymbal	ride 20	0.254,1.65e-3,2.25e-3,0.085,0.022,0.020,6.2e-3,500.0,14.0,10000.0,3.2,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	fitted-to-recording	fs-vkplate 96ccf8f1b (graded against Salamander overheads)	Fitted bow 1.65 mm, bell 2.25 mm, 10 kHz T60 3.2 s.
+cymbal	card_ride	0.254,1.213e-3,1.668e-3,0.085,0.022,0.020,6.2e-3,500.0,14.0,10000.0,3.0,cusn8	m,m,m,m,m,m,m,Hz,s,Hz,s,-	borrowed-from-specimen	Paiste 20" PST 5 Medium Ride ~2375 g review (MB 14574) + CuSn8 sheet (MB 13551)	Thicknesses scaled to match 2375 g in CuSn8; 10 kHz T60 restored to 88cccbb78 declared 3.0 s.
+cymbal	hi-hat top 14	0.1778,0.85e-3,1.4e-3,0.055,0.015,0.01,5.5e-3,500.0,8.0,10000.0,1.5,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	hand-set	fs-vkplate declared estimate	Preset hi-hat top shell.
+cymbal	hi-hat bottom 14	0.1778,1.1e-3,1.4e-3,0.055,0.015,0.01,5.5e-3,500.0,8.0,10000.0,1.5,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	hand-set	fs-vkplate declared estimate	Preset hi-hat bottom shell.
+cymbal	card_hihat_top	0.1778,1.141e-3,1.879e-3,0.055,0.015,0.01,5.5e-3,500.0,8.0,10000.0,1.5,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	borrowed-from-specimen	Stagg SH-HM14R 1100 g retail listing (MB 14574, 14839)	Scaled to 1100 g in B20; Stagg SH-HM14R assumed for 'Stagg 14-inch SH hihat'.
+cymbal	card_hihat_bottom	0.1778,1.413e-3,1.798e-3,0.055,0.015,0.01,5.5e-3,500.0,8.0,10000.0,1.5,bronze	m,m,m,m,m,m,m,Hz,s,Hz,s,-	borrowed-from-specimen	Stagg SH-HM14R 1300 g retail listing (MB 14574, 14839)	Scaled to 1300 g in B20; Stagg SH-HM14R assumed for 'Stagg 14-inch SH hihat'.
+skrodzka_mode	0,1	0.0507	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Measured batter-head modal damping ratio zeta on a 36 cm steel snare with Powerstroke 3 heads; upper bound when applied to another drum.
+skrodzka_mode	1,1	0.0110	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Mode (1,1) modal damping ratio zeta.
+skrodzka_mode	2,1	0.0107	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Mode (2,1) modal damping ratio zeta.
+skrodzka_mode	0,2	0.0116	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Mode (0,2) modal damping ratio zeta.
+skrodzka_mode	3,2	0.0124	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Mode (3,2) modal damping ratio zeta (printed below (3,1) at 616 Hz).
+skrodzka_mode	3,1	0.0077	1	borrowed-from-specimen	Skrodzka, Hojan & Proksza (2006) Archives of Acoustics 31(3):289-297 Table 1	Mode (3,1) modal damping ratio zeta (734 Hz).

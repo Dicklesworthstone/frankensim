@@ -48,6 +48,9 @@ pub use fs_material::plane_stress_viscosity::PlaneStressViscosity;
 /// Immutable source-bound elastic data and physical striker geometry for kit builders.
 pub mod materials;
 
+/// Provenance-classified Salamander drum-kit preset card loader (`salamander-kit.preset.tsv`).
+pub mod kit_card;
+
 /// Spatial original density for the same plate inertia, dynamics and couplings.
 pub mod reference_inertia;
 pub use reference_inertia::PlateReferenceDensity;

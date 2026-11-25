@@ -59,7 +59,6 @@ const Z5A_DENSITY_ESTIMATE_KG_M3: f64 = 800.0;
 /// Hunt-Crossley loss, 88cccbb78's declared estimate (ruling 7486). Neither is
 /// a card property.
 const TIP_RADIUS_M: f64 = 0.005;
-const TIP_LOSS_S_M: f64 = kit::DECLARED_STICK_LOSS_S_M;
 
 pub const PRESET_HEADS_FLAG: &str = "--preset-heads";
 pub const PRESET_HEADS_RECEIPT: &str =
@@ -98,9 +97,9 @@ pub fn drum(
         &[],
         HICKORY,
         &point,
-        kit::STICK_TIP_KG / Z5A_DENSITY_ESTIMATE_KG_M3,
+        *kit::STICK_TIP_KG / Z5A_DENSITY_ESTIMATE_KG_M3,
         TIP_RADIUS_M,
-        TIP_LOSS_S_M,
+        *kit::DECLARED_STICK_LOSS_S_M,
     )
     .and_then(|m| m.with_film_loss_curve("T", FILM_FREQUENCY_AXIS, gas.temperature))?;
     let cards = if spec.wires.is_some() {
@@ -179,7 +178,7 @@ pub fn hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], preset: bool) -> Resul
             gap,
             pedal_n,
             hits,
-            kit::DECLARED_HIHAT_RIM_LAW,
+            *kit::DECLARED_HIHAT_RIM_LAW,
             &kit::DECLARED_CYMBAL_INTERFACE,
             kit::card_hihat_spec(),
         )
@@ -241,7 +240,7 @@ pub fn hihat_with_shells(gap: f64, pedal_n: f64, hits: &[(f64, f64)], shells: (C
         gap,
         pedal_n,
         hits,
-        kit::DECLARED_HIHAT_RIM_LAW,
+        *kit::DECLARED_HIHAT_RIM_LAW,
         &kit::DECLARED_CYMBAL_INTERFACE,
         shells,
     )

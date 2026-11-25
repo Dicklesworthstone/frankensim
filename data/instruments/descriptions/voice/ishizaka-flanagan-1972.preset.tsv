@@ -1,0 +1,9 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	voice-glottis-ishizaka-flanagan-1972	-	empirical-whole-instrument-law	Ishizaka & Flanagan (1972) BSTJ 51(6):1233-1268; Shadle (1985) MIT RLE TR 506 Table 2.2	Two-mass vocal-fold nonlinear spring constants and Shadle circular-plug constriction viscous table moved out of crates/fs-couple/src/glottis.rs.
+scalar	eta_k_per_m2	100.0e4	1/m^2	empirical-whole-instrument-law	Ishizaka & Flanagan (1972) BSTJ eq. (1), p. 1250	Nonlinear tissue spring coefficient printed as 100 cm^-2 for both masses.
+scalar	eta_h_per_m2	500.0e4	1/m^2	empirical-whole-instrument-law	Ishizaka & Flanagan (1972) BSTJ eq. (2), p. 1250	Nonlinear vocal-fold collision coefficient printed as 500 cm^-2 for both masses.
+scalar	contact_stiffness_ratio	3.0	1	empirical-whole-instrument-law	Ishizaka & Flanagan (1972) BSTJ p. 1250	Collision-to-linear stiffness ratio h_i / k_i.
+shadle_k3	0	0.020e-4,175.7e5	m^2,Pa*s/m^3	measured-with-source	Shadle (1985) MIT RLE TR 506 Table 2.2 p. 38	1.0 cm circular plug, 0.020 cm^2, 175.7 g/(s*cm^4) converted to SI.
+shadle_k3	1	0.079e-4,8.7e5	m^2,Pa*s/m^3	measured-with-source	Shadle (1985) MIT RLE TR 506 Table 2.2 p. 38	1.0 cm circular plug, 0.079 cm^2, 8.7 g/(s*cm^4) converted to SI.
+shadle_k3	2	0.318e-4,0.88e5	m^2,Pa*s/m^3	measured-with-source	Shadle (1985) MIT RLE TR 506 Table 2.2 p. 38	1.0 cm circular plug, 0.318 cm^2, 0.88 g/(s*cm^4) converted to SI.

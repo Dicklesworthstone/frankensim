@@ -173,7 +173,7 @@ pub fn b20(label: &str) -> Option<PrintedShellLoss> {
     let (lo, hi) = VAN_HOUTEN_1997_BELLS.iter().fold((f64::INFINITY, 0.0f64), |(l, h), &x| (l.min(x), h.max(x)));
     let row = |label, conduction, expansion_per_k, anelastic_loss_factor, receipt| PrintedShellLoss {
         label,
-        alloy: ("B20", BRONZE),
+        alloy: ("B20", *BRONZE),
         conduction,
         expansion_per_k,
         specific_heat_j_kg_k: BELL_BRONZE_SPECIFIC_HEAT,
@@ -218,7 +218,7 @@ longer decay. Radiation loss missing";
 pub fn cusn8(label: &str) -> Option<PrintedShellLoss> {
     let row = |label, conductivity, anelastic_loss_factor, receipt| PrintedShellLoss {
         label,
-        alloy: ("CuSn8", CUSN8),
+        alloy: ("CuSn8", *CUSN8),
         conduction: Conduction::Conductivity(conductivity),
         expansion_per_k: CUSN8_EXPANSION,
         specific_heat_j_kg_k: CUSN8_SPECIFIC_HEAT,
@@ -372,16 +372,16 @@ mod tests {
     fn weak_coupling_is_the_closed_form_plate_strength_times_the_slab_shape() {
         // Delta_p = E alpha^2 T (1 + nu)/(rho c_p (1 - nu)) for cylindrical bending, tau_0 = h^2 rho c_p/(pi^2 k)
         let loss = row("b20");
-        let (e, nu, rho) = BRONZE;
+        let (e, nu, rho) = *BRONZE;
         let Conduction::Conductivity(k) = loss.conduction else { panic!("b20 states a conductivity") };
         let capacity = rho * loss.specific_heat_j_kg_k;
         let strength = e * loss.expansion_per_k.powi(2) * loss.temperature_k * (1.0 + nu) / (capacity * (1.0 - nu));
         for (h, f) in [(0.95e-3, 500.0), (0.95e-3, 10_000.0), (1.6e-3, 500.0), (1.6e-3, 10_000.0), (0.95e-3, 20.0)] {
             let tau = h * h * capacity / (PI * PI * k);
             let closed = strength * slab_relaxation_shape(2.0 * PI * f, tau);
-            let weak = slab_loss_factor(&loss, BRONZE, h, f, false).unwrap();
+            let weak = slab_loss_factor(&loss, *BRONZE, h, f, false).unwrap();
             assert!((weak / closed - 1.0).abs() < 1e-12, "h {h} f {f}: {weak} vs {closed}");
-            let coupled = thermoelastic_loss_factor(&loss, BRONZE, h, f).unwrap();
+            let coupled = thermoelastic_loss_factor(&loss, *BRONZE, h, f).unwrap();
             assert!((coupled / weak - 1.0).abs() < 0.03, "h {h} f {f}: coupled {coupled} vs weak {weak}");
         }
     }
@@ -389,8 +389,8 @@ mod tests {
     #[test]
     fn above_the_peak_the_loss_falls_as_thickness_squared() {
         let loss = row("b20");
-        let thin = thermoelastic_loss_factor(&loss, BRONZE, 0.8e-3, 10_000.0).unwrap();
-        let thick = thermoelastic_loss_factor(&loss, BRONZE, 1.6e-3, 10_000.0).unwrap();
+        let thin = thermoelastic_loss_factor(&loss, *BRONZE, 0.8e-3, 10_000.0).unwrap();
+        let thick = thermoelastic_loss_factor(&loss, *BRONZE, 1.6e-3, 10_000.0).unwrap();
         assert!((thin / thick / 4.0 - 1.0).abs() < 0.05, "ratio {}", thin / thick);
     }
 
@@ -404,9 +404,9 @@ mod tests {
         let (hat_top, hat_bottom) = card_hihat_spec();
         let shells = [(crash(), [10.68, 1.19]), (card_ride(), [13.65, 1.22]), (hat_top, [12.90, 1.21]), (hat_bottom, [15.50, 1.23])];
         for (spec, plan) in shells {
-            let pair = printed_shell_t60(&spec, BRONZE, &row("b20")).unwrap();
-            let low = printed_shell_t60(&spec, BRONZE, &row("b20-low")).unwrap();
-            let high = printed_shell_t60(&spec, BRONZE, &row("b20-high")).unwrap();
+            let pair = printed_shell_t60(&spec, *BRONZE, &row("b20")).unwrap();
+            let low = printed_shell_t60(&spec, *BRONZE, &row("b20-low")).unwrap();
+            let high = printed_shell_t60(&spec, *BRONZE, &row("b20-high")).unwrap();
             for i in 0..2 {
                 assert_eq!(pair[i].0, spec.t60[i].0);
                 assert!((pair[i].1 / plan[i] - 1.0).abs() < 0.03, "{}: {:?} vs plan {plan:?}", spec.name, pair);
@@ -433,7 +433,7 @@ mod tests {
         // weak coupling, computed before the build (MB 13551; edges moved by MB 14574's printed weights): crash
         // 0.892 mm and card ride 1.213 mm at their free edges, E 115 GPa, rho 8800, c_p 377, alpha 18.5e-6, 20 C (the
         // same formulas give origin's pins at 0.95 mm and 1.60 mm digit for digit); the coupled law moves them a little
-        assert_eq!((card_crash().elastic, card_ride().elastic), (CUSN8, CUSN8));
+        assert_eq!((card_crash().elastic, card_ride().elastic), (*CUSN8, *CUSN8));
         let plan = [
             (card_crash(), "cusn8", [7.528, 6.762]),
             (card_crash(), "cusn8-eta", [5.812, 1.073]),
@@ -450,11 +450,11 @@ mod tests {
                 assert_eq!(printed.t60[i].0, spec.t60[i].0);
                 assert!((printed.t60[i].1 / want[i] - 1.0).abs() < 0.03, "{} {label}: {:?} vs plan {want:?}", spec.name, printed.t60);
             }
-            assert_eq!(printed.elastic, CUSN8);
+            assert_eq!(printed.elastic, *CUSN8);
             assert!(line.contains(&format!("shell loss {label} ")), "{line}");
         }
         // the TED-only row carries no anelastic loss; the band end conducts less, so it decays slower; the bell loss shortens
-        let t = |label: &str| printed_shell_t60(&card_crash(), CUSN8, &cusn8(label).unwrap()).unwrap();
+        let t = |label: &str| printed_shell_t60(&card_crash(), *CUSN8, &cusn8(label).unwrap()).unwrap();
         assert_eq!(cusn8("cusn8").unwrap().anelastic_loss_factor, 0.0);
         for i in 0..2 {
             assert!(t("cusn8-eta")[i].1 < t("cusn8")[i].1 && t("cusn8")[i].1 < t("cusn8-low")[i].1);
@@ -509,13 +509,13 @@ mod tests {
     fn invalid_data_refuse() {
         let mut loss = row("b20");
         loss.anelastic_loss_factor = -1e-4;
-        assert!(printed_shell_t60(&crash(), BRONZE, &loss).is_err());
+        assert!(printed_shell_t60(&crash(), *BRONZE, &loss).is_err());
         let loss = row("b20");
-        assert!(thermoelastic_loss_factor(&loss, BRONZE, 0.0, 500.0).is_err());
-        assert!(thermoelastic_loss_factor(&loss, BRONZE, 1e-3, f64::NAN).is_err());
+        assert!(thermoelastic_loss_factor(&loss, *BRONZE, 0.0, 500.0).is_err());
+        assert!(thermoelastic_loss_factor(&loss, *BRONZE, 1e-3, f64::NAN).is_err());
         assert!(thermoelastic_loss_factor(&loss, (1.05e11, 0.6, 8600.0), 1e-3, 500.0).is_err());
         let mut loss = row("b20");
         loss.conduction = Conduction::Diffusivity(0.0);
-        assert!(printed_shell_t60(&crash(), BRONZE, &loss).is_err());
+        assert!(printed_shell_t60(&crash(), *BRONZE, &loss).is_err());
     }
 }

@@ -1,0 +1,5 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	voice-tract-assaneo-2011	-	empirical-whole-instrument-law	Assaneo et al. (2011) PLOS ONE 6(12):e28317 Table 2 (CC-BY-4.0)	Spanish acoustically-inverted 10-tube vowel charts moved out of crates/fs-couple/src/tract.rs (formant-valid acoustic inversion, not direct MRI anatomy).
+vowel	a	16.4,1.00,0.72,0.62,1.58,2.03,2.48,2.46,2.49,2.84,2.89	cm	empirical-whole-instrument-law	Assaneo et al. (2011) PLOS ONE e28317 Table 2 /a/	total_length_cm followed by 10 section diameters [cm] from glottis to lips.
+vowel	u	17.4,1.23,2.74,0.40,1.64,1.70,2.09,1.79,1.70,1.85,2.04	cm	empirical-whole-instrument-law	Assaneo et al. (2011) PLOS ONE e28317 Table 2 /u/	total_length_cm followed by 10 section diameters [cm] from glottis to lips.
