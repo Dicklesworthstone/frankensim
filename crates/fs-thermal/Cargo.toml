@@ -18,5 +18,8 @@ fs-ports = { path = "../fs-ports" }
 fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
 
+[dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
+
 [lints]
 workspace = true

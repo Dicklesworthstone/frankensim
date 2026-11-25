@@ -1,5 +1,23 @@
 # CONTRACT: fs-conduction
 
+## Canonical scalar diffusion operator on P1 tetrahedral FEM (`diffusion`)
+
+`fs_conduction::diffusion` implements the P1 tetrahedral finite-element
+discretisation of `fs_thermal::diffusion::ScalarDiffusionOperator` across
+heat, moisture, species and charge (bead `frankensim-rc-1109-root-3gc12.7.3`).
+Boundary, source and unit semantics are defined once in
+`crates/fs-thermal/CONTRACT.md` ("Canonical scalar diffusion operator and
+finite-cell discretisation") and applied verbatim here: outward normal flux
+`(-K grad u) . n = q_n` maps directly to `ThermalBc::Neumann`, `Robin` and
+exterior `Contact` map to `ThermalBc::Robin` (or `adiabatic` at zero
+coefficient), `IsotropicConstant`/`TensorConstant`/`IsotropicTabulated` lower
+to `ConductivityModel`, and solves delegate to `fs_conduction::solve` (steady)
+and `fs_conduction::transient::march` (linear theta transient) on the Kuhn
+tetrahedral box mesh of `CartesianGrid`. Nonlinear surface radiation, linear
+volumetric feedback, scaled anisotropic tensors, tabulated storage, and
+cell-pair interior contacts are explicitly refused by this box adapter in favor
+of their dedicated owners.
+
 ## Centered physical heat in spatial enthalpy transport
 
 Every original assembled system retains a temperature reference and the source,

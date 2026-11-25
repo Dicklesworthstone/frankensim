@@ -71,3 +71,7 @@ required-features = ["enthalpy-coupling"]
 [[test]]
 name = "hood_capture_3d"
 required-features = ["hood-lbm"]
+
+[[test]]
+name = "cross_discretisation_diffusion"
+required-features = ["enthalpy-coupling"]

@@ -345,6 +345,9 @@ impl ConvexSupportMap for ConvexOrientedBox {
             }
             let proj = d.dot(dual).abs().next_up();
             let face_dist = ((extent - proj) / n_norm_hi - guard).next_down();
+            if !face_dist.is_finite() {
+                return None;
+            }
             radius = radius.min(face_dist);
         }
         (radius > 0.0 && radius.is_finite()).then_some(radius)
@@ -677,9 +680,10 @@ mod tests {
             .contained_ball_radius(Point3::new(0.0, 0.0, 0.0))
             .expect("center is strictly inside rotated box");
         assert!((r_center - 0.2).abs() < 1.0e-9, "got {r_center}");
-        // Boundary and exterior points must return None
+        // Boundary, exterior, and extreme-overflow points must return None
         assert!(a.contained_ball_radius(Point3::new(0.0, 0.0, 0.2)).is_none());
         assert!(a.contained_ball_radius(Point3::new(1.0, 0.0, 0.0)).is_none());
+        assert!(a.contained_ball_radius(Point3::new(1.0e308, 0.0, 0.0)).is_none());
 
         // Overlap A with an axis-aligned box B shifted along +X so penetration is known
         let b = ConvexOrientedBox::new(

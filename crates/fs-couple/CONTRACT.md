@@ -17,6 +17,23 @@
 
 ## New sections (newest first)
 
+### Moisture slab as a shared scalar-diffusion instance (`moisture::shared_diffusion`)
+
+`MoistureSlab::to_diffusion_operator`, `MoistureSlab::advance_shared_diffusion`,
+and `MoistureSlab::advance_shared_sdirk2` lower the dry-basis moisture slab
+(`StorageLaw::Linear` with `capacity_per_m3 = rho_dry`, `FluxLaw` with
+`K(M) = rho_dry * D(M)` under harmonic or Kirchhoff averaging, and
+Dirichlet/Robin/sealed boundary conditions) onto the canonical
+`fs_thermal::diffusion::ScalarDiffusionOperator` (`DiffusionCarrier::Moisture`)
+and execute on `fs_thermal::diffusion::finite_cell`. Boundary, source and unit
+semantics are owned by `crates/fs-thermal/CONTRACT.md` ("Canonical scalar
+diffusion operator and finite-cell discretisation"): canonical face fluxes are
+outward (`kg/s`), opposite in sign to legacy `MoistureStepReport::boundary_water_kg`
+(inward `kg`). Regression coverage in
+`crates/fs-couple/tests/legacy/moisture/shared_diffusion.rs` checks agreement
+with the legacy slab across Dirichlet, sealed, finite surface-exchange Robin,
+implicit nonlinear harmonic `D(M)`, and degenerate Kirchhoff `D(0) = 0` wetting.
+
 ### The air's port sums continue the sums the product keeps for its state (`upper_rows::state_sums`, `upper_rows::row_from`)
 
 With two-way air (`air::PreparedAir`) a step summed each source mode's transition row `2 mode` over the whole `z`, `3 n + arms` terms a port, on the calling thread:

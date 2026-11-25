@@ -58,6 +58,8 @@ pub mod bc;
 /// The transient finite-element body as a heat-port Component.
 #[cfg(feature = "component")]
 pub mod component;
+/// P1 tetrahedral FEM discretisation of `fs-thermal::diffusion::ScalarDiffusionOperator`.
+pub mod diffusion;
 /// Duty cycles: a declared power-versus-time schedule driving the transient
 /// march, with a windowed energy audit.
 pub mod duty;

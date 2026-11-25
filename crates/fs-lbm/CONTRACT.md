@@ -15,6 +15,30 @@
 >   check that `git diff --stat` shows no large deletion here before you commit.
 > - The ten required sections are in the parts named under their headings at the end of this file.
 
+## Canonical scalar diffusion operator on voxel hybrid finite volumes (`conjugate::diffusion`)
+
+Under feature `enthalpy-coupling`, `fs_lbm::conjugate::diffusion` implements
+the rectilinear lattice/voxel hybrid finite-volume discretisation of
+`fs_thermal::diffusion::ScalarDiffusionOperator` across heat, moisture, species
+and charge (bead `frankensim-rc-1109-root-3gc12.7.3`). Boundary, source and
+unit semantics are defined once in `crates/fs-thermal/CONTRACT.md` ("Canonical
+scalar diffusion operator and finite-cell discretisation"):
+
+- Canonical **outward** flux `BoundaryTerm::Flux { outward_flux }` is explicitly
+  negated to `fs-lbm`'s native inward `ThermalFace::HeatFlux(-outward_flux)`.
+- `BoundaryTerm::Robin` and `BoundaryTerm::Contact` lower to
+  `ThermalFace::Convective`, `FaceContact` lowers to `FaceContactResistance`,
+  and passive `VolumetricSource::LinearFeedback` lowers to `CellSink`.
+- Because `solve_tensor_conduction` / `advance_tensor_conduction` /
+  `advance_tensor_conduction_sdirk2` require strictly positive Kelvin fields,
+  linear operators with potentials near or below zero (e.g. `Moisture`,
+  `Species`, `Charge`) are solved under an exact uniform affine potential shift
+  that preserves gradients, differences, fluxes and conservation ledgers, then
+  shifted back before publication.
+- Cross-discretisation agreement across finite-cell (`fs-thermal`), P1 FEM
+  (`fs-conduction`) and voxel hybrid-FV (`fs-lbm`) is verified in
+  `crates/fs-lbm/tests/cross_discretisation_diffusion.rs`.
+
 ## Native full rigid-frame evolution
 
 `ForcedGrid3::try_new_with_rigid_frame_preserving_velocity` attaches the full

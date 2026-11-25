@@ -48,6 +48,8 @@ pub mod layered;
 pub mod radial;
 mod reservoir;
 pub mod plate;
+/// Shared `fs-thermal::diffusion` finite-cell instance for [`MoistureSlab`].
+mod shared_diffusion;
 /// Directional swelling, compatible shape, stress and native vibration tangent.
 pub mod solid;
 /// Finite aqueous solvent inventory and activity-controlled bound-water exchange.
