@@ -1858,6 +1858,12 @@ fn consider_collision_pair(
         // Every candidate is strictly certified by `convex_overlap_witness`.
         let candidates = [
             midpoint,
+            midpoint + (first_center - midpoint).scale(1.0e-4),
+            midpoint + (second_center - midpoint).scale(1.0e-4),
+            midpoint + (first_center - midpoint).scale(1.0e-3),
+            midpoint + (second_center - midpoint).scale(1.0e-3),
+            midpoint + (first_center - midpoint).scale(1.0e-2),
+            midpoint + (second_center - midpoint).scale(1.0e-2),
             midpoint + (first_center - midpoint).scale(0.05),
             midpoint + (second_center - midpoint).scale(0.05),
             (first_center + second_center).scale(0.5),
