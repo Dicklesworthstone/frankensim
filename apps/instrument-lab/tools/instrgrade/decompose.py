@@ -1780,6 +1780,34 @@ def cmd_pair(a):
         top = max((r["value"] for r in m["ruler"]), default=None)
         verdict = f'not applicable: {m["not_applicable"]}' if m.get("not_applicable") else "no ruler" if top is None else ("inside" if m["gap"] is not None and m["gap"] <= top else "outside")
         print(f'{m["id"]:20s} gap {m["gap"] if m["gap"] is None else round(m["gap"], 3)!s:>9} {m["gap_unit"]:16s} real-vs-real max {top if top is None else round(top, 3)!s:>9}  {verdict}')
+    if getattr(a, "append_ledger", None):
+        import grade_ledger as gl
+        repo_root = Path(__file__).resolve().parents[4]
+        splits_path = Path(a.held_out_splits) if getattr(a, "held_out_splits", None) else repo_root / "data" / "instruments" / "held-out-notes.json"
+        split = "tuned"
+        if splits_path.is_file():
+            fentry = (json.loads(splits_path.read_text(encoding="utf-8")).get("families") or {}).get(a.family) or {}
+            if name in (fentry.get("held_out") or []):
+                split = "held_out"
+        desc_hash, card_hashes = gl.hash_family_inputs(repo_root, a.family)
+        now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        variant_id = getattr(a, "variant_id", None) or f"{a.variant_status}-{now_utc.replace(':', '').replace('-', '')}"
+        row = gl.ledger_row_from_pair(
+            a.family,
+            name,
+            pj,
+            split=split,
+            variant_status=a.variant_status,
+            variant_id=variant_id,
+            graded_utc=now_utc,
+            description_hash=desc_hash,
+            card_hashes=card_hashes,
+        )
+        ledger_path = Path(a.append_ledger)
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        with ledger_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+        print(f"grade-ledger: appended {row['row_id']} (split={split}, status={a.variant_status}) to {ledger_path}")
 
 
 def _batch_job(args):
@@ -1929,6 +1957,10 @@ def main():
                                                            "that need no pitch; --note is then a label, never read as a pitch")
     p.add_argument("--ref-file", help="with --unvoiced: the library entry's file (name, stem or path)")
     p.add_argument("--full-scale-pa", type=float, help="with --unvoiced: the pressure [Pa] of the render's full scale, for the level row")
+    p.add_argument("--append-ledger", help="append a frankensim.instrument-grade-ledger.v1 JSONL row to this ledger path")
+    p.add_argument("--held-out-splits", help="held-out split manifest path (default data/instruments/held-out-notes.json)")
+    p.add_argument("--variant-status", choices=("kept", "superseded", "dropped"), default="kept")
+    p.add_argument("--variant-id", help="explicit variant identifier for the appended ledger row")
     p.set_defaults(fn=cmd_pair)
     p = sub.add_parser("listen", help="a render with no recording to compare it with: audio, maps and the reason, no gaps")
     p.add_argument("--render", required=True)

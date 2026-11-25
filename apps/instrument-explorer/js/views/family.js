@@ -440,8 +440,16 @@ function grades(doc) {
   const graded = doc.pairs.filter(p => p.kind === 'graded');
   if (!graded.length) return empty('No note of this family has been graded against a recording yet.');
   const out = [];
+  const ledger = doc.verdict && doc.verdict.ledger;
   out.push(h('div.note', null,
     h('p', null, 'Each measure compares the simulation with a real recording of the same note. Its ruler is how far real recordings differ from each other on the same measure: other dynamics, other takes, neighbouring notes. A measure is ', h('b', null, 'inside'), ' when the simulation is no further from the recording than the largest of those real-vs-real distances. The dashed line is the stricter same-note ruler.'),
+    ledger ? h('p', null,
+      h('b', null, 'Committed grade ledger split: '),
+      `Tuned set ${ledger.tuned.inside}/${ledger.tuned.inside + ledger.tuned.outside} measures inside (${fmt.plural(ledger.tuned.notes, 'note')}); `,
+      ledger.held_out.notes
+        ? `Held-out set ${ledger.held_out.inside}/${ledger.held_out.inside + ledger.held_out.outside} measures inside (${fmt.plural(ledger.held_out.notes, 'note')}, never used to choose variants). `
+        : 'Held-out set pending a second graded note (future held-out notes pre-declared in data/instruments/held-out-notes.json). ',
+      `Variant history recorded: ${ledger.variants_kept} kept, ${ledger.variants_superseded} superseded, ${ledger.variants_dropped} dropped.`) : null,
     doc.baseline ? h('p', null, `How demanding is the ruler? ${doc.baseline.recordings} real recordings from ${doc.baseline.source}, measured against ${doc.baseline.compared_with}, fall inside ${fmt.pct(doc.baseline.real.inside_fraction)} of the time; the simulation's renders of the same notes, ${fmt.pct(doc.baseline.ours.inside_fraction)}.`) : null));
   const ids = graded[0].metrics.map(m => m.id);
   const labels = Object.fromEntries(graded[0].metrics.map(m => [m.id, m.label]));
@@ -456,7 +464,8 @@ function grades(doc) {
           if (card.tagName === 'DETAILS') card.open = true;
           aim(card);
         }
-      } }, [p.note, p.dynamic].filter(Boolean).join(' '))),
+      } }, [p.note, p.dynamic].filter(Boolean).join(' ')),
+        p.split === 'held_out' ? [' ', chip('held-out', 'near')] : null),
       ids.map(id => {
         const m = p.metrics.find(x => x.id === id);
         if (!m) return h('td.na');
@@ -470,6 +479,7 @@ function grades(doc) {
   const fold = graded.length > 3;
   for (const p of graded) {
     const head = h('div.detailhead', null, h('h3', null, [p.note, p.dynamic].filter(Boolean).join(' ')),
+      p.split === 'held_out' ? chip('held-out', 'near') : p.split === 'tuned' ? chip('tuned', 'na') : null,
       splitBar(p.tally.loose.inside, p.tally.loose.outside),
       h('span.small', null, `${p.tally.loose.inside} inside, ${p.tally.loose.outside} outside`),
       h('a.small', { href: link('f', doc.id, 'listen', p.id) }, 'listen'));

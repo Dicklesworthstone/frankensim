@@ -110,7 +110,12 @@ export async function render(root) {
       h('div.note.warn', null,
         h('p', null, h('b', null, 'The grader checks the work; it does not steer it. '),
           'Until 2026-10-21 the program did hill-climb the grader: find the measure that is furthest off, add a mechanism, re-grade. The owner stopped that as "hill climbing with citations", because a mechanism added to close a gap can raise the score without making the instrument more real. Since then the work is driven by what the real instrument has that the model lacks (geometry, materials, the player). The grader is the final check. ',
-          h('a', { href: '#/decisions' }, 'See the decisions.')))),
+          h('a', { href: '#/decisions' }, 'See the decisions.')),
+        idx.totals && idx.totals.held_out_notes ? h('p', null,
+          h('b', null, 'Committed grade ledger and held-out split: '),
+          'Every graded render (kept, superseded, or dropped) is committed as JSONL in ', h('code', null, 'data/instruments/grade-ledger.jsonl'),
+          ' with at least 25% of each multi-note family held out in ', h('code', null, 'data/instruments/held-out-notes.json'),
+          ` so variants are never selected on held-out notes. Current split: tuned ${idx.totals.tuned_inside}/${idx.totals.tuned_inside + idx.totals.tuned_outside} (${idx.totals.tuned_notes} notes), held-out ${idx.totals.held_out_inside}/${idx.totals.held_out_inside + idx.totals.held_out_outside} (${idx.totals.held_out_notes} notes); ${idx.totals.variants_superseded || 0} superseded and ${idx.totals.variants_dropped || 0} dropped variants retained.`) : null)),
 
     h('section', null, h('h2', null, 'The ladder every family climbs'),
       h('p.small.muted', null, 'A family qualifies at a gate only when the gate\'s milestone bead closes, and that needs every bead it depends on closed and verified on the build host.'),

@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""Committed instrument grade ledger and held-out note split manager.
+
+Implements bead frankensim-rc-1109-root-3gc12.12.4:
+- Schema `frankensim.instrument-grade-ledger.v1` (JSONL, one row per graded render).
+- Deterministic per-family held-out note split (`data/instruments/held-out-notes.json`),
+  holding out at least 25% of notes spread across each family's range so variants are
+  never chosen on the held-out set.
+- Full variant audit: records kept, superseded, and dropped variants with scores.
+- Pure standard-library Python so it can be imported by both the grader (`decompose.py`)
+  and the site builder (`apps/instrument-explorer/tools/build.py`) without third-party
+  dependencies.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import re
+import sys
+from collections import defaultdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+LEDGER_SCHEMA = "frankensim.instrument-grade-ledger.v1"
+SPLITS_SCHEMA = "frankensim.instrument-held-out-splits.v1"
+MIN_HELD_OUT_FRACTION = 0.25
+
+NOTE_RE = re.compile(r"^([A-G])([#b]?)(-?\d)")
+
+BADGE_LABEL = {
+    "none": "No render yet",
+    "listening": "Rendered; no recording to grade against",
+    "ungraded": "Rendered, not graded",
+    "close": "Inside the real spread",
+    "mixed": "Partly inside the real spread",
+    "off": "Outside the real spread",
+}
+
+
+def note_sort_key(note_id: str) -> tuple[int, str]:
+    """Sort key ordering musical note names low-to-high by MIDI pitch, then lex."""
+    m = NOTE_RE.match(note_id or "")
+    if not m:
+        return (999, note_id or "")
+    semi = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}[m.group(1)]
+    acc = {"#": 1, "b": -1, "": 0}[m.group(2)]
+    return (int(m.group(3)) * 12 + semi + acc, note_id)
+
+
+def finite_float(value: Any) -> float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def measure_inside(gap: float | None, ruler_values: list[float] | None) -> bool | None:
+    """Exact grader rule: inside iff finite gap <= max(ruler_values)."""
+    if gap is None or not ruler_values:
+        return None
+    return bool(gap <= max(ruler_values))
+
+
+def compute_tally(measures: list[dict[str, Any]]) -> dict[str, Any]:
+    """Recompute loose and strict inside/outside/no_ruler counts from measure rows."""
+    measured = [
+        m
+        for m in measures
+        if m.get("gap") is not None and not m.get("not_applicable")
+    ]
+
+    def bucket(key: str) -> dict[str, int]:
+        return {
+            "inside": sum(1 for m in measured if m.get(key) is True),
+            "outside": sum(1 for m in measured if m.get(key) is False),
+            "no_ruler": sum(1 for m in measured if m.get(key) is None),
+        }
+
+    return {
+        "measures": len(measured),
+        "loose": bucket("inside_loose"),
+        "strict": bucket("inside_strict"),
+    }
+
+
+def badge_from_counts(
+    graded: int,
+    loose_inside: int,
+    loose_outside: int,
+    strict_inside: int,
+    strict_outside: int,
+) -> str:
+    """Canonical Instrument Explorer badge law computed strictly from tallies."""
+    if graded <= 0 or (loose_inside + loose_outside) == 0:
+        return "ungraded"
+
+    def level(inside: int, outside: int) -> str:
+        if outside == 0:
+            return "close"
+        return "mixed" if inside / (inside + outside) >= 0.5 else "off"
+
+    levels = [level(loose_inside, loose_outside)]
+    if strict_inside + strict_outside > 0:
+        levels.append(level(strict_inside, strict_outside))
+    order = ("off", "mixed", "close")
+    return min(levels, key=order.index)
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hash_family_inputs(repo_root: Path, family: str) -> tuple[str, dict[str, str]]:
+    """Compute deterministic SHA-256 of family description directory and card files."""
+    desc_dir = repo_root / "data" / "instruments" / "descriptions" / family
+    card_hashes: dict[str, str] = {}
+    dir_hasher = hashlib.sha256()
+    if desc_dir.is_dir():
+        files = sorted(p for p in desc_dir.rglob("*") if p.is_file())
+        for path in files:
+            rel = path.relative_to(repo_root).as_posix()
+            digest = sha256_file(path)
+            dir_hasher.update(rel.encode("utf-8"))
+            dir_hasher.update(b"\0")
+            dir_hasher.update(digest.encode("ascii"))
+            dir_hasher.update(b"\n")
+            if path.suffix in (".tsv", ".json", ".head", ".fsim", ".card", ".toml"):
+                card_hashes[rel] = digest
+        desc_hash = dir_hasher.hexdigest()
+    else:
+        desc_hash = hashlib.sha256(f"absent:{family}".encode("utf-8")).hexdigest()
+
+    # Include shared provenance table hash when present.
+    prov_table = repo_root / "data" / "instruments" / "provenance-table.json"
+    if prov_table.is_file():
+        card_hashes["data/instruments/provenance-table.json"] = sha256_file(prov_table)
+    return desc_hash, card_hashes
+
+
+def infer_binary_id(family: str, ours: dict[str, Any], commit: str) -> str:
+    """Identify the rendering binary for a pair from its recipe/family metadata."""
+    recipe = str(ours.get("recipe") or "").lower()
+    if family in ("kit", "snare") or "fs-vkplate" in recipe or "vkplate" in recipe:
+        engine = "fs-vkplate"
+    elif family == "piano" or "grand_piano" in recipe:
+        engine = "grand_piano"
+    elif "material_strings" in recipe:
+        engine = "material_strings"
+    else:
+        engine = "music_render"
+    return f"{engine}@{commit}"
+
+
+def infer_grader_version(pair_json: dict[str, Any]) -> str:
+    dec = pair_json.get("decompose") or {}
+    dver = str(dec.get("version") or "decompose-unknown").strip()
+    gver = str(dec.get("grader") or "instrgrade-unknown").strip()
+    return f"{dver}/{gver}"
+
+
+def normalize_measures(raw_metrics: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Extract canonical numeric measure & ruler fields and recompute verdicts."""
+    out: list[dict[str, Any]] = []
+    for m in raw_metrics:
+        mid = str(m.get("id") or "").strip()
+        if not mid:
+            continue
+        not_app = m.get("not_applicable")
+        gap = None if not_app else finite_float(m.get("gap"))
+        loose = [
+            v
+            for e in (m.get("ruler") or [])
+            if (v := finite_float(e.get("value") if isinstance(e, dict) else e)) is not None
+        ]
+        raw_strict = m.get("ruler_strict")
+        strict = (
+            None
+            if raw_strict is None
+            else [
+                v
+                for e in raw_strict
+                if (v := finite_float(e.get("value") if isinstance(e, dict) else e)) is not None
+            ]
+        )
+        ruler_max = max(loose) if loose else None
+        ruler_strict_max = max(strict) if strict else None
+        in_loose = None if not_app else measure_inside(gap, loose)
+        in_strict = (
+            None if (not_app or strict is None) else measure_inside(gap, strict)
+        )
+        entry: dict[str, Any] = {
+            "id": mid,
+            "unit": str(m.get("gap_unit") or m.get("unit") or ""),
+            "gap": gap,
+            "ruler_values": loose,
+            "ruler_strict_values": strict if strict is not None else [],
+            "ruler_max": ruler_max,
+            "ruler_strict_max": ruler_strict_max,
+            "inside_loose": in_loose,
+            "inside_strict": in_strict,
+        }
+        if not_app:
+            entry["not_applicable"] = str(not_app)
+        out.append(entry)
+    return out
+
+
+def ledger_row_from_pair(
+    family: str,
+    note_id: str,
+    pair_json: dict[str, Any],
+    *,
+    split: str,
+    variant_status: str,
+    variant_id: str,
+    graded_utc: str,
+    description_hash: str,
+    card_hashes: dict[str, str],
+    binary_id: str | None = None,
+) -> dict[str, Any]:
+    """Build one canonical `frankensim.instrument-grade-ledger.v1` row from a `pair.json`."""
+    if split not in ("tuned", "held_out"):
+        raise ValueError(f"invalid split {split!r}")
+    if variant_status not in ("kept", "superseded", "dropped"):
+        raise ValueError(f"invalid variant_status {variant_status!r}")
+    ours = pair_json.get("ours") or {}
+    real = pair_json.get("real") or {}
+    commit = str(ours.get("git_sha") or "unknown").strip() or "unknown"
+    measures = normalize_measures(pair_json.get("metrics") or [])
+    tally = compute_tally(measures)
+    return {
+        "schema": LEDGER_SCHEMA,
+        "row_id": f"{family}/{note_id}/{variant_id}",
+        "family": family,
+        "note_id": note_id,
+        "note": str(pair_json.get("note") or note_id),
+        "dynamic": pair_json.get("dynamic"),
+        "split": split,
+        "variant_status": variant_status,
+        "variant_id": variant_id,
+        "graded_utc": graded_utc,
+        "rendered_utc": ours.get("rendered_utc"),
+        "commit": commit,
+        "description_hash": description_hash,
+        "card_hashes": card_hashes,
+        "binary_id": binary_id or infer_binary_id(family, ours, commit),
+        "grader_version": infer_grader_version(pair_json),
+        "reference_id": real.get("reference_id"),
+        "measures": measures,
+        "tally": tally,
+    }
+
+
+def select_held_out_notes(note_ids: list[str]) -> tuple[list[str], list[str]]:
+    """Deterministically pick >= 25% held-out notes spread across sorted pitch/range."""
+    unique_sorted = sorted(set(note_ids), key=note_sort_key)
+    n = len(unique_sorted)
+    if n <= 1:
+        return unique_sorted, []
+    k = max(1, math.ceil(n * MIN_HELD_OUT_FRACTION))
+    # Stratified evenly across [0, n - 1] so low, middle, and high range are covered.
+    picked_indices: set[int] = set()
+    for j in range(k):
+        idx = int(math.floor((j + 0.5) * n / k))
+        idx = max(0, min(n - 1, idx))
+        while idx in picked_indices and idx + 1 < n:
+            idx += 1
+        while idx in picked_indices and idx > 0:
+            idx -= 1
+        picked_indices.add(idx)
+    held_out = [unique_sorted[i] for i in sorted(picked_indices)]
+    tuned = [unique_sorted[i] for i in range(n) if i not in picked_indices]
+    return tuned, held_out
+
+
+def reference_notes_for_family(refs_doc: dict[str, Any], family: str) -> list[str]:
+    """Collect sorted distinct VALID screened reference note names for a family."""
+    notes: set[str] = set()
+    for f in refs_doc.get("files") or []:
+        clip_lists = [f.get("clips") or []] + [
+            m.get("clips") or [] for m in (f.get("members") or [])
+        ]
+        for clips in clip_lists:
+            for c in clips:
+                if c.get("status") == "VALID" and c.get("family") == family and c.get("note"):
+                    notes.add(str(c["note"]))
+    return sorted(notes, key=note_sort_key)
+
+
+def stamp_utc(path: Path) -> str:
+    return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+
+
+def export_from_mirror(
+    repo_root: Path,
+    mirror: Path,
+    out_ledger: Path,
+    out_splits: Path,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Export all graded current + superseded pairs from `mirror` into committed JSONL + splits."""
+    refs_path = repo_root / "data" / "instruments" / "references-screened.json"
+    refs_doc = json.loads(refs_path.read_text()) if refs_path.is_file() else {}
+
+    # Discover all (family, note_id, pair_dir) pairs with real graded renders.
+    discovered: dict[str, list[tuple[str, Path]]] = defaultdict(list)
+    adir = mirror / "analysis"
+    if adir.is_dir():
+        for fam_dir in sorted(p for p in adir.iterdir() if p.is_dir()):
+            for nd in sorted(
+                p for p in fam_dir.iterdir() if p.is_dir() and (p / "pair.json").is_file()
+            ):
+                pj = json.loads((nd / "pair.json").read_text())
+                if pj.get("ours") is not None and pj.get("real") is not None and pj.get("metrics"):
+                    discovered[fam_dir.name].append((nd.name, nd))
+    pdir = mirror / "piano-pairs"
+    if pdir.is_dir():
+        for out_dir in sorted(pdir.glob("out-*")):
+            dyn = out_dir.name.split("-")[-1]
+            for nd in sorted((out_dir / "piano").glob("*")):
+                if (nd / "pair.json").is_file():
+                    pj = json.loads((nd / "pair.json").read_text())
+                    if pj.get("ours") is not None and pj.get("real") is not None and pj.get("metrics"):
+                        discovered["piano"].append((f"{nd.name}-{dyn}", nd))
+
+    splits_families: dict[str, dict[str, Any]] = {}
+    rows: list[dict[str, Any]] = []
+    seen_row_ids: set[str] = set()
+
+    for family in sorted(discovered):
+        note_dirs = sorted(discovered[family], key=lambda item: note_sort_key(item[0]))
+        note_ids = [nid for nid, _ in note_dirs]
+        tuned, held_out = select_held_out_notes(note_ids)
+        predeclared_held_out: list[str] = []
+        if len(note_ids) == 1:
+            # Pre-declare held-out notes from screened references before any second note is rendered.
+            ref_notes = [n for n in reference_notes_for_family(refs_doc, family) if n not in note_ids]
+            if ref_notes:
+                _, pre = select_held_out_notes(note_ids + ref_notes)
+                predeclared_held_out = [n for n in pre if n not in note_ids]
+                if not predeclared_held_out:
+                    predeclared_held_out = [ref_notes[len(ref_notes) // 2]]
+        splits_families[family] = {
+            "graded_note_count": len(note_ids),
+            "held_out_fraction": round(len(held_out) / len(note_ids), 4) if note_ids else 0.0,
+            "tuned": tuned,
+            "held_out": held_out,
+            "predeclared_future_held_out": predeclared_held_out,
+        }
+        held_set = set(held_out)
+        desc_hash, card_hashes = hash_family_inputs(repo_root, family)
+
+        for note_id, nd in note_dirs:
+            split = "held_out" if note_id in held_set else "tuned"
+            # Superseded variants first (oldest to newest), then kept current variant.
+            sup_dir = nd / "superseded"
+            if sup_dir.is_dir():
+                sup_entries = []
+                for sd in sorted(p for p in sup_dir.iterdir() if p.is_dir()):
+                    spj_path = sd / "pair.json"
+                    if spj_path.is_file():
+                        sup_entries.append((sd.name, spj_path))
+                for snap_name, spj_path in sup_entries:
+                    spj = json.loads(spj_path.read_text())
+                    if spj.get("ours") is None or spj.get("real") is None or not spj.get("metrics"):
+                        continue
+                    vid = f"superseded-{snap_name}"
+                    row = ledger_row_from_pair(
+                        family,
+                        note_id,
+                        spj,
+                        split=split,
+                        variant_status="superseded",
+                        variant_id=vid,
+                        graded_utc=stamp_utc(spj_path),
+                        description_hash=desc_hash,
+                        card_hashes=card_hashes,
+                    )
+                    if row["row_id"] not in seen_row_ids:
+                        seen_row_ids.add(row["row_id"])
+                        rows.append(row)
+
+            pj_path = nd / "pair.json"
+            pj = json.loads(pj_path.read_text())
+            row = ledger_row_from_pair(
+                family,
+                note_id,
+                pj,
+                split=split,
+                variant_status="kept",
+                variant_id="current",
+                graded_utc=stamp_utc(pj_path),
+                description_hash=desc_hash,
+                card_hashes=card_hashes,
+            )
+            if row["row_id"] not in seen_row_ids:
+                seen_row_ids.add(row["row_id"])
+                rows.append(row)
+
+    splits_doc = {
+        "schema": SPLITS_SCHEMA,
+        "bead": "frankensim-rc-1109-root-3gc12.12.4",
+        "min_held_out_fraction": MIN_HELD_OUT_FRACTION,
+        "policy": (
+            "Per-family held-out notes (>= 25% spread across the sorted pitch/range) are "
+            "never used to select variants; tuned-set and held-out scores are reported separately. "
+            "Single-note families pre-declare future held-out notes from screened references before "
+            "rendering."
+        ),
+        "families": splits_families,
+    }
+
+    out_ledger.parent.mkdir(parents=True, exist_ok=True)
+    with out_ledger.open("w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, separators=(",", ":"), sort_keys=False))
+            fh.write("\n")
+    out_splits.parent.mkdir(parents=True, exist_ok=True)
+    out_splits.write_text(json.dumps(splits_doc, indent=2) + "\n", encoding="utf-8")
+    return rows, splits_doc
+
+
+def verify_row(row: dict[str, Any]) -> list[str]:
+    """Validate one ledger row's schema and exact metric/verdict/tally reproduction."""
+    errs: list[str] = []
+    if row.get("schema") != LEDGER_SCHEMA:
+        errs.append(f"bad schema {row.get('schema')!r}")
+    for req in (
+        "row_id",
+        "family",
+        "note_id",
+        "note",
+        "split",
+        "variant_status",
+        "variant_id",
+        "graded_utc",
+        "commit",
+        "description_hash",
+        "binary_id",
+        "grader_version",
+    ):
+        val = row.get(req)
+        if not isinstance(val, str) or not val.strip():
+            errs.append(f"missing/empty required string `{req}`")
+    if row.get("split") not in ("tuned", "held_out"):
+        errs.append(f"invalid split {row.get('split')!r}")
+    if row.get("variant_status") not in ("kept", "superseded", "dropped"):
+        errs.append(f"invalid variant_status {row.get('variant_status')!r}")
+    if not isinstance(row.get("card_hashes"), dict):
+        errs.append("card_hashes must be an object")
+
+    measures = row.get("measures")
+    if not isinstance(measures, list) or not measures:
+        errs.append("measures must be a non-empty list")
+        return errs
+
+    for m in measures:
+        not_app = m.get("not_applicable")
+        gap = None if not_app else finite_float(m.get("gap"))
+        loose = [finite_float(v) for v in (m.get("ruler_values") or [])]
+        loose_clean = [v for v in loose if v is not None]
+        strict = [finite_float(v) for v in (m.get("ruler_strict_values") or [])]
+        strict_clean = [v for v in strict if v is not None]
+        exp_max = max(loose_clean) if loose_clean else None
+        exp_smax = max(strict_clean) if strict_clean else None
+        exp_in = None if not_app else measure_inside(gap, loose_clean)
+        exp_sin = None if not_app else measure_inside(gap, strict_clean)
+        if m.get("ruler_max") != exp_max:
+            errs.append(f"measure {m.get('id')}: ruler_max mismatch ({m.get('ruler_max')} != {exp_max})")
+        if m.get("ruler_strict_max") != exp_smax:
+            errs.append(
+                f"measure {m.get('id')}: ruler_strict_max mismatch ({m.get('ruler_strict_max')} != {exp_smax})"
+            )
+        if m.get("inside_loose") != exp_in:
+            errs.append(f"measure {m.get('id')}: inside_loose mismatch")
+        if m.get("inside_strict") != exp_sin:
+            errs.append(f"measure {m.get('id')}: inside_strict mismatch")
+
+    exp_tally = compute_tally(measures)
+    if row.get("tally") != exp_tally:
+        errs.append(f"tally mismatch: stored {row.get('tally')} != computed {exp_tally}")
+    return errs
+
+
+def summarize_ledger(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Compute per-family badges, separate tuned vs held-out tallies, and variant counts."""
+    by_fam: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        by_fam[row["family"]].append(row)
+
+    out: dict[str, dict[str, Any]] = {}
+    for fam, fam_rows in sorted(by_fam.items()):
+        kept = [r for r in fam_rows if r["variant_status"] == "kept"]
+        superseded = sum(1 for r in fam_rows if r["variant_status"] == "superseded")
+        dropped = sum(1 for r in fam_rows if r["variant_status"] == "dropped")
+
+        def aggregate(subset: list[dict[str, Any]]) -> dict[str, Any]:
+            li = sum(r["tally"]["loose"]["inside"] for r in subset)
+            lo = sum(r["tally"]["loose"]["outside"] for r in subset)
+            si = sum(r["tally"]["strict"]["inside"] for r in subset)
+            so = sum(r["tally"]["strict"]["outside"] for r in subset)
+            badge = badge_from_counts(len(subset), li, lo, si, so)
+            return {
+                "notes": len(subset),
+                "inside": li,
+                "outside": lo,
+                "strict_inside": si,
+                "strict_outside": so,
+                "badge": badge,
+                "label": BADGE_LABEL[badge],
+            }
+
+        tuned_rows = [r for r in kept if r["split"] == "tuned"]
+        held_rows = [r for r in kept if r["split"] == "held_out"]
+        all_agg = aggregate(kept)
+        tuned_agg = aggregate(tuned_rows)
+        held_agg = aggregate(held_rows)
+        out[fam] = {
+            "family": fam,
+            "badge": all_agg["badge"],
+            "label": all_agg["label"],
+            "all": all_agg,
+            "tuned": tuned_agg,
+            "held_out": held_agg,
+            "variants_kept": len(kept),
+            "variants_superseded": superseded,
+            "variants_dropped": dropped,
+            "held_out_notes": sorted(
+                {r["note_id"] for r in held_rows}, key=note_sort_key
+            ),
+            "tuned_notes": sorted(
+                {r["note_id"] for r in tuned_rows}, key=note_sort_key
+            ),
+        }
+    return out
+
+
+def verify_files(ledger_path: Path, splits_path: Path) -> list[str]:
+    """Full cross-file schema, split-coverage, and verdict verification."""
+    errors: list[str] = []
+    splits_doc = json.loads(splits_path.read_text(encoding="utf-8"))
+    if splits_doc.get("schema") != SPLITS_SCHEMA:
+        errors.append(f"bad splits schema: {splits_doc.get('schema')!r}")
+    families = splits_doc.get("families") or {}
+
+    rows: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    kept_by_fam_note: set[tuple[str, str]] = set()
+    for lineno, line in enumerate(ledger_path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        for err in verify_row(row):
+            errors.append(f"{ledger_path.name}:{lineno}: {err}")
+        rid = row.get("row_id")
+        if rid in seen_ids:
+            errors.append(f"{ledger_path.name}:{lineno}: duplicate row_id {rid!r}")
+        seen_ids.add(rid)
+        fam = row.get("family")
+        nid = row.get("note_id")
+        if fam not in families:
+            errors.append(f"{ledger_path.name}:{lineno}: family {fam!r} missing from {splits_path.name}")
+        else:
+            fentry = families[fam]
+            expected_split = "held_out" if nid in fentry.get("held_out", []) else (
+                "tuned" if nid in fentry.get("tuned", []) else None
+            )
+            if expected_split != row.get("split"):
+                errors.append(
+                    f"{ledger_path.name}:{lineno}: split mismatch for {fam}/{nid}: "
+                    f"ledger={row.get('split')!r} vs splits={expected_split!r}"
+                )
+        if row.get("variant_status") == "kept":
+            key = (fam, nid)
+            if key in kept_by_fam_note:
+                errors.append(f"{ledger_path.name}:{lineno}: duplicate kept row for {fam}/{nid}")
+            kept_by_fam_note.add(key)
+        rows.append(row)
+
+    for fam, fentry in sorted(families.items()):
+        tuned = set(fentry.get("tuned") or [])
+        held = set(fentry.get("held_out") or [])
+        if tuned & held:
+            errors.append(f"splits[{fam}]: overlapping tuned and held_out notes {sorted(tuned & held)}")
+        total = len(tuned) + len(held)
+        if total >= 2 and len(held) / total < MIN_HELD_OUT_FRACTION:
+            errors.append(
+                f"splits[{fam}]: held_out share {len(held)}/{total} < {MIN_HELD_OUT_FRACTION}"
+            )
+    return errors
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Export or verify committed instrument grade ledger.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_exp = sub.add_parser("export", help="Export mirror pair.json trees to committed JSONL + splits.")
+    p_exp.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[4])
+    p_exp.add_argument("--mirror", type=Path, required=True)
+    p_exp.add_argument("--out-ledger", type=Path, required=True)
+    p_exp.add_argument("--out-splits", type=Path, required=True)
+
+    p_ver = sub.add_parser("verify", help="Verify committed ledger JSONL and held-out splits.")
+    p_ver.add_argument("--ledger", type=Path, required=True)
+    p_ver.add_argument("--splits", type=Path, required=True)
+
+    args = ap.parse_args(argv)
+    if args.cmd == "export":
+        rows, splits = export_from_mirror(args.repo, args.mirror, args.out_ledger, args.out_splits)
+        errs = verify_files(args.out_ledger, args.out_splits)
+        if errs:
+            for e in errs[:20]:
+                print("ERROR:", e, file=sys.stderr)
+            return 1
+        summary = summarize_ledger(rows)
+        kept = sum(s["variants_kept"] for s in summary.values())
+        sup = sum(s["variants_superseded"] for s in summary.values())
+        held_notes = sum(s["held_out"]["notes"] for s in summary.values())
+        tuned_notes = sum(s["tuned"]["notes"] for s in summary.values())
+        print(
+            f"Exported {len(rows)} rows across {len(summary)} families "
+            f"(kept={kept}, superseded={sup}; tuned_notes={tuned_notes}, held_out_notes={held_notes}) "
+            f"to {args.out_ledger} and {args.out_splits}"
+        )
+        return 0
+    if args.cmd == "verify":
+        errs = verify_files(args.ledger, args.splits)
+        if errs:
+            for e in errs[:20]:
+                print("ERROR:", e, file=sys.stderr)
+            return 1
+        rows = [json.loads(l) for l in args.ledger.read_text(encoding="utf-8").splitlines() if l.strip()]
+        summary = summarize_ledger(rows)
+        print(f"Verified {len(rows)} rows across {len(summary)} families with 0 errors.")
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
