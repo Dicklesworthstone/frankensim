@@ -190,6 +190,8 @@
       }
       #wf-menu-card {
         width: min(680px, 92vw);
+        max-height: 92vh;
+        overflow-y: auto;
         padding: 30px 34px 22px;
         border-radius: 10px;
         background: linear-gradient(180deg, rgba(58, 40, 24, 0.96), rgba(36, 24, 13, 0.97));
@@ -279,6 +281,40 @@
       #wf-demo-link {
         font: 11px Georgia, serif;
         color: #9d8a64;
+      }
+      #wf-origin-details {
+        margin-top: 10px;
+        text-align: left;
+        border-top: 1px solid #6b4a26;
+        padding-top: 8px;
+        font: 11px/1.45 Georgia, serif;
+        color: #c9b183;
+      }
+      #wf-origin-details summary {
+        cursor: pointer;
+        color: #eed9a4;
+        letter-spacing: 0.8px;
+      }
+      #wf-origin-details table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 6px;
+        font: 10.5px/1.4 monospace;
+      }
+      #wf-origin-details th,
+      #wf-origin-details td {
+        padding: 4px 6px;
+        border-bottom: 1px solid rgba(138, 106, 56, 0.35);
+        vertical-align: top;
+      }
+      #wf-origin-details th {
+        color: #eed9a4;
+        font-weight: 600;
+      }
+      #wf-origin-details p {
+        margin: 6px 0 0;
+        color: #bda87e;
+        font-size: 10.5px;
       }
       @media (max-width: 900px) {
         #wf-dial-panel {

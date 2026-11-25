@@ -127,3 +127,44 @@ export const KEY_LINES: readonly string[] = [
   "Drag the view = hip cradle   Gamepad left stick = warp/pull",
   "J  guided journey (watch → assist → authentic → why it porpoises)",
 ];
+
+/** Honest origin summary for every subsystem on the page (matches apps/wright-flyer/README.md). */
+export const ORIGIN_ROWS: readonly {
+  readonly part: string;
+  readonly origin: "core solve" | "in-app model" | "scripted" | "display only" | "unavailable";
+  readonly detail: string;
+}[] = [
+  {
+    part: "Flight, wing & canard VLM, propellers, gusts",
+    origin: "core solve",
+    detail: "fs-flyer, fs-wing, fs-airscrew, fs-atmo (free air; reduced roll/yaw without sideslip)",
+  },
+  {
+    part: "Rudder gain, engine rating & landing thresholds",
+    origin: "scripted",
+    detail: "66 N·m/rad rudder estimate, 8948 W @ 1025 rpm rating, height=0 GroundContact stop",
+  },
+  {
+    part: "Player controls",
+    origin: "in-app model",
+    detail: "Keys/gamepad mapped to ±220 N canard lever and ±0.148 rad warp with slew limits",
+  },
+  {
+    part: "Field instruments (tracers, eigenmodes, glyphs)",
+    origin: "scripted",
+    detail: "Page illustrations labelled ILLUSTRATION / APPROX; fs-flyer field service not called",
+  },
+  {
+    part: "Flight audio",
+    origin: "display only",
+    detail: "Two-oscillator engine tone driven by prop RPM and airspeed (not acoustics)",
+  },
+  {
+    part: "Evidence badges & scorecard",
+    origin: "unavailable",
+    detail: "No receipt source is wired to this page (NO_RECEIPT_SOURCE)",
+  },
+];
+
+export const NOT_MODELLED_NOTE =
+  "Not modelled: ground effect (free-air VLM), added mass, sideslip/banked translation, skid contact on landing.";

@@ -26,6 +26,8 @@ import {
   type MenuSelection,
   MODE_CARDS,
   menuQuery,
+  NOT_MODELLED_NOTE,
+  ORIGIN_ROWS,
   scenarioFromQuery,
 } from "./menu.ts";
 import { flightByIndex, missionOutcome } from "./missions/flights.ts";
@@ -169,6 +171,39 @@ function buildMenu(container: HTMLElement): void {
     window.location.search = JOURNEY_STAGES[0]!.url;
   });
   card.appendChild(journeyBtn);
+  const originDetails = document.createElement("details");
+  originDetails.id = "wf-origin-details";
+  const originSum = document.createElement("summary");
+  originSum.textContent = "Where each part's behaviour comes from";
+  originDetails.appendChild(originSum);
+  const originTable = document.createElement("table");
+  const thead = document.createElement("thead");
+  const hrow = document.createElement("tr");
+  for (const htext of ["Part", "Origin", "Detail"]) {
+    const th = document.createElement("th");
+    th.textContent = htext;
+    hrow.appendChild(th);
+  }
+  thead.appendChild(hrow);
+  originTable.appendChild(thead);
+  const tbody = document.createElement("tbody");
+  for (const row of ORIGIN_ROWS) {
+    const tr = document.createElement("tr");
+    const tdPart = document.createElement("td");
+    tdPart.textContent = row.part;
+    const tdOrig = document.createElement("td");
+    tdOrig.textContent = row.origin;
+    const tdDet = document.createElement("td");
+    tdDet.textContent = row.detail;
+    tr.append(tdPart, tdOrig, tdDet);
+    tbody.appendChild(tr);
+  }
+  originTable.appendChild(tbody);
+  originDetails.appendChild(originTable);
+  const notMod = document.createElement("p");
+  notMod.textContent = NOT_MODELLED_NOTE;
+  originDetails.appendChild(notMod);
+  card.appendChild(originDetails);
   overlay.appendChild(card);
   container.appendChild(overlay);
   refresh();
