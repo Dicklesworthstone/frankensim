@@ -50,10 +50,12 @@ pub mod constitutive;
 pub mod elements;
 mod erased;
 pub mod ledger;
+pub mod multi_basis_routing;
 #[cfg(feature = "phs")]
 pub mod phs;
 #[cfg(feature = "phs")]
 pub mod phs_exact;
+pub mod safeguarded_newton;
 mod solve;
 mod system;
 mod wiring;
@@ -63,6 +65,6 @@ pub use erased::{LineNotOffered, OwnerError, StateTypeMismatch, TangentNotOffere
 pub use ledger::Ledger;
 pub use system::{
     BoundaryFn, Checkpoint, CheckpointError, Phase, SolveConfig, StepReport, System, SystemBuilder,
-    SystemError, SystemImage, heat_sink,
+    SystemError, SystemImage, effusivity_partition, heat_sink, thermal_effusivity,
 };
 pub use wiring::{AdmissionError, HeatSink, NodeId, PortRef, RouteTemperature};

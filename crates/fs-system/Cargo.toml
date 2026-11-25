@@ -30,11 +30,12 @@ fs-mbd = { path = "../fs-mbd", optional = true }
 fs-nlmodal = { path = "../fs-nlmodal", optional = true }
 fs-phs = { path = "../fs-phs", optional = true }
 fs-ports = { path = "../fs-ports" }
+fs-qty = { path = "../fs-qty" }
 fs-thermal = { path = "../fs-thermal", optional = true }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
-fs-qty = { path = "../fs-qty" }
+fs-conform = { path = "../fs-conform" }
 
 [[test]]
 name = "rigid_body_slice"

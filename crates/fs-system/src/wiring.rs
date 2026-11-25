@@ -87,6 +87,15 @@ pub enum AdmissionError {
         /// Second port, as `node.port`.
         b: String,
     },
+    /// Connected ports or a typed conversion disagree on `fs-qty` SI dimensions.
+    Dimensions {
+        /// First port, as `node.port`.
+        a: String,
+        /// Second port, as `node.port`.
+        b: String,
+        /// What failed the dimensional check.
+        detail: String,
+    },
     /// Stream ports disagree on their declared material, enthalpy reference,
     /// or ordered quantity identities/dimensions. An unidentified stream
     /// also cannot be joined to an identified stream.
@@ -242,6 +251,9 @@ impl fmt::Display for AdmissionError {
                     f,
                     "ports `{a}` and `{b}` differ in carrier, width or power metric"
                 )
+            }
+            Self::Dimensions { a, b, detail } => {
+                write!(f, "ports `{a}` and `{b}` fail dimensional admission: {detail}")
             }
             Self::StreamBasis { a, b } => write!(
                 f,

@@ -82,6 +82,7 @@ mod controlled_source;
 pub use controlled_source::ControlledSource;
 mod dirac;
 pub use dirac::{DiracError, DiracJunction};
+pub mod kitchen;
 mod modulated_transformer;
 pub use modulated_transformer::ModulatedTransformer;
 mod resistance;

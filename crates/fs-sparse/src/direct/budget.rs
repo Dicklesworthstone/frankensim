@@ -61,6 +61,18 @@ impl<'a> DirectWork<'a> {
         } else {
             self.limits.max_analysis_work
         };
+        if cap == usize::MAX {
+            // DirectLimits::UNLIMITED (no explicit work cap): never fabricate a
+            // WorkLimit refusal ("usize::MAX exceeds usize::MAX") on counter
+            // wrap — on 32-bit wasm32 even small shells cross u32::MAX, and on
+            // 64-bit large delayed fronts cross u64::MAX (bead frankensim-oq9nk).
+            let next = self.spent.wrapping_add(amount);
+            if amount >= 4096 || (next >> 12) != (self.spent >> 12) {
+                self.poll()?;
+            }
+            self.spent = next;
+            return Ok(());
+        }
         let next = self.spent.checked_add(amount).ok_or(LdltError::WorkLimit {
             stage: if self.numeric { "numeric" } else { "symbolic" },
             required: usize::MAX,
@@ -108,5 +120,53 @@ impl<'a> DirectWork<'a> {
 
     pub(super) fn sort_work(length: usize) -> usize {
         length.saturating_mul(usize::BITS as usize - length.leading_zeros() as usize + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlimited_work_never_refuses_on_counter_overflow_and_still_polls_cancel() {
+        let never = || false;
+        let mut work = DirectWork::new(DirectLimits::UNLIMITED, &never, true);
+        work.charge(usize::MAX - 10).expect("initial charge under UNLIMITED");
+        work.charge(usize::MAX).expect("overflowing charge under UNLIMITED must not refuse");
+        work.charge(100).expect("subsequent charge under UNLIMITED");
+
+        let cancelled = || true;
+        let mut cancel_work = DirectWork::new(DirectLimits::UNLIMITED, &cancelled, true);
+        assert!(matches!(
+            cancel_work.charge(usize::MAX),
+            Err(LdltError::Cancelled)
+        ));
+    }
+
+    #[test]
+    fn bounded_work_still_refuses_on_overflow_and_cap_exceeded() {
+        let never = || false;
+        let limits = DirectLimits {
+            max_numeric_work: 1000,
+            ..DirectLimits::UNLIMITED
+        };
+        let mut work = DirectWork::new(limits, &never, true);
+        work.charge(600).expect("within cap");
+        assert!(matches!(
+            work.charge(500),
+            Err(LdltError::WorkLimit {
+                stage: "numeric",
+                required: 1100,
+                cap: 1000,
+            })
+        ));
+        assert!(matches!(
+            work.charge(usize::MAX),
+            Err(LdltError::WorkLimit {
+                stage: "numeric",
+                required: usize::MAX,
+                cap: 1000,
+            })
+        ));
     }
 }
