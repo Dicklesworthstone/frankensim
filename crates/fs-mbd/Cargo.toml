@@ -25,6 +25,7 @@ fs-time = { path = "../fs-time" }
 fs-tribo = { path = "../fs-tribo" }
 
 [dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
 fs-evidence = { path = "../fs-evidence" }
 fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }

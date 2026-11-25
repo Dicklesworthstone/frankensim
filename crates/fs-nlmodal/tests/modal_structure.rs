@@ -45,7 +45,9 @@ use core::num::NonZeroUsize;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_nlmodal::component::{ModalAcousticState, ModalAttachment};
-use fs_ports::component::conformance::{Case, ReversalAllowance, check_time_reversal};
+use fs_ports::component::conformance::{
+    Case, ReversalAllowance, check_temporal_order, check_time_reversal,
+};
 use fs_ports::component::{EndOfStep, PortLayout, PortTangent, Proposal};
 use fs_ports::{PortKind, StableId};
 
@@ -621,4 +623,126 @@ fn undamped_modal_structure_is_time_reversible() {
         with_cx(|cx| check_time_reversal(&structure, &case, &reverse, &observe, &allowance, cx))
             .unwrap_or_else(|failure| panic!("dt {dt_s}: {failure}"));
     }
+}
+
+/// Closed-form temporal-order oracle for `ModalStructure` under smooth harmonic external forcing
+/// `f(t) = F_0 sin(Omega t)` on a damped single-mode oscillator (`q'' + 2 zeta w0 q' + w0^2 q = f(t)`),
+/// gated through `fs_ports::component::conformance::check_temporal_order` (`fs_mms::OrderGate`).
+/// Midpoint-sampled forcing converges at order 2.0 and left-endpoint ZOH forcing at order 1.0;
+/// both ladders are emitted as JSONL (bead rc-1109 .14.1).
+#[test]
+fn modal_structure_harmonic_forcing_passes_temporal_order_gate() {
+    let tau = core::f64::consts::TAU;
+    let omega0 = tau * 200.0;
+    let zeta = 0.05;
+    let gamma = zeta * omega0;
+    let omega_d = omega0 * (1.0 - zeta * zeta).sqrt();
+    let omega_drive = tau * 130.0;
+    let f0 = 2.5;
+    let q0 = 1.0e-5;
+    let v0 = -3.0e-3;
+
+    // Exact closed-form solution of q'' + 2 gamma q' + omega0^2 q = f0 sin(omega_drive t):
+    // q_p(t) = ps sin(Omega t) + pc cos(Omega t), plus homogeneous transient matching (q0, v0).
+    let denom = (omega0 * omega0 - omega_drive * omega_drive).powi(2)
+        + (2.0 * gamma * omega_drive).powi(2);
+    let ps = f0 * (omega0 * omega0 - omega_drive * omega_drive) / denom;
+    let pc = -f0 * (2.0 * gamma * omega_drive) / denom;
+    let a = q0 - pc;
+    let b = (v0 - omega_drive * ps + gamma * a) / omega_d;
+    let exact_state = |t: f64| -> (f64, f64) {
+        let exp = (-gamma * t).exp();
+        let cd = (omega_d * t).cos();
+        let sd = (omega_d * t).sin();
+        let cw = (omega_drive * t).cos();
+        let sw = (omega_drive * t).sin();
+        let q = exp * (a * cd + b * sd) + ps * sw + pc * cw;
+        let v = exp * ((-gamma * a + omega_d * b) * cd + (-gamma * b - omega_d * a) * sd)
+            + omega_drive * (ps * cw - pc * sw);
+        (q, v)
+    };
+
+    let model = ModalAcousticTimeModel::try_new(
+        RATE_HZ,
+        vec![ModalAcousticMode {
+            angular_frequency_rad_s: omega0,
+            damping_ratio: zeta,
+            pressure_per_modal_velocity: C64::ZERO,
+        }],
+        ModalAcousticTimeBudget::audible_reference(),
+    )
+    .expect("single damped mode");
+    let attachment = ModalAttachment {
+        id: StableId::new("drive").expect("id"),
+        kind: PortKind::MechanicalForceVelocity,
+        width: NonZeroUsize::MIN,
+        weights: vec![1.0],
+    };
+    let structure = ModalStructure::new(model, vec![attachment]).expect("structure");
+    let initial = vec![ModalAcousticState {
+        displacement_m_sqrt_kg: q0,
+        velocity_m_sqrt_kg_per_s: v0,
+    }];
+    let horizon_s = 0.01;
+    let step_counts = [40, 80, 160, 320];
+
+    let midpoint = with_cx(|cx| {
+        check_temporal_order(
+            &structure,
+            "fs_nlmodal::ModalStructure::harmonic_midpoint",
+            &initial,
+            horizon_s,
+            &step_counts,
+            2.0,
+            |t_s, dt_s, inputs| {
+                inputs[0] = f0 * (omega_drive * (t_s + 0.5 * dt_s)).sin();
+                inputs[1] = KELVIN;
+            },
+            |state, t_s| {
+                let (qe, ve) = exact_state(t_s);
+                let dq = state[0].displacement_m_sqrt_kg - qe;
+                let dv = (state[0].velocity_m_sqrt_kg_per_s - ve) / omega0;
+                dq.hypot(dv)
+            },
+            cx,
+        )
+    })
+    .expect("midpoint-sampled harmonic forcing converges at order 2.0");
+    assert!(
+        (midpoint.verdict.fit.observed - 2.0).abs() <= 0.05,
+        "unexpected midpoint order: {midpoint:?}"
+    );
+    let midpoint_jsonl = midpoint.verdict.json_line(true);
+    assert!(midpoint_jsonl.contains("\"pass\":true"));
+    println!("{midpoint_jsonl}");
+
+    let zoh = with_cx(|cx| {
+        check_temporal_order(
+            &structure,
+            "fs_nlmodal::ModalStructure::harmonic_zoh",
+            &initial,
+            horizon_s,
+            &step_counts,
+            1.0,
+            |t_s, _dt_s, inputs| {
+                inputs[0] = f0 * (omega_drive * t_s).sin();
+                inputs[1] = KELVIN;
+            },
+            |state, t_s| {
+                let (qe, ve) = exact_state(t_s);
+                let dq = state[0].displacement_m_sqrt_kg - qe;
+                let dv = (state[0].velocity_m_sqrt_kg_per_s - ve) / omega0;
+                dq.hypot(dv)
+            },
+            cx,
+        )
+    })
+    .expect("left-endpoint ZOH harmonic forcing converges at order 1.0");
+    assert!(
+        (zoh.verdict.fit.observed - 1.0).abs() <= 0.05,
+        "unexpected ZOH order: {zoh:?}"
+    );
+    let zoh_jsonl = zoh.verdict.json_line(true);
+    assert!(zoh_jsonl.contains("\"pass\":true"));
+    println!("{zoh_jsonl}");
 }
