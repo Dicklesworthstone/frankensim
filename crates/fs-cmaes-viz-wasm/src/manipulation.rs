@@ -1198,43 +1198,86 @@ impl ManipulationEvaluator {
         grip: &PadContactState,
         step_s: f64,
     ) -> Result<(), ManipulationError> {
-        let object_force_world =
-            GRAVITY_WORLD_M_PER_S2.scale(self.scene.object_mass_kg) + grip.force_on_object_world;
-        *object_velocity_world =
-            *object_velocity_world + object_force_world.scale(step_s / self.scene.object_mass_kg);
-        let mut position = object_pose.translation() + object_velocity_world.scale(step_s);
-        let torque_body = object_pose
-            .rotation()
-            .inverse()
-            .rotate(grip.torque_on_object_world)?;
-        let inertia =
-            box_inertia_diagonal(self.scene.object_mass_kg, self.scene.object_dimensions_m);
+        // Real unilateral viscoelastic table support + exact Backward-Euler Coulomb dry
+        // friction driven by `scene.kinetic_friction_mu` (replaces the former z-clamp +
+        // 0.82/0.72 magic decay; Bead frankensim-rc-1109-root-3gc12.13.3).
+        let mass = self.scene.object_mass_kg;
+        let rot = object_pose.rotation();
+        let pos0 = object_pose.translation();
+        let supported_z = self.scene.support_height_m + 0.5 * self.scene.object_dimensions_m.z;
+        let inertia = box_inertia_diagonal(mass, self.scene.object_dimensions_m);
+
+        // Predict unconstrained velocity under gravity + gripper pad forces
+        let free_force_world = GRAVITY_WORLD_M_PER_S2.scale(mass) + grip.force_on_object_world;
+        let v_free = *object_velocity_world + free_force_world.scale(step_s / mass);
+        let z_pred = pos0.z + v_free.z * step_s;
+        let pen = supported_z - z_pred;
+
+        // Implicit 1-D unilateral normal contact force (non-adhesive: n_table >= 0)
+        let k_table = 80_000.0 * mass;
+        let c_table = 2.0 * 0.95 * (mass * k_table).sqrt();
+        let (v_next, n_table) = if pen > 0.0 {
+            let denom = mass + step_s * (c_table + step_s * k_table);
+            let n_raw = (k_table * (supported_z - pos0.z) - c_table * v_free.z) * (mass / denom);
+            let n_comp = n_raw.max(0.0);
+            let vz_next = v_free.z + (n_comp / mass) * step_s;
+
+            // Exact Backward-Euler isotropic Coulomb dry friction (proximal projection)
+            let mu = self.scene.kinetic_friction_mu;
+            let dv_fric = mu * (n_comp / mass) * step_s;
+            let vt = v_free.x.hypot(v_free.y);
+            let (vx_next, vy_next) = if vt <= dv_fric || vt <= 1.0e-15 {
+                (0.0, 0.0)
+            } else {
+                let s = (vt - dv_fric) / vt;
+                (v_free.x * s, v_free.y * s)
+            };
+            (Vec3::new(vx_next, vy_next, vz_next), n_comp)
+        } else {
+            (v_free, 0.0)
+        };
+
+        *object_velocity_world = v_next;
+        let position = pos0 + object_velocity_world.scale(step_s);
+
+        // Rotational Newton-Euler update + implicit contact-patch rocking damping & Coulomb spin
+        let torque_body = rot.inverse().rotate(grip.torque_on_object_world)?;
         let angular_momentum = Vec3::new(
             inertia.x * object_angular_velocity_body.x,
             inertia.y * object_angular_velocity_body.y,
             inertia.z * object_angular_velocity_body.z,
         );
         let gyroscopic = object_angular_velocity_body.cross(angular_momentum);
-        let angular_acceleration = Vec3::new(
-            (torque_body.x - gyroscopic.x) / inertia.x,
-            (torque_body.y - gyroscopic.y) / inertia.y,
-            (torque_body.z - gyroscopic.z) / inertia.z,
-        ) - object_angular_velocity_body.scale(0.08);
-        *object_angular_velocity_body =
-            *object_angular_velocity_body + angular_acceleration.scale(step_s);
-        let supported_z = self.scene.support_height_m + 0.5 * self.scene.object_dimensions_m.z;
-        if position.z < supported_z {
-            position.z = supported_z;
-            if object_velocity_world.z < 0.0 {
-                object_velocity_world.z = 0.0;
-            }
-            object_velocity_world.x *= 0.82;
-            object_velocity_world.y *= 0.82;
-            *object_angular_velocity_body = object_angular_velocity_body.scale(0.72);
-        }
-        let object_rotation = object_pose
-            .rotation()
-            .body_plus(So3Tangent::new(object_angular_velocity_body.scale(step_s)))?;
+        let om_free = *object_angular_velocity_body
+            + (Vec3::new(
+                (torque_body.x - gyroscopic.x) / inertia.x,
+                (torque_body.y - gyroscopic.y) / inertia.y,
+                (torque_body.z - gyroscopic.z) / inertia.z,
+            ) - object_angular_velocity_body.scale(0.08))
+            .scale(step_s);
+
+        *object_angular_velocity_body = if n_table > 0.0 {
+            let rx = 0.5 * self.scene.object_dimensions_m.x;
+            let ry = 0.5 * self.scene.object_dimensions_m.y;
+            let r_patch = 0.35 * rx.hypot(ry);
+            let c_rock_x = c_table * ry * ry;
+            let c_rock_y = c_table * rx * rx;
+            let om_x = om_free.x / (1.0 + step_s * c_rock_x / inertia.x);
+            let om_y = om_free.y / (1.0 + step_s * c_rock_y / inertia.y);
+            // Exact Backward-Euler Coulomb torsional friction about contact normal
+            let dw_spin = (self.scene.kinetic_friction_mu * n_table * r_patch / inertia.z) * step_s;
+            let om_z = if om_free.z.abs() <= dw_spin {
+                0.0
+            } else {
+                om_free.z.signum() * (om_free.z.abs() - dw_spin)
+            };
+            Vec3::new(om_x, om_y, om_z)
+        } else {
+            om_free
+        };
+
+        let object_rotation =
+            rot.body_plus(So3Tangent::new(object_angular_velocity_body.scale(step_s)))?;
         *object_pose = Se3::from_parts(object_rotation, position)?;
         Ok(())
     }

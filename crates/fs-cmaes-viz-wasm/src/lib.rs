@@ -42,6 +42,7 @@ use fs_mbd::robot_models::{
 pub mod g1_learned;
 pub mod g1_walking;
 pub mod manipulation;
+pub mod table_contact;
 
 use g1_walking::{
     ARM_SWING_GATE_END_S, ARM_SWING_GATE_START_S, G1_LINK_COUNT, G1_LINK_POSE_WORDS, G1_PUSH_END_S,

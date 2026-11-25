@@ -484,6 +484,7 @@ pub fn hello_spin_json(
 #[cfg(target_arch = "wasm32")]
 mod js {
     use core::cell::RefCell;
+    use wasm_bindgen::JsValue;
     use wasm_bindgen::prelude::wasm_bindgen;
 
     thread_local! {

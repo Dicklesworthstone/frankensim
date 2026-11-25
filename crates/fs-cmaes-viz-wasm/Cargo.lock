@@ -51,7 +51,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "asupersync"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "asupersync-macros",
@@ -76,9 +76,9 @@ dependencies = [
  "parking_lot",
  "pin-project",
  "polling",
+ "portable-atomic",
  "prost",
  "rmp-serde",
- "semver",
  "serde",
  "serde_json",
  "sha1",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "asupersync-macros"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -486,7 +486,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "franken-decision"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "franken-evidence",
  "franken-kernel",
@@ -495,7 +495,7 @@ dependencies = [
 
 [[package]]
 name = "franken-evidence"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "franken-kernel"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "serde",
 ]
@@ -545,8 +545,10 @@ dependencies = [
  "fs-geom",
  "fs-math",
  "fs-mbd",
+ "fs-ports",
  "fs-query",
  "fs-scene",
+ "fs-system",
  "fs-time",
  "fs-tribo",
  "getrandom 0.4.3",
@@ -560,14 +562,18 @@ dependencies = [
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
+ "fs-fft",
  "fs-geom",
  "fs-ivl",
  "fs-la",
  "fs-matdb",
  "fs-material",
+ "fs-math",
  "fs-motion",
  "fs-qty",
  "fs-query",
+ "fs-solver",
+ "fs-sparse",
  "fs-tribo",
 ]
 
@@ -609,13 +615,29 @@ dependencies = [
 name = "fs-feec"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-ivl",
  "fs-la",
  "fs-math",
+ "fs-modal",
+ "fs-phs",
  "fs-qty",
+ "fs-query",
  "fs-rep-mesh",
  "fs-soa",
  "fs-sparse",
+]
+
+[[package]]
+name = "fs-fft"
+version = "0.0.1"
+dependencies = [
+ "asupersync",
+ "fs-alloc",
+ "fs-exec",
+ "fs-la",
+ "fs-math",
+ "fs-simd",
 ]
 
 [[package]]
@@ -645,6 +667,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-iface"
+version = "0.0.1"
+
+[[package]]
 name = "fs-ivl"
 version = "0.0.1"
 dependencies = [
@@ -671,6 +697,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-evidence",
+ "fs-ivl",
  "fs-qty",
 ]
 
@@ -682,10 +709,13 @@ dependencies = [
  "fs-blake3",
  "fs-casebook",
  "fs-evidence",
+ "fs-fft",
  "fs-la",
  "fs-matdb",
  "fs-math",
+ "fs-modal",
  "fs-qty",
+ "fs-solver",
  "fs-thermal",
  "fs-thermochem",
 ]
@@ -698,8 +728,17 @@ version = "0.0.1"
 name = "fs-mbd"
 version = "0.0.1"
 dependencies = [
+ "fs-contact",
+ "fs-exec",
  "fs-ga",
+ "fs-la",
  "fs-math",
+ "fs-modal",
+ "fs-phs",
+ "fs-ports",
+ "fs-solver",
+ "fs-time",
+ "fs-tribo",
 ]
 
 [[package]]
@@ -712,6 +751,18 @@ dependencies = [
  "fs-math",
  "fs-obs",
  "fs-rep-mesh",
+]
+
+[[package]]
+name = "fs-modal"
+version = "0.0.1"
+dependencies = [
+ "fs-alloc",
+ "fs-exec",
+ "fs-fft",
+ "fs-la",
+ "fs-math",
+ "fs-sparse",
 ]
 
 [[package]]
@@ -732,6 +783,23 @@ name = "fs-obs"
 version = "0.0.1"
 
 [[package]]
+name = "fs-phs"
+version = "0.0.1"
+dependencies = [
+ "fs-la",
+ "fs-math",
+]
+
+[[package]]
+name = "fs-ports"
+version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-iface",
+ "fs-qty",
+]
+
+[[package]]
 name = "fs-qty"
 version = "0.0.1"
 dependencies = [
@@ -745,6 +813,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-geom",
+ "fs-ivl",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
@@ -855,6 +924,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-la",
+ "fs-math",
  "fs-qty",
 ]
 
@@ -866,8 +936,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-system"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-exec",
+ "fs-math",
+ "fs-ports",
+ "fs-qty",
+]
+
+[[package]]
 name = "fs-thermal"
 version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-la",
+ "fs-math",
+ "fs-ports",
+ "fs-solver",
+ "fs-sparse",
+]
 
 [[package]]
 name = "fs-thermochem"
@@ -898,8 +987,10 @@ dependencies = [
  "fs-blake3",
  "fs-exec",
  "fs-ga",
+ "fs-ivl",
  "fs-la",
  "fs-math",
+ "fs-phs",
  "fs-solver",
 ]
 
@@ -907,7 +998,9 @@ dependencies = [
 name = "fs-tribo"
 version = "0.0.1"
 dependencies = [
+ "fs-material",
  "fs-math",
+ "fs-qty",
  "fs-rand",
 ]
 
@@ -1076,9 +1169,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "libm"
@@ -1347,6 +1440,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "portable-atomic"
+version = "1.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1514,10 +1613,6 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
-dependencies = [
- "serde",
- "serde_core",
-]
 
 [[package]]
 name = "serde"
@@ -1699,9 +1794,9 @@ dependencies = [
 
 [[package]]
 name = "sysinfo"
-version = "0.39.6"
+version = "0.40.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d2071df9448915b71c4fe6d25deaf1c22f12bd234f01540b77312bb8e41361e6"
+checksum = "3e80749408e2d8bec0ffa303012cf4e1b3b355f4a09087b4fdf7473680f6a2de"
 dependencies = [
  "libc",
  "memchr",

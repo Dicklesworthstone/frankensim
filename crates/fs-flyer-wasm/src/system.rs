@@ -1,0 +1,2236 @@
+//! Convergence-architecture 6-DOF Wright Flyer system on `fs_system::System`
+//! (Bead `frankensim-rc-1109-root-3gc12.13.3`, Do Item 1).
+//!
+//! Composes three independently conformant `fs_ports::component::Component` owners
+//! through energy-conserving common-flow junctions and audited thermal sinks:
+//!
+//! 0. `airframe` — [`fs_mbd::component::RigidBody`] (reused verbatim from `fs-mbd`:
+//!    full 6-DOF energy-momentum midpoint rigid body under world NED gravity,
+//!    with physically valid principal inertia satisfying the 3-D triangle inequality;
+//!    lateral roll/yaw dynamics emerge directly on this single body with no separate
+//!    lateral integrator).
+//! 1. `aero_propulsion` — [`FlyerAeroPropulsionComponent`]: calls the real
+//!    [`fs_flyer::aircraft::OpenLoopDesign::force_buildup`] (coupled multisurface
+//!    Weissinger biplane + canard VLM, coupled BEMT twin propellers, parasite drag
+//!    ledger, and `ShaftDrive`) together with [`fs_flyer::aerowarp::ReducedAeroelasticWarp`]
+//!    and a declared 3-D wind field (`wind_inflow` Galilean-invariant power boundary).
+//!    Tracks twin-propeller rotational kinetic energy `0.5 * I_rot * omega_prop^2` and
+//!    routes wake drag + propeller slipstream + rotational aerodynamic damping to
+//!    `atmosphere_ambient`.
+//! 2. `rail_skid_contact` — [`FlyerRailSkidContactComponent`]: geometric variational
+//!    6-DOF unilateral contact for BOTH the 4-point launch monorail truck (60 ft rail,
+//!    low iron-roller rolling resistance, smooth ramp-off past rail end, one-way
+//!    force-based liftoff release with zero speed threshold) and the 4-point ash-skid
+//!    landing gear on Kitty Hawk sand (non-adhesive unilateral normal spring + damping
+//!    + regularized isotropic Coulomb friction), plus optional conservative gravitational
+//!    potential for the 1904 Huffman Prairie catapult derrick weight.
+//!    **Zero terminate-on-contact (`if h <= 0 -> Ended`), zero position clamping.**
+
+use std::cell::{Cell, RefCell};
+use std::fmt;
+use std::num::NonZeroUsize;
+use std::rc::Rc;
+
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_flyer::aerowarp::ReducedAeroelasticWarp;
+use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1};
+use fs_flyer::lateral::FLYER_ROLL_INERTIA_KG_M2;
+use fs_flyer::longitudinal::IYY_KG_M2;
+use fs_flyer::simloop::{CATAPULT_1904_V1, CatapultSpec, RAIL_MU};
+use fs_math::det;
+use fs_mbd::component::RigidBody;
+use fs_mbd::{
+    Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, UnitQuaternion, Vec3,
+};
+use fs_ports::component::{Class, Component, PortRole, PortSpec, Proposal, Receipt};
+use fs_ports::{PortKind, StableId};
+use fs_system::{
+    Ledger, NodeId, RouteTemperature, SolveConfig, StepReport, System, SystemBuilder, SystemError,
+    heat_sink,
+};
+
+const GRAVITY_MPS2: f64 = 9.80665;
+const DAMP_SMOOTH_M: f64 = 1.0e-4;
+const RAIL_DROP_CURV_PER_M: f64 = 6.0;
+const REF_DYNAMIC_PRESSURE_PA: f64 = 76.8;
+const K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q: f64 = -42.0;
+const WRIGHT_1903_RUDDER_GAIN_NM_PER_RAD: f64 = 66.0;
+const MIN_AERO_V_XZ_MPS: f64 = 1.6;
+
+/// C^1 Hermite smoothstep mapping `[edge0, edge1]` -> `[0, 1]`.
+#[inline]
+fn smoothstep_range(x: f64, edge0: f64, edge1: f64) -> f64 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn sid(name: &str) -> StableId {
+    StableId::new(name).expect("static Flyer port/node id")
+}
+
+fn nz(n: usize) -> NonZeroUsize {
+    NonZeroUsize::new(n).expect("nonzero port width")
+}
+
+#[inline]
+fn v3_add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+#[inline]
+fn v3_sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[inline]
+fn v3_scale(a: [f64; 3], s: f64) -> [f64; 3] {
+    [a[0] * s, a[1] * s, a[2] * s]
+}
+
+#[inline]
+fn v3_dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn v3_cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
+fn v3_norm(a: [f64; 3]) -> f64 {
+    v3_dot(a, a).sqrt()
+}
+
+#[inline]
+fn to_vec3(a: [f64; 3]) -> Vec3 {
+    Vec3::new(a[0], a[1], a[2])
+}
+
+#[inline]
+fn from_vec3(v: Vec3) -> [f64; 3] {
+    [v.x, v.y, v.z]
+}
+
+/// Exact rotation-average scale factor `2 * tan(theta/2) / theta` satisfying
+/// `(R1 - R0) r = 0.5 * (R0 + R1) * (scale * (dt * omega) x r)` identically for `R1 = R0 * exp(dt * omega)`.
+#[inline]
+fn exp_midpoint_rot_scale(theta: f64) -> f64 {
+    if theta > 1.0e-6 {
+        2.0 * (0.5 * theta).tan() / theta
+    } else {
+        let t2 = theta * theta;
+        1.0 + t2 / 12.0 + t2 * t2 / 120.0
+    }
+}
+
+/// Exact discrete-gradient scalar force for a 1-D unilateral quadratic spring
+/// `U(p) = 0.5 * k * max(0, p)^2`, cancellation-free at `p1 == p0`, with
+/// `f * (p1 - p0) == U(p1) - U(p0)` identically to floating-point roundoff.
+#[inline]
+fn unilateral_quadratic_secant(k: f64, p0: f64, p1: f64) -> f64 {
+    if k <= 0.0 || (p0 <= 0.0 && p1 <= 0.0) {
+        return 0.0;
+    }
+    if p0 > 0.0 && p1 > 0.0 {
+        return 0.5 * k * (p0 + p1);
+    }
+    let dp = p1 - p0;
+    if dp.abs() <= 1.0e-15 {
+        let pm = 0.5 * (p0 + p1);
+        return if pm > 0.0 { k * pm } else { 0.0 };
+    }
+    let u0 = if p0 > 0.0 { 0.5 * k * p0 * p0 } else { 0.0 };
+    let u1 = if p1 > 0.0 { 0.5 * k * p1 * p1 } else { 0.0 };
+    (u1 - u0) / dp
+}
+
+/// Exact discrete-gradient slope `alpha in [0, 1]` of `ramp(x) = max(0, x - x_edge)`
+/// satisfying `alpha * (x1 - x0) == ramp(x1) - ramp(x0)` identically.
+#[inline]
+fn ramp_secant(x0: f64, x1: f64, x_edge: f64) -> f64 {
+    if x0 <= x_edge && x1 <= x_edge {
+        return 0.0;
+    }
+    if x0 >= x_edge && x1 >= x_edge {
+        return 1.0;
+    }
+    let dx = x1 - x0;
+    if dx.abs() <= 1.0e-15 {
+        return if 0.5 * (x0 + x1) > x_edge { 1.0 } else { 0.0 };
+    }
+    let r0 = (x0 - x_edge).max(0.0);
+    let r1 = (x1 - x_edge).max(0.0);
+    (r1 - r0) / dx
+}
+
+/// Smooth `tanh(x) / x` with exact `1.0` limit at `x -> 0` for isotropic regularized Coulomb friction.
+#[inline]
+fn tanh_over_x(x: f64) -> f64 {
+    if x.abs() < 1.0e-5 {
+        let x2 = x * x;
+        1.0 - x2 / 3.0 + (2.0 / 15.0) * x2 * x2
+    } else {
+        det::tanh(x) / x
+    }
+}
+
+/// Extract aerospace ZYX Euler angles `(roll_phi, pitch_theta, yaw_psi)` in radians
+/// from a body->world NED unit quaternion.
+#[must_use]
+pub fn euler_from_quat(q: UnitQuaternion) -> [f64; 3] {
+    let [w, x, y, z] = q.components();
+    let sin_phi = 2.0 * (w * x + y * z);
+    let cos_phi = 1.0 - 2.0 * (x * x + y * y);
+    let phi = det::atan2(sin_phi, cos_phi);
+    let sin_theta = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+    let theta = sin_theta.asin();
+    let sin_psi = 2.0 * (w * z + x * y);
+    let cos_psi = 1.0 - 2.0 * (y * y + z * z);
+    let psi = det::atan2(sin_psi, cos_psi);
+    [phi, theta, psi]
+}
+
+/// Error returned by the Wright Flyer convergence components and system wrapper.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FlyerSystemError {
+    /// Invalid physical parameter card.
+    InvalidCard(String),
+    /// Step duration must be finite and positive.
+    InvalidDt(f64),
+    /// Non-finite port input.
+    NonFiniteInput,
+    /// Non-positive ambient temperature.
+    InvalidTemperature(f64),
+    /// Cancellation triggered via `fs_exec::Cx`.
+    Cancelled,
+    /// Rigid-body dynamics error from `fs-mbd`.
+    RigidBody(String),
+    /// Aerodynamic/propulsion owner refusal from `fs-flyer`.
+    AeroRefusal(String),
+    /// Thermodynamic Second-Law violation (`dissipated_j < 0`).
+    SecondLawViolation {
+        /// Net unphysical negative dissipation power [W].
+        power_w: f64,
+    },
+    /// Sealed `fs_system::System` step failure.
+    SystemStep(String),
+}
+
+impl fmt::Display for FlyerSystemError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidCard(msg) => write!(f, "invalid Flyer dynamic card: {msg}"),
+            Self::InvalidDt(dt) => write!(f, "invalid timestep dt_s={dt}"),
+            Self::NonFiniteInput => write!(f, "non-finite input on Flyer port"),
+            Self::InvalidTemperature(t) => write!(f, "invalid ambient temperature {t} K"),
+            Self::Cancelled => write!(f, "Flyer step cancelled"),
+            Self::RigidBody(msg) => write!(f, "fs-mbd rigid-body error: {msg}"),
+            Self::AeroRefusal(msg) => write!(f, "fs-flyer aero refusal: {msg}"),
+            Self::SecondLawViolation { power_w } => {
+                write!(f, "Flyer Second-Law violation: negative dissipation {power_w} W")
+            }
+            Self::SystemStep(msg) => write!(f, "fs-system step error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for FlyerSystemError {}
+
+fn check_step_and_inputs(dt_s: f64, inputs: &[f64], cx: &Cx<'_>) -> Result<(), FlyerSystemError> {
+    cx.checkpoint().map_err(|_| FlyerSystemError::Cancelled)?;
+    if !dt_s.is_finite() || dt_s <= 0.0 {
+        return Err(FlyerSystemError::InvalidDt(dt_s));
+    }
+    if !inputs.iter().all(|v| v.is_finite()) {
+        return Err(FlyerSystemError::NonFiniteInput);
+    }
+    Ok(())
+}
+
+// ============================================================================
+// Parameter Card
+// ============================================================================
+
+/// Declared physical parameter card for the 6-DOF convergence Wright Flyer.
+///
+/// Sourced parameters inherit directly from [`fs_flyer::aircraft::wright_openloop_v1`].
+/// Estimated parameters (roll/yaw inertias, sand bearing stiffness/friction, truck
+/// support stiffness, twin-propeller rotational inertia) are declared explicitly here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlyerDynamicCard {
+    /// Gross aircraft + pilot mass [kg] (1903 Wright Flyer I sourced: 340.2 kg).
+    pub mass_kg: f64,
+    /// Principal roll inertia `Ixx` [kg*m^2] (Estimated strip bound: ~802.8 kg*m^2).
+    pub ixx_kg_m2: f64,
+    /// Principal pitch inertia `Iyy` [kg*m^2] (Culick/Jex reconstruction: 392.0 kg*m^2).
+    pub iyy_kg_m2: f64,
+    /// Principal yaw inertia `Izz` [kg*m^2] (Physically valid solid-body bound
+    /// satisfying `Izz < Ixx + Iyy`, replacing legacy unphysical `4 * Ixx = 3211`).
+    pub izz_kg_m2: f64,
+    /// Combined rotational inertia of twin counter-rotating propellers + chain drive
+    /// referred to the common propeller shaft [kg*m^2].
+    pub prop_inertia_total_kg_m2: f64,
+    /// Air density [kg/m^3] (Kitty Hawk Dec-17 cold sea-level: 1.294).
+    pub rho_kg_m3: f64,
+    /// Ambient air/sand temperature [K] for entropy accounting (Kitty Hawk Dec-17: 277.0 K).
+    pub ambient_temp_k: f64,
+    /// Declared 3-D world NED wind velocity [m/s] (headwind along `-x`, crosswind `+y`, downdraft `+z`).
+    pub wind_world_mps: [f64; 3],
+    /// Monorail launch track length [m] (1903 Kitty Hawk: 60 ft = 18.288 m).
+    pub rail_length_m: f64,
+    /// CG height above sand while resting on launch rail [m] (2.4 m).
+    pub rail_cg_height_m: f64,
+    /// Initial launch pitch attitude on the rail cradle [rad] (+nose-up).
+    pub rail_rest_pitch_rad: f64,
+    /// Iron-roller launch truck rolling resistance coefficient (`RAIL_MU = 0.05`).
+    pub rail_mu: f64,
+    /// Per-point unilateral launch truck support stiffness [N/m].
+    pub rail_point_stiffness_n_per_m: f64,
+    /// Per-point launch truck normal damping [N*s/m].
+    pub rail_point_damping_n_s_per_m: f64,
+    /// Vertical distance from CG down to ash-skid runners [m] (FRD `+z`).
+    pub skid_drop_m: f64,
+    /// Half lateral spacing between left and right ash skids [m].
+    pub skid_half_track_m: f64,
+    /// Forward ash-skid contact x-coordinate from CG [m].
+    pub skid_front_x_m: f64,
+    /// Aft ash-skid contact x-coordinate from CG [m].
+    pub skid_rear_x_m: f64,
+    /// Per-point Kitty Hawk sand bearing stiffness [N/m].
+    pub sand_stiffness_n_per_m: f64,
+    /// Per-point sand normal compaction damping [N*s/m].
+    pub sand_damping_n_s_per_m: f64,
+    /// Ash-skid on Kitty Hawk sand Coulomb friction coefficient.
+    pub sand_mu: f64,
+    /// Regularized Coulomb slip velocity scale [m/s].
+    pub friction_v_reg_mps: f64,
+    /// Optional 1904 Huffman Prairie catapult derrick tow (modeled as conservative
+    /// falling-weight potential energy `F_tow * max(0, L_pull - x)`).
+    pub catapult: Option<CatapultSpec>,
+    /// Whether the vertical rudder is linked to wing warping (`true` = 1903 Flyer,
+    /// `false` = 1901 glider adverse-yaw counterfactual).
+    pub rudder_linked: bool,
+    /// Linked rudder yaw gain [N*m/rad] at reference dynamic pressure (66.0 N*m/rad).
+    pub rudder_gain_nm_per_rad: f64,
+    /// Initial CG position in world NED [m] (`z = -altitude`).
+    pub initial_pos_world_m: [f64; 3],
+    /// Initial world NED velocity [m/s].
+    pub initial_vel_world_mps: [f64; 3],
+    /// Initial pitch attitude [rad] (+nose-up).
+    pub initial_pitch_rad: f64,
+    /// Initial twin-propeller shaft speed [rad/s] (0.0 for unpowered glide/landing).
+    pub initial_omega_prop_rad_s: f64,
+    /// Initial canard deflection [rad].
+    pub initial_canard_rad: f64,
+    /// Initial engine throttle fraction in `[0, 1]`.
+    pub initial_throttle: f64,
+    /// Whether launch rail starts already released (`true` for airborne/skid-landing scenarios).
+    pub start_airborne: bool,
+}
+
+impl FlyerDynamicCard {
+    /// Sourced 1903-12-17 Kitty Hawk first-flight configuration:
+    /// 60 ft (`18.288 m`) launch monorail, 27 mph (`12.07008 m/s`) steady headwind,
+    /// cold sea-level air (`1.294 kg/m^3`, `277 K`), full engine throttle, no catapult.
+    #[must_use]
+    pub fn kitty_hawk_dec17_1903() -> Self {
+        let design = wright_openloop_v1();
+        let trim_guess = [13.0, 0.06, 0.1, 45.0];
+        let (theta_trim, dc_trim, omega_trim) = match design.trim(1.294, trim_guess) {
+            Ok(t) => (t.alpha_rad, t.delta_canard_rad, t.omega_prop_rad_s),
+            Err(_) => (0.065, 0.10, design.disks[0].omega_rad_s),
+        };
+        let mut card = Self {
+            mass_kg: design.gross_mass_kg,
+            ixx_kg_m2: FLYER_ROLL_INERTIA_KG_M2,
+            iyy_kg_m2: IYY_KG_M2,
+            izz_kg_m2: 1_040.0,
+            prop_inertia_total_kg_m2: 2.90,
+            rho_kg_m3: 1.294,
+            ambient_temp_k: 277.0,
+            wind_world_mps: [-12.070_08, 0.0, 0.0], // 27.0 mph headwind
+            rail_length_m: 18.288,                  // 60 ft rail
+            rail_cg_height_m: 2.4,
+            rail_rest_pitch_rad: theta_trim,
+            rail_mu: RAIL_MU,
+            rail_point_stiffness_n_per_m: 60_000.0,
+            rail_point_damping_n_s_per_m: 3_500.0,
+            skid_drop_m: 1.35,
+            skid_half_track_m: 0.95,
+            skid_front_x_m: 2.4,
+            skid_rear_x_m: -1.4,
+            sand_stiffness_n_per_m: 35_000.0,
+            sand_damping_n_s_per_m: 4_500.0,
+            sand_mu: 0.55,
+            friction_v_reg_mps: 0.05,
+            catapult: None,
+            rudder_linked: true,
+            rudder_gain_nm_per_rad: WRIGHT_1903_RUDDER_GAIN_NM_PER_RAD,
+            initial_pos_world_m: [0.0, 0.0, -2.4],
+            initial_vel_world_mps: [0.0, 0.0, 0.0],
+            initial_pitch_rad: theta_trim,
+            initial_omega_prop_rad_s: omega_trim,
+            initial_canard_rad: dc_trim,
+            initial_throttle: 1.0,
+            start_airborne: false,
+        };
+        // Settle initial CG depth to exact static equilibrium on the 4-point launch truck
+        let static_sag = (card.mass_kg * GRAVITY_MPS2) / (4.0 * card.rail_point_stiffness_n_per_m);
+        card.initial_pos_world_m[2] = -card.rail_cg_height_m + static_sag;
+        card
+    }
+
+    /// 1904 Huffman Prairie catapult-assisted launch configuration using the registered
+    /// [`CATAPULT_1904_V1`] 1,400 lb derrick falling weight (`2,073 N` over `14.6 m`).
+    #[must_use]
+    pub fn huffman_1904_catapult() -> Self {
+        let mut card = Self::kitty_hawk_dec17_1903();
+        card.catapult = Some(CATAPULT_1904_V1);
+        card.rail_length_m = 24.0;
+        card.wind_world_mps = [-11.0, 0.0, 0.0];
+        card
+    }
+
+    /// Calm-air, engine-off Kitty Hawk sand skid-landing sandbox for testing unilateral
+    /// skid impact + Coulomb friction braking without any artificial termination.
+    #[must_use]
+    pub fn skid_landing_sandbox(initial_vx_mps: f64, initial_clearance_m: f64) -> Self {
+        let mut card = Self::kitty_hawk_dec17_1903();
+        card.wind_world_mps = [0.0, 0.0, 0.0];
+        card.catapult = None;
+        card.initial_pitch_rad = 0.0;
+        card.initial_pos_world_m = [0.0, 0.0, -(card.skid_drop_m + initial_clearance_m)];
+        card.initial_vel_world_mps = [initial_vx_mps, 0.0, 0.0];
+        card.initial_omega_prop_rad_s = 0.0;
+        card.initial_canard_rad = 0.0;
+        card.initial_throttle = 0.0;
+        card.start_airborne = true;
+        card
+    }
+
+    /// Free airborne cruise card initialized at the exact `wright_openloop_v1()` trim point
+    /// for 6-DOF roll/yaw wing-warping and coupled flight verification.
+    #[must_use]
+    pub fn airborne_trim_cruise(rudder_linked: bool) -> Self {
+        let design = wright_openloop_v1();
+        let trim = design
+            .trim(1.294, [13.0, 0.06, 0.1, 45.0])
+            .expect("canonical wright_openloop_v1 trim");
+        let mut card = Self::kitty_hawk_dec17_1903();
+        card.wind_world_mps = [0.0, 0.0, 0.0];
+        card.catapult = None;
+        card.rudder_linked = rudder_linked;
+        card.initial_pos_world_m = [0.0, 0.0, -15.0];
+        card.initial_vel_world_mps = [trim.v_mps, 0.0, 0.0];
+        card.initial_pitch_rad = trim.alpha_rad;
+        card.initial_omega_prop_rad_s = trim.omega_prop_rad_s;
+        card.initial_canard_rad = trim.delta_canard_rad;
+        card.initial_throttle = 1.0;
+        card.start_airborne = true;
+        card
+    }
+
+    /// Validate all physical parameters and the 3-D solid-body inertia triangle inequality.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] on any non-finite or non-physical parameter.
+    pub fn validate(&self) -> Result<(), FlyerSystemError> {
+        let pos = [
+            ("mass_kg", self.mass_kg),
+            ("ixx_kg_m2", self.ixx_kg_m2),
+            ("iyy_kg_m2", self.iyy_kg_m2),
+            ("izz_kg_m2", self.izz_kg_m2),
+            ("prop_inertia_total_kg_m2", self.prop_inertia_total_kg_m2),
+            ("rho_kg_m3", self.rho_kg_m3),
+            ("ambient_temp_k", self.ambient_temp_k),
+            ("rail_length_m", self.rail_length_m),
+            ("rail_cg_height_m", self.rail_cg_height_m),
+            (
+                "rail_point_stiffness_n_per_m",
+                self.rail_point_stiffness_n_per_m,
+            ),
+            ("skid_drop_m", self.skid_drop_m),
+            ("skid_half_track_m", self.skid_half_track_m),
+            ("sand_stiffness_n_per_m", self.sand_stiffness_n_per_m),
+            ("friction_v_reg_mps", self.friction_v_reg_mps),
+        ];
+        for (name, val) in pos {
+            if !val.is_finite() || val <= 0.0 {
+                return Err(FlyerSystemError::InvalidCard(format!(
+                    "{name} must be finite and > 0, got {val}"
+                )));
+            }
+        }
+        let nonneg = [
+            ("rail_mu", self.rail_mu),
+            (
+                "rail_point_damping_n_s_per_m",
+                self.rail_point_damping_n_s_per_m,
+            ),
+            ("sand_damping_n_s_per_m", self.sand_damping_n_s_per_m),
+            ("sand_mu", self.sand_mu),
+            ("initial_omega_prop_rad_s", self.initial_omega_prop_rad_s),
+            ("rudder_gain_nm_per_rad", self.rudder_gain_nm_per_rad),
+        ];
+        for (name, val) in nonneg {
+            if !val.is_finite() || val < 0.0 {
+                return Err(FlyerSystemError::InvalidCard(format!(
+                    "{name} must be finite and >= 0, got {val}"
+                )));
+            }
+        }
+        if !self.wind_world_mps.iter().all(|v| v.is_finite())
+            || !self.initial_pos_world_m.iter().all(|v| v.is_finite())
+            || !self.initial_vel_world_mps.iter().all(|v| v.is_finite())
+            || !self.rail_rest_pitch_rad.is_finite()
+            || !self.initial_pitch_rad.is_finite()
+            || !self.initial_canard_rad.is_finite()
+            || !self.initial_throttle.is_finite()
+            || !(0.0..=1.0).contains(&self.initial_throttle)
+            || !self.skid_front_x_m.is_finite()
+            || !self.skid_rear_x_m.is_finite()
+            || self.skid_front_x_m <= self.skid_rear_x_m
+        {
+            return Err(FlyerSystemError::InvalidCard(
+                "non-finite vector/attitude or invalid skid span".into(),
+            ));
+        }
+        if let Some(cat) = self.catapult {
+            if !cat.pull_force_n.is_finite()
+                || cat.pull_force_n < 0.0
+                || !cat.pull_length_m.is_finite()
+                || cat.pull_length_m < 0.0
+            {
+                return Err(FlyerSystemError::InvalidCard(
+                    "invalid catapult spec".into(),
+                ));
+            }
+        }
+        self.mass_properties()?;
+        Ok(())
+    }
+
+    /// Construct the validated `fs-mbd` [`MassProperties`] (enforces triangle inequality).
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] if `fs-mbd` rejects the inertia triple.
+    pub fn mass_properties(&self) -> Result<MassProperties, FlyerSystemError> {
+        MassProperties::new(
+            self.mass_kg,
+            Vec3::ZERO,
+            Vec3::new(self.ixx_kg_m2, self.iyy_kg_m2, self.izz_kg_m2),
+        )
+        .map_err(|e| FlyerSystemError::InvalidCard(format!("fs-mbd MassProperties: {e}")))
+    }
+
+    /// Initial [`RigidBodyState`] for `fs_mbd::component::RigidBody`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::RigidBody`] if quaternion or pose validation fails.
+    pub fn initial_rigid_body_state(&self) -> Result<RigidBodyState, FlyerSystemError> {
+        let orientation =
+            UnitQuaternion::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), self.initial_pitch_rad)
+                .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let pose = Pose::new(to_vec3(self.initial_pos_world_m), orientation)
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let p_world = to_vec3(v3_scale(self.initial_vel_world_mps, self.mass_kg));
+        RigidBodyState::new(pose, p_world, Vec3::ZERO)
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))
+    }
+}
+
+// ============================================================================
+// Component 1: FlyerAeroPropulsionComponent (real Weissinger VLM + BEMT + Warp)
+// ============================================================================
+
+/// State owned by [`FlyerAeroPropulsionComponent`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct AeroPropulsionState {
+    /// Shadow world NED CG position [m] tracked from `v_mid_world * dt`.
+    pub pos_world_m: [f64; 3],
+    /// Shadow body->world orientation tracked via `right_exp(omega_mid * dt)`.
+    pub orientation: UnitQuaternion,
+    /// Common twin-propeller shaft angular speed [rad/s] (stores `0.5 * I_rot * omega^2`).
+    pub omega_prop_rad_s: f64,
+    /// Diagnostic: last step body-up circulatory lift [N].
+    pub last_lift_n: f64,
+    /// Diagnostic: last step total aerodynamic drag [N].
+    pub last_drag_n: f64,
+    /// Diagnostic: last step combined twin-propeller thrust [N].
+    pub last_thrust_n: f64,
+    /// Diagnostic: last step airspeed magnitude [m/s].
+    pub last_airspeed_mps: f64,
+    /// Diagnostic: last step angle of attack [rad].
+    pub last_alpha_rad: f64,
+    /// Diagnostic: last step sideslip angle [rad].
+    pub last_beta_rad: f64,
+    /// Diagnostic: last step combined twin-propeller aerodynamic load torque [N*m].
+    pub last_prop_torque_nm: f64,
+    /// Diagnostic: whether the coupled `fs-flyer` Weissinger VLM + BEMT solver executed.
+    pub used_weissinger_bemt: bool,
+}
+
+impl AeroPropulsionState {
+    /// Construct initial aero/propulsion state aligned with `card`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::RigidBody`] if initial pitch orientation fails.
+    pub fn initial(card: &FlyerDynamicCard) -> Result<Self, FlyerSystemError> {
+        let orientation =
+            UnitQuaternion::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), card.initial_pitch_rad)
+                .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        Ok(Self {
+            pos_world_m: card.initial_pos_world_m,
+            orientation,
+            omega_prop_rad_s: card.initial_omega_prop_rad_s,
+            last_lift_n: 0.0,
+            last_drag_n: 0.0,
+            last_thrust_n: 0.0,
+            last_airspeed_mps: v3_norm(v3_sub(card.initial_vel_world_mps, card.wind_world_mps)),
+            last_alpha_rad: card.initial_pitch_rad,
+            last_beta_rad: 0.0,
+            last_prop_torque_nm: 0.0,
+            used_weissinger_bemt: false,
+        })
+    }
+
+    /// Stored twin-propeller + chain rotational kinetic energy [J].
+    #[must_use]
+    pub fn stored_energy_j(&self, card: &FlyerDynamicCard) -> f64 {
+        0.5 * card.prop_inertia_total_kg_m2 * self.omega_prop_rad_s * self.omega_prop_rad_s
+    }
+}
+
+/// Real `fs-flyer` aerodynamic & twin-propeller component on `fs_ports::component::Component`.
+///
+/// Port layout:
+/// - `airframe_force` (`FlowIn`, width 3, `MechanicalForceVelocity`): `-v_mid_world` -> `+F_aero_world`
+/// - `airframe_torque` (`FlowIn`, width 3, `RotationalTorqueAngularVelocity`): `-omega_mid_body` -> `+tau_aero_body`
+/// - `wind_inflow` (`FlowIn`, width 3, `MechanicalForceVelocity`): `+v_wind_world` -> `+F_aero_world`
+/// - `engine_drive` (`EffortIn`, width 1, `RotationalTorqueAngularVelocity`): `Q_drive_total_nm` -> `omega_prop_mid`
+/// - `control` (`SignalIn`, width 3): `[delta_canard_rad, warp_cmd_rad, throttle_frac]`
+/// - `heat` (`EffortIn`, width 1, `Heat`): `T_amb_k` -> `-P_wake_heat_w`
+///
+/// Galilean power identity across `airframe_force` + `wind_inflow`:
+/// `P_in = F_aero · (-v_mid) + F_aero · (+v_wind) = -F_aero · (v_mid - v_wind) = -F_aero · v_rel`.
+#[derive(Debug, Clone)]
+pub struct FlyerAeroPropulsionComponent {
+    card: FlyerDynamicCard,
+    design: OpenLoopDesign,
+    warp_model: ReducedAeroelasticWarp,
+    ports: [PortSpec; 6],
+}
+
+impl FlyerAeroPropulsionComponent {
+    /// Construct the Wright Flyer aerodynamic & propulsion component wrapping
+    /// `fs_flyer::aircraft::wright_openloop_v1()` and `ReducedAeroelasticWarp::wright_v1()`.
+    #[must_use]
+    pub fn new(card: FlyerDynamicCard) -> Self {
+        let design = wright_openloop_v1();
+        let warp_model = ReducedAeroelasticWarp::wright_v1();
+        let ports = [
+            PortSpec::power(
+                sid("airframe_force"),
+                PortKind::MechanicalForceVelocity,
+                PortRole::FlowIn,
+                nz(3),
+            )
+            .expect("aero.airframe_force"),
+            PortSpec::power(
+                sid("airframe_torque"),
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::FlowIn,
+                nz(3),
+            )
+            .expect("aero.airframe_torque"),
+            PortSpec::power(
+                sid("wind_inflow"),
+                PortKind::MechanicalForceVelocity,
+                PortRole::FlowIn,
+                nz(3),
+            )
+            .expect("aero.wind_inflow"),
+            PortSpec::power(
+                sid("engine_drive"),
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::EffortIn,
+                nz(1),
+            )
+            .expect("aero.engine_drive"),
+            PortSpec::signal_in(sid("control"), nz(3)),
+            PortSpec::heat(sid("heat"), PortRole::EffortIn).expect("aero.heat"),
+        ];
+        Self {
+            card,
+            design,
+            warp_model,
+            ports,
+        }
+    }
+
+    /// Reference to the wrapped `fs-flyer` open-loop aerodynamic/propulsion design.
+    #[must_use]
+    pub fn design(&self) -> &OpenLoopDesign {
+        &self.design
+    }
+}
+
+impl Component for FlyerAeroPropulsionComponent {
+    type State = AeroPropulsionState;
+    type Error = FlyerSystemError;
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn stored_energy_j(&self, state: &Self::State) -> Result<f64, Self::Error> {
+        Ok(state.stored_energy_j(&self.card))
+    }
+
+    fn propose(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut Self::State,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        // Inputs layout (14 scalars):
+        // [0..3]  airframe_force FlowIn:  -v_mid_world
+        // [3..6]  airframe_torque FlowIn: -omega_mid_body
+        // [6..9]  wind_inflow FlowIn:     +v_wind_world
+        // [9]     engine_drive EffortIn:  Q_drive_total_nm
+        // [10..13] control SignalIn:      [delta_canard_rad, warp_cmd_rad, throttle_frac]
+        // [13]    heat EffortIn:          T_amb_k
+        let v_mid_world = [-inputs[0], -inputs[1], -inputs[2]];
+        let omega_mid_body = [-inputs[3], -inputs[4], -inputs[5]];
+        let v_wind_world = [inputs[6], inputs[7], inputs[8]];
+        let q_drive_nm = inputs[9];
+        let delta_canard_rad = inputs[10].clamp(-0.55, 0.55);
+        let warp_cmd_rad = inputs[11].clamp(-0.148, 0.148);
+        let t_amb_k = inputs[13];
+        if !(t_amb_k > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(t_amb_k));
+        }
+
+        let pos1 = v3_add(old.pos_world_m, v3_scale(v_mid_world, dt_s));
+        let q_mid = old
+            .orientation
+            .right_exp(to_vec3(v3_scale(omega_mid_body, 0.5 * dt_s)))
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let q1 = old
+            .orientation
+            .right_exp(to_vec3(v3_scale(omega_mid_body, dt_s)))
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+
+        let v_rel_world = v3_sub(v_mid_world, v_wind_world);
+        let v_rel_body = from_vec3(q_mid.rotate_world_to_body(to_vec3(v_rel_world)));
+        let u = v_rel_body[0];
+        let v_lat = v_rel_body[1];
+        let w = v_rel_body[2];
+        let v_xz = (u * u + w * w).sqrt();
+        let v_air = (u * u + v_lat * v_lat + w * w).sqrt();
+        let alpha = det::atan2(w, u);
+        let beta = det::atan2(v_lat, v_xz.max(1.0e-6));
+
+        let rho = self.card.rho_kg_m3;
+        let i_rot = self.card.prop_inertia_total_kg_m2;
+        let omega0 = old.omega_prop_rad_s.max(0.0);
+        let q_pitch = omega_mid_body[1];
+
+        // Estimate midpoint propeller angular speed for aerodynamic evaluation
+        let k_q_static = 0.088 * (rho / 1.294);
+        let omega_guess = {
+            // 1-step linearized predictor of I_rot*(om1-om0)/dt = q_drive - k_q*om_mid^2
+            let q_est0 = k_q_static * omega0 * omega0;
+            let om1_est = (omega0 + (dt_s / i_rot) * (q_drive_nm - q_est0)).max(0.0);
+            0.5 * (omega0 + om1_est)
+        };
+
+        // C^1 smoothstep weight into the fs-flyer Weissinger VLM + BEMT domain so Newton
+        // never encounters a hard jump near stall or low airspeed.
+        let w_v = smoothstep_range(v_xz, MIN_AERO_V_XZ_MPS, 2.4);
+        let w_u = smoothstep_range(u, 0.6, 1.4);
+        let w_a = 1.0 - smoothstep_range(alpha.abs(), 0.45, 0.54);
+        let w_om = smoothstep_range(omega_guess, 10.8, 12.5)
+            * (1.0 - smoothstep_range(omega_guess, 114.0, 118.0));
+        let w_q = 1.0 - smoothstep_range(q_pitch.abs(), 2.0, 2.7);
+        let w_weiss = w_v * w_u * w_a * w_om * w_q;
+
+        // Low-speed / engine-off / post-stall smooth closure (evaluated whenever w_weiss < 1.0)
+        let eval_low_speed = || -> [f64; 10] {
+            let q_v = 0.5 * rho * v_air;
+            let fx_drag = -q_v * 3.8 * u;
+            let fy_drag = -q_v * 6.0 * v_lat;
+            let fz_drag = -q_v * 52.0 * w;
+            let k_t_static = 0.34 * (rho / 1.294);
+            let thrust = k_t_static * omega_guess * omega_guess;
+            let q_prop = k_q_static * omega_guess * omega_guess;
+            let fx = fx_drag + thrust;
+            let drag_mag = (fx_drag * fx_drag + fy_drag * fy_drag + fz_drag * fz_drag).sqrt();
+            let c_rot = rho * (v_air + 1.0);
+            let mx = -45.0 * c_rot * omega_mid_body[0];
+            let my = -22.0 * c_rot * omega_mid_body[1];
+            let mz = -55.0 * c_rot * omega_mid_body[2];
+            [
+                fx, fy_drag, fz_drag, mx, my, mz, q_prop, -fz_drag, drag_mag, thrust,
+            ]
+        };
+
+        let eval_weissinger = || -> Result<[f64; 10], FlyerSystemError> {
+            let b = self
+                .design
+                .force_buildup(v_xz, alpha, delta_canard_rad, omega_guess, q_pitch, rho)
+                .map_err(|e| FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message)))?;
+
+            // Strip force_buildup's level-flight gravity (`mg(-sin alpha, 0, cos alpha)`)
+            // because fs_mbd::component::RigidBody applies true world gravity once.
+            let mg = self.design.gross_mass_kg * GRAVITY_MPS2;
+            let fx = b.force_n[0] + mg * det::sin(alpha);
+            let fz = b.force_n[2] - mg * det::cos(alpha);
+            let my = b.moment_y_nm;
+
+            // 6-DOF lateral & directional aerodynamics acting directly on the single RigidBody
+            let q_dyn = 0.5 * rho * v_air * v_air;
+            let s_wing = 51.0_f64;
+            let b_wing = self.design.wing_span_m;
+            let cl_alpha_strip = 5.5_f64;
+
+            // Sideforce from struts, vertical twin rudders, and pilot/engine cross-section
+            let s_side = 5.2_f64;
+            let fy = -0.5 * rho * v_air * s_side * 1.15 * v_lat;
+
+            // Real aeroelastic wing-warping via fs_flyer::aerowarp::ReducedAeroelasticWarp
+            let loaded_twist = match self.warp_model.evaluate(warp_cmd_rad, q_dyn, alpha) {
+                Ok(rep) => {
+                    let (proj, norm) = rep
+                        .strips
+                        .iter()
+                        .zip(&self.warp_model.basis)
+                        .fold((0.0, 0.0), |(p, n), (st, &bi)| {
+                            (p + st.loaded_rad * bi, n + bi * bi)
+                        });
+                    if norm > 0.0 { proj / norm } else { 0.0 }
+                }
+                Err(_) => 0.0,
+            };
+
+            let p_rate = omega_mid_body[0];
+            let r_rate = omega_mid_body[2];
+            let l_warp = q_dyn * s_wing * b_wing * cl_alpha_strip * loaded_twist * (1.0 / 3.0);
+            let l_damp = -q_dyn
+                * s_wing
+                * b_wing
+                * cl_alpha_strip
+                * (b_wing / (4.0 * v_air.max(1.0)))
+                * p_rate;
+            let mx = l_warp + l_damp;
+
+            let q_ratio = q_dyn / REF_DYNAMIC_PRESSURE_PA;
+            let n_induced = q_ratio * K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q * loaded_twist;
+            let n_rudder = if self.card.rudder_linked {
+                q_ratio * self.card.rudder_gain_nm_per_rad * warp_cmd_rad
+            } else {
+                0.0
+            };
+            let n_damp =
+                -0.06 * q_dyn * s_wing * b_wing * (b_wing / (2.0 * v_air.max(1.0))) * r_rate;
+            let n_weathercock = 0.025 * q_dyn * s_wing * b_wing * beta;
+            let mz = n_induced + n_rudder + n_damp + n_weathercock;
+
+            let q_prop = (b.coupled.torque_nm[0] + b.coupled.torque_nm[1]).max(0.0);
+            Ok([
+                fx,
+                fy,
+                fz,
+                mx,
+                my,
+                mz,
+                q_prop,
+                b.lift_n,
+                b.drag_n,
+                b.thrust_n[0] + b.thrust_n[1],
+            ])
+        };
+
+        let (vals, used_weissinger) = if w_weiss >= 1.0 - 1.0e-12 {
+            (eval_weissinger()?, true)
+        } else if w_weiss <= 1.0e-12 {
+            (eval_low_speed(), false)
+        } else {
+            let hi = eval_weissinger()?;
+            let lo = eval_low_speed();
+            let mut blended = [0.0_f64; 10];
+            for i in 0..10 {
+                blended[i] = w_weiss * hi[i] + (1.0 - w_weiss) * lo[i];
+            }
+            (blended, true)
+        };
+
+        let [
+            fx_body,
+            fy_body,
+            fz_body,
+            mx_body,
+            my_body,
+            mz_body,
+            q_prop_total,
+            lift_n,
+            drag_n,
+            thrust_n,
+        ] = vals;
+
+        // Exact midpoint propeller shaft energy update:
+        //   0.5 * I_rot * (omega1^2 - omega0^2) == (q_drive_nm - q_prop_eff) * omega_prop_mid * dt
+        let raw_omega1 = omega0 + (dt_s / i_rot) * (q_drive_nm - q_prop_total);
+        let (omega1, q_prop_eff) = if raw_omega1 >= 0.0 {
+            (raw_omega1, q_prop_total)
+        } else {
+            (0.0, q_drive_nm + i_rot * omega0 / dt_s)
+        };
+        let omega_prop_mid = 0.5 * (omega0 + omega1);
+        let stored_before = old.stored_energy_j(&self.card);
+        let stored_after = 0.5 * i_rot * omega1 * omega1;
+        let stored_change_j = stored_after - stored_before;
+
+        // Rotate body-frame aero + thrust force to world NED frame at midpoint attitude
+        let f_aero_world = from_vec3(q_mid.rotate_body_to_world(Vec3::new(fx_body, fy_body, fz_body)));
+        let tau_aero_body = [mx_body, my_body, mz_body];
+
+        // Exact First- & Second-Law wake + propeller slipstream dissipation:
+        //   P_ports_in = F_aero · (-v_mid) + tau_aero · (-omega_mid) + F_aero · (+v_wind) + Q_drive * omega_prop_mid
+        //              = Q_drive * omega_prop_mid - F_aero · v_rel - tau_aero · omega_mid
+        //   P_diss     = P_ports_in - stored_change_j / dt_s
+        //              = q_prop_eff * omega_prop_mid - F_aero · v_rel - tau_aero · omega_mid
+        let p_ports_in =
+            q_drive_nm * omega_prop_mid - v3_dot(f_aero_world, v_rel_world) - v3_dot(tau_aero_body, omega_mid_body);
+        let p_diss_raw = p_ports_in - stored_change_j / dt_s;
+        let power_scale = (q_drive_nm * omega_prop_mid).abs()
+            + (v3_norm(f_aero_world) * v3_norm(v_rel_world))
+            + (v3_norm(tau_aero_body) * v3_norm(omega_mid_body))
+            + (stored_before.max(stored_after) / dt_s)
+            + 1.0;
+        if p_diss_raw < -1.0e-7 * power_scale {
+            return Err(FlyerSystemError::SecondLawViolation { power_w: p_diss_raw });
+        }
+        let p_diss = p_diss_raw.max(0.0);
+        let dissipated_j = p_diss * dt_s;
+        let q_heat = -p_diss;
+
+        // Populate outputs (11 scalars):
+        // [0..3]  airframe_force effort:  +F_aero_world
+        // [3..6]  airframe_torque effort: +tau_aero_body
+        // [6..9]  wind_inflow effort:     +F_aero_world
+        // [9]     engine_drive flow:      omega_prop_mid
+        // [10]    heat flow:              -p_diss
+        outputs[0..3].copy_from_slice(&f_aero_world);
+        outputs[3..6].copy_from_slice(&tau_aero_body);
+        outputs[6..9].copy_from_slice(&f_aero_world);
+        outputs[9] = omega_prop_mid;
+        outputs[10] = q_heat;
+
+        *new = AeroPropulsionState {
+            pos_world_m: pos1,
+            orientation: q1,
+            omega_prop_rad_s: omega1,
+            last_lift_n: lift_n,
+            last_drag_n: drag_n,
+            last_thrust_n: thrust_n,
+            last_airspeed_mps: v_air,
+            last_alpha_rad: alpha,
+            last_beta_rad: beta,
+            last_prop_torque_nm: q_prop_eff,
+            used_weissinger_bemt: used_weissinger,
+        };
+
+        let scale_j = stored_before
+            + stored_after
+            + dissipated_j
+            + (v3_norm(f_aero_world) * (v3_norm(v_mid_world) + v3_norm(v_wind_world)) * dt_s)
+            + (v3_norm(tau_aero_body) * v3_norm(omega_mid_body) * dt_s)
+            + (q_drive_nm * omega_prop_mid * dt_s).abs()
+            + 1.0;
+
+        Ok(Proposal::Step(Receipt {
+            stored_change_j,
+            dissipated_j,
+            numerical_loss_j: 0.0,
+            entropy_generated_j_per_k: dissipated_j / t_amb_k,
+            energy_tolerance_j: 512.0 * f64::EPSILON * scale_j,
+            residual: 0.0,
+            tolerance: 0.0,
+        }))
+    }
+}
+
+// ============================================================================
+// Component 2: FlyerRailSkidContactComponent (6-DOF variational contact)
+// ============================================================================
+
+/// State owned by [`FlyerRailSkidContactComponent`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct RailSkidContactState {
+    /// Shadow world NED CG position [m].
+    pub pos_world_m: [f64; 3],
+    /// Shadow body->world orientation.
+    pub orientation: UnitQuaternion,
+    /// True once the aircraft has lifted clear off the launch rail truck (one-way release).
+    pub rail_released: bool,
+    /// Diagnostic: true if any launch-truck point carries compressive load this step.
+    pub on_rail: bool,
+    /// Diagnostic: true if any ash-skid point touches Kitty Hawk sand this step.
+    pub skid_in_contact: bool,
+    /// Diagnostic: total upward rail normal force [N].
+    pub rail_normal_n: f64,
+    /// Diagnostic: total upward ash-skid sand normal force [N].
+    pub skid_normal_n: f64,
+    /// Diagnostic: total horizontal ash-skid friction magnitude [N].
+    pub skid_friction_n: f64,
+    /// Diagnostic: peak upward ash-skid normal force recorded [N].
+    pub peak_skid_normal_n: f64,
+    /// Diagnostic: maximum sand penetration depth recorded [m].
+    pub peak_skid_penetration_m: f64,
+    /// Diagnostic: cumulative horizontal sliding distance on sand [m].
+    pub sliding_distance_m: f64,
+}
+
+impl RailSkidContactState {
+    /// Construct initial rail/skid contact state aligned with `card`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::RigidBody`] if initial orientation fails.
+    pub fn initial(card: &FlyerDynamicCard) -> Result<Self, FlyerSystemError> {
+        let orientation =
+            UnitQuaternion::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), card.initial_pitch_rad)
+                .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        Ok(Self {
+            pos_world_m: card.initial_pos_world_m,
+            orientation,
+            rail_released: card.start_airborne,
+            on_rail: !card.start_airborne,
+            skid_in_contact: false,
+            rail_normal_n: 0.0,
+            skid_normal_n: 0.0,
+            skid_friction_n: 0.0,
+            peak_skid_normal_n: 0.0,
+            peak_skid_penetration_m: 0.0,
+            sliding_distance_m: 0.0,
+        })
+    }
+
+    /// Stored elastic contact potential (ash skids + launch truck) + 1904 catapult
+    /// falling-weight gravitational potential [J].
+    #[must_use]
+    pub fn stored_energy_j(&self, card: &FlyerDynamicCard) -> f64 {
+        let mut u = 0.0;
+        // 1. 4 ash-skid points against Kitty Hawk sand plane z = 0
+        for r_body in skid_contact_points(card) {
+            let rw = from_vec3(self.orientation.rotate_body_to_world(to_vec3(r_body)));
+            let pen = self.pos_world_m[2] + rw[2];
+            if pen > 0.0 {
+                u += 0.5 * card.sand_stiffness_n_per_m * pen * pen;
+            }
+        }
+        // 2. 4 launch-truck cradle points against monorail profile (when unreleased)
+        if !self.rail_released {
+            let z_rail = rail_surface_z(card, self.pos_world_m[0]);
+            for r_body in rail_truck_points(card) {
+                let rw = from_vec3(self.orientation.rotate_body_to_world(to_vec3(r_body)));
+                let pen = (self.pos_world_m[2] + rw[2]) - z_rail;
+                if pen > 0.0 {
+                    u += 0.5 * card.rail_point_stiffness_n_per_m * pen * pen;
+                }
+            }
+        }
+        // 3. Optional 1904 Huffman Prairie catapult falling-weight potential energy
+        if let Some(cat) = card.catapult {
+            let rem = (cat.pull_length_m - self.pos_world_m[0]).max(0.0);
+            u += cat.pull_force_n * rem;
+        }
+        u
+    }
+}
+
+/// 4 ash-skid contact point body-frame offsets from CG (FRD: +x forward, +y right, +z down).
+fn skid_contact_points(card: &FlyerDynamicCard) -> [[f64; 3]; 4] {
+    [
+        [card.skid_front_x_m, -card.skid_half_track_m, card.skid_drop_m],
+        [card.skid_front_x_m, card.skid_half_track_m, card.skid_drop_m],
+        [card.skid_rear_x_m, -card.skid_half_track_m, card.skid_drop_m],
+        [card.skid_rear_x_m, card.skid_half_track_m, card.skid_drop_m],
+    ]
+}
+
+/// 4 launch-truck cradle support points in body FRD frame, pre-tilted by `-rail_rest_pitch_rad`
+/// so all 4 points sit flush on the horizontal monorail at the nominal launch pitch attitude.
+fn rail_truck_points(card: &FlyerDynamicCard) -> [[f64; 3]; 4] {
+    let c = det::cos(-card.rail_rest_pitch_rad);
+    let s = det::sin(-card.rail_rest_pitch_rad);
+    // Rotate horizontal truck pad positions (lx, ly, 0) into body FRD frame:
+    // world = R_y(+theta_rest) * body  =>  body = R_y(-theta_rest) * world
+    // R_y(a) * [lx, ly, 0] = [c*lx, ly, -s*lx]
+    let pads = [
+        [1.2, -0.6],
+        [1.2, 0.6],
+        [-1.2, -0.6],
+        [-1.2, 0.6],
+    ];
+    pads.map(|[lx, ly]| [c * lx, ly, -s * lx])
+}
+
+/// C^1 smooth monorail vertical surface profile `z_rail(x)` in NED (`+z` down):
+/// flat at `-rail_cg_height_m` along `x <= rail_length_m`, then smoothly curving
+/// downward quadratically past the rail end so a launch that runs off the rail
+/// transitions smoothly onto Kitty Hawk sand skids with zero slope jump or energy leak.
+#[inline]
+fn rail_surface_z(card: &FlyerDynamicCard, x_m: f64) -> f64 {
+    let over = (x_m - card.rail_length_m).max(0.0);
+    -card.rail_cg_height_m + 0.5 * RAIL_DROP_CURV_PER_M * over * over
+}
+
+/// Geometric variational 6-DOF unilateral launch-rail truck & Kitty Hawk sand ash-skid contact.
+///
+/// Port layout:
+/// - `airframe_force` (`FlowIn`, width 3, `MechanicalForceVelocity`): `-v_mid_world` -> `+F_contact_world`
+/// - `airframe_torque` (`FlowIn`, width 3, `RotationalTorqueAngularVelocity`): `-omega_mid_body` -> `+tau_contact_body`
+/// - `heat` (`EffortIn`, width 1, `Heat`): `T_amb_k` -> `-P_skid_heat_w`
+#[derive(Debug, Clone)]
+pub struct FlyerRailSkidContactComponent {
+    card: FlyerDynamicCard,
+    ports: [PortSpec; 3],
+}
+
+impl FlyerRailSkidContactComponent {
+    /// Construct the unilateral rail & ash-skid contact component from `card`.
+    #[must_use]
+    pub fn new(card: FlyerDynamicCard) -> Self {
+        let ports = [
+            PortSpec::power(
+                sid("airframe_force"),
+                PortKind::MechanicalForceVelocity,
+                PortRole::FlowIn,
+                nz(3),
+            )
+            .expect("contact.airframe_force"),
+            PortSpec::power(
+                sid("airframe_torque"),
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::FlowIn,
+                nz(3),
+            )
+            .expect("contact.airframe_torque"),
+            PortSpec::heat(sid("heat"), PortRole::EffortIn).expect("contact.heat"),
+        ];
+        Self { card, ports }
+    }
+}
+
+impl Component for FlyerRailSkidContactComponent {
+    type State = RailSkidContactState;
+    type Error = FlyerSystemError;
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn stored_energy_j(&self, state: &Self::State) -> Result<f64, Self::Error> {
+        Ok(state.stored_energy_j(&self.card))
+    }
+
+    fn propose(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut Self::State,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        let v_mid_world = [-inputs[0], -inputs[1], -inputs[2]];
+        let omega_mid_body = [-inputs[3], -inputs[4], -inputs[5]];
+        let t_amb_k = inputs[6];
+        if !(t_amb_k > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(t_amb_k));
+        }
+
+        let x0 = old.pos_world_m;
+        let dx = v3_scale(v_mid_world, dt_s);
+        let x1 = v3_add(x0, dx);
+        let q0 = old.orientation;
+        let dtheta_vec = v3_scale(omega_mid_body, dt_s);
+        let q1 = q0
+            .right_exp(to_vec3(dtheta_vec))
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let scale_rot = exp_midpoint_rot_scale(v3_norm(dtheta_vec));
+
+        // Helper closures for R_bar * u and R_bar^T * w (exact adjoint pair)
+        let r_bar_mul = |u: [f64; 3]| -> [f64; 3] {
+            let a = from_vec3(q0.rotate_body_to_world(to_vec3(u)));
+            let b = from_vec3(q1.rotate_body_to_world(to_vec3(u)));
+            v3_scale(v3_add(a, b), 0.5)
+        };
+        let r_bar_t_mul = |w: [f64; 3]| -> [f64; 3] {
+            let a = from_vec3(q0.rotate_world_to_body(to_vec3(w)));
+            let b = from_vec3(q1.rotate_world_to_body(to_vec3(w)));
+            v3_scale(v3_add(a, b), 0.5)
+        };
+
+        let mut f_el_world = [0.0_f64; 3];
+        let mut tau_el_body = [0.0_f64; 3];
+        let mut f_diss_world = [0.0_f64; 3];
+        let mut tau_diss_body = [0.0_f64; 3];
+
+        let mut u0 = 0.0_f64;
+        let mut u1 = 0.0_f64;
+
+        let mut skid_normal_total = 0.0_f64;
+        let mut skid_fric_total = 0.0_f64;
+        let mut max_skid_pen = 0.0_f64;
+        let mut any_skid_contact = false;
+        let mut slip_dist_step = 0.0_f64;
+
+        // 1. 4 ash-skid contact points on Kitty Hawk sand plane (z = 0)
+        for r_body in skid_contact_points(&self.card) {
+            let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+            let rw1 = from_vec3(q1.rotate_body_to_world(to_vec3(r_body)));
+            let p0 = x0[2] + rw0[2];
+            let p1 = x1[2] + rw1[2];
+            if p0 > 0.0 {
+                u0 += 0.5 * self.card.sand_stiffness_n_per_m * p0 * p0;
+            }
+            if p1 > 0.0 {
+                u1 += 0.5 * self.card.sand_stiffness_n_per_m * p1 * p1;
+            }
+            if p0 <= 0.0 && p1 <= 0.0 {
+                continue;
+            }
+            let f_el_n = unilateral_quadratic_secant(self.card.sand_stiffness_n_per_m, p0, p1);
+            let f_n_w = [0.0, 0.0, -f_el_n];
+            let tau_n_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_n_w)), scale_rot);
+            f_el_world = v3_add(f_el_world, f_n_w);
+            tau_el_body = v3_add(tau_el_body, tau_n_b);
+
+            let pen_pos = 0.5 * (p0.max(0.0) + p1.max(0.0));
+            max_skid_pen = max_skid_pen.max(p1.max(0.0));
+            if pen_pos > 0.0 {
+                any_skid_contact = true;
+                let s_ramp = pen_pos / (pen_pos + DAMP_SMOOTH_M);
+                let v_pt = v3_add(
+                    v_mid_world,
+                    r_bar_mul(v3_scale(v3_cross(omega_mid_body, r_body), scale_rot)),
+                );
+                // Non-adhesive normal sand damping (resists v_pt[2]; never pulls downward)
+                let f_z_damp_raw = -self.card.sand_damping_n_s_per_m * s_ramp * v_pt[2];
+                // Total upward force = f_el_n - f_z_damp >= 0  =>  f_z_damp <= f_el_n
+                let f_z_damp = f_z_damp_raw.min(f_el_n);
+                let n_compressive = (f_el_n - f_z_damp).max(0.0);
+                skid_normal_total += n_compressive;
+
+                // Regularized isotropic 2-D Coulomb ash-on-sand friction
+                let vt = (v_pt[0] * v_pt[0] + v_pt[1] * v_pt[1]).sqrt();
+                let coeff = self.card.sand_mu
+                    * n_compressive
+                    * tanh_over_x(vt / self.card.friction_v_reg_mps)
+                    / self.card.friction_v_reg_mps;
+                let fx_f = -coeff * v_pt[0];
+                let fy_f = -coeff * v_pt[1];
+                skid_fric_total += (fx_f * fx_f + fy_f * fy_f).sqrt();
+                slip_dist_step = slip_dist_step.max(vt * dt_s);
+
+                let f_d_w = [fx_f, fy_f, f_z_damp];
+                let tau_d_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_d_w)), scale_rot);
+                f_diss_world = v3_add(f_diss_world, f_d_w);
+                tau_diss_body = v3_add(tau_diss_body, tau_d_b);
+            }
+        }
+
+        // 2. 4-point launch monorail truck unilateral support (active until released)
+        let mut rail_normal_total = 0.0_f64;
+        let mut any_rail_contact = false;
+        let mut any_rail_pen_at_end = false;
+        if !old.rail_released {
+            let z_rail0 = rail_surface_z(&self.card, x0[0]);
+            let z_rail1 = rail_surface_z(&self.card, x1[0]);
+            // Exact discrete gradient dz_rail / dx for z_rail(x) = -h_rail + 0.5*K*max(0, x-L)^2
+            let dz_rail_dx = unilateral_quadratic_secant(
+                RAIL_DROP_CURV_PER_M,
+                x0[0] - self.card.rail_length_m,
+                x1[0] - self.card.rail_length_m,
+            );
+            let mut max_rail_pen = 0.0_f64;
+
+            for r_body in rail_truck_points(&self.card) {
+                let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+                let rw1 = from_vec3(q1.rotate_body_to_world(to_vec3(r_body)));
+                let p0 = (x0[2] + rw0[2]) - z_rail0;
+                let p1 = (x1[2] + rw1[2]) - z_rail1;
+                if p0 > 0.0 {
+                    u0 += 0.5 * self.card.rail_point_stiffness_n_per_m * p0 * p0;
+                }
+                if p1 > 0.0 {
+                    u1 += 0.5 * self.card.rail_point_stiffness_n_per_m * p1 * p1;
+                    any_rail_pen_at_end = true;
+                }
+                if p0 <= 0.0 && p1 <= 0.0 {
+                    continue;
+                }
+                let f_el_n =
+                    unilateral_quadratic_secant(self.card.rail_point_stiffness_n_per_m, p0, p1);
+                // Chain rule through p = z_pt - z_rail(x):
+                //   p1 - p0 = (z_pt1 - z_pt0) - dz_rail_dx * (x1 - x0)
+                // So F_z = -f_el_n, tau_b = scale_rot * (r_body x R_bar^T * [0, 0, -f_el_n]),
+                // and F_x_el_cg = +f_el_n * dz_rail_dx (exact CG work!).
+                let f_n_pt = [0.0, 0.0, -f_el_n];
+                let tau_n_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_n_pt)), scale_rot);
+                f_el_world[0] += f_el_n * dz_rail_dx;
+                f_el_world[2] -= f_el_n;
+                tau_el_body = v3_add(tau_el_body, tau_n_b);
+
+                let pen_pos = 0.5 * (p0.max(0.0) + p1.max(0.0));
+                max_rail_pen = max_rail_pen.max(pen_pos);
+                if pen_pos > 0.0 {
+                    any_rail_contact = true;
+                    let s_ramp = pen_pos / (pen_pos + DAMP_SMOOTH_M);
+                    let v_pt = v3_add(
+                        v_mid_world,
+                        r_bar_mul(v3_scale(v3_cross(omega_mid_body, r_body), scale_rot)),
+                    );
+                    let f_z_damp_raw = -self.card.rail_point_damping_n_s_per_m * s_ramp * v_pt[2];
+                    let f_z_damp = f_z_damp_raw.min(f_el_n);
+                    let n_comp = (f_el_n - f_z_damp).max(0.0);
+                    rail_normal_total += n_comp;
+
+                    // Iron-wheel dolly rolling resistance along +x rail + lateral guideway friction
+                    let fx_roll = -self.card.rail_mu
+                        * n_comp
+                        * tanh_over_x(v_pt[0].abs() / self.card.friction_v_reg_mps)
+                        * (v_pt[0] / self.card.friction_v_reg_mps);
+                    let fy_guide = -4_000.0 * s_ramp * v_pt[1];
+                    let f_d_w = [fx_roll, fy_guide, f_z_damp];
+                    let tau_d_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_d_w)), scale_rot);
+                    f_diss_world = v3_add(f_diss_world, f_d_w);
+                    tau_diss_body = v3_add(tau_diss_body, tau_d_b);
+                }
+            }
+            // Release rail truck once completely unloaded at end of step (V_rail == 0 identically!)
+            let _ = max_rail_pen;
+        }
+        let next_rail_released = old.rail_released || (!any_rail_pen_at_end && !any_rail_contact);
+
+        // 3. Optional 1904 Huffman Prairie catapult derrick falling weight (conservative potential!)
+        if let Some(cat) = self.card.catapult {
+            let rem0 = (cat.pull_length_m - x0[0]).max(0.0);
+            let rem1 = (cat.pull_length_m - x1[0]).max(0.0);
+            u0 += cat.pull_force_n * rem0;
+            u1 += cat.pull_force_n * rem1;
+            // rem(x) = max(0, L - x)  =>  -(u1 - u0) = F_tow * (1 - ramp_secant(x0, x1, L)) * (x1 - x0)
+            let active_frac = 1.0 - ramp_secant(x0[0], x1[0], cat.pull_length_m);
+            f_el_world[0] += cat.pull_force_n * active_frac;
+        }
+
+        let f_total_world = v3_add(f_el_world, f_diss_world);
+        let tau_total_body = v3_add(tau_el_body, tau_diss_body);
+
+        let p_diss_raw =
+            -(v3_dot(f_diss_world, v_mid_world) + v3_dot(tau_diss_body, omega_mid_body));
+        let diss_scale = v3_norm(f_diss_world) * v3_norm(v_mid_world)
+            + v3_norm(tau_diss_body) * v3_norm(omega_mid_body)
+            + 1.0;
+        if p_diss_raw < -1.0e-9 * diss_scale {
+            return Err(FlyerSystemError::SecondLawViolation { power_w: p_diss_raw });
+        }
+        let p_diss = p_diss_raw.max(0.0);
+        let dissipated_j = p_diss * dt_s;
+        let q_heat = -p_diss;
+
+        outputs[0..3].copy_from_slice(&f_total_world);
+        outputs[3..6].copy_from_slice(&tau_total_body);
+        outputs[6] = q_heat;
+
+        *new = RailSkidContactState {
+            pos_world_m: x1,
+            orientation: q1,
+            rail_released: next_rail_released,
+            on_rail: any_rail_contact,
+            skid_in_contact: any_skid_contact,
+            rail_normal_n: rail_normal_total,
+            skid_normal_n: skid_normal_total,
+            skid_friction_n: skid_fric_total,
+            peak_skid_normal_n: old.peak_skid_normal_n.max(skid_normal_total),
+            peak_skid_penetration_m: old.peak_skid_penetration_m.max(max_skid_pen),
+            sliding_distance_m: old.sliding_distance_m + slip_dist_step,
+        };
+
+        let stored_change_j = u1 - u0;
+        let scale_j = u0
+            + u1
+            + dissipated_j
+            + (v3_norm(f_total_world) * v3_norm(v_mid_world) * dt_s)
+            + (v3_norm(tau_total_body) * v3_norm(omega_mid_body) * dt_s)
+            + 1.0;
+
+        Ok(Proposal::Step(Receipt {
+            stored_change_j,
+            dissipated_j,
+            numerical_loss_j: 0.0,
+            entropy_generated_j_per_k: dissipated_j / t_amb_k,
+            energy_tolerance_j: 512.0 * f64::EPSILON * scale_j,
+            residual: 0.0,
+            tolerance: 0.0,
+        }))
+    }
+}
+
+// ============================================================================
+// Sealed 6-DOF Wright Flyer System Wrapper
+// ============================================================================
+
+/// Pilot / external control commands held for one step of [`FlyerFlightSystem`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlyerControls {
+    /// Forward elevator / canard deflection [rad] (+nose-up).
+    pub delta_canard_rad: f64,
+    /// Wing-warping command [rad] (+right-wing-down; drives linked rudder if enabled).
+    pub warp_cmd_rad: f64,
+    /// Engine throttle fraction in `[0, 1]`.
+    pub throttle: f64,
+    /// World NED wind velocity [m/s].
+    pub wind_world_mps: [f64; 3],
+}
+
+/// Complete physical snapshot of the 6-DOF convergence Wright Flyer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlyerDynamicSnapshot {
+    /// Simulation time [s].
+    pub time_s: f64,
+    /// Accepted `fs_system::System` steps.
+    pub steps: u64,
+    /// World NED position `[x_forward, y_right, z_down]` [m].
+    pub pos_world_m: [f64; 3],
+    /// CG altitude above Kitty Hawk sand `-z` [m].
+    pub altitude_m: f64,
+    /// World NED velocity `[vx, vy, vz]` [m/s].
+    pub vel_world_mps: [f64; 3],
+    /// Aerospace ZYX Euler angles `[roll_phi, pitch_theta, yaw_psi]` [rad].
+    pub euler_rad: [f64; 3],
+    /// Body FRD angular velocity `[p_roll, q_pitch, r_yaw]` [rad/s].
+    pub omega_body_rad_s: [f64; 3],
+    /// Twin-propeller common shaft speed [rad/s].
+    pub omega_prop_rad_s: f64,
+    /// Airspeed magnitude [m/s].
+    pub airspeed_mps: f64,
+    /// Angle of attack [rad].
+    pub alpha_rad: f64,
+    /// Sideslip angle [rad].
+    pub beta_rad: f64,
+    /// Body-up circulatory lift [N].
+    pub lift_n: f64,
+    /// Total aerodynamic drag [N].
+    pub drag_n: f64,
+    /// Combined twin-propeller thrust [N].
+    pub thrust_n: f64,
+    /// True if coupled `fs-flyer` Weissinger VLM + BEMT solver executed on the last step.
+    pub used_weissinger_bemt: bool,
+    /// True while launch rail truck carries compressive load.
+    pub on_rail: bool,
+    /// True once launch rail truck has released cleanly.
+    pub rail_released: bool,
+    /// True while ash skids touch Kitty Hawk sand.
+    pub skid_in_contact: bool,
+    /// Upward rail normal reaction [N].
+    pub rail_normal_n: f64,
+    /// Upward ash-skid normal reaction [N].
+    pub skid_normal_n: f64,
+    /// Horizontal ash-skid Coulomb friction force [N].
+    pub skid_friction_n: f64,
+    /// Cumulative ash-skid sliding distance [m].
+    pub sliding_distance_m: f64,
+    /// Airframe mechanical energy `KE_trans + KE_rot + m*g*h` [J].
+    pub airframe_energy_j: f64,
+    /// First-Law cumulative energy residual from `fs_system::Ledger` [J].
+    pub ledger_energy_residual_j: f64,
+    /// Second-Law cumulative entropy generated from `fs_system::Ledger` [J/K].
+    pub ledger_entropy_generated_j_per_k: f64,
+    /// Heat dissipated into the atmosphere (drag wake + propeller slipstream + air damping) [J].
+    pub atmosphere_heat_j: f64,
+    /// Heat dissipated into the rail / Kitty Hawk sand (rolling + ash-skid Coulomb friction + compaction) [J].
+    pub ground_skid_heat_j: f64,
+}
+
+/// Sealed 6-DOF convergence Wright Flyer system stepped by [`fs_system::System`].
+pub struct FlyerFlightSystem {
+    card: FlyerDynamicCard,
+    mass_props: MassProperties,
+    system: System,
+    controls: Rc<RefCell<FlyerControls>>,
+    last_omega_prop: Rc<Cell<f64>>,
+    n_airframe: NodeId,
+    n_aero: NodeId,
+    n_contact: NodeId,
+    pool: ArenaPool,
+    gate: CancelGate,
+    step_seq: u64,
+}
+
+impl FlyerFlightSystem {
+    /// Construct and seal a 6-DOF convergence Wright Flyer on `fs_system::System`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError`] if `card` fails validation or `fs-mbd` refuses mass/pose.
+    pub fn new(card: FlyerDynamicCard) -> Result<Self, FlyerSystemError> {
+        card.validate()?;
+        let mass_props = card.mass_properties()?;
+        let gravity = Gravity::new(Vec3::new(0.0, 0.0, GRAVITY_MPS2))
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let rigid_body = RigidBody::new(RigidBodyIntegrator::new(gravity), mass_props)
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+
+        let init_body = card.initial_rigid_body_state()?;
+        let init_aero = AeroPropulsionState::initial(&card)?;
+        let init_contact = RailSkidContactState::initial(&card)?;
+
+        let aero_comp = FlyerAeroPropulsionComponent::new(card.clone());
+        let shaft_drive = aero_comp.design().shaft_drive;
+        let contact_comp = FlyerRailSkidContactComponent::new(card.clone());
+
+        let controls = Rc::new(RefCell::new(FlyerControls {
+            delta_canard_rad: card.initial_canard_rad,
+            warp_cmd_rad: 0.0,
+            throttle: card.initial_throttle,
+            wind_world_mps: card.wind_world_mps,
+        }));
+        let last_omega_prop = Rc::new(Cell::new(card.initial_omega_prop_rad_s));
+
+        let mut b = SystemBuilder::new();
+        let n_airframe = b
+            .add("airframe", rigid_body, init_body)
+            .expect("add airframe RigidBody");
+        let n_aero = b
+            .add("aero_propulsion", aero_comp, init_aero)
+            .expect("add aero_propulsion");
+        let n_contact = b
+            .add("rail_skid_contact", contact_comp, init_contact)
+            .expect("add rail_skid_contact");
+
+        let p_body_f = b.port(n_airframe, "force").expect("airframe.force");
+        let p_body_t = b.port(n_airframe, "torque").expect("airframe.torque");
+
+        let p_aero_f = b
+            .port(n_aero, "airframe_force")
+            .expect("aero.airframe_force");
+        let p_aero_t = b
+            .port(n_aero, "airframe_torque")
+            .expect("aero.airframe_torque");
+        let p_aero_wind = b.port(n_aero, "wind_inflow").expect("aero.wind_inflow");
+        let p_aero_eng = b.port(n_aero, "engine_drive").expect("aero.engine_drive");
+        let p_aero_ctrl = b.port(n_aero, "control").expect("aero.control");
+        let p_aero_heat = b.port(n_aero, "heat").expect("aero.heat");
+
+        let p_cnt_f = b
+            .port(n_contact, "airframe_force")
+            .expect("contact.airframe_force");
+        let p_cnt_t = b
+            .port(n_contact, "airframe_torque")
+            .expect("contact.airframe_torque");
+        let p_cnt_heat = b.port(n_contact, "heat").expect("contact.heat");
+
+        // Energy-conserving common-flow junctions summing aero + contact wrenches onto fs-mbd RigidBody
+        b.common_flow(p_body_f, &[p_aero_f, p_cnt_f])
+            .expect("common_flow airframe.force");
+        b.common_flow(p_body_t, &[p_aero_t, p_cnt_t])
+            .expect("common_flow airframe.torque");
+
+        // Audited thermal sinks
+        let t_amb = card.ambient_temp_k;
+        b.heat_route(
+            p_aero_heat,
+            &[],
+            Some(heat_sink("atmosphere_ambient", t_amb).expect("atmosphere_ambient sink")),
+            RouteTemperature::Fixed(t_amb),
+        )
+        .expect("route atmosphere_ambient");
+        b.heat_route(
+            p_cnt_heat,
+            &[],
+            Some(heat_sink("ground_skid_ambient", t_amb).expect("ground_skid_ambient sink")),
+            RouteTemperature::Fixed(t_amb),
+        )
+        .expect("route ground_skid_ambient");
+
+        // Declared 3-D wind field boundary (Galilean-invariant power port)
+        {
+            let ctrl = Rc::clone(&controls);
+            b.boundary(
+                p_aero_wind,
+                Box::new(move |_t0, _dt, out| {
+                    let w = ctrl.borrow().wind_world_mps;
+                    out[0] = w[0];
+                    out[1] = w[1];
+                    out[2] = w[2];
+                }),
+            )
+            .expect("boundary aero.wind_inflow");
+        }
+        // Sourced Wright 4-cylinder engine shaft drive torque boundary
+        {
+            let ctrl = Rc::clone(&controls);
+            let om_cell = Rc::clone(&last_omega_prop);
+            b.boundary(
+                p_aero_eng,
+                Box::new(move |_t0, _dt, out| {
+                    let th = ctrl.borrow().throttle.clamp(0.0, 1.0);
+                    let om = om_cell.get().max(0.0);
+                    out[0] = if th <= 0.0 {
+                        0.0
+                    } else {
+                        match shaft_drive.evaluate(om.max(1.0), th) {
+                            Ok(pt) => pt.prop_torque_nm.max(0.0),
+                            Err(_) => 0.0,
+                        }
+                    };
+                }),
+            )
+            .expect("boundary aero.engine_drive");
+        }
+        // Pilot control signal boundary (canard, wing-warp, throttle)
+        {
+            let ctrl = Rc::clone(&controls);
+            b.boundary(
+                p_aero_ctrl,
+                Box::new(move |_t0, _dt, out| {
+                    let c = ctrl.borrow();
+                    out[0] = c.delta_canard_rad;
+                    out[1] = c.warp_cmd_rad;
+                    out[2] = c.throttle;
+                }),
+            )
+            .expect("boundary aero.control");
+        }
+
+        let mut system = b.seal().expect("seal FlyerFlightSystem");
+        let mut cfg = SolveConfig::default();
+        cfg.max_iterations = 32;
+        cfg.relative_tolerance = 1.0e-9;
+        cfg.absolute_tolerance = 1.0e-8;
+        system.set_config(cfg);
+
+        Ok(Self {
+            card,
+            mass_props,
+            system,
+            controls,
+            last_omega_prop,
+            n_airframe,
+            n_aero,
+            n_contact,
+            pool: ArenaPool::new(ArenaConfig::default()),
+            gate: CancelGate::new_clock_free(),
+            step_seq: 0,
+        })
+    }
+
+    /// Update pilot controls and wind vector for subsequent steps.
+    pub fn set_controls(&mut self, controls: FlyerControls) {
+        *self.controls.borrow_mut() = controls;
+    }
+
+    /// Current control settings.
+    #[must_use]
+    pub fn controls(&self) -> FlyerControls {
+        *self.controls.borrow()
+    }
+
+    /// Declared physical card.
+    #[must_use]
+    pub fn card(&self) -> &FlyerDynamicCard {
+        &self.card
+    }
+
+    /// Cumulative `fs_system::Ledger` auditing First & Second Law conservation.
+    #[must_use]
+    pub fn ledger(&self) -> &Ledger {
+        self.system.ledger()
+    }
+
+    /// Advance the coupled 6-DOF Wright Flyer by one implicit `fs_system::System` step `dt_s`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError`] on invalid `dt_s` or solver/conservation refusal.
+    pub fn step(&mut self, dt_s: f64) -> Result<StepReport, FlyerSystemError> {
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(FlyerSystemError::InvalidDt(dt_s));
+        }
+        if let Some(aero) = self.system.state::<AeroPropulsionState>(self.n_aero) {
+            self.last_omega_prop.set(aero.omega_prop_rad_s);
+        }
+        self.step_seq += 1;
+        let seq = self.step_seq;
+        let gate = &self.gate;
+        let system = &mut self.system;
+        let report = self.pool.scope(|arena| {
+            let key = StreamKey {
+                seed: 1903_12_17,
+                kernel_id: 0x464C_5952, // "FLYR"
+                tile: 0,
+                iteration: seq,
+            };
+            let cx = Cx::new(gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+            system.step(dt_s, &cx)
+        });
+        match report {
+            Ok(rep) => {
+                if let Some(aero) = self.system.state::<AeroPropulsionState>(self.n_aero) {
+                    self.last_omega_prop.set(aero.omega_prop_rad_s);
+                }
+                Ok(rep)
+            }
+            Err(err) => Err(FlyerSystemError::SystemStep(format_sys_err(&err))),
+        }
+    }
+
+    /// Read the complete physical snapshot from the live `fs_system::System` state & `Ledger`.
+    #[must_use]
+    pub fn snapshot(&self) -> FlyerDynamicSnapshot {
+        let body = self
+            .system
+            .state::<RigidBodyState>(self.n_airframe)
+            .expect("airframe state");
+        let aero = self
+            .system
+            .state::<AeroPropulsionState>(self.n_aero)
+            .expect("aero state");
+        let cnt = self
+            .system
+            .state::<RailSkidContactState>(self.n_contact)
+            .expect("contact state");
+
+        let pos = from_vec3(body.pose().position_world());
+        let vel = from_vec3(
+            body.center_of_mass_velocity_world(self.mass_props)
+                .unwrap_or(Vec3::ZERO),
+        );
+        let omega = from_vec3(
+            self.mass_props
+                .angular_velocity_body(body.angular_momentum_body()),
+        );
+        let euler = euler_from_quat(body.pose().orientation());
+
+        let ledger = self.system.ledger();
+        let gravity = Gravity::new(Vec3::new(0.0, 0.0, GRAVITY_MPS2)).expect("gravity");
+        let airframe_energy_j = RigidBodyIntegrator::new(gravity)
+            .diagnostics(*body, self.mass_props)
+            .map_or(0.0, |d| d.mechanical_energy);
+        let mut atmosphere_heat_j = 0.0;
+        let mut ground_skid_heat_j = 0.0;
+        for s in &ledger.sinks {
+            match s.name.as_str() {
+                "atmosphere_ambient" => atmosphere_heat_j = s.heat_j.value(),
+                "ground_skid_ambient" => ground_skid_heat_j = s.heat_j.value(),
+                _ => {}
+            }
+        }
+
+        FlyerDynamicSnapshot {
+            time_s: self.system.time_s(),
+            steps: ledger.steps,
+            pos_world_m: pos,
+            altitude_m: -pos[2],
+            vel_world_mps: vel,
+            euler_rad: euler,
+            omega_body_rad_s: omega,
+            omega_prop_rad_s: aero.omega_prop_rad_s,
+            airspeed_mps: aero.last_airspeed_mps,
+            alpha_rad: aero.last_alpha_rad,
+            beta_rad: aero.last_beta_rad,
+            lift_n: aero.last_lift_n,
+            drag_n: aero.last_drag_n,
+            thrust_n: aero.last_thrust_n,
+            used_weissinger_bemt: aero.used_weissinger_bemt,
+            on_rail: cnt.on_rail,
+            rail_released: cnt.rail_released,
+            skid_in_contact: cnt.skid_in_contact,
+            rail_normal_n: cnt.rail_normal_n,
+            skid_normal_n: cnt.skid_normal_n,
+            skid_friction_n: cnt.skid_friction_n,
+            sliding_distance_m: cnt.sliding_distance_m,
+            airframe_energy_j,
+            ledger_energy_residual_j: ledger.energy_residual_j(),
+            ledger_entropy_generated_j_per_k: ledger.entropy_generated_j_per_k(),
+            atmosphere_heat_j,
+            ground_skid_heat_j,
+        }
+    }
+
+    /// Render the current snapshot as an RFC-8259 JSON object inside `{"ok":{...}}`.
+    #[must_use]
+    pub fn snapshot_json(&self) -> String {
+        let s = self.snapshot();
+        format!(
+            "{{\"ok\":{{\"time_s\":{:.6},\"steps\":{},\"x_m\":{:.6},\"y_m\":{:.6},\"altitude_m\":{:.6},\"vx_mps\":{:.6},\"vy_mps\":{:.6},\"vz_mps\":{:.6},\"phi_rad\":{:.6},\"theta_rad\":{:.6},\"psi_rad\":{:.6},\"p_rad_s\":{:.6},\"q_rad_s\":{:.6},\"r_rad_s\":{:.6},\"omega_prop_rad_s\":{:.6},\"airspeed_mps\":{:.6},\"alpha_rad\":{:.6},\"beta_rad\":{:.6},\"lift_n\":{:.6},\"drag_n\":{:.6},\"thrust_n\":{:.6},\"used_weissinger_bemt\":{},\"on_rail\":{},\"rail_released\":{},\"skid_in_contact\":{},\"rail_normal_n\":{:.6},\"skid_normal_n\":{:.6},\"skid_friction_n\":{:.6},\"sliding_distance_m\":{:.6},\"airframe_energy_j\":{:.6},\"ledger_energy_residual_j\":{:.12e},\"ledger_entropy_generated_j_per_k\":{:.9},\"atmosphere_heat_j\":{:.6},\"ground_skid_heat_j\":{:.6}}}}}",
+            s.time_s,
+            s.steps,
+            s.pos_world_m[0],
+            s.pos_world_m[1],
+            s.altitude_m,
+            s.vel_world_mps[0],
+            s.vel_world_mps[1],
+            s.vel_world_mps[2],
+            s.euler_rad[0],
+            s.euler_rad[1],
+            s.euler_rad[2],
+            s.omega_body_rad_s[0],
+            s.omega_body_rad_s[1],
+            s.omega_body_rad_s[2],
+            s.omega_prop_rad_s,
+            s.airspeed_mps,
+            s.alpha_rad,
+            s.beta_rad,
+            s.lift_n,
+            s.drag_n,
+            s.thrust_n,
+            s.used_weissinger_bemt,
+            s.on_rail,
+            s.rail_released,
+            s.skid_in_contact,
+            s.rail_normal_n,
+            s.skid_normal_n,
+            s.skid_friction_n,
+            s.sliding_distance_m,
+            s.airframe_energy_j,
+            s.ledger_energy_residual_j,
+            s.ledger_entropy_generated_j_per_k,
+            s.atmosphere_heat_j,
+            s.ground_skid_heat_j,
+        )
+    }
+}
+
+fn format_sys_err(err: &SystemError) -> String {
+    format!("{err:?}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_ports::component::conformance::{Case, Observed, check_component};
+
+    fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
+        let pool = ArenaPool::new(ArenaConfig::default());
+        pool.scope(|arena| {
+            let key = StreamKey {
+                seed: 1903,
+                kernel_id: 7,
+                tile: 0,
+                iteration: 1,
+            };
+            let cx = Cx::new(gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+            f(&cx)
+        })
+    }
+
+    #[test]
+    fn all_three_flyer_components_pass_fs_ports_conformance() {
+        let gate = CancelGate::new_clock_free();
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let dt = 1.0 / 120.0;
+
+        // 1. Native fs_mbd::component::RigidBody with Flyer 6-DOF MassProperties
+        let props = card.mass_properties().expect("valid 3-D Flyer inertia");
+        let gravity = Gravity::new(Vec3::new(0.0, 0.0, GRAVITY_MPS2)).unwrap();
+        let body_comp = RigidBody::new(RigidBodyIntegrator::new(gravity), props).unwrap();
+        let body_state = card.initial_rigid_body_state().unwrap();
+        let body_stale = RigidBodyState::new(
+            Pose::new(Vec3::new(50.0, 2.0, -5.0), UnitQuaternion::IDENTITY).unwrap(),
+            Vec3::new(100.0, 10.0, -20.0),
+            Vec3::new(5.0, -3.0, 2.0),
+        )
+        .unwrap();
+        let body_inputs = [120.0, -15.0, -3_200.0, 25.0, -12.0, 18.0];
+        let body_obs = with_cx(&gate, |cx| {
+            check_component(
+                &body_comp,
+                &Case {
+                    state: &body_state,
+                    stale: &body_stale,
+                    dt_s: dt,
+                    inputs: &body_inputs,
+                },
+                cx,
+            )
+        })
+        .expect("fs-mbd RigidBody must conform");
+        assert!(matches!(body_obs, Observed::Stepped { .. }));
+
+        // 2. FlyerAeroPropulsionComponent (real Weissinger VLM + BEMT + aeroelastic warp)
+        let aero_comp = FlyerAeroPropulsionComponent::new(card.clone());
+        let aero_state = AeroPropulsionState::initial(&card).unwrap();
+        let mut aero_stale = aero_state.clone();
+        aero_stale.omega_prop_rad_s = 12.0;
+        let drive_pt = aero_comp
+            .design()
+            .drive_at(aero_state.omega_prop_rad_s)
+            .unwrap();
+        // Inputs: -v_mid (3), -omega_mid (3), +v_wind (3), Q_drive (1), [dc, warp, thr] (3), T_amb (1)
+        let aero_inputs = [
+            -card.initial_vel_world_mps[0],
+            -0.2,
+            0.1,
+            -0.05,
+            -0.02,
+            0.03,
+            -2.0,
+            0.3,
+            0.0,
+            drive_pt.prop_torque_nm,
+            card.initial_canard_rad,
+            0.04,
+            1.0,
+            card.ambient_temp_k,
+        ];
+        let aero_obs = with_cx(&gate, |cx| {
+            check_component(
+                &aero_comp,
+                &Case {
+                    state: &aero_state,
+                    stale: &aero_stale,
+                    dt_s: dt,
+                    inputs: &aero_inputs,
+                },
+                cx,
+            )
+        })
+        .expect("FlyerAeroPropulsionComponent must conform under real Weissinger+BEMT");
+        assert!(matches!(aero_obs, Observed::Stepped { .. }));
+
+        // 3. FlyerRailSkidContactComponent (skids touching Kitty Hawk sand + sliding)
+        let mut skid_card = FlyerDynamicCard::skid_landing_sandbox(4.0, -0.02);
+        skid_card.catapult = Some(CATAPULT_1904_V1);
+        let cnt_comp = FlyerRailSkidContactComponent::new(skid_card.clone());
+        let cnt_state = RailSkidContactState::initial(&skid_card).unwrap();
+        let mut cnt_stale = cnt_state.clone();
+        cnt_stale.pos_world_m[0] = 9.0;
+        let cnt_inputs = [-4.0, 0.3, -0.2, -0.1, 0.08, -0.05, skid_card.ambient_temp_k];
+        let cnt_obs = with_cx(&gate, |cx| {
+            check_component(
+                &cnt_comp,
+                &Case {
+                    state: &cnt_state,
+                    stale: &cnt_stale,
+                    dt_s: dt,
+                    inputs: &cnt_inputs,
+                },
+                cx,
+            )
+        })
+        .expect("FlyerRailSkidContactComponent must conform under 6-DOF skid+catapult contact");
+        assert!(matches!(cnt_obs, Observed::Stepped { .. }));
+    }
+
+    #[test]
+    fn skid_landing_stops_purely_by_sand_friction_with_exact_energy_to_heat() {
+        // Emergence test (Bead .13.3): NO terminate-on-contact, NO velocity clamp.
+        // Drop an unpowered Flyer from 0.15 m clearance at 6.0 m/s forward speed onto
+        // Kitty Hawk sand; verify ash skids catch the impact, brake to rest via Coulomb
+        // sand friction, and convert kinetic + potential energy to sand/air heat with
+        // machine-precision Ledger closure.
+        let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
+        let mut sim = FlyerFlightSystem::new(card.clone()).expect("build skid sandbox");
+        let s0 = sim.snapshot();
+        let ke0 = 0.5 * card.mass_kg * 6.0 * 6.0;
+        let dt = 1.0 / 120.0;
+
+        let mut touched_sand = false;
+        let mut peak_skid_normal = 0.0_f64;
+        for _ in 0..360 {
+            // 3.0 seconds — well past stopping time v0 / (mu * g) ≈ 1.11 s
+            sim.step(dt).expect("skid landing step must converge");
+            let s = sim.snapshot();
+            if s.skid_in_contact {
+                touched_sand = true;
+            }
+            peak_skid_normal = peak_skid_normal.max(s.skid_normal_n);
+        }
+
+        let s_end = sim.snapshot();
+        assert!(touched_sand, "skids must physically contact Kitty Hawk sand");
+        assert!(
+            peak_skid_normal > card.mass_kg * GRAVITY_MPS2,
+            "impact normal force {peak_skid_normal:.1} N must exceed static weight"
+        );
+        assert!(
+            s_end.vel_world_mps[0].abs() < 0.02,
+            "skid friction must bring Flyer to rest, got vx={:.4} m/s",
+            s_end.vel_world_mps[0]
+        );
+        assert!(
+            s_end.altitude_m > 1.2 && s_end.altitude_m < 1.4,
+            "Flyer CG must rest on skids (~1.33 m above sand, not penetrate or terminate), got h={:.3} m",
+            s_end.altitude_m
+        );
+        // Theoretical stopping distance on flat sand: x ~ v0^2 / (2 * mu * g) ≈ 3.34 m (+ free-fall glide ~1.0 m)
+        assert!(
+            s_end.pos_world_m[0] > 2.0 && s_end.pos_world_m[0] < 6.0,
+            "realistic skid stopping distance expected in [2, 6] m, got {:.2} m",
+            s_end.pos_world_m[0]
+        );
+        // Energy-to-heat audit: all lost kinetic + potential energy became sand + air heat
+        let e_lost = s0.airframe_energy_j - s_end.airframe_energy_j;
+        let heat_total = s_end.ground_skid_heat_j + s_end.atmosphere_heat_j;
+        assert!(
+            s_end.ground_skid_heat_j > 0.85 * ke0,
+            "sand skid friction must absorb dominant KE: ground_heat={:.1} J vs KE0={:.1} J",
+            s_end.ground_skid_heat_j,
+            ke0
+        );
+        // Residual elastic sand compression at static equilibrium is ~40 J; verify full Ledger closure!
+        assert!(
+            (e_lost - heat_total).abs() < 80.0,
+            "mechanical energy drop {e_lost:.1} J must match total heat {heat_total:.1} J + small static sand elastic storage"
+        );
+        assert!(
+            s_end.ledger_energy_residual_j.abs() < 1.0e-6,
+            "First-Law Ledger residual must be < 1e-6 J, got {:.3e} J",
+            s_end.ledger_energy_residual_j
+        );
+        assert!(
+            s_end.ledger_entropy_generated_j_per_k > 0.0,
+            "Second-Law entropy generation must be strictly positive"
+        );
+    }
+
+    #[test]
+    fn coupled_6dof_wing_warp_produces_roll_and_1901_vs_1903_yaw_on_single_body() {
+        // Proves lateral roll/yaw dynamics emerge directly on the single fs-mbd 6-DOF
+        // RigidBody with ZERO separate lateral integrator:
+        // - 1901 unlinked rudder: +warp rolls right (phi > 0) with ADVERSE yaw left (psi < 0)
+        // - 1903 linked rudder:   +warp rolls right (phi > 0) with PROVERSE yaw right (psi > 0)
+        let dt = 1.0 / 120.0;
+
+        let mut sim_1901 =
+            FlyerFlightSystem::new(FlyerDynamicCard::airborne_trim_cruise(false)).unwrap();
+        let mut ctrl_1901 = sim_1901.controls();
+        ctrl_1901.warp_cmd_rad = 0.08;
+        sim_1901.set_controls(ctrl_1901);
+
+        let mut sim_1903 =
+            FlyerFlightSystem::new(FlyerDynamicCard::airborne_trim_cruise(true)).unwrap();
+        let mut ctrl_1903 = sim_1903.controls();
+        ctrl_1903.warp_cmd_rad = 0.08;
+        sim_1903.set_controls(ctrl_1903);
+
+        let mut min_r01 = 0.0_f64;
+        for _ in 0..60 {
+            sim_1901.step(dt).expect("1901 unlinked step");
+            sim_1903.step(dt).expect("1903 linked step");
+            min_r01 = min_r01.min(sim_1901.snapshot().omega_body_rad_s[2]);
+        }
+
+        let s01 = sim_1901.snapshot();
+        let s03 = sim_1903.snapshot();
+        assert!(s01.used_weissinger_bemt && s03.used_weissinger_bemt);
+        assert!(
+            s01.euler_rad[0] > 0.01 && s03.euler_rad[0] > 0.01,
+            "positive warp must bank right wing down on the 6-DOF body: phi01={:.4}, phi03={:.4}",
+            s01.euler_rad[0],
+            s03.euler_rad[0]
+        );
+        assert!(
+            s01.euler_rad[2] < -1.0e-4 && min_r01 < -1.0e-4,
+            "1901 unlinked rudder must exhibit initial adverse yaw (nose left before bank-sideslip weathercocking): psi01={:.5}, min_r01={:.5}",
+            s01.euler_rad[2],
+            min_r01
+        );
+        assert!(
+            s03.euler_rad[2] > 1.0e-4 && s03.omega_body_rad_s[2] > 0.0,
+            "1903 linked rudder must reverse adverse yaw to proverse yaw (nose right): psi03={:.5}, r03={:.5}",
+            s03.euler_rad[2],
+            s03.omega_body_rad_s[2]
+        );
+        assert!(
+            s01.ledger_energy_residual_j.abs() < 1.0e-5
+                && s03.ledger_energy_residual_j.abs() < 1.0e-5,
+            "6-DOF coupled roll/yaw flight must close Ledger: r01={:.3e}, r03={:.3e}",
+            s01.ledger_energy_residual_j,
+            s03.ledger_energy_residual_j
+        );
+    }
+
+    #[test]
+    fn huffman_1904_catapult_launch_lifts_off_flies_and_closes_ledger() {
+        // Emergence test: 1904 Huffman catapult (conservative 1,400 lb derrick falling weight)
+        // accelerates the 6-DOF Wright Flyer down the rail into 11 m/s headwind under real
+        // Weissinger VLM + BEMT aerodynamics; unilateral lift release occurs cleanly without
+        // a speed threshold. A signal-port pilot pitch damper stabilizes the statically unstable
+        // canard through climb so we prove full launch -> airborne flight -> Ledger closure.
+        let card = FlyerDynamicCard::huffman_1904_catapult();
+        let dc_trim = card.initial_canard_rad;
+        let theta_target = card.initial_pitch_rad + 0.03;
+        let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
+        let dt = 1.0 / 60.0;
+
+        let mut saw_on_rail = false;
+        let mut liftoff_time_s = None;
+        let mut liftoff_x_m = 0.0;
+        let mut peak_altitude_m = 0.0_f64;
+        let mut peak_lift_n = 0.0_f64;
+        let mut weissinger_steps = 0_u64;
+
+        for _ in 0..180 {
+            // 3.0 s launch + stabilized climb window at 60 Hz (controller strictly on signal port)
+            let s_pre = sim.snapshot();
+            let mut ctrl = sim.controls();
+            if s_pre.rail_released {
+                let theta = s_pre.euler_rad[1];
+                let q = s_pre.omega_body_rad_s[1];
+                ctrl.delta_canard_rad =
+                    (dc_trim - 1.4 * (theta - theta_target) - 0.55 * q).clamp(-0.35, 0.35);
+            }
+            sim.set_controls(ctrl);
+            sim.step(dt).expect("catapult launch step");
+            let s = sim.snapshot();
+            if s.used_weissinger_bemt {
+                weissinger_steps += 1;
+            }
+            if s.on_rail {
+                saw_on_rail = true;
+            }
+            if liftoff_time_s.is_none() && s.rail_released {
+                liftoff_time_s = Some(s.time_s);
+                liftoff_x_m = s.pos_world_m[0];
+            }
+            peak_altitude_m = peak_altitude_m.max(s.altitude_m);
+            peak_lift_n = peak_lift_n.max(s.lift_n);
+        }
+
+        let s_end = sim.snapshot();
+        assert!(saw_on_rail, "must begin supported on launch rail truck");
+        assert!(
+            weissinger_steps > 100,
+            "real Weissinger VLM + BEMT solver must govern launch & flight ({weissinger_steps} steps)"
+        );
+        let t_lo = liftoff_time_s.expect("1904 catapult launch must lift cleanly off the rail");
+        assert!(
+            liftoff_x_m < card.rail_length_m,
+            "unilateral force-based liftoff must occur before rail end ({liftoff_x_m:.2} m < {} m, t={t_lo:.2} s)",
+            card.rail_length_m
+        );
+        assert!(
+            peak_altitude_m > card.rail_cg_height_m + 0.3,
+            "airborne climb must rise well above rail height: peak_h={peak_altitude_m:.2} m, peak_lift={peak_lift_n:.1} N"
+        );
+        assert!(
+            s_end.ledger_energy_residual_j.abs() < 1.0e-5,
+            "catapult launch + flight must close First-Law Ledger: {:.3e} J",
+            s_end.ledger_energy_residual_j
+        );
+    }
+
+    #[test]
+    fn kitty_hawk_1903_dec17_honest_launch_or_measured_shortfall_with_skid_drop() {
+        // Emergence test (Bead .13.3): Run the exact sourced 1903-12-17 Kitty Hawk setup
+        // (60 ft = 18.288 m rail, 27 mph = 12.07 m/s headwind, rho = 1.294, NO catapult)
+        // through the 6-DOF convergence system until it either lifts off the 60-ft rail
+        // or clears the rail end and settles onto its ash skids.
+        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        let weight_n = card.mass_kg * GRAVITY_MPS2;
+        let dc_trim = card.initial_canard_rad;
+        let theta_target = card.initial_pitch_rad + 0.02;
+        let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
+        let dt = 1.0 / 40.0;
+
+        let mut lifted_before_rail_end = false;
+        let mut liftoff_x_m = f64::NAN;
+        let mut liftoff_t_s = f64::NAN;
+        let mut peak_altitude_m = 0.0_f64;
+        let mut peak_lift_on_rail_n = 0.0_f64;
+        let mut peak_thrust_on_rail_n = 0.0_f64;
+        let mut rail_exit_airspeed_mps = 0.0_f64;
+        let mut touched_sand = false;
+        let mut post_event_ticks = 0_u32;
+
+        for _ in 0..480 {
+            // Up to 12.0 s at 40 Hz — enough for full 60-ft rail roll + liftoff or skid drop
+            let s_pre = sim.snapshot();
+            if s_pre.rail_released {
+                let mut ctrl = sim.controls();
+                ctrl.delta_canard_rad = (dc_trim
+                    - 1.4 * (s_pre.euler_rad[1] - theta_target)
+                    - 0.55 * s_pre.omega_body_rad_s[1])
+                    .clamp(-0.35, 0.35);
+                sim.set_controls(ctrl);
+            }
+            sim.step(dt).expect("1903 Dec-17 step must never crash or terminate");
+            let s = sim.snapshot();
+            peak_altitude_m = peak_altitude_m.max(s.altitude_m);
+            if s.pos_world_m[0] <= card.rail_length_m {
+                peak_lift_on_rail_n = peak_lift_on_rail_n.max(s.lift_n);
+                peak_thrust_on_rail_n = peak_thrust_on_rail_n.max(s.thrust_n);
+                rail_exit_airspeed_mps = s.airspeed_mps;
+                if s.rail_released && !lifted_before_rail_end {
+                    lifted_before_rail_end = true;
+                    liftoff_x_m = s.pos_world_m[0];
+                    liftoff_t_s = s.time_s;
+                }
+            }
+            if s.skid_in_contact {
+                touched_sand = true;
+            }
+            if lifted_before_rail_end || touched_sand {
+                post_event_ticks += 1;
+                if post_event_ticks >= 40 {
+                    // 1.0 s of clean post-liftoff flight or post-touchdown skid settling
+                    break;
+                }
+            }
+        }
+
+        let s_end = sim.snapshot();
+        let lift_shortfall_n = (weight_n - peak_lift_on_rail_n).max(0.0);
+        let airborne_climb_after_rail =
+            s_end.rail_released && peak_altitude_m > card.rail_cg_height_m + 0.1;
+        eprintln!(
+            "1903-12-17 Kitty Hawk 6-DOF emergence: lifted_on_rail={lifted_before_rail_end} \
+             (x_lo={liftoff_x_m:.2} m, t_lo={liftoff_t_s:.2} s), rail_exit_Vair={rail_exit_airspeed_mps:.2} m/s, \
+             peak_lift_on_rail={peak_lift_on_rail_n:.1} N (weight={weight_n:.1} N, shortfall={lift_shortfall_n:.1} N), \
+             peak_thrust={peak_thrust_on_rail_n:.1} N, peak_h={peak_altitude_m:.2} m, x_end={:.2} m, \
+             airborne_after_rail={airborne_climb_after_rail}, touched_sand={touched_sand}, ledger_res={:.3e} J",
+            s_end.pos_world_m[0], s_end.ledger_energy_residual_j
+        );
+        assert!(
+            s_end.pos_world_m[0] > 18.0,
+            "1903 Flyer must travel down the full 60-ft Kitty Hawk rail, got x={:.2} m",
+            s_end.pos_world_m[0]
+        );
+        assert!(
+            peak_lift_on_rail_n > 2_500.0 && peak_thrust_on_rail_n > 350.0,
+            "real Weissinger VLM + BEMT must generate physical Flyer lift & thrust"
+        );
+        assert!(
+            lifted_before_rail_end || airborne_climb_after_rail || touched_sand,
+            "without terminate-on-contact, Flyer must lift off, climb airborne past rail end, or settle onto sand skids (x_end={:.2} m, peak_h={peak_altitude_m:.2} m)",
+            s_end.pos_world_m[0]
+        );
+        assert!(
+            s_end.ledger_energy_residual_j.abs() < 1.0e-4,
+            "1903 Dec-17 full run must close First-Law Ledger: {:.3e} J",
+            s_end.ledger_energy_residual_j
+        );
+    }
+}
