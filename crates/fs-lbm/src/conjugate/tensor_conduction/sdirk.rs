@@ -10,8 +10,9 @@ use crate::conjugate::energy::{EnergyConfig, PseudoStep, ThermalSetup};
 use crate::conjugate::transient::{TransientRecord, record_conduction_step};
 use crate::conjugate::{ChtError, SolidMaterial, VoxelDomain, finite, finite_positive, poll};
 
-/// Diagonal coefficient of the two-stage, L-stable SDIRK2 tableau.
-pub const TENSOR_SDIRK2_GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+/// Diagonal coefficient of the two-stage, L-stable SDIRK2 tableau, delegated
+/// to the single workspace definition in `fs-time`.
+pub const TENSOR_SDIRK2_GAMMA: f64 = fs_time::SDIRK2_GAMMA;
 
 /// An accepted SDIRK2 interval with both actual spatial solves retained.
 #[derive(Debug, Clone, PartialEq)]
@@ -225,7 +226,7 @@ pub(super) fn stage_carry_with_storage(
         }
         carried_power_w[cell] = prescribed_storage_rate_w(cell);
     }
-    let carry_weight = (1.0 - TENSOR_SDIRK2_GAMMA) / TENSOR_SDIRK2_GAMMA;
+    let carry_weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
     for (cell, carried) in carried_power_w.iter_mut().enumerate() {
         if cell.is_multiple_of(4096) {
             poll(gate)?;
@@ -364,7 +365,7 @@ fn integrated_heat(
     stage_interval_s: f64,
     fixed_carried_power_w: f64,
 ) -> (f64, f64) {
-    let weight = (1.0 - TENSOR_SDIRK2_GAMMA) / TENSOR_SDIRK2_GAMMA;
+    let weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
     let source_j = weight.mul_add(first_source_j, second_source_j);
     // The stage-2 thermostat supplies (C*dT - b*rate_1), not C*dT.
     // Its already-carried part therefore adds to net reservoir outflow.
@@ -492,7 +493,7 @@ mod tests {
         let march = |steps: usize| {
             let dt = 1.0 / steps as f64;
             let (a, _) = stage_clock(0.0, dt).unwrap();
-            let carry_weight = (1.0 - TENSOR_SDIRK2_GAMMA) / TENSOR_SDIRK2_GAMMA;
+            let carry_weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
             let mut old = 400.0;
             for _ in 0..steps {
                 let temperature = |carry: f64| {
@@ -536,5 +537,63 @@ mod tests {
             r * first_storage / a,
         );
         close(outflow, -final_storage, 1e-12);
+    }
+
+    #[test]
+    fn tensor_sdirk2_tableau_matches_fs_time_stage_contract() {
+        struct DecayBlock {
+            rate: f64,
+        }
+        impl fs_time::StageBlock for DecayBlock {
+            fn dimension(&self) -> usize {
+                1
+            }
+            fn mass_apply(&self, v: &[f64], out: &mut [f64]) {
+                out[0] = v[0];
+            }
+            fn rhs(
+                &self,
+                _t: f64,
+                y: &[f64],
+                out: &mut [f64],
+            ) -> Result<(), fs_time::TimeSolveError> {
+                out[0] = -self.rate * y[0];
+                Ok(())
+            }
+            fn rhs_jvp(
+                &self,
+                _t: f64,
+                _y: &[f64],
+                v: &[f64],
+                out: &mut [f64],
+            ) -> Result<(), fs_time::TimeSolveError> {
+                out[0] = -self.rate * v[0];
+                Ok(())
+            }
+        }
+
+        assert_eq!(TENSOR_SDIRK2_GAMMA.to_bits(), fs_time::SDIRK2_GAMMA.to_bits());
+        let dt = 0.2;
+        let (a, _) = stage_clock(0.0, dt).unwrap();
+        let carry_weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
+        let mut local = 1.0_f64;
+        let mut shared = [1.0_f64];
+        let block = DecayBlock { rate: 1.5 };
+        let solve = fs_time::ImplicitSolveConfig::default();
+        for step in 0..5 {
+            let first = local / (1.0 + 1.5 * a);
+            let carried = carry_weight * (-1.5 * first);
+            local = (local + a * carried) / (1.0 + 1.5 * a);
+            fs_time::sdirk2_step_controlled(
+                &block,
+                dt * step as f64,
+                &mut shared,
+                dt,
+                solve,
+                &mut || false,
+            )
+            .unwrap();
+            close(local, shared[0], 1e-13);
+        }
     }
 }
