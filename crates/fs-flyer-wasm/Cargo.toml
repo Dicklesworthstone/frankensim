@@ -18,6 +18,8 @@ crate-type = ["cdylib", "rlib"]
 layer = "L6"
 
 [dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-exec = { path = "../fs-exec" }
 fs-flyer = { path = "../fs-flyer" }
 fs-ga = { path = "../fs-ga" }
 fs-airscrew = { path = "../fs-airscrew" }
@@ -25,6 +27,8 @@ fs-atmo = { path = "../fs-atmo" }
 fs-math = { path = "../fs-math" }
 fs-material = { path = "../fs-material" }
 fs-mbd = { path = "../fs-mbd" }
+fs-ports = { path = "../fs-ports" }
+fs-system = { path = "../fs-system" }
 fs-time = { path = "../fs-time" }
 fs-blake3 = { path = "../fs-blake3" }
 

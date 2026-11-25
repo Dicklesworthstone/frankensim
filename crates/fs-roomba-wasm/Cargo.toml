@@ -15,10 +15,16 @@ crate-type = ["cdylib", "rlib"]
 layer = "L6"
 
 [dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-exec = { path = "../fs-exec" }
 fs-mbd = { path = "../fs-mbd" }
+fs-ports = { path = "../fs-ports" }
+fs-system = { path = "../fs-system" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"
+asupersync = { path = "../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [lints.rust]
 unsafe_code = "forbid"

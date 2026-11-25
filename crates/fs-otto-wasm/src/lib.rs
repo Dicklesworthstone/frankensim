@@ -1,8 +1,14 @@
-//! Browser boundary for the source-bounded US 194,047 Otto topology.
+//! Browser and native boundary for Nikolaus Otto's US 194,047 four-stroke engine.
 //!
-//! Generic revolute/prismatic joints and slider-crank closure remain in
-//! `fs-mbd`; this crate performs browser admission and stable envelope
-//! serialization only.
+//! Ships two surfaces:
+//! - [`system::OttoFourStrokeSystem`] and [`OttoDynamicEngine`]: convergence-architecture
+//!   2-component `fs_system::System` coupling an ideal-gas cylinder cavity with
+//!   Wiebe combustion heat release and exhaust blowdown (`GasCylinderComponent`)
+//!   to the US 194,047 slider-crank and flywheel inertia (`SliderCrankFlywheelComponent`)
+//!   with exact `fs_system::Ledger` First- and Second-Law closure (bead
+//!   `frankensim-rc-1109-root-3gc12.13.4`).
+//! - [`otto_topology_step`]: legacy source-bounded kinematic slider-crank surface
+//!   owned by `fs-mbd::otto`, retained intact for backward compatibility.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -13,13 +19,167 @@ use fs_mbd::otto::{OttoTopologyError, OttoTopologyParams, step_otto_topology};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+pub mod system;
+
+use system::{DEFAULT_SUBSTEP_S, OttoDynamicSnapshot, OttoEngineCard, OttoFourStrokeSystem};
+
+fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
-        "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
+        "{{\"refusal\":{{\"code\":\"{}\",\"message\":\"{}\",\"repairs\":[\"{}\"]}}}}",
+        escape_json(code),
+        escape_json(message),
+        escape_json(repair),
     )
 }
 
-/// Admit and close one source-order US 194,047 mechanism pose.
+fn json_f64(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value}")
+    } else {
+        "null".to_string()
+    }
+}
+
+fn snapshot_ok_json(snap: &OttoDynamicSnapshot) -> String {
+    let mut out = String::with_capacity(1_024);
+    let _ = write!(
+        out,
+        "{{\"ok\":{{\
+         \"time_s\":{},\
+         \"steps\":{},\
+         \"crank_angle_rad\":{},\
+         \"cycle_angle_rad\":{},\
+         \"omega_rad_s\":{},\
+         \"engine_rpm\":{},\
+         \"cylinder_pressure_pa\":{},\
+         \"cylinder_temp_k\":{},\
+         \"cylinder_volume_m3\":{},\
+         \"peak_pressure_pa\":{},\
+         \"peak_temp_k\":{},\
+         \"completed_cycles\":{},\
+         \"last_cycle_work_j\":{},\
+         \"last_cycle_heat_in_j\":{},\
+         \"emergent_thermal_efficiency\":{},\
+         \"ledger_energy_residual_j\":{},\
+         \"ledger_entropy_generated_j_per_k\":{},\
+         \"combustion_sink_heat_j\":{},\
+         \"exhaust_wall_heat_j\":{},\
+         \"brake_bearing_heat_j\":{}\
+         }}}}",
+        json_f64(snap.time_s),
+        snap.steps,
+        json_f64(snap.crank_angle_rad),
+        json_f64(snap.cycle_angle_rad),
+        json_f64(snap.omega_rad_s),
+        json_f64(snap.engine_rpm),
+        json_f64(snap.cylinder_pressure_pa),
+        json_f64(snap.cylinder_temp_k),
+        json_f64(snap.cylinder_volume_m3),
+        json_f64(snap.peak_pressure_pa),
+        json_f64(snap.peak_temp_k),
+        snap.completed_cycles,
+        json_f64(snap.last_cycle_work_j),
+        json_f64(snap.last_cycle_heat_in_j),
+        json_f64(snap.emergent_thermal_efficiency),
+        json_f64(snap.ledger_energy_residual_j),
+        json_f64(snap.ledger_entropy_generated_j_per_k),
+        json_f64(snap.combustion_sink_heat_j),
+        json_f64(snap.exhaust_wall_heat_j),
+        json_f64(snap.brake_bearing_heat_j),
+    );
+    out
+}
+
+/// Stateful browser/native handle to the convergence-architecture Otto four-stroke engine.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct OttoDynamicEngine {
+    inner: OttoFourStrokeSystem,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl OttoDynamicEngine {
+    /// Construct a nominal 1877 Deutz-class four-stroke gas engine.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: OttoFourStrokeSystem::new(OttoEngineCard::nominal_1877_four_stroke())
+                .expect("nominal Otto card is valid"),
+        }
+    }
+
+    /// Construct with custom compression ratio (clamped to `[2.0, 18.0]`) and Prony brake load (`[0.0, 200.0]` N·m).
+    #[must_use]
+    pub fn with_compression_and_load(compression_ratio: f64, prony_brake_torque_nm: f64) -> Self {
+        let mut card = OttoEngineCard::nominal_1877_four_stroke();
+        if compression_ratio.is_finite() {
+            card.compression_ratio = compression_ratio.clamp(2.0, 18.0);
+        }
+        if prony_brake_torque_nm.is_finite() {
+            card.prony_brake_torque_nm = prony_brake_torque_nm.clamp(0.0, 200.0);
+        }
+        Self {
+            inner: OttoFourStrokeSystem::new(card).expect("clamped custom Otto card is valid"),
+        }
+    }
+
+    /// Set fuel admission scale (`0.0` = fuel cutoff, `1.0` = nominal gas charge).
+    pub fn set_fuel_scale(&mut self, scale: f64) {
+        self.inner.set_fuel_scale(scale);
+    }
+
+    /// Advance the sealed `fs_system::System` by `duration_s` [s] and return JSON telemetry.
+    #[must_use]
+    pub fn step(&mut self, duration_s: f64) -> String {
+        if !duration_s.is_finite() || duration_s <= 0.0 || duration_s > 5.0 {
+            return refusal_json(
+                "invalid-step",
+                "duration_s must be finite and in (0, 5.0] seconds",
+                "Pass a positive step duration <= 5.0 s",
+            );
+        }
+        match self.inner.advance(duration_s, DEFAULT_SUBSTEP_S) {
+            Ok(_) => snapshot_ok_json(&self.inner.snapshot()),
+            Err(err) => refusal_json(
+                "system-step-refusal",
+                &err.to_string(),
+                "Inspect engine state or reduce step duration",
+            ),
+        }
+    }
+
+    /// Return the current telemetry and ledger JSON without advancing time.
+    #[must_use]
+    pub fn snapshot_json(&self) -> String {
+        snapshot_ok_json(&self.inner.snapshot())
+    }
+}
+
+impl Default for OttoDynamicEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Admit and close one source-order US 194,047 mechanism pose (legacy kinematic surface).
 ///
 /// Dimensions are finite, positive caller-declared display geometry in a
 /// consistent unit. `engine_rpm` is admitted in the museum range `[0, 600]`.
@@ -148,5 +308,20 @@ mod tests {
         let refusal = otto_topology_step(0.0, 0.65, 0.65, 180.0);
         assert!(refusal.contains("\"code\":\"impossible-linkage\""));
         assert!(!refusal.contains("\"ok\""));
+    }
+
+    #[test]
+    fn dynamic_otto_wasm_handle_runs_thermodynamic_cycles_and_refuses_bad_step() {
+        let mut eng = OttoDynamicEngine::new();
+        assert!(eng.step(-0.5).contains("\"code\":\"invalid-step\""));
+        let out = eng.step(1.0);
+        assert!(out.contains("\"ok\":{"));
+        assert!(out.contains("\"completed_cycles\":"));
+
+        // Extreme constructor parameters must clamp safely without panicking.
+        let mut extreme = OttoDynamicEngine::with_compression_and_load(1.0e9, 1.0e9);
+        assert!(extreme.step(0.05).contains("\"ok\":{"));
+        let mut negative = OttoDynamicEngine::with_compression_and_load(-5.0, -10.0);
+        assert!(negative.step(0.05).contains("\"ok\":{"));
     }
 }

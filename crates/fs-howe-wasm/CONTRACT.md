@@ -5,16 +5,23 @@ patent-binding pattern while leaving generic joint semantics in `fs-mbd`.
 
 ## Purpose and layer
 
-This crate binds the US 4,750 museum exhibit to
-`fs_mbd::howe::step_howe_topology`. It exports the one-shaft, source-order
-needle/loop/shuttle/feed topology and Claim 1 interlock predicate. It does not
-invent overall dimensions, speed, mass, inertia, force, torque, friction,
-thread strength, seam strength, power, or productivity.
+Layer: **L6 browser boundary**. This crate exposes two surfaces for Elias
+Howe's US 4,750 sewing machine:
+
+1. **Convergence-architecture dynamic lockstitch machine (`HoweSewingSystem` /
+   `HoweDynamicMachine`)**: composes three independently conformant
+   `fs_ports::component::Component`s with `PortTangent`s inside a sealed
+   `fs_system::System` (`MainShaftFlywheelComponent`, `NeedleThreadComponent`,
+   and `ShuttleTroughComponent` on `fs_mbd::articulated::JointModel::prismatic`),
+   auditing First- and Second-Law balance in `fs_system::Ledger`.
+2. **Legacy kinematic topology surface (`howe_topology_step`)**: binds the
+   source-bounded US 4,750 joint topology owned by `fs_mbd::howe` unchanged.
 
 ## Public types and semantics
 
 | Entry | Kind | Contract |
 |---|---|---|
+| `HoweDynamicMachine` (`new`, `with_assembly`, `set_drive_enabled`, `step(duration_s)`, `snapshot_json`) | wasm + native | Convergence-architecture 3-component `fs_system::System` (`MainShaftFlywheelComponent`, `NeedleThreadComponent`, `ShuttleTroughComponent`) with dynamic shuttle K mass on prismatic trough I, leather picker compliance, cloth piercing drag, and physical Claim 1 lockstitch loop crossing + First-/Second-Law closure in `fs_system::Ledger`. Explicit 1846 engineering reference card; returns `{"ok":{...}}` or typed `{"refusal":{...}}`. |
 | `howe_topology_step(...) -> String` | wasm + native | Admits a finite main-shaft angle, normalized loop slack in `[0,1]`, and Claim 1 presence; returns generic joint axes, normalized coordinates, phase predicates, and the two printed local dimensions in `{"ok":{...}}`; every refusal uses `{"refusal":{...}}`. |
 
 ## Invariants
@@ -42,12 +49,18 @@ cancellation scope.
 
 ## Unsafe boundary and features
 
-None. The crate forbids unsafe Rust. The wasm binding is selected only by target
-architecture and the crate has no optional features.
+None (`#![forbid(unsafe_code)]`). Dependencies are Franken-only (`fs-alloc`,
+`fs-exec`, `fs-ga`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
+`wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
+on `wasm32`. No optional features.
 
 ## Conformance and no-claim boundaries
 
-Native tests cover axes, one-drive composition, source-order loop passage,
-Claim 1 removal, printed dimensions, and invalid-input refusal. This is a
-source-bounded kinematic exhibit, not a calibrated surviving-machine model or a
-seam-strength, production-rate, or energy simulation.
+Native tests cover `fs-ports` `check_component` + `check_port_tangent` on all
+three dynamic components, emergent lockstitch formation vs. Claim 1 removal,
+unpowered coast-down energy-to-heat conversion and `< 1e-8 J` ledger closure,
+plus legacy topology axes, loop passage, printed dimensions, and invalid-input
+refusal. US 4,750 prints only the `1/8 in` needle-eye offset and `3/4 in`
+baster-point pitch; `HoweMachineCard::nominal_1846_lockstitch` is an explicit,
+user-overridable engineering reference card, not a calibrated surviving-machine
+or thread-breakage model.

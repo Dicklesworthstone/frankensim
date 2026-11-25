@@ -1,8 +1,14 @@
-//! Browser boundary for the US 6,594,844 optical redirect composition.
+//! Browser and native boundary for the US 6,594,844 Roomba cleaner.
 //!
-//! The generic differential-drive law and source-bounded Roomba composition
-//! remain in `fs-mbd`. This crate admits one numeric packet and serializes one
-//! stable success or typed-refusal JSON envelope.
+//! Ships two surfaces:
+//! - [`system::RoombaDynamicSystem`] and [`RoombaDynamicCleaner`]:
+//!   convergence-architecture 3-component `fs_system::System` composing
+//!   differential wheel traction/floor dissipation, a 3-DOF planar rigid-body
+//!   chassis, and unilateral viscoelastic bumper-wall/obstacle contact with
+//!   `fs_system::Ledger` First- and Second-Law closure (bead
+//!   `frankensim-rc-1109-root-3gc12.13.4`).
+//! - [`roomba_step`]: legacy source-bounded optical redirect packet evaluator
+//!   owned by `fs-mbd::roomba`, retained intact for backward compatibility.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -17,13 +23,175 @@ use fs_mbd::roomba::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+pub mod system;
+
+use system::{DEFAULT_SUBSTEP_S, RoombaDynamicCard, RoombaDynamicSnapshot, RoombaDynamicSystem};
+
 const PACKET_VERSION: f64 = 1.0;
 const HEADER_WORDS: usize = 18;
 
+fn escape_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn json_f64(value: f64) -> String {
+    if value.is_finite() {
+        format!("{value}")
+    } else {
+        "null".to_string()
+    }
+}
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
-        "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
+        "{{\"refusal\":{{\"code\":\"{}\",\"message\":\"{}\",\"repairs\":[\"{}\"]}}}}",
+        escape_json(code),
+        escape_json(message),
+        escape_json(repair),
     )
+}
+
+fn dynamic_snapshot_json(snap: &RoombaDynamicSnapshot) -> String {
+    let mut out = String::with_capacity(1_024);
+    let _ = write!(
+        out,
+        "{{\"ok\":{{\
+         \"time_s\":{},\
+         \"steps\":{},\
+         \"x_m\":{},\
+         \"y_m\":{},\
+         \"heading_rad\":{},\
+         \"vx_m_s\":{},\
+         \"vy_m_s\":{},\
+         \"speed_m_s\":{},\
+         \"omega_rad_s\":{},\
+         \"mode\":\"{}\",\
+         \"bumper_contact_force_n\":{},\
+         \"peak_bumper_force_n\":{},\
+         \"bumper_impact_count\":{},\
+         \"motor_work_j\":{},\
+         \"ledger_energy_residual_j\":{},\
+         \"ledger_entropy_generated_j_per_k\":{},\
+         \"wheel_floor_heat_j\":{},\
+         \"bumper_heat_j\":{}\
+         }}}}",
+        json_f64(snap.time_s),
+        snap.steps,
+        json_f64(snap.x_m),
+        json_f64(snap.y_m),
+        json_f64(snap.heading_rad),
+        json_f64(snap.vx_m_s),
+        json_f64(snap.vy_m_s),
+        json_f64(snap.speed_m_s),
+        json_f64(snap.omega_rad_s),
+        snap.mode,
+        json_f64(snap.bumper_contact_force_n),
+        json_f64(snap.peak_bumper_force_n),
+        snap.bumper_impact_count,
+        json_f64(snap.motor_work_j),
+        json_f64(snap.ledger_energy_residual_j),
+        json_f64(snap.ledger_entropy_generated_j_per_k),
+        json_f64(snap.wheel_floor_heat_j),
+        json_f64(snap.bumper_heat_j),
+    );
+    out
+}
+
+/// Stateful browser/native handle to the convergence-architecture dynamic Roomba cleaner.
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+pub struct RoombaDynamicCleaner {
+    inner: RoombaDynamicSystem,
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen)]
+impl RoombaDynamicCleaner {
+    /// Construct a nominal Roomba-class dynamic cleaner centered in a `4 m × 4 m` room.
+    #[cfg_attr(target_arch = "wasm32", wasm_bindgen(constructor))]
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            inner: RoombaDynamicSystem::new(RoombaDynamicCard::nominal_2003_cleaner())
+                .expect("nominal Roomba card is valid"),
+        }
+    }
+
+    /// Construct with custom room dimensions [m] and floor rolling friction coefficient (bounded).
+    #[must_use]
+    pub fn with_room_and_friction(
+        room_width_m: f64,
+        room_height_m: f64,
+        floor_rolling_mu: f64,
+    ) -> Self {
+        let mut card = RoombaDynamicCard::nominal_2003_cleaner();
+        if room_width_m.is_finite() {
+            card.room_width_m = room_width_m.clamp(1.0, 20.0);
+        }
+        if room_height_m.is_finite() {
+            card.room_height_m = room_height_m.clamp(1.0, 20.0);
+        }
+        if floor_rolling_mu.is_finite() {
+            card.floor_rolling_mu = floor_rolling_mu.clamp(0.0, 0.5);
+        }
+        Self {
+            inner: RoombaDynamicSystem::new(card).expect("clamped Roomba card is valid"),
+        }
+    }
+
+    /// Enable or disable wheel drive motors (`false` = unpowered coast-down).
+    pub fn set_motors_enabled(&mut self, enabled: bool) {
+        self.inner.set_motors_enabled(enabled);
+    }
+
+    /// Set manual left/right wheel speed commands [m/s] (disables autonomous redirect).
+    pub fn set_manual_wheel_commands(&mut self, left_m_s: f64, right_m_s: f64) {
+        self.inner.set_manual_wheel_commands(left_m_s, right_m_s);
+    }
+
+    /// Advance the sealed `fs_system::System` by `duration_s` [s] and return JSON telemetry.
+    #[must_use]
+    pub fn step(&mut self, duration_s: f64) -> String {
+        if !duration_s.is_finite() || duration_s <= 0.0 || duration_s > 10.0 {
+            return refusal_json(
+                "invalid-step",
+                "duration_s must be finite and in (0, 10.0] seconds",
+                "Pass a positive step duration <= 10.0 s",
+            );
+        }
+        match self.inner.advance(duration_s, DEFAULT_SUBSTEP_S) {
+            Ok(_) => dynamic_snapshot_json(&self.inner.snapshot()),
+            Err(err) => refusal_json(
+                "system-step-refusal",
+                &err.to_string(),
+                "Inspect cleaner state or reduce step duration",
+            ),
+        }
+    }
+
+    /// Return the current telemetry and ledger JSON without advancing time.
+    #[must_use]
+    pub fn snapshot_json(&self) -> String {
+        dynamic_snapshot_json(&self.inner.snapshot())
+    }
+}
+
+impl Default for RoombaDynamicCleaner {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 fn parse_mode(value: f64) -> Option<RoombaMode> {
@@ -344,5 +512,17 @@ mod tests {
             input.extend_from_slice(&[0.0, 0.0, 0.1, 0.1]);
         }
         assert!(roomba_step(&input).contains("\"code\":\"resource-bound\""));
+    }
+
+    #[test]
+    fn dynamic_roomba_wasm_handle_drives_and_refuses_bad_steps() {
+        let mut bot = RoombaDynamicCleaner::new();
+        assert!(bot.step(-0.1).contains("\"code\":\"invalid-step\""));
+        let out = bot.step(0.5);
+        assert!(out.contains("\"ok\":{"));
+        assert!(out.contains("\"bumper_impact_count\":"));
+
+        let mut clamped = RoombaDynamicCleaner::with_room_and_friction(0.1, 999.0, 99.0);
+        assert!(clamped.step(0.1).contains("\"ok\":{"));
     }
 }

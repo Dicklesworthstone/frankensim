@@ -189,6 +189,38 @@ This remains a prescribed homogeneous gas with the existing incompressible,
 Reynolds-independent force laws. It does not add thermodynamic evolution,
 source-backed historical weather, Reynolds corrections or acoustic propagation.
 
+### Convergence 6-DOF surface (`system::FlyerFlightSystem`, `FlyerDynamicAircraft`)
+
+`system::FlyerFlightSystem` (and its `wasm32` wrapper `FlyerDynamicAircraft`)
+implements Bead `frankensim-rc-1109-root-3gc12.13.3` Do Item 1 on the shared
+composition kernel (`fs_ports::component::Component` + `fs_system::System` +
+`fs_system::Ledger`):
+
+- **`airframe`** (`fs_mbd::component::RigidBody`, reused verbatim): full 6-DOF
+  energy-momentum midpoint rigid body under world NED gravity, with physically
+  consistent principal inertias (`Ixx ≈ 802.8`, `Iyy = 392.0`, `Izz = 1040.0`
+  kg·m², satisfying the 3-D triangle inequality rejected by the legacy `4 * Ixx`
+  reduced lateral constant). Roll, pitch, and yaw dynamics evolve directly on
+  this single body with no separate lateral integrator.
+- **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): wraps the real
+  `fs_flyer::aircraft::wright_openloop_v1()` coupled Weissinger VLM + BEMT twin
+  propellers + parasite drag ledger + `ShaftDrive` alongside
+  `fs_flyer::aerowarp::ReducedAeroelasticWarp`, with a declared 3-D NED wind
+  velocity boundary (`wind_inflow`, Galilean-invariant power bond) and
+  twin-propeller shaft kinetic energy `0.5 * I_rot * omega_prop^2`. Wake drag,
+  propeller slipstream losses, and aerodynamic damping route to
+  `atmosphere_ambient`.
+- **`rail_skid_contact`** (`FlyerRailSkidContactComponent`): geometric
+  variational 6-DOF unilateral contact for the 4-point launch monorail truck
+  (60 ft rail, `RAIL_MU = 0.05`, smooth ramp-off past rail end, one-way
+  force-based liftoff release with zero speed threshold) and the 4-point
+  ash-skid landing gear on Kitty Hawk sand (non-adhesive unilateral normal
+  spring + compaction damping + regularized isotropic Coulomb friction), plus
+  optional conservative gravitational potential for the 1904 Huffman Prairie
+  catapult derrick falling weight. There is no terminate-on-contact
+  (`if h <= 0 -> Ended`) and no velocity/position clamping; friction and impact
+  losses route to `ground_skid_ambient`.
+
 ## No-claim boundaries
 
 - The hello kernel is a torque-free rigid body. It makes **no aerodynamic,

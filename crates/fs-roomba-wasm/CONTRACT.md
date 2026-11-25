@@ -2,12 +2,17 @@
 
 ## Purpose and layer
 
-Layer: **L6 WASM boundary**. This crate exposes the US 6,594,844 Roomba
-museum composition owned by `fs-mbd::roomba` to browser consumers. It performs
-packet admission and stable JSON-envelope serialization only. Generic
-constant-twist differential-drive law remains in `fs-mbd::planar_drive`; the
-source-bounded optical redirect and display non-penetration composition remain
-in `fs-mbd::roomba`.
+Layer: **L6 WASM boundary**. This crate exposes two surfaces for US 6,594,844:
+
+1. **Convergence-architecture dynamic Roomba (`RoombaDynamicSystem` /
+   `RoombaDynamicCleaner`)**: composes three independently conformant
+   `fs_ports::component::Component`s with `PortTangent`s inside a sealed
+   `fs_system::System` (`DifferentialWheelDriveComponent`,
+   `RoombaChassis2dComponent`, and `BumperWallContactComponent`), tracking
+   motor work, tire/floor dissipation, viscoelastic bumper contact, and First-/
+   Second-Law balance in `fs_system::Ledger`.
+2. **Legacy optical redirect packet boundary (`roomba_step`)**: exposes the
+   source-bounded US 6,594,844 composition owned by `fs-mbd::roomba` unchanged.
 
 ## Public boundary
 
@@ -54,8 +59,10 @@ call boundary: callers may decline to start the next fixed step.
 
 ## Unsafe boundary and dependencies
 
-No unsafe code. The crate depends only on `fs-mbd` plus target-specific
-`wasm-bindgen`; it owns no duplicate physics law.
+No unsafe code (`#![forbid(unsafe_code)]`). Dependencies are Franken-only
+(`fs-alloc`, `fs-exec`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
+`wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
+on `wasm32`.
 
 ## No-claim boundaries
 

@@ -30,6 +30,7 @@ pub mod archive;
 pub mod engine;
 pub mod fieldlease;
 pub mod ring;
+pub mod system;
 
 /// A SPREAD of pinned build-ups, bit-dumped (E6.2 lane bisection —
 /// the Newton walks these input classes).
@@ -773,6 +774,107 @@ mod js {
         match super::hello_digest([ixx, iyy, izz], [qw, qx, qy, qz], [wx, wy, wz], dt_s, steps) {
             Ok(hex) => format!("{{\"ok\":\"{hex}\"}}"),
             Err(refusal) => super::refusal_envelope(&refusal),
+        }
+    }
+
+    /// Stateful browser handle for the 6-DOF convergence-architecture Wright Flyer
+    /// (`fs_mbd::component::RigidBody` + real Weissinger VLM/BEMT + 6-DOF rail/skid contact
+    /// on `fs_system::System`, Bead `frankensim-rc-1109-root-3gc12.13.3`).
+    #[wasm_bindgen]
+    pub struct FlyerDynamicAircraft {
+        inner: super::system::FlyerFlightSystem,
+    }
+
+    #[wasm_bindgen]
+    impl FlyerDynamicAircraft {
+        /// Construct the sourced 1903-12-17 Kitty Hawk 6-DOF Flyer (60 ft rail, 27 mph headwind).
+        #[wasm_bindgen(constructor)]
+        pub fn new() -> Result<Self, JsValue> {
+            let inner = super::system::FlyerFlightSystem::new(
+                super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(),
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        /// Construct the 1904 Huffman Prairie catapult-assisted 6-DOF Flyer.
+        pub fn huffman_catapult() -> Result<Self, JsValue> {
+            let inner = super::system::FlyerFlightSystem::new(
+                super::system::FlyerDynamicCard::huffman_1904_catapult(),
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        /// Construct the calm-air, engine-off Kitty Hawk sand skid-landing sandbox.
+        pub fn skid_landing_sandbox(
+            initial_vx_mps: f64,
+            initial_clearance_m: f64,
+        ) -> Result<Self, JsValue> {
+            if !initial_vx_mps.is_finite() || !initial_clearance_m.is_finite() {
+                return Err(JsValue::from_str("initial speed and clearance must be finite"));
+            }
+            let inner = super::system::FlyerFlightSystem::new(
+                super::system::FlyerDynamicCard::skid_landing_sandbox(
+                    initial_vx_mps,
+                    initial_clearance_m,
+                ),
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        /// Update pilot controls and 3-D NED wind field for subsequent steps.
+        pub fn set_controls(
+            &mut self,
+            delta_canard_rad: f64,
+            warp_cmd_rad: f64,
+            throttle: f64,
+            wind_x_mps: f64,
+            wind_y_mps: f64,
+            wind_z_mps: f64,
+        ) -> Result<(), JsValue> {
+            let vals = [
+                delta_canard_rad,
+                warp_cmd_rad,
+                throttle,
+                wind_x_mps,
+                wind_y_mps,
+                wind_z_mps,
+            ];
+            if !vals.iter().all(|v| v.is_finite()) {
+                return Err(JsValue::from_str("all control and wind inputs must be finite"));
+            }
+            self.inner.set_controls(super::system::FlyerControls {
+                delta_canard_rad: delta_canard_rad.clamp(-0.55, 0.55),
+                warp_cmd_rad: warp_cmd_rad.clamp(-0.148, 0.148),
+                throttle: throttle.clamp(0.0, 1.0),
+                wind_world_mps: [wind_x_mps, wind_y_mps, wind_z_mps],
+            });
+            Ok(())
+        }
+
+        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s` and return
+        /// the live JSON snapshot envelope (`{"ok":{...}}`).
+        pub fn advance(&mut self, dt_s: f64, steps: u32) -> Result<String, JsValue> {
+            if !dt_s.is_finite() || dt_s <= 0.0 || dt_s > 0.05 {
+                return Err(JsValue::from_str("dt_s must lie in (0, 0.05]"));
+            }
+            if steps > 10_000 {
+                return Err(JsValue::from_str("steps exceeds single-call cap 10000"));
+            }
+            for _ in 0..steps {
+                self.inner
+                    .step(dt_s)
+                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            }
+            Ok(self.inner.snapshot_json())
+        }
+
+        /// Read the live 6-DOF state & `fs_system::Ledger` JSON snapshot.
+        #[must_use]
+        pub fn snapshot_json(&self) -> String {
+            self.inner.snapshot_json()
         }
     }
 }
