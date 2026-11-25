@@ -17,6 +17,25 @@
 
 ## New sections (newest first)
 
+### Unified exterior-observer Component adapter (`exterior_observer`)
+
+- `exterior_observer::ExteriorRadiationComponent` lowers any KYP-certified passive
+  `fs_bem::exterior_observer::ExteriorLoadRealization` onto a drop-in `Component`
+  (`Class::Smooth`, `EndOfStep::Midpoint`, scalar or field-width `FlowIn` mechanical
+  power ports plus mandatory `heat` outlet carrying exact nonnegative outgoing
+  radiated acoustic power `-P_rad`), `PortTangent` (analytic midpoint LU `jvp` and
+  transposed `vjp` including exact KYP power-port gradients), and `StageResidual`
+  (`unknowns`, `initial_guess`, `residual`, `jvp_z`, `vjp_z`, and `accept`).
+- Stored near-field reactive energy `H(x) = 1/2 x^T P x >= 0` and outgoing radiated
+  power `P_rad = 1/2 [x_mid; u]^T K(P) [x_mid; u] >= 0` close First- and Second-Law
+  energy accounting to machine roundoff on every midpoint step with Higham quadratic
+  rounding floor bounds.
+- Verified in `crates/fs-couple/tests/exterior_observer.rs` (full `fs-ports`
+  conformance kit `check_component`, `check_port_tangent`, `check_stage_residual`,
+  state codec, and `identity_words` on both scalar and field-width ports; lossless
+  vibrating baffled membrane coupled to cached full-order and reduced-order
+  `ExteriorRadiationComponent` loads inside `fs_system::System`).
+
 ### Multi-rung solid fidelity Component bridge (`solid_fidelity`) and sparse PHS Higham rounding bound (`sparse_phs`)
 
 - `solid_fidelity::solid_rung_component` lowers any `fs_solid::craig_bampton::ReducedSolidBlock`

@@ -96,6 +96,8 @@ pub mod radioactive {
 }
 
 pub mod acoustic_realize;
+/// Drop-in passive exterior acoustic radiation Component adapter (bead .12.6).
+pub mod exterior_observer;
 /// Original local support mechanics coupled to coherent elastic-wave reflection.
 #[path = "legacy/elastic_reflection/mod.rs"]
 pub mod elastic_reflection;

@@ -1,5 +1,44 @@
 # fs-bem CONTRACT
 
+## Unified exterior-observer service (`exterior_observer`)
+
+- `exterior_observer::ExteriorObserverService::{prepare, prepare_cached}` provides
+  one unified service mapping a radiating surface (`AnalyticSphere`, `PlanarBaffled`,
+  or `ClosedBody`), acoustic `Medium`, strictly increasing angular frequency grid,
+  and ordered `ListenerSet` to:
+  1. a KYP-certified passive state-space structural radiation load
+     (`ExteriorLoadRealization`, `P = P^T >= 0`, `K(P) >= -1e-9 ||K(P)||_F`) fitted
+     after conjugating `fs-bem`'s `e^{-i omega t}` operators once onto `fs-vfit`'s
+     `s = +i omega` axis;
+  2. frequency-domain structure-to-listener pressure transfer matrices `H(omega)`
+     (`ExteriorObserverBundle::receiver_pressures_at_freq`); and
+  3. an explicit `ExteriorValidityRecord` recording chosen backend (`AnalyticSpherical`,
+     `PlanarBaffledRayleigh`, `ClosedBodyReciprocalGalerkin`, `ClosedBodyBemGeometryPolicy`,
+     or `ClosedBodyBemBurtonMiller`), band `[omega_min, omega_max]`, `max_ka`,
+     reciprocity defect, minimum sampled resistance eigenvalue, fit error, and
+     geometry/medium fingerprints.
+- Compact low-`ka` negative-power collocation floors are never masked by fabricating
+  artificial bulk damping: raw BEM operators must pass modal passivity admission
+  (preferring `ClosedBodyReciprocalGalerkin` below the slab Dirichlet bound when a
+  variational budget is supplied), and explicitly active rational loads are refused
+  with `ExteriorObserverError::NonPassiveLoad`.
+- All expensive operators are stored and retrieved via a content-addressed
+  `ExteriorCacheStore` (`InMemoryExteriorCache` in L3, key schema aligned with
+  `fs-ledger::operator_cache::OperatorCacheKey` covering backend, version, geometry
+  fingerprint, medium state, frequency grid, listener set, and fit/quadrature options)
+  with deterministic IEEE-754 little-endian encoding and 32-byte BLAKE3 MAC
+  verification (`to_sealed_bytes` / `from_sealed_bytes`); corrupt cache entries are
+  detected and recomputed deterministically.
+- `ExteriorObserverBundle::{reduce_load_order, reduce_load_to_tolerance}` performs
+  passivity-preserving pole order reduction with exact KYP re-certification, explicit
+  max/RMS impedance discrepancy against the sampled reference, and recorded dense
+  step-cost speedup `(n_before / n_after)^2`.
+- Verified in `crates/fs-bem/tests/exterior_observer.rs` (pulsating and oscillating
+  sphere vs closed form on both analytic and 80-panel 3D BEM; compact quadrupole
+  mode passivity + active-model refusal; bitwise cache hit replay, corruption
+  recovery, and medium invalidation; baffled timpani-like membrane order reduction
+  and tolerance-driven reduction).
+
 ## Physical sources inside a transmitting fluid inclusion
 
 `helmholtz::transmission::FluidInterface::radiate_internal_field` binds
