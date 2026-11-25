@@ -982,8 +982,18 @@ interface Sect {
   c: number;
   n: number;
 }
+/** Bounds on a section over the knot interval holding a height: the largest half-width and depths, the centre's range. */
+interface SectHull {
+  a: number;
+  f: number;
+  b: number;
+  cLo: number;
+  cHi: number;
+}
 interface Torso {
   sect(y: number, out?: Sect): Sect;
+  /** Bounds on sect(y) (the sections are monotone between their keys, so each stays between the two around y). */
+  hull(y: number, out: SectHull): SectHull;
   /** Point on the jacket surface at height y, angle th (0 front, +pi/2 the person's left). */
   at(y: number, th: number, out?: THREE.Vector3): THREE.Vector3;
   /** Outward horizontal normal at that point (approximate). */
@@ -1043,7 +1053,24 @@ function torsoModel(B: Body): Torso {
     const r = clamp(Math.abs(x) / S.a, 0, 0.999);
     return Math.sign(x) * Math.asin(Math.pow(r, S.n / 2));
   };
-  return { sect, at, normal, angleAtX, hipHalf };
+  const hull = (y: number, out: SectHull): SectHull => {
+    let lo = 0;
+    let hi = ys.length - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (ys[mid]! <= y) lo = mid;
+      else hi = mid;
+    }
+    const k0 = keys[lo]!;
+    const k1 = keys[hi]!;
+    out.a = Math.max(k0[1], k1[1]);
+    out.f = Math.max(k0[2], k1[2]);
+    out.b = Math.max(k0[3], k1[3]);
+    out.cLo = Math.min(k0[4], k1[4]);
+    out.cHi = Math.max(k0[4], k1[4]);
+    return out;
+  };
+  return { sect, hull, at, normal, angleAtX, hipHalf };
 }
 
 /** How the trunk's skin and cloth follow the spine, the clavicles and (below the hips) the thighs. */
@@ -2544,12 +2571,38 @@ const _aQt = new THREE.Quaternion();
 const _aLocal = new THREE.Quaternion();
 const _aGt = new THREE.Quaternion();
 const _sect: Sect = { a: 0, f: 0, b: 0, c: 0, n: 0 };
+const _hull: SectHull = { a: 0, f: 0, b: 0, cLo: 0, cHi: 0 };
+// Leg IK (Staff.leg, legGeom, legMeasure, legApply).
+/** A leg's constants (see Staff.legK): basisT of the thigh's and the shin's bind frames, the hip off the pelvis. */
+interface LegConst {
+  mT: THREE.Matrix4;
+  mS: THREE.Matrix4;
+  hip: THREE.Vector3;
+}
+const _lBall = V();
+const _lAnk = V();
+const _lHp = V();
+const _ldir = V();
+const _lpole = V();
+const _lK = V();
+const _lAc = V();
+const _lt = V();
+const _lsv = V();
+const _ln = V();
+const _lneg = V();
+const _lfl = V();
+const _lfwdT = V();
+const _lplumb = V();
+const _lq = new THREE.Quaternion();
 // Scratch for Staff.grasp.
 const _gq1 = new THREE.Quaternion();
 const _gq2 = new THREE.Quaternion();
 const _gT = V();
 const _gtmp = V();
 const _gseg = [V(), V(), V(), V()];
+const _gsegI = [V(), V(), V(), V()];
+const _gqI = V();
+const _gmid = V();
 const _gdir = V();
 const _gq = V();
 const freeGrasps: [number, number, number][] = [];
@@ -3077,11 +3130,7 @@ export class Staff {
   private idx(name: string): number {
     return BI[name]!;
   }
-  /** Set a bone's local rotation and update its body-space frame from its parent's. */
-  private setLocal(name: string, q: THREE.Quaternion): void {
-    this.setLocalI(BI[name]!, q);
-  }
-  /** setLocal by bone index. */
+  /** Set a bone's (by index) local rotation and update its body-space frame from its parent's. */
   private setLocalI(i: number, q: THREE.Quaternion): void {
     const b = this.bonesArr[i]!;
     const bq = b.quaternion;
@@ -3100,10 +3149,7 @@ export class Staff {
     this.Pw[i]!.copy(b.position).applyQuaternion(this.Qw[pi]!).add(this.Pw[pi]!);
     this.Qw[i]!.copy(this.Qw[pi]!).multiply(q);
   }
-  /** Set a bone's body-space rotation (its parent's frame must be current). */
-  private setWorld(name: string, q: THREE.Quaternion): void {
-    this.setWorldI(BI[name]!, q);
-  }
+  /** Set a bone's (by index) body-space rotation (its parent's frame must be current). */
   private setWorldI(i: number, q: THREE.Quaternion): void {
     _q3.copy(this.Qw[PARENT_I[i]!]!).invert().multiply(q);
     this.setLocalI(i, _q3);
@@ -3162,7 +3208,7 @@ export class Staff {
   private apronSwing(side: Side, hang: THREE.Vector3, fwdT: THREE.Vector3): THREE.Vector3 {
     const st = this.hem[side];
     const len = 0.3 * this.B.s;
-    const pivot = this.toWorld(this.Pw[this.idx(`apron_${side}`)]!, _sw1);
+    const pivot = this.toWorld(this.Pw[SBX[side].apron]!, _sw1);
     const yaw = this.placed.yaw;
     const goal = _sw2.copy(hang).applyAxisAngle(Y, yaw).multiplyScalar(len).add(pivot);
     const dt = this.dtNow;
@@ -3541,6 +3587,9 @@ export class Staff {
     const q = _q2.copy(this.Qw[i]!).invert();
     const b = _v4.subVectors(p, this.Pw[i]!).applyQuaternion(q).add(this.B.J[SPINE_NAMES[k]!]!);
     if (b.y < this.B.hemY || b.y > this.B.neckBaseY) return false;
+    // Well clear of the widest and deepest the jacket is about this height (with a micron to spare): outside.
+    const Hl = this.torso.hull(b.y, _hull);
+    if (Math.abs(b.x) > Hl.a + r + 1e-6 || b.z - Hl.cHi > Hl.f + r + 1e-6 || b.z - Hl.cLo < -(Hl.b + r + 1e-6)) return false;
     const S = this.torso.sect(b.y, _sect);
     const zz = b.z - S.c;
     const dz = zz >= 0 ? S.f + r : S.b + r;
@@ -3552,9 +3601,11 @@ export class Staff {
     // would pass it, the heel comes up and the foot turns on its ball joint, the toes staying down, as people do in
     // a deep crouch or a pivot.
     const lim = this.dims.joint_rom_deg.ankle_pitch[1] - 2;
-    const df = this.legSolve(side, f0, false);
+    // The measure and the solve to the same foot share one geometry.
+    this.legGeom(side, f0);
+    const df = this.legMeasure(side, f0);
     if (df <= lim) {
-      this.legSolve(side, f0, true);
+      this.legApply(side, f0);
       return;
     }
     const B = this.B;
@@ -3562,57 +3613,80 @@ export class Staff {
     // Raising the heel by an angle takes back about 0.6 of it at the ankle (the knee straightens a little too).
     const raise = ((df - lim) / 0.6) * DEG;
     // Ankle about the ball's contact on the floor (not the joint above it, which would drag the sole): in the foot's
-    // frame the ankle sits mtpFwd behind it and ankY above. The toes stay put (see legSolve).
-    const ball = V(0, -B.ankY, B.mtpFwd).applyQuaternion(f0.quat).add(f0.pos);
+    // frame the ankle sits mtpFwd behind it and ankY above. The toes stay put (see legApply).
+    const ball = _lBall.set(0, -B.ankY, B.mtpFwd).applyQuaternion(f0.quat).add(f0.pos);
     f.quat.copy(f0.quat).multiply(qAxis(X, raise, _q1));
-    f.pos.copy(V(0, B.ankY, -B.mtpFwd).applyQuaternion(f.quat)).add(ball);
+    f.pos.copy(_lAnk.set(0, B.ankY, -B.mtpFwd).applyQuaternion(f.quat)).add(ball);
     f.toe = f0.toe + raise;
-    this.legSolve(side, f, true);
+    this.legGeom(side, f);
+    this.legApply(side, f);
   }
   private liftHeel: FootPose = { pos: V(), quat: new THREE.Quaternion(), toe: 0 };
 
-  /** Two-bone leg to the foot; with `apply` false only measures the ankle's dorsiflexion it would need (degrees). */
-  private legSolve(side: Side, f: FootPose, apply: boolean): number {
-    const B = this.B;
-    const J = B.J;
-    const lt = B.thigh;
-    const ls = B.shin;
-    const ip = this.idx("pelvis");
-    const Hp = _v1.subVectors(J[`thigh_${side}`]!, J.pelvis!).applyQuaternion(this.Qw[ip]!).add(this.Pw[ip]!).clone();
-    const A = f.pos;
-    const dirV = V().subVectors(A, Hp);
-    let d = dirV.length();
-    const dir = dirV.normalize();
-    d = clamp(d, Math.abs(lt - ls) + 0.05, (lt + ls) * 0.99995);
-    const cosA = clamp((lt * lt + d * d - ls * ls) / (2 * lt * d), -1, 1);
-    const alpha = Math.acos(cosA);
-    // The knee tracks over the foot (a touch outward).
-    const fwd = Z.clone().applyQuaternion(f.quat);
-    const pole = orthoTo(fwd.addScaledVector(X, sgn(side) * 0.12), dir);
-    const K = Hp.clone().addScaledVector(dir, lt * Math.cos(alpha)).addScaledVector(pole, lt * Math.sin(alpha));
-    const Ac = Hp.clone().addScaledVector(dir, d);
-    const t = V().subVectors(K, Hp).normalize();
-    const sv = V().subVectors(Ac, K).normalize();
-    let n = V().crossVectors(t, sv);
-    if (n.lengthSq() < 1e-6) n = V().crossVectors(t, pole.clone().negate());
-    n.normalize();
+  /** A leg's constants: its bind directions and frames, each worked out as the solve always has. */
+  private legK(side: Side): LegConst {
+    const hit = this.legKs[side];
+    if (hit) return hit;
+    const J = this.B.J;
     const t0 = V().subVectors(J[`shin_${side}`]!, J[`thigh_${side}`]!).normalize();
     const s0 = V().subVectors(J[`foot_${side}`]!, J[`shin_${side}`]!).normalize();
     const nt0 = orthoTo(V().crossVectors(t0, Z.clone().negate()), t0);
     const ns0 = orthoTo(V().crossVectors(s0, Z.clone().negate()), s0);
-    if (!apply) {
-      const qs = frameQuat(s0, ns0, sv, n, new THREE.Quaternion()).invert();
-      const fl = Z.clone().applyQuaternion(f.quat).applyQuaternion(qs);
-      return Math.atan2(fl.y, fl.z) / DEG;
-    }
-    this.setWorld(`thigh_${side}`, frameQuat(t0, nt0, t, n, _q1));
-    this.setWorld(`shin_${side}`, frameQuat(s0, ns0, sv, n, _q1));
-    this.setWorld(`foot_${side}`, f.quat);
+    const k: LegConst = { mT: basisT(t0, nt0), mS: basisT(s0, ns0), hip: V().subVectors(J[`thigh_${side}`]!, J.pelvis!) };
+    this.legKs[side] = k;
+    return k;
+  }
+  private legKs: Partial<Record<Side, LegConst>> = {};
+
+  /** Two-bone leg to the foot: the hip, the knee, the thigh's and shin's directions and their plane (into _l*). */
+  private legGeom(side: Side, f: FootPose): void {
+    const B = this.B;
+    const lt = B.thigh;
+    const ls = B.shin;
+    const ip = BX.pelvis;
+    const Hp = _lHp.copy(this.legK(side).hip).applyQuaternion(this.Qw[ip]!).add(this.Pw[ip]!);
+    const A = f.pos;
+    const dir = _ldir.subVectors(A, Hp);
+    let d = dir.length();
+    dir.normalize();
+    d = clamp(d, Math.abs(lt - ls) + 0.05, (lt + ls) * 0.99995);
+    const cosA = clamp((lt * lt + d * d - ls * ls) / (2 * lt * d), -1, 1);
+    const alpha = Math.acos(cosA);
+    // The knee tracks over the foot (a touch outward).
+    const fwd = _lpole.copy(Z).applyQuaternion(f.quat);
+    const pole = orthoTo(fwd.addScaledVector(X, sgn(side) * 0.12), dir);
+    const K = _lK.copy(Hp).addScaledVector(dir, lt * Math.cos(alpha)).addScaledVector(pole, lt * Math.sin(alpha));
+    const Ac = _lAc.copy(Hp).addScaledVector(dir, d);
+    const t = _lt.subVectors(K, Hp).normalize();
+    const sv = _lsv.subVectors(Ac, K).normalize();
+    const n = _ln.crossVectors(t, sv);
+    if (n.lengthSq() < 1e-6) n.crossVectors(t, _lneg.copy(pole).negate());
+    n.normalize();
+  }
+
+  /** The ankle's dorsiflexion the leg just laid out (legGeom) needs for the foot (degrees). */
+  private legMeasure(side: Side, f: FootPose): number {
+    const qs = frameQuatT(this.legK(side).mS, _lsv, _ln, _lq).invert();
+    const fl = _lfl.copy(Z).applyQuaternion(f.quat).applyQuaternion(qs);
+    return Math.atan2(fl.y, fl.z) / DEG;
+  }
+
+  /** Pose the leg just laid out (legGeom) to the foot; returns the ankle's dorsiflexion (degrees). */
+  private legApply(side: Side, f: FootPose): number {
+    const LK = this.legK(side);
+    const bx = SBX[side];
+    const ip = BX.pelvis;
+    const t = _lt;
+    const sv = _lsv;
+    const n = _ln;
+    this.setWorldI(bx.thigh, frameQuatT(LK.mT, t, n, _q1));
+    this.setWorldI(bx.shin, frameQuatT(LK.mS, sv, n, _q1));
+    this.setWorldI(bx.foot, f.quat);
     // A planted toe stays where it is: with the heel up the foot turns about the floor under the ball, and the toe
     // joint is held straight above that point (the sole bends there) instead of swinging forward with the foot.
     {
       const J = this.B.J;
-      const tb = this.bonesArr[this.idx(`toe_${side}`)]!;
+      const tb = this.bonesArr[bx.toe]!;
       const rest = _tv1.copy(J[`toe_${side}`]!).sub(J[`foot_${side}`]!);
       const fw = _tv2.set(0, 0, 1).applyQuaternion(f.quat);
       const heelUp = Math.max(0, -Math.atan2(fw.y, Math.hypot(fw.x, fw.z)));
@@ -3624,19 +3698,19 @@ export class Staff {
       }
       tb.position.copy(rest);
     }
-    this.setLocal(`toe_${side}`, qAxis(X, -f.toe, _q1));
+    this.setLocalI(bx.toe, qAxis(X, -f.toe, _q1));
     // The apron's cloth bone: plumb from the knee, unless the shin swings forward of plumb and pushes the cloth.
-    const fwdT = Z.clone().applyQuaternion(this.Qw[this.idx(`thigh_${side}`)]!);
-    const plumb = V(0, -1, 0);
+    const fwdT = _lfwdT.copy(Z).applyQuaternion(this.Qw[bx.thigh]!);
+    const plumb = _lplumb.set(0, -1, 0);
     const push = smooth(-0.04, 0.04, sv.dot(fwdT) - plumb.dot(fwdT));
     const hang = this.apronSwing(side, plumb.lerp(sv, push).normalize(), fwdT);
-    _q1.setFromUnitVectors(t, hang).multiply(this.Qw[this.idx(`thigh_${side}`)]!);
-    this.setWorld(`apron_${side}`, _q1);
+    _q1.setFromUnitVectors(t, hang).multiply(this.Qw[bx.thigh]!);
+    this.setWorldI(bx.apron, _q1);
     // ROM: hip flexion against the pelvis, knee flexion, ankle pitch against the shin.
-    const tp = t.clone().applyQuaternion(_q2.copy(this.Qw[ip]!).invert());
+    const tp = _lfl.copy(t).applyQuaternion(_q2.copy(this.Qw[ip]!).invert());
     this.romNote("hip_flex", Math.atan2(tp.z, -tp.y) / DEG);
     this.romNote("knee_flex", Math.acos(clamp(t.dot(sv), -1, 1)) / DEG);
-    const fl = Z.clone().applyQuaternion(f.quat).applyQuaternion(_q2.copy(this.Qw[this.idx(`shin_${side}`)]!).invert());
+    const fl = _lfl.copy(Z).applyQuaternion(f.quat).applyQuaternion(_q2.copy(this.Qw[bx.shin]!).invert());
     const df = Math.atan2(fl.y, fl.z) / DEG;
     this.romNote("ankle_pitch", df);
     return df;
@@ -3761,8 +3835,11 @@ export class Staff {
     const near = pan ? (p: THREE.Vector3, r: number) => panNear(toItem(p), r) : (p: THREE.Vector3, r: number) => sdf(toItem(p)) < r;
     const out = {} as Record<Finger, [number, number, number]>;
     const seg = _gseg;
+    const segI = _gsegI;
     const dir = _gdir;
     const q = _gq;
+    const qI = _gqI;
+    const mid = _gmid;
     for (const f of FINGERS) {
       const g = H.digits[f];
       const thumb = f === "thumb";
@@ -3784,10 +3861,14 @@ export class Staff {
         if (A2 !== ang2) k0 = 2;
         if (A1 !== ang1) k0 = 1;
         if (A0 !== ang0) k0 = 0;
-        if (k0 === 0) seg[0]!.copy(g.base);
+        if (k0 === 0) {
+          seg[0]!.copy(g.base);
+          if (pan) segI[0]!.copy(seg[0]!).sub(Jh).applyQuaternion(R).add(T);
+        }
         for (let k = k0; k < 3; k++) {
           dir.copy(g.dir).applyAxisAngle(g.k, k === 0 ? A0 : k === 1 ? A1 : A2);
           seg[k + 1]!.copy(seg[k]!).addScaledVector(dir, len[k]!);
+          if (pan) segI[k + 1]!.copy(seg[k + 1]!).sub(Jh).applyQuaternion(R).add(T);
         }
         ang0 = A0;
         ang1 = A1;
@@ -3798,12 +3879,30 @@ export class Staff {
       const touches = (a: readonly number[], from: number) => {
         if (from >= clear && clear > 0) return false;
         place(a);
-        for (let k = from; k < 3; k++)
+        for (let k = from; k < 3; k++) {
+          if (pan) {
+            // On a pan the test points are taken between the segment's ends in the pan's frame, where they lie
+            // within a few ulps of the same points of the hand's frame carried over: a distance more than 1e-8 off
+            // the radius decides as theirs would, and only a closer call carries the point over itself. A segment
+            // with nothing in reach of its midpoint has none to test.
+            const s0 = segI[k]!;
+            const s1 = segI[k + 1]!;
+            if (panClear(mid.copy(s0).add(s1).multiplyScalar(0.5), len[k]! / 2, g.rad * 1.15)) continue;
+            for (let m = 1; m <= 6; m++) {
+              const r = g.rad * (k === 2 && m >= 5 ? (m === 6 ? 0.55 : 1.0) : 1.15);
+              const d = panDist(qI.copy(s0).lerp(s1, m / 6));
+              if (d < r - 1e-8) return true;
+              if (d >= r + 1e-8) continue;
+              if (near(q.copy(seg[k]!).lerp(seg[k + 1]!, m / 6), r)) return true;
+            }
+            continue;
+          }
           for (let m = 1; m <= 6; m++) {
             q.copy(seg[k]!).lerp(seg[k + 1]!, m / 6);
             // The skin stands about 1.05 radii off the bone line on the pad side (less at the domed tip).
             if (near(q, g.rad * (k === 2 && m >= 5 ? (m === 6 ? 0.55 : 1.0) : 1.15))) return true;
           }
+        }
         return false;
       };
       const max: [number, number, number] = thumb ? [0.75, 0.85, 0.95] : [1.45, 1.75, 1.25];
@@ -3825,7 +3924,7 @@ export class Staff {
       // joint, which stays put from here on: when nothing is within reach of it, no test can touch.
       if (pan) {
         place([a[0], a[1], a[2]]);
-        if (panClear(toItem(seg[1]!), len[1] + len[2], g.rad * 1.15)) clear = 1;
+        if (panClear(segI[1]!, len[1] + len[2], g.rad * 1.15)) clear = 1;
       }
       for (let v = 0; v < 60 && a[1] < max[1] && !touches([a[0], a[1] + 0.03, a[2] + 0.02], 1); v++) {
         a[1] += 0.03;
@@ -4112,6 +4211,13 @@ const PAN_TAN = Math.tan(HOTEL_PAN.taper);
  * in a sum is always zero), so outside that band the comparison cannot come out otherwise.
  */
 function panNear(p: THREE.Vector3, r: number): boolean {
+  const d = panDist(p);
+  if (d < r - 1e-9) return true;
+  if (d >= r + 1e-9) return false;
+  return hotelPanSdf(p) < r;
+}
+/** hotelPanSdf(p) with plain square roots (see panNear): within a few ulps of it. */
+function panDist(p: THREE.Vector3): number {
   const K = HOTEL_PAN;
   const inset = Math.max(0, -p.y) * PAN_TAN;
   const dx = Math.abs(p.x) - (K.length / 2 - K.flange - inset);
@@ -4128,10 +4234,7 @@ function panNear(p: THREE.Vector3, r: number): boolean {
   const gz = Math.max(fz, 0);
   const gy = Math.max(fy, 0);
   const flange = Math.sqrt(gx * gx + gz * gz + gy * gy) + Math.min(Math.max(fx, fz, fy), 0);
-  const d = Math.min(body, flange);
-  if (d < r - 1e-9) return true;
-  if (d >= r + 1e-9) return false;
-  return hotelPanSdf(p) < r;
+  return Math.min(body, flange);
 }
 /**
  * Whether every point within `rho` of p (item frame) is at least `r` (> 0) from a hotel pan: `hotelPanSdf(q) >= r`

@@ -58,12 +58,21 @@ function rng(seed: number): () => number {
   };
 }
 
+/** `n` values of rng(seed) in turn: the same sequence, without a call per value (noise lattices are 64 K long). */
+function lattice(seed: number, n: number): Float32Array {
+  const v = new Float32Array(n);
+  let s = seed >>> 0;
+  for (let i = 0; i < n; i++) {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    v[i] = s / 4294967296;
+  }
+  return v;
+}
+
 /** Smooth value noise on a 256-periodic lattice, 0..1. */
 function noise2(seed: number): (x: number, y: number) => number {
-  const r = rng(seed);
   const N = 256;
-  const v = new Float32Array(N * N);
-  for (let i = 0; i < v.length; i++) v[i] = r();
+  const v = lattice(seed, N * N);
   return (x, y) => {
     const xi = Math.floor(x);
     const yi = Math.floor(y);
@@ -112,25 +121,8 @@ function canvasTex(c: HTMLCanvasElement, srgb: boolean, wrap = false): THREE.Can
   return t;
 }
 
-/** A canvas filled pixel by pixel: `f(x, y)` returns [r, g, b] 0..255. */
-function paint(w: number, h: number, f: (x: number, y: number) => readonly [number, number, number]): HTMLCanvasElement {
-  const [c, x] = canvas(w, h);
-  const img = x.createImageData(w, h);
-  const d = img.data;
-  for (let j = 0; j < h; j++)
-    for (let i = 0; i < w; i++) {
-      const [r, g, b] = f(i, j);
-      const k = (j * w + i) * 4;
-      d[k] = r;
-      d[k + 1] = g;
-      d[k + 2] = b;
-      d[k + 3] = 255;
-    }
-  x.putImageData(img, 0, 0);
-  return c;
-}
-/** `paint`, its colour written into `o` (0..255 each) rather than returned, so that no texel allocates. */
-function paintInto(w: number, h: number, f: (x: number, y: number, o: Float64Array) => void): HTMLCanvasElement {
+/** A canvas filled pixel by pixel: `f(x, y, o)` writes [r, g, b] 0..255 into `o` (no texel allocates). */
+function paint(w: number, h: number, f: (x: number, y: number, o: Float64Array) => void): HTMLCanvasElement {
   const [c, x] = canvas(w, h);
   const img = x.createImageData(w, h);
   const d = img.data;
@@ -150,9 +142,7 @@ function paintInto(w: number, h: number, f: (x: number, y: number, o: Float64Arr
 
 /** Value noise that tiles every P lattice cells in x and in y, 0..1. */
 function pnoise(seed: number, P: number): (x: number, y: number) => number {
-  const r = rng(seed);
-  const v = new Float32Array(P * P);
-  for (let i = 0; i < v.length; i++) v[i] = r();
+  const v = lattice(seed, P * P);
   return (x, y) => {
     const xi = Math.floor(x);
     const yi = Math.floor(y);
@@ -173,9 +163,7 @@ function pnoise(seed: number, P: number): (x: number, y: number) => number {
 }
 /** Value noise that tiles every Px lattice cells in x and Py in y (for grain finer across than along), 0..1. */
 function apnoise(seed: number, Px: number, Py: number): (x: number, y: number) => number {
-  const r = rng(seed);
-  const v = new Float32Array(Px * Py);
-  for (let i = 0; i < v.length; i++) v[i] = r();
+  const v = lattice(seed, Px * Py);
   return (x, y) => {
     const xi = Math.floor(x);
     const yi = Math.floor(y);
@@ -304,16 +292,87 @@ interface Finishes {
   satin: THREE.MeshStandardMaterial;
 }
 let fin: Finishes | null = null;
+/** The cast-iron finish once it has been made (identity tests must not make it). */
+let ironMade: THREE.MeshStandardMaterial | null = null;
 
+/** A value made when first asked for, then kept. */
+function once<T>(make: () => T): () => T {
+  let v: T | undefined;
+  let made = false;
+  return () => {
+    if (!made) {
+      v = make();
+      made = true;
+    }
+    return v as T;
+  };
+}
+
+/** The finishes, each textured one made when first used (a hotel pan needs only satin; cast iron alone paints 512²). */
 function finishes(): Finishes {
   if (fin) return fin;
+  const iron = once(() => (ironMade = ironFinish()));
+  const carbon = once(carbonFinish);
+  const ptfe = once(ptfeFinish);
+  const blade = once(bladeFinish);
+  const label = once(labelFinish);
+  const spunMaps = once(spunFinishMaps);
+  const spun = once(() => std({ color: 0xc9cdd2, metalness: 1, roughness: 0.3, map: spunMaps()[0], roughnessMap: spunMaps()[1] }, "own", 1 / 0.05));
+  const spunBright = once(() => std({ color: 0xdde0e4, metalness: 1, roughness: 0.16, map: spunMaps()[0] }, "own", 1 / 0.05));
+  const spunAlu = once(() => std({ color: 0xc8ccd0, metalness: 0.92, roughness: 0.4, map: spunMaps()[0], roughnessMap: spunMaps()[1] }, "own", 1 / 0.05));
+  const satin = once(() => std({ color: 0xc2c6cb, metalness: 0.95, roughness: 0.36, map: spunMaps()[0], roughnessMap: spunMaps()[1] }, "own", 1 / 0.12));
+  const stock = once(() => phys({ color: 0xffffff, map: brothTexture(), metalness: 0, roughness: 0.04, transparent: true, opacity: 0.88, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.8, depthWrite: false }, "own"));
+  fin = {
+    get satin() {
+      return satin();
+    },
+    get spun() {
+      return spun();
+    },
+    get spunBright() {
+      return spunBright();
+    },
+    get spunAlu() {
+      return spunAlu();
+    },
+    get iron() {
+      return iron();
+    },
+    get carbon() {
+      return carbon();
+    },
+    get ptfe() {
+      return ptfe();
+    },
+    anod: std({ color: 0x45474b, metalness: 0.55, roughness: 0.48 }),
+    silicone: std({ color: 0x8e1914, metalness: 0, roughness: 0.6 }),
+    pom: std({ color: 0x151617, metalness: 0, roughness: 0.32 }),
+    get blade() {
+      return blade();
+    },
+    edge: std({ color: 0xe4e7ea, metalness: 1, roughness: 0.1 }),
+    bottle: phys({ color: 0x1b3916, metalness: 0, roughness: 0.06, transparent: true, opacity: 0.4, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.5, side: THREE.DoubleSide, depthWrite: false }, "own"),
+    wine: phys({ color: 0x170306, metalness: 0, roughness: 0.1, clearcoat: 0.4, clearcoatRoughness: 0.08, sheen: 0.5, sheenColor: new THREE.Color(0.35, 0.02, 0.05) }, "own"),
+    foil: std({ color: 0x5a1220, metalness: 0.85, roughness: 0.32 }),
+    get label() {
+      return label();
+    },
+    bubble: phys({ color: 0xf4f8fa, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.42, clearcoat: 1, depthWrite: false }, "own"),
+    get stock() {
+      return stock();
+    },
+  };
+  return fin;
+}
+
+function ironFinish(): THREE.MeshStandardMaterial {
   // Cast iron: dark speckled colour over a sand-cast grain (a normal map), tiling every 80 mm without a seam.
   const ni = pnoise(4401, 32);
   const nig = pnoise(4402, 192);
   const IW = 512;
   const ironH = new Float32Array(IW * IW);
   const ironR = new Float32Array(IW * IW);
-  const ironC = paint(IW, IW, (x, y) => {
+  const ironC = paint(IW, IW, (x, y, o) => {
     const n = tfbm(ni, (x / IW) * 32, (y / IW) * 32, 4);
     const g = tfbm(nig, (x / IW) * 192, (y / IW) * 192, 2);
     // The sand grain, and here and there a smoother polished patch where the seasoning has built up.
@@ -321,19 +380,27 @@ function finishes(): Finishes {
     ironH[y * IW + x] = (g - 0.5) * (1 - 0.7 * polish) + 0.4 * n;
     ironR[y * IW + x] = 0.58 - 0.2 * polish + (g - 0.5) * 0.12;
     const v = 24 + n * 12 + (g - 0.5) * 12 * (1 - 0.6 * polish);
-    return [v + 3, v + 1.5, v];
+    o[0] = v + 3;
+    o[1] = v + 1.5;
+    o[2] = v;
   });
-  const iron = std({ color: 0xffffff, metalness: 0.4, roughness: 1, map: canvasTex(ironC, true, true), roughnessMap: greyTex(ironR, IW, IW, true), normalMap: normalTex(ironH, IW, IW, 2.4, true) }, "box", 1 / 0.08);
+  return std({ color: 0xffffff, metalness: 0.4, roughness: 1, map: canvasTex(ironC, true, true), roughnessMap: greyTex(ironR, IW, IW, true), normalMap: normalTex(ironH, IW, IW, 2.4, true) }, "box", 1 / 0.08);
+}
+function carbonFinish(): THREE.MeshStandardMaterial {
   // Carbon steel's strap handle and rivets (box projected): blue-black with bronze where the oil was thinner.
   const nc = pnoise(9127, 16);
   const ncf = pnoise(9128, 128);
-  const carbC = paint(256, 256, (x, y) => {
+  const carbC = paint(256, 256, (x, y, o) => {
     const n = tfbm(nc, (x / 256) * 16, (y / 256) * 16, 4);
     const b = smooth(0.5, 0.78, n) * 0.7;
     const f = (tfbm(ncf, (x / 256) * 128, (y / 256) * 128, 2) - 0.5) * 7;
-    return [lerp(28, 74, b) + f, lerp(29, 52, b) + f, lerp(34, 32, b) + f];
+    o[0] = lerp(28, 74, b) + f;
+    o[1] = lerp(29, 52, b) + f;
+    o[2] = lerp(34, 32, b) + f;
   });
-  const carbon = std({ color: 0xffffff, metalness: 0.6, roughness: 0.44, map: canvasTex(carbC, true, true) }, "box", 1 / 0.16);
+  return std({ color: 0xffffff, metalness: 0.6, roughness: 0.44, map: canvasTex(carbC, true, true) }, "box", 1 / 0.16);
+}
+function ptfeFinish(): THREE.MeshStandardMaterial {
   // PTFE: charcoal with the light fleck of the reinforced coating.
   const r = rng(77);
   const [pc, px] = canvas(256, 256);
@@ -344,7 +411,9 @@ function finishes(): Finishes {
     px.fillStyle = `rgba(${v},${v},${v + 4},${(0.2 + r() * 0.5).toFixed(2)})`;
     px.fillRect(r() * 256, r() * 256, 0.6 + r(), 0.6 + r());
   }
-  const ptfe = std({ color: 0xffffff, metalness: 0.12, roughness: 0.36, map: canvasTex(pc, true, true) }, "box", 1 / 0.05);
+  return std({ color: 0xffffff, metalness: 0.12, roughness: 0.36, map: canvasTex(pc, true, true) }, "box", 1 / 0.05);
+}
+function bladeFinish(): THREE.MeshPhysicalMaterial {
   // Blade steel: fine lengthwise grind lines, its anisotropy along them (v in the box projection of the flats).
   const rb = rng(3133);
   const [bc, bx] = canvas(256, 256);
@@ -355,15 +424,21 @@ function finishes(): Finishes {
     bx.fillStyle = `rgba(${v},${v + 1},${v + 3},${(0.1 + rb() * 0.2).toFixed(2)})`;
     bx.fillRect(rb() * 256, rb() * 256, 1, 20 + rb() * 120);
   }
-  const blade = phys({ color: 0xd4d8dc, metalness: 1, roughness: 0.24, map: canvasTex(bc, true, true), anisotropy: 0.5, anisotropyRotation: PI / 2 }, "box", 1 / 0.2);
-  const bottle = phys({ color: 0x1b3916, metalness: 0, roughness: 0.06, transparent: true, opacity: 0.4, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.5, side: THREE.DoubleSide, depthWrite: false }, "own");
-  const wine = phys({ color: 0x170306, metalness: 0, roughness: 0.1, clearcoat: 0.4, clearcoatRoughness: 0.08, sheen: 0.5, sheenColor: new THREE.Color(0.35, 0.02, 0.05) }, "own");
+  return phys({ color: 0xd4d8dc, metalness: 1, roughness: 0.24, map: canvasTex(bc, true, true), anisotropy: 0.5, anisotropyRotation: PI / 2 }, "box", 1 / 0.2);
+}
+function labelFinish(): THREE.MeshStandardMaterial {
   // Label paper: faint fibre.
   const nl = noise2(555);
-  const labC = paint(128, 128, (x, y) => {
+  const labC = paint(128, 128, (x, y, o) => {
     const v = (fbm(nl, x / 3, y / 3, 3) - 0.5) * 14;
-    return [236 + v, 226 + v, 200 + v];
+    o[0] = 236 + v;
+    o[1] = 226 + v;
+    o[2] = 200 + v;
   });
+  return std({ color: 0xffffff, metalness: 0, roughness: 0.86, map: canvasTex(labC, true, true) }, "box", 1 / 0.04);
+}
+/** The spun finishes' colour and roughness maps, shared by spun, spunBright, spunAlu and satin. */
+function spunFinishMaps(): [THREE.CanvasTexture, THREE.CanvasTexture] {
   // Spun finish: lines running all the way round (u), varying across them (v), 50 mm of profile per repeat.
   const rs = rng(4242);
   const [sc, sx] = canvas(16, 512);
@@ -376,33 +451,7 @@ function finishes(): Finishes {
     srx.fillStyle = `rgb(${q},${q},${q})`;
     srx.fillRect(0, y, 16, 1);
   }
-  const spunMap = canvasTex(sc, true, true);
-  const spunRough = canvasTex(sr, false, true);
-  const spun = std({ color: 0xc9cdd2, metalness: 1, roughness: 0.3, map: spunMap, roughnessMap: spunRough }, "own", 1 / 0.05);
-  const spunBright = std({ color: 0xdde0e4, metalness: 1, roughness: 0.16, map: spunMap }, "own", 1 / 0.05);
-  const spunAlu = std({ color: 0xc8ccd0, metalness: 0.92, roughness: 0.4, map: spunMap, roughnessMap: spunRough }, "own", 1 / 0.05);
-  const satin = std({ color: 0xc2c6cb, metalness: 0.95, roughness: 0.36, map: spunMap, roughnessMap: spunRough }, "own", 1 / 0.12);
-  fin = {
-    satin,
-    spun,
-    spunBright,
-    spunAlu,
-    iron,
-    carbon,
-    ptfe,
-    anod: std({ color: 0x45474b, metalness: 0.55, roughness: 0.48 }),
-    silicone: std({ color: 0x8e1914, metalness: 0, roughness: 0.6 }),
-    pom: std({ color: 0x151617, metalness: 0, roughness: 0.32 }),
-    blade,
-    edge: std({ color: 0xe4e7ea, metalness: 1, roughness: 0.1 }),
-    bottle,
-    wine,
-    foil: std({ color: 0x5a1220, metalness: 0.85, roughness: 0.32 }),
-    label: std({ color: 0xffffff, metalness: 0, roughness: 0.86, map: canvasTex(labC, true, true) }, "box", 1 / 0.04),
-    bubble: phys({ color: 0xf4f8fa, metalness: 0, roughness: 0.04, transparent: true, opacity: 0.42, clearcoat: 1, depthWrite: false }, "own"),
-    stock: phys({ color: 0xffffff, map: brothTexture(), metalness: 0, roughness: 0.04, transparent: true, opacity: 0.88, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.8, depthWrite: false }, "own"),
-  };
-  return fin;
+  return [canvasTex(sc, true, true), canvasTex(sr, false, true)];
 }
 
 /**
@@ -421,7 +470,7 @@ function carbonBody(): THREE.MeshStandardMaterial {
   const n3 = pnoise(9133, 96);
   const make = (inside: boolean) => {
     const rough = new Float32Array(S * S);
-    const c = paint(S, S, (i, j) => {
+    const c = paint(S, S, (i, j, o) => {
       const dx = (i + 0.5) / S - 0.5;
       const dy = 0.5 - (j + 0.5) / S;
       const rho = Math.hypot(dx, dy) / 0.47;
@@ -460,7 +509,9 @@ function carbonBody(): THREE.MeshStandardMaterial {
       }
       const g = 1 + (fine - 0.5) * 0.18;
       rough[j * S + i] = clamp(r + (fine - 0.5) * 0.08, 0.15, 0.9);
-      return [col[0] * g, col[1] * g, col[2] * g];
+      o[0] = col[0] * g;
+      o[1] = col[1] * g;
+      o[2] = col[2] * g;
     });
     return { c, rough };
   };
@@ -977,7 +1028,7 @@ function handleEye(s: Shop, mat: THREE.Material, at: V3, tilt: number, ro: numbe
   // Cast iron's grain takes turned UVs (a box projection tears across the ring's faces where its normal swings between
   // axes), as the body's do, so they merge; an unmapped metal or the strap's fine mottle needs none.
   const n = s.fine(2) ? 40 : 10;
-  if (mat === finishes().iron) {
+  if (mat === ironMade) {
     const m = own(mat);
     s.add(m, revolve(prof, n, undefined, m), at, [tilt, 0, 0]);
   } else s.add(mat, revolve(prof, n), at, [tilt, 0, 0]);
@@ -1166,7 +1217,7 @@ export function skillet(s: Shop, kind: SkilletKind, diameterM: number, opts: { h
       else s.add(hm, sweep(bentPath(loop, 0.012, 10), () => circleSec(0.0042, 6), [0, 1, 0]));
       for (const x of [-w2, w2]) {
         const pin = profileAt(b.inner.slice().reverse(), yH - 0.004);
-        rivet(s, hm === f.carbon ? f.carbon : p.ssBright, [x * 0.9, yH - 0.004, -pin.r + 0.0002], [0, 0.3, 1], 0.003, 0.001);
+        rivet(s, kind === "carbon_steel" ? f.carbon : p.ssBright, [x * 0.9, yH - 0.004, -pin.r + 0.0002], [0, 0.3, 1], 0.003, 0.001);
       }
     }
   }
@@ -1571,11 +1622,10 @@ let rippleTex: THREE.CanvasTexture | null = null;
 function rippleTexture(): THREE.CanvasTexture {
   if (rippleTex) return rippleTex;
   const n = noise2(1717);
-  const c = paint(256, 256, (x, y) => {
+  const c = paint(256, 256, (x, y, o) => {
     const a = fbm(n, x / 18, y / 18, 3);
     const cell = Math.abs(Math.sin(a * 22));
-    const v = 128 + (a - 0.5) * 120 + (cell - 0.5) * 50;
-    return [v, v, v];
+    o[0] = o[1] = o[2] = 128 + (a - 0.5) * 120 + (cell - 0.5) * 50;
   });
   rippleTex = canvasTex(c, false, true);
   rippleTex.repeat.set(3, 3);
@@ -1693,11 +1743,13 @@ function panFoods(): Record<string, THREE.Material> {
   if (foodCache) return foodCache;
   const n = noise2(808);
   // Sauce: a reduced braising liquid, glossy and nearly opaque, fat beads catching the light.
-  const sauceC = paint(256, 256, (x, y) => {
+  const sauceC = paint(256, 256, (x, y, o) => {
     const v = fbm(n, x / 50, y / 50, 3);
     // Beads of rendered fat, amber, on the reduced liquor.
     const fat = smooth(0.8, 0.86, fbm(n, x / 4 + 50, y / 4, 2)) * 0.45;
-    return [lerp(48, 66, v) + fat * 50, lerp(21, 28, v) + fat * 30, lerp(9, 12, v) + fat * 8];
+    o[0] = lerp(48, 66, v) + fat * 50;
+    o[1] = lerp(21, 28, v) + fat * 30;
+    o[2] = lerp(9, 12, v) + fat * 8;
   });
   // Braised meat, a 5 cm tile with u along the grain: bundles of fibre a millimetre or two across, wandering, split
   // apart into dark crevices; a mahogany glaze over most of it, torn patches showing the redder, matt strands.
@@ -1706,7 +1758,10 @@ function panFoods(): Record<string, THREE.Material> {
   const nBd = apnoise(8102, 5, 36);
   const nSt = apnoise(8103, 8, 140);
   const nTr = apnoise(8104, 6, 6);
-  const mC = new Uint8ClampedArray(MT * MT * 3);
+  // (Its colour goes straight into the canvas's pixels.)
+  const [meatC, meatX] = canvas(MT, MT);
+  const meatImg = meatX.createImageData(MT, MT);
+  const mC = meatImg.data;
   const mH = new Float32Array(MT * MT);
   const mR = new Float32Array(MT * MT);
   for (let j = 0; j < MT; j++)
@@ -1722,21 +1777,14 @@ function panFoods(): Record<string, THREE.Material> {
       mH[k] = 0.55 * bd + 0.3 * st * (0.4 + 0.6 * torn) - 0.45 * crev;
       const glaze = 1 - torn;
       const lv = 0.92 + 0.16 * st;
-      const c: [number, number, number] = [
-        lerp(lerp(90, 108, st), lerp(56, 74, bd), glaze) * lv,
-        lerp(lerp(46, 56, st), lerp(26, 34, bd), glaze) * lv,
-        lerp(lerp(28, 34, st), lerp(13, 17, bd), glaze) * lv,
-      ];
       const dk = 1 - 0.5 * crev;
-      mC[k * 3] = c[0] * dk;
-      mC[k * 3 + 1] = c[1] * dk;
-      mC[k * 3 + 2] = c[2] * dk;
+      mC[k * 4] = lerp(lerp(90, 108, st), lerp(56, 74, bd), glaze) * lv * dk;
+      mC[k * 4 + 1] = lerp(lerp(46, 56, st), lerp(26, 34, bd), glaze) * lv * dk;
+      mC[k * 4 + 2] = lerp(lerp(28, 34, st), lerp(13, 17, bd), glaze) * lv * dk;
+      mC[k * 4 + 3] = 255;
       mR[k] = clamp01(lerp(0.42, 0.7, torn) + 0.2 * crev + 0.08 * (st - 0.5));
     }
-  const meatC = paint(MT, MT, (i, j) => {
-    const k = (j * MT + i) * 3;
-    return [mC[k], mC[k + 1], mC[k + 2]];
-  });
+  meatX.putImageData(meatImg, 0, 0);
   // Steamed long-grain rice: grains drawn one by one, slightly translucent at their ends.
   const r = rng(616);
   const [rc, rx] = canvas(512, 512);
@@ -1765,18 +1813,22 @@ function panFoods(): Record<string, THREE.Material> {
     }
   }
   // Vegetables seen in the gaps: a green and orange medley under its butter gloss.
-  const vegC = paint(256, 256, (x, y) => {
+  const vegC = paint(256, 256, (x, y, o) => {
     const v = fbm(n, x / 6, y / 6, 3);
-    const o = fbm(n, x / 9 + 30, y / 9, 3) > 0.6;
-    return o ? [212, 112, 32] : [lerp(40, 96, v), lerp(80, 140, v), lerp(20, 40, v)];
+    const or = fbm(n, x / 9 + 30, y / 9, 3) > 0.6;
+    o[0] = or ? 212 : lerp(40, 96, v);
+    o[1] = or ? 112 : lerp(80, 140, v);
+    o[2] = or ? 32 : lerp(20, 40, v);
   });
   // Soup: a vegetable broth, golden and a little cloudy, small eyes of fat on it, each paler with a dark rim.
-  const soupC = paint(256, 256, (x, y) => {
+  const soupC = paint(256, 256, (x, y, o) => {
     const v = fbm(n, x / 24, y / 24, 3);
     const f = fbm(n, x / 2.6 + 70, y / 2.6, 2) * smooth(0.45, 0.65, fbm(n, x / 40 + 9, y / 40, 2));
     const eye = smooth(0.66, 0.69, f);
     const rim = smooth(0.62, 0.66, f) - eye;
-    return [lerp(160, 184, v) + eye * 34 - rim * 50, lerp(96, 116, v) + eye * 30 - rim * 36, lerp(30, 40, v) + eye * 8 - rim * 12];
+    o[0] = lerp(160, 184, v) + eye * 34 - rim * 50;
+    o[1] = lerp(96, 116, v) + eye * 30 - rim * 36;
+    o[2] = lerp(30, 40, v) + eye * 8 - rim * 12;
   });
   foodCache = {
     sauce: phys({ color: 0xffffff, map: canvasTex(sauceC, true, true), roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.04, envMapIntensity: 1.3 }, "box", 1 / 0.16),
@@ -1810,7 +1862,16 @@ function panFoods(): Record<string, THREE.Material> {
  * An irregular braised chunk, w × h × d: a superellipsoid (a rounded block, as braised short rib sets) pushed about
  * by noise and slumped a little at the base, so that no two look cast from one mould.
  */
+const chunkCache = new Map<string, THREE.BufferGeometry>();
 function chunk(s: Shop, w: number, h: number, d: number, seed: number): THREE.BufferGeometry {
+  // Every hotel pan of a size lays the same pieces (its bed's seeds are fixed): each is made once, and a copy handed
+  // out, as the shop moves and merges what it is given.
+  const key = `${s.detail}|${w}|${h}|${d}|${seed}`;
+  let g = chunkCache.get(key);
+  if (!g) chunkCache.set(key, (g = makeChunk(s, w, h, d, seed)));
+  return g.clone();
+}
+function makeChunk(s: Shop, w: number, h: number, d: number, seed: number): THREE.BufferGeometry {
   // An icosphere has no poles to pinch; merged so that its normals are smooth.
   const ico = new THREE.IcosahedronGeometry(1, s.detail === 2 ? 3 : s.detail === 1 ? 1 : 0);
   ico.deleteAttribute("normal");
@@ -2042,26 +2103,37 @@ function ramp(at: readonly number[], c: readonly RGB[], k: number): [number, num
   const l = c[c.length - 1];
   return [l[0], l[1], l[2]];
 }
-/** `ramp`, written into out[0..2] (for per-texel loops, which should not allocate). */
-function rampInto(at: readonly number[], c: readonly RGB[], k: number, out: Float64Array): void {
-  if (k <= at[0]) {
-    out[0] = c[0][0];
-    out[1] = c[0][1];
-    out[2] = c[0][2];
-    return;
+/** `ramp` over fixed stops, flattened for per-texel loops: `into(k, out)` writes what ramp(at, c, k) returns. */
+class Ramp {
+  private readonly at: Float64Array;
+  private readonly c: Float64Array;
+  constructor(at: readonly number[], c: readonly RGB[]) {
+    this.at = Float64Array.from(at);
+    this.c = Float64Array.from(c.flat());
   }
-  for (let i = 1; i < at.length; i++)
-    if (k <= at[i]) {
-      const t = (k - at[i - 1]) / (at[i] - at[i - 1]);
-      out[0] = lerp(c[i - 1][0], c[i][0], t);
-      out[1] = lerp(c[i - 1][1], c[i][1], t);
-      out[2] = lerp(c[i - 1][2], c[i][2], t);
+  into(k: number, out: Float64Array): void {
+    const { at, c } = this;
+    const n = at.length;
+    if (k <= at[0]) {
+      out[0] = c[0];
+      out[1] = c[1];
+      out[2] = c[2];
       return;
     }
-  const l = c[c.length - 1];
-  out[0] = l[0];
-  out[1] = l[1];
-  out[2] = l[2];
+    for (let i = 1; i < n; i++)
+      if (k <= at[i]) {
+        const t = (k - at[i - 1]) / (at[i] - at[i - 1]);
+        const o = (i - 1) * 3;
+        out[0] = lerp(c[o], c[o + 3], t);
+        out[1] = lerp(c[o + 1], c[o + 4], t);
+        out[2] = lerp(c[o + 2], c[o + 5], t);
+        return;
+      }
+    const o = (n - 1) * 3;
+    out[0] = c[o];
+    out[1] = c[o + 1];
+    out[2] = c[o + 2];
+  }
 }
 const adiff = (a: number, b: number) => {
   let d = (a - b) % TAU;
@@ -3062,6 +3134,7 @@ const CRUST_C: RGB[] = [
   [80, 40, 17],
   [46, 24, 10],
 ];
+const CRUST_RAMP = new Ramp(CRUST_K, CRUST_C);
 
 const bouleBuilder: Builder = (s, e) => {
   // Material coordinates: s, arc length from the crown as a fraction of the meridian, and the azimuth θ. They are
@@ -3375,7 +3448,7 @@ const bouleBuilder: Builder = (s, e) => {
       lTear[k] = Math.round(fbm(nSt, p * 95 + 40, q * 95, 2) * 255);
     }
   const tex = new LiveCanvas(TW, TW);
-  const bumpC = paintInto(TW, TW, (i, j, o) => {
+  const bumpC = paint(TW, TW, (i, j, o) => {
     const k = j * TW + i;
     o[0] = o[1] = o[2] = 150 - lRing[k] * 0.22 + (lFine[k] - 128) * 0.35 - lBl[k] * 0.16 + (lFl[k] - 128) * 0.08;
   });
@@ -3397,7 +3470,7 @@ const bouleBuilder: Builder = (s, e) => {
         const uu = lS[k];
         const g = gEnd(lG[k]);
         const kk = z === 1 ? c * (1.02 + 0.34 * uu * uu * g + 0.16 * (fine - 0.5) + 0.06 * bl) : c * (0.72 + 0.4 * uu * uu + 0.16 * (lSt[k] / 255 - 0.5));
-        rampInto(CRUST_K, CRUST_C, kk, col);
+        CRUST_RAMP.into(kk, col);
       } else {
         const s0 = lS[k];
         const ring = lRing[k] / 255;
@@ -3417,7 +3490,7 @@ const bouleBuilder: Builder = (s, e) => {
             kk = lerp(kk, ko, open);
           } else kk += c * 0.2 * g * smooth(W + 0.004, W, dm);
         }
-        rampInto(CRUST_K, CRUST_C, kk, col);
+        CRUST_RAMP.into(kk, col);
         // Rice flour from the banneton: in the cane's grooves and in patches, thinning as the dough stretches.
         // The spring tears the flour into dashes, the more the further down the sides the dough stretched.
         const st = smooth(0.1, 0.5, s0);
@@ -4185,12 +4258,14 @@ function knifeMats(): { blade: THREE.MeshPhysicalMaterial; bevel: THREE.MeshStan
     ph[j] = r() * 200;
   }
   const bR = new Float32Array(BW * BH);
-  const bc = paint(BW, BH, (i, j) => {
+  const bc = paint(BW, BH, (i, j, o) => {
     const fade = smooth(0.3, 0.7, fbm(nA, i / 90 + ph[j], j * 0.37, 2));
     const l = row[j] * fade + 0.25 * (fbm(nA, i / 200, j / 30 + 40, 2) - 0.5);
     bR[j * BW + i] = 0.2 + 0.08 * Math.abs(l) + 0.04 * (fbm(nA, i / 60 + 9, j / 60, 2) - 0.5);
     const v = 214 + 26 * l;
-    return [v, v + 2, v + 5];
+    o[0] = v;
+    o[1] = v + 2;
+    o[2] = v + 5;
   });
   const blade = phys(
     { color: 0xd8dce0, metalness: 1, roughness: 1, map: canvasTex(bc, true), roughnessMap: greyTex(bR, BW, BH, false), anisotropy: 0.6, anisotropyRotation: 0 },
@@ -4200,9 +4275,11 @@ function knifeMats(): { blade: THREE.MeshPhysicalMaterial; bevel: THREE.MeshStan
   const EW = 2048;
   const er: number[] = [];
   for (let i = 0; i < EW; i++) er.push((r() - 0.5) * (r() < 0.1 ? 2 : 1));
-  const ec = paint(EW, 8, (i, j) => {
+  const ec = paint(EW, 8, (i, j, o) => {
     const v = 226 + 22 * er[(i + j) % EW];
-    return [v, v + 1, v + 3];
+    o[0] = v;
+    o[1] = v + 1;
+    o[2] = v + 3;
   });
   const bevel = std({ color: 0xeceef0, metalness: 1, roughness: 0.3, map: canvasTex(ec, true) }, "own");
   knifeCache = { blade, bevel };
