@@ -346,7 +346,7 @@ pub fn s_model_capture_reference(
 
     let s_group =
         convective_heat_rate_w / (rho_inf * AIR_CP_J_KG_K * ambient_temperature_k * sqrt_g);
-    let s_one_third = det::cbrt(s_group);
+    let s_one_third = det::pow(s_group, 1.0 / 3.0);
     let z_five_thirds = det::pow(z_eff, 5.0 / 3.0);
     let m_ent = 0.196 * rho_inf * sqrt_g * s_one_third * z_five_thirds;
     let m_near = 0.0056 * (convective_heat_rate_w / 1_000.0);
@@ -355,7 +355,7 @@ pub fn s_model_capture_reference(
     let rho_p = rho_inf * (ambient_temperature_k / (ambient_temperature_k + dt_bulk));
     let v_plume = m_p / rho_p;
 
-    let q_kw_one_third = det::cbrt(convective_heat_rate_w / 1_000.0);
+    let q_kw_one_third = det::pow(convective_heat_rate_w / 1_000.0, 1.0 / 3.0);
     let u_c = 1.03 * q_kw_one_third * det::pow(z_eff, -1.0 / 3.0);
 
     // Matching ASHRAE 154 overhang + side-panel geometry credit and cross-draft penalty.

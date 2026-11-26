@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-aluminum-anodized
+redistribution	permitted	Published heat-transfer, emissivity, and boiling surface parameters for hard-anodized aluminum cookware and baking pans; attribution retained
+citation	Hard-anodized aluminum cookware and sheet-pan boiling, wettability, IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11; Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

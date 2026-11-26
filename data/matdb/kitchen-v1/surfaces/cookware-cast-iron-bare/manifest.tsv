@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-cast-iron-bare
+redistribution	permitted	Published heat-transfer, emissivity, and boiling surface parameters for bare unseasoned sand-cast gray iron cookware; attribution retained
+citation	Bare cast iron cookware boiling (Rohsenow C_sf), wettability, infrared emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11; Lienhard & Lienhard A Heat Transfer Textbook; Zorrilla & Singh (2003) J Food Eng 59:413-421
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

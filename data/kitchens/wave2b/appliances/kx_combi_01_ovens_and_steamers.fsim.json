@@ -1,0 +1,404 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-combi-01-ovens-convection-deck-and-rapid-cook",
+  "batches": [
+    {
+      "batch_id": "combi-chicken-breast-batch",
+      "food_pack_id": "kitchen-food-chicken-breast-skinless",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 4.8,
+      "matdb_card_digest": "ff457bdb29d68fc12bc70dc7bbe78a0e9af281b448b1081c1d065e774a2eb362",
+      "thickness_mm": 25.0,
+      "vessel_id": "combi-pan-gn11"
+    },
+    {
+      "batch_id": "convection-f1496-potato-load",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.98,
+      "initial_temp_k": 293.15,
+      "mass_kg": 18.0,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 55.0,
+      "vessel_id": "convection-sheet-rack"
+    },
+    {
+      "batch_id": "deck-hearth-artisan-dough",
+      "food_pack_id": "kitchen-food-bread-dough-lean-60pct",
+      "initial_aw": 0.96,
+      "initial_temp_k": 303.15,
+      "mass_kg": 1.6,
+      "matdb_card_digest": "90fd5dff3dedf4e35c02c96e41fe06deb70e2dc554f495f40136b2831f84dcdc",
+      "thickness_mm": 40.0,
+      "vessel_id": "deck-peel-tray"
+    },
+    {
+      "batch_id": "rapidcook-potato-portion",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.97,
+      "initial_temp_k": 278.15,
+      "mass_kg": 0.45,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 20.0,
+      "vessel_id": "rapidcook-mesh-tray"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 80.0,
+      "circuit_id": "ckt-combi-3ph-80a",
+      "phases": 3,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 50.0,
+      "circuit_id": "ckt-deck-3ph-50a",
+      "phases": 3,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 40.0,
+      "circuit_id": "ckt-rapidcook-1ph-40a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-COMBI-10PAN-ELEC",
+      "cavity_class": "CombiOven",
+      "cavity_depth_mm": 580.0,
+      "cavity_height_mm": 780.0,
+      "cavity_width_mm": 420.0,
+      "circuit_id": "ckt-combi-3ph-80a",
+      "depth_mm": 775.0,
+      "fixture_id": "combi-oven-10pan",
+      "gas_header_id": null,
+      "heating_source": "SteamInjection",
+      "height_mm": 1014.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "liner": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+        "maillard": "dd1d40a9e2966b569081d93f7f43297dfaa74faf591599394589dcfcf2b9591a"
+      },
+      "rack_pitch_mm": 68.0,
+      "rated_power_w": 18900.0,
+      "si_parameters": {
+        "convection_htc_w_m2_k": 40.0,
+        "jacket_ua_w_k": 18.0,
+        "rack_count": 10.0,
+        "steam_boiler_w": 18000.0
+      },
+      "width_mm": 850.0,
+      "x_mm": 1000.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-CONVECTION-FULL-GAS",
+      "cavity_class": "ConvectionOven",
+      "cavity_depth_mm": 610.0,
+      "cavity_height_mm": 510.0,
+      "cavity_width_mm": 737.0,
+      "circuit_id": null,
+      "depth_mm": 936.0,
+      "fixture_id": "convection-oven-gas",
+      "gas_header_id": "gas-oven-main",
+      "heating_source": "GasBurner",
+      "height_mm": 1448.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "doorway": "b08bf65582220f4491b11a358f19f50a5d4b30d2dbcb34dd66692eb75e6dede7",
+        "liner": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": 95.0,
+      "rated_power_w": 14654.0,
+      "si_parameters": {
+        "cavity_volume_m3": 0.229,
+        "door_area_m2": 0.375,
+        "flue_loss_fraction": 0.36,
+        "rack_count": 5.0
+      },
+      "width_mm": 972.0,
+      "x_mm": 2100.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-DECK-HEARTH-STONE-12KW",
+      "cavity_class": "DeckOven",
+      "cavity_depth_mm": 914.0,
+      "cavity_height_mm": 203.0,
+      "cavity_width_mm": 1067.0,
+      "circuit_id": "ckt-deck-3ph-50a",
+      "depth_mm": 1120.0,
+      "fixture_id": "deck-hearth-oven",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 1350.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "hearth": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+        "starch": "60a77c396966aa4476828766a3a396ec52cac3d04faf9e6d6f210df22b389652"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 12000.0,
+      "si_parameters": {
+        "hearth_contact_htc_w_m2_k": 350.0,
+        "hearth_setpoint_k": 523.15
+      },
+      "width_mm": 1320.0,
+      "x_mm": 3400.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-RAPIDCOOK-HYBRID-6KW",
+      "cavity_class": "ConvectionOven",
+      "cavity_depth_mm": 318.0,
+      "cavity_height_mm": 152.0,
+      "cavity_width_mm": 318.0,
+      "circuit_id": "ckt-rapidcook-1ph-40a",
+      "depth_mm": 650.0,
+      "fixture_id": "rapidcook-hybrid-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 540.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "dielectric": "9d76270707fa1af3cadb15885fe10b86c73a570ad8a7b560dd69663850b2d9e9",
+        "liner": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 6000.0,
+      "si_parameters": {
+        "impingement_htc_w_m2_k": 140.0,
+        "microwave_power_w": 1600.0
+      },
+      "width_mm": 406.0,
+      "x_mm": 5000.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [
+    {
+      "fuel": "NaturalGas",
+      "header_id": "gas-oven-main",
+      "manifold_pressure_pa": 996.35,
+      "max_thermal_watts": 45000.0
+    }
+  ],
+  "gestures": [
+    {
+      "action": {
+        "cavity_class": "CombiOven",
+        "fan_speed_fraction": 1.0,
+        "fixture_id": "combi-oven-10pan",
+        "op": "SetCavity",
+        "rh_fraction": 1.0,
+        "setpoint_k": 373.15
+      },
+      "gesture_id": "g01-combi-steam-100pct",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "combi-chicken-breast-batch",
+        "fixture_id": "combi-oven-10pan",
+        "op": "LoadVessel",
+        "vessel_id": "combi-pan-gn11"
+      },
+      "gesture_id": "g02-load-combi-protein",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "ConvectionOven",
+        "fan_speed_fraction": 1.0,
+        "fixture_id": "convection-oven-gas",
+        "op": "SetCavity",
+        "rh_fraction": 0.05,
+        "setpoint_k": 450.15
+      },
+      "gesture_id": "g03-convection-preheat",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "convection-oven-gas",
+        "op": "OpenDoor",
+        "open_fraction": 1.0
+      },
+      "gesture_id": "g04-convection-door-open",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 10.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "convection-f1496-potato-load",
+        "fixture_id": "convection-oven-gas",
+        "op": "LoadVessel",
+        "vessel_id": "convection-sheet-rack"
+      },
+      "gesture_id": "g05-load-f1496-potatoes",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 20.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "convection-oven-gas",
+        "op": "CloseDoor"
+      },
+      "gesture_id": "g06-convection-door-close",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 40.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "DeckOven",
+        "fan_speed_fraction": 0.0,
+        "fixture_id": "deck-hearth-oven",
+        "op": "SetCavity",
+        "rh_fraction": 0.35,
+        "setpoint_k": 523.15
+      },
+      "gesture_id": "g07-deck-hearth-set",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "deck-hearth-artisan-dough",
+        "fixture_id": "deck-hearth-oven",
+        "op": "LoadVessel",
+        "vessel_id": "deck-peel-tray"
+      },
+      "gesture_id": "g08-load-deck-dough",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "ConvectionOven",
+        "fan_speed_fraction": 1.0,
+        "fixture_id": "rapidcook-hybrid-1",
+        "op": "SetCavity",
+        "rh_fraction": 0.05,
+        "setpoint_k": 513.15
+      },
+      "gesture_id": "g09-rapidcook-set",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "rapidcook-potato-portion",
+        "fixture_id": "rapidcook-hybrid-1",
+        "op": "LoadVessel",
+        "vessel_id": "rapidcook-mesh-tray"
+      },
+      "gesture_id": "g10-load-rapidcook",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 2400.0,
+      "hood_id": "hood-ovens-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 5600.0,
+      "x_min_mm": 800.0,
+      "y_max_mm": 1800.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.8,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "combi-pan-gn11",
+      "wall_thickness_mm": 0.9
+    },
+    {
+      "diameter_or_width_mm": 457.0,
+      "empty_mass_kg": 1.6,
+      "form": "SheetPanFull",
+      "height_mm": 25.0,
+      "length_mm": 660.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "convection-sheet-rack",
+      "wall_thickness_mm": 1.2
+    },
+    {
+      "diameter_or_width_mm": 330.0,
+      "empty_mass_kg": 1.4,
+      "form": "SheetPanHalf",
+      "height_mm": 25.0,
+      "length_mm": 457.0,
+      "lidded": false,
+      "matdb_card_digest": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+      "material": "CastIron",
+      "vessel_id": "deck-peel-tray",
+      "wall_thickness_mm": 3.5
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.45,
+      "form": "Half2In",
+      "height_mm": 35.0,
+      "length_mm": 305.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "rapidcook-mesh-tray",
+      "wall_thickness_mm": 0.8
+    }
+  ],
+  "walk_ins": []
+}

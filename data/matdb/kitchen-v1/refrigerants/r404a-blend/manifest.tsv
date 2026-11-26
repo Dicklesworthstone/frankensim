@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-refrigerant-r404a-blend
+redistribution	permitted	Public-domain NIST Chemistry WebBook critical constants and ASHRAE Standard 34 nominal blend compositions; attribution retained
+citation	Fixed-composition 3-component commercial walk-in freezer blend R-404A (44 pct R-125 / 52 pct R-143a / 4 pct R-134a by mass, ASHRAE 34 safety class A1); critical & blend data [provenance:measured/derived/fitted]: ASHRAE Standard 34 R-404A nominal composition (44/52/4 mass pct R-125/R-143a/R-134a), safety class A1; pure-component EOS from Lemmon & Jacobsen (2005), Tillner-Roth & Baehr (1994), NIST Chemistry WebBook; Peneloux shifts [provenance:fitted]
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

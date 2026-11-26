@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-HEATLAMP-IR-1500W",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_lamp_01_heatlamp.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "overhead-ir-heat-lamps",
+  "known_limits": [
+    "Diffuse-gray-per-band reflector model; specular beam edge falloff across pass shelf width is approximated by mean enclosure view factor.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-1 [S-W1] 2-band spectral diffuse radiosity (0.2-3.0 um near-IR + 3.0-150 um far-IR) + exact parallel-rectangle view factors + 1D conduction with Stefan surface evaporation resolves 10-inch vs 16-inch mounting-height surface-vs-core gradient and moisture loss. Lacks porous crust internal moisture diffusion and specular reflector ray-traced hot spots until Wave 2/3.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Internal capillary liquid migration in porous fried crusts (Wave 2 fs-porous)",
+    "Non-diffuse parabolic specular reflector beam concentration profile"
+  ],
+  "physics_present": [
+    "Exact parallel-rectangle view factor scaling with mounting height H (fs-conduction::component::heat_lamp_enclosure_view_factors)",
+    "Two-band spectral diffuse enclosure radiosity (fs-conduction::component::EnclosureRadiosityComponent::two_band_kitchen_ir)",
+    "1D implicit food-layer conduction + Lewis-analogy Stefan surface evaporation mass loss"
+  ],
+  "provenance": [
+    {
+      "parameter": "potato_k_20c",
+      "source": "vvreg:kitchen-ashrae-ch9-potato-k",
+      "source_tier": "published-experiment",
+      "value": "0.55 W/(m*K)"
+    },
+    {
+      "parameter": "spectral_ir_split",
+      "source": "Planck blackbody band integration (fs-conduction::radiation::planck)",
+      "source_tier": "analytic-definition",
+      "value": "3.0 um (near/far IR)"
+    }
+  ],
+  "reference_protocol": "Analytic parallel-rectangle view-factor radiosity closure + ASHRAE Ch. 9 potato thermal conductivity (vvreg:kitchen-ashrae-ch9-potato-k) over 10-inch vs 16-inch mounting heights.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

@@ -1,0 +1,186 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-mw-01-commercial-microwave-dielectric",
+  "batches": [
+    {
+      "batch_id": "iec60705-water-load-1kg",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 283.15,
+      "mass_kg": 1.0,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 45.0,
+      "vessel_id": "mw-glass-beaker-tray"
+    },
+    {
+      "batch_id": "mw-frozen-beef-thaw-slab",
+      "food_pack_id": "kitchen-food-beef-ribeye-steak",
+      "initial_aw": 0.99,
+      "initial_temp_k": 255.15,
+      "mass_kg": 1.8,
+      "matdb_card_digest": "3525b9f06358c396b09e292f21ad20fe80549d22d3573420e13a83a6746dcf5b",
+      "thickness_mm": 30.0,
+      "vessel_id": "mw-gn-polycarb-tray"
+    },
+    {
+      "batch_id": "mw-crisp-potato-reheat",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.6,
+      "initial_temp_k": 305.15,
+      "mass_kg": 0.5,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 12.0,
+      "vessel_id": "mw-reheat-dish"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-mw-1ph-20a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-MICROWAVE-COMM-2100W",
+      "cavity_class": null,
+      "cavity_depth_mm": 330.0,
+      "cavity_height_mm": 175.0,
+      "cavity_width_mm": 330.0,
+      "circuit_id": "ckt-mw-1ph-20a",
+      "depth_mm": 508.0,
+      "fixture_id": "microwave-comm-2100",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 335.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "dielectric_beef": "84e927a581dbb42e827d828413476185bd69e1547de0442ccf8848902c9ee5a9",
+        "dielectric_ice": "c3ec5bbbc5e4bf98ba0300ffaf7279f86a58f0fd42de3ec9249d36063a2840f0",
+        "dielectric_water": "2572af628768b46be43106723658d728c4e76d87fa312aeb8333148591f79a2a"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2100.0,
+      "si_parameters": {
+        "frequency_hz": 2450000000.0,
+        "magnetron_duty_period_s": 30.0,
+        "magnetron_efficiency": 0.68,
+        "min_edge_dp_ratio": 4.0
+      },
+      "width_mm": 422.0,
+      "x_mm": 1500.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "iec60705-water-load-1kg",
+        "fixture_id": "microwave-comm-2100",
+        "op": "LoadVessel",
+        "vessel_id": "mw-glass-beaker-tray"
+      },
+      "gesture_id": "g01-load-iec-water",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "microwave-comm-2100",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g02-energize-full-power",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "mw-frozen-beef-thaw-slab",
+        "fixture_id": "microwave-comm-2100",
+        "op": "LoadVessel",
+        "vessel_id": "mw-gn-polycarb-tray"
+      },
+      "gesture_id": "g03-load-frozen-thaw",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 60.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "microwave-comm-2100",
+        "op": "SetBurner",
+        "power_fraction": 0.5,
+        "target_surface_k": null
+      },
+      "gesture_id": "g04-thaw-half-power",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 60.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 240.0,
+      "empty_mass_kg": 0.45,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 240.0,
+      "lidded": false,
+      "matdb_card_digest": "2572af628768b46be43106723658d728c4e76d87fa312aeb8333148591f79a2a",
+      "material": "Polycarbonate",
+      "vessel_id": "mw-glass-beaker-tray",
+      "wall_thickness_mm": 3.0
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "84e927a581dbb42e827d828413476185bd69e1547de0442ccf8848902c9ee5a9",
+      "material": "Polycarbonate",
+      "vessel_id": "mw-gn-polycarb-tray",
+      "wall_thickness_mm": 3.0
+    },
+    {
+      "diameter_or_width_mm": 220.0,
+      "empty_mass_kg": 0.35,
+      "form": "Half2In",
+      "height_mm": 40.0,
+      "length_mm": 220.0,
+      "lidded": false,
+      "matdb_card_digest": "9d76270707fa1af3cadb15885fe10b86c73a570ad8a7b560dd69663850b2d9e9",
+      "material": "Polycarbonate",
+      "vessel_id": "mw-reheat-dish",
+      "wall_thickness_mm": 2.5
+    }
+  ],
+  "walk_ins": []
+}

@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-CARRIER-INSULATED-6PAN",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_hold_01a_carrier.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "hot-holding-cabinets-and-cambros",
+  "known_limits": [
+    "Thermal-only [S-W1] carrier model; cannot predict crispness or sog-out minutes yet (explicitly tracked in unknowns.tsv).",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-1 [S-W1] closed carrier UA thermal balance + Gosney-Olama multi-stop door-open dump + gray radiosity holding cabinet recovers 3.3 degF/hr closed hot decay (within published 3-4 degF/hr) and milk-run thermal dump. Lacks internal porous GAB headspace humidity and Gordon-Taylor Tg(w_w) crust sog-out window until Wave 2 (KM1.1 / KM9.2b).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Headspace water-vapor mass balance, condensation on lid, and GAB/Gordon-Taylor Tg(w_w) fried-crust sog-out timer (Wave 2 KM1.1/KM9.2b)",
+    "Pan-to-pan vertical radiative/conductive stratification inside partially loaded carriers"
+  ],
+  "physics_present": [
+    "Insulated shell UA heat loss + thermal mass accounting for food + stainless pans over 4 h hot and chilled holds",
+    "Gosney-Olama (C_d=0.663) door-open thermal dump across multi-stop delivery routes with step pan-mass extraction",
+    "Low-velocity perimeter gray radiosity holding cabinet (fs-conduction::component::EnclosureRadiosityComponent)"
+  ],
+  "provenance": [
+    {
+      "parameter": "carrier_ua_w_per_k",
+      "source": "NSF-2 passive insulated 6-pan front-load carrier thermal decay envelope",
+      "source_tier": "published-standard",
+      "value": "0.78 W/K"
+    },
+    {
+      "parameter": "closed_hot_decay_ceiling",
+      "source": "data/vv-corpus/kitchen/kitchen-v1.tsv passive carrier closed decay ceiling (ARCH-CARRIER-INSULATED-6PAN)",
+      "source_tier": "published-experiment",
+      "value": "6.17e-4 K/s (4.0 degF/hr)"
+    }
+  ],
+  "reference_protocol": "Published passive insulated 6-pan carrier 4 h closed thermal decay ceiling (6.17e-4 K/s = 4.0 degF/hr in data/vv-corpus/kitchen/kitchen-v1.tsv) + ASTM F2140 hot-holding envelope.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

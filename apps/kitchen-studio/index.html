@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230b0d10'/%3E%3Cpath d='M7 22h18v3H7zm2-4h14v2H9zm4-11h6l2 8H11z' fill='%23e0a95b'/%3E%3C/svg%3E" />
+    <title>FrankenSim Kitchen Studio — Commercial Kitchen Digital Twin</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <main id="studio-root" class="studio-root" aria-label="Commercial Kitchen Digital Twin Studio">
+      <div id="viewport-shell" class="viewport-shell">
+        <canvas id="studio-canvas" class="studio-canvas" aria-label="Interactive 3D Commercial Kitchen Viewport"></canvas>
+        <div id="webgl-fallback" class="webgl-fallback" hidden role="alert">
+          <h2>WebGL Rendering Context Unavailable</h2>
+          <p id="webgl-fallback-reason">
+            Hardware-accelerated WebGL could not be initialized or was lost. Telemetry and replay inspection remain available once graphics context recovers.
+          </p>
+          <button id="webgl-retry-btn" type="button" class="btn-primary">Reload Studio Viewport</button>
+        </div>
+      </div>
+
+      <div id="hud-overlay" class="hud-overlay"></div>
+      <aside id="inspector-dock" class="inspector-dock" aria-label="Physics Object Inspector" hidden></aside>
+
+      <footer class="legal-footer" role="contentinfo">
+        <span class="legal-badge">PreOperationalDesignScreen</span>
+        <span class="legal-badge legal-badge--warn">NoRegulatoryCertification</span>
+        <span class="legal-text">
+          Engineering design screen only — not an AHJ, NFPA 96, NSF/ANSI, FDA Food Code, or OSHA regulatory certification.
+        </span>
+      </footer>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

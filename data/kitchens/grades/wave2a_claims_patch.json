@@ -1,0 +1,134 @@
+{
+  "note": "Do not apply to kitchen-claims.json until central RCH compiles and passes crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs on ts1/ts2 and records measured host/ram_gib/cores/wall_time_s. Rows citing absent-hunt corpus refs stay ungated honestly per xtask check-kitchen-claims. Note: electric-and-induction-ranges Wave-2a induction receipt is staged in wave2a_induct_receipt.jsonl to preserve frozen KM9.1 files.",
+  "proposed_promotions": [
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f1521-raw-lab"
+      ],
+      "assembly": "data/kitchens/appliances/wave2a/kx_induct_01_cookware_microlab.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/wave2a_induct_receipt.jsonl",
+        "wall_time_s": 3.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_1_kx_induct_01_cookware_microlab",
+        "receipt:data/kitchens/grades/wave2a_induct_receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/wave2a_induct_receipt.jsonl",
+      "scenario_id": "KX-INDUCT-01",
+      "subsystem": "electric-and-induction-ranges"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave2a/kx_boil_01_stockpot_sauces.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/boiling-pots-tilt-skillets-and-kettles/receipt.jsonl",
+        "wall_time_s": 4.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_2_kx_boil_01_stockpot_and_sauces",
+        "receipt:data/kitchens/grades/boiling-pots-tilt-skillets-and-kettles/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/boiling-pots-tilt-skillets-and-kettles/receipt.jsonl",
+      "scenario_id": "KX-BOIL-01",
+      "subsystem": "boiling-pots-tilt-skillets-and-kettles"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave2a/kx_sear_01_pan_searing_fats_eggs.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/frying-pans-and-searing/receipt.jsonl",
+        "wall_time_s": 4.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover",
+        "receipt:data/kitchens/grades/frying-pans-and-searing/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/frying-pans-and-searing/receipt.jsonl",
+      "scenario_id": "KX-SEAR-01",
+      "subsystem": "frying-pans-and-searing"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave2a/kx_deglaze_01_wine_pansauce.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/wine-deglazing-and-pan-sauces/receipt.jsonl",
+        "wall_time_s": 4.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_4_kx_deglaze_01_wine_leidenfrost_and_usda_etoh",
+        "receipt:data/kitchens/grades/wine-deglazing-and-pan-sauces/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/wine-deglazing-and-pan-sauces/receipt.jsonl",
+      "scenario_id": "KX-DEGLAZE-01",
+      "subsystem": "wine-deglazing-and-pan-sauces"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f1275-raw-recovery"
+      ],
+      "assembly": "data/kitchens/appliances/wave2a/kx_griddle_01_griddle_charbroiler.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/griddles-charbroilers-and-salamanders/receipt.jsonl",
+        "wall_time_s": 4.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_5_kx_griddle_01_astm_f1275_and_charbroiler",
+        "receipt:data/kitchens/grades/griddles-charbroilers-and-salamanders/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/griddles-charbroilers-and-salamanders/receipt.jsonl",
+      "scenario_id": "KX-GRIDDLE-01",
+      "subsystem": "griddles-charbroilers-and-salamanders"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f1361-f2144-raw-vat",
+        "vvreg:kitchen-absent-datta-farkas-raw-profiles"
+      ],
+      "assembly": "data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/grades/commercial-deep-fryers/receipt.jsonl",
+        "wall_time_s": 4.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2a_stovetop_fryer.rs::oracle_6_kx_fryer_01_astm_f1361_f2144_and_ul197",
+        "receipt:data/kitchens/grades/commercial-deep-fryers/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/commercial-deep-fryers/receipt.jsonl",
+      "scenario_id": "KX-FRYER-01",
+      "subsystem": "commercial-deep-fryers"
+    }
+  ],
+  "schema": "frankensim-kitchen-claims-patch-v1",
+  "wave": "Wave 2a"
+}

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-oil-oil-olive-extra-virgin
+redistribution	permitted	Public-domain USDA composition and published food-oil thermophysical & frying-degradation literature correlations; attribution retained
+citation	Unrefined cold-pressed extra-virgin olive oil (higher native FFA and polyphenols, lower fresh smoke point 160 C); thermophysical & safety bounds [provenance:measured/empirical]: USDA FDC 171413; Sahasrabudhe et al. (2017) Int J Food Prop 20:1965; Guillaume, De Alzaa & Ravetti (2018) Acta Sci Nutr Health 2(6):2; CIA smoke-point benchmark 160 C; hydrolysis/oxidation/polymerization aging kinetics [provenance:empirical/borrowed]: Choe & Min (2007) J Food Sci 72(5):R77-R86
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

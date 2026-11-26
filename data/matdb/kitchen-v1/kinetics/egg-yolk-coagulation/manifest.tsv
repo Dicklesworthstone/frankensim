@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-egg-yolk-coagulation
+redistribution	permitted	Published peer-reviewed egg-yolk thermal gelation kinetics; attribution retained
+citation	Egg yolk LDL and livetin thermal thickening and coagulation kinetics (65-70 C) [provenance:measured/empirical]: Cordobes, Partal & Guerrero (2004) Rheol Acta 43:184-195; Donovan et al. (1975) J Sci Food Agric 26(1):73-83
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

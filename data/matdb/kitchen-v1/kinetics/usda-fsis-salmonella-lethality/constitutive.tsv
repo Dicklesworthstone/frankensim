@@ -1,0 +1,41 @@
+frankensim.constitutive-source.v1
+model	beef_cooked	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	beef_cooked	t_ref_k	333.15	K
+parameter	beef_cooked	d_ref_s	110.77	s
+parameter	beef_cooked	z_k	5.56	K
+parameter	beef_cooked	target_log_reduction	6.5	1
+parameter	beef_cooked	t_min_lethality_k	327.59	K
+parameter	beef_cooked	is_c_botulinum_retort_f0	0	1
+validity	beef_cooked	T	327.59	373.15	K
+validity	beef_cooked	a_w	0.9	1	1
+validity	beef_cooked	pH	4.6	7.5	1
+model	poultry_5pct_fat	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	poultry_5pct_fat	t_ref_k	333.15	K
+parameter	poultry_5pct_fat	d_ref_s	235.71	s
+parameter	poultry_5pct_fat	z_k	6.39	K
+parameter	poultry_5pct_fat	target_log_reduction	7	1
+parameter	poultry_5pct_fat	t_min_lethality_k	331.15	K
+parameter	poultry_5pct_fat	is_c_botulinum_retort_f0	0	1
+validity	poultry_5pct_fat	T	331.15	373.15	K
+validity	poultry_5pct_fat	a_w	0.9	1	1
+validity	poultry_5pct_fat	pH	4.6	7.5	1
+model	pork_cooked	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	pork_cooked	t_ref_k	333.15	K
+parameter	pork_cooked	d_ref_s	120	s
+parameter	pork_cooked	z_k	5.56	K
+parameter	pork_cooked	target_log_reduction	6.5	1
+parameter	pork_cooked	t_min_lethality_k	327.59	K
+parameter	pork_cooked	is_c_botulinum_retort_f0	0	1
+validity	pork_cooked	T	327.59	373.15	K
+validity	pork_cooked	a_w	0.9	1	1
+validity	pork_cooked	pH	4.6	7.5	1
+model	liquid_whole_egg	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	liquid_whole_egg	t_ref_k	333.15	K
+parameter	liquid_whole_egg	d_ref_s	36	s
+parameter	liquid_whole_egg	z_k	4.4	K
+parameter	liquid_whole_egg	target_log_reduction	5	1
+parameter	liquid_whole_egg	t_min_lethality_k	328.15	K
+parameter	liquid_whole_egg	is_c_botulinum_retort_f0	0	1
+validity	liquid_whole_egg	T	328.15	373.15	K
+validity	liquid_whole_egg	a_w	0.92	1	1
+validity	liquid_whole_egg	pH	6	8.5	1

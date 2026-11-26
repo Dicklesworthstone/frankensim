@@ -11,48 +11,68 @@ description = "Typed fan curves, uncertain loss networks, certified operating-po
 layer = "L3"
 
 [features]
-default = []
-compartment-fire = ["dep:fs-gas", "dep:fs-thermochem"]
-component = ["compartment-fire", "dep:fs-ports"]
-transient-transport = []
+default = ["coupled-networks"]
+coupled-networks = [
+    "dep:fs-blake3",
+    "dep:fs-conduction",
+    "dep:fs-convection",
+    "dep:fs-couple",
+    "dep:fs-evidence",
+    "dep:fs-exec",
+    "dep:fs-ivl",
+    "dep:fs-la",
+    "dep:fs-ladder",
+    "dep:fs-lbm",
+    "dep:fs-matdb",
+    "dep:fs-material",
+    "dep:fs-phs",
+    "dep:fs-qty",
+    "dep:fs-regime",
+    "dep:fs-solver",
+    "dep:fs-sparse",
+    "dep:fs-thermal",
+]
+compartment-fire = ["coupled-networks", "dep:fs-gas", "dep:fs-thermochem"]
+component = ["coupled-networks", "compartment-fire", "dep:fs-ports"]
+transient-transport = ["coupled-networks"]
 
 [dependencies]
-fs-blake3 = { path = "../fs-blake3" }
-fs-conduction = { path = "../fs-conduction" }
-fs-convection = { path = "../fs-convection" }
+fs-blake3 = { path = "../fs-blake3", optional = true }
+fs-conduction = { path = "../fs-conduction", optional = true }
+fs-convection = { path = "../fs-convection", optional = true }
 # The conjugate driver: port/conservation-role algebra (PortKind, EnergyAudit)
 # and the scalar Aitken relaxer. fs-couple has no coupling-loop driver and its
 # contract assigns one to the consumer, which is what `conjugate` builds.
-fs-couple = { path = "../fs-couple" }
-fs-evidence = { path = "../fs-evidence" }
+fs-couple = { path = "../fs-couple", optional = true }
+fs-evidence = { path = "../fs-evidence", optional = true }
 fs-gas = { path = "../fs-gas", features = ["experimental-euler"], optional = true }
 # Prepared laminar flow ports reuse the native dense positive factorization.
-fs-la = { path = "../fs-la" }
+fs-la = { path = "../fs-la", optional = true }
 # Native convection/heat composition always uses the original finite cells and
 # observers, independently of the optional transport and compartment-fire drivers.
-fs-thermal = { path = "../fs-thermal" }
+fs-thermal = { path = "../fs-thermal", optional = true }
 fs-thermochem = { path = "../fs-thermochem", optional = true }
 # Cancellation checkpoints at conjugate outer-iteration boundaries.
-fs-exec = { path = "../fs-exec" }
-fs-ivl = { path = "../fs-ivl" }
+fs-exec = { path = "../fs-exec", optional = true }
+fs-ivl = { path = "../fs-ivl", optional = true }
 # The CHT fidelity ladder: fs-airflow supplies the real correlation-rung
 # transfer that replaces the Refine1d demonstrator.
-fs-ladder = { path = "../fs-ladder" }
+fs-ladder = { path = "../fs-ladder", optional = true }
 # Correlation heat on the original material moving-liquid interface owner.
-fs-lbm = { path = "../fs-lbm", features = ["enthalpy-coupling"] }
+fs-lbm = { path = "../fs-lbm", features = ["enthalpy-coupling"], optional = true }
 fs-math = { path = "../fs-math" }
 # Native energy-audited fluid inertance; no duplicate momentum integrator.
-fs-phs = { path = "../fs-phs" }
+fs-phs = { path = "../fs-phs", optional = true }
 fs-ports = { path = "../fs-ports", optional = true }
 # One resolved medium supplies hydraulics, convection and transported heat.
-fs-material = { path = "../fs-material" }
+fs-material = { path = "../fs-material", optional = true }
 # Source-integrated wall layers retain their original conductivity line.
-fs-matdb = { path = "../fs-matdb" }
-fs-qty = { path = "../fs-qty" }
-fs-regime = { path = "../fs-regime" }
+fs-matdb = { path = "../fs-matdb", optional = true }
+fs-qty = { path = "../fs-qty", optional = true }
+fs-regime = { path = "../fs-regime", optional = true }
 # Reuse checked matrix-free CG for implicit hydraulic derivatives.
-fs-solver = { path = "../fs-solver" }
-fs-sparse = { path = "../fs-sparse" }
+fs-solver = { path = "../fs-solver", optional = true }
+fs-sparse = { path = "../fs-sparse", optional = true }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

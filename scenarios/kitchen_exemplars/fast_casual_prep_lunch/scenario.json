@@ -1,0 +1,64 @@
+{
+  "archetype_id": "ARCH-KITCHEN-FAST-CASUAL-1100",
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifiers": [],
+  "duration_sec": 1800.0,
+  "epochs": [
+    {
+      "coupled_owners": [
+        "fs-solid",
+        "fs-session",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_1_boh_knife_grater_sblade_prep",
+      "t_end_s": 450.0,
+      "t_start_s": 0.0,
+      "transfer_op": "Split"
+    },
+    {
+      "coupled_owners": [
+        "fs-conduction",
+        "fs-porous",
+        "fs-gas",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_2_grill_charbroiler_sear_salmonella",
+      "t_end_s": 1050.0,
+      "t_start_s": 450.0,
+      "transfer_op": "AdmitBatch"
+    },
+    {
+      "coupled_owners": [
+        "fs-conduction",
+        "fs-airflow",
+        "fs-mbd",
+        "fs-session"
+      ],
+      "epoch_id": "epoch_3_passthrough_steamtable_service",
+      "t_end_s": 1800.0,
+      "t_start_s": 1050.0,
+      "transfer_op": "Relocate"
+    }
+  ],
+  "exemplar_scene_path": "assets/kitchens/exemplars/fast_casual_1100/fast_casual_1100.scene3d.v1.json",
+  "exemplar_slug": "fast-casual-v1",
+  "replay_artifacts": {
+    "binary_path": "scenarios/kitchen_exemplars/fast_casual_prep_lunch/studio_replay.v2.fskr2",
+    "diagnostics_path": "scenarios/kitchen_exemplars/fast_casual_prep_lunch/diagnostics.json",
+    "fskr2_blake3_hex": "f884cf9c5833580beef93607d5b85104d1fdc6c4aac724917c71da1c17f0e983",
+    "json_path": "scenarios/kitchen_exemplars/fast_casual_prep_lunch/studio_replay.v2.json",
+    "replay_blake3_hex": "6199adafb334ed1dd8df470e6722773c7606ec1444276225d4d345cfd1f20ea4"
+  },
+  "rule_1_1_budget": {
+    "max_cores": 4,
+    "max_ram_gib": 4.0,
+    "max_wall_time_sec": 120.0
+  },
+  "scenario_blake3_hex": "4b22183cc1b56b8f3964987e9a3d4f963ab2d6663b055c187d5e333a0f423e45",
+  "scenario_id": "fast_casual_prep_lunch",
+  "schema_id": "fs.kitchen.exemplar_scenario.v1",
+  "schema_version": 1,
+  "speed_rack_count": 0,
+  "staff_count": 4,
+  "title": "Scenario 3: Fast-Casual Prep-to-Lunch Rush (1100 sq ft)"
+}

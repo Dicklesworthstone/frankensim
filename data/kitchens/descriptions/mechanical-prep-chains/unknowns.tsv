@@ -1,0 +1,5 @@
+id	parameter	severity	impact	resolution
+UNK-CUT-01	sblade_bowl_wall_deadzone_recirculation	medium	Population-balance [S] PSD assumes well-mixed breakage zone and omits 3D DEM individual particle wall clinging.	Disclosed explicitly in status.json; calibrate effective selection_rate_ref per food rheology in KQ3.
+UNK-CUT-02	muscle_fiber_anisotropy_gc_ratio	medium	Cutting across vs along beef muscle fibers shifts fracture toughness G_c by roughly 1.5x to 2.5x.	Add fiber-angle orientation factor to atkins-blade-food-cutting cards in Wave 3.
+UNK-CUT-03	blade_microchipping_vs_smooth_archard_wear	low	Bone/board impacts cause discrete edge nicks beyond continuous Archard tip-radius rounding.	Expose stochastic nick-event sensitivity band in KQ3 calibration.
+UNK-CUT-04	atkins_food_coupon_fracture_curves	high	Empirical force-vs-displacement fracture toughness coupons across raw/cooked commercial foods are absent (vvreg:kitchen-absent-atkins-food-coupon-curves).	Remain explicitly absent/refused in kitchen-claims.json until lab coupon measurements land in Wave 3.

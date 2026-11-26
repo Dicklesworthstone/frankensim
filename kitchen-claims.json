@@ -1,0 +1,357 @@
+{
+  "schema": "frankensim-kitchen-claims-v1",
+  "doctrine": "Commercial Kitchen Digital Twin claims registry (bead frankensim-kdt-root-pgmp3.9.1; program root frankensim-kdt-root-pgmp3). Every claim is a (subsystem, numerical_image, qoi) row, never prose. D21: rows transition gate status (ungated|green|refused) and are never deleted relative to git HEAD. D25 + RULE 1.1: live_default=yes requires gate=green, implementation_status=implemented, and a non-null budget_row within <= 16 GiB RAM, <= 8 cores, and <= 3600 s wall time. Determinism composes conservatively by weakest owner crate ceiling (one-host < same-isa < cross-isa). Verification-Tooling Honesty: Wave-0 seed rows enter ungated with implementation_status=unimplemented and empty evidence; no family may be marked green before its executable oracle passes. Non-waivable HACCP boundary: PreOperationalDesignScreen / NoRegulatoryCertification only.",
+  "rows": [
+    {
+      "subsystem": "gas-ranges-and-woks",
+      "numerical_image": "s-w1-burner-conduction",
+      "qoi": "astm-f1521-boil-efficiency-and-recovery",
+      "owner_crates": ["fs-gas", "fs-conduction", "fs-convection", "fs-airflow", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f1521-gas-open-top-eff",
+        "vvreg:kitchen-absent-astm-f1521-raw-lab"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: KM4.3 CombustionBurnerComponent + KM9.1 [S-W1] KX-GAS-01 oracle recovering emergent 35-42% open-top gas boil efficiency from impinging-jet heat transfer and buoyant exhaust losses without hardcoded efficiency constants."
+    },
+    {
+      "subsystem": "electric-and-induction-ranges",
+      "numerical_image": "s-induction-eddy-conduction",
+      "qoi": "astm-f1521-efficiency-and-pan-isotherm",
+      "owner_crates": ["fs-em", "fs-conduction", "fs-material", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f1521-induction-eff",
+        "vvreg:kitchen-absent-astm-f1521-raw-lab"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: KM9.1 electric radiant coil [S-W1] + KM3.1 InductionCoilComponent & KM9.2a KX-INDUCT-01 oracle verifying ferromagnetic coupling, D_pan/D_coil cutout, and cast-iron vs tri-ply vs pure-Al isotherms."
+    },
+    {
+      "subsystem": "boiling-pots-tilt-skillets-and-kettles",
+      "numerical_image": "s-multiphase-vessel-boiling",
+      "qoi": "time-to-boil-evap-rate-and-sauce-viscosity",
+      "owner_crates": ["fs-thermochem", "fs-conduction", "fs-convection", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-boiling-water-chf-1atm"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM2.1/KM2.2 (planned new L3 crate fs-multiphase) + KM9.2a KX-BOIL-01 oracle covering Rohsenow/Lienhard-Dhir boiling, Bikerman foam boil-over, lid reflux, and Carreau sauce thickening."
+    },
+    {
+      "subsystem": "frying-pans-and-searing",
+      "numerical_image": "s-porous-fat-film-sear",
+      "qoi": "sear-crash-egg-set-and-carryover-rest",
+      "owner_crates": ["fs-thermochem", "fs-conduction", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Struct", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-ashrae-ch9-beef-lean-cp",
+        "vvreg:kitchen-boiling-water-chf-1atm"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM1.1 (planned new L3 crate fs-porous) + KM2.2 (fs-multiphase) + KM9.2a KX-SEAR-01 oracle covering pan-crowding thermal crash, butter/oil/lard cards, 2-stage egg coagulation, PTFE >260 C refusal, and carryover rest."
+    },
+    {
+      "subsystem": "wine-deglazing-and-pan-sauces",
+      "numerical_image": "s-nrtl-vle-deglaze",
+      "qoi": "usda-ethanol-retention-and-pan-quench",
+      "owner_crates": ["fs-thermochem", "fs-conduction", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-vle-etoh-water-azeotrope-t",
+        "vvreg:kitchen-vle-etoh-water-azeotrope-x",
+        "vvreg:kitchen-usda-etoh-retention-15min"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: KM0.1 NRTL/UNIQUAC asymmetric VLE + Wave-2 KM2.1/KM2.2 (fs-multiphase) + KM9.2a KX-DEGLAZE-01 oracle covering dynamic skillet Leidenfrost, preferential ethanol flash, and fond dissolution."
+    },
+    {
+      "subsystem": "griddles-charbroilers-and-salamanders",
+      "numerical_image": "s-platen-conduction-ir",
+      "qoi": "astm-f1275-uniformity-and-frozen-patty-recovery",
+      "owner_crates": ["fs-gas", "fs-conduction", "fs-airflow", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f1275-griddle-uniformity",
+        "vvreg:kitchen-absent-astm-f1275-raw-recovery"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: KM4.1/KM4.3 + Wave-2 KM9.2a KX-GRIDDLE-01 oracle covering ASTM F1275 platen uniformity, heavy-load frozen-patty recovery droop, and charbroiler/salamander near-IR browning."
+    },
+    {
+      "subsystem": "commercial-deep-fryers",
+      "numerical_image": "s-vat-boiling-porous-fry",
+      "qoi": "astm-f1361-f2144-efficiency-recovery-and-crust-uptake",
+      "owner_crates": ["fs-gas", "fs-conduction", "fs-thermochem", "fs-ports", "fs-system"],
+      "exactness": ["X-Struct", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f1361-gas-fryer-eff",
+        "vvreg:kitchen-astm-f2144-elec-fryer-eff",
+        "vvreg:kitchen-datta-farkas-fry-crust-180c",
+        "vvreg:kitchen-absent-astm-f1361-f2144-raw-vat",
+        "vvreg:kitchen-absent-datta-farkas-raw-profiles"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM1.1 (fs-porous) + KM2.2 (fs-multiphase) + KM9.2a KX-FRYER-01 oracle covering ASTM F1361/F2144 efficiency/recovery, sub-tube cold zone, 12 psig pressure fryer, UL 197 450 F high-limit, FFA/TPM aging, and vacuum-condensation oil uptake."
+    },
+    {
+      "subsystem": "hot-holding-cabinets-and-cambros",
+      "numerical_image": "s-w1-carrier-thermal-and-rh",
+      "qoi": "temp-decay-and-crust-sog-out-minutes",
+      "owner_crates": ["fs-conduction", "fs-airflow", "fs-convection", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-cambro-upc-hot-decay-rate",
+        "vvreg:kitchen-absent-holding-sogout-trials"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM9.1 [S-W1] KX-HOLD-01a passive carrier thermal decay + Wave-2 KM1.1 (fs-porous) KX-HOLD-01b GAB/Gordon-Taylor Tg(w_w) minutes-until-soggy vs minutes-until-135F. PreOperationalDesignScreen / NoRegulatoryCertification."
+    },
+    {
+      "subsystem": "overhead-ir-heat-lamps",
+      "numerical_image": "s-w1-spectral-ir-hold",
+      "qoi": "surface-vs-core-gradient-and-moisture-loss",
+      "owner_crates": ["fs-conduction", "fs-convection", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-ashrae-ch9-potato-k"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM4.1 EnclosureRadiosityComponent + KM9.1 [S-W1] KX-LAMP-01 oracle computing view-factor flux scaling with mounting height and surface-vs-core gradient."
+    },
+    {
+      "subsystem": "sous-vide-immersion-circulators",
+      "numerical_image": "s-w1-bath-enthalpy-lethality",
+      "qoi": "usda-fsis-cut-and-pasteurization-dwell",
+      "owner_crates": ["fs-conduction", "fs-thermal", "fs-thermochem", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-usda-fsis-beef-60c-6p5log-s",
+        "vvreg:kitchen-usda-fsis-poultry-60c-7log-s",
+        "vvreg:kitchen-ashrae-ch9-beef-lean-cp"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM4.1/KM9.1 [S-W1] KX-SV-01a come-up time and USDA FSIS Appendix A P(T_ref, z) dwell oracle + Wave-2 KM9.2b collagen/yield upgrade. PreOperationalDesignScreen / NoRegulatoryCertification."
+    },
+    {
+      "subsystem": "commercial-ovens-and-steamers",
+      "numerical_image": "s-combi-convection-steam",
+      "qoi": "astm-f2861-f1496-efficiency-recovery-and-braise-yield",
+      "owner_crates": ["fs-conduction", "fs-airflow", "fs-convection", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Struct", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f2861-combi-convection-eff",
+        "vvreg:kitchen-astm-f2861-combi-steam-eff",
+        "vvreg:kitchen-astm-f1496-convection-gas-eff",
+        "vvreg:kitchen-astm-f1496-convection-elec-eff",
+        "vvreg:kitchen-absent-astm-f2861-raw-pan-traces"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM1.1 (fs-porous) + KM2.1/KM2.2 (fs-multiphase) + KM9.2b KX-COMBI-01 oracle covering combi, convection, pressure/convection steamer, deck hearth, and rapid-cook modes."
+    },
+    {
+      "subsystem": "commercial-air-fryers",
+      "numerical_image": "s-w1-impingement-convection",
+      "qoi": "crust-desiccation-browning-and-core-time",
+      "owner_crates": ["fs-conduction", "fs-convection", "fs-airflow", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-ashrae-ch9-potato-k",
+        "vvreg:kitchen-datta-farkas-fry-crust-180c"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM9.1 [S-W1] KX-AIRFRY-01a high-velocity impingement convection oracle + Wave-2 KM9.2b fs-porous crust desiccation upgrade."
+    },
+    {
+      "subsystem": "conveyor-and-popup-toasters",
+      "numerical_image": "s-w1-spectral-ir-belt",
+      "qoi": "surface-maillard-browning-and-moisture-depth",
+      "owner_crates": ["fs-conduction", "fs-convection", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-zhang-datta-bread-core-plateau"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM4.1/KM9.1 [S-W1] KX-TOAST-01a spectral-IR belt exposure oracle + Wave-2 KM9.2b fs-porous moisture/Maillard upgrade."
+    },
+    {
+      "subsystem": "commercial-microwaves",
+      "numerical_image": "s-dielectric-1d-and-f-cavity-3d",
+      "qoi": "iec-60705-water-load-and-thawing-runaway",
+      "owner_crates": ["fs-em", "fs-conduction", "fs-airflow", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-iec-60705-water-load-mass",
+        "vvreg:kitchen-ashrae-ch9-water-latent-fusion",
+        "vvreg:kitchen-absent-iec-60705-cavity-field-map"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM3.1 DielectricHeating1dComponent (inverter vs pulsed + 1D-EdgeFocusRefusal) + KM3.2 [F] 3D curl-curl Maxwell cavity + KM9.2b KX-MW-01 oracle."
+    },
+    {
+      "subsystem": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "numerical_image": "s-w1-lumped-coil-and-gosney-olama",
+      "qoi": "stage1-btu-wall-fda-cooling-and-ice-derating",
+      "owner_crates": ["fs-airflow", "fs-conduction", "fs-thermochem", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-ashrae-ch9-gosney-olama-cd",
+        "vvreg:kitchen-fda-3501-14-stage1-cooling-s",
+        "vvreg:kitchen-ashrae-ch9-water-latent-fusion",
+        "vvreg:kitchen-absent-live-commissary-telemetry"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM4.2/KM9.1 [S-W1] KX-BTUWALL-01a Stage-1 BTU wall & Gosney-Olama doorway infiltration + Wave-2 KM2.3 (fs-multiphase) PR-EOS frosting cycle & air-cooled ice-machine derating. PreOperationalDesignScreen / NoRegulatoryCertification."
+    },
+    {
+      "subsystem": "exhaust-hoods-makeup-air-and-hvac",
+      "numerical_image": "s-two-zone-plume-and-wbgt",
+      "qoi": "ashrae-154-astm-f1704-capture-cfm-and-room-load",
+      "owner_crates": ["fs-airflow", "fs-convection", "fs-conduction", "fs-lbm", "fs-ports", "fs-system"],
+      "exactness": ["X-Struct", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-astm-f1704-ashrae154-medium-duty-cfm",
+        "vvreg:kitchen-astm-f1704-ashrae154-heavy-duty-cfm",
+        "vvreg:kitchen-absent-astm-f1704-schlieren-plume"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-3 KM4.4 Type I/II hood plume capture, grease-aerosol baffle deposition, coupled Liljegren/Bernard WBGT probe, and [F] cached 3D fs-lbm hood authority lab (KX-HOOD-01)."
+    },
+    {
+      "subsystem": "knives-slicers-graters-and-food-processors",
+      "numerical_image": "s-atkins-fracture-and-psd",
+      "qoi": "atkins-slice-push-force-and-downstream-lc-shift",
+      "owner_crates": ["fs-solid", "fs-session", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-atkins-slice-push-force-drop",
+        "vvreg:kitchen-absent-atkins-food-coupon-curves"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM5.1 fs-solid::cutting Atkins knife/rotary slicer, grater, S-blade PSD comminution (explicitly non-DEM), and [F] EpochTopologicalSplit driving KM9.2c KX-CUT-01."
+    },
+    {
+      "subsystem": "baking-crusting-and-yeast-fermentation",
+      "numerical_image": "s-porous-yeast-oven-spring",
+      "qoi": "proofing-cold-retarding-and-zhang-datta-baking",
+      "owner_crates": ["fs-thermochem", "fs-conduction", "fs-airflow", "fs-session", "fs-ports", "fs-system"],
+      "exactness": ["X-Struct", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-zhang-datta-bread-core-plateau",
+        "vvreg:kitchen-absent-datta-farkas-raw-profiles"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-2 KM1.1 (fs-porous) Rosso cardinal-T yeast + LAB cold-retarding + ALE oven spring + KM9.2b KX-BAKE-01 oracle."
+    },
+    {
+      "subsystem": "dish-pit-booster-heater-and-warewasher-load",
+      "numerical_image": "s-w1-booster-tank-and-utility-meter",
+      "qoi": "nsf3-180f-recovery-and-15min-peak-kw-spike",
+      "owner_crates": ["fs-conduction", "fs-airflow", "fs-thermal", "fs-ports", "fs-system"],
+      "exactness": ["X-Consist", "X-Est"],
+      "implementation_status": "unimplemented",
+      "gate": "ungated",
+      "live_default": "no",
+      "determinism": "one-host",
+      "evidence": [],
+      "budget_row": null,
+      "corpus_refs": [
+        "vvreg:kitchen-nsf3-booster-rinse-temp",
+        "vvreg:kitchen-absent-live-commissary-telemetry"
+      ],
+      "notes": "Wave-0 seed (unimplemented). Target: Wave-1 KM6.1b 3-phase NEC 210.20 BreakerPanel & 15-min UtilityDemandMeter + KM9.1 [S-W1] KX-BOOST-01 180 F booster recovery & peak-kW coincidence oracle (zero spray CFD). PreOperationalDesignScreen / NoRegulatoryCertification."
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-food-puff-pastry-laminated
+redistribution	permitted	Public-domain USDA FoodData Central proximate composition and peer-reviewed empirical transport correlations; attribution retained
+citation	Unbaked laminated butter-wheat puff pastry dough; proximate fractions [provenance:measured]: USDA FDC 172814 (USDA Agricultural Research Service FoodData Central, https://fdc.nal.usda.gov); freezing point & bound water [provenance:empirical]: ASHRAE Handbook Refrigeration Ch. 19; porous permeability, van Genuchten capillary & GAB sorption [provenance:borrowed/empirical]: Zhang & Datta (2006) JFE 75(1):78-89; Nicolas et al. (2014) JFE 130:23
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

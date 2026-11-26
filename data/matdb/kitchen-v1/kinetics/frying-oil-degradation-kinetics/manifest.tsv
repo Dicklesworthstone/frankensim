@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-frying-oil-degradation
+redistribution	permitted	Published peer-reviewed deep-frying oil hydrolysis, thermo-oxidation, and polymerization (FFA/TPM) degradation kinetics; attribution retained
+citation	Deep-frying oil coupled degradation kinetics (k_hyd FFA, k_ox peroxide/carbonyls, k_poly TPM viscosity and smoke-point decay) [provenance:empirical/borrowed]: Choe & Min (2007) J Food Sci 72:R77-R86; Paul & Mittal (1997) Crit Rev Food Sci Nutr 37:635-662; Bansal et al. (2010) Food Chem 121:338-347
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

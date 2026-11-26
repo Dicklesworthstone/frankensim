@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-HD2-01	batter_oil_coating_vapor_barrier	medium	Double-battered or par-fried coated fries slow moisture diffusivity relative to bare russet potato.	Calibrate bound_water_diffusivity_m2_s per fry SKU in KQ2/KQ3 trials.
+UNK-HD2-02	vent_cap_effective_discharge	low	Carrier vent-plug airflow varies with thermal buoyancy stack height and truck motion.	Identify effective vent ACH from carrier T/RH dataloggers in KM7.2.

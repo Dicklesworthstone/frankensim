@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-CO-01	reversing_fan_rack_shadowing_factor	medium	Pan-to-pan vertical airflow blocking depends on GN pan depth and cavity loading fraction.	Calibrate rack shadowing multipliers in KQ3 cavity thermocouple sweeps.
+UNK-CO-02	steam_boiler_descaling_fouling	low	Mineral scale on steam generator walls lowers steam recovery speed over months.	Expose fouling resistance parameter on boiler cards in KM7.2 assimilation.

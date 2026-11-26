@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-AIRFRY-CONV-3600W",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_airfry_01a_airfryer.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "commercial-air-fryers",
+  "known_limits": [
+    "Thermal-only [S-W1] impingement model; crispness glass-transition prediction awaits Wave-2 porous moisture upgrade.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-1 [S-W1] fan-curve basket-loading drag intersection (fs-airflow::FanCurve) + turbulent impingement convection (fs-convection) + 1D fry-cut conduction and Maillard browning resolves single-layer cook time vs overloaded-basket airflow drag penalty. Lacks internal porous oil-film crust desiccation and crispness Tg(w_w) until Wave 2 (KM1.1 / KM9.2b).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Internal porous capillary moisture transport and oil-spray crust desiccation (Wave 2 fs-porous)",
+    "Basket tumbling/shake mid-cycle re-orientation and heterogeneous piece-to-piece shading"
+  ],
+  "physics_present": [
+    "Certified monotone fan-curve vs basket quadratic drag intersection (fs-airflow::FanCurve) capturing single-layer vs overloaded airflow drop",
+    "Regime-bounded forced crossflow convection (fs-convection ChurchillBernsteinCylinder) + 1D implicit russet fry conduction",
+    "KM0.4 Maillard browning probe tracking surface color development under high-velocity vs starved airflow"
+  ],
+  "provenance": [
+    {
+      "parameter": "potato_k_20c",
+      "source": "vvreg:kitchen-ashrae-ch9-potato-k",
+      "source_tier": "published-experiment",
+      "value": "0.55 W/(m*K)"
+    },
+    {
+      "parameter": "fan_law_scaling",
+      "source": "fs-airflow::FanCurve",
+      "source_tier": "published-standard",
+      "value": "AMCA 201-02 Sec. 6.5.1"
+    }
+  ],
+  "reference_protocol": "ASHRAE Ch. 9 russet potato thermophysics (vvreg:kitchen-ashrae-ch9-potato-k) + fan-curve basket-loading drag scaling on single-layer vs 3x overloaded baskets.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

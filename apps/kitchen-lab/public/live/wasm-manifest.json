@@ -1,0 +1,19 @@
+{
+  "schema": "fs.kitchen_lab.wasm_manifest.v1",
+  "engines": {
+    "kitchen_twin": {
+      "crate": "fs-kitchen-engine",
+      "js": "./wasm-pkg/fs_kitchen_engine.js",
+      "wasm": "./wasm-pkg/fs_kitchen_engine_bg.wasm",
+      "bytes": 1849362,
+      "sha256": "d7eda84baa5ff80cc47f3c0f953b19aeaed802e5042f41d1c54b947910707a18",
+      "target": "wasm32-unknown-unknown",
+      "wasm_bindgen": "0.2.128",
+      "wasm_opt": "version 125 (-Oz --enable-bulk-memory --enable-nontrapping-float-to-int)",
+      "rch_job": "j-30125997558857907",
+      "frankensim_crates": 21,
+      "embedded_matdb_packs": 10,
+      "clock_free_verified": true
+    }
+  }
+}

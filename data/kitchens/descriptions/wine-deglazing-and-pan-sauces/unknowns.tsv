@@ -1,0 +1,2 @@
+id	parameter	severity	impact	resolution
+UNK-DG-01	flambe_ignition_vapor_envelope	medium	Transient ethanol plume concentration above pan rim during flambé depends on hood draw.	Add gas-phase flammability check in Wave 3 hood coupling.

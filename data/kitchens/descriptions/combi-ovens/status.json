@@ -1,0 +1,48 @@
+{
+  "archetype_id": "ARCH-COMBI-10PAN-ELEC",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_combi_01_ovens_and_steamers.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "combi-ovens",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] Nusselt/Colburn-Hougen steam condensation (fs-multiphase) + 1D ALE porous food solver (fs-porous) + Gosney-Olama door-open steam/heat dump (fs-airflow) + hybrid 1D microwave/impingement (fs-em) captures ASTM F2861 combi convection/steam efficiency and protein yield, ASTM F1496 gas convection heavy-load recovery, multi-rack shadowing, deck hearth bottom spring, rapid-cook crisping, and post-oven carryover rest with <1e-11 KQ0 closure. Lacks 3D cavity fan-plume CFD.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "3D unsteady reversing-fan cavity plume CFD and asymmetric pan corner browning gradients",
+    "Live ASTM F2861 / F1496 raw multi-pan thermocouple traces (tracked absent in kitchen-v1.tsv)"
+  ],
+  "physics_present": [
+    "Nusselt laminar/wavy/turbulent steam condensation and Colburn-Hougen non-condensable air resistance boosting steam HTC >10x over dry convection (fs-multiphase::CondensationModelV1)",
+    "1D ALE deformable porous protein shrinkage, moisture evaporation, Maillard browning, and post-oven carryover thermal equilibration (fs-porous::PorousSolver1d)",
+    "Gosney-Olama doorway steam/thermal dump on oven door opening and multi-rack thermal shadowing across 5-rack heavy loads",
+    "High-effusivity stone deck hearth bottom contact spring and rapid-cook simultaneous 2.45 GHz dielectric + impingement crisping"
+  ],
+  "provenance": [
+    {
+      "parameter": "combi_convection_eff",
+      "source": "vvreg:kitchen-astm-f2861-combi-convection-eff",
+      "source_tier": "published-standard",
+      "value": ">=0.72 (0.76 nominal)"
+    },
+    {
+      "parameter": "combi_steam_eff",
+      "source": "vvreg:kitchen-astm-f2861-combi-steam-eff",
+      "source_tier": "published-standard",
+      "value": ">=0.50 (0.55 nominal)"
+    },
+    {
+      "parameter": "convection_gas_eff",
+      "source": "vvreg:kitchen-astm-f1496-convection-gas-eff",
+      "source_tier": "published-standard",
+      "value": ">=0.44 (0.46 nominal)"
+    }
+  ],
+  "reference_protocol": "ASTM F2861 electric combi convection/steam efficiency, ASTM F1496 gas convection heavy-load recovery, deck hearth contact spring, and hybrid rapid-cook crisping.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

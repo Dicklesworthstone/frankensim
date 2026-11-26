@@ -1,0 +1,40 @@
+{
+  "archetype_id": "ARCH-RANGE-ELEC-6B-18KW",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_gas_01_ranges.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "electric-and-induction-ranges",
+  "known_limits": [
+    "Wave-1 covers electric radiant resistance range ONLY; induction range claims remain ungated until KM3.1 + KM9.2a land.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-1 [S-W1] covers the commercial electric radiant coil/plate range via coupled coil-to-pan radiosity + cookware-ss304 contact conductance + pot sidewall losses, recovering emergent 70-74% ASTM F1521 efficiency. Ferromagnetic induction eddy-current heating, Curie cutout, and cast-iron vs tri-ply vs pure-Al pan isotherms are NOT yet implemented and await Wave-2 KM3.1 (InductionCoilComponent).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Ferromagnetic induction eddy-current skin-depth coupling and Curie temperature roll-off (Wave 2 KM3.1 fs-em)",
+    "Pan-diameter D_pan/D_coil cutout refusal and radial bottom isotherm uniformity map (Wave 2 KM3.1 / KM9.2a)"
+  ],
+  "physics_present": [
+    "Self-consistent electric radiant coil energy balance combining thermal radiation, KM0.4 cookware-ss304 dry contact conductance, reflector drip-pan losses, and pot sidewall losses",
+    "3-phase 208 V NEC 210.20 circuit validation on 6-element 18 kW range assembly"
+  ],
+  "provenance": [
+    {
+      "parameter": "cookware_ss304_contact_dry",
+      "source": "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+      "source_tier": "published-experiment",
+      "value": "625 W/(m^2*K)"
+    },
+    {
+      "parameter": "astm_f1521_elec_radiant_band",
+      "source": "ASTM F1521; PG&E FSTC Commercial Electric Range Summary",
+      "source_tier": "published-standard",
+      "value": "0.70 - 0.74"
+    }
+  ],
+  "reference_protocol": "ASTM F1521 commercial electric radiant coil boiling energy efficiency (70-74% published FSTC band) using KM0.4 cookware-ss304 surface card.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

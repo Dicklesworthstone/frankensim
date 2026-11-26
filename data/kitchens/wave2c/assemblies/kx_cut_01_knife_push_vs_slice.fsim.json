@@ -1,0 +1,195 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 295.15
+  },
+  "assembly_id": "kx-cut-01-knife-push-vs-slice-and-wear",
+  "batches": [
+    {
+      "batch_id": "raw-carrot-baton",
+      "food_pack_id": "kitchen-food-carrot-raw",
+      "initial_aw": 0.99,
+      "initial_temp_k": 293.15,
+      "mass_kg": 0.12,
+      "matdb_card_digest": "24a9574d810532422407f62d4e75729ef8db24f3b4ff14a2b2ba3c35dfd50ad6",
+      "thickness_mm": 40.0,
+      "vessel_id": "prep-tray-carrot"
+    },
+    {
+      "batch_id": "aged-cheddar-block",
+      "food_pack_id": "kitchen-food-cheese-cheddar-aged",
+      "initial_aw": 0.95,
+      "initial_temp_k": 280.15,
+      "mass_kg": 0.25,
+      "matdb_card_digest": "df7725f0fe84f19799116a3aa4aa0a360135d4ddc0747e4b749c875b03fbcd9f",
+      "thickness_mm": 40.0,
+      "vessel_id": "prep-tray-cheese"
+    },
+    {
+      "batch_id": "raw-beef-ribeye-portion",
+      "food_pack_id": "kitchen-food-beef-ribeye-steak",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 0.35,
+      "matdb_card_digest": "3525b9f06358c396b09e292f21ad20fe80549d22d3573420e13a83a6746dcf5b",
+      "thickness_mm": 40.0,
+      "vessel_id": "prep-tray-beef"
+    }
+  ],
+  "carriers": [],
+  "circuits": [],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-PREP-KNIFE-CHEF-15DEG",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 762.0,
+      "fixture_id": "station-knife-15deg",
+      "gas_header_id": null,
+      "heating_source": "PassiveInsulated",
+      "height_mm": 914.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "blade_chord_m": 0.005,
+        "half_wedge_angle_deg": 7.5,
+        "initial_edge_radius_m": 4e-06,
+        "xi_draw": 4.0,
+        "xi_push": 0.0
+      },
+      "width_mm": 1219.0,
+      "x_mm": 800.0,
+      "y_mm": 900.0
+    },
+    {
+      "archetype_id": "ARCH-PREP-KNIFE-CHEF-20DEG",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 762.0,
+      "fixture_id": "station-knife-20deg",
+      "gas_header_id": null,
+      "heating_source": "PassiveInsulated",
+      "height_mm": 914.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "blade_chord_m": 0.005,
+        "dull_edge_radius_m": 8e-05,
+        "half_wedge_angle_deg": 10.0,
+        "initial_edge_radius_m": 5e-06,
+        "xi_draw": 4.0,
+        "xi_push": 0.0
+      },
+      "width_mm": 1219.0,
+      "x_mm": 2200.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "raw-carrot-baton",
+        "op": "CutOrComminute",
+        "piece_count": 8,
+        "piece_thickness_mm": 10.0
+      },
+      "gesture_id": "g01-knife-slice-carrot",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "aged-cheddar-block",
+        "op": "CutOrComminute",
+        "piece_count": 4,
+        "piece_thickness_mm": 10.0
+      },
+      "gesture_id": "g02-knife-slice-cheddar",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 15.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "raw-beef-ribeye-portion",
+        "op": "CutOrComminute",
+        "piece_count": 4,
+        "piece_thickness_mm": 10.0
+      },
+      "gesture_id": "g03-knife-slice-beef",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 30.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6000.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 8000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "prep-tray-carrot",
+      "wall_thickness_mm": 1.0
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "prep-tray-cheese",
+      "wall_thickness_mm": 1.0
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "prep-tray-beef",
+      "wall_thickness_mm": 1.0
+    }
+  ],
+  "walk_ins": []
+}

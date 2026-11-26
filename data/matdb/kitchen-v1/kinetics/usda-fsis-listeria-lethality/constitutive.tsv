@@ -1,0 +1,21 @@
+frankensim.constitutive-source.v1
+model	ready_to_eat_meat	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	ready_to_eat_meat	t_ref_k	343.15	K
+parameter	ready_to_eat_meat	d_ref_s	16.2	s
+parameter	ready_to_eat_meat	z_k	7.5	K
+parameter	ready_to_eat_meat	target_log_reduction	6	1
+parameter	ready_to_eat_meat	t_min_lethality_k	328.15	K
+parameter	ready_to_eat_meat	is_c_botulinum_retort_f0	0	1
+validity	ready_to_eat_meat	T	328.15	373.15	K
+validity	ready_to_eat_meat	a_w	0.92	1	1
+validity	ready_to_eat_meat	pH	4.4	7.5	1
+model	poultry_deli	kitchen-pasteurization-dz-v1	1	1	zero	bounded
+parameter	poultry_deli	t_ref_k	343.15	K
+parameter	poultry_deli	d_ref_s	19.5	s
+parameter	poultry_deli	z_k	7.5	K
+parameter	poultry_deli	target_log_reduction	6	1
+parameter	poultry_deli	t_min_lethality_k	328.15	K
+parameter	poultry_deli	is_c_botulinum_retort_f0	0	1
+validity	poultry_deli	T	328.15	373.15	K
+validity	poultry_deli	a_w	0.92	1	1
+validity	poultry_deli	pH	4.4	7.5	1

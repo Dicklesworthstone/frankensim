@@ -1,0 +1,226 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-griddle-01-astm-f1275-and-charbroiler",
+  "batches": [
+    {
+      "batch_id": "frozen-beef-patties-24x4oz",
+      "food_pack_id": "kitchen-food-beef-ground-80-20-patty",
+      "initial_aw": 0.99,
+      "initial_temp_k": 255.37,
+      "mass_kg": 2.7216,
+      "matdb_card_digest": "7f2a1ec2de76956bc74e05f303bfe3f7cf12a46fa6b10758e90c2054053b4b24",
+      "thickness_mm": 12.7,
+      "vessel_id": "platen-griddle-36in"
+    },
+    {
+      "batch_id": "charbroil-ribeye-stripe",
+      "food_pack_id": "kitchen-food-beef-ribeye-steak",
+      "initial_aw": 0.99,
+      "initial_temp_k": 283.15,
+      "mass_kg": 0.34,
+      "matdb_card_digest": "3525b9f06358c396b09e292f21ad20fe80549d22d3573420e13a83a6746dcf5b",
+      "thickness_mm": 25.4,
+      "vessel_id": "grate-charbroiler-36in"
+    }
+  ],
+  "carriers": [],
+  "circuits": [],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-GRIDDLE-36IN-GAS",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 610.0,
+      "fixture_id": "griddle-36in-gas",
+      "gas_header_id": "gas-ng-heavyline",
+      "heating_source": "GasBurner",
+      "height_mm": 381.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "patty": "7f2a1ec2de76956bc74e05f303bfe3f7cf12a46fa6b10758e90c2054053b4b24",
+        "platen": "8d6d64f2f7d5fe2548e259dbcd5aa519d54c9ff41c9d1a433e06137babbdeecf"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 26400.0,
+      "si_parameters": {
+        "burner_zones": 3.0,
+        "platen_thickness_m": 0.0254,
+        "setpoint_k": 449.82,
+        "uniformity_target_k": 8.33
+      },
+      "width_mm": 914.0,
+      "x_mm": 1400.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-CHARBROILER-36IN-IR",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 610.0,
+      "fixture_id": "charbroiler-36in-ir",
+      "gas_header_id": "gas-ng-heavyline",
+      "heating_source": "GasBurner",
+      "height_mm": 406.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "grate": "d40aa5b242956aa52230fbbe717983442bf2e12b66d98f37ca8271359227b161",
+        "steak": "3525b9f06358c396b09e292f21ad20fe80549d22d3573420e13a83a6746dcf5b"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 26400.0,
+      "si_parameters": {
+        "grate_contact_fraction": 0.28,
+        "plaque_temp_k": 1180.0
+      },
+      "width_mm": 914.0,
+      "x_mm": 2600.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [
+    {
+      "fuel": "NaturalGas",
+      "header_id": "gas-ng-heavyline",
+      "manifold_pressure_pa": 996.35,
+      "max_thermal_watts": 75000.0
+    }
+  ],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "frozen-beef-patties-24x4oz",
+        "fixture_id": "griddle-36in-gas",
+        "op": "LoadVessel",
+        "vessel_id": "platen-griddle-36in"
+      },
+      "gesture_id": "g01-load-24-patties",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "griddle-36in-gas",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": 449.82
+      },
+      "gesture_id": "g02-fire-griddle-350f",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "frozen-beef-patties-24x4oz",
+        "op": "Flip",
+        "vessel_id": "platen-griddle-36in"
+      },
+      "gesture_id": "g03-flip-patties",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 135.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "charbroil-ribeye-stripe",
+        "fixture_id": "charbroiler-36in-ir",
+        "op": "LoadVessel",
+        "vessel_id": "grate-charbroiler-36in"
+      },
+      "gesture_id": "g04-load-charbroiler",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "charbroiler-36in-ir",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": 623.15
+      },
+      "gesture_id": "g05-fire-ir-charbroiler",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "charbroil-ribeye-stripe",
+        "op": "Flip",
+        "vessel_id": "grate-charbroiler-36in"
+      },
+      "gesture_id": "g06-flip-charbroil",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 120.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 3200.0,
+      "hood_id": "hood-heavyline-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3800.0,
+      "x_min_mm": 1200.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 610.0,
+      "empty_mass_kg": 110.0,
+      "form": "SheetPanFull",
+      "height_mm": 25.4,
+      "length_mm": 914.0,
+      "lidded": false,
+      "matdb_card_digest": "8d6d64f2f7d5fe2548e259dbcd5aa519d54c9ff41c9d1a433e06137babbdeecf",
+      "material": "CarbonSteel",
+      "vessel_id": "platen-griddle-36in",
+      "wall_thickness_mm": 25.4
+    },
+    {
+      "diameter_or_width_mm": 610.0,
+      "empty_mass_kg": 42.0,
+      "form": "SheetPanFull",
+      "height_mm": 38.0,
+      "length_mm": 914.0,
+      "lidded": false,
+      "matdb_card_digest": "d40aa5b242956aa52230fbbe717983442bf2e12b66d98f37ca8271359227b161",
+      "material": "CastIron",
+      "vessel_id": "grate-charbroiler-36in",
+      "wall_thickness_mm": 12.0
+    }
+  ],
+  "walk_ins": []
+}

@@ -7,6 +7,7 @@
 //! (`report`, `package`, `compare`) project retained receipts and never replay
 //! physics; a CLI-shaped mock is not substituted for an integrated workflow.
 
+mod assimilate_command;
 mod cards;
 mod cht_command;
 mod cinematic;
@@ -14,14 +15,22 @@ mod compare;
 mod discover;
 mod electrothermal_command;
 mod frankenscript;
+pub mod frustum_parity;
 mod import;
 mod json_read;
+pub mod kitchen_capex_demand;
+pub mod kitchen_exemplar_runner;
+pub mod kitchen_motion;
+mod kitchen_opt_command;
+pub mod kitchen_spatial;
+pub mod kitchen_wave4_portability;
 mod material_state_input;
 mod network_command;
 mod package;
 mod report;
 mod solve;
 mod study;
+mod surrogate_command;
 mod system_command;
 mod system_ledger;
 mod uq_command;
@@ -124,6 +133,15 @@ enum Command {
     CoolingNetworkUq(Vec<OsString>),
     CoolingComponentDesign(Vec<OsString>),
     System(Vec<OsString>),
+    Assimilate(Vec<OsString>),
+    FrustumParity(Vec<OsString>),
+    KitchenCapex(Vec<OsString>),
+    KitchenExemplars(Vec<OsString>),
+    KitchenMotion(Vec<OsString>),
+    KitchenOpt(Vec<OsString>),
+    KitchenSpatial(Vec<OsString>),
+    KitchenWave4(Vec<OsString>),
+    Surrogate(Vec<OsString>),
     Cinematic(Vec<String>),
     Validate(PathBuf),
     Discover {
@@ -253,6 +271,33 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             network_command::run(&arguments, mode == OutputMode::Json)
         }
         Command::System(arguments) => system_command::run(&arguments, mode == OutputMode::Json),
+        Command::Assimilate(arguments) => {
+            assimilate_command::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::FrustumParity(arguments) => {
+            frustum_parity::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenCapex(arguments) => {
+            kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenExemplars(arguments) => {
+            kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenMotion(arguments) => {
+            kitchen_motion::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenOpt(arguments) => {
+            kitchen_opt_command::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenSpatial(arguments) => {
+            kitchen_spatial::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenWave4(arguments) => {
+            kitchen_wave4_portability::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::Surrogate(arguments) => {
+            surrogate_command::run(&arguments, mode == OutputMode::Json)
+        }
         Command::CoolingNetworkUq(arguments) => {
             uq_command::run(&arguments, mode == OutputMode::Json, context.cooling_worker)
         }
@@ -442,6 +487,23 @@ fn parse_args(
             Some(Command::CoolingComponentDesign(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "system" => Some(Command::System(rest.to_vec())),
+        [verb, rest @ ..] if verb == "assimilate" => Some(Command::Assimilate(rest.to_vec())),
+        [verb, rest @ ..] if verb == "frustum-parity" => {
+            Some(Command::FrustumParity(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-exemplars" => {
+            Some(Command::KitchenExemplars(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-motion" => {
+            Some(Command::KitchenMotion(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-opt" => Some(Command::KitchenOpt(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-spatial" => {
+            Some(Command::KitchenSpatial(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-wave4" => Some(Command::KitchenWave4(rest.to_vec())),
+        [verb, rest @ ..] if verb == "surrogate" => Some(Command::Surrogate(rest.to_vec())),
         _ => None,
     };
     if let Some(command) = native {

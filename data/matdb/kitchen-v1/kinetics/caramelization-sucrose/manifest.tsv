@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-caramelization-sucrose
+redistribution	permitted	Published peer-reviewed sucrose thermal caramelization kinetics; attribution retained
+citation	High-temperature sucrose caramelization Arrhenius browning kinetics above 160 C [provenance:empirical/borrowed]: Quintas, Brandao & Silva (2007) J Food Eng 78(2):537-545; Kroh (1994) Food Chem 51:373-379
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

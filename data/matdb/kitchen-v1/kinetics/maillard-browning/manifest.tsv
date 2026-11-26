@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-maillard-browning
+redistribution	permitted	Published peer-reviewed food-chemistry Maillard reaction kinetics and CIELAB browning parameters; attribution retained
+citation	Non-enzymatic Maillard browning Arrhenius kinetics with moisture-activity bell curve and CIELAB Delta-E progression [provenance:empirical/borrowed]: Martins & van Boekel (2005) Food Chem 90:257-269; van Boekel (2001) Nahrung 45:150-159; Eichner & Karel (1972) J Agric Food Chem 20:218-223
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

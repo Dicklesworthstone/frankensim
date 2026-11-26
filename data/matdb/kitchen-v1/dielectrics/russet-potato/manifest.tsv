@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-russet-potato
+redistribution	permitted	Published peer-reviewed microwave complex permittivity and ionic conductivity of russet potato parenchyma at 2.45 GHz and 915 MHz; attribution retained
+citation	Russet potato temperature-, moisture-, and salt-dependent complex permittivity at 2.45 GHz and 915 MHz [provenance:measured/empirical]: Guan et al. (2004) J Food Sci 69:E30-E35; Nelson (2015) Dielectric Properties of Agricultural Materials
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

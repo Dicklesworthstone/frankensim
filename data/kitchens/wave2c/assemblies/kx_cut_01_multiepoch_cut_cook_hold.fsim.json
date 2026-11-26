@@ -1,0 +1,213 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 295.15
+  },
+  "assembly_id": "kx-cut-01-multiepoch-cut-boil-hold-chain",
+  "batches": [
+    {
+      "batch_id": "carrot-coarse-25mm",
+      "food_pack_id": "kitchen-food-carrot-raw",
+      "initial_aw": 0.99,
+      "initial_temp_k": 293.15,
+      "mass_kg": 0.5,
+      "matdb_card_digest": "24a9574d810532422407f62d4e75729ef8db24f3b4ff14a2b2ba3c35dfd50ad6",
+      "thickness_mm": 25.0,
+      "vessel_id": "stockpot-chain-25mm"
+    },
+    {
+      "batch_id": "carrot-fine-5mm",
+      "food_pack_id": "kitchen-food-carrot-raw",
+      "initial_aw": 0.99,
+      "initial_temp_k": 293.15,
+      "mass_kg": 0.5,
+      "matdb_card_digest": "24a9574d810532422407f62d4e75729ef8db24f3b4ff14a2b2ba3c35dfd50ad6",
+      "thickness_mm": 25.0,
+      "vessel_id": "stockpot-chain-5mm"
+    }
+  ],
+  "carriers": [
+    {
+      "archetype_id": "ARCH-CARRIER-INSULATED-6PAN",
+      "carrier_id": "carrier-hold-chain",
+      "door_open_duration_s": 30.0,
+      "initial_interior_k": 358.15,
+      "internal_volume_m3": 0.088,
+      "prior_door_open_stops": 1,
+      "transit_duration_s": 1800.0,
+      "ua_w_per_k": 0.78
+    }
+  ],
+  "circuits": [
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-chain-induct-1",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-PREP-KNIFE-CHEF-20DEG",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 762.0,
+      "fixture_id": "prep-station-chain",
+      "gas_header_id": null,
+      "heating_source": "PassiveInsulated",
+      "height_mm": 914.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32",
+        "pectin": "bdc7991035551022e070f9c3292a3cdf5b44632948d4961a4459f7546b35d717"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "coarse_cube_m": 0.025,
+        "fine_dice_m": 0.005,
+        "target_firmness": 0.2
+      },
+      "width_mm": 1219.0,
+      "x_mm": 800.0,
+      "y_mm": 800.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-chain-induct-1",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-boil-chain",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 260.0,
+      "matdb_card_digests": {
+        "pectin": "bdc7991035551022e070f9c3292a3cdf5b44632948d4961a4459f7546b35d717",
+        "vessel": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "bath_temp_k": 373.15,
+        "boiling_htc_w_m2_k": 3500.0
+      },
+      "width_mm": 360.0,
+      "x_mm": 2400.0,
+      "y_mm": 800.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "carrot-fine-5mm",
+        "op": "CutOrComminute",
+        "piece_count": 125,
+        "piece_thickness_mm": 5.0
+      },
+      "gesture_id": "g01-epoch1-dice-5mm",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "from_fixture_id": "prep-station-chain",
+        "op": "TransferStation",
+        "to_fixture_id": "hob-boil-chain",
+        "transfer_duration_s": 5.0,
+        "vessel_id": "stockpot-chain-5mm"
+      },
+      "gesture_id": "g02-epoch2-relocate-boil",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 10.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-boil-chain",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g03-epoch2-boil-active",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 15.0
+      }
+    },
+    {
+      "action": {
+        "carrier_id": "carrier-hold-chain",
+        "duration_s": 1800.0,
+        "op": "HoldInCarrier",
+        "vessel_id": "stockpot-chain-5mm"
+      },
+      "gesture_id": "g04-epoch3-hold-carrier",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 310.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 1200.0,
+      "hood_id": "hood-chain-type2",
+      "hood_type": "TypeII",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3200.0,
+      "x_min_mm": 1800.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6000.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 8000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 3.4,
+      "form": "StockPot",
+      "height_mm": 270.0,
+      "length_mm": 305.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "stockpot-chain-25mm",
+      "wall_thickness_mm": 2.9
+    },
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 3.4,
+      "form": "StockPot",
+      "height_mm": 270.0,
+      "length_mm": 305.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "stockpot-chain-5mm",
+      "wall_thickness_mm": 2.9
+    }
+  ],
+  "walk_ins": []
+}

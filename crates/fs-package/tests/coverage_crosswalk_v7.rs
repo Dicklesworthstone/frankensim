@@ -418,7 +418,9 @@ fn planted_negative_missing_evidence_refuted_falsifier_and_tampered_package_fail
             .all(|(_, status, _)| !matches!(status, CoverageStatus::Covered))
     );
 
-    // 3. Tampering with serialized format-9 package JSON moves the Merkle root & refuses stale certificate.
+    // 3. Tampering with serialized format-9 package JSON fails closed immediately at parse time
+    //    on Merkle root verification, AND even a re-rooted forged package fails closed on stale
+    //    certificate hash binding.
     let legit = build_kitchen_format_9_package();
     let legit_root = legit.try_merkle_root().expect("legit root");
     let legit_cov = package_coverage_with(
@@ -426,11 +428,27 @@ fn planted_negative_missing_evidence_refuted_falsifier_and_tampered_package_fail
         Standard::FoodservicePreOperationalDesignScreen,
         &caps,
     );
-    let tampered_json = legit
-        .to_json()
-        .expect("serialize")
-        .replace("frankensim-kdt-v1", "frankensim-kdt-tampered");
-    let tampered = EvidencePackage::from_json(&tampered_json).expect("tampered JSON parses");
+    let legit_json = legit.to_json().expect("serialize");
+    let tampered_json = legit_json.replace("frankensim-kdt-v1", "frankensim-kdt-tampered");
+    let parse_err = EvidencePackage::from_json(&tampered_json)
+        .expect_err("wire-level tampering without re-rooting must fail closed at from_json");
+    let err_msg = format!("{parse_err:?}");
+    assert!(
+        err_msg.contains("merkle_root"),
+        "expected merkle_root tamper rejection, got: {err_msg}"
+    );
+    // Extract the recomputed root from a freshly mutated package to test that even a
+    // re-rooted forged JSON carrying the legitimate certificate fails closed under verification.
+    let mut forged_pkg = build_kitchen_format_9_package();
+    forged_pkg.provenance.code_version = "frankensim-kdt-tampered".to_string();
+    let forged_root = forged_pkg.try_merkle_root().expect("forged root");
+    assert_ne!(
+        forged_root, legit_root,
+        "tampering with provenance must move Merkle root"
+    );
+    let forged_rerooted_json = tampered_json.replace(&legit_root.to_hex(), &forged_root.to_hex());
+    let tampered =
+        EvidencePackage::from_json(&forged_rerooted_json).expect("re-rooted forged JSON parses");
     assert_ne!(
         tampered.try_merkle_root().expect("tampered root"),
         legit_root,

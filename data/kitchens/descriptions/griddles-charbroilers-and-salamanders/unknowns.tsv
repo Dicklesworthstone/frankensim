@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-GC-01	astm_f1275_raw_recovery_timeseries	high	Per-second FSTC platen thermocouple droop curves are paywalled.	Keep raw-lab trace KQ2 absent-hunt until FSTC acquisition.
+UNK-GC-02	charbroiler_grease_flareup_heat_pulse	medium	Rendered fat dripping onto radiants produces transient luminous flame spikes.	Model stochastic grease flare-up bounds in Wave 3 hood/plume coupling.

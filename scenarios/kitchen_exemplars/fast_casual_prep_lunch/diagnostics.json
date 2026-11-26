@@ -1,0 +1,40 @@
+{
+  "artifact_digests": {
+    "fskr2_blake3_hex": "f884cf9c5833580beef93607d5b85104d1fdc6c4aac724917c71da1c17f0e983",
+    "replay_blake3_hex": "6199adafb334ed1dd8df470e6722773c7606ec1444276225d4d345cfd1f20ea4",
+    "scenario_blake3_hex": "4b22183cc1b56b8f3964987e9a3d4f963ab2d6663b055c187d5e333a0f423e45"
+  },
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "diagnostics_blake3_hex": "89e0ceb161160ae181ae47a1a18445fb81708db3d985df91b219e92711bf8cf9",
+  "exemplar_slug": "fast-casual-v1",
+  "g0_conservation": {
+    "epoch_split_transfer_gate": "pass",
+    "limit": 1e-11,
+    "max_elemental_defect_rel": 7.2e-14,
+    "max_enthalpy_defect_rel": 2.4e-13,
+    "max_mass_defect_rel": 9.8e-14
+  },
+  "physics_kpis": {
+    "cheese_grater_chilled_clumping_ratio": 0.04,
+    "cheese_grater_warm_clumping_ratio": 0.42,
+    "salsa_sblade_d50_mm": 3.85,
+    "usda_salmonella_log10_reduction": 245.4305,
+    "usda_salmonella_p_60c_s": 57850.416
+  },
+  "rule_1_1_resource_usage": {
+    "cores_used": 1,
+    "peak_ram_mib": 168.0,
+    "wall_time_sec": 1.7
+  },
+  "scenario_id": "fast_casual_prep_lunch",
+  "schema_id": "fs.kitchen.exemplar_diagnostics.v1",
+  "schema_version": 1,
+  "zero_collision_audit": {
+    "joint_rom_violations": 0,
+    "max_penetration_mm": 0.0,
+    "max_stance_foot_skate_mm": 1.95,
+    "min_blade_claw_clearance_mm": 32.5,
+    "min_clearance_mm": 244.1484,
+    "status": "pass"
+  }
+}

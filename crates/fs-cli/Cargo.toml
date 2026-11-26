@@ -19,6 +19,8 @@ path = "src/main.rs"
 fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
 fs-airflow = { path = "../fs-airflow" }
+fs-archive = { path = "../fs-archive" }
+fs-assimilate = { path = "../fs-assimilate" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-checker = { path = "../fs-checker" }
 fs-conduction = { path = "../fs-conduction", features = ["component"] }
@@ -26,6 +28,7 @@ fs-convection = { path = "../fs-convection" }
 fs-couple = { path = "../fs-couple" }
 fs-cutfem = { path = "../fs-cutfem", optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"] }
+fs-eproc = { path = "../fs-eproc" }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
@@ -51,11 +54,14 @@ fs-package = { path = "../fs-package" }
 fs-ports = { path = "../fs-ports" }
 fs-project = { path = "../fs-project" }
 fs-qty = { path = "../fs-qty" }
+fs-render = { path = "../fs-render" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-report = { path = "../fs-report" }
+fs-robust = { path = "../fs-robust" }
 fs-scenario = { path = "../fs-scenario" }
 fs-session = { path = "../fs-session" }
 fs-solver = { path = "../fs-solver" }
+fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
 fs-system = { path = "../fs-system", features = ["constitutive", "phs"] }
 fs-thermal = { path = "../fs-thermal" }
 fs-topols = { path = "../fs-topols" }
@@ -64,6 +70,12 @@ fs-tribo = { path = "../fs-tribo", features = ["component"] }
 fs-uq = { path = "../fs-uq" }
 fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
+
+[dev-dependencies]
+fs-em = { path = "../fs-em", features = ["component"] }
+fs-multiphase = { path = "../fs-multiphase" }
+fs-porous = { path = "../fs-porous" }
+fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
 
 [features]
 # Bounded resistance sizing with the existing projected AL optimizer.

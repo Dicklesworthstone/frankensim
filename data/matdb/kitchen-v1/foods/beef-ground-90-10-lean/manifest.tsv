@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-food-beef-ground-90-10-lean
+redistribution	permitted	Public-domain USDA FoodData Central proximate composition and peer-reviewed empirical transport correlations; attribution retained
+citation	Raw 90/10 lean ground beef; proximate fractions [provenance:measured]: USDA FDC 174030 (USDA Agricultural Research Service FoodData Central, https://fdc.nal.usda.gov); freezing point & bound water [provenance:empirical]: ASHRAE Handbook Refrigeration Ch. 19; porous permeability, van Genuchten capillary & GAB sorption [provenance:borrowed/empirical]: Halder, Dhall & Datta (2011) Food Bioprod Process 89:305; Pan, Singh & Rumsey (2000) JFE 46:9
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

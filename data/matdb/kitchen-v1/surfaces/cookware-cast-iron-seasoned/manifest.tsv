@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-cast-iron-seasoned
+redistribution	permitted	Published heat-transfer, high-emissivity patina, and hydrophobic surface parameters for seasoned cast iron cookware; attribution retained
+citation	Seasoned cast iron cookware polymerized-oil patina boiling, wettability, high IR emissivity (~0.88), and pan-to-food contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11; Lienhard & Lienhard A Heat Transfer Textbook; Pan et al. (2000) J Food Eng 46:139-145
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

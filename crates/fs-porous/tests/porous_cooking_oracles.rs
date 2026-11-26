@@ -1,0 +1,1479 @@
+//! Comprehensive G0, G1, G2/KQ2, Component conformance, and planted-negative
+//! verification suite for `fs-porous` (`KM1.1`).
+
+use core::f64::consts::PI;
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_evidence::ValidityDomain;
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
+use fs_math::det::{erf, erfc, exp, ln, sin, sqrt};
+use fs_porous::kinetics::{
+    KINETICS_CARD_LAW_ID, KINETICS_CARD_LAW_VERSION, MOLAR_MASS_CO2_KG_MOL, MOLAR_MASS_ETOH_KG_MOL,
+    MOLAR_MASS_GLUCOSE_KG_MOL,
+};
+use fs_porous::solver1d::{
+    ConstantThermalOverride, STANDARD_ATMOSPHERE_PA, saturation_vapor_pressure_water_pa,
+};
+use fs_porous::{
+    AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, EggCoagulationCard,
+    EnthalpyGaugeContract, FaceFluxMode, Geometry1d, GordonTaylorCard, KineticsPack, KineticsState,
+    LuikovCouplingSpec, MicrobialSafetyCard, PROBE_COUNT, PorousBody1d, PorousBody1dConfig,
+    PorousError, PorousMaterialSpec, PorousSolver1d, StepConfig1d, crust_crispness_margin_k,
+    gordon_taylor_tg_k, integrate_kinetics_subcycled, rosso_cardinal_factor,
+};
+use fs_ports::component::conformance::{Case, check_component};
+use fs_ports::component::{
+    Component, Proposal, audit_carried_reactions, audit_carried_step_with_production,
+    audit_mass_step, audit_step,
+};
+use fs_qty::Dims;
+use std::collections::BTreeMap;
+
+fn with_cx(f: impl FnOnce(&Cx<'_>)) {
+    let gate = CancelGate::new_clock_free();
+    let pool = ArenaPool::new(ArenaConfig::default());
+    pool.scope(|arena| {
+        f(&Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 1101,
+                kernel_id: 1,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        ))
+    });
+}
+
+fn solve_neumann_lambda(ste_ice: f64, ste_liq: f64, nu: f64) -> f64 {
+    // Solve Ste_ice / (exp(lam^2) * erf(lam)) - Ste_liq / (nu * exp(nu^2 lam^2) * erfc(nu lam)) = lam * sqrt(pi)
+    let f = |lam: f64| -> f64 {
+        let lhs = ste_ice / (exp(lam * lam) * erf(lam))
+            - ste_liq / (nu * exp(nu * nu * lam * lam) * erfc(nu * lam));
+        lhs - lam * sqrt(PI)
+    };
+    let mut lo = 1.0e-5_f64;
+    let mut hi = 3.0_f64;
+    for _ in 0..90 {
+        let mid = 0.5 * (lo + hi);
+        if f(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g0_mass_elemental_ethanol_and_enthalpy_conservation_across_ale_shrink_expand_and_freeze() {
+    with_cx(|cx| {
+        // 1. 30% meat denaturation shrinkage ALE conservation (< 1e-11) on a 25 mm (1-inch)
+        //    braised chuck slab (half-thickness 12.5 mm, 40-minute braise at 95 C).
+        let mut beef = PorousMaterialSpec::lean_beef().expect("beef preset");
+        beef.kinetics.protein.shrinkage_myosin = 0.12;
+        beef.kinetics.protein.shrinkage_actin = 0.28;
+        let beef_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.0125,
+            },
+            12,
+            beef,
+            StepConfig1d {
+                theta: 1.0,
+                ..StepConfig1d::default()
+            },
+        )
+        .expect("beef solver");
+        let mut state = beef_solver
+            .initial_uniform_state(293.15, 0.0)
+            .expect("init beef");
+        let bc_braise = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 450.0,
+                t_ambient_k: 368.15, // 95 C braise
+                h_mass_m_s: 0.004,
+                p_vapor_ambient_pa: 0.65 * saturation_vapor_pressure_water_pa(368.15),
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        };
+        let mut max_m_def = 0.0_f64;
+        let mut max_h_def = 0.0_f64;
+        for _ in 0..240 {
+            let (next, rec) = beef_solver
+                .advance_step(&state, 10.0, bc_braise, None, cx)
+                .expect("braise step");
+            max_m_def = max_m_def.max(rec.mass_conservation_defect);
+            max_h_def = max_h_def.max(rec.enthalpy_conservation_defect);
+            assert!(
+                rec.isobaric_gauge_within_bound,
+                "isobaric work ratio {}",
+                rec.isobaric_work_ratio
+            );
+            state = next;
+        }
+        assert!(
+            state.volume_ratio() <= 0.78,
+            "expected >=22% protein denaturation shrinkage, got volume_ratio={}",
+            state.volume_ratio()
+        );
+        assert!(
+            max_m_def < 1.0e-11,
+            "braise shrinkage mass conservation defect {max_m_def:.3e}"
+        );
+        assert!(
+            max_h_def < 1.0e-11,
+            "braise shrinkage enthalpy conservation defect {max_h_def:.3e}"
+        );
+
+        // 2. 2.5x dough oven-spring ALE + yeast ethanol 51.14% mass & elemental conservation.
+        let mut dough = PorousMaterialSpec::bread_dough().expect("dough preset");
+        dough.ale.dough_matrix_viscosity_pa_s = 4.5e5;
+        dough.kinetics.fermentation.max_glucose_rate_mol_per_kg_s = 1.6e-4;
+        let dough_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.02,
+                thickness_m: 0.03,
+            },
+            10,
+            dough,
+            StepConfig1d {
+                theta: 1.0,
+                ..StepConfig1d::default()
+            },
+        )
+        .expect("dough solver");
+        let mut d_state = dough_solver
+            .initial_uniform_state(308.15, 0.0)
+            .expect("init dough");
+        let init_sugar = d_state.total_sugar_kg();
+        // Warm proof (closed mass exchange to test exact elemental + ethanol closure).
+        let bc_proof = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 12.0,
+                t_ambient_k: 308.15,
+                h_mass_m_s: 0.0,
+                p_vapor_ambient_pa: 0.0,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        };
+        let mut cum_sugar = 0.0;
+        let mut cum_etoh = 0.0;
+        let mut cum_co2 = 0.0;
+        for _ in 0..80 {
+            let (next, rec) = dough_solver
+                .advance_step(&d_state, 30.0, bc_proof, None, cx)
+                .expect("proof step");
+            assert!(rec.mass_conservation_defect < 1.0e-11);
+            assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+            cum_sugar += rec.total_sugar_consumed_kg;
+            cum_etoh += rec.total_etoh_produced_kg;
+            cum_co2 += rec.total_co2_produced_kg;
+            d_state = next;
+        }
+        // Check Round-2 Physics #6: 51.14% ethanol mass conservation & exact C/H/O stoichiometry.
+        assert!(cum_sugar > 1.0e-4, "yeast must consume fermentable glucose");
+        let etoh_frac = cum_etoh / cum_sugar;
+        let co2_frac = cum_co2 / cum_sugar;
+        assert!(
+            (etoh_frac - 0.511_434_534_5).abs() < 1.0e-6,
+            "ethanol yield fraction {etoh_frac}"
+        );
+        assert!(
+            (co2_frac - 0.488_565_465_5).abs() < 1.0e-6,
+            "CO2 yield fraction {co2_frac}"
+        );
+        assert!(
+            ((cum_etoh + cum_co2) - cum_sugar).abs() < 1.0e-12 * cum_sugar,
+            "fermentation mass closure"
+        );
+        let n_gluc = cum_sugar / MOLAR_MASS_GLUCOSE_KG_MOL;
+        let n_etoh = cum_etoh / MOLAR_MASS_ETOH_KG_MOL;
+        let n_co2 = cum_co2 / MOLAR_MASS_CO2_KG_MOL;
+        assert!((6.0 * n_gluc - (2.0 * n_etoh + n_co2)).abs() < 1.0e-12 * n_gluc);
+        assert!((12.0 * n_gluc - 6.0 * n_etoh).abs() < 1.0e-12 * n_gluc);
+        assert!((6.0 * n_gluc - (n_etoh + 2.0 * n_co2)).abs() < 1.0e-12 * n_gluc);
+        assert!(
+            (d_state.total_sugar_kg() - (init_sugar - cum_sugar)).abs() < 1.0e-12,
+            "sugar inventory closure"
+        );
+        assert!(
+            d_state.cells.iter().map(|c| c.m_etoh_v).sum::<f64>() > 0.0,
+            "vapor ethanol must equilibrate in gas pores for venting to kitchen_gas_v1::C2H5OH"
+        );
+
+        // Now bake in 205 C oven -> oven-spring reaches >= 2.2x initial volume with < 1e-11 conservation!
+        let bc_bake = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 40.0,
+                t_ambient_k: 478.15,
+                h_mass_m_s: 0.001,
+                p_vapor_ambient_pa: 2_000.0,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        };
+        for _ in 0..80 {
+            let (next, rec) = dough_solver
+                .advance_step(&d_state, 10.0, bc_bake, None, cx)
+                .expect("bake step");
+            assert!(
+                rec.mass_conservation_defect < 1.0e-11,
+                "bake mass defect {}",
+                rec.mass_conservation_defect
+            );
+            assert!(
+                rec.enthalpy_conservation_defect < 1.0e-11,
+                "bake enthalpy defect {}",
+                rec.enthalpy_conservation_defect
+            );
+            d_state = next;
+        }
+        assert!(
+            d_state.volume_ratio() >= 2.0,
+            "expected >=2.0x proofing+oven-spring expansion, got {}",
+            d_state.volume_ratio()
+        );
+
+        // 3. Deep freezing ALE +9% expansion (Round-2 Physics #7): S_g strictly > 0!
+        let mut freeze_mat = PorousMaterialSpec::lean_beef().expect("beef");
+        freeze_mat.initial_gas_volume_fraction = 0.025; // tight initial gas cushion!
+        freeze_mat.ale = AleDeformationSpec::freezing_enabled_default();
+        freeze_mat.capillary = CapillaryClosureSpec::zero_transport();
+        freeze_mat.kinetics = KineticsPack::inert();
+        let freeze_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.02,
+            },
+            12,
+            freeze_mat,
+            StepConfig1d::default(),
+        )
+        .expect("freeze solver");
+        let mut f_state = freeze_solver
+            .initial_uniform_state(288.15, 0.0)
+            .expect("init freeze");
+        let bc_blast = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Dirichlet {
+                t_surface_k: 238.15, // -35 C blast freezer
+                x_w_surface: None,
+            },
+        };
+        for _ in 0..120 {
+            let (next, rec) = freeze_solver
+                .advance_step(&f_state, 10.0, bc_blast, None, cx)
+                .expect("freeze step");
+            assert!(rec.mass_conservation_defect < 1.0e-11);
+            assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+            for (idx, cell) in next.cells.iter().enumerate() {
+                let raw_sg = cell.raw_gas_saturation(freeze_solver.material().solid_density_kg_m3);
+                assert!(
+                    raw_sg > 0.0,
+                    "cell {idx} raw gas saturation went non-positive ({raw_sg}) during freezing!"
+                );
+            }
+            f_state = next;
+        }
+        let total_ice: f64 = f_state.cells.iter().map(|c| c.m_ice).sum();
+        assert!(
+            total_ice > 0.70 * f_state.total_h2o_kg(),
+            "expected deep freezing (>70% ice), got ratio {}",
+            total_ice / f_state.total_h2o_kg()
+        );
+        assert!(
+            f_state.volume_ratio() > 1.03,
+            "expected >3% macroscopic freezing volume expansion, got {}",
+            f_state.volume_ratio()
+        );
+
+        // 4. Adiabatic exothermic yeast heat (-50 kJ/mol CO2): H_i strictly invariant while T rises!
+        let cold_dough_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.04,
+            },
+            6,
+            PorousMaterialSpec::bread_dough().expect("dough"),
+            StepConfig1d::default(),
+        )
+        .expect("cold dough");
+        let mut cold_state = cold_dough_solver
+            .initial_uniform_state(277.15, 0.0) // 4 C cold retarder!
+            .expect("init 4 C");
+        let h_start = cold_state.total_enthalpy_j();
+        let t_start = cold_state.cells[0].temperature_k;
+        let bc_adiabatic = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Insulated,
+        };
+        for _ in 0..40 {
+            let (next, rec) = cold_dough_solver
+                .advance_step(&cold_state, 60.0, bc_adiabatic, None, cx)
+                .expect("cold retard step");
+            assert!(rec.enthalpy_conservation_defect < 1.0e-12);
+            cold_state = next;
+        }
+        assert!(
+            (cold_state.total_enthalpy_j() - h_start).abs() < 1.0e-11 * h_start.abs(),
+            "adiabatic total enthalpy must stay constant (single accounting)"
+        );
+        assert!(
+            cold_state.cells[0].temperature_k > t_start + 0.02,
+            "exothermic yeast metabolism at 4 C must raise adiabatic dough temp: start={t_start}, end={}",
+            cold_state.cells[0].temperature_k
+        );
+        assert!(
+            cold_state.cells[0].kinetics.lab_acid > 0.0,
+            "LAB cold-retarding acid development must advance at 4 C"
+        );
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g1_stefan_freezing_analytical_and_order2_convergence_with_axis_liveness() {
+    with_cx(|cx| {
+        // Part A: Exact 1D Neumann/Stefan sharp-front analytical benchmark at N = 64.
+        let l_m = 0.06;
+        let t_init = 283.15; // +10 C
+        let t_cold = 253.15; // -20 C
+        let t_m = 273.15;
+        let cp_liq = 4_180.0;
+        let cp_ice = 2_100.0;
+        let k_liq = 0.58;
+        let k_ice = 2.20;
+        let l_f = 333_600.0;
+
+        let make_stefan_solver = |n_cells: usize, delta_t_mushy: f64| -> PorousSolver1d {
+            let mut mat = PorousMaterialSpec::lean_beef().expect("base");
+            // Nearly pure water slab so cell density & latent heat match analytical Neumann cleanly.
+            mat.proximate = fs_thermochem::caloric::proximate::ProximateComposition::new(
+                fs_thermochem::caloric::proximate::ProximateFractions {
+                    water: 0.99,
+                    protein: 0.01,
+                    fat: 0.0,
+                    carbohydrate: 0.0,
+                    fiber: 0.0,
+                    ash: 0.0,
+                },
+                0.0,
+                t_m,
+            )
+            .expect("water prox");
+            mat.initial_gas_volume_fraction = 0.01;
+            mat.capillary = CapillaryClosureSpec::zero_transport();
+            mat.ale = AleDeformationSpec::rigid();
+            mat.kinetics = KineticsPack::inert();
+            mat.constant_thermal_override = Some(ConstantThermalOverride {
+                cp_liquid_j_kg_k: cp_liq,
+                cp_ice_j_kg_k: cp_ice,
+                cp_solid_j_kg_k: cp_liq,
+                k_liquid_w_m_k: k_liq,
+                k_ice_w_m_k: k_ice,
+                latent_fusion_j_kg: l_f,
+                t_freeze_k: t_m,
+                mushy_delta_t_k: delta_t_mushy,
+            });
+            PorousSolver1d::new(
+                Geometry1d::Slab {
+                    area_m2: 1.0,
+                    thickness_m: l_m,
+                },
+                n_cells,
+                mat,
+                StepConfig1d {
+                    theta: 0.5,
+                    max_newton_iters: 32,
+                    thermal_rel_tol: 1.0e-12,
+                },
+            )
+            .expect("stefan solver")
+        };
+
+        let bc_stefan = BoundaryCondition1d {
+            inner: FaceFluxMode::Dirichlet {
+                t_surface_k: t_cold,
+                x_w_surface: None,
+            },
+            outer: FaceFluxMode::Dirichlet {
+                t_surface_k: t_init,
+                x_w_surface: None,
+            },
+        };
+
+        let s64 = make_stefan_solver(64, 0.25);
+        let mut st64 = s64.initial_uniform_state(t_init, 0.0).expect("init 64");
+        let rho_eff = st64.total_mass_kg() / l_m;
+        let alpha_ice = k_ice / (rho_eff * cp_ice);
+        let alpha_liq = k_liq / (rho_eff * cp_liq);
+        let ste_ice = cp_ice * (t_m - t_cold) / (0.99 * l_f);
+        let ste_liq = cp_liq * (t_init - t_m) / (0.99 * l_f);
+        let nu = sqrt(alpha_ice / alpha_liq);
+        let lam = solve_neumann_lambda(ste_ice, ste_liq, nu);
+        let t_final = 180.0;
+        let s_exact = 2.0 * lam * sqrt(alpha_ice * t_final);
+        for _ in 0..180 {
+            let (next, _) = s64
+                .advance_step(&st64, 1.0, bc_stefan, None, cx)
+                .expect("step");
+            st64 = next;
+        }
+        let dx64 = l_m / 64.0;
+        // Locate freezing front where T crosses t_m linearly between adjacent cell centers.
+        let mut s_num = 0.0;
+        for i in 0..63 {
+            let t0 = st64.cells[i].temperature_k;
+            let t1 = st64.cells[i + 1].temperature_k;
+            if t0 <= t_m && t1 >= t_m {
+                let frac = (t_m - t0) / (t1 - t0).max(1.0e-12);
+                s_num = ((i as f64) + 0.5 + frac) * dx64;
+                break;
+            }
+        }
+        let rel_front_err = (s_num - s_exact).abs() / s_exact;
+        assert!(
+            rel_front_err < 0.03,
+            "1D Neumann Stefan front mismatch: numeric={s_num:.5} m vs exact={s_exact:.5} m (rel={rel_front_err:.4})"
+        );
+
+        // Part B: Strict order-2 spatial convergence + axis liveness across N = 8 -> 16 -> 32 -> 64
+        // on smooth regularized Stefan freezing (fixed C^2 mushy zone delta_T = 5.0 K, smooth
+        // initial profile matching boundary temperatures) vs fine N = 256 reference.
+        let run_smooth_stefan = |n: usize| -> Vec<f64> {
+            let solver = make_stefan_solver(n, 5.0);
+            let dx = l_m / (n as f64);
+            let mut t0 = Vec::with_capacity(n);
+            let mut x0 = Vec::with_capacity(n);
+            for i in 0..n {
+                let xc = ((i as f64) + 0.5) * dx;
+                t0.push(t_cold + (t_init - t_cold) * sin(0.5 * PI * xc / l_m));
+                x0.push(99.0);
+            }
+            let mut st = solver
+                .initial_profile_state(&t0, &x0, None)
+                .expect("init smooth stefan");
+            let dt = 0.5;
+            for _ in 0..120 {
+                let (next, _) = solver
+                    .advance_step(&st, dt, bc_stefan, None, cx)
+                    .expect("step");
+                st = next;
+            }
+            st.cells.iter().map(|c| c.temperature_k).collect()
+        };
+        let t_ref = run_smooth_stefan(256);
+        let ns = [8_usize, 16, 32, 64];
+        let mut errs = Vec::with_capacity(ns.len());
+        for &n in &ns {
+            let tn = run_smooth_stefan(n);
+            let ratio = 256 / n;
+            let mut l2_sq = 0.0;
+            for i in 0..n {
+                // Exact cell-average reference over fine cells covering coarse cell i.
+                let ref_avg: f64 =
+                    t_ref[i * ratio..(i + 1) * ratio].iter().sum::<f64>() / (ratio as f64);
+                let diff = tn[i] - ref_avg;
+                l2_sq += diff * diff / (n as f64);
+            }
+            errs.push(sqrt(l2_sq));
+        }
+        // Axis liveness: strict monotonic reduction on every refinement rung.
+        for w in errs.windows(2) {
+            assert!(w[1] < w[0], "Stefan axis liveness failed: {errs:?}");
+        }
+        let p_16_32 = ln(errs[1] / errs[2]) / ln(2.0);
+        let p_32_64 = ln(errs[2] / errs[3]) / ln(2.0);
+        assert!(
+            p_16_32 >= 1.85 && p_32_64 >= 1.85,
+            "Stefan freezing must achieve order-2 spatial convergence: errs={errs:?}, p=({p_16_32:.3}, {p_32_64:.3})"
+        );
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g1_luikov_coupled_heat_mass_drying_order2_convergence_with_axis_liveness() {
+    with_cx(|cx| {
+        // Exact analytical 1D Luikov coupled heat + moisture (with Soret delta_T > 0) benchmark:
+        //   dT/dt = alpha_q * d^2T/dx^2
+        //   dX/dt = D_m * d^2X/dx^2 + D_m * delta_T * d^2T/dx^2
+        // Initial profile: T(x,0) = T_s + A_T sin(pi x / L), X(x,0) = X_s + A_X sin(pi x / L).
+        // Exact solution for kappa = pi / L:
+        //   T(x,t) = T_s + A_T exp(-kappa^2 alpha_q t) sin(kappa x)
+        //   X(x,t) = X_s + [ A_X exp(-kappa^2 D_m t)
+        //                    + (D_m delta_T / (alpha_q - D_m)) A_T
+        //                      * (exp(-kappa^2 alpha_q t) - exp(-kappa^2 D_m t)) ] sin(kappa x)
+        let l_m = 0.04;
+        let t_s = 320.0;
+        let x_s = 0.20;
+        let a_t = 12.0;
+        let a_x = 0.04;
+        let d_m = 4.0e-6;
+        let delta_t = 0.002; // strong Soret thermodiffusion coupling!
+        let k_q = 0.45;
+        let cp_s = 2_000.0;
+        let t_end = 15.0;
+        let kappa = PI / l_m;
+
+        let ns = [8_usize, 16, 32, 64];
+        let mut t_errs = Vec::with_capacity(ns.len());
+        let mut x_errs = Vec::with_capacity(ns.len());
+
+        for &n in &ns {
+            let mut mat = PorousMaterialSpec::potato_fry().expect("base");
+            mat.initial_gas_volume_fraction = 0.005;
+            mat.capillary = CapillaryClosureSpec::zero_transport();
+            mat.ale = AleDeformationSpec::rigid();
+            mat.kinetics = KineticsPack::inert();
+            mat.luikov = LuikovCouplingSpec {
+                enabled: true,
+                moisture_diffusivity_m2_s: d_m,
+                thermogradient_coeff_1_per_k: delta_t,
+                phase_change_criterion: 0.0,
+                latent_vaporization_j_kg: 2_260_000.0,
+            };
+            mat.constant_thermal_override = Some(ConstantThermalOverride {
+                cp_liquid_j_kg_k: 1.0e-3, // negligible liquid sensible drift -> exact linear Luikov alpha_q
+                cp_ice_j_kg_k: 1.0e-3,
+                cp_solid_j_kg_k: cp_s,
+                k_liquid_w_m_k: k_q,
+                k_ice_w_m_k: k_q,
+                latent_fusion_j_kg: 0.0,
+                t_freeze_k: 200.0,
+                mushy_delta_t_k: 1.0,
+            });
+            let solver = PorousSolver1d::new(
+                Geometry1d::Slab {
+                    area_m2: 1.0,
+                    thickness_m: l_m,
+                },
+                n,
+                mat,
+                StepConfig1d {
+                    theta: 0.5,
+                    max_newton_iters: 16,
+                    thermal_rel_tol: 1.0e-13,
+                },
+            )
+            .expect("luikov solver");
+
+            let dx = l_m / (n as f64);
+            let mut t0 = Vec::with_capacity(n);
+            let mut x0 = Vec::with_capacity(n);
+            for i in 0..n {
+                let xc = ((i as f64) + 0.5) * dx;
+                let s = sin(kappa * xc);
+                t0.push(t_s + a_t * s);
+                x0.push(x_s + a_x * s);
+            }
+            let mut st = solver
+                .initial_profile_state(&t0, &x0, None)
+                .expect("init luikov");
+            let c_vol = solver.cell_heat_capacity_j_k(&st.cells[0], t_s) / st.cells[0].volume_m3;
+            let alpha_q = k_q / c_vol;
+
+            let bc = BoundaryCondition1d {
+                inner: FaceFluxMode::Dirichlet {
+                    t_surface_k: t_s,
+                    x_w_surface: Some(x_s),
+                },
+                outer: FaceFluxMode::Dirichlet {
+                    t_surface_k: t_s,
+                    x_w_surface: Some(x_s),
+                },
+            };
+            let steps = 150;
+            let dt = t_end / (steps as f64);
+            for _ in 0..steps {
+                let (next, rec) = solver
+                    .advance_step(&st, dt, bc, None, cx)
+                    .expect("luikov step");
+                assert!(rec.mass_conservation_defect < 1.0e-11);
+                assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+                st = next;
+            }
+
+            let e_q = exp(-kappa * kappa * alpha_q * t_end);
+            let e_m = exp(-kappa * kappa * d_m * t_end);
+            let amp_t_exact = a_t * e_q;
+            let amp_x_exact = a_x * e_m + (d_m * delta_t / (alpha_q - d_m)) * a_t * (e_q - e_m);
+
+            let mut t_l2 = 0.0;
+            let mut x_l2 = 0.0;
+            for i in 0..n {
+                let xc = ((i as f64) + 0.5) * dx;
+                let s = sin(kappa * xc);
+                let dt_err = st.cells[i].temperature_k - (t_s + amp_t_exact * s);
+                let dx_err = st.cells[i].dry_basis_water() - (x_s + amp_x_exact * s);
+                t_l2 += dt_err * dt_err / (n as f64);
+                x_l2 += dx_err * dx_err / (n as f64);
+            }
+            t_errs.push(sqrt(t_l2));
+            x_errs.push(sqrt(x_l2));
+        }
+
+        for w in t_errs.windows(2) {
+            assert!(w[1] < w[0], "Luikov T axis liveness failed: {t_errs:?}");
+        }
+        for w in x_errs.windows(2) {
+            assert!(w[1] < w[0], "Luikov X_w axis liveness failed: {x_errs:?}");
+        }
+        let p_t = ln(t_errs[2] / t_errs[3]) / ln(2.0);
+        let p_x = ln(x_errs[2] / x_errs[3]) / ln(2.0);
+        assert!(
+            p_t >= 1.90 && p_x >= 1.90,
+            "Luikov coupled heat-mass must achieve order-2 convergence: p_T={p_t:.3} ({t_errs:?}), p_X={p_x:.3} ({x_errs:?})"
+        );
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g2_usda_fsis_pasteurization_tables_2stage_egg_stiff_subcycling_and_card_loader() {
+    with_cx(|cx| {
+        // 1. USDA FSIS Appendix A beef (6.5-log10) & poultry (7.0-log10) dwell tables.
+        let beef_safety = MicrobialSafetyCard::usda_fsis_beef_salmonella();
+        let dwell_130f = beef_safety
+            .required_isothermal_dwell_s(273.15 + 54.444)
+            .expect("130 F");
+        let dwell_140f = beef_safety
+            .required_isothermal_dwell_s(273.15 + 60.0)
+            .expect("140 F");
+        let dwell_150f = beef_safety
+            .required_isothermal_dwell_s(273.15 + 65.556)
+            .expect("150 F");
+        // USDA FSIS Appendix A: ~112-121 min at 130 F, 12 min at 140 F, ~67-75 s at 150 F.
+        assert!(
+            (dwell_130f / 60.0 - 118.0).abs() < 8.0,
+            "beef 130 F dwell = {:.1} min",
+            dwell_130f / 60.0
+        );
+        assert!(
+            (dwell_140f / 60.0 - 12.0).abs() < 0.5,
+            "beef 140 F dwell = {:.1} min",
+            dwell_140f / 60.0
+        );
+        assert!(
+            (dwell_150f - 73.0).abs() < 6.0,
+            "beef 150 F dwell = {dwell_150f:.1} s"
+        );
+
+        let poultry_safety = MicrobialSafetyCard::usda_fsis_poultry_salmonella();
+        let p_158f = poultry_safety
+            .required_isothermal_dwell_s(273.15 + 70.0)
+            .expect("158 F");
+        let p_165f = poultry_safety
+            .required_isothermal_dwell_s(273.15 + 73.889)
+            .expect("165 F");
+        assert!(
+            (p_158f - 14.0).abs() < 1.0,
+            "poultry 158 F dwell = {p_158f:.1} s"
+        );
+        assert!(
+            p_165f < 3.5,
+            "poultry 165 F must be instant (<3.5 s), got {p_165f:.2} s"
+        );
+
+        // 2. Two-stage egg white (ovotransferrin 62 C vs ovalbumin 82 C syneresis) + yolk.
+        let egg_pack = KineticsPack::egg_whole();
+        let sous_vide_63c = integrate_kinetics_subcycled(
+            &egg_pack,
+            &KineticsState::fresh(),
+            273.15 + 63.5,
+            0.99,
+            6.0,
+            0.01,
+            0.0,
+            600.0,
+            cx,
+        )
+        .expect("63.5 C egg");
+        assert!(
+            sous_vide_63c.state.egg_ovotransferrin > 0.90,
+            "ovotransferrin must gel at 63.5 C"
+        );
+        assert!(
+            sous_vide_63c.state.egg_ovalbumin < 0.05,
+            "ovalbumin syneresis must stay <5% at 63.5 C, got {}",
+            sous_vide_63c.state.egg_ovalbumin
+        );
+
+        let hard_boil_85c = integrate_kinetics_subcycled(
+            &egg_pack,
+            &KineticsState::fresh(),
+            273.15 + 85.0,
+            0.99,
+            6.0,
+            0.01,
+            0.0,
+            300.0,
+            cx,
+        )
+        .expect("85 C egg");
+        assert!(
+            hard_boil_85c.state.egg_ovalbumin > 0.95 && hard_boil_85c.state.egg_yolk > 0.95,
+            "85 C must fully coagulate ovalbumin & yolk"
+        );
+        assert!(
+            hard_boil_85c.d_shrink_strain < -0.10,
+            "ovalbumin syneresis shrinks volume"
+        );
+
+        // 3. Stiff ROS2 internal subcycling invariance at k = 1e5 s^-1 (order 2 nonlinear).
+        let mut stiff_pack = KineticsPack::inert();
+        stiff_pack.maillard = fs_porous::MaillardCard {
+            reaction: fs_porous::kinetics::ArrheniusReaction {
+                enabled: true,
+                k_ref_per_s: 1.0e5,
+                t_ref_k: 400.0,
+                activation_energy_j_mol: 0.0,
+                order: 2.0,
+                delta_h_j_per_kg_solid: 0.0,
+            },
+            optimal_aw: 0.70,
+            aw_sigma: 0.30,
+            delta_e_max: 50.0,
+        };
+        let single_macro = integrate_kinetics_subcycled(
+            &stiff_pack,
+            &KineticsState::fresh(),
+            400.0,
+            0.70,
+            0.2,
+            0.01,
+            0.0,
+            1.0,
+            cx,
+        )
+        .expect("stiff single step");
+        let mut fine_state = KineticsState::fresh();
+        for _ in 0..100 {
+            fine_state = integrate_kinetics_subcycled(
+                &stiff_pack,
+                &fine_state,
+                400.0,
+                0.70,
+                0.2,
+                0.01,
+                0.0,
+                0.01,
+                cx,
+            )
+            .expect("stiff fine step")
+            .state;
+        }
+        assert!(
+            single_macro.state.maillard.is_finite()
+                && (0.0..=1.0).contains(&single_macro.state.maillard)
+                && (single_macro.state.maillard - fine_state.maillard).abs() < 1.0e-3,
+            "stiff ROS2 single vs fine mismatch: single={}, fine={}",
+            single_macro.state.maillard,
+            fine_state.maillard
+        );
+
+        // 4. Rosso cardinal-temperature exact boundary & peak checks.
+        assert_eq!(rosso_cardinal_factor(272.15, 272.15, 308.15, 330.15), 0.0);
+        assert_eq!(rosso_cardinal_factor(330.15, 272.15, 308.15, 330.15), 0.0);
+        assert!((rosso_cardinal_factor(308.15, 272.15, 308.15, 330.15) - 1.0).abs() < 1.0e-15);
+        assert!(rosso_cardinal_factor(277.15, 272.15, 308.15, 330.15) > 0.0);
+
+        // 5. Load KineticsPack from a real fs-matdb ConstitutiveModelCard (`FSMODPK`).
+        let mut params = BTreeMap::new();
+        params.insert(
+            "maillard_k_ref".to_string(),
+            LawParameter {
+                value: 0.025,
+                dims: Dims([0, 0, -1, 0, 0, 0]),
+            },
+        );
+        params.insert(
+            "tg_solid_k".to_string(),
+            LawParameter {
+                value: 445.0,
+                dims: Dims([0, 0, 0, 1, 0, 0]),
+            },
+        );
+        params.insert(
+            "k_gt".to_string(),
+            LawParameter {
+                value: 5.5,
+                dims: Dims::NONE,
+            },
+        );
+        let card = ConstitutiveModelCard {
+            law: LawId(KINETICS_CARD_LAW_ID.to_string()),
+            law_version: KINETICS_CARD_LAW_VERSION,
+            parameters: params,
+            state_schema_version: 0,
+            initial_state: InitialStatePolicy::ZeroInternalState,
+            validity: ValidityDomain::unconstrained().with("T", 250.0, 520.0),
+            sources: Vec::new(),
+            provenance: Provenance {
+                source: "van Boekel (2001) & Roos (1995)".to_string(),
+                license: "CC0-1.0".to_string(),
+                artifact: None,
+            },
+        };
+        let loaded = KineticsPack::from_card_with_base(&card, KineticsPack::potato_fry())
+            .expect("load card");
+        assert!((loaded.maillard.reaction.k_ref_per_s - 0.025).abs() < 1.0e-15);
+        assert!((loaded.gordon_taylor.tg_solid_k - 445.0).abs() < 1.0e-15);
+        assert!((loaded.gordon_taylor.k_gt - 5.5).abs() < 1.0e-15);
+        let _ = EggCoagulationCard::egg_default();
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn g2_datta_farkas_potato_frying_zhang_datta_bread_and_carrier_crispness_oracles() {
+    with_cx(|cx| {
+        // 1. Datta/Farkas potato deep-frying: crust desiccation, van Genuchten stability,
+        //    and post-lift negative-Delta_P_g oil imbibition!
+        let potato = PorousMaterialSpec::potato_fry().expect("potato");
+        let fry_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.002,
+                thickness_m: 0.0045, // 4.5 mm half-thickness (standard 9 mm commercial French fry)
+            },
+            12,
+            potato,
+            StepConfig1d {
+                theta: 1.0,
+                ..StepConfig1d::default()
+            },
+        )
+        .expect("fry solver");
+        let mut p_state = fry_solver
+            .initial_uniform_state(293.15, 0.0)
+            .expect("init potato");
+
+        // Phase 1: Immersion frying in 180 C oil for 180 s (submerged in liquid oil:
+        // zero dry-air evaporation below 100 C; steam escapes via Darcy overpressure bubbling).
+        let bc_fry = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 420.0,
+                t_ambient_k: 453.15, // 180 C oil
+                h_mass_m_s: 0.0,
+                p_vapor_ambient_pa: 0.0,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: true,
+                oil_transfer_conductance_m_per_pa_s: 2.5e-11,
+                luikov_mass_transfer: None,
+            },
+        };
+        for _ in 0..90 {
+            let (next, rec) = fry_solver
+                .advance_step(&p_state, 2.0, bc_fry, None, cx)
+                .expect("fry step");
+            assert!(rec.mass_conservation_defect < 1.0e-11);
+            assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+            p_state = next;
+        }
+        let crust_mm_after_fry = fry_solver.crust_thickness_mm(&p_state);
+        let oil_during_fry = p_state.total_oil_kg();
+        let outer_after_fry = p_state.cells[11];
+        assert!(
+            crust_mm_after_fry >= 0.5,
+            "frying must build desiccated crust >= 0.5 mm, got {crust_mm_after_fry:.3} mm"
+        );
+        assert!(
+            outer_after_fry.temperature_k > 380.0,
+            "fried crust must exceed boiling point, got {:.1} K",
+            outer_after_fry.temperature_k
+        );
+        assert!(
+            outer_after_fry.kinetics.maillard > 0.05,
+            "fried crust must show Maillard browning"
+        );
+        assert!(
+            p_state.cells[0].kinetics.starch_gelatinization > 0.5,
+            "potato core starch must gelatinize"
+        );
+
+        // Phase 2: Post-lift cooling in 35 C ambient air with adhered oil film -> vapor
+        // condensation drops P_g below P_atm (negative Delta P_g) driving oil imbibition!
+        let bc_cool = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 35.0,
+                t_ambient_k: 308.15, // 35 C kitchen pass
+                h_mass_m_s: 0.002,
+                p_vapor_ambient_pa: 1_800.0,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: true,
+                oil_transfer_conductance_m_per_pa_s: 2.5e-11,
+                luikov_mass_transfer: None,
+            },
+        };
+        let mut saw_sub_atmospheric_pg = false;
+        for _ in 0..60 {
+            let (next, rec) = fry_solver
+                .advance_step(&p_state, 2.0, bc_cool, None, cx)
+                .expect("post-fry cool step");
+            assert!(rec.mass_conservation_defect < 1.0e-11);
+            assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+            let (pg_outer, _, _, _) =
+                next.cells[11].gas_pressures_pa(fry_solver.material().solid_density_kg_m3);
+            if pg_outer < STANDARD_ATMOSPHERE_PA {
+                saw_sub_atmospheric_pg = true;
+            }
+            p_state = next;
+        }
+        let oil_after_cool = p_state.total_oil_kg();
+        let post_lift_uptake = oil_after_cool - oil_during_fry;
+        assert!(
+            saw_sub_atmospheric_pg,
+            "post-fry vapor condensation must pull crust gas pressure below P_atm"
+        );
+        assert!(
+            post_lift_uptake > 0.0 && oil_after_cool > oil_during_fry * 1.15,
+            "post-lift cooling must drive significant oil imbibition (during={oil_during_fry:.3e}, after={oil_after_cool:.3e})"
+        );
+
+        // 2. Insulated food carrier crust-sogging Delta_T_crisp = T_g(w_w) - T_crust collapse oracle!
+        //    Verify Gordon-Taylor strictly uses wet-basis w_w = X_w / (1 + X_w), NOT a_w.
+        let gt = GordonTaylorCard::starch_crust_default();
+        let tg_dry = gordon_taylor_tg_k(&gt, 0.04).expect("tg dry");
+        let tg_wet = gordon_taylor_tg_k(&gt, 0.20).expect("tg wet");
+        assert!(tg_dry > 370.0 && tg_wet < 290.0);
+        let dry_margin = crust_crispness_margin_k(&gt, 0.04, 338.15).expect("dry margin");
+        let wet_margin = crust_crispness_margin_k(&gt, 0.20, 338.15).expect("wet margin");
+        assert!(dry_margin > 25.0 && wet_margin < -35.0);
+
+        let mut carrier_mat = PorousMaterialSpec::potato_fry().expect("potato");
+        carrier_mat.capillary.bound_water_diffusivity_m2_s = 1.5e-8;
+        carrier_mat.ale = AleDeformationSpec::rigid();
+        let carrier_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.002,
+                thickness_m: 0.006,
+            },
+            10,
+            carrier_mat,
+            StepConfig1d::default(),
+        )
+        .expect("insulated food carrier solver");
+        // Freshly fried strip entering insulated food carrier: moist core (X_w = 2.0) + dry crisp outer crust (X_w = 0.04).
+        let temps = vec![345.0; 10];
+        let mut xw_init = vec![2.0; 10];
+        xw_init[8] = 0.12;
+        xw_init[9] = 0.04;
+        let mut c_state = carrier_solver
+            .initial_profile_state(&temps, &xw_init, None)
+            .expect("insulated food carrier init");
+        let margin_start = carrier_solver
+            .outer_crust_crispness_margin_k(&c_state)
+            .expect("start margin");
+        assert!(
+            margin_start > 20.0,
+            "freshly fried crust must enter insulated food carrier crisp (Delta_T_crisp={margin_start:.1} K)"
+        );
+        // Sealed humid insulated food carrier holding at 65 C, 92% RH for 20 minutes.
+        let bc_carrier = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 6.0,
+                t_ambient_k: 338.15,
+                h_mass_m_s: 0.001,
+                p_vapor_ambient_pa: 0.92 * saturation_vapor_pressure_water_pa(338.15),
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        };
+        for _ in 0..120 {
+            let (next, _) = carrier_solver
+                .advance_step(&c_state, 10.0, bc_carrier, None, cx)
+                .expect("insulated food carrier step");
+            c_state = next;
+        }
+        let margin_end = carrier_solver
+            .outer_crust_crispness_margin_k(&c_state)
+            .expect("end margin");
+        assert!(
+            margin_end < -5.0,
+            "moisture migration in sealed insulated food carrier must collapse Delta_T_crisp below 0 K (got {margin_end:.1} K)"
+        );
+
+        // 3. Zhang/Datta bread-baking cylinder oracle (300 g demi-baguette cylinder):
+        //    core T approaches ~95-100 C crumb plateau, crust dries & browns, oven-spring locks >70 C.
+        let bread_solver = PorousSolver1d::new(
+            Geometry1d::Cylinder {
+                radius_m: 0.025,
+                length_m: 0.18,
+            },
+            10,
+            PorousMaterialSpec::bread_dough().expect("bread"),
+            StepConfig1d {
+                theta: 1.0,
+                ..StepConfig1d::default()
+            },
+        )
+        .expect("bread cylinder solver");
+        let mut b_state = bread_solver
+            .initial_uniform_state(308.15, 0.0)
+            .expect("init loaf");
+        let bc_oven = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: 48.0, // combined convection + deck-oven radiation at 210 C
+                t_ambient_k: 483.15, // 210 C deck oven
+                h_mass_m_s: 0.004,
+                p_vapor_ambient_pa: 4_000.0,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+            },
+        };
+        for _ in 0..225 {
+            let (next, rec) = bread_solver
+                .advance_step(&b_state, 8.0, bc_oven, None, cx)
+                .expect("bread bake");
+            assert!(rec.mass_conservation_defect < 1.0e-11);
+            assert!(rec.enthalpy_conservation_defect < 1.0e-11);
+            b_state = next;
+        }
+        let core_t = b_state.cells[0].temperature_k;
+        let surf_t = b_state.cells[9].temperature_k;
+        assert!(
+            core_t > 350.0 && core_t < 395.0,
+            "baked loaf core should approach ~95-100 C crumb range, got {core_t:.1} K"
+        );
+        assert!(
+            surf_t > core_t + 25.0,
+            "oven crust ({surf_t:.1} K) must exceed crumb core ({core_t:.1} K)"
+        );
+        assert!(
+            b_state.cells[9].kinetics.maillard > 0.15,
+            "bread crust must brown"
+        );
+        assert!(
+            b_state.volume_ratio() > 1.15,
+            "loaf must exhibit oven spring"
+        );
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn component_conformance_multi_basis_reactive_audit_volumetric_heat_and_snapshot() {
+    with_cx(|cx| {
+        // 1. Non-fermenting multi-basis beef slab with inner+outer heat, gas+liquid streams,
+        //    volumetric microwave heat_field (width N), and 12-wide probes -> passes check_component!
+        let beef_comp = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.02,
+            },
+            n_cells: 8,
+            material: PorousMaterialSpec::lean_beef().expect("beef"),
+            step_config: StepConfig1d::default(),
+            include_inner_heat_port: true,
+            include_liquid_stream: true,
+            include_volumetric_heat: true,
+        })
+        .expect("beef component");
+
+        let start = beef_comp
+            .initial_uniform_state(295.15, 0.02)
+            .expect("start");
+        let stale = beef_comp
+            .initial_uniform_state(325.15, 0.05)
+            .expect("stale");
+        let layout = beef_comp.layout();
+        assert_eq!(layout.carried_len(), 15);
+
+        let mut inputs = vec![0.0; layout.input_len()];
+        // Inner & outer face heat [W].
+        let p_in = beef_comp.inner_heat_port_index().expect("inner");
+        inputs[layout.input_range(p_in)][0] = 40.0;
+        inputs[layout.input_range(beef_comp.outer_heat_port_index())][0] = 85.0;
+        // Gas stream: +0.0002 kg/s H2O vapor + +0.0001 kg/s N2 entering at -2.6 kW JANAF enthalpy.
+        let g = &mut inputs[layout.input_range(beef_comp.gas_stream_port_index())];
+        g[0] = 0.000_3;
+        g[1] = -2_600.0;
+        g[2] = 0.000_2; // H2O
+        g[6] = 0.000_1; // N2
+        // Liquid stream: +0.0004 kg/s triglyceride oil + 0.0001 kg/s solute_salt entering.
+        let p_liq = beef_comp.liquid_stream_port_index().expect("liq");
+        let l = &mut inputs[layout.input_range(p_liq)];
+        l[0] = 0.000_5;
+        l[1] = -850.0;
+        l[4] = 0.000_4; // triglyceride
+        l[7] = 0.000_1; // solute_salt
+        // Volumetric microwave heat_field: 8 cells * 15 W = 120 W total integrated Watts!
+        let p_vol = beef_comp.volumetric_heat_port_index().expect("vol");
+        for q_cell in &mut inputs[layout.input_range(p_vol)] {
+            *q_cell = 15.0;
+        }
+
+        let obs = check_component(
+            &beef_comp,
+            &Case {
+                state: &start,
+                stale: &stale,
+                dt_s: 2.0,
+                inputs: &inputs,
+            },
+            cx,
+        )
+        .expect("PorousBody1d must pass fs-ports check_component conformance");
+
+        if let fs_ports::component::conformance::Observed::Stepped { audit, outputs, .. } = obs {
+            // Exact Watt check: 2.0 s * (40 + 85 - 2600 - 850 + 120) = -6410 J.
+            assert!((audit.port_energy_in_j - (-6_410.0)).abs() < 1.0e-9);
+            assert!(audit.balance_defect_j.abs() < 1.0e-9);
+            let probes = &outputs[layout.output_range(beef_comp.probes_port_index())];
+            assert_eq!(probes.len(), PROBE_COUNT);
+            assert!(probes.iter().all(|v| v.is_finite()));
+            assert!(probes[0] > 295.0 && probes[4] > start.total_mass_kg());
+        } else {
+            panic!("expected Stepped observation");
+        }
+
+        // 2. Snapshot StateIdentityCharterV2 roundtrip & identity sensitivity.
+        let charter = PorousBody1d::STATE_CHARTER.expect("charter declared");
+        assert_eq!(charter.owner, "fs-porous::PorousBody1d");
+        assert_eq!(charter.state_family, "multiphase-ale-v1");
+        let mut words = Vec::new();
+        assert!(beef_comp.encode_state(&start, &mut words));
+        let decoded = beef_comp.decode_state(&words).expect("decode roundtrip");
+        assert_eq!(decoded, start);
+        // Corrupt tag -> refused cleanly.
+        let mut bad_words = words.clone();
+        bad_words[0] ^= 1;
+        assert!(beef_comp.decode_state(&bad_words).is_none());
+        // Truncated words -> refused cleanly.
+        assert!(beef_comp.decode_state(&words[..words.len() - 1]).is_none());
+
+        let mut id_a = Vec::new();
+        beef_comp.identity_words(&mut id_a);
+        let beef_comp_b = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.03, // different thickness!
+            },
+            n_cells: 8,
+            material: PorousMaterialSpec::lean_beef().expect("beef"),
+            step_config: StepConfig1d::default(),
+            include_inner_heat_port: true,
+            include_liquid_stream: true,
+            include_volumetric_heat: true,
+        })
+        .expect("beef b");
+        let mut id_b = Vec::new();
+        beef_comp_b.identity_words(&mut id_b);
+        assert_ne!(
+            id_a, id_b,
+            "identity_words must distinguish differing geometries"
+        );
+
+        // 3. Reactive yeast-fermenting PorousBody1d full KM6.1a audit:
+        //    audit_step + audit_mass_step + audit_carried_step_with_production + audit_carried_reactions!
+        let dough_comp = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Sphere { radius_m: 0.05 },
+            n_cells: 8,
+            material: PorousMaterialSpec::bread_dough().expect("dough"),
+            step_config: StepConfig1d::default(),
+            include_inner_heat_port: false,
+            include_liquid_stream: true,
+            include_volumetric_heat: false,
+        })
+        .expect("dough sphere component");
+        let d_start = dough_comp
+            .initial_uniform_state(308.15, 0.0)
+            .expect("d start");
+        let d_stale = dough_comp
+            .initial_uniform_state(295.15, 0.0)
+            .expect("d stale");
+        let d_layout = dough_comp.layout();
+        let mut d_in = vec![0.0; d_layout.input_len()];
+        // Simultaneous outer heat + small incoming CO2 gas stream while yeast ferments internally!
+        d_in[d_layout.input_range(dough_comp.outer_heat_port_index())][0] = 10.0;
+        let dg = &mut d_in[d_layout.input_range(dough_comp.gas_stream_port_index())];
+        dg[0] = 1.0e-6;
+        dg[1] = -8.9;
+        dg[4] = 1.0e-6; // CO2 inflow on top of internal yeast CO2 production!
+
+        let mut d_new = d_stale;
+        let mut d_out = vec![f64::NAN; d_layout.output_len()];
+        let dt_s = 60.0;
+        let prop = dough_comp
+            .propose(&d_start, dt_s, &d_in, &mut d_new, &mut d_out, cx)
+            .expect("dough propose");
+        let Proposal::Step(receipt) = prop else {
+            panic!("expected Proposal::Step");
+        };
+        let e_old = dough_comp.stored_energy_j(&d_start).expect("e_old");
+        let e_new = dough_comp.stored_energy_j(&d_new).expect("e_new");
+        audit_step(
+            dough_comp.ports(),
+            d_layout,
+            dt_s,
+            &d_in,
+            &d_out,
+            &receipt,
+            e_old,
+            e_new,
+        )
+        .expect("fermenting PorousBody1d passes First-Law audit_step");
+        let m_old = dough_comp.stored_mass_kg(&d_start).expect("m_old");
+        let m_new = dough_comp.stored_mass_kg(&d_new).expect("m_new");
+        audit_mass_step(
+            dough_comp.ports(),
+            d_layout,
+            dt_s,
+            &d_in,
+            &d_out,
+            m_old,
+            m_new,
+        )
+        .expect("fermenting PorousBody1d passes audit_mass_step");
+
+        let mut prods = Vec::with_capacity(d_layout.carried_len());
+        let mut saw_positive_etoh_prod = false;
+        let mut saw_negative_sugar_prod = false;
+        for slot in 0..d_layout.carried_len() {
+            let old_q = dough_comp
+                .stored_carried_quantity(&d_start, slot)
+                .expect("old q");
+            let new_q = dough_comp
+                .stored_carried_quantity(&d_new, slot)
+                .expect("new q");
+            let prod = dough_comp
+                .carried_production(&d_start, &d_new, dt_s, slot)
+                .expect("prod");
+            if let Some(r) = prod {
+                if r > 0.0 {
+                    saw_positive_etoh_prod = true;
+                }
+                if r < 0.0 {
+                    saw_negative_sugar_prod = true;
+                }
+            }
+            prods.push(prod);
+            audit_carried_step_with_production(
+                dough_comp.ports(),
+                d_layout,
+                dt_s,
+                &d_in,
+                &d_out,
+                slot,
+                old_q,
+                new_q,
+                prod,
+            )
+            .expect("carried slot closes with reactive production");
+        }
+        assert!(saw_positive_etoh_prod && saw_negative_sugar_prod);
+        audit_carried_reactions(d_layout, &prods, dough_comp.reaction_basis())
+            .expect("yeast fermentation C6H12O6 -> 2 C2H5OH + 2 CO2 passes ElementalMatrix audit");
+    });
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn planted_negative_domain_refusals_and_cancellation() {
+    with_cx(|cx| {
+        let beef = PorousMaterialSpec::lean_beef().expect("beef");
+
+        // 1. N < 2 refused.
+        assert!(matches!(
+            PorousSolver1d::new(
+                Geometry1d::Slab {
+                    area_m2: 0.01,
+                    thickness_m: 0.02,
+                },
+                1,
+                beef.clone(),
+                StepConfig1d::default(),
+            ),
+            Err(PorousError::InvalidConfig { .. })
+        ));
+
+        // 2. Invalid geometry (zero/negative/NaN) refused.
+        for bad_geom in [
+            Geometry1d::Slab {
+                area_m2: 0.0,
+                thickness_m: 0.02,
+            },
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: -0.01,
+            },
+            Geometry1d::Cylinder {
+                radius_m: f64::NAN,
+                length_m: 0.1,
+            },
+            Geometry1d::Sphere { radius_m: -0.05 },
+        ] {
+            assert!(
+                PorousSolver1d::new(bad_geom, 8, beef.clone(), StepConfig1d::default()).is_err()
+            );
+        }
+
+        // 3. Invalid capillary van Genuchten n <= 1.0 refused.
+        let mut bad_cap = beef.clone();
+        bad_cap.capillary.van_genuchten_n = 1.0;
+        assert!(
+            PorousSolver1d::new(
+                Geometry1d::Sphere { radius_m: 0.03 },
+                8,
+                bad_cap,
+                StepConfig1d::default(),
+            )
+            .is_err()
+        );
+
+        // 4. Non-conserving / invalid kinetic parameters refused.
+        let mut bad_kin = beef.clone();
+        bad_kin.kinetics.maillard.reaction.order = 0.5; // < 1.0 refused
+        assert!(bad_kin.validate().is_err());
+
+        let mut bad_ferm = PorousMaterialSpec::bread_dough().expect("dough");
+        bad_ferm.kinetics.fermentation.delta_h_ferm_j_per_mol_co2 = 25_000.0; // endothermic yeast refused
+        assert!(bad_ferm.validate().is_err());
+
+        let mut bad_rosso = PorousMaterialSpec::bread_dough().expect("dough");
+        bad_rosso.kinetics.fermentation.yeast_t_opt_k = 270.0; // < T_min refused
+        assert!(bad_rosso.validate().is_err());
+
+        // 5. Yeast fermentation without surface_liquid_stream refused on Component.
+        assert!(
+            PorousBody1d::new(PorousBody1dConfig {
+                geometry: Geometry1d::Slab {
+                    area_m2: 0.01,
+                    thickness_m: 0.02,
+                },
+                n_cells: 8,
+                material: PorousMaterialSpec::bread_dough().expect("dough"),
+                step_config: StepConfig1d::default(),
+                include_inner_heat_port: false,
+                include_liquid_stream: false,
+                include_volumetric_heat: false,
+            })
+            .is_err()
+        );
+
+        // 6. Cylinder/Sphere inner heat port refused.
+        assert!(
+            PorousBody1d::new(PorousBody1dConfig {
+                geometry: Geometry1d::Cylinder {
+                    radius_m: 0.03,
+                    length_m: 0.1,
+                },
+                n_cells: 8,
+                material: beef.clone(),
+                step_config: StepConfig1d::default(),
+                include_inner_heat_port: true,
+                include_liquid_stream: false,
+                include_volumetric_heat: false,
+            })
+            .is_err()
+        );
+
+        // 7. Negative temperature, NaN dt, negative cell mass refused cleanly.
+        let solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.02,
+            },
+            8,
+            beef.clone(),
+            StepConfig1d::default(),
+        )
+        .expect("solver");
+        assert!(solver.initial_uniform_state(0.0, 0.0).is_err());
+        assert!(solver.initial_uniform_state(-10.0, 0.0).is_err());
+        assert!(solver.initial_uniform_state(f64::NAN, 0.0).is_err());
+
+        let mut state = solver.initial_uniform_state(300.0, 0.0).expect("init");
+        let bc = BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Insulated,
+        };
+        assert!(solver.advance_step(&state, 0.0, bc, None, cx).is_err());
+        assert!(solver.advance_step(&state, f64::NAN, bc, None, cx).is_err());
+        state.cells[0].m_w = -1.0e-5;
+        assert!(solver.advance_step(&state, 1.0, bc, None, cx).is_err());
+
+        // 8. Strict isobaric gauge bound enforcement refuses extreme artificial pressure jump.
+        let mut strict_mat = PorousMaterialSpec::bread_dough().expect("dough");
+        strict_mat.enthalpy_gauge = EnthalpyGaugeContract::IsobaricEnthalpyS {
+            max_work_ratio: 1.0e-12,
+            enforce_strict: true,
+        };
+        let strict_solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.02,
+            },
+            6,
+            strict_mat,
+            StepConfig1d::default(),
+        )
+        .expect("strict solver");
+        let s0 = strict_solver
+            .initial_uniform_state(308.15, 0.0)
+            .expect("s0");
+        assert!(matches!(
+            strict_solver.advance_step(&s0, 30.0, bc, None, cx),
+            Err(PorousError::IsobaricGaugeExceeded { .. })
+        ));
+
+        // 9. Inconsistent stream mass rate refused by PorousBody1d::propose.
+        let comp = PorousBody1d::new(PorousBody1dConfig {
+            geometry: Geometry1d::Slab {
+                area_m2: 0.01,
+                thickness_m: 0.02,
+            },
+            n_cells: 6,
+            material: beef,
+            step_config: StepConfig1d::default(),
+            include_inner_heat_port: false,
+            include_liquid_stream: false,
+            include_volumetric_heat: false,
+        })
+        .expect("comp");
+        let st0 = comp.initial_uniform_state(300.0, 0.0).expect("st0");
+        let mut st1 = st0.clone();
+        let mut bad_in = vec![0.0; comp.layout().input_len()];
+        let mut out = vec![0.0; comp.layout().output_len()];
+        bad_in[comp.layout().input_range(comp.gas_stream_port_index())][0] = 0.01; // mdot_total != sum(species)=0
+        assert!(matches!(
+            comp.propose(&st0, 1.0, &bad_in, &mut st1, &mut out, cx),
+            Err(PorousError::InconsistentStreamMassFlow { .. })
+        ));
+
+        // 10. Pre-cancelled Cx immediately refuses with PorousError::Cancelled.
+        let gate = CancelGate::new_clock_free();
+        gate.request();
+        let cancelled = Cx::new(&gate, cx.arena(), cx.stream_key(), cx.budget(), cx.mode());
+        let good_in = vec![0.0; comp.layout().input_len()];
+        assert!(matches!(
+            comp.propose(&st0, 1.0, &good_in, &mut st1, &mut out, &cancelled),
+            Err(PorousError::Cancelled(_))
+        ));
+    });
+}

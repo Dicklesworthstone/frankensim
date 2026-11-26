@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-lumped-cooling-coil-walkin
+redistribution	permitted	Generic vendor-neutral ASHRAE-derived lumped cooling-coil performance envelopes for commercial walk-in coolers and freezers; attribution retained
+citation	Generic vendor-neutral Wave-1 lumped walk-in cooler and freezer evaporator/condenser cooling-coil envelopes covering high-altitude and hot-ambient derating [provenance:derived/empirical]: ASHRAE Handbook - Refrigeration Ch. 13 and Ch. 24; AHRI Standard 420 / 1250 generic envelopes
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

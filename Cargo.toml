@@ -175,6 +175,8 @@ members = [
     "crates/fs-conduction",
     "crates/fs-convection",
     "crates/fs-airflow",
+    "crates/fs-multiphase",
+    "crates/fs-porous",
     "crates/fs-project",
     "crates/fs-cli",
     "crates/fs-evidence-runner",

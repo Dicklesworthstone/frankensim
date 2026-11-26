@@ -1,0 +1,115 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-toast-01a-conveyor-radiant-toaster",
+  "batches": [
+    {
+      "batch_id": "bread-slice-12mm",
+      "food_pack_id": "kitchen-food-bread-white-crumb",
+      "initial_aw": 0.95,
+      "initial_temp_k": 295.15,
+      "mass_kg": 0.12,
+      "matdb_card_digest": "73f7dfb27440aead5e93907b5f30a71ff0028990e3d8e0b3a96646981592f824",
+      "thickness_mm": 12.0,
+      "vessel_id": "belt-mesh-tray"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-toast-1ph-20a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-TOASTER-CONVEYOR-2800W",
+      "cavity_class": null,
+      "cavity_depth_mm": 420.0,
+      "cavity_height_mm": 90.0,
+      "cavity_width_mm": 350.0,
+      "circuit_id": "ckt-toast-1ph-20a",
+      "depth_mm": 540.0,
+      "fixture_id": "toaster-conveyor-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 390.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "maillard": "dd1d40a9e2966b569081d93f7f43297dfaa74faf591599394589dcfcf2b9591a",
+        "reflector": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2800.0,
+      "si_parameters": {
+        "dwell_fast_s": 35.0,
+        "dwell_medium_s": 60.0,
+        "dwell_slow_s": 90.0,
+        "emitter_temp_k": 1030.0
+      },
+      "width_mm": 440.0,
+      "x_mm": 2800.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "bread-slice-12mm",
+        "fixture_id": "toaster-conveyor-1",
+        "op": "LoadVessel",
+        "vessel_id": "belt-mesh-tray"
+      },
+      "gesture_id": "g01-feed-bread",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "toaster-conveyor-1",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": 1030.0
+      },
+      "gesture_id": "g02-energize-quartz",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.55,
+      "form": "SheetPanHalf",
+      "height_mm": 20.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "belt-mesh-tray",
+      "wall_thickness_mm": 1.2
+    }
+  ],
+  "walk_ins": []
+}

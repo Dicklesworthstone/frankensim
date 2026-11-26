@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-AF-01	porous_crust_desiccation_crispness	blocker	Air-fryer crust crispness vs oven-baked texture requires porous capillary drying + Tg(w_w).	Upgrade to KX-AIRFRY-01b on fs-porous in KM9.2b.
+UNK-AF-02	packed_bed_ergun_tortuosity	medium	Irregular frozen-fry packing changes Ergun drag across batch cuts.	Measure differential pressure across loaded baskets.

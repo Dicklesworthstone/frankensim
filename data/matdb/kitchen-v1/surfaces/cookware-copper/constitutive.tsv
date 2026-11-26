@@ -1,0 +1,18 @@
+frankensim.constitutive-source.v1
+model	surface	kitchen-cookware-surface-v1	1	0	zero	bounded
+parameter	surface	rohsenow_csf_water	0.0128	1
+parameter	surface	rohsenow_n_water	1	1
+parameter	surface	rohsenow_csf_ethanol	0.0027	1
+parameter	surface	rohsenow_n_ethanol	1.7	1
+parameter	surface	contact_angle_water	76	deg
+parameter	surface	emissivity_clean	0.07	1
+parameter	surface	emissivity_seasoned_oxidized	0.65	1
+parameter	surface	contact_conductance_dry	750	W/m^2/K
+parameter	surface	contact_conductance_oiled	3000	W/m^2/K
+parameter	surface	contact_resistance_dry	0.00133333	m^2*K/W
+parameter	surface	contact_resistance_oiled	0.00033333	m^2*K/W
+parameter	surface	protein_adhesion_release_energy	0.36	J/m^2
+parameter	surface	surface_roughness_ra	2.5e-7	m
+parameter	surface	max_safe_temp_k	873.15	K
+validity	surface	T	253.15	873.15	K
+validity	surface	P_contact	0	50000	Pa

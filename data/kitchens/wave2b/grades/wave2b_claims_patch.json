@@ -1,0 +1,185 @@
+{
+  "note": "Do not apply to kitchen-claims.json until central RCH compiles and passes crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs on ts1/ts2 and records measured host/ram_gib/cores/wall_time_s. Rows citing absent-hunt corpus refs stay ungated honestly per xtask check-kitchen-claims.",
+  "proposed_promotions": [
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f2861-raw-pan-traces"
+      ],
+      "assembly": "data/kitchens/wave2b/appliances/kx_combi_01_ovens_and_steamers.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/combi-ovens/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "combi-ovens",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_1_kx_combi_01_combi_convection_deck_and_rapid_cook",
+        "receipt:data/kitchens/wave2b/grades/combi-ovens/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/combi-ovens/receipt.jsonl",
+      "scenario_id": "KX-COMBI-01",
+      "subsystem": "commercial-ovens-and-steamers"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-iec-60705-cavity-field-map"
+      ],
+      "assembly": "data/kitchens/wave2b/appliances/kx_mw_01_commercial_microwave.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/commercial-microwaves/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "commercial-microwaves",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_2_kx_mw_01_iec60705_moisture_pumping_and_thawing",
+        "receipt:data/kitchens/wave2b/grades/commercial-microwaves/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/commercial-microwaves/receipt.jsonl",
+      "scenario_id": "KX-MW-01",
+      "subsystem": "commercial-microwaves"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-datta-farkas-raw-profiles"
+      ],
+      "assembly": "data/kitchens/wave2b/appliances/kx_bake_01_proofing_retarding_baking.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/baking-and-cold-retarding/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "baking-and-cold-retarding",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_3_kx_bake_01_proofing_cold_retard_and_oven_spring",
+        "receipt:data/kitchens/wave2b/grades/baking-and-cold-retarding/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/baking-and-cold-retarding/receipt.jsonl",
+      "scenario_id": "KX-BAKE-01",
+      "subsystem": "baking-crusting-and-yeast-fermentation"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-live-commissary-telemetry"
+      ],
+      "assembly": "data/kitchens/wave2b/appliances/kx_btuwall_01b_walkin_preos_ice.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/walkin-v2-preos-ice/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "walkin-v2-preos-ice",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_4_kx_btuwall_01b_preos_frosting_defrost_and_ice_machine",
+        "receipt:data/kitchens/wave2b/grades/walkin-v2-preos-ice/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/walkin-v2-preos-ice/receipt.jsonl",
+      "scenario_id": "KX-BTUWALL-01b",
+      "subsystem": "cold-chain-walkins-blast-chillers-and-ice-machines"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-holding-sogout-trials"
+      ],
+      "assembly": "data/kitchens/wave2b/appliances/kx_hold_01b_carrier_crispness_v2.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/insulated-carrier-crispness-v2/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "insulated-carrier-crispness-v2",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_5_kx_hold_01b_carrier_crispness_v2_vented_vs_sealed",
+        "receipt:data/kitchens/wave2b/grades/insulated-carrier-crispness-v2/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/insulated-carrier-crispness-v2/receipt.jsonl",
+      "scenario_id": "KX-HOLD-01b",
+      "subsystem": "hot-holding-cabinets-and-cambros"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/wave2b/appliances/kx_sv_01b_sousvide_hydrolysis_v2.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/sous-vide-v2-hydrolysis/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "sous-vide-v2-hydrolysis",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_6_kx_sv_01b_sous_vide_v2_hydrolysis_and_purge",
+        "receipt:data/kitchens/wave2b/grades/sous-vide-v2-hydrolysis/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/sous-vide-v2-hydrolysis/receipt.jsonl",
+      "scenario_id": "KX-SV-01b",
+      "subsystem": "sous-vide-immersion-circulators"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/wave2b/appliances/kx_toast_01b_toaster_porous_v2.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/conveyor-toaster-v2/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "conveyor-toaster-v2",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_7_kx_toast_01b_conveyor_toaster_porous_crust_v2",
+        "receipt:data/kitchens/wave2b/grades/conveyor-toaster-v2/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/conveyor-toaster-v2/receipt.jsonl",
+      "scenario_id": "KX-TOAST-01b",
+      "subsystem": "conveyor-and-popup-toasters"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/wave2b/appliances/kx_airfry_01b_airfryer_porous_v2.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.4,
+        "receipt_ref": "data/kitchens/wave2b/grades/air-fryer-v2/receipt.jsonl",
+        "wall_time_s": 5.0
+      },
+      "description_slug": "air-fryer-v2",
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2b_ovens_bake_v2.rs::oracle_8_kx_airfry_01b_air_fryer_porous_crust_v2",
+        "receipt:data/kitchens/wave2b/grades/air-fryer-v2/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2b/grades/air-fryer-v2/receipt.jsonl",
+      "scenario_id": "KX-AIRFRY-01b",
+      "subsystem": "commercial-air-fryers"
+    }
+  ],
+  "schema": "frankensim-kitchen-claims-patch-v1",
+  "wave": "Wave 2b"
+}

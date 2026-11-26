@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-food-potato-russet-fry-cut
+redistribution	permitted	Public-domain USDA FoodData Central proximate composition and peer-reviewed empirical transport correlations; attribution retained
+citation	Raw russet potato flesh fry-cut; proximate fractions [provenance:measured]: USDA FDC 170030 (USDA Agricultural Research Service FoodData Central, https://fdc.nal.usda.gov); freezing point & bound water [provenance:empirical]: ASHRAE Handbook Refrigeration Ch. 19; porous permeability, van Genuchten capillary & GAB sorption [provenance:borrowed/empirical]: Halder, Dhall & Datta (2007) Trans IChemE C 85:209; Ni & Datta (1999) AIChE J 45:1615
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

@@ -1,0 +1,40 @@
+{
+  "archetype_id": "ARCH-TOASTER-CONVEYOR-2800W-V2",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_toast_01b_toaster_porous_v2.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "conveyor-toaster-v2",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] upgrade of KX-TOAST-01a resolving the Wave-1 fixed-1mm moisture approximation: couples 2-band spectral quartz-IR radiosity (fs-conduction) with 1D porous bread-crumb solver (fs-porous) to resolve internal moisture depth gradients, surface 100 C flash evaporation plateau, crust desiccation (a_w < 0.70), Gordon-Taylor crispness, and belt-speed Maillard Delta E* (<1e-11 KQ0).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "2D bread-slice thermal warping/curling and buttered-bun sugar caramelization streaks"
+  ],
+  "physics_present": [
+    "Two-band spectral diffuse quartz-IR radiosity (fs-conduction::component::EnclosureRadiosityComponent::two_band_kitchen_ir)",
+    "1D porous multiphase moisture depth profile with internal evaporation-condensation and capillary transport (fs-porous::PorousSolver1d)",
+    "Surface 100 C flash plateau transitioning into outer crust desiccation (a_w < 0.70) and Maillard browning Delta E* across 35 s / 60 s / 90 s belt dwell"
+  ],
+  "provenance": [
+    {
+      "parameter": "bread_crumb_plateau",
+      "source": "vvreg:kitchen-zhang-datta-bread-core-plateau",
+      "source_tier": "published-experiment",
+      "value": "372.15 K (~99 C)"
+    },
+    {
+      "parameter": "maillard_kinetics",
+      "source": "data/matdb/kitchen-v1/kinetics/maillard-browning",
+      "source_tier": "published-experiment",
+      "value": "Ea=115-118 kJ/mol, optimal a_w=0.70"
+    }
+  ],
+  "reference_protocol": "Zhang & Datta (2006) bread thermal/moisture transport + 2-band quartz-IR porous crust desiccation (a_w < 0.70) and Maillard Delta E* across belt speeds.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

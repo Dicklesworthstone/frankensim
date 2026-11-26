@@ -1,0 +1,17 @@
+frankensim.constitutive-source.v1
+model	lactobacillus_sourdough	kitchen-lab-acidification-v1	1	1	declared	bounded
+parameter	lactobacillus_sourdough	t_min_k	273.15	K
+parameter	lactobacillus_sourdough	t_opt_k	305.15	K
+parameter	lactobacillus_sourdough	t_max_k	321.15	K
+parameter	lactobacillus_sourdough	cold_retard_low_k	275.15	K
+parameter	lactobacillus_sourdough	cold_retard_high_k	283.15	K
+parameter	lactobacillus_sourdough	acid_rate_opt	1.1e-5	mol/kg/s
+parameter	lactobacillus_sourdough	cold_lactic_to_acetic_ratio	2.2	1
+parameter	lactobacillus_sourdough	warm_lactic_to_acetic_ratio	4.1	1
+parameter	lactobacillus_sourdough	ph_initial	5.8	1
+parameter	lactobacillus_sourdough	ph_floor	3.85	1
+parameter	lactobacillus_sourdough	dough_buffer_capacity	0.045	mol/kg
+parameter	lactobacillus_sourdough	proteolysis_extensibility_gain	0.35	1
+validity	lactobacillus_sourdough	T	273.15	333.15	K
+validity	lactobacillus_sourdough	pH	3.5	6.5	1
+validity	lactobacillus_sourdough	X_salt	0	0.05	1

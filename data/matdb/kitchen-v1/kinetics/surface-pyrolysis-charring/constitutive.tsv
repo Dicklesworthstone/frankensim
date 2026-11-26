@@ -1,0 +1,10 @@
+frankensim.constitutive-source.v1
+model	pyrolysis	kitchen-pyrolysis-charring	1	1	zero	bounded
+parameter	pyrolysis	pre_exponential_a	8.5e13	s^-1
+parameter	pyrolysis	activation_energy_ea	162000	J/mol
+parameter	pyrolysis	t_onset_k	473.15	K
+parameter	pyrolysis	char_yield_fraction	0.24	1
+parameter	pyrolysis	volatile_mass_fraction	0.76	1
+parameter	pyrolysis	reaction_enthalpy	-180000	J/mol
+validity	pyrolysis	T	453.15	673.15	K
+validity	pyrolysis	a_w	0	0.35	1

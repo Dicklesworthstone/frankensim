@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-meat-myosin-denaturation
+redistribution	permitted	Published peer-reviewed muscle-protein DSC thermal denaturation kinetics; attribution retained
+citation	Meat myofibrillar myosin thermal denaturation kinetics (50-55 C transition) and contractile juice expulsion [provenance:empirical/measured]: Martens, Stabursvik & Martens (1982) J Texture Stud 13:291-309; Wright, Leach & Wilding (1977) J Sci Food Agric 28:557-564; Tornberg (2005) Meat Sci 70:493-508
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

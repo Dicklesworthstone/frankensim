@@ -266,16 +266,17 @@ mod janaf_bridge_tests {
     }
 
     /// Kitchen-like gas bank with strongly negative H2O formation enthalpy
-    /// (~-13.4 MJ/kg, a8 ~ -29_100 K) to expose any unshifted-gauge energy leak.
+    /// (~-13.4 MJ/kg, a7 ~ -29_100 K) to expose any unshifted-gauge energy leak.
+    /// Species are listed in `IdealGasEquilibriumV1`'s canonical alphabetical order (`[H2O, N2]`).
     fn kitchen_like_gas() -> MixtureGas {
         let models = vec![
-            nasa_species("N2", 0.0280134, 3.5, 0.0),
             nasa_species("H2O", 0.0180153, 4.04, -29_100.0),
+            nasa_species("N2", 0.0280134, 3.5, 0.0),
         ];
         let ids: Vec<_> = models.iter().map(|m| m.species().clone()).collect();
         let bank = IdealGasEquilibriumV1::new(
             ElementalMatrix::new(
-                vec![ElementId::new("N").unwrap(), ElementId::new("H").unwrap()],
+                vec![ElementId::new("H").unwrap(), ElementId::new("N").unwrap()],
                 ids.clone(),
                 vec![vec![2, 0], vec![0, 2]],
             )
@@ -295,6 +296,20 @@ mod janaf_bridge_tests {
     #[test]
     fn janaf_gauge_bridge_conserves_physical_energy_exactly_under_steam_injection() {
         let gas = kitchen_like_gas();
+        let h2o_idx = gas
+            .source()
+            .models()
+            .iter()
+            .position(|m| m.species().as_str() == "H2O")
+            .expect("H2O species present");
+        let n2_idx = 1 - h2o_idx;
+        let mut y_lower = vec![0.0_f64; 2];
+        y_lower[h2o_idx] = 0.02;
+        y_lower[n2_idx] = 0.98;
+        let mut y_upper = vec![0.0_f64; 2];
+        y_upper[h2o_idx] = 0.05;
+        y_upper[n2_idx] = 0.95;
+
         let mut zone = TwoZone::new(
             gas.clone(),
             Area::new(20.0),
@@ -302,22 +317,23 @@ mod janaf_bridge_tests {
             Length::new(1.5),
             Pressure::new(101_325.0),
             [Temperature::new(298.15), Temperature::new(330.0)],
-            [vec![0.98, 0.02], vec![0.95, 0.05]],
+            [y_lower, y_upper],
             || false,
         )
         .unwrap();
 
         // Inject 0.01 kg/s of 400 K steam + 2500 W direct sensible heat into upper layer.
         let t_steam = Temperature::new(400.0);
-        let mdot_species = [0.0_f64, 0.01_f64];
-        let h_steam_abs_j_kg = gas.source().models()[1]
+        let mut mdot_species = [0.0_f64; 2];
+        mdot_species[h2o_idx] = 0.01_f64;
+        let h_steam_abs_j_kg = gas.source().models()[h2o_idx]
             .evaluate_properties(t_steam)
             .unwrap()
             .h()
             .value()
-            / gas.source().models()[1].molar_mass().value();
+            / gas.source().models()[h2o_idx].molar_mass().value();
         let direct_heat_w = 2_500.0_f64;
-        let wire_enthalpy_rate_w = mdot_species[1] * h_steam_abs_j_kg + direct_heat_w;
+        let wire_enthalpy_rate_w = mdot_species[h2o_idx] * h_steam_abs_j_kg + direct_heat_w;
 
         // Round-trip helper consistency.
         let referenced_rate =

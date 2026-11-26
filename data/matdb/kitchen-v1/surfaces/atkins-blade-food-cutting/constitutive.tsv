@@ -1,0 +1,71 @@
+frankensim.constitutive-source.v1
+model	cheddar_cheese	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	cheddar_cheese	fracture_toughness_gc	18	J/m^2
+parameter	cheddar_cheese	shear_yield_k	18000	Pa
+parameter	cheddar_cheese	youngs_modulus_e	280000	Pa
+parameter	cheddar_cheese	flank_friction_mu	0.38	1
+parameter	cheddar_cheese	archard_wear_coeff	1.5e-14	Pa^-1
+parameter	cheddar_cheese	edge_radius_ref_m	5e-6	m
+validity	cheddar_cheese	T	273.15	313.15	K
+validity	cheddar_cheese	v_cut	0.005	3	m/s
+validity	cheddar_cheese	slice_push_ratio	0	5	1
+model	raw_beef	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	raw_beef	fracture_toughness_gc	1850	J/m^2
+parameter	raw_beef	shear_yield_k	32000	Pa
+parameter	raw_beef	youngs_modulus_e	160000	Pa
+parameter	raw_beef	flank_friction_mu	0.22	1
+parameter	raw_beef	archard_wear_coeff	4e-14	Pa^-1
+parameter	raw_beef	edge_radius_ref_m	5e-6	m
+validity	raw_beef	T	273.15	303.15	K
+validity	raw_beef	v_cut	0.005	3	m/s
+validity	raw_beef	slice_push_ratio	0	5	1
+model	cooked_beef	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	cooked_beef	fracture_toughness_gc	620	J/m^2
+parameter	cooked_beef	shear_yield_k	54000	Pa
+parameter	cooked_beef	youngs_modulus_e	480000	Pa
+parameter	cooked_beef	flank_friction_mu	0.26	1
+parameter	cooked_beef	archard_wear_coeff	6.5e-14	Pa^-1
+parameter	cooked_beef	edge_radius_ref_m	5e-6	m
+validity	cooked_beef	T	273.15	353.15	K
+validity	cooked_beef	v_cut	0.005	3	m/s
+validity	cooked_beef	slice_push_ratio	0	5	1
+model	raw_potato	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	raw_potato	fracture_toughness_gc	165	J/m^2
+parameter	raw_potato	shear_yield_k	280000	Pa
+parameter	raw_potato	youngs_modulus_e	4.2e6	Pa
+parameter	raw_potato	flank_friction_mu	0.3	1
+parameter	raw_potato	archard_wear_coeff	8e-14	Pa^-1
+parameter	raw_potato	edge_radius_ref_m	5e-6	m
+validity	raw_potato	T	273.15	313.15	K
+validity	raw_potato	v_cut	0.005	3	m/s
+validity	raw_potato	slice_push_ratio	0	5	1
+model	raw_onion	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	raw_onion	fracture_toughness_gc	95	J/m^2
+parameter	raw_onion	shear_yield_k	190000	Pa
+parameter	raw_onion	youngs_modulus_e	3.1e6	Pa
+parameter	raw_onion	flank_friction_mu	0.18	1
+parameter	raw_onion	archard_wear_coeff	4.5e-14	Pa^-1
+parameter	raw_onion	edge_radius_ref_m	5e-6	m
+validity	raw_onion	T	273.15	313.15	K
+validity	raw_onion	v_cut	0.005	3	m/s
+validity	raw_onion	slice_push_ratio	0	5	1
+model	raw_carrot	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	raw_carrot	fracture_toughness_gc	240	J/m^2
+parameter	raw_carrot	shear_yield_k	420000	Pa
+parameter	raw_carrot	youngs_modulus_e	8.5e6	Pa
+parameter	raw_carrot	flank_friction_mu	0.28	1
+parameter	raw_carrot	archard_wear_coeff	1.4e-13	Pa^-1
+parameter	raw_carrot	edge_radius_ref_m	5e-6	m
+validity	raw_carrot	T	273.15	313.15	K
+validity	raw_carrot	v_cut	0.005	3	m/s
+validity	raw_carrot	slice_push_ratio	0	5	1
+model	crusty_bread	kitchen-atkins-cutting-v1	1	0	zero	bounded
+parameter	crusty_bread	fracture_toughness_gc	75	J/m^2
+parameter	crusty_bread	shear_yield_k	85000	Pa
+parameter	crusty_bread	youngs_modulus_e	1.4e6	Pa
+parameter	crusty_bread	flank_friction_mu	0.34	1
+parameter	crusty_bread	archard_wear_coeff	1.1e-13	Pa^-1
+parameter	crusty_bread	edge_radius_ref_m	5e-6	m
+validity	crusty_bread	T	273.15	343.15	K
+validity	crusty_bread	v_cut	0.005	3	m/s
+validity	crusty_bread	slice_push_ratio	0	5	1

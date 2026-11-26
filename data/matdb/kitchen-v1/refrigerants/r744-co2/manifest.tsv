@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-refrigerant-r744-co2
+redistribution	permitted	Public-domain NIST Chemistry WebBook critical constants and ASHRAE Standard 34 nominal blend compositions; attribution retained
+citation	Transcritical CO2 commercial refrigeration fluid R-744 (T_c=30.9782 C / 304.1282 K transcritical boundary, ASHRAE 34 safety class A1); critical & blend data [provenance:measured/derived/fitted]: Span & Wagner (1996) J Phys Chem Ref Data 25(6):1509-1596; ASHRAE Standard 34 safety class A1; Peneloux shift [provenance:fitted] at 250 K / 2.5 MPa NIST rho=1049.8 kg/m^3; declared near-critical cubic-EOS error band 18 pct above 0.95*T_c (288.92 K)
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

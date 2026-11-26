@@ -66,7 +66,7 @@ impl CavitySolveConfig {
             direct_limits: DirectLimits {
                 max_symbolic_entries: 4_000_000,
                 max_analysis_work: 400_000_000,
-                max_numeric_work: 2_000_000_000,
+                max_numeric_work: 200_000_000_000,
                 max_front_dim: 2_048,
             },
         }
@@ -400,7 +400,7 @@ impl CavityEigenConfig {
             direct_limits: DirectLimits {
                 max_symbolic_entries: 4_000_000,
                 max_analysis_work: 400_000_000,
-                max_numeric_work: 2_000_000_000,
+                max_numeric_work: 200_000_000_000,
                 max_front_dim: 2_048,
             },
         }
@@ -526,9 +526,12 @@ fn prepare_eigen_operators(
     cx.checkpoint().map_err(|_| CavityError::Cancelled)?;
 
     let cancelled = || cx.is_cancel_requested();
+    // Both G^T M G and K_curl + sigma*M (sigma >= 1) are strictly SPD on the free
+    // Dirichlet/PEC subspace, so 1x1 LDL^T pivoting is exact and avoids unnecessary
+    // 2x2 Bunch-Kaufman pivot-scan work accounting.
     let ldlt_opts = LdltOptions {
         pivot_threshold: 0.01,
-        allow_2x2: true,
+        allow_2x2: false,
         max_factor_bytes: Some(config.max_factor_bytes),
         ..LdltOptions::default()
     };
@@ -759,25 +762,27 @@ fn m_orthonormalize(basis: &mut [Vec<f64>], m_mat: &Csr) -> Result<(), CavityErr
     let n = m_mat.nrows();
     let mut m_prev: Vec<Vec<f64>> = Vec::with_capacity(basis.len());
     for idx in 0..basis.len() {
+        let (prev_basis, rest) = basis.split_at_mut(idx);
+        let cur = &mut rest[0];
         // Two-pass modified Gram-Schmidt in the M inner product.
         for _ in 0..2 {
-            for (prev, m_p) in basis[..idx].iter().zip(&m_prev) {
-                let coeff = fs_solver::dot(&basis[idx], m_p);
-                for (dst, &src) in basis[idx].iter_mut().zip(prev) {
+            for (prev, m_p) in prev_basis.iter().zip(&m_prev) {
+                let coeff = fs_solver::dot(cur, m_p);
+                for (dst, &src) in cur.iter_mut().zip(prev) {
                     *dst -= coeff * src;
                 }
             }
         }
         let mut mv = vec![0.0_f64; n];
-        m_mat.spmv(&basis[idx], &mut mv);
-        let norm_sq = fs_solver::dot(&basis[idx], &mv);
+        m_mat.spmv(cur, &mut mv);
+        let norm_sq = fs_solver::dot(cur, &mv);
         if !(norm_sq.is_finite() && norm_sq > 1e-28) {
             return Err(CavityError::EigenSolverFailed(
                 "M-orthogonalization lost linear independence in subspace",
             ));
         }
         let inv_norm = 1.0 / det::sqrt(norm_sq);
-        for val in &mut basis[idx] {
+        for val in cur.iter_mut() {
             *val *= inv_norm;
         }
         for val in &mut mv {

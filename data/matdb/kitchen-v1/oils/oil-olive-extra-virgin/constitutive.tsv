@@ -1,0 +1,34 @@
+frankensim.constitutive-source.v1
+model	oil_thermophysics	kitchen-cooking-oil	1	0	zero	bounded
+parameter	oil_thermophysics	lipid_mass_fraction	0.998	1
+parameter	oil_thermophysics	water_mass_fraction	0.002	1
+parameter	oil_thermophysics	milk_solids_mass_fraction	0	1
+parameter	oil_thermophysics	salt_nacl_mass_fraction	0	1
+parameter	oil_thermophysics	t_ref	298.15	K
+parameter	oil_thermophysics	rho_ref	911	kg/m^3
+parameter	oil_thermophysics	drho_dt	-0.65	kg/m^3/K
+parameter	oil_thermophysics	cp_ref	1970	J/kg/K
+parameter	oil_thermophysics	dcp_dt	2.15	J/kg/K^2
+parameter	oil_thermophysics	k_ref	0.169	W/m/K
+parameter	oil_thermophysics	dk_dt	-0.0002	W/m/K^2
+parameter	oil_thermophysics	mu_0	2e-06	Pa*s
+parameter	oil_thermophysics	e_visc	26100	J/mol
+parameter	oil_thermophysics	sigma_ref	0.0324	N/m
+parameter	oil_thermophysics	dsigma_dt	-6.6e-05	N/m/K
+parameter	oil_thermophysics	t_smoke_fresh	433.15	K
+parameter	oil_thermophysics	t_flash	573.15	K
+parameter	oil_thermophysics	t_autoignition	635.15	K
+parameter	oil_thermophysics	k_hyd	140000	s^-1
+parameter	oil_thermophysics	ea_hyd	83000	J/mol
+parameter	oil_thermophysics	k_ox	260000	s^-1
+parameter	oil_thermophysics	ea_ox	89000	J/mol
+parameter	oil_thermophysics	k_poly	150000	s^-1
+parameter	oil_thermophysics	ea_poly	95000	J/mol
+parameter	oil_thermophysics	beta_ffa	-1150	K
+parameter	oil_thermophysics	beta_tpm	-110	K
+parameter	oil_thermophysics	gamma_tpm	2.4	1
+parameter	oil_thermophysics	ffa_fresh	0.005	1
+parameter	oil_thermophysics	tpm_discard_limit	0.25	1
+validity	oil_thermophysics	T	273.15	573.15	K
+validity	oil_thermophysics	P	50000	200000	Pa
+validity	oil_thermophysics	tpm	0	0.3	1

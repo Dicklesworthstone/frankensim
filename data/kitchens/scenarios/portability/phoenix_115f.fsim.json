@@ -1,0 +1,267 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 97409.52,
+    "barometric_provenance": "isa-troposphere-elevation-331m",
+    "elevation_m": 331.0,
+    "rh_amb": 0.15,
+    "t_amb_k": 319.261
+  },
+  "assembly_id": "km9-3-portability-phoenix-115f",
+  "batches": [
+    {
+      "batch_id": "braise-stock-12l",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 0.99,
+      "initial_temp_k": 293.15,
+      "mass_kg": 12.0,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 180.0,
+      "vessel_id": "stockpot-20qt-braise"
+    },
+    {
+      "batch_id": "hearth-dough-trays",
+      "food_pack_id": "kitchen-food-bread-lean-dough",
+      "initial_aw": 0.96,
+      "initial_temp_k": 299.15,
+      "mass_kg": 4.8,
+      "matdb_card_digest": "570f77837f1de8179825e0a7a7c6ac6a0e2c9e3c31c9188588ba469722dc43a5",
+      "thickness_mm": 55.0,
+      "vessel_id": "pan-combi-bake-1"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 60.0,
+      "circuit_id": "ckt-combi-3ph-60a",
+      "phases": 3,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-boil-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 30.0,
+      "circuit_id": "ckt-walkin-1ph-30a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-ice-1ph-20a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-COMBI-10PAN-ELEC",
+      "cavity_class": "CombiOven",
+      "cavity_depth_mm": 640.0,
+      "cavity_height_mm": 820.0,
+      "cavity_width_mm": 560.0,
+      "circuit_id": "ckt-combi-3ph-60a",
+      "depth_mm": 780.0,
+      "fixture_id": "combi-oven-main",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 1060.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cavity": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": 68.0,
+      "rated_power_w": 14500.0,
+      "si_parameters": {
+        "convective_htc_sea_level_w_m2_k": 68.0,
+        "steam_injection_rate_kg_s": 0.0045
+      },
+      "width_mm": 860.0,
+      "x_mm": 1000.0,
+      "y_mm": 500.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-boil-1ph-25a",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-braise-1",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 260.0,
+      "matdb_card_digests": {
+        "vessel": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "base_area_m2": 0.053093
+      },
+      "width_mm": 360.0,
+      "x_mm": 2200.0,
+      "y_mm": 500.0
+    },
+    {
+      "archetype_id": "ARCH-WALKIN-COOLER-18K",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-walkin-1ph-30a",
+      "depth_mm": 3048.0,
+      "fixture_id": "walkin-cooler-main",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 2438.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cooling_coil": "2cea2d500658d2d3ff0f49ea27d46fb9c0e564b210d522168287ae24cb97c027",
+        "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2200.0,
+      "si_parameters": {
+        "cop_nominal": 2.85,
+        "door_height_m": 1.981,
+        "door_width_m": 0.914,
+        "evaporator_capacity_w": 5275.0
+      },
+      "width_mm": 3810.0,
+      "x_mm": 4500.0,
+      "y_mm": 500.0
+    },
+    {
+      "archetype_id": "ARCH-ICEMAKER-AIR-500LB",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-ice-1ph-20a",
+      "depth_mm": 610.0,
+      "fixture_id": "ice-machine-aircooled",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 1680.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 1450.0,
+      "si_parameters": {
+        "rated_harvest_kg_day": 226.8
+      },
+      "width_mm": 762.0,
+      "x_mm": 4500.0,
+      "y_mm": 4200.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "braise-stock-12l",
+        "fixture_id": "hob-braise-1",
+        "op": "LoadVessel",
+        "vessel_id": "stockpot-20qt-braise"
+      },
+      "gesture_id": "g01-load-braise",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-braise-1",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g02-start-braise",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "hearth-dough-trays",
+        "fixture_id": "combi-oven-main",
+        "op": "LoadVessel",
+        "vessel_id": "pan-combi-bake-1"
+      },
+      "gesture_id": "g03-load-dough",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 60.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 2400.0,
+      "hood_id": "hood-main-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3400.0,
+      "x_min_mm": 800.0,
+      "y_max_mm": 1700.0,
+      "y_min_mm": 300.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 3.4,
+      "form": "StockPot",
+      "height_mm": 270.0,
+      "length_mm": 305.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "stockpot-20qt-braise",
+      "wall_thickness_mm": 2.9
+    },
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.85,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-combi-bake-1",
+      "wall_thickness_mm": 0.9
+    }
+  ],
+  "walk_ins": [
+    {
+      "door_area_m2": 1.811,
+      "evaporator_capacity_w": 5275.0,
+      "fixture_id": "walkin-cooler-main",
+      "internal_volume_m3": 28.31,
+      "refrigerant_card_digest": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66",
+      "setpoint_k": 275.15,
+      "walkin_id": "walkin-box-1",
+      "wall_r_value_m2_k_w": 4.4
+    }
+  ]
+}

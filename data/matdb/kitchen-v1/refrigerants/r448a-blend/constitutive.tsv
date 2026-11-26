@@ -1,0 +1,50 @@
+frankensim.constitutive-source.v1
+model	refrigerant_pr	peng-robinson-refrigerant-v1	1	0	zero	bounded
+parameter	refrigerant_pr	component_count	5	1
+parameter	refrigerant_pr	mixture_critical_temperature	354.76	K
+parameter	refrigerant_pr	mixture_critical_pressure	4595000	Pa
+parameter	refrigerant_pr	mixture_molar_mass	0.086283	kg/mol
+parameter	refrigerant_pr	normal_boiling_point	227.25	K
+parameter	refrigerant_pr	temperature_glide_1bar	6.1	K
+parameter	refrigerant_pr	ashrae34_toxicity_class	1	1
+parameter	refrigerant_pr	ashrae34_flammability_class	1	1
+parameter	refrigerant_pr	gwp_100yr	1387	1
+parameter	refrigerant_pr	subcritical_accurate_t_max	337.02	K
+parameter	refrigerant_pr	near_critical_density_error_band	0.05	1
+parameter	refrigerant_pr	comp_0_mass_fraction	0.26	1
+parameter	refrigerant_pr	comp_0_mole_fraction	0.431216	1
+parameter	refrigerant_pr	comp_0_critical_temperature	351.255	K
+parameter	refrigerant_pr	comp_0_critical_pressure	5782000	Pa
+parameter	refrigerant_pr	comp_0_acentric_factor	0.2769	1
+parameter	refrigerant_pr	comp_0_molar_mass	0.052024	kg/mol
+parameter	refrigerant_pr	comp_0_peneloux_c	6.048446e-06	m^3/mol
+parameter	refrigerant_pr	comp_1_mass_fraction	0.26	1
+parameter	refrigerant_pr	comp_1_mole_fraction	0.186915	1
+parameter	refrigerant_pr	comp_1_critical_temperature	339.173	K
+parameter	refrigerant_pr	comp_1_critical_pressure	3617700	Pa
+parameter	refrigerant_pr	comp_1_acentric_factor	0.3052	1
+parameter	refrigerant_pr	comp_1_molar_mass	0.12002	kg/mol
+parameter	refrigerant_pr	comp_1_peneloux_c	-3.162847e-06	m^3/mol
+parameter	refrigerant_pr	comp_2_mass_fraction	0.2	1
+parameter	refrigerant_pr	comp_2_mole_fraction	0.151321	1
+parameter	refrigerant_pr	comp_2_critical_temperature	367.85	K
+parameter	refrigerant_pr	comp_2_critical_pressure	3382200	Pa
+parameter	refrigerant_pr	comp_2_acentric_factor	0.276	1
+parameter	refrigerant_pr	comp_2_molar_mass	0.11404	kg/mol
+parameter	refrigerant_pr	comp_2_peneloux_c	-9.542529e-07	m^3/mol
+parameter	refrigerant_pr	comp_3_mass_fraction	0.21	1
+parameter	refrigerant_pr	comp_3_mole_fraction	0.177586	1
+parameter	refrigerant_pr	comp_3_critical_temperature	374.21	K
+parameter	refrigerant_pr	comp_3_critical_pressure	4059280	Pa
+parameter	refrigerant_pr	comp_3_acentric_factor	0.32684	1
+parameter	refrigerant_pr	comp_3_molar_mass	0.102032	kg/mol
+parameter	refrigerant_pr	comp_3_peneloux_c	1.186135e-06	m^3/mol
+parameter	refrigerant_pr	comp_4_mass_fraction	0.07	1
+parameter	refrigerant_pr	comp_4_mole_fraction	0.052962	1
+parameter	refrigerant_pr	comp_4_critical_temperature	382.513	K
+parameter	refrigerant_pr	comp_4_critical_pressure	3634900	Pa
+parameter	refrigerant_pr	comp_4_acentric_factor	0.313	1
+parameter	refrigerant_pr	comp_4_molar_mass	0.11404	kg/mol
+parameter	refrigerant_pr	comp_4_peneloux_c	-1.997079e-06	m^3/mol
+validity	refrigerant_pr	T	220	340	K
+validity	refrigerant_pr	P	50000	4200000	Pa

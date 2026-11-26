@@ -1,0 +1,36 @@
+frankensim.constitutive-source.v1
+model	refrigerant_pr	peng-robinson-refrigerant-v1	1	0	zero	bounded
+parameter	refrigerant_pr	component_count	3	1
+parameter	refrigerant_pr	mixture_critical_temperature	345.2	K
+parameter	refrigerant_pr	mixture_critical_pressure	3728900	Pa
+parameter	refrigerant_pr	mixture_molar_mass	0.097603	kg/mol
+parameter	refrigerant_pr	normal_boiling_point	226.95	K
+parameter	refrigerant_pr	temperature_glide_1bar	0.5	K
+parameter	refrigerant_pr	ashrae34_toxicity_class	1	1
+parameter	refrigerant_pr	ashrae34_flammability_class	1	1
+parameter	refrigerant_pr	gwp_100yr	3922	1
+parameter	refrigerant_pr	subcritical_accurate_t_max	327.94	K
+parameter	refrigerant_pr	near_critical_density_error_band	0.04	1
+parameter	refrigerant_pr	comp_0_mass_fraction	0.44	1
+parameter	refrigerant_pr	comp_0_mole_fraction	0.357819	1
+parameter	refrigerant_pr	comp_0_critical_temperature	339.173	K
+parameter	refrigerant_pr	comp_0_critical_pressure	3617700	Pa
+parameter	refrigerant_pr	comp_0_acentric_factor	0.3052	1
+parameter	refrigerant_pr	comp_0_molar_mass	0.12002	kg/mol
+parameter	refrigerant_pr	comp_0_peneloux_c	-3.162847e-06	m^3/mol
+parameter	refrigerant_pr	comp_1_mass_fraction	0.52	1
+parameter	refrigerant_pr	comp_1_mole_fraction	0.603917	1
+parameter	refrigerant_pr	comp_1_critical_temperature	345.857	K
+parameter	refrigerant_pr	comp_1_critical_pressure	3761000	Pa
+parameter	refrigerant_pr	comp_1_acentric_factor	0.2615	1
+parameter	refrigerant_pr	comp_1_molar_mass	0.084041	kg/mol
+parameter	refrigerant_pr	comp_1_peneloux_c	2.430315e-06	m^3/mol
+parameter	refrigerant_pr	comp_2_mass_fraction	0.04	1
+parameter	refrigerant_pr	comp_2_mole_fraction	0.038264	1
+parameter	refrigerant_pr	comp_2_critical_temperature	374.21	K
+parameter	refrigerant_pr	comp_2_critical_pressure	4059280	Pa
+parameter	refrigerant_pr	comp_2_acentric_factor	0.32684	1
+parameter	refrigerant_pr	comp_2_molar_mass	0.102032	kg/mol
+parameter	refrigerant_pr	comp_2_peneloux_c	1.186135e-06	m^3/mol
+validity	refrigerant_pr	T	215	330	K
+validity	refrigerant_pr	P	50000	3500000	Pa

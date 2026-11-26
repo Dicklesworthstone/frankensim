@@ -1441,15 +1441,21 @@ impl InductionCoilComponent {
 
         {
             let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(entry) = &cache.entry
-                && entry.content_hash == digest
-                && entry.sigma_bucket == sigma_bucket
-                && entry.mu_bucket == mu_bucket
-                && entry.freq_bits == freq_bits
-                && entry.gap_bits == gap_bits
-            {
+            let hit = cache.entry.as_ref().and_then(|entry| {
+                if entry.content_hash == digest
+                    && entry.sigma_bucket == sigma_bucket
+                    && entry.mu_bucket == mu_bucket
+                    && entry.freq_bits == freq_bits
+                    && entry.gap_bits == gap_bits
+                {
+                    Some((entry.ring_weights.clone(), entry.fem_flux_coupling))
+                } else {
+                    None
+                }
+            });
+            if let Some(hit) = hit {
                 cache.hits = cache.hits.saturating_add(1);
-                return Ok((entry.ring_weights.clone(), entry.fem_flux_coupling));
+                return Ok(hit);
             }
         }
 

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-lab-cold-retarding
+redistribution	permitted	Published peer-reviewed sourdough lactic acid bacteria acidification kinetics for ambient and cold-retarding (2-10 C) fermentation; attribution retained
+citation	Lactic acid bacteria (LAB) sourdough acidification and cold-retarding (2-10 C) lactic/acetic shift kinetics [provenance:empirical/borrowed]: Ganzle et al. (1998) Appl Environ Microbiol 64:2616-2623; De Vuyst & Neysens (2005) Trends Food Sci Technol 16:43-56
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

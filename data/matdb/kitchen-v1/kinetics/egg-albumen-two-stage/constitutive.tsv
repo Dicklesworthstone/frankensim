@@ -1,0 +1,14 @@
+frankensim.constitutive-source.v1
+model	albumen_two_stage	kitchen-egg-two-stage-coagulation	1	1	zero	bounded
+parameter	albumen_two_stage	stage1_pre_exponential_a	4.8e39	s^-1
+parameter	albumen_two_stage	stage1_activation_energy_ea	278000	J/mol
+parameter	albumen_two_stage	stage1_t_onset_k	335.15	K
+parameter	albumen_two_stage	stage1_protein_fraction	0.12	1
+parameter	albumen_two_stage	stage2_pre_exponential_a	1.9e48	s^-1
+parameter	albumen_two_stage	stage2_activation_energy_ea	352000	J/mol
+parameter	albumen_two_stage	stage2_t_onset_k	355.15	K
+parameter	albumen_two_stage	stage2_protein_fraction	0.54	1
+parameter	albumen_two_stage	syneresis_expulsion_pa	28000	Pa
+parameter	albumen_two_stage	denaturation_enthalpy	14200	J/kg
+validity	albumen_two_stage	T	313.15	383.15	K
+validity	albumen_two_stage	pH	7.5	9.5	1

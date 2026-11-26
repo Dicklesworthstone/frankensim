@@ -1,0 +1,31 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const __wbg_kitchentwinsim_free: (a: number, b: number) => void;
+export const kitchentwinsim_active_time_s: (a: number) => number;
+export const kitchentwinsim_engine_info: (a: number) => [number, number];
+export const kitchentwinsim_last_error: (a: number) => [number, number];
+export const kitchentwinsim_matdb_catalog_digest: (a: number) => [number, number];
+export const kitchentwinsim_new: () => number;
+export const kitchentwinsim_porous_profiles: (a: number) => [number, number];
+export const kitchentwinsim_prep_spatial_detail: (a: number) => [number, number];
+export const kitchentwinsim_render_audio_block: (a: number, b: number) => [number, number];
+export const kitchentwinsim_reset: (a: number) => void;
+export const kitchentwinsim_select_lab: (a: number, b: number) => void;
+export const kitchentwinsim_set_cold_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => void;
+export const kitchentwinsim_set_oven_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
+export const kitchentwinsim_set_prep_config: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const kitchentwinsim_set_stove_config: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number) => void;
+export const kitchentwinsim_snapshot: (a: number) => [number, number];
+export const kitchentwinsim_split_receipt_hex: (a: number) => [number, number];
+export const kitchentwinsim_state_digest_hex: (a: number) => [number, number];
+export const kitchentwinsim_step_all: (a: number, b: number, c: number, d: number) => void;
+export const kitchentwinsim_step_frame: (a: number, b: number) => number;
+export const kitchentwinsim_trigger_deglaze: (a: number, b: number) => void;
+export const kitchentwinsim_trigger_knife_cut: (a: number) => void;
+export const wasm_init: () => void;
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_start: () => void;

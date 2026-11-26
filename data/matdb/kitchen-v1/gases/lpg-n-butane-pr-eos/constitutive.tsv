@@ -1,0 +1,14 @@
+frankensim.constitutive-source.v1
+model	pr_eos	peng-robinson-pure	1	0	zero	bounded
+parameter	pr_eos	critical_temperature	425.125	K
+parameter	pr_eos	critical_pressure	3796000	Pa
+parameter	pr_eos	acentric_factor	0.2002	1
+parameter	pr_eos	molar_mass	0.0581222	kg/mol
+parameter	pr_eos	peneloux_volume_shift	-4.967257e-06	m^3/mol
+parameter	pr_eos	normal_boiling_point	272.66	K
+parameter	pr_eos	lhv_mass	45720000	J/kg
+parameter	pr_eos	hhv_mass	49500000	J/kg
+parameter	pr_eos	sigma_lj	4.687e-10	m
+parameter	pr_eos	eps_over_kb	531.4	K
+validity	pr_eos	T	200	2500	K
+validity	pr_eos	P	10000	5000000	Pa

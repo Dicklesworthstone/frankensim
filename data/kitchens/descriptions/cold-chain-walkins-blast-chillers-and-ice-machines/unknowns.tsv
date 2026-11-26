@@ -1,0 +1,4 @@
+id	parameter	severity	impact	resolution
+UNK-WI-01	evaporator_frost_fouling_ua_decay	high	Evaporator UA decay under high-humidity hot-pan loading is omitted in [S-W1] lumped coil.	Deliver PR-EOS frost-layer coupling in Wave 2 KM2.3.
+UNK-WI-02	box_air_rack_stratification_k	medium	Top-shelf vs bottom-shelf air spread during hot-load pulls can exceed 4 degF.	Acquire commissary multi-height thermistor traces (kitchen-absent-live-commissary-telemetry).
+UNK-WI-03	door_open_traffic_duty	medium	Shift-level door opening duration depends on operator workflow.	Instrument walk-in magnetic reed switch in KOD3 pilot.

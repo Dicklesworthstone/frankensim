@@ -1,0 +1,209 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-gas-01-open-top-gas-and-electric-radiant-ranges",
+  "batches": [
+    {
+      "batch_id": "boil-load-gas",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 9.07,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 140.0,
+      "vessel_id": "pot-f1521-gas"
+    },
+    {
+      "batch_id": "boil-load-elec",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 9.07,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 140.0,
+      "vessel_id": "pot-f1521-elec"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 80.0,
+      "circuit_id": "ckt-elec-range-3ph-80a",
+      "phases": 3,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-RANGE-GAS-6B-180K",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 864.0,
+      "fixture_id": "range-gas-6b",
+      "gas_header_id": "gas-ng-range-main",
+      "heating_source": "GasBurner",
+      "height_mm": 914.0,
+      "hob_diameter_mm": 305.0,
+      "matdb_card_digests": {
+        "grate": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+        "pot": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 60000.0,
+      "si_parameters": {
+        "burner_count": 6.0,
+        "burner_rated_lhv_w": 10000.0,
+        "header_length_m": 18.0,
+        "standoff_gap_m": 0.038
+      },
+      "width_mm": 914.0,
+      "x_mm": 1500.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-RANGE-ELEC-6B-18KW",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-elec-range-3ph-80a",
+      "depth_mm": 864.0,
+      "fixture_id": "range-elec-6b",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 914.0,
+      "hob_diameter_mm": 280.0,
+      "matdb_card_digests": {
+        "pot": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 18000.0,
+      "si_parameters": {
+        "coil_area_m2": 0.038,
+        "element_count": 6.0,
+        "element_rated_w": 3000.0
+      },
+      "width_mm": 914.0,
+      "x_mm": 2600.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [
+    {
+      "fuel": "NaturalGas",
+      "header_id": "gas-ng-range-main",
+      "manifold_pressure_pa": 996.35,
+      "max_thermal_watts": 75000.0
+    }
+  ],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "boil-load-gas",
+        "fixture_id": "range-gas-6b",
+        "op": "LoadVessel",
+        "vessel_id": "pot-f1521-gas"
+      },
+      "gesture_id": "g01-load-gas-pot",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "range-gas-6b",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g02-fire-gas-range",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "boil-load-elec",
+        "fixture_id": "range-elec-6b",
+        "op": "LoadVessel",
+        "vessel_id": "pot-f1521-elec"
+      },
+      "gesture_id": "g03-load-elec-pot",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "range-elec-6b",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g04-fire-elec-range",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 2400.0,
+      "hood_id": "hood-range-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3800.0,
+      "x_min_mm": 1400.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 500.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 2.6,
+      "form": "StockPot",
+      "height_mm": 220.0,
+      "length_mm": 305.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pot-f1521-gas",
+      "wall_thickness_mm": 1.6
+    },
+    {
+      "diameter_or_width_mm": 280.0,
+      "empty_mass_kg": 2.3,
+      "form": "StockPot",
+      "height_mm": 200.0,
+      "length_mm": 280.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pot-f1521-elec",
+      "wall_thickness_mm": 1.6
+    }
+  ],
+  "walk_ins": []
+}

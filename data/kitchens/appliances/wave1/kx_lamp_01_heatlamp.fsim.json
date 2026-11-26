@@ -1,0 +1,113 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.5,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-lamp-01-overhead-strip-ir-heatlamp",
+  "batches": [
+    {
+      "batch_id": "batch-pass-potato",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.82,
+      "initial_temp_k": 341.48,
+      "mass_kg": 2.4,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 30.0,
+      "vessel_id": "pan-pass-fries"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-lamp-1ph-20a",
+      "phases": 1,
+      "voltage_v": 120.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-HEATLAMP-IR-1500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-lamp-1ph-20a",
+      "depth_mm": 152.0,
+      "fixture_id": "heatlamp-strip-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 64.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "reflector": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 1500.0,
+      "si_parameters": {
+        "element_temp_k": 960.0,
+        "mount_height_high_m": 0.4064,
+        "mount_height_low_m": 0.254
+      },
+      "width_mm": 1219.0,
+      "x_mm": 1500.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "batch-pass-potato",
+        "fixture_id": "heatlamp-strip-1",
+        "op": "LoadVessel",
+        "vessel_id": "pan-pass-fries"
+      },
+      "gesture_id": "g01-place-pass-pan",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "heatlamp-strip-1",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": 960.0
+      },
+      "gesture_id": "g02-energize-lamp",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.6,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-pass-fries",
+      "wall_thickness_mm": 0.9
+    }
+  ],
+  "walk_ins": []
+}

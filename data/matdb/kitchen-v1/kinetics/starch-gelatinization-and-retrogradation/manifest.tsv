@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-starch-gelatinization-retrogradation
+redistribution	permitted	Published peer-reviewed cereal and food-polymer starch gelatinization and Avrami retrogradation kinetics; attribution retained
+citation	Moisture-dependent starch gelatinization and Avrami amylopectin retrogradation staling kinetics [provenance:empirical/borrowed]: Donovan (1979) Biopolymers 18:263-275; Lund (1984) Crit Rev Food Sci Nutr 20:249-273; Gray & Bemiller (2003) Compr Rev Food Sci Food Saf 2:1-21
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

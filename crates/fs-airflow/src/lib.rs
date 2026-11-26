@@ -9,6 +9,7 @@
 //! nominal estimates, without interval root certificates.
 
 /// Hydrostatic two-layer wall openings with simultaneous directional exchange.
+#[cfg(feature = "coupled-networks")]
 pub mod stratified;
 
 /// Gosney–Olama (1975) bi-directional doorway and walk-in infiltration kernel.
@@ -34,13 +35,25 @@ pub mod component;
 #[cfg(feature = "component")]
 pub mod hood_component;
 
+#[cfg(feature = "coupled-networks")]
 pub mod composite;
+#[cfg(feature = "coupled-networks")]
 pub mod conjugate;
+#[cfg(feature = "coupled-networks")]
 pub mod graph;
+#[cfg(feature = "coupled-networks")]
 pub mod qoi;
+#[cfg(feature = "coupled-networks")]
 pub mod registered_qoi;
+#[cfg(feature = "coupled-networks")]
 pub mod requirement_composition;
 
+#[cfg(feature = "coupled-networks")]
+pub use network_core::*;
+
+#[cfg(feature = "coupled-networks")]
+mod network_core {
+use crate::graph;
 use core::fmt;
 use fs_convection::CorrelationInputs;
 use fs_evidence::{
@@ -121,13 +134,13 @@ impl FanPoint {
 /// Validated monotone fan data and its physical authority.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanCurve {
-    name: String,
-    points: Vec<FanPoint>,
-    source: SourceProvenance,
-    pressure_tolerance_rel: f64,
-    tolerance_basis: ToleranceBasis,
-    admissible_min_flow: VolumetricFlowRate,
-    speed_ratio_domain: (f64, f64),
+    pub(crate) name: String,
+    pub(crate) points: Vec<FanPoint>,
+    pub(crate) source: SourceProvenance,
+    pub(crate) pressure_tolerance_rel: f64,
+    pub(crate) tolerance_basis: ToleranceBasis,
+    pub(crate) admissible_min_flow: VolumetricFlowRate,
+    pub(crate) speed_ratio_domain: (f64, f64),
 }
 
 impl FanCurve {
@@ -346,11 +359,11 @@ pub enum FanArrangement {
 /// One or more identical fans at a declared speed ratio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanBank {
-    curve: FanCurve,
-    count: usize,
-    arrangement: FanArrangement,
-    speed_ratio: f64,
-    gas_scaling: graph::thermal::medium::fan::FanGasScaling,
+    pub(crate) curve: FanCurve,
+    pub(crate) count: usize,
+    pub(crate) arrangement: FanArrangement,
+    pub(crate) speed_ratio: f64,
+    pub(crate) gas_scaling: graph::thermal::medium::fan::FanGasScaling,
 }
 
 impl FanBank {
@@ -533,7 +546,7 @@ pub struct LossElement {
     ///
     /// Absence means that no validated operating domain was supplied. It must
     /// remain cardless rather than being widened to an unconstrained claim.
-    regime_validity: Option<ValidityDomain>,
+    pub(crate) regime_validity: Option<ValidityDomain>,
 }
 
 impl LossElement {
@@ -734,7 +747,7 @@ pub fn sharp_edged_orifice_loss(
 
 /// Explicit leakage path, kept distinct so a network cannot silently omit it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LeakageElement(LossElement);
+pub struct LeakageElement(pub(crate) LossElement);
 
 impl LeakageElement {
     /// Mark a validated loss element as the enclosure leakage path.
@@ -886,8 +899,8 @@ enum ResistanceBound {
 /// Enclosure network with one mandatory, explicit leakage branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnclosureNetwork {
-    full: LossNetwork,
-    leakage_name: String,
+    pub(crate) full: LossNetwork,
+    pub(crate) leakage_name: String,
 }
 
 impl EnclosureNetwork {
@@ -1993,3 +2006,4 @@ impl fmt::Display for AirflowError {
 }
 
 impl std::error::Error for AirflowError {}
+}

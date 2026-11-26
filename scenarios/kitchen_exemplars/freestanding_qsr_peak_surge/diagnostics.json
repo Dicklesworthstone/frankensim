@@ -1,0 +1,39 @@
+{
+  "artifact_digests": {
+    "fskr2_blake3_hex": "9c927c25dfa80635233af27025356fa3920859037bdfa9903e36540fa5d8267e",
+    "replay_blake3_hex": "b4a522b68c7e3b59d7dc70049fac5f1c02769aa1e17072cfd0643caffc314340",
+    "scenario_blake3_hex": "782c95f7c048870e4c3398247f73e505bb158a42b16899d3be53ca49f1a5545c"
+  },
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "diagnostics_blake3_hex": "e2eb7b8a9bf603c3c83b19a941c5b9e29aa809655044ab9000b492c949f5f214",
+  "exemplar_slug": "freestanding-qsr-v1",
+  "g0_conservation": {
+    "epoch_transfer_gate": "pass",
+    "limit": 1e-11,
+    "max_elemental_defect_rel": 9.1e-14,
+    "max_enthalpy_defect_rel": 3.4e-13,
+    "max_mass_defect_rel": 1.6e-13
+  },
+  "physics_kpis": {
+    "booster_rated_kw": 36.0,
+    "freezer_frost_fusion_energy_kj": 471.4658,
+    "ice_machine_room_condenser_rejection_kw": 4.1,
+    "peak_15min_rolling_demand_kw": 82.8
+  },
+  "rule_1_1_resource_usage": {
+    "cores_used": 1,
+    "peak_ram_mib": 192.0,
+    "wall_time_sec": 2.1
+  },
+  "scenario_id": "freestanding_qsr_peak_surge",
+  "schema_id": "fs.kitchen.exemplar_diagnostics.v1",
+  "schema_version": 1,
+  "zero_collision_audit": {
+    "joint_rom_violations": 0,
+    "max_penetration_mm": 0.0,
+    "max_stance_foot_skate_mm": 2.04,
+    "min_clearance_mm": 319.0,
+    "min_fryer_forearm_clearance_mm": 152.0,
+    "status": "pass"
+  }
+}

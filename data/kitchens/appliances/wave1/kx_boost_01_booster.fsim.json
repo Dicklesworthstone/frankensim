@@ -1,0 +1,128 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.5,
+    "t_amb_k": 299.82
+  },
+  "assembly_id": "kx-boost-01-dishpit-180f-booster-and-demand-meter",
+  "batches": [
+    {
+      "batch_id": "booster-water-inventory",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 358.71,
+      "mass_kg": 36.75,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 400.0,
+      "vessel_id": "booster-tank-10gal"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 150.0,
+      "circuit_id": "ckt-booster-3ph-150a",
+      "phases": 3,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-BOOSTER-180F-36KW",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-booster-3ph-150a",
+      "depth_mm": 610.0,
+      "fixture_id": "booster-180f-36kw",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 540.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "tank": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 36000.0,
+      "si_parameters": {
+        "inlet_water_temp_k": 316.48,
+        "jacket_ua_w_per_k": 3.8,
+        "racks_per_hour_surge": 40.0,
+        "rinse_duration_s": 12.0,
+        "rinse_volume_m3_per_rack": 0.00511,
+        "tank_volume_m3": 0.03785
+      },
+      "width_mm": 460.0,
+      "x_mm": 6600.0,
+      "y_mm": 800.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "booster-water-inventory",
+        "fixture_id": "booster-180f-36kw",
+        "op": "LoadVessel",
+        "vessel_id": "booster-tank-10gal"
+      },
+      "gesture_id": "g01-load-booster-tank",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "booster-180f-36kw",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": 359.82
+      },
+      "gesture_id": "g02-enable-booster-heater",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 450.0,
+      "hood_id": "hood-dishpit-type2",
+      "hood_type": "TypeII",
+      "makeup_air_fraction": 0.85,
+      "x_max_mm": 7800.0,
+      "x_min_mm": 6400.0,
+      "y_max_mm": 1800.0,
+      "y_min_mm": 600.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 420.0,
+      "empty_mass_kg": 18.0,
+      "form": "StockPot",
+      "height_mm": 480.0,
+      "length_mm": 420.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "booster-tank-10gal",
+      "wall_thickness_mm": 2.4
+    }
+  ],
+  "walk_ins": []
+}

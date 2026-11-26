@@ -1,0 +1,3823 @@
+//! Conservative 1D `[S]` Arbitrary Lagrangian-Eulerian (ALE) finite-volume
+//! multiphase deformable porous-media solver.
+//!
+//! # Conservation & Thermodynamic Contract
+//! - **Single absolute enthalpy datum:** Every cell stores total enthalpy `H_i`
+//!   [J] on the `janaf-298.15K-formation` datum shared with `fs-thermochem` and
+//!   `fs-ports` (`kitchen_gas_v1`, `kitchen_liquid_v1`). Formation enthalpy and
+//!   condensed-phase reaction enthalpy `sum_r Delta_H_r * m_s * xi_r` live
+//!   inside `H_i` so no reaction heat source appears on the total-enthalpy PDE
+//!   right-hand side (zero First-Law double-counting).
+//! - **Yeast ethanol closure (Round-2 Physics #6):** `PorousCellState` tracks
+//!   liquid and vapor ethanol `(m_etoh_l, m_etoh_v)` alongside fermentable
+//!   glucose `m_sugar` and `m_co2` so `C6H12O6 -> 2 C2H5OH + 2 CO2` retains
+//!   51.14% ethanol mass and vents vapor ethanol to `kitchen_gas_v1::C2H5OH`.
+//! - **4-phase capillary & permeability closures:** Regularized van Genuchten
+//!   `P_c(S_e)` on open non-ice/non-oil pore space `S_open = max(1 - S_ice - S_o, 1e-4)`,
+//!   Corey `k_rw = S_e^3`, and true gas saturation `k_rg(S_g) = smooth_clamp(S_g, 0, 1)^3`.
+//! - **ALE deformation & freezing expansion (Round-2 Physics #2 & #7):**
+//!   `dV_i/dt = (eps_dot_shrink + eps_dot_expand + eps_dot_freeze) * V_i`
+//!   includes +9.06% Ice Ih freezing expansion so `S_g` never goes negative on
+//!   freezing, and explicitly audits the `[S]` isobaric enthalpy gauge work
+//!   bound `sum_i (|P_g - P_atm| * |Delta_V| + V * |Delta_P_g|)` on every step.
+//! - **Cross-ISA determinism:** All transcendentals route strictly through
+//!   [`fs_math::det`].
+
+use crate::PorousError;
+use crate::kinetics::{
+    KineticsPack, KineticsState, MOLAR_MASS_AIR_KG_MOL, MOLAR_MASS_CO2_KG_MOL,
+    MOLAR_MASS_ETOH_KG_MOL, MOLAR_MASS_GLUCOSE_KG_MOL, MOLAR_MASS_H2O_KG_MOL,
+    UNIVERSAL_GAS_CONSTANT_J_MOL_K, crust_crispness_margin_k, integrate_kinetics_subcycled,
+};
+use core::f64::consts::PI;
+use fs_exec::Cx;
+use fs_math::det::{exp, ln, pow, sqrt, tanh};
+use fs_qty::Temperature;
+use fs_thermochem::caloric::proximate::{
+    ChoiOkosEvaluator, ChoiOkosTable, H2O_LIQUID_FORMATION_ENTHALPY_298K_J_KG, ICE_POINT_K,
+    JANAF_REFERENCE_TEMPERATURE_K, ProximateComposition, ProximateEvalConfig, ProximateFractions,
+};
+use fs_thermochem::caloric::sorption::GabIsothermV1;
+
+/// Minimum admitted 1D finite-volume cell count.
+pub const MIN_CELLS: usize = 2;
+/// Maximum admitted 1D finite-volume cell count (bounded RULE 1.1 safety).
+pub const MAX_CELLS: usize = 512;
+/// Minimum physical porosity bound.
+pub const POROSITY_MIN: f64 = 0.02;
+/// Maximum physical porosity bound.
+pub const POROSITY_MAX: f64 = 0.96;
+/// Minimum retained gas saturation floor protecting ideal-gas pressure from `0/0`.
+pub const GAS_SATURATION_FLOOR: f64 = 1.0e-3;
+/// Standard atmospheric pressure [Pa].
+pub const STANDARD_ATMOSPHERE_PA: f64 = 101_325.0;
+/// JANAF 298.15 K formation enthalpy of gaseous `H2O(g)` [J/kg] (`-241.826 kJ/mol`).
+pub const H2O_VAPOR_FORMATION_ENTHALPY_298K_J_KG: f64 = -241_826.0 / 0.018_015_268;
+/// JANAF 298.15 K formation enthalpy of gaseous `CO2(g)` [J/kg] (`-393.510 kJ/mol`).
+pub const CO2_GAS_FORMATION_ENTHALPY_298K_J_KG: f64 = -393_510.0 / MOLAR_MASS_CO2_KG_MOL;
+/// JANAF 298.15 K formation enthalpy of liquid `C2H5OH(l)` [J/kg] (`-277.690 kJ/mol`).
+pub const ETOH_LIQUID_FORMATION_ENTHALPY_298K_J_KG: f64 = -277_690.0 / MOLAR_MASS_ETOH_KG_MOL;
+/// JANAF 298.15 K formation enthalpy of gaseous `C2H5OH(g)` [J/kg] (`-235.100 kJ/mol`).
+pub const ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG: f64 = -235_100.0 / MOLAR_MASS_ETOH_KG_MOL;
+/// JANAF 298.15 K formation enthalpy of mobile triglyceride oil [J/kg] (triolein baseline).
+pub const OIL_FORMATION_ENTHALPY_298K_J_KG: f64 = -2_150_000.0;
+
+/// Specific heat constants [J/(kg K)] for gas/vapor/ethanol/oil species.
+const CP_VAPOR_J_KG_K: f64 = 1_864.0;
+const CP_DRY_AIR_J_KG_K: f64 = 1_006.0;
+const CP_CO2_J_KG_K: f64 = 846.0;
+const CP_ETOH_LIQ_J_KG_K: f64 = 2_440.0;
+const CP_ETOH_VAP_J_KG_K: f64 = 1_420.0;
+const CP_OIL_J_KG_K: f64 = 2_050.0;
+const CP_SUGAR_J_KG_K: f64 = 1_244.0;
+
+/// Reference condensed phase densities [kg/m^3].
+const RHO_WATER_KG_M3: f64 = 998.0;
+const RHO_ICE_KG_M3: f64 = 916.7;
+const RHO_OIL_KG_M3: f64 = 915.0;
+const RHO_ETOH_LIQ_KG_M3: f64 = 789.0;
+
+/// Dynamic viscosities [Pa s] (temperature-adjusted in transport).
+const MU_WATER_REF_PA_S: f64 = 6.5e-4;
+const MU_GAS_REF_PA_S: f64 = 2.0e-5;
+const MU_OIL_REF_PA_S: f64 = 8.0e-3;
+/// Binary vapor-air diffusivity at 350 K, 1 atm [m^2/s].
+const D_VAPOR_AIR_REF_M2_S: f64 = 3.2e-5;
+/// Binary ethanol-air diffusivity at 350 K, 1 atm [m^2/s].
+const D_ETOH_AIR_REF_M2_S: f64 = 1.6e-5;
+/// Binary CO2-air diffusivity at 350 K, 1 atm [m^2/s].
+const D_CO2_AIR_REF_M2_S: f64 = 2.1e-5;
+
+/// Smooth `C^infty` clamping into `[lo, hi]` with bounded monotone slope.
+#[must_use]
+pub fn smooth_clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    if !x.is_finite() || hi <= lo {
+        return lo;
+    }
+    let half = 0.5 * (hi - lo);
+    if half <= 0.0 {
+        return lo;
+    }
+    // Smooth saturation only inside narrow boundary margin (2% of span) so interior is exact.
+    let margin = (0.02 * half).max(1.0e-12);
+    let inner_lo = lo + margin;
+    let inner_hi = hi - margin;
+    if (inner_lo..=inner_hi).contains(&x) {
+        return x;
+    }
+    if x < inner_lo {
+        let excess = (inner_lo - x) / margin;
+        (inner_lo - margin * tanh(excess)).clamp(lo, hi)
+    } else {
+        let excess = (x - inner_hi) / margin;
+        (inner_hi + margin * tanh(excess)).clamp(lo, hi)
+    }
+}
+
+/// Saturation vapor pressure of pure water [Pa] using Wagner-Pruss IAPWS-95
+/// (`T >= 273.15 K`) and Wagner-Riethmann-Feistel (2011) Ice Ih sublimation
+/// (`T < 273.15 K`), strictly via [`fs_math::det`].
+#[must_use]
+pub fn saturation_vapor_pressure_water_pa(temperature_k: f64) -> f64 {
+    const T_T: f64 = 273.16;
+    const P_T: f64 = 611.657;
+    const T_C: f64 = 647.096;
+    const P_C: f64 = 22.064e6;
+    if !temperature_k.is_finite() || temperature_k <= 100.0 {
+        return 0.0;
+    }
+    let t_k = temperature_k.clamp(150.0, 646.5);
+    if t_k < ICE_POINT_K {
+        // Wagner, Riethmann, Feistel, Harvey (2011) IAPWS Ice Ih sublimation curve.
+        let theta = t_k / T_T;
+        let ln_p = -0.212_144_006e2 * pow(theta, 0.333_333_333e-2)
+            + 0.273_203_819e2 * pow(theta, 1.206_666_67)
+            - 0.610_598_130e1 * pow(theta, 1.703_333_33);
+        return P_T * exp((ln_p / theta).clamp(-700.0, 80.0));
+    }
+    // Wagner & Pruss (2002) IAPWS-95 liquid-vapor saturation curve.
+    let tau = (1.0 - t_k / T_C).max(1.0e-9);
+    let poly = -7.859_517_83 * tau + 1.844_082_59 * pow(tau, 1.5) - 11.786_649_7 * tau * tau * tau
+        + 22.680_741_1 * pow(tau, 3.5)
+        - 15.961_871_9 * tau * tau * tau * tau
+        + 1.801_225_02 * pow(tau, 7.5);
+    P_C * exp(((T_C / t_k) * poly).clamp(-700.0, 80.0))
+}
+
+/// Saturation vapor pressure of pure ethanol `C2H5OH` [Pa] (Antoine fit valid
+/// 270..450 K, boiling point 351.44 K at 101325 Pa).
+#[must_use]
+pub fn saturation_vapor_pressure_ethanol_pa(temperature_k: f64) -> f64 {
+    if !temperature_k.is_finite() || temperature_k <= 180.0 {
+        return 0.0;
+    }
+    let t_k = temperature_k.clamp(220.0, 500.0);
+    // NIST WebBook Antoine parameters (bar, K) converted to Pa:
+    // log10(P_bar) = 5.24677 - 1598.673 / (T - 46.424)
+    let log10_bar = 5.246_77 - 1_598.673 / (t_k - 46.424);
+    1.0e5 * pow(10.0, log10_bar.clamp(-12.0, 4.0))
+}
+
+/// 1D symmetric geometry for conservative finite-volume porous transport.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Geometry1d {
+    /// Planar 1D slab with cross-sectional area `area_m2` and total thickness `thickness_m`.
+    /// Cell volumes are `V_i = A * (x_{i+1} - x_i)`.
+    Slab {
+        /// Cross-sectional face area `A` [m^2].
+        area_m2: f64,
+        /// Initial slab thickness `L` [m].
+        thickness_m: f64,
+    },
+    /// Axisymmetric 1D cylinder with outer radius `radius_m` and axial length `length_m`.
+    /// Cell volumes are `V_i = pi * (r_{i+1}^2 - r_i^2) * L`.
+    Cylinder {
+        /// Initial outer radius `R` [m].
+        radius_m: f64,
+        /// Axial length `L` [m].
+        length_m: f64,
+    },
+    /// Radially symmetric 1D sphere with outer radius `radius_m`.
+    /// Cell volumes are `V_i = (4/3) * pi * (r_{i+1}^3 - r_i^3)`.
+    Sphere {
+        /// Initial outer radius `R` [m].
+        radius_m: f64,
+    },
+}
+
+impl Geometry1d {
+    /// Validate positive finite geometric dimensions.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        match *self {
+            Self::Slab {
+                area_m2,
+                thickness_m,
+            } => {
+                check_pos("geometry.area_m2", area_m2)?;
+                check_pos("geometry.thickness_m", thickness_m)?;
+            }
+            Self::Cylinder { radius_m, length_m } => {
+                check_pos("geometry.radius_m", radius_m)?;
+                check_pos("geometry.length_m", length_m)?;
+            }
+            Self::Sphere { radius_m } => {
+                check_pos("geometry.radius_m", radius_m)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Initial characteristic extent `L` or `R` [m].
+    #[must_use]
+    pub const fn extent_m(&self) -> f64 {
+        match *self {
+            Self::Slab { thickness_m, .. } => thickness_m,
+            Self::Cylinder { radius_m, .. } | Self::Sphere { radius_m } => radius_m,
+        }
+    }
+
+    /// Face area at coordinate `r` [m].
+    #[must_use]
+    pub fn face_area_m2(&self, r: f64) -> f64 {
+        match *self {
+            Self::Slab { area_m2, .. } => area_m2,
+            Self::Cylinder { length_m, .. } => 2.0 * PI * r.max(0.0) * length_m,
+            Self::Sphere { .. } => 4.0 * PI * r.max(0.0) * r.max(0.0),
+        }
+    }
+
+    /// Exact shell volume between face coordinates `r_lo` and `r_hi` [m^3].
+    #[must_use]
+    pub fn cell_volume_m3(&self, r_lo: f64, r_hi: f64) -> f64 {
+        match *self {
+            Self::Slab { area_m2, .. } => area_m2 * (r_hi - r_lo),
+            Self::Cylinder { length_m, .. } => PI * (r_hi * r_hi - r_lo * r_lo) * length_m,
+            Self::Sphere { .. } => (4.0 / 3.0) * PI * (r_hi * r_hi * r_hi - r_lo * r_lo * r_lo),
+        }
+    }
+
+    /// Reconstruct outer face coordinate `r_hi` from `r_lo` and exact cell volume `v_m3`.
+    #[must_use]
+    pub fn next_face_coord_m(&self, r_lo: f64, v_m3: f64) -> f64 {
+        let v = v_m3.max(0.0);
+        match *self {
+            Self::Slab { area_m2, .. } => r_lo + v / area_m2,
+            Self::Cylinder { length_m, .. } => sqrt(r_lo * r_lo + v / (PI * length_m)),
+            Self::Sphere { .. } => pow(r_lo * r_lo * r_lo + (3.0 * v) / (4.0 * PI), 1.0 / 3.0),
+        }
+    }
+
+    /// Reconstruct all `N + 1` face coordinates from exact cell volumes (GCL exact).
+    #[must_use]
+    pub fn face_coords_from_volumes(&self, volumes: &[f64]) -> Vec<f64> {
+        let mut faces = Vec::with_capacity(volumes.len() + 1);
+        faces.push(0.0);
+        let mut r = 0.0;
+        for &v in volumes {
+            r = self.next_face_coord_m(r, v);
+            faces.push(r);
+        }
+        faces
+    }
+
+    /// Initial uniform-radial-step cell volumes for `n_cells`.
+    pub fn initial_volumes(&self, n_cells: usize) -> Result<Vec<f64>, PorousError> {
+        self.validate()?;
+        if !(MIN_CELLS..=MAX_CELLS).contains(&n_cells) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "n_cells",
+                reason: "cell count must lie in [2, 512]",
+            });
+        }
+        let dr = self.extent_m() / (n_cells as f64);
+        let mut vols = Vec::with_capacity(n_cells);
+        for i in 0..n_cells {
+            let r0 = (i as f64) * dr;
+            let r1 = ((i + 1) as f64) * dr;
+            vols.push(self.cell_volume_m3(r0, r1));
+        }
+        Ok(vols)
+    }
+
+    /// Append deterministic identity words describing this geometry.
+    pub fn append_identity_words(&self, words: &mut Vec<u64>) {
+        match *self {
+            Self::Slab {
+                area_m2,
+                thickness_m,
+            } => {
+                words.extend([0_u64, area_m2.to_bits(), thickness_m.to_bits()]);
+            }
+            Self::Cylinder { radius_m, length_m } => {
+                words.extend([1_u64, radius_m.to_bits(), length_m.to_bits()]);
+            }
+            Self::Sphere { radius_m } => {
+                words.extend([2_u64, radius_m.to_bits()]);
+            }
+        }
+    }
+}
+
+/// Optional constant-property thermal override for analytical G1 benchmarks
+/// (Neumann Stefan freezing/thawing and Luikov coupled drying) using the exact
+/// same conservative FVM discretization and `janaf-298.15K-formation` datum.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConstantThermalOverride {
+    /// Constant liquid/unfrozen specific heat `c_{p,liq}` [J/(kg K)].
+    pub cp_liquid_j_kg_k: f64,
+    /// Constant frozen/ice specific heat `c_{p,ice}` [J/(kg K)].
+    pub cp_ice_j_kg_k: f64,
+    /// Constant dry solid specific heat `c_{p,solid}` [J/(kg K)].
+    pub cp_solid_j_kg_k: f64,
+    /// Constant liquid-phase effective thermal conductivity `k_liq` [W/(m K)].
+    pub k_liquid_w_m_k: f64,
+    /// Constant ice-phase effective thermal conductivity `k_ice` [W/(m K)].
+    pub k_ice_w_m_k: f64,
+    /// Constant latent heat of fusion `L_f` [J/kg] (`>= 0`).
+    pub latent_fusion_j_kg: f64,
+    /// Sharp/regularized freezing temperature `T_m` [K].
+    pub t_freeze_k: f64,
+    /// Half-width of `C^1` smooth phase transition zone `delta_T` [K] (`> 0`).
+    pub mushy_delta_t_k: f64,
+}
+
+impl ConstantThermalOverride {
+    /// Validate analytical override parameters.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_pos("override.cp_liquid_j_kg_k", self.cp_liquid_j_kg_k)?;
+        check_pos("override.cp_ice_j_kg_k", self.cp_ice_j_kg_k)?;
+        check_pos("override.cp_solid_j_kg_k", self.cp_solid_j_kg_k)?;
+        check_pos("override.k_liquid_w_m_k", self.k_liquid_w_m_k)?;
+        check_pos("override.k_ice_w_m_k", self.k_ice_w_m_k)?;
+        check_nonneg("override.latent_fusion_j_kg", self.latent_fusion_j_kg)?;
+        check_pos("override.t_freeze_k", self.t_freeze_k)?;
+        check_pos("override.mushy_delta_t_k", self.mushy_delta_t_k)?;
+        Ok(())
+    }
+}
+
+/// Optional Luikov coupled heat-and-mass drying diffusion closure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LuikovCouplingSpec {
+    /// Enable implicit Crank-Nicolson Luikov moisture diffusion + Soret thermodiffusion.
+    pub enabled: bool,
+    /// Effective moisture diffusivity `D_m` [m^2/s].
+    pub moisture_diffusivity_m2_s: f64,
+    /// Thermogradient (Soret) coefficient `delta_T` [1/K] (`>= 0`).
+    pub thermogradient_coeff_1_per_k: f64,
+    /// Phase-change criterion `epsilon in [0, 1]` coupling latent evaporation to moisture change.
+    pub phase_change_criterion: f64,
+    /// Latent heat of vaporization `L_v` [J/kg] used when `phase_change_criterion > 0`.
+    pub latent_vaporization_j_kg: f64,
+}
+
+impl LuikovCouplingSpec {
+    /// Disabled Luikov override (uses full Datta/Whitaker Darcy + capillary + evaporation).
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            moisture_diffusivity_m2_s: 0.0,
+            thermogradient_coeff_1_per_k: 0.0,
+            phase_change_criterion: 0.0,
+            latent_vaporization_j_kg: 2_260_000.0,
+        }
+    }
+
+    /// Validate parameters.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_nonneg(
+            "luikov.moisture_diffusivity_m2_s",
+            self.moisture_diffusivity_m2_s,
+        )?;
+        check_nonneg(
+            "luikov.thermogradient_coeff_1_per_k",
+            self.thermogradient_coeff_1_per_k,
+        )?;
+        check_finite("luikov.phase_change_criterion", self.phase_change_criterion)?;
+        if !(0.0..=1.0).contains(&self.phase_change_criterion) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "luikov.phase_change_criterion",
+                reason: "must lie in [0, 1]",
+            });
+        }
+        check_nonneg(
+            "luikov.latent_vaporization_j_kg",
+            self.latent_vaporization_j_kg,
+        )?;
+        Ok(())
+    }
+}
+
+/// 4-phase van Genuchten capillary pressure and Darcy/Fickian transport closure.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CapillaryClosureSpec {
+    /// Intrinsic Darcy gas permeability `K` [m^2].
+    pub intrinsic_permeability_m2: f64,
+    /// Liquid-to-gas intrinsic permeability ratio `K_w / K in (0, 1]` capturing
+    /// cellular membrane resistance in intact plant/meat tissues (Datta 2007).
+    pub liquid_permeability_factor: f64,
+    /// Irreducible liquid water saturation `S_{wr} in [0, 0.4]`.
+    pub irreducible_water_saturation: f64,
+    /// Van Genuchten capillary entry pressure `P_0` [Pa].
+    pub van_genuchten_p0_pa: f64,
+    /// Van Genuchten shape exponent `n > 1.0` (`m = 1 - 1/n`).
+    pub van_genuchten_n: f64,
+    /// Oil capillary suction pressure scale `P_{c,oil}` [Pa] for post-fry imbibition.
+    pub oil_capillary_pressure_pa: f64,
+    /// Protein denaturation expulsion pressure scale `P_{exp,max}` [Pa].
+    pub expulsion_pressure_scale_pa: f64,
+    /// Non-equilibrium water evaporation mass-transfer coefficient `K_evap` [1/s].
+    pub evaporation_rate_coeff_per_s: f64,
+    /// Non-equilibrium ethanol vaporization coefficient `K_etoh` [1/s].
+    pub ethanol_evap_rate_coeff_per_s: f64,
+    /// Gas-phase pore tortuosity factor `tau in (0, 1]`.
+    pub gas_tortuosity: f64,
+    /// Supplemental capillary moisture diffusivity [m^2/s] for bound-water redistribution.
+    pub bound_water_diffusivity_m2_s: f64,
+}
+
+impl CapillaryClosureSpec {
+    /// Standard meat/braise transport parameters (endomysial/perimysial muscle channels).
+    #[must_use]
+    pub const fn meat_default() -> Self {
+        Self {
+            intrinsic_permeability_m2: 3.0e-14,
+            liquid_permeability_factor: 0.50,
+            irreducible_water_saturation: 0.08,
+            van_genuchten_p0_pa: 8_000.0,
+            van_genuchten_n: 2.2,
+            oil_capillary_pressure_pa: 3_500.0,
+            expulsion_pressure_scale_pa: 55_000.0,
+            evaporation_rate_coeff_per_s: 20.0,
+            ethanol_evap_rate_coeff_per_s: 15.0,
+            gas_tortuosity: 0.5,
+            bound_water_diffusivity_m2_s: 1.5e-9,
+        }
+    }
+
+    /// Deep-frying potato transport parameters (higher crust gas permeability,
+    /// low intact-cell liquid permeability, and strong post-fry oil suction).
+    #[must_use]
+    pub const fn potato_fry_default() -> Self {
+        Self {
+            intrinsic_permeability_m2: 1.5e-14,
+            liquid_permeability_factor: 0.01,
+            irreducible_water_saturation: 0.04,
+            van_genuchten_p0_pa: 12_000.0,
+            van_genuchten_n: 2.0,
+            oil_capillary_pressure_pa: 9_000.0,
+            expulsion_pressure_scale_pa: 0.0,
+            evaporation_rate_coeff_per_s: 250.0,
+            ethanol_evap_rate_coeff_per_s: 15.0,
+            gas_tortuosity: 0.6,
+            bound_water_diffusivity_m2_s: 2.5e-9,
+        }
+    }
+
+    /// Bread dough/crumb porous transport parameters (Zhang & Datta 2006: high gas
+    /// pore permeability `K_g ~ 4e-13 m^2`, low bound-gel liquid permeability `K_w ~ 4e-16 m^2`).
+    #[must_use]
+    pub const fn bread_dough_default() -> Self {
+        Self {
+            intrinsic_permeability_m2: 4.0e-13,
+            liquid_permeability_factor: 1.0e-3,
+            irreducible_water_saturation: 0.05,
+            van_genuchten_p0_pa: 6_000.0,
+            van_genuchten_n: 2.0,
+            oil_capillary_pressure_pa: 2_000.0,
+            expulsion_pressure_scale_pa: 0.0,
+            evaporation_rate_coeff_per_s: 35.0,
+            ethanol_evap_rate_coeff_per_s: 30.0,
+            gas_tortuosity: 0.65,
+            bound_water_diffusivity_m2_s: 2.0e-9,
+        }
+    }
+
+    /// Zero-advection thermal-only transport (for pure Stefan conduction benchmarks).
+    #[must_use]
+    pub const fn zero_transport() -> Self {
+        Self {
+            intrinsic_permeability_m2: 0.0,
+            liquid_permeability_factor: 1.0,
+            irreducible_water_saturation: 0.05,
+            van_genuchten_p0_pa: 5_000.0,
+            van_genuchten_n: 2.0,
+            oil_capillary_pressure_pa: 0.0,
+            expulsion_pressure_scale_pa: 0.0,
+            evaporation_rate_coeff_per_s: 0.0,
+            ethanol_evap_rate_coeff_per_s: 0.0,
+            gas_tortuosity: 0.5,
+            bound_water_diffusivity_m2_s: 0.0,
+        }
+    }
+
+    /// Validate closure parameters.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_nonneg(
+            "capillary.intrinsic_permeability_m2",
+            self.intrinsic_permeability_m2,
+        )?;
+        check_pos(
+            "capillary.liquid_permeability_factor",
+            self.liquid_permeability_factor,
+        )?;
+        if self.liquid_permeability_factor > 1.0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "capillary.liquid_permeability_factor",
+                reason: "liquid_permeability_factor must lie in (0, 1]",
+            });
+        }
+        check_finite(
+            "capillary.irreducible_water_saturation",
+            self.irreducible_water_saturation,
+        )?;
+        if !(0.0..=0.5).contains(&self.irreducible_water_saturation) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "capillary.irreducible_water_saturation",
+                reason: "must lie in [0, 0.5]",
+            });
+        }
+        check_nonneg("capillary.van_genuchten_p0_pa", self.van_genuchten_p0_pa)?;
+        check_finite("capillary.van_genuchten_n", self.van_genuchten_n)?;
+        if self.van_genuchten_n <= 1.0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "capillary.van_genuchten_n",
+                reason: "van Genuchten n must be strictly > 1.0",
+            });
+        }
+        check_nonneg(
+            "capillary.oil_capillary_pressure_pa",
+            self.oil_capillary_pressure_pa,
+        )?;
+        check_nonneg(
+            "capillary.expulsion_pressure_scale_pa",
+            self.expulsion_pressure_scale_pa,
+        )?;
+        check_nonneg(
+            "capillary.evaporation_rate_coeff_per_s",
+            self.evaporation_rate_coeff_per_s,
+        )?;
+        check_nonneg(
+            "capillary.ethanol_evap_rate_coeff_per_s",
+            self.ethanol_evap_rate_coeff_per_s,
+        )?;
+        check_pos("capillary.gas_tortuosity", self.gas_tortuosity)?;
+        if self.gas_tortuosity > 1.0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "capillary.gas_tortuosity",
+                reason: "tortuosity must lie in (0, 1]",
+            });
+        }
+        check_nonneg(
+            "capillary.bound_water_diffusivity_m2_s",
+            self.bound_water_diffusivity_m2_s,
+        )?;
+        Ok(())
+    }
+
+    /// Evaluate 4-phase mobile saturation `S_e`, regularized van Genuchten
+    /// capillary pressure `P_c(S_e)` [Pa], Corey liquid `k_rw`, and true-gas
+    /// saturation permeability `k_rg(S_g)`.
+    #[must_use]
+    pub fn evaluate_four_phase(
+        &self,
+        s_w: f64,
+        s_ice: f64,
+        s_o: f64,
+        s_g: f64,
+    ) -> (f64, f64, f64, f64) {
+        let s_open = (1.0 - s_ice - s_o).max(1.0e-4);
+        let denom = (s_open - self.irreducible_water_saturation).max(1.0e-4);
+        let raw_se = (s_w - self.irreducible_water_saturation) / denom;
+        let s_e = smooth_clamp(raw_se, 1.0e-4, 1.0 - 1.0e-4);
+        let m = 1.0 - 1.0 / self.van_genuchten_n;
+        let inner = (pow(s_e, -1.0 / m) - 1.0).max(0.0);
+        let p_c = self.van_genuchten_p0_pa * pow(inner, 1.0 / self.van_genuchten_n);
+        let k_rw = s_e * s_e * s_e;
+        let s_g_clamped = smooth_clamp(s_g, 0.0, 1.0);
+        let k_rg = s_g_clamped * s_g_clamped * s_g_clamped;
+        (s_e, p_c, k_rw, k_rg)
+    }
+}
+
+/// 1D ALE volumetric deformation law parameters (protein shrinkage, yeast/steam
+/// dough oven-spring with gelatinization setting, and freezing +9% ice expansion).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AleDeformationSpec {
+    /// Enable protein/drying volumetric shrinkage.
+    pub shrinkage_enabled: bool,
+    /// Enable viscoelastic gas-pore inflation (proofing & oven-spring).
+    pub dough_expansion_enabled: bool,
+    /// Enable Ice Ih +9.06% freezing volumetric expansion strain `eps_dot_freeze`.
+    pub freezing_expansion_enabled: bool,
+    /// Viscoelastic dough matrix relaxation viscosity `eta_matrix` [Pa s] before setting.
+    pub dough_matrix_viscosity_pa_s: f64,
+    /// Stiffness multiplier `gamma_set` when starch/gluten sets (`60-80 C`).
+    pub dough_setting_stiffness_gain: f64,
+    /// Setting midpoint temperature [K] (`~343.15 K = 70 C`).
+    pub dough_setting_temp_k: f64,
+    /// Setting transition width [K] (`~5 K`).
+    pub dough_setting_width_k: f64,
+    /// Maximum allowed volumetric expansion ratio `V / V_0` (`> 1.0`, e.g. `4.0`).
+    pub max_volume_ratio: f64,
+    /// Drying shrinkage coupling coefficient `alpha_dry >= 0`.
+    pub drying_shrinkage_coeff: f64,
+}
+
+impl AleDeformationSpec {
+    /// Rigid fixed-mesh mode (still permits optional freezing expansion if toggled).
+    #[must_use]
+    pub const fn rigid() -> Self {
+        Self {
+            shrinkage_enabled: false,
+            dough_expansion_enabled: false,
+            freezing_expansion_enabled: false,
+            dough_matrix_viscosity_pa_s: 1.0e8,
+            dough_setting_stiffness_gain: 200.0,
+            dough_setting_temp_k: 343.15,
+            dough_setting_width_k: 5.0,
+            max_volume_ratio: 4.0,
+            drying_shrinkage_coeff: 0.0,
+        }
+    }
+
+    /// Freezing-safe rigid-cooking mode (enables +9% freezing ice expansion).
+    #[must_use]
+    pub const fn freezing_enabled_default() -> Self {
+        Self {
+            freezing_expansion_enabled: true,
+            ..Self::rigid()
+        }
+    }
+
+    /// Muscle-meat thermal denaturation shrinkage + freezing expansion.
+    #[must_use]
+    pub const fn meat_shrinkage_default() -> Self {
+        Self {
+            shrinkage_enabled: true,
+            dough_expansion_enabled: false,
+            freezing_expansion_enabled: true,
+            dough_matrix_viscosity_pa_s: 1.0e8,
+            dough_setting_stiffness_gain: 200.0,
+            dough_setting_temp_k: 343.15,
+            dough_setting_width_k: 5.0,
+            max_volume_ratio: 2.0,
+            drying_shrinkage_coeff: 0.12,
+        }
+    }
+
+    /// Yeast bread dough proofing + oven-spring locked at 60-80 C starch/gluten setting.
+    #[must_use]
+    pub const fn bread_oven_spring_default() -> Self {
+        Self {
+            shrinkage_enabled: false,
+            dough_expansion_enabled: true,
+            freezing_expansion_enabled: true,
+            dough_matrix_viscosity_pa_s: 1.8e6,
+            dough_setting_stiffness_gain: 800.0,
+            dough_setting_temp_k: 343.15, // 70 C crumb setting
+            dough_setting_width_k: 5.0,
+            max_volume_ratio: 4.5,
+            drying_shrinkage_coeff: 0.0,
+        }
+    }
+
+    /// Validate ALE parameters.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_pos(
+            "ale.dough_matrix_viscosity_pa_s",
+            self.dough_matrix_viscosity_pa_s,
+        )?;
+        check_nonneg(
+            "ale.dough_setting_stiffness_gain",
+            self.dough_setting_stiffness_gain,
+        )?;
+        check_pos("ale.dough_setting_temp_k", self.dough_setting_temp_k)?;
+        check_pos("ale.dough_setting_width_k", self.dough_setting_width_k)?;
+        check_pos("ale.max_volume_ratio", self.max_volume_ratio)?;
+        if self.max_volume_ratio < 1.0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "ale.max_volume_ratio",
+                reason: "max_volume_ratio must be >= 1.0",
+            });
+        }
+        check_nonneg("ale.drying_shrinkage_coeff", self.drying_shrinkage_coeff)?;
+        Ok(())
+    }
+
+    /// Viscoelastic dough setting factor in `[0, 1]` transitioning over `60-80 C`
+    /// plus starch gelatinization progress `xi_gel`.
+    #[must_use]
+    pub fn setting_lock_fraction(&self, temperature_k: f64, xi_starch_gel: f64) -> f64 {
+        let thermal_set = 0.5
+            * (1.0
+                + tanh(
+                    ((temperature_k - self.dough_setting_temp_k) / self.dough_setting_width_k)
+                        .clamp(-40.0, 40.0),
+                ));
+        let gel_set = xi_starch_gel.clamp(0.0, 1.0);
+        (0.5 * thermal_set + 0.5 * gel_set).clamp(0.0, 1.0)
+    }
+}
+
+/// Declared First-Law boundary-work contract for the `[S]` 1D porous solver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EnthalpyGaugeContract {
+    /// `[S]` isobaric enthalpy gauge on `janaf-298.15K-formation`: audits
+    /// `sum_i (|P_g - P_atm| * |Delta_V| + V * |Delta_P_g|)` every step.
+    IsobaricEnthalpyS {
+        /// Maximum admitted non-isobaric work ratio before warning/refusal.
+        max_work_ratio: f64,
+        /// If `true`, steps exceeding `max_work_ratio` refuse with
+        /// [`PorousError::IsobaricGaugeExceeded`].
+        enforce_strict: bool,
+    },
+}
+
+impl Default for EnthalpyGaugeContract {
+    fn default() -> Self {
+        Self::IsobaricEnthalpyS {
+            max_work_ratio: 0.05,
+            enforce_strict: false,
+        }
+    }
+}
+
+/// Complete thermophysical, sorption, transport, deformation, and kinetics
+/// specification for a 1D porous food/material body.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PorousMaterialSpec {
+    /// Initial condensed proximate composition (`KM0.2` Choi-Okos).
+    pub proximate: ProximateComposition,
+    /// GAB moisture sorption isotherm (`KM0.1`).
+    pub sorption: GabIsothermV1,
+    /// 4-phase capillary and Darcy/Fickian transport closure.
+    pub capillary: CapillaryClosureSpec,
+    /// 1D ALE deformation specification.
+    pub ale: AleDeformationSpec,
+    /// Card-driven culinary kinetics pack.
+    pub kinetics: KineticsPack,
+    /// Optional Luikov coupled drying closure.
+    pub luikov: LuikovCouplingSpec,
+    /// Optional constant-property thermal override for analytical G1 benchmarks.
+    pub constant_thermal_override: Option<ConstantThermalOverride>,
+    /// Intrinsic dry solid skeleton density `rho_s` [kg/m^3].
+    pub solid_density_kg_m3: f64,
+    /// Initial gas-phase porosity `phi_g0` (`S_g0 * phi_0`) in `[0.01, 0.70]`.
+    pub initial_gas_volume_fraction: f64,
+    /// Initial fermentable glucose mass fraction of total dry solids `[0, 0.5]`.
+    pub initial_sugar_fraction_of_solids: f64,
+    /// Reference atmospheric pressure `P_atm` [Pa].
+    pub ambient_pressure_pa: f64,
+    /// Dry-basis moisture threshold defining desiccated crust (`crust_mm` probe).
+    pub crust_moisture_threshold: f64,
+    /// Declared First-Law enthalpy gauge contract.
+    pub enthalpy_gauge: EnthalpyGaugeContract,
+}
+
+impl PorousMaterialSpec {
+    /// Validate every sub-specification.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        self.capillary.validate()?;
+        self.ale.validate()?;
+        self.kinetics.validate()?;
+        self.luikov.validate()?;
+        if let Some(ov) = self.constant_thermal_override {
+            ov.validate()?;
+        }
+        check_pos("material.solid_density_kg_m3", self.solid_density_kg_m3)?;
+        check_finite(
+            "material.initial_gas_volume_fraction",
+            self.initial_gas_volume_fraction,
+        )?;
+        if !(0.005..=0.80).contains(&self.initial_gas_volume_fraction) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "material.initial_gas_volume_fraction",
+                reason: "must lie in [0.005, 0.80]",
+            });
+        }
+        check_finite(
+            "material.initial_sugar_fraction_of_solids",
+            self.initial_sugar_fraction_of_solids,
+        )?;
+        if !(0.0..=0.50).contains(&self.initial_sugar_fraction_of_solids) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "material.initial_sugar_fraction_of_solids",
+                reason: "must lie in [0.0, 0.50]",
+            });
+        }
+        check_pos("material.ambient_pressure_pa", self.ambient_pressure_pa)?;
+        check_pos(
+            "material.crust_moisture_threshold",
+            self.crust_moisture_threshold,
+        )?;
+        let EnthalpyGaugeContract::IsobaricEnthalpyS { max_work_ratio, .. } = self.enthalpy_gauge;
+        check_pos("material.enthalpy_gauge.max_work_ratio", max_work_ratio)?;
+        Ok(())
+    }
+
+    /// Lean beef muscle preset (USDA proximate 73% water, 21% protein, 5% fat, 1% ash).
+    pub fn lean_beef() -> Result<Self, PorousError> {
+        let proximate = ProximateComposition::from_fractions_with_raoult_freezing(
+            ProximateFractions {
+                water: 0.73,
+                protein: 0.21,
+                fat: 0.05,
+                carbohydrate: 0.0,
+                fiber: 0.0,
+                ash: 0.01,
+            },
+            0.4,
+            0.09,
+        )?;
+        Ok(Self {
+            proximate,
+            sorption: GabIsothermV1::lean_beef_v1(),
+            capillary: CapillaryClosureSpec::meat_default(),
+            ale: AleDeformationSpec::meat_shrinkage_default(),
+            kinetics: KineticsPack::beef_steak(),
+            luikov: LuikovCouplingSpec::disabled(),
+            constant_thermal_override: None,
+            solid_density_kg_m3: 1_310.0,
+            initial_gas_volume_fraction: 0.04,
+            initial_sugar_fraction_of_solids: 0.0,
+            ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
+            crust_moisture_threshold: 0.35,
+            enthalpy_gauge: EnthalpyGaugeContract::default(),
+        })
+    }
+
+    /// Potato tissue preset (USDA proximate 79% water, 2% protein, 17% carb, 1.5% fiber, 0.5% ash).
+    pub fn potato_fry() -> Result<Self, PorousError> {
+        let proximate = ProximateComposition::from_fractions_with_raoult_freezing(
+            ProximateFractions {
+                water: 0.79,
+                protein: 0.02,
+                fat: 0.0,
+                carbohydrate: 0.17,
+                fiber: 0.015,
+                ash: 0.005,
+            },
+            0.4,
+            0.18,
+        )?;
+        Ok(Self {
+            proximate,
+            sorption: GabIsothermV1::potato_tissue_v1(),
+            capillary: CapillaryClosureSpec::potato_fry_default(),
+            ale: AleDeformationSpec::freezing_enabled_default(),
+            kinetics: KineticsPack::potato_fry(),
+            luikov: LuikovCouplingSpec::disabled(),
+            constant_thermal_override: None,
+            solid_density_kg_m3: 1_540.0,
+            initial_gas_volume_fraction: 0.06,
+            initial_sugar_fraction_of_solids: 0.0,
+            ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
+            crust_moisture_threshold: 0.30,
+            enthalpy_gauge: EnthalpyGaugeContract::default(),
+        })
+    }
+
+    /// Yeast bread dough preset (42% water, 9% protein, 2% fat, 45% carb, 1% fiber, 1% ash,
+    /// 6% fermentable glucose of dry solids, initial air porosity 0.18).
+    pub fn bread_dough() -> Result<Self, PorousError> {
+        let proximate = ProximateComposition::from_fractions_with_raoult_freezing(
+            ProximateFractions {
+                water: 0.42,
+                protein: 0.09,
+                fat: 0.02,
+                carbohydrate: 0.45,
+                fiber: 0.01,
+                ash: 0.01,
+            },
+            0.4,
+            0.22,
+        )?;
+        Ok(Self {
+            proximate,
+            sorption: GabIsothermV1::bread_crumb_v1(),
+            capillary: CapillaryClosureSpec::bread_dough_default(),
+            ale: AleDeformationSpec::bread_oven_spring_default(),
+            kinetics: KineticsPack::bread_dough(),
+            luikov: LuikovCouplingSpec::disabled(),
+            constant_thermal_override: None,
+            solid_density_kg_m3: 1_480.0,
+            initial_gas_volume_fraction: 0.18,
+            initial_sugar_fraction_of_solids: 0.06,
+            ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
+            crust_moisture_threshold: 0.18,
+            enthalpy_gauge: EnthalpyGaugeContract::default(),
+        })
+    }
+
+    /// Glucose formation enthalpy [J/kg] pinned consistently to the card's
+    /// `delta_h_ferm_j_per_mol_co2` so `C6H12O6 -> 2 C2H5OH(l) + 2 CO2(g)`
+    /// releases `-2 * delta_h_ferm_j_per_mol_co2` automatically under constant `H_i`.
+    #[must_use]
+    pub fn sugar_formation_enthalpy_298k_j_kg(&self) -> f64 {
+        let products_molar =
+            2.0 * ETOH_LIQUID_FORMATION_ENTHALPY_298K_J_KG * MOLAR_MASS_ETOH_KG_MOL
+                + 2.0 * CO2_GAS_FORMATION_ENTHALPY_298K_J_KG * MOLAR_MASS_CO2_KG_MOL;
+        let delta_h_per_mol_glucose = 2.0 * self.kinetics.fermentation.delta_h_ferm_j_per_mol_co2;
+        (products_molar - delta_h_per_mol_glucose) / MOLAR_MASS_GLUCOSE_KG_MOL
+    }
+}
+
+/// Primary conservative cell state on the moving 1D ALE finite-volume mesh.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PorousCellState {
+    /// Moving cell volume `V_i(t)` [m^3].
+    pub volume_m3: f64,
+    /// Structural dry solid matrix mass `M_{s,i}` [kg].
+    pub m_s: f64,
+    /// Fermentable glucose (`C6H12O6`) mass `M_{sugar,i}` [kg].
+    pub m_sugar: f64,
+    /// Liquid water mass `M_{w,i}` [kg].
+    pub m_w: f64,
+    /// Ice Ih mass `M_{ice,i}` [kg].
+    pub m_ice: f64,
+    /// Water vapor mass `M_{v,i}` [kg].
+    pub m_v: f64,
+    /// Dry gas / air mass `M_{a,i}` [kg].
+    pub m_a: f64,
+    /// Imbibed mobile lipid / frying oil mass `M_{o,i}` [kg].
+    pub m_o: f64,
+    /// Carbon dioxide mass `M_{CO2,i}` [kg].
+    pub m_co2: f64,
+    /// Liquid fermentation ethanol mass `M_{EtOH,l,i}` [kg] (Round-2 Physics #6).
+    pub m_etoh_l: f64,
+    /// Vapor fermentation ethanol mass `M_{EtOH,v,i}` [kg] (Round-2 Physics #6).
+    pub m_etoh_v: f64,
+    /// Total cell enthalpy `H_i` [J] on `janaf-298.15K-formation` including
+    /// formation enthalpy and `sum_r Delta_H_r * m_s * xi_r`.
+    pub total_enthalpy_j: f64,
+    /// Cell temperature `T_i` [K] consistent with `total_enthalpy_j`.
+    pub temperature_k: f64,
+    /// Cell kinetic progress vector and safety integrals.
+    pub kinetics: KineticsState,
+}
+
+impl PorousCellState {
+    /// Total conserved cell mass [kg].
+    #[must_use]
+    pub fn total_mass_kg(&self) -> f64 {
+        self.m_s
+            + self.m_sugar
+            + self.m_w
+            + self.m_ice
+            + self.m_v
+            + self.m_a
+            + self.m_o
+            + self.m_co2
+            + self.m_etoh_l
+            + self.m_etoh_v
+    }
+
+    /// Total dry solid mass (`m_s + m_sugar`) [kg].
+    #[must_use]
+    pub fn total_dry_solid_kg(&self) -> f64 {
+        self.m_s + self.m_sugar
+    }
+
+    /// Dry-basis liquid moisture content `X_w = m_w / (m_s + m_sugar)`.
+    #[must_use]
+    pub fn dry_basis_water(&self) -> f64 {
+        let dry = self.total_dry_solid_kg();
+        if dry > 1.0e-15 { self.m_w / dry } else { 0.0 }
+    }
+
+    /// Cell porosity `phi = clamp(1 - V_s / V, POROSITY_MIN, POROSITY_MAX)`.
+    #[must_use]
+    pub fn porosity(&self, rho_solid_kg_m3: f64) -> f64 {
+        if self.volume_m3 <= 0.0 || rho_solid_kg_m3 <= 0.0 {
+            return POROSITY_MIN;
+        }
+        let v_solid = self.total_dry_solid_kg() / rho_solid_kg_m3;
+        (1.0 - v_solid / self.volume_m3).clamp(POROSITY_MIN, POROSITY_MAX)
+    }
+
+    /// Phase saturations `(S_w, S_ice, S_o, S_g)` summing identically to `1.0`.
+    #[must_use]
+    pub fn saturations(&self, rho_solid_kg_m3: f64) -> (f64, f64, f64, f64) {
+        let phi = self.porosity(rho_solid_kg_m3);
+        let v_pore = (phi * self.volume_m3).max(1.0e-18);
+        let v_liq = self.m_w / RHO_WATER_KG_M3 + self.m_etoh_l / RHO_ETOH_LIQ_KG_M3;
+        let v_ice = self.m_ice / RHO_ICE_KG_M3;
+        let v_oil = self.m_o / RHO_OIL_KG_M3;
+        let mut s_w = (v_liq / v_pore).max(0.0);
+        let mut s_ice = (v_ice / v_pore).max(0.0);
+        let mut s_o = (v_oil / v_pore).max(0.0);
+        let s_cond = s_w + s_ice + s_o;
+        let max_cond = 1.0 - GAS_SATURATION_FLOOR;
+        if s_cond > max_cond && s_cond > 0.0 {
+            let scale = max_cond / s_cond;
+            s_w *= scale;
+            s_ice *= scale;
+            s_o *= scale;
+        }
+        let s_g = (1.0 - s_w - s_ice - s_o).max(GAS_SATURATION_FLOOR);
+        (s_w, s_ice, s_o, s_g)
+    }
+
+    /// True uncompressed gas saturation `1 - (V_liq + V_ice + V_oil) / V_pore`
+    /// without flooring (used to verify Round-2 Physics #7 `S_g > 0` strictly!).
+    #[must_use]
+    pub fn raw_gas_saturation(&self, rho_solid_kg_m3: f64) -> f64 {
+        let phi = self.porosity(rho_solid_kg_m3);
+        let v_pore = (phi * self.volume_m3).max(1.0e-18);
+        let v_cond = self.m_w / RHO_WATER_KG_M3
+            + self.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+            + self.m_ice / RHO_ICE_KG_M3
+            + self.m_o / RHO_OIL_KG_M3;
+        1.0 - v_cond / v_pore
+    }
+
+    /// Ideal-gas pore pressure `P_g` [Pa] and partial pressures `(p_v, p_co2, p_etoh_v)` [Pa].
+    #[must_use]
+    pub fn gas_pressures_pa(&self, rho_solid_kg_m3: f64) -> (f64, f64, f64, f64) {
+        let phi = self.porosity(rho_solid_kg_m3);
+        let (_, _, _, s_g) = self.saturations(rho_solid_kg_m3);
+        let v_gas = (phi * s_g * self.volume_m3).max(1.0e-18);
+        let rt_over_v = UNIVERSAL_GAS_CONSTANT_J_MOL_K * self.temperature_k / v_gas;
+        let p_v = (self.m_v / MOLAR_MASS_H2O_KG_MOL) * rt_over_v;
+        let p_a = (self.m_a / MOLAR_MASS_AIR_KG_MOL) * rt_over_v;
+        let p_co2 = (self.m_co2 / MOLAR_MASS_CO2_KG_MOL) * rt_over_v;
+        let p_etoh = (self.m_etoh_v / MOLAR_MASS_ETOH_KG_MOL) * rt_over_v;
+        (p_v + p_a + p_co2 + p_etoh, p_v, p_co2, p_etoh)
+    }
+
+    /// Validate all cell masses, volume, enthalpy, temperature, and kinetics.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_pos("cell.volume_m3", self.volume_m3)?;
+        check_pos("cell.temperature_k", self.temperature_k)?;
+        check_finite("cell.total_enthalpy_j", self.total_enthalpy_j)?;
+        for (name, m) in [
+            ("cell.m_s", self.m_s),
+            ("cell.m_sugar", self.m_sugar),
+            ("cell.m_w", self.m_w),
+            ("cell.m_ice", self.m_ice),
+            ("cell.m_v", self.m_v),
+            ("cell.m_a", self.m_a),
+            ("cell.m_o", self.m_o),
+            ("cell.m_co2", self.m_co2),
+            ("cell.m_etoh_l", self.m_etoh_l),
+            ("cell.m_etoh_v", self.m_etoh_v),
+        ] {
+            check_nonneg(name, m)?;
+        }
+        self.kinetics.validate()
+    }
+}
+
+/// Complete 1D ALE porous body state across all `N` cells.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PorousState1d {
+    /// Elapsed physical simulation time [s].
+    pub time_s: f64,
+    /// Initial total body mass [kg] (for `cook_yield_ppm`).
+    pub initial_mass_kg: f64,
+    /// Initial total body volume [m^3] (for `volume_ratio`).
+    pub initial_volume_m3: f64,
+    /// Ordered finite-volume cells from inner/center (`0`) to outer surface (`N - 1`).
+    pub cells: Vec<PorousCellState>,
+}
+
+impl PorousState1d {
+    /// Total conserved mass across all cells [kg].
+    #[must_use]
+    pub fn total_mass_kg(&self) -> f64 {
+        self.cells.iter().map(PorousCellState::total_mass_kg).sum()
+    }
+
+    /// Total conserved enthalpy across all cells [J] on `janaf-298.15K-formation`.
+    #[must_use]
+    pub fn total_enthalpy_j(&self) -> f64 {
+        self.cells.iter().map(|c| c.total_enthalpy_j).sum()
+    }
+
+    /// Total current volume [m^3].
+    #[must_use]
+    pub fn total_volume_m3(&self) -> f64 {
+        self.cells.iter().map(|c| c.volume_m3).sum()
+    }
+
+    /// Volume ratio `V(t) / V(0)`.
+    #[must_use]
+    pub fn volume_ratio(&self) -> f64 {
+        if self.initial_volume_m3 > 0.0 {
+            self.total_volume_m3() / self.initial_volume_m3
+        } else {
+            1.0
+        }
+    }
+
+    /// Retained mass yield fraction `M(t) / M(0)`.
+    #[must_use]
+    pub fn yield_ratio(&self) -> f64 {
+        if self.initial_mass_kg > 0.0 {
+            self.total_mass_kg() / self.initial_mass_kg
+        } else {
+            1.0
+        }
+    }
+
+    /// Total liquid + vapor + ice water inventory [kg].
+    #[must_use]
+    pub fn total_h2o_kg(&self) -> f64 {
+        self.cells.iter().map(|c| c.m_w + c.m_ice + c.m_v).sum()
+    }
+
+    /// Total liquid + vapor ethanol inventory [kg].
+    #[must_use]
+    pub fn total_etoh_kg(&self) -> f64 {
+        self.cells.iter().map(|c| c.m_etoh_l + c.m_etoh_v).sum()
+    }
+
+    /// Total CO2 inventory [kg].
+    #[must_use]
+    pub fn total_co2_kg(&self) -> f64 {
+        self.cells.iter().map(|c| c.m_co2).sum()
+    }
+
+    /// Total imbibed oil inventory [kg].
+    #[must_use]
+    pub fn total_oil_kg(&self) -> f64 {
+        self.cells.iter().map(|c| c.m_o).sum()
+    }
+
+    /// Total fermentable glucose inventory [kg].
+    #[must_use]
+    pub fn total_sugar_kg(&self) -> f64 {
+        self.cells.iter().map(|c| c.m_sugar).sum()
+    }
+
+    /// Minimum interior temperature [K] across all cells.
+    #[must_use]
+    pub fn coldest_temperature_k(&self) -> f64 {
+        self.cells
+            .iter()
+            .map(|c| c.temperature_k)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Coldest-node cumulative USDA FSIS pasteurization integral `P_{T_ref}^z` [s].
+    #[must_use]
+    pub fn coldest_pasteurization_s(&self) -> f64 {
+        self.cells
+            .iter()
+            .map(|c| c.kinetics.pasteurization_s)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// Worst-cell cumulative FDA danger-zone residence time [s].
+    #[must_use]
+    pub fn max_fda_danger_zone_s(&self) -> f64 {
+        self.cells
+            .iter()
+            .map(|c| c.kinetics.fda_danger_zone_s)
+            .fold(0.0, f64::max)
+    }
+}
+
+/// Boundary condition mode at one face of the 1D porous body.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FaceFluxMode {
+    /// Zero heat and zero mass flux (adiabatic / symmetry axis).
+    Insulated,
+    /// Prescribed surface temperature `t_surface_k` [K] (exact half-cell Dirichlet)
+    /// and optional prescribed dry-basis surface moisture `x_w_surface` (for Luikov).
+    Dirichlet {
+        /// Surface temperature [K].
+        t_surface_k: f64,
+        /// Optional prescribed dry-basis surface moisture `X_w` (`None` = zero mass flux).
+        x_w_surface: Option<f64>,
+    },
+    /// Convective Robin heat + vapor/gas/oil exchange with ambient/fryer/oven fluid.
+    Convective {
+        /// Convective + radiative surface heat-transfer coefficient `h` [W/(m^2 K)].
+        h_conv_w_m2_k: f64,
+        /// Ambient fluid temperature `T_inf` [K].
+        t_ambient_k: f64,
+        /// Vapor/gas surface mass-transfer coefficient `h_m` [m/s].
+        h_mass_m_s: f64,
+        /// Ambient water vapor partial pressure `p_{v,inf}` [Pa].
+        p_vapor_ambient_pa: f64,
+        /// Ambient total pressure `P_inf` [Pa].
+        p_ambient_pa: f64,
+        /// External oil film availability (`true` during frying immersion AND post-lift
+        /// cooling so negative `Delta P_g` drives capillary oil imbibition).
+        surface_oil_film: bool,
+        /// External oil hydraulic conductance [m / (Pa s)] (`K_surf / (mu_o * delta_film)`).
+        oil_transfer_conductance_m_per_pa_s: f64,
+        /// Optional Luikov convective mass Biot transfer coefficient `h_m_luikov` [m/s]
+        /// with equilibrium surface moisture `x_w_eq`.
+        luikov_mass_transfer: Option<(f64, f64)>,
+    },
+    /// Prescribed heat flow `q_in_w` [W] positive INTO body (used by `fs-ports::Component`).
+    PrescribedHeat {
+        /// Total heat rate [W] entering through this face.
+        q_in_w: f64,
+    },
+}
+
+/// Full boundary conditions for one standalone `PorousSolver1d` step.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoundaryCondition1d {
+    /// Inner face (`r = 0`; must be `Insulated` for `Cylinder`/`Sphere` symmetry).
+    pub inner: FaceFluxMode,
+    /// Outer face (`r = R` or `x = L`).
+    pub outer: FaceFluxMode,
+}
+
+/// Time-stepping and implicit solver tolerances for [`PorousSolver1d`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StepConfig1d {
+    /// Time-integration implicitness weight `theta in [0.5, 1.0]` (`0.5` = Crank-Nicolson
+    /// 2nd-order; `1.0` = Backward Euler L-stable).
+    pub theta: f64,
+    /// Maximum Newton/Picard iterations per implicit conduction solve.
+    pub max_newton_iters: usize,
+    /// Relative enthalpy residual tolerance for implicit thermal convergence.
+    pub thermal_rel_tol: f64,
+}
+
+impl Default for StepConfig1d {
+    fn default() -> Self {
+        Self {
+            theta: 0.5,
+            max_newton_iters: 24,
+            thermal_rel_tol: 1.0e-11,
+        }
+    }
+}
+
+/// Explicit stream inflows applied directly to the outer cell by `PorousBody1d`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct DirectBoundaryStreamIn {
+    /// Gas-stream enthalpy rate [W] positive INTO body.
+    pub gas_enthalpy_rate_w: f64,
+    /// Gas-stream species mass rates [kg/s] positive INTO body.
+    pub gas_dm_v_kg_s: f64,
+    /// Gas-stream ethanol vapor mass rate [kg/s] positive INTO body.
+    pub gas_dm_etoh_v_kg_s: f64,
+    /// Gas-stream CO2 mass rate [kg/s] positive INTO body.
+    pub gas_dm_co2_kg_s: f64,
+    /// Gas-stream dry/inert gas mass rate [kg/s] positive INTO body.
+    pub gas_dm_a_kg_s: f64,
+    /// Liquid-stream enthalpy rate [W] positive INTO body.
+    pub liq_enthalpy_rate_w: f64,
+    /// Liquid-stream water mass rate [kg/s] positive INTO body.
+    pub liq_dm_w_kg_s: f64,
+    /// Liquid-stream ethanol liquid mass rate [kg/s] positive INTO body.
+    pub liq_dm_etoh_l_kg_s: f64,
+    /// Liquid-stream triglyceride oil mass rate [kg/s] positive INTO body.
+    pub liq_dm_o_kg_s: f64,
+    /// Liquid-stream glucose sugar mass rate [kg/s] positive INTO body.
+    pub liq_dm_sugar_kg_s: f64,
+}
+
+/// Conservation, convergence, and `[S]` isobaric-gauge audit receipt for one step.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StepReceipt1d {
+    /// Exact net heat entering through inner face over the step [J].
+    pub inner_heat_in_j: f64,
+    /// Exact net heat entering through outer face over the step [J].
+    pub outer_heat_in_j: f64,
+    /// Exact net stream enthalpy entering through boundaries over the step [J].
+    pub boundary_stream_enthalpy_in_j: f64,
+    /// Exact total volumetric heat applied over the step [J].
+    pub volumetric_heat_in_j: f64,
+    /// Exact net boundary mass entering over the step [kg].
+    pub boundary_mass_in_kg: f64,
+    /// Step-average inner surface temperature [K].
+    pub inner_surface_temp_k: f64,
+    /// Step-average outer surface temperature [K].
+    pub outer_surface_temp_k: f64,
+    /// Total glucose consumed by yeast fermentation across all cells [kg].
+    pub total_sugar_consumed_kg: f64,
+    /// Total ethanol produced by yeast fermentation across all cells [kg].
+    pub total_etoh_produced_kg: f64,
+    /// Total CO2 produced by yeast fermentation across all cells [kg].
+    pub total_co2_produced_kg: f64,
+    /// Reconstructed ALE mesh face velocities `v_{mesh,i+1/2}` [m/s] (length `N + 1`).
+    pub mesh_face_velocities_m_s: Vec<f64>,
+    /// Final nonlinear thermal residual norm.
+    pub thermal_residual: f64,
+    /// Number of Newton iterations taken in the thermal solve.
+    pub thermal_iterations: usize,
+    /// Audited non-isobaric boundary/compressibility work bound
+    /// `sum_i (|P_g - P_atm| * |Delta_V| + V * |Delta_P_g|)` [J].
+    pub isobaric_work_bound_j: f64,
+    /// Dimensionless ratio of `isobaric_work_bound_j` to thermal energy scale.
+    pub isobaric_work_ratio: f64,
+    /// Whether `isobaric_work_ratio <= max_work_ratio`.
+    pub isobaric_gauge_within_bound: bool,
+    /// Relative total mass conservation defect `|Delta M - M_in| / max(M, 1)`.
+    pub mass_conservation_defect: f64,
+    /// Relative total enthalpy conservation defect `|Delta H - E_in| / max(|H|, |E_in|, 1)`.
+    pub enthalpy_conservation_defect: f64,
+}
+
+/// Conservative 1D ALE finite-volume deformable multiphase porous solver.
+#[derive(Debug, Clone)]
+pub struct PorousSolver1d {
+    geometry: Geometry1d,
+    n_cells: usize,
+    initial_cell_volumes: Vec<f64>,
+    material: PorousMaterialSpec,
+    step_config: StepConfig1d,
+    choi_table: ChoiOkosTable,
+    choi_eval: ChoiOkosEvaluator,
+}
+
+impl PorousSolver1d {
+    /// Construct and validate a 1D ALE porous solver.
+    pub fn new(
+        geometry: Geometry1d,
+        n_cells: usize,
+        material: PorousMaterialSpec,
+        step_config: StepConfig1d,
+    ) -> Result<Self, PorousError> {
+        let initial_cell_volumes = geometry.initial_volumes(n_cells)?;
+        material.validate()?;
+        check_finite("step_config.theta", step_config.theta)?;
+        if !(0.5..=1.0).contains(&step_config.theta) {
+            return Err(PorousError::InvalidConfig {
+                parameter: "step_config.theta",
+                reason: "theta must lie in [0.5, 1.0]",
+            });
+        }
+        if step_config.max_newton_iters == 0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "step_config.max_newton_iters",
+                reason: "max_newton_iters must be >= 1",
+            });
+        }
+        check_pos("step_config.thermal_rel_tol", step_config.thermal_rel_tol)?;
+        let choi_table = ChoiOkosTable::ashrae_1986();
+        let choi_eval = ChoiOkosEvaluator::new(choi_table.clone(), ProximateEvalConfig::default())?;
+        Ok(Self {
+            geometry,
+            n_cells,
+            initial_cell_volumes,
+            material,
+            step_config,
+            choi_table,
+            choi_eval,
+        })
+    }
+
+    /// Geometry specification.
+    #[must_use]
+    pub const fn geometry(&self) -> Geometry1d {
+        self.geometry
+    }
+
+    /// Number of 1D finite-volume cells.
+    #[must_use]
+    pub const fn n_cells(&self) -> usize {
+        self.n_cells
+    }
+
+    /// Material, capillary, ALE, and kinetics specification.
+    #[must_use]
+    pub const fn material(&self) -> &PorousMaterialSpec {
+        &self.material
+    }
+
+    /// Step solver configuration.
+    #[must_use]
+    pub const fn step_config(&self) -> StepConfig1d {
+        self.step_config
+    }
+
+    /// Construct a uniform initial state at `(initial_temp_k, initial_oil_saturation)`
+    /// with exact equilibrium Ice Ih fraction, vapor pressure, and `janaf-298.15K-formation`
+    /// total enthalpy.
+    pub fn initial_uniform_state(
+        &self,
+        initial_temp_k: f64,
+        initial_oil_saturation: f64,
+    ) -> Result<PorousState1d, PorousError> {
+        check_pos("initial_temp_k", initial_temp_k)?;
+        check_finite("initial_oil_saturation", initial_oil_saturation)?;
+        if !(0.0..=0.5).contains(&initial_oil_saturation) {
+            return Err(PorousError::InvalidScalar {
+                quantity: "initial_oil_saturation",
+                value: initial_oil_saturation,
+                reason: "must lie in [0, 0.5]",
+            });
+        }
+        let volumes = self.geometry.initial_volumes(self.n_cells)?;
+        let mut cells = Vec::with_capacity(self.n_cells);
+        for &v in &volumes {
+            cells.push(self.build_initial_cell(v, initial_temp_k, initial_oil_saturation));
+        }
+        let initial_mass_kg: f64 = cells.iter().map(PorousCellState::total_mass_kg).sum();
+        let initial_volume_m3: f64 = volumes.iter().sum();
+        Ok(PorousState1d {
+            time_s: 0.0,
+            initial_mass_kg,
+            initial_volume_m3,
+            cells,
+        })
+    }
+
+    /// Build a custom non-uniform initial state from per-cell `(temperature_k, dry_basis_water)`
+    /// profiles (useful for insulated food carrier pre-fried crust/core gradients or Luikov initial profiles).
+    pub fn initial_profile_state(
+        &self,
+        temps_k: &[f64],
+        dry_basis_water: &[f64],
+        oil_mass_per_solid: Option<&[f64]>,
+    ) -> Result<PorousState1d, PorousError> {
+        if temps_k.len() != self.n_cells || dry_basis_water.len() != self.n_cells {
+            return Err(PorousError::InvalidConfig {
+                parameter: "initial_profile",
+                reason: "profile slice lengths must equal n_cells",
+            });
+        }
+        if let Some(oil) = oil_mass_per_solid
+            && oil.len() != self.n_cells
+        {
+            return Err(PorousError::InvalidConfig {
+                parameter: "oil_mass_per_solid",
+                reason: "oil slice length must equal n_cells",
+            });
+        }
+        let volumes = self.geometry.initial_volumes(self.n_cells)?;
+        let mut cells = Vec::with_capacity(self.n_cells);
+        for i in 0..self.n_cells {
+            let t_k = check_pos("profile.temp_k", temps_k[i])?;
+            let x_w = check_nonneg("profile.dry_basis_water", dry_basis_water[i])?;
+            let x_o = oil_mass_per_solid.map_or(0.0, |slice| slice[i]);
+            check_nonneg("profile.oil_mass_per_solid", x_o)?;
+            let mut cell = self.build_initial_cell(volumes[i], t_k, 0.0);
+            let dry_tot = cell.total_dry_solid_kg();
+            let total_h2o = dry_tot * x_w;
+            let (m_w, m_ice) = self.split_water_ice(total_h2o, dry_tot, t_k);
+            cell.m_w = m_w;
+            cell.m_ice = m_ice;
+            cell.m_o = dry_tot * x_o;
+            // Ensure volume fits condensed phases + gas cushion.
+            let v_cond = cell.total_dry_solid_kg() / self.material.solid_density_kg_m3
+                + cell.m_w / RHO_WATER_KG_M3
+                + cell.m_ice / RHO_ICE_KG_M3
+                + cell.m_o / RHO_OIL_KG_M3;
+            let min_v = v_cond / (1.0 - self.material.initial_gas_volume_fraction.max(0.02));
+            if cell.volume_m3 < min_v {
+                cell.volume_m3 = min_v;
+            }
+            self.equilibrate_initial_gas_and_enthalpy(&mut cell);
+            cells.push(cell);
+        }
+        let initial_mass_kg: f64 = cells.iter().map(PorousCellState::total_mass_kg).sum();
+        let initial_volume_m3: f64 = cells.iter().map(|c| c.volume_m3).sum();
+        Ok(PorousState1d {
+            time_s: 0.0,
+            initial_mass_kg,
+            initial_volume_m3,
+            cells,
+        })
+    }
+
+    fn build_initial_cell(&self, volume_m3: f64, t_k: f64, oil_sat: f64) -> PorousCellState {
+        let p = &self.material.proximate;
+        let x_w_cond = p.water();
+        let x_solids_cond = p.solids();
+        let v_gas_frac = self.material.initial_gas_volume_fraction;
+        let v_cond_avail = volume_m3 * (1.0 - v_gas_frac);
+        // Solve condensed mass from exact phase volumes: m_cond * (x_s/rho_s + x_w/rho_w) = v_cond
+        let inv_rho_cond =
+            x_solids_cond / self.material.solid_density_kg_m3 + x_w_cond / RHO_WATER_KG_M3;
+        let m_cond = if inv_rho_cond > 0.0 {
+            v_cond_avail * (1.0 - oil_sat) / inv_rho_cond
+        } else {
+            0.0
+        };
+        let m_dry_total = m_cond * x_solids_cond;
+        let m_sugar = m_dry_total * self.material.initial_sugar_fraction_of_solids;
+        let m_s = (m_dry_total - m_sugar).max(0.0);
+        let m_h2o_total = m_cond * x_w_cond;
+        let (m_w, m_ice) = self.split_water_ice(m_h2o_total, m_dry_total, t_k);
+        let m_o = v_cond_avail * oil_sat * RHO_OIL_KG_M3;
+
+        let mut cell = PorousCellState {
+            volume_m3,
+            m_s,
+            m_sugar,
+            m_w,
+            m_ice,
+            m_v: 0.0,
+            m_a: 0.0,
+            m_o,
+            m_co2: 0.0,
+            m_etoh_l: 0.0,
+            m_etoh_v: 0.0,
+            total_enthalpy_j: 0.0,
+            temperature_k: t_k,
+            kinetics: KineticsState::fresh(),
+        };
+        // If initial temperature is frozen, apply freezing expansion so S_g matches target.
+        if self.material.ale.freezing_expansion_enabled && m_ice > 0.0 {
+            let dv_freeze = m_ice * (1.0 / RHO_ICE_KG_M3 - 1.0 / RHO_WATER_KG_M3);
+            cell.volume_m3 += dv_freeze;
+        }
+        self.equilibrate_initial_gas_and_enthalpy(&mut cell);
+        cell
+    }
+
+    fn equilibrate_initial_gas_and_enthalpy(&self, cell: &mut PorousCellState) {
+        let phi = cell.porosity(self.material.solid_density_kg_m3);
+        let (_, _, _, s_g) = cell.saturations(self.material.solid_density_kg_m3);
+        let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+        let aw = self.cell_water_activity(cell);
+        let p_atm = self.material.ambient_pressure_pa;
+        let p_v = (aw * saturation_vapor_pressure_water_pa(cell.temperature_k)).min(0.95 * p_atm);
+        let p_a = (p_atm - p_v).max(0.05 * p_atm);
+        let denom = UNIVERSAL_GAS_CONSTANT_J_MOL_K * cell.temperature_k;
+        cell.m_v = (p_v * v_gas / denom) * MOLAR_MASS_H2O_KG_MOL;
+        cell.m_a = (p_a * v_gas / denom) * MOLAR_MASS_AIR_KG_MOL;
+        cell.total_enthalpy_j = self.cell_enthalpy_j(cell, cell.temperature_k);
+    }
+
+    /// Evaluate cell water activity `a_w in (0, 1]` via `KM0.1` `GabIsothermV1`,
+    /// smoothly transitioning to `1.0` above the GAB bound-water ceiling (free capillary water).
+    #[must_use]
+    pub fn cell_water_activity(&self, cell: &PorousCellState) -> f64 {
+        let x_w = cell.dry_basis_water();
+        if x_w <= 1.0e-12 {
+            return 1.0e-4;
+        }
+        let [t_min, t_max] = self.material.sorption.temperature_domain();
+        let t_eval = Temperature::new(cell.temperature_k.clamp(t_min.value(), t_max.value()));
+        let aw_cap = 0.992;
+        let Ok(x_cap) = self.material.sorption.equilibrium_moisture(aw_cap, t_eval) else {
+            return (x_w / (x_w + 0.15)).clamp(1.0e-4, 1.0);
+        };
+        if x_w <= x_cap {
+            self.material
+                .sorption
+                .water_activity(x_w, t_eval)
+                .map_or(aw_cap, |aw| aw.clamp(1.0e-4, 1.0))
+        } else {
+            let xm = self.material.sorption.monolayer_moisture_xm().max(0.02);
+            let excess = (x_w - x_cap) / (2.0 * xm);
+            (1.0 - (1.0 - aw_cap) * exp((-excess).clamp(-700.0, 0.0))).clamp(aw_cap, 1.0)
+        }
+    }
+
+    /// Split total condensed water `m_h2o_total` into `(m_w, m_ice)` at `temperature_k`
+    /// using either `KM0.2` piecewise `C^1`-regularized Chen-Heldman or the
+    /// analytical constant-property override.
+    #[must_use]
+    pub fn split_water_ice(
+        &self,
+        m_h2o_total: f64,
+        m_dry_total: f64,
+        temperature_k: f64,
+    ) -> (f64, f64) {
+        if m_h2o_total <= 0.0 {
+            return (0.0, 0.0);
+        }
+        if let Some(ov) = self.material.constant_thermal_override {
+            let frac_ice = smooth_step_down(temperature_k, ov.t_freeze_k, ov.mushy_delta_t_k);
+            let m_ice = m_h2o_total * frac_ice;
+            return ((m_h2o_total - m_ice).max(0.0), m_ice);
+        }
+        let t_f = self.material.proximate.initial_freezing_point_k();
+        if temperature_k >= t_f {
+            return (m_h2o_total, 0.0);
+        }
+        let m_cond = m_h2o_total + m_dry_total;
+        if m_cond <= 1.0e-18 {
+            return (m_h2o_total, 0.0);
+        }
+        let x_w = (m_h2o_total / m_cond).clamp(0.0, 1.0);
+        let frac_ice = self.chen_heldman_ice_fraction_of_water(x_w, temperature_k);
+        let m_ice = (m_h2o_total * frac_ice).clamp(0.0, m_h2o_total);
+        ((m_h2o_total - m_ice).max(0.0), m_ice)
+    }
+
+    fn chen_heldman_ice_fraction_of_water(&self, x_w_condensed: f64, temperature_k: f64) -> f64 {
+        if x_w_condensed <= 1.0e-12 {
+            return 0.0;
+        }
+        let t_clamped = temperature_k.clamp(223.15, 523.15);
+        // Reuse KM0.2 ChoiOkosEvaluator directly on the material's ProximateComposition.
+        if let Ok((x_ice_ref, _)) = self
+            .choi_eval
+            .ice_fraction_and_derivative(&self.material.proximate, Temperature::new(t_clamped))
+        {
+            let w_ref = self.material.proximate.water().max(1.0e-12);
+            return (x_ice_ref / w_ref).clamp(0.0, 1.0);
+        }
+        let t_f = self.material.proximate.initial_freezing_point_k();
+        smooth_step_down(t_clamped, t_f, 0.05)
+    }
+
+    /// Water specific enthalpy `h_w(T)` [J/kg] on `janaf-298.15K-formation` datum.
+    #[must_use]
+    pub fn water_enthalpy_janaf_j_kg(&self, temperature_k: f64) -> f64 {
+        if let Some(ov) = self.material.constant_thermal_override {
+            return H2O_LIQUID_FORMATION_ENTHALPY_298K_J_KG
+                + ov.cp_liquid_j_kg_k * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K);
+        }
+        let t_c = temperature_k - ICE_POINT_K;
+        let offset = self.choi_table.water_janaf_datum_offset_j_kg();
+        // Smooth C^1 linear extension above 150 C (or below -40 C) prevents quadratic downturn.
+        let h_0c = if t_c > 150.0 {
+            self.choi_table.water_enthalpy_0c_ref(150.0)
+                + self.choi_table.water_cp(150.0) * (t_c - 150.0)
+        } else if t_c < -40.0 {
+            self.choi_table.water_enthalpy_0c_ref(-40.0)
+                + self.choi_table.water_cp(-40.0) * (t_c + 40.0)
+        } else {
+            self.choi_table.water_enthalpy_0c_ref(t_c)
+        };
+        h_0c + offset
+    }
+
+    /// Ice Ih specific enthalpy `h_ice(T)` [J/kg] on `janaf-298.15K-formation` datum.
+    #[must_use]
+    pub fn ice_enthalpy_janaf_j_kg(&self, temperature_k: f64) -> f64 {
+        if let Some(ov) = self.material.constant_thermal_override {
+            let h_liq_at_tm = self.water_enthalpy_janaf_j_kg(ov.t_freeze_k);
+            return (h_liq_at_tm - ov.latent_fusion_j_kg)
+                + ov.cp_ice_j_kg_k * (temperature_k - ov.t_freeze_k);
+        }
+        let t_c = temperature_k - ICE_POINT_K;
+        let offset = self.choi_table.water_janaf_datum_offset_j_kg();
+        let h_0c = if t_c < -40.0 {
+            self.choi_table.ice_enthalpy_0c_ref(-40.0)
+                + self.choi_table.ice_cp.eval(-40.0) * (t_c + 40.0)
+        } else {
+            self.choi_table.ice_enthalpy_0c_ref(t_c)
+        };
+        h_0c + offset
+    }
+
+    /// Water vapor specific enthalpy `h_v(T)` [J/kg] on `janaf-298.15K-formation` datum.
+    #[must_use]
+    pub fn vapor_enthalpy_janaf_j_kg(&self, temperature_k: f64) -> f64 {
+        H2O_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+            + CP_VAPOR_J_KG_K * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K)
+    }
+
+    /// Dry solid sensible specific enthalpy `h_{s,sens}(T)` [J/kg] anchored at 298.15 K.
+    #[must_use]
+    pub fn solid_sensible_enthalpy_j_kg(&self, temperature_k: f64) -> f64 {
+        if let Some(ov) = self.material.constant_thermal_override {
+            return ov.cp_solid_j_kg_k * (temperature_k - JANAF_REFERENCE_TEMPERATURE_K);
+        }
+        let cp_s = self.solid_cp_j_kg_k(temperature_k);
+        // Integrate dry-solid proximate mixture smoothly from T_ref = 298.15 K.
+        let dt = temperature_k - JANAF_REFERENCE_TEMPERATURE_K;
+        let cp_ref = self.solid_cp_j_kg_k(JANAF_REFERENCE_TEMPERATURE_K);
+        0.5 * (cp_ref + cp_s) * dt
+    }
+
+    fn solid_cp_j_kg_k(&self, temperature_k: f64) -> f64 {
+        if let Some(ov) = self.material.constant_thermal_override {
+            return ov.cp_solid_j_kg_k;
+        }
+        let t_c = (temperature_k - ICE_POINT_K).clamp(-40.0, 150.0);
+        let p = &self.material.proximate;
+        let s_tot = p.solids().max(1.0e-12);
+        let num = p.protein() * self.choi_table.protein.cp.eval(t_c)
+            + p.fat() * self.choi_table.fat.cp.eval(t_c)
+            + p.carbohydrate() * self.choi_table.carbohydrate.cp.eval(t_c)
+            + p.fiber() * self.choi_table.fiber.cp.eval(t_c)
+            + p.ash() * self.choi_table.ash.cp.eval(t_c);
+        (num / s_tot).max(800.0)
+    }
+
+    /// Evaluate exact total cell enthalpy `H_i(T)` [J] on `janaf-298.15K-formation`,
+    /// including equilibrium Ice Ih split at `temperature_k` and condensed-phase
+    /// reaction enthalpy `m_s * sum_r Delta_H_r * xi_r`.
+    #[must_use]
+    pub fn cell_enthalpy_j(&self, cell: &PorousCellState, temperature_k: f64) -> f64 {
+        let m_h2o_cond = cell.m_w + cell.m_ice;
+        let (m_w_eq, m_ice_eq) =
+            self.split_water_ice(m_h2o_cond, cell.total_dry_solid_kg(), temperature_k);
+        let dt_ref = temperature_k - JANAF_REFERENCE_TEMPERATURE_K;
+        let h_rxn = self
+            .material
+            .kinetics
+            .reaction_enthalpy_j_per_kg_solid(&cell.kinetics);
+        let h_sugar = self.material.sugar_formation_enthalpy_298k_j_kg() + CP_SUGAR_J_KG_K * dt_ref;
+        let h_a = CP_DRY_AIR_J_KG_K * dt_ref;
+        let h_o = OIL_FORMATION_ENTHALPY_298K_J_KG + CP_OIL_J_KG_K * dt_ref;
+        let h_co2 = CO2_GAS_FORMATION_ENTHALPY_298K_J_KG + CP_CO2_J_KG_K * dt_ref;
+        let h_etoh_l = ETOH_LIQUID_FORMATION_ENTHALPY_298K_J_KG + CP_ETOH_LIQ_J_KG_K * dt_ref;
+        let h_etoh_v = ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG + CP_ETOH_VAP_J_KG_K * dt_ref;
+
+        cell.m_s * (self.solid_sensible_enthalpy_j_kg(temperature_k) + h_rxn)
+            + cell.m_sugar * h_sugar
+            + m_w_eq * self.water_enthalpy_janaf_j_kg(temperature_k)
+            + m_ice_eq * self.ice_enthalpy_janaf_j_kg(temperature_k)
+            + cell.m_v * self.vapor_enthalpy_janaf_j_kg(temperature_k)
+            + cell.m_a * h_a
+            + cell.m_o * h_o
+            + cell.m_co2 * h_co2
+            + cell.m_etoh_l * h_etoh_l
+            + cell.m_etoh_v * h_etoh_v
+    }
+
+    /// Apparent cell heat capacity `C_{app,i} = dH_i / dT` [J/K] (strictly positive).
+    #[must_use]
+    pub fn cell_heat_capacity_j_k(&self, cell: &PorousCellState, temperature_k: f64) -> f64 {
+        let eps = 1.0e-4;
+        let h_plus = self.cell_enthalpy_j(cell, temperature_k + eps);
+        let h_minus = self.cell_enthalpy_j(cell, (temperature_k - eps).max(1.0));
+        let denom = (temperature_k + eps) - (temperature_k - eps).max(1.0);
+        ((h_plus - h_minus) / denom).max(1.0e-6)
+    }
+
+    /// Invert `H_i -> (T_i, m_w, m_ice)` to `< 1e-12` relative enthalpy accuracy
+    /// using safeguarded Newton-bisection.
+    pub fn invert_enthalpy_to_temperature(
+        &self,
+        cell: &PorousCellState,
+        target_h_j: f64,
+        guess_t_k: f64,
+    ) -> Result<(f64, f64, f64), PorousError> {
+        check_finite("target_h_j", target_h_j)?;
+        let mut t = guess_t_k.clamp(120.0, 1_500.0);
+        let scale = target_h_j.abs().max(1.0);
+        let tol = 1.0e-12 * scale;
+        let mut lo = 100.0_f64;
+        let mut hi = 2_000.0_f64;
+
+        for _ in 0..48 {
+            let h = self.cell_enthalpy_j(cell, t);
+            let r = h - target_h_j;
+            if r.abs() <= tol {
+                let (m_w, m_ice) =
+                    self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+                return Ok((t, m_w, m_ice));
+            }
+            if r < 0.0 {
+                lo = lo.max(t);
+            } else {
+                hi = hi.min(t);
+            }
+            let c_app = self.cell_heat_capacity_j_k(cell, t);
+            let mut t_next = t - r / c_app;
+            if !t_next.is_finite() || t_next <= lo || t_next >= hi {
+                t_next = 0.5 * (lo + hi);
+            }
+            if (t_next - t).abs() <= 1.0e-12 * t.max(1.0) {
+                t = t_next;
+                let (m_w, m_ice) =
+                    self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+                return Ok((t, m_w, m_ice));
+            }
+            t = t_next;
+        }
+        let final_r = (self.cell_enthalpy_j(cell, t) - target_h_j).abs();
+        if final_r <= 1.0e-9 * scale {
+            let (m_w, m_ice) =
+                self.split_water_ice(cell.m_w + cell.m_ice, cell.total_dry_solid_kg(), t);
+            return Ok((t, m_w, m_ice));
+        }
+        Err(PorousError::SolverConvergence {
+            stage: "enthalpy-temperature-inversion",
+            residual: final_r,
+            tolerance: tol,
+        })
+    }
+
+    /// Effective cell thermal conductivity `k_eff(T, S_alpha, phi)` [W/(m K)].
+    #[must_use]
+    pub fn cell_thermal_conductivity_w_m_k(
+        &self,
+        cell: &PorousCellState,
+        temperature_k: f64,
+    ) -> f64 {
+        let (s_w, s_ice, s_o, s_g) = cell.saturations(self.material.solid_density_kg_m3);
+        if let Some(ov) = self.material.constant_thermal_override {
+            let f_ice = smooth_step_down(temperature_k, ov.t_freeze_k, ov.mushy_delta_t_k);
+            return (1.0 - f_ice) * ov.k_liquid_w_m_k + f_ice * ov.k_ice_w_m_k;
+        }
+        let t_c = (temperature_k - ICE_POINT_K).clamp(-40.0, 150.0);
+        let phi = cell.porosity(self.material.solid_density_kg_m3);
+        let k_water = self.choi_table.water_conductivity.eval(t_c).max(0.45);
+        let k_ice = self.choi_table.ice_conductivity.eval(t_c).max(1.5);
+        let k_oil = self.choi_table.fat.conductivity.eval(t_c).max(0.12);
+        let k_gas = self.choi_table.gas_conductivity.eval(t_c).max(0.02);
+        let p = &self.material.proximate;
+        let s_tot = p.solids().max(1.0e-12);
+        let k_solid = ((p.protein() * self.choi_table.protein.conductivity.eval(t_c)
+            + p.fat() * self.choi_table.fat.conductivity.eval(t_c)
+            + p.carbohydrate() * self.choi_table.carbohydrate.conductivity.eval(t_c)
+            + p.fiber() * self.choi_table.fiber.conductivity.eval(t_c)
+            + p.ash() * self.choi_table.ash.conductivity.eval(t_c))
+            / s_tot)
+            .max(0.15);
+
+        // Volume-weighted parallel/series Krischer blend (Carson et al. 2006)
+        // capturing both frozen ice conductivity jump (~2.2 W/mK) and dry-crust drop (~0.08 W/mK).
+        let f_solid = 1.0 - phi;
+        let f_w = phi * s_w;
+        let f_ice = phi * s_ice;
+        let f_o = phi * s_o;
+        let f_g = phi * s_g;
+        let k_par = f_solid * k_solid + f_w * k_water + f_ice * k_ice + f_o * k_oil + f_g * k_gas;
+        let inv_ser = f_solid / k_solid + f_w / k_water + f_ice / k_ice + f_o / k_oil + f_g / k_gas;
+        let k_ser = 1.0 / inv_ser.max(1.0e-12);
+        // Gas-dominated crusts transition smoothly toward lower Maxwell/series conductivity.
+        let weight_par = (0.65 - 0.35 * f_g).clamp(0.25, 0.70);
+        let k_cond = (weight_par * k_par + (1.0 - weight_par) * k_ser).max(0.025);
+        // De Vries (1958) / Krischer-Rohnalter intra-pore evaporation-condensation
+        // thermal conductivity in moist gas-filled pores (drives the Zhang-Datta
+        // bread-baking crumb heat-pipe while vanishing in dry crust S_e -> 0 or frozen tissue).
+        let k_evap_cond = if self.material.capillary.evaporation_rate_coeff_per_s > 0.0
+            && temperature_k > ICE_POINT_K
+            && s_w > self.material.capillary.irreducible_water_saturation
+            && f_g > 1.0e-4
+        {
+            let (s_e, _, _, _) = self
+                .material
+                .capillary
+                .evaluate_four_phase(s_w, s_ice, s_o, s_g);
+            let p_atm = self.material.ambient_pressure_pa.max(1.0);
+            let aw = self.cell_water_activity(cell);
+            let p_v_eq = (aw * saturation_vapor_pressure_water_pa(temperature_k)).min(0.85 * p_atm);
+            let h_fg = (self.vapor_enthalpy_janaf_j_kg(temperature_k)
+                - self.water_enthalpy_janaf_j_kg(temperature_k))
+            .max(2.0e6);
+            let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * temperature_k;
+            let dp_dt = p_v_eq * (MOLAR_MASS_H2O_KG_MOL * h_fg) / (rt * temperature_k);
+            let stefan_factor = p_atm / (p_atm - p_v_eq).max(0.15 * p_atm);
+            (f_g * self.material.capillary.gas_tortuosity
+                * s_e
+                * D_VAPOR_AIR_REF_M2_S
+                * (MOLAR_MASS_H2O_KG_MOL / rt)
+                * stefan_factor
+                * dp_dt
+                * h_fg)
+                .clamp(0.0, 2.5)
+        } else {
+            0.0
+        };
+        k_cond + k_evap_cond
+    }
+
+    /// Advance the 1D ALE multiphase porous state by `dt_s` under standalone
+    /// [`BoundaryCondition1d`] and optional per-cell integrated volumetric heat
+    /// loads `volumetric_heat_w` [W] (`Q_i = q'''_i * V_i`).
+    pub fn advance_step(
+        &self,
+        old: &PorousState1d,
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        volumetric_heat_w: Option<&[f64]>,
+        cx: &Cx<'_>,
+    ) -> Result<(PorousState1d, StepReceipt1d), PorousError> {
+        self.advance_step_with_streams(
+            old,
+            dt_s,
+            bc,
+            DirectBoundaryStreamIn::default(),
+            volumetric_heat_w,
+            cx,
+        )
+    }
+
+    /// Advance one step with explicit boundary stream inflows (used by [`crate::PorousBody1d`]).
+    pub fn advance_step_with_streams(
+        &self,
+        old: &PorousState1d,
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        direct_streams: DirectBoundaryStreamIn,
+        volumetric_heat_w: Option<&[f64]>,
+        cx: &Cx<'_>,
+    ) -> Result<(PorousState1d, StepReceipt1d), PorousError> {
+        cx.checkpoint()?;
+        validate_step_inputs(self, old, dt_s, bc, volumetric_heat_w)?;
+
+        let old_mass = old.total_mass_kg();
+        let old_enthalpy = old.total_enthalpy_j();
+        let old_faces = self
+            .geometry
+            .face_coords_from_volumes(&old.cells.iter().map(|c| c.volume_m3).collect::<Vec<_>>());
+        let rho_s = self.material.solid_density_kg_m3;
+        let old_p_g: Vec<f64> = old
+            .cells
+            .iter()
+            .map(|c| c.gas_pressures_pa(rho_s).0)
+            .collect();
+        let old_v_gas: Vec<f64> = old
+            .cells
+            .iter()
+            .map(|c| c.porosity(rho_s) * c.saturations(rho_s).3 * c.volume_m3)
+            .collect();
+        let old_vols: Vec<f64> = old.cells.iter().map(|c| c.volume_m3).collect();
+        let old_temps: Vec<f64> = old.cells.iter().map(|c| c.temperature_k).collect();
+
+        // Step A: Card-driven stiff kinetics subcycling (single-accounting: H_i unchanged!).
+        let mut cells = old.cells.clone();
+        let (tot_sugar_used, tot_etoh_prod, tot_co2_prod, shrink_strains) =
+            self.step_kinetics_all_cells(&mut cells, dt_s, cx)?;
+
+        // Step B: Conservative multiphase mass transport + boundary streams + phase evaporation
+        // (Strang-split first half-step for Luikov moisture diffusion so coupled T-X_w is O(dt^2)).
+        let (mut bdry_mass_in_kg, mut bdry_stream_h_in_j) =
+            self.step_mass_and_phase_change(&mut cells, dt_s, bc, direct_streams, cx)?;
+
+        // Step C: ALE deformation (poroelastic denaturation shrinkage tracking expelled water +
+        // viscoelastic dough oven-spring).
+        self.step_ale_deformation(&mut cells, &old.cells, &shrink_strains, dt_s);
+
+        // Step D: Implicit second-order conservative conduction + enthalpy-temperature inversion.
+        let q_vol: Vec<f64> = match volumetric_heat_w {
+            Some(slice) => slice.to_vec(),
+            None => vec![0.0; self.n_cells],
+        };
+        let thermal_out =
+            self.step_implicit_conduction(&mut cells, &old_temps, dt_s, bc, &q_vol, cx)?;
+
+        // Step D2: Strang-split second half-step for Luikov coupled moisture diffusion.
+        if self.material.luikov.enabled {
+            let vols_mid: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
+            let faces_mid = self.geometry.face_coords_from_volumes(&vols_mid);
+            let centers_mid: Vec<f64> = (0..self.n_cells)
+                .map(|i| 0.5 * (faces_mid[i] + faces_mid[i + 1]))
+                .collect();
+            let (lm2, lh2) = self.step_luikov_moisture_diffusion(
+                &mut cells,
+                &faces_mid,
+                &centers_mid,
+                0.5 * dt_s,
+                bc,
+            )?;
+            bdry_mass_in_kg += lm2;
+            bdry_stream_h_in_j += lh2;
+            for cell in &mut cells {
+                let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
+                    cell,
+                    cell.total_enthalpy_j,
+                    cell.temperature_k,
+                )?;
+                cell.temperature_k = t_new;
+                cell.m_w = m_w_new;
+                cell.m_ice = m_ice_new;
+            }
+        }
+
+        // Step E: Freezing volumetric expansion strain (+9% Ice Ih) & GCL mesh face velocities.
+        self.apply_freezing_ale_expansion(&mut cells, &old.cells);
+        let new_vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
+        let new_faces = self.geometry.face_coords_from_volumes(&new_vols);
+        let mesh_face_velocities_m_s: Vec<f64> = old_faces
+            .iter()
+            .zip(&new_faces)
+            .map(|(&r0, &r1)| (r1 - r0) / dt_s)
+            .collect();
+
+        let next = PorousState1d {
+            time_s: old.time_s + dt_s,
+            initial_mass_kg: old.initial_mass_kg,
+            initial_volume_m3: old.initial_volume_m3,
+            cells,
+        };
+
+        let receipt = self.build_step_receipt(
+            &next,
+            old_mass,
+            old_enthalpy,
+            &old_vols,
+            &old_v_gas,
+            &old_p_g,
+            bdry_mass_in_kg,
+            bdry_stream_h_in_j,
+            &q_vol,
+            dt_s,
+            thermal_out,
+            (tot_sugar_used, tot_etoh_prod, tot_co2_prod),
+            mesh_face_velocities_m_s,
+        )?;
+
+        Ok((next, receipt))
+    }
+
+    fn step_kinetics_all_cells(
+        &self,
+        cells: &mut [PorousCellState],
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(f64, f64, f64, Vec<f64>), PorousError> {
+        let mut tot_sugar = 0.0;
+        let mut tot_etoh = 0.0;
+        let mut tot_co2 = 0.0;
+        let mut shrink_strains = Vec::with_capacity(cells.len());
+        for cell in cells.iter_mut() {
+            let aw = self.cell_water_activity(cell);
+            let x_w = cell.dry_basis_water();
+            let out = integrate_kinetics_subcycled(
+                &self.material.kinetics,
+                &cell.kinetics,
+                cell.temperature_k,
+                aw,
+                x_w,
+                cell.m_s,
+                cell.m_sugar,
+                dt_s,
+                cx,
+            )?;
+            cell.kinetics = out.state;
+            if out.dm_sugar_consumed_kg > 0.0 {
+                cell.m_sugar = (cell.m_sugar - out.dm_sugar_consumed_kg).max(0.0);
+                cell.m_etoh_l += out.dm_etoh_produced_kg;
+                cell.m_co2 += out.dm_co2_produced_kg;
+                tot_sugar += out.dm_sugar_consumed_kg;
+                tot_etoh += out.dm_etoh_produced_kg;
+                tot_co2 += out.dm_co2_produced_kg;
+            }
+            // Re-invert constant H_i -> T_i so reaction enthalpy changes T_i immediately
+            // with ZERO enthalpy creation or double-counting!
+            let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
+                cell,
+                cell.total_enthalpy_j,
+                cell.temperature_k,
+            )?;
+            cell.temperature_k = t_new;
+            cell.m_w = m_w_new;
+            cell.m_ice = m_ice_new;
+            shrink_strains.push(out.d_shrink_strain);
+        }
+        Ok((tot_sugar, tot_etoh, tot_co2, shrink_strains))
+    }
+
+    fn cell_denaturation_target_volume_m3(&self, idx: usize, cell: &PorousCellState) -> f64 {
+        let v_init = self
+            .initial_cell_volumes
+            .get(idx)
+            .copied()
+            .unwrap_or(cell.volume_m3);
+        let k_prot = &self.material.kinetics.protein;
+        let cum_strain = k_prot.shrinkage_myosin * cell.kinetics.myosin
+            + k_prot.shrinkage_actin * cell.kinetics.actin
+            + k_prot.shrinkage_collagen * cell.kinetics.collagen
+            + self.material.kinetics.egg.syneresis_shrinkage * cell.kinetics.egg_ovalbumin;
+        v_init * exp(-cum_strain.clamp(0.0, 0.85))
+    }
+
+    fn cell_expulsion_pressure_pa(&self, idx: usize, cell: &PorousCellState) -> f64 {
+        let scale = self.material.capillary.expulsion_pressure_scale_pa;
+        if scale <= 0.0 {
+            return 0.0;
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        let v_solid = cell.total_dry_solid_kg() / rho_s;
+        let v_cond = v_solid
+            + cell.m_w / RHO_WATER_KG_M3
+            + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+            + cell.m_ice / RHO_ICE_KG_M3
+            + cell.m_o / RHO_OIL_KG_M3;
+        let min_gas_frac = self
+            .material
+            .initial_gas_volume_fraction
+            .clamp(GAS_SATURATION_FLOOR, 0.05);
+        let v_eff = cell.volume_m3.max(v_cond / (1.0 - min_gas_frac));
+        let v_eq = self.cell_denaturation_target_volume_m3(idx, cell);
+        let excess_strain = ((v_eff / v_eq.max(1.0e-18)) - 1.0).max(0.0);
+        // Biot / Flory-Rehner poroelastic squeezing pressure: proportional to undrained
+        // volumetric strain above the denatured skeleton equilibrium volume.
+        scale * (3.0 * excess_strain).min(1.5)
+    }
+
+    fn step_ale_deformation(
+        &self,
+        cells: &mut [PorousCellState],
+        old_cells: &[PorousCellState],
+        shrink_strains: &[f64],
+        dt_s: f64,
+    ) {
+        let ale = &self.material.ale;
+        let rho_s = self.material.solid_density_kg_m3;
+        let p_atm = self.material.ambient_pressure_pa;
+        let v_init_per_cell = &self.initial_cell_volumes;
+
+        for (i, cell) in cells.iter_mut().enumerate() {
+            let v_init = v_init_per_cell.get(i).copied().unwrap_or(cell.volume_m3);
+            let mut d_eps = 0.0;
+            let mut v_shrink_target = cell.volume_m3;
+            if ale.shrinkage_enabled {
+                d_eps += shrink_strains[i];
+                let old_sw = old_cells[i].saturations(rho_s).0;
+                let cur_sw = cell.saturations(rho_s).0;
+                let ds_loss = (old_sw - cur_sw).max(0.0);
+                d_eps -= ale.drying_shrinkage_coeff * ds_loss;
+                v_shrink_target = self.cell_denaturation_target_volume_m3(i, cell);
+            }
+            if ale.dough_expansion_enabled {
+                let (p_g, _, _, _) = cell.gas_pressures_pa(rho_s);
+                let overpressure = (p_g - p_atm).max(0.0);
+                if overpressure > 0.0 {
+                    let lock = ale.setting_lock_fraction(
+                        cell.temperature_k,
+                        cell.kinetics.starch_gelatinization,
+                    );
+                    let eff_visc = ale.dough_matrix_viscosity_pa_s
+                        * (1.0 + ale.dough_setting_stiffness_gain * lock);
+                    // Strain rate = (P_g - P_atm) / eta_eff; damped so volume never overshoots P_atm.
+                    let max_expand_ratio = (p_g / p_atm).min(1.5);
+                    let eps_dot = overpressure / eff_visc;
+                    d_eps += (eps_dot * dt_s).min(ln(max_expand_ratio.max(1.0)));
+                }
+            }
+            let mut v_candidate = cell.volume_m3 * exp(d_eps.clamp(-0.5, 0.5));
+            if ale.shrinkage_enabled && v_shrink_target < v_candidate {
+                v_candidate = v_shrink_target;
+            }
+            let v_solid = cell.total_dry_solid_kg() / rho_s;
+            let v_cond = v_solid
+                + cell.m_w / RHO_WATER_KG_M3
+                + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+                + cell.m_ice / RHO_ICE_KG_M3
+                + cell.m_o / RHO_OIL_KG_M3;
+            let min_gas_frac = if ale.shrinkage_enabled {
+                self.material
+                    .initial_gas_volume_fraction
+                    .clamp(GAS_SATURATION_FLOOR, 0.05)
+            } else {
+                GAS_SATURATION_FLOOR
+            };
+            let v_floor = (v_cond / (1.0 - min_gas_frac)).max(v_solid / (1.0 - POROSITY_MIN));
+            let v_ceil = (v_init * ale.max_volume_ratio).max(v_floor);
+            cell.volume_m3 = v_candidate.clamp(v_floor, v_ceil);
+        }
+    }
+
+    fn apply_freezing_ale_expansion(
+        &self,
+        cells: &mut [PorousCellState],
+        old_cells: &[PorousCellState],
+    ) {
+        if !self.material.ale.freezing_expansion_enabled {
+            return;
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        let dv_per_kg_ice = 1.0 / RHO_ICE_KG_M3 - 1.0 / RHO_WATER_KG_M3;
+        for (cell, old_cell) in cells.iter_mut().zip(old_cells) {
+            let dm_ice = cell.m_ice - old_cell.m_ice;
+            let v_target = cell.volume_m3 + dm_ice * dv_per_kg_ice;
+            let v_solid = cell.total_dry_solid_kg() / rho_s;
+            let v_cond = v_solid
+                + cell.m_w / RHO_WATER_KG_M3
+                + cell.m_etoh_l / RHO_ETOH_LIQ_KG_M3
+                + cell.m_ice / RHO_ICE_KG_M3
+                + cell.m_o / RHO_OIL_KG_M3;
+            let v_floor =
+                (v_cond / (1.0 - 2.0 * GAS_SATURATION_FLOOR)).max(v_solid / (1.0 - POROSITY_MIN));
+            cell.volume_m3 = v_target.max(v_floor);
+        }
+    }
+
+    fn step_mass_and_phase_change(
+        &self,
+        cells: &mut [PorousCellState],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        direct_streams: DirectBoundaryStreamIn,
+        cx: &Cx<'_>,
+    ) -> Result<(f64, f64), PorousError> {
+        cx.checkpoint()?;
+        let n = cells.len();
+        let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
+        let faces = self.geometry.face_coords_from_volumes(&vols);
+        let centers: Vec<f64> = (0..n).map(|i| 0.5 * (faces[i] + faces[i + 1])).collect();
+
+        let mut bdry_mass_in = 0.0;
+        let mut bdry_enthalpy_in = 0.0;
+
+        // 1. Optional Strang-split first half-step Crank-Nicolson Luikov moisture diffusion.
+        if self.material.luikov.enabled {
+            let (luik_m, luik_h) =
+                self.step_luikov_moisture_diffusion(cells, &faces, &centers, 0.5 * dt_s, bc)?;
+            bdry_mass_in += luik_m;
+            bdry_enthalpy_in += luik_h;
+        }
+
+        // 2. Conservative multiphase Darcy + capillary + Fickian interior transport.
+        if self.material.capillary.intrinsic_permeability_m2 > 0.0
+            || self.material.capillary.bound_water_diffusivity_m2_s > 0.0
+        {
+            self.step_interior_multiphase_fluxes(cells, &faces, &centers, dt_s);
+        }
+
+        // 3. Convective boundary mass transfer (vapor/gas venting + post-fry oil imbibition).
+        let (conv_m, conv_h) = self.step_convective_mass_boundaries(cells, &faces, dt_s, bc);
+        bdry_mass_in += conv_m;
+        bdry_enthalpy_in += conv_h;
+
+        // 4. Direct fs-ports stream inflows on outer cell.
+        let (stream_m, stream_h) = apply_direct_streams(cells, dt_s, direct_streams)?;
+        bdry_mass_in += stream_m;
+        bdry_enthalpy_in += stream_h;
+
+        // 5. Local implicit non-equilibrium water & ethanol evaporation (H_i strictly constant).
+        self.step_local_evaporation(cells, dt_s);
+
+        // 6. Refresh cell temperatures to match post-mass enthalpies before conduction.
+        for cell in cells.iter_mut() {
+            let (t_new, m_w_new, m_ice_new) = self.invert_enthalpy_to_temperature(
+                cell,
+                cell.total_enthalpy_j,
+                cell.temperature_k,
+            )?;
+            cell.temperature_k = t_new;
+            cell.m_w = m_w_new;
+            cell.m_ice = m_ice_new;
+        }
+
+        Ok((bdry_mass_in, bdry_enthalpy_in))
+    }
+
+    fn step_luikov_moisture_diffusion(
+        &self,
+        cells: &mut [PorousCellState],
+        faces: &[f64],
+        centers: &[f64],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+    ) -> Result<(f64, f64), PorousError> {
+        let n = cells.len();
+        let d_m = self.material.luikov.moisture_diffusivity_m2_s;
+        if d_m <= 0.0 {
+            return Ok((0.0, 0.0));
+        }
+        let delta_t = self.material.luikov.thermogradient_coeff_1_per_k;
+        let theta = self.step_config.theta;
+        let x_old: Vec<f64> = cells.iter().map(PorousCellState::dry_basis_water).collect();
+        let t_now: Vec<f64> = cells.iter().map(|c| c.temperature_k).collect();
+        let m_dry: Vec<f64> = cells
+            .iter()
+            .map(|c| c.total_dry_solid_kg().max(1.0e-15))
+            .collect();
+        let rho_s_bulk: Vec<f64> = (0..n).map(|i| m_dry[i] / cells[i].volume_m3).collect();
+
+        // Face moisture conductances g_{i+1/2} = A_{i+1/2} * rho_{s,bulk} * D_m / d_{i+1/2} [kg/s].
+        let mut g_int = vec![0.0; n.saturating_sub(1)];
+        for i in 0..n - 1 {
+            let area = self.geometry.face_area_m2(faces[i + 1]);
+            let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
+            let rho_f = 2.0 * rho_s_bulk[i] * rho_s_bulk[i + 1]
+                / (rho_s_bulk[i] + rho_s_bulk[i + 1]).max(1.0e-15);
+            g_int[i] = area * rho_f * d_m / dist;
+        }
+
+        let (g_lo, x_lo_inf, t_lo_soret) = luikov_face_bc(
+            bc.inner,
+            self.geometry.face_area_m2(faces[0]),
+            (centers[0] - faces[0]).max(1.0e-12),
+            rho_s_bulk[0],
+            d_m,
+        );
+        let (g_hi, x_hi_inf, t_hi_soret) = luikov_face_bc(
+            bc.outer,
+            self.geometry.face_area_m2(faces[n]),
+            (faces[n] - centers[n - 1]).max(1.0e-12),
+            rho_s_bulk[n - 1],
+            d_m,
+        );
+
+        let mut a = vec![0.0; n];
+        let mut b = vec![0.0; n];
+        let mut c = vec![0.0; n];
+        let mut rhs = vec![0.0; n];
+
+        for i in 0..n {
+            let mut diag = m_dry[i] / dt_s;
+            let mut r_val = (m_dry[i] / dt_s) * x_old[i];
+            if i > 0 {
+                let g = g_int[i - 1];
+                let soret = g * delta_t * (t_now[i - 1] - t_now[i]);
+                a[i] = -theta * g;
+                diag += theta * g;
+                r_val += (1.0 - theta) * g * (x_old[i - 1] - x_old[i]) + soret;
+            } else if g_lo > 0.0 {
+                let soret_lo = t_lo_soret.map_or(0.0, |ts| g_lo * delta_t * (ts - t_now[0]));
+                diag += theta * g_lo;
+                r_val += theta * g_lo * x_lo_inf
+                    + (1.0 - theta) * g_lo * (x_lo_inf - x_old[0])
+                    + soret_lo;
+            }
+            if i + 1 < n {
+                let g = g_int[i];
+                let soret = g * delta_t * (t_now[i + 1] - t_now[i]);
+                c[i] = -theta * g;
+                diag += theta * g;
+                r_val += (1.0 - theta) * g * (x_old[i + 1] - x_old[i]) + soret;
+            } else if g_hi > 0.0 {
+                let soret_hi = t_hi_soret.map_or(0.0, |ts| g_hi * delta_t * (ts - t_now[n - 1]));
+                diag += theta * g_hi;
+                r_val += theta * g_hi * x_hi_inf
+                    + (1.0 - theta) * g_hi * (x_hi_inf - x_old[n - 1])
+                    + soret_hi;
+            }
+            b[i] = diag;
+            rhs[i] = r_val;
+        }
+
+        let x_new = solve_tridiagonal(&a, &b, &c, &rhs)?;
+        Ok(self.apply_luikov_face_transfers(
+            cells,
+            &x_old,
+            &x_new,
+            &t_now,
+            &g_int,
+            (g_lo, x_lo_inf, t_lo_soret),
+            (g_hi, x_hi_inf, t_hi_soret),
+            dt_s,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_luikov_face_transfers(
+        &self,
+        cells: &mut [PorousCellState],
+        x_old: &[f64],
+        x_new: &[f64],
+        t_now: &[f64],
+        g_int: &[f64],
+        lo_bc: (f64, f64, Option<f64>),
+        hi_bc: (f64, f64, Option<f64>),
+        dt_s: f64,
+    ) -> (f64, f64) {
+        let n = cells.len();
+        let theta = self.step_config.theta;
+        let delta_t = self.material.luikov.thermogradient_coeff_1_per_k;
+        let eps_lv = self.material.luikov.phase_change_criterion
+            * self.material.luikov.latent_vaporization_j_kg;
+        let mut dm_total = vec![0.0; n];
+        let mut dh_total = vec![0.0; n];
+        for i in 0..n - 1 {
+            let dx_eff =
+                theta * (x_new[i + 1] - x_new[i]) + (1.0 - theta) * (x_old[i + 1] - x_old[i]);
+            let dm = dt_s * g_int[i] * (dx_eff + delta_t * (t_now[i + 1] - t_now[i]));
+            let t_up = if dm >= 0.0 { t_now[i + 1] } else { t_now[i] };
+            let h_up = self.water_enthalpy_janaf_j_kg(t_up) + eps_lv;
+            dm_total[i] += dm;
+            dm_total[i + 1] -= dm;
+            dh_total[i] += dm * h_up;
+            dh_total[i + 1] -= dm * h_up;
+        }
+        let mut bdry_m = 0.0;
+        let mut bdry_h = 0.0;
+        for (idx, (g_b, x_inf, t_soret)) in [(0, lo_bc), (n - 1, hi_bc)] {
+            if g_b > 0.0 {
+                let soret = t_soret.map_or(0.0, |ts| g_b * delta_t * (ts - t_now[idx]));
+                let flux = g_b
+                    * (theta * (x_inf - x_new[idx]) + (1.0 - theta) * (x_inf - x_old[idx]))
+                    + soret;
+                let dm = dt_s * flux;
+                let dh = dm * (self.water_enthalpy_janaf_j_kg(t_now[idx]) + eps_lv);
+                dm_total[idx] += dm;
+                dh_total[idx] += dh;
+                bdry_m += dm;
+                bdry_h += dh;
+            }
+        }
+        for i in 0..n {
+            cells[i].m_w = (cells[i].m_w + dm_total[i]).max(0.0);
+            cells[i].total_enthalpy_j += dh_total[i];
+        }
+        (bdry_m, bdry_h)
+    }
+
+    fn step_interior_multiphase_fluxes(
+        &self,
+        cells: &mut [PorousCellState],
+        faces: &[f64],
+        centers: &[f64],
+        dt_s: f64,
+    ) {
+        let n = cells.len();
+        if n < 2 {
+            return;
+        }
+        let snaps = self.sample_cell_transport(cells);
+        let cap = &self.material.capillary;
+        let nf = n - 1;
+        let mut dm_w = vec![0.0; nf];
+        let mut dm_v = vec![0.0; nf];
+        let mut dm_a = vec![0.0; nf];
+        let mut dm_co2 = vec![0.0; nf];
+        let mut dm_etoh_v = vec![0.0; nf];
+        let mut dm_o = vec![0.0; nf];
+
+        for i in 0..nf {
+            let area = self.geometry.face_area_m2(faces[i + 1]);
+            let dist = (centers[i + 1] - centers[i]).max(1.0e-12);
+            let k_perm = cap.intrinsic_permeability_m2;
+            let sl = snaps[i];
+            let sr = snaps[i + 1];
+
+            let krw_f = 0.5 * (sl.k_rw + sr.k_rw);
+            let k_w_perm = k_perm * cap.liquid_permeability_factor;
+            let k_w_mob = area * RHO_WATER_KG_M3 * (krw_f * k_w_perm / MU_WATER_REF_PA_S) / dist;
+            let q_w_suction = k_w_mob * (sr.p_c - sl.p_c);
+            let q_w_pg = -k_w_mob * (sr.p_g - sl.p_g);
+            let q_w_exp = -k_w_mob * (sr.p_exp - sl.p_exp);
+            let rho_sb = 0.5 * (sl.rho_s_bulk + sr.rho_s_bulk);
+            let q_w_diff =
+                -area * rho_sb * cap.bound_water_diffusivity_m2_s * (sr.x_w - sl.x_w) / dist;
+
+            // Continuous discrete maximum-principle limiters: capillary suction + bound-water
+            // diffusion relax strictly down saturation differences (bounded by 0.40 * |dm_eq|,
+            // vanishing smoothly at dm_eq = 0), while gas-pressure-driven Darcy flow is bounded
+            // independently by donor water so uniform-saturation cells have zero discontinuity
+            // across dm_eq = 0.
+            let rho_s = self.material.solid_density_kg_m3;
+            let cap_l =
+                (cells[i].porosity(rho_s) * cells[i].volume_m3 * RHO_WATER_KG_M3).max(1.0e-15);
+            let cap_r = (cells[i + 1].porosity(rho_s) * cells[i + 1].volume_m3 * RHO_WATER_KG_M3)
+                .max(1.0e-15);
+            let s_avg = (cells[i].m_w + cells[i + 1].m_w) / (cap_l + cap_r);
+            let dm_eq = cells[i].m_w - s_avg * cap_l;
+            let lim_suction = 0.40 * dm_eq.abs();
+            let dm_w_suction = (dt_s * (q_w_suction + q_w_diff)).clamp(-lim_suction, lim_suction);
+            let lim_pg = 0.10 * cells[i].m_w.min(cells[i + 1].m_w);
+            let dm_w_pg = (dt_s * q_w_pg).clamp(-lim_pg, lim_pg);
+            let dm_w_cap = dm_w_suction + dm_w_pg;
+
+            // Biot poroelastic expulsion flux: bounded strictly by donor mobile water and
+            // excess undrained volume so saturated muscle drains smoothly without checkerboarding.
+            let mut dm_w_exp = dt_s * q_w_exp;
+            if dm_w_exp > 0.0 {
+                let v_ex_l = (cells[i].volume_m3
+                    - self.cell_denaturation_target_volume_m3(i, &cells[i]))
+                .max(0.0);
+                let lim = (0.45 * v_ex_l * RHO_WATER_KG_M3).min(0.30 * cells[i].m_w);
+                dm_w_exp = dm_w_exp.min(lim);
+            } else if dm_w_exp < 0.0 {
+                let v_ex_r = (cells[i + 1].volume_m3
+                    - self.cell_denaturation_target_volume_m3(i + 1, &cells[i + 1]))
+                .max(0.0);
+                let lim = (0.45 * v_ex_r * RHO_WATER_KG_M3).min(0.30 * cells[i + 1].m_w);
+                dm_w_exp = dm_w_exp.max(-lim);
+            }
+            dm_w[i] = dm_w_cap + dm_w_exp;
+
+            let krg_f = 0.5 * (sl.k_rg + sr.k_rg);
+            let rho_gf = 0.5 * (sl.rho_g + sr.rho_g);
+            let q_g_darcy =
+                -area * rho_gf * (krg_f * k_perm / MU_GAS_REF_PA_S) * (sr.p_g - sl.p_g) / dist;
+            let up = if q_g_darcy >= 0.0 { sl } else { sr };
+            let p_avg = (0.5 * (sl.p_g + sr.p_g)).max(1.0);
+            let v_g_eff = (sl.v_gas * sr.v_gas) / (sl.v_gas + sr.v_gas).max(1.0e-30);
+            let dm_g_eq = rho_gf * v_g_eff * (sl.p_g - sr.p_g) / p_avg;
+            let dm_g_lim = 0.40 * dm_g_eq.abs();
+            let dm_g_darcy = (dt_s * q_g_darcy).clamp(-dm_g_lim, dm_g_lim);
+
+            let phi_sg_f = 0.5 * (sl.phi_sg + sr.phi_sg);
+            let diff_base = area * phi_sg_f * cap.gas_tortuosity * rho_gf / dist;
+            let j_v = -diff_base * D_VAPOR_AIR_REF_M2_S * (sr.y_v - sl.y_v);
+            let j_co2 = -diff_base * D_CO2_AIR_REF_M2_S * (sr.y_co2 - sl.y_co2);
+            let j_etoh = -diff_base * D_ETOH_AIR_REF_M2_S * (sr.y_etoh - sl.y_etoh);
+            let m_g_eff = (sl.m_gas * sr.m_gas) / (sl.m_gas + sr.m_gas).max(1.0e-30);
+            let lim_jv = 0.40 * m_g_eff * (sl.y_v - sr.y_v).abs();
+            let lim_jco2 = 0.40 * m_g_eff * (sl.y_co2 - sr.y_co2).abs();
+            let lim_jetoh = 0.40 * m_g_eff * (sl.y_etoh - sr.y_etoh).abs();
+            let dm_j_v = (dt_s * j_v).clamp(-lim_jv, lim_jv);
+            let dm_j_co2 = (dt_s * j_co2).clamp(-lim_jco2, lim_jco2);
+            let dm_j_etoh = (dt_s * j_etoh).clamp(-lim_jetoh, lim_jetoh);
+            let dm_j_air = -(dm_j_v + dm_j_co2 + dm_j_etoh);
+            let y_a_up = (1.0 - up.y_v - up.y_co2 - up.y_etoh).clamp(0.0, 1.0);
+            dm_v[i] = dm_g_darcy * up.y_v + dm_j_v;
+            dm_co2[i] = dm_g_darcy * up.y_co2 + dm_j_co2;
+            dm_etoh_v[i] = dm_g_darcy * up.y_etoh + dm_j_etoh;
+            dm_a[i] = dm_g_darcy * y_a_up + dm_j_air;
+
+            let kro_f = 0.5 * (sl.s_o + sr.s_o);
+            let q_o =
+                -area * RHO_OIL_KG_M3 * (kro_f * k_perm / MU_OIL_REF_PA_S) * (sr.p_g - sl.p_g)
+                    / dist;
+            dm_o[i] = dt_s * q_o;
+        }
+
+        limit_face_transfers(&mut dm_w, &cells.iter().map(|c| c.m_w).collect::<Vec<_>>());
+        limit_face_transfers(&mut dm_v, &cells.iter().map(|c| c.m_v).collect::<Vec<_>>());
+        limit_face_transfers(&mut dm_a, &cells.iter().map(|c| c.m_a).collect::<Vec<_>>());
+        limit_face_transfers(
+            &mut dm_co2,
+            &cells.iter().map(|c| c.m_co2).collect::<Vec<_>>(),
+        );
+        limit_face_transfers(
+            &mut dm_etoh_v,
+            &cells.iter().map(|c| c.m_etoh_v).collect::<Vec<_>>(),
+        );
+        limit_face_transfers(&mut dm_o, &cells.iter().map(|c| c.m_o).collect::<Vec<_>>());
+
+        self.apply_interior_species_divergence(
+            cells, &dm_w, &dm_v, &dm_a, &dm_co2, &dm_etoh_v, &dm_o,
+        );
+    }
+
+    fn sample_cell_transport(&self, cells: &[PorousCellState]) -> Vec<CellTransportSnapshot> {
+        let rho_s = self.material.solid_density_kg_m3;
+        let cap = &self.material.capillary;
+        cells
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| {
+                let phi = c.porosity(rho_s);
+                let (s_w, s_ice, s_o, s_g) = c.saturations(rho_s);
+                let (_, p_c, k_rw, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+                let (p_g, _, _, _) = c.gas_pressures_pa(rho_s);
+                let p_exp = self.cell_expulsion_pressure_pa(idx, c);
+                let m_gas = (c.m_v + c.m_a + c.m_co2 + c.m_etoh_v).max(1.0e-18);
+                let v_gas = (phi * s_g * c.volume_m3).max(1.0e-18);
+                CellTransportSnapshot {
+                    p_g,
+                    p_c,
+                    p_exp,
+                    k_rw,
+                    k_rg,
+                    s_o,
+                    phi_sg: phi * s_g,
+                    v_gas,
+                    m_gas,
+                    rho_g: m_gas / v_gas,
+                    y_v: c.m_v / m_gas,
+                    y_co2: c.m_co2 / m_gas,
+                    y_etoh: c.m_etoh_v / m_gas,
+                    x_w: c.dry_basis_water(),
+                    rho_s_bulk: c.total_dry_solid_kg() / c.volume_m3,
+                }
+            })
+            .collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_interior_species_divergence(
+        &self,
+        cells: &mut [PorousCellState],
+        dm_w: &[f64],
+        dm_v: &[f64],
+        dm_a: &[f64],
+        dm_co2: &[f64],
+        dm_etoh_v: &[f64],
+        dm_o: &[f64],
+    ) {
+        let nf = dm_w.len();
+        for i in 0..nf {
+            let t_l = cells[i].temperature_k;
+            let t_r = cells[i + 1].temperature_k;
+            let (left, right) = cells.split_at_mut(i + 1);
+            let cl = &mut left[i];
+            let cr = &mut right[0];
+            transfer_species_and_enthalpy(
+                dm_w[i],
+                self.water_enthalpy_janaf_j_kg(t_l),
+                self.water_enthalpy_janaf_j_kg(t_r),
+                &mut cl.m_w,
+                &mut cr.m_w,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+            transfer_species_and_enthalpy(
+                dm_v[i],
+                self.vapor_enthalpy_janaf_j_kg(t_l),
+                self.vapor_enthalpy_janaf_j_kg(t_r),
+                &mut cl.m_v,
+                &mut cr.m_v,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+            transfer_species_and_enthalpy(
+                dm_a[i],
+                CP_DRY_AIR_J_KG_K * (t_l - JANAF_REFERENCE_TEMPERATURE_K),
+                CP_DRY_AIR_J_KG_K * (t_r - JANAF_REFERENCE_TEMPERATURE_K),
+                &mut cl.m_a,
+                &mut cr.m_a,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+            transfer_species_and_enthalpy(
+                dm_co2[i],
+                CO2_GAS_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_CO2_J_KG_K * (t_l - JANAF_REFERENCE_TEMPERATURE_K),
+                CO2_GAS_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_CO2_J_KG_K * (t_r - JANAF_REFERENCE_TEMPERATURE_K),
+                &mut cl.m_co2,
+                &mut cr.m_co2,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+            transfer_species_and_enthalpy(
+                dm_etoh_v[i],
+                ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_ETOH_VAP_J_KG_K * (t_l - JANAF_REFERENCE_TEMPERATURE_K),
+                ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_ETOH_VAP_J_KG_K * (t_r - JANAF_REFERENCE_TEMPERATURE_K),
+                &mut cl.m_etoh_v,
+                &mut cr.m_etoh_v,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+            transfer_species_and_enthalpy(
+                dm_o[i],
+                OIL_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_OIL_J_KG_K * (t_l - JANAF_REFERENCE_TEMPERATURE_K),
+                OIL_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_OIL_J_KG_K * (t_r - JANAF_REFERENCE_TEMPERATURE_K),
+                &mut cl.m_o,
+                &mut cr.m_o,
+                &mut cl.total_enthalpy_j,
+                &mut cr.total_enthalpy_j,
+            );
+        }
+    }
+
+    fn step_convective_mass_boundaries(
+        &self,
+        cells: &mut [PorousCellState],
+        faces: &[f64],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+    ) -> (f64, f64) {
+        let mut tot_m = 0.0;
+        let mut tot_h = 0.0;
+        let n = cells.len();
+        if let FaceFluxMode::Convective {
+            h_mass_m_s,
+            t_ambient_k,
+            p_vapor_ambient_pa,
+            p_ambient_pa,
+            surface_oil_film,
+            oil_transfer_conductance_m_per_pa_s,
+            ..
+        } = bc.inner
+        {
+            let area = self.geometry.face_area_m2(faces[0]);
+            let (m, h) = self.apply_convective_face_mass(
+                0,
+                &mut cells[0],
+                area,
+                dt_s,
+                h_mass_m_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+            );
+            tot_m += m;
+            tot_h += h;
+        }
+        if let FaceFluxMode::Convective {
+            h_mass_m_s,
+            t_ambient_k,
+            p_vapor_ambient_pa,
+            p_ambient_pa,
+            surface_oil_film,
+            oil_transfer_conductance_m_per_pa_s,
+            ..
+        } = bc.outer
+        {
+            let area = self.geometry.face_area_m2(faces[n]);
+            let (m, h) = self.apply_convective_face_mass(
+                n - 1,
+                &mut cells[n - 1],
+                area,
+                dt_s,
+                h_mass_m_s,
+                t_ambient_k,
+                p_vapor_ambient_pa,
+                p_ambient_pa,
+                surface_oil_film,
+                oil_transfer_conductance_m_per_pa_s,
+            );
+            tot_m += m;
+            tot_h += h;
+        }
+        (tot_m, tot_h)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_convective_face_mass(
+        &self,
+        cell_idx: usize,
+        cell: &mut PorousCellState,
+        area_m2: f64,
+        dt_s: f64,
+        h_mass_m_s: f64,
+        t_ambient_k: f64,
+        p_vapor_ambient_pa: f64,
+        p_ambient_pa: f64,
+        surface_oil_film: bool,
+        oil_conductance_m_per_pa_s: f64,
+    ) -> (f64, f64) {
+        if area_m2 <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        let (_, _, p_co2, p_etoh) = cell.gas_pressures_pa(rho_s);
+        let t_film = 0.5 * (cell.temperature_k + t_ambient_k);
+        let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film;
+        let mut dm_sum = 0.0;
+        let mut dh_sum = 0.0;
+
+        // 1. Convective vapor exchange (positive INTO cell; bounded so m_v + m_w >= 0).
+        //    Thermodynamic surface vapor pressure is strictly a_w * P_sat(T) (excess pore
+        //    gas overpressure is vented separately by Darcy bulk gas venting below).
+        if h_mass_m_s > 0.0 {
+            let aw = self.cell_water_activity(cell);
+            let p_v_surf = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
+            let raw_dm_v = dt_s
+                * area_m2
+                * h_mass_m_s
+                * (p_vapor_ambient_pa - p_v_surf)
+                * MOLAR_MASS_H2O_KG_MOL
+                / rt;
+            // Evaporative flux can draw from cell vapor + mobile surface water;
+            // condensation cannot overfill the surface cell's open gas pore volume.
+            let max_out = 0.85 * (cell.m_v + cell.m_w);
+            let phi = cell.porosity(rho_s);
+            let (_, _, _, s_g) = cell.saturations(rho_s);
+            let max_condense = (0.25
+                * phi
+                * (s_g - GAS_SATURATION_FLOOR).max(0.0)
+                * cell.volume_m3
+                * RHO_WATER_KG_M3)
+                .max(0.0);
+            let dm_v = raw_dm_v.clamp(-max_out, max_condense);
+            if dm_v >= 0.0 {
+                cell.m_w += dm_v; // condensation wets surface
+            } else {
+                let take_v = (-dm_v).min(cell.m_v);
+                cell.m_v -= take_v;
+                let take_w = ((-dm_v) - take_v).min(cell.m_w);
+                cell.m_w -= take_w;
+            }
+            let h_v_stream = if dm_v >= 0.0 {
+                self.vapor_enthalpy_janaf_j_kg(t_ambient_k)
+            } else {
+                self.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
+            };
+            cell.total_enthalpy_j += dm_v * h_v_stream;
+            dm_sum += dm_v;
+            dh_sum += dm_v * h_v_stream;
+
+            // Ethanol vapor venting to kitchen_gas_v1::C2H5OH.
+            if cell.m_etoh_v > 0.0 && p_etoh > 0.0 {
+                let raw_dm_etoh =
+                    -dt_s * area_m2 * h_mass_m_s * p_etoh * MOLAR_MASS_ETOH_KG_MOL / rt;
+                let dm_etoh = raw_dm_etoh.max(-0.9 * cell.m_etoh_v);
+                cell.m_etoh_v += dm_etoh;
+                let h_etoh = ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_ETOH_VAP_J_KG_K * (cell.temperature_k - JANAF_REFERENCE_TEMPERATURE_K);
+                cell.total_enthalpy_j += dm_etoh * h_etoh;
+                dm_sum += dm_etoh;
+                dh_sum += dm_etoh * h_etoh;
+            }
+
+            // CO2 venting during baking/proofing (pressure + diffusive release).
+            if cell.m_co2 > 0.0 && p_co2 > 40.0 {
+                let raw_dm_co2 =
+                    -dt_s * area_m2 * (0.25 * h_mass_m_s) * (p_co2 - 40.0) * MOLAR_MASS_CO2_KG_MOL
+                        / rt;
+                let dm_co2 = raw_dm_co2.max(-0.5 * cell.m_co2);
+                cell.m_co2 += dm_co2;
+                let h_co2 = CO2_GAS_FORMATION_ENTHALPY_298K_J_KG
+                    + CP_CO2_J_KG_K * (cell.temperature_k - JANAF_REFERENCE_TEMPERATURE_K);
+                cell.total_enthalpy_j += dm_co2 * h_co2;
+                dm_sum += dm_co2;
+                dh_sum += dm_co2 * h_co2;
+            }
+        }
+
+        // 2. Pressure-driven Darcy bulk gas venting & superheated boiling escape on open faces
+        //    (active whenever boundary is open to gas or frying oil, i.e., h_mass > 0 or oil film).
+        if h_mass_m_s > 0.0 || surface_oil_film {
+            let (dm_vent, dh_vent) =
+                self.apply_face_gas_pressure_venting(cell, area_m2, dt_s, p_ambient_pa);
+            dm_sum += dm_vent;
+            dh_sum += dh_vent;
+        }
+
+        // 3. Denaturation drip-loss expulsion of free water + 4. Post-fry oil imbibition.
+        let (dm_drip, dh_drip) = self.apply_face_drip_expulsion(cell_idx, cell, area_m2, dt_s);
+        dm_sum += dm_drip;
+        dh_sum += dh_drip;
+
+        if surface_oil_film && oil_conductance_m_per_pa_s > 0.0 {
+            let (p_g_now, _, _, _) = cell.gas_pressures_pa(rho_s);
+            let (dm_o, dh_o) = self.apply_face_oil_imbibition(
+                cell,
+                area_m2,
+                dt_s,
+                p_g_now,
+                p_ambient_pa,
+                t_ambient_k,
+                oil_conductance_m_per_pa_s,
+            );
+            dm_sum += dm_o;
+            dh_sum += dh_o;
+        }
+
+        (dm_sum, dh_sum)
+    }
+
+    fn apply_face_gas_pressure_venting(
+        &self,
+        cell: &mut PorousCellState,
+        area_m2: f64,
+        dt_s: f64,
+        p_ambient_pa: f64,
+    ) -> (f64, f64) {
+        let cap = &self.material.capillary;
+        if cap.intrinsic_permeability_m2 <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        let phi = cell.porosity(rho_s);
+        let (s_w, s_ice, s_o, s_g) = cell.saturations(rho_s);
+        let (_, _, _, k_rg) = cap.evaluate_four_phase(s_w, s_ice, s_o, s_g);
+        let k_rg_surf = k_rg.max(0.25 * s_g);
+        let dr_surf = (0.5 * cell.volume_m3 / area_m2).max(1.0e-4);
+        let g_vol =
+            area_m2 * (k_rg_surf * cap.intrinsic_permeability_m2 / MU_GAS_REF_PA_S) / dr_surf;
+        let mut dm_sum = 0.0;
+        let mut dh_sum = 0.0;
+
+        // A. Darcy bulk gas venting whenever pore gas pressure exceeds ambient (P_g > P_ambient).
+        let (p_g, _, _, _) = cell.gas_pressures_pa(rho_s);
+        let m_gas = cell.m_v + cell.m_a + cell.m_co2 + cell.m_etoh_v;
+        if p_g > p_ambient_pa && m_gas > 1.0e-18 {
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let rho_g = m_gas / v_gas;
+            let raw_out = dt_s * rho_g * g_vol * (p_g - p_ambient_pa);
+            let relax_cap = ((p_g - p_ambient_pa) / p_g) * m_gas;
+            let dm_out = raw_out.min(relax_cap).min(0.95 * m_gas);
+            let frac = dm_out / m_gas;
+            let dv = frac * cell.m_v;
+            let da = frac * cell.m_a;
+            let dc = frac * cell.m_co2;
+            let de = frac * cell.m_etoh_v;
+            cell.m_v = (cell.m_v - dv).max(0.0);
+            cell.m_a = (cell.m_a - da).max(0.0);
+            cell.m_co2 = (cell.m_co2 - dc).max(0.0);
+            cell.m_etoh_v = (cell.m_etoh_v - de).max(0.0);
+            let dt_ref = cell.temperature_k - JANAF_REFERENCE_TEMPERATURE_K;
+            let dh = -(dv * self.vapor_enthalpy_janaf_j_kg(cell.temperature_k)
+                + da * (CP_DRY_AIR_J_KG_K * dt_ref)
+                + dc * (CO2_GAS_FORMATION_ENTHALPY_298K_J_KG + CP_CO2_J_KG_K * dt_ref)
+                + de * (ETOH_VAPOR_FORMATION_ENTHALPY_298K_J_KG + CP_ETOH_VAP_J_KG_K * dt_ref));
+            cell.total_enthalpy_j += dh;
+            dm_sum -= dm_out;
+            dh_sum += dh;
+        }
+
+        // B. Superheated Darcy boiling escape when a_w * P_sat(T) > P_ambient (e.g. deep frying):
+        //    continuous liquid->vapor escape throttled in series by evaporation kinetics, Darcy
+        //    permeability, and Clausius-Clapeyron superheat enthalpy above local boiling point.
+        if cap.evaporation_rate_coeff_per_s > 0.0 && cell.m_w > 0.0 {
+            let aw = self.cell_water_activity(cell);
+            let p_v_eq = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
+            if p_v_eq > p_ambient_pa {
+                let t_k = cell.temperature_k;
+                let h_v = self.vapor_enthalpy_janaf_j_kg(t_k);
+                let h_w = self.water_enthalpy_janaf_j_kg(t_k);
+                let h_fg = (h_v - h_w).max(2.0e6);
+                let rho_v =
+                    (p_v_eq * MOLAR_MASS_H2O_KG_MOL) / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_k);
+                let g_darcy_m = rho_v * g_vol;
+                let g_evap_m = cap.evaporation_rate_coeff_per_s
+                    * (phi * cell.volume_m3)
+                    * MOLAR_MASS_H2O_KG_MOL
+                    / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_k);
+                let g_series = (g_darcy_m * g_evap_m) / (g_darcy_m + g_evap_m).max(1.0e-30);
+                let dt_superheat = (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_k * t_k
+                    / (MOLAR_MASS_H2O_KG_MOL * h_fg))
+                    * ln(p_v_eq / p_ambient_pa);
+                let c_cell = self.cell_heat_capacity_j_k(cell, t_k);
+                let energy_cap = (0.85 * c_cell * dt_superheat / h_fg).max(0.0);
+                let dm_boil = (dt_s * g_series * (p_v_eq - p_ambient_pa))
+                    .min(energy_cap)
+                    .min(0.85 * cell.m_w);
+                if dm_boil > 0.0 {
+                    cell.m_w = (cell.m_w - dm_boil).max(0.0);
+                    let dh = -dm_boil * h_v;
+                    cell.total_enthalpy_j += dh;
+                    dm_sum -= dm_boil;
+                    dh_sum += dh;
+                }
+            }
+        }
+
+        (dm_sum, dh_sum)
+    }
+
+    fn apply_face_drip_expulsion(
+        &self,
+        cell_idx: usize,
+        cell: &mut PorousCellState,
+        area_m2: f64,
+        dt_s: f64,
+    ) -> (f64, f64) {
+        let rho_s = self.material.solid_density_kg_m3;
+        let p_exp = self.cell_expulsion_pressure_pa(cell_idx, cell);
+        if p_exp <= 0.0
+            || self.material.capillary.intrinsic_permeability_m2 <= 0.0
+            || cell.m_w <= 0.0
+        {
+            return (0.0, 0.0);
+        }
+        let (s_w, s_ice, s_o, s_g) = cell.saturations(rho_s);
+        let (_, _, k_rw, _) = self
+            .material
+            .capillary
+            .evaluate_four_phase(s_w, s_ice, s_o, s_g);
+        let dr_surf = (cell.volume_m3 / area_m2).max(1.0e-4);
+        let k_w_perm = self.material.capillary.intrinsic_permeability_m2
+            * self.material.capillary.liquid_permeability_factor;
+        let raw_drip = -dt_s
+            * area_m2
+            * RHO_WATER_KG_M3
+            * (k_rw * k_w_perm / MU_WATER_REF_PA_S)
+            * (p_exp / dr_surf);
+        let dm_drip = raw_drip.max(-0.35 * cell.m_w);
+        cell.m_w += dm_drip;
+        let h_w = self.water_enthalpy_janaf_j_kg(cell.temperature_k);
+        cell.total_enthalpy_j += dm_drip * h_w;
+        (dm_drip, dm_drip * h_w)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_face_oil_imbibition(
+        &self,
+        cell: &mut PorousCellState,
+        area_m2: f64,
+        dt_s: f64,
+        p_g: f64,
+        p_ambient_pa: f64,
+        t_ambient_k: f64,
+        oil_conductance_m_per_pa_s: f64,
+    ) -> (f64, f64) {
+        let rho_s = self.material.solid_density_kg_m3;
+        let (_, _, _, s_g) = cell.saturations(rho_s);
+        let open_gas_space = (s_g - 2.0 * GAS_SATURATION_FLOOR).max(0.0);
+        let phi = cell.porosity(rho_s);
+        let dp_suction =
+            (p_ambient_pa + self.material.capillary.oil_capillary_pressure_pa - p_g).max(0.0);
+        if dp_suction <= 0.0 || open_gas_space <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let perm_factor = open_gas_space * open_gas_space;
+        let raw_dm_o =
+            dt_s * area_m2 * RHO_OIL_KG_M3 * oil_conductance_m_per_pa_s * perm_factor * dp_suction;
+        let max_oil_in = 0.85 * phi * open_gas_space * cell.volume_m3 * RHO_OIL_KG_M3;
+        let dm_o = raw_dm_o.min(max_oil_in.max(0.0));
+        cell.m_o += dm_o;
+        let h_o = OIL_FORMATION_ENTHALPY_298K_J_KG
+            + CP_OIL_J_KG_K * (t_ambient_k - JANAF_REFERENCE_TEMPERATURE_K);
+        cell.total_enthalpy_j += dm_o * h_o;
+        (dm_o, dm_o * h_o)
+    }
+
+    fn step_local_evaporation(&self, cells: &mut [PorousCellState], dt_s: f64) {
+        let k_evap = self.material.capillary.evaporation_rate_coeff_per_s;
+        let k_etoh = self.material.capillary.ethanol_evap_rate_coeff_per_s;
+        if k_evap <= 0.0 && k_etoh <= 0.0 {
+            return;
+        }
+        let rho_s = self.material.solid_density_kg_m3;
+        for cell in cells.iter_mut() {
+            let phi = cell.porosity(rho_s);
+            let (_, _, _, s_g) = cell.saturations(rho_s);
+            let v_gas = (phi * s_g * cell.volume_m3).max(1.0e-18);
+            let rt = UNIVERSAL_GAS_CONSTANT_J_MOL_K * cell.temperature_k;
+
+            // Water non-equilibrium evaporation/condensation (H_i strictly unchanged!).
+            if k_evap > 0.0 {
+                let (_, p_v, _, _) = cell.gas_pressures_pa(rho_s);
+                let aw = self.cell_water_activity(cell);
+                let p_v_eq = aw * saturation_vapor_pressure_water_pa(cell.temperature_k);
+                let factor =
+                    (dt_s * k_evap * v_gas * MOLAR_MASS_H2O_KG_MOL / rt) / (1.0 + dt_s * k_evap);
+                let raw_dm = factor * (p_v_eq - p_v);
+                // Cap single-step vaporization so vapor pressure stays realistic and m_w/m_v >= 0.
+                let dm = raw_dm.clamp(-cell.m_v, 0.5 * cell.m_w);
+                cell.m_w -= dm;
+                cell.m_v += dm;
+            }
+
+            // Ethanol non-equilibrium evaporation/condensation (Round-2 Physics #6).
+            if k_etoh > 0.0 && (cell.m_etoh_l > 0.0 || cell.m_etoh_v > 0.0) {
+                let (_, _, _, p_etoh) = cell.gas_pressures_pa(rho_s);
+                let n_w = cell.m_w / MOLAR_MASS_H2O_KG_MOL;
+                let n_e = cell.m_etoh_l / MOLAR_MASS_ETOH_KG_MOL;
+                let x_e = if n_w + n_e > 1.0e-15 {
+                    n_e / (n_w + n_e)
+                } else {
+                    0.0
+                };
+                // Dilute aqueous ethanol activity coefficient gamma_EtOH ~ 3.5 (Raoult/NRTL limit).
+                let p_e_eq =
+                    (3.5 * x_e).min(1.0) * saturation_vapor_pressure_ethanol_pa(cell.temperature_k);
+                let factor =
+                    (dt_s * k_etoh * v_gas * MOLAR_MASS_ETOH_KG_MOL / rt) / (1.0 + dt_s * k_etoh);
+                let raw_dm = factor * (p_e_eq - p_etoh);
+                let dm = raw_dm.clamp(-cell.m_etoh_v, 0.5 * cell.m_etoh_l);
+                cell.m_etoh_l -= dm;
+                cell.m_etoh_v += dm;
+            }
+        }
+    }
+
+    fn step_implicit_conduction(
+        &self,
+        cells: &mut [PorousCellState],
+        old_temps: &[f64],
+        dt_s: f64,
+        bc: BoundaryCondition1d,
+        q_vol: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<ThermalSolveOut, PorousError> {
+        let n = cells.len();
+        let vols: Vec<f64> = cells.iter().map(|c| c.volume_m3).collect();
+        let faces = self.geometry.face_coords_from_volumes(&vols);
+        let centers: Vec<f64> = (0..n).map(|i| 0.5 * (faces[i] + faces[i + 1])).collect();
+        let h_base: Vec<f64> = cells.iter().map(|c| c.total_enthalpy_j).collect();
+
+        // Explicit (1 - theta) conduction fluxes evaluated at step start temperatures.
+        let k_old: Vec<f64> = (0..n)
+            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], old_temps[i]))
+            .collect();
+        let g_int_old = self.interior_conductances(&faces, &centers, &k_old);
+        let b_lo_old = thermal_face_bc(
+            bc.inner,
+            self.geometry.face_area_m2(faces[0]),
+            (centers[0] - faces[0]).max(1.0e-12),
+            k_old[0],
+        );
+        let b_hi_old = thermal_face_bc(
+            bc.outer,
+            self.geometry.face_area_m2(faces[n]),
+            (faces[n] - centers[n - 1]).max(1.0e-12),
+            k_old[n - 1],
+        );
+        let q_explicit = assemble_conduction_power(old_temps, &g_int_old, b_lo_old, b_hi_old);
+
+        let mut t = cells.iter().map(|c| c.temperature_k).collect::<Vec<_>>();
+        let mut residual_norm = f64::INFINITY;
+        let mut iters = 0_usize;
+        let h_scale = h_base
+            .iter()
+            .map(|v| v.abs())
+            .fold(1.0_f64, f64::max)
+            .max(1.0);
+        let tol = self.step_config.thermal_rel_tol * h_scale;
+
+        let mut a = vec![0.0; n];
+        let mut b = vec![0.0; n];
+        let mut c = vec![0.0; n];
+        let mut rhs = vec![0.0; n];
+
+        for iter in 0..self.step_config.max_newton_iters {
+            cx.checkpoint()?;
+            iters = iter + 1;
+            let (res_norm, max_delta) = self.conduction_newton_iteration(
+                cells,
+                &mut t,
+                &h_base,
+                &q_explicit,
+                q_vol,
+                &faces,
+                &centers,
+                bc,
+                dt_s,
+                tol,
+                (&mut a, &mut b, &mut c, &mut rhs),
+            )?;
+            residual_norm = res_norm;
+            if residual_norm <= tol || max_delta <= 1.0e-12 {
+                break;
+            }
+        }
+
+        // Final exact conservative enthalpy projection so internal conductive fluxes
+        // telescope identically to < 1e-13!
+        self.project_conduction_solution(
+            cells,
+            old_temps,
+            &t,
+            &h_base,
+            &q_explicit,
+            q_vol,
+            &faces,
+            &centers,
+            &k_old,
+            b_lo_old,
+            b_hi_old,
+            bc,
+            dt_s,
+            residual_norm,
+            iters,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn conduction_newton_iteration(
+        &self,
+        cells: &[PorousCellState],
+        t: &mut [f64],
+        h_base: &[f64],
+        q_explicit: &[f64],
+        q_vol: &[f64],
+        faces: &[f64],
+        centers: &[f64],
+        bc: BoundaryCondition1d,
+        dt_s: f64,
+        tol: f64,
+        work: (&mut [f64], &mut [f64], &mut [f64], &mut [f64]),
+    ) -> Result<(f64, f64), PorousError> {
+        let (a, b, c, rhs) = work;
+        let n = cells.len();
+        let theta = self.step_config.theta;
+        let k_cur: Vec<f64> = (0..n)
+            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], t[i]))
+            .collect();
+        let g_int = self.interior_conductances(faces, centers, &k_cur);
+        let b_lo = thermal_face_bc(
+            bc.inner,
+            self.geometry.face_area_m2(faces[0]),
+            (centers[0] - faces[0]).max(1.0e-12),
+            k_cur[0],
+        );
+        let b_hi = thermal_face_bc(
+            bc.outer,
+            self.geometry.face_area_m2(faces[n]),
+            (faces[n] - centers[n - 1]).max(1.0e-12),
+            k_cur[n - 1],
+        );
+        let q_cur = assemble_conduction_power(t, &g_int, b_lo, b_hi);
+
+        let mut residual_norm = 0.0_f64;
+        for i in 0..n {
+            let h_i = self.cell_enthalpy_j(&cells[i], t[i]);
+            let net_power = theta * q_cur[i] + (1.0 - theta) * q_explicit[i] + q_vol[i];
+            let res_i = h_i - h_base[i] - dt_s * net_power;
+            residual_norm = residual_norm.max(res_i.abs());
+
+            let cap_i = self.cell_heat_capacity_j_k(&cells[i], t[i]);
+            let mut diag = cap_i;
+            if i > 0 {
+                a[i] = -dt_s * theta * g_int[i - 1];
+                diag += dt_s * theta * g_int[i - 1];
+            } else {
+                a[i] = 0.0;
+                diag += dt_s * theta * b_lo.conductance_w_k;
+            }
+            if i + 1 < n {
+                c[i] = -dt_s * theta * g_int[i];
+                diag += dt_s * theta * g_int[i];
+            } else {
+                c[i] = 0.0;
+                diag += dt_s * theta * b_hi.conductance_w_k;
+            }
+            b[i] = diag;
+            rhs[i] = -res_i;
+        }
+        if residual_norm <= tol {
+            return Ok((residual_norm, 0.0));
+        }
+
+        let dt_step = solve_tridiagonal(a, b, c, rhs)?;
+        let max_delta = dt_step.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        let alpha = if max_delta > 80.0 {
+            80.0 / max_delta
+        } else {
+            1.0
+        };
+        for i in 0..n {
+            t[i] = (t[i] + alpha * dt_step[i]).clamp(120.0, 2_000.0);
+        }
+        Ok((residual_norm, max_delta))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn project_conduction_solution(
+        &self,
+        cells: &mut [PorousCellState],
+        old_temps: &[f64],
+        t: &[f64],
+        h_base: &[f64],
+        q_explicit: &[f64],
+        q_vol: &[f64],
+        faces: &[f64],
+        centers: &[f64],
+        k_old: &[f64],
+        b_lo_old: LinearThermalFaceBc,
+        b_hi_old: LinearThermalFaceBc,
+        bc: BoundaryCondition1d,
+        dt_s: f64,
+        residual: f64,
+        iterations: usize,
+    ) -> Result<ThermalSolveOut, PorousError> {
+        let n = cells.len();
+        let theta = self.step_config.theta;
+        let k_fin: Vec<f64> = (0..n)
+            .map(|i| self.cell_thermal_conductivity_w_m_k(&cells[i], t[i]))
+            .collect();
+        let g_int_fin = self.interior_conductances(faces, centers, &k_fin);
+        let b_lo_fin = thermal_face_bc(
+            bc.inner,
+            self.geometry.face_area_m2(faces[0]),
+            (centers[0] - faces[0]).max(1.0e-12),
+            k_fin[0],
+        );
+        let b_hi_fin = thermal_face_bc(
+            bc.outer,
+            self.geometry.face_area_m2(faces[n]),
+            (faces[n] - centers[n - 1]).max(1.0e-12),
+            k_fin[n - 1],
+        );
+        let q_fin = assemble_conduction_power(t, &g_int_fin, b_lo_fin, b_hi_fin);
+
+        for i in 0..n {
+            let net_p = theta * q_fin[i] + (1.0 - theta) * q_explicit[i] + q_vol[i];
+            let h_exact = h_base[i] + dt_s * net_p;
+            cells[i].total_enthalpy_j = h_exact;
+            let (t_pol, m_w_pol, m_ice_pol) =
+                self.invert_enthalpy_to_temperature(&cells[i], h_exact, t[i])?;
+            cells[i].temperature_k = t_pol;
+            cells[i].m_w = m_w_pol;
+            cells[i].m_ice = m_ice_pol;
+        }
+
+        let inner_heat_in_j = dt_s
+            * (theta * b_lo_fin.power_in(t[0]) + (1.0 - theta) * b_lo_old.power_in(old_temps[0]));
+        let outer_heat_in_j = dt_s
+            * (theta * b_hi_fin.power_in(t[n - 1])
+                + (1.0 - theta) * b_hi_old.power_in(old_temps[n - 1]));
+        let area_lo = self.geometry.face_area_m2(faces[0]);
+        let area_hi = self.geometry.face_area_m2(faces[n]);
+        let dx_lo = centers[0] - faces[0];
+        let dx_hi = faces[n] - centers[n - 1];
+        let t_surf_in = theta * reconstruct_face_temp(bc.inner, t[0], area_lo, dx_lo, k_fin[0])
+            + (1.0 - theta)
+                * reconstruct_face_temp(bc.inner, old_temps[0], area_lo, dx_lo, k_old[0]);
+        let t_surf_out = theta
+            * reconstruct_face_temp(bc.outer, t[n - 1], area_hi, dx_hi, k_fin[n - 1])
+            + (1.0 - theta)
+                * reconstruct_face_temp(bc.outer, old_temps[n - 1], area_hi, dx_hi, k_old[n - 1]);
+
+        Ok(ThermalSolveOut {
+            inner_heat_in_j,
+            outer_heat_in_j,
+            inner_surface_temp_k: t_surf_in,
+            outer_surface_temp_k: t_surf_out,
+            residual,
+            iterations,
+        })
+    }
+
+    fn interior_conductances(&self, faces: &[f64], centers: &[f64], k_cells: &[f64]) -> Vec<f64> {
+        let n = k_cells.len();
+        let mut g = Vec::with_capacity(n.saturating_sub(1));
+        for i in 0..n.saturating_sub(1) {
+            let area = self.geometry.face_area_m2(faces[i + 1]);
+            let d_l = (faces[i + 1] - centers[i]).max(1.0e-12);
+            let d_r = (centers[i + 1] - faces[i + 1]).max(1.0e-12);
+            // Exact harmonic thermal resistance across possibly non-uniform ALE cells!
+            let r_th = d_l / k_cells[i] + d_r / k_cells[i + 1];
+            g.push(area / r_th.max(1.0e-18));
+        }
+        g
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_step_receipt(
+        &self,
+        next: &PorousState1d,
+        old_mass: f64,
+        old_enthalpy: f64,
+        old_vols: &[f64],
+        old_v_gas: &[f64],
+        old_p_g: &[f64],
+        bdry_mass_in_kg: f64,
+        bdry_stream_h_in_j: f64,
+        q_vol: &[f64],
+        dt_s: f64,
+        thermal: ThermalSolveOut,
+        ferm_totals: (f64, f64, f64),
+        mesh_face_velocities_m_s: Vec<f64>,
+    ) -> Result<StepReceipt1d, PorousError> {
+        let rho_s = self.material.solid_density_kg_m3;
+        let p_atm = self.material.ambient_pressure_pa;
+        let mut work_bound_j = 0.0;
+        let mut cap_scale_j = 0.0;
+        for (i, cell) in next.cells.iter().enumerate() {
+            let (p_new, _, _, _) = cell.gas_pressures_pa(rho_s);
+            let p_mid = 0.5 * (old_p_g[i] + p_new);
+            let new_v_gas = cell.porosity(rho_s) * cell.saturations(rho_s).3 * cell.volume_m3;
+            let v_gas_mid = 0.5 * (old_v_gas[i] + new_v_gas);
+            let dv = (cell.volume_m3 - old_vols[i]).abs();
+            let dp = (p_new - old_p_g[i]).abs();
+            work_bound_j += (p_mid - p_atm).abs() * dv + v_gas_mid * dp;
+            cap_scale_j += self.cell_heat_capacity_j_k(cell, cell.temperature_k);
+        }
+        let vol_heat_in_j: f64 = dt_s * q_vol.iter().sum::<f64>();
+        let total_e_in_j =
+            thermal.inner_heat_in_j + thermal.outer_heat_in_j + bdry_stream_h_in_j + vol_heat_in_j;
+        let dh_step = next.total_enthalpy_j() - old_enthalpy;
+        let energy_scale = dh_step.abs().max(cap_scale_j).max(1.0);
+        let work_ratio = work_bound_j / energy_scale;
+        let EnthalpyGaugeContract::IsobaricEnthalpyS {
+            max_work_ratio,
+            enforce_strict,
+        } = self.material.enthalpy_gauge;
+        let within_bound = work_ratio <= max_work_ratio;
+        if enforce_strict && !within_bound {
+            return Err(PorousError::IsobaricGaugeExceeded {
+                work_bound_j,
+                work_ratio,
+                max_ratio: max_work_ratio,
+            });
+        }
+        let new_mass = next.total_mass_kg();
+        let mass_defect =
+            ((new_mass - old_mass) - bdry_mass_in_kg).abs() / old_mass.max(new_mass).max(1.0);
+        let h_defect = (dh_step - total_e_in_j).abs()
+            / old_enthalpy
+                .abs()
+                .max(next.total_enthalpy_j().abs())
+                .max(total_e_in_j.abs())
+                .max(1.0);
+
+        Ok(StepReceipt1d {
+            inner_heat_in_j: thermal.inner_heat_in_j,
+            outer_heat_in_j: thermal.outer_heat_in_j,
+            boundary_stream_enthalpy_in_j: bdry_stream_h_in_j,
+            volumetric_heat_in_j: vol_heat_in_j,
+            boundary_mass_in_kg: bdry_mass_in_kg,
+            inner_surface_temp_k: thermal.inner_surface_temp_k,
+            outer_surface_temp_k: thermal.outer_surface_temp_k,
+            total_sugar_consumed_kg: ferm_totals.0,
+            total_etoh_produced_kg: ferm_totals.1,
+            total_co2_produced_kg: ferm_totals.2,
+            mesh_face_velocities_m_s,
+            thermal_residual: thermal.residual,
+            thermal_iterations: thermal.iterations,
+            isobaric_work_bound_j: work_bound_j,
+            isobaric_work_ratio: work_ratio,
+            isobaric_gauge_within_bound: within_bound,
+            mass_conservation_defect: mass_defect,
+            enthalpy_conservation_defect: h_defect,
+        })
+    }
+
+    /// Measure desiccated crust thickness [mm] counting contiguous outer cells
+    /// whose dry-basis moisture dropped below `crust_moisture_threshold` or
+    /// whose temperature exceeded `373.15 K`.
+    #[must_use]
+    pub fn crust_thickness_mm(&self, state: &PorousState1d) -> f64 {
+        let vols: Vec<f64> = state.cells.iter().map(|c| c.volume_m3).collect();
+        let faces = self.geometry.face_coords_from_volumes(&vols);
+        let mut thickness_m = 0.0;
+        for i in (0..state.cells.len()).rev() {
+            let c = &state.cells[i];
+            if c.dry_basis_water() <= self.material.crust_moisture_threshold
+                || c.temperature_k >= 373.15
+            {
+                thickness_m += faces[i + 1] - faces[i];
+            } else {
+                break;
+            }
+        }
+        1_000.0 * thickness_m
+    }
+
+    /// Evaluate the outer crust Gordon-Taylor crispness margin `T_g(w_w) - T_crust` [K].
+    pub fn outer_crust_crispness_margin_k(
+        &self,
+        state: &PorousState1d,
+    ) -> Result<f64, PorousError> {
+        let Some(outer) = state.cells.last() else {
+            return Err(PorousError::InvalidConfig {
+                parameter: "state.cells",
+                reason: "state must contain at least one cell",
+            });
+        };
+        crust_crispness_margin_k(
+            &self.material.kinetics.gordon_taylor,
+            outer.dry_basis_water(),
+            outer.temperature_k,
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CellTransportSnapshot {
+    p_g: f64,
+    p_c: f64,
+    p_exp: f64,
+    k_rw: f64,
+    k_rg: f64,
+    s_o: f64,
+    phi_sg: f64,
+    v_gas: f64,
+    m_gas: f64,
+    rho_g: f64,
+    y_v: f64,
+    y_co2: f64,
+    y_etoh: f64,
+    x_w: f64,
+    rho_s_bulk: f64,
+}
+
+#[derive(Clone, Copy)]
+struct ThermalSolveOut {
+    inner_heat_in_j: f64,
+    outer_heat_in_j: f64,
+    inner_surface_temp_k: f64,
+    outer_surface_temp_k: f64,
+    residual: f64,
+    iterations: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LinearThermalFaceBc {
+    conductance_w_k: f64,
+    t_ref_k: f64,
+    fixed_power_w: f64,
+}
+
+impl LinearThermalFaceBc {
+    fn power_in(self, cell_temp_k: f64) -> f64 {
+        self.conductance_w_k * (self.t_ref_k - cell_temp_k) + self.fixed_power_w
+    }
+}
+
+fn thermal_face_bc(
+    mode: FaceFluxMode,
+    area_m2: f64,
+    half_dx_m: f64,
+    k_cell: f64,
+) -> LinearThermalFaceBc {
+    match mode {
+        FaceFluxMode::Insulated => LinearThermalFaceBc {
+            conductance_w_k: 0.0,
+            t_ref_k: 300.0,
+            fixed_power_w: 0.0,
+        },
+        FaceFluxMode::Dirichlet { t_surface_k, .. } => LinearThermalFaceBc {
+            conductance_w_k: area_m2 * k_cell / half_dx_m.max(1.0e-12),
+            t_ref_k: t_surface_k,
+            fixed_power_w: 0.0,
+        },
+        FaceFluxMode::Convective {
+            h_conv_w_m2_k,
+            t_ambient_k,
+            ..
+        } => {
+            let u_eff = if h_conv_w_m2_k > 0.0 {
+                1.0 / (1.0 / h_conv_w_m2_k + half_dx_m / k_cell.max(1.0e-12))
+            } else {
+                0.0
+            };
+            LinearThermalFaceBc {
+                conductance_w_k: area_m2 * u_eff,
+                t_ref_k: t_ambient_k,
+                fixed_power_w: 0.0,
+            }
+        }
+        FaceFluxMode::PrescribedHeat { q_in_w } => LinearThermalFaceBc {
+            conductance_w_k: 0.0,
+            t_ref_k: 300.0,
+            fixed_power_w: q_in_w,
+        },
+    }
+}
+
+fn reconstruct_face_temp(
+    mode: FaceFluxMode,
+    t_cell_k: f64,
+    area_m2: f64,
+    half_dx_m: f64,
+    k_cell: f64,
+) -> f64 {
+    match mode {
+        FaceFluxMode::Insulated => t_cell_k,
+        FaceFluxMode::Dirichlet { t_surface_k, .. } => t_surface_k,
+        FaceFluxMode::Convective {
+            h_conv_w_m2_k,
+            t_ambient_k,
+            ..
+        } => {
+            let g_int = k_cell / half_dx_m.max(1.0e-12);
+            (h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k) / (h_conv_w_m2_k + g_int).max(1.0e-12)
+        }
+        FaceFluxMode::PrescribedHeat { q_in_w } => {
+            if area_m2 <= 0.0 || k_cell <= 0.0 {
+                t_cell_k
+            } else {
+                let q_flux = q_in_w / area_m2;
+                (t_cell_k + q_flux * half_dx_m / k_cell).max(1.0)
+            }
+        }
+    }
+}
+
+fn assemble_conduction_power(
+    temps: &[f64],
+    g_int: &[f64],
+    b_lo: LinearThermalFaceBc,
+    b_hi: LinearThermalFaceBc,
+) -> Vec<f64> {
+    let n = temps.len();
+    let mut power = vec![0.0; n];
+    power[0] += b_lo.power_in(temps[0]);
+    power[n - 1] += b_hi.power_in(temps[n - 1]);
+    for i in 0..n - 1 {
+        let q_right_to_left = g_int[i] * (temps[i + 1] - temps[i]);
+        power[i] += q_right_to_left;
+        power[i + 1] -= q_right_to_left;
+    }
+    power
+}
+
+fn luikov_face_bc(
+    mode: FaceFluxMode,
+    area_m2: f64,
+    half_dx_m: f64,
+    rho_s_bulk: f64,
+    d_m: f64,
+) -> (f64, f64, Option<f64>) {
+    match mode {
+        FaceFluxMode::Dirichlet {
+            t_surface_k,
+            x_w_surface: Some(x_s),
+        } => (
+            area_m2 * rho_s_bulk * d_m / half_dx_m.max(1.0e-12),
+            x_s,
+            Some(t_surface_k),
+        ),
+        FaceFluxMode::Convective {
+            luikov_mass_transfer: Some((h_m, x_eq)),
+            ..
+        } if h_m > 0.0 => {
+            let u_m = 1.0 / (1.0 / h_m + half_dx_m / d_m.max(1.0e-18));
+            (area_m2 * rho_s_bulk * u_m, x_eq, None)
+        }
+        _ => (0.0, 0.0, None),
+    }
+}
+
+fn apply_direct_streams(
+    cells: &mut [PorousCellState],
+    dt_s: f64,
+    s: DirectBoundaryStreamIn,
+) -> Result<(f64, f64), PorousError> {
+    let last_idx = cells.len() - 1;
+    let c = &mut cells[last_idx];
+    let updates = [
+        ("m_v", &mut c.m_v, dt_s * s.gas_dm_v_kg_s),
+        ("m_etoh_v", &mut c.m_etoh_v, dt_s * s.gas_dm_etoh_v_kg_s),
+        ("m_co2", &mut c.m_co2, dt_s * s.gas_dm_co2_kg_s),
+        ("m_a", &mut c.m_a, dt_s * s.gas_dm_a_kg_s),
+        ("m_w", &mut c.m_w, dt_s * s.liq_dm_w_kg_s),
+        ("m_etoh_l", &mut c.m_etoh_l, dt_s * s.liq_dm_etoh_l_kg_s),
+        ("m_o", &mut c.m_o, dt_s * s.liq_dm_o_kg_s),
+        ("m_sugar", &mut c.m_sugar, dt_s * s.liq_dm_sugar_kg_s),
+    ];
+    let mut tot_m = 0.0;
+    for (name, slot, dm) in updates {
+        let next_val = *slot + dm;
+        if next_val < -1.0e-12 {
+            return Err(PorousError::DepletedInventory {
+                cell: last_idx,
+                species: name,
+            });
+        }
+        *slot = next_val.max(0.0);
+        tot_m += dm;
+    }
+    let dh = dt_s * (s.gas_enthalpy_rate_w + s.liq_enthalpy_rate_w);
+    c.total_enthalpy_j += dh;
+    Ok((tot_m, dh))
+}
+
+fn transfer_species_and_enthalpy(
+    dm: f64,
+    h_l: f64,
+    h_r: f64,
+    m_l: &mut f64,
+    m_r: &mut f64,
+    h_cell_l: &mut f64,
+    h_cell_r: &mut f64,
+) {
+    let dm_eff = if dm >= 0.0 {
+        dm.min(*m_l)
+    } else {
+        dm.max(-*m_r)
+    };
+    *m_l = (*m_l - dm_eff).max(0.0);
+    *m_r = (*m_r + dm_eff).max(0.0);
+    let h_up = if dm_eff >= 0.0 { h_l } else { h_r };
+    *h_cell_l -= dm_eff * h_up;
+    *h_cell_r += dm_eff * h_up;
+}
+
+/// Positivity-preserving flux limiter keeping exact skew-symmetry `F_{i->i+1} = -F_{i+1->i}`.
+fn limit_face_transfers(dm_faces: &mut [f64], cell_masses: &[f64]) {
+    let n = cell_masses.len();
+    let mut out_total = vec![0.0; n];
+    for (i, &dm) in dm_faces.iter().enumerate() {
+        if dm > 0.0 {
+            out_total[i] += dm;
+        } else if dm < 0.0 {
+            out_total[i + 1] += -dm;
+        }
+    }
+    let mut scale = vec![1.0; n];
+    for i in 0..n {
+        let avail = 0.85 * cell_masses[i].max(0.0);
+        if out_total[i] > avail && out_total[i] > 0.0 {
+            scale[i] = avail / out_total[i];
+        }
+    }
+    for (i, dm) in dm_faces.iter_mut().enumerate() {
+        if *dm > 0.0 {
+            *dm *= scale[i];
+        } else if *dm < 0.0 {
+            *dm *= scale[i + 1];
+        }
+    }
+}
+
+/// Smooth `C^2` monotone quintic Hermite step from `1.0` (`T <= T_m - dT`) down to
+/// `0.0` (`T >= T_m + dT`).
+fn smooth_step_down(t_k: f64, t_m: f64, delta_t: f64) -> f64 {
+    let lo = t_m - delta_t;
+    let hi = t_m + delta_t;
+    if t_k <= lo {
+        1.0
+    } else if t_k >= hi {
+        0.0
+    } else {
+        let s = (t_k - lo) / (2.0 * delta_t);
+        1.0 - s * s * s * (10.0 - 15.0 * s + 6.0 * s * s)
+    }
+}
+
+/// Deterministic `O(N)` Thomas algorithm for diagonally dominant tridiagonal systems.
+fn solve_tridiagonal(
+    a: &[f64],
+    b: &[f64],
+    c: &[f64],
+    rhs: &[f64],
+) -> Result<Vec<f64>, PorousError> {
+    let n = b.len();
+    if n == 0 || a.len() != n || c.len() != n || rhs.len() != n {
+        return Err(PorousError::InvalidConfig {
+            parameter: "tridiagonal",
+            reason: "mismatched or empty tridiagonal buffers",
+        });
+    }
+    let mut c_prime = vec![0.0; n];
+    let mut d_prime = vec![0.0; n];
+    if !b[0].is_finite() || b[0].abs() <= 1.0e-30 {
+        return Err(PorousError::SolverConvergence {
+            stage: "tridiagonal",
+            residual: f64::INFINITY,
+            tolerance: 1.0e-12,
+        });
+    }
+    c_prime[0] = c[0] / b[0];
+    d_prime[0] = rhs[0] / b[0];
+    for i in 1..n {
+        let denom = b[i] - a[i] * c_prime[i - 1];
+        if !denom.is_finite() || denom.abs() <= 1.0e-30 {
+            return Err(PorousError::SolverConvergence {
+                stage: "tridiagonal",
+                residual: f64::INFINITY,
+                tolerance: 1.0e-12,
+            });
+        }
+        c_prime[i] = if i + 1 < n { c[i] / denom } else { 0.0 };
+        d_prime[i] = (rhs[i] - a[i] * d_prime[i - 1]) / denom;
+    }
+    let mut x = vec![0.0; n];
+    x[n - 1] = d_prime[n - 1];
+    for i in (0..n - 1).rev() {
+        x[i] = d_prime[i] - c_prime[i] * x[i + 1];
+    }
+    if !x.iter().all(|v| v.is_finite()) {
+        return Err(PorousError::SolverConvergence {
+            stage: "tridiagonal",
+            residual: f64::INFINITY,
+            tolerance: 1.0e-12,
+        });
+    }
+    Ok(x)
+}
+
+fn validate_step_inputs(
+    solver: &PorousSolver1d,
+    old: &PorousState1d,
+    dt_s: f64,
+    bc: BoundaryCondition1d,
+    volumetric_heat_w: Option<&[f64]>,
+) -> Result<(), PorousError> {
+    check_pos("dt_s", dt_s)?;
+    if old.cells.len() != solver.n_cells {
+        return Err(PorousError::InvalidConfig {
+            parameter: "state.cells",
+            reason: "cell count does not match solver n_cells",
+        });
+    }
+    check_finite("state.time_s", old.time_s)?;
+    for cell in &old.cells {
+        cell.validate()?;
+    }
+    validate_face_bc("bc.inner", bc.inner)?;
+    validate_face_bc("bc.outer", bc.outer)?;
+    if matches!(
+        solver.geometry,
+        Geometry1d::Cylinder { .. } | Geometry1d::Sphere { .. }
+    ) && !matches!(bc.inner, FaceFluxMode::Insulated)
+    {
+        return Err(PorousError::InvalidConfig {
+            parameter: "bc.inner",
+            reason: "cylinder/sphere symmetry center requires Insulated inner boundary",
+        });
+    }
+    if let Some(q) = volumetric_heat_w {
+        if q.len() != solver.n_cells {
+            return Err(PorousError::InvalidConfig {
+                parameter: "volumetric_heat_w",
+                reason: "volumetric heat slice length must equal n_cells",
+            });
+        }
+        for &val in q {
+            check_finite("volumetric_heat_w", val)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_face_bc(name: &'static str, mode: FaceFluxMode) -> Result<(), PorousError> {
+    match mode {
+        FaceFluxMode::Insulated => Ok(()),
+        FaceFluxMode::Dirichlet {
+            t_surface_k,
+            x_w_surface,
+        } => {
+            check_pos(name, t_surface_k)?;
+            if let Some(xw) = x_w_surface {
+                check_nonneg(name, xw)?;
+            }
+            Ok(())
+        }
+        FaceFluxMode::Convective {
+            h_conv_w_m2_k,
+            t_ambient_k,
+            h_mass_m_s,
+            p_vapor_ambient_pa,
+            p_ambient_pa,
+            oil_transfer_conductance_m_per_pa_s,
+            luikov_mass_transfer,
+            ..
+        } => {
+            check_nonneg(name, h_conv_w_m2_k)?;
+            check_pos(name, t_ambient_k)?;
+            check_nonneg(name, h_mass_m_s)?;
+            check_nonneg(name, p_vapor_ambient_pa)?;
+            check_pos(name, p_ambient_pa)?;
+            check_nonneg(name, oil_transfer_conductance_m_per_pa_s)?;
+            if let Some((hm, xeq)) = luikov_mass_transfer {
+                check_nonneg(name, hm)?;
+                check_nonneg(name, xeq)?;
+            }
+            Ok(())
+        }
+        FaceFluxMode::PrescribedHeat { q_in_w } => {
+            check_finite(name, q_in_w)?;
+            Ok(())
+        }
+    }
+}
+
+fn check_finite(quantity: &'static str, value: f64) -> Result<f64, PorousError> {
+    if !value.is_finite() {
+        return Err(PorousError::InvalidScalar {
+            quantity,
+            value,
+            reason: "must be finite",
+        });
+    }
+    Ok(value)
+}
+
+fn check_nonneg(quantity: &'static str, value: f64) -> Result<f64, PorousError> {
+    check_finite(quantity, value)?;
+    if value < 0.0 {
+        return Err(PorousError::InvalidScalar {
+            quantity,
+            value,
+            reason: "must be nonnegative",
+        });
+    }
+    Ok(value)
+}
+
+fn check_pos(quantity: &'static str, value: f64) -> Result<f64, PorousError> {
+    check_finite(quantity, value)?;
+    if value <= 0.0 {
+        return Err(PorousError::InvalidScalar {
+            quantity,
+            value,
+            reason: "must be strictly positive",
+        });
+    }
+    Ok(value)
+}

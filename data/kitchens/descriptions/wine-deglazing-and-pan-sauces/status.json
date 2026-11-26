@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-SKILLET-12IN-TRIPLY",
+  "assembly_path": "data/kitchens/appliances/wave2a/kx_deglaze_01_wine_pansauce.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "wine-deglazing-and-pan-sauces",
+  "known_limits": [
+    "Binary ethanol-water NRTL VLE with non-volatile solute Raoult BPE; flamb\u00e9 vapor ignition is out of scope.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] KM0.1 Aspen NRTL ethanol-water VLE + PourValve + BoilingCurveV1 (SubcooledImpinging Leidenfrost & Schluender-Thome binary suppression) + MultiphaseVesselComponent recovers dynamic skillet Leidenfrost cushion rejection on overheated pans vs nucleate quench, conservative fond dissolution, and the emergent USDA residual ethanol curve (2-60 min) with zero hardcoded decay tables.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Flamb\u00e9 ethanol-vapor-plume gas-phase ignition and flame-front dynamics",
+    "High-sugar dessert wine ternary sucrose-ethanol-water activity cross-terms"
+  ],
+  "physics_present": [
+    "Asymmetric Aspen Plus NRTL ethanol-water VLE recovering 78.15 C / 0.894 azeotrope (fs-thermochem::solution::nrtl)",
+    "Subcooled impinging dynamic Leidenfrost vs nucleate boiling quench + Schluender-Thome mixture suppression (fs-multiphase::BoilingCurveV1)",
+    "Conservative PourValve 120 mL wine pour, adhered-to-dissolved fond mass balance, and emergent USDA simmer residual ethanol retention"
+  ],
+  "provenance": [
+    {
+      "parameter": "etoh_water_azeotrope_t",
+      "source": "vvreg:kitchen-vle-etoh-water-azeotrope-t",
+      "source_tier": "published-experiment",
+      "value": "351.30 K (78.15 C)"
+    },
+    {
+      "parameter": "usda_15min_retention",
+      "source": "vvreg:kitchen-usda-etoh-retention-15min",
+      "source_tier": "published-standard",
+      "value": "40% +/- 15%"
+    }
+  ],
+  "reference_protocol": "Ethanol-water 1 atm azeotrope (vvreg:kitchen-vle-etoh-water-azeotrope-t, vvreg:kitchen-vle-etoh-water-azeotrope-x) and USDA Table of Nutrient Retention Factors simmered alcohol retention (vvreg:kitchen-usda-etoh-retention-15min).",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

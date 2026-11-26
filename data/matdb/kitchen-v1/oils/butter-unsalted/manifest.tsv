@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-oil-butter-unsalted
+redistribution	permitted	Public-domain USDA composition and published food-oil thermophysical & frying-degradation literature correlations; attribution retained
+citation	Unsalted sweet-cream culinary butter emulsion (81.1 pct milkfat, 17.5 pct water, 1.4 pct milk solids); thermophysical & safety bounds [provenance:measured/empirical]: USDA FDC 173410; ASHRAE Ch. 19; McGee (2004) On Food and Cooking; CIA Pro Chef (whole butter milk-solid browning ~150 C, smoke point 177 C); hydrolysis/oxidation/polymerization aging kinetics [provenance:empirical/borrowed]: Choe & Min (2007) J Food Sci 72(5):R77-R86
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

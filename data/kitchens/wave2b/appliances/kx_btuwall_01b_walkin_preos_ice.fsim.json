@@ -1,0 +1,172 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.55,
+    "t_amb_k": 308.15
+  },
+  "assembly_id": "kx-btuwall-01b-walkin-preos-frosting-and-ice-harvester",
+  "batches": [
+    {
+      "batch_id": "stage1-hot-stock-icebath",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 0.99,
+      "initial_temp_k": 330.37,
+      "mass_kg": 20.0,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 90.0,
+      "vessel_id": "stock-icebath-kettle"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 30.0,
+      "circuit_id": "ckt-walkin-v2-1ph-30a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-icemachine-1ph-20a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-WALKIN-PREOS-R448A-18K",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-walkin-v2-1ph-30a",
+      "depth_mm": 3048.0,
+      "fixture_id": "walkin-preos-r448a",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 2438.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "doorway": "b08bf65582220f4491b11a358f19f50a5d4b30d2dbcb34dd66692eb75e6dede7",
+        "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2400.0,
+      "si_parameters": {
+        "defrost_heater_w": 2200.0,
+        "door_height_m": 1.981,
+        "door_width_m": 0.914,
+        "evap_ua_clean_w_k": 340.0,
+        "fin_spacing_m": 0.005
+      },
+      "width_mm": 3810.0,
+      "x_mm": 500.0,
+      "y_mm": 500.0
+    },
+    {
+      "archetype_id": "ARCH-ICEMACHINE-AIRCOOLED-900LB",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-icemachine-1ph-20a",
+      "depth_mm": 864.0,
+      "fixture_id": "ice-harvester-aircooled",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 1829.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "refrigerant": "e1c584ca4222e54005475e3ed9a7147ce8f890a5823fb852bf5f2651d30a47ba"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2200.0,
+      "si_parameters": {
+        "ahri_amb_hot_k": 308.15,
+        "ahri_amb_std_k": 294.26,
+        "ahri_water_hot_k": 294.26,
+        "ahri_water_std_k": 283.15,
+        "bin_capacity_kg": 250.0
+      },
+      "width_mm": 762.0,
+      "x_mm": 4800.0,
+      "y_mm": 500.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "fixture_id": "walkin-preos-r448a",
+        "op": "OpenDoor",
+        "open_fraction": 1.0
+      },
+      "gesture_id": "g01-walkin-humid-traffic",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "walkin-preos-r448a",
+        "op": "CloseDoor"
+      },
+      "gesture_id": "g02-walkin-door-close",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 120.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "stage1-hot-stock-icebath",
+        "fixture_id": "walkin-preos-r448a",
+        "op": "LoadVessel",
+        "vessel_id": "stock-icebath-kettle"
+      },
+      "gesture_id": "g03-load-icebath-stock",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 180.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 2.4,
+      "form": "Full4In",
+      "height_mm": 100.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "stock-icebath-kettle",
+      "wall_thickness_mm": 1.0
+    }
+  ],
+  "walk_ins": [
+    {
+      "door_area_m2": 1.81,
+      "evaporator_capacity_w": 5275.0,
+      "fixture_id": "walkin-preos-r448a",
+      "internal_volume_m3": 26.8,
+      "refrigerant_card_digest": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66",
+      "setpoint_k": 275.15,
+      "walkin_id": "walkin-v2-box-1",
+      "wall_r_value_m2_k_w": 4.4
+    }
+  ]
+}

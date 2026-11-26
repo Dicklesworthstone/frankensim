@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	C3H8
+redistribution	permitted	Public-domain NIST/NASA thermochemical species association metadata; attribution retained
+citation	Commercial LPG fuel C3H8 (lpg-propane) ideal-gas species association [provenance:measured/derived]: Lemmon, McLinden & Wagner (2009) J Chem Eng Data 54(12):3141-3180; NASA/TP-2002-211556 C3H8; Poling, Prausnitz & O'Connell (2001) Properties of Gases and Liquids 5th ed
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	species.tsv	species-v1

@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-GRIDDLE-36IN-GAS",
+  "assembly_path": "data/kitchens/appliances/wave2a/kx_griddle_01_griddle_charbroiler.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "griddles-charbroilers-and-salamanders",
+  "known_limits": [
+    "Raw ASTM F1275 lab recovery traces remain absent-hunt; KQ1 validates published uniformity band, energy closure, and frozen-patty recovery bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] 2D/multi-zone 36-inch thermostatic steel platen conduction coupled with fs-gas::burner (GRI-Mech 3.0 OpenTop & Infrared) + fs-porous frozen 80/20 beef patty latent fusion + EnclosureRadiosityComponent 2-band spectral IR recovers ASTM F1275 platen uniformity (~8.33 K / 15 F), idle energy, 24-frozen-patty heavy-load droop & recovery, and charbroiler grill-mark charring contrast. Raw FSTC lab traces absent-hunt.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Raw per-second FSTC ASTM F1275 thermocouple array recovery traces (vvreg:kitchen-absent-astm-f1275-raw-recovery)",
+    "Charbroiler dripping-fat flare-up flame stochastic ignition model"
+  ],
+  "physics_present": [
+    "Multi-zone 1-inch carbon-steel platen lateral & through-thickness conduction with thermostatic burner firing",
+    "Frozen 80/20 beef patty enthalpy-of-fusion slump & moisture evaporation via PorousSolver1d (fs-porous)",
+    "Infrared ceramic-plaque combustion (fs-gas::burner) + 2-band spectral IR radiosity & cast-iron grate contact stripe charring (fs-conduction)"
+  ],
+  "provenance": [
+    {
+      "parameter": "astm_f1275_uniformity",
+      "source": "vvreg:kitchen-astm-f1275-griddle-uniformity",
+      "source_tier": "published-standard",
+      "value": "<= 8.33 K (15 F)"
+    },
+    {
+      "parameter": "raw_f1275_recovery",
+      "source": "vvreg:kitchen-absent-astm-f1275-raw-recovery",
+      "source_tier": "absent-hunt",
+      "value": "absent-hunt"
+    }
+  ],
+  "reference_protocol": "ASTM F1275 heavy-duty griddle platen uniformity (~15 F / 8.33 K, vvreg:kitchen-astm-f1275-griddle-uniformity), 24-patty frozen beef heavy-load recovery, and ASTM F1695 IR charbroiler radiant searing.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

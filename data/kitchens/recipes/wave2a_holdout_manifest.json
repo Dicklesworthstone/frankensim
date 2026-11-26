@@ -1,0 +1,91 @@
+{
+  "calibration_window_end_utc_s": 1763600000,
+  "family": "wave2a-stovetop-sear-boil-deglaze-griddle-fryer",
+  "scenarios": [
+    {
+      "dataset_sha256": "7516daddab51d7eb5ceb4870b7296b8997a1347b64aecb7ce6469059503b4f1d",
+      "id": "KX-INDUCT-01-CAL-FERRO",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763100000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "7516daddab51d7eb5ceb4870b7296b8997a1347b64aecb7ce6469059503b4f1d",
+      "id": "KX-INDUCT-01-HOLD-CUTOUT",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763700000,
+      "unseen_menu": true
+    },
+    {
+      "dataset_sha256": "6895a4f4998cc3310931931e0bce181ca00aac55fd44dbc17d62d9bf979afba9",
+      "id": "KX-BOIL-01-CAL-STOCKPOT",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763150000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "6895a4f4998cc3310931931e0bce181ca00aac55fd44dbc17d62d9bf979afba9",
+      "id": "KX-BOIL-01-CAL-SAUCE",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763200000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "38cece899f32625acd2b0eb42411911db713203519c738037c3db52ef2e168f2",
+      "id": "KX-SEAR-01-CAL-FATS-EGGS",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763250000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "38cece899f32625acd2b0eb42411911db713203519c738037c3db52ef2e168f2",
+      "id": "KX-SEAR-01-HOLD-CROWDING",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763750000,
+      "unseen_menu": true
+    },
+    {
+      "dataset_sha256": "f4a4e0c4503e316dfa5feb60a9b3dc1dd7fc3a739debb81ad1165617c375a4ef",
+      "id": "KX-DEGLAZE-01-CAL-SIMMER",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763300000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "f4a4e0c4503e316dfa5feb60a9b3dc1dd7fc3a739debb81ad1165617c375a4ef",
+      "id": "KX-DEGLAZE-01-CAL-LEIDENFROST",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763350000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "9f185982fef2080d3e06418ced089c2dd6dc7162fbcd1100e032532296807499",
+      "id": "KX-GRIDDLE-01-CAL-UNIFORMITY",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763400000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "9f185982fef2080d3e06418ced089c2dd6dc7162fbcd1100e032532296807499",
+      "id": "KX-GRIDDLE-01-HOLD-24PATTY",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763800000,
+      "unseen_menu": true
+    },
+    {
+      "dataset_sha256": "66ebe12cac648dab7a85aa0dda2a42bc6e259783af2b99fc9a9239a8dc9097dd",
+      "id": "KX-FRYER-01-CAL-F1361-F2144",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763450000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "66ebe12cac648dab7a85aa0dda2a42bc6e259783af2b99fc9a9239a8dc9097dd",
+      "id": "KX-FRYER-01-HOLD-PRESSURE-AGING",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763850000,
+      "unseen_menu": true
+    }
+  ],
+  "schema": "frankensim-kitchen-holdout-manifest-v1"
+}

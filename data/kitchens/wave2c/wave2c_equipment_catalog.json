@@ -1,0 +1,215 @@
+{
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "doctrine": "Vendor-neutral commercial kitchen mechanical prep equipment reference catalog for Wave-2c knives, rotary slicers, box graters, and S-blade bowl food processors (KM9.2c / KX-CUT-01). Every archetype identifier strictly satisfies ^(NSF|ARCH)-[A-Z0-9-]+$ under Law V-L16 with zero OEM brand tokens.",
+  "equipment": [
+    {
+      "archetype_id": "ARCH-PREP-KNIFE-CHEF-15DEG",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "chef-knife-15deg",
+      "citation": "Atkins (2004, 2006) blade slice-push mechanics; NSF/ANSI 2 commercial 15-degree included bevel high-carbon stainless chef blade (half-wedge alpha=7.5 deg, initial edge radius 4 um)",
+      "electrical_supply": null,
+      "family_slug": "knives-slicers-graters-and-food-processors",
+      "geometry_mm": {
+        "blade_chord_mm": 5.0,
+        "blade_length_mm": 210.0,
+        "spine_thickness_mm": 2.2
+      },
+      "heating_source": "PassiveInsulated",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "blade_chord_m": 0.005,
+        "bruising_release_fraction": 0.72,
+        "half_wedge_angle_rad": 0.13089969,
+        "initial_edge_radius_m": 4e-06
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "slice_push_ratio": [
+          0.0,
+          10.0
+        ],
+        "v_push_m_s": [
+          0.005,
+          1.5
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-PREP-KNIFE-CHEF-20DEG",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "chef-knife-20deg",
+      "citation": "Atkins (2004, 2006) blade slice-push mechanics; NSF/ANSI 2 commercial 20-degree included bevel Western chef blade (half-wedge alpha=10 deg, initial edge radius 5 um)",
+      "electrical_supply": null,
+      "family_slug": "knives-slicers-graters-and-food-processors",
+      "geometry_mm": {
+        "blade_chord_mm": 5.0,
+        "blade_length_mm": 203.0,
+        "spine_thickness_mm": 2.6
+      },
+      "heating_source": "PassiveInsulated",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "blade_chord_m": 0.005,
+        "bruising_release_fraction": 0.75,
+        "half_wedge_angle_rad": 0.17453293,
+        "initial_edge_radius_m": 5e-06
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "slice_push_ratio": [
+          0.0,
+          10.0
+        ],
+        "v_push_m_s": [
+          0.005,
+          1.5
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-SLICER-ROTARY-12IN",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "rotary-deli-slicer",
+      "citation": "NSF/ANSI 8 commercial 12-inch (305 mm) gravity-feed rotary meat and cheese slicer envelope (0.5 HP motor, 320-420 RPM circular knife, 0.5-15 mm dial thickness)",
+      "electrical_supply": {
+        "breaker_amps": 15.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "knives-slicers-graters-and-food-processors",
+      "geometry_mm": {
+        "blade_diameter_mm": 300.0,
+        "depth_mm": 620.0,
+        "height_mm": 540.0,
+        "width_mm": 510.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting",
+        "data/matdb/kitchen-v1/foods/beef-chuck-roast",
+        "data/matdb/kitchen-v1/foods/cheese-cheddar-aged"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 373.0,
+      "si_parameters": {
+        "blade_radius_m": 0.15,
+        "blade_rpm": 420.0,
+        "carriage_velocity_m_s": 0.06,
+        "dial_max_m": 0.015,
+        "dial_min_m": 0.0005
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_food_k": [
+          273.15,
+          343.15
+        ],
+        "dial_thickness_m": [
+          0.0005,
+          0.015
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-GRATER-BOX-SS",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "box-grater-and-shredding-disc",
+      "citation": "NSF/ANSI 2 stainless 4-face commercial box grater and rotary shredding disc mechanics (r_hole = 0.5-6.0 mm, 24 active cutting teeth, Jaeger tooth-flank friction flash heating)",
+      "electrical_supply": null,
+      "family_slug": "knives-slicers-graters-and-food-processors",
+      "geometry_mm": {
+        "depth_mm": 115.0,
+        "height_mm": 240.0,
+        "width_mm": 115.0
+      },
+      "heating_source": "PassiveInsulated",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting",
+        "data/matdb/kitchen-v1/foods/cheese-mozzarella-low-moisture",
+        "data/matdb/kitchen-v1/foods/cheese-cheddar-aged"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "active_tooth_count": 24.0,
+        "hole_radius_m": 0.002,
+        "initial_tooth_radius_m": 2.5e-05,
+        "shred_length_m": 0.04,
+        "tooth_flank_length_m": 0.002,
+        "tooth_half_wedge_angle_rad": 0.26179939
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_food_k": [
+          273.15,
+          313.15
+        ],
+        "hole_radius_m": [
+          0.0005,
+          0.006
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-PROCESSOR-SBLADE-2HP",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "sblade-bowl-food-processor",
+      "citation": "NSF/ANSI 8 commercial 1-3 HP direct-drive S-blade bowl food processor envelope (1725 RPM, 1500 W shaft power, Austin population-balance PSD breakage/selection ODE \u2014 explicitly non-DEM)",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "knives-slicers-graters-and-food-processors",
+      "geometry_mm": {
+        "bowl_diameter_mm": 210.0,
+        "depth_mm": 380.0,
+        "height_mm": 430.0,
+        "width_mm": 280.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting",
+        "data/matdb/kitchen-v1/foods/carrot-raw"
+      ],
+      "modeling_disclosure": "Population-balance binned PSD breakage/selection ODE ([S] rung); makes zero claim of 3D discrete-element (DEM) individual particle collision trajectories.",
+      "provenance": "derived/published-standard",
+      "rated_power_w": 1500.0,
+      "si_parameters": {
+        "breakage_beta": 2.6,
+        "breakage_gamma": 0.85,
+        "breakage_phi": 0.55,
+        "mechanical_efficiency": 0.78,
+        "selection_exponent": 1.2,
+        "selection_rate_ref_inv_s": 0.35,
+        "shaft_rpm": 1725.0,
+        "thermal_degradation_limit_k": 313.15
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "batch_mass_kg": [
+          0.25,
+          4.0
+        ],
+        "shaft_rpm": [
+          1500.0,
+          3000.0
+        ]
+      },
+      "wave": "Wave 2"
+    }
+  ],
+  "schema": "frankensim-kitchen-equipment-catalog-v1"
+}

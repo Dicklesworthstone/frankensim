@@ -1,0 +1,49 @@
+{
+  "archetype_id": "ARCH-WALKIN-COOLER-18K",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_btuwall_01a_walkin.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "cold-chain-walkins-blast-chillers-and-ice-machines",
+  "known_limits": [
+    "Well-mixed single-node walk-in box air temperature; spatial rack stratification omitted in [S-W1].",
+    "PreOperationalDesignScreen / NoRegulatoryCertification: FDA 3-501.14 screening does not replace calibrated HACCP probing."
+  ],
+  "limits_summary": "Wave-1 [S-W1] lumped evaporator coil + Gosney-Olama (C_d=0.663) doorway infiltration + 1D Stefan-evaporation pan cooling captures the 25-pan Stage-1 BTU wall (>41 degF air excursion) and FDA 3-501.14 2-inch uncovered vs 4-inch foil-covered cooling split. Lacks 2-phase refrigerant frost accumulation, defrost coil thermal dynamics, and air-cooled ice-machine derating until Wave 2 (KM2.3).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Two-phase PR-EOS R-448A vapor-compression frost growth and electric defrost melt dynamics (Wave 2 KM2.3)",
+    "3D walk-in racking airflow stratification and local evaporator short-circuiting",
+    "Air-cooled commercial ice-machine condenser ambient derating and harvest cycle (Wave 2 KM2.3)"
+  ],
+  "physics_present": [
+    "Gosney-Olama (1975) C_d=0.663 bidirectional moist-air doorway infiltration with vinyl strip curtain factor (fs-airflow::opening)",
+    "Ambient-derated lumped walk-in and blast-chiller cooling coil cards from data/matdb/kitchen-v1/surfaces/",
+    "1D implicit finite-volume hotel-pan conduction with Lewis-analogy Stefan open-surface evaporation vs foil air-gap resistance",
+    "Observational FDA 41-135 degF danger-zone residence probe (PreOperationalDesignScreen / NoRegulatoryCertification)"
+  ],
+  "provenance": [
+    {
+      "parameter": "discharge_coeff_cd",
+      "source": "Gosney & Olama (1975) Proc. Inst. Refrigeration 72:31-41",
+      "source_tier": "published-experiment",
+      "value": "0.663"
+    },
+    {
+      "parameter": "q_nom_w (walk-in 18k)",
+      "source": "AHRI 1250 / ASHRAE Refrigeration Ch. 24 generic envelope",
+      "source_tier": "published-standard",
+      "value": "5275 W"
+    },
+    {
+      "parameter": "stage1_cooling_limit",
+      "source": "US FDA Food Code 2022 Sec. 3-501.14(A)(1)",
+      "source_tier": "published-standard",
+      "value": "7200 s (135->70 degF)"
+    }
+  ],
+  "reference_protocol": "ASHRAE Handbook - Refrigeration Ch. 24 Gosney-Olama (1975) doorway infiltration + FDA Food Code 2022 Sec. 3-501.14 2-stage cooling design screen.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

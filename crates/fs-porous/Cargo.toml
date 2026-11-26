@@ -1,0 +1,35 @@
+[package]
+name = "fs-porous"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Conservative 1D ALE deformable multiphase reactive porous-media solver and card-driven stiff kinetics Component."
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[features]
+default = []
+porous-3d = []
+
+[dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-evidence = { path = "../fs-evidence" }
+fs-exec = { path = "../fs-exec" }
+fs-la = { path = "../fs-la" }
+fs-matdb = { path = "../fs-matdb" }
+fs-math = { path = "../fs-math" }
+fs-ports = { path = "../fs-ports" }
+fs-qty = { path = "../fs-qty" }
+fs-solver = { path = "../fs-solver" }
+fs-sparse = { path = "../fs-sparse" }
+fs-thermochem = { path = "../fs-thermochem" }
+
+[[test]]
+name = "porous_3d_authority"
+required-features = ["porous-3d"]
+
+[lints]
+workspace = true

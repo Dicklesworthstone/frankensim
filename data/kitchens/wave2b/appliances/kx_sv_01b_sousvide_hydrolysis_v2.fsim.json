@@ -1,0 +1,115 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-sv-01b-sous-vide-porous-hydrolysis-v2",
+  "batches": [
+    {
+      "batch_id": "sv-chuck-roast-35mm-48h",
+      "food_pack_id": "kitchen-food-beef-chuck-roast",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 2.0,
+      "matdb_card_digest": "c7f610b71e63333fde9e56886a0235656c961723ebc829242527056955782967",
+      "thickness_mm": 35.0,
+      "vessel_id": "sv-v2-bath-tank"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-sv-v2-1ph-20a",
+      "phases": 1,
+      "voltage_v": 120.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-SOUSVIDE-CIRC-1450W-V2",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-sv-v2-1ph-20a",
+      "depth_mm": 325.0,
+      "fixture_id": "sousvide-circ-v2",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 370.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "collagen": "455ecc69145c102ad9302382dc175e0ffaae9ad7949856e6fa3a507ec8d7c099",
+        "pasteurization": "e950ac2105701aed3c913e424a10f7d101fe517be74b73b70521596032e490c3"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 1450.0,
+      "si_parameters": {
+        "bath_htc_w_m2_k": 1400.0,
+        "bath_setpoint_high_k": 348.15,
+        "bath_setpoint_low_k": 333.15,
+        "bath_setpoint_mid_k": 341.15
+      },
+      "width_mm": 530.0,
+      "x_mm": 2200.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "sv-chuck-roast-35mm-48h",
+        "fixture_id": "sousvide-circ-v2",
+        "op": "LoadVessel",
+        "vessel_id": "sv-v2-bath-tank"
+      },
+      "gesture_id": "g01-immerse-chuck-v2",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "sousvide-circ-v2",
+        "op": "SetBurner",
+        "power_fraction": 0.85,
+        "target_surface_k": 333.15
+      },
+      "gesture_id": "g02-hold-60c-tenderize",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.9,
+      "form": "Full6In",
+      "height_mm": 150.0,
+      "length_mm": 530.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "Polycarbonate",
+      "vessel_id": "sv-v2-bath-tank",
+      "wall_thickness_mm": 3.5
+    }
+  ],
+  "walk_ins": []
+}

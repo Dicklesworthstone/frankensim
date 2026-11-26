@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-gas-lpg-n-butane-pr-eos
+redistribution	permitted	Public-domain NIST critical constants and published Peng-Robinson / Lennard-Jones parameters; attribution retained
+citation	Commercial LPG fuel C4H10 Peng-Robinson EOS & transport constants [provenance:measured/fitted]: Buecker & Wagner (2006) J Phys Chem Ref Data 35(2):929-1019; NASA/TP-2002-211556 C4H10; Poling, Prausnitz & O'Connell (2001) Properties of Gases and Liquids 5th ed; single-point Peneloux volume shift [provenance:fitted] anchored to NIST saturated liquid density
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

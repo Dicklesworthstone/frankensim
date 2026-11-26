@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-surface-pyrolysis-charring
+redistribution	permitted	Published peer-reviewed food crust thermal pyrolysis and charring kinetics; attribution retained
+citation	Food-surface thermal pyrolysis and charring carbonization kinetics above 200 C [provenance:empirical/borrowed]: Di Blasi (2008) Prog Energy Combust Sci 34:47-90; Feyissa, Adler-Nissen & Gernaey (2013) J Food Eng 114:379-388
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

@@ -1,0 +1,637 @@
+{
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "doctrine": "Vendor-neutral commercial kitchen equipment catalog for Wave-2b ovens, steamers, microwaves, proofers/retarders, PR-EOS walk-in/ice harvesters, vented carriers, sous-vide, toasters, and air fryers (KM9.2b). Every archetype_id strictly satisfies ^(NSF|ARCH)-[A-Z0-9-]+$ under Law V-L16 with zero OEM brand tokens.",
+  "equipment": [
+    {
+      "archetype_id": "ARCH-COMBI-10PAN-ELEC",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "combi-oven",
+      "citation": "ASTM F2861 commercial 10-grid GN 1/1 electric combination oven (EPA v3.0 convection >=76% and steam >=55% efficiency tiers)",
+      "electrical_supply": {
+        "breaker_amps": 80.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "combi-ovens",
+      "geometry_mm": {
+        "cavity_depth_mm": 580.0,
+        "cavity_height_mm": 780.0,
+        "cavity_width_mm": 420.0,
+        "depth_mm": 775.0,
+        "height_mm": 1014.0,
+        "width_mm": 850.0
+      },
+      "heating_source": "SteamInjection",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/chicken-breast-skinless",
+        "data/matdb/kitchen-v1/kinetics/maillard-browning"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 18900.0,
+      "si_parameters": {
+        "convection_htc_w_m2_k": 40.0,
+        "jacket_ua_w_k": 18.0,
+        "rack_count": 10.0,
+        "steam_boiler_w": 18000.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          303.15,
+          573.15
+        ],
+        "rh_fraction": [
+          0.0,
+          1.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-COMBI-6PAN-ELEC",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "combi-oven",
+      "citation": "ASTM F2861 countertop 6-grid GN 1/1 electric combination oven envelope",
+      "electrical_supply": {
+        "breaker_amps": 50.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "combi-ovens",
+      "geometry_mm": {
+        "cavity_depth_mm": 580.0,
+        "cavity_height_mm": 480.0,
+        "cavity_width_mm": 420.0,
+        "depth_mm": 775.0,
+        "height_mm": 782.0,
+        "width_mm": 850.0
+      },
+      "heating_source": "SteamInjection",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/chicken-breast-skinless"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 10800.0,
+      "si_parameters": {
+        "convection_htc_w_m2_k": 40.0,
+        "jacket_ua_w_k": 13.0,
+        "rack_count": 6.0,
+        "steam_boiler_w": 9000.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          303.15,
+          573.15
+        ],
+        "rh_fraction": [
+          0.0,
+          1.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-STEAMER-PRESSURE-15PSIG",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "pressure-steamer",
+      "citation": "ASTM F1484 commercial 5-15 psig boiler-based pressure/convection steamer envelope",
+      "electrical_supply": {
+        "breaker_amps": 60.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "combi-ovens",
+      "geometry_mm": {
+        "cavity_depth_mm": 560.0,
+        "cavity_height_mm": 420.0,
+        "cavity_width_mm": 350.0,
+        "depth_mm": 760.0,
+        "height_mm": 810.0,
+        "width_mm": 610.0
+      },
+      "heating_source": "SteamInjection",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 15000.0,
+      "si_parameters": {
+        "max_gauge_pressure_pa": 103421.0,
+        "sat_temp_15psig_k": 394.3
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_cavity_pa": [
+          101325.0,
+          204746.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-CONVECTION-FULL-GAS",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "convection-oven",
+      "citation": "ASTM F1496 full-size commercial gas convection oven (50,000 BTU/h class, EPA v2.2 >=46% efficiency tier, 5-rack heavy-load recovery)",
+      "electrical_supply": null,
+      "family_slug": "combi-ovens",
+      "gas_supply": {
+        "fuel": "NaturalGas",
+        "manifold_pressure_pa": 996.35,
+        "rated_input_w": 14654.0
+      },
+      "geometry_mm": {
+        "cavity_depth_mm": 610.0,
+        "cavity_height_mm": 510.0,
+        "cavity_width_mm": 737.0,
+        "depth_mm": 936.0,
+        "height_mm": 1448.0,
+        "width_mm": 972.0
+      },
+      "heating_source": "GasBurner",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/surfaces/doorway-gosney-olama-infiltration",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 14654.0,
+      "si_parameters": {
+        "cavity_volume_m3": 0.229,
+        "door_area_m2": 0.375,
+        "flue_loss_fraction": 0.36,
+        "rack_count": 5.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          338.15,
+          533.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-DECK-HEARTH-STONE-12KW",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "deck-oven",
+      "citation": "Commercial cordierite stone-hearth electric baking deck oven (high thermal effusivity hearth contact + independent top/bottom zone control)",
+      "electrical_supply": {
+        "breaker_amps": 50.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "combi-ovens",
+      "geometry_mm": {
+        "cavity_depth_mm": 914.0,
+        "cavity_height_mm": 203.0,
+        "cavity_width_mm": 1067.0,
+        "depth_mm": 1120.0,
+        "height_mm": 1350.0,
+        "width_mm": 1320.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-cast-iron-seasoned",
+        "data/matdb/kitchen-v1/foods/bread-dough-lean-60pct",
+        "data/matdb/kitchen-v1/kinetics/starch-gelatinization-and-retrogradation"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 12000.0,
+      "si_parameters": {
+        "hearth_contact_htc_w_m2_k": 350.0,
+        "hearth_setpoint_k": 523.15
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_hearth_k": [
+          373.15,
+          623.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-RAPIDCOOK-HYBRID-6KW",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "rapid-cook-oven",
+      "citation": "Commercial high-speed hybrid oven combining 2.45 GHz volumetric microwave heating with 240 C hot-air impingement crisping",
+      "electrical_supply": {
+        "breaker_amps": 40.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "combi-ovens",
+      "geometry_mm": {
+        "cavity_depth_mm": 318.0,
+        "cavity_height_mm": 152.0,
+        "cavity_width_mm": 318.0,
+        "depth_mm": 650.0,
+        "height_mm": 540.0,
+        "width_mm": 406.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/dielectrics/russet-potato",
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 6000.0,
+      "si_parameters": {
+        "impingement_htc_w_m2_k": 140.0,
+        "microwave_power_w": 1600.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          373.15,
+          548.15
+        ],
+        "freq_hz": [
+          2400000000.0,
+          2500000000.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-MICROWAVE-COMM-1800W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-microwave",
+      "citation": "IEC 60705 / ASTM F1317 1,800 W heavy-duty commercial 2.45 GHz microwave oven (continuous inverter and 30 s magnetron duty-cycle modes)",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "commercial-microwaves",
+      "geometry_mm": {
+        "cavity_depth_mm": 330.0,
+        "cavity_height_mm": 175.0,
+        "cavity_width_mm": 330.0,
+        "depth_mm": 508.0,
+        "height_mm": 335.0,
+        "width_mm": 422.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/dielectrics/liquid-water",
+        "data/matdb/kitchen-v1/dielectrics/lean-beef",
+        "data/matdb/kitchen-v1/dielectrics/ice-ih"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 1800.0,
+      "si_parameters": {
+        "frequency_hz": 2450000000.0,
+        "magnetron_duty_period_s": 30.0,
+        "magnetron_efficiency": 0.66
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "L_edge_over_Dp": [
+          4.0,
+          200.0
+        ],
+        "freq_hz": [
+          915000000.0,
+          2450000000.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-MICROWAVE-COMM-2100W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-microwave",
+      "citation": "IEC 60705 / ASTM F1317 2,100 W heavy-duty commercial 2.45 GHz dual-feed microwave oven",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "commercial-microwaves",
+      "geometry_mm": {
+        "cavity_depth_mm": 330.0,
+        "cavity_height_mm": 175.0,
+        "cavity_width_mm": 330.0,
+        "depth_mm": 508.0,
+        "height_mm": 335.0,
+        "width_mm": 422.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/dielectrics/liquid-water",
+        "data/matdb/kitchen-v1/dielectrics/lean-beef",
+        "data/matdb/kitchen-v1/dielectrics/ice-ih"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2100.0,
+      "si_parameters": {
+        "frequency_hz": 2450000000.0,
+        "magnetron_duty_period_s": 30.0,
+        "magnetron_efficiency": 0.68
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "L_edge_over_Dp": [
+          4.0,
+          200.0
+        ],
+        "freq_hz": [
+          915000000.0,
+          2450000000.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-PROOFER-RETARDER-CAB",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "proofer-retarder",
+      "citation": "Commercial bakery warm proofer (24-38 C, 75-85% RH) and 4 C cold-retarding dough cabinet (Rosso yeast + LAB acidification)",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "baking-and-cold-retarding",
+      "geometry_mm": {
+        "cavity_depth_mm": 720.0,
+        "cavity_height_mm": 1650.0,
+        "cavity_width_mm": 540.0,
+        "depth_mm": 860.0,
+        "height_mm": 1950.0,
+        "width_mm": 680.0
+      },
+      "heating_source": "CompressorRefrigeration",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/kinetics/yeast-rosso-fermentation",
+        "data/matdb/kitchen-v1/kinetics/lab-cold-retarding",
+        "data/matdb/kitchen-v1/foods/pizza-dough-62pct"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 1600.0,
+      "si_parameters": {
+        "cold_retard_temp_k": 277.15,
+        "warm_proof_high_k": 305.15,
+        "warm_proof_low_k": 297.15
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          274.15,
+          315.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-WALKIN-PREOS-R448A-18K",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "walkin-cooler-preos",
+      "citation": "AHRI 1250 / ASHRAE Ch. 24 18,000 BTU/h walk-in cooler upgraded to Peneloux-translated PR-EOS R-448A frosting evaporator and electric defrost cycle",
+      "electrical_supply": {
+        "breaker_amps": 30.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "walkin-v2-preos-ice",
+      "geometry_mm": {
+        "depth_mm": 3048.0,
+        "height_mm": 2438.0,
+        "width_mm": 3810.0
+      },
+      "heating_source": "CompressorRefrigeration",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/refrigerants/r448a-blend",
+        "data/matdb/kitchen-v1/surfaces/doorway-gosney-olama-infiltration"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2400.0,
+      "si_parameters": {
+        "defrost_heater_w": 2200.0,
+        "evap_ua_clean_w_k": 340.0,
+        "fin_spacing_m": 0.005
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_amb_k": [
+          283.15,
+          320.15
+        ],
+        "T_box_k": [
+          250.15,
+          285.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-ICEMACHINE-AIRCOOLED-900LB",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-ice-harvester",
+      "citation": "AHRI 810 commercial air-cooled ~900 lb/day modular cuber ice harvester (70 F/50 F standard vs 95 F/70 F kitchen ambient derating ~25-40% and 1.5-3.5 kW room heat rejection)",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "walkin-v2-preos-ice",
+      "geometry_mm": {
+        "depth_mm": 864.0,
+        "height_mm": 1829.0,
+        "width_mm": 762.0
+      },
+      "heating_source": "CompressorRefrigeration",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/refrigerants/r404a-blend"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2200.0,
+      "si_parameters": {
+        "bin_capacity_kg": 250.0,
+        "t_evap_k": 258.15,
+        "ua_cond_clean_w_k": 210.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_amb_k": [
+          283.15,
+          316.15
+        ],
+        "T_water_k": [
+          277.15,
+          305.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-CARRIER-VENTED-6PAN-V2",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "insulated-food-carrier-v2",
+      "citation": "NSF/ANSI 2 insulated 6-pan front-load catering carrier upgraded to Wave-2 porous GAB headspace humidity, lid condensation, and Gordon-Taylor crust glass-transition sog-out model",
+      "electrical_supply": null,
+      "family_slug": "insulated-carrier-crispness-v2",
+      "geometry_mm": {
+        "cavity_depth_mm": 540.0,
+        "cavity_height_mm": 480.0,
+        "cavity_width_mm": 340.0,
+        "depth_mm": 640.0,
+        "height_mm": 620.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "PassiveInsulated",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/kinetics/crust-glass-transition-gordon-taylor",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut",
+        "data/matdb/kitchen-v1/foods/tortilla-flour-soft"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "sealed_ua_w_k": 0.78,
+        "vented_ua_w_k": 1.15,
+        "vented_vent_ach": 6.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_interior_k": [
+          273.15,
+          373.15
+        ],
+        "rh_cavity": [
+          0.05,
+          1.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-SOUSVIDE-CIRC-1450W-V2",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "sous-vide-circulator-v2",
+      "citation": "Commercial 1,450 W immersion circulator upgraded to Wave-2 porous myosin/actin denaturation, 24-48 h collagen-to-gelatin hydrolysis, and ALE purge yield loss",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "sous-vide-v2-hydrolysis",
+      "geometry_mm": {
+        "depth_mm": 325.0,
+        "height_mm": 370.0,
+        "width_mm": 530.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/kinetics/meat-collagen-gelatin-hydrolysis",
+        "data/matdb/kitchen-v1/kinetics/usda-fsis-salmonella-lethality",
+        "data/matdb/kitchen-v1/foods/beef-chuck-roast"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 1450.0,
+      "si_parameters": {
+        "bath_htc_w_m2_k": 1400.0,
+        "bath_volume_m3": 0.024
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_bath_k": [
+          313.15,
+          368.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-TOASTER-CONVEYOR-2800W-V2",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "conveyor-toaster-v2",
+      "citation": "Commercial 2,800 W quartz-IR conveyor toaster upgraded to Wave-2 porous moisture depth profiles, 100 C surface evaporation plateau, crust desiccation (a_w < 0.7), and Maillard browning",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "conveyor-toaster-v2",
+      "geometry_mm": {
+        "cavity_depth_mm": 420.0,
+        "cavity_height_mm": 90.0,
+        "cavity_width_mm": 350.0,
+        "depth_mm": 540.0,
+        "height_mm": 390.0,
+        "width_mm": 440.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/foods/bread-white-crumb",
+        "data/matdb/kitchen-v1/kinetics/maillard-browning",
+        "data/matdb/kitchen-v1/kinetics/crust-glass-transition-gordon-taylor"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2800.0,
+      "si_parameters": {
+        "dwell_fast_s": 35.0,
+        "dwell_medium_s": 60.0,
+        "dwell_slow_s": 90.0,
+        "emitter_temp_k": 1030.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_emitter_k": [
+          800.0,
+          1250.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-AIRFRY-CONV-3600W-V2",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-air-fryer-v2",
+      "citation": "Commercial 3,600 W high-velocity impingement air fryer upgraded to Wave-2 porous moisture depth profiles, basket fan-curve drag, crust desiccation (a_w < 0.7), and Maillard browning",
+      "electrical_supply": {
+        "breaker_amps": 25.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "air-fryer-v2",
+      "geometry_mm": {
+        "cavity_depth_mm": 360.0,
+        "cavity_height_mm": 180.0,
+        "cavity_width_mm": 340.0,
+        "depth_mm": 520.0,
+        "height_mm": 440.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut",
+        "data/matdb/kitchen-v1/kinetics/maillard-browning",
+        "data/matdb/kitchen-v1/kinetics/crust-glass-transition-gordon-taylor"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 3600.0,
+      "si_parameters": {
+        "cavity_setpoint_k": 473.15,
+        "overloaded_resistance": 75000.0,
+        "single_layer_resistance": 12000.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          373.15,
+          505.15
+        ]
+      },
+      "wave": "Wave 2"
+    }
+  ],
+  "schema": "frankensim-kitchen-equipment-catalog-v1",
+  "wave": "Wave 2b"
+}

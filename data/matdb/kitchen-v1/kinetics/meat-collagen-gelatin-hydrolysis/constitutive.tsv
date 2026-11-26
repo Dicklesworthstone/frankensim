@@ -1,0 +1,11 @@
+frankensim.constitutive-source.v1
+model	collagen_hydrolysis	kitchen-collagen-hydrolysis-v1	1	1	zero	bounded
+parameter	collagen_hydrolysis	pre_exponential_a	6.4e17	s^-1
+parameter	collagen_hydrolysis	activation_energy_ea	144000	J/mol
+parameter	collagen_hydrolysis	t_onset_k	333.15	K
+parameter	collagen_hydrolysis	t_ref_k	358.15	K
+parameter	collagen_hydrolysis	reaction_order	1	1
+parameter	collagen_hydrolysis	hydrolysis_enthalpy	5800	J/kg
+parameter	collagen_hydrolysis	min_water_activity	0.75	1
+validity	collagen_hydrolysis	T	328.15	393.15	K
+validity	collagen_hydrolysis	a_w	0.75	1	1

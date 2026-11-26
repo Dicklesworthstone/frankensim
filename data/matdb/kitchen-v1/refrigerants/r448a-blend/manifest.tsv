@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-refrigerant-r448a-blend
+redistribution	permitted	Public-domain NIST Chemistry WebBook critical constants and ASHRAE Standard 34 nominal blend compositions; attribution retained
+citation	Fixed-composition 5-component low-GWP HFO/HFC zeotropic blend R-448A (26 pct R-32 / 26 pct R-125 / 20 pct R-1234yf / 21 pct R-134a / 7 pct R-1234ze(E) by mass, ASHRAE 34 safety class A1); critical & blend data [provenance:measured/derived/fitted]: ASHRAE Standard 34 R-448A nominal composition (26/26/20/21/7 mass pct R-32/R-125/R-1234yf/R-134a/R-1234ze(E)), safety class A1; pure-component EOS from NIST Chemistry WebBook / REFPROP 10 (Tillner-Roth, Lemmon, Richter, Thol); Peneloux shifts [provenance:fitted]
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

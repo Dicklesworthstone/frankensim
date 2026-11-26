@@ -1,0 +1,9 @@
+frankensim.constitutive-source.v1
+model	caramelization	kitchen-caramelization-arrhenius	1	1	zero	bounded
+parameter	caramelization	pre_exponential_a	4.2e14	s^-1
+parameter	caramelization	activation_energy_ea	148000	J/mol
+parameter	caramelization	t_onset_k	433.15	K
+parameter	caramelization	delta_e_max	65	1
+parameter	caramelization	reaction_enthalpy	45000	J/mol
+validity	caramelization	T	413.15	513.15	K
+validity	caramelization	a_w	0	0.65	1

@@ -1296,7 +1296,7 @@ fn coupled_walkin_stage1_btu_wall_25_pans_vs_idle_and_g0_conservation() {
         let mut max_rel_energy_err = 0.0_f64;
         let mut max_rel_mass_err = 0.0_f64;
         let mut max_rel_h2o_err = 0.0_f64;
-        let mut peak_t_mean_k = 275.37;
+        let mut peak_t_mean_k = 275.37_f64;
         let mut peak_stratification_k = 0.0_f64;
 
         with_cx(|cx| {

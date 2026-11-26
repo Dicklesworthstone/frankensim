@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-gas-lpg-propane-pr-eos
+redistribution	permitted	Public-domain NIST critical constants and published Peng-Robinson / Lennard-Jones parameters; attribution retained
+citation	Commercial LPG fuel C3H8 Peng-Robinson EOS & transport constants [provenance:measured/fitted]: Lemmon, McLinden & Wagner (2009) J Chem Eng Data 54(12):3141-3180; NASA/TP-2002-211556 C3H8; Poling, Prausnitz & O'Connell (2001) Properties of Gases and Liquids 5th ed; single-point Peneloux volume shift [provenance:fitted] anchored to NIST saturated liquid density
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

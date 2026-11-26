@@ -1,0 +1,24 @@
+frankensim.constitutive-source.v1
+model	gelatinization	kitchen-starch-gelatinization	1	1	zero	bounded
+parameter	gelatinization	pre_exponential_a	4.2e18	s^-1
+parameter	gelatinization	activation_energy_ea	135000	J/mol
+parameter	gelatinization	t_onset_excess_water_k	331.15	K
+parameter	gelatinization	t_peak_excess_water_k	337.15	K
+parameter	gelatinization	t_conclusion_excess_water_k	345.15	K
+parameter	gelatinization	delta_h_gelatinization	14500	J/kg
+parameter	gelatinization	w_w_critical	0.32	1
+parameter	gelatinization	moisture_shift_coeff	115	K
+parameter	gelatinization	reaction_order_n	1	1
+validity	gelatinization	T	323.15	423.15	K
+validity	gelatinization	w_w	0.15	0.95	1
+model	retrogradation	kitchen-starch-retrogradation	1	1	zero	bounded
+parameter	retrogradation	avrami_k_at_4c	1.6e-5	s^-1
+parameter	retrogradation	avrami_exponent_n	1.2	1
+parameter	retrogradation	t_peak_staling_k	277.15	K
+parameter	retrogradation	t_melt_crystal_k	333.15	K
+parameter	retrogradation	t_glass_halt_k	268.15	K
+parameter	retrogradation	activation_energy_ea	42000	J/mol
+parameter	retrogradation	delta_h_retrogradation	8500	J/kg
+parameter	retrogradation	crumb_firmness_gain_ratio	2.8	1
+validity	retrogradation	T	253.15	343.15	K
+validity	retrogradation	w_w	0.15	0.65	1

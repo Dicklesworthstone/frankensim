@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-meat-actin-denaturation
+redistribution	permitted	Published peer-reviewed muscle-protein actin thermal denaturation kinetics; attribution retained
+citation	Meat myofibrillar actin thermal denaturation kinetics (68-73 C transition) driving toughening and longitudinal shrinkage [provenance:empirical/measured]: Martens, Stabursvik & Martens (1982) J Texture Stud 13:291-309; Bertola, Bevilacqua & Zaritzky (1994) J Food Process Preserv 18:31-46; Tornberg (2005) Meat Sci 70:493-508
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

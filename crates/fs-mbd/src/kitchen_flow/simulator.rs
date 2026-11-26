@@ -178,6 +178,20 @@ impl NavGrid {
         )
     }
 
+    fn is_walkable_pos(&self, p: Vec2, for_rack: bool) -> bool {
+        let ix = (p.x / self.cell_m).floor() as isize;
+        let iy = (p.y / self.cell_m).floor() as isize;
+        if ix < 0 || iy < 0 || ix >= self.nx as isize || iy >= self.ny as isize {
+            return false;
+        }
+        let idx = (iy as usize) * self.nx + (ix as usize);
+        if for_rack {
+            self.rack_walkable[idx]
+        } else {
+            self.cook_walkable[idx]
+        }
+    }
+
     fn nearest_walkable(&self, p: Vec2, for_rack: bool) -> Option<(usize, usize)> {
         let walkable = if for_rack {
             &self.rack_walkable
@@ -310,7 +324,10 @@ impl NavGrid {
                     let nc = self.cell_center(nix, niy);
                     for &(bp, br) in soft_blockers {
                         if nc.distance_to(bp) < br + clearance_r {
-                            penalty = penalty.saturating_add(step_ortho_mm * 18);
+                            // Strongly prefer any unobstructed alternate corridor (e.g. detouring
+                            // around a 4-6 m island counter) over walking into a parked speed rack
+                            // or stationary cook that physically plugs a 48" aisle.
+                            penalty = penalty.saturating_add(step_ortho_mm * 200);
                         }
                     }
                 }
@@ -1601,7 +1618,9 @@ pub fn simulate_kitchen_spatial(
                 ) {
                     s += 40;
                 }
-                if cooks[idx].attached_rack.is_some() {
+                if !matches!(cooks[idx].phase, CookPhase::Idle)
+                    && cooks[idx].attached_rack.is_some()
+                {
                     s += 20;
                 }
                 if let Some(t_idx) = active_task_of(cooks[idx].phase) {
@@ -1631,7 +1650,9 @@ pub fn simulate_kitchen_spatial(
 
             match cooks[c_idx].phase {
                 CookPhase::Idle => {
-                    cooks[c_idx].speed_m_s = 0.0;
+                    step_idle_courtesy_yield(
+                        c_idx, dt, layout, &nav, &mut cooks, &mut racks, &doors,
+                    );
                     cooks[c_idx].lumbar_torque_nm = estimate_lumbar_torque_nm(
                         layout.cooks[c_idx].height_m,
                         layout.cooks[c_idx].torso_lever_arm_m,
@@ -3007,6 +3028,152 @@ fn propose_pose(
         let move_dir = Vec2::unit_from_angle(desired_ang);
         let c1_pos = cooks[c_idx].pos.add(move_dir.scale(step_len));
         Some((c1_pos, None, new_th))
+    }
+}
+
+/// When an idle cook (optionally holding a parked speed rack) is standing in the
+/// path of an approaching active mobile cook ("Behind!"), take a single swept-
+/// collision-free courtesy step or 4-swivel-caster rack tuck perpendicular to the
+/// approaching cook's travel line until lateral clearance is restored.
+#[allow(clippy::too_many_arguments)]
+fn step_idle_courtesy_yield(
+    c_idx: usize,
+    dt: f64,
+    layout: &KitchenLayout,
+    nav: &NavGrid,
+    cooks: &mut [CookState],
+    racks: &mut [RackState],
+    doors: &[DoorState],
+) {
+    cooks[c_idx].speed_m_s = 0.0;
+    let attached = cooks[c_idx].attached_rack;
+    let my_pos = cooks[c_idx].pos;
+    let my_rack_pos = attached.map(|r| racks[r].pos);
+
+    let line_metrics = |p: Vec2, origin: Vec2, u: Vec2| -> (f64, f64) {
+        let rel = p.sub(origin);
+        let along = rel.dot(u);
+        let perp_vec = rel.sub(u.scale(along));
+        (along, perp_vec.norm())
+    };
+
+    // Find the closest approaching active mobile cook whose path passes near us.
+    let mut threat: Option<(f64, Vec2, Vec2)> = None;
+    for (o_idx, other) in cooks.iter().enumerate() {
+        if o_idx == c_idx {
+            continue;
+        }
+        if !matches!(
+            other.phase,
+            CookPhase::TransitToStation { .. } | CookPhase::FetchRack { .. }
+        ) {
+            continue;
+        }
+        let o_ref = other.attached_rack.map_or(other.pos, |r| racks[r].pos);
+        let d_min = my_rack_pos
+            .map_or(my_pos.distance_to(o_ref), |rp| {
+                my_pos.distance_to(o_ref).min(rp.distance_to(o_ref))
+            });
+        if d_min > 2.4 {
+            continue;
+        }
+        let u = other
+            .waypoints
+            .get(other.wp_index)
+            .and_then(|wp| wp.sub(o_ref).normalized())
+            .unwrap_or_else(|| Vec2::unit_from_angle(other.theta_rad));
+        let (c_along, c_perp) = line_metrics(my_pos, o_ref, u);
+        let (r_along, r_perp) =
+            my_rack_pos.map_or((c_along, c_perp), |rp| line_metrics(rp, o_ref, u));
+        let ahead = c_along > -0.35 || r_along > -0.35;
+        let in_corridor = c_perp < 0.72 || (attached.is_some() && r_perp < 0.85);
+        if ahead && in_corridor && threat.is_none_or(|(best_d, _, _)| d_min < best_d) {
+            threat = Some((d_min, o_ref, u));
+        }
+    }
+
+    let Some((_, o_ref, u)) = threat else {
+        return;
+    };
+
+    let cur_min_perp = my_rack_pos.map_or_else(
+        || line_metrics(my_pos, o_ref, u).1,
+        |rp| {
+            line_metrics(my_pos, o_ref, u)
+                .1
+                .min(line_metrics(rp, o_ref, u).1)
+        },
+    );
+    let cur_min_dist = my_rack_pos.map_or_else(
+        || my_pos.distance_to(o_ref),
+        |rp| my_pos.distance_to(o_ref).min(rp.distance_to(o_ref)),
+    );
+
+    let step_len = (0.75 * layout.cooks[c_idx].max_speed_m_s * dt).min(0.24);
+    let base_ang = det::atan2(u.y, u.x);
+    let mut candidate_angles = [0.0_f64; 12];
+    for k in 0..8 {
+        candidate_angles[k] = wrap_angle_rad(base_ang + (k as f64) * core::f64::consts::FRAC_PI_4);
+    }
+    candidate_angles[8] = 0.0;
+    candidate_angles[9] = core::f64::consts::FRAC_PI_2;
+    candidate_angles[10] = core::f64::consts::PI;
+    candidate_angles[11] = -core::f64::consts::FRAC_PI_2;
+
+    let mut best: Option<(f64, Vec2, Option<(usize, Obb2D, Obb2D)>, f64)> = None;
+    for &ang in &candidate_angles {
+        let Some((c1, rack_move, new_th)) = propose_pose(
+            c_idx, attached, ang, step_len, dt, layout, cooks, racks, true,
+        ) else {
+            continue;
+        };
+        if check_candidate_move(
+            c_idx, my_pos, c1, rack_move, layout, cooks, racks, doors, 0.0,
+        )
+        .is_some()
+        {
+            continue;
+        }
+        if !nav.is_walkable_pos(c1, false)
+            || rack_move.is_some_and(|(_, _, r1)| !nav.is_walkable_pos(r1.center, true))
+        {
+            continue;
+        }
+        let cand_min_perp = rack_move.map_or_else(
+            || line_metrics(c1, o_ref, u).1,
+            |(_, _, r1)| {
+                line_metrics(c1, o_ref, u)
+                    .1
+                    .min(line_metrics(r1.center, o_ref, u).1)
+            },
+        );
+        let cand_min_dist = rack_move.map_or_else(
+            || c1.distance_to(o_ref),
+            |(_, _, r1)| c1.distance_to(o_ref).min(r1.center.distance_to(o_ref)),
+        );
+        let d_perp = cand_min_perp - cur_min_perp;
+        let d_dist = cand_min_dist - cur_min_dist;
+        // Strictly require real perpendicular clearance gain (never drift longitudinally
+        // down a tight 36" corridor where lateral tuck room does not physically exist).
+        if d_perp < 0.04 {
+            continue;
+        }
+        let score = 2.5 * d_perp + 0.1 * d_dist;
+        if best.is_none_or(|(bs, _, _, _)| score > bs) {
+            best = Some((score, c1, rack_move, new_th));
+        }
+    }
+
+    if let Some((_, c1, rack_move, new_th)) = best {
+        let travel = my_pos.distance_to(c1);
+        cooks[c_idx].total_distance_m += travel;
+        cooks[c_idx].speed_m_s = travel / dt;
+        cooks[c_idx].pos = c1;
+        cooks[c_idx].theta_rad = new_th;
+        if let Some((r_idx, _, r1_obb)) = rack_move {
+            racks[r_idx].pos = r1_obb.center;
+            racks[r_idx].theta_rad = r1_obb.theta_rad;
+        }
     }
 }
 

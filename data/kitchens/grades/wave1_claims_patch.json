@@ -1,0 +1,198 @@
+{
+  "note": "Do not apply to kitchen-claims.json until central RCH passes crates/fs-cli/tests/kitchen_wave1_oracles.rs on ts1/ts2 and populates measured host/ram_gib/cores/wall_time_s in budget_row. Rows citing absent-hunt corpus refs remain gated honestly per xtask check-kitchen-claims (absent-hunt refs cannot enter gate=green until resolved or scoped to KQ1-only non-absent refs).",
+  "proposed_promotions": [
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-live-commissary-telemetry"
+      ],
+      "assembly": "data/kitchens/appliances/wave1/kx_btuwall_01a_walkin.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/cold-chain-walkins-blast-chillers-and-ice-machines/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_1_walkin_btuwall_and_fda_cooling",
+        "receipt:data/kitchens/grades/cold-chain-walkins-blast-chillers-and-ice-machines/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/cold-chain-walkins-blast-chillers-and-ice-machines/receipt.jsonl",
+      "scenario_id": "KX-BTUWALL-01a",
+      "subsystem": "cold-chain-walkins-blast-chillers-and-ice-machines"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-holding-sogout-trials"
+      ],
+      "assembly": "data/kitchens/appliances/wave1/kx_hold_01a_carrier.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/hot-holding-cabinets-and-cambros/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_2_carrier_decay_milkrun_and_radiant_hold",
+        "receipt:data/kitchens/grades/hot-holding-cabinets-and-cambros/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/hot-holding-cabinets-and-cambros/receipt.jsonl",
+      "scenario_id": "KX-HOLD-01a",
+      "subsystem": "hot-holding-cabinets-and-cambros"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave1/kx_lamp_01_heatlamp.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/overhead-ir-heat-lamps/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_3_heatlamp_mounting_height_spectral_ir",
+        "receipt:data/kitchens/grades/overhead-ir-heat-lamps/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/overhead-ir-heat-lamps/receipt.jsonl",
+      "scenario_id": "KX-LAMP-01",
+      "subsystem": "overhead-ir-heat-lamps"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave1/kx_sv_01a_sousvide.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/sous-vide-immersion-circulators/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_4_sousvide_cut_and_usda_pasteurization",
+        "receipt:data/kitchens/grades/sous-vide-immersion-circulators/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/sous-vide-immersion-circulators/receipt.jsonl",
+      "scenario_id": "KX-SV-01a",
+      "subsystem": "sous-vide-immersion-circulators"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave1/kx_toast_01a_toaster.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/conveyor-and-popup-toasters/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_5_conveyor_toaster_ir_and_maillard",
+        "receipt:data/kitchens/grades/conveyor-and-popup-toasters/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/conveyor-and-popup-toasters/receipt.jsonl",
+      "scenario_id": "KX-TOAST-01a",
+      "subsystem": "conveyor-and-popup-toasters"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [],
+      "assembly": "data/kitchens/appliances/wave1/kx_airfry_01a_airfryer.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/commercial-air-fryers/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_6_airfryer_impingement_and_basket_drag",
+        "receipt:data/kitchens/grades/commercial-air-fryers/receipt.jsonl"
+      ],
+      "proposed_gate": "green",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/commercial-air-fryers/receipt.jsonl",
+      "scenario_id": "KX-AIRFRY-01a",
+      "subsystem": "commercial-air-fryers"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f1521-raw-lab"
+      ],
+      "assembly": "data/kitchens/appliances/wave1/kx_gas_01_ranges.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_7_gas_and_electric_ranges_astm_f1521",
+        "receipt:data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl",
+      "scenario_id": "KX-GAS-01",
+      "subsystem": "gas-ranges-and-woks"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-astm-f1521-raw-lab"
+      ],
+      "assembly": "data/kitchens/appliances/wave1/kx_gas_01_ranges.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_7_gas_and_electric_ranges_astm_f1521",
+        "receipt:data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "partial",
+      "receipt_ref": "data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl",
+      "scenario_id": "KX-ELEC-01",
+      "subsystem": "electric-and-induction-ranges"
+    },
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-live-commissary-telemetry"
+      ],
+      "assembly": "data/kitchens/appliances/wave1/kx_boost_01_booster.fsim.json",
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.25,
+        "receipt_ref": "data/kitchens/grades/dish-pit-booster-heater-and-warewasher-load/receipt.jsonl",
+        "wall_time_s": 2.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave1_oracles.rs::oracle_8_dishpit_booster_180f_and_peak_kw",
+        "receipt:data/kitchens/grades/dish-pit-booster-heater-and-warewasher-load/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/grades/dish-pit-booster-heater-and-warewasher-load/receipt.jsonl",
+      "scenario_id": "KX-BOOST-01",
+      "subsystem": "dish-pit-booster-heater-and-warewasher-load"
+    }
+  ],
+  "schema": "frankensim-kitchen-claims-patch-v1",
+  "status": "proposed-awaiting-central-rch-verification",
+  "wave1_oracle_test": "crates/fs-cli/tests/kitchen_wave1_oracles.rs"
+}

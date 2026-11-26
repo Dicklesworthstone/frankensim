@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-BP-01	starch_gelatinization_foam_decay	medium	Pasta-water starch leaching varies with pasta brand and salt concentration.	Bound via Bikerman c_starch_half card parameter and calibrate in KQ3.
+UNK-BP-02	kettle_jacket_steam_condensate_fouling	low	Steam-jacketed commercial kettles accumulate mineral scale reducing wall U.	Expose fouling resistance parameter on kettle cards in Wave 3.

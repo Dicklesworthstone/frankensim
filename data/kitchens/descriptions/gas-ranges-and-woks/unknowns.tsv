@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-GR-01	astm_f1521_raw_lab_timeseries	high	Per-second FSTC burner boil and turndown traces are paywalled/unacquired.	Keep raw-lab trace KQ2 absent-hunt until FSTC dataset release.
+UNK-GR-02	wok_ring_jet_impingement_geometry	medium	100k+ BTU Chinese jet wok burners exhibit radial annular impingement distinct from flat open-top grates.	Add wok-specific impingement correlation in Wave 2.

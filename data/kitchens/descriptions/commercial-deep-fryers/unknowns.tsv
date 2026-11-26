@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-FR-01	astm_f1361_f2144_raw_vat_traces	high	Raw per-second FSTC vat slump and burner cycling traces are paywalled.	Keep absent-hunt until FSTC dataset acquisition.
+UNK-FR-02	datta_farkas_raw_spatial_oil_profiles	high	Full spatial oil-saturation profiles across fry cross-sections remain absent-hunt.	Validate crust thickness, core plateau, and post-lift vacuum oil uptake delta.

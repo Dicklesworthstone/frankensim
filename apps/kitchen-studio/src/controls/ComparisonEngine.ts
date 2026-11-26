@@ -1,0 +1,249 @@
+import { type ExemplarSlug } from "../sim/KitchenSpecs.ts";
+import { type CanonicalParamKey } from "../sim/ParamBus.ts";
+import { KitchenPhysicsEngine } from "../sim/PhysicsModel.ts";
+import { evaluateWalkInSurrogatePack, type WalkInSurrogateResult } from "./SurrogatePackEvaluator.ts";
+
+/**
+ * Climate/Altitude Physical Presets & Side-by-Side Split-Screen Diff Engine (`KM10.9`).
+ *
+ * Provides cited atmospheric & refrigeration properties for:
+ * - Sea Level 75°F (101.325 kPa, T_boil = 100.0°C, rho = 1.184 kg/m³)
+ * - Denver 5,280 ft (83.5 kPa, T_boil = 94.6°C, rho = 0.977 kg/m³)
+ * - Phoenix 115°F (97.6 kPa, 46.1°C ambient, ice-machine harvest derate 0.64, R-744 transcritical COP 1.72)
+ *
+ * And computes synchronized baseline-vs-candidate quantitative trajectory deltas
+ * (peak walk-in °F, RTU cooling kW, peak 15-min demand kW, aisle wait s, WBGT °C).
+ */
+
+export interface ClimateAltitudeSpec {
+  readonly presetId: 0 | 1 | 2;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly altitudeFt: number;
+  readonly ambientC: number;
+  readonly ambientF: number;
+  readonly pressureKpa: number;
+  readonly boilingPointC: number;
+  readonly airDensityKgM3: number;
+  readonly iceHarvestDerate: number;
+  readonly r744Cop: number;
+}
+
+export const CLIMATE_PRESETS: readonly ClimateAltitudeSpec[] = [
+  {
+    presetId: 0,
+    label: "Sea Level 75°F",
+    shortLabel: "Sea Level",
+    altitudeFt: 0,
+    ambientC: 23.9,
+    ambientF: 75,
+    pressureKpa: 101.325,
+    boilingPointC: 100.0,
+    airDensityKgM3: 1.184,
+    iceHarvestDerate: 1.0,
+    r744Cop: 3.15,
+  },
+  {
+    presetId: 1,
+    label: "Denver 5,280 ft",
+    shortLabel: "Denver 5.3k ft",
+    altitudeFt: 5280,
+    ambientC: 24.0,
+    ambientF: 75,
+    pressureKpa: 83.5,
+    boilingPointC: 94.6,
+    airDensityKgM3: 0.977,
+    iceHarvestDerate: 0.96,
+    r744Cop: 3.05,
+  },
+  {
+    presetId: 2,
+    label: "Phoenix 115°F",
+    shortLabel: "Phoenix 115°F",
+    altitudeFt: 1086,
+    ambientC: 46.1,
+    ambientF: 115,
+    pressureKpa: 97.6,
+    boilingPointC: 99.0,
+    airDensityKgM3: 1.066,
+    iceHarvestDerate: 0.64,
+    r744Cop: 1.72,
+  },
+] as const;
+
+export function getClimateSpec(presetNum: number): ClimateAltitudeSpec {
+  if (presetNum >= 2) return CLIMATE_PRESETS[2]!;
+  if (presetNum >= 1) return CLIMATE_PRESETS[1]!;
+  return CLIMATE_PRESETS[0]!;
+}
+
+export type ComparisonPresetId = "walkin_btu_wall" | "gas_vs_induction" | "sea_vs_phoenix";
+
+export interface ComparisonScenarioSide {
+  readonly label: string;
+  readonly badge: string;
+  readonly params: Readonly<Record<CanonicalParamKey, number>>;
+  readonly peakWalkinF: number;
+  readonly walkinPass41F: boolean;
+  readonly rtuCoolingKw: number;
+  readonly peakDemand15MinKw: number;
+  readonly aisleWaitSec: number;
+  readonly upperWbgtC: number;
+  readonly captureEfficiencyPct: number;
+  readonly surrogate: WalkInSurrogateResult;
+}
+
+export interface ComparisonDiffReport {
+  readonly presetId: ComparisonPresetId;
+  readonly title: string;
+  readonly simTimeSec: number;
+  readonly baseline: ComparisonScenarioSide;
+  readonly candidate: ComparisonScenarioSide;
+  readonly deltaPeakWalkinF: number;
+  readonly deltaRtuCoolingKw: number;
+  readonly deltaPeakDemand15MinKw: number;
+  readonly deltaAisleWaitSec: number;
+  readonly deltaUpperWbgtC: number;
+}
+
+export const COMPARISON_PRESETS: readonly {
+  readonly id: ComparisonPresetId;
+  readonly label: string;
+  readonly title: string;
+  readonly baselineLabel: string;
+  readonly candidateLabel: string;
+  readonly baselinePatch: Partial<Record<CanonicalParamKey, number>>;
+  readonly candidatePatch: Partial<Record<CanonicalParamKey, number>>;
+}[] = [
+  {
+    id: "walkin_btu_wall",
+    label: "25-Pan BTU Wall vs T-1/T-0",
+    title: 'Walk-In BTU Wall: 25-Pan 4" Dump vs Certified T-1/T-0 2" Schedule',
+    baselineLabel: 'Baseline: 25-Pan 4" Unmitigated Dump',
+    candidateLabel: 'Candidate: Certified T-1/T-0 2" Schedule',
+    baselinePatch: {
+      walkin_hot_pans: 25,
+      pan_depth_in: 4,
+      walkin_stagger_mode: 0,
+      walkin_door_duty_pct: 15,
+    },
+    candidatePatch: {
+      walkin_hot_pans: 25,
+      pan_depth_in: 2,
+      walkin_stagger_mode: 1,
+      walkin_door_duty_pct: 10,
+    },
+  },
+  {
+    id: "gas_vs_induction",
+    label: "Gas vs Induction Suite",
+    title: "Cookline Electrification: Open Gas Suite vs Ferromagnetic Induction Suite",
+    baselineLabel: "Baseline: Open Gas Suite (42% η_th)",
+    candidateLabel: "Candidate: Induction Suite (86% η_th)",
+    baselinePatch: {
+      fuel_mode: 0,
+      burner_firing_pct: 85,
+      mua_crossdraft_pct: 10,
+    },
+    candidatePatch: {
+      fuel_mode: 1,
+      burner_firing_pct: 85,
+      mua_crossdraft_pct: 10,
+    },
+  },
+  {
+    id: "sea_vs_phoenix",
+    label: "Sea Level vs Phoenix 115°F",
+    title: "Climate Stress: Sea Level 75°F vs Phoenix 115°F (Ice Harvest & R-744 COP)",
+    baselineLabel: "Baseline: Sea Level 75°F (R-744 COP 3.15)",
+    candidateLabel: "Candidate: Phoenix 115°F (R-744 COP 1.72)",
+    baselinePatch: {
+      climate_preset: 0,
+      ambient_temp_c: 23.9,
+    },
+    candidatePatch: {
+      climate_preset: 2,
+      ambient_temp_c: 46.1,
+    },
+  },
+];
+
+function evaluateSide(
+  slug: ExemplarSlug,
+  simTimeSec: number,
+  tickIndex: number,
+  params: Readonly<Record<CanonicalParamKey, number>>,
+  label: string,
+): ComparisonScenarioSide {
+  const engine = new KitchenPhysicsEngine(slug, null, "surrogate");
+  const snap = engine.evaluateAt(simTimeSec, tickIndex, params);
+  const climate = getClimateSpec(params.climate_preset);
+  const evapBtuHr = Math.round(12000 * (climate.r744Cop / 3.15) * 0.4 + 12000 * 0.6);
+
+  const surrogate = evaluateWalkInSurrogatePack({
+    hot_pans_count: params.walkin_hot_pans,
+    pan_depth_tenths_in: params.pan_depth_in * 10,
+    prechill_temp_decidegf: 1600,
+    door_open_min_per_hr: Math.max(2, Math.round((params.walkin_door_duty_pct / 100) * 60)),
+    evap_capacity_btu_hr: Math.max(9000, Math.min(18000, evapBtuHr)),
+    staggered_t1_t0: params.walkin_stagger_mode >= 0.5,
+  });
+
+  const peakWalkinF = surrogate.peak_box_air_decidegf / 10;
+  const walkinPass41F = surrogate.fda_box_air_pass;
+  const rtuCoolingKw = snap.plume.rtu_cooling_kw ?? snap.plume.convective_heat_kw * 0.45;
+  const peakDemand15MinKw = snap.plume.peak_demand_15min_kw ?? snap.plume.convective_heat_kw * 0.85;
+  const aisleWaitSec = snap.clearance.aisle_wait_sec ?? Math.round(snap.clearance.aisle_congestion_index * 18);
+
+  const badge = !surrogate.in_validity_domain
+    ? "ESCALATE OOD"
+    : walkinPass41F
+      ? `${peakWalkinF.toFixed(1)}°F PASS`
+      : `${peakWalkinF.toFixed(1)}°F FAIL`;
+
+  return {
+    label,
+    badge,
+    params,
+    peakWalkinF,
+    walkinPass41F,
+    rtuCoolingKw,
+    peakDemand15MinKw,
+    aisleWaitSec,
+    upperWbgtC: snap.plume.upper_zone_wbgt_c,
+    captureEfficiencyPct: snap.plume.capture_efficiency * 100,
+    surrogate,
+  };
+}
+
+/**
+ * Evaluate both sides of a synchronized Split-Screen / Diff comparison preset at the
+ * exact active simulation timestamp `simTimeSec`.
+ */
+export function computeComparisonDiff(
+  slug: ExemplarSlug,
+  presetId: ComparisonPresetId,
+  baseParams: Readonly<Record<CanonicalParamKey, number>>,
+  simTimeSec: number,
+  tickIndex: number,
+): ComparisonDiffReport {
+  const preset = COMPARISON_PRESETS.find((p) => p.id === presetId) ?? COMPARISON_PRESETS[0]!;
+  const baselineParams: Record<CanonicalParamKey, number> = { ...baseParams, ...preset.baselinePatch };
+  const candidateParams: Record<CanonicalParamKey, number> = { ...baseParams, ...preset.candidatePatch };
+
+  const baseline = evaluateSide(slug, simTimeSec, tickIndex, baselineParams, preset.baselineLabel);
+  const candidate = evaluateSide(slug, simTimeSec, tickIndex, candidateParams, preset.candidateLabel);
+
+  return {
+    presetId: preset.id,
+    title: preset.title,
+    simTimeSec,
+    baseline,
+    candidate,
+    deltaPeakWalkinF: candidate.peakWalkinF - baseline.peakWalkinF,
+    deltaRtuCoolingKw: candidate.rtuCoolingKw - baseline.rtuCoolingKw,
+    deltaPeakDemand15MinKw: candidate.peakDemand15MinKw - baseline.peakDemand15MinKw,
+    deltaAisleWaitSec: candidate.aisleWaitSec - baseline.aisleWaitSec,
+    deltaUpperWbgtC: candidate.upperWbgtC - baseline.upperWbgtC,
+  };
+}

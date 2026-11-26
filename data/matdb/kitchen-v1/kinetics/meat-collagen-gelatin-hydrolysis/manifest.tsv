@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-meat-collagen-gelatin-hydrolysis
+redistribution	permitted	Published peer-reviewed connective-tissue collagen-to-gelatin thermal hydrolysis kinetics; attribution retained
+citation	Slow hydrothermal collagen-to-gelatin hydrolysis kinetics (60-85 C braising and sous-vide tenderization) [provenance:empirical/measured]: Tornberg (2005) Meat Sci 70:493-508; Powell, Hunt & Dikeman (2000) J Food Sci 65:1256-1262; Purslow (2018) Meat Sci 144:127-134
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

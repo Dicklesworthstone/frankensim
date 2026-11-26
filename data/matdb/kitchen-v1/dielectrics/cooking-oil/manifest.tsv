@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-cooking-oil
+redistribution	permitted	Published peer-reviewed low-loss microwave complex permittivity of refined vegetable cooking oil at 2.45 GHz and 915 MHz; attribution retained
+citation	Refined vegetable cooking oil low-loss microwave permittivity at 2.45 GHz and 915 MHz [provenance:measured/empirical]: Pace et al. (1968) J Food Sci 33:30-36; Lizhi et al. (2008) J Food Eng 88:151-158
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

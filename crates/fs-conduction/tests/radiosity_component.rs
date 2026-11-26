@@ -262,10 +262,20 @@ fn g0_g1_parallel_plates_and_concentric_cylinders_exact_with_conformance_and_tan
         // Full PortTangent check covering BOTH dQ/dT AND dQ/deps.
         // Because `check_port_tangent` uses a single uniform step `max(|x|) * eps^(1/3)`
         // (~4.5e-3 at T1 = 750 K), its central-FD truncation error on `eps2 = 0.25` is ~2.1e-5;
-        // verify both the conformance harness at 1e-4 AND properly scaled per-coordinate FD < 1e-9.
+        // verify the conformance harness at 1e-4, properly scaled per-coordinate FD < 1e-9
+        // (using optimal central-FD temperature step h_T = 3e-3 K so IEEE-754 cancellation
+        // eps*|Q|/(2*h_T) ~ 7e-11 and truncation (h_T/T)^2 ~ 7e-11 both stay << 1e-9), AND
+        // exact closed-form analytical derivatives to 1e-13.
         check_port_tangent(&comp_plates, &case, 1.0e-4, 1.0e-6, cx)
             .expect("plates PortTangent (T + dynamic eps)");
-        let steps = [1.0e-4_f64, 1.0e-4, 1.0e-6, 1.0e-6];
+        let denom_plates = 1.0 / e1 + 1.0 / e2 - 1.0;
+        let analytical_col = [
+            area * SIGMA * 4.0 * t1 * t1 * t1 / denom_plates,
+            -area * SIGMA * 4.0 * t2 * t2 * t2 / denom_plates,
+            q_exact / (denom_plates * e1 * e1),
+            q_exact / (denom_plates * e2 * e2),
+        ];
+        let steps = [3.0e-3_f64, 3.0e-3, 1.0e-6, 1.0e-6];
         for (col, &h) in steps.iter().enumerate() {
             let mut plus = inputs;
             let mut minus = inputs;
@@ -285,12 +295,19 @@ fn g0_g1_parallel_plates_and_concentric_cylinders_exact_with_conformance_and_tan
             comp_plates
                 .jvp(&(), dt_s, &inputs, &d_in, &mut jvp, cx)
                 .expect("plates scaled jvp");
+            let exact_pair = [analytical_col[col], -analytical_col[col]];
             for row in 0..2 {
                 let fd = (out_p[row] - out_m[row]) / (2.0 * h);
                 let scale = fd.abs().max(jvp[row].abs()).max(1.0);
                 assert!(
                     (fd - jvp[row]).abs() <= 1.0e-9 * scale,
                     "plates scaled JVP mismatch col={col}, row={row}: fd={fd:e}, jvp={:e}",
+                    jvp[row]
+                );
+                assert!(
+                    (exact_pair[row] - jvp[row]).abs() <= 1.0e-13 * scale,
+                    "plates exact JVP mismatch col={col}, row={row}: exact={:e}, jvp={:e}",
+                    exact_pair[row],
                     jvp[row]
                 );
             }
