@@ -1,0 +1,20 @@
+// Static First Flight (Wright Flyer) under frankensim.org/wright-flyer, served by an
+// assets-only Cloudflare Worker, the same way the chronometer is served under
+// frankensim.org/chronometer (apps/pocket-watch/cloudflare).
+// Build first:  npm run deploy:cf   (wasm engine + web bundle + this deploy)
+// or step by step: npm run build:cf, then
+//                npx wrangler deploy --config cloudflare/wrangler.jsonc
+// Everything outside /wright-flyer keeps going to the existing origin.
+{
+  "name": "frankensim-wright-flyer",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "../dist-cf",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/wright-flyer", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/wright-flyer/*", "zone_name": "frankensim.org" }
+  ]
+}

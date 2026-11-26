@@ -1,0 +1,33 @@
+Read `.mor/run-20261126T063328Z/prompts/SHARED_INTEGRITY.md` first and obey it in full.
+
+RUN ID
+20261126T063328Z
+
+ASSIGNMENT ID
+P01-K4-G7-physics-composition
+
+RAW OUTPUT PATH
+.mor/run-20261126T06331128Z/raw/P01-K4-G7-physics-composition.md  (correct run directory: `.mor/run-20261126T063328Z/`; the lead saves your reply there)
+
+PRIMARY QUESTION
+What is the best approach for overhauling `apps/wright-flyer` so that its flight behaviour is computed from FrankenSim's real, general physics building blocks composed on the convergence kernel, and it is deployed at frankensim.org/wright-flyer? (Full contract: `MOR_CASE.md`.)
+
+PIVOTAL SUBQUESTION
+In the kernel-composed engine (`crates/fs-flyer-wasm/src/system.rs`, `FlyerAeroPropulsionComponent`), which loads should move from fixed formulas to the real building blocks so that lateral and control behaviour is computed rather than put in, and in what order can that be done soundly inside this change?
+
+REASONING OPERATOR
+Name: Design Thinking with Means-End Analysis (K4 + G7)
+Input: `MOR_CASE.md`; `crates/fs-flyer-wasm/src/system.rs` (all); `crates/fs-wing/src/{lib.rs,nonlinear.rs,wrench.rs,hinge.rs,images.rs}`; `crates/fs-flyer/src/{aircraft.rs,propcoupling.rs,aerowarp.rs,lateral.rs,lateral/gust.rs,sections.rs,canardmech.rs,contact.rs,rail.rs}`; `crates/fs-airscrew/src/{lib.rs,drive.rs}`; `crates/fs-flyer/tests/native_surface_wrench.rs`; `crates/fs-flyer-wasm/tests/*.rs`; `crates/fs-ports/src/component.rs` (the `Component` trait and `PortTangent`); the two beads quoted in `.mor/run-20261126T063328Z/evidence/KernelAndBeadsAudit.md`.
+Operation: (1) state the current gap between "computed from general laws" and "put in" for each load in the kernel path (lift, drag, pitch moment, sideforce, roll moment, yaw moment, propeller thrust and torque, control response for canard, warp and rudder, gusts, contact); (2) for each gap, name the existing general owner in the workspace that could compute it and the exact call path; (3) order the moves by (value to the owner's stated purpose) / (risk to pinned tests and convergence), giving for each: mechanism, constraints, breakpoints (solver refusal, Picard convergence, condition number, pinned digests), the cheapest prototype and its promotion and retirement thresholds.
+Valid output: atomic `design_option` and `question` claims, each with a prototype test; at most one `recommendation` for the ordering, with an acceptance test.
+Characteristic overreach: proposing to rewrite the fs-wing solver or fs-flyer's 3-DOF path; listing every conceivable fidelity upgrade without ordering; calling a declared Estimated closure a defect.
+Competent null: if the fixed lateral formulas are the right tier for this change and the only sound move is to put the page on the existing kernel path, say so and show why.
+Downstream consumer: the lead agent's implementation plan and the independent audit.
+
+Specific things to settle with citations:
+- Can `StripSpec::twist_rad` carry wing warp on the wing strips of `OpenLoopDesign::layout` without changing panel geometry, so the influence operator is unchanged? What sign and what spanwise distribution does `fs_flyer::aerowarp` define, and does the 1903 airframe's warp twist both wing planes?
+- Can a vertical rudder be added as `SurfaceId::Vertical` panels in the same influence system? Where does `PlaneCirculatoryLoads::add` and the moment accumulation in `force_buildup_impl` stop that, and what does `tests/native_surface_wrench.rs` already prove about canted/vertical sections?
+- Does `solve_nonlinear_with_section_frames` / `solve_nonlinear_with_panel_incident` admit a three-dimensional freestream with sideslip and full body rates (p, q, r) at every panel, so that roll damping, weathercock stability and sideforce come out of the lattice?
+- Is the hinge moment of the deflected canard available from the lattice (`fs_wing::hinge`), and what would a one-degree-of-freedom canard hinge Component need (ports, state, energy)?
+- Which hand-set numbers in the kernel path are physical parameters with a source (card values), numerical policy, or fitted to an answer (must be named as fitted per the project rules)?
+- What does the bead `.13.3` acceptance "no terminate-on-contact, clamp or backtrack remains" still find in the kernel path (for example the clamps on control inputs, the `rail_released` one-way switch, the smoothstep domain blend)?

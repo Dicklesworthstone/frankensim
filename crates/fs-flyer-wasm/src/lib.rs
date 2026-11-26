@@ -778,9 +778,23 @@ mod js {
         }
     }
 
+    /// Launch scenarios the page starts from (`super::system::FlyerDynamicCard`).
+    #[wasm_bindgen]
+    pub enum FlyerScenario {
+        /// Sourced 1903-12-17 Kitty Hawk: the 60 ft rail, cold sea-level air, full throttle.
+        KittyHawkDec17 = 0,
+        /// 1904 Huffman Prairie: the derrick catapult and a 24 m rail.
+        Huffman1904Catapult = 1,
+        /// Level flight at the design's trim point, 15 m up.
+        AirborneTrim = 2,
+    }
+
     /// Stateful browser handle for the 6-DOF convergence-architecture Wright Flyer
     /// (`fs_mbd::component::RigidBody` + real Weissinger VLM/BEMT + 6-DOF rail/skid contact
     /// on `fs_system::System`, Bead `frankensim-rc-1109-root-3gc12.13.3`).
+    ///
+    /// The page sets inputs, steps the sealed system and reads probes. Every number it
+    /// shows comes from `snapshot_into` or `snapshot_json`; none is worked out on the page.
     #[wasm_bindgen]
     pub struct FlyerDynamicAircraft {
         inner: super::system::FlyerFlightSystem,
@@ -788,94 +802,134 @@ mod js {
 
     #[wasm_bindgen]
     impl FlyerDynamicAircraft {
-        /// Construct the sourced 1903-12-17 Kitty Hawk 6-DOF Flyer (60 ft rail, 27 mph headwind).
+        /// Build the aircraft for `scenario` in a steady headwind of `headwind_mps`
+        /// along the flight line (negative for a tailwind). The first build solves the
+        /// design's trim once per page load.
         #[wasm_bindgen(constructor)]
-        pub fn new() -> Result<Self, JsValue> {
-            let inner = super::system::FlyerFlightSystem::new(
-                super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(),
-            )
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-            Ok(Self { inner })
-        }
-
-        /// Construct the 1904 Huffman Prairie catapult-assisted 6-DOF Flyer.
-        pub fn huffman_catapult() -> Result<Self, JsValue> {
-            let inner = super::system::FlyerFlightSystem::new(
-                super::system::FlyerDynamicCard::huffman_1904_catapult(),
-            )
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-            Ok(Self { inner })
-        }
-
-        /// Construct the calm-air, engine-off Kitty Hawk sand skid-landing sandbox.
-        pub fn skid_landing_sandbox(
-            initial_vx_mps: f64,
-            initial_clearance_m: f64,
-        ) -> Result<Self, JsValue> {
-            if !initial_vx_mps.is_finite() || !initial_clearance_m.is_finite() {
-                return Err(JsValue::from_str("initial speed and clearance must be finite"));
+        pub fn new(scenario: FlyerScenario, headwind_mps: f64) -> Result<Self, JsValue> {
+            if !headwind_mps.is_finite() || headwind_mps.abs() > 40.0 {
+                return Err(JsValue::from_str("headwind_mps must be finite and within +/-40 m/s"));
             }
-            let inner = super::system::FlyerFlightSystem::new(
-                super::system::FlyerDynamicCard::skid_landing_sandbox(
-                    initial_vx_mps,
-                    initial_clearance_m,
-                ),
-            )
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
-            Ok(Self { inner })
+            let card = match scenario {
+                FlyerScenario::KittyHawkDec17 => super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(),
+                FlyerScenario::Huffman1904Catapult => super::system::FlyerDynamicCard::huffman_1904_catapult(),
+                FlyerScenario::AirborneTrim => super::system::FlyerDynamicCard::airborne_trim_cruise(true),
+            };
+            let inner = super::system::FlyerFlightSystem::new(card).map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let mut aircraft = Self { inner };
+            aircraft.set_wind(headwind_mps, 0.0, 0.0)?;
+            Ok(aircraft)
         }
 
-        /// Update pilot controls and 3-D NED wind field for subsequent steps.
+        /// The canard deflection the aircraft trims at [rad]; player input is relative to it.
+        #[wasm_bindgen(getter)]
+        pub fn trim_canard_rad(&self) -> f64 {
+            self.inner.card().initial_canard_rad
+        }
+
+        /// The declared card as JSON (`rail_length_m`, `mass_kg`, `canard_stop_rad`, ...).
+        #[must_use]
+        pub fn card_json(&self) -> String {
+            let c = self.inner.card();
+            format!(
+                "{{\"mass_kg\":{:.3},\"ixx_kg_m2\":{:.3},\"iyy_kg_m2\":{:.3},\"izz_kg_m2\":{:.3},\
+                 \"rho_kg_m3\":{:.4},\"rail_length_m\":{:.4},\"rail_cg_height_m\":{:.3},\
+                 \"canard_stop_rad\":{:.6},\"catapult\":{}}}",
+                c.mass_kg,
+                c.ixx_kg_m2,
+                c.iyy_kg_m2,
+                c.izz_kg_m2,
+                c.rho_kg_m3,
+                c.rail_length_m,
+                c.rail_cg_height_m,
+                c.canard_stop_rad,
+                c.catapult.is_some(),
+            )
+        }
+
+        /// Set the player's input for the following steps: the canard lever as an
+        /// offset from the trim deflection [rad] (+nose-up), the wing-warp command
+        /// [rad] (+right wing down), the throttle in `[0, 1]`, and the world NED wind
+        /// [m/s]. Both surface commands are held at their travel stops.
         pub fn set_controls(
             &mut self,
-            delta_canard_rad: f64,
+            canard_offset_rad: f64,
             warp_cmd_rad: f64,
             throttle: f64,
             wind_x_mps: f64,
             wind_y_mps: f64,
             wind_z_mps: f64,
         ) -> Result<(), JsValue> {
-            let vals = [
-                delta_canard_rad,
-                warp_cmd_rad,
-                throttle,
-                wind_x_mps,
-                wind_y_mps,
-                wind_z_mps,
-            ];
+            let vals = [canard_offset_rad, warp_cmd_rad, throttle, wind_x_mps, wind_y_mps, wind_z_mps];
             if !vals.iter().all(|v| v.is_finite()) {
                 return Err(JsValue::from_str("all control and wind inputs must be finite"));
             }
+            let stop = self.inner.card().canard_stop_rad;
+            let trim = self.inner.card().initial_canard_rad;
             self.inner.set_controls(super::system::FlyerControls {
-                delta_canard_rad: delta_canard_rad.clamp(-0.55, 0.55),
+                delta_canard_rad: (trim + canard_offset_rad).clamp(-stop, stop),
                 warp_cmd_rad: warp_cmd_rad.clamp(-0.148, 0.148),
                 throttle: throttle.clamp(0.0, 1.0),
                 wind_world_mps: [wind_x_mps, wind_y_mps, wind_z_mps],
+                assist: self.inner.controls().assist,
             });
             Ok(())
         }
 
-        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s` and return
-        /// the live JSON snapshot envelope (`{"ok":{...}}`).
-        pub fn advance(&mut self, dt_s: f64, steps: u32) -> Result<String, JsValue> {
+        /// Replace the wind, keeping the other inputs.
+        pub fn set_wind(&mut self, wind_x_mps: f64, wind_y_mps: f64, wind_z_mps: f64) -> Result<(), JsValue> {
+            let mut ctrl = self.inner.controls();
+            ctrl.wind_world_mps = [wind_x_mps, wind_y_mps, wind_z_mps];
+            self.inner.set_controls(ctrl);
+            Ok(())
+        }
+
+        /// Turn the pitch damper on or off. Its gains are the kernel emergence tests'
+        /// (`super::system::PitchDamper::emergence_test`): hand-tuned for this model,
+        /// not a historical pilot.
+        pub fn set_assist(&mut self, on: bool) {
+            self.inner
+                .set_assist(on.then(|| super::system::PitchDamper::emergence_test(self.inner.card())));
+        }
+
+        /// Whether the pitch damper is on.
+        #[wasm_bindgen(getter)]
+        pub fn assist_on(&self) -> bool {
+            self.inner.controls().assist.is_some()
+        }
+
+        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s`.
+        /// Returns the number of steps the system accepted. A step the kernel
+        /// refuses ends the call with its typed message, and the state stays at
+        /// the last accepted step.
+        pub fn advance(&mut self, dt_s: f64, steps: u32) -> Result<u32, JsValue> {
             if !dt_s.is_finite() || dt_s <= 0.0 || dt_s > 0.05 {
                 return Err(JsValue::from_str("dt_s must lie in (0, 0.05]"));
             }
             if steps > 10_000 {
                 return Err(JsValue::from_str("steps exceeds single-call cap 10000"));
             }
+            let mut done = 0_u32;
             for _ in 0..steps {
                 self.inner
                     .step(dt_s)
-                    .map_err(|e| JsValue::from_str(&e.to_string()))?;
+                    .map_err(|e| JsValue::from_str(&format!("after {done} steps: {e}")))?;
+                done += 1;
             }
-            Ok(self.inner.snapshot_json())
+            Ok(done)
         }
 
         /// Read the live 6-DOF state & `fs_system::Ledger` JSON snapshot.
         #[must_use]
         pub fn snapshot_json(&self) -> String {
             self.inner.snapshot_json()
+        }
+
+        /// Write the live snapshot into `out` (`SNAPSHOT_F64S` words; the layout is
+        /// documented on `FlyerFlightSystem::snapshot_into`). The page transfers the
+        /// same array back for the next frame, so no snapshot allocates.
+        pub fn snapshot_into(&mut self, out: &mut [f64]) -> Result<(), JsValue> {
+            self.inner.snapshot_into(out).map_err(|e| JsValue::from_str(&e.to_string()))
         }
     }
 }

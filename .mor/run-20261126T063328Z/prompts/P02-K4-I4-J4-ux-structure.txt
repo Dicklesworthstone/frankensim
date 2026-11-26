@@ -1,0 +1,32 @@
+Read `.mor/run-20261126T063328Z/prompts/SHARED_INTEGRITY.md` first and obey it in full.
+
+RUN ID
+20261126T063328Z
+
+ASSIGNMENT ID
+P02-K4-I4-J4-ux-structure
+
+RAW OUTPUT PATH
+`.mor/run-20261126T063328Z/raw/P02-K4-I4-J4-ux-structure.md` (the lead saves your reply there)
+
+PRIMARY QUESTION
+What is the best approach for overhauling `apps/wright-flyer` so that a visitor can understand and fly it immediately on desktop and touch devices, and it is deployed at frankensim.org/wright-flyer? (Full contract: `MOR_CASE.md`.)
+
+PIVOTAL SUBQUESTION
+Which first-visit structure, control scheme and information architecture should the rebuilt page have, and which parts of the existing `apps/wright-flyer/src` should be kept, rewritten or retired?
+
+REASONING OPERATOR
+Name: Design Thinking with Perspective-Taking and Spatial Reasoning (K4 + I4 + J4)
+Input: `MOR_CASE.md` (especially E007-E009, E022, E023, E024, E029, E031 and the UX defect table in `.mor/run-20261126T063328Z/evidence/FlyerUIAudit.md`); `apps/wright-flyer/index.html`, `src/main.ts`, `src/menu.ts`, `src/flyerScene.ts`, `src/instruments.ts`, `src/hudDials.ts`, `src/gauges.ts`, `src/input.ts`, `src/sim/humanControls.ts`, `src/camera.ts`, `src/journey.ts`, `src/lessons.ts`, `src/challenges.ts`, `src/landingScore.ts`, `src/missions/flights.ts`, `src/sim/{protocol.ts,simWorker.ts,simClient.ts,engineFacade.ts}`, `src/airframe/*`; `apps/pocket-watch/index.html` and `apps/pocket-watch/src/main.ts` (the chronometer's onboarding, tool panel, tab bar and control patterns).
+Operation: (1) define the need from the owner's stated facts only ("controls and UI/UX ... truly horrendous"; real physics visible; deploy like the chronometer) and from the cited defects; (2) generate materially different page structures and control schemes (at most four), including one for touch; (3) propagate each through the only stakeholder models that are documented in the tree: the first-time visitor described in `apps/pocket-watch/README.md` and the chronometer's own welcome copy, and the project's honesty rules; label every inferred reaction as a hypothesis; (4) map the existing modules to keep / rewrite / retire with the reason and the test files that pin them.
+Valid output: atomic `design_option` claims (each with mechanism, constraints, breakpoints, cheapest prototype, promotion and retirement thresholds), `observation` claims about the existing page that MOR_CASE.md does not already record, and pivotal `question` claims.
+Characteristic overreach: inventing personas, preferences or usage data; treating the chronometer's layout as evidence that the same layout fits this page; judging taste as fact.
+Competent null: if the existing structure is sound and the defects are local, say so.
+Downstream consumer: the lead agent's UI implementation plan and the independent audit.
+
+Specific things to settle with citations:
+- The smallest control set that is faithful to the 1903 aircraft (the pilot moved a hip cradle that warped the wings and the linked rudder, and a lever that moved the canard; there was no throttle in flight and no brakes) and still works with two thumbs on a phone.
+- What must be on screen in the first five seconds so a visitor can start flying with no manual, and what must be hidden until asked for.
+- Which displayed quantities the kernel engine can actually supply today (`FlyerDynamicSnapshot` in `crates/fs-flyer-wasm/src/system.rs:1428-1483`) so the page can drop every tile that invents its data.
+- How the page should present an honest no-launch or a crash so the visitor knows what happened and how to try again in one action.
+- The cost, in existing modules and tests, of a new top-level `main.ts` and menu versus editing the existing ones in place.

@@ -202,24 +202,55 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   kg·m², satisfying the 3-D triangle inequality rejected by the legacy `4 * Ixx`
   reduced lateral constant). Roll, pitch, and yaw dynamics evolve directly on
   this single body with no separate lateral integrator.
-- **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): wraps the real
-  `fs_flyer::aircraft::wright_openloop_v1()` coupled Weissinger VLM + BEMT twin
-  propellers + parasite drag ledger + `ShaftDrive` alongside
-  `fs_flyer::aerowarp::ReducedAeroelasticWarp`, with a declared 3-D NED wind
-  velocity boundary (`wind_inflow`, Galilean-invariant power bond) and
-  twin-propeller shaft kinetic energy `0.5 * I_rot * omega_prop^2`. Wake drag,
-  propeller slipstream losses, and aerodynamic damping route to
-  `atmosphere_ambient`.
+- **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): longitudinal loads,
+  propeller thrust and load torque come from
+  `fs_flyer::aircraft::OpenLoopDesign::force_buildup`, the coupled Weissinger
+  lattice over `fs-wing`, blade-element propellers over `fs-airscrew`, the
+  parasite drag ledger and `ShaftDrive`. Side force, roll from wing warp and its
+  damping, and every yaw term are fixed formulas in `system.rs` (`-42`, `66`,
+  `0.06`, `0.025`, a `5.2 m^2` side area): declared estimates, not lattice
+  results. Wing warp reaches only the roll-moment formula through
+  `ReducedAeroelasticWarp`, not the lattice panels. A steady 3-D NED wind enters
+  on `wind_inflow`; twin-propeller shaft kinetic energy is
+  `0.5 * I_rot * omega_prop^2`. Wake drag, slipstream losses and aerodynamic
+  damping route to `atmosphere_ambient`.
 - **`rail_skid_contact`** (`FlyerRailSkidContactComponent`): geometric
   variational 6-DOF unilateral contact for the 4-point launch monorail truck
-  (60 ft rail, `RAIL_MU = 0.05`, smooth ramp-off past rail end, one-way
-  force-based liftoff release with zero speed threshold) and the 4-point
-  ash-skid landing gear on Kitty Hawk sand (non-adhesive unilateral normal
-  spring + compaction damping + regularized isotropic Coulomb friction), plus
-  optional conservative gravitational potential for the 1904 Huffman Prairie
-  catapult derrick falling weight. There is no terminate-on-contact
-  (`if h <= 0 -> Ended`) and no velocity/position clamping; friction and impact
-  losses route to `ground_skid_ambient`.
+  (a flat rail of declared length, `RAIL_MU = 0.05`) and the 4-point ash-skid
+  landing gear on Kitty Hawk sand (non-adhesive unilateral normal spring,
+  compaction damping, regularized isotropic Coulomb friction), plus optional
+  conservative gravitational potential for the 1904 Huffman Prairie catapult
+  derrick weight. There is no terminate-on-contact
+  (`if h <= 0 -> Ended`) and no velocity or position clamping; friction and
+  impact losses route to `ground_skid_ambient`.
+- **Events cut the step** (`Proposal::Shorten`), so a support changes between
+  steps and never under a Newton iteration: a loaded truck pad about to run off
+  the rail's end ends the step inside `RAIL_END_BAND_M` of it and leaves with
+  the next step, its start-of-step elastic energy booked as heat in the dolly; a
+  skid point's first touch ends the step just above the sand
+  (`SKID_TOUCH_BAND_M`). A truck pad past the rail's end has no support.
+- **Step retries.** A step the kernel cannot close at the asked length is retried
+  at half, quarter and eighth length (`STEP_RETRIES`): the same model and the
+  same tolerances on a shorter step. The report carries the length taken.
+- **Pitch damper** (`PitchDamper`, optional): `command - k_theta * (pitch -
+  pitch_ref) - k_q * pitch_rate`, held within `authority_rad`, applied to the
+  canard before each step once the rail has released. Its gains are the kernel
+  emergence tests'. They were tuned by hand for this model and are not a
+  historical pilot.
+- **Page surface** (`wasm32`): `FlyerDynamicAircraft::new(scenario, headwind_mps)`
+  with `FlyerScenario::{KittyHawkDec17, Huffman1904Catapult, AirborneTrim}`;
+  `set_controls(canard_offset_rad, warp_cmd_rad, throttle, wind)`, the canard as
+  an offset from the trim deflection and held at the dossier's +/-30 deg stop
+  (`CANARD_STOP_RAD`); `set_wind`; `set_assist`; `advance(dt_s, steps)`, which
+  returns the steps accepted and ends with the kernel's typed message on a
+  refusal; `snapshot_json`; `snapshot_into(out)`, `SNAPSHOT_F64S` words in the
+  layout documented on `FlyerFlightSystem::snapshot_into`; `card_json`;
+  `trim_canard_rad`. The snapshot carries the outcome (`Outcome::{OnRail,
+  Airborne, OnSkids, Stopped}`; at rest on the sand is `Stopped` even with the
+  truck still under the tail), the lattice weight, the applied and commanded
+  canard, the warp command, the wind, the propeller load torque, mass and
+  weight, the Newton iterations, the accepted step length and its shortenings.
+  The page shows these and computes no physics of its own.
 
 ## No-claim boundaries
 
@@ -234,6 +265,33 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
 - The lateral envelope fields inherit `fs-flyer`'s Estimated reduced-model
   ceiling. Transporting them to the scene does not promote them to calibrated
   historical or structural authority.
+- The 6-DOF surface makes **no claim of reproducing the 17 December 1903
+  flights**. On its own numbers the sourced launch (60 ft rail, 27 mph headwind,
+  `rho = 1.294`) does not lift off: under the declared damper it leaves the rail's
+  end at about 15.0 m/s with 3,176 N of lift against its 3,336 N of weight, about
+  160 N short on a 1/30 s step (157 N on 1/40 s), drops its nose as the launch
+  truck runs off the rail and comes to rest on its skids about a metre past it.
+  `sourced_december_17_launch_under_the_declared_damper_is_recorded` prints
+  these numbers. Ground effect is not modelled and is the first candidate for
+  the difference; a steady wind instead of the morning's gusts is the second.
+- Side force, roll from warp and every yaw term are fixed formulas (see
+  `aero_propulsion` above) and are `Estimated`.
+- The fixed low-speed closure carries no canard or warp term, and the blend into
+  it is switched by airspeed, angle of attack and propeller speed: below about
+  2.4 m/s, past about 31 deg of angle of attack, or with the propellers below
+  about 11 rad/s, control authority and lateral loads vanish and lift depends on
+  engine state. An engine-off glide is outside the model.
+- The regularized sand friction (0.05 m/s slip scale) has no static regime: a
+  parked aircraft creeps downwind at a few centimetres per second.
+- One kernel step costs about 10 ms natively and about 35 ms in V8 while the
+  lattice runs (one machine, 2026-11-26; `examples/kernel_step_cost.rs` prints
+  it). The page runs slower than real time on most devices and says so.
+- The pitch damper's gains are hand-tuned for this model. A flight held by them
+  is a flight of the model under a controller, not a record of the Wrights'
+  piloting.
+- The dolly's pads are declared at +/-1.2 m about the CG and the rail's height at
+  2.4 m under the CG; both are estimates, and the nose drop at the rail's end
+  follows from them.
 
 ## Error model
 

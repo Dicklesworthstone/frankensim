@@ -39,10 +39,11 @@ export function loadHeroAirframe(): Promise<HeroModel | null> {
         import("three/examples/jsm/loaders/DRACOLoader.js"),
       ]);
       const draco = new DRACOLoader();
-      draco.setDecoderPath("/draco/");
+      // BASE_URL keeps the optional skin working under the app's own path (/wright-flyer/).
+      draco.setDecoderPath(`${import.meta.env.BASE_URL}draco/`);
       const loader = new GLTFLoader();
       loader.setDRACOLoader(draco);
-      const gltf = await loader.loadAsync("/models/flyer-smithsonian.glb");
+      const gltf = await loader.loadAsync(`${import.meta.env.BASE_URL}models/flyer-smithsonian.glb`);
       const root = gltf.scene;
       // Normalize: rotate the span onto the parametric rig's wing axis
       // FIRST (nose is local +z there), THEN measure and center — the

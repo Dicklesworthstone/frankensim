@@ -1,0 +1,787 @@
+/* First Flight: the interface over the diorama. Dark panels, one brass accent,
+   nothing on the scene that is not a reading of the engine. */
+
+:root {
+  --bg: #0b0e12;
+  --panel: rgba(13, 16, 21, 0.84);
+  --panel-solid: #11151b;
+  --line: #2a313b;
+  --ink: #e9e5da;
+  --muted: #9aa3ae;
+  --accent: #d9b45a;
+  --accent-ink: #1a1207;
+  --danger: #e0684b;
+  --ok: #8fc97a;
+  --pad: 148px;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--ink);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+#app canvas {
+  display: block;
+  touch-action: none;
+}
+
+#ui {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#ui > * {
+  pointer-events: auto;
+}
+
+.serif {
+  font-family: Georgia, "Times New Roman", serif;
+}
+
+/* ---- top bar ---- */
+.bar {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.chip,
+.group {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  backdrop-filter: blur(8px);
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 8px 14px;
+}
+
+.brand b {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+}
+
+.brand span {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.readouts {
+  display: flex;
+  gap: 2px;
+  padding: 6px 8px;
+  margin: 0 auto;
+}
+
+.readout {
+  min-width: 92px;
+  padding: 2px 12px;
+  text-align: center;
+  border-right: 1px solid var(--line);
+}
+
+.readout:last-child {
+  border-right: 0;
+}
+
+.readout dt {
+  margin: 0;
+  font-size: 10.5px;
+  letter-spacing: 0.14em;
+  color: var(--muted);
+}
+
+.readout dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.readout dd small {
+  margin-left: 3px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.status .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.status[data-outcome="airborne"] .dot {
+  background: var(--ok);
+}
+
+.status[data-outcome="stopped"] .dot {
+  background: var(--muted);
+}
+
+.rate {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 5px;
+}
+
+button {
+  font: inherit;
+  color: var(--ink);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 11px;
+  cursor: pointer;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+button:hover {
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+button[aria-pressed="true"],
+.seg button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* ---- cards ---- */
+.card {
+  position: absolute;
+  left: 50%;
+  /* Centred in the space under the two-row bar, which ends 132 px down. */
+  top: calc(50% + 16px);
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100vw - 24px));
+  max-height: calc(100vh - 232px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 22px 24px 20px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+}
+
+/* The card is a flex box, which would otherwise out-rank the hidden attribute. */
+.card[hidden] {
+  display: none;
+}
+
+/* Scrolls on its own when the card is taller than the screen allows, so the
+ * button row under it stays in reach. */
+.card-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.card h1 {
+  margin: 0 0 4px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 34px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: var(--accent);
+}
+
+.card h2 {
+  margin: 0 0 6px;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 24px;
+  font-weight: 600;
+}
+
+.card .sub {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.card p {
+  margin: 0 0 10px;
+}
+
+.card ul {
+  margin: 6px 0 12px;
+  padding-left: 18px;
+  color: var(--ink);
+}
+
+.card li {
+  margin: 2px 0;
+}
+
+.card .row {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+  font-weight: 600;
+  padding: 10px 18px;
+  font-size: 15px;
+}
+
+.primary:hover {
+  background: #e6c36c;
+}
+
+.keys {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 5px;
+  margin: 0 1px;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.06);
+  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--ink);
+  text-align: center;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 3px 14px;
+  margin: 8px 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.facts dt {
+  color: var(--muted);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.warning {
+  color: var(--danger);
+}
+
+/* ---- side panels ---- */
+.panel {
+  position: absolute;
+  right: max(12px, env(safe-area-inset-right));
+  top: 84px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: calc(100vh - 190px);
+  overflow: auto;
+  padding: 14px 16px;
+  background: var(--panel-solid);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.panel[hidden] {
+  display: none;
+}
+
+.panel h3 {
+  margin: 0 0 8px;
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  color: var(--accent);
+  text-transform: uppercase;
+}
+
+.panel p,
+.panel li {
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.panel ul {
+  padding-left: 18px;
+  margin: 6px 0;
+}
+
+.panel label {
+  display: block;
+  margin: 10px 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.panel input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  touch-action: pan-x;
+}
+
+.fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.fieldset legend {
+  font-size: 13px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.radio {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 !important;
+  color: var(--ink) !important;
+}
+
+.radio input {
+  accent-color: var(--accent);
+}
+
+.radio span small {
+  color: var(--muted);
+}
+
+/* ---- controls ---- */
+.pads {
+  position: absolute;
+  left: max(12px, env(safe-area-inset-left));
+  right: max(12px, env(safe-area-inset-right));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+}
+
+.pads > * {
+  pointer-events: auto;
+}
+
+.pads[hidden] {
+  display: none;
+}
+
+.pad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  touch-action: none;
+  cursor: grab;
+}
+
+.pad .track {
+  position: relative;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  backdrop-filter: blur(8px);
+}
+
+.pad .track::before {
+  content: "";
+  position: absolute;
+  background: var(--line);
+  border-radius: 2px;
+}
+
+.pad-warp .track {
+  width: var(--pad);
+  height: 64px;
+}
+
+.pad-warp .track::before {
+  left: 14px;
+  right: 14px;
+  top: 50%;
+  height: 2px;
+  margin-top: -1px;
+}
+
+.pad-elevator .track {
+  width: 64px;
+  height: var(--pad);
+}
+
+.pad-elevator .track::before {
+  top: 14px;
+  bottom: 14px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+}
+
+.pad .applied {
+  position: absolute;
+  width: 34px;
+  height: 4px;
+  left: 50%;
+  top: 50%;
+  margin: -2px 0 0 -17px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.pad-elevator .applied {
+  width: 4px;
+  height: 34px;
+  margin: -17px 0 0 -2px;
+}
+
+.pad .knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 50px;
+  height: 50px;
+  margin: -25px 0 0 -25px;
+  border-radius: 50%;
+  background: var(--panel-solid);
+  border: 2px solid var(--accent);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.pad-name {
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  color: var(--ink);
+  text-transform: uppercase;
+  /* The pads sit over the scene: from the pilot's seat the canard fills the
+   * lower frame, and pale cloth would otherwise swallow pale type. */
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.85), 0 0 6px rgb(0 0 0 / 0.55);
+}
+
+.pad-hint {
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.85), 0 0 6px rgb(0 0 0 / 0.55);
+}
+
+.hint {
+  position: absolute;
+  left: 50%;
+  bottom: 196px;
+  transform: translateX(-50%);
+  padding: 8px 16px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 14px;
+  white-space: nowrap;
+  transition: opacity 600ms ease;
+}
+
+.hint[hidden] {
+  display: none;
+}
+
+.hint.leaving {
+  opacity: 0;
+}
+
+.center-tools {
+  position: absolute;
+  left: 50%;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  gap: 6px;
+}
+
+.center-tools[hidden] {
+  display: none;
+}
+
+/* It floats over the scene, where pale sand would swallow pale type. */
+.center-tools button {
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.fatal {
+  position: absolute;
+  left: 50%;
+  top: 96px;
+  transform: translateX(-50%);
+  max-width: min(640px, calc(100vw - 24px));
+  padding: 12px 18px;
+  background: var(--panel-solid);
+  border: 1px solid var(--danger);
+  border-radius: 12px;
+  color: var(--ink);
+}
+
+.fatal[hidden] {
+  display: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* ---- phones: short landscape and portrait ---- */
+@media (max-width: 980px) {
+  .brand span {
+    display: none;
+  }
+
+  .readout {
+    min-width: 74px;
+    padding: 2px 8px;
+  }
+
+  .readout dd {
+    font-size: 18px;
+  }
+
+  .status {
+    padding: 6px 10px;
+  }
+}
+
+@media (max-width: 720px) {
+  :root {
+    --pad: 112px;
+  }
+
+  .bar {
+    gap: 6px;
+  }
+
+  .brand {
+    padding: 6px 10px;
+  }
+
+  .brand b {
+    font-size: 14px;
+  }
+
+  .readouts {
+    order: 3;
+    width: 100%;
+    justify-content: space-between;
+    padding: 4px 4px;
+  }
+
+  .readout {
+    min-width: 0;
+    flex: 1;
+    padding: 0 4px;
+  }
+
+  .readout dd {
+    font-size: 17px;
+  }
+
+  .readout dd small {
+    display: none;
+  }
+
+  .status {
+    flex: 1;
+  }
+
+  .actions {
+    padding: 3px;
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+
+  button {
+    padding: 6px 8px;
+    font-size: 13px;
+  }
+
+  .panel {
+    top: 150px;
+    max-height: calc(100vh - 290px);
+  }
+
+  .card {
+    max-height: calc(100vh - 250px);
+    padding: 16px 18px;
+  }
+
+  .card h1 {
+    font-size: 26px;
+  }
+
+  .hint {
+    bottom: 160px;
+    white-space: normal;
+    text-align: center;
+    max-width: calc(100vw - 24px);
+  }
+
+  .center-tools {
+    bottom: 200px;
+  }
+
+  .pad-warp .track {
+    height: 52px;
+  }
+
+  .pad-elevator .track {
+    width: 52px;
+  }
+
+  .pad .knob {
+    width: 42px;
+    height: 42px;
+    margin: -21px 0 0 -21px;
+  }
+}
+
+/* Portrait phones: the toolbar wraps to two rows instead of scrolling sideways,
+ * so every control stays in sight; panels and cards open below the taller bar. */
+@media (max-width: 720px) and (orientation: portrait) {
+  .actions {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 2px;
+    overflow-x: visible;
+  }
+
+  .panel {
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 173px) + 6px);
+    /* It stops above the pads, which stay reachable under it. */
+    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 173px) - 175px);
+  }
+
+  .card {
+    top: auto;
+    bottom: max(12px, env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 173px) - 30px);
+  }
+
+  /* Above the Restart button, which also floats over the middle of the scene. */
+  .hint {
+    bottom: 250px;
+  }
+}
+
+@media (max-height: 480px) {
+  .brand {
+    display: none;
+  }
+
+  .hint {
+    bottom: 12px;
+  }
+
+  .center-tools {
+    bottom: 12px;
+  }
+
+  .pad-hint {
+    display: none;
+  }
+}
+
+/* Short screens (a phone on its side): a card hangs from under the bar instead
+ * of over it, and the first-run hint sits above the Restart button. */
+@media (max-height: 480px) {
+  .card {
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 116px) + 6px);
+    bottom: max(10px, env(safe-area-inset-bottom));
+    max-height: none;
+    transform: translateX(-50%);
+    padding: 14px 18px 12px;
+  }
+
+  .panel {
+    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 159px) + 6px);
+    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 159px) - 16px);
+  }
+
+  .hint {
+    bottom: 54px;
+  }
+}
