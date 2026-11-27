@@ -80,7 +80,7 @@ function boot(): void {
     throw new Error("FrankenSim Kitchen Lab: missing mount nodes");
   }
 
-  let scene: LabStudioScene;
+  let scene: LabStudioScene | undefined;
   let hud: LabHud;
   let worker: KitchenWorkerClient;
   let audio: KitchenAudioPlayer;
@@ -90,7 +90,7 @@ function boot(): void {
 
     hud = new LabHud(hudHost, {
       onSelectLab: (lab) => {
-        scene.setActiveLab(lab);
+        scene?.setActiveLab(lab);
         worker.selectLab(lab);
       },
       onConfigChange: (cfg, reset) => {
@@ -101,6 +101,7 @@ function boot(): void {
       onToggleSurrogate: (enabled) => worker.setSurrogate(enabled),
       onToggleAudio: () => audio.toggle(),
       onTogglePause: () => {
+        if (!scene) return;
         const next = !scene.isPaused();
         scene.setPaused(next);
         hud.setPaused(next);
@@ -111,7 +112,7 @@ function boot(): void {
     worker = new KitchenWorkerClient(
       (snap) => {
         hud.updateSnapshot(snap);
-        scene.applySnapshot(snap, {
+        scene?.applySnapshot(snap, {
           panCount: hud.state.walkinPanCount,
           panDepthIn: hud.state.walkinPanDepthIn,
           ventFraction: hud.state.carrierVentFraction,
@@ -127,7 +128,7 @@ function boot(): void {
       (pcm) => audio.enqueuePcm(pcm),
     );
 
-    scene = new LabStudioScene(
+    const mountedScene = new LabStudioScene(
       viewportShell,
       canvas,
       (dtS) => worker.step(dtS),
@@ -141,13 +142,14 @@ function boot(): void {
         if (fallbackBox) fallbackBox.hidden = true;
       },
     );
+    scene = mountedScene;
 
     window.__KITCHEN_LAB__ = {
-      getFrameCount: () => scene.getFrameCount(),
+      getFrameCount: () => mountedScene.getFrameCount(),
       getSnapshot: () => worker.getLatest(),
       selectLab: (lab) => {
         hud.setActiveLab(lab);
-        scene.setActiveLab(lab);
+        mountedScene.setActiveLab(lab);
         worker.selectLab(lab);
       },
       triggerDeglaze: () => worker.triggerDeglaze(120),
@@ -165,7 +167,7 @@ function boot(): void {
       audio.stop();
       hud.dispose();
       worker.dispose();
-      scene.dispose();
+      mountedScene.dispose();
     };
     retryBtn?.addEventListener("click", onRetry);
     window.addEventListener("pagehide", onTeardown);

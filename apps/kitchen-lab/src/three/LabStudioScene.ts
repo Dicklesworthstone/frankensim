@@ -702,8 +702,9 @@ export class LabStudioScene {
         burnerMat.color.setHex(0x3ba4ff);
         burnerMat.emissive.setHex(0x2d8cff);
       } else if (glow && glow[0] + glow[1] + glow[2] > 0.02) {
-        burnerMat.color.setRGB(glow[0], glow[1], glow[2]);
-        burnerMat.emissive.setRGB(glow[0], glow[1], glow[2]);
+        const peak = Math.max(1.0, glow[0], glow[1], glow[2]);
+        burnerMat.color.setRGB(glow[0] / peak, glow[1] / peak, glow[2] / peak);
+        burnerMat.emissive.setRGB(glow[0] / peak, glow[1] / peak, glow[2] / peak);
       } else if (cfg.source === "induction") {
         burnerMat.color.setHex((s.induction_status_code ?? 0) >= 2 ? 0x455060 : 0xff7038);
         burnerMat.emissive.setHex((s.induction_status_code ?? 0) >= 2 ? 0x10141c : 0xff4a18);
@@ -715,7 +716,13 @@ export class LabStudioScene {
         (s.induction_status_code ?? 0) >= 2 ? 0.1 : 0.35 + 2.4 * Math.min(1, s.net_power_in_w / 3200);
 
       const panMat = this.panBodyMesh.material as THREE.MeshStandardMaterial;
-      tempToColor(s.pan_surface_c, panMat.emissive);
+      const panGlow = s.pan_glow_rgb;
+      if (panGlow && panGlow[0] + panGlow[1] + panGlow[2] > 0.02) {
+        const pPeak = Math.max(1.0, panGlow[0], panGlow[1], panGlow[2]);
+        panMat.emissive.setRGB(panGlow[0] / pPeak, panGlow[1] / pPeak, panGlow[2] / pPeak);
+      } else {
+        tempToColor(s.pan_surface_c, panMat.emissive);
+      }
       panMat.emissiveIntensity = Math.max(0.05, Math.min(0.65, (s.pan_surface_c - 120) / 220));
 
       const oilMat = this.oilPoolMesh.material as THREE.MeshStandardMaterial;
@@ -734,21 +741,30 @@ export class LabStudioScene {
       }
 
       const plumeActivity = Math.min(1, s.deglaze_liquid_g / 40 + (s.smoking ? 0.45 : 0.08));
+      const etaCap = Math.max(0.15, Math.min(1.0, s.hood_capture_eff ?? 0.95));
+      const spillFactor = Math.max(0, 1 - etaCap);
+      const plumeSpeed = Math.max(0.5, Math.min(2.4, (s.plume_velocity_m_s ?? 0.9) / 0.85));
       const vMat = this.vaporPoints.material as THREE.PointsMaterial;
       vMat.opacity = plumeActivity * 0.85;
       vMat.color.setHex(s.deglaze_liquid_g > 1 ? 0xfff5ec : 0x9aa4b2);
       const liftOff = this.panAssembly.position.y;
       for (let i = 0; i < this.vaporSeeds.length; i += 1) {
         const seed = this.vaporSeeds[i]!;
-        const cycle = (this.simAccumVisualS * seed.speed + seed.phase) % 1;
-        this.vaporPositions[i * 3] = seed.x * (1 + cycle * 0.55);
+        const cycle = (this.simAccumVisualS * seed.speed * plumeSpeed + seed.phase) % 1;
+        // Captured streamlines pull inward under Type I hood; spilled streamlines curl outward
+        const spills = i / this.vaporSeeds.length > etaCap;
+        const spread = spills ? 1 + cycle * (0.95 + 2.2 * spillFactor) : 1 + cycle * 0.35;
+        const crossDrift = spills ? cycle * cycle * 0.85 * spillFactor : 0;
+        this.vaporPositions[i * 3] = seed.x * spread + crossDrift;
         this.vaporPositions[i * 3 + 1] = 0.42 + liftOff + cycle * (0.65 + 1.05 * plumeActivity);
-        this.vaporPositions[i * 3 + 2] = seed.z * (1 + cycle * 0.55);
+        this.vaporPositions[i * 3 + 2] = seed.z * spread;
       }
       (this.vaporPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     } else if (snap.activeLab === "oven") {
       const o = snap.oven;
-      this.ovenFanGroup.rotation.z += 0.08 + cfg.fanSpeed * 0.35;
+      if (!this.paused) {
+        this.ovenFanGroup.rotation.z += 0.08 + cfg.fanSpeed * 0.35;
+      }
       const spring = Math.cbrt(Math.max(1, o.oven_spring_ratio));
       this.doughBouleMesh.scale.set(1.2 * spring, 0.72 * spring * 1.15, 1.1 * spring);
       this.doughBouleMesh.position.y = 0.08 + 0.34 * spring;
@@ -921,13 +937,24 @@ export class LabStudioScene {
     this.canvas.removeEventListener("webglcontextlost", this.onContextLostBound);
     this.canvas.removeEventListener("webglcontextrestored", this.onContextRestoredBound);
 
+    const seenGeos = new Set<THREE.BufferGeometry>();
+    const seenMats = new Set<THREE.Material>();
     this.scene.traverse((obj) => {
       const m = obj as THREE.Mesh;
-      if (m.geometry) m.geometry.dispose();
+      if (m.geometry && !seenGeos.has(m.geometry)) {
+        seenGeos.add(m.geometry);
+        m.geometry.dispose();
+      }
       const mat = m.material;
       if (Array.isArray(mat)) {
-        for (const item of mat) item.dispose();
-      } else if (mat) {
+        for (const item of mat) {
+          if (item && !seenMats.has(item)) {
+            seenMats.add(item);
+            item.dispose();
+          }
+        }
+      } else if (mat && !seenMats.has(mat)) {
+        seenMats.add(mat);
         mat.dispose();
       }
     });
