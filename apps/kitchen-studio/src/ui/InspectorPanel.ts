@@ -89,7 +89,7 @@ export class InspectorPanel {
       const metrics = document.createElement("div");
       metrics.className = "inspector-metrics";
       const doorDeg = (state.door_angle_rad * 180) / Math.PI;
-      const items: readonly [string, string][] = [
+      const items: [string, string][] = [
         ["Surface Temp", `${state.surface_temp_c.toFixed(1)} °C`],
         ["Core / Interior", `${state.core_temp_c.toFixed(1)} °C`],
         ["Active Firing", `${state.firing_power_kw.toFixed(2)} kW`],
@@ -97,6 +97,26 @@ export class InspectorPanel {
         ["Footprint (SI)", spec ? `${spec.width_m.toFixed(2)}×${spec.depth_m.toFixed(2)}×${spec.height_m.toFixed(2)} m` : "—"],
         ["Aisle Min Clear", `${snapshot.clearance.min_clearance_mm} mm`],
       ];
+      if (snapshot.origin.wasmExportVerified) {
+        if (spec?.category === "hot_cooking") {
+          if (snapshot.plume.fuel_mode === "induction" && snapshot.plume.ind_skin_depth_mm !== undefined) {
+            items.push(["25kHz Skin Depth", `${snapshot.plume.ind_skin_depth_mm.toFixed(2)} mm`]);
+            items.push(["EM Coupling η", `${((snapshot.plume.ind_coupling_eff ?? 0.87) * 100).toFixed(1)}%`]);
+          } else if (snapshot.plume.gas_flame_temp_c !== undefined) {
+            items.push(["GRI-Mech Flame", `${snapshot.plume.gas_flame_temp_c.toFixed(0)} °C`]);
+            items.push(["Gas Pan η / CO", `${((snapshot.plume.gas_pan_efficiency ?? 0.42) * 100).toFixed(0)}% · ${(snapshot.plume.gas_co_ppm ?? 0).toFixed(0)} ppm`]);
+          }
+        } else if (spec?.category === "ventilation" && snapshot.plume.baffle_grease_eff !== undefined) {
+          items.push(["Stokes Grease η", `${(snapshot.plume.baffle_grease_eff * 100).toFixed(0)}%`]);
+          items.push(["ISO 7243 T_g/T_nw", `${(snapshot.plume.cook_globe_temp_c ?? 0).toFixed(1)} / ${(snapshot.plume.cook_wet_bulb_c ?? 0).toFixed(1)} °C`]);
+        } else if (spec?.category === "cold_storage" && snapshot.plume.r744_cop !== undefined) {
+          const co2Mode = snapshot.plume.r744_is_supercritical
+            ? `Transcrit ${(snapshot.plume.r744_p_high_bar ?? 105).toFixed(0)} bar`
+            : `Subcrit ${(snapshot.plume.r744_p_high_bar ?? 68).toFixed(0)} bar`;
+          items.push(["PR R-744 COP", `${snapshot.plume.r744_cop.toFixed(2)} (${co2Mode})`]);
+          items.push(["R-448A / Frost", `COP ${(snapshot.plume.r448a_cop ?? 3.0).toFixed(2)} · ${(snapshot.plume.walkin_frost_mass_kg ?? 0.14).toFixed(2)} kg`]);
+        }
+      }
       for (const [k, v] of items) {
         metrics.appendChild(this.buildMetric(k, v));
       }
@@ -142,7 +162,9 @@ export class InspectorPanel {
         cite.className = "mono-readout";
         cite.style.marginTop = "8px";
         cite.style.color = "var(--muted)";
-        cite.textContent = `Spec: ${spec.source_citation}`;
+        cite.textContent = snapshot.plume.state_digest_hex
+          ? `Spec: ${spec.source_citation} · BLAKE3 ${snapshot.plume.state_digest_hex.slice(0, 12)}…`
+          : `Spec: ${spec.source_citation}`;
         fragment.appendChild(cite);
       }
     } else {

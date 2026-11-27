@@ -5,15 +5,19 @@
       "crate": "fs-kitchen-engine",
       "js": "./wasm-pkg/fs_kitchen_engine.js",
       "wasm": "./wasm-pkg/fs_kitchen_engine_bg.wasm",
-      "bytes": 1849362,
-      "sha256": "d7eda84baa5ff80cc47f3c0f953b19aeaed802e5042f41d1c54b947910707a18",
+      "bytes": 1626998,
+      "sha256": "8a86401a4c867c158ee707759cf4002f859d38a054826d598ab04a0cc8a02c9f",
       "target": "wasm32-unknown-unknown",
       "wasm_bindgen": "0.2.128",
       "wasm_opt": "version 125 (-Oz --enable-bulk-memory --enable-nontrapping-float-to-int)",
-      "rch_job": "j-30125997558857907",
+      "rch_job": "j-30126601991619518",
       "frankensim_crates": 21,
       "embedded_matdb_packs": 10,
-      "clock_free_verified": true
+      "clock_free_verified": true,
+      "exports": [
+        "KitchenTwinSim",
+        "StudioKitchenKernel"
+      ]
     }
   }
 }

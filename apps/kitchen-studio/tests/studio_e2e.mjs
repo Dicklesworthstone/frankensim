@@ -25,8 +25,11 @@ const DIST_DIR = path.resolve(HERE, "..", "dist");
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".glb": "model/gltf-binary",
+  ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".map": "application/json",
@@ -143,6 +146,9 @@ async function run() {
       await page.waitForFunction(() => Boolean(window.__KITCHEN_STUDIO__) && window.__KITCHEN_STUDIO__.getFrameCount() >= 2, {
         timeout: 15000,
       });
+      await page.evaluate(async () => {
+        await window.__KITCHEN_STUDIO__.waitForWasmReady();
+      });
       await sleep(180);
 
       const audit = await page.evaluate(() => {
@@ -150,6 +156,8 @@ async function run() {
         const canvas = document.getElementById("studio-canvas");
         const footerText = document.querySelector(".legal-footer")?.textContent ?? "";
         const badgeText = document.querySelector('[data-testid="origin-badge"]')?.textContent ?? "";
+        const wasmStatus = window.__KITCHEN_STUDIO__.getWasmStatus();
+        const snap = window.__KITCHEN_STUDIO__.getSnapshot();
         const fallbackHidden = document.getElementById("webgl-fallback")?.hidden ?? false;
         const hideLabelDisplay = getComputedStyle(document.querySelector(".btn-hide-label")).display;
 
@@ -176,6 +184,8 @@ async function run() {
           frameCount: window.__KITCHEN_STUDIO__.getFrameCount(),
           footerText,
           badgeText,
+          wasmReady: wasmStatus.ready,
+          stateDigestHex: snap.plume.state_digest_hex ?? "",
           fallbackHidden,
           hideLabelDisplay,
           pixelContrast: maxL - minL,
@@ -194,7 +204,9 @@ async function run() {
       assert.ok(audit.pixelContrast > 12, `${vp.name}: canvas appears blank (contrast=${audit.pixelContrast})`);
       assert.ok(audit.footerText.includes("PreOperationalDesignScreen"));
       assert.ok(audit.footerText.includes("NoRegulatoryCertification"));
-      assert.equal(audit.badgeText, "Certified Surrogate [Reduced Rung]");
+      assert.equal(audit.wasmReady, true, `${vp.name}: live 21-crate WASM kernel did not initialize`);
+      assert.equal(audit.badgeText, "Core Solve [WASM]");
+      assert.match(audit.stateDigestHex, /^[0-9a-f]{64}$/, `${vp.name}: missing live BLAKE3 state digest`);
 
       if (vp.name === "mobile") {
         assert.equal(audit.hideLabelDisplay, "none", "Mobile 375px Hide UI button must collapse to icon-only");

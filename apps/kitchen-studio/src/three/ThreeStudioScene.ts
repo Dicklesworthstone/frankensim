@@ -9,6 +9,12 @@ import { type ExemplarSlug } from "../sim/KitchenSpecs.ts";
 import { type ParamBus } from "../sim/ParamBus.ts";
 import { KitchenPhysicsEngine } from "../sim/PhysicsModel.ts";
 import { type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
+import {
+  StudioAudioPlayer,
+  loadStudioWasmAdapter,
+  type StudioWasmAdapter,
+  type StudioWasmStatus,
+} from "../sim/StudioWasmBridge.ts";
 import { TickScheduler } from "../sim/TickScheduler.ts";
 import { CameraController, type CameraPresetId } from "./CameraController.ts";
 import { applyEquipmentSnapshot } from "./EquipmentBinder.ts";
@@ -81,6 +87,10 @@ export class ThreeStudioScene {
   private selectedCookForPov: string | undefined;
   private loadGeneration: number;
   private pendingLoadPromise: Promise<void>;
+  private pendingWasmPromise: Promise<StudioWasmStatus>;
+  private wasmAdapter: StudioWasmAdapter | null;
+  private wasmLoadError: string | null;
+  private readonly audioPlayer: StudioAudioPlayer;
   private originOverride: "surrogate" | "native_replay";
 
   private readonly raycaster: THREE.Raycaster;
@@ -115,6 +125,17 @@ export class ThreeStudioScene {
     this.canonicalThermalMaterial = null;
     this.loadGeneration = 0;
     this.pendingLoadPromise = Promise.resolve();
+    this.wasmAdapter = null;
+    this.wasmLoadError = null;
+    this.audioPlayer = new StudioAudioPlayer();
+    this.pendingWasmPromise = Promise.resolve({
+      ready: false,
+      engineInfo: "loading",
+      schemaVersion: 0,
+      stateDigestHex: "",
+      matdbCatalogDigest: "",
+      error: null,
+    });
     this.originOverride = "surrogate";
     this.raycaster = new THREE.Raycaster();
     this.pointerNdc = new THREE.Vector2();
@@ -182,6 +203,7 @@ export class ThreeStudioScene {
     this.activeSnapshot = this.evaluateCurrent(0, 0);
     this.applyCurrentSnapshot();
     this.kickoffCanonicalAssetLoad(initialExemplar);
+    this.kickoffWasmKernelLoad();
 
     // ResizeObserver with 2 px dead-band and renderer.setSize(w, h, false)
     this.syncViewportSize(true);
@@ -216,7 +238,7 @@ export class ThreeStudioScene {
         ...snap,
         origin: {
           badge: "Core Solve [Native Replay]",
-          wasmExportVerified: false,
+          wasmExportVerified: Boolean(this.wasmAdapter?.isReady()),
           detail: "Native frankensim loopback binary verified canonical .fsim conservation study.",
         },
       };
@@ -284,6 +306,62 @@ export class ThreeStudioScene {
 
   waitForAssetsReady(): Promise<void> {
     return this.pendingLoadPromise;
+  }
+
+  private kickoffWasmKernelLoad(): void {
+    this.pendingWasmPromise = (async (): Promise<StudioWasmStatus> => {
+      const { adapter, error } = await loadStudioWasmAdapter();
+      if (this.disposed) {
+        adapter?.dispose();
+        return {
+          ready: false,
+          engineInfo: "disposed",
+          schemaVersion: 0,
+          stateDigestHex: "",
+          matdbCatalogDigest: "",
+          error: "disposed",
+        };
+      }
+      if (!adapter) {
+        this.wasmLoadError = error ?? "WASM unavailable";
+        return this.getWasmStatus();
+      }
+      this.wasmAdapter = adapter;
+      this.wasmLoadError = null;
+      this.audioPlayer.setAdapter(adapter);
+      this.physics.attachWasmKernel(adapter);
+      this.activeSnapshot = this.evaluateCurrent(this.scheduler.simTimeSec, this.scheduler.tickIndex);
+      this.applyCurrentSnapshot();
+      this.callbacks.onSnapshot(this.activeSnapshot);
+      this.renderSingleFrame();
+      return adapter.getStatus();
+    })();
+  }
+
+  waitForWasmReady(): Promise<StudioWasmStatus> {
+    return this.pendingWasmPromise;
+  }
+
+  getWasmAdapter(): StudioWasmAdapter | null {
+    return this.wasmAdapter;
+  }
+
+  getWasmStatus(): StudioWasmStatus {
+    if (this.wasmAdapter?.isReady()) {
+      return this.wasmAdapter.getStatus();
+    }
+    return {
+      ready: false,
+      engineInfo: "Certified Surrogate [Reduced Rung]",
+      schemaVersion: 0,
+      stateDigestHex: "",
+      matdbCatalogDigest: "",
+      error: this.wasmLoadError,
+    };
+  }
+
+  toggleAudio(): boolean {
+    return this.audioPlayer.toggle();
   }
 
   getAssetStatus(): StudioAssetStatus {
@@ -588,6 +666,10 @@ export class ThreeStudioScene {
     this.canvas.removeEventListener("webglcontextrestored", this.onContextRestoredBound);
 
     this.disposeCanonicalAsset();
+    this.audioPlayer.dispose();
+    this.physics.attachWasmKernel(null);
+    this.wasmAdapter?.dispose();
+    this.wasmAdapter = null;
     this.cameraController.dispose();
     this.overlays.dispose();
     this.staffAnimator.dispose();

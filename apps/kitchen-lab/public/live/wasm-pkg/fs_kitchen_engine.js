@@ -275,6 +275,190 @@ export class KitchenTwinSim {
 if (Symbol.dispose) KitchenTwinSim.prototype[Symbol.dispose] = KitchenTwinSim.prototype.free;
 
 /**
+ * Top-level coupled commercial kitchen physics engine exported to `apps/kitchen-studio`.
+ */
+export class StudioKitchenKernel {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        StudioKitchenKernelFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_studiokitchenkernel_free(ptr, 0);
+    }
+    /**
+     * Engine provenance string listing active FrankenSim physics owners.
+     * @returns {string}
+     */
+    engine_info() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.studiokitchenkernel_engine_info(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Return the current 56-field flat `Float64Array` telemetry vector.
+     * @returns {Float64Array}
+     */
+    evaluate_snapshot() {
+        const ret = wasm.studiokitchenkernel_evaluate_snapshot(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * Stateless What-If evaluation using the exact same live FrankenSim physics owners
+     * without mutating active studio frost / e-process / acoustic state (used by Split-Screen Diff).
+     * @param {boolean} fuel_induction
+     * @param {number} burner_firing_frac
+     * @param {number} hood_cfm
+     * @param {number} mua_crossdraft_pct
+     * @param {number} ambient_c
+     * @param {number} barometric_pressure_pa
+     * @param {number} ambient_rh
+     * @param {number} walkin_door_duty_frac
+     * @param {number} walkin_hot_pans
+     * @param {number} pan_depth_in
+     * @param {boolean} walkin_staggered
+     * @param {number} rush_orders_per_hr
+     * @returns {Float64Array}
+     */
+    evaluate_whatif(fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr) {
+        const ret = wasm.studiokitchenkernel_evaluate_whatif(this.__wbg_ptr, fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * Bitmask of physics owners that fell back instead of converging (`0` = all real owners converged).
+     * @returns {number}
+     */
+    fallback_mask() {
+        const ret = wasm.studiokitchenkernel_fallback_mask(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Embedded `data/matdb/kitchen-v1` catalog BLAKE3 digest.
+     * @returns {string}
+     */
+    matdb_catalog_digest() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.studiokitchenkernel_matdb_catalog_digest(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Construct a fresh deterministic `StudioKitchenKernel` backed by real FrankenSim owners.
+     */
+    constructor() {
+        const ret = wasm.studiokitchenkernel_new();
+        this.__wbg_ptr = ret;
+        StudioKitchenKernelFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Render `frames` mono 48 kHz PCM audio samples from `KitchenAcousticSynth`
+     * (`fs-modal` + `fs-aeroac` Curle dipole + `fs-psycho` ISO 532-1 loudness/sharpness).
+     * @param {number} frames
+     * @returns {Float32Array}
+     */
+    render_audio_block(frames) {
+        const ret = wasm.studiokitchenkernel_render_audio_block(this.__wbg_ptr, frames);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Reset dynamic accumulators (sim time, frost mass, e-process, acoustics) while keeping spec & params.
+     */
+    reset() {
+        wasm.studiokitchenkernel_reset(this.__wbg_ptr);
+    }
+    /**
+     * Schema version exported for Mode P Law 8 WASM capability probing.
+     * @returns {number}
+     */
+    schema_version() {
+        const ret = wasm.studiokitchenkernel_schema_version(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * Configure the active commercial kitchen archetype physical geometry and installed equipment load.
+     * @param {number} exemplar_code
+     * @param {number} floor_area_m2
+     * @param {number} ceiling_height_m
+     * @param {number} hood_bottom_clearance_m
+     * @param {number} design_exhaust_cfm
+     * @param {number} total_hot_rated_kw
+     * @param {number} swappable_hot_rated_kw
+     * @param {number} cold_rated_kw
+     * @param {number} other_elec_rated_kw
+     */
+    set_kitchen_spec(exemplar_code, floor_area_m2, ceiling_height_m, hood_bottom_clearance_m, design_exhaust_cfm, total_hot_rated_kw, swappable_hot_rated_kw, cold_rated_kw, other_elec_rated_kw) {
+        wasm.studiokitchenkernel_set_kitchen_spec(this.__wbg_ptr, exemplar_code, floor_area_m2, ceiling_height_m, hood_bottom_clearance_m, design_exhaust_cfm, total_hot_rated_kw, swappable_hot_rated_kw, cold_rated_kw, other_elec_rated_kw);
+    }
+    /**
+     * Push canonical ParamBus operating parameters into the live WASM kernel.
+     * @param {boolean} fuel_induction
+     * @param {number} burner_firing_frac
+     * @param {number} hood_cfm
+     * @param {number} mua_crossdraft_pct
+     * @param {number} ambient_c
+     * @param {number} barometric_pressure_pa
+     * @param {number} ambient_rh
+     * @param {number} walkin_door_duty_frac
+     * @param {number} walkin_hot_pans
+     * @param {number} pan_depth_in
+     * @param {boolean} walkin_staggered
+     * @param {number} rush_orders_per_hr
+     */
+    set_params(fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr) {
+        wasm.studiokitchenkernel_set_params(this.__wbg_ptr, fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr);
+    }
+    /**
+     * Canonical `fs-blake3` 64-character hex digest of the active coupled physics state.
+     * @returns {string}
+     */
+    state_digest_hex() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.studiokitchenkernel_state_digest_hex(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+    /**
+     * Mode P Law 8 callable `step(dt_s)` export: advances the stateful coupled kitchen
+     * kernel deterministically by `dt_s` seconds and returns the updated simulation time [s].
+     * @param {number} dt_s
+     * @returns {number}
+     */
+    step(dt_s) {
+        const ret = wasm.studiokitchenkernel_step(this.__wbg_ptr, dt_s);
+        return ret;
+    }
+}
+if (Symbol.dispose) StudioKitchenKernel.prototype[Symbol.dispose] = StudioKitchenKernel.prototype.free;
+
+/**
  * Install a structured panic hook once at WASM module initialization (WASM Ten-Law Law #3).
  */
 export function wasm_init() {
@@ -305,6 +489,9 @@ function __wbg_get_imports() {
 const KitchenTwinSimFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_kitchentwinsim_free(ptr, 1));
+const StudioKitchenKernelFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_studiokitchenkernel_free(ptr, 1));
 
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;

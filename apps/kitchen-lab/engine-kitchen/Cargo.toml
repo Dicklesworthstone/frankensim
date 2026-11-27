@@ -25,7 +25,7 @@ fs-qty = { path = "../../../crates/fs-qty" }
 
 # Convergence composition kernel
 fs-ports = { path = "../../../crates/fs-ports" }
-fs-system = { path = "../../../crates/fs-system", features = ["constitutive", "phs"] }
+fs-system = { path = "../../../crates/fs-system", features = ["constitutive"] }
 
 # Materials & thermochemistry
 fs-matdb = { path = "../../../crates/fs-matdb" }

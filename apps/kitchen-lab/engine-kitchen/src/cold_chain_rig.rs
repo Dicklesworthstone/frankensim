@@ -54,7 +54,7 @@ const BTU_HR_PER_W: f64 = 3.412_141_633;
 /// from the real conservation-law oracle (`1,152` grid nodes + `128` Philox i.i.d. calibration draws).
 static WALKIN_SURROGATE_PACK: OnceLock<FldtSurrogatePackV1> = OnceLock::new();
 
-fn walkin_surrogate_pack() -> &'static FldtSurrogatePackV1 {
+pub(crate) fn walkin_surrogate_pack() -> &'static FldtSurrogatePackV1 {
     WALKIN_SURROGATE_PACK.get_or_init(|| {
         compile_walkin_stage1_pack(
             [0x4B; 32],

@@ -11,6 +11,11 @@ import { type CanonicalParamKey } from "./ParamBus.ts";
 import { getClimateSpec } from "../controls/ComparisonEngine.ts";
 import { evaluateWalkInSurrogatePack } from "../controls/SurrogatePackEvaluator.ts";
 import {
+  STUDIO_SNAP_IDX,
+  StudioWasmAdapter,
+  buildWalkInSurrogateFromWasm,
+} from "./StudioWasmBridge.ts";
+import {
   CANONICAL_COORDINATE_CONTRACT,
   REPLAY_SCHEMA_ID,
   SCENE3D_SCHEMA_ID,
@@ -285,21 +290,50 @@ function circleToAabbDistance2dM(
 export class KitchenPhysicsEngine {
   private exemplar: ExemplarSlug;
   private blueprint: KitchenBlueprint;
-  private readonly origin: OriginCapabilityReport;
+  private wasmAdapter: StudioWasmAdapter | null;
+  private lastWasmTick: number;
+  private origin: OriginCapabilityReport;
 
   constructor(
     exemplar: ExemplarSlug,
-    wasmCandidate?: WasmPhysicsModuleLike | null,
+    wasmCandidate?: WasmPhysicsModuleLike | StudioWasmAdapter | null,
     originSource: "wasm" | "native_replay" | "surrogate" | "kinematic" = "surrogate",
   ) {
     this.exemplar = exemplar;
     this.blueprint = getBlueprint(exemplar);
+    this.wasmAdapter = wasmCandidate instanceof StudioWasmAdapter ? wasmCandidate : null;
+    this.lastWasmTick = -1;
     this.origin = resolveOriginCapability(wasmCandidate, originSource);
+    if (this.wasmAdapter) {
+      this.wasmAdapter.syncBlueprint(this.blueprint);
+    }
+  }
+
+  /**
+   * Hot-attach a live, verified 21-crate FrankenSim WASM kernel (`StudioKitchenKernel`).
+   * Enforces Mode P Law 8: only transitions to `Core Solve [WASM]` after probing callable `step()`.
+   */
+  attachWasmKernel(adapter: StudioWasmAdapter | null): OriginCapabilityReport {
+    this.wasmAdapter = adapter && adapter.isReady() ? adapter : null;
+    this.lastWasmTick = -1;
+    this.origin = resolveOriginCapability(this.wasmAdapter, this.wasmAdapter ? "wasm" : "surrogate");
+    if (this.wasmAdapter) {
+      this.wasmAdapter.syncBlueprint(this.blueprint);
+    }
+    return this.origin;
+  }
+
+  getWasmAdapter(): StudioWasmAdapter | null {
+    return this.wasmAdapter;
   }
 
   setExemplar(exemplar: ExemplarSlug): void {
     this.exemplar = exemplar;
     this.blueprint = getBlueprint(exemplar);
+    this.lastWasmTick = -1;
+    if (this.wasmAdapter) {
+      this.wasmAdapter.syncBlueprint(this.blueprint);
+    }
   }
 
   getExemplar(): ExemplarSlug {
@@ -332,6 +366,24 @@ export class KitchenPhysicsEngine {
     const doorDutyFrac = params.walkin_door_duty_pct / 100;
     const isInduction = (params.fuel_mode ?? 0) >= 0.5;
     const muaCrossdraftPct = params.mua_crossdraft_pct ?? 8;
+
+    // When live 21-crate FrankenSim WASM (`StudioKitchenKernel`) is attached, run the real
+    // Rust physics owners (fs-gas GRI-Mech 3.0, fs-em 25 kHz Induction, fs-airflow Heskestad /
+    // ASHRAE 154 / Stokes Baffle / ISO 7243 WBGT / Gosney-Olama, fs-multiphase Peng-Robinson
+    // R-744 & R-448A, IAPWS-95 boiling, fs-surrogate Q32 i128, fs-eproc, fs-blake3).
+    let wasmVec: Float64Array | null = null;
+    if (this.wasmAdapter?.isReady()) {
+      this.wasmAdapter.syncBlueprint(bp);
+      this.wasmAdapter.syncParams(params);
+      if (tickIndex !== this.lastWasmTick) {
+        this.wasmAdapter.step(1 / 60);
+        this.lastWasmTick = tickIndex;
+      }
+      wasmVec = this.wasmAdapter.evaluateSnapshot();
+    }
+
+    const activeBoilingC = wasmVec ? wasmVec[STUDIO_SNAP_IDX.BOILING_POINT_C]! : climate.boilingPointC;
+    const activeR744Cop = wasmVec ? wasmVec[STUDIO_SNAP_IDX.R744_COP]! : climate.r744Cop;
     // Induction shifts energy directly into ferromagnetic pans (~86% vs ~42% gas), slashing hood spill ~54%
     const fuelConvectiveFactor = isInduction ? 0.46 : 1.0;
 
@@ -415,9 +467,9 @@ export class KitchenPhysicsEngine {
           coreTempC = 82 + 16 * rushCycle;
           maillardProgress = computeMaillardProgress(surfaceTempC * 0.88, 150 * rushCycle);
         } else if (fx.archetype_id.includes("KETTLE") || fx.archetype_id.includes("TILT")) {
-          // Altitude-coupled boiling temperature (94.6 C at Denver 5,280 ft vs 100.0 C at Sea Level)
-          surfaceTempC = Math.min(climate.boilingPointC + 38 * firingFrac, 96 + 44 * firingFrac);
-          coreTempC = Math.min(climate.boilingPointC, 90 + 10 * firingFrac);
+          // Altitude-coupled boiling temperature (IAPWS-95 Wagner-Pruss in WASM: 94.6 C at Denver vs 100.0 C Sea Level)
+          surfaceTempC = Math.min(activeBoilingC + 38 * firingFrac, 96 + 44 * firingFrac);
+          coreTempC = Math.min(activeBoilingC, 90 + 10 * firingFrac);
           liquidLevelFrac = 0.62 + 0.14 * Math.sin(simTimeSec * 0.18 + phaseOffset);
           // Bikerman foam height H_f = Sigma * j_g proportional to boiling vapor superficial velocity
           const boilExcess = Math.max(0, firingFrac - 0.35);
@@ -425,7 +477,7 @@ export class KitchenPhysicsEngine {
         } else {
           // 6-burner range / Euro island suite
           surfaceTempC = 185 + 145 * firingFrac;
-          coreTempC = Math.min(climate.boilingPointC, 72 + 24 * rushCycle);
+          coreTempC = Math.min(activeBoilingC, 72 + 24 * rushCycle);
           const ovenWave = Math.sin(simTimeSec * 0.21 + phaseOffset);
           if (spec.door_swing_deg > 0 && ovenWave > 0.78) {
             doorAngleRad = ((spec.door_swing_deg * Math.PI) / 180) * ((ovenWave - 0.78) / 0.22) * 0.8;
@@ -454,11 +506,14 @@ export class KitchenPhysicsEngine {
           }
         }
         const baseColdC = fx.archetype_id.includes("BLAST") ? -14.0 : 3.2;
-        const copPenalty = 3.15 / Math.max(1.2, climate.r744Cop);
+        const copPenalty = 3.15 / Math.max(1.2, activeR744Cop);
         totalElectricalDemandKw += (spec.rated_power_w / 1000) * copPenalty;
         const infiltrationRise = isWalkin ? 3.8 * doorDutyFrac + 2.4 * walkinDoorOpenFrac : 1.5 * doorDutyFrac;
         surfaceTempC = ambientC - 4.0;
-        coreTempC = baseColdC + infiltrationRise * Math.sqrt(copPenalty);
+        coreTempC =
+          isWalkin && wasmVec
+            ? wasmVec[STUDIO_SNAP_IDX.WALKIN_AIR_TEMP_C]!
+            : baseColdC + infiltrationRise * Math.sqrt(copPenalty);
       } else if (spec.category === "warewashing") {
         firingKw = (spec.rated_power_w / 1000) * (0.4 + 0.4 * rushCycle);
         totalConvectiveKw += firingKw * 0.25;
@@ -514,47 +569,79 @@ export class KitchenPhysicsEngine {
       }
     }
 
-    // Hood plume & WBGT thermal balance (coupled to altitude air density & MUA cross-draft)
-    const plumeRiseM = Math.max(0.85, bp.spec.hood_bottom_clearance_m - 0.914);
-    const entrainmentKgS = computeHeskestadEntrainmentKgS(totalConvectiveKw, plumeRiseM);
-    const captureEfficiency = computeHoodCaptureEfficiency(
-      params.hood_cfm,
-      entrainmentKgS,
-      bp.spec.design_exhaust_cfm,
-      climate.airDensityKgM3,
-      muaCrossdraftPct,
-    );
-    const spillageFraction = 1 - captureEfficiency;
+    // Hood plume, WBGT, Gosney-Olama, Peng-Robinson, & Q32 Surrogate:
+    // Use live 21-crate FrankenSim WASM outputs when attached; honest TS reduced-rung fallback otherwise.
+    let finalConvectiveKw: number;
+    let entrainmentKgS: number;
+    let captureEfficiency: number;
+    let spillageFraction: number;
+    let lowerZoneWbgtC: number;
+    let upperZoneWbgtC: number;
+    let rtuCoolingKw: number;
+    let peakDemand15MinKw: number;
+    let walkinInfiltrationW: number;
+    let walkinAirTempC: number;
+    let airDensityKgM3: number;
+    let iceHarvestDerate: number;
+    let surrogate;
 
-    const spilledKw = totalConvectiveKw * spillageFraction;
-    const roomVolumeM3 = bp.spec.floor_area_m2 * bp.spec.ceiling_height_m;
-    const thermalRiseC = (spilledKw * 4.2) / Math.max(25, roomVolumeM3 * 0.14);
-    const lowerZoneWbgtC = ambientC * 0.78 + 3.2 + thermalRiseC * 0.55;
-    const upperZoneWbgtC = lowerZoneWbgtC + 2.8 + thermalRiseC * 1.15;
+    if (wasmVec) {
+      finalConvectiveKw = wasmVec[STUDIO_SNAP_IDX.CONVECTIVE_HEAT_KW]!;
+      entrainmentKgS = wasmVec[STUDIO_SNAP_IDX.HESKESTAD_ENTRAINMENT_KG_S]!;
+      captureEfficiency = wasmVec[STUDIO_SNAP_IDX.CAPTURE_EFFICIENCY]!;
+      spillageFraction = wasmVec[STUDIO_SNAP_IDX.SPILLAGE_FRACTION]!;
+      lowerZoneWbgtC = wasmVec[STUDIO_SNAP_IDX.LOWER_ZONE_WBGT_C]!;
+      upperZoneWbgtC = wasmVec[STUDIO_SNAP_IDX.UPPER_ZONE_WBGT_C]!;
+      rtuCoolingKw = wasmVec[STUDIO_SNAP_IDX.RTU_COOLING_KW]!;
+      peakDemand15MinKw = wasmVec[STUDIO_SNAP_IDX.PEAK_DEMAND_15MIN_KW]!;
+      walkinInfiltrationW = wasmVec[STUDIO_SNAP_IDX.WALKIN_INFILTRATION_W]!;
+      walkinAirTempC = wasmVec[STUDIO_SNAP_IDX.WALKIN_AIR_TEMP_C]!;
+      airDensityKgM3 = wasmVec[STUDIO_SNAP_IDX.AIR_DENSITY_KG_M3]!;
+      iceHarvestDerate = wasmVec[STUDIO_SNAP_IDX.ICE_HARVEST_DERATE]!;
+      surrogate = buildWalkInSurrogateFromWasm(wasmVec, params);
+    } else {
+      finalConvectiveKw = totalConvectiveKw;
+      const plumeRiseM = Math.max(0.85, bp.spec.hood_bottom_clearance_m - 0.914);
+      entrainmentKgS = computeHeskestadEntrainmentKgS(totalConvectiveKw, plumeRiseM);
+      captureEfficiency = computeHoodCaptureEfficiency(
+        params.hood_cfm,
+        entrainmentKgS,
+        bp.spec.design_exhaust_cfm,
+        climate.airDensityKgM3,
+        muaCrossdraftPct,
+      );
+      spillageFraction = 1 - captureEfficiency;
 
-    // Coupled RTU cooling load [kW] & 15-min peak electrical demand [kW]
-    const muaSensibleKw =
-      Math.max(0, (params.hood_cfm * 0.85 * CFM_TO_M3_S * climate.airDensityKgM3 * 1.006 * Math.max(0, ambientC - 21.5)));
-    const rtuCoolingKw = Math.max(1.2, (spilledKw + muaSensibleKw * 0.65 + 2.8) * (3.15 / Math.max(1.2, climate.r744Cop)));
-    const peakDemand15MinKw = Math.max(4.0, totalElectricalDemandKw + rtuCoolingKw / 2.8 + (params.hood_cfm / 1000) * 0.55);
+      const spilledKw = totalConvectiveKw * spillageFraction;
+      const roomVolumeM3 = bp.spec.floor_area_m2 * bp.spec.ceiling_height_m;
+      const thermalRiseC = (spilledKw * 4.2) / Math.max(25, roomVolumeM3 * 0.14);
+      lowerZoneWbgtC = ambientC * 0.78 + 3.2 + thermalRiseC * 0.55;
+      upperZoneWbgtC = lowerZoneWbgtC + 2.8 + thermalRiseC * 1.15;
 
-    const walkinInfiltrationW = computeGosneyOlamaInfiltrationW(
-      ambientC + thermalRiseC * 0.35,
-      3.5,
-      Math.max(doorDutyFrac, walkinDoorOpenFrac * 0.6),
-    );
-    const walkinAirTempC = 3.2 + (walkinInfiltrationW / 1800) * 3.4;
+      const muaSensibleKw =
+        Math.max(0, (params.hood_cfm * 0.85 * CFM_TO_M3_S * climate.airDensityKgM3 * 1.006 * Math.max(0, ambientC - 21.5)));
+      rtuCoolingKw = Math.max(1.2, (spilledKw + muaSensibleKw * 0.65 + 2.8) * (3.15 / Math.max(1.2, climate.r744Cop)));
+      peakDemand15MinKw = Math.max(4.0, totalElectricalDemandKw + rtuCoolingKw / 2.8 + (params.hood_cfm / 1000) * 0.55);
 
-    // Exact-integer KM7.1 certified surrogate query for Walk-In Stage-1 BTU wall
-    const evapBtuHr = Math.max(9000, Math.min(18000, Math.round(12000 * (0.6 + 0.4 * (climate.r744Cop / 3.15)))));
-    const surrogate = evaluateWalkInSurrogatePack({
-      hot_pans_count: params.walkin_hot_pans ?? 25,
-      pan_depth_tenths_in: (params.pan_depth_in ?? 4) * 10,
-      prechill_temp_decidegf: 1600,
-      door_open_min_per_hr: Math.max(2, Math.round(doorDutyFrac * 60)),
-      evap_capacity_btu_hr: evapBtuHr,
-      staggered_t1_t0: (params.walkin_stagger_mode ?? 0) >= 0.5,
-    });
+      walkinInfiltrationW = computeGosneyOlamaInfiltrationW(
+        ambientC + thermalRiseC * 0.35,
+        3.5,
+        Math.max(doorDutyFrac, walkinDoorOpenFrac * 0.6),
+      );
+      walkinAirTempC = 3.2 + (walkinInfiltrationW / 1800) * 3.4;
+      airDensityKgM3 = climate.airDensityKgM3;
+      iceHarvestDerate = climate.iceHarvestDerate;
+
+      const evapBtuHr = Math.max(9000, Math.min(18000, Math.round(12000 * (0.6 + 0.4 * (climate.r744Cop / 3.15)))));
+      surrogate = evaluateWalkInSurrogatePack({
+        hot_pans_count: params.walkin_hot_pans ?? 25,
+        pan_depth_tenths_in: (params.pan_depth_in ?? 4) * 10,
+        prechill_temp_decidegf: 1600,
+        door_open_min_per_hr: Math.max(2, Math.round(doorDutyFrac * 60)),
+        evap_capacity_btu_hr: evapBtuHr,
+        staggered_t1_t0: (params.walkin_stagger_mode ?? 0) >= 0.5,
+      });
+    }
 
     // Respect crew_headcount parameter (default uses full blueprint brigade without breaking zero-collision)
     const desiredCrew = Math.max(1, Math.min(bp.cooks.length, Math.round(params.crew_headcount ?? bp.cooks.length)));
@@ -680,7 +767,7 @@ export class KitchenPhysicsEngine {
       plume: {
         hood_exhaust_cfm: params.hood_cfm,
         design_exhaust_cfm: bp.spec.design_exhaust_cfm,
-        convective_heat_kw: totalConvectiveKw,
+        convective_heat_kw: finalConvectiveKw,
         heskestad_entrainment_kg_s: entrainmentKgS,
         capture_efficiency: captureEfficiency,
         spillage_fraction: spillageFraction,
@@ -690,12 +777,41 @@ export class KitchenPhysicsEngine {
         walkin_air_temp_c: walkinAirTempC,
         rtu_cooling_kw: rtuCoolingKw,
         peak_demand_15min_kw: peakDemand15MinKw,
-        boiling_point_c: climate.boilingPointC,
-        air_density_kg_m3: climate.airDensityKgM3,
-        ice_harvest_derate: climate.iceHarvestDerate,
-        r744_cop: climate.r744Cop,
+        boiling_point_c: activeBoilingC,
+        air_density_kg_m3: airDensityKgM3,
+        ice_harvest_derate: iceHarvestDerate,
+        r744_cop: activeR744Cop,
         fuel_mode: isInduction ? "induction" : "gas",
         climate_label: climate.label,
+        ...(wasmVec
+          ? {
+              baffle_grease_eff: wasmVec[STUDIO_SNAP_IDX.BAFFLE_GREASE_EFF]!,
+              plume_velocity_m_s: wasmVec[STUDIO_SNAP_IDX.PLUME_VELOCITY_M_S]!,
+              cook_globe_temp_c: wasmVec[STUDIO_SNAP_IDX.COOK_GLOBE_TEMP_C]!,
+              cook_wet_bulb_c: wasmVec[STUDIO_SNAP_IDX.COOK_WET_BULB_C]!,
+              gas_flame_temp_c: wasmVec[STUDIO_SNAP_IDX.GAS_FLAME_TEMP_C]!,
+              gas_pan_efficiency: wasmVec[STUDIO_SNAP_IDX.GAS_PAN_EFFICIENCY]!,
+              gas_co_ppm: wasmVec[STUDIO_SNAP_IDX.GAS_CO_PPM]!,
+              ind_skin_depth_mm: wasmVec[STUDIO_SNAP_IDX.IND_SKIN_DEPTH_MM]!,
+              ind_coupling_eff: wasmVec[STUDIO_SNAP_IDX.IND_COUPLING_EFF]!,
+              ind_reflected_ohm: wasmVec[STUDIO_SNAP_IDX.IND_REFLECTED_OHM]!,
+              walkin_frost_mass_kg: wasmVec[STUDIO_SNAP_IDX.WALKIN_FROST_MASS_KG]!,
+              walkin_frost_ua_factor: wasmVec[STUDIO_SNAP_IDX.WALKIN_FROST_UA_FACTOR]!,
+              r744_cop_carnot: wasmVec[STUDIO_SNAP_IDX.R744_COP_CARNOT]!,
+              r744_p_high_bar: wasmVec[STUDIO_SNAP_IDX.R744_P_HIGH_BAR]!,
+              r744_is_supercritical: wasmVec[STUDIO_SNAP_IDX.R744_IS_SUPERCRITICAL]! >= 0.5,
+              r448a_cop: wasmVec[STUDIO_SNAP_IDX.R448A_COP]!,
+              r448a_glide_k: wasmVec[STUDIO_SNAP_IDX.R448A_GLIDE_K]!,
+              mua_backdraft_warning: wasmVec[STUDIO_SNAP_IDX.MUA_BACKDRAFT_WARNING]! >= 0.5,
+              eproc_log_e: wasmVec[STUDIO_SNAP_IDX.EPROC_LOG_E]!,
+              eproc_alarm: wasmVec[STUDIO_SNAP_IDX.EPROC_ALARM]! >= 0.5,
+              spl_db: wasmVec[STUDIO_SNAP_IDX.SPL_DB]!,
+              loudness_sone: wasmVec[STUDIO_SNAP_IDX.LOUDNESS_SONE]!,
+              loudness_phon: wasmVec[STUDIO_SNAP_IDX.LOUDNESS_PHON]!,
+              sharpness_acum: wasmVec[STUDIO_SNAP_IDX.SHARPNESS_ACUM]!,
+              state_digest_hex: this.wasmAdapter?.getStateDigestHex(),
+            }
+          : {}),
       },
       clearance: {
         min_clearance_mm: minClearanceMm,

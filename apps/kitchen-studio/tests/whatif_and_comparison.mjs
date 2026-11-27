@@ -34,6 +34,7 @@ const MIME = {
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".glb": "model/gltf-binary",
+  ".wasm": "application/wasm",
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".map": "application/json",
@@ -132,6 +133,9 @@ async function run() {
       () => Boolean(window.__KITCHEN_STUDIO__) && window.__KITCHEN_STUDIO__.getFrameCount() >= 2,
       { timeout: 15_000 },
     );
+    const wasmStatus = await page.evaluate(async () => window.__KITCHEN_STUDIO__.waitForWasmReady());
+    assert.equal(wasmStatus.ready, true, `Studio WASM kernel failed to load: ${wasmStatus.error}`);
+    assert.match(wasmStatus.stateDigestHex, /^[0-9a-f]{64}$/);
 
     const allExemplars = [
       "mall-qsr-v1",
@@ -193,30 +197,42 @@ async function run() {
     const gasSnap = await page.evaluate(() => window.__KITCHEN_STUDIO__.getSnapshot());
     await page.click('[data-testid="fuel-induction"]');
     const indSnap = await page.evaluate(() => window.__KITCHEN_STUDIO__.getSnapshot());
+    assert.equal(gasSnap.origin.badge, "Core Solve [WASM]");
     assert.equal(gasSnap.plume.fuel_mode, "gas");
     assert.equal(indSnap.plume.fuel_mode, "induction");
+    assert.ok(gasSnap.plume.gas_flame_temp_c > 1400, `Expected GRI-Mech flame > 1400 C, got ${gasSnap.plume.gas_flame_temp_c}`);
+    assert.ok(
+      indSnap.plume.ind_skin_depth_mm > 0.05 && indSnap.plume.ind_skin_depth_mm < 2.0,
+      `Expected 25 kHz skin depth in (0.05, 2.0) mm, got ${indSnap.plume.ind_skin_depth_mm}`,
+    );
+    assert.ok(indSnap.plume.ind_coupling_eff > 0.78, `Expected EM coupling > 0.78, got ${indSnap.plume.ind_coupling_eff}`);
     assert.ok(
       indSnap.plume.convective_heat_kw < gasSnap.plume.convective_heat_kw * 0.75,
       `Fuel swap failed to drop convective heat: gas=${gasSnap.plume.convective_heat_kw} ind=${indSnap.plume.convective_heat_kw}`,
     );
 
-    // 3. Verify Climate & Altitude Presets (Denver 5,280 ft & Phoenix 115 F)
+    // 3. Verify Climate & Altitude Presets (Denver 5,280 ft IAPWS-95 & Phoenix 115 F Peng-Robinson R-744)
     await page.click('[data-testid="climate-1"]'); // Denver
     const denSnap = await page.evaluate(() => ({
       snap: window.__KITCHEN_STUDIO__.getSnapshot(),
       metricsText: document.querySelector('[data-testid="climate-metrics"]')?.textContent ?? "",
     }));
-    assert.equal(denSnap.snap.plume.boiling_point_c, 94.6);
+    assert.ok(
+      Math.abs(denSnap.snap.plume.boiling_point_c - 94.64) < 0.25,
+      `Denver 83.5 kPa IAPWS-95 boiling point expected ~94.6 C, got ${denSnap.snap.plume.boiling_point_c}`,
+    );
     assert.match(denSnap.metricsText, /83\.5 kPa/);
+    assert.match(denSnap.metricsText, /T_boil 94\.6°C/);
 
     await page.click('[data-testid="climate-2"]'); // Phoenix 115 F
     const phxSnap = await page.evaluate(() => ({
       snap: window.__KITCHEN_STUDIO__.getSnapshot(),
       metricsText: document.querySelector('[data-testid="climate-metrics"]')?.textContent ?? "",
     }));
-    assert.equal(phxSnap.snap.plume.r744_cop, 1.72);
-    assert.equal(phxSnap.snap.plume.ice_harvest_derate, 0.64);
-    assert.match(phxSnap.metricsText, /R-744 COP 1\.72/);
+    assert.equal(phxSnap.snap.plume.r744_is_supercritical, true, "Phoenix 115 F must push Peng-Robinson R-744 transcritical");
+    assert.ok(phxSnap.snap.plume.r744_cop < 2.3, `Expected transcritical R-744 COP < 2.3, got ${phxSnap.snap.plume.r744_cop}`);
+    assert.ok(phxSnap.snap.plume.ice_harvest_derate < 0.78, `Expected Phoenix ice harvest derate < 0.78, got ${phxSnap.snap.plume.ice_harvest_derate}`);
+    assert.match(phxSnap.metricsText, /Transcritical/);
 
     // Return to Sea Level for clean Walk-In T-1/T-0 check
     await page.click('[data-testid="climate-0"]');

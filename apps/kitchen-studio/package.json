@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "lint": "tsc --noEmit",
     "test": "node --test src/__tests__/kitchenStudio.test.ts",
+    "test:wasm": "node --test tests/wasm_studio.test.mjs",
     "test:e2e": "node tests/studio_e2e.mjs",
     "test:whatif": "node tests/whatif_and_comparison.mjs"
   },

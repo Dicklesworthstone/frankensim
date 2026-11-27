@@ -1,5 +1,6 @@
 import { KITCHEN_ARCHETYPES, type ExemplarSlug } from "./sim/KitchenSpecs.ts";
 import { ParamBus, type CanonicalParamKey } from "./sim/ParamBus.ts";
+import { type StudioWasmStatus } from "./sim/StudioWasmBridge.ts";
 import { type ComparisonDiffReport, type ComparisonPresetId } from "./controls/ComparisonEngine.ts";
 import { type CameraPresetId } from "./three/CameraController.ts";
 import { type OverlayMode } from "./three/Overlays.ts";
@@ -23,8 +24,11 @@ interface KitchenStudioDebugBridge {
   getFrameCount(): number;
   getSnapshot(): ReturnType<ThreeStudioScene["getSnapshot"]>;
   getAssetStatus(): StudioAssetStatus;
+  getWasmStatus(): StudioWasmStatus;
   getRendererMemoryInfo(): { readonly geometries: number; readonly textures: number };
   waitForAssetsReady(): Promise<void>;
+  waitForWasmReady(): Promise<StudioWasmStatus>;
+  toggleAudio(): boolean;
   selectFixture(fixtureId: string): void;
   setOverlay(mode: OverlayMode): void;
   setCamera(preset: CameraPresetId): void;
@@ -135,6 +139,8 @@ function boot(): void {
       onNativeVerified: (verified) => {
         studio.setNativeVerified(verified);
       },
+      onToggleAudio: () => studio.toggleAudio(),
+      getWasmAdapter: () => studio.getWasmAdapter(),
     });
 
     hud.setActiveExemplar(initialExemplar);
@@ -161,8 +167,11 @@ function boot(): void {
       getFrameCount: () => studio.getFrameCount(),
       getSnapshot: () => studio.getSnapshot(),
       getAssetStatus: () => studio.getAssetStatus(),
+      getWasmStatus: () => studio.getWasmStatus(),
       getRendererMemoryInfo: () => studio.getRendererMemoryInfo(),
       waitForAssetsReady: () => studio.waitForAssetsReady(),
+      waitForWasmReady: () => studio.waitForWasmReady(),
+      toggleAudio: () => studio.toggleAudio(),
       selectFixture: (fixtureId: string) => studio.selectEntity({ kind: "fixture", id: fixtureId }),
       setOverlay: (mode: OverlayMode) => {
         studio.setOverlayMode(mode);

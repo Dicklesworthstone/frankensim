@@ -1,6 +1,7 @@
 import { type ExemplarSlug } from "../sim/KitchenSpecs.ts";
 import { type CanonicalParamKey, type ParamBus } from "../sim/ParamBus.ts";
 import { type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
+import { type StudioWasmAdapter } from "../sim/StudioWasmBridge.ts";
 import {
   CLIMATE_PRESETS,
   COMPARISON_PRESETS,
@@ -26,6 +27,7 @@ import { runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
 export interface WhatIfPanelCallbacks {
   readonly onParamUpdated: () => void;
   readonly onNativeVerified: (verified: boolean) => void;
+  readonly getWasmAdapter?: () => StudioWasmAdapter | null;
 }
 
 export class WhatIfPanel {
@@ -40,6 +42,8 @@ export class WhatIfPanel {
   private activeComparisonPreset: ComparisonPresetId;
   private compareVisible: boolean;
   private lastComparisonReport: ComparisonDiffReport | null;
+  private lastComparisonKey: string;
+  private manualLoopbackAttempted: boolean;
 
   private readonly fuelBtns: Map<number, HTMLButtonElement>;
   private readonly climateBtns: Map<number, HTMLButtonElement>;
@@ -59,6 +63,8 @@ export class WhatIfPanel {
     this.activeComparisonPreset = "walkin_btu_wall";
     this.compareVisible = false;
     this.lastComparisonReport = null;
+    this.lastComparisonKey = "";
+    this.manualLoopbackAttempted = false;
     this.cleanup = [];
     this.fuelBtns = new Map();
     this.climateBtns = new Map();
@@ -155,6 +161,27 @@ export class WhatIfPanel {
   }
 
   updateFromSnapshot(snap: StudioFrameSnapshot): void {
+    const clim = Math.round(this.paramBus.get("climate_preset"));
+    const cSpec = getClimateSpec(clim);
+    const tBoil = snap.plume.boiling_point_c ?? cSpec.boilingPointC;
+    const rho = snap.plume.air_density_kg_m3 ?? cSpec.airDensityKgM3;
+    const ice = snap.plume.ice_harvest_derate ?? cSpec.iceHarvestDerate;
+    const r744Cop = snap.plume.r744_cop ?? cSpec.r744Cop;
+    const co2Tag = snap.plume.r744_is_supercritical
+      ? ` [Transcritical ${(snap.plume.r744_p_high_bar ?? 105).toFixed(0)} bar]`
+      : "";
+    this.climateMetricsEl.textContent =
+      `P_atm ${cSpec.pressureKpa.toFixed(1)} kPa · T_boil ${tBoil.toFixed(1)}°C · ρ ${rho.toFixed(3)} kg/m³ · Ice ×${ice.toFixed(2)} · R-744 COP ${r744Cop.toFixed(2)}${co2Tag}`;
+
+    if (!this.manualLoopbackAttempted) {
+      if (snap.origin.wasmExportVerified && snap.plume.state_digest_hex) {
+        this.loopbackStatusEl.textContent =
+          `Origin: Core Solve [WASM] · 21 crates · BLAKE3 ${snap.plume.state_digest_hex.slice(0, 12)}…`;
+      } else {
+        this.loopbackStatusEl.textContent = `Origin: ${snap.origin.badge} (local loopback idle)`;
+      }
+    }
+
     const sur = snap.surrogate;
     if (sur) {
       if (!sur.in_validity_domain || sur.decision === "escalate") {
@@ -165,25 +192,35 @@ export class WhatIfPanel {
         const peakF = (sur.peak_box_air_decidegf / 10).toFixed(1);
         const bandF = (sur.half_width_box_air_decidegf / 10).toFixed(1);
         const passLabel = sur.fda_box_air_pass ? "PASS <= 41°F" : "FAIL > 41°F BTU WALL";
+        const surPrefix = snap.origin.wasmExportVerified
+          ? `WASM Q32 i128 Conformal Band ±${bandF}°F`
+          : `Certified Surrogate [Reduced Rung + Conformal Band ±${bandF}°F]`;
         this.surrogateBannerEl.className = sur.fda_box_air_pass
           ? "surrogate-banner surrogate-banner--ok"
           : "surrogate-banner surrogate-banner--warn";
         this.surrogateBannerEl.setAttribute("data-status", sur.fda_box_air_pass ? "pass" : "fail");
         this.surrogateBannerEl.textContent =
-          `Certified Surrogate [Reduced Rung + Conformal Band ±${bandF}°F]: Peak Walk-In ${peakF}°F (${passLabel}) · Stage-1 ${sur.stage1_135_to_70_min}m (±${sur.half_width_stage1_min}m) · Load ${(sur.peak_stage1_load_btu_hr / 1000).toFixed(1)}k Btu/h`;
+          `${surPrefix}: Peak Walk-In ${peakF}°F (${passLabel}) · Stage-1 ${sur.stage1_135_to_70_min}m (±${sur.half_width_stage1_min}m) · Load ${(sur.peak_stage1_load_btu_hr / 1000).toFixed(1)}k Btu/h`;
       }
     }
 
     if (this.compareVisible) {
-      const report = computeComparisonDiff(
-        this.activeExemplar,
-        this.activeComparisonPreset,
-        this.paramBus.snapshot(),
-        snap.sim_time_sec,
-        snap.tick_index,
-      );
-      this.lastComparisonReport = report;
-      this.renderComparisonBody(report);
+      const busSnap = this.paramBus.snapshot();
+      const adapter = this.cb.getWasmAdapter?.() ?? null;
+      const compareKey = `${this.activeExemplar}|${this.activeComparisonPreset}|${adapter?.isReady() ? 1 : 0}|${JSON.stringify(busSnap)}|${Math.floor(snap.sim_time_sec)}`;
+      if (compareKey !== this.lastComparisonKey) {
+        this.lastComparisonKey = compareKey;
+        const report = computeComparisonDiff(
+          this.activeExemplar,
+          this.activeComparisonPreset,
+          busSnap,
+          snap.sim_time_sec,
+          snap.tick_index,
+          adapter,
+        );
+        this.lastComparisonReport = report;
+        this.renderComparisonBody(report);
+      }
     }
   }
 
@@ -341,6 +378,7 @@ export class WhatIfPanel {
     this.loopbackStatusEl.setAttribute("data-testid", "native-loopback-status");
     this.loopbackStatusEl.textContent = "Origin: Certified Surrogate (local loopback idle)";
     this.listen(nativeBtn, "click", () => {
+      this.manualLoopbackAttempted = true;
       this.loopbackStatusEl.textContent = "Probing /api/status...";
       void runNativeStudioLoopback(this.activeExemplar, this.paramBus.snapshot()).then((res) => {
         this.loopbackStatusEl.textContent = `[${res.mode}] ${res.summary}`;

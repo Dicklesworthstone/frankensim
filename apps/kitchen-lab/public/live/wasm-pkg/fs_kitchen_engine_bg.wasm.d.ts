@@ -2,6 +2,7 @@
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
 export const __wbg_kitchentwinsim_free: (a: number, b: number) => void;
+export const __wbg_studiokitchenkernel_free: (a: number, b: number) => void;
 export const kitchentwinsim_active_time_s: (a: number) => number;
 export const kitchentwinsim_engine_info: (a: number) => [number, number];
 export const kitchentwinsim_last_error: (a: number) => [number, number];
@@ -23,6 +24,19 @@ export const kitchentwinsim_step_all: (a: number, b: number, c: number, d: numbe
 export const kitchentwinsim_step_frame: (a: number, b: number) => number;
 export const kitchentwinsim_trigger_deglaze: (a: number, b: number) => void;
 export const kitchentwinsim_trigger_knife_cut: (a: number) => void;
+export const studiokitchenkernel_engine_info: (a: number) => [number, number];
+export const studiokitchenkernel_evaluate_snapshot: (a: number) => [number, number];
+export const studiokitchenkernel_evaluate_whatif: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
+export const studiokitchenkernel_fallback_mask: (a: number) => number;
+export const studiokitchenkernel_matdb_catalog_digest: (a: number) => [number, number];
+export const studiokitchenkernel_new: () => number;
+export const studiokitchenkernel_render_audio_block: (a: number, b: number) => [number, number];
+export const studiokitchenkernel_reset: (a: number) => void;
+export const studiokitchenkernel_schema_version: (a: number) => number;
+export const studiokitchenkernel_set_kitchen_spec: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const studiokitchenkernel_set_params: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => void;
+export const studiokitchenkernel_state_digest_hex: (a: number) => [number, number];
+export const studiokitchenkernel_step: (a: number, b: number) => number;
 export const wasm_init: () => void;
 export const __wbindgen_externrefs: WebAssembly.Table;
 export const __wbindgen_free: (a: number, b: number, c: number) => void;

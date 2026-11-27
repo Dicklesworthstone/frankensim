@@ -366,6 +366,32 @@ export interface PlumeTelemetry {
   readonly r744_cop?: number;
   readonly fuel_mode?: "gas" | "induction";
   readonly climate_label?: string;
+  // Live 21-crate FrankenSim WASM diagnostics (present when Core Solve [WASM] is active)
+  readonly baffle_grease_eff?: number;
+  readonly plume_velocity_m_s?: number;
+  readonly cook_globe_temp_c?: number;
+  readonly cook_wet_bulb_c?: number;
+  readonly gas_flame_temp_c?: number;
+  readonly gas_pan_efficiency?: number;
+  readonly gas_co_ppm?: number;
+  readonly ind_skin_depth_mm?: number;
+  readonly ind_coupling_eff?: number;
+  readonly ind_reflected_ohm?: number;
+  readonly walkin_frost_mass_kg?: number;
+  readonly walkin_frost_ua_factor?: number;
+  readonly r744_cop_carnot?: number;
+  readonly r744_p_high_bar?: number;
+  readonly r744_is_supercritical?: boolean;
+  readonly r448a_cop?: number;
+  readonly r448a_glide_k?: number;
+  readonly mua_backdraft_warning?: boolean;
+  readonly eproc_log_e?: number;
+  readonly eproc_alarm?: boolean;
+  readonly spl_db?: number;
+  readonly loudness_sone?: number;
+  readonly loudness_phon?: number;
+  readonly sharpness_acum?: number;
+  readonly state_digest_hex?: string;
 }
 
 export interface ClearanceTelemetry {

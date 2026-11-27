@@ -34,6 +34,7 @@ pub mod matdb_packs;
 pub mod oven_rig;
 pub mod prep_spatial_rig;
 pub mod stove_rig;
+pub mod studio_kernel;
 
 use std::sync::OnceLock;
 

@@ -1,6 +1,7 @@
 import { KITCHEN_ARCHETYPES, type ExemplarSlug } from "../sim/KitchenSpecs.ts";
 import { STUDIO_PARAM_SPECS, type CanonicalParamKey, type ParamBus } from "../sim/ParamBus.ts";
 import { type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
+import { type StudioWasmAdapter } from "../sim/StudioWasmBridge.ts";
 import { type ComparisonDiffReport, type ComparisonPresetId } from "../controls/ComparisonEngine.ts";
 import { WhatIfPanel } from "../controls/WhatIfPanel.ts";
 import { CAMERA_PRESETS, type CameraPresetId } from "../three/CameraController.ts";
@@ -12,7 +13,7 @@ import { originBadgeClassName } from "./InspectorPanel.ts";
  *
  * - Keeps the 3D kitchen model visually primary at all times (`pointer-events: none` shell)
  * - Exemplar switcher across all 5 canonical commercial kitchen archetypes
- * - 6 Camera Preset buttons + 4 Real-Physics Overlay mode toggles
+ * - 6 Camera Preset buttons + 4 Real-Physics Overlay mode toggles + 48 kHz WASM Audio toggle
  * - Play / Pause, Speed selector, 180 s rush timeline scrubber & live SI KPI strip
  * - Collapsible interactive physics parameter drawer bound to ParamBus
  * - Hide UI toggle (icon-only on narrow mobile <= 640px; clean 375px layout).
@@ -28,6 +29,8 @@ export interface StudioHudActions {
   readonly onParamChange: (key: CanonicalParamKey, value: number) => void;
   readonly onRefreshFromParams?: () => void;
   readonly onNativeVerified?: (verified: boolean) => void;
+  readonly onToggleAudio?: () => boolean;
+  readonly getWasmAdapter?: () => StudioWasmAdapter | null;
 }
 
 const OVERLAY_SPECS: readonly { readonly id: OverlayMode; readonly label: string }[] = [
@@ -61,6 +64,7 @@ export class StudioHud {
   private whatIfPanel!: WhatIfPanel;
   private whatIfToggleBtn!: HTMLButtonElement;
   private compareToggleBtn!: HTMLButtonElement;
+  private audioToggleBtn!: HTMLButtonElement;
 
   private hudHidden: boolean;
   private paramsOpen: boolean;
@@ -85,6 +89,7 @@ export class StudioHud {
       onNativeVerified: (verified) => {
         this.actions.onNativeVerified?.(verified);
       },
+      getWasmAdapter: () => this.actions.getWasmAdapter?.() ?? null,
     });
 
     this.buildDom();
@@ -288,6 +293,20 @@ export class StudioHud {
       this.overlayButtons.set(ov.id, btn);
       overlayCard.appendChild(btn);
     }
+
+    this.audioToggleBtn = document.createElement("button");
+    this.audioToggleBtn.type = "button";
+    this.audioToggleBtn.className = "btn-chip btn-chip--verdigris";
+    this.audioToggleBtn.setAttribute("aria-pressed", "false");
+    this.audioToggleBtn.setAttribute("data-testid", "audio-toggle");
+    this.audioToggleBtn.title = "Toggle 48 kHz FrankenSim Kitchen Acoustics (fs-modal + fs-aeroac + ISO 532-1)";
+    this.audioToggleBtn.textContent = "🔇 Audio";
+    this.listen(this.audioToggleBtn, "click", () => {
+      const playing = this.actions.onToggleAudio?.() ?? false;
+      this.audioToggleBtn.setAttribute("aria-pressed", playing ? "true" : "false");
+      this.audioToggleBtn.textContent = playing ? "🔊 48kHz" : "🔇 Audio";
+    });
+    overlayCard.appendChild(this.audioToggleBtn);
 
     const hideBtn = document.createElement("button");
     hideBtn.type = "button";

@@ -1,6 +1,11 @@
-import { type ExemplarSlug } from "../sim/KitchenSpecs.ts";
+import { getBlueprint, type ExemplarSlug } from "../sim/KitchenSpecs.ts";
 import { type CanonicalParamKey } from "../sim/ParamBus.ts";
 import { KitchenPhysicsEngine } from "../sim/PhysicsModel.ts";
+import {
+  STUDIO_SNAP_IDX,
+  buildWalkInSurrogateFromWasm,
+  type StudioWasmAdapter,
+} from "../sim/StudioWasmBridge.ts";
 import { evaluateWalkInSurrogatePack, type WalkInSurrogateResult } from "./SurrogatePackEvaluator.ts";
 
 /**
@@ -154,9 +159,9 @@ export const COMPARISON_PRESETS: readonly {
   {
     id: "sea_vs_phoenix",
     label: "Sea Level vs Phoenix 115°F",
-    title: "Climate Stress: Sea Level 75°F vs Phoenix 115°F (Ice Harvest & R-744 COP)",
-    baselineLabel: "Baseline: Sea Level 75°F (R-744 COP 3.15)",
-    candidateLabel: "Candidate: Phoenix 115°F (R-744 COP 1.72)",
+    title: "Climate Stress: Sea Level 75°F vs Phoenix 115°F (Peng-Robinson R-744 & Ice Harvest)",
+    baselineLabel: "Baseline: Sea Level 75°F (Subcritical R-744)",
+    candidateLabel: "Candidate: Phoenix 115°F (Transcritical R-744)",
     baselinePatch: {
       climate_preset: 0,
       ambient_temp_c: 23.9,
@@ -174,25 +179,44 @@ function evaluateSide(
   tickIndex: number,
   params: Readonly<Record<CanonicalParamKey, number>>,
   label: string,
+  wasmAdapter?: StudioWasmAdapter | null,
 ): ComparisonScenarioSide {
   const engine = new KitchenPhysicsEngine(slug, null, "surrogate");
   const snap = engine.evaluateAt(simTimeSec, tickIndex, params);
-  const climate = getClimateSpec(params.climate_preset);
-  const evapBtuHr = Math.round(12000 * (climate.r744Cop / 3.15) * 0.4 + 12000 * 0.6);
 
-  const surrogate = evaluateWalkInSurrogatePack({
-    hot_pans_count: params.walkin_hot_pans,
-    pan_depth_tenths_in: params.pan_depth_in * 10,
-    prechill_temp_decidegf: 1600,
-    door_open_min_per_hr: Math.max(2, Math.round((params.walkin_door_duty_pct / 100) * 60)),
-    evap_capacity_btu_hr: Math.max(9000, Math.min(18000, evapBtuHr)),
-    staggered_t1_t0: params.walkin_stagger_mode >= 0.5,
-  });
+  let surrogate: WalkInSurrogateResult;
+  let rtuCoolingKw: number;
+  let peakDemand15MinKw: number;
+  let upperWbgtC: number;
+  let captureEfficiencyPct: number;
+
+  if (wasmAdapter?.isReady()) {
+    const w = wasmAdapter.evaluateWhatIf(getBlueprint(slug), params);
+    surrogate = buildWalkInSurrogateFromWasm(w, params);
+    rtuCoolingKw = w[STUDIO_SNAP_IDX.RTU_COOLING_KW]!;
+    peakDemand15MinKw = w[STUDIO_SNAP_IDX.PEAK_DEMAND_15MIN_KW]!;
+    upperWbgtC = w[STUDIO_SNAP_IDX.UPPER_ZONE_WBGT_C]!;
+    captureEfficiencyPct = w[STUDIO_SNAP_IDX.CAPTURE_EFFICIENCY]! * 100;
+  } else {
+    const climate = getClimateSpec(params.climate_preset);
+    const evapBtuHr = Math.round(12000 * (climate.r744Cop / 3.15) * 0.4 + 12000 * 0.6);
+
+    surrogate = evaluateWalkInSurrogatePack({
+      hot_pans_count: params.walkin_hot_pans,
+      pan_depth_tenths_in: params.pan_depth_in * 10,
+      prechill_temp_decidegf: 1600,
+      door_open_min_per_hr: Math.max(2, Math.round((params.walkin_door_duty_pct / 100) * 60)),
+      evap_capacity_btu_hr: Math.max(9000, Math.min(18000, evapBtuHr)),
+      staggered_t1_t0: params.walkin_stagger_mode >= 0.5,
+    });
+    rtuCoolingKw = snap.plume.rtu_cooling_kw ?? snap.plume.convective_heat_kw * 0.45;
+    peakDemand15MinKw = snap.plume.peak_demand_15min_kw ?? snap.plume.convective_heat_kw * 0.85;
+    upperWbgtC = snap.plume.upper_zone_wbgt_c;
+    captureEfficiencyPct = snap.plume.capture_efficiency * 100;
+  }
 
   const peakWalkinF = surrogate.peak_box_air_decidegf / 10;
   const walkinPass41F = surrogate.fda_box_air_pass;
-  const rtuCoolingKw = snap.plume.rtu_cooling_kw ?? snap.plume.convective_heat_kw * 0.45;
-  const peakDemand15MinKw = snap.plume.peak_demand_15min_kw ?? snap.plume.convective_heat_kw * 0.85;
   const aisleWaitSec = snap.clearance.aisle_wait_sec ?? Math.round(snap.clearance.aisle_congestion_index * 18);
 
   const badge = !surrogate.in_validity_domain
@@ -210,15 +234,15 @@ function evaluateSide(
     rtuCoolingKw,
     peakDemand15MinKw,
     aisleWaitSec,
-    upperWbgtC: snap.plume.upper_zone_wbgt_c,
-    captureEfficiencyPct: snap.plume.capture_efficiency * 100,
+    upperWbgtC,
+    captureEfficiencyPct,
     surrogate,
   };
 }
 
 /**
  * Evaluate both sides of a synchronized Split-Screen / Diff comparison preset at the
- * exact active simulation timestamp `simTimeSec`.
+ * exact active simulation timestamp `simTimeSec` (backed by live WASM when available).
  */
 export function computeComparisonDiff(
   slug: ExemplarSlug,
@@ -226,13 +250,14 @@ export function computeComparisonDiff(
   baseParams: Readonly<Record<CanonicalParamKey, number>>,
   simTimeSec: number,
   tickIndex: number,
+  wasmAdapter?: StudioWasmAdapter | null,
 ): ComparisonDiffReport {
   const preset = COMPARISON_PRESETS.find((p) => p.id === presetId) ?? COMPARISON_PRESETS[0]!;
   const baselineParams: Record<CanonicalParamKey, number> = { ...baseParams, ...preset.baselinePatch };
   const candidateParams: Record<CanonicalParamKey, number> = { ...baseParams, ...preset.candidatePatch };
 
-  const baseline = evaluateSide(slug, simTimeSec, tickIndex, baselineParams, preset.baselineLabel);
-  const candidate = evaluateSide(slug, simTimeSec, tickIndex, candidateParams, preset.candidateLabel);
+  const baseline = evaluateSide(slug, simTimeSec, tickIndex, baselineParams, preset.baselineLabel, wasmAdapter);
+  const candidate = evaluateSide(slug, simTimeSec, tickIndex, candidateParams, preset.candidateLabel, wasmAdapter);
 
   return {
     presetId: preset.id,
