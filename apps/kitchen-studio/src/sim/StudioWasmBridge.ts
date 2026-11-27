@@ -289,6 +289,13 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
     return t;
   }
 
+  reset(): void {
+    if (this.disposed) return;
+    this.kernel.reset();
+    this.cachedSnapshot = this.kernel.evaluate_snapshot();
+    this.cachedDigest = this.kernel.state_digest_hex();
+  }
+
   syncBlueprint(bp: KitchenBlueprint): void {
     if (this.disposed) return;
     if (this.activeBlueprint?.spec.slug === bp.spec.slug) {

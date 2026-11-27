@@ -43,6 +43,7 @@ export class WhatIfPanel {
   private compareVisible: boolean;
   private lastComparisonReport: ComparisonDiffReport | null;
   private lastComparisonKey: string;
+  private lastSnapshot: StudioFrameSnapshot | null;
   private manualLoopbackAttempted: boolean;
 
   private readonly fuelBtns: Map<number, HTMLButtonElement>;
@@ -64,6 +65,7 @@ export class WhatIfPanel {
     this.compareVisible = false;
     this.lastComparisonReport = null;
     this.lastComparisonKey = "";
+    this.lastSnapshot = null;
     this.manualLoopbackAttempted = false;
     this.cleanup = [];
     this.fuelBtns = new Map();
@@ -156,11 +158,20 @@ export class WhatIfPanel {
     }
 
     const cSpec = getClimateSpec(clim);
+    const snap = this.lastSnapshot;
+    const tBoil = snap?.plume.boiling_point_c ?? cSpec.boilingPointC;
+    const rho = snap?.plume.air_density_kg_m3 ?? cSpec.airDensityKgM3;
+    const ice = snap?.plume.ice_harvest_derate ?? cSpec.iceHarvestDerate;
+    const r744Cop = snap?.plume.r744_cop ?? cSpec.r744Cop;
+    const co2Tag = snap?.plume.r744_is_supercritical
+      ? ` [Transcritical ${(snap.plume.r744_p_high_bar ?? 80).toFixed(0)} bar]`
+      : "";
     this.climateMetricsEl.textContent =
-      `P_atm ${cSpec.pressureKpa.toFixed(1)} kPa · T_boil ${cSpec.boilingPointC.toFixed(1)}°C · ρ ${cSpec.airDensityKgM3.toFixed(3)} kg/m³ · Ice ×${cSpec.iceHarvestDerate.toFixed(2)} · R-744 COP ${cSpec.r744Cop.toFixed(2)}`;
+      `P_atm ${cSpec.pressureKpa.toFixed(1)} kPa · T_boil ${tBoil.toFixed(1)}°C · ρ ${rho.toFixed(3)} kg/m³ · Ice ×${ice.toFixed(2)} · R-744 COP ${r744Cop.toFixed(2)}${co2Tag}`;
   }
 
   updateFromSnapshot(snap: StudioFrameSnapshot): void {
+    this.lastSnapshot = snap;
     const clim = Math.round(this.paramBus.get("climate_preset"));
     const cSpec = getClimateSpec(clim);
     const tBoil = snap.plume.boiling_point_c ?? cSpec.boilingPointC;
@@ -168,7 +179,7 @@ export class WhatIfPanel {
     const ice = snap.plume.ice_harvest_derate ?? cSpec.iceHarvestDerate;
     const r744Cop = snap.plume.r744_cop ?? cSpec.r744Cop;
     const co2Tag = snap.plume.r744_is_supercritical
-      ? ` [Transcritical ${(snap.plume.r744_p_high_bar ?? 105).toFixed(0)} bar]`
+      ? ` [Transcritical ${(snap.plume.r744_p_high_bar ?? 80).toFixed(0)} bar]`
       : "";
     this.climateMetricsEl.textContent =
       `P_atm ${cSpec.pressureKpa.toFixed(1)} kPa · T_boil ${tBoil.toFixed(1)}°C · ρ ${rho.toFixed(3)} kg/m³ · Ice ×${ice.toFixed(2)} · R-744 COP ${r744Cop.toFixed(2)}${co2Tag}`;
@@ -380,7 +391,8 @@ export class WhatIfPanel {
     this.listen(nativeBtn, "click", () => {
       this.manualLoopbackAttempted = true;
       this.loopbackStatusEl.textContent = "Probing /api/status...";
-      void runNativeStudioLoopback(this.activeExemplar, this.paramBus.snapshot()).then((res) => {
+      const activeBadge = this.lastSnapshot?.origin.badge ?? "Certified Surrogate [Reduced Rung]";
+      void runNativeStudioLoopback(this.activeExemplar, this.paramBus.snapshot(), "", activeBadge).then((res) => {
         this.loopbackStatusEl.textContent = `[${res.mode}] ${res.summary}`;
         this.cb.onNativeVerified(res.ok && res.mode === "native_verified");
       });

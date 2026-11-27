@@ -290,6 +290,11 @@ export class StudioOverlayManager {
 
     const eta = snapshot.plume.capture_efficiency;
     const spill = snapshot.plume.spillage_fraction;
+    const plumeVelScale =
+      snapshot.plume.plume_velocity_m_s !== undefined
+        ? Math.max(0.55, Math.min(2.4, snapshot.plume.plume_velocity_m_s / 0.95))
+        : 1.0;
+    const backdraftBoost = snapshot.plume.mua_backdraft_warning ? 1.45 : 1.0;
     const t = snapshot.sim_time_sec;
     const segsPerLine = 10;
 
@@ -306,7 +311,7 @@ export class StudioOverlayManager {
         const u1 = (s + 1) / segsPerLine;
         const sample = (u: number): [number, number, number] => {
           const z = baseZ + u * (topZ - baseZ);
-          const swirl = 0.08 * Math.sin(t * 2.6 * seed.speedScale + seed.phase + u * 5.2);
+          const swirl = 0.08 * Math.sin(t * 2.6 * plumeVelScale * seed.speedScale + seed.phase + u * 5.2);
           let x: number;
           let y: number;
           if (!spillsOut) {
@@ -316,7 +321,7 @@ export class StudioOverlayManager {
             y = seed.baseY + (hoodCenterY - seed.baseY) * pull * 0.55 + swirl * 0.6;
           } else {
             // Under-exhausted thermal/grease plume curls outward past hood apron into aisle
-            const escape = Math.pow(Math.max(0, u - 0.35), 1.45) * (1.2 + 2.4 * spill);
+            const escape = Math.pow(Math.max(0, u - 0.35), 1.45) * (1.2 + 2.4 * spill) * backdraftBoost;
             x = seed.baseX + seed.lateralBias * escape * 0.65 + swirl * 1.4;
             y = seed.baseY + escape * 1.35 + Math.abs(swirl);
           }

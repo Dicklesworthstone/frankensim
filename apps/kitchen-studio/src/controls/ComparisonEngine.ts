@@ -143,8 +143,8 @@ export const COMPARISON_PRESETS: readonly {
     id: "gas_vs_induction",
     label: "Gas vs Induction Suite",
     title: "Cookline Electrification: Open Gas Suite vs Ferromagnetic Induction Suite",
-    baselineLabel: "Baseline: Open Gas Suite (42% η_th)",
-    candidateLabel: "Candidate: Induction Suite (86% η_th)",
+    baselineLabel: "Baseline: Open Gas Suite (GRI-Mech 3.0)",
+    candidateLabel: "Candidate: Induction Suite (25 kHz EM)",
     baselinePatch: {
       fuel_mode: 0,
       burner_firing_pct: 85,
@@ -160,8 +160,8 @@ export const COMPARISON_PRESETS: readonly {
     id: "sea_vs_phoenix",
     label: "Sea Level vs Phoenix 115°F",
     title: "Climate Stress: Sea Level 75°F vs Phoenix 115°F (Peng-Robinson R-744 & Ice Harvest)",
-    baselineLabel: "Baseline: Sea Level 75°F (Subcritical R-744)",
-    candidateLabel: "Candidate: Phoenix 115°F (Transcritical R-744)",
+    baselineLabel: "Baseline: Sea Level 75°F (R-744 ~80 bar)",
+    candidateLabel: "Candidate: Phoenix 115°F (Extreme Transcritical R-744)",
     baselinePatch: {
       climate_preset: 0,
       ambient_temp_c: 23.9,

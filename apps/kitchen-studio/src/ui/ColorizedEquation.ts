@@ -142,7 +142,7 @@ export function buildWalkinInfiltrationEquation(
       { text: ")" },
     ],
     variables: [
-      { symbol: "Q_inf", description: "Sensible infiltration load", liveValue: `${Math.round(infiltrationW)} W`, tone: "power" },
+      { symbol: "Q_inf", description: "Total doorway infiltration (sens + lat)", liveValue: `${Math.round(infiltrationW)} W`, tone: "power" },
       { symbol: "T", description: "Cooler interior air", liveValue: `${coolerTempC.toFixed(1)} °C`, tone: "thermal" },
       { symbol: "θ_door", description: "Instantaneous swing angle", liveValue: `${doorAngleDeg.toFixed(0)}°`, tone: "geom" },
     ],

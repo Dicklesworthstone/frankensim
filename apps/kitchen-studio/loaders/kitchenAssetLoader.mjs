@@ -158,8 +158,20 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
         arch.includes("GRIDDLE") ||
         arch.includes("CHARBROILER") ||
         arch.includes("FRYER") ||
-        arch.includes("INDUCTION");
-      rawMeshes.push({ obj, matchedFx, arch, isHot });
+        arch.includes("INDUCTION") ||
+        arch.includes("COMBI") ||
+        arch.includes("KETTLE") ||
+        arch.includes("TILT");
+      const isCold =
+        arch.includes("WALKIN") ||
+        arch.includes("REACHIN") ||
+        arch.includes("BLAST") ||
+        arch.includes("ICE") ||
+        arch.includes("FREEZER") ||
+        arch.includes("REFRIG");
+      const isHood = arch.includes("HOOD") || arch.includes("CANOPY") || arch.includes("VENT");
+      const thermalRole = isHot ? "hot" : isCold ? "cold" : isHood ? "hood" : "ambient";
+      rawMeshes.push({ obj, matchedFx, arch, isHot, isCold, isHood, thermalRole });
     });
 
     const batchGroups = new Map();
@@ -174,7 +186,7 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
       if (!gId) { gId = nextG++; geomIds.set(item.obj.geometry, gId); }
       let mId = matIds.get(m);
       if (!mId) { mId = nextM++; matIds.set(m, mId); }
-      const key = `${gId}:${mId}:${item.isHot ? 1 : 0}`;
+      const key = `${gId}:${mId}:${item.thermalRole}`;
       let list = batchGroups.get(key);
       if (!list) { list = []; batchGroups.set(key, list); }
       list.push(item);
@@ -183,6 +195,8 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
     const thermalMeshes = [];
     const originalMaterials = new Map();
     const hotApplianceMeshes = [];
+    const coldApplianceMeshes = [];
+    const hoodApplianceMeshes = [];
     const instancedContainer = new THREE.Group();
     instancedContainer.name = "GPU_INSTANCED_STATIC_BATCH";
     const invSceneMatrix = new THREE.Matrix4().copy(sceneGroup.matrixWorld).invert();
@@ -224,10 +238,14 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
       thermalMeshes.push(inst);
       if (first.isHot && repFx) {
         hotApplianceMeshes.push({ mesh: inst, archetypeId: first.arch, fixtureId: repFx.fixture_id });
+      } else if (first.isCold && repFx) {
+        coldApplianceMeshes.push({ mesh: inst, archetypeId: first.arch, fixtureId: repFx.fixture_id });
+      } else if (first.isHood && repFx) {
+        hoodApplianceMeshes.push({ mesh: inst, archetypeId: first.arch, fixtureId: repFx.fixture_id });
       }
     }
 
-    for (const { obj, matchedFx, arch, isHot } of rawMeshes) {
+    for (const { obj, matchedFx, arch, isHot, isCold, isHood } of rawMeshes) {
       if (handled.has(obj)) continue;
       obj.castShadow = true;
       obj.receiveShadow = true;
@@ -260,6 +278,10 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
         };
         if (isHot) {
           hotApplianceMeshes.push({ mesh: obj, archetypeId: arch, fixtureId: matchedFx.fixture_id });
+        } else if (isCold) {
+          coldApplianceMeshes.push({ mesh: obj, archetypeId: arch, fixtureId: matchedFx.fixture_id });
+        } else if (isHood) {
+          hoodApplianceMeshes.push({ mesh: obj, archetypeId: arch, fixtureId: matchedFx.fixture_id });
         }
       }
     }
@@ -281,6 +303,8 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
       thermalMeshes,
       originalMaterials,
       hotApplianceMeshes,
+      coldApplianceMeshes,
+      hoodApplianceMeshes,
       assetBytes: arrayBuffer.byteLength,
       meshCount: stats.meshCount,
       triangleCount: stats.triangleCount,

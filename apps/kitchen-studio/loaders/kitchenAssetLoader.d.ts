@@ -12,6 +12,16 @@ export interface LoadedExemplarBinaryAsset {
     readonly archetypeId: string;
     readonly fixtureId: string;
   }[];
+  readonly coldApplianceMeshes?: readonly {
+    readonly mesh: THREE.Mesh;
+    readonly archetypeId: string;
+    readonly fixtureId: string;
+  }[];
+  readonly hoodApplianceMeshes?: readonly {
+    readonly mesh: THREE.Mesh;
+    readonly archetypeId: string;
+    readonly fixtureId: string;
+  }[];
   readonly assetBytes: number;
   readonly meshCount: number;
   readonly triangleCount: number;

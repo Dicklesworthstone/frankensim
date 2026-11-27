@@ -74,6 +74,7 @@ export function applyEquipmentSnapshot(
 
     // 7. Photoreal thermal/optical cues (suppressed cleanly while Thermal IR shader owns materials)
     const isInduction = snapshot.plume.fuel_mode === "induction";
+    const planckRgb = snapshot.plume.hot_glow_rgb;
     const firingNorm = Math.max(0, Math.min(1, state.firing_power_kw / 45));
     if (rig.flameRings.length > 0) {
       const pulse = 0.88 + 0.12 * Math.sin(snapshot.sim_time_sec * 14.0 + rig.baseLocalPos.x * 3.1);
@@ -82,8 +83,13 @@ export function applyEquipmentSnapshot(
         ring.scale.set(scale, scale, 1);
         const mat = ring.material as THREE.MeshStandardMaterial;
         if (isInduction) {
-          mat.color.setHex(0xff7038);
-          mat.emissive.setHex(0xff4a18);
+          if (planckRgb) {
+            mat.color.setRGB(Math.min(1, 0.45 + planckRgb[0] * 0.55), Math.min(1, 0.18 + planckRgb[1] * 0.55), Math.min(1, 0.06 + planckRgb[2] * 0.4));
+            mat.emissive.setRGB(Math.min(1, 0.4 + planckRgb[0] * 0.6), Math.min(1, 0.12 + planckRgb[1] * 0.5), Math.min(1, 0.04 + planckRgb[2] * 0.35));
+          } else {
+            mat.color.setHex(0xff7038);
+            mat.emissive.setHex(0xff4a18);
+          }
           mat.emissiveIntensity = 0.6 + 2.2 * firingNorm;
         } else {
           mat.color.setHex(0x3ba4ff);

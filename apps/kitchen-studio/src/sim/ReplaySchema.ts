@@ -377,6 +377,8 @@ export interface PlumeTelemetry {
   readonly ind_skin_depth_mm?: number;
   readonly ind_coupling_eff?: number;
   readonly ind_reflected_ohm?: number;
+  readonly walkin_infil_sensible_w?: number;
+  readonly walkin_infil_latent_w?: number;
   readonly walkin_frost_mass_kg?: number;
   readonly walkin_frost_ua_factor?: number;
   readonly r744_cop_carnot?: number;
@@ -391,6 +393,8 @@ export interface PlumeTelemetry {
   readonly loudness_sone?: number;
   readonly loudness_phon?: number;
   readonly sharpness_acum?: number;
+  readonly hot_glow_rgb?: readonly [number, number, number];
+  readonly wasm_fallback_mask?: number;
   readonly state_digest_hex?: string;
 }
 

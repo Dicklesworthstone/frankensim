@@ -109,12 +109,32 @@ export class InspectorPanel {
         } else if (spec?.category === "ventilation" && snapshot.plume.baffle_grease_eff !== undefined) {
           items.push(["Stokes Grease η", `${(snapshot.plume.baffle_grease_eff * 100).toFixed(0)}%`]);
           items.push(["ISO 7243 T_g/T_nw", `${(snapshot.plume.cook_globe_temp_c ?? 0).toFixed(1)} / ${(snapshot.plume.cook_wet_bulb_c ?? 0).toFixed(1)} °C`]);
+          items.push([
+            "Plume v / MUA",
+            `${(snapshot.plume.plume_velocity_m_s ?? 0).toFixed(2)} m/s · ${snapshot.plume.mua_backdraft_warning ? "BACKDRAFT WARN" : "Balanced"}`,
+          ]);
         } else if (spec?.category === "cold_storage" && snapshot.plume.r744_cop !== undefined) {
           const co2Mode = snapshot.plume.r744_is_supercritical
-            ? `Transcrit ${(snapshot.plume.r744_p_high_bar ?? 105).toFixed(0)} bar`
+            ? `Transcrit ${(snapshot.plume.r744_p_high_bar ?? 80).toFixed(0)} bar`
             : `Subcrit ${(snapshot.plume.r744_p_high_bar ?? 68).toFixed(0)} bar`;
           items.push(["PR R-744 COP", `${snapshot.plume.r744_cop.toFixed(2)} (${co2Mode})`]);
           items.push(["R-448A / Frost", `COP ${(snapshot.plume.r448a_cop ?? 3.0).toFixed(2)} · ${(snapshot.plume.walkin_frost_mass_kg ?? 0.14).toFixed(2)} kg`]);
+          if (snapshot.plume.walkin_infil_sensible_w !== undefined) {
+            items.push([
+              "Infil Sens / Lat",
+              `${Math.round(snapshot.plume.walkin_infil_sensible_w)} / ${Math.round(snapshot.plume.walkin_infil_latent_w ?? 0)} W`,
+            ]);
+          }
+        }
+        if (snapshot.plume.eproc_log_e !== undefined) {
+          const splPart =
+            snapshot.plume.spl_db && snapshot.plume.spl_db > 1
+              ? ` · ${snapshot.plume.spl_db.toFixed(0)} dB`
+              : "";
+          items.push([
+            "e-proc / SPL",
+            `logE ${snapshot.plume.eproc_log_e.toFixed(2)}${snapshot.plume.eproc_alarm ? " ALARM" : ""}${splPart}`,
+          ]);
         }
       }
       for (const [k, v] of items) {
@@ -183,7 +203,7 @@ export class InspectorPanel {
 
       const metrics = document.createElement("div");
       metrics.className = "inspector-metrics";
-      const items: readonly [string, string][] = [
+      const items: [string, string][] = [
         ["Local WBGT", `${cook.local_wbgt_c.toFixed(1)} °C`],
         ["Standing Height", `${cohort.standing_height_m.toFixed(3)} m`],
         ["Eye Elevation", `${cohort.eye_height_m.toFixed(3)} m`],
@@ -191,6 +211,20 @@ export class InspectorPanel {
         ["Held Vessel", cook.held_vessel_archetype],
         ["Min Clearance", `${snapshot.clearance.min_clearance_mm} mm`],
       ];
+      if (snapshot.origin.wasmExportVerified) {
+        if (snapshot.plume.cook_globe_temp_c !== undefined) {
+          items.push([
+            "ISO 7243 T_g/T_nw",
+            `${snapshot.plume.cook_globe_temp_c.toFixed(1)} / ${(snapshot.plume.cook_wet_bulb_c ?? 0).toFixed(1)} °C`,
+          ]);
+        }
+        if (snapshot.plume.spl_db !== undefined) {
+          items.push([
+            "ISO 532-1 Sound",
+            `${snapshot.plume.spl_db.toFixed(0)} dB · ${(snapshot.plume.loudness_sone ?? 0).toFixed(1)} sone`,
+          ]);
+        }
+      }
       for (const [k, v] of items) {
         metrics.appendChild(this.buildMetric(k, v));
       }

@@ -35,6 +35,7 @@ export async function runNativeStudioLoopback(
   slug: ExemplarSlug,
   params: Readonly<Record<CanonicalParamKey, number>>,
   endpointBase = "",
+  activeOriginLabel = "Certified Surrogate [Reduced Rung]",
 ): Promise<NativeLoopbackResponse> {
   const fsimSource = buildCanonicalWhatIfFsim(slug, params);
   const leak = findOemBrandLeak(fsimSource);
@@ -95,7 +96,7 @@ export async function runNativeStudioLoopback(
       ok: false,
       mode: "unavailable",
       status: 0,
-      summary: "Native loopback companion offline — continuing with Certified Surrogate [Reduced Rung].",
+      summary: `Native loopback companion offline — continuing with ${activeOriginLabel}.`,
       receiptJson: JSON.stringify({ status: "offline" }),
     };
   }

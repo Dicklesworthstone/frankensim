@@ -79,7 +79,9 @@ export class ThreeStudioScene {
 
   private kitchenScene: LoadedKitchenScene;
   private canonicalAsset: LoadedExemplarBinaryAsset | null;
-  private canonicalThermalMaterial: THREE.MeshStandardMaterial | null;
+  private canonicalHotMeshSet: Set<THREE.Object3D>;
+  private canonicalColdMeshSet: Set<THREE.Object3D>;
+  private canonicalHoodMeshSet: Set<THREE.Object3D>;
   private staffAnimator: StaffAnimator;
   private overlays: StudioOverlayManager;
   private activeSnapshot: StudioFrameSnapshot;
@@ -122,7 +124,9 @@ export class ThreeStudioScene {
     this.selectedEntity = null;
     this.selectedCookForPov = undefined;
     this.canonicalAsset = null;
-    this.canonicalThermalMaterial = null;
+    this.canonicalHotMeshSet = new Set();
+    this.canonicalColdMeshSet = new Set();
+    this.canonicalHoodMeshSet = new Set();
     this.loadGeneration = 0;
     this.pendingLoadPromise = Promise.resolve();
     this.wasmAdapter = null;
@@ -252,10 +256,9 @@ export class ThreeStudioScene {
       disposeLoadedAssetTree(this.canonicalAsset.sceneGroup);
       this.canonicalAsset = null;
     }
-    if (this.canonicalThermalMaterial) {
-      this.canonicalThermalMaterial.dispose();
-      this.canonicalThermalMaterial = null;
-    }
+    this.canonicalHotMeshSet.clear();
+    this.canonicalColdMeshSet.clear();
+    this.canonicalHoodMeshSet.clear();
   }
 
   private kickoffCanonicalAssetLoad(slug: ExemplarSlug): void {
@@ -275,19 +278,21 @@ export class ThreeStudioScene {
       }
 
       if (asset) {
-        // Hide procedural static shell/fixtures while keeping staff & physics overlays active
+        // Hide procedural static shell/fixtures while preserving staff & live physics overlays
         for (const child of kitchenRef.rootGroup.children) {
-          if (child.name !== "STAFF_RIG_CONTAINER" && child.name !== "STUDIO_OVERLAYS") {
+          if (
+            child.name !== "STAFF_RIG_CONTAINER" &&
+            child.name !== "OVERLAY_AIRFLOW_PLUME" &&
+            child.name !== "OVERLAY_COLLISION_HULLS"
+          ) {
             child.visible = false;
           }
         }
         kitchenRef.rootGroup.add(asset.sceneGroup);
         this.canonicalAsset = asset;
-        this.canonicalThermalMaterial = new THREE.MeshStandardMaterial({
-          color: 0x3b1a60,
-          roughness: 0.45,
-          metalness: 0.1,
-        });
+        this.canonicalHotMeshSet = new Set(asset.hotApplianceMeshes.map((h) => h.mesh));
+        this.canonicalColdMeshSet = new Set((asset.coldApplianceMeshes ?? []).map((c) => c.mesh));
+        this.canonicalHoodMeshSet = new Set((asset.hoodApplianceMeshes ?? []).map((h) => h.mesh));
         this.applyCurrentSnapshot();
         this.renderSingleFrame();
       }
@@ -515,31 +520,59 @@ export class ThreeStudioScene {
 
     const isInduction = this.activeSnapshot.plume.fuel_mode === "induction";
     const firingNorm = Math.max(0.1, Math.min(1, this.paramBus.get("burner_firing_pct") / 100));
+    const hotSet = this.canonicalHotMeshSet;
+    const coldSet = this.canonicalColdMeshSet;
+    const hoodSet = this.canonicalHoodMeshSet;
 
     if (thermalMode) {
-      // Apply calibrated Inferno thermal IR colormap across canonical hot & cold fixtures
+      // Calibrated Inferno thermal IR colormap distinguishing hot cookline, warm exhaust hood,
+      // lower cookline air, and cold walk-in/reach-in storage from live WASM temperatures
       const hotColor = thermalColorFromCelsius(185 + 130 * firingNorm);
+      const hoodColor = thermalColorFromCelsius(this.activeSnapshot.plume.upper_zone_wbgt_c + 14);
+      const coldColor = thermalColorFromCelsius(this.activeSnapshot.plume.walkin_air_temp_c);
       const ambColor = thermalColorFromCelsius(this.activeSnapshot.plume.lower_zone_wbgt_c);
-      const hotSet = new Set(asset.hotApplianceMeshes.map((h) => h.mesh));
       for (const mesh of asset.thermalMeshes) {
-        const mat = mesh.material as THREE.MeshStandardMaterial;
-        const c = hotSet.has(mesh) ? hotColor : ambColor;
+        const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+        if (!mat || !mat.color || !mat.emissive) continue;
+        const isHot = hotSet.has(mesh);
+        const isCold = coldSet.has(mesh);
+        const isHood = hoodSet.has(mesh);
+        const c = isHot ? hotColor : isCold ? coldColor : isHood ? hoodColor : ambColor;
         mat.color.setRGB(c.r, c.g, c.b);
         mat.emissive.setRGB(c.r * 0.45, c.g * 0.45, c.b * 0.45);
-        mat.emissiveIntensity = hotSet.has(mesh) ? 0.9 : 0.2;
+        mat.emissiveIntensity = isHot ? 0.92 : isHood ? 0.36 : isCold ? 0.14 : 0.2;
       }
     } else {
-      // Restore base PBR tones and highlight Gas (blue glow) vs Induction (copper-orange eddy glow)
-      const hotSet = new Set(asset.hotApplianceMeshes.map((h) => h.mesh));
+      // Restore base PBR tones and drive hot cookline emissive from live fs-render Planck blackbody RGB
+      const planckRgb = this.activeSnapshot.plume.hot_glow_rgb;
       for (const mesh of asset.thermalMeshes) {
-        const mat = mesh.material as THREE.MeshStandardMaterial;
+        const mat = mesh.material as THREE.MeshStandardMaterial | undefined;
+        if (!mat || !mat.color || !mat.emissive) continue;
         const baseHex = typeof mat.userData?.baseColorHex === "number" ? mat.userData.baseColorHex : null;
         if (baseHex !== null) {
           mat.color.setHex(baseHex);
         }
         if (hotSet.has(mesh)) {
-          mat.emissive.setHex(isInduction ? 0xff5a1f : 0x1b6ed6);
-          mat.emissiveIntensity = (isInduction ? 0.32 : 0.24) * firingNorm;
+          if (planckRgb) {
+            if (isInduction) {
+              // Live fs-render Planck blackbody incandescent coil/pan radiance
+              mat.emissive.setRGB(
+                Math.min(1, 0.35 + planckRgb[0] * 0.75),
+                Math.min(1, 0.10 + planckRgb[1] * 0.55),
+                Math.min(1, 0.04 + planckRgb[2] * 0.35),
+              );
+            } else {
+              // GRI-Mech CH* methane blue flame core blended with live fs-render Planck thermal radiance
+              mat.emissive.setRGB(
+                Math.min(1, 0.08 + planckRgb[0] * 0.28),
+                Math.min(1, 0.34 + planckRgb[1] * 0.32),
+                Math.min(1, 0.78 + planckRgb[2] * 0.22),
+              );
+            }
+          } else {
+            mat.emissive.setHex(isInduction ? 0xff5a1f : 0x1b6ed6);
+          }
+          mat.emissiveIntensity = (isInduction ? 0.34 : 0.26) * firingNorm;
         } else {
           mat.emissive.setHex(0x000000);
           mat.emissiveIntensity = 0;
@@ -594,7 +627,8 @@ export class ThreeStudioScene {
       return;
     }
 
-    let cursor: THREE.Object3D | null = hits[0]!.object;
+    const hit = hits[0]!;
+    let cursor: THREE.Object3D | null = hit.object;
     while (cursor) {
       const kind = cursor.userData?.selectableKind as string | undefined;
       if (kind === "cook" && typeof cursor.userData.cookId === "string") {
@@ -602,7 +636,11 @@ export class ThreeStudioScene {
         return;
       }
       if (kind === "fixture" && typeof cursor.userData.fixtureId === "string") {
-        const clickedId = cursor.userData.fixtureId;
+        // Resolve exact per-instance fixture ID when clicking GPU-instanced canonical meshes
+        const byInst = cursor.userData.fixtureByInstance as readonly ({ fixture_id?: string } | null)[] | undefined;
+        const instFxId =
+          typeof hit.instanceId === "number" && byInst ? byInst[hit.instanceId]?.fixture_id : undefined;
+        const clickedId = typeof instFxId === "string" ? instFxId : cursor.userData.fixtureId;
         const matched = this.activeSnapshot.equipment.find((eq) => eq.fixture_id === clickedId);
         const resolvedId = matched ? clickedId : (this.activeSnapshot.equipment[0]?.fixture_id ?? clickedId);
         this.selectEntity({ kind: "fixture", id: resolvedId });

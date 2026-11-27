@@ -332,6 +332,7 @@ export class KitchenPhysicsEngine {
     this.blueprint = getBlueprint(exemplar);
     this.lastWasmTick = -1;
     if (this.wasmAdapter) {
+      this.wasmAdapter.reset();
       this.wasmAdapter.syncBlueprint(this.blueprint);
     }
   }
@@ -375,8 +376,11 @@ export class KitchenPhysicsEngine {
     if (this.wasmAdapter?.isReady()) {
       this.wasmAdapter.syncBlueprint(bp);
       this.wasmAdapter.syncParams(params);
-      if (tickIndex !== this.lastWasmTick) {
+      if (this.lastWasmTick < 0 || tickIndex > this.lastWasmTick) {
         this.wasmAdapter.step(1 / 60);
+        this.lastWasmTick = tickIndex;
+      } else if (tickIndex < this.lastWasmTick) {
+        // User scrubbed backward or wrapped timeline: re-anchor tick tracker without stepping frost forward
         this.lastWasmTick = tickIndex;
       }
       wasmVec = this.wasmAdapter.evaluateSnapshot();
@@ -384,7 +388,15 @@ export class KitchenPhysicsEngine {
 
     const activeBoilingC = wasmVec ? wasmVec[STUDIO_SNAP_IDX.BOILING_POINT_C]! : climate.boilingPointC;
     const activeR744Cop = wasmVec ? wasmVec[STUDIO_SNAP_IDX.R744_COP]! : climate.r744Cop;
-    // Induction shifts energy directly into ferromagnetic pans (~86% vs ~42% gas), slashing hood spill ~54%
+    const activeR448aCop = wasmVec ? wasmVec[STUDIO_SNAP_IDX.R448A_COP]! : climate.r744Cop;
+    const wasmIndEffScale =
+      wasmVec && wasmVec[STUDIO_SNAP_IDX.IND_COUPLING_EFF]! > 0.4
+        ? Math.max(
+            0.35,
+            Math.min(0.75, wasmVec[STUDIO_SNAP_IDX.GAS_PAN_EFFICIENCY]! / wasmVec[STUDIO_SNAP_IDX.IND_COUPLING_EFF]!),
+          )
+        : 0.54;
+    // Induction shifts energy directly into ferromagnetic pans (~88-90% vs ~38-45% gas), slashing hood spill
     const fuelConvectiveFactor = isInduction ? 0.46 : 1.0;
 
     let totalConvectiveKw = 0;
@@ -423,7 +435,7 @@ export class KitchenPhysicsEngine {
           fx.archetype_id.includes("EURO-ISLAND") ||
           fx.archetype_id.includes("GRIDDLE") ||
           fx.archetype_id.includes("CHARBROILER");
-        const effPowerScale = isInduction && isGasSwappable ? 0.54 : 1.0;
+        const effPowerScale = isInduction && isGasSwappable ? wasmIndEffScale : 1.0;
         firingKw = (spec.rated_power_w / 1000) * effPowerScale * (0.35 + 0.65 * firingFrac) * (0.85 + 0.15 * rushCycle);
         // Radiative/convective split: induction reduces waste convective plume into hood by ~54%
         const convSplit = isGasSwappable ? 0.52 * fuelConvectiveFactor : 0.48;
@@ -506,7 +518,7 @@ export class KitchenPhysicsEngine {
           }
         }
         const baseColdC = fx.archetype_id.includes("BLAST") ? -14.0 : 3.2;
-        const copPenalty = 3.15 / Math.max(1.2, activeR744Cop);
+        const copPenalty = 3.21 / Math.max(1.1, activeR448aCop);
         totalElectricalDemandKw += (spec.rated_power_w / 1000) * copPenalty;
         const infiltrationRise = isWalkin ? 3.8 * doorDutyFrac + 2.4 * walkinDoorOpenFrac : 1.5 * doorDutyFrac;
         surfaceTempC = ambientC - 4.0;
@@ -795,6 +807,8 @@ export class KitchenPhysicsEngine {
               ind_skin_depth_mm: wasmVec[STUDIO_SNAP_IDX.IND_SKIN_DEPTH_MM]!,
               ind_coupling_eff: wasmVec[STUDIO_SNAP_IDX.IND_COUPLING_EFF]!,
               ind_reflected_ohm: wasmVec[STUDIO_SNAP_IDX.IND_REFLECTED_OHM]!,
+              walkin_infil_sensible_w: wasmVec[STUDIO_SNAP_IDX.WALKIN_INFIL_SENSIBLE_W]!,
+              walkin_infil_latent_w: wasmVec[STUDIO_SNAP_IDX.WALKIN_INFIL_LATENT_W]!,
               walkin_frost_mass_kg: wasmVec[STUDIO_SNAP_IDX.WALKIN_FROST_MASS_KG]!,
               walkin_frost_ua_factor: wasmVec[STUDIO_SNAP_IDX.WALKIN_FROST_UA_FACTOR]!,
               r744_cop_carnot: wasmVec[STUDIO_SNAP_IDX.R744_COP_CARNOT]!,
@@ -809,6 +823,12 @@ export class KitchenPhysicsEngine {
               loudness_sone: wasmVec[STUDIO_SNAP_IDX.LOUDNESS_SONE]!,
               loudness_phon: wasmVec[STUDIO_SNAP_IDX.LOUDNESS_PHON]!,
               sharpness_acum: wasmVec[STUDIO_SNAP_IDX.SHARPNESS_ACUM]!,
+              hot_glow_rgb: normalizeGlowRgb(
+                wasmVec[STUDIO_SNAP_IDX.HOT_GLOW_R]!,
+                wasmVec[STUDIO_SNAP_IDX.HOT_GLOW_G]!,
+                wasmVec[STUDIO_SNAP_IDX.HOT_GLOW_B]!,
+              ),
+              wasm_fallback_mask: this.wasmAdapter?.getFallbackMask(),
               state_digest_hex: this.wasmAdapter?.getStateDigestHex(),
             }
           : {}),
@@ -828,4 +848,12 @@ export class KitchenPhysicsEngine {
 
 export function getFixturePlacement(bp: KitchenBlueprint, fixtureId: string): BlueprintFixturePlacement | undefined {
   return bp.fixtures.find((f) => f.fixture_id === fixtureId);
+}
+
+function normalizeGlowRgb(r: number, g: number, b: number): readonly [number, number, number] {
+  const rr = Number.isFinite(r) ? Math.max(0, r) : 0;
+  const gg = Number.isFinite(g) ? Math.max(0, g) : 0;
+  const bb = Number.isFinite(b) ? Math.max(0, b) : 0;
+  const peak = Math.max(1, rr, gg, bb);
+  return [rr / peak, gg / peak, bb / peak] as const;
 }

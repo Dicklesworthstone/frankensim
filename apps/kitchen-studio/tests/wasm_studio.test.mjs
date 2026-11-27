@@ -74,6 +74,16 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
 
     assert.ok((gas.plume.gas_flame_temp_c ?? 0) > 1400, `GRI-Mech flame temp ${gas.plume.gas_flame_temp_c}`);
     assert.ok((gas.plume.gas_pan_efficiency ?? 0) > 0.22 && (gas.plume.gas_pan_efficiency ?? 0) < 0.62);
+    assert.ok(Array.isArray(gas.plume.hot_glow_rgb) && gas.plume.hot_glow_rgb.length === 3);
+    assert.ok(gas.plume.hot_glow_rgb.every((c) => Number.isFinite(c) && c >= 0 && c <= 1));
+    assert.ok((gas.plume.hot_glow_rgb[0] ?? 0) > (ind.plume.hot_glow_rgb?.[0] ?? 0));
+    assert.equal(gas.plume.wasm_fallback_mask, 0);
+    assert.ok((gas.plume.walkin_infil_sensible_w ?? 0) > 0);
+    assert.ok((gas.plume.walkin_infil_latent_w ?? -1) >= 0);
+    assert.ok(
+      Math.abs((gas.plume.spl_db ?? 58) - 58) > 0.5,
+      `ISO 532-1 SPL must compute live without audio streaming, got ${gas.plume.spl_db}`,
+    );
     assert.ok((ind.plume.ind_skin_depth_mm ?? 0) > 0.05 && (ind.plume.ind_skin_depth_mm ?? 0) < 2.0);
     assert.ok((ind.plume.ind_coupling_eff ?? 0) > 0.78);
     assert.ok(ind.plume.convective_heat_kw < gas.plume.convective_heat_kw * 0.68);
@@ -134,14 +144,21 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     const rms = Math.sqrt(sq / pcm.length);
     assert.ok(rms > 1e-4, `48 kHz kitchen audio must be audible, rms=${rms}`);
 
-    // Deterministic BLAKE3 digest across independent kernel instances
+    // Deterministic BLAKE3 digest across independent kernel instances + NaN sanitization + reset()
     const k1 = new mod.StudioKitchenKernel();
     const k2 = new mod.StudioKitchenKernel();
+    const frost0 = k1.evaluate_snapshot()[25];
     for (let i = 0; i < 6; i += 1) {
       k1.step(1 / 60);
       k2.step(1 / 60);
     }
     assert.equal(k1.state_digest_hex(), k2.state_digest_hex());
+    assert.ok(k1.evaluate_snapshot()[25] > frost0, "frost mass must grow on forward step");
+    k1.reset();
+    assert.equal(k1.evaluate_snapshot()[25], frost0, "reset() must restore initial frost mass");
+    k1.set_params(false, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN, Number.NaN, 25, Number.NaN, false, Number.NaN);
+    assert.equal(k1.fallback_mask(), 0, "NaN/Inf inputs must sanitize safely with zero fallbacks");
+    assert.ok(Array.from(k1.evaluate_snapshot()).every((v) => Number.isFinite(v)));
     k1.free?.();
     k2.free?.();
     adapter.dispose();

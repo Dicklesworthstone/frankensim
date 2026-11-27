@@ -69,7 +69,7 @@ function boot(): void {
   const paramBus = new ParamBus();
 
   let studio: ThreeStudioScene;
-  let hud: StudioHud;
+  let hud: StudioHud | undefined;
   let inspector: InspectorPanel;
 
   try {
@@ -79,13 +79,13 @@ function boot(): void {
       (cookId) => {
         studio.selectEntity({ kind: "cook", id: cookId });
         studio.setCameraPreset("chef_pov");
-        hud.setActiveCamera("chef_pov");
+        hud?.setActiveCamera("chef_pov");
       },
     );
 
     studio = new ThreeStudioScene(viewportShell, canvas, paramBus, initialExemplar, {
       onSnapshot: (snap) => {
-        hud.updateTelemetry(snap);
+        hud?.updateTelemetry(snap);
         inspector.update(snap);
       },
       onSelectEntity: (entity) => {
@@ -104,27 +104,27 @@ function boot(): void {
       },
     });
 
-    hud = new StudioHud(hudHost, paramBus, {
+    const mountedHud = new StudioHud(hudHost, paramBus, {
       onSelectExemplar: (slug) => {
         studio.switchExemplar(slug);
-        hud.setActiveExemplar(slug);
+        mountedHud.setActiveExemplar(slug);
       },
       onSelectOverlay: (mode) => {
         studio.setOverlayMode(mode);
-        hud.setActiveOverlay(mode);
+        mountedHud.setActiveOverlay(mode);
       },
       onSelectCamera: (preset) => {
         studio.setCameraPreset(preset);
-        hud.setActiveCamera(preset);
+        mountedHud.setActiveCamera(preset);
       },
       onTogglePlay: () => {
         const nextPaused = !studio.isPaused();
         studio.setPaused(nextPaused);
-        hud.setPaused(nextPaused);
+        mountedHud.setPaused(nextPaused);
       },
       onStepFrame: () => {
         studio.stepSingleFrame();
-        hud.setPaused(true);
+        mountedHud.setPaused(true);
       },
       onSeek: (timeSec) => {
         studio.seekToSeconds(timeSec);
@@ -142,22 +142,23 @@ function boot(): void {
       onToggleAudio: () => studio.toggleAudio(),
       getWasmAdapter: () => studio.getWasmAdapter(),
     });
+    hud = mountedHud;
 
-    hud.setActiveExemplar(initialExemplar);
-    hud.updateTelemetry(studio.getSnapshot());
+    mountedHud.setActiveExemplar(initialExemplar);
+    mountedHud.updateTelemetry(studio.getSnapshot());
 
     const initialOverlay = query.get("overlay") as OverlayMode | null;
     if (initialOverlay && ["pbr", "thermal", "airflow", "collision"].includes(initialOverlay)) {
       studio.setOverlayMode(initialOverlay);
-      hud.setActiveOverlay(initialOverlay);
+      mountedHud.setActiveOverlay(initialOverlay);
     }
     const initialCam = query.get("camera") as CameraPresetId | null;
     if (initialCam && ["isometric", "cookline", "pass", "coldchain", "chef_pov", "security_4k"].includes(initialCam)) {
       studio.setCameraPreset(initialCam);
-      hud.setActiveCamera(initialCam);
+      mountedHud.setActiveCamera(initialCam);
     }
     if (query.get("hud") === "0") {
-      hud.setHudHidden(true);
+      mountedHud.setHudHidden(true);
     }
 
     window.__KITCHEN_STUDIO__ = {
@@ -175,28 +176,28 @@ function boot(): void {
       selectFixture: (fixtureId: string) => studio.selectEntity({ kind: "fixture", id: fixtureId }),
       setOverlay: (mode: OverlayMode) => {
         studio.setOverlayMode(mode);
-        hud.setActiveOverlay(mode);
+        mountedHud.setActiveOverlay(mode);
       },
       setCamera: (preset: CameraPresetId) => {
         studio.setCameraPreset(preset);
-        hud.setActiveCamera(preset);
+        mountedHud.setActiveCamera(preset);
       },
       setExemplar: (slug: ExemplarSlug) => {
         studio.switchExemplar(slug);
-        hud.setActiveExemplar(slug);
+        mountedHud.setActiveExemplar(slug);
       },
       setParam: (key: CanonicalParamKey, value: number) => {
         paramBus.set(key, value);
-        hud.syncParamSlidersFromBus();
+        mountedHud.syncParamSlidersFromBus();
         studio.refreshFromParams();
       },
       setComparisonMode: (enabled: boolean, preset?: ComparisonPresetId) => {
-        hud.setComparisonMode(enabled, preset);
+        mountedHud.setComparisonMode(enabled, preset);
       },
-      getComparisonReport: () => hud.getComparisonReport(),
+      getComparisonReport: () => mountedHud.getComparisonReport(),
       stepSingleFrame: () => {
         studio.stepSingleFrame();
-        hud.setPaused(true);
+        mountedHud.setPaused(true);
       },
     };
 
@@ -206,7 +207,7 @@ function boot(): void {
     const onTeardown = (): void => {
       retryBtn?.removeEventListener("click", onRetry);
       window.removeEventListener("pagehide", onTeardown);
-      hud.dispose();
+      mountedHud.dispose();
       studio.dispose();
     };
     retryBtn?.addEventListener("click", onRetry);

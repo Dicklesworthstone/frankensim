@@ -65,6 +65,16 @@ pub const STUDIO_KERNEL_SCHEMA_VERSION: u32 = 2;
 const CFM_TO_M3_S: f64 = 0.000_471_947_45;
 const DRY_AIR_R_J_KG_K: f64 = 8.314_462_618 / 0.028_964_7;
 
+/// Sanitize non-finite FFI/JS numbers before clamping so `NaN` can never poison physics solvers.
+#[inline]
+fn sanitize_clamp(v: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        fallback.clamp(lo, hi)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct StudioKitchenSpec {
     exemplar_code: u8,
@@ -264,6 +274,7 @@ impl StudioKitchenKernel {
         self.frost_mass_kg = 0.14;
         self.eproc = BettingEProcess::new(0.20);
         self.acoustics = KitchenAcousticSynth::new();
+        self.steady_dirty = true;
         self.refresh_snapshot(false, 0.0);
     }
 
@@ -281,17 +292,18 @@ impl StudioKitchenKernel {
         cold_rated_kw: f64,
         other_elec_rated_kw: f64,
     ) {
-        let total_hot = total_hot_rated_kw.clamp(5.0, 500.0);
+        let d = StudioKitchenSpec::default();
+        let total_hot = sanitize_clamp(total_hot_rated_kw, d.total_hot_rated_kw, 5.0, 500.0);
         self.spec = StudioKitchenSpec {
             exemplar_code,
-            floor_area_m2: floor_area_m2.clamp(15.0, 1_000.0),
-            ceiling_height_m: ceiling_height_m.clamp(2.2, 6.0),
-            hood_bottom_clearance_m: hood_bottom_clearance_m.clamp(1.75, 3.2),
-            design_exhaust_cfm: design_exhaust_cfm.clamp(600.0, 20_000.0),
+            floor_area_m2: sanitize_clamp(floor_area_m2, d.floor_area_m2, 15.0, 1_000.0),
+            ceiling_height_m: sanitize_clamp(ceiling_height_m, d.ceiling_height_m, 2.2, 6.0),
+            hood_bottom_clearance_m: sanitize_clamp(hood_bottom_clearance_m, d.hood_bottom_clearance_m, 1.75, 3.2),
+            design_exhaust_cfm: sanitize_clamp(design_exhaust_cfm, d.design_exhaust_cfm, 600.0, 20_000.0),
             total_hot_rated_kw: total_hot,
-            swappable_hot_rated_kw: swappable_hot_rated_kw.clamp(0.0, total_hot),
-            cold_rated_kw: cold_rated_kw.clamp(0.5, 80.0),
-            other_elec_rated_kw: other_elec_rated_kw.clamp(0.0, 120.0),
+            swappable_hot_rated_kw: sanitize_clamp(swappable_hot_rated_kw, d.swappable_hot_rated_kw, 0.0, total_hot),
+            cold_rated_kw: sanitize_clamp(cold_rated_kw, d.cold_rated_kw, 0.5, 80.0),
+            other_elec_rated_kw: sanitize_clamp(other_elec_rated_kw, d.other_elec_rated_kw, 0.0, 120.0),
         };
         self.steady_dirty = true;
         self.refresh_snapshot(false, 0.0);
@@ -314,19 +326,20 @@ impl StudioKitchenKernel {
         walkin_staggered: bool,
         rush_orders_per_hr: f64,
     ) {
+        let d = StudioParams::default();
         self.params = StudioParams {
             fuel_induction,
-            burner_firing_frac: burner_firing_frac.clamp(0.0, 1.0),
-            hood_cfm: hood_cfm.clamp(200.0, 20_000.0),
-            mua_crossdraft_pct: mua_crossdraft_pct.clamp(0.0, 60.0),
-            ambient_c: ambient_c.clamp(12.0, 52.0),
-            barometric_pressure_pa: barometric_pressure_pa.clamp(65_000.0, 115_000.0),
-            ambient_rh: ambient_rh.clamp(0.15, 0.90),
-            walkin_door_duty_frac: walkin_door_duty_frac.clamp(0.0, 0.60),
+            burner_firing_frac: sanitize_clamp(burner_firing_frac, d.burner_firing_frac, 0.0, 1.0),
+            hood_cfm: sanitize_clamp(hood_cfm, d.hood_cfm, 200.0, 20_000.0),
+            mua_crossdraft_pct: sanitize_clamp(mua_crossdraft_pct, d.mua_crossdraft_pct, 0.0, 60.0),
+            ambient_c: sanitize_clamp(ambient_c, d.ambient_c, 12.0, 52.0),
+            barometric_pressure_pa: sanitize_clamp(barometric_pressure_pa, d.barometric_pressure_pa, 65_000.0, 115_000.0),
+            ambient_rh: sanitize_clamp(ambient_rh, d.ambient_rh, 0.15, 0.90),
+            walkin_door_duty_frac: sanitize_clamp(walkin_door_duty_frac, d.walkin_door_duty_frac, 0.0, 0.60),
             walkin_hot_pans: walkin_hot_pans.clamp(1, 60),
-            pan_depth_in: pan_depth_in.clamp(1.5, 6.0),
+            pan_depth_in: sanitize_clamp(pan_depth_in, d.pan_depth_in, 1.5, 6.0),
             walkin_staggered,
-            rush_orders_per_hr: rush_orders_per_hr.clamp(10.0, 300.0),
+            rush_orders_per_hr: sanitize_clamp(rush_orders_per_hr, d.rush_orders_per_hr, 10.0, 300.0),
         };
         self.steady_dirty = true;
         self.refresh_snapshot(false, 0.0);
@@ -371,19 +384,20 @@ impl StudioKitchenKernel {
         walkin_staggered: bool,
         rush_orders_per_hr: f64,
     ) -> Vec<f64> {
+        let d = StudioParams::default();
         let p = StudioParams {
             fuel_induction,
-            burner_firing_frac: burner_firing_frac.clamp(0.0, 1.0),
-            hood_cfm: hood_cfm.clamp(200.0, 20_000.0),
-            mua_crossdraft_pct: mua_crossdraft_pct.clamp(0.0, 60.0),
-            ambient_c: ambient_c.clamp(12.0, 52.0),
-            barometric_pressure_pa: barometric_pressure_pa.clamp(65_000.0, 115_000.0),
-            ambient_rh: ambient_rh.clamp(0.15, 0.90),
-            walkin_door_duty_frac: walkin_door_duty_frac.clamp(0.0, 0.60),
+            burner_firing_frac: sanitize_clamp(burner_firing_frac, d.burner_firing_frac, 0.0, 1.0),
+            hood_cfm: sanitize_clamp(hood_cfm, d.hood_cfm, 200.0, 20_000.0),
+            mua_crossdraft_pct: sanitize_clamp(mua_crossdraft_pct, d.mua_crossdraft_pct, 0.0, 60.0),
+            ambient_c: sanitize_clamp(ambient_c, d.ambient_c, 12.0, 52.0),
+            barometric_pressure_pa: sanitize_clamp(barometric_pressure_pa, d.barometric_pressure_pa, 65_000.0, 115_000.0),
+            ambient_rh: sanitize_clamp(ambient_rh, d.ambient_rh, 0.15, 0.90),
+            walkin_door_duty_frac: sanitize_clamp(walkin_door_duty_frac, d.walkin_door_duty_frac, 0.0, 0.60),
             walkin_hot_pans: walkin_hot_pans.clamp(1, 60),
-            pan_depth_in: pan_depth_in.clamp(1.5, 6.0),
+            pan_depth_in: sanitize_clamp(pan_depth_in, d.pan_depth_in, 1.5, 6.0),
             walkin_staggered,
-            rush_orders_per_hr: rush_orders_per_hr.clamp(10.0, 300.0),
+            rush_orders_per_hr: sanitize_clamp(rush_orders_per_hr, d.rush_orders_per_hr, 10.0, 300.0),
         };
         let mut out = vec![0.0; STUDIO_SNAPSHOT_LEN];
         let _ = self.compute_physics_into(&p, self.frost_mass_kg, self.sim_time_s, &mut out);
@@ -403,31 +417,7 @@ impl StudioKitchenKernel {
         if self.audio_buf.len() != n {
             self.audio_buf.resize(n, 0.0);
         }
-        let firing = self.params.burner_firing_frac;
-        let rush_norm = (self.params.rush_orders_per_hr / 110.0).clamp(0.25, 1.5);
-        let hood_norm = (self.params.hood_cfm / self.spec.design_exhaust_cfm.max(1000.0)).clamp(0.15, 1.5);
-        let params = KitchenAcousticParams {
-            active_lab: 0,
-            gas_jet_intensity: if self.params.fuel_induction {
-                0.0
-            } else {
-                firing * 1.1
-            },
-            induction_hum_intensity: if self.params.fuel_induction {
-                firing * 0.95
-            } else {
-                0.0
-            },
-            induction_tone_hz: 1_550.0 + 1_100.0 * firing,
-            sizzle_intensity: (0.25 + 0.85 * firing * rush_norm).clamp(0.0, 1.8),
-            steam_hiss_intensity: (0.08 + 0.32 * firing * rush_norm).clamp(0.0, 1.4),
-            hood_airflow_intensity: hood_norm,
-            oven_fan_speed: 0.65,
-            oven_steam_intensity: 0.25,
-            microwave_hum_intensity: 0.0,
-            compressor_load: (0.55 + 0.85 * self.params.walkin_door_duty_frac).clamp(0.3, 1.6),
-            knife_impact_impulse: 0.0,
-        };
+        let params = self.build_acoustic_params();
         self.acoustics.render_block(&params, &mut self.audio_buf);
         self.snapshot_buf[48] = self.acoustics.last_spl_db;
         self.snapshot_buf[49] = self.acoustics.last_loudness_sone;
@@ -468,6 +458,49 @@ impl StudioKitchenKernel {
 }
 
 impl StudioKitchenKernel {
+    fn build_acoustic_params(&self) -> KitchenAcousticParams {
+        let firing = self.params.burner_firing_frac;
+        let rush_norm = (self.params.rush_orders_per_hr / 110.0).clamp(0.25, 1.5);
+        let hood_norm =
+            (self.params.hood_cfm / self.spec.design_exhaust_cfm.max(1_000.0)).clamp(0.15, 1.5);
+        KitchenAcousticParams {
+            active_lab: 0,
+            gas_jet_intensity: if self.params.fuel_induction {
+                0.0
+            } else {
+                firing * 1.1
+            },
+            induction_hum_intensity: if self.params.fuel_induction {
+                firing * 0.95
+            } else {
+                0.0
+            },
+            induction_tone_hz: 1_550.0 + 1_100.0 * firing,
+            sizzle_intensity: (0.25 + 0.85 * firing * rush_norm).clamp(0.0, 1.8),
+            steam_hiss_intensity: (0.08 + 0.32 * firing * rush_norm).clamp(0.0, 1.4),
+            hood_airflow_intensity: hood_norm,
+            oven_fan_speed: 0.65,
+            oven_steam_intensity: 0.25,
+            microwave_hum_intensity: 0.0,
+            compressor_load: (0.55 + 0.85 * self.params.walkin_door_duty_frac).clamp(0.3, 1.6),
+            knife_impact_impulse: 0.0,
+        }
+    }
+
+    fn refresh_acoustics_meter(&mut self) {
+        let params = self.build_acoustic_params();
+        let mut scratch = [0.0_f32; 512];
+        // Reset meter when parameters jump so ISO 532-1 SPL/sone reflects the active operating point cleanly
+        let mut probe = KitchenAcousticSynth::new();
+        for _ in 0..4 {
+            probe.render_block(&params, &mut scratch);
+        }
+        self.acoustics.last_spl_db = probe.last_spl_db;
+        self.acoustics.last_loudness_sone = probe.last_loudness_sone;
+        self.acoustics.last_loudness_phon = probe.last_loudness_phon;
+        self.acoustics.last_sharpness_acum = probe.last_sharpness_acum;
+    }
+
     fn solve_cycle_cop(
         model: &RefrigerantModelV1,
         t_evap_k: f64,
@@ -510,6 +543,7 @@ impl StudioKitchenKernel {
             self.steady_cop_cap_factor = cop_cap_factor;
             self.steady_fallback_mask = fb_mask;
             self.steady_dirty = false;
+            self.refresh_acoustics_meter();
         }
 
         let mut buf = [0.0_f64; STUDIO_SNAPSHOT_LEN];
@@ -948,13 +982,20 @@ impl StudioKitchenKernel {
             }
         };
 
-        // 10. REAL Planck Blackbody Spectral RGB (`fs-render::thermal_surface`)
+        // 10. REAL Planck Blackbody Spectral RGB (`fs-render::thermal_surface`), normalized to [0, 1]
+        // chromaticity so WebGL sRGB materials preserve exact Planck R:G:B ratios without channel clipping
         let hot_glow_t_k = if p.fuel_induction {
             520.0 + 380.0 * firing
         } else {
             (gas_t_ad_c + 273.15).clamp(1_100.0, 2_250.0)
         };
-        let glow_rgb = lib.blackbody.display_rgb(hot_glow_t_k, 0.90);
+        let raw_glow = lib.blackbody.display_rgb(hot_glow_t_k, 0.90);
+        let glow_peak = raw_glow[0].max(raw_glow[1]).max(raw_glow[2]).max(1.0);
+        let glow_rgb = [
+            (raw_glow[0] / glow_peak).clamp(0.0, 1.0),
+            (raw_glow[1] / glow_peak).clamp(0.0, 1.0),
+            (raw_glow[2] / glow_peak).clamp(0.0, 1.0),
+        ];
 
         out[0] = sim_time_s;
         out[1] = total_conv_kw;
@@ -1041,6 +1082,11 @@ mod tests {
         );
         assert!(ind[34] < gas[34] - 2.0, "induction must lower RTU cooling kW: {} vs {}", ind[34], gas[34]);
         assert!(ind[10] < gas[10], "induction must reduce upper-zone ISO 7243 WBGT: {} vs {}", ind[10], gas[10]);
+        for ch in 52..55 {
+            assert!(gas[ch].is_finite() && (0.0..=1.0).contains(&gas[ch]), "gas glow[{ch}]={}", gas[ch]);
+            assert!(ind[ch].is_finite() && (0.0..=1.0).contains(&ind[ch]), "ind glow[{ch}]={}", ind[ch]);
+        }
+        assert!(gas[52] > 0.5, "hot gas Planck red channel expected > 0.5, got {}", gas[52]);
     }
 
     #[test]
@@ -1141,5 +1187,18 @@ mod tests {
         assert!(rms > 1.0e-4, "48 kHz studio kitchen audio must be audible, rms={rms}");
         let snap = a.evaluate_snapshot();
         assert!(snap[48] > 30.0 && snap[49] > 0.1, "ISO 532-1 SPL={} dB, sone={}", snap[48], snap[49]);
+
+        // Live ISO 532-1 acoustics meter must compute from physics without requiring render_audio_block
+        let mut c = StudioKitchenKernel::new();
+        let gas_spl = c.evaluate_snapshot()[48];
+        assert!((gas_spl - 58.0).abs() > 0.5, "SPL must be computed live, not frozen at 58.0 dB: {gas_spl}");
+        c.set_params(true, 0.25, 1_400.0, 4.0, 24.0, 101_325.0, 0.50, 0.05, 12, 2.0, true, 40.0);
+        let quiet_spl = c.evaluate_snapshot()[48];
+        assert!(quiet_spl < gas_spl, "low-fire induction + low hood CFM ({quiet_spl} dB) must be quieter than high gas ({gas_spl} dB)");
+
+        // Non-finite FFI inputs must sanitize safely to finite bounds with zero owner fallbacks
+        c.set_params(false, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 25, f64::NAN, false, f64::NAN);
+        assert_eq!(c.fallback_mask(), 0, "NaN/Inf inputs must sanitize cleanly without breaking physics owners");
+        assert!(c.evaluate_snapshot().iter().all(|v| v.is_finite()), "all snapshot fields must remain finite after NaN input");
     }
 }
