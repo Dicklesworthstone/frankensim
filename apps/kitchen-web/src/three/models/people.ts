@@ -1125,6 +1125,8 @@ interface Look {
   nail: THREE.Color;
   hair: THREE.Color;
   white: THREE.Color;
+  /** The stand collar: the jacket's own cloth for chef whites, a shirt's for plain clothes. */
+  collar: THREE.Color;
   button: THREE.Color;
   apron: THREE.Color;
   apronTie: THREE.Color;
@@ -1134,9 +1136,14 @@ interface Look {
   cap: THREE.Color;
   sleeves: "rolled" | "cuffed";
   shoes: "clog" | "shoe";
-  capKind: "skull" | "toque";
+  capKind: "skull" | "toque" | "none";
   check: boolean;
   bun: boolean;
+  /** Whether the bib apron is worn: always in chef whites, never in plain clothes. */
+  apronOn: boolean;
+  /** Whether the caller named this person's skin and hair tones, which the detailed body then takes too. */
+  skinNamed: boolean;
+  hairNamed: boolean;
 }
 
 /** The flap edge of the double-breasted front, x on the person's right side, as a function of height. */
@@ -1198,7 +1205,7 @@ function buildJacket(soup: Soup, B: Body, T: Torso, L: Look, detail: Detail): vo
     const t = smooth(B.neckBaseY, B.neckBaseY + cH, p.y) * 0.45;
     return [[BI.spine_03!, 1 - t], [BI.neck!, t]];
   };
-  loft(soup, cRings, { closed: false, w: (_i, _j, p) => neckW(p), color: L.white, out: (_i, _j, p) => V(p.x, 0, p.z - cz) });
+  loft(soup, cRings, { closed: false, w: (_i, _j, p) => neckW(p), color: L.collar, out: (_i, _j, p) => V(p.x, 0, p.z - cz) });
 
   // Knotted cloth buttons: two columns down the double-breasted front.
   const rows = detail === 0 ? 0 : 5;
@@ -2087,7 +2094,7 @@ function buildHead(skin: Soup, whites: Soup, hair: Soup, B: Body, L: Look, detai
       band.push(row);
     }
     loft(whites, band, { w: () => head, color: L.cap, out: (_i, _j, p) => p.clone().sub(Hs.c) });
-  } else {
+  } else if (L.capKind === "toque") {
     // A pleated paper toque: a headband, a column of pleats flaring out, a puffed crown.
     const nU = detail === 2 ? 48 : detail === 1 ? 32 : 10;
     const pleats = detail === 0 ? 0 : 24;
@@ -2393,6 +2400,14 @@ export interface StaffOptions {
    * `ready`), with the procedural body drawn until then and kept if the file cannot be had. "procedural": that alone.
    */
   body?: "detailed" | "procedural";
+  /**
+   * Plain clothes in place of chef whites: the jacket's cloth, a shirt collar under it, no apron and no cap. For
+   * people outside the kitchen who are still this system's people; trousers and shoes follow `trousers` and `shoes`.
+   */
+  plain?: { jacket?: THREE.ColorRepresentation };
+  /** Skin and hair tones (default: chosen from the seed). */
+  skin?: THREE.ColorRepresentation;
+  hair?: THREE.ColorRepresentation;
 }
 
 const SKIN = ["#f2cdb0", "#e8b896", "#d29a72", "#b97d56", "#9a6141", "#7a4a30", "#5c3622", "#f0c6a0"];
@@ -2401,34 +2416,38 @@ const APRONS = ["#26344d", "#e8e5dc", "#3b3d43", "#4a5a6e", "#5a4632", "#45563f"
 
 function makeLook(cohort: Cohort, o: StaffOptions): Look {
   const r = rng((o.seed ?? 1) * 7919 + (cohort === "p05" ? 11 : cohort === "p50" ? 23 : 37));
-  const pick = <T>(a: readonly T[]) => a[Math.floor(r() * a.length) % a.length]!;
-  const skin = new THREE.Color(pick(SKIN));
-  const hair = new THREE.Color(pick(HAIR));
-  const white = new THREE.Color("#f3f1ea");
+  const pick = <T>(a: readonly T[]): T => a[Math.floor(r() * a.length) % a.length]!;
+  const skin = new THREE.Color(o.skin ?? pick(SKIN));
+  const hair = new THREE.Color(o.hair ?? pick(HAIR));
+  const white = new THREE.Color(o.plain?.jacket ?? "#f3f1ea");
   const apron = new THREE.Color(o.apron ?? pick(APRONS));
   const tie = apron.clone().multiplyScalar(0.82);
-  const check = o.trousers ? o.trousers === "check" : r() < 0.6;
-  const shoes = o.shoes ?? (r() < 0.55 ? "clog" : "shoe");
+  const check = o.trousers ? o.trousers === "check" : !o.plain && r() < 0.6;
+  const shoes = o.shoes ?? (o.plain ? "shoe" : r() < 0.55 ? "clog" : "shoe");
   const upper = new THREE.Color(r() < 0.82 ? "#151517" : "#e9e7e2");
-  const capKind = o.cap ?? (r() < 0.72 ? "skull" : "toque");
+  const capKind = o.plain ? "none" : (o.cap ?? (r() < 0.72 ? "skull" : "toque"));
   return {
     skin,
     skinDark: skin.clone().multiplyScalar(0.8),
     nail: skin.clone().lerp(new THREE.Color("#f4d9d4"), 0.55),
     hair,
     white,
-    button: r() < 0.75 ? white.clone().multiplyScalar(0.97) : new THREE.Color("#1d1d1f"),
+    button: o.plain ? white.clone().multiplyScalar(0.55) : r() < 0.75 ? white.clone().multiplyScalar(0.97) : new THREE.Color("#1d1d1f"),
+    collar: o.plain ? new THREE.Color("#f3f1ea") : white.clone(),
     apron,
     apronTie: tie,
     trousers: check ? new THREE.Color("#ffffff") : new THREE.Color("#1c1d21"),
     upper,
     sole: new THREE.Color(shoes === "clog" ? "#232325" : "#3a3b3e"),
     cap: capKind === "skull" && r() < 0.4 ? new THREE.Color("#1e1f22") : white.clone(),
-    sleeves: o.sleeves ?? (r() < 0.6 ? "rolled" : "cuffed"),
+    sleeves: o.sleeves ?? (o.plain ? "cuffed" : r() < 0.6 ? "rolled" : "cuffed"),
     shoes,
     capKind,
     check,
-    bun: r() < (cohort === "p05" ? 0.7 : cohort === "p50" ? 0.3 : 0.05),
+    bun: o.plain ? false : r() < (cohort === "p05" ? 0.7 : cohort === "p50" ? 0.3 : 0.05),
+    apronOn: !o.plain,
+    skinNamed: o.skin !== undefined,
+    hairNamed: o.hair !== undefined,
   };
 }
 
@@ -2661,6 +2680,9 @@ interface DetailedPart {
 }
 interface DetailedAsset {
   parts: DetailedPart[];
+  /** Mean linear luminance of the file's skin and hair textures, to tint them by. */
+  skinLum: number;
+  hairLum: number;
 }
 
 const assetCache = new Map<Cohort, Promise<DetailedAsset>>();
@@ -2784,8 +2806,8 @@ export function tuckUnder(skin: THREE.BufferGeometry, cover: THREE.BufferGeometr
     const b = key % nC;
     if (n === 1) onRim[a] = onRim[b] = 1;
     for (let k = 0; k < 3; k++) {
-      inward[3 * a + k] += cp[3 * b + k]! - cp[3 * a + k]!;
-      inward[3 * b + k] += cp[3 * a + k]! - cp[3 * b + k]!;
+      inward[3 * a + k] = (inward[3 * a + k] ?? 0) + cp[3 * b + k]! - cp[3 * a + k]!;
+      inward[3 * b + k] = (inward[3 * b + k] ?? 0) + cp[3 * a + k]! - cp[3 * b + k]!;
     }
   }
   // Buckets of the cloth's welded corners and of its rim corners.
@@ -2945,7 +2967,53 @@ function prepareDetailed(cohort: Cohort, gltf: GLTF): DetailedAsset {
   const body = parts.find((p) => p.role === "body");
   const whites = parts.find((p) => p.role === "whites");
   if (body && whites) tuckUnder(body.geometry, whites.geometry);
-  return { parts };
+  return { parts, skinLum: meanLuminance(body?.source.map), hairLum: meanLuminance(parts.find((p) => p.role === "hair")?.source.map) };
+}
+
+/** A texture image's mean luminance (linear light), from a small sample of it; 1 where there is nothing to read. */
+function meanLuminance(t: THREE.Texture | null | undefined): number {
+  const image = t?.image as { width?: number; height?: number } | undefined;
+  const n = 32;
+  if (!t || !image?.width || !image?.height || typeof document === "undefined") return 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = n;
+  canvas.height = n;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return 1;
+  ctx.drawImage(image as CanvasImageSource, 0, 0, n, n);
+  const data = ctx.getImageData(0, 0, n, n).data;
+  const linear = (c: number): number => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  let sum = 0;
+  let weighed = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const w = data[i + 3]! / 255;
+    if (w === 0) continue;
+    sum += w * (0.2126 * linear(data[i]!) + 0.7152 * linear(data[i + 1]!) + 0.0722 * linear(data[i + 2]!));
+    weighed += w;
+  }
+  return weighed > 0 ? sum / weighed : 1;
+}
+
+/**
+ * A named skin or hair tone in place of the file's own: the texture keeps its shading and loses its colour (its
+ * luminance, brought to a mid tone, stands in for it), and the material's colour tints it.
+ */
+function toneFromMap(m: THREE.MeshPhysicalMaterial, textureLum: number, key: string): THREE.MeshPhysicalMaterial {
+  const next = m.onBeforeCompile;
+  const gain = (0.85 / Math.max(textureLum, 0.02)).toFixed(3);
+  const chunk = THREE.ShaderChunk.map_fragment.replace(
+    "diffuseColor *= sampledDiffuseColor;",
+    `diffuseColor.rgb *= vec3( dot( sampledDiffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) * ${gain} );`,
+  );
+  m.onBeforeCompile = (sh, renderer) => {
+    sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", chunk);
+    next?.(sh, renderer);
+  };
+  m.customProgramCacheKey = () => `staff-tone-${key}`;
+  return m;
 }
 
 /** Skin: light wrapping past the terminator, reddened, for the scatter under the surface. */
@@ -2997,11 +3065,11 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
   const src = (r: string) => part(r)?.source;
   const mpu = (r: string) => part(r)?.mpu ?? 1;
   const out: Record<string, THREE.Material> = {};
-  out.body = cachedMat(`${cohort}:skin`, () =>
-    skinScatter(
+  out.body = cachedMat(`${cohort}:skin${L.skinNamed ? `:${L.skin.getHexString()}` : ""}`, () => {
+    const skin = skinScatter(
       new THREE.MeshPhysicalMaterial({
         map: sharpen(src("body")?.map ?? null),
-        color: cohort === "p50" ? 0xc8c2bc : 0xf2ece6,
+        color: L.skinNamed ? L.skin : cohort === "p50" ? 0xc8c2bc : 0xf2ece6,
         roughness: 0.5,
         metalness: 0,
         specularIntensity: 0.55,
@@ -3012,16 +3080,19 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
         sheenRoughness: 0.5,
         sheenColor: new THREE.Color(0x8a3a2c),
       }),
-    ),
-  );
+    );
+    return L.skinNamed ? toneFromMap(skin, a.skinLum, "skin") : skin;
+  });
   out.eyes = cachedMat(`${cohort}:eyes`, () => new THREE.MeshPhysicalMaterial({ map: sharpen(src("eyes")?.map ?? null), color: 0xeae6e2, alphaTest: 0.5, roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.03 }));
-  // One hair texture serves every cohort; a tint per cohort makes it black, dark brown or brown.
+  // One hair texture serves every cohort; a tint per cohort makes it black, dark brown or brown, or the person's own hair.
   const hairTint = cohort === "p50" ? 0x6e6a68 : cohort === "p05" ? 0xa49a94 : 0xffffff;
-  const strands = (r: string, rough: number) =>
-    cachedMat(`${cohort}:${r}`, () =>
-      new THREE.MeshPhysicalMaterial({
+  const strands = (r: string, rough: number) => {
+    const own = r === "hair" && L.hairNamed;
+    const tint = own ? L.hair : new THREE.Color(r === "hair" ? hairTint : 0xffffff);
+    return cachedMat(`${cohort}:${r}${own ? `:${tint.getHexString()}` : ""}`, () => {
+      const m = new THREE.MeshPhysicalMaterial({
         map: sharpen(src(r)?.map ?? null),
-        color: r === "hair" ? hairTint : 0xffffff,
+        color: tint,
         normalMap: src(r)?.normalMap ?? null,
         roughness: rough,
         metalness: 0,
@@ -3030,15 +3101,20 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
         side: THREE.DoubleSide,
         sheen: 0.3,
         sheenRoughness: 0.45,
-      }),
-    );
+      });
+      return own ? toneFromMap(m, a.hairLum, "hair") : m;
+    });
+  };
   out.brows = strands("brows", 0.6);
   out.lashes = strands("lashes", 0.6);
   out.hair = strands("hair", 0.5);
   const suitAo = sharpen(src("whites")?.map ?? null);
   const suitN = sharpen(src("whites")?.normalMap ?? null);
-  const twillSheen = { sheen: 0.55, sheenRoughness: 0.75, sheenColor: new THREE.Color(0xffffff) };
-  out.whites = cachedMat(`${cohort}:whites`, () =>
+  // Chef whites shine like cotton twill; plain cloth keeps a faint sheen of its own colour, so a dark jacket stays dark.
+  const twillSheen = L.apronOn
+    ? { sheen: 0.55, sheenRoughness: 0.75, sheenColor: new THREE.Color(0xffffff) }
+    : { sheen: 0.3, sheenRoughness: 0.8, sheenColor: L.white.clone().multiplyScalar(2.5) };
+  out.whites = cachedMat(`${cohort}:whites:${L.white.getHexString()}`, () =>
     new THREE.MeshPhysicalMaterial({ map: suitAo, color: L.white, normalMap: suitN, roughness: 0.86, metalness: 0, side: THREE.DoubleSide, ...twillSheen }),
   );
   // The cap is cotton jersey: matt, soft-sheened, its weave laid on at the cloth's own scale (its texture
@@ -3201,7 +3277,7 @@ export class Staff {
     const M = peopleMaterials();
     const soups = { whites: new Soup(), apron: new Soup(), trousers: new Soup(), skin: new Soup(), shoes: new Soup(), hair: new Soup() };
     buildJacket(soups.whites, B, T, L, detail);
-    buildApron(soups.apron, B, T, L, detail);
+    if (L.apronOn) buildApron(soups.apron, B, T, L, detail);
     buildTrousers(soups.trousers, B, T, L, detail);
     for (const side of SIDES) buildArmSkin(soups.skin, B, side, L, detail);
     buildNeck(soups.skin, B, L, detail);
@@ -3261,6 +3337,8 @@ export class Staff {
     for (const p of a.parts) {
       const mat = mats[p.role];
       if (!mat) continue;
+      // Plain clothes leave the apron and the cap off.
+      if ((p.role === "apron" && !this.outfit.apronOn) || (p.role === "cap" && this.outfit.capKind === "none")) continue;
       const key = PART_NAME[p.role] ?? p.role;
       const mesh = new THREE.SkinnedMesh(p.geometry, mat);
       mesh.name = `${this.group.name}-${key}`;

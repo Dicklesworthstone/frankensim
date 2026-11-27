@@ -10,7 +10,13 @@
     "skipLibCheck": true,
     "types": ["vite/client"],
     "allowImportingTsExtensions": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    // The kitchen lab's people module (imported by src/people.ts) names `three` as that app has it. Every file in
+    // this program is typed against this page's copy of three's types, as the bundle holds one copy of three.
+    "paths": {
+      "three": ["./node_modules/@types/three"],
+      "three/*": ["./node_modules/@types/three/*"]
+    }
   },
   "include": ["src"]
 }

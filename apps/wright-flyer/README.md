@@ -24,6 +24,12 @@ npm run build      # tsc --noEmit, then the production bundle in dist/
 `wasm-bindgen` 0.2.128, which `crates/fs-flyer-wasm/Cargo.toml` pins. A private
 target directory can be chosen with `CARGO_TARGET_DIR`.
 
+The people are the kitchen lab's people (`apps/kitchen-web/src/three/models/people.ts`).
+Their detailed bodies load from `staff/`: `vite.config.ts` serves those files from
+`apps/kitchen-web/public/staff` to the dev server and ships them with every build, so
+git holds one copy. Both apps' sources resolve `three` to this page's copy
+(`vite.config.ts`, `tsconfig.json`).
+
 `src/wasm-pkg` is a local build and is not in git. A package built from an older
 engine has no `FlyerDynamicAircraft`; the Worker then posts a typed message that
 names the stale package instead of showing anything else.
@@ -170,7 +176,8 @@ The classes match the other demos:
 | Air density with altitude, gusts | not modelled | — | — |
 | Ground effect, added mass, structural impact, wingtip or canard strike | not modelled | — | — |
 | Readouts, Lab panel, flight card | **display only**: every number is a snapshot field or a fact read off snapshots | `src/hud.ts`, `src/kernel/engineClient.ts` | — |
-| Diorama, airframe, figures, sound, cameras | **display only**. The wind-made-visible systems are driven at a fixed 10.7 m/s; the engine's wind is not given to them | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
+| Diorama, airframe, sound, cameras | **display only**. The wind-made-visible systems are driven at a fixed 10.7 m/s; the engine's wind is not given to them | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
+| The five men | **display only**. The kitchen lab's people system: skinned bodies with two-bone IK, drawn procedurally until each cohort's detailed body has loaded, dressed for 1903 in `src/people.ts`. Orville's stride places his feet by `src/gait.ts`; where he goes and when he lets go come from `src/dressing.ts`; the pilot's hands follow the canard deflection and the warp the engine applied | `src/people.ts`, `src/gait.ts` | `apps/kitchen-web/src/three/models/people.ts` |
 
 ## Not modelled, and what the page does about it
 
@@ -206,3 +213,6 @@ to delete.
 `gauges.ts`, `hudDials.ts`, `photoMode.ts`, `renderer.ts`, `capability.ts`,
 `bench/`, and `e2e/run.mjs`, `bench.mjs`, `photoExport.mjs`, `boot.mjs`, which bind
 that page's console stages.
+
+The earlier page's built figures, `src/figure.ts` and `src/figure3d.ts`, joined them when
+the kitchen lab's people replaced them.

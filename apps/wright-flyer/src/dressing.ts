@@ -108,18 +108,19 @@ export interface OrvillePose {
 
 /** Top running speed [m/s] — he cannot outrun the machine for long. */
 export const ORVILLE_MAX_MPS = 5.2;
-/** Lateral offset: just beyond the right wingtip (z north = negative;
- * the right wingtip of an east-flying machine points SOUTH = +z). */
-export const ORVILLE_SIDE_OFFSET_M = 7.4;
+/** Lateral offset: 0.6 m beyond the right wingtip, where his left hand reaches the tip's rear spar and his head
+ * clears the wing (z north = negative; the right wingtip of an east-flying machine points SOUTH = +z). */
+export const ORVILLE_SIDE_OFFSET_M = 6.75;
 /** Seconds from letting go to raising the glasses. */
 export const GLASSES_DELAY_S = 1.6;
 
 /** How far along the rail Orville can be at time t while chasing a
- * machine at aircraftX: a hand's reach behind the wingtip fitting,
- * bounded by his legs from a standing start. The scene uses this to
- * LATCH his release point the first off-rail frame. */
+ * machine at aircraftX: a short step behind the wingtip's rear spar,
+ * so his hand rests on it, bounded by his legs from a standing start.
+ * The scene uses this to LATCH his release point the first off-rail
+ * frame. */
 export function orvilleReachableX(t: number, aircraftX: number): number {
-  return Math.min(Math.max(aircraftX - 1.5, 0), ORVILLE_MAX_MPS * t);
+  return Math.min(Math.max(aircraftX - 0.4, 0), ORVILLE_MAX_MPS * t);
 }
 
 export function orvillePose(

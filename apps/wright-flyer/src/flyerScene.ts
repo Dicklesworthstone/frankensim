@@ -26,7 +26,7 @@ import {
   SUN_DIRECTION,
   sandTileMaterial,
 } from "./dressing3d.ts";
-import { createProneBrother } from "./figure3d.ts";
+import { PronePilot, WILBUR } from "./people.ts";
 import type { FlightView } from "./flightView.ts";
 import { type HeroModel, loadHeroAirframe } from "./heroModel.ts";
 import { type PresentationProfile } from "./qos.ts";
@@ -165,11 +165,9 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
       airframe.group.add(hero.group);
     });
   }
-  // The pilot: the prone Wilbur, hands coupled to the canard deflection the engine applied.
-  const wilburFig = createProneBrother("wilbur");
-  wilburFig.group.position.set(-0.1, 0.12, 0.06);
-  // The prone figure is built head-fore along its own +x; the airframe's nose is local +z.
-  wilburFig.group.rotation.y = -Math.PI / 2;
+  // The pilot: the prone Wilbur, hands coupled to the canard deflection the engine applied. His frame is the
+  // cradle's: +z towards the nose, +x to his left, the wing's top at y = 0.
+  const wilburFig = new PronePilot(WILBUR);
   airframe.cradleGroup.add(wilburFig.group);
 
   const tileExtent = (grid.grid_n - 1) * grid.spacing_m;
@@ -339,8 +337,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           camera.updateProjectionMatrix();
         }
         wilburFig.setLever(view.canardRad);
-        wilburFig.setWarp?.(view.warpRad);
-        wilburFig.flutter?.(view.timeS, view.airspeedMps);
+        wilburFig.setWarp(view.warpRad);
         // Orville holds the wingtip along the rail and lets go at the first off-rail frame.
         if (!view.onRail && orvilleReleaseX === null) {
           orvilleReleaseX = orvilleReachableX(view.timeS, aircraftX);
@@ -460,6 +457,8 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("wf-flash", onFlash);
       mountedHero?.dispose();
+      wilburFig.dispose();
+      dressing.dispose();
       flashcard.remove();
       post.dispose();
       renderer.dispose();

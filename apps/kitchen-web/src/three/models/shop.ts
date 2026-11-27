@@ -188,9 +188,9 @@ export function boundSphere(g: THREE.BufferGeometry): void {
 function normalise(g: THREE.BufferGeometry): THREE.BufferGeometry {
   for (const name of Object.keys(g.attributes)) if (name !== "position" && name !== "normal" && name !== "uv") g.deleteAttribute(name);
   if (!g.attributes.normal) g.computeVertexNormals();
-  if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+  if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(g.attributes.position!.count * 2), 2));
   if (!g.index) {
-    const n = g.attributes.position.count;
+    const n = g.attributes.position!.count;
     const idx = n > 65535 ? new Uint32Array(n) : new Uint16Array(n);
     for (let i = 0; i < n; i++) idx[i] = i;
     g.setIndex(new THREE.BufferAttribute(idx, 1));
@@ -204,8 +204,8 @@ function normalise(g: THREE.BufferGeometry): THREE.BufferGeometry {
  * so brushed grain runs level on every vertical face and front to back on every top.
  */
 export function boxUVs(g: THREE.BufferGeometry, scale = 1): void {
-  const p = g.attributes.position;
-  const n = g.attributes.normal;
+  const p = g.attributes.position!;
+  const n = g.attributes.normal!;
   const uv = g.attributes.uv as THREE.BufferAttribute;
   if (plain(p, 3) && plain(n, 3) && plain(uv, 2)) {
     // The accessor loop below, reading and writing the arrays directly: the same branches and products.
@@ -348,7 +348,7 @@ export class Shop {
     transformGeometry(g, tmpM.premultiply(this.stack[this.stack.length - 1]!));
     normalise(g);
     if (uvMode(mat) === "box") boxUVs(g, (mat.userData.uvScale as number | undefined) ?? 1);
-    this.tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    this.tris += (g.index ? g.index.count : g.attributes.position!.count) / 3;
     this.bins.add(mat, g);
     return this;
   }
