@@ -121,7 +121,9 @@ export async function render(root, route) {
 
   const drawFamilies = () => {
     for (const btn of filterBar.children) {
-      btn.classList.toggle('on', btn.dataset.f === activeFilter);
+      const isOn = btn.dataset.f === activeFilter;
+      btn.classList.toggle('on', isOn);
+      btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
     }
     const q = searchQuery.trim().toLowerCase();
     const matched = idx.families.filter((f) => {

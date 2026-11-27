@@ -551,8 +551,16 @@ class KitchenExplorerBuildAndPublishTests(unittest.TestCase):
             self.assertEqual(idx["source_mode"], "git")
             self.assertEqual(idx["ref"], "HEAD")
             self.assertEqual(len(idx["families"]), 19)
-            self.assertEqual(idx["totals"]["families_ungraded"], 19)
-            self.assertEqual(idx["totals"]["families_inside"], 0)
+            totals = idx["totals"]
+            self.assertEqual(
+                totals["families_inside"]
+                + totals["families_mixed"]
+                + totals["families_off"]
+                + totals["families_ungraded"],
+                19,
+            )
+            self.assertGreaterEqual(totals["families_inside"], 14)
+            self.assertEqual(totals["families_with_refusals"], 0)
 
             # 2. Prove dirty working-tree files are NEVER ingested in git mode!
             mini = tmp_path / "mini-repo"

@@ -96,7 +96,11 @@ export function traceCompareChart(comp, opts = {}) {
   const y = (v) => T + (H - T - B) * (1 - (v - yMin) / (yMax - yMin));
   const poly = (vals) =>
     vals
-      .map((v, i) => (i < ts.length && Number.isFinite(v) ? `${x(ts[i]).toFixed(1)},${y(v).toFixed(1)}` : null))
+      .map((v, i) =>
+        i < ts.length && Number.isFinite(ts[i]) && Number.isFinite(v)
+          ? `${x(ts[i]).toFixed(1)},${y(v).toFixed(1)}`
+          : null
+      )
       .filter(Boolean)
       .join(' ');
 
@@ -308,17 +312,21 @@ export function nullMarginBars(nullBaselines) {
     ['static-nameplate', nullBaselines.static_nameplate],
     ['lumped-const-h', nullBaselines.lumped_const_h],
     ['fldt-stub-v0', nullBaselines.fldt_stub_v0],
-  ].filter(([, r]) => r && typeof r.null_composite_error === 'number');
+  ].filter(([, r]) => r && typeof r.null_composite_error === 'number' && Number.isFinite(r.null_composite_error));
   if (!rows.length) return null;
 
-  const candComp = rows[0][1].candidate_composite_error;
-  const maxErr = Math.max(candComp || 0, ...rows.map(([, r]) => r.null_composite_error || 0), 1e-6) * 1.15;
+  const rawCand = rows[0][1].candidate_composite_error;
+  const candComp = typeof rawCand === 'number' && Number.isFinite(rawCand) ? Math.max(0, rawCand) : 0;
+  const maxErr = Math.max(candComp, ...rows.map(([, r]) => Math.max(0, r.null_composite_error)), 1e-6) * 1.15;
   const W = 540;
   const L = 135;
   const R = 64;
   const rowH = 26;
   const H = 16 + rowH * (rows.length + 1);
-  const barW = (v) => Math.max(2, ((W - L - R) * Math.min(v, maxErr)) / maxErr);
+  const barW = (v) => {
+    const safe = typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0;
+    return Math.max(2, ((W - L - R) * Math.min(safe, maxErr)) / maxErr);
+  };
 
   const kids = [];
   const items = [['FrankenSim candidate', candComp, true, 'var(--sim)'], ...rows.map(([name, r]) => [name, r.null_composite_error, r.beaten, r.beaten ? 'var(--gray)' : 'var(--refusal)'])];
