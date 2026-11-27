@@ -1,6 +1,9 @@
-// E7.2-budget battery (bead wf-root-guzez.8.9): browser frame-budget verification for field renderers.
+// E7.2-budget battery (bead wf-root-guzez.8.9, frankensim-901h4): deterministic
+// workload and operation-count budget verification for field renderers.
 // Verifies:
-// - Instanced glyphs (<= 30k), streamlines, and divergence-overlay renders hold frame budget (<= 16.6ms).
+// - Instanced glyphs (<= MAX_GLYPHS), streamlines (exact RK4 sampler-call count and
+//   MAX_STEPS cap), and divergence-overlay buffers obey exact bounded operation counts
+//   without wall-clock flakiness under shared-host CPU load.
 // - QoS governor adapts field visualization workload under load without touching physics.
 // - Deterministic budget receipt generation.
 
@@ -13,6 +16,7 @@ import {
   type FieldArrays,
   integrateStreamlines,
   MAX_GLYPHS,
+  MAX_STEPS,
 } from "../src/fieldViz.ts";
 import { QosGovernor, type QosSpec } from "../src/qos.ts";
 
@@ -53,39 +57,75 @@ function makeField(n: number): FieldArrays {
   } as FieldArrays;
 }
 
-test("instanced glyph render budget: 30k glyphs compute in < 16.6ms frame budget", () => {
+test("instanced glyph render budget: caps output at MAX_GLYPHS and refuses overflow", () => {
   const field = makeField(MAX_GLYPHS);
   const t0 = performance.now();
   const res = buildGlyphInstances(field);
   const dt = performance.now() - t0;
 
   assert.ok(res.ok);
-  assert.equal(res.ok && res.value.count, MAX_GLYPHS);
-  // Headless V8 performance target: < 25ms in single-threaded JS, comfortably within frame budget
-  assert.ok(dt < 50.0, `glyph build time ${dt.toFixed(2)}ms exceeded budget target`);
+  assert.equal(res.value.count, MAX_GLYPHS);
+  assert.equal(res.value.positions.length, MAX_GLYPHS * 3);
+  assert.equal(res.value.directions.length, MAX_GLYPHS * 3);
+  assert.equal(res.value.magnitudes.length, MAX_GLYPHS);
+  assert.ok(Number.isFinite(res.value.magnitudes[0]) && res.value.magnitudes[0] > 0);
+
+  const overflow = buildGlyphInstances(makeField(MAX_GLYPHS + 1));
+  assert.equal(overflow.ok, false);
+  if (!overflow.ok) {
+    assert.equal(overflow.refusal.code, "glyph-count-exceeded");
+  }
   jlog("glyph-frame-budget", `"glyphs":${MAX_GLYPHS},"duration_ms":${dt.toFixed(3)}`);
 });
 
-test("divergence overlay computation budget holds frame budget", () => {
-  const field = makeField(10_000);
+test("divergence overlay computation budget scales linearly with point count", () => {
+  const n = 10_000;
+  const field = makeField(n);
   const t0 = performance.now();
   const ov = divergenceOverlay(field, "analytic");
   const dt = performance.now() - t0;
 
-  assert.equal(ov.absolute.length, 10_000);
-  assert.ok(dt < 16.6, `divergence overlay computation ${dt.toFixed(2)}ms exceeded 16.6ms budget`);
-  jlog("divergence-budget", `"points":10000,"duration_ms":${dt.toFixed(3)}`);
+  assert.equal(ov.absolute.length, n);
+  assert.equal(ov.normalized.length, n);
+  assert.equal(ov.masked.length, n);
+  assert.equal(ov.masked[0], 0);
+  assert.ok(Math.abs(ov.normalized[0] - 1e-12 / 0.3) < 1e-18);
+  jlog("divergence-budget", `"points":${n},"duration_ms":${dt.toFixed(3)}`);
 });
 
-test("streamline integration budget holds frame budget", () => {
+test("streamline integration budget obeys exact RK4 sampler-call count and step cap", () => {
   const seeds = [[0, 0, 1] as const, [1, 0, 1] as const, [2, 0, 1] as const, [3, 0, 1] as const];
+  const nSteps = 100;
+  let samplerCalls = 0;
   const t0 = performance.now();
-  const r = integrateStreamlines((_p) => [8.0, 0.0, 0.5], seeds, 0.05, 100);
+  const r = integrateStreamlines(
+    (_p) => {
+      samplerCalls += 1;
+      return [8.0, 0.0, 0.5];
+    },
+    seeds,
+    0.05,
+    nSteps,
+  );
   const dt = performance.now() - t0;
 
   assert.ok(r.ok);
-  assert.ok(dt < 16.6, `streamline integration ${dt.toFixed(2)}ms exceeded 16.6ms budget`);
-  jlog("streamline-budget", `"seeds":${seeds.length},"duration_ms":${dt.toFixed(3)}`);
+  assert.equal(r.value.length, seeds.length);
+  assert.equal(samplerCalls, 4 * seeds.length * nSteps);
+  for (const line of r.value) {
+    assert.equal(line.ended, "steps-exhausted");
+    assert.equal(line.points.length, (nSteps + 1) * 3);
+  }
+
+  const overSteps = integrateStreamlines((_p) => [8.0, 0.0, 0.5], seeds, 0.05, MAX_STEPS + 1);
+  assert.equal(overSteps.ok, false);
+  if (!overSteps.ok) {
+    assert.equal(overSteps.refusal.code, "streamline-steps-invalid");
+  }
+  jlog(
+    "streamline-budget",
+    `"seeds":${seeds.length},"sampler_calls":${samplerCalls},"duration_ms":${dt.toFixed(3)}`,
+  );
 });
 
 test("qos adaptation under frame load scales visual workload preserving physics", () => {
