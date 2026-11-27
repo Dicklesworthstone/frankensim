@@ -29,7 +29,7 @@ let wasmEngineInfo = "";
 let wasmLoadError = "";
 let wasmInitPromise = null;
 let stepTicksSinceAudio = 0;
-let streamingAudioActive = false;
+let lastAudioBlockMs = 0;
 
 function ensureWasmInit() {
   if (!wasmInitPromise) {
@@ -122,7 +122,7 @@ async function initFrankenSimWasm() {
   }
 }
 
-function pushAllConfigsToWasm(reset) {
+function pushStoveConfig(reset) {
   if (!wasmSim) return;
   wasmSim.set_stove_config(
     SOURCE_TO_CODE[stoveCfg.source] ?? 0,
@@ -137,6 +137,10 @@ function pushAllConfigsToWasm(reset) {
     stoveCfg.crossdraftMS,
     reset,
   );
+}
+
+function pushOvenConfig(reset) {
+  if (!wasmSim) return;
   wasmSim.set_oven_config(
     ovenCfg.cavityTempC,
     ovenCfg.steamRh,
@@ -150,6 +154,10 @@ function pushAllConfigsToWasm(reset) {
     ovenCfg.ambientPressurePa,
     reset,
   );
+}
+
+function pushColdConfig(reset) {
+  if (!wasmSim) return;
   wasmSim.set_cold_config(
     Math.round(walkinCfg.panCount),
     walkinCfg.panDepthIn,
@@ -165,6 +173,10 @@ function pushAllConfigsToWasm(reset) {
     useCertifiedSurrogate,
     reset,
   );
+}
+
+function pushPrepConfig() {
+  if (!wasmSim) return;
   wasmSim.set_prep_config(
     FOOD_TO_CODE[prepCfg.food] ?? 0,
     prepCfg.slicePushXi,
@@ -172,6 +184,14 @@ function pushAllConfigsToWasm(reset) {
     Math.round(prepCfg.splitStages),
     prepCfg.aisleWidthIn,
   );
+}
+
+function pushAllConfigsToWasm(reset) {
+  if (!wasmSim) return;
+  pushStoveConfig(reset);
+  pushOvenConfig(reset);
+  pushColdConfig(reset);
+  pushPrepConfig();
   wasmSim.select_lab(LAB_TO_CODE[activeLab] ?? 0);
 }
 
@@ -510,7 +530,7 @@ self.addEventListener("message", async (ev) => {
   }
   if (msg.type === "set_surrogate") {
     useCertifiedSurrogate = Boolean(msg.enabled);
-    if (wasmSim) pushAllConfigsToWasm(false);
+    if (wasmSim) pushColdConfig(false);
     self.postMessage(buildSnapshot());
     return;
   }
@@ -520,9 +540,16 @@ self.addEventListener("message", async (ev) => {
     if (msg.walkin) walkinCfg = { ...walkinCfg, ...msg.walkin };
     if (msg.carrier) carrierCfg = { ...carrierCfg, ...msg.carrier };
     if (msg.prep) prepCfg = { ...prepCfg, ...msg.prep };
+    const doReset = Boolean(msg.reset);
     if (wasmSim) {
-      pushAllConfigsToWasm(Boolean(msg.reset));
-    } else if (msg.reset) {
+      if (msg.stove) pushStoveConfig(doReset);
+      if (msg.oven) pushOvenConfig(doReset);
+      if (msg.walkin || msg.carrier) pushColdConfig(doReset);
+      if (msg.prep) pushPrepConfig();
+      if (!msg.stove && !msg.oven && !msg.walkin && !msg.carrier && !msg.prep) {
+        pushAllConfigsToWasm(doReset);
+      }
+    } else if (doReset) {
       stoveState = createInitialStoveState(stoveCfg);
       ovenState = createInitialOvenState(ovenCfg);
       walkinState = createInitialWalkinState();
@@ -541,6 +568,7 @@ self.addEventListener("message", async (ev) => {
     return;
   }
   if (msg.type === "knife_cut") {
+    prepCfg = { ...prepCfg, bladeWearCuts: Math.round(prepCfg.bladeWearCuts) + 25 };
     if (wasmSim) {
       wasmSim.trigger_knife_cut();
     }
@@ -565,7 +593,8 @@ self.addEventListener("message", async (ev) => {
     if (wasmSim) {
       wasmSim.step_frame(dtS);
       stepTicksSinceAudio += 1;
-      if (!streamingAudioActive && stepTicksSinceAudio >= 4) {
+      const audioRecentlyStreamed = Date.now() - lastAudioBlockMs < 350;
+      if (!audioRecentlyStreamed && stepTicksSinceAudio >= 4) {
         stepTicksSinceAudio = 0;
         if (typeof wasmSim.refresh_acoustics_meter === "function") {
           wasmSim.refresh_acoustics_meter();
@@ -573,7 +602,6 @@ self.addEventListener("message", async (ev) => {
           wasmSim.render_audio_block(256);
         }
       }
-      streamingAudioActive = false;
     } else if (activeLab === "stove") {
       stepStoveKernel(stoveState, stoveCfg, dtS);
     } else if (activeLab === "oven") {
@@ -586,7 +614,7 @@ self.addEventListener("message", async (ev) => {
     return;
   }
   if (msg.type === "audio_block") {
-    streamingAudioActive = true;
+    lastAudioBlockMs = Date.now();
     const frames = Math.max(256, Math.min(4096, Number(msg.frames ?? 1024)));
     if (wasmSim) {
       const pcm = wasmSim.render_audio_block(frames);

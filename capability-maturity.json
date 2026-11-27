@@ -582,14 +582,14 @@
           "ref": "apps/pocket-watch/README.md"
         }
       ],
-      "notes": "L1 (origin class: compiled Rust/WASM engine-watch using 21 fs-* crates on the fs-system convergence kernel and fs-plate FEM shell modes, with disclosed analytical escapement and audio synthesis boundaries in its UI origin table). Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.2."
+      "notes": "L1 (origin class: compiled Rust/WASM engine-watch using 21 `fs-*` crates on the fs-system convergence kernel and fs-plate FEM shell modes, with disclosed analytical escapement and audio synthesis boundaries in its UI origin table). Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.2."
     },
     {
       "id": "demos.wright-flyer",
       "title": "Wright Flyer browser demo (apps/wright-flyer)",
       "level": "L1",
       "owner": "jemanuel",
-      "last_review": "2026-11-24",
+      "last_review": "2026-11-26",
       "crates": ["fs-mbd", "fs-system"],
       "evidence": [
         {
@@ -597,7 +597,7 @@
           "ref": "apps/wright-flyer/README.md"
         }
       ],
-      "notes": "L1 (origin class: compiled Rust/WASM fs-flyer-wasm flight-dynamics loop using fs-system and fs-mbd with published airfoil/propeller tables; idle/attract ?demo=1 mode is explicitly labelled kinematic illustration). Full assembly-driven convergence remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
+      "notes": "L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the lateral, low-speed and assist terms are disclosed scripted closures in the app README's origin table). No attract mode: nothing moves before the first step. The sourced 17 December launch ends at the rail 160 N short of flight; ground effect and gusts are not modelled. Live at frankensim.org/wright-flyer. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
     },
     {
       "id": "demos.observatory",

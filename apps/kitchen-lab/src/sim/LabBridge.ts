@@ -500,8 +500,13 @@ export class KitchenAudioPlayer {
         if (!this.enabled || !this.ctx) return;
         if (this.ctx.state === "suspended") {
           void this.ctx.resume();
+          return;
         }
-        if (this.nextStartTime < this.ctx.currentTime + 0.14) {
+        const now = this.ctx.currentTime;
+        if (this.nextStartTime > now + 0.5) {
+          this.nextStartTime = now + 0.02;
+        }
+        if (this.nextStartTime < now + 0.14) {
           this.requestChunk(2048);
         }
       }, 35);
@@ -514,13 +519,17 @@ export class KitchenAudioPlayer {
 
   enqueuePcm(pcm: Float32Array): void {
     if (!this.enabled || !this.ctx || pcm.length === 0) return;
+    if (this.ctx.state === "suspended") {
+      void this.ctx.resume();
+      return;
+    }
     const buf = this.ctx.createBuffer(1, pcm.length, 48_000);
     buf.getChannelData(0).set(pcm);
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.connect(this.ctx.destination);
     const now = this.ctx.currentTime;
-    if (this.nextStartTime < now + 0.01) {
+    if (this.nextStartTime < now + 0.01 || this.nextStartTime > now + 0.5) {
       this.nextStartTime = now + 0.02;
     }
     src.start(this.nextStartTime);

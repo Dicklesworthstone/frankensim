@@ -513,11 +513,21 @@ export class StudioAudioPlayer {
   }
 
   start(): boolean {
-    if (this.active || !this.adapter?.isReady() || typeof AudioContext === "undefined") {
+    if (this.active || !this.adapter?.isReady()) {
+      return false;
+    }
+    const Ctor =
+      typeof window !== "undefined"
+        ? (window.AudioContext ??
+          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext)
+        : typeof AudioContext !== "undefined"
+          ? AudioContext
+          : undefined;
+    if (!Ctor) {
       return false;
     }
     try {
-      const ctx = new AudioContext({ sampleRate: 48_000 });
+      const ctx = new Ctor({ sampleRate: 48_000 });
       if (ctx.state === "suspended") {
         void ctx.resume();
       }
@@ -529,8 +539,12 @@ export class StudioAudioPlayer {
         if (!this.active || !this.ctx || !this.adapter?.isReady()) {
           return;
         }
+        if (this.ctx.state === "suspended") {
+          void this.ctx.resume();
+          return;
+        }
         const now = this.ctx.currentTime;
-        if (this.nextStartTime < now) {
+        if (this.nextStartTime < now || this.nextStartTime > now + 0.5) {
           this.nextStartTime = now + 0.02;
         }
         while (this.nextStartTime < now + 0.22) {
