@@ -63,16 +63,16 @@ test("resolveLabOrigin truthfully gates Core Solve [WASM] on live step_frame() e
   assert.equal(verified.badge, "Core Solve [WASM]");
   assert.equal(verified.wasmVerified, true);
 
-  // Surrogate mode reports reduced rung + bound + OOD warning
-  const inBox = resolveLabOrigin(null, "surrogate", 0.45, false);
+  // Surrogate mode reports reduced rung + measured bound + OOD/cliff escalation
+  const inBox = resolveLabOrigin(null, "surrogate", 1.48, false);
   assert.equal(inBox.badge, "Certified Surrogate [Reduced Rung]");
   assert.equal(inBox.outOfDomain, false);
-  assert.equal(inBox.surrogateMaxBoundMin, 0.45);
+  assert.equal(inBox.surrogateMaxBoundMin, 1.48);
 
-  const ood = resolveLabOrigin(null, "surrogate", 8.5, true);
+  const ood = resolveLabOrigin(null, "surrogate", null, true);
   assert.equal(ood.badge, "Certified Surrogate [Reduced Rung]");
   assert.equal(ood.outOfDomain, true);
-  assert.match(ood.detail, /Out-of-domain warning/i);
+  assert.match(ood.detail, /Out-of-domain/i);
 
   // Native loopback mode
   const nativeOrigin = resolveLabOrigin(null, "native");

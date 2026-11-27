@@ -16,6 +16,7 @@ export interface LabOriginReport {
   readonly badge: LabOriginBadge;
   readonly wasmVerified: boolean;
   readonly surrogateMaxBoundMin: number | null;
+  readonly surrogatePeakAirHwF?: number | null;
   readonly outOfDomain: boolean;
   readonly detail: string;
 }
@@ -158,7 +159,12 @@ export interface CarrierSurrogateSummary {
   readonly minutes_until_soggy: number;
   readonly minutes_until_below_135f: number;
   readonly max_bound_min: number;
+  readonly measured_bound_soggy_min?: number;
+  readonly measured_bound_below_135f_min?: number;
+  readonly checked_points?: number;
   readonly out_of_domain: boolean;
+  readonly refusal_reason?: "range" | "edge" | null;
+  readonly used_full_model_fallback?: boolean;
 }
 
 export interface PrepSpatialSnapshot {
@@ -286,7 +292,7 @@ export interface WasmExportLike {
 export function resolveLabOrigin(
   wasmExports: WasmExportLike | null | undefined,
   mode: "wasm" | "surrogate" | "native",
-  surrogateBoundMin = 0.45,
+  surrogateBoundMin: number | null = null,
   outOfDomain = false,
 ): LabOriginReport {
   const verifiedWasm =
@@ -295,14 +301,18 @@ export function resolveLabOrigin(
     typeof wasmExports.step_frame === "function";
 
   if (mode === "surrogate") {
+    const boundLabel =
+      surrogateBoundMin !== null && Number.isFinite(surrogateBoundMin)
+        ? `worst measured ±${surrogateBoundMin.toFixed(2)} min`
+        : "bound measured at runtime";
     return {
       badge: "Certified Surrogate [Reduced Rung]",
       wasmVerified: verifiedWasm,
       surrogateMaxBoundMin: surrogateBoundMin,
       outOfDomain,
       detail: outOfDomain
-        ? `Out-of-domain warning: parameters outside certified box (+/-${surrogateBoundMin.toFixed(2)} min).`
-        : `Certified reduced-rung surrogate active (+/-${surrogateBoundMin.toFixed(2)} min bound).`,
+        ? `Out-of-domain / cliff refusal: escalated to full conservation model (${boundLabel}).`
+        : `Reduced-rung surrogate active (${boundLabel}).`,
     };
   }
   if (mode === "native") {

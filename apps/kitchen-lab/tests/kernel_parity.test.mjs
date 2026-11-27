@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CARRIER_FAST_RANGE,
   coupledBurnerPowerW,
   createInitialCarrierState,
   createInitialOvenState,
   createInitialStoveState,
   createInitialWalkinState,
+  evaluateCarrierFastEstimate,
   evaluateCarrierSurrogate,
+  fullModelCarrierHoldTimes,
+  getCarrierFastTableStats,
   gordonTaylorTgC,
   gosneyOlamaInfiltrationW,
   stepCarrierKernel,
@@ -122,13 +126,79 @@ test("Insulated Carrier kernel & certified surrogate: parity (< 1e-6), vented vs
   assert.ok(sCoarse.food_temp_c > sVented.food_temp_c + 4.0);
   assert.ok(sVented.crispness_index > sCoarse.crispness_index + 0.15);
 
-  const inBox = evaluateCarrierSurrogate(sealedCfg);
-  assert.equal(inBox.out_of_domain, false);
-  assert.equal(inBox.max_bound_min, 0.45);
+  // Measured 4D fast-estimate table: real interpolation, measured error bound (not hard-coded 0.45/8.5),
+  // range + horizon-cliff edge refusals, and 800-point independent holdout validation (frankensim-lqtke)
+  const stats = getCarrierFastTableStats();
+  assert.ok(stats.checked_points > 1500, `expected >1500 checked points, got ${stats.checked_points}`);
+  assert.ok(stats.refused_points > 100, `expected >100 cliff-edge refusals during build, got ${stats.refused_points}`);
+  assert.ok(
+    stats.measured_bound_soggy_min > 0.0 && stats.measured_bound_soggy_min < 4.0,
+    `unexpected measured soggy bound: ${stats.measured_bound_soggy_min}`,
+  );
+  assert.ok(
+    stats.measured_bound_below_135f_min > 0.0 && stats.measured_bound_below_135f_min < 2.0,
+    `unexpected measured <135F bound: ${stats.measured_bound_below_135f_min}`,
+  );
+  assert.notEqual(stats.measured_bound_soggy_min, 0.45);
 
-  const ood = evaluateCarrierSurrogate({ ...sealedCfg, ambientC: 42.0 });
-  assert.equal(ood.out_of_domain, true);
-  assert.equal(ood.max_bound_min, 8.5);
+  const inBox = evaluateCarrierFastEstimate(sealedCfg);
+  assert.equal(inBox.out_of_domain, false);
+  assert.equal(inBox.refusal_reason, null);
+  assert.equal(inBox.used_full_model_fallback, false);
+  assert.equal(inBox.max_bound_min, Math.max(stats.measured_bound_soggy_min, stats.measured_bound_below_135f_min));
+  assert.deepEqual(evaluateCarrierSurrogate(sealedCfg), inBox);
+
+  // Range refusal (ambient 42 C > 32 C) falls back to exact full model
+  const oodRange = evaluateCarrierFastEstimate({ ...sealedCfg, ambientC: 42.0 });
+  assert.equal(oodRange.out_of_domain, true);
+  assert.equal(oodRange.refusal_reason, "range");
+  assert.equal(oodRange.used_full_model_fallback, true);
+  assert.equal(oodRange.max_bound_min, 0.0);
+
+  // Horizon-cliff edge refusal (vent = 0.55 & 0.65 straddle the 180-min soggy cliff!)
+  const oodEdge = evaluateCarrierFastEstimate({ ...sealedCfg, ventFraction: 0.55 });
+  assert.equal(oodEdge.out_of_domain, true);
+  assert.equal(oodEdge.refusal_reason, "edge");
+  assert.equal(oodEdge.used_full_model_fallback, true);
+  const exactEdge = fullModelCarrierHoldTimes({ ...sealedCfg, ventFraction: 0.55 });
+  assert.equal(oodEdge.minutes_until_soggy, exactEdge.soggyMin);
+  assert.equal(oodEdge.minutes_until_below_135f, exactEdge.below135Min);
+
+  const oodEdgeHi = evaluateCarrierFastEstimate({ ...sealedCfg, ventFraction: 0.65 });
+  assert.equal(oodEdgeHi.out_of_domain, true);
+  assert.equal(oodEdgeHi.refusal_reason, "edge");
+  assert.equal(oodEdgeHi.minutes_until_soggy, 180.0);
+
+  // Independent 800-point holdout check (different seed from build table): error stays <= 1.5x quoted bound
+  let seed = 0x6c8e9cf5;
+  const rand = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296.0;
+  };
+  let holdoutChecked = 0;
+  for (let i = 0; i < 800; i += 1) {
+    const cfg = {
+      ventFraction: CARRIER_FAST_RANGE.vent[0] + (CARRIER_FAST_RANGE.vent[1] - CARRIER_FAST_RANGE.vent[0]) * rand(),
+      foodMassKg: CARRIER_FAST_RANGE.massKg[0] + (CARRIER_FAST_RANGE.massKg[1] - CARRIER_FAST_RANGE.massKg[0]) * rand(),
+      ambientC: CARRIER_FAST_RANGE.ambientC[0] + (CARRIER_FAST_RANGE.ambientC[1] - CARRIER_FAST_RANGE.ambientC[0]) * rand(),
+      initialFoodC: CARRIER_FAST_RANGE.initialFoodC[0] + (CARRIER_FAST_RANGE.initialFoodC[1] - CARRIER_FAST_RANGE.initialFoodC[0]) * rand(),
+    };
+    const est = evaluateCarrierFastEstimate(cfg);
+    if (est.out_of_domain) continue;
+    const truth = fullModelCarrierHoldTimes(cfg);
+    assert.ok(
+      Math.abs(est.minutes_until_soggy - truth.soggyMin) <= stats.measured_bound_soggy_min * 1.5 + 1e-9,
+      `holdout soggy error exceeded 1.5x measured bound`,
+    );
+    assert.ok(
+      Math.abs(est.minutes_until_below_135f - truth.below135Min) <= stats.measured_bound_below_135f_min * 1.5 + 1e-9,
+      `holdout <135F error exceeded 1.5x measured bound`,
+    );
+    holdoutChecked += 1;
+  }
+  assert.ok(holdoutChecked > 400, `expected >400 in-domain holdout checks, got ${holdoutChecked}`);
 });
 
 test("Native loopback server: GET /api/status + POST /api/run-fsim honest 503 & Law V-L16 422 refusal", async () => {

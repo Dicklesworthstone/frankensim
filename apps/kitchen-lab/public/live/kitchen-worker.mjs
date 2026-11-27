@@ -184,24 +184,26 @@ function buildWasmSnapshot() {
   const splitReceiptHex = wasmSim.split_receipt_hex();
 
   const outOfDomain = s[99] > 0.5;
-  const surBoundMin = Math.max(0.25, s[96] * 0.65);
+  const walkinPeakAirHwF = s[96];
 
   let origin;
   if (activeLab === "cold" && useCertifiedSurrogate) {
     origin = {
       badge: "Certified Surrogate [Reduced Rung]",
       wasmVerified: true,
-      surrogateMaxBoundMin: surBoundMin,
+      surrogateMaxBoundMin: null,
+      surrogatePeakAirHwF: outOfDomain ? null : walkinPeakAirHwF,
       outOfDomain,
       detail: outOfDomain
-        ? `fs-surrogate Q32 pure-i128 pack: OUT-OF-DOMAIN escalation triggered (parameters outside 5D calibration box).`
-        : `fs-surrogate Q32 pure-i128 5D rectilinear pack active in WASM (joint L_inf conformal +/-${s[96].toFixed(1)}°F).`,
+        ? `fs-surrogate Q32 pure-i128 walk-in pack: OUT-OF-DOMAIN escalation triggered (parameters outside 5D calibration box).`
+        : `fs-surrogate Q32 pure-i128 5D walk-in pack active in WASM (joint L_inf conformal ±${walkinPeakAirHwF.toFixed(1)}°F); carrier uses live Colburn-Hougen + Gordon-Taylor ODE.`,
     };
   } else {
     origin = {
       badge: "Core Solve [WASM]",
       wasmVerified: true,
       surrogateMaxBoundMin: null,
+      surrogatePeakAirHwF: null,
       outOfDomain: false,
       detail: `Verified live wasm32-unknown-unknown FrankenSim engine (${wasmEngineInfo}).`,
     };
@@ -350,11 +352,15 @@ function buildWasmSnapshot() {
     fitted_params: ["gordon_taylor.k_gt", "crust.moisture_tau_s"],
   };
 
+  // In WASM mode, carrier horizon times come directly from live cold_chain_rig physics (exact ODE projection,
+  // not a lookup-table surrogate and never conflated with Walk-In Q32 °F half-width s[96]).
   const carrierSurrogate = {
     minutes_until_soggy: s[109],
     minutes_until_below_135f: s[110],
-    max_bound_min: surBoundMin,
-    out_of_domain: outOfDomain,
+    max_bound_min: 0.0,
+    out_of_domain: false,
+    refusal_reason: null,
+    used_full_model_fallback: true,
   };
 
   const prep = {
@@ -414,11 +420,13 @@ function buildFallbackSnapshot() {
   const origin =
     activeLab === "cold" && useCertifiedSurrogate
       ? {
-          badge: "Certified Surrogate [Reduced Rung]",
+          badge: "JS Conservation Mirror",
           wasmVerified: false,
-          surrogateMaxBoundMin: carrierSurrogate.max_bound_min,
+          surrogateMaxBoundMin: carrierSurrogate.out_of_domain ? null : carrierSurrogate.max_bound_min,
           outOfDomain: carrierSurrogate.out_of_domain,
-          detail: `Fallback surrogate mirror (${wasmLoadError || "WASM unavailable"}).`,
+          detail: carrierSurrogate.out_of_domain
+            ? `Carrier 4D fast-estimate table refused (${carrierSurrogate.refusal_reason}); answered by full JS mirror (${wasmLoadError || "WASM unavailable"}).`
+            : `Carrier 4D fast-estimate table active (worst error found: ±${carrierSurrogate.max_bound_min.toFixed(2)} min across ${carrierSurrogate.checked_points} points; ${wasmLoadError || "WASM unavailable"}).`,
         }
       : {
           badge: "JS Conservation Mirror",

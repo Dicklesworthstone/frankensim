@@ -381,20 +381,211 @@ export function stepCarrierKernel(state, cfg, dtS) {
   return state;
 }
 
-export function evaluateCarrierSurrogate(cfg) {
-  const amb = cfg.ambientC ?? 22.0;
-  const massKg = cfg.foodMassKg ?? 4.5;
-  const t0 = cfg.initialFoodC ?? 84.0;
-  const outOfDomain = amb < 15.0 || amb > 32.0 || massKg < 2.0 || massKg > 8.0 || t0 < 75.0 || t0 > 92.0;
+export const CARRIER_HOLD_HORIZON_MIN = 180.0;
+export const CARRIER_FAST_RANGE = {
+  vent: [0.0, 1.0],
+  massKg: [2.0, 8.0],
+  ambientC: [15.0, 32.0],
+  initialFoodC: [75.0, 92.0],
+};
+const CARRIER_FAST_NODES = [11, 7, 8, 4];
+const CARRIER_FAST_AXES = ["vent", "massKg", "ambientC", "initialFoodC"];
+const CARRIER_FAST_CHECK_POINTS = 3000;
+
+export function fullModelCarrierHoldTimes(cfg) {
   const s = createInitialCarrierState(cfg);
-  for (let i = 0; i < 360; i += 1) {
+  const maxSteps = Math.round((CARRIER_HOLD_HORIZON_MIN * 60.0) / 30.0);
+  for (let i = 0; i < maxSteps; i += 1) {
     stepCarrierKernel(s, cfg, 30.0);
     if (s.minutes_until_soggy !== null && s.minutes_until_below_135f !== null) break;
   }
   return {
-    minutes_until_soggy: s.minutes_until_soggy ?? 180.0,
-    minutes_until_below_135f: s.minutes_until_below_135f ?? 180.0,
-    max_bound_min: outOfDomain ? 8.5 : 0.45,
-    out_of_domain: outOfDomain,
+    soggyMin: s.minutes_until_soggy ?? CARRIER_HOLD_HORIZON_MIN,
+    below135Min: s.minutes_until_below_135f ?? CARRIER_HOLD_HORIZON_MIN,
   };
+}
+
+let cachedCarrierFastTable = null;
+
+function buildCarrierFastTable() {
+  const [n0, n1, n2, n3] = CARRIER_FAST_NODES;
+  const soggy = new Float64Array(n0 * n1 * n2 * n3);
+  const below = new Float64Array(n0 * n1 * n2 * n3);
+  const at = (i, j, k, l) => ((i * n1 + j) * n2 + k) * n3 + l;
+  const nodeVal = (a, idx) => {
+    const [lo, hi] = CARRIER_FAST_RANGE[CARRIER_FAST_AXES[a]];
+    return lo + ((hi - lo) * idx) / (CARRIER_FAST_NODES[a] - 1);
+  };
+
+  let modelRuns = 0;
+  for (let i = 0; i < n0; i += 1) {
+    for (let j = 0; j < n1; j += 1) {
+      for (let k = 0; k < n2; k += 1) {
+        for (let l = 0; l < n3; l += 1) {
+          const t = fullModelCarrierHoldTimes({
+            ventFraction: nodeVal(0, i),
+            foodMassKg: nodeVal(1, j),
+            ambientC: nodeVal(2, k),
+            initialFoodC: nodeVal(3, l),
+          });
+          const off = at(i, j, k, l);
+          soggy[off] = t.soggyMin;
+          below[off] = t.below135Min;
+          modelRuns += 1;
+        }
+      }
+    }
+  }
+
+  const interpolate = (x) => {
+    const idx = [0, 0, 0, 0];
+    const frac = [0, 0, 0, 0];
+    for (let a = 0; a < 4; a += 1) {
+      const [lo, hi] = CARRIER_FAST_RANGE[CARRIER_FAST_AXES[a]];
+      const u = ((x[a] - lo) / (hi - lo)) * (CARRIER_FAST_NODES[a] - 1);
+      const c = Math.min(CARRIER_FAST_NODES[a] - 2, Math.max(0, Math.floor(u)));
+      idx[a] = c;
+      frac[a] = clamp(u - c, 0.0, 1.0);
+    }
+    let sVal = 0.0;
+    let bVal = 0.0;
+    let soggyAtHorizon = 0;
+    let belowAtHorizon = 0;
+    for (let corner = 0; corner < 16; corner += 1) {
+      let w = 1.0;
+      const c = [0, 0, 0, 0];
+      for (let a = 0; a < 4; a += 1) {
+        const up = (corner >> a) & 1;
+        c[a] = idx[a] + up;
+        w *= up ? frac[a] : 1.0 - frac[a];
+      }
+      const off = at(c[0], c[1], c[2], c[3]);
+      if (soggy[off] >= CARRIER_HOLD_HORIZON_MIN) soggyAtHorizon += 1;
+      if (below[off] >= CARRIER_HOLD_HORIZON_MIN) belowAtHorizon += 1;
+      sVal += w * soggy[off];
+      bVal += w * below[off];
+    }
+    if ((soggyAtHorizon > 0 && soggyAtHorizon < 16) || (belowAtHorizon > 0 && belowAtHorizon < 16)) {
+      return null;
+    }
+    return { soggyMin: sVal, below135Min: bVal };
+  };
+
+  let seed = 0x2545f491;
+  const nextUnit = () => {
+    seed ^= seed << 13;
+    seed ^= seed >>> 17;
+    seed ^= seed << 5;
+    return (seed >>> 0) / 4294967296.0;
+  };
+  let worstSoggy = 0.0;
+  let worstBelow = 0.0;
+  let checkedPoints = 0;
+  let refusedPoints = 0;
+  for (let n = 0; n < CARRIER_FAST_CHECK_POINTS; n += 1) {
+    const x = CARRIER_FAST_AXES.map((axis) => {
+      const [lo, hi] = CARRIER_FAST_RANGE[axis];
+      return lo + (hi - lo) * nextUnit();
+    });
+    const est = interpolate(x);
+    if (!est) {
+      refusedPoints += 1;
+      continue;
+    }
+    const truth = fullModelCarrierHoldTimes({
+      ventFraction: x[0],
+      foodMassKg: x[1],
+      ambientC: x[2],
+      initialFoodC: x[3],
+    });
+    modelRuns += 1;
+    worstSoggy = Math.max(worstSoggy, Math.abs(est.soggyMin - truth.soggyMin));
+    worstBelow = Math.max(worstBelow, Math.abs(est.below135Min - truth.below135Min));
+    checkedPoints += 1;
+  }
+
+  return {
+    interpolate,
+    stats: {
+      measured_bound_soggy_min: worstSoggy,
+      measured_bound_below_135f_min: worstBelow,
+      checked_points: checkedPoints,
+      refused_points: refusedPoints,
+      model_runs: modelRuns,
+    },
+  };
+}
+
+export function getCarrierFastTableStats() {
+  if (!cachedCarrierFastTable) {
+    cachedCarrierFastTable = buildCarrierFastTable();
+  }
+  return cachedCarrierFastTable.stats;
+}
+
+/**
+ * Measured 4D multilinear carrier fast-estimate table with range + horizon-cliff edge refusal.
+ * Mirrors `engine-carrier::evaluate_carrier_fast_estimate` bit-for-bit; refuses outside the
+ * tabulated box or across cells straddling the 180-min sog-out cliff, falling back transparently
+ * to `fullModelCarrierHoldTimes`. Error bounds are measured at 3,000 fixed check points (never hard-coded).
+ */
+export function evaluateCarrierFastEstimate(cfg) {
+  if (!cachedCarrierFastTable) {
+    cachedCarrierFastTable = buildCarrierFastTable();
+  }
+  const { interpolate, stats } = cachedCarrierFastTable;
+  const x = [
+    cfg.ventFraction,
+    cfg.foodMassKg ?? 4.5,
+    cfg.ambientC ?? 22.0,
+    cfg.initialFoodC ?? 84.0,
+  ];
+  for (let a = 0; a < 4; a += 1) {
+    const [lo, hi] = CARRIER_FAST_RANGE[CARRIER_FAST_AXES[a]];
+    if (!(Number.isFinite(x[a]) && x[a] >= lo && x[a] <= hi)) {
+      const exact = fullModelCarrierHoldTimes(cfg);
+      return {
+        minutes_until_soggy: exact.soggyMin,
+        minutes_until_below_135f: exact.below135Min,
+        max_bound_min: 0.0,
+        measured_bound_soggy_min: stats.measured_bound_soggy_min,
+        measured_bound_below_135f_min: stats.measured_bound_below_135f_min,
+        checked_points: stats.checked_points,
+        out_of_domain: true,
+        refusal_reason: "range",
+        used_full_model_fallback: true,
+      };
+    }
+  }
+  const est = interpolate(x);
+  if (!est) {
+    const exact = fullModelCarrierHoldTimes(cfg);
+    return {
+      minutes_until_soggy: exact.soggyMin,
+      minutes_until_below_135f: exact.below135Min,
+      max_bound_min: 0.0,
+      measured_bound_soggy_min: stats.measured_bound_soggy_min,
+      measured_bound_below_135f_min: stats.measured_bound_below_135f_min,
+      checked_points: stats.checked_points,
+      out_of_domain: true,
+      refusal_reason: "edge",
+      used_full_model_fallback: true,
+    };
+  }
+  return {
+    minutes_until_soggy: est.soggyMin,
+    minutes_until_below_135f: est.below135Min,
+    max_bound_min: Math.max(stats.measured_bound_soggy_min, stats.measured_bound_below_135f_min),
+    measured_bound_soggy_min: stats.measured_bound_soggy_min,
+    measured_bound_below_135f_min: stats.measured_bound_below_135f_min,
+    checked_points: stats.checked_points,
+    out_of_domain: false,
+    refusal_reason: null,
+    used_full_model_fallback: false,
+  };
+}
+
+/** Backward-compatible alias for `evaluateCarrierFastEstimate` (measured table, never hard-coded). */
+export function evaluateCarrierSurrogate(cfg) {
+  return evaluateCarrierFastEstimate(cfg);
 }

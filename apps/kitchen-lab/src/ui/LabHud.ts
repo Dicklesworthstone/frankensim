@@ -276,9 +276,13 @@ export class LabHud {
       this.oodBadge.hidden = false;
       this.oodBadge.textContent = `OOD ESCALATE`;
       this.oodBadge.title = snap.origin.detail;
+    } else if (snap.origin.surrogatePeakAirHwF != null) {
+      this.oodBadge.hidden = false;
+      this.oodBadge.textContent = `Q32 ±${snap.origin.surrogatePeakAirHwF.toFixed(1)}°F`;
+      this.oodBadge.title = snap.origin.detail;
     } else if (snap.origin.surrogateMaxBoundMin !== null) {
       this.oodBadge.hidden = false;
-      this.oodBadge.textContent = `Q32 ±${(snap.walkin.surrogate_peak_air_hw_f ?? 1.4).toFixed(1)}°F`;
+      this.oodBadge.textContent = `Fast ±${snap.origin.surrogateMaxBoundMin.toFixed(2)} min`;
       this.oodBadge.title = snap.origin.detail;
     } else {
       this.oodBadge.hidden = true;
