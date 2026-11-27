@@ -1,19 +1,33 @@
-/* First Flight: the interface over the diorama. Dark panels, one brass accent,
-   nothing on the scene that is not a reading of the engine. */
+/* First Flight: the interface over the diorama. Warm dark glass over the sand,
+   one brass accent, and nothing on the scene that is not a reading of the engine. */
 
 :root {
-  --bg: #0b0e12;
-  --panel: rgba(13, 16, 21, 0.84);
-  --panel-solid: #11151b;
-  --line: #2a313b;
-  --ink: #e9e5da;
-  --muted: #9aa3ae;
-  --accent: #d9b45a;
-  --accent-ink: #1a1207;
-  --danger: #e0684b;
-  --ok: #8fc97a;
-  --pad: 148px;
+  --bg: #15120e;
+  --panel: rgb(26 22 17 / 0.74);
+  --panel-solid: rgb(26 22 17 / 0.96);
+  --line: rgb(226 197 128 / 0.17);
+  --line-strong: rgb(226 197 128 / 0.38);
+  --ink: #f4eee1;
+  --muted: #c0b49d;
+  --accent: #e2bd60;
+  --accent-ink: #1e1607;
+  --danger: #ee8266;
+  --ok: #abd587;
+  --bar-gap: 8px;
+  /* Pad sizes for a mouse or a trackpad. A touch screen gets larger ones below. */
+  --pad: 112px;
+  --pad-cross: 52px;
+  --knob: 42px;
+  --safe-top: max(10px, env(safe-area-inset-top));
+  --safe-bottom: max(12px, env(safe-area-inset-bottom));
   color-scheme: dark;
+}
+
+/* The page sets this from the pointer: fingers need targets of 44 px and more room. */
+#ui[data-pointer="coarse"] {
+  --pad: 148px;
+  --pad-cross: 64px;
+  --knob: 50px;
 }
 
 * {
@@ -49,24 +63,27 @@ body {
   -webkit-user-select: none;
 }
 
-#ui > * {
+/* Everything takes its own presses except the two full-width strips, which must let the scene through. */
+#ui > :not(.pads):not(.hint) {
   pointer-events: auto;
 }
 
-.serif {
-  font-family: Georgia, "Times New Roman", serif;
+#ui[data-pointer="fine"] .only-coarse,
+#ui[data-pointer="coarse"] .only-fine {
+  display: none;
 }
 
 /* ---- top bar ---- */
 .bar {
   position: absolute;
-  top: max(10px, env(safe-area-inset-top));
+  top: var(--safe-top);
   left: max(12px, env(safe-area-inset-left));
   right: max(12px, env(safe-area-inset-right));
   display: flex;
   align-items: stretch;
-  gap: 10px;
+  gap: var(--bar-gap);
   flex-wrap: wrap;
+  z-index: 6;
 }
 
 .chip,
@@ -74,21 +91,22 @@ body {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .brand {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 8px 14px;
+  padding: 7px 14px;
 }
 
 .brand b {
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.16em;
   color: var(--accent);
 }
 
@@ -101,13 +119,12 @@ body {
 .readouts {
   display: flex;
   gap: 2px;
-  padding: 6px 8px;
-  margin: 0 auto;
+  padding: 5px 8px;
 }
 
 .readout {
-  min-width: 92px;
-  padding: 2px 12px;
+  min-width: 84px;
+  padding: 2px 10px;
   text-align: center;
   border-right: 1px solid var(--line);
 }
@@ -119,14 +136,15 @@ body {
 .readout dt {
   margin: 0;
   font-size: 10.5px;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
   color: var(--muted);
 }
 
 .readout dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
-  font-size: 22px;
+  font-size: 21px;
   font-weight: 600;
   line-height: 1.15;
 }
@@ -138,17 +156,20 @@ body {
   color: var(--muted);
 }
 
+/* The state of the flight and, when it matters, the speed of the engine. */
 .status {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
+  padding: 6px 12px;
   font-size: 13px;
   flex-wrap: wrap;
   min-width: 0;
+  margin-left: auto;
 }
 
 .status .dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
@@ -169,19 +190,27 @@ body {
 }
 
 .actions {
+  position: relative;
   display: flex;
-  gap: 6px;
+  gap: 4px;
   align-items: center;
-  padding: 5px;
+  padding: 4px;
+  margin-left: auto;
 }
 
 button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font: inherit;
+  font-size: 13px;
   color: var(--ink);
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 6px 11px;
+  border-radius: 9px;
+  padding: 7px 10px;
+  min-height: 34px;
   cursor: pointer;
   white-space: nowrap;
   touch-action: manipulation;
@@ -189,7 +218,11 @@ button {
 
 button:hover {
   border-color: var(--line);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgb(255 246 224 / 0.08);
+}
+
+button:active {
+  background: rgb(255 246 224 / 0.14);
 }
 
 button:focus-visible {
@@ -197,11 +230,19 @@ button:focus-visible {
   outline-offset: 1px;
 }
 
-button[aria-pressed="true"],
-.seg button[aria-pressed="true"] {
+button[aria-pressed="true"] {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
+}
+
+button[aria-pressed="true"]:hover {
+  background: #ecc76c;
+}
+
+.icon {
+  flex: none;
+  display: block;
 }
 
 .seg {
@@ -209,26 +250,43 @@ button[aria-pressed="true"],
   gap: 2px;
   padding: 2px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 10px;
+}
+
+.seg button {
+  padding: 6px 9px;
+  min-height: 30px;
+}
+
+/* On a desktop the four lesser buttons sit in the bar; on a phone they fold into Menu. */
+.more {
+  display: contents;
+}
+
+.menu {
+  display: none;
 }
 
 /* ---- cards ---- */
 .card {
   position: absolute;
-  left: 50%;
-  /* Centred in the space under the two-row bar, which ends 132 px down. */
-  top: calc(50% + 16px);
-  transform: translate(-50%, -50%);
-  width: min(520px, calc(100vw - 24px));
-  max-height: calc(100vh - 232px);
+  right: max(20px, 4vw);
+  /* Centred in the space under the bar, on the right: the aircraft keeps the left of the frame. */
+  top: calc(var(--safe-top) + var(--bar-h, 116px) + (100vh - var(--safe-top) - var(--bar-h, 116px)) / 2);
+  top: calc(var(--safe-top) + var(--bar-h, 116px) + (100dvh - var(--safe-top) - var(--bar-h, 116px)) / 2);
+  transform: translateY(-50%);
+  width: min(430px, calc(100vw - 24px));
+  max-height: calc(100vh - var(--safe-top) - var(--bar-h, 116px) - 36px);
+  max-height: calc(100dvh - var(--safe-top) - var(--bar-h, 116px) - 36px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 22px 24px 20px;
+  padding: 24px 26px 20px;
   background: var(--panel-solid);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 16px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 22px 60px rgb(0 0 0 / 0.55);
+  z-index: 3;
 }
 
 /* The card is a flex box, which would otherwise out-rank the hidden attribute. */
@@ -249,14 +307,14 @@ button[aria-pressed="true"],
   font-family: Georgia, "Times New Roman", serif;
   font-size: 34px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--accent);
 }
 
 .card h2 {
   margin: 0 0 6px;
   font-family: Georgia, "Times New Roman", serif;
-  font-size: 24px;
+  font-size: 26px;
   font-weight: 600;
 }
 
@@ -268,16 +326,17 @@ button[aria-pressed="true"],
 
 .card p {
   margin: 0 0 10px;
+  font-size: 14.5px;
+  line-height: 1.5;
 }
 
-.card ul {
-  margin: 6px 0 12px;
-  padding-left: 18px;
-  color: var(--ink);
-}
-
-.card li {
-  margin: 2px 0;
+/* What the model says will happen, kept apart from the invitation above it. */
+.card .expect {
+  margin: 12px 0 2px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
 }
 
 .card .row {
@@ -298,7 +357,7 @@ button[aria-pressed="true"],
 }
 
 .primary:hover {
-  background: #e6c36c;
+  background: #ecc76c;
 }
 
 .keys {
@@ -311,13 +370,41 @@ kbd {
   min-width: 20px;
   padding: 1px 5px;
   margin: 0 1px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-bottom-width: 2px;
   border-radius: 5px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgb(255 246 224 / 0.07);
   font: 12px ui-monospace, "SF Mono", Menlo, monospace;
   color: var(--ink);
   text-align: center;
+}
+
+/* The numbers a reader scans first on the flight-over card. */
+.stats {
+  display: flex;
+  gap: 22px;
+  margin: 6px 0 12px;
+}
+
+/* Each figure with its label above it, on one line. */
+.stats > div {
+  display: flex;
+  flex-direction: column;
+}
+
+.stats dt {
+  font-size: 10.5px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.stats dd {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .facts {
@@ -336,22 +423,22 @@ kbd {
   margin: 0;
 }
 
-.warning {
-  color: var(--danger);
-}
-
 /* ---- side panels ---- */
+/* Under the bar as measured (`--bar-h`), so it never covers its own toggle. */
 .panel {
   position: absolute;
   right: max(12px, env(safe-area-inset-right));
-  top: 84px;
+  top: calc(var(--safe-top) + var(--bar-h, 116px) + 6px);
   width: min(360px, calc(100vw - 24px));
-  max-height: calc(100vh - 190px);
+  max-height: calc(100vh - var(--safe-top) - var(--bar-h, 116px) - 22px);
+  max-height: calc(100dvh - var(--safe-top) - var(--bar-h, 116px) - 22px);
   overflow: auto;
   padding: 14px 16px;
   background: var(--panel-solid);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 12px;
+  box-shadow: 0 18px 50px rgb(0 0 0 / 0.5);
+  z-index: 4;
 }
 
 .panel[hidden] {
@@ -372,6 +459,11 @@ kbd {
   font-size: 13px;
 }
 
+.panel p {
+  margin: 0 0 9px;
+  line-height: 1.5;
+}
+
 .panel ul {
   padding-left: 18px;
   margin: 6px 0;
@@ -382,6 +474,13 @@ kbd {
   margin: 10px 0 4px;
   font-size: 13px;
   color: var(--muted);
+}
+
+/* The panel's confirming button stays in reach while the panel scrolls. */
+.panel .primary {
+  position: sticky;
+  bottom: 0;
+  box-shadow: 0 -12px 12px -6px var(--panel-solid);
 }
 
 .panel input[type="range"] {
@@ -412,6 +511,7 @@ kbd {
 
 .radio input {
   accent-color: var(--accent);
+  flex: none;
 }
 
 .radio span small {
@@ -423,11 +523,12 @@ kbd {
   position: absolute;
   left: max(12px, env(safe-area-inset-left));
   right: max(12px, env(safe-area-inset-right));
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: var(--safe-bottom);
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   pointer-events: none;
+  z-index: 1;
 }
 
 .pads > * {
@@ -443,28 +544,42 @@ kbd {
   flex-direction: column;
   align-items: center;
   gap: 6px;
-  touch-action: none;
-  cursor: grab;
+}
+
+.pad:focus-visible {
+  outline: none;
+}
+
+.pad:focus-visible .track {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 .pad .track {
   position: relative;
   background: var(--panel);
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 999px;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  touch-action: none;
+  cursor: grab;
+}
+
+.pad .track:active {
+  cursor: grabbing;
 }
 
 .pad .track::before {
   content: "";
   position: absolute;
-  background: var(--line);
+  background: var(--line-strong);
   border-radius: 2px;
 }
 
 .pad-warp .track {
   width: var(--pad);
-  height: 64px;
+  height: var(--pad-cross);
 }
 
 .pad-warp .track::before {
@@ -476,7 +591,7 @@ kbd {
 }
 
 .pad-elevator .track {
-  width: 64px;
+  width: var(--pad-cross);
   height: var(--pad);
 }
 
@@ -488,6 +603,7 @@ kbd {
   margin-left: -1px;
 }
 
+/* The brass mark is the deflection the engine applied; the knob is where the pilot holds it. */
 .pad .applied {
   position: absolute;
   width: 34px;
@@ -497,7 +613,7 @@ kbd {
   margin: -2px 0 0 -17px;
   border-radius: 2px;
   background: var(--accent);
-  opacity: 0.55;
+  opacity: 0.6;
   pointer-events: none;
 }
 
@@ -511,13 +627,13 @@ kbd {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 50px;
-  height: 50px;
-  margin: -25px 0 0 -25px;
+  width: var(--knob);
+  height: var(--knob);
+  margin: calc(var(--knob) / -2) 0 0 calc(var(--knob) / -2);
   border-radius: 50%;
   background: var(--panel-solid);
   border: 2px solid var(--accent);
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.5);
   pointer-events: none;
 }
 
@@ -538,18 +654,21 @@ kbd {
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.85), 0 0 6px rgb(0 0 0 / 0.55);
 }
 
+/* The first-flight hint, between the pads. On a touch screen it sits above the Restart button there. */
 .hint {
   position: absolute;
   left: 50%;
-  bottom: 196px;
+  bottom: var(--safe-bottom);
   transform: translateX(-50%);
   padding: 8px 16px;
-  background: var(--panel);
-  border: 1px solid var(--line);
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
   border-radius: 999px;
-  font-size: 14px;
+  font-size: 13px;
+  text-align: center;
   white-space: nowrap;
-  transition: opacity 600ms ease;
+  transition: opacity 500ms ease;
+  z-index: 2;
 }
 
 .hint[hidden] {
@@ -560,13 +679,18 @@ kbd {
   opacity: 0;
 }
 
+#ui[data-pointer="coarse"] .hint {
+  bottom: calc(var(--safe-bottom) + 76px);
+  white-space: normal;
+  max-width: calc(100vw - 2 * (var(--pad-cross) + 40px));
+}
+
 .center-tools {
   position: absolute;
   left: 50%;
-  bottom: max(12px, env(safe-area-inset-bottom));
+  bottom: var(--safe-bottom);
   transform: translateX(-50%);
-  display: flex;
-  gap: 6px;
+  z-index: 3;
 }
 
 .center-tools[hidden] {
@@ -575,14 +699,21 @@ kbd {
 
 /* It floats over the scene, where pale sand would swallow pale type. */
 .center-tools button {
+  width: 46px;
+  height: 46px;
+  min-height: 46px;
+  padding: 0;
+  border-radius: 50%;
   background: var(--panel);
-  border-color: var(--line);
+  border-color: var(--line-strong);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .fatal {
   position: absolute;
   left: 50%;
-  top: 96px;
+  top: calc(var(--safe-top) + var(--bar-h, 116px) + 6px);
   transform: translateX(-50%);
   max-width: min(640px, calc(100vw - 24px));
   padding: 12px 18px;
@@ -590,6 +721,7 @@ kbd {
   border: 1px solid var(--danger);
   border-radius: 12px;
   color: var(--ink);
+  z-index: 7;
 }
 
 .fatal[hidden] {
@@ -604,32 +736,33 @@ kbd {
   clip: rect(0 0 0 0);
 }
 
-/* ---- phones: short landscape and portrait ---- */
-@media (max-width: 980px) {
+/* ---- narrower desktops and tablets ---- */
+@media (max-width: 1100px) {
   .brand span {
     display: none;
   }
 
   .readout {
-    min-width: 74px;
+    min-width: 72px;
     padding: 2px 8px;
   }
 
   .readout dd {
     font-size: 18px;
   }
-
-  .status {
-    padding: 6px 10px;
-  }
 }
 
-@media (max-width: 720px) {
+/* ---- phones and tablets ---- */
+/* Icons carry the camera, pause, restart and menu buttons; their names stay for
+ * assistive technology. The bar keeps every control in sight: no sideways scroll. */
+@media (max-width: 980px) {
   :root {
-    --pad: 112px;
+    --bar-gap: 6px;
   }
 
   .bar {
+    left: max(8px, env(safe-area-inset-left));
+    right: max(8px, env(safe-area-inset-right));
     gap: 6px;
   }
 
@@ -638,14 +771,29 @@ kbd {
   }
 
   .brand b {
-    font-size: 14px;
+    font-size: 13px;
+    letter-spacing: 0.14em;
+  }
+
+  /* Beside the brand: it takes the rest of the row and wraps its own words, rather than dropping to a row of its own. */
+  .status {
+    flex: 1 1 0;
+    min-width: 0;
+    margin-left: 0;
+    padding: 6px 10px;
+    font-size: 12px;
+  }
+
+  /* The rate keeps its number on a phone's bar; the sentence around it returns on a wider one. */
+  .rate-long {
+    display: none;
   }
 
   .readouts {
-    order: 3;
-    width: 100%;
+    order: 2;
+    flex: 1 1 100%;
     justify-content: space-between;
-    padding: 4px 4px;
+    padding: 3px 4px;
   }
 
   .readout {
@@ -659,105 +807,76 @@ kbd {
   }
 
   .readout dd small {
-    display: none;
+    font-size: 10px;
   }
 
-  .status {
-    flex: 1;
-  }
-
+  /* Under the readouts, so its menu drops clear of the bar. */
   .actions {
+    order: 3;
     padding: 3px;
-    max-width: 100%;
-    overflow-x: auto;
-    flex-wrap: nowrap;
+    gap: 3px;
   }
 
   button {
-    padding: 6px 8px;
-    font-size: 13px;
+    padding: 7px 8px;
+    min-height: 40px;
   }
 
-  .panel {
-    top: 150px;
-    max-height: calc(100vh - 290px);
+  .seg button {
+    padding: 7px 8px;
   }
 
-  .card {
-    max-height: calc(100vh - 250px);
-    padding: 16px 18px;
-  }
-
-  .card h1 {
-    font-size: 26px;
-  }
-
-  .hint {
-    bottom: 160px;
-    white-space: normal;
-    text-align: center;
-    max-width: calc(100vw - 24px);
-  }
-
-  .center-tools {
-    bottom: 200px;
-  }
-
-  .pad-warp .track {
-    height: 52px;
-  }
-
-  .pad-elevator .track {
-    width: 52px;
-  }
-
-  .pad .knob {
-    width: 42px;
-    height: 42px;
-    margin: -21px 0 0 -21px;
-  }
-}
-
-/* Portrait phones: the toolbar wraps to two rows instead of scrolling sideways,
- * so every control stays in sight; panels and cards open below the taller bar. */
-@media (max-width: 720px) and (orientation: portrait) {
-  .actions {
-    flex-wrap: wrap;
-    justify-content: center;
-    row-gap: 2px;
-    overflow-x: visible;
-  }
-
-  .panel {
-    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 173px) + 6px);
-    /* It stops above the pads, which stay reachable under it. */
-    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 173px) - 175px);
-  }
-
-  .card {
-    top: auto;
-    bottom: max(12px, env(safe-area-inset-bottom));
-    transform: translateX(-50%);
-    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 173px) - 30px);
-  }
-
-  /* Above the Restart button, which also floats over the middle of the scene. */
-  .hint {
-    bottom: 250px;
-  }
-}
-
-@media (max-height: 480px) {
-  .brand {
+  .btn-label {
     display: none;
   }
 
-  .hint {
-    bottom: 12px;
+  .keep-label .btn-label {
+    display: inline;
   }
 
-  .center-tools {
-    bottom: 12px;
+  .menu {
+    display: inline-flex;
+  }
+
+  .more {
+    display: none;
+    position: absolute;
+    z-index: 20;
+    right: 0;
+    top: calc(100% + 6px);
+    flex-direction: column;
+    align-items: stretch;
+    min-width: 200px;
+    padding: 6px;
+    background: var(--panel-solid);
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    box-shadow: 0 18px 50px rgb(0 0 0 / 0.5);
+  }
+
+  .menu[aria-expanded="true"] + .more {
+    display: flex;
+  }
+
+  .more button {
+    justify-content: flex-start;
+    min-height: 44px;
+  }
+
+  .more .btn-label {
+    display: inline;
+  }
+
+  .card {
+    padding: 18px 18px 16px;
+  }
+
+  .card h1 {
+    font-size: 28px;
+  }
+
+  .card p {
+    font-size: 14px;
   }
 
   .pad-hint {
@@ -765,23 +884,97 @@ kbd {
   }
 }
 
-/* Short screens (a phone on its side): a card hangs from under the bar instead
- * of over it, and the first-run hint sits above the Restart button. */
-@media (max-height: 480px) {
+/* Portrait screens: the readouts take their own row, the card sits at the bottom
+ * over no control, and a panel stops above the pads, which stay reachable. */
+@media (max-width: 980px) and (orientation: portrait) {
   .card {
-    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 116px) + 6px);
-    bottom: max(10px, env(safe-area-inset-bottom));
-    max-height: none;
+    left: 50%;
+    right: auto;
+    top: auto;
+    bottom: var(--safe-bottom);
     transform: translateX(-50%);
-    padding: 14px 18px 12px;
+    /* Tall enough to read in and no taller: the machine stays in view above it, where the ended shot put it. */
+    max-height: calc(100vh - var(--safe-top) - var(--bar-h, 173px) - 190px);
+    max-height: calc(100dvh - var(--safe-top) - var(--bar-h, 173px) - 190px);
   }
 
   .panel {
-    top: calc(max(10px, env(safe-area-inset-top)) + var(--bar-h, 159px) + 6px);
-    max-height: calc(100vh - max(10px, env(safe-area-inset-top)) - var(--bar-h, 159px) - 16px);
+    max-height: calc(100vh - var(--safe-top) - var(--bar-h, 173px) - 190px);
+    max-height: calc(100dvh - var(--safe-top) - var(--bar-h, 173px) - 190px);
+  }
+}
+
+/* Short screens (a phone on its side, a small laptop window): a card hangs from
+ * under the bar instead of over it, and gives its height to the scene. */
+@media (max-height: 520px) {
+  .brand {
+    display: none;
   }
 
+  /* The readouts and the state share the first row; the toolbar takes the second. */
+  .status {
+    order: 2;
+    flex: 0 1 auto;
+    min-width: 0;
+    margin-left: auto;
+  }
+
+  .readouts {
+    flex: 1 1 0;
+  }
+
+  .card {
+    top: calc(var(--safe-top) + var(--bar-h, 100px) + 6px);
+    bottom: max(10px, env(safe-area-inset-bottom));
+    max-height: none;
+    transform: none;
+    padding: 10px 16px 8px;
+  }
+
+  /* Set smaller, so more of the card reads before it has to scroll. */
+  .card h1 {
+    font-size: 22px;
+    margin-bottom: 2px;
+  }
+
+  .card .sub {
+    margin-bottom: 6px;
+  }
+
+  .card p {
+    margin-bottom: 6px;
+    font-size: 13px;
+    line-height: 1.35;
+  }
+
+  .card .expect {
+    margin-top: 8px;
+    padding-top: 6px;
+    font-size: 12.5px;
+  }
+
+  .card .row {
+    margin-top: 6px;
+  }
+
+  .primary {
+    padding: 8px 16px;
+  }
+
+  .pad-hint {
+    display: none;
+  }
+
+  /* The first-flight hint goes up under the bar, clear of the machine in the middle of the view. */
+  .hint,
+  #ui[data-pointer="coarse"] .hint {
+    top: calc(var(--safe-top) + var(--bar-h, 100px) + 8px);
+    bottom: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
   .hint {
-    bottom: 54px;
+    transition: none;
   }
 }

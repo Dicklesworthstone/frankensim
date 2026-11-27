@@ -85,10 +85,10 @@ export const SCENARIO_INFO = {
   },
   huffman1904Catapult: {
     title: "Huffman Prairie · 1904",
-    blurb: "the derrick catapult and a 24 m rail",
+    blurb: "the derrick catapult and a 30 m rail",
     site: "huffman",
-    railLengthM: 24.0,
-    headwindMps: 11.0,
+    railLengthM: 30.0,
+    headwindMps: 2.0,
   },
   airborneTrim: {
     title: "In the air over Kitty Hawk",
@@ -109,6 +109,9 @@ export interface Launch {
   assist: boolean;
 }
 
+/** The most wind a launch may be given, in miles per hour: the top of the Conditions panel's slider, which a link must not exceed. */
+const MAX_WIND_MPH = 35;
+
 const MPS_TO_MPH = 2.2369362920544;
 
 /** Read a shareable launch from the address: `?launch=<scenario>&wind=<mph>&assist=0`. */
@@ -120,7 +123,7 @@ export function launchFromParams(params: URLSearchParams): Launch {
   const askedWind = params.get("wind");
   const wind = askedWind === null || askedWind.trim() === "" ? Number.NaN : Number(askedWind);
   const headwindMps =
-    Number.isFinite(wind) && wind >= 0 && wind <= 80
+    Number.isFinite(wind) && wind >= 0 && wind <= MAX_WIND_MPH
       ? wind / MPS_TO_MPH
       : SCENARIO_INFO[scenario].headwindMps;
   return { scenario, headwindMps, assist: params.get("assist") !== "0" };

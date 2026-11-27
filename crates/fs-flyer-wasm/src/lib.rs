@@ -783,9 +783,9 @@ mod js {
     pub enum FlyerScenario {
         /// Sourced 1903-12-17 Kitty Hawk: the 60 ft rail, cold sea-level air, full throttle.
         KittyHawkDec17 = 0,
-        /// 1904 Huffman Prairie: the derrick catapult and a 24 m rail.
+        /// 1904 Huffman Prairie: the derrick catapult, a 30 m rail and a near-calm wind, in the registered scenario's air.
         Huffman1904Catapult = 1,
-        /// Level flight at the design's trim point, 15 m up.
+        /// Level flight at the design's trim point, 15 m up, at the trim airspeed in whatever wind is given.
         AirborneTrim = 2,
     }
 
@@ -804,21 +804,18 @@ mod js {
     impl FlyerDynamicAircraft {
         /// Build the aircraft for `scenario` in a steady headwind of `headwind_mps`
         /// along the flight line (negative for a tailwind). The first build solves the
-        /// design's trim once per page load.
+        /// design's trim once per page load. The wind is the aircraft's own before its
+        /// first step, so its first snapshot already carries it.
         #[wasm_bindgen(constructor)]
         pub fn new(scenario: FlyerScenario, headwind_mps: f64) -> Result<Self, JsValue> {
-            if !headwind_mps.is_finite() || headwind_mps.abs() > 40.0 {
-                return Err(JsValue::from_str("headwind_mps must be finite and within +/-40 m/s"));
-            }
-            let card = match scenario {
-                FlyerScenario::KittyHawkDec17 => super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(),
-                FlyerScenario::Huffman1904Catapult => super::system::FlyerDynamicCard::huffman_1904_catapult(),
-                FlyerScenario::AirborneTrim => super::system::FlyerDynamicCard::airborne_trim_cruise(true),
+            let (card, starts_in_air) = match scenario {
+                FlyerScenario::KittyHawkDec17 => (super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(), false),
+                FlyerScenario::Huffman1904Catapult => (super::system::FlyerDynamicCard::huffman_1904_catapult(), false),
+                FlyerScenario::AirborneTrim => (super::system::FlyerDynamicCard::airborne_trim_cruise(true), true),
             };
-            let inner = super::system::FlyerFlightSystem::new(card).map_err(|e| JsValue::from_str(&e.to_string()))?;
-            let mut aircraft = Self { inner };
-            aircraft.set_wind(headwind_mps, 0.0, 0.0)?;
-            Ok(aircraft)
+            let inner = super::system::FlyerFlightSystem::launched(card, headwind_mps, starts_in_air)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
         }
 
         /// The canard deflection the aircraft trims at [rad]; player input is relative to it.
@@ -864,6 +861,7 @@ mod js {
             if !vals.iter().all(|v| v.is_finite()) {
                 return Err(JsValue::from_str("all control and wind inputs must be finite"));
             }
+            Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
             let stop = self.inner.card().canard_stop_rad;
             let trim = self.inner.card().initial_canard_rad;
             self.inner.set_controls(super::system::FlyerControls {
@@ -878,9 +876,23 @@ mod js {
 
         /// Replace the wind, keeping the other inputs.
         pub fn set_wind(&mut self, wind_x_mps: f64, wind_y_mps: f64, wind_z_mps: f64) -> Result<(), JsValue> {
+            Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
             let mut ctrl = self.inner.controls();
             ctrl.wind_world_mps = [wind_x_mps, wind_y_mps, wind_z_mps];
             self.inner.set_controls(ctrl);
+            Ok(())
+        }
+
+        /// The wind an entry point takes: finite, and no faster than [`super::system::MAX_WIND_MPS`]. A NaN in
+        /// one component makes the speed NaN, which fails the same test.
+        fn check_wind(x: f64, y: f64, z: f64) -> Result<(), JsValue> {
+            let speed = (x * x + y * y + z * z).sqrt();
+            if !speed.is_finite() || speed > super::system::MAX_WIND_MPS {
+                return Err(JsValue::from_str(&format!(
+                    "the wind must be finite and no faster than {} m/s",
+                    super::system::MAX_WIND_MPS
+                )));
+            }
             Ok(())
         }
 
@@ -898,16 +910,18 @@ mod js {
             self.inner.controls().assist.is_some()
         }
 
-        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s`.
-        /// Returns the number of steps the system accepted. A step the kernel
-        /// refuses ends the call with its typed message, and the state stays at
-        /// the last accepted step.
+        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s`. A tick the
+        /// kernel cuts at an event (a first touch, the rail's end) is shorter, so the call
+        /// advances no more than `steps * dt_s`. Returns the number of steps the system
+        /// accepted. A step the kernel refuses ends the call with its typed message, and the
+        /// state stays at the last accepted step.
         pub fn advance(&mut self, dt_s: f64, steps: u32) -> Result<u32, JsValue> {
             if !dt_s.is_finite() || dt_s <= 0.0 || dt_s > 0.05 {
                 return Err(JsValue::from_str("dt_s must lie in (0, 0.05]"));
             }
+            // A negative count from the page reaches here wrapped to a huge positive one.
             if steps > 10_000 {
-                return Err(JsValue::from_str("steps exceeds single-call cap 10000"));
+                return Err(JsValue::from_str("steps must be between 0 and 10000"));
             }
             let mut done = 0_u32;
             for _ in 0..steps {

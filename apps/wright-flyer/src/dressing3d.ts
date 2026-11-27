@@ -107,7 +107,7 @@ function sandRecipe(): { strokes: SandStroke[]; specks: SandSpeck[] } {
   return { strokes, specks };
 }
 
-const SAND_SRGB = new THREE.Color("#c2b088");
+const SAND_SRGB = new THREE.Color("#c7b9a0");
 
 /** Full PBR sand set (T1.2): albedo with wind-ripple banding, a normal
  * map derived from the SAME ripple height field, and a roughness map
@@ -163,7 +163,8 @@ function sandMaps(): {
   const rImg = rctx.createImageData(size, size);
   const at = (x: number, y: number): number =>
     data[(((y + size) % size) * size + ((x + size) % size)) * 4]! / 255;
-  const strength = 2.2;
+  // Ripples are shallow: a stronger relief reads as ploughed furrows from a camera two metres up.
+  const strength = 0.8;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const dxl = at(x - 1, y);
@@ -200,8 +201,31 @@ function sandMaps(): {
   if (actx !== null) {
     actx.fillStyle = SAND_SRGB.getStyle();
     actx.fillRect(0, 0, size, size);
+    // Grain-to-grain mottling, a few decimetres to a couple of metres across, each blotch drawn again where it
+    // wraps so the tile stays seamless: a flat wash reads as painted board wherever the camera comes close.
+    const rand = lcg(1904);
+    for (let i = 0; i < 70; i += 1) {
+      const x = rand() * size;
+      const y = rand() * size;
+      const r = 24 + rand() * 70;
+      const light = rand() < 0.5;
+      for (const dx of [-size, 0, size]) {
+        for (const dy of [-size, 0, size]) {
+          const cx = x + dx;
+          const cy = y + dy;
+          if (cx + r < 0 || cx - r > size || cy + r < 0 || cy - r > size) {
+            continue;
+          }
+          const blotch = actx.createRadialGradient(cx, cy, 0, cx, cy, r);
+          blotch.addColorStop(0, light ? "rgba(238,224,192,0.16)" : "rgba(150,128,94,0.14)");
+          blotch.addColorStop(1, "rgba(0,0,0,0)");
+          actx.fillStyle = blotch;
+          actx.fillRect(cx - r, cy - r, 2 * r, 2 * r);
+        }
+      }
+    }
     for (const st of strokes) {
-      actx.strokeStyle = st.bright ? "rgba(232,218,184,0.20)" : "rgba(150,130,96,0.18)";
+      actx.strokeStyle = st.bright ? "rgba(238,228,206,0.07)" : "rgba(150,134,108,0.065)";
       actx.lineWidth = st.width;
       actx.beginPath();
       actx.moveTo(0, st.y * size);
@@ -216,7 +240,7 @@ function sandMaps(): {
       actx.stroke();
     }
     for (const sp of specks) {
-      actx.fillStyle = `rgba(${sp.tone},${sp.tone - 16},${sp.tone - 46},0.28)`;
+      actx.fillStyle = `rgba(${sp.tone},${sp.tone - 14},${sp.tone - 34},0.28)`;
       actx.fillRect(sp.x * size, sp.y * size, 1.4, 1.4);
     }
   }
@@ -562,7 +586,7 @@ export function buildOuterGround(
       roughnessMap: sandMapsKdh.roughnessMap,
       color: 0xcabb95,
       roughness: 1,
-      normalScale: new THREE.Vector2(0.55, 0.55),
+      normalScale: new THREE.Vector2(0.25, 0.25),
     }),
   );
   skirt.rotation.x = -Math.PI / 2;
@@ -654,7 +678,7 @@ export function sandTileMaterial(): THREE.MeshStandardMaterial {
     roughnessMap: maps.roughnessMap,
     vertexColors: true,
     roughness: 1,
-    normalScale: new THREE.Vector2(0.8, 0.8),
+    normalScale: new THREE.Vector2(0.3, 0.3),
   });
 }
 /* --------------------------- the rail ---------------------------- */
@@ -1357,7 +1381,7 @@ function buildDaniels(): { group: THREE.Group; flash: THREE.Sprite; lamp: THREE.
   const group = new THREE.Group();
   const SUSPENDER = new THREE.MeshStandardMaterial({ color: 0x3a3226, roughness: 0.95 });
   // Behind the camera's back: the Korona looks down -x, and he stands over it facing the same way.
-  const man = new Stander(DANIELS, 5, DANIELS_HANDS, [0.5, 1.3, 0]);
+  const man = new Stander(DANIELS, 5, DANIELS_HANDS, [0.2, 1.45, 0]);
   man.holder.position.set(0.42, 0, 0);
   man.holder.rotation.y = -Math.PI / 2;
   group.add(man.holder);
@@ -1413,6 +1437,8 @@ export interface Dressing {
       releaseT: number | null;
       /** Set once the machine is DOWN (ground contact): he runs to it. */
       landedX?: number | null;
+      /** When it touched down [s]: his run to it starts there. */
+      landedT?: number | null;
       machine?: { x: number; rpm01: number; gust01: number; dustT?: number };
     },
   ): void;
@@ -1431,6 +1457,7 @@ export interface Dressing {
       releaseX: number | null;
       releaseT: number | null;
       landedX?: number | null;
+      landedT?: number | null;
     },
   ): [number, number, number];
   /** Free the people's bodies and clothes. */
@@ -1727,6 +1754,10 @@ export function buildDressing(
       const flick = 0.82 + 0.18 * Math.sin(11 * t) * Math.sin(17.3 * t + 1.2);
       fire.light.intensity = 14 * flick;
       fire.flame.scale.setScalar(0.9 + 0.2 * flick);
+      // A new run rewinds the clock: he is where that run says, and has travelled nothing to get there.
+      if (t < lastT) {
+        lastAt = null;
+      }
       // Orville: the tested choreography says where he is and how he faces; people.ts makes it a stride, with his
       // LEFT arm on the right wingtip while the machine is within reach, as in Daniels' photograph.
       const pose = orvillePose(
@@ -1736,6 +1767,7 @@ export function buildDressing(
         orville.releaseX,
         orville.releaseT,
         orville.landedX ?? null,
+        orville.landedT ?? null,
       );
       orvilleFig.holder.position.set(
         launch[0] + pose.x,
@@ -1757,8 +1789,8 @@ export function buildDressing(
         gaitRad: pose.gaitRad,
         cadenceHz: orville.landedX ? 1.45 : 1.3,
         travelledM: lastAt === null ? 0 : Math.hypot(pose.x - lastAt[0], pose.z - lastAt[1]),
-        // The wingtip's rear spar: as far ahead of him as the machine is, 1.72 m up, 0.6 m to his left.
-        aim: orville.onRail && chaseGap < 2.2 ? [chaseGap, 1.72, 6.15 - pose.z] : null,
+        // The lower wing's rear spar, 1.33 m above the sand and 0.6 m to his left: within his arm's reach.
+        aim: orville.onRail && chaseGap < 2.2 ? [chaseGap, 1.33, 6.15 - pose.z] : null,
         glassesUp: pose.glassesUp,
         gaze: pose.glassesUp ? [orville.aircraftX - pose.x, 5, -pose.z] : null,
       });
@@ -1906,6 +1938,10 @@ export function buildDressing(
       }
       // Daniels' plate: ONE flash when THIS run's release is latched
       // (the historic first-photo beat); re-arms per new run.
+      // A run back on the rail has released nothing yet: the plate is armed again.
+      if (orville.releaseT === null) {
+        armedRelease = null;
+      }
       if (orville.releaseT !== null && armedRelease !== orville.releaseT) {
         armedRelease = orville.releaseT;
         flashAtT = t;
@@ -1926,6 +1962,7 @@ export function buildDressing(
         orville.releaseX,
         orville.releaseT,
         orville.landedX ?? null,
+        orville.landedT ?? null,
       );
       return [launch[0] + pose.x, launch[1] + groundY(pose.x, pose.z) + 1.5, launch[2] + pose.z];
     },

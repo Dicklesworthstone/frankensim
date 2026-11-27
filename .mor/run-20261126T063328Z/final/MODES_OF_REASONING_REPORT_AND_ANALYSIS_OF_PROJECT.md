@@ -179,3 +179,41 @@ Evidence E001 to E036 is indexed in `MOR_CASE.md`. Executions after the analysis
 - The commit of this work was compiled and tested in the shared working tree, not in isolation from `HEAD`. A clean-tree compile was not run: the disk preflight refused a new build lane (`sbh check --need 20G`, 5.2 per cent free).
 - `fs-system` and `fs-ports` carry other agents' uncommitted changes. The engine was built against that state.
 - Nothing here claims the model reproduces the flights of 17 December 1903. It reports that it does not, and by how much.
+
+## Follow-up review, 27 November 2026
+
+Written by the implementer after a second session on the page. The evidence in this section is the implementer's own execution and was not independently audited.
+
+**Scope.** Two passes over what the 26 November session added: the kernel bridge (`src/kernel/protocol.ts`, `engineWorker.ts`, `engineClient.ts`, read against the Rust snapshot layout and the wasm wrapper), the page logic (`main.ts`, `hud.ts`, `input.ts`, `styles.css`, `index.html`), the scene (`flyerScene.ts`, `terrainMesh.ts`, `sky/atmosphere.ts`, `airframe/`, `people.ts`, `gait.ts`, the dressing modules), the engine additions (`crates/fs-flyer-wasm/src/system.rs` and `lib.rs`) and the build and deploy tooling. A candidate finding was checked against the code before anything was changed.
+
+**Engine, `fs-flyer-wasm`.**
+
+- The assist is now one stated rule: within 60 degrees of level wings it holds a pitch reference 0.02 rad above the launch pitch and damps the pitch rate; in a steeper bank only the rate term acts. It is off while the sand holds the aircraft and below the lattice's flying speed, so it does not fly the launch: with the lever left alone the recorded launch ends the same way with the damper on or off (`the_damper_waits_for_the_rail_on_the_recorded_launch`).
+- A launch sets its wind at once and an airborne one trims in it (`a_launch_sets_its_wind_at_once_and_an_airborne_one_trims_in_it`).
+- The catapult card is the registered 1904 launch: the 1,400 lb weight, a 30 m rail and a near-calm 2 m/s wind.
+- The wrapper refuses a non-finite wind at once and does not retry it (`a_non_finite_input_is_refused_at_once_and_not_retried`); a snapshot written into a buffer of another length is a typed refusal (`InvalidSnapshotBuffer`); `launched()` tells the page whether a launch has begun.
+- The `system::` lane has 14 tests (11 on 26 November). `page_launches_report_their_outcomes` is ignored by default: it flies the page's launches the way the page flies them with nothing touched, and its table is in `apps/wright-flyer/README.md`. On the engine's numbers the two rail launches do not fly; the catapult flies 3.6 s, 46 ft at the highest.
+
+**Page.**
+
+- Every flight ends with a console receipt (`stage: "flight-ended"`) that carries a digest of the bits of every snapshot the engine sent. The same launch on the same engine gives the same digest on two boots; that is the page's determinism check.
+- The invitation, the readouts, the toolbar, the panels and the ending card were reworked for desktop and touch. On a phone the last four toolbar buttons fold into a named menu, and the bar keeps to three rows upright and two on its side.
+- The two control pads take a mouse as well as a finger. The arrow keys and `Space` belong to a focused slider, radio button or button, so the wind can be changed by keyboard mid-flight without moving the aircraft.
+- The pilot camera is the head joint of the pilot's rig, with the head not drawn from inside; clicking the view locks the pointer and turns the head.
+- The airframe follows the 1903 layout: the pilot left of the centreline, the engine to his right, the elevator lever in his left hand, and no bracing wire across his window.
+- The status chip names the measured rate, `Running at 0.80x real time on this device`.
+
+**Verification on 27 November.**
+
+| Command | Result |
+|---|---|
+| `npx tsc --noEmit -p .` in `apps/wright-flyer` | exit 0 |
+| `node --test test/*.test.ts` | 335 of 335 pass |
+| `npm run test:e2e` (build, then the built page in a headless Chrome) | verdict PASS, 7 rows, 0 failures, 0 falsifier failures, 189 s |
+| `cargo ltest --release --lib system::` for `fs-flyer-wasm`, in the deploy pipeline | 14 passed, 0 failed, 1 ignored |
+| `cargo ltest --release --lib` for `fs-flyer-wasm`, whole crate | 18 passed, 2 failed, 1 ignored. The failures are the hello-kernel tests `hello_digest_is_stable_and_input_sensitive` and `refusals_are_typed_ranked_and_cap_exact`. Their code is not touched by this work; they run on `fs-system`, which carries other agents' uncommitted changes, and their cause was not established |
+| `npm run deploy:cf` | Worker `frankensim-wright-flyer`. First deploy 19:43 UTC, version `2c24630d-1dd5-4396-8bd3-a81094dcf925`, kernel `e9e180077db985fc`; second deploy after the opening framing was changed, version `de5cccc0-3a76-4272-90ee-2de9b5e6bbf3`, kernel `44c9229b6bfc8477` (other agents had changed kernel files between the two). Each build saw its kernel unchanged from begin to check, and both produced the same wasm file |
+| Headless Chromium on `https://frankensim.org/wright-flyer/` after each deploy | page title and invitation present, engine not started, 0 page errors, 0 failed or 4xx requests, the staff models fetched, `build.json` served with the same kernel digest |
+| The recorded launch flown once on the live site after the second deploy, assist off, through the page's own button | ends in "No launch", 66 ft, 8 ft at the highest, 0.1 s of air; receipt `flight-ended`, outcome `stopped`, 12.556 s, 381 snapshots, digest `6770f6947bb51df5`, the digest and count the local end-to-end run reported |
+
+**What this section does not claim.** No person has used the page. Step cost is still measured on one machine class. The cause of the two hello-kernel test failures is not established. The retired modules of the earlier page (`frankensim-8oi8k`) are untouched. The commit was built in the shared working tree, where `fs-system` and `fs-ports` carry other agents' work.

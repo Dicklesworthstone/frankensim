@@ -6,57 +6,62 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { K, SCENARIO, SCENARIO_INFO, SNAPSHOT_F64S, STEP_S, decodeSnapshot } from "../src/kernel/protocol.ts";
 
+/**
+ * The engine's word order (`FlyerFlightSystem::snapshot_into`), written out by
+ * number rather than through the page's own table: the test then fails when the
+ * two disagree, where a writer that used `K` could not.
+ */
 function syntheticWords(): Float64Array {
-  const w = new Float64Array(SNAPSHOT_F64S).fill(0);
-  w[K.timeS] = 4.5;
-  w[K.posX] = 20.25;
-  w[K.posY] = -0.5;
-  w[K.posZ] = -3.75;
-  w[K.velX] = 13;
-  w[K.velY] = 0.25;
-  w[K.velZ] = 0.1;
-  w[K.roll] = 0.02;
-  w[K.pitch] = 0.05;
-  w[K.yaw] = -0.01;
-  w[K.p] = 0.001;
-  w[K.q] = -0.002;
-  w[K.r] = 0.003;
-  w[K.omegaProp] = 37.3;
-  w[K.airspeed] = 13.1;
-  w[K.alpha] = 0.07;
-  w[K.beta] = 0.01;
-  w[K.lift] = 3100;
-  w[K.drag] = 280;
-  w[K.thrust] = 500;
-  w[K.latticeWeight] = 1;
-  w[K.onRail] = 0;
-  w[K.railReleased] = 1;
-  w[K.skidInContact] = 1;
-  w[K.railNormal] = 0;
-  w[K.skidNormal] = 3336;
-  w[K.skidFriction] = 12;
-  w[K.slidingDistance] = 0.95;
-  w[K.airframeEnergy] = 100;
-  w[K.ledgerResidual] = -1.7e-12;
-  w[K.entropy] = 0.4;
-  w[K.atmosphereHeat] = 5000;
-  w[K.groundHeat] = 200;
-  w[K.canardApplied] = 0.12;
-  w[K.warpCommanded] = -0.03;
-  w[K.canardCommanded] = 0.1;
-  w[K.windX] = -12.07;
-  w[K.windY] = 0;
-  w[K.windZ] = 0;
-  w[K.propTorque] = 240;
-  w[K.mass] = 340.2;
-  w[K.weight] = 3336.2;
-  w[K.assistActive] = 1;
-  w[K.newtonIterations] = 2;
-  w[K.dtAccepted] = 1 / 30;
-  w[K.outcome] = 2;
-  w[K.steps] = 135;
-  w[K.shortenings] = 1;
-  return w;
+  return Float64Array.from([
+    4.5, // 0 time_s
+    20.25, // 1 pos_world_m[0]
+    -0.5, // 2 pos_world_m[1]
+    -3.75, // 3 pos_world_m[2]
+    13, // 4 vel_world_mps[0]
+    0.25, // 5 vel_world_mps[1]
+    0.1, // 6 vel_world_mps[2]
+    0.02, // 7 euler_rad[0] roll
+    0.05, // 8 euler_rad[1] pitch
+    -0.01, // 9 euler_rad[2] yaw
+    0.001, // 10 omega_body_rad_s[0] p
+    -0.002, // 11 omega_body_rad_s[1] q
+    0.003, // 12 omega_body_rad_s[2] r
+    37.3, // 13 omega_prop_rad_s
+    13.1, // 14 airspeed_mps
+    0.07, // 15 alpha_rad
+    3100, // 16 lift_n
+    280, // 17 drag_n
+    500, // 18 thrust_n
+    1, // 19 lattice_weight
+    0, // 20 flag(on_rail)
+    1, // 21 flag(rail_released)
+    1, // 22 flag(skid_in_contact)
+    7, // 23 rail_normal_n
+    3336, // 24 skid_normal_n
+    12, // 25 skid_friction_n
+    0.95, // 26 sliding_distance_m
+    100, // 27 airframe_energy_j
+    -1.7e-12, // 28 ledger_energy_residual_j
+    0.4, // 29 ledger_entropy_j_per_k
+    5000, // 30 atmosphere_heat_j
+    200, // 31 ground_skid_heat_j
+    0.12, // 32 applied_canard_rad
+    -0.03, // 33 commanded_warp_rad
+    0.1, // 34 commanded_canard_rad
+    -12.07, // 35 wind_world_mps[0]
+    0.5, // 36 wind_world_mps[1]
+    -0.25, // 37 wind_world_mps[2]
+    240, // 38 prop_torque_nm
+    340.2, // 39 mass_kg
+    3336.2, // 40 weight_n
+    1, // 41 flag(assist_active)
+    2, // 42 newton_iterations
+    1 / 30, // 43 dt_accepted_s
+    2, // 44 outcome
+    0.01, // 45 beta_rad
+    135, // 46 steps
+    1, // 47 shortenings
+  ]);
 }
 
 test("the layout has one index per field and no gaps", () => {
@@ -74,14 +79,35 @@ test("a snapshot decodes word for word", () => {
   assert.deepEqual(s.eulerRad, [0.02, 0.05, -0.01]);
   assert.deepEqual(s.omegaBody, [0.001, -0.002, 0.003]);
   assert.equal(s.omegaProp, 37.3);
+  assert.equal(s.airspeed, 13.1);
+  assert.equal(s.alpha, 0.07);
+  assert.equal(s.beta, 0.01);
   assert.equal(s.lift, 3100);
+  assert.equal(s.drag, 280);
+  assert.equal(s.thrust, 500);
+  assert.equal(s.latticeWeight, 1);
   assert.equal(s.onRail, false);
   assert.equal(s.railReleased, true);
   assert.equal(s.skidInContact, true);
+  assert.equal(s.railNormal, 7);
+  assert.equal(s.skidNormal, 3336);
+  assert.equal(s.skidFriction, 12);
+  assert.equal(s.slidingDistance, 0.95);
+  assert.equal(s.airframeEnergy, 100);
+  assert.equal(s.ledgerResidual, -1.7e-12);
+  assert.equal(s.entropy, 0.4);
+  assert.equal(s.atmosphereHeat, 5000);
+  assert.equal(s.groundHeat, 200);
   assert.equal(s.canardApplied, 0.12);
   assert.equal(s.warpCommanded, -0.03);
-  assert.deepEqual(s.windNed, [-12.07, 0, 0]);
+  assert.equal(s.canardCommanded, 0.1);
+  assert.deepEqual(s.windNed, [-12.07, 0.5, -0.25]);
+  assert.equal(s.propTorque, 240);
+  assert.equal(s.mass, 340.2);
+  assert.equal(s.weight, 3336.2);
   assert.equal(s.assistActive, true);
+  assert.equal(s.newtonIterations, 2);
+  assert.equal(s.dtAccepted, 1 / 30);
   assert.equal(s.outcome, "on-skids");
   assert.equal(s.steps, 135);
   assert.equal(s.shortenings, 1);
@@ -104,7 +130,7 @@ test("scenario numbering matches the engine and the recorded winds are restated"
   assert.equal(SCENARIO.airborneTrim, 2);
   assert.equal(SCENARIO_INFO.kittyHawkDec17.headwindMps, 12.07);
   assert.equal(SCENARIO_INFO.kittyHawkDec17.railLengthM, 18.288);
-  assert.equal(SCENARIO_INFO.huffman1904Catapult.railLengthM, 24);
+  assert.equal(SCENARIO_INFO.huffman1904Catapult.railLengthM, 30);
   assert.equal(SCENARIO_INFO.airborneTrim.headwindMps, 0);
 });
 

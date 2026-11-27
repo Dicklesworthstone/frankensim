@@ -2,7 +2,7 @@
 // and keeps the facts of the run so far, all of them read off engine snapshots;
 // it computes nothing physical itself.
 
-import { type FlightSnapshot, type EngineReply, decodeSnapshot, type Outcome } from "./protocol.ts";
+import { type FlightSnapshot, type EngineReply, decodeSnapshot, type Outcome, SNAPSHOT_F64S } from "./protocol.ts";
 import { type ScenarioKey, SCENARIO } from "./protocol.ts";
 
 /** What the run has shown so far, read off the engine's snapshots. */
@@ -11,11 +11,12 @@ export interface RunFacts {
   peakLiftOnRailN: number;
   peakThrustOnRailN: number;
   railExitAirspeedMps: number;
+  /** Time the aircraft left the rail [s]; null while it is on the rail and for a launch that never used one. */
   railExitTimeS: number | null;
   /** Largest altitude [m] and the largest sink rate [m/s] in the air. */
   peakAltitudeM: number;
   peakSinkRateMps: number;
-  /** First skid contact with the sand. */
+  /** First skid contact with the sand, with the sink rate of the last frame before contact [m/s]. */
   touchdown: { timeS: number; sinkRateMps: number; xM: number } | null;
   /** Farthest point downrange [m]. */
   farthestM: number;
@@ -121,10 +122,42 @@ export function parseCard(json: string): CardInfo {
   return { ...numeric, catapult };
 }
 
+/**
+ * A receipt of every snapshot the engine sent, word for word: two 32-bit hashes over the bits
+ * of every word. The same launch on the same engine gives the same digest on every device and
+ * every run, so two boots can be compared, and launches that differ in anything do not.
+ */
+export class SnapshotDigest {
+  private a = 0x811c9dc5;
+  private b = 0x9e3779b9;
+  private count = 0;
+
+  /** Fold one snapshot in by its bits: two words that print alike and differ in a low bit still part ways here. */
+  add(words: Float64Array): void {
+    const bits = new Uint32Array(words.buffer, words.byteOffset, words.byteLength >>> 2);
+    for (let i = 0; i < bits.length; i += 1) {
+      const v = bits[i]!;
+      this.a = Math.imul(this.a ^ v, 0x01000193) >>> 0;
+      this.b = (Math.imul(this.b ^ v, 0x85ebca6b) + Math.imul(this.a, 0xc2b2ae35)) >>> 0;
+    }
+    this.count += words.length;
+  }
+
+  /** The two hashes as sixteen hex digits. */
+  get hex(): string {
+    return this.a.toString(16).padStart(8, "0") + this.b.toString(16).padStart(8, "0");
+  }
+
+  /** Words folded in so far: `SNAPSHOT_F64S` a snapshot. */
+  get words(): number {
+    return this.count;
+  }
+}
+
 /** Fold one more accepted snapshot into the run's facts. */
 export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
   const sinkRate = s.velNed[2];
-  const wasReleased = facts.last?.railReleased ?? false;
+  const wasOnRail = facts.last?.onRail ?? false;
   const next: RunFacts = {
     ...facts,
     last: s,
@@ -140,11 +173,15 @@ export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
     next.peakLiftOnRailN = Math.max(facts.peakLiftOnRailN, s.lift);
     next.peakThrustOnRailN = Math.max(facts.peakThrustOnRailN, s.thrust);
     next.railExitAirspeedMps = s.airspeed;
-  } else if (s.railReleased && !wasReleased) {
+  } else if (s.railReleased && wasOnRail) {
+    // Recorded on the frame that follows the last one on the rail, so a launch
+    // that starts in the air never reports a rail exit.
     next.railExitTimeS = s.timeS;
   }
   if (s.skidInContact && facts.touchdown === null) {
-    next.touchdown = { timeS: s.timeS, sinkRateMps: sinkRate, xM: s.posNed[0] };
+    // The engine cuts its step at the first touch: the frame before contact
+    // still carries the arrival velocity, while this one is already damped by the sand.
+    next.touchdown = { timeS: s.timeS, sinkRateMps: facts.last?.velNed[2] ?? sinkRate, xM: s.posNed[0] };
   }
   if (s.outcome === "stopped") {
     next.ended = { outcome: "stopped", timeS: s.timeS };
@@ -156,24 +193,52 @@ export class EngineClient {
   private worker: Worker;
   private events: EngineEvents;
   private facts: RunFacts = emptyFacts();
+  /** True once the worker is gone for good: every later start fails at once. */
+  private dead = false;
+  /** Set by `start` until the next `ready`: frames of the run that was dropped are ignored meanwhile. */
+  private awaitingReady = false;
+  /** The flight's receipt so far, from the first snapshot on. */
+  private digest = new SnapshotDigest();
 
   constructor(events: EngineEvents) {
     this.events = events;
     this.worker = new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module" });
     this.worker.onmessage = (event: MessageEvent<EngineReply & { words?: Float64Array }>) => {
-      this.receive(event.data);
+      try {
+        this.receive(event.data);
+      } catch (err) {
+        // A frame the page cannot read would otherwise throw 30 times a second while the HUD stands still.
+        this.fail(`The engine sent something this page could not read: ${err instanceof Error ? err.message : String(err)}`);
+      }
     };
     this.worker.onerror = (event) => {
-      this.events.onFatal(`The engine worker failed to start: ${event.message || "unknown error"}`);
+      this.fail(`The engine worker stopped: ${event.message || "unknown error"}`);
     };
+  }
+
+  /** The worker can run no more: release it and say so once. */
+  private fail(message: string): void {
+    if (this.dead) {
+      return;
+    }
+    this.dead = true;
+    this.awaitingReady = false;
+    this.worker.terminate();
+    this.events.onFatal(message);
   }
 
   private receive(msg: EngineReply & { words?: Float64Array }): void {
     switch (msg.type) {
       case "fatal":
+        // The worker is still alive (a start can be refused for one condition and
+        // succeed for another), so only the page gives up here.
+        this.awaitingReady = false;
         this.events.onFatal(msg.message);
         return;
       case "refusal":
+        if (this.awaitingReady) {
+          return;
+        }
         this.facts = { ...this.facts, ended: { refusal: msg.message, timeS: this.facts.last?.timeS ?? 0 } };
         this.events.onRefusal(msg.message, this.facts);
         return;
@@ -182,27 +247,29 @@ export class EngineClient {
           this.events.onFatal("The engine sent a ready message without a first frame.");
           return;
         }
-        const first = decodeSnapshot(msg.words);
-        this.facts = accumulate(emptyFacts(), first);
         const scenario = SCENARIO_KEYS[msg.scenario];
         if (scenario === undefined) {
           this.events.onFatal(`The engine reported an unknown scenario ${msg.scenario}.`);
           return;
         }
-        this.events.onReady({
-          scenario,
-          stepS: msg.stepS,
-          card: parseCard(msg.cardJson),
-          trimCanardRad: msg.trimCanardRad,
-          first,
-        });
+        // Both are read before anything is kept, so a bad card leaves the run's facts untouched.
+        this.digest.add(msg.words);
+        const first = decodeSnapshot(msg.words);
+        const card = parseCard(msg.cardJson);
+        this.facts = accumulate(emptyFacts(), first);
+        this.awaitingReady = false;
+        this.events.onReady({ scenario, stepS: msg.stepS, card, trimCanardRad: msg.trimCanardRad, first });
         return;
       }
       case "frame": {
+        if (this.awaitingReady) {
+          return;
+        }
         if (msg.words === undefined) {
           this.events.onFatal("The engine sent a frame without its snapshot.");
           return;
         }
+        this.digest.add(msg.words);
         const snapshot = decodeSnapshot(msg.words);
         this.facts = accumulate(this.facts, snapshot);
         this.events.onSnapshot(snapshot, this.facts, msg.stepMs);
@@ -213,9 +280,15 @@ export class EngineClient {
     }
   }
 
-  /** Build the aircraft and start stepping. Any run in progress is dropped. */
+  /** Build the aircraft and start stepping. Any run in progress is dropped, with its frames still in flight. */
   start(scenario: ScenarioKey, headwindMps: number, assist: boolean): void {
+    if (this.dead) {
+      this.events.onFatal("The engine stopped earlier on this page. Reload the page to fly again.");
+      return;
+    }
     this.facts = emptyFacts();
+    this.digest = new SnapshotDigest();
+    this.awaitingReady = true;
     this.worker.postMessage({ type: "start", scenario: SCENARIO[scenario], headwindMps, assist } satisfies {
       type: "start";
       scenario: number;
@@ -224,7 +297,17 @@ export class EngineClient {
     });
   }
 
-  /** The player's controls, applied from the next engine step. */
+  /** The receipt of every snapshot so far this flight (see `SnapshotDigest`). */
+  receipt(): string {
+    return this.digest.hex;
+  }
+
+  /** Snapshots so far this flight: one with `ready`, then one a step. */
+  snapshotCount(): number {
+    return this.digest.words / SNAPSHOT_F64S;
+  }
+
+  /** The pilot's controls, applied from the next engine step. */
   input(canardOffsetRad: number, warpRad: number): void {
     this.worker.postMessage({ type: "input", canardOffsetRad, warpRad });
   }
@@ -238,6 +321,7 @@ export class EngineClient {
   }
 
   dispose(): void {
+    this.dead = true;
     this.worker.terminate();
   }
 }

@@ -128,8 +128,8 @@ test("gamepad radial deadzone kills drift but preserves direction", () => {
   assert.equal(sampleGamepad(null), null, "no pad");
   assert.equal(sampleGamepad({ connected: false, axes: [0.5, 0.5] }), null, "disconnected");
   assert.equal(sampleGamepad({ connected: true, axes: [] }), null, "too few axes");
-  const rest = sampleGamepad({ connected: true, axes: [0.05, -0.08] });
-  assert.ok(rest !== null && rest.canard === 0 && rest.warp === 0, "inside deadzone = neutral");
+  // An idle controller reads as no stick, so the keys and the pads keep the controls.
+  assert.equal(sampleGamepad({ connected: true, axes: [0.05, -0.08] }), null, "inside deadzone = no stick");
   // Pure diagonal just past the zone keeps its direction (no snap).
   const d = sampleGamepad({
     connected: true,

@@ -12,11 +12,11 @@
     "test": "node --test \"test/*.test.ts\"",
     "wasm": "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_flyer} /Users/jemanuel/.cargo/bin/cargo lbuild --manifest-path ../../crates/fs-flyer-wasm/Cargo.toml --target wasm32-unknown-unknown --release -j 4 && wasm-bindgen --target web --out-dir src/wasm-pkg ${CARGO_TARGET_DIR:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_flyer}/wasm32-unknown-unknown/release/fs_flyer_wasm.wasm",
     "build:cf": "tsc --noEmit && vite build --base /wright-flyer/ --outDir dist-cf/wright-flyer --emptyOutDir false && cp cloudflare/_headers dist-cf/_headers && cp cloudflare/.assetsignore dist-cf/.assetsignore",
-    "test:kernel": "/Users/jemanuel/.cargo/bin/cargo ltest --release --lib system:: -j 4 --manifest-path ../../crates/fs-flyer-wasm/Cargo.toml > \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\" 2>&1 || { tail -n 60 \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\"; exit 1; }; grep '^test result' \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\"",
+    "test:kernel": "CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_flyer} /Users/jemanuel/.cargo/bin/cargo ltest --release --lib system:: -j 4 --manifest-path ../../crates/fs-flyer-wasm/Cargo.toml > \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\" 2>&1 || { tail -n 60 \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\"; exit 1; }; grep '^test result' \"${BIG_SCRATCH:-${TMPDIR:-/tmp}}/wright-flyer-kernel-test.log\"",
     "deploy:cf": "node scripts/deploy-gate.mjs begin && npm run wasm && npm run test:kernel && npm run build:cf && node scripts/deploy-gate.mjs check && npx wrangler deploy --config cloudflare/wrangler.jsonc",
     "test:sim": "node --test test/simFacade.test.ts",
-    "test:e2e": "node --test test/e2eLib.test.mjs && node e2e/run.mjs",
-    "test:e2e:falsifier": "node e2e/run.mjs --falsifier"
+    "test:e2e": "npm run build && node --test test/e2eLib.test.mjs && node e2e/page.mjs",
+    "test:e2e:falsifier": "node e2e/page.mjs --row=determinism"
   },
   "devDependencies": {
     "@types/three": "^0.186.0",

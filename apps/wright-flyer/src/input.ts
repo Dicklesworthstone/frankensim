@@ -134,10 +134,12 @@ export interface GamepadLike {
 /** Radial deadzone: deflections below this are exactly neutral. */
 export const GAMEPAD_DEADZONE = 0.12;
 
-/** Left-stick sample -> command. Radial deadzone with rescaling keeps
- * the stick's DIRECTION across the zone edge (no snap-to-axis) while
- * guaranteeing the resting stick reads exactly neutral. Stick back
- * (screen convention y+ = pulled) is pull/+canard, matching ↓/S. */
+/** Left-stick sample -> command, or null for a stick at rest. A resting stick
+ * must read as "no stick": the caller gives the controls to whichever device is
+ * speaking, and an idle controller would otherwise silence the keys and the pads.
+ * Radial deadzone with rescaling keeps the stick's DIRECTION across the zone
+ * edge (no snap-to-axis). Stick back (screen convention y+ = pulled) is
+ * pull/+canard, matching ↓/S. */
 export function sampleGamepad(pad: GamepadLike | null | undefined): PilotCommand | null {
   if (pad === null || pad === undefined || !pad.connected || pad.axes.length < 2) {
     return null;
@@ -146,7 +148,7 @@ export function sampleGamepad(pad: GamepadLike | null | undefined): PilotCommand
   const y = Number.isFinite(pad.axes[1]) ? pad.axes[1]! : 0;
   const m = Math.hypot(x, y);
   if (m <= GAMEPAD_DEADZONE) {
-    return { canard: 0, warp: 0, mode: "gamepad-stick" };
+    return null;
   }
   const f = Math.min(1, (m - GAMEPAD_DEADZONE) / (1 - GAMEPAD_DEADZONE) / m);
   return {

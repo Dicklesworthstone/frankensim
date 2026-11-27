@@ -180,11 +180,9 @@ export function sunDiscColor(sunDir: RGB): RGB {
 
 /* --------------------------- fog + distance -------------------------- */
 
-/** Exponential aerial-perspective scale [m]. Chosen to complement the
- * scene's linear THREE.Fog(0xd9dee2, 260, 2400): ~40% haze by 760 m
- * (mid-field dunes), ~80% by the 2400 m fog end, so far terrain melts
- * into the sky band instead of cutting off at a plane. */
-const AERIAL_SCALE_M = 1500;
+/** Exponential aerial-perspective scale [m], for materials that shade their own distance term. The scene's own
+ * fog is the renderer's `FogExp2` (density 0.0011 per metre, the same 900 m scale), so the two agree. */
+const AERIAL_SCALE_M = 1 / 0.0011;
 
 /** Linear fog/target color shared by fogColorHex and aerialPerspective:
  * the horizon band mixed toward the (brighter) ground haze, because a
@@ -198,15 +196,24 @@ function fogLinear(sunDir: RGB): RGB {
   return [h[0] * (1 - gW) + g[0] * gW, h[1] * (1 - gW) + g[1] * gW, h[2] * (1 - gW) + g[2] * gW];
 }
 
-/** sRGB hex for THREE.Fog / scene.background. Encodes fogLinear()
- * linear->sRGB (the sRGB transfer function, IEC 61966-2-1) because the
- * scene sets Color.setHex, which interprets hex as sRGB. */
+/** A linear colour as the sRGB hex three's `Color.setHex` takes (the IEC 61966-2-1 transfer function). */
+function srgbHex(c: RGB): number {
+  const enc = (v: number): number =>
+    Math.round(255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055));
+  return (enc(clamp01(c[0])) << 16) | (enc(clamp01(c[1])) << 8) | enc(clamp01(c[2]));
+}
+
+/** sRGB hex of `fogLinear()`: the haze a horizontal sightline looks through, for a material that shades its own distance term. */
 export function fogColorHex(sunDir: RGB): number {
   checkSunDir(sunDir);
-  const enc = (c: number): number =>
-    Math.round(255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055));
-  const f = fogLinear(sunDir);
-  return (enc(clamp01(f[0])) << 16) | (enc(clamp01(f[1])) << 8) | enc(clamp01(f[2]));
+  return srgbHex(fogLinear(sunDir));
+}
+
+/** sRGB hex of the sky's own horizon colour. The scene's fog dissolves into it, so far ground meets the sky at the
+ * horizon without a brighter band standing between them: the mixed haze of `fogColorHex` is lighter than the sky. */
+export function horizonHex(sunDir: RGB): number {
+  checkSunDir(sunDir);
+  return srgbHex(horizonColor(sunDir));
 }
 
 /** Aerial perspective for terrain/material shading: how much of a
@@ -261,10 +268,10 @@ uniform float uGlowStrength; // Mie forward-glow gain (scene-tuned)
 
 varying vec3 vWorldPos;
 
-// Zenith-gradient exponent: pow(max(dir.y, 0), K_ZENITH). ~1.8 keeps the
-// deep colour overhead while letting the bright band hug the horizon —
-// flatter exponents smear the haze too high, steeper ones pinch it.
-const float K_ZENITH = 1.8;
+// Zenith-gradient exponent: pow(max(dir.y, 0), K_ZENITH). At 1.15 the cooler zenith colour
+// reaches the top of a frame that holds the horizon in its lower third; at 1.8 every bit of
+// sky such a frame shows was the horizon's cream.
+const float K_ZENITH = 1.15;
 
 // Mie phase-function falloff for coastal haze at visible wavelengths.
 // Small particles (r ~ wavelength) forward-scatter strongly; n = 6 gives

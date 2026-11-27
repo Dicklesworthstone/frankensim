@@ -80,6 +80,9 @@ const REST_SPEED_MPS: f64 = 0.05;
 /// The aircraft is at rest once it has stayed below [`REST_SPEED_MPS`] this long [s].
 const REST_HOLD_S: f64 = 1.0;
 
+/// The most wind any launch or control input may carry [m/s]: a gale is past anything the model was written for.
+pub const MAX_WIND_MPS: f64 = 40.0;
+
 /// C^1 Hermite smoothstep mapping `[edge0, edge1]` -> `[0, 1]`.
 #[inline]
 fn smoothstep_range(x: f64, edge0: f64, edge1: f64) -> f64 {
@@ -244,6 +247,13 @@ pub enum FlyerSystemError {
     },
     /// Sealed `fs_system::System` step failure.
     SystemStep(String),
+    /// A snapshot buffer of the wrong length was handed to `snapshot_into`.
+    InvalidSnapshotBuffer {
+        /// Words the layout has.
+        expected: usize,
+        /// Words the buffer has.
+        got: usize,
+    },
 }
 
 impl fmt::Display for FlyerSystemError {
@@ -260,6 +270,9 @@ impl fmt::Display for FlyerSystemError {
                 write!(f, "Flyer Second-Law violation: negative dissipation {power_w} W")
             }
             Self::SystemStep(msg) => write!(f, "fs-system step error: {msg}"),
+            Self::InvalidSnapshotBuffer { expected, got } => {
+                write!(f, "snapshot needs {expected} words, got {got}")
+            }
         }
     }
 }
@@ -425,14 +438,19 @@ impl FlyerDynamicCard {
         card
     }
 
-    /// 1904 Huffman Prairie catapult-assisted launch configuration using the registered
-    /// [`CATAPULT_1904_V1`] 1,400 lb derrick falling weight (`2,073 N` over `14.6 m`).
+    /// 1904 Huffman Prairie catapult-assisted launch, on the conditions the registered
+    /// `fs_flyer::simloop::huffman_scenario` declares, each a declared choice where no source publishes it.
+    /// The catapult is the registered [`CATAPULT_1904_V1`] 1,400 lb derrick falling weight (`2,073 N` over
+    /// `14.6 m`); the rail is `30 m` and the wind near-calm (`2 m/s`), the reason the catapult existed; the air is
+    /// the scenario's `1.17 kg/m^3` (summer Dayton at 815 ft, estimated), which `294 K` gives at that height.
     #[must_use]
     pub fn huffman_1904_catapult() -> Self {
         let mut card = Self::kitty_hawk_dec17_1903();
         card.catapult = Some(CATAPULT_1904_V1);
-        card.rail_length_m = 24.0;
-        card.wind_world_mps = [-11.0, 0.0, 0.0];
+        card.rail_length_m = 30.0;
+        card.wind_world_mps = [-2.0, 0.0, 0.0];
+        card.rho_kg_m3 = 1.17;
+        card.ambient_temp_k = 294.0;
         card
     }
 
@@ -1508,11 +1526,16 @@ pub struct FlyerControls {
     pub assist: Option<PitchDamper>,
 }
 
+/// Bank beyond which the damper stops holding a pitch attitude and only damps the pitch rate [rad]. Euler pitch is
+/// the nose's elevation only while the wings are near level; past a right angle it has turned the other way.
+const DAMPER_LEVEL_ROLL_RAD: f64 = 60.0_f64.to_radians();
+
 /// A pitch damper the engine applies to the canard command before each step:
-/// `command - k_theta * (pitch - pitch_ref) - k_q * pitch_rate`, the correction
-/// held within `authority_rad`, and only once the launch rail has released. The
-/// gains are the ones the kernel's emergence tests were written with. They are
-/// hand-tuned for this model and are not a historical pilot.
+/// `command - k_theta * (pitch - pitch_ref) - k_q * pitch_rate` while the wings are near
+/// level, `command - k_q * pitch_rate` in a steep bank, the correction held within
+/// `authority_rad`, only once the launch rail has released, and never for an aircraft the sand
+/// holds or below the lattice's flying speed. The gains are the ones the kernel's emergence
+/// tests were written with. They are hand-tuned for this model and are not a historical pilot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PitchDamper {
     /// Pitch attitude the damper holds [rad].
@@ -1526,7 +1549,7 @@ pub struct PitchDamper {
 }
 
 impl PitchDamper {
-    /// The emergence tests' damper, holding two degrees above the launch pitch.
+    /// The emergence tests' damper, holding 0.02 rad (1.1 degrees) above the launch pitch.
     #[must_use]
     pub fn emergence_test(card: &FlyerDynamicCard) -> Self {
         Self {
@@ -1822,6 +1845,33 @@ impl FlyerFlightSystem {
         })
     }
 
+    /// The aircraft as a browser launch builds it: in a steady headwind of `headwind_mps`
+    /// along the flight line (negative for a tailwind), the wind the aircraft's own before
+    /// the first step, so the first snapshot already carries it. A launch that starts in the
+    /// air (`start_at_trim_airspeed`) is given the trim airspeed in that wind: over the
+    /// ground it flies that much slower into a headwind.
+    ///
+    /// # Errors
+    /// [`FlyerSystemError::InvalidCard`] for a wind outside `[-MAX_WIND_MPS, MAX_WIND_MPS]` or not finite, and
+    /// whatever [`Self::new`] refuses in the card.
+    pub fn launched(
+        mut card: FlyerDynamicCard,
+        headwind_mps: f64,
+        start_at_trim_airspeed: bool,
+    ) -> Result<Self, FlyerSystemError> {
+        if !headwind_mps.is_finite() || headwind_mps.abs() > MAX_WIND_MPS {
+            return Err(FlyerSystemError::InvalidCard(format!(
+                "headwind {headwind_mps} m/s is not finite or lies outside +/-{MAX_WIND_MPS} m/s"
+            )));
+        }
+        if start_at_trim_airspeed {
+            card.initial_vel_world_mps[0] -= headwind_mps;
+        }
+        // A headwind blows against the flight line: along -x, as every card declares its wind.
+        card.wind_world_mps = [-headwind_mps, 0.0, 0.0];
+        Self::new(card)
+    }
+
     /// Update pilot controls and wind vector for subsequent steps.
     pub fn set_controls(&mut self, controls: FlyerControls) {
         *self.controls.borrow_mut() = controls;
@@ -1838,27 +1888,51 @@ impl FlyerFlightSystem {
         self.controls.borrow_mut().assist = damper;
     }
 
-    /// The pitch damper's correction for the accepted state: zero while the rail
-    /// carries the aircraft or no damper is set.
+    /// The pitch damper's correction for the accepted state: zero with no damper set, until the
+    /// launch rail has released, while the sand holds the aircraft or below the lattice's flying
+    /// speed, and for a damper with no travel.
+    ///
+    /// Within [`DAMPER_LEVEL_ROLL_RAD`] of level wings the damper holds the nose near its
+    /// reference pitch and damps its rate. Past that bank Euler pitch no longer says which
+    /// way the nose points, and only the rate term acts.
     #[must_use]
     pub fn assist_correction_rad(&self) -> f64 {
         let ctrl = self.controls.borrow();
         let Some(damper) = ctrl.assist else {
             return 0.0;
         };
-        let (Some(body), Some(cnt)) = (
+        // A damper with nonsense for its travel corrects nothing, rather than panicking in the clamp.
+        if !damper.authority_rad.is_finite() || damper.authority_rad < 0.0 {
+            return 0.0;
+        }
+        let (Some(body), Some(cnt), Some(aero)) = (
             self.system.state::<RigidBodyState>(self.n_airframe),
             self.system.state::<RailSkidContactState>(self.n_contact),
+            self.system.state::<AeroPropulsionState>(self.n_aero),
         ) else {
             return 0.0;
         };
-        if !cnt.rail_released {
+        // The damper waits for the launch rail to let go. On the recorded 17 December launch the
+        // machine runs off the rail's end nose-down; a damper free to act through the roll carries
+        // it off instead, into a hands-off flight, and the page would show that by default.
+        // It is off as well for an aircraft the sand holds, or below the lattice's flying speed.
+        if !cnt.rail_released || cnt.skid_in_contact || aero.lattice_weight <= 0.0 {
             return 0.0;
         }
-        let pitch = euler_from_quat(body.pose().orientation())[1];
+        let euler = euler_from_quat(body.pose().orientation());
         let rate = from_vec3(self.mass_props.angular_velocity_body(body.angular_momentum_body()))[1];
-        (-damper.k_theta * (pitch - damper.pitch_ref_rad) - damper.k_q * rate)
-            .clamp(-damper.authority_rad, damper.authority_rad)
+        let error = damper.k_q * rate
+            + if euler[0].abs() <= DAMPER_LEVEL_ROLL_RAD {
+                damper.k_theta * (euler[1] - damper.pitch_ref_rad)
+            } else {
+                0.0
+            };
+        let correction = -error;
+        if correction.is_finite() {
+            correction.clamp(-damper.authority_rad, damper.authority_rad)
+        } else {
+            0.0
+        }
     }
 
     /// Serve the canard the control port will see this step: the command plus the
@@ -1886,11 +1960,15 @@ impl FlyerFlightSystem {
     ///
     /// A step the kernel cannot close at `dt_s` is retried at half the length, three
     /// times at most: the same model on a shorter step, never a looser tolerance.
-    /// The report carries the length actually taken.
+    /// A step the kernel cuts at an event (a first touch, the rail's end) is shorter than
+    /// `dt_s` as well: the report and the snapshot's `dt_accepted_s` carry the length
+    /// actually taken, so `n` steps advance no more than `n * dt_s`.
     ///
     /// # Errors
-    /// Returns [`FlyerSystemError`] on invalid `dt_s`, or the kernel's refusal after
-    /// the last retry. A refused step changes nothing.
+    /// Returns [`FlyerSystemError`] on invalid `dt_s`. A refusal that does not depend on
+    /// the step's length (a non-finite port input, a non-physical temperature, a
+    /// cancellation) is returned as itself at once; any other is returned after the last
+    /// retry, as [`FlyerSystemError::SystemStep`]. A refused step changes nothing.
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, FlyerSystemError> {
         if !dt_s.is_finite() || dt_s <= 0.0 {
             return Err(FlyerSystemError::InvalidDt(dt_s));
@@ -1921,10 +1999,13 @@ impl FlyerFlightSystem {
                     self.record_accepted(&rep);
                     return Ok(rep);
                 }
-                Err(err) => {
-                    last_refusal = format_sys_err(&err);
-                    attempt *= 0.5;
-                }
+                Err(err) => match step_length_independent(&err) {
+                    Some(error) => return Err(error),
+                    None => {
+                        last_refusal = format_sys_err(&err);
+                        attempt *= 0.5;
+                    }
+                },
             }
         }
         Err(FlyerSystemError::SystemStep(format!(
@@ -2163,13 +2244,13 @@ impl FlyerFlightSystem {
     /// | 47 | `shortenings` of the last step |
     ///
     /// # Errors
-    /// [`FlyerSystemError::InvalidCard`] when `out` does not have exactly that length.
+    /// [`FlyerSystemError::InvalidSnapshotBuffer`] when `out` does not have exactly that length.
     pub fn snapshot_into(&self, out: &mut [f64]) -> Result<(), FlyerSystemError> {
         if out.len() != SNAPSHOT_F64S {
-            return Err(FlyerSystemError::InvalidCard(format!(
-                "snapshot needs {SNAPSHOT_F64S} words, got {}",
-                out.len()
-            )));
+            return Err(FlyerSystemError::InvalidSnapshotBuffer {
+                expected: SNAPSHOT_F64S,
+                got: out.len(),
+            });
         }
         let s = self.snapshot();
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
@@ -2230,6 +2311,22 @@ impl FlyerFlightSystem {
 
 fn format_sys_err(err: &SystemError) -> String {
     format!("{err:?}")
+}
+
+/// The refusal itself when it does not depend on how long the step was, so that a shorter
+/// step cannot cure it: a port that carried a non-finite number, a non-physical temperature,
+/// or a cancellation. `None` when the step is worth retrying shorter.
+fn step_length_independent(err: &SystemError) -> Option<FlyerSystemError> {
+    if let SystemError::Component { error, .. } = err {
+        if let Some(owner) = error.downcast_ref::<FlyerSystemError>() {
+            return match owner {
+                FlyerSystemError::NonFiniteInput => Some(FlyerSystemError::NonFiniteInput),
+                FlyerSystemError::InvalidTemperature(t) => Some(FlyerSystemError::InvalidTemperature(*t)),
+                _ => None,
+            };
+        }
+    }
+    matches!(err, SystemError::Cancelled).then_some(FlyerSystemError::Cancelled)
 }
 
 #[cfg(test)]
@@ -2479,10 +2576,10 @@ mod tests {
 
     #[test]
     fn huffman_1904_catapult_launch_lifts_off_flies_and_closes_ledger() {
-        // Emergence test: 1904 Huffman catapult (conservative 1,400 lb derrick falling weight)
-        // accelerates the 6-DOF Wright Flyer down the rail into 11 m/s headwind under real
-        // Weissinger VLM + BEMT aerodynamics; unilateral lift release occurs cleanly without
-        // a speed threshold. A signal-port pilot pitch damper stabilizes the statically unstable
+        // Emergence test: the 1904 Huffman catapult (conservative 1,400 lb derrick falling weight)
+        // accelerates the 6-DOF Wright Flyer down its 30 m rail in the registered scenario's near-calm
+        // air under real Weissinger VLM + BEMT aerodynamics; unilateral lift release occurs cleanly
+        // without a speed threshold. A signal-port pilot pitch damper stabilizes the statically unstable
         // canard through climb so we prove full launch -> airborne flight -> Ledger closure.
         let card = FlyerDynamicCard::huffman_1904_catapult();
         let dc_trim = card.initial_canard_rad;
@@ -2497,16 +2594,15 @@ mod tests {
         let mut peak_lift_n = 0.0_f64;
         let mut weissinger_steps = 0_u64;
 
-        for _ in 0..180 {
-            // 3.0 s launch + stabilized climb window at 60 Hz (controller strictly on signal port)
+        for _ in 0..420 {
+            // 7.0 s at 60 Hz: the catapult's run down the rail, then the stabilised climb (controller strictly on signal port).
             let s_pre = sim.snapshot();
             let mut ctrl = sim.controls();
-            if s_pre.rail_released {
-                let theta = s_pre.euler_rad[1];
-                let q = s_pre.omega_body_rad_s[1];
-                ctrl.delta_canard_rad =
-                    (dc_trim - 1.4 * (theta - theta_target) - 0.55 * q).clamp(-0.35, 0.35);
-            }
+            // The pilot holds the nose at its target from the start of the roll, as the Wrights did: with the lever
+            // left at its trim the registered conditions reach flying speed only at the rail's end.
+            let theta = s_pre.euler_rad[1];
+            let q = s_pre.omega_body_rad_s[1];
+            ctrl.delta_canard_rad = (dc_trim - 1.4 * (theta - theta_target) - 0.55 * q).clamp(-0.35, 0.35);
             sim.set_controls(ctrl);
             sim.step(dt).expect("catapult launch step");
             let s = sim.snapshot();
@@ -2686,24 +2782,87 @@ mod tests {
     #[test]
     fn snapshot_into_writes_the_documented_layout_and_refuses_other_lengths() {
         let mut sim = FlyerFlightSystem::new(FlyerDynamicCard::airborne_trim_cruise(true)).unwrap();
+        // Inputs no two of which agree, so two swapped words cannot pass for each other.
+        sim.set_controls(FlyerControls {
+            delta_canard_rad: 0.1,
+            warp_cmd_rad: 0.05,
+            throttle: 0.9,
+            wind_world_mps: [-1.0, 0.5, 0.25],
+            assist: Some(PitchDamper::emergence_test(sim.card())),
+        });
+        // The damper's correction is read off the state before a step, and the lattice's loads exist only after
+        // the first one: the second step's applied canard is the first to carry it.
+        sim.step(1.0 / 30.0).unwrap();
         sim.step(1.0 / 30.0).unwrap();
         let mut words = vec![f64::NAN; SNAPSHOT_F64S];
         sim.snapshot_into(&mut words).unwrap();
         let s = sim.snapshot();
         assert!(words.iter().all(|w| w.is_finite()));
-        assert!((words[0] - s.time_s).abs() < 1.0e-12);
-        assert!((words[3] + s.altitude_m).abs() < 1.0e-12, "word 3 is NED z");
-        assert_eq!(words[39], s.mass_kg);
-        assert_eq!(words[40], s.weight_n);
-        assert_eq!(words[41], 0.0, "no damper");
-        assert_eq!(words[42], f64::from(s.newton_iterations));
-        assert!((words[43] - 1.0 / 30.0).abs() < 1.0e-12);
-        assert_eq!(words[44], f64::from(s.outcome as u32));
-        assert_eq!(words[46], s.steps as f64);
+        // The layout word for word, as the page's `protocol.ts` reads it.
+        let flag = |b: bool| f64::from(u8::from(b));
+        let expected = [
+            s.time_s,                           // 0
+            s.pos_world_m[0],                   // 1
+            s.pos_world_m[1],                   // 2
+            s.pos_world_m[2],                   // 3
+            s.vel_world_mps[0],                 // 4
+            s.vel_world_mps[1],                 // 5
+            s.vel_world_mps[2],                 // 6
+            s.euler_rad[0],                     // 7
+            s.euler_rad[1],                     // 8
+            s.euler_rad[2],                     // 9
+            s.omega_body_rad_s[0],              // 10
+            s.omega_body_rad_s[1],              // 11
+            s.omega_body_rad_s[2],              // 12
+            s.omega_prop_rad_s,                 // 13
+            s.airspeed_mps,                     // 14
+            s.alpha_rad,                        // 15
+            s.lift_n,                           // 16
+            s.drag_n,                           // 17
+            s.thrust_n,                         // 18
+            s.lattice_weight,                   // 19
+            flag(s.on_rail),                    // 20
+            flag(s.rail_released),              // 21
+            flag(s.skid_in_contact),            // 22
+            s.rail_normal_n,                    // 23
+            s.skid_normal_n,                    // 24
+            s.skid_friction_n,                  // 25
+            s.sliding_distance_m,               // 26
+            s.airframe_energy_j,                // 27
+            s.ledger_energy_residual_j,         // 28
+            s.ledger_entropy_generated_j_per_k, // 29
+            s.atmosphere_heat_j,                // 30
+            s.ground_skid_heat_j,               // 31
+            s.applied_canard_rad,               // 32
+            s.commanded_warp_rad,               // 33
+            s.commanded_canard_rad,             // 34
+            s.wind_world_mps[0],                // 35
+            s.wind_world_mps[1],                // 36
+            s.wind_world_mps[2],                // 37
+            s.prop_torque_nm,                   // 38
+            s.mass_kg,                          // 39
+            s.weight_n,                         // 40
+            flag(s.assist_active),              // 41
+            f64::from(s.newton_iterations),     // 42
+            s.dt_accepted_s,                    // 43
+            f64::from(s.outcome as u32),        // 44
+            s.beta_rad,                         // 45
+            s.steps as f64,                     // 46
+            f64::from(s.shortenings),           // 47
+        ];
+        assert_eq!(words, expected);
+        // The words that could hide a swap differ: the damper moves the applied canard off the command, and the wind
+        // has three components.
+        assert_ne!(words[32], words[34], "applied against commanded canard");
+        assert_ne!(words[35], words[36]);
+        assert_ne!(words[36], words[37]);
         let mut short = vec![0.0; SNAPSHOT_F64S - 1];
         assert!(matches!(
             sim.snapshot_into(&mut short),
-            Err(FlyerSystemError::InvalidCard(_))
+            Err(FlyerSystemError::InvalidSnapshotBuffer {
+                expected: SNAPSHOT_F64S,
+                got: 47
+            })
         ));
     }
 
@@ -2748,26 +2907,207 @@ mod tests {
     }
 
     #[test]
-    fn declared_pitch_damper_waits_for_the_rail_and_then_corrects() {
-        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+    fn declared_pitch_damper_opposes_the_pitch_error_and_stays_off_the_sand() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let damper = PitchDamper::emergence_test(&card);
+        let mut sim = FlyerFlightSystem::new(card).unwrap();
+        sim.set_assist(Some(damper));
+        // The nose is taken above the damper's reference and then below it: the correction must always oppose the
+        // error it was computed from, by exactly that error or its authority, whichever is smaller.
+        let mut error_positive = false;
+        let mut error_negative = false;
+        let mut worst = 0.0_f64;
+        for (held_rad, wanted_negative) in [(0.3, false), (-0.2, true)] {
+            let mut ctrl = sim.controls();
+            ctrl.delta_canard_rad = held_rad;
+            sim.set_controls(ctrl);
+            for _ in 0..60 {
+                sim.step(1.0 / 30.0).unwrap();
+                let s = sim.snapshot();
+                assert_eq!(s.outcome, Outcome::Airborne, "the disturbance has not put it on the sand");
+                let error =
+                    damper.k_theta * (s.euler_rad[1] - damper.pitch_ref_rad) + damper.k_q * s.omega_body_rad_s[1];
+                let correction = sim.assist_correction_rad();
+                assert!(correction * error <= 0.0, "correction {correction} does not oppose the error {error}");
+                worst = worst.max((correction.abs() - error.abs().min(damper.authority_rad)).abs());
+                error_positive |= error > 1.0e-3;
+                error_negative |= error < -1.0e-3;
+                if wanted_negative && error < -1.0e-3 {
+                    break;
+                }
+            }
+        }
+        assert!(error_positive, "the nose went above the reference");
+        assert!(error_negative, "the nose went below the reference");
+        assert!(worst < 1.0e-12, "the correction is the error, clamped: off by {worst}");
+        // An aircraft the sand holds gets no correction, and the snapshot does not call the damper active.
+        let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
         let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
         sim.set_assist(Some(PitchDamper::emergence_test(&card)));
-        // On the rail the damper stays out of the canard.
-        assert_eq!(sim.assist_correction_rad(), 0.0);
-        let mut released_at = None;
-        for _ in 0..600 {
-            sim.step(1.0 / 30.0).unwrap();
-            if sim.snapshot().rail_released {
-                released_at = Some(sim.snapshot().time_s);
+        for _ in 0..900 {
+            sim.step(1.0 / 60.0).unwrap();
+            if sim.snapshot().skid_in_contact {
                 break;
             }
         }
-        let t = released_at.expect("the launch roll reaches the rail end");
-        eprintln!(
-            "damper: rail released at t={t:.2} s, x={:.2} m",
-            sim.snapshot().pos_world_m[0]
-        );
-        assert!(sim.snapshot().assist_active || sim.assist_correction_rad() == 0.0);
+        assert!(sim.snapshot().skid_in_contact);
+        assert_eq!(sim.assist_correction_rad(), 0.0);
+        assert!(!sim.snapshot().assist_active);
+        // A damper with nonsense for its travel corrects nothing rather than panicking.
+        sim.set_assist(Some(PitchDamper {
+            authority_rad: f64::NAN,
+            ..damper
+        }));
+        assert_eq!(sim.assist_correction_rad(), 0.0);
+    }
+
+    #[test]
+    fn a_launch_sets_its_wind_at_once_and_an_airborne_one_trims_in_it() {
+        // A headwind blows along -x, and at rest it is the airspeed.
+        let sim = FlyerFlightSystem::launched(FlyerDynamicCard::kitty_hawk_dec17_1903(), 12.07, false).unwrap();
+        let s = sim.snapshot();
+        assert!((s.wind_world_mps[0] + 12.07).abs() < 1.0e-12, "wind {:?}", s.wind_world_mps);
+        assert!((s.airspeed_mps - 12.07).abs() < 1.0e-9, "airspeed at rest {}", s.airspeed_mps);
+        // A launch that starts in the air has the trim airspeed in whatever wind it is given.
+        let calm = FlyerDynamicCard::airborne_trim_cruise(true);
+        let trim_speed_mps = calm.initial_vel_world_mps[0];
+        let mut sim = FlyerFlightSystem::launched(calm, 5.0, true).unwrap();
+        let s = sim.snapshot();
+        assert!((s.airspeed_mps - trim_speed_mps).abs() < 1.0e-9, "airspeed {}", s.airspeed_mps);
+        assert!((s.vel_world_mps[0] - (trim_speed_mps - 5.0)).abs() < 1.0e-12);
+        // The loads are solved by the first step: at the trim airspeed they still carry the weight.
+        sim.step(1.0 / 30.0).unwrap();
+        let s = sim.snapshot();
+        assert!((s.lift_n - s.weight_n).abs() < 0.05 * s.weight_n, "still at trim: lift {}", s.lift_n);
+        // Winds the model was not written for are refused before anything is built.
+        for wind in [f64::NAN, 41.0, -41.0] {
+            assert!(FlyerFlightSystem::launched(FlyerDynamicCard::airborne_trim_cruise(true), wind, false).is_err());
+        }
+    }
+
+    #[test]
+    fn the_damper_waits_for_the_rail_on_the_recorded_launch() {
+        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        let mut sim = FlyerFlightSystem::launched(card.clone(), 12.070_08, false).unwrap();
+        sim.set_assist(Some(PitchDamper::emergence_test(&card)));
+        let mut carried = 0_u32;
+        for _ in 0..600 {
+            sim.step(1.0 / 30.0).unwrap();
+            let s = sim.snapshot();
+            if s.rail_released {
+                break;
+            }
+            assert!(!s.on_rail || sim.assist_correction_rad() == 0.0, "the damper acted on the rail");
+            if s.lift_n >= s.weight_n {
+                carried += 1;
+            }
+        }
+        // Through the whole roll the lift never carried the weight, with or without the damper's say.
+        assert_eq!(carried, 0);
+        assert!(sim.snapshot().rail_released, "the launch roll reaches the rail end");
+    }
+
+    #[test]
+    fn a_non_finite_input_is_refused_at_once_and_not_retried() {
+        let mut sim = FlyerFlightSystem::launched(FlyerDynamicCard::airborne_trim_cruise(true), 0.0, false).unwrap();
+        let mut ctrl = sim.controls();
+        ctrl.wind_world_mps[1] = f64::NAN;
+        sim.set_controls(ctrl);
+        assert!(matches!(sim.step(1.0 / 30.0), Err(FlyerSystemError::NonFiniteInput)));
+    }
+
+    /// What one launch came to under the page's own pilot.
+    struct LaunchFacts {
+        rail_exit_time_s: Option<f64>,
+        rail_exit_airspeed_mps: f64,
+        /// Longest stretch off the rail and off the sand with the lift carrying the weight [s].
+        flown_s: f64,
+        peak_altitude_m: f64,
+        x_m: f64,
+        time_s: f64,
+        outcome: Outcome,
+        refused: Option<String>,
+    }
+
+    /// Fly a launch the way the page does: the lever at its trim, full throttle, the steady wind, steps of 1/30 s,
+    /// until the aircraft is at rest or `limit_s` has passed.
+    fn fly_like_the_page(
+        card: FlyerDynamicCard,
+        headwind_mps: f64,
+        assist: bool,
+        starts_in_air: bool,
+        limit_s: f64,
+    ) -> LaunchFacts {
+        let mut sim = FlyerFlightSystem::launched(card.clone(), headwind_mps, starts_in_air).unwrap();
+        if assist {
+            sim.set_assist(Some(PitchDamper::emergence_test(&card)));
+        }
+        let mut facts = LaunchFacts {
+            rail_exit_time_s: None,
+            rail_exit_airspeed_mps: 0.0,
+            flown_s: 0.0,
+            peak_altitude_m: 0.0,
+            x_m: 0.0,
+            time_s: 0.0,
+            outcome: Outcome::OnRail,
+            refused: None,
+        };
+        let mut stretch_s = 0.0_f64;
+        let dt = 1.0 / 30.0;
+        for _ in 0..(limit_s / dt) as usize {
+            if let Err(error) = sim.step(dt) {
+                facts.refused = Some(error.to_string());
+                break;
+            }
+            let s = sim.snapshot();
+            if s.on_rail {
+                facts.rail_exit_airspeed_mps = s.airspeed_mps;
+            } else if s.rail_released && facts.rail_exit_time_s.is_none() {
+                facts.rail_exit_time_s = Some(s.time_s);
+            }
+            if s.outcome == Outcome::Airborne && s.lift_n >= s.weight_n {
+                stretch_s += dt;
+                facts.flown_s = facts.flown_s.max(stretch_s);
+            } else {
+                stretch_s = 0.0;
+            }
+            facts.peak_altitude_m = facts.peak_altitude_m.max(s.altitude_m);
+            facts.x_m = s.pos_world_m[0];
+            facts.time_s = s.time_s;
+            facts.outcome = s.outcome;
+            if s.outcome == Outcome::Stopped {
+                break;
+            }
+        }
+        facts
+    }
+
+    /// The page's result card quotes these numbers. Run by hand (`--ignored`): it flies twenty-four launches.
+    #[test]
+    #[ignore]
+    fn page_launches_report_their_outcomes() {
+        for (name, card, default_wind, starts_in_air) in [
+            ("kittyHawkDec17", FlyerDynamicCard::kitty_hawk_dec17_1903(), 12.070_08, false),
+            ("huffman1904Catapult", FlyerDynamicCard::huffman_1904_catapult(), 2.0, false),
+            ("airborneTrim", FlyerDynamicCard::airborne_trim_cruise(true), 0.0, true),
+        ] {
+            for assist in [false, true] {
+                for headwind in [default_wind, 0.0, default_wind + 5.0, 17.9] {
+                    let f = fly_like_the_page(card.clone(), headwind, assist, starts_in_air, 30.0);
+                    eprintln!(
+                        "LAUNCH {name} wind={headwind:.2} assist={assist}: rail_exit_t={:.2} rail_exit_airspeed={:.2} flown_s={:.2} peak_alt_m={:.2} x_end_m={:.2} t_end_s={:.2} outcome={:?} refused={:?}",
+                        f.rail_exit_time_s.unwrap_or(f64::NAN),
+                        f.rail_exit_airspeed_mps,
+                        f.flown_s,
+                        f.peak_altitude_m,
+                        f.x_m,
+                        f.time_s,
+                        f.outcome,
+                        f.refused
+                    );
+                }
+            }
+        }
     }
 
     #[test]

@@ -2,11 +2,11 @@
 // scene, starts the engine with a scenario, forwards the pilot's two controls,
 // and draws what the engine reports.
 
-import { QosGovernor } from "./qos.ts";
+import { QosGovernor, type PresentationProfile } from "./qos.ts";
 import { createFlyerScene, toggleSound, type CameraMode, type FlyerScene } from "./flyerScene.ts";
 import { createHud, type Hud } from "./hud.ts";
 import { EngineClient, outOfSite } from "./kernel/engineClient.ts";
-import { SCENARIO_INFO, launchFromParams } from "./kernel/protocol.ts";
+import { SCENARIO_INFO, launchFromParams, type Launch } from "./kernel/protocol.ts";
 import { smoothView, viewFromSnapshot, type FlightView } from "./flightView.ts";
 import "./styles.css";
 
@@ -18,12 +18,26 @@ function main(): void {
   if (app === null || ui === null) {
     throw new Error("First Flight needs an #app and a #ui element.");
   }
-  let launch = launchFromParams(new URLSearchParams(window.location.search));
+  let launch: Launch = launchFromParams(new URLSearchParams(window.location.search));
   const siteFor = (scenario: keyof typeof SCENARIO_INFO): { huffman: boolean; railLengthM: number } => ({
     huffman: SCENARIO_INFO[scenario].site === "huffman",
     railLengthM: SCENARIO_INFO[scenario].railLengthM,
   });
+  // A pilot whose system asks for less motion gets a camera that keeps still.
+  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
   let scene: FlyerScene = createFlyerScene(app, siteFor(launch.scenario));
+  scene.setReducedMotion(motionQuery.matches);
+  motionQuery.addEventListener("change", (e: MediaQueryListEvent) => scene.setReducedMotion(e.matches));
+  /** The presentation profile last chosen by the quality governor, to give a rebuilt scene at once. */
+  let profile: PresentationProfile | null = null;
+  const adoptScene = (next: FlyerScene): void => {
+    scene = next;
+    scene.setReducedMotion(motionQuery.matches);
+    if (profile !== null) {
+      scene.applyQuality(profile);
+    }
+    scene.resize(app.clientWidth, app.clientHeight);
+  };
   let camera: CameraMode = "chase";
   let trimCanardRad = 0;
   let target: FlightView | null = null;
@@ -40,6 +54,9 @@ function main(): void {
     hud.setPaused(false);
     hud.resetControls();
     hud.showRun(launch.scenario);
+    // The scene forgets the last run: its dolly, the release, the landing and the look round the wreck.
+    scene.reset();
+    scene.setEnded(false);
     scene.setCamera(camera);
     client.start(launch.scenario, launch.headwindMps, launch.assist);
   };
@@ -51,16 +68,30 @@ function main(): void {
     }
   };
 
+  /** Keep the address a link to this launch: the launch, its wind and the assist, as they stand now. */
+  const syncUrl = (): void => {
+    const url = new URL(window.location.href);
+    url.searchParams.set("launch", launch.scenario);
+    url.searchParams.set("wind", (launch.headwindMps * MPS_TO_MPH).toFixed(1));
+    url.searchParams.set("assist", launch.assist ? "1" : "0");
+    window.history.replaceState(null, "", url);
+  };
+
   const hud: Hud = createHud(ui, {
     onInput: (canardOffsetRad, warpRad) => client.input(canardOffsetRad, warpRad),
     onFly: startRun,
     onAssist: (on) => {
-      launch.assist = on;
+      launch = { ...launch, assist: on };
       hud.setAssist(on);
       client.setAssist(on);
+      syncUrl();
     },
     onCamera: (mode) => {
       camera = mode;
+      // Picking a camera ends the look round the stopped machine: that camera's own view takes over.
+      if (ended) {
+        scene.setEnded(false);
+      }
       scene.setCamera(mode);
       hud.setCamera(mode);
     },
@@ -73,17 +104,14 @@ function main(): void {
     onConditions: (change) => {
       const nextSite = siteFor(change.scenario);
       if (nextSite.huffman !== (SCENARIO_INFO[launch.scenario].site === "huffman")) {
+        // The other site is other ground: the whole diorama is built again.
         scene.dispose();
-        scene = createFlyerScene(app, nextSite);
-        scene.resize(app.clientWidth, app.clientHeight);
+        adoptScene(createFlyerScene(app, nextSite));
       }
       launch = { scenario: change.scenario, headwindMps: change.headwindMps, assist: launch.assist };
       target = null;
       view = null;
-      const url = new URL(window.location.href);
-      url.searchParams.set("launch", change.scenario);
-      url.searchParams.set("wind", (change.headwindMps * MPS_TO_MPH).toFixed(1));
-      window.history.replaceState(null, "", url);
+      syncUrl();
       startRun();
     },
     onToggleSound: toggleSound,
@@ -96,7 +124,9 @@ function main(): void {
       target = viewFromSnapshot(info.first, scene.launch);
       view = target;
       hud.update(info.first, 0);
-      console.info(JSON.stringify({ suite: "wright-flyer-app", stage: "engine-ready", scenario: info.scenario }));
+      console.info(
+        JSON.stringify({ suite: "wright-flyer-app", stage: "engine-ready", scenario: info.scenario, tick0Digest: client.receipt() }),
+      );
     },
     onSnapshot(snapshot, facts, stepMs) {
       target = viewFromSnapshot(snapshot, scene.launch);
@@ -105,12 +135,25 @@ function main(): void {
       if (!ended && facts.ended === null && outOfSite(snapshot)) {
         ended = true;
         client.setPaused(true);
+        scene.setEnded(true);
         hud.showResult({ ...facts, ended: { outOfSite: true, timeS: snapshot.timeS } }, launch.scenario);
+        console.info(
+          JSON.stringify({
+            suite: "wright-flyer-app",
+            stage: "flight-ended",
+            outcome: "out-of-site",
+            timeS: snapshot.timeS,
+            xM: snapshot.posNed[0],
+            digest: client.receipt(),
+            snapshots: client.snapshotCount(),
+          }),
+        );
         return;
       }
       if (facts.ended !== null && !ended) {
         ended = true;
         client.setPaused(true);
+        scene.setEnded(true);
         hud.showResult(facts, launch.scenario);
         console.info(
           JSON.stringify({
@@ -119,6 +162,8 @@ function main(): void {
             outcome: snapshot.outcome,
             timeS: snapshot.timeS,
             xM: snapshot.posNed[0],
+            digest: client.receipt(),
+            snapshots: client.snapshotCount(),
           }),
         );
       }
@@ -126,8 +171,16 @@ function main(): void {
     onRefusal(_message, facts) {
       if (!ended) {
         ended = true;
+        scene.setEnded(true);
         hud.showResult(facts, launch.scenario);
-        console.info(JSON.stringify({ suite: "wright-flyer-app", stage: "engine-refusal" }));
+        console.info(
+          JSON.stringify({
+            suite: "wright-flyer-app",
+            stage: "engine-refusal",
+            digest: client.receipt(),
+            snapshots: client.snapshotCount(),
+          }),
+        );
       }
     },
     onFatal(message) {
@@ -152,6 +205,7 @@ function main(): void {
     lastMs = nowMs;
     const dtS = Math.min(0.25, frameMs / 1000);
     const q = qos.sample(frameMs);
+    profile = q.profile;
     if (q.changed) {
       scene.applyQuality(q.profile);
     }

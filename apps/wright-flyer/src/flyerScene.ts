@@ -31,7 +31,7 @@ import type { FlightView } from "./flightView.ts";
 import { type HeroModel, loadHeroAirframe } from "./heroModel.ts";
 import { type PresentationProfile } from "./qos.ts";
 import { createPostChain } from "./postfx.ts";
-import { fogColorHex } from "./sky/atmosphere.ts";
+import { horizonHex } from "./sky/atmosphere.ts";
 import { bigHillDetail, buildTerrainArrays, duneDetail, heightAt } from "./terrainMesh.ts";
 
 /** Where the scene stands: Kill Devil Hills (1903) or Huffman Prairie (1904). */
@@ -50,6 +50,12 @@ export interface FlyerScene {
   readonly launch: readonly [number, number, number];
   /** Draw one frame. `view` is null until the engine's first state arrives. */
   render(dtS: number, view: FlightView | null): void;
+  /** Start over, as a new run does: the dolly is back under the machine, and nothing has been released, landed or flashed. */
+  reset(): void;
+  /** The flight is over (true) or about to start again (false). Over, the camera settles into a slow look round the machine where it stopped, until the pilot picks a camera. */
+  setEnded(ended: boolean): void;
+  /** Less motion, for a pilot whose system asks for it: the camera keeps still, and nothing shakes or flashes. */
+  setReducedMotion(on: boolean): void;
   setCamera(mode: CameraMode): void;
   camera(): CameraMode;
   resize(width: number, height: number): void;
@@ -92,9 +98,12 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   renderer.toneMappingExposure = 1.12;
   container.appendChild(renderer.domElement);
   const scene = new THREE.Scene();
-  const atmosphereFogHex = fogColorHex(SUN_DIRECTION);
+  // The fog is the sky's own horizon colour: far ground dissolves into what stands above it, with no brighter band between.
+  const atmosphereFogHex = horizonHex(SUN_DIRECTION);
   scene.background = new THREE.Color(atmosphereFogHex);
-  scene.fog = new THREE.Fog(atmosphereFogHex, 260, 2400);
+  // Aerial perspective as the coast wears it: haze that thickens with distance and has no near edge, so the far
+  // dunes dissolve into the sky band instead of standing against it as a dark cut-out. About 60% by 900 m, 85% by 1.8 km.
+  scene.fog = new THREE.FogExp2(atmosphereFogHex, 0.0011);
   // Far plane clears the sky dome (2600 m) and the Atlantic.
   const camera = new THREE.PerspectiveCamera(BASE_FOV_DEG, 1, 0.1, 5000);
   camera.position.set(9, 3.2, 11);
@@ -153,9 +162,15 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   // Optional Smithsonian scan skin (?hero=1). The dossier-sourced parametric rig
   // stays authoritative; the scan replaces ONLY the two wing surfaces.
   let mountedHero: HeroModel | null = null;
+  let disposed = false;
   if (new URLSearchParams(window.location.search).get("hero") === "1") {
     void loadHeroAirframe().then((hero) => {
       if (hero === null) {
+        return;
+      }
+      if (disposed) {
+        // The scene was let go of while the scan loaded: it must not land on a dead airframe.
+        hero.dispose();
         return;
       }
       mountedHero = hero;
@@ -198,6 +213,15 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   let landedT: number | null = null;
   let elapsedS = 0;
   let propAngleRad = 0;
+  // Everything latched to one run. A new run rewinds the engine's clock, so the render lets go of it all then, as `reset` does.
+  let lastTimeS = 0;
+  let lastYawRad = 0;
+  let ended = false;
+  /** The next shot is a cut, not an ease: out of the pilot's seat an ease would fly through the wing. */
+  let cutNext = false;
+  let reducedMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  /** The ended shot's angle about the machine [rad]. */
+  let orbitRad = 0;
 
   // Daniels' bulb: a white punch on the pilot view (the in-scene lamp flashes for the others).
   const flashcard = document.createElement("div");
@@ -209,12 +233,21 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   };
   window.addEventListener("wf-flash", onFlash);
 
+  const reset = (): void => {
+    dollyDropped = false;
+    orvilleReleaseX = null;
+    orvilleReleaseT = null;
+    landedX = null;
+    landedT = null;
+    lastFlashT = null;
+    dolly.position.set(launch[0], launch[1], launch[2]);
+  };
+
   // Head look in the pilot's seat: pointer lock while seated, the mouse moves the
   // gaze (clamped); ESC releases (browser default).
   let headYawRad = 0;
-  // The gaze starts tilted down: a prone pilot looks over the elevator, which
-  // sits ahead and below the eye.
-  let headPitchRad = -0.28;
+  // The gaze starts nearly level, a touch down: over the canard and under the upper wing.
+  let headPitchRad = -0.06;
   let preset: CameraMode = "arrival";
   const onMouseMove = (e: MouseEvent): void => {
     if (document.pointerLockElement !== renderer.domElement) {
@@ -241,19 +274,20 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
 
   const tmpQ = new THREE.Quaternion();
   const tmpV = new THREE.Vector3();
+  const tmpGaze = new THREE.Vector3();
+  const noseV = new THREE.Vector3();
   const pilotShot = (view: FlightView): CameraShot => {
-    // Wilbur's eye: above the lower wing, left of centre, looking through the canard.
-    // Eye and gaze ride the airframe, so roll, pitch and yaw all show in the horizon.
+    // Wilbur's own eyes, on the head his body's rig puts where a man lies in the cradle, looking out
+    // between the canard's two planes. Eye and gaze ride the airframe, so roll, pitch and yaw all
+    // show in the horizon.
     tmpQ.set(view.orientation[0], view.orientation[1], view.orientation[2], view.orientation[3]);
-    const eye = tmpV.set(0.3, 1.35, -0.6).applyQuaternion(tmpQ).add(airframe.group.position);
+    const eye = wilburFig.eye(tmpV);
     const pitch = headPitchRad;
     const yaw = headYawRad;
     // The model's +x points left, so a positive head yaw looks left.
-    const gaze = new THREE.Vector3(
-      Math.sin(yaw) * Math.cos(pitch),
-      Math.sin(pitch),
-      Math.cos(yaw) * Math.cos(pitch),
-    ).applyQuaternion(tmpQ);
+    const gaze = tmpGaze
+      .set(Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch))
+      .applyQuaternion(tmpQ);
     return {
       pos: [eye.x, eye.y, eye.z],
       look: [eye.x + gaze.x * 30, eye.y + gaze.y * 30, eye.z + gaze.z * 30],
@@ -272,11 +306,28 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     launch,
     setCamera,
     camera: (): CameraMode => preset,
+    reset,
+    setEnded(on: boolean): void {
+      if (on === ended) {
+        return;
+      }
+      ended = on;
+      // The look begins where the chase camera stood, behind the machine; from the pilot's seat it is a cut.
+      orbitRad = lastYawRad + Math.PI;
+      cutNext = on && preset === "pilot";
+    },
+    setReducedMotion(on: boolean): void {
+      reducedMotion = on;
+    },
     render(dtS: number, view: FlightView | null): void {
       elapsedS += dtS;
       let aircraftX = 0;
       let cam: CameraShot;
       if (view !== null) {
+        if (view.timeS < lastTimeS) {
+          reset();
+        }
+        lastTimeS = view.timeS;
         propAngleRad = (propAngleRad + view.omegaPropRadS * dtS) % (2 * Math.PI);
         airframe.group.position.set(view.position[0], view.position[1], view.position[2]);
         airframe.group.quaternion.set(
@@ -294,37 +345,62 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         });
         applyPose(airframe, pose);
         // Cockpit feel: the pilot's lever mirrors the applied canard.
-        airframe.elevatorLever.rotation.x = -0.22 - pose.canardRad * 0.9;
+        airframe.setLeverTilt(pose.canardRad);
         aircraftX = view.position[0] - launch[0];
-        // Heading: where the model's nose points in scene axes. On a tall screen the
-        // chase camera stands further back so the 40 ft span stays in frame.
-        const nose = new THREE.Vector3(0, 0, 1).applyQuaternion(airframe.group.quaternion);
-        const yaw = Math.atan2(nose.z, nose.x);
-        const pullback = camera.aspect < 1 ? 1.7 : 1;
-        cam =
-          preset === "pilot"
-            ? pilotShot(view)
-            : preset === "chase"
-              ? {
-                  pos: [
-                    view.position[0] - 11.5 * pullback * Math.cos(yaw),
-                    view.position[1] + 3.2 * pullback,
-                    view.position[2] - 11.5 * pullback * Math.sin(yaw) + 0.001,
-                  ],
-                  look: [view.position[0], view.position[1] + 1.0, view.position[2]],
-                }
-              : preset === "ground"
+        // Heading: where the model's nose points in scene axes.
+        noseV.set(0, 0, 1).applyQuaternion(airframe.group.quaternion);
+        const yaw = Math.atan2(noseV.z, noseV.x);
+        lastYawRad = yaw;
+        if (ended) {
+          // The flight is over: a slow look round the machine where it stopped, it sitting left of the result
+          // card on a wide screen and above it on a tall one.
+          if (!reducedMotion) {
+            orbitRad += 0.05 * dtS;
+          }
+          const tall = camera.aspect < 1;
+          const radius = tall ? 22 : 14;
+          const side = tall ? 0 : 4.2;
+          cam = {
+            pos: [
+              view.position[0] + radius * Math.cos(orbitRad),
+              view.position[1] + (tall ? 6 : 2.8),
+              view.position[2] + radius * Math.sin(orbitRad),
+            ],
+            look: [
+              view.position[0] + side * Math.sin(orbitRad),
+              view.position[1] + (tall ? -2.2 : 0.6),
+              view.position[2] - side * Math.cos(orbitRad),
+            ],
+          };
+        } else {
+          // On a tall screen the chase camera stands further back so the 40 ft span stays in frame.
+          const pullback = camera.aspect < 1 ? 1.7 : 1;
+          cam =
+            preset === "pilot"
+              ? pilotShot(view)
+              : preset === "chase"
                 ? {
-                    pos: [launch[0] - 6, launch[1] + 1.6, launch[2] + 9],
-                    look: [view.position[0], view.position[1] + 0.8, view.position[2]],
+                    pos: [
+                      view.position[0] - 11.5 * pullback * Math.cos(yaw),
+                      view.position[1] + 2.8 * pullback,
+                      view.position[2] - 11.5 * pullback * Math.sin(yaw) + 0.001,
+                    ],
+                    look: [view.position[0], view.position[1] + 1.3, view.position[2]],
                   }
-                : { pos: camState.pos, look: [view.position[0], view.position[1] + 1.0, view.position[2]] };
-        const k = preset === "pilot" ? 14 : 5.5;
-        camState = easeCameraToward(camState, cam, dtS, k);
+                : preset === "ground"
+                  ? {
+                      pos: [launch[0] - 6, launch[1] + 1.6, launch[2] + 9],
+                      look: [view.position[0], view.position[1] + 0.8, view.position[2]],
+                    }
+                  : { pos: camState.pos, look: [view.position[0], view.position[1] + 1.0, view.position[2]] };
+        }
+        camState = cutNext ? { pos: cam.pos, look: cam.look, fovDeg: camState.fovDeg } : easeCameraToward(camState, cam, dtS, preset === "pilot" && !ended ? 14 : 5.5);
+        cutNext = false;
         camera.position.set(camState.pos[0], camState.pos[1], camState.pos[2]);
         camera.lookAt(camState.look[0], camState.look[1], camState.look[2]);
-        let fov = speedFov(preset === "pilot" ? PILOT_FOV_DEG : BASE_FOV_DEG, view.airspeedMps);
-        if (preset === "pilot") {
+        let fov = speedFov(preset === "pilot" && !ended ? PILOT_FOV_DEG : BASE_FOV_DEG, view.airspeedMps);
+        // The release's kick, felt only from the seat, and never by a pilot who asks for less motion.
+        if (preset === "pilot" && !ended && !reducedMotion) {
           const kick = releaseKick(orvilleReleaseT === null ? null : view.timeS - orvilleReleaseT);
           fov += kick.fovKickDeg;
           if (kick.shakeAmpM > 0) {
@@ -336,6 +412,9 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           camera.fov = fov;
           camera.updateProjectionMatrix();
         }
+        // From his own seat a pilot does not see his head: the camera is inside it, and a hat's
+        // lining is no view. He is drawn for every other camera, and again once the flight is over.
+        wilburFig.group.visible = preset !== "pilot" || ended;
         wilburFig.setLever(view.canardRad);
         wilburFig.setWarp(view.warpRad);
         // Orville holds the wingtip along the rail and lets go at the first off-rail frame.
@@ -355,6 +434,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           releaseX: orvilleReleaseX,
           releaseT: orvilleReleaseT,
           landedX,
+          landedT,
           machine: {
             x: aircraftX,
             rpm01: Math.min(1, Math.max(0, view.omegaPropRadS / TRIM_PROP_OMEGA)),
@@ -372,22 +452,24 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         });
       } else {
         // No engine state yet: the Flyer stands on its dolly at the rail head.
-        // A slow orbit of the parked Flyer from its front quarter round to behind, further back on a tall screen.
+        // A slow orbit of the parked Flyer, opening on its front-left quarter where a biplane shows
+        // its two planes, further back and higher on a tall screen.
         const portrait = camera.aspect < 1;
-        const radius = portrait ? 27 : 17;
-        const angle = 1.4 + 0.04 * elapsedS;
+        // Far enough back that the 40 ft span clears the edge of the frame.
+        const radius = portrait ? 27 : 19;
+        const angle = reducedMotion ? 1.1 : 1.1 + 0.04 * elapsedS;
         cam = {
           pos: [
             launch[0] + radius * Math.cos(angle),
-            launch[1] + (portrait ? 7 : 4.2),
+            launch[1] + (portrait ? 7 : 3.4),
             launch[2] + radius * Math.sin(angle),
           ],
-          // On a wide screen the welcome card sits over the centre: look to its
-          // right so the parked Flyer shows beside the card.
+          // The welcome card sits on the right of a wide screen and at the foot of a tall one: the parked Flyer is
+          // framed left of centre there, and in the upper part of the view here.
           look: [
-            launch[0] + 1.5 + (portrait ? 0 : 5.5 * Math.sin(angle)),
-            launch[1] + 1.6,
-            launch[2] - (portrait ? 0 : 5.5 * Math.cos(angle)),
+            launch[0] + 1.5 + (portrait ? 0 : 3.2 * Math.sin(angle)),
+            launch[1] + (portrait ? -2.6 : 1.6),
+            launch[2] - (portrait ? 0 : 3.2 * Math.cos(angle)),
           ],
         };
         camState = easeCameraToward(camState, cam, dtS);
@@ -421,7 +503,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         dolly.position.x = view === null ? launch[0] : view.position[0];
       }
       flashcard.style.opacity = String(
-        preset === "pilot" && lastFlashT !== null ? flashPulse(elapsedS - lastFlashT) : 0,
+        preset === "pilot" && !ended && !reducedMotion && lastFlashT !== null ? flashPulse(elapsedS - lastFlashT) : 0,
       );
       post.render(dtS);
     },
@@ -456,11 +538,29 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     dispose(): void {
       window.removeEventListener("mousemove", onMouseMove);
       window.removeEventListener("wf-flash", onFlash);
+      disposed = true;
       mountedHero?.dispose();
       wilburFig.dispose();
       dressing.dispose();
       flashcard.remove();
       post.dispose();
+      // Everything built for this scene: the ground, the camp, the people, the airframe, and their textures.
+      scene.traverse((obj) => {
+        const drawn = obj as THREE.Mesh;
+        if (!drawn.isMesh && !(obj as THREE.Sprite).isSprite) {
+          return;
+        }
+        drawn.geometry.dispose();
+        const materials = Array.isArray(drawn.material) ? drawn.material : [drawn.material];
+        for (const material of materials) {
+          for (const value of Object.values(material)) {
+            if (value instanceof THREE.Texture) {
+              value.dispose();
+            }
+          }
+          material.dispose();
+        }
+      });
       renderer.dispose();
       container.removeChild(renderer.domElement);
     },

@@ -5,11 +5,9 @@ import { defineConfig, type Plugin } from "vite";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// COOP/COEP: cross-origin isolation is required for SharedArrayBuffer (the
-// seqlock state ring + leased field snapshots, plan §4.3/§7.3). The app must
-// ALSO work without isolation (degraded transferable-pool mode) — the runtime
-// banner in src/capability.ts reports which mode is actually live, so these
-// headers are an enhancement, never a hidden requirement.
+// Nothing on this page needs cross-origin isolation: the engine worker hands every snapshot
+// over as a transferable, and every asset the page loads is same-origin. The headers are kept
+// because they cost nothing on such a page (`require-corp` gates cross-origin loads only).
 const crossOriginIsolationHeaders = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "require-corp",
@@ -67,8 +65,8 @@ export default defineConfig({
   },
   preview: { headers: crossOriginIsolationHeaders },
   plugins: [kitchenStaff()],
-  // The sim worker is a module worker whose wasm-pkg import code-splits;
-  // ES format is the only one rollup supports for that (E5.2a).
+  // The engine worker is a module worker whose wasm package import code-splits;
+  // ES format is the only one the bundler supports for that.
   worker: { format: "es" },
   build: {
     target: "es2022",

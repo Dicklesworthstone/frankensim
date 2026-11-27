@@ -75,6 +75,14 @@ test("vertex arrays are consistent and centered", () => {
   assert.equal(indices.length, 64 * 64 * 6);
   // Every index in range; corners at ±1000.
   for (const ix of indices) assert.ok(ix < 65 * 65);
+  // Every triangle faces up: (b - a) x (c - a) has a positive y whichever heights the three vertices carry.
+  for (let t = 0; t < indices.length; t += 3) {
+    const p = indices[t]! * 3;
+    const q = indices[t + 1]! * 3;
+    const r = indices[t + 2]! * 3;
+    const up = (positions[q + 2]! - positions[p + 2]!) * (positions[r]! - positions[p]!) - (positions[q]! - positions[p]!) * (positions[r + 2]! - positions[p + 2]!);
+    assert.ok(up > 0, `triangle ${t / 3} faces down`);
+  }
   assert.equal(positions[0], -1000);
   // The launch point sits on the flat (low elevation, inside the tile).
   assert.ok(launch[1] > 0 && launch[1] < 6, `launch elevation ${launch[1]}`);

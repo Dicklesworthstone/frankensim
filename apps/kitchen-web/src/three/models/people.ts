@@ -2967,11 +2967,15 @@ function prepareDetailed(cohort: Cohort, gltf: GLTF): DetailedAsset {
   const body = parts.find((p) => p.role === "body");
   const whites = parts.find((p) => p.role === "whites");
   if (body && whites) tuckUnder(body.geometry, whites.geometry);
-  return { parts, skinLum: meanLuminance(body?.source.map), hairLum: meanLuminance(parts.find((p) => p.role === "hair")?.source.map) };
+  return { parts, skinLum: brightLuminance(body?.source.map), hairLum: brightLuminance(parts.find((p) => p.role === "hair")?.source.map) };
 }
 
-/** A texture image's mean luminance (linear light), from a small sample of it; 1 where there is nothing to read. */
-function meanLuminance(t: THREE.Texture | null | undefined): number {
+/**
+ * A texture image's tone (linear light): the luminance that nine tenths of its visible texels sit at or below,
+ * from a small sample of it; 1 where there is nothing to read. The brightest tenth stands in for what is seen of
+ * a skin: an atlas is mostly whatever lies dark under the clothes, and its mean would put that in place of a face.
+ */
+function brightLuminance(t: THREE.Texture | null | undefined): number {
   const image = t?.image as { width?: number; height?: number } | undefined;
   const n = 32;
   if (!t || !image?.width || !image?.height || typeof document === "undefined") return 1;
@@ -2986,33 +2990,44 @@ function meanLuminance(t: THREE.Texture | null | undefined): number {
     const s = c / 255;
     return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
   };
-  let sum = 0;
-  let weighed = 0;
+  const tones: number[] = [];
   for (let i = 0; i < data.length; i += 4) {
-    const w = data[i + 3]! / 255;
-    if (w === 0) continue;
-    sum += w * (0.2126 * linear(data[i]!) + 0.7152 * linear(data[i + 1]!) + 0.0722 * linear(data[i + 2]!));
-    weighed += w;
+    if (data[i + 3]! === 0) continue;
+    tones.push(0.2126 * linear(data[i]!) + 0.7152 * linear(data[i + 1]!) + 0.0722 * linear(data[i + 2]!));
   }
-  return weighed > 0 ? sum / weighed : 1;
+  if (tones.length === 0) return 1;
+  tones.sort((a, b) => a - b);
+  return tones[Math.min(tones.length - 1, Math.floor(0.9 * tones.length))]!;
+}
+
+/**
+ * The key of the program a material already asks for: what an earlier shader edit on it left, so the next one
+ * adds to it instead of replacing it. three.js keys programs by their parameters and this key, never by the
+ * shader text an `onBeforeCompile` wrote, so whatever is baked into the shader has to be in the key.
+ */
+function programKey(m: THREE.Material): string {
+  return m.customProgramCacheKey?.call(m) ?? "";
 }
 
 /**
  * A named skin or hair tone in place of the file's own: the texture keeps its shading and loses its colour (its
- * luminance, brought to a mid tone, stands in for it), and the material's colour tints it.
+ * luminance, brought to a mid tone, stands in for it), and the material's colour tints it. The texture's alpha
+ * passes as before, so a cut-out (hair) stays a cut-out.
  */
 function toneFromMap(m: THREE.MeshPhysicalMaterial, textureLum: number, key: string): THREE.MeshPhysicalMaterial {
   const next = m.onBeforeCompile;
+  const prior = programKey(m);
   const gain = (0.85 / Math.max(textureLum, 0.02)).toFixed(3);
   const chunk = THREE.ShaderChunk.map_fragment.replace(
     "diffuseColor *= sampledDiffuseColor;",
-    `diffuseColor.rgb *= vec3( dot( sampledDiffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) * ${gain} );`,
+    `diffuseColor.rgb *= vec3( dot( sampledDiffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) * ${gain} );
+	diffuseColor.a *= sampledDiffuseColor.a;`,
   );
   m.onBeforeCompile = (sh, renderer) => {
     sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", chunk);
     next?.(sh, renderer);
   };
-  m.customProgramCacheKey = () => `staff-tone-${key}`;
+  m.customProgramCacheKey = () => `${prior}|tone-${key}-${gain}`;
   return m;
 }
 
@@ -3032,7 +3047,8 @@ function skinScatter(m: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalMaterial 
       ),
     );
   };
-  m.customProgramCacheKey = () => "staff-skin-scatter-1";
+  const prior = programKey(m);
+  m.customProgramCacheKey = () => `${prior}|skin-scatter-1`;
   return m;
 }
 
@@ -4327,7 +4343,7 @@ const _fv = V();
  * Keep the hips low enough for both legs to reach their feet with the knees just short of locked: the pelvis
  * height becomes a soft minimum of the wanted height and each leg's reach. Returns how far it moved (<= 0).
  */
-function fitHips(st: Staff, p: BodyPose, k = 0.012, weight: readonly [number, number] = [1, 1]): number {
+export function fitHips(st: Staff, p: BodyPose, k = 0.012, weight: readonly [number, number] = [1, 1]): number {
   const B = st.B;
   const J = B.J;
   const Lmax = (B.thigh + B.shin) * 0.9985;

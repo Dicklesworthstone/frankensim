@@ -129,10 +129,12 @@ export function orvillePose(
   aircraftX: number,
   releaseX: number | null,
   releaseT: number | null,
-  /** When set (machine down, ground contact), he RUNS to the machine
-   * after watching — starting GLASSES_DELAY_S after release, clamped
-   * to his top speed and a hand's reach short of the wingtip. */
+  /** When set (machine down, ground contact), he RUNS to the machine after watching it land, clamped to his top
+   * speed and a hand's reach short of the wingtip. */
   landedX: number | null = null,
+  /** When the machine touched the sand [s]: the run starts there. Without it the run starts GLASSES_DELAY_S after
+   * the release, wherever a long flight has by then left the machine. */
+  landedT: number | null = null,
 ): OrvillePose {
   // Chasing: clamp his x to what his legs allow from a standing start.
   const reachable = orvilleReachableX(t, aircraftX);
@@ -150,12 +152,14 @@ export function orvillePose(
   const rt = releaseT ?? t;
   const since = Math.max(0, t - rt);
   const coast = Math.min(0.5 * since, 0.6);
-  if (landedX !== null && since >= GLASSES_DELAY_S) {
-    // …then sprint to the machine (the famous run to the landed Flyer).
+  // He watches the machine down, then runs to it: the run is clocked from the landing, never from the release.
+  const runStart = landedT ?? rt + GLASSES_DELAY_S;
+  if (landedX !== null && t >= runStart) {
+    // …then sprint to the machine (the famous run to the landed Flyer), from wherever his coast had stopped.
     const target = landedX - 2.2;
-    const runStart = rt + GLASSES_DELAY_S;
-    const runT = Math.max(0, t - runStart);
-    const x = Math.min(rx + ORVILLE_MAX_MPS * runT, target);
+    const runT = t - runStart;
+    const start = rx + Math.min(0.5 * Math.max(0, runStart - rt), 0.6);
+    const x = Math.min(start + ORVILLE_MAX_MPS * runT, target);
     const moving = x < target - 0.05;
     return {
       x,

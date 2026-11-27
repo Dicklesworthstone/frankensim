@@ -6,13 +6,17 @@
 // kitchen's copy of the files.
 import * as THREE from "three";
 import {
+  type ArmPose,
+  blendPose,
+  type BodyPose,
+  type Cohort,
+  fitHips,
   makeStaff,
   newPose,
   standPose,
-  type ArmPose,
-  type Cohort,
   type Staff,
 } from "../../kitchen-web/src/three/models/people.ts";
+import { ELEVATOR_LEVER, leverGrip } from "./airframe/parametricAirframe.ts";
 import { footAt, strideFor, type Stride, type StrideBody } from "./gait.ts";
 
 /** A 1903 man: his body, his clothes and his hat. */
@@ -44,7 +48,17 @@ const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
 const _v4 = new THREE.Vector3();
+const _v5 = new THREE.Vector3();
 const _euler = new THREE.Euler();
+const _v6 = new THREE.Vector3();
+const _q1 = new THREE.Quaternion();
+
+/** The fastest the gait goes [m/s]. Anything the scene reports above this is a jump, not a step. */
+const MAX_RUN_MPS = 6;
+/** Below this speed [m/s] he is standing. */
+const STAND_MPS = 0.05;
+/** Striding fades in between a crawl and this speed [m/s], so a man never snaps between standing and walking. */
+const WALK_FULL_MPS = 0.3;
 
 const woolCache = new Map<string, THREE.MeshStandardMaterial>();
 /**
@@ -77,6 +91,21 @@ function man(g: Gentleman, seed: number): Staff {
   });
 }
 
+/** What was hung on each body's bones: his hat, his collar, his glasses. Freed with the body; the cloth they share outlives them. */
+const hung = new WeakMap<Staff, THREE.Object3D[]>();
+
+/** Free what was hung on a body. Called with the body itself. */
+function unhang(staff: Staff): void {
+  for (const part of hung.get(staff) ?? []) {
+    part.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+      }
+    });
+  }
+  hung.delete(staff);
+}
+
 /** A group fixed to a bone at a point of the body: an offset from the bone's joint, since every bone's bind rotation is the identity. */
 function onBone(staff: Staff, bone: string, x: number, y: number, z: number): THREE.Group {
   const joint = staff.B.J[bone];
@@ -86,6 +115,12 @@ function onBone(staff: Staff, bone: string, x: number, y: number, z: number): TH
   const group = new THREE.Group();
   group.position.set(x - joint.x, y - joint.y, z - joint.z);
   staff.bone(bone).add(group);
+  let parts = hung.get(staff);
+  if (parts === undefined) {
+    parts = [];
+    hung.set(staff, parts);
+  }
+  parts.push(group);
   return group;
 }
 
@@ -162,14 +197,14 @@ function fieldGlasses(staff: Staff): THREE.Group {
   for (const dx of [-0.034, 0.034]) {
     const barrel = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.017 * s, 0.021 * s, 0.115 * s, 12), LEATHER));
     barrel.rotation.x = Math.PI / 2;
-    barrel.position.set(dx * s, 0, 0.03 * s);
+    barrel.position.set(dx * s, 0, 0.082 * s);
     const rim = cast(new THREE.Mesh(new THREE.CylinderGeometry(0.022 * s, 0.022 * s, 0.012 * s, 12), BRASS));
     rim.rotation.x = Math.PI / 2;
-    rim.position.set(dx * s, 0, 0.088 * s);
+    rim.position.set(dx * s, 0, 0.139 * s);
     at.add(barrel, rim);
   }
   const bridge = cast(new THREE.Mesh(new THREE.BoxGeometry(0.05 * s, 0.008 * s, 0.02 * s), BRASS));
-  bridge.position.z = 0.03 * s;
+  bridge.position.z = 0.11 * s;
   at.add(bridge);
   at.visible = false;
   return at;
@@ -223,7 +258,7 @@ export interface GroundDrive {
   readonly aim: readonly [number, number, number] | null;
   /** Field glasses raised to his eyes. */
   readonly glassesUp: boolean;
-  /** Where he looks, in his holder's frame (x, y, z); null for ahead and a little up. */
+  /** Where he looks: the offset of a point from him in the scene's own axes (x, y, z), which the drive turns into his; null for ahead and a little up. */
   readonly gaze: readonly [number, number, number] | null;
 }
 
@@ -240,6 +275,8 @@ export class GroundMan {
   private readonly glasses: THREE.Group;
   private speedMps = 0;
   private freePhase = 0;
+  /** The stride's pose while it is being blended into standing, or the reverse. */
+  private readonly q = newPose();
 
   constructor(g: Gentleman, seed: number) {
     this.st = man(g, seed);
@@ -247,7 +284,16 @@ export class GroundMan {
     this.holder.add(this.st.group);
     dress(this.st, g);
     this.glasses = fieldGlasses(this.st);
-    this.body = { scale: this.st.B.s, legM: this.st.B.thigh + this.st.B.shin, hipYM: this.st.B.hipY, ankleYM: this.st.B.ankY };
+    const B = this.st.B;
+    this.body = {
+      scale: B.s,
+      legM: B.thigh + B.shin,
+      hipYM: B.hipY,
+      ankleYM: B.ankY,
+      ballFwdM: B.mtpFwd,
+      // The heel's back edge: the heel bone and a shoe sole's thickness behind it, as the kitchen rig measures it.
+      heelEdgeM: B.heelBack + 0.013 * B.s,
+    };
   }
 
   drive(d: GroundDrive): void {
@@ -257,22 +303,29 @@ export class GroundMan {
     // The people face +z; turning by a quarter keeps 0 facing +x, as the scene counts headings.
     this.holder.rotation.y = d.headingRad + Math.PI / 2;
     const dt = d.dtS > 0 && d.dtS < 0.25 ? d.dtS : 0;
-    const seen = dt > 0 ? d.travelledM / dt : 0;
+    const seen = dt > 0 ? Math.min(d.travelledM / dt, MAX_RUN_MPS) : 0;
     this.speedMps += (seen - this.speedMps) * (dt > 0 ? 0.3 : 0);
     st.clock(d.t);
     const stride = strideFor(this.speedMps, d.cadenceHz, this.body);
-    if (stride.duty >= 1) {
+    // Striding fades in with the speed, so he never snaps between standing and walking; a crawl is standing.
+    const walk = this.speedMps < STAND_MPS ? 0 : Math.min(1, this.speedMps / WALK_FULL_MPS);
+    if (walk <= 0) {
       standPose(st, d.t, p);
     } else {
-      this.freePhase = d.gaitRad !== 0 ? d.gaitRad : this.freePhase + TAU * 1.7 * dt;
-      this.stride(this.freePhase, stride);
+      // The scene's phase while it drives the stride; the stride's own cadence once it lets go.
+      this.freePhase = d.gaitRad !== 0 ? d.gaitRad : this.freePhase + TAU * d.cadenceHz * dt;
+      this.stride(this.freePhase, stride, walk < 1 ? this.q : p);
+      if (walk < 1) {
+        standPose(st, d.t, p);
+        blendPose(p, p, this.q, walk);
+      }
     }
     if (d.glassesUp) {
       for (let i = 0; i < 2; i++) {
         const sd = i === 0 ? 1 : -1;
         reach(
           p.arms[i]!,
-          _v1.set(sd * 0.046 * B.s, B.eyeY - 0.012 * B.s, 0.088 * B.s),
+          _v1.set(sd * 0.046 * B.s, B.eyeY - 0.012 * B.s, 0.125 * B.s),
           _v2.set(0, 0.2, 1),
           _v3.set(-sd, 0, 0.3),
           _v4.set(sd * 0.9, -0.9, 0.5),
@@ -298,9 +351,8 @@ export class GroundMan {
     st.pose(p);
   }
 
-  private stride(phase: number, stride: Stride): void {
+  private stride(phase: number, stride: Stride, p: BodyPose): void {
     const B = this.st.B;
-    const p = this.p;
     for (let i = 0; i < 2; i++) {
       const sd = i === 0 ? 1 : -1;
       const f = footAt(phase, stride, i === 0 ? 0 : Math.PI);
@@ -308,7 +360,7 @@ export class GroundMan {
       foot.pos.set(sd * B.walkHalf, B.ankY + f.y, f.z);
       _euler.set(f.rx, sd * 0.1, 0, "YXZ");
       foot.quat.setFromEuler(_euler);
-      foot.toe = 0;
+      foot.toe = f.toe;
     }
     const run = stride.run;
     p.pelvis.set(0, stride.hipHeightM - stride.bobM * Math.cos(2 * phase), 0.004 * B.s);
@@ -331,13 +383,18 @@ export class GroundMan {
       arm.twist = 0;
       arm.roll = 0;
       arm.spinMax = 0;
+      // The arm swings now: whatever it last reached for is gone.
+      arm.ik = 0;
       arm.shape = "relax";
       arm.close = 0.7;
     }
     p.gaze.set(0, B.eyeY + 0.25, 3);
+    // The stride's rise and its offsets are not in the stride's own hip height: the hips give where a leg would lock.
+    fitHips(this.st, p);
   }
 
   dispose(): void {
+    unhang(this.st);
     this.st.dispose();
   }
 }
@@ -358,8 +415,11 @@ export class PronePilot {
   readonly group = new THREE.Group();
   private readonly st: Staff;
   private readonly p = newPose();
-  /** Where the hips sit on the cradle, in the cradle's frame. */
-  private readonly hips = new THREE.Vector3(-0.08, 0.17, 0.05);
+  /**
+   * Where the hips sit on the cradle, in the cradle's frame: a hand's width left of its centre, so the pilot
+   * lies left of the machine's centreline with the engine beyond his right shoulder.
+   */
+  private readonly hips = new THREE.Vector3(0.08, 0.17, 0.05);
   private readonly offset = new THREE.Vector3();
   private readonly cos: number;
   private readonly sin: number;
@@ -392,7 +452,7 @@ export class PronePilot {
     return out.set(x, y * this.cos + z * this.sin, -y * this.sin + z * this.cos).normalize();
   }
 
-  /** The lever's deflection [rad]: pulling draws the left hand back towards him. */
+  /** The canard the engine applied [rad]: the lever tilts with it and the left hand follows. */
   setLever(leverRad: number): void {
     this.leverRad = leverRad;
     this.apply();
@@ -427,25 +487,44 @@ export class PronePilot {
       foot.quat.setFromUnitVectors(Z_AXIS, this.dirToBody(0, -0.3, -0.954, _v1));
       foot.toe = 0;
     }
-    // Elbows on the wing, the left hand forward on the lever, the right beside it.
-    const pull = Math.max(-0.35, Math.min(0.35, this.leverRad * 0.6));
-    for (let i = 0; i < 2; i++) {
-      const left = i === 0;
-      this.toBody((left ? 1 : -1) * 0.215 * s, 0.06 * s, this.hips.z + (left ? 0.5 * s - pull * 0.07 : 0.44 * s), _v2);
-      reach(
-        p.arms[i]!,
-        _v2,
-        this.dirToBody(0, 0.05, 1, _v1),
-        this.dirToBody(0, -1, 0.05, _v3),
-        this.dirToBody((left ? 1 : -1) * 0.35, -0.85, 0.25, _v4),
-      );
-    }
+    // The left hand round the elevator lever, the post at his left side: the airframe's own numbers say where it is.
+    const grip = leverGrip(this.leverRad, _v5);
+    this.toBody(grip.x, grip.y, grip.z, _v2);
+    reach(
+      p.arms[0],
+      _v2,
+      // The post's own axis, then the thumb side forward and the elbow dropped out and back.
+      this.dirToBody(grip.x - ELEVATOR_LEVER.foot[0], grip.y - ELEVATOR_LEVER.foot[1], grip.z - ELEVATOR_LEVER.foot[2], _v1),
+      this.dirToBody(0, 0.25, 1, _v3),
+      this.dirToBody(1, -0.7, -0.2, _v4),
+      "bar",
+    );
+    // The right hand flat on the wing ahead of that shoulder, as the Wrights lay.
+    this.toBody(-0.215 * s, 0.06 * s, this.hips.z + 0.44 * s, _v2);
+    reach(
+      p.arms[1],
+      _v2,
+      this.dirToBody(0, 0.05, 1, _v1),
+      this.dirToBody(0, -1, 0.05, _v3),
+      this.dirToBody(-0.35, -0.85, 0.25, _v4),
+    );
     // Eyes forward over the canard.
     this.toBody(0, 2.4, this.hips.z + 3, p.gaze);
     this.st.pose(p);
   }
 
+  /**
+   * Where his eyes are, in the world: the camera that looks through them sits here. The rig's head
+   * joint is 0.068 m below the eyes and 0.026 m behind them; the eyes are a little forward of that.
+   */
+  eye(out: THREE.Vector3): THREE.Vector3 {
+    const head = this.st.bone("head");
+    const s = this.st.B.s;
+    return out.set(0, 0.068 * s, 0.05 * s).applyQuaternion(head.getWorldQuaternion(_q1)).add(head.getWorldPosition(_v6));
+  }
+
   dispose(): void {
+    unhang(this.st);
     this.st.dispose();
   }
 }
@@ -460,12 +539,16 @@ export class Stander {
   private readonly st: Staff;
   private readonly p = newPose();
   private readonly idleS: number;
+  private readonly holds: readonly (readonly [number, number, number] | null)[] | null;
+  private readonly looksAt: readonly [number, number, number] | null;
 
   /**
    * @param holds where each hand rests (right then left: forward, up, side in his frame), or null for empty hands.
    * @param looksAt where he looks, in his frame; null for ahead.
    */
-  constructor(g: Gentleman, seed: number, private readonly holds: readonly (readonly [number, number, number] | null)[] | null, private readonly looksAt: readonly [number, number, number] | null = null) {
+  constructor(g: Gentleman, seed: number, holds: readonly (readonly [number, number, number] | null)[] | null, looksAt: readonly [number, number, number] | null = null) {
+    this.holds = holds;
+    this.looksAt = looksAt;
     this.st = man(g, seed);
     this.st.place(0, 0, 0);
     this.holder.add(this.st.group);
@@ -500,14 +583,15 @@ export class Stander {
   }
 
   dispose(): void {
+    unhang(this.st);
     this.st.dispose();
   }
 }
 
 /** John T. Daniels behind his Korona view camera: both hands on the camera's back, eyes down on the ground glass. */
 export const DANIELS_HANDS: readonly (readonly [number, number, number] | null)[] = [
-  [0.4, 1.3, 0.14],
-  [0.4, 1.3, -0.14],
+  [0.23, 1.45, 0.14],
+  [0.23, 1.45, -0.14],
 ];
 
 export type { Cohort };

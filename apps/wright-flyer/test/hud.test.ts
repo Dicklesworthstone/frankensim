@@ -118,8 +118,8 @@ test("outcome and rate are named, and a rate behind real time says so", () => {
   assert.equal(outcomeLabel("on-rail"), "On the launch rail");
   assert.equal(outcomeLabel("airborne"), "Airborne");
   assert.equal(rateLabel(1), "");
-  assert.match(rateLabel(0.96), /engine ×0\.96, slower than real time/);
-  assert.match(rateLabel(0.62), /engine ×0\.62, slower than real time/);
+  assert.match(rateLabel(0.96), /Running at 0\.96× real time on this device/);
+  assert.match(rateLabel(0.62), /Running at 0\.62× real time/);
 });
 
 test("run facts are read off the snapshots: rail exit, flight, touchdown, rest", () => {
@@ -136,8 +136,10 @@ test("run facts are read off the snapshots: rail exit, flight, touchdown, rest",
   assert.equal(f.peakLiftAirborneN, 3180);
   f = accumulate(f, snapshot({ [K.timeS]: 2.8, [K.onRail]: 0, [K.railReleased]: 1, [K.posZ]: -2.4, [K.lift]: 3400, [K.outcome]: 1 }));
   assert.equal(f.sustainedFlight, true, "lift carried the weight while airborne");
-  f = accumulate(f, snapshot({ [K.timeS]: 3.2, [K.posX]: 19.6, [K.posZ]: -1.35, [K.velZ]: 2.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
-  assert.deepEqual(f.touchdown, { timeS: 3.2, sinkRateMps: 2.1, xM: 19.6 });
+  // The engine cuts its step at the first touch: the last airborne frame still carries the arrival's sink rate.
+  f = accumulate(f, snapshot({ [K.timeS]: 3.1, [K.onRail]: 0, [K.railReleased]: 1, [K.posZ]: -0.2, [K.velZ]: 2.1, [K.lift]: 3400, [K.outcome]: 1 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 3.2, [K.posX]: 19.6, [K.posZ]: -1.35, [K.velZ]: 0.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  assert.deepEqual(f.touchdown, { timeS: 3.2, sinkRateMps: 2.1, xM: 19.6 }, "the sink rate it arrived with, not the one the sand left");
   assert.equal(f.peakAltitudeM, 2.4);
   f = accumulate(f, snapshot({ [K.timeS]: 5, [K.posX]: 20.5, [K.skidInContact]: 1, [K.slidingDistance]: 0.95, [K.outcome]: 3 }));
   assert.deepEqual(f.ended, { outcome: "stopped", timeS: 5 });
@@ -160,8 +162,8 @@ test("a card the engine did not fully send is refused", () => {
 test("a run that never leaves the ground says so with the measured shortfall", () => {
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.onRail]: 1, [K.lift]: 3180, [K.airspeed]: 15, [K.outcome]: 0 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 10.7, [K.posX]: 18.3, [K.onRail]: 0, [K.railReleased]: 1, [K.airspeed]: 15, [K.lift]: 3180, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 11.3, [K.posX]: 19.3, [K.posZ]: -1.35, [K.velZ]: 2.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 10.7, [K.posX]: 18.3, [K.onRail]: 0, [K.railReleased]: 1, [K.airspeed]: 15, [K.lift]: 3180, [K.velZ]: 2.1, [K.outcome]: 1 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 11.3, [K.posX]: 19.3, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.outcome]: 2 }));
   f = accumulate(f, snapshot({ [K.timeS]: 14, [K.posX]: 20.3, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.slidingDistance]: 1, [K.outcome]: 3, [K.steps]: 420, [K.ledgerResidual]: -2e-12 }));
   const described = describeRun(f, CARD, "kittyHawkDec17");
   assert.equal(described.title, "No launch");
@@ -170,7 +172,7 @@ test("a run that never leaves the ground says so with the measured shortfall", (
   assert.match(text, /full 60 ft of rail/);
   assert.match(text, /34 mph through the air, 156 N short of its 3336 N weight/);
   assert.match(text, /sinking at 2\.1 m\/s, and slid 3 ft to rest/);
-  assert.match(text, /no ground effect and a steady wind/);
+  assert.match(text, /two lift aids this model lacks: ground effect/);
   assert.match(text, /120, 175, 200 and 852 ft/);
 });
 
@@ -178,7 +180,8 @@ test("a flight that lands reads its distance, height and touchdown from the fact
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.onRail]: 1, [K.lift]: 3900, [K.airspeed]: 14, [K.outcome]: 0 }));
   f = accumulate(f, snapshot({ [K.timeS]: 9.9, [K.posX]: 18.2, [K.onRail]: 0, [K.railReleased]: 1, [K.airspeed]: 14, [K.lift]: 3900, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 21.9, [K.posX]: 36.6, [K.posZ]: -3.2, [K.velZ]: 0.8, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 21.8, [K.posX]: 36.5, [K.posZ]: -3.2, [K.velZ]: 0.8, [K.outcome]: 1 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 21.9, [K.posX]: 36.6, [K.posZ]: -1.35, [K.velZ]: 0.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
   f = accumulate(f, snapshot({ [K.timeS]: 24, [K.posX]: 40, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 720, [K.ledgerResidual]: 1e-12 }));
   const described = describeRun(f, CARD, "kittyHawkDec17");
   assert.equal(described.title, "Back on the sand");
@@ -188,6 +191,11 @@ test("a flight that lands reads its distance, height and touchdown from the fact
   assert.match(text, /31 mph through the air with 3900 N of lift against 3336 N/);
   assert.match(text, /Touched the sand 12\.0 s after leaving the rail, sinking at 0\.8 m\/s/);
   assert.match(text, /after 720 steps: 1\.0e\+0 J|after 720 steps: 1\.0e-12 J/);
+  assert.deepEqual(described.stats, [
+    ["Distance", "131 ft"],
+    ["Highest", "10 ft"],
+    ["Air time", "12.0 s"],
+  ]);
 });
 
 test("a refused step is reported as the engine stopping, not as a landing", () => {
@@ -233,13 +241,16 @@ test("a run ends when the aircraft leaves the ground the page covers", () => {
 test("a hard arrival is called one, with its sink rate and the limit", () => {
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.timeS]: 1, [K.onRail]: 0, [K.railReleased]: 1, [K.outcome]: 1, [K.lift]: 3900 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.35, [K.velZ]: 7.5, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  // A launch that starts in the air was never on the rail.
+  assert.equal(f.railExitTimeS, null, "no rail exit is recorded");
+  f = accumulate(f, snapshot({ [K.timeS]: 4.2, [K.posX]: 8.9, [K.posZ]: -1.4, [K.velZ]: 7.5, [K.outcome]: 1 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.35, [K.velZ]: 2.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
   f = accumulate(f, snapshot({ [K.timeS]: 5.2, [K.posX]: 9.4, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 156 }));
   const described = describeRun(f, CARD, "airborneTrim");
   assert.equal(described.title, "Down on the sand");
   assert.equal(described.tone, "warn");
   const text = described.lines.join("\n");
-  assert.match(text, /Touched the sand 3\.3 s after leaving the rail, sinking at 7\.5 m\/s/);
+  assert.match(text, /Touched the sand 4\.3 s after the start, sinking at 7\.5 m\/s/);
   assert.match(text, /hard arrival/);
   assert.equal(text.includes("120, 175, 200 and 852 ft"), false, "no 17 December record on another launch");
 });

@@ -231,26 +231,41 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   (`SKID_TOUCH_BAND_M`). A truck pad past the rail's end has no support.
 - **Step retries.** A step the kernel cannot close at the asked length is retried
   at half, quarter and eighth length (`STEP_RETRIES`): the same model and the
-  same tolerances on a shorter step. The report carries the length taken.
+  same tolerances on a shorter step. The report carries the length taken, and a
+  step cut at an event is shorter than asked: `n` steps advance no more than
+  `n * dt_s`, and `dt_accepted_s` says how much they did. A refusal that does not
+  depend on the step's length (a non-finite port input, a non-physical
+  temperature, a cancellation) is returned as itself at once, not retried.
 - **Pitch damper** (`PitchDamper`, optional): `command - k_theta * (pitch -
   pitch_ref) - k_q * pitch_rate`, held within `authority_rad`, applied to the
-  canard before each step once the rail has released. Its gains are the kernel
-  emergence tests'. They were tuned by hand for this model and are not a
-  historical pilot.
+  canard before each step once the rail has released, never with the skids on
+  the sand or below the lattice's flying speed. The pitch term acts only within
+  60 deg of level wings; past that bank only the rate term does. Its gains are
+  the kernel emergence tests'. They were tuned by hand for this model and are
+  not a historical pilot, and the damper does not fly the launch: with the
+  lever left alone the recorded launch ends the same way with it on or off.
 - **Page surface** (`wasm32`): `FlyerDynamicAircraft::new(scenario, headwind_mps)`
-  with `FlyerScenario::{KittyHawkDec17, Huffman1904Catapult, AirborneTrim}`;
+  with `FlyerScenario::{KittyHawkDec17, Huffman1904Catapult, AirborneTrim}`. The
+  aircraft is the scenario's card in that steady headwind, which is its own
+  before the first step (a headwind blows along `-x`), so the first snapshot
+  already carries it; `AirborneTrim` starts at the trim airspeed in whatever
+  wind it is given. `Huffman1904Catapult` is the registered `huffman_scenario`'s
+  conditions: a 30 m rail, a near-calm 2 m/s wind and summer air at 1.17 kg/m^3
+  (294 K), each a declared choice where no source publishes it.
   `set_controls(canard_offset_rad, warp_cmd_rad, throttle, wind)`, the canard as
   an offset from the trim deflection and held at the dossier's +/-30 deg stop
-  (`CANARD_STOP_RAD`); `set_wind`; `set_assist`; `advance(dt_s, steps)`, which
+  (`CANARD_STOP_RAD`); `set_wind`; both refuse a non-finite wind or one faster
+  than `MAX_WIND_MPS` (40 m/s); `set_assist`; `advance(dt_s, steps)`, which
   returns the steps accepted and ends with the kernel's typed message on a
   refusal; `snapshot_json`; `snapshot_into(out)`, `SNAPSHOT_F64S` words in the
-  layout documented on `FlyerFlightSystem::snapshot_into`; `card_json`;
-  `trim_canard_rad`. The snapshot carries the outcome (`Outcome::{OnRail,
-  Airborne, OnSkids, Stopped}`; at rest on the sand is `Stopped` even with the
-  truck still under the tail), the lattice weight, the applied and commanded
-  canard, the warp command, the wind, the propeller load torque, mass and
-  weight, the Newton iterations, the accepted step length and its shortenings.
-  The page shows these and computes no physics of its own.
+  layout documented on `FlyerFlightSystem::snapshot_into`, refusing a buffer of
+  another length with `InvalidSnapshotBuffer`; `card_json`; `trim_canard_rad`.
+  The snapshot carries the outcome (`Outcome::{OnRail, Airborne, OnSkids,
+  Stopped}`; at rest on the sand is `Stopped` even with the truck still under
+  the tail), the lattice weight, the applied and commanded canard, the warp
+  command, the wind, the propeller load torque, mass and weight, the Newton
+  iterations, the accepted step length and its shortenings. The page shows
+  these and computes no physics of its own.
 
 ## No-claim boundaries
 
@@ -268,12 +283,18 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
 - The 6-DOF surface makes **no claim of reproducing the 17 December 1903
   flights**. On its own numbers the sourced launch (60 ft rail, 27 mph headwind,
   `rho = 1.294`) does not lift off: under the declared damper it leaves the rail's
-  end at about 15.0 m/s with 3,176 N of lift against its 3,336 N of weight, about
-  160 N short on a 1/30 s step (157 N on 1/40 s), drops its nose as the launch
-  truck runs off the rail and comes to rest on its skids about a metre past it.
+  end at 10.7 s and about 15.0 m/s with 3,176 N of lift against its 3,336 N of
+  weight, about 160 N short on a 1/30 s step (157 N on 1/40 s), drops its nose as
+  the launch truck runs off the rail and comes to rest on its skids at 12.5 s,
+  20 m (66 ft) from the rail head, the damper on or off.
   `sourced_december_17_launch_under_the_declared_damper_is_recorded` prints
   these numbers. Ground effect is not modelled and is the first candidate for
   the difference; a steady wind instead of the morning's gusts is the second.
+- Where each launch ends with the lever left alone, on a 1/30 s step, is printed
+  by `page_launches_report_their_outcomes` (run by hand: `--ignored
+  --nocapture`). Past about 17 m/s of headwind the coupled step can refuse once
+  the aircraft is on the sand (a contact contract violation or a
+  non-convergence); the model makes no claim there.
 - Side force, roll from warp and every yaw term are fixed formulas (see
   `aero_propulsion` above) and are `Estimated`.
 - The fixed low-speed closure carries no canard or warp term, and the blend into

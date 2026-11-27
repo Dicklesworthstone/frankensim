@@ -14,6 +14,7 @@ import {
   fogColorHex,
   groundHazeColor,
   horizonColor,
+  horizonHex,
   SKY_DOME_FRAG_GLSL,
   SKY_DOME_VERT_GLSL,
   SUN_ELEVATION_DEG,
@@ -46,7 +47,7 @@ test("every exported function refuses a non-finite or non-normalized sunDir", ()
     [0.6, 0.6, 0.6], // |v| ~ 1.039, outside 1e-3 tolerance
     [0, 0, 0],
   ];
-  const fns = [zenithColor, horizonColor, groundHazeColor, sunDiscColor, fogColorHex];
+  const fns = [zenithColor, horizonColor, groundHazeColor, sunDiscColor, fogColorHex, horizonHex];
   for (const bad of bads) {
     for (const f of fns) {
       assert.throws(
@@ -116,6 +117,17 @@ test("fog hex is finite, in range, and warm-gray", () => {
   assert.ok(Math.abs(r - b) < 48, "gray-ish, not orange paint");
   assert.ok(Math.min(r, g, b) > 128, "pale December haze, not dusk");
   jlog("fog-hex", `"hex":${hex.toString(16).padStart(6, "0")}`);
+});
+
+test("the fog the scene dissolves into is the sky's own horizon, which the mixed haze never undershoots", () => {
+  const sky = horizonHex(SCENARIO_SUN);
+  const mixed = fogColorHex(SCENARIO_SUN);
+  assert.ok(Number.isInteger(sky) && sky >= 0 && sky <= 0xffffff, `hex ${sky}`);
+  const channels = (hex: number): [number, number, number] => [(hex >> 16) & 0xff, (hex >> 8) & 0xff, hex & 0xff];
+  const [sr, sg, sb] = channels(sky);
+  const [mr, mg, mb] = channels(mixed);
+  // The mixed haze carries the brighter ground band, so no channel of it is darker than the sky's.
+  assert.ok(mr >= sr && mg >= sg && mb >= sb && mixed !== sky, `sky ${sky.toString(16)} against mixed ${mixed.toString(16)}`);
 });
 
 test("aerial perspective: zero haze at the camera, monotonic, bounded", () => {

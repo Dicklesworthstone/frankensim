@@ -265,12 +265,14 @@ export function buildTerrainArrays(
       const b = a + 1;
       const c = a + nv;
       const d = c + 1;
+      // Counter-clockwise seen from above. North maps to -z here, which mirrors the grid: the order a, c, b that
+      // reads natural wound every triangle clockwise, and the whole tile was culled from above and lit from below.
       indices[t++] = a;
-      indices[t++] = c;
-      indices[t++] = b;
       indices[t++] = b;
       indices[t++] = c;
+      indices[t++] = b;
       indices[t++] = d;
+      indices[t++] = c;
     }
   }
   return { positions, colors, uvs, indices, launch };

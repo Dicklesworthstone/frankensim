@@ -45,9 +45,8 @@ export interface FlyerAirframe {
   muslinMat: THREE.MeshStandardMaterial;
   spruceMat: THREE.MeshStandardMaterial;
   textures: THREE.Texture[];
-  /** The prone pilot's hand elevator lever — articulated from live
-   * canard state so the cockpit view shows the control moving. */
-  elevatorLever: THREE.Mesh;
+  /** Tilt the elevator lever for a canard deflection the engine applied [rad]: the post turns on its foot, where the pilot's hand holds it (`leverGrip`). */
+  setLeverTilt(canardRad: number): void;
 }
 
 /**
@@ -446,6 +445,55 @@ function createWrightPropeller(
 }
 
 /**
+ * Where the hip cradle rests across the wing [m], in the airframe's frame: +x is the pilot's left, so the
+ * pilot lies left of the centreline, the engine to his right and the lever in his left hand, as on the 1903
+ * machine. The first build of this model had the other way round: it took -x for the pilot's left.
+ */
+export const CRADLE_REST_X_M = 0.35;
+
+/**
+ * The elevator lever: a post rising from the cradle at the pilot's left hand (+x is his left), where the 1903
+ * machine had it. It leans out from the cradle and tilts fore and aft with the canard. The post and the pilot's
+ * hand are both placed from these numbers, so they cannot drift apart.
+ */
+export const ELEVATOR_LEVER = {
+  /** The post's foot, in the cradle's frame [m]: +z towards the nose, +x to the pilot's left. */
+  foot: [0.28, 0, 0.26] as const,
+  lengthM: 0.52,
+  radiusM: 0.014,
+  /** Lean from the vertical, outwards [rad]: about +z, negative tips the top towards +x. */
+  leanRad: -0.22,
+  /** Tilt from the vertical fore and aft [rad] with the canard at its trim, and per radian of canard: pulling the lever back raises the nose. */
+  restTiltRad: -0.22,
+  tiltPerCanardRad: 0.9,
+  /** Where up the post the pilot holds it [m]. */
+  gripM: 0.36,
+} as const;
+
+/** The lever's tilt [rad] for a canard deflection [rad]. */
+export const leverTilt = (canardRad: number): number =>
+  ELEVATOR_LEVER.restTiltRad - canardRad * ELEVATOR_LEVER.tiltPerCanardRad;
+
+const _leverFoot = new THREE.Vector3();
+
+/**
+ * A point `alongM` up the lever from its foot, in the cradle's frame, for a canard deflection [rad]. The axis is
+ * where the post's own XYZ Euler angles (tilt about x, lean about z) take the vertical.
+ */
+function leverPoint(canardRad: number, alongM: number, out: THREE.Vector3): THREE.Vector3 {
+  const tiltRad = leverTilt(canardRad);
+  const lean = ELEVATOR_LEVER.leanRad;
+  out.set(-Math.sin(lean), Math.cos(lean) * Math.cos(tiltRad), Math.cos(lean) * Math.sin(tiltRad)).multiplyScalar(alongM);
+  const [x, y, z] = ELEVATOR_LEVER.foot;
+  return out.add(_leverFoot.set(x, y, z));
+}
+
+/** Where the pilot's hand holds the lever, in the cradle's frame, for a canard deflection [rad]. */
+export function leverGrip(canardRad: number, out: THREE.Vector3): THREE.Vector3 {
+  return leverPoint(canardRad, ELEVATOR_LEVER.gripM, out);
+}
+
+/**
  * Builds the museum-grade 1903 Wright Flyer 3D Airframe
  */
 export function buildWrightFlyerAirframe(): FlyerAirframe {
@@ -521,16 +569,6 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     color: 0xc25e1a,
     metalness: 0.85,
     roughness: 0.25,
-  });
-
-  const woolMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
-    roughness: 0.92,
-  });
-
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xd4a373,
-    roughness: 0.65,
   });
 
   const group = new THREE.Group();
@@ -673,9 +711,12 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     const xB = strutXs[i + 1]!;
 
     const bayMat = (xA + xB) / 2 < 0 ? leftBayWireMat : rightBayWireMat;
-    // Front bay X-wires
-    addRiggingWire(group, [xA, yUpper, zFront], [xB, yLower, zFront], bayMat, brassMat);
-    addRiggingWire(group, [xA, yLower, zFront], [xB, yUpper, zFront], bayMat, brassMat);
+    // Front bay X-wires, but not across the centre bay: the pilot's head lies there, just behind the
+    // front spar, and the front of that bay is his window.
+    if (!(xA < 0 && xB > 0)) {
+      addRiggingWire(group, [xA, yUpper, zFront], [xB, yLower, zFront], bayMat, brassMat);
+      addRiggingWire(group, [xA, yLower, zFront], [xB, yUpper, zFront], bayMat, brassMat);
+    }
 
     // Rear bay X-wires
     addRiggingWire(group, [xA, yUpper, zRear], [xB, yLower, zRear], bayMat, brassMat);
@@ -816,7 +857,9 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
 
   // --- 6. CHARLIE TAYLOR 12-HP 4-CYLINDER INLINE ENGINE ---
   const engine = new THREE.Group();
-  engine.position.set(0.48, yLower + 0.24, 0.06);
+  // Right of the centreline (-x), the pilot to its left. Everything in this group is placed as it was
+  // on the machine, cylinders outboard.
+  engine.position.set(-0.48, yLower + 0.24, 0.06);
 
   // Cast 8%-copper aluminum alloy crankcase
   const crankcase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 0.94), alumMat);
@@ -828,25 +871,25 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     const cylZ = -0.34 + i * 0.23;
     const cyl = new THREE.Mesh(new THREE.CylinderGeometry(0.076, 0.076, 0.32, 16), ironMat);
     cyl.rotation.z = Math.PI / 2;
-    cyl.position.set(0.26, 0.02, cylZ);
+    cyl.position.set(-0.26, 0.02, cylZ);
     cyl.castShadow = true;
     engine.add(cyl);
 
     // Valve rocker arms and overhead springs
     const valve = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.09, 8), brassMat);
-    valve.position.set(0.4, 0.09, cylZ);
+    valve.position.set(-0.4, 0.09, cylZ);
     engine.add(valve);
 
     // Spark igniter trip rods
     const igniter = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.08, 6), steelMat);
-    igniter.position.set(0.26, 0.12, cylZ);
+    igniter.position.set(-0.26, 0.12, cylZ);
     engine.add(igniter);
   }
 
   // Heavy 28-lb cast iron flywheel
   const flywheel = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.05, 28), ironMat);
   flywheel.rotation.x = Math.PI / 2;
-  flywheel.position.set(-0.18, 0, -0.42);
+  flywheel.position.set(0.18, 0, -0.42);
   flywheel.castShadow = true;
   engine.add(flywheel);
 
@@ -858,26 +901,26 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
       new THREE.CylinderGeometry(0.009, 0.009, radiatorHeight, 6),
       copperMat,
     );
-    tube.position.set(-0.12, radiatorLocalY, zFront - 0.02 + (i - 4.5) * 0.024);
+    tube.position.set(0.12, radiatorLocalY, zFront - 0.02 + (i - 4.5) * 0.024);
     engine.add(tube);
   }
 
   // Brass gravity fuel tank mounted high on upper center strut
   const fuelTank = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.38, 14), brassMat);
   fuelTank.rotation.z = Math.PI / 2;
-  fuelTank.position.set(0.05, yUpper - (yLower + 0.24) - 0.15, 0.06);
+  fuelTank.position.set(-0.05, yUpper - (yLower + 0.24) - 0.15, 0.06);
   engine.add(fuelTank);
 
   // Copper fuel line running down to carburetor
   const fuelLine = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.85, 6), copperMat);
-  fuelLine.position.set(0.05, yUpper - (yLower + 0.24) - 0.6, 0.06);
+  fuelLine.position.set(-0.05, yUpper - (yLower + 0.24) - 0.6, 0.06);
   engine.add(fuelLine);
 
   group.add(engine);
 
   // --- 7. PRONE PILOT HIP CRADLE & ORVILLE WRIGHT FIGURE ---
   const cradleGroup = new THREE.Group();
-  cradleGroup.position.set(-0.35, yLower + 0.08, 0.06);
+  cradleGroup.position.set(CRADLE_REST_X_M, yLower + 0.08, 0.06);
 
   // Ash guide rails on lower wing surface
   const railL = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1.05, 8), ashMat);
@@ -902,32 +945,26 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     cradleGroup.add(eye);
   }
 
-  // Prone pilot figure (Orville Wright)
-  const pilotTorso = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.58, 8, 10), woolMat);
-  pilotTorso.rotation.x = Math.PI / 2;
-  pilotTorso.position.set(0, 0.16, -0.06);
-  pilotTorso.castShadow = true;
-  cradleGroup.add(pilotTorso);
-
-  const pilotHead = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), skinMat);
-  pilotHead.position.set(0, 0.22, 0.44);
-  cradleGroup.add(pilotHead);
-
-  const pilotCap = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.045, 12), woolMat);
-  pilotCap.position.set(0, 0.28, 0.44);
-  cradleGroup.add(pilotCap);
-
-  // Left hand elevator control lever
-  const elevatorLever = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.52, 8), ashMat);
-  elevatorLever.position.set(-0.28, 0.26, 0.26);
-  elevatorLever.rotation.z = -0.22;
+  // The elevator lever at the pilot's left hand. The pilot is the kitchen people's Wilbur (people.ts,
+  // `PronePilot`), whom the scene mounts on the cradle: no figure is built here.
+  const elevatorLever = new THREE.Mesh(
+    new THREE.CylinderGeometry(ELEVATOR_LEVER.radiusM, ELEVATOR_LEVER.radiusM, ELEVATOR_LEVER.lengthM, 8),
+    ashMat,
+  );
   cradleGroup.add(elevatorLever);
+  const leverMid = new THREE.Vector3();
+  const setLeverTilt = (canardRad: number): void => {
+    // The post turns on its foot: its centre rides half-way up its own axis.
+    elevatorLever.rotation.set(leverTilt(canardRad), 0, ELEVATOR_LEVER.leanRad);
+    elevatorLever.position.copy(leverPoint(canardRad, ELEVATOR_LEVER.lengthM / 2, leverMid));
+  };
+  setLeverTilt(0);
 
   group.add(cradleGroup);
 
   // --- 8. ANEMOMETER & FLIGHT INSTRUMENTS ---
   const instCluster = new THREE.Group();
-  instCluster.position.set(-0.12, yLower + 0.58, zFront);
+  instCluster.position.set(0.12, yLower + 0.58, zFront);
 
   const instMount = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.15, 0.035), ashMat);
   instCluster.add(instMount);
@@ -1017,7 +1054,7 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     muslinMat,
     spruceMat,
     textures,
-    elevatorLever,
+    setLeverTilt,
   };
 }
 /**
