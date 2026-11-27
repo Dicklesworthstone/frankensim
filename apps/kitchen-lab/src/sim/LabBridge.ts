@@ -392,6 +392,7 @@ export function resolveLiveWorkerUrl(): string {
 export class KitchenWorkerClient {
   private readonly worker: Worker;
   private readonly onMessageBound: (ev: MessageEvent) => void;
+  private readonly onErrorBound: (ev: ErrorEvent) => void;
   private latestSnapshot: LabSnapshot | null;
   private readonly onSnapshot: (snap: LabSnapshot) => void;
   private readonly onAudioBlock?: (pcm: Float32Array) => void;
@@ -412,7 +413,11 @@ export class KitchenWorkerClient {
         this.onSnapshot(data as LabSnapshot);
       }
     };
+    this.onErrorBound = (ev: ErrorEvent) => {
+      ev.preventDefault();
+    };
     this.worker.addEventListener("message", this.onMessageBound);
+    this.worker.addEventListener("error", this.onErrorBound);
     this.worker.postMessage({ type: "init" });
   }
 
@@ -454,6 +459,7 @@ export class KitchenWorkerClient {
 
   dispose(): void {
     this.worker.removeEventListener("message", this.onMessageBound);
+    this.worker.removeEventListener("error", this.onErrorBound);
     this.worker.terminate();
   }
 }
@@ -481,18 +487,28 @@ export class KitchenAudioPlayer {
     }
     const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!Ctor) return false;
-    this.ctx = new Ctor({ sampleRate: 48_000 });
-    void this.ctx.resume();
-    this.nextStartTime = this.ctx.currentTime + 0.04;
-    this.enabled = true;
-    this.requestChunk(2048);
-    this.timerId = window.setInterval(() => {
-      if (!this.enabled || !this.ctx) return;
-      if (this.nextStartTime < this.ctx.currentTime + 0.14) {
-        this.requestChunk(2048);
+    try {
+      this.ctx = new Ctor({ sampleRate: 48_000 });
+      if (this.ctx.state === "suspended") {
+        void this.ctx.resume();
       }
-    }, 35);
-    return true;
+      this.nextStartTime = this.ctx.currentTime + 0.04;
+      this.enabled = true;
+      this.requestChunk(2048);
+      this.timerId = window.setInterval(() => {
+        if (!this.enabled || !this.ctx) return;
+        if (this.ctx.state === "suspended") {
+          void this.ctx.resume();
+        }
+        if (this.nextStartTime < this.ctx.currentTime + 0.14) {
+          this.requestChunk(2048);
+        }
+      }, 35);
+      return true;
+    } catch {
+      this.stop();
+      return false;
+    }
   }
 
   enqueuePcm(pcm: Float32Array): void {

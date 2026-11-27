@@ -90,17 +90,30 @@ function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let settled = false;
     req.on("data", (chunk) => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_FSIM_BYTES) {
+        settled = true;
         reject(new Error(`Request exceeds ${MAX_FSIM_BYTES} byte limit`));
         req.destroy();
       } else {
         chunks.push(chunk);
       }
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks).toString("utf8"));
+      }
+    });
+    req.on("error", (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -121,6 +134,13 @@ function runBinaryValidate(binPath, fsimPath) {
     }, NATIVE_TIMEOUT_MS);
     child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
     child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        resolve({ exitCode: 127, stdout, stderr: String(err?.message ?? err) });
+      }
+    });
     child.on("close", (code) => {
       clearTimeout(timer);
       if (!settled) {

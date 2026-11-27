@@ -784,10 +784,34 @@ export class LabHud {
           this.cb.onConfigChange(this.state, true);
         },
       );
-      addSlider("Kitchen Ambient", 20, 44, 1, this.state.walkinAmbientC, (v) => `${v}°C`, (v) => {
+      addSlider("Kitchen Ambient", 18, 46, 1, this.state.walkinAmbientC, (v) => `${v}°C`, (v) => {
         this.state.walkinAmbientC = v;
         this.cb.onConfigChange(this.state, false);
       });
+      addSlider(
+        "Walk-In Door Duty",
+        0,
+        40,
+        2,
+        Math.round(this.state.walkinDoorOpenFrac * 100),
+        (v) => `${v}%`,
+        (v) => {
+          this.state.walkinDoorOpenFrac = v / 100;
+          this.cb.onConfigChange(this.state, false);
+        },
+      );
+      addSlider(
+        "Condenser Fouling",
+        0,
+        100,
+        5,
+        Math.round(this.state.walkinFouling * 100),
+        (v) => `${(v / 100).toFixed(2)}`,
+        (v) => {
+          this.state.walkinFouling = v / 100;
+          this.cb.onConfigChange(this.state, false);
+        },
+      );
       addSlider(
         "Carrier Lid Vent",
         0,
@@ -831,10 +855,35 @@ export class LabHud {
         this.state.prepSlicePushXi = v;
         this.cb.onConfigChange(this.state, false);
       });
-      addSlider("Archard Blade Wear", 0, 2500, 100, this.state.prepBladeWearCuts, (v) => `${v} cuts`, (v) => {
-        this.state.prepBladeWearCuts = v;
-        this.cb.onConfigChange(this.state, false);
-      });
+      let wearSliderInput: HTMLInputElement | null = null;
+      let wearSliderReadout: HTMLSpanElement | null = null;
+      {
+        const wrap = document.createElement("label");
+        wrap.className = "ctrl-field";
+        const head = document.createElement("div");
+        head.className = "ctrl-head";
+        const lbl = document.createElement("span");
+        lbl.textContent = "Archard Blade Wear";
+        const rd = document.createElement("span");
+        rd.textContent = `${this.state.prepBladeWearCuts} cuts`;
+        head.append(lbl, rd);
+        const inp = document.createElement("input");
+        inp.type = "range";
+        inp.min = "0";
+        inp.max = "5000";
+        inp.step = "25";
+        inp.value = String(this.state.prepBladeWearCuts);
+        inp.oninput = () => {
+          const nv = Number(inp.value);
+          rd.textContent = `${nv} cuts`;
+          this.state.prepBladeWearCuts = nv;
+          this.cb.onConfigChange(this.state, false);
+        };
+        wearSliderInput = inp;
+        wearSliderReadout = rd;
+        wrap.append(head, inp);
+        grid.appendChild(wrap);
+      }
       addSelect(
         "Topological Split Stages",
         [
@@ -870,8 +919,9 @@ export class LabHud {
       cutBtn.textContent = "Execute Knife Stroke (+25 wear)";
       cutBtn.onclick = () => {
         this.state.prepBladeWearCuts = Math.min(5000, this.state.prepBladeWearCuts + 25);
+        if (wearSliderInput) wearSliderInput.value = String(this.state.prepBladeWearCuts);
+        if (wearSliderReadout) wearSliderReadout.textContent = `${this.state.prepBladeWearCuts} cuts`;
         this.cb.onKnifeCut();
-        this.renderLabControls("prep");
       };
       actions.appendChild(cutBtn);
     }
