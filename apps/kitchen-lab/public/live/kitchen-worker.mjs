@@ -504,7 +504,6 @@ self.addEventListener("message", async (ev) => {
     activeLab = msg.lab ?? "stove";
     if (wasmSim) {
       wasmSim.select_lab(LAB_TO_CODE[activeLab] ?? 0);
-      wasmSim.render_audio_block(256);
     }
     self.postMessage(buildSnapshot());
     return;
@@ -535,7 +534,6 @@ self.addEventListener("message", async (ev) => {
   if (msg.type === "deglaze") {
     if (wasmSim) {
       wasmSim.trigger_deglaze(Number(msg.ml ?? 120.0));
-      wasmSim.render_audio_block(256);
     } else {
       stoveState.deglaze_liquid_g += 118.8;
     }
@@ -545,7 +543,6 @@ self.addEventListener("message", async (ev) => {
   if (msg.type === "knife_cut") {
     if (wasmSim) {
       wasmSim.trigger_knife_cut();
-      wasmSim.render_audio_block(256);
     }
     self.postMessage(buildSnapshot());
     return;
@@ -570,7 +567,11 @@ self.addEventListener("message", async (ev) => {
       stepTicksSinceAudio += 1;
       if (!streamingAudioActive && stepTicksSinceAudio >= 4) {
         stepTicksSinceAudio = 0;
-        wasmSim.render_audio_block(256);
+        if (typeof wasmSim.refresh_acoustics_meter === "function") {
+          wasmSim.refresh_acoustics_meter();
+        } else {
+          wasmSim.render_audio_block(256);
+        }
       }
       streamingAudioActive = false;
     } else if (activeLab === "stove") {

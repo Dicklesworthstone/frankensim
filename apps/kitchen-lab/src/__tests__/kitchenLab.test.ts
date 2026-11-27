@@ -82,6 +82,10 @@ test("resolveLabOrigin truthfully gates Core Solve [WASM] on live step_frame() e
 test("Law V-L16 findOemBrandLeak is clean on disclaimers/snippets and rejects denylisted tokens", async () => {
   assert.equal(findOemBrandLeak(DEFAULT_FSIM_SNIPPET), null);
   assert.equal(
+    findOemBrandLeak("(conduction :adiabatic-remainder true) (assign :allow-overlap true)"),
+    null,
+  );
+  assert.equal(
     findOemBrandLeak("PreOperationalDesignScreen/NoRegulatoryCertification Generic Insulated Carrier 4in GN 1/1"),
     null,
   );

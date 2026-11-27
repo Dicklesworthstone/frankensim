@@ -112,6 +112,13 @@ export class KitchenTwinSim {
         return v1;
     }
     /**
+     * Recompute unbiased ISO 532-1 SPL / loudness / sharpness on the dedicated probe synth
+     * without disturbing the live WebAudio stream or consuming `pending_knife_impulse`.
+     */
+    refresh_acoustics_meter() {
+        wasm.kitchentwinsim_refresh_acoustics_meter(this.__wbg_ptr);
+    }
+    /**
      * Render `frames` mono 48 kHz PCM audio samples driven live by active kitchen physics
      * (`fs-modal` + `fs-aeroac` + `fs-psycho`) and update SPL/loudness/sharpness telemetry!
      * @param {number} frames

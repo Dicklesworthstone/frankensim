@@ -155,7 +155,7 @@ function boot(): void {
       triggerDeglaze: () => worker.triggerDeglaze(120),
       triggerKnifeCut: () => worker.triggerKnifeCut(),
       setSurrogate: (enabled) => {
-        hud.state.surrogateEnabled = enabled;
+        hud.setSurrogateEnabled(enabled);
         worker.setSurrogate(enabled);
       },
     };

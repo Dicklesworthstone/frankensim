@@ -104,6 +104,7 @@ pub struct KitchenTwinSim {
     cold: ColdChainRig,
     prep: PrepSpatialRig,
     acoustics: KitchenAcousticSynth,
+    meter_probe: KitchenAcousticSynth,
     snapshot_buf: Vec<f64>,
     audio_buf: Vec<f32>,
     last_error: String,
@@ -130,13 +131,14 @@ impl KitchenTwinSim {
             cold: ColdChainRig::new(ColdChainConfig::default()),
             prep: PrepSpatialRig::new(PrepSpatialConfig::default()),
             acoustics: KitchenAcousticSynth::new(),
+            meter_probe: KitchenAcousticSynth::new(),
             snapshot_buf: vec![0.0; SNAPSHOT_LEN],
             audio_buf: vec![0.0; 2048],
             last_error: String::new(),
             step_count: 0,
         };
         sim.pack_snapshot();
-        let _ = sim.render_audio_block(512);
+        sim.refresh_acoustics_meter();
         sim
     }
 
@@ -153,8 +155,15 @@ impl KitchenTwinSim {
 
     /// Select active lab (`0 = stove`, `1 = oven`, `2 = cold`, `3 = prep/spatial`).
     pub fn select_lab(&mut self, lab: u8) {
-        self.active_lab = lab.min(3);
+        let next = lab.min(3);
+        if next != self.active_lab {
+            self.active_lab = next;
+            // Clear prior lab's Curle force-derivative history & BandMeter EMA so switching
+            // from loud Lab 1 deglaze to quiet Lab 4 does not pop or bleed stale SPL.
+            self.acoustics.reset_meter();
+        }
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     /// Reset all 4 labs to initial conditions while retaining current user configurations.
@@ -165,9 +174,11 @@ impl KitchenTwinSim {
         self.prep.evaluate_cutting_and_split();
         self.prep.run_spatial_corridor();
         self.acoustics = KitchenAcousticSynth::new();
+        self.meter_probe.reset_meter();
         self.step_count = 0;
         self.last_error.clear();
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     /// Advance the active lab by `dt_s` seconds (clock-free deterministic FrankenSim solve).
@@ -191,11 +202,14 @@ impl KitchenTwinSim {
 
     /// Step all 3 thermal labs simultaneously (useful for multi-lab parity tests).
     pub fn step_all(&mut self, dt_stove_s: f64, dt_oven_s: f64, dt_cold_s: f64) {
+        let dt_st = sanitize_clamp(dt_stove_s, 0.5, 1.0e-4, 120.0);
+        let dt_ov = sanitize_clamp(dt_oven_s, 2.0, 1.0e-4, 300.0);
+        let dt_cd = sanitize_clamp(dt_cold_s, 10.0, 1.0e-4, 600.0);
         with_clock_free_cx(|cx| {
-            self.stove.step(dt_stove_s, cx);
-            self.oven.step(dt_oven_s, cx);
-            self.cold.step(dt_cold_s, cx);
-            self.prep.step_replay(dt_stove_s);
+            self.stove.step(dt_st, cx);
+            self.oven.step(dt_ov, cx);
+            self.cold.step(dt_cd, cx);
+            self.prep.step_replay(dt_st);
         });
         self.step_count += 1;
         self.pack_snapshot();
@@ -252,12 +266,14 @@ impl KitchenTwinSim {
         };
         self.stove.reconfigure(cfg, reset);
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     /// Pour `ml` mL of 13% ABV wine into the skillet (triggers real NRTL Nukiyama deglaze quench!).
     pub fn trigger_deglaze(&mut self, ml: f64) {
         self.stove.trigger_deglaze(sanitize_clamp(ml, 120.0, 0.0, 500.0));
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -290,6 +306,7 @@ impl KitchenTwinSim {
         };
         self.oven.reconfigure(cfg, reset);
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -326,6 +343,7 @@ impl KitchenTwinSim {
         };
         self.cold.reconfigure(cfg, reset);
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     pub fn set_prep_config(
@@ -346,11 +364,13 @@ impl KitchenTwinSim {
         };
         self.prep.reconfigure(cfg);
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     pub fn trigger_knife_cut(&mut self) {
         self.prep.trigger_knife_stroke();
         self.pack_snapshot();
+        self.refresh_acoustics_meter();
     }
 
     // -----------------------------------------------------------------------
@@ -394,18 +414,12 @@ impl KitchenTwinSim {
         v
     }
 
-    /// Render `frames` mono 48 kHz PCM audio samples driven live by active kitchen physics
-    /// (`fs-modal` + `fs-aeroac` + `fs-psycho`) and update SPL/loudness/sharpness telemetry!
-    pub fn render_audio_block(&mut self, frames: usize) -> Vec<f32> {
-        let n = frames.clamp(64, 4096);
-        if self.audio_buf.len() != n {
-            self.audio_buf.resize(n, 0.0);
-        }
+    fn build_acoustic_params(&self) -> KitchenAcousticParams {
         let s = &self.stove.last;
         let o = &self.oven.last;
         let c = &self.cold.last;
 
-        let params = KitchenAcousticParams {
+        KitchenAcousticParams {
             active_lab: self.active_lab,
             gas_jet_intensity: if self.stove.config.source == StoveHeatSource::Gas {
                 self.stove.config.power_frac
@@ -437,7 +451,40 @@ impl KitchenTwinSim {
             microwave_hum_intensity: (o.microwave_absorbed_w / 1_200.0).clamp(0.0, 1.0),
             compressor_load: (c.compressor_power_w / 1_400.0).clamp(0.0, 1.6),
             knife_impact_impulse: self.prep.pending_knife_impulse,
-        };
+        }
+    }
+
+    /// Recompute unbiased ISO 532-1 SPL / loudness / sharpness on the dedicated probe synth
+    /// without disturbing the live WebAudio stream or consuming `pending_knife_impulse`.
+    pub fn refresh_acoustics_meter(&mut self) {
+        let mut params = self.build_acoustic_params();
+        let mut scratch = [0.0_f32; 512];
+        self.meter_probe.reset_meter();
+        for i in 0..4 {
+            if i > 0 {
+                // Single physical knife impulse on block 0, followed by natural modal ringdown.
+                params.knife_impact_impulse = 0.0;
+            }
+            self.meter_probe.render_block(&params, &mut scratch);
+        }
+        self.acoustics.last_spl_db = self.meter_probe.last_spl_db;
+        self.acoustics.last_loudness_sone = self.meter_probe.last_loudness_sone;
+        self.acoustics.last_loudness_phon = self.meter_probe.last_loudness_phon;
+        self.acoustics.last_sharpness_acum = self.meter_probe.last_sharpness_acum;
+        self.snapshot_buf[120] = self.acoustics.last_spl_db;
+        self.snapshot_buf[121] = self.acoustics.last_loudness_sone;
+        self.snapshot_buf[122] = self.acoustics.last_loudness_phon;
+        self.snapshot_buf[123] = self.acoustics.last_sharpness_acum;
+    }
+
+    /// Render `frames` mono 48 kHz PCM audio samples driven live by active kitchen physics
+    /// (`fs-modal` + `fs-aeroac` + `fs-psycho`) and update SPL/loudness/sharpness telemetry!
+    pub fn render_audio_block(&mut self, frames: usize) -> Vec<f32> {
+        let n = frames.clamp(64, 4096);
+        if self.audio_buf.len() != n {
+            self.audio_buf.resize(n, 0.0);
+        }
+        let params = self.build_acoustic_params();
         self.acoustics.render_block(&params, &mut self.audio_buf);
         self.prep.pending_knife_impulse = 0.0;
         self.snapshot_buf[120] = self.acoustics.last_spl_db;
@@ -798,6 +845,24 @@ mod tests {
         assert!(rms > 1.0e-4, "48 kHz kitchen audio must be physically audible, rms={rms}");
         let snap = sim.snapshot();
         assert!(snap[120] > 30.0 && snap[121] > 0.1, "ISO 532-1 SPL={} dB, sone={}", snap[120], snap[121]);
+
+        // 2b. Dedicated meter_probe updates SPL immediately on lab switch & preserves knife-cut impulse for live WebAudio
+        sim.select_lab(3);
+        let idle_pcm = sim.render_audio_block(1024);
+        let idle_rms = (idle_pcm.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / idle_pcm.len() as f64).sqrt();
+        let spl_before_cut = sim.snapshot()[120];
+        sim.trigger_knife_cut();
+        let spl_after_cut = sim.snapshot()[120];
+        assert!(
+            spl_after_cut > spl_before_cut + 2.0,
+            "trigger_knife_cut must immediately update unbiased meter SPL: {spl_after_cut:.2} vs {spl_before_cut:.2}"
+        );
+        let cut_pcm = sim.render_audio_block(1024);
+        let cut_rms = (cut_pcm.iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / cut_pcm.len() as f64).sqrt();
+        assert!(
+            cut_rms > idle_rms * 2.0,
+            "meter probe must preserve pending_knife_impulse so WebAudio plays knife chop: cut_rms={cut_rms} vs idle_rms={idle_rms}"
+        );
 
         // 3. Deterministic BLAKE3 state digest reproducibility
         let mut a = KitchenTwinSim::new();

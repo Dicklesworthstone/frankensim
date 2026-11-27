@@ -168,6 +168,12 @@ export class LabHud {
     this.playBtn.textContent = paused ? "▶ Play" : "❚❚ Pause";
   }
 
+  setSurrogateEnabled(enabled: boolean): void {
+    this.state.surrogateEnabled = enabled;
+    const btn = this.controlsBody.querySelector<HTMLButtonElement>('[data-testid="surrogate-toggle"]');
+    btn?.setAttribute("aria-pressed", enabled ? "true" : "false");
+  }
+
   setActiveLab(lab: LabId): void {
     this.activeLab = lab;
     for (const [id, btn] of this.tabBtns) {
@@ -353,7 +359,7 @@ export class LabHud {
       );
 
       this.ledgerBar.textContent =
-        `Porous Δm=${(o.porous_mass_defect ?? 0).toExponential(1)} | ΔH=${(o.porous_enthalpy_defect ?? 0).toExponential(1)} | T_dew=${(o.dew_point_c ?? 0).toFixed(1)}°C | Crust Tg=${(o.crust_tg_c ?? 0).toFixed(0)}°C | BLAKE3:${digestShort}`;
+        `Porous Δm=${(o.porous_mass_defect ?? 0).toExponential(1)} | ΔH=${(o.porous_enthalpy_defect ?? 0).toExponential(1)} | T_dew=${(o.dew_point_c ?? 0).toFixed(1)}°C | Crust Tg=${(o.crust_tg_c ?? 0).toFixed(0)}°C | BLAKE3:${digestShort} | ${splStr}`;
     } else if (snap.activeLab === "cold") {
       const w = snap.walkin;
       const c = snap.carrier;
@@ -381,7 +387,7 @@ export class LabHud {
       );
 
       this.ledgerBar.textContent =
-        `Gosney-Olama=${w.infiltration_w.toFixed(0)}W | Frost UA=${(w.frost_ua_factor * 100).toFixed(0)}% | FLDT Stub=${(w.fldt_stub_avg_btu_hr ?? 0).toFixed(0)} vs Q32 Pk=${(w.surrogate_peak_load_btu_hr ?? 0).toFixed(0)} BTU/h | BLAKE3:${digestShort}`;
+        `Gosney-Olama=${w.infiltration_w.toFixed(0)}W | Frost UA=${(w.frost_ua_factor * 100).toFixed(0)}% | FLDT Stub=${(w.fldt_stub_avg_btu_hr ?? 0).toFixed(0)} vs Q32 Pk=${(w.surrogate_peak_load_btu_hr ?? 0).toFixed(0)} BTU/h | BLAKE3:${digestShort} | ${splStr}`;
     } else {
       const p = snap.prep;
       setKpi(
@@ -534,10 +540,11 @@ export class LabHud {
     this.soundBtn.className = "btn-chip";
     this.soundBtn.setAttribute("data-testid", "audio-toggle");
     this.soundBtn.setAttribute("aria-pressed", "false");
-    this.soundBtn.textContent = "🔊 48kHz";
+    this.soundBtn.textContent = "🔇 Audio";
     this.listen(this.soundBtn, "click", () => {
       const on = this.cb.onToggleAudio();
       this.soundBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      this.soundBtn.textContent = on ? "🔊 48kHz" : "🔇 Audio";
     });
 
     const nativeToggle = document.createElement("button");

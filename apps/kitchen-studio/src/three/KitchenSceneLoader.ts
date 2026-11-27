@@ -634,6 +634,22 @@ function buildFixtureMesh(
       group.add(board);
     }
 
+    if (id.includes("SANDWICH")) {
+      // Articulated undercounter refrigerated makeline cabinet door (matches door_swing_deg: 115)
+      doorPivot = new THREE.Group();
+      doorPivot.name = `${placement.fixture_id}_ReachInDoor`;
+      doorPivot.position.set(0.06, 0, -d - 0.01);
+      doorHingeAxis = "y";
+      doorSign = -1;
+      const mLeafW = Math.min(w * 0.44, 0.68);
+      const mLeafH = 0.66;
+      const mLeafGeo = trackGeo(new THREE.BoxGeometry(mLeafW, mLeafH, 0.04));
+      const mLeaf = registerMesh(new THREE.Mesh(mLeafGeo, palette.stainlessDoor), true);
+      mLeaf.position.set(mLeafW * 0.5, 0.14 + mLeafH * 0.5, -0.02);
+      doorPivot.add(mLeaf);
+      group.add(doorPivot);
+    }
+
     // Optional reciprocating rotary deli slicer carriage
     if (placement.feature_tag === "rotary_slicer") {
       const baseSlicerGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.34));

@@ -10,6 +10,7 @@ export const kitchentwinsim_matdb_catalog_digest: (a: number) => [number, number
 export const kitchentwinsim_new: () => number;
 export const kitchentwinsim_porous_profiles: (a: number) => [number, number];
 export const kitchentwinsim_prep_spatial_detail: (a: number) => [number, number];
+export const kitchentwinsim_refresh_acoustics_meter: (a: number) => void;
 export const kitchentwinsim_render_audio_block: (a: number, b: number) => [number, number];
 export const kitchentwinsim_reset: (a: number) => void;
 export const kitchentwinsim_select_lab: (a: number, b: number) => void;

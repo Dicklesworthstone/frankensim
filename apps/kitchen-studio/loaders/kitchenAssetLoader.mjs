@@ -203,9 +203,11 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
     const localMat = new THREE.Matrix4();
 
     const handled = new Set();
+    const replacedOrigMats = new Set();
     for (const list of batchGroups.values()) {
       if (list.length < 2) continue;
       const first = list[0];
+      replacedOrigMats.add(first.obj.material);
       const sharedMat = first.obj.material.clone();
       sharedMat.userData = {
         ...sharedMat.userData,
@@ -250,6 +252,9 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
       obj.castShadow = true;
       obj.receiveShadow = true;
       if (Array.isArray(obj.material)) {
+        for (const m of obj.material) {
+          if (m) replacedOrigMats.add(m);
+        }
         obj.material = obj.material.map((m) => {
           const cloned = m.clone();
           cloned.userData = {
@@ -259,6 +264,7 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
           return cloned;
         });
       } else if (obj.material) {
+        replacedOrigMats.add(obj.material);
         const cloned = obj.material.clone();
         cloned.userData = {
           ...cloned.userData,
@@ -292,6 +298,22 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
     }
     if (instancedContainer.children.length > 0) {
       sceneGroup.add(instancedContainer);
+    }
+
+    // Dispose orphaned pre-clone GLTF Material wrappers (textures stay shared on live clones)
+    const activeMats = new Set();
+    sceneGroup.traverse((obj) => {
+      if (!obj || !obj.isMesh || !obj.material) return;
+      if (Array.isArray(obj.material)) {
+        for (const m of obj.material) activeMats.add(m);
+      } else {
+        activeMats.add(obj.material);
+      }
+    });
+    for (const origMat of replacedOrigMats) {
+      if (!activeMats.has(origMat) && typeof origMat.dispose === "function") {
+        origMat.dispose();
+      }
     }
 
     const stats = countSceneGeometry(sceneGroup);

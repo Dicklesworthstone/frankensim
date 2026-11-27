@@ -201,19 +201,21 @@ pub struct KitchenAcousticSynth {
 impl KitchenAcousticSynth {
     #[must_use]
     pub fn new() -> Self {
-        // 8 physical kitchen structural resonances:
+        // 8 physical kitchen structural resonances with Rayleigh radiation transfer
+        // |H(omega)| = rho_0 * omega * S_eff / (2 * pi * r) [Pa / (m*sqrt(kg)/s)] at r = 1.15 m:
         // - Hood stainless plenum & fan housing (135, 290 Hz)
+        // - Maple cutting board fundamental thud (340 Hz, S_eff ~ 0.05 m^2 -> ~17.5 Pa/(m/s))
         // - Seasoned cast-iron / stainless skillet flexural modes (540, 1120, 1980 Hz)
-        // - Maple cutting board & high-carbon chef-knife ring modes (340, 3150, 5600 Hz)
+        // - High-carbon chef-knife blade ring modes (3150, 5600 Hz)
         let mode_specs: [(f64, f64, C64); MODAL_COUNT] = [
-            (135.0, 0.042, C64::new(0.055, 0.010)),
-            (290.0, 0.036, C64::new(0.065, 0.012)),
-            (340.0, 0.045, C64::new(0.070, 0.014)),
-            (540.0, 0.025, C64::new(0.060, 0.010)),
-            (1_120.0, 0.020, C64::new(0.052, 0.010)),
-            (1_980.0, 0.016, C64::new(0.044, 0.008)),
-            (3_150.0, 0.012, C64::new(0.040, 0.008)),
-            (5_600.0, 0.010, C64::new(0.032, 0.006)),
+            (135.0, 0.042, C64::new(14.0, 2.5)),
+            (290.0, 0.036, C64::new(15.0, 2.8)),
+            (340.0, 0.038, C64::new(17.5, 3.2)),
+            (540.0, 0.025, C64::new(16.5, 2.6)),
+            (1_120.0, 0.020, C64::new(14.0, 2.2)),
+            (1_980.0, 0.016, C64::new(12.5, 1.8)),
+            (3_150.0, 0.012, C64::new(13.0, 1.8)),
+            (5_600.0, 0.010, C64::new(10.5, 1.5)),
         ];
         let modes: Vec<ModalAcousticMode> = mode_specs
             .iter()
@@ -314,13 +316,15 @@ impl KitchenAcousticSynth {
             let w2 = self.next_white();
 
             // Low-mid turbulent jet/hood roar via fs_aeroac::curle3d::CompactForceObserver
+            // Calibrated to realistic commercial-kitchen fluctuating aerodynamic dipole forces [N]
+            // at cook's ear (1.15 m): ~58 dB prep idle, ~70 dB walk-in, ~74 dB combi, ~80-87 dB line/deglaze.
             self.jet_lp1 += 0.075 * (w1 - self.jet_lp1);
             self.jet_lp2 += 0.022 * (self.jet_lp1 - self.jet_lp2);
             let jet_drive = match params.active_lab {
-                0 => 14.0 * params.gas_jet_intensity + 6.5 * params.hood_airflow_intensity,
-                1 => 9.5 * params.oven_fan_speed,
-                2 => 4.2 * params.compressor_load,
-                _ => 2.5,
+                0 => 0.75 * params.gas_jet_intensity + 0.38 * params.hood_airflow_intensity,
+                1 => 0.52 * params.oven_fan_speed,
+                2 => 0.26 * params.compressor_load,
+                _ => 0.08,
             };
             let f_jet = jet_drive * self.jet_lp1;
             let f_jet_dot = (f_jet - self.prev_jet_force) * AUDIO_SAMPLE_RATE_HZ;
@@ -335,8 +339,8 @@ impl KitchenAcousticSynth {
             self.steam_hp = 0.65 * self.steam_hp + 0.35 * (w2 - w1);
             let crackle_pop = if w1.abs() > 0.965 { w1 * 3.8 } else { 0.0 };
             let steam_drive = match params.active_lab {
-                0 => 12.0 * params.steam_hiss_intensity + 5.5 * params.sizzle_intensity,
-                1 => 9.0 * params.oven_steam_intensity,
+                0 => 0.075 * params.steam_hiss_intensity + 0.045 * params.sizzle_intensity,
+                1 => 0.045 * params.oven_steam_intensity,
                 _ => 0.0,
             };
             let f_steam = steam_drive * (self.steam_lp1 - 0.5 * self.steam_hp);
@@ -379,22 +383,22 @@ impl KitchenAcousticSynth {
                             + 0.80 * det::sin(2.0 * self.phase_mains)
                             + 0.30 * det::sin(3.0 * self.phase_mains))
                 }
-                _ => 0.008 * det::sin(2.0 * self.phase_mains),
+                _ => 0.004 * det::sin(2.0 * self.phase_mains),
             };
 
             // 24 kHz structural modal radiation via fs_modal::time::ModalAcousticTimeModel
             let modal_sample = if i % 2 == 0 {
                 let imp = impulse_env * (1.0 + 0.35 * w1);
-                impulse_env *= 0.978;
-                let base_flow = self.jet_lp2 * (0.8 + params.hood_airflow_intensity);
-                modal_forces[0] = base_flow * 2.5 + p_tonal * 1.5;
-                modal_forces[1] = base_flow * 2.0 + p_tonal * 1.2;
-                modal_forces[2] = imp * 22.0; // Maple cutting board thud
-                modal_forces[3] = p_sizzle_direct * 3.0 + p_tonal * 2.0; // Skillet fundamental
-                modal_forces[4] = p_sizzle_direct * 2.4 + imp * 8.0;
-                modal_forces[5] = p_sizzle_direct * 1.8 + params.steam_hiss_intensity * w2 * 2.0;
-                modal_forces[6] = imp * 14.0; // Chef knife blade ring
-                modal_forces[7] = imp * 10.0 + params.sizzle_intensity * crackle_pop * 1.5;
+                impulse_env *= 0.90; // Crisp ~0.42 ms maple-board impact contact pulse
+                let base_flow = jet_drive * self.jet_lp2;
+                modal_forces[0] = base_flow * 1.2 + p_tonal * 0.4;
+                modal_forces[1] = base_flow * 0.9 + p_tonal * 0.3;
+                modal_forces[2] = imp * 36.0; // Maple cutting board thud (340 Hz)
+                modal_forces[3] = p_sizzle_direct * 1.2 + p_tonal * 0.5; // Skillet fundamental
+                modal_forces[4] = p_sizzle_direct * 1.0 + imp * 16.0;
+                modal_forces[5] = p_sizzle_direct * 0.8 + params.steam_hiss_intensity * w2 * 0.5;
+                modal_forces[6] = imp * 26.0; // Chef knife blade ring (3150 Hz)
+                modal_forces[7] = imp * 20.0 + params.sizzle_intensity * crackle_pop * 0.4;
 
                 let prev_p = cur_modal_p;
                 if let Ok(frame) = self
@@ -409,7 +413,7 @@ impl KitchenAcousticSynth {
                 cur_modal_p
             };
 
-            let total_pa = p_jet + p_steam_curle + p_sizzle_direct + p_tonal + 0.14 * modal_sample;
+            let total_pa = p_jet + p_steam_curle + p_sizzle_direct + p_tonal + modal_sample;
             self.meter.push(total_pa);
 
             let abs_p = total_pa.abs();

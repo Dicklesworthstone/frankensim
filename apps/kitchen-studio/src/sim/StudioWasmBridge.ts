@@ -291,17 +291,13 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
 
   reset(): void {
     if (this.disposed) return;
+    this.lastParamSig = "";
     this.kernel.reset();
     this.cachedSnapshot = this.kernel.evaluate_snapshot();
     this.cachedDigest = this.kernel.state_digest_hex();
   }
 
-  syncBlueprint(bp: KitchenBlueprint): void {
-    if (this.disposed) return;
-    if (this.activeBlueprint?.spec.slug === bp.spec.slug) {
-      return;
-    }
-    this.activeBlueprint = bp;
+  private applyBlueprintToKernel(bp: KitchenBlueprint): void {
     const loads = summarizeBlueprintLoads(bp);
     this.kernel.set_kitchen_spec(
       EXEMPLAR_CODE_MAP[bp.spec.slug] ?? 2,
@@ -314,6 +310,15 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
       loads.coldKw,
       loads.otherElecKw,
     );
+    this.activeBlueprint = bp;
+  }
+
+  syncBlueprint(bp: KitchenBlueprint): void {
+    if (this.disposed) return;
+    if (this.activeBlueprint?.spec.slug === bp.spec.slug) {
+      return;
+    }
+    this.applyBlueprintToKernel(bp);
     this.cachedSnapshot = this.kernel.evaluate_snapshot();
     this.cachedDigest = this.kernel.state_digest_hex();
   }
@@ -369,38 +374,40 @@ export class StudioWasmAdapter implements WasmPhysicsModuleLike {
     const prevBp = this.activeBlueprint;
     const needTempSwitch = prevBp?.spec.slug !== bp.spec.slug;
     if (needTempSwitch) {
-      this.syncBlueprint(bp);
+      this.applyBlueprintToKernel(bp);
     }
-    const fuelInd = (params.fuel_mode ?? 0) >= 0.5;
-    const firingFrac = (params.burner_firing_pct ?? 78) / 100;
-    const hoodCfm = params.hood_cfm ?? 4800;
-    const muaPct = params.mua_crossdraft_pct ?? 8;
-    const ambC = params.ambient_temp_c ?? 25;
-    const atmo = climatePresetToAtmosphere(params.climate_preset ?? 0);
-    const doorFrac = (params.walkin_door_duty_pct ?? 15) / 100;
-    const hotPans = Math.round(params.walkin_hot_pans ?? 25);
-    const panDepth = params.pan_depth_in ?? 4;
-    const staggered = (params.walkin_stagger_mode ?? 0) >= 0.5;
-    const rush = params.rush_orders_per_hr ?? 90;
+    try {
+      const fuelInd = (params.fuel_mode ?? 0) >= 0.5;
+      const firingFrac = (params.burner_firing_pct ?? 78) / 100;
+      const hoodCfm = params.hood_cfm ?? 4800;
+      const muaPct = params.mua_crossdraft_pct ?? 8;
+      const ambC = params.ambient_temp_c ?? 25;
+      const atmo = climatePresetToAtmosphere(params.climate_preset ?? 0);
+      const doorFrac = (params.walkin_door_duty_pct ?? 15) / 100;
+      const hotPans = Math.round(params.walkin_hot_pans ?? 25);
+      const panDepth = params.pan_depth_in ?? 4;
+      const staggered = (params.walkin_stagger_mode ?? 0) >= 0.5;
+      const rush = params.rush_orders_per_hr ?? 90;
 
-    const out = this.kernel.evaluate_whatif(
-      fuelInd,
-      firingFrac,
-      hoodCfm,
-      muaPct,
-      ambC,
-      atmo.pressurePa,
-      atmo.rh,
-      doorFrac,
-      hotPans,
-      panDepth,
-      staggered,
-      rush,
-    );
-    if (needTempSwitch && prevBp) {
-      this.syncBlueprint(prevBp);
+      return this.kernel.evaluate_whatif(
+        fuelInd,
+        firingFrac,
+        hoodCfm,
+        muaPct,
+        ambC,
+        atmo.pressurePa,
+        atmo.rh,
+        doorFrac,
+        hotPans,
+        panDepth,
+        staggered,
+        rush,
+      );
+    } finally {
+      if (needTempSwitch && prevBp) {
+        this.applyBlueprintToKernel(prevBp);
+      }
     }
-    return out;
   }
 
   renderAudioBlock(frames: number): Float32Array {

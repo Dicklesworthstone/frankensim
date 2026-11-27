@@ -197,6 +197,29 @@ test("Lab 4 (WASM), 48 kHz Acoustics, and Cross-Instance Deterministic BLAKE3 St
     const snap = sim.snapshot();
     assert.ok(snap[120] > 30 && snap[121] > 0.1, `ISO 532-1 SPL=${snap[120]} dB, sone=${snap[121]}`);
 
+    // Dedicated meter_probe must update SPL immediately & preserve knife-cut impulse for live WebAudio
+    assert.equal(typeof sim.refresh_acoustics_meter, "function");
+    sim.select_lab(3);
+    const idlePcm = sim.render_audio_block(1024);
+    let idleSq = 0;
+    for (let i = 0; i < idlePcm.length; i++) idleSq += idlePcm[i] * idlePcm[i];
+    const idleRms = Math.sqrt(idleSq / idlePcm.length);
+    const splBeforeCut = sim.snapshot()[120];
+    sim.trigger_knife_cut();
+    const splAfterCut = sim.snapshot()[120];
+    assert.ok(
+      splAfterCut > splBeforeCut + 2.0,
+      `trigger_knife_cut must immediately update unbiased meter SPL: ${splAfterCut} vs ${splBeforeCut}`,
+    );
+    const cutPcm = sim.render_audio_block(1024);
+    let cutSq = 0;
+    for (let i = 0; i < cutPcm.length; i++) cutSq += cutPcm[i] * cutPcm[i];
+    const cutRms = Math.sqrt(cutSq / cutPcm.length);
+    assert.ok(
+      cutRms > idleRms * 2.0,
+      `pending_knife_impulse must stay intact for live WebAudio: cutRms=${cutRms} vs idleRms=${idleRms}`,
+    );
+
     // FFI NaN/Inf sanitization across all 4 labs + trigger_deglaze
     sim.set_stove_config(0, "cast_iron", "canola", Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN, Number.NaN, true);
     sim.trigger_deglaze(Number.NaN);
