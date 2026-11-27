@@ -58,6 +58,7 @@ export interface StudioAssetStatus {
 export interface StudioCallbacks {
   readonly onSnapshot: (snapshot: StudioFrameSnapshot) => void;
   readonly onSelectEntity: (entity: SelectedEntity) => void;
+  readonly onCameraPresetChanged?: (preset: CameraPresetId) => void;
   readonly onAssetStatus?: (status: StudioAssetStatus) => void;
   readonly onContextLost?: (reason: string) => void;
   readonly onContextRestored?: () => void;
@@ -192,7 +193,9 @@ export class ThreeStudioScene {
     this.scene.add(rimLight);
 
     this.palette = createKitchenMaterialPalette();
-    this.cameraController = new CameraController(this.camera, this.canvas);
+    this.cameraController = new CameraController(this.camera, this.canvas, (preset) => {
+      this.callbacks.onCameraPresetChanged?.(preset);
+    });
 
     // Build initial kitchen exemplar & kick off canonical Blender asset load
     this.kitchenScene = buildKitchenScene(initialExemplar, this.palette);

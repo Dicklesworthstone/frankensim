@@ -27,6 +27,7 @@ import { runNativeStudioLoopback } from "./NativeLoopbackClient.ts";
 export interface WhatIfPanelCallbacks {
   readonly onParamUpdated: () => void;
   readonly onNativeVerified: (verified: boolean) => void;
+  readonly onCompareModeChanged?: (enabled: boolean) => void;
   readonly getWasmAdapter?: () => StudioWasmAdapter | null;
 }
 
@@ -124,6 +125,7 @@ export class WhatIfPanel {
     for (const [id, btn] of this.comparePresetBtns) {
       btn.setAttribute("aria-pressed", id === this.activeComparisonPreset ? "true" : "false");
     }
+    this.cb.onCompareModeChanged?.(enabled);
   }
 
   isCompareMode(): boolean {

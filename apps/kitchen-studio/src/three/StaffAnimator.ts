@@ -24,6 +24,7 @@ export interface CookRigHandle {
   readonly cohort: "P05_FEMALE" | "P50_ADULT" | "P95_MALE";
   readonly rootGroup: THREE.Group;
   readonly proceduralGroup: THREE.Group;
+  readonly proceduralBodyMeshes: readonly THREE.Mesh[];
   readonly torsoGroup: THREE.Group;
   readonly headGroup: THREE.Group;
   readonly eyeAnchor: THREE.Object3D;
@@ -90,8 +91,11 @@ export class StaffAnimator {
       });
       rig.skinnedRig = cloned;
       rig.rootGroup.add(cloned.root);
-      // Hide procedural mannequin limbs once canonical SkinnedMesh is live, retaining held vessel + eyeAnchor
-      rig.proceduralGroup.visible = false;
+      // Hide procedural mannequin limbs once canonical SkinnedMesh is live, while keeping
+      // proceduralGroup visible so the socket-attached heldVesselGroup and eyeAnchor stay active.
+      for (const mesh of rig.proceduralBodyMeshes) {
+        mesh.visible = false;
+      }
       loaded += cloned.skinnedMeshCount;
     }
     this.canonicalSkinnedRigCount = loaded;
@@ -224,11 +228,15 @@ export class StaffAnimator {
     const proceduralGroup = new THREE.Group();
     proceduralGroup.name = `COOK_PROC_${cookId}`;
     rootGroup.add(proceduralGroup);
+    const proceduralBodyMeshes: THREE.Mesh[] = [];
 
-    const tag = (mesh: THREE.Mesh): THREE.Mesh => {
+    const tag = (mesh: THREE.Mesh, isMannequinBody = true): THREE.Mesh => {
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData = { selectableKind: "cook", cookId };
+      if (isMannequinBody) {
+        proceduralBodyMeshes.push(mesh);
+      }
       return mesh;
     };
 
@@ -318,21 +326,21 @@ export class StaffAnimator {
     const heldVesselGroup = new THREE.Group();
     if (heldVessel === "NSF-SAUTE-PAN-SS-11IN") {
       const handleGeo = trackGeo(new THREE.CylinderGeometry(0.012, 0.012, 0.22, 8));
-      const handle = tag(new THREE.Mesh(handleGeo, palette.stainlessDark));
+      const handle = tag(new THREE.Mesh(handleGeo, palette.stainlessDark), false);
       handle.rotation.x = Math.PI * 0.5;
       handle.position.set(0, 0, 0.11);
       const panGeo = trackGeo(new THREE.CylinderGeometry(0.135, 0.115, 0.055, 16));
-      const pan = tag(new THREE.Mesh(panGeo, palette.stainlessDoor));
+      const pan = tag(new THREE.Mesh(panGeo, palette.stainlessDoor), false);
       pan.position.set(0, -0.01, 0.30);
       heldVesselGroup.add(handle, pan);
     } else if (heldVessel === "NSF-HOTEL-PAN-FULL-4IN") {
       const gnGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.28));
-      const gn = tag(new THREE.Mesh(gnGeo, palette.stainlessDoor));
+      const gn = tag(new THREE.Mesh(gnGeo, palette.stainlessDoor), false);
       gn.position.set(-0.14, 0, 0.18);
       heldVesselGroup.add(gn);
     } else if (heldVessel === "NSF-FRY-BASKET-TWIN") {
       const basketGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.12, 0.26));
-      const basket = tag(new THREE.Mesh(basketGeo, palette.aluminumSheet));
+      const basket = tag(new THREE.Mesh(basketGeo, palette.aluminumSheet), false);
       basket.position.set(0, -0.04, 0.22);
       heldVesselGroup.add(basket);
     }
@@ -348,6 +356,7 @@ export class StaffAnimator {
       cohort: cohortId,
       rootGroup,
       proceduralGroup,
+      proceduralBodyMeshes,
       torsoGroup,
       headGroup,
       eyeAnchor,

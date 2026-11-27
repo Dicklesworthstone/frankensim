@@ -50,6 +50,7 @@ export interface CameraBounds {
 export class CameraController {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly domElement: HTMLElement;
+  private readonly onPresetChanged?: (preset: CameraPresetId) => void;
   private preset: CameraPresetId;
   private reducedMotion: boolean;
   private bounds: CameraBounds;
@@ -91,9 +92,14 @@ export class CameraController {
 
   private activeKitchen: LoadedKitchenScene | null;
 
-  constructor(camera: THREE.PerspectiveCamera, domElement: HTMLElement) {
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    domElement: HTMLElement,
+    onPresetChanged?: (preset: CameraPresetId) => void,
+  ) {
     this.camera = camera;
     this.domElement = domElement;
+    this.onPresetChanged = onPresetChanged;
     this.preset = "isometric";
     this.reducedMotion =
       typeof window !== "undefined" &&
@@ -298,10 +304,18 @@ export class CameraController {
     this.clampTarget();
   }
 
-  private handleMouseDown(e: MouseEvent): void {
-    if (this.preset === "chef_pov") {
-      this.preset = "isometric";
+  private exitChefPov(): void {
+    if (this.preset !== "chef_pov") {
+      return;
     }
+    this.preset = "isometric";
+    this.camera.fov = CAMERA_PRESETS[0]!.fovDeg;
+    this.camera.updateProjectionMatrix();
+    this.onPresetChanged?.("isometric");
+  }
+
+  private handleMouseDown(e: MouseEvent): void {
+    this.exitChefPov();
     this.pointerDown = true;
     this.pointerButton = e.button;
     this.lastPointerX = e.clientX;
@@ -333,9 +347,7 @@ export class CameraController {
 
   private handleWheel(e: WheelEvent): void {
     e.preventDefault();
-    if (this.preset === "chef_pov") {
-      this.preset = "isometric";
-    }
+    this.exitChefPov();
     const zoomFactor = 1 + Math.sign(e.deltaY) * Math.min(0.16, Math.abs(e.deltaY) * 0.0012);
     this.desiredRadius = Math.max(1.8, Math.min(26, this.desiredRadius * zoomFactor));
   }
@@ -376,6 +388,7 @@ export class CameraController {
       // Only claim touchmove when horizontal/orbit intent is clear
       if (Math.hypot(dx, dy) > 2) {
         e.preventDefault();
+        this.exitChefPov();
         this.lastPointerX = t0.clientX;
         this.lastPointerY = t0.clientY;
         this.pointerDragDistancePx += Math.hypot(dx, dy);
@@ -384,6 +397,7 @@ export class CameraController {
       }
     } else if (e.touches.length === 2) {
       e.preventDefault();
+      this.exitChefPov();
       const a = e.touches[0]!;
       const b = e.touches[1]!;
       const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);

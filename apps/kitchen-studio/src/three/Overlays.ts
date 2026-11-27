@@ -43,6 +43,7 @@ export class StudioOverlayManager {
 
   // Collision hulls, swept door arcs & cook capsules overlay group
   private readonly collisionGroup: THREE.Group;
+  private readonly mobileBoxHolders: Map<string, { readonly holder: THREE.Group; readonly baseLocalPos: THREE.Vector3 }>;
   private readonly doorSweepWedges: Map<string, THREE.Mesh>;
   private readonly cookCapsules: Map<string, THREE.Mesh>;
   private readonly aisleHeatFloor: THREE.Mesh;
@@ -54,6 +55,7 @@ export class StudioOverlayManager {
     this.mode = "pbr";
     this.scene = kitchenScene;
     this.thermalMaterials = new Map();
+    this.mobileBoxHolders = new Map();
     this.doorSweepWedges = new Map();
     this.cookCapsules = new Map();
     this.ownedGeometries = [];
@@ -152,20 +154,13 @@ export class StudioOverlayManager {
 
     const staticWireMat = new THREE.LineBasicMaterial({ color: 0x5fc3ad, transparent: true, opacity: 0.9 });
     const mobileWireMat = new THREE.LineBasicMaterial({ color: 0xf3c886, transparent: true, opacity: 0.95 });
-    const sweepMat = new THREE.MeshBasicMaterial({
-      color: 0xf07a77,
-      transparent: true,
-      opacity: 0.34,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
     const capsuleMat = new THREE.MeshBasicMaterial({
       color: 0x7fb2ff,
       wireframe: true,
       transparent: true,
       opacity: 0.88,
     });
-    this.ownedMaterials.push(staticWireMat, mobileWireMat, sweepMat, capsuleMat);
+    this.ownedMaterials.push(staticWireMat, mobileWireMat, capsuleMat);
 
     for (const [fixtureId, rig] of kitchenScene.fixtures) {
       const [w, d, h] = rig.extents_m;
@@ -175,12 +170,15 @@ export class StudioOverlayManager {
       this.ownedGeometries.push(edgesGeo);
       const wire = new THREE.LineSegments(edgesGeo, rig.placement.mobile_corridor ? mobileWireMat : staticWireMat);
       wire.position.set(w * 0.5, h * 0.5, -d * 0.5);
-      // Attach wireframe inside rig.rootGroup's local frame? Better: track in collisionGroup at matching base pose
+      // Track in collisionGroup at matching base pose & rotation (and live mobile offset if rolling)
       const holder = new THREE.Group();
       holder.name = `COLLISION_BOX_${fixtureId}`;
       holder.position.copy(rig.baseLocalPos);
       holder.rotation.copy(rig.rootGroup.rotation);
       holder.add(wire);
+      if (rig.placement.mobile_corridor) {
+        this.mobileBoxHolders.set(fixtureId, { holder, baseLocalPos: rig.baseLocalPos.clone() });
+      }
       this.collisionGroup.add(holder);
 
       const spec = EQUIPMENT_CATALOG[rig.archetype_id];
@@ -189,11 +187,20 @@ export class StudioOverlayManager {
         const arcRad = (spec.door_swing_deg * Math.PI) / 180;
         const wedgeGeo = new THREE.CircleGeometry(radius, 20, 0, arcRad);
         this.ownedGeometries.push(wedgeGeo);
-        const wedge = new THREE.Mesh(wedgeGeo, sweepMat);
+        // Dedicated material per door so each wedge's active opacity updates independently
+        const wedgeMat = new THREE.MeshBasicMaterial({
+          color: 0xf07a77,
+          transparent: true,
+          opacity: 0.22,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        this.ownedMaterials.push(wedgeMat);
+        const wedge = new THREE.Mesh(wedgeGeo, wedgeMat);
         wedge.rotation.x = -Math.PI * 0.5;
-        wedge.position.set(rig.baseLocalPos.x + w * 0.15, 0.035, rig.baseLocalPos.z - d);
+        wedge.position.set(w * 0.15, 0.035, -d);
         this.doorSweepWedges.set(fixtureId, wedge);
-        this.collisionGroup.add(wedge);
+        holder.add(wedge);
       }
     }
 
@@ -368,7 +375,11 @@ export class StudioOverlayManager {
   }
 
   private updateCollisionOverlay(snapshot: StudioFrameSnapshot): void {
-    // Update cook capsules at live root positions
+    // Show only active cooks when crew_headcount changes and update their live root positions
+    const activeCookIds = new Set(snapshot.cooks.map((c) => c.cook_id));
+    for (const [id, cap] of this.cookCapsules) {
+      cap.visible = activeCookIds.has(id);
+    }
     for (const cook of snapshot.cooks) {
       const cap = this.cookCapsules.get(cook.cook_id);
       if (!cap) {
@@ -378,8 +389,17 @@ export class StudioOverlayManager {
       cap.position.set(gx, 0.85, gz);
     }
 
-    // Highlight active door sweep wedges cleanly
+    // Translate rolling mobile equipment collision hulls & highlight active door sweep wedges independently
     for (const eq of snapshot.equipment) {
+      const mobile = this.mobileBoxHolders.get(eq.fixture_id);
+      if (mobile) {
+        const [ox, oy, oz] = blenderZUpToWebglYUp(eq.mobile_offset_m);
+        mobile.holder.position.set(
+          mobile.baseLocalPos.x + ox,
+          mobile.baseLocalPos.y + oy,
+          mobile.baseLocalPos.z + oz,
+        );
+      }
       const wedge = this.doorSweepWedges.get(eq.fixture_id);
       if (!wedge) {
         continue;

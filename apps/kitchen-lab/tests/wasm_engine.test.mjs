@@ -196,6 +196,16 @@ test("Lab 4 (WASM), 48 kHz Acoustics, and Cross-Instance Deterministic BLAKE3 St
     assert.ok(rms > 1e-4, `48 kHz WASM acoustics must be audible, rms=${rms}`);
     const snap = sim.snapshot();
     assert.ok(snap[120] > 30 && snap[121] > 0.1, `ISO 532-1 SPL=${snap[120]} dB, sone=${snap[121]}`);
+
+    // FFI NaN/Inf sanitization across all 4 labs + trigger_deglaze
+    sim.set_stove_config(0, "cast_iron", "canola", Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN, Number.NaN, true);
+    sim.trigger_deglaze(Number.NaN);
+    sim.set_oven_config(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN, false, Number.NaN, Number.NaN, Number.NaN, true);
+    sim.set_cold_config(25, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN, Number.NaN, false, 0, Number.NaN, Number.NaN, Number.NaN, Number.NaN, false, false);
+    sim.set_prep_config(0, Number.NaN, 0, 3, Number.POSITIVE_INFINITY);
+    sim.step_frame(Number.NaN);
+    const sSan = sim.snapshot();
+    assert.ok(Array.from(sSan).every((v) => Number.isFinite(v)), "all 128 snapshot floats must remain finite after NaN/Inf FFI inputs");
   } finally {
     sim.free();
   }

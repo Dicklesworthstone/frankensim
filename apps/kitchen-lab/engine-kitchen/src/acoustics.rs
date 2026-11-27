@@ -88,6 +88,7 @@ struct BandMeter {
     state: [[[f64; 2]; 3]; N_THIRD_OCTAVE_BANDS],
     ms: [f64; N_THIRD_OCTAVE_BANDS],
     ms_total: f64,
+    samples_pushed: u64,
     k: f64,
 }
 
@@ -107,13 +108,22 @@ impl BandMeter {
             state: [[[0.0; 2]; 3]; N_THIRD_OCTAVE_BANDS],
             ms: [0.0; N_THIRD_OCTAVE_BANDS],
             ms_total: 0.0,
+            samples_pushed: 0,
             k: 1.0 - det::exp(-1.0 / (AUDIO_SAMPLE_RATE_HZ * METER_TAU_S)),
         }
+    }
+
+    fn reset(&mut self) {
+        self.state = [[[0.0; 2]; 3]; N_THIRD_OCTAVE_BANDS];
+        self.ms = [0.0; N_THIRD_OCTAVE_BANDS];
+        self.ms_total = 0.0;
+        self.samples_pushed = 0;
     }
 
     #[inline]
     fn push(&mut self, p_pa: f64) {
         let k = self.k;
+        self.samples_pushed = self.samples_pushed.saturating_add(1);
         self.ms_total += k * (p_pa * p_pa - self.ms_total);
         for b in 0..N_THIRD_OCTAVE_BANDS {
             let mut v = p_pa;
@@ -126,6 +136,18 @@ impl BandMeter {
                 st[0] = w0;
             }
             self.ms[b] += k * (v * v - self.ms[b]);
+        }
+    }
+
+    /// Exact zero-start EMA bias correction `1 - (1 - k)^N`, avoiding -10..-16 dB
+    /// startup underestimate on short probe blocks while converging to 1.0 in steady streaming.
+    #[inline]
+    fn bias_correction(&self) -> f64 {
+        let n = self.samples_pushed.min(240_000) as f64;
+        if n <= 0.0 {
+            1.0
+        } else {
+            (1.0 - det::pow(1.0 - self.k, n)).max(1.0e-6)
         }
     }
 
@@ -241,6 +263,23 @@ impl KitchenAcousticSynth {
             last_loudness_phon: 60.0,
             last_sharpness_acum: 1.1,
         }
+    }
+
+    /// Reset meter and filter accumulators for a fresh zero-allocation steady-state probe.
+    pub fn reset_meter(&mut self) {
+        self.rng = 0x4B49_5443_4845_4E01;
+        self.phase_mains = 0.0;
+        self.phase_ind = 0.0;
+        self.phase_fan = 0.0;
+        self.jet_lp1 = 0.0;
+        self.jet_lp2 = 0.0;
+        self.steam_lp1 = 0.0;
+        self.steam_hp = 0.0;
+        self.prev_jet_force = 0.0;
+        self.prev_steam_force = 0.0;
+        self.prev_modal_p = 0.0;
+        self.modal_workspace = ModalAcousticWorkspace::new(&self.modal_model);
+        self.meter.reset();
     }
 
     #[inline]
@@ -384,13 +423,14 @@ impl KitchenAcousticSynth {
         }
 
         let n = out.len().max(1) as f64;
+        let norm = self.meter.bias_correction();
         self.last_peak_pa = peak_pa;
         self.last_rms_pa = det::sqrt(sum_sq_pa / n);
-        self.last_spl_db = BandMeter::level_db(self.meter.ms_total);
+        self.last_spl_db = BandMeter::level_db(self.meter.ms_total / norm);
 
         let mut band_db = [0.0_f64; N_THIRD_OCTAVE_BANDS];
         for b in 0..N_THIRD_OCTAVE_BANDS {
-            band_db[b] = BandMeter::level_db(self.meter.ms[b]).clamp(-20.0, 140.0);
+            band_db[b] = BandMeter::level_db(self.meter.ms[b] / norm).clamp(-20.0, 140.0);
         }
         if let Ok(l) = loudness_stationary(&band_db, SoundField::Free) {
             self.last_loudness_sone = l.sones;

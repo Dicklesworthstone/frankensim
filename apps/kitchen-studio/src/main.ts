@@ -91,6 +91,9 @@ function boot(): void {
       onSelectEntity: (entity) => {
         inspector.setSelection(entity, studio.getSnapshot());
       },
+      onCameraPresetChanged: (preset) => {
+        hud?.setActiveCamera(preset);
+      },
       onContextLost: (reason) => {
         if (fallbackBox && fallbackReason) {
           fallbackReason.textContent = reason;

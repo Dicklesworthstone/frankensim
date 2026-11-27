@@ -698,22 +698,27 @@ export class LabStudioScene {
 
       const burnerMat = this.burnerGlowMesh.material as THREE.MeshStandardMaterial;
       const glow = s.burner_glow_rgb;
+      const inductionCutout = cfg.source === "induction" && (s.induction_status_code ?? 0) >= 2;
       if (cfg.source === "gas") {
         burnerMat.color.setHex(0x3ba4ff);
         burnerMat.emissive.setHex(0x2d8cff);
+      } else if (inductionCutout) {
+        burnerMat.color.setHex(0x455060);
+        burnerMat.emissive.setHex(0x10141c);
       } else if (glow && glow[0] + glow[1] + glow[2] > 0.02) {
         const peak = Math.max(1.0, glow[0], glow[1], glow[2]);
         burnerMat.color.setRGB(glow[0] / peak, glow[1] / peak, glow[2] / peak);
         burnerMat.emissive.setRGB(glow[0] / peak, glow[1] / peak, glow[2] / peak);
       } else if (cfg.source === "induction") {
-        burnerMat.color.setHex((s.induction_status_code ?? 0) >= 2 ? 0x455060 : 0xff7038);
-        burnerMat.emissive.setHex((s.induction_status_code ?? 0) >= 2 ? 0x10141c : 0xff4a18);
+        burnerMat.color.setHex(0xff7038);
+        burnerMat.emissive.setHex(0xff4a18);
       } else {
         burnerMat.color.setHex(0xff3d24);
         burnerMat.emissive.setHex(0xee240a);
       }
-      burnerMat.emissiveIntensity =
-        (s.induction_status_code ?? 0) >= 2 ? 0.1 : 0.35 + 2.4 * Math.min(1, s.net_power_in_w / 3200);
+      burnerMat.emissiveIntensity = inductionCutout
+        ? 0.1
+        : 0.35 + 2.4 * Math.min(1, s.net_power_in_w / 3200);
 
       const panMat = this.panBodyMesh.material as THREE.MeshStandardMaterial;
       const panGlow = s.pan_glow_rgb;

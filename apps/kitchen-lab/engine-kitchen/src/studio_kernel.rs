@@ -55,7 +55,7 @@ use fs_surrogate::walkin_spread::{
 use crate::acoustics::{KitchenAcousticParams, KitchenAcousticSynth};
 use crate::cold_chain_rig::walkin_surrogate_pack;
 use crate::matdb_packs::library;
-use crate::with_clock_free_cx;
+use crate::{sanitize_clamp, with_clock_free_cx};
 
 /// Flat `Float64Array` snapshot length returned by [`StudioKitchenKernel::evaluate_snapshot`]
 /// and [`StudioKitchenKernel::evaluate_whatif`].
@@ -64,16 +64,6 @@ pub const STUDIO_KERNEL_SCHEMA_VERSION: u32 = 2;
 
 const CFM_TO_M3_S: f64 = 0.000_471_947_45;
 const DRY_AIR_R_J_KG_K: f64 = 8.314_462_618 / 0.028_964_7;
-
-/// Sanitize non-finite FFI/JS numbers before clamping so `NaN` can never poison physics solvers.
-#[inline]
-fn sanitize_clamp(v: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
-    if v.is_finite() {
-        v.clamp(lo, hi)
-    } else {
-        fallback.clamp(lo, hi)
-    }
-}
 
 #[derive(Debug, Clone, Copy)]
 struct StudioKitchenSpec {
@@ -168,6 +158,7 @@ pub struct StudioKitchenKernel {
     r448a_model: RefrigerantModelV1,
     r448a_ref_cop: f64,
     acoustics: KitchenAcousticSynth,
+    meter_probe: KitchenAcousticSynth,
     eproc: BettingEProcess,
     sim_time_s: f64,
     step_count: u64,
@@ -228,6 +219,7 @@ impl StudioKitchenKernel {
             r448a_model,
             r448a_ref_cop,
             acoustics: KitchenAcousticSynth::new(),
+            meter_probe: KitchenAcousticSynth::new(),
             eproc: BettingEProcess::new(0.20),
             sim_time_s: 0.0,
             step_count: 0,
@@ -490,15 +482,16 @@ impl StudioKitchenKernel {
     fn refresh_acoustics_meter(&mut self) {
         let params = self.build_acoustic_params();
         let mut scratch = [0.0_f32; 512];
-        // Reset meter when parameters jump so ISO 532-1 SPL/sone reflects the active operating point cleanly
-        let mut probe = KitchenAcousticSynth::new();
+        // Zero-allocation probe on a dedicated synth (exact EMA bias-corrected SPL/sone
+        // matching live 48 kHz streaming without clicking the live audio stream).
+        self.meter_probe.reset_meter();
         for _ in 0..4 {
-            probe.render_block(&params, &mut scratch);
+            self.meter_probe.render_block(&params, &mut scratch);
         }
-        self.acoustics.last_spl_db = probe.last_spl_db;
-        self.acoustics.last_loudness_sone = probe.last_loudness_sone;
-        self.acoustics.last_loudness_phon = probe.last_loudness_phon;
-        self.acoustics.last_sharpness_acum = probe.last_sharpness_acum;
+        self.acoustics.last_spl_db = self.meter_probe.last_spl_db;
+        self.acoustics.last_loudness_sone = self.meter_probe.last_loudness_sone;
+        self.acoustics.last_loudness_phon = self.meter_probe.last_loudness_phon;
+        self.acoustics.last_sharpness_acum = self.meter_probe.last_sharpness_acum;
     }
 
     fn solve_cycle_cop(
@@ -1189,9 +1182,18 @@ mod tests {
         assert!(snap[48] > 30.0 && snap[49] > 0.1, "ISO 532-1 SPL={} dB, sone={}", snap[48], snap[49]);
 
         // Live ISO 532-1 acoustics meter must compute from physics without requiring render_audio_block
+        // and agree closely with continuous 48 kHz streaming (no -10 dB EMA zero-start bias!).
         let mut c = StudioKitchenKernel::new();
         let gas_spl = c.evaluate_snapshot()[48];
         assert!((gas_spl - 58.0).abs() > 0.5, "SPL must be computed live, not frozen at 58.0 dB: {gas_spl}");
+        for _ in 0..24 {
+            let _ = c.render_audio_block(1024); // ~0.51 s continuous 48 kHz stream
+        }
+        let streamed_spl = c.evaluate_snapshot()[48];
+        assert!(
+            (gas_spl - streamed_spl).abs() < 2.5,
+            "muted probe SPL ({gas_spl:.2} dB) must agree within 2.5 dB of continuous streaming ({streamed_spl:.2} dB)"
+        );
         c.set_params(true, 0.25, 1_400.0, 4.0, 24.0, 101_325.0, 0.50, 0.05, 12, 2.0, true, 40.0);
         let quiet_spl = c.evaluate_snapshot()[48];
         assert!(quiet_spl < gas_spl, "low-fire induction + low hood CFM ({quiet_spl} dB) must be quieter than high gas ({gas_spl} dB)");

@@ -89,6 +89,9 @@ export class StudioHud {
       onNativeVerified: (verified) => {
         this.actions.onNativeVerified?.(verified);
       },
+      onCompareModeChanged: (enabled) => {
+        this.compareToggleBtn?.setAttribute("aria-pressed", enabled ? "true" : "false");
+      },
       getWasmAdapter: () => this.actions.getWasmAdapter?.() ?? null,
     });
 

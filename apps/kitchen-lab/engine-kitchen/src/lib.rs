@@ -53,6 +53,16 @@ use crate::stove_rig::{STOVE_CELLS, StoveConfig, StoveHeatSource, StoveRig};
 /// Flat `Float64Array` snapshot length returned by [`KitchenTwinSim::snapshot`].
 pub const SNAPSHOT_LEN: usize = 128;
 
+/// Sanitize non-finite FFI/JS floats before clamping (`f64::NAN.clamp` returns `NaN` in Rust).
+#[inline]
+pub(crate) fn sanitize_clamp(v: f64, fallback: f64, lo: f64, hi: f64) -> f64 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else {
+        fallback.clamp(lo, hi)
+    }
+}
+
 /// Install a structured panic hook once at WASM module initialization (WASM Ten-Law Law #3).
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(start)]
@@ -227,17 +237,18 @@ impl KitchenTwinSim {
         crossdraft_m_s: f64,
         reset: bool,
     ) {
+        let d = StoveConfig::default();
         let cfg = StoveConfig {
             source: StoveHeatSource::from_code(source_code),
             pan_id: pan_id.to_string(),
             fat_id: fat_id.to_string(),
-            power_frac: power_frac.clamp(0.0, 1.0),
-            steak_mass_g: steak_mass_g.clamp(100.0, 500.0),
-            ambient_c: ambient_c.clamp(12.0, 45.0),
-            ambient_pressure_pa: ambient_pressure_pa.clamp(70_000.0, 120_000.0),
-            pan_lift_mm: pan_lift_mm.clamp(1.0, 45.0),
-            hood_cfm: hood_cfm.clamp(80.0, 1200.0),
-            crossdraft_m_s: crossdraft_m_s.clamp(0.0, 1.5),
+            power_frac: sanitize_clamp(power_frac, d.power_frac, 0.0, 1.0),
+            steak_mass_g: sanitize_clamp(steak_mass_g, d.steak_mass_g, 100.0, 500.0),
+            ambient_c: sanitize_clamp(ambient_c, d.ambient_c, 12.0, 45.0),
+            ambient_pressure_pa: sanitize_clamp(ambient_pressure_pa, d.ambient_pressure_pa, 70_000.0, 120_000.0),
+            pan_lift_mm: sanitize_clamp(pan_lift_mm, d.pan_lift_mm, 1.0, 45.0),
+            hood_cfm: sanitize_clamp(hood_cfm, d.hood_cfm, 80.0, 1200.0),
+            crossdraft_m_s: sanitize_clamp(crossdraft_m_s, d.crossdraft_m_s, 0.0, 1.5),
         };
         self.stove.reconfigure(cfg, reset);
         self.pack_snapshot();
@@ -245,7 +256,7 @@ impl KitchenTwinSim {
 
     /// Pour `ml` mL of 13% ABV wine into the skillet (triggers real NRTL Nukiyama deglaze quench!).
     pub fn trigger_deglaze(&mut self, ml: f64) {
-        self.stove.trigger_deglaze(ml);
+        self.stove.trigger_deglaze(sanitize_clamp(ml, 120.0, 0.0, 500.0));
         self.pack_snapshot();
     }
 
@@ -264,17 +275,18 @@ impl KitchenTwinSim {
         ambient_pressure_pa: f64,
         reset: bool,
     ) {
+        let d = OvenConfig::default();
         let cfg = OvenConfig {
-            cavity_temp_c: cavity_temp_c.clamp(110.0, 285.0),
-            steam_rh: steam_rh.clamp(0.0, 0.96),
-            fan_speed: fan_speed.clamp(0.05, 1.0),
-            hydration: hydration.clamp(0.55, 0.85),
-            initial_mass_g: initial_mass_g.clamp(350.0, 1500.0),
-            microwave_power_w: microwave_power_w.clamp(0.0, 1800.0),
+            cavity_temp_c: sanitize_clamp(cavity_temp_c, d.cavity_temp_c, 110.0, 285.0),
+            steam_rh: sanitize_clamp(steam_rh, d.steam_rh, 0.0, 0.96),
+            fan_speed: sanitize_clamp(fan_speed, d.fan_speed, 0.05, 1.0),
+            hydration: sanitize_clamp(hydration, d.hydration, 0.55, 0.85),
+            initial_mass_g: sanitize_clamp(initial_mass_g, d.initial_mass_g, 350.0, 1500.0),
+            microwave_power_w: sanitize_clamp(microwave_power_w, d.microwave_power_w, 0.0, 1800.0),
             microwave_pulsed,
-            microwave_duty: microwave_duty.clamp(0.05, 1.0),
-            tray_edge_m: tray_edge_m.clamp(0.03, 0.45),
-            ambient_pressure_pa: ambient_pressure_pa.clamp(70_000.0, 120_000.0),
+            microwave_duty: sanitize_clamp(microwave_duty, d.microwave_duty, 0.05, 1.0),
+            tray_edge_m: sanitize_clamp(tray_edge_m, d.tray_edge_m, 0.03, 0.45),
+            ambient_pressure_pa: sanitize_clamp(ambient_pressure_pa, d.ambient_pressure_pa, 70_000.0, 120_000.0),
         };
         self.oven.reconfigure(cfg, reset);
         self.pack_snapshot();
@@ -297,18 +309,19 @@ impl KitchenTwinSim {
         use_surrogate: bool,
         reset: bool,
     ) {
+        let d = ColdChainConfig::default();
         let cfg = ColdChainConfig {
             pan_count: pan_count.clamp(1, 40),
-            pan_depth_in: pan_depth_in.clamp(1.5, 6.0),
-            kitchen_ambient_c: kitchen_ambient_c.clamp(16.0, 48.0),
-            kitchen_rh: kitchen_rh.clamp(0.15, 0.92),
-            door_open_frac: door_open_frac.clamp(0.0, 0.55),
+            pan_depth_in: sanitize_clamp(pan_depth_in, d.pan_depth_in, 1.5, 6.0),
+            kitchen_ambient_c: sanitize_clamp(kitchen_ambient_c, d.kitchen_ambient_c, 16.0, 48.0),
+            kitchen_rh: sanitize_clamp(kitchen_rh, d.kitchen_rh, 0.15, 0.92),
+            door_open_frac: sanitize_clamp(door_open_frac, d.door_open_frac, 0.0, 0.55),
             strip_curtain,
             refrigerant: RefrigerantChoice::from_code(refrigerant_code),
-            condenser_fouling: condenser_fouling.clamp(0.0, 1.5),
-            carrier_vent_fraction: carrier_vent_fraction.clamp(0.0, 1.0),
-            carrier_ambient_c: carrier_ambient_c.clamp(0.0, 45.0),
-            carrier_food_mass_kg: carrier_food_mass_kg.clamp(1.0, 15.0),
+            condenser_fouling: sanitize_clamp(condenser_fouling, d.condenser_fouling, 0.0, 1.5),
+            carrier_vent_fraction: sanitize_clamp(carrier_vent_fraction, d.carrier_vent_fraction, 0.0, 1.0),
+            carrier_ambient_c: sanitize_clamp(carrier_ambient_c, d.carrier_ambient_c, 0.0, 45.0),
+            carrier_food_mass_kg: sanitize_clamp(carrier_food_mass_kg, d.carrier_food_mass_kg, 1.0, 15.0),
             use_surrogate,
         };
         self.cold.reconfigure(cfg, reset);
@@ -323,12 +336,13 @@ impl KitchenTwinSim {
         split_stages: u8,
         aisle_width_in: f64,
     ) {
+        let d = PrepSpatialConfig::default();
         let cfg = PrepSpatialConfig {
             food: PrepFoodKind::from_code(food_code),
-            slice_push_xi: slice_push_xi.clamp(0.0, 8.0),
+            slice_push_xi: sanitize_clamp(slice_push_xi, d.slice_push_xi, 0.0, 8.0),
             blade_wear_cuts: blade_wear_cuts.min(5000),
             split_stages: split_stages.min(3),
-            aisle_width_in: aisle_width_in.clamp(34.0, 60.0),
+            aisle_width_in: sanitize_clamp(aisle_width_in, d.aisle_width_in, 34.0, 60.0),
         };
         self.prep.reconfigure(cfg);
         self.pack_snapshot();
@@ -793,5 +807,17 @@ mod tests {
             b.step_frame(0.5);
         }
         assert_eq!(a.state_digest_hex(), b.state_digest_hex(), "BLAKE3 state digest must be bit-identical");
+
+        // 4. Non-finite FFI inputs across all 4 lab setters must sanitize safely without NaN poisoning
+        a.set_stove_config(0, "cast_iron", "canola", f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::NAN, f64::NAN, f64::NAN, true);
+        a.trigger_deglaze(f64::NAN);
+        a.set_oven_config(f64::NAN, f64::INFINITY, f64::NAN, f64::NAN, f64::NAN, f64::NAN, false, f64::NAN, f64::NAN, f64::NAN, true);
+        a.set_cold_config(25, f64::NAN, f64::NAN, f64::NAN, f64::NAN, false, 0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, false, true);
+        a.set_prep_config(0, f64::NAN, 0, 3, f64::NAN);
+        a.step_all(0.5, 2.0, 10.0);
+        assert!(
+            a.snapshot().iter().all(|v| v.is_finite()),
+            "all 128 KitchenTwinSim snapshot fields must remain finite after NaN/Inf FFI inputs"
+        );
     }
 }

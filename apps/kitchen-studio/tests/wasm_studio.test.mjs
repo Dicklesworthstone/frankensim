@@ -133,16 +133,26 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     assert.equal(oodSnap.surrogate?.decision, "escalate");
     assert.equal(oodSnap.surrogate?.in_validity_domain, false);
 
-    // 48 kHz acoustics + ISO 532-1 loudness
-    const pcm = adapter.renderAudioBlock(1024);
-    assert.equal(pcm.length, 1024);
+    // 48 kHz acoustics + ISO 532-1 loudness: muted probe SPL must match continuous streaming within 2.5 dB
+    const kAudio = new mod.StudioKitchenKernel();
+    const mutedSpl = kAudio.evaluate_snapshot()[28];
     let sq = 0;
-    for (let i = 0; i < pcm.length; i += 1) {
-      assert.ok(Number.isFinite(pcm[i]) && Math.abs(pcm[i]) <= 1.0);
-      sq += pcm[i] * pcm[i];
+    for (let blk = 0; blk < 24; blk += 1) {
+      const pcm = kAudio.render_audio_block(1024);
+      assert.equal(pcm.length, 1024);
+      for (let i = 0; i < pcm.length; i += 1) {
+        assert.ok(Number.isFinite(pcm[i]) && Math.abs(pcm[i]) <= 1.0);
+        if (blk === 23) sq += pcm[i] * pcm[i];
+      }
     }
-    const rms = Math.sqrt(sq / pcm.length);
+    const rms = Math.sqrt(sq / 1024);
     assert.ok(rms > 1e-4, `48 kHz kitchen audio must be audible, rms=${rms}`);
+    const streamedSpl = kAudio.evaluate_snapshot()[28];
+    assert.ok(
+      Math.abs(mutedSpl - streamedSpl) < 2.5,
+      `unbiased muted SPL (${mutedSpl.toFixed(2)} dB) must agree with 0.51 s streamed SPL (${streamedSpl.toFixed(2)} dB) within 2.5 dB`,
+    );
+    kAudio.free?.();
 
     // Deterministic BLAKE3 digest across independent kernel instances + NaN sanitization + reset()
     const k1 = new mod.StudioKitchenKernel();
