@@ -472,7 +472,7 @@ pub struct JointLimits {
 }
 
 /// Kinematic joint joining two parts (or a part to ground when `parent` is the root assembly).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JointDecl {
     /// Unique joint name.
     pub name: String,
@@ -494,6 +494,33 @@ pub struct JointDecl {
     pub damping: Option<QtyAny>,
     /// Optional elastic joint stiffness parameter (any finite nonnegative quantity).
     pub stiffness: Option<QtyAny>,
+    /// Optional `SpringBeam` part whose lowered spring is this joint's elastic element:
+    /// its end `a` on the child, its end `b` on the parent or the ground. A revolute
+    /// joint mounts a `SpiralSpring`, a prismatic joint an axial spring; a spring part is
+    /// mounted by one joint at most.
+    pub spring: Option<EntityId>,
+}
+
+/// The derived text, `spring` printed only when a spring is mounted: the draft's content
+/// hash is its input's `Debug` text, so a joint without a spring keeps its hash.
+impl fmt::Debug for JointDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("JointDecl");
+        d.field("name", &self.name)
+            .field("parent", &self.parent)
+            .field("child", &self.child)
+            .field("frame", &self.frame)
+            .field("kind", &self.kind)
+            .field("axis", &self.axis)
+            .field("pitch", &self.pitch)
+            .field("limits", &self.limits)
+            .field("damping", &self.damping)
+            .field("stiffness", &self.stiffness);
+        if let Some(spring) = &self.spring {
+            d.field("spring", spring);
+        }
+        d.finish()
+    }
 }
 
 /// Gear-mesh kinematic and compliance relation between two gears.
@@ -1825,7 +1852,7 @@ impl DraftAssembly {
         }
 
         // 4. Joints validation.
-        let mut joint_names = BTreeSet::new();
+        let (mut joint_names, mut mounted_springs) = (BTreeSet::new(), BTreeSet::new());
         for joint in &input.joints {
             let scope = format!("joint:{}", joint.name);
             check_name(&joint.name, &scope)?;
@@ -1940,6 +1967,34 @@ impl DraftAssembly {
                     format!("{scope}.stiffness"),
                     "joint stiffness must be finite and nonnegative",
                 ));
+            }
+            if let Some(spring) = joint.spring {
+                let scope = format!("{scope}.spring");
+                let part = input.parts.iter().find(|p| p.entity == spring);
+                let Some(part) = part.filter(|p| p.kind == DraftPartKind::SpringBeam) else {
+                    return Err(DraftAssemblyError::new(
+                        &scope,
+                        "joint spring must be a declared spring-beam part",
+                    ));
+                };
+                let spiral = matches!(part.geometry, DraftGeometrySource::SpiralSpring(_));
+                let refusal = match (joint.kind, spiral) {
+                    (JointKind::Revolute, true) | (JointKind::Prismatic, false) => None,
+                    (JointKind::Revolute, false) => Some("a revolute joint mounts a spiral spring"),
+                    (JointKind::Prismatic, true) => {
+                        Some("a prismatic joint mounts an axial spring, not a spiral one")
+                    }
+                    _ => Some("only a revolute or prismatic joint mounts a spring"),
+                };
+                if let Some(why) = refusal {
+                    return Err(DraftAssemblyError::new(&scope, why));
+                }
+                if !mounted_springs.insert(spring) {
+                    return Err(DraftAssemblyError::new(
+                        &scope,
+                        "spring part is already mounted by another joint",
+                    ));
+                }
             }
         }
 

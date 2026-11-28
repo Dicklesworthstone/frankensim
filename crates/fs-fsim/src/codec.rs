@@ -13,8 +13,8 @@ use fs_scenario::assembly::draft::{
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
     DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
     JointDecl, JointKind, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind,
-    SourceDecl, SourceTarget, StepPolicy, TensionedDiskGenerator, ThirdBodyDecl, TimeHistory,
-    TimePlan, TimeScheme, TimingEdge,
+    SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
+    ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
 };
 use fs_scenario::assembly::{DimensionBound, MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::entity::ToleranceSource;
@@ -739,11 +739,37 @@ fn parse_gear_mesh(
     })
 }
 
+/// `(spiral-spring :inner-radius <m> :outer-radius <m> :turns <x> :blade-thickness <m>
+/// :blade-height <m>)`: an Archimedean spiral spring, a hairspring or a mainspring. Draft
+/// admission checks the ranges.
+fn parse_spiral_spring(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
+    let scope = "geometry spiral-spring";
+    let keys = [
+        "inner-radius",
+        "outer-radius",
+        "turns",
+        "blade-thickness",
+        "blade-height",
+    ];
+    let kw = kwargs(v, &keys, scope)?;
+    let length = |k: &str| as_qty_d(req(&kw, k, scope)?, LENGTH, &format!("spiral-spring.{k}"));
+    Ok(DraftGeometrySource::SpiralSpring(SpiralSpringGenerator {
+        inner_radius: length("inner-radius")?,
+        outer_radius: length("outer-radius")?,
+        turns: as_f64(req(&kw, "turns", scope)?, "spiral-spring.turns")?,
+        blade_thickness: length("blade-thickness")?,
+        blade_height: length("blade-height")?,
+    }))
+}
+
 fn parse_geom(n: &Node) -> Result<DraftGeometrySource, SolveRefusal> {
     let v = as_list(n, "geometry")?;
     let head = v.first().ok_or_else(|| err("empty geometry"))?;
     if as_sym(head, "geometry")? == "gear" {
         return parse_gear(&v[1..]);
+    }
+    if as_sym(head, "geometry")? == "spiral-spring" {
+        return parse_spiral_spring(&v[1..]);
     }
     if as_sym(head, "geometry")? == "tensioned-disk" {
         let scope = "geometry tensioned-disk";
@@ -1543,7 +1569,15 @@ pub fn admit_assembly_source(
                 let scope = format!("joint `{jname}`");
                 let kw = kwargs(
                     &items[2..],
-                    &["kind", "parent", "child", "axis", "damping", "stiffness"],
+                    &[
+                        "kind",
+                        "parent",
+                        "child",
+                        "axis",
+                        "damping",
+                        "stiffness",
+                        "spring",
+                    ],
                     &scope,
                 )?;
                 let kind = match as_sym(req(&kw, "kind", &scope)?, "joint.kind")? {
@@ -1579,6 +1613,16 @@ pub fn admit_assembly_source(
                     stiffness: kw
                         .get("stiffness")
                         .map(|n| as_qty(n, "stiffness"))
+                        .transpose()?,
+                    spring: kw
+                        .get("spring")
+                        .map(|n| {
+                            let s = as_str(n, "spring")?;
+                            by_name
+                                .get(s)
+                                .copied()
+                                .ok_or_else(|| err(format!("{scope} unknown spring `{s}`")))
+                        })
                         .transpose()?,
                 });
             }
@@ -2909,5 +2953,98 @@ mod tests {
             };
             assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
+    }
+
+    /// A balance box and a hairspring part, then `joint`, the balance staff's clause.
+    fn balance_source(joint: &str) -> (String, PackCatalog) {
+        let bytes: &[u8] = include_bytes!("../../../examples/contact-pair/cold-hot.fsintpk");
+        let packs = PackCatalog::from_raw_bytes(&[bytes]).unwrap();
+        let src = format!(
+            "(assembly \"watch\" (version 1) (units \"SI\") (seed 0x1) \
+             (versions (constellation \"2026-07\") (workspace \"sp1\")) \
+             (budget (wall 60s) (mem 64MiB)) \
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+             (reference-state unloaded) (environment earth-lab-air) \
+             (time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz) \
+             (part \"balance\" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m) \
+             :physics (mechanics) :fidelity lumped) \
+             (part \"hairspring\" :kind spring-beam :geometry (spiral-spring \
+             :inner-radius 0.0005m :outer-radius 0.0025m :turns 12 \
+             :blade-thickness 0.00005m :blade-height 0.0003m) \
+             :physics (mechanics) :fidelity lumped) {joint})"
+        );
+        (src, packs)
+    }
+
+    const STAFF: &str = "(joint \"staff\" :kind revolute :parent root :child \"balance\" \
+                         :axis (0.0 0.0 1.0) :spring \"hairspring\")";
+
+    #[test]
+    fn a_hairspring_mounted_by_its_staff_admits_with_its_declared_blade() {
+        let (src, packs) = balance_source(STAFF);
+        let a = admit_assembly_source(src.as_bytes(), &packs).expect("a balance on a hairspring");
+        let input = a.draft.input();
+        let q = QtyAny::new;
+        let want = DraftGeometrySource::SpiralSpring(SpiralSpringGenerator {
+            inner_radius: q(0.0005, LENGTH),
+            outer_radius: q(0.0025, LENGTH),
+            turns: 12.0,
+            blade_thickness: q(0.000_05, LENGTH),
+            blade_height: q(0.0003, LENGTH),
+        });
+        assert_eq!(input.parts[1].geometry, want);
+        assert_eq!(input.parts[1].kind, DraftPartKind::SpringBeam);
+        assert_eq!(input.joints[0].spring, Some(input.parts[1].entity));
+        let b = admit_assembly_source(&a.canonical_source, &packs).unwrap();
+        assert_eq!(b.draft.input().joints, input.joints);
+        assert_eq!(b.draft.input().parts, input.parts);
+    }
+
+    #[test]
+    fn spring_mount_refusals_name_the_joint_and_the_spring() {
+        let second = "(part \"balance2\" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m) \
+                      :physics (mechanics) :fidelity lumped) \
+                      (joint \"staff2\" :kind revolute :parent root :child \"balance2\" \
+                      :axis (0.0 0.0 1.0) :spring \"hairspring\")";
+        let to = |a: &str, b: &str| STAFF.replace(a, b);
+        let cases = [
+            (
+                to(":spring \"hairspring\"", ":spring \"coil\""),
+                "joint `staff` unknown spring `coil`",
+            ),
+            (
+                to(":spring \"hairspring\"", ":spring \"balance\""),
+                "joint spring must be a declared spring-beam part",
+            ),
+            (
+                to(":kind revolute", ":kind prismatic"),
+                "a prismatic joint mounts an axial spring, not a spiral one",
+            ),
+            (
+                to(":kind revolute", ":kind fixed"),
+                "only a revolute or prismatic joint mounts a spring",
+            ),
+            (
+                format!("{STAFF} {second}"),
+                "spring part is already mounted by another joint",
+            ),
+        ];
+        for (joint, want) in cases {
+            let (src, packs) = balance_source(&joint);
+            let Err(refusal) = admit_assembly_source(src.as_bytes(), &packs) else {
+                panic!("{want}: admitted");
+            };
+            assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
+        }
+        let (src, packs) = balance_source(STAFF);
+        let src = src.replace(" :turns 12", "");
+        let Err(refusal) = admit_assembly_source(src.as_bytes(), &packs) else {
+            panic!("a blade without its turns admitted");
+        };
+        assert!(
+            refusal.what.contains("missing `:turns`"),
+            "{}",
+            refusal.what
+        );
     }
 }

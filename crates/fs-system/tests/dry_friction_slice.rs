@@ -269,6 +269,7 @@ fn lower_pair(
                 limits: None,
                 damping: None,
                 stiffness: Some(QtyAny::new(k, Dims([0, 1, -2, 0, 0, 0]))),
+                spring: None,
             })
             .into_iter()
             .collect();

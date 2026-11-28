@@ -5240,6 +5240,23 @@ travel along `n`, its initial position still read from `initial.position[0]`.
 No claim: a body with no prismatic joint declares no axis and takes no
 weight, and neither does a revolute child.
 
+## A spring part mounted by a joint (bead `frankensim-rc-1109-root-3gc12.13.6`)
+
+`JointDecl::spring` names a `SpringBeam` part whose own lowering made the
+spring: torsional `k = E h t^3 / (12 L)`, `L = 2 pi r_mean turns`, for a
+`SpiralSpring` (a hairspring or mainspring), axial `E A / L` for a box,
+cylinder or tube. The joint binds the spring's end `a` to its child's port
+and its end `b` to its parent's, or to the ground: for a revolute joint
+always the ground, its parent not turning. The joint may also declare its
+own stiffness and damping, which act beside the spring. Draft admission
+refuses by name a spring that is not a declared spring-beam part, a
+non-spiral spring on a revolute joint, a spiral one on a prismatic joint,
+a spring on any other joint, and a spring that a second joint mounts.
+fs-cli's `assembly_run` holds a balance on a hairspring, from a `.fsim`, to
+the closed form of its implicit-midpoint oscillation at the frequency the
+declared blade and balance give. No claim: a spring part that no joint
+mounts lowers as before, its ends free; the spring has no mass.
+
 ## Baffled-pressure modal microphone observer (`acoustic`, bead `.11.9.5`)
 
 Under `plate-slices`, `owners::plate` registers one `RadiatingModalSurface`

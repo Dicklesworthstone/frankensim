@@ -4941,13 +4941,15 @@ fn lower_1dof_joint(
         created_nodes.push(name);
     }
 
+    mount_spring(ctx, graph, child_port, parent_port, &scope, &mut recorder)?;
+
     if ctx.joint.kind == JointKind::Prismatic
         && let Some(name) = lower_weight(ctx, graph, child_port, &scope, &mut recorder)?
     {
         created_nodes.push(name);
     }
 
-    if created_nodes.is_empty() {
+    if created_nodes.is_empty() && ctx.joint.spring.is_none() {
         return Err(LoweringError::Invalid {
             item: scope,
             detail: "lumped 1-DOF joint requires positive stiffness and/or damping to lower into kernel elements".to_owned(),
@@ -4959,6 +4961,38 @@ fn lower_1dof_joint(
         created_nodes,
         parameter_sources,
     })
+}
+
+/// Binds the spring part a joint mounts, if any: its end `a` to the child's port and its
+/// end `b` to the parent's, or to the ground. The part's own lowering made the spring.
+fn mount_spring(
+    ctx: &JointLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+    child_port: PortRef,
+    parent_port: Option<PortRef>,
+    scope: &str,
+    recorder: &mut ProvenanceRecorder,
+) -> Result<(), LoweringError> {
+    let Some(spring) = ctx.joint.spring else {
+        return Ok(());
+    };
+    recorder.record_declared_field("mounted_spring", 1.0, Dims::NONE, scope, "spring");
+    let end = |p: &str| {
+        graph
+            .entity_port(spring, p)
+            .ok_or_else(|| LoweringError::MissingPort {
+                item: scope.to_owned(),
+                entity: spring,
+                port: p.to_owned(),
+            })
+    };
+    let (sa, sb) = (end("a")?, end("b")?);
+    graph.attach_common_flow(child_port, sa, 1.0);
+    match parent_port {
+        Some(p) => graph.attach_common_flow(p, sb, 1.0),
+        None => graph.bind_zero_boundary(sb),
+    }
+    Ok(())
 }
 
 /// The weight of a prismatic joint's child: the constant force `m (g . n)` on

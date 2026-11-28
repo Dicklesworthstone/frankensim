@@ -421,6 +421,7 @@ fn slice_a_draft_lowers_to_exact_hand_built_graph_match() {
             limits: None,
             damping: Some(QtyAny::new(12.0, DAMPING)),
             stiffness: Some(QtyAny::new(400.0, STIFFNESS)),
+            spring: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: Vec::new(),
@@ -847,6 +848,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 limits: None,
                 damping: Some(QtyAny::new(0.02, TORSIONAL_DAMPING)),
                 stiffness: None,
+                spring: None,
             },
             JointDecl {
                 name: "wheel_bearing".to_owned(),
@@ -859,6 +861,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                 limits: None,
                 damping: Some(QtyAny::new(0.05, TORSIONAL_DAMPING)),
                 stiffness: None,
+                spring: None,
             },
         ],
         gear_meshes: vec![GearMeshDecl {
@@ -1102,6 +1105,7 @@ fn unknown_combinations_refuse_by_name_stating_missing_constructor() {
                 limits: None,
                 damping: None,
                 stiffness: None,
+                spring: None,
             }],
             gear_meshes: Vec::new(),
             interfaces: Vec::new(),

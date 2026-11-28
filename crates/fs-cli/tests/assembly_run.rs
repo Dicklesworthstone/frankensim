@@ -2021,3 +2021,61 @@ fn a_gear_pair_fsim_turns_the_wheel_at_the_tooth_ratio() {
         "the wheel turned {ratio} of the pinion's turn"
     );
 }
+
+/// A balance on a hairspring, from a `.fsim` (bead `frankensim-rc-1109-root-3gc12.13.6`):
+/// a steel box turning on a revolute staff that mounts a spiral spring part. The spring is
+/// `k = E h t^3 / (12 L)`, `L = 2 pi r_mean turns`, from the declared blade and the card's
+/// `E`, and the balance's inertia `I = rho V (lx^2 + ly^2) / 12` about the staff. Released
+/// at zero twist with spin `w0`, the implicit midpoint steps `(omega theta, w)` by the
+/// rotation through `phi = 2 atan(omega dt / 2)`, `omega^2 = k / I`, so the probed turn is
+/// `theta_n = (w0 / omega) sin(n phi)`: the beat comes from the declared geometry.
+#[test]
+fn a_balance_on_a_hairspring_fsim_beats_at_the_frequency_its_blade_gives() {
+    let (rho, e, w0, dt) = (7850.0_f64, 200.0e9, 1.0_f64, 1.0e-3);
+    let steel = material_pack("steel", rho, 470.0, e);
+    let packs = CardPackSet::admit(vec![steel]).unwrap();
+    let src = format!(
+        r#"(assembly "balance" (version 1) (units "SI") (seed 0x48)
+  (versions (constellation "2026-07") (workspace "test-v1")) (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*)) (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1.0s :dt 0.001s :sample-rate 1000Hz)
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m) :material "steel"
+    :query-temp 293.15K :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w0:?}rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :material "steel" :query-temp 293.15K :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring")
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0)))"#
+    );
+    let ledger = Ledger::open(":memory:").unwrap();
+    let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+    let exp = explain_assembly_run(&ledger, id).unwrap();
+    let turn = extract_probe_values(exp.probe_series_json.as_deref(), "turn");
+    assert_eq!(turn.len(), 1001);
+
+    let pi = std::f64::consts::PI;
+    let k = e * 0.0003 * 0.000_05_f64.powi(3) / (12.0 * 2.0 * pi * 0.0015 * 12.0);
+    let inertia = rho * (0.01 * 0.01 * 0.001) * (0.01 * 0.01 + 0.01 * 0.01) / 12.0;
+    let omega = (k / inertia).sqrt();
+    let phi = 2.0 * (0.5 * omega * dt).atan();
+    let amplitude = w0 / omega;
+    for (n, &got) in (0_u32..).zip(&turn) {
+        let nf = f64::from(n);
+        let want = amplitude * (nf * phi).sin();
+        // Round-off a step of a few eps of the swing, summed over the steps.
+        let tol = 64.0 * f64::EPSILON * (nf + 1.0) * amplitude;
+        assert!(
+            (got - want).abs() <= tol,
+            "step {n}: turn {got}, closed form {want}"
+        );
+    }
+    // The swing turns back where the closed form puts it: a half period of pi / phi steps.
+    let first_return = turn.iter().position(|&a| a < 0.0).unwrap();
+    let half = pi / phi;
+    assert_eq!(f64::from(u32::try_from(first_return).unwrap()), half.ceil());
+}
