@@ -4,3 +4,5 @@
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media print{.rail,.top-actions,.inspector,.run-panel,.workspace-footer,.view-buttons,.button{display:none!important}.body{margin:0;width:100%}.workspace-grid{display:block}.panel{box-shadow:none;break-inside:avoid}.stage-column{gap:10px}body{background:white}.topbar{height:40px}}
 .channel-0{background:var(--cold)}.channel-1{background:var(--hot)}.channel-2{background:#b59be9}.channel-3{background:#9ac78d}.channel-4{background:#d987b2}.channel-5{background:#cab674}.listen-buttons .button{overflow:hidden;text-overflow:ellipsis;max-width:45%;display:block}.layer-chips{flex-wrap:wrap}
+
+.import-actions{display:flex;flex-shrink:0;gap:8px}

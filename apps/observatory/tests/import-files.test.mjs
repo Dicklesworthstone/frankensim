@@ -1,0 +1,134 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {MESH_LIMITS, probe} from '../mesh-data.mjs';
+import {parsePVD, parseVTK} from '../import-vtu.mjs';
+import {importKind, readImport} from '../import-files.mjs';
+
+const vtk=value=>`<VTKFile type="UnstructuredGrid"><UnstructuredGrid><Piece NumberOfPoints="4" NumberOfCells="1">
+<Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0 0 1 0 0 0 1</DataArray></Points>
+<Cells><DataArray type="Int32" Name="connectivity" format="ascii">0 1 2 3</DataArray><DataArray type="Int32" Name="offsets" format="ascii">4</DataArray><DataArray type="UInt8" Name="types" format="ascii">10</DataArray></Cells>
+<CellData><DataArray type="Float64" Name="temperature" Unit="K" format="ascii">${value}</DataArray></CellData>
+</Piece></UnstructuredGrid></VTKFile>`;
+const vtr=value=>`<VTKFile type="RectilinearGrid"><RectilinearGrid WholeExtent="0 1 0 1 0 1"><Piece Extent="0 1 0 1 0 1">
+<CellData><DataArray type="Float64" Name="temperature" Unit="K" format="ascii">${value}</DataArray></CellData>
+<Coordinates>${[0,1,2].map(()=>'<DataArray type="Float64" format="ascii">0 1</DataArray>').join('')}</Coordinates>
+</Piece></RectilinearGrid></VTKFile>`;
+const collection=rows=>`<?xml version="1.0"?><VTKFile type="Collection" version="0.1"><Collection>${rows}</Collection></VTKFile>`;
+const entry=(time,file,extra='')=>`<DataSet timestep="${time}" file="${file}" ${extra}/>`;
+const file=(name,contents,path='')=>({name,webkitRelativePath:path,size:new TextEncoder().encode(contents).length,text:async()=>contents});
+const options={lengthUnit:'m',timeUnit:'s'};
+
+test('browser file boundary opens native VTR instead of treating it as JSON',async()=>{
+  const selected=file('cooling.VTR',vtr(350));
+  assert.equal(importKind([selected]),'mesh');
+  const result=await readImport([selected],{lengthUnit:'mm'});
+  assert.match(result.source.model,/VTR/);
+  assert.equal(result.title,'cooling.VTR');
+  assert.deepEqual(result.mesh.positions_m.at(-1),[.001,.001,.001]);
+  assert.deepEqual(probe(result.mesh,0,0).series[0].values,[350]);
+});
+test('single VTU still requires coordinate units and preserves native fields',async()=>{
+  await assert.rejects(readImport([file('a.vtu',vtk(321))]),/coordinate unit/);
+  const result=await readImport([file('a.vtu',vtk(321))],options);
+  assert.deepEqual(result.mesh,parseVTK(vtk(321),options).mesh);
+});
+test('CSV, signal JSON and mesh JSON retain their existing import paths',async()=>{
+  const csv=await readImport([file('trace.csv','time_s,temperature_k\n0,300\n1,350\n')]);
+  assert.deepEqual(csv.traces.series[0].values,[300,350]);
+  assert.deepEqual(await readImport([file('trace.json',JSON.stringify(csv))]),csv);
+  const mesh=parseVTK(vtk(320),options);
+  assert.deepEqual(await readImport([file('mesh.json',JSON.stringify(mesh))]),mesh);
+});
+test('PVD sorts explicit times and keeps entity values without interpolation',async()=>{
+  const pvd=collection(entry(20,'hot.vtu')+entry(0,'cold.vtu')+entry(5,'warm.vtu'));
+  const result=await readImport([file('series.pvd',pvd),file('hot.vtu',vtk(500)),file('cold.vtu',vtk(300)),file('warm.vtu',vtk(350))],{lengthUnit:'cm',timeUnit:'ms'});
+  assert.deepEqual(result.mesh.time_s,[0,.005,.02]);
+  assert.deepEqual(probe(result.mesh,0,0).series[0].values,[300,350,500]);
+  assert.equal(result.mesh.positions_m[1][0],.01);
+  assert.ok(result.source.notes.some(n=>n.includes('ms')&&n.includes('without interpolation')));
+  assert.ok(result.source.notes.every(n=>!n.startsWith('Static snapshot:')));
+});
+test('folder selection resolves exact relative names including nested duplicate basenames',async()=>{
+  const pvd=collection(entry(0,'cold/frame.vtr')+entry(1,'hot/frame.vtr'));
+  const result=await readImport([file('series.pvd',pvd,'results/series.pvd'),
+    file('frame.vtr',vtr(300),'results/cold/frame.vtr'),file('frame.vtr',vtr(400),'results/hot/frame.vtr')],options);
+  assert.deepEqual(result.mesh.fields[0].values,[[300],[400]]);
+  await assert.rejects(readImport([file('series.pvd',pvd),file('frame.vtr',vtr(300))],options),/Missing PVD frame: cold\/frame.vtr/);
+});
+test('PVD XML entities and literal percent characters resolve selected files exactly',async()=>{
+  const pvd=collection(entry(0,'./hot &amp; 100%.vtu'));
+  const result=await readImport([file('series.pvd',pvd),file('hot & 100%.vtu',vtk(400))],options);
+  assert.equal(result.mesh.fields[0].values[0][0],400);
+});
+test('a repeated frame reference is read once and can have several explicit times',async()=>{
+  let reads=0;
+  const shared={...file('one.vtu',vtk(310)),text:async()=>{reads++;return vtk(310);}};
+  const result=await readImport([file('series.pvd',collection(entry(0,'one.vtu')+entry(1,'one.vtu'))),shared],options);
+  assert.equal(reads,1);assert.deepEqual(result.mesh.fields[0].values,[[310],[310]]);
+});
+test('PVD clock units are explicit and converted clocks must remain distinct',async()=>{
+  const files=[file('series.pvd',collection(entry(0,'a.vtu'))),file('a.vtu',vtk(300))];
+  await assert.rejects(readImport(files,{lengthUnit:'m'}),/timestep unit/);
+  files[0]=file('series.pvd',collection(entry('1e-323','a.vtu')+entry('2e-323','a.vtu')));
+  await assert.rejects(readImport(files,{lengthUnit:'m',timeUnit:'us'}),/strictly increasing/);
+});
+test('missing frames are refused before any frame is read',async()=>{
+  let reads=0;
+  const a={...file('a.vtu',vtk(300)),text:async()=>{reads++;return vtk(300);}};
+  await assert.rejects(readImport([file('series.pvd',collection(entry(0,'a.vtu')+entry(1,'missing.vtu'))),a],options),/Missing PVD frame/);
+  assert.equal(reads,0);
+});
+for (const [name,changed] of [
+  ['geometry',vtk(400).replace('0 0 0 1 0 0','0 0 0 2 0 0')],
+  ['field units',vtk(400).replace('Unit="K"','Unit="Pa"')],
+  ['field identity',vtk(400).replace('Name="temperature"','Name="pressure"')],
+]) test(`PVD refuses changed ${name} without returning a partial run`,async()=>{
+  await assert.rejects(readImport([file('series.pvd',collection(entry(0,'a.vtu')+entry(1,'b.vtu'))),
+    file('a.vtu',vtk(300)),file('b.vtu',changed)],options),/changed geometry, field layout or source/);
+});
+test('ambiguous file selections never silently import only their first file',async()=>{
+  assert.throws(()=>importKind([]),/Select/);
+  assert.throws(()=>importKind([file('a.vtu',''),file('b.vtu','')]),/PVD collection/);
+  assert.throws(()=>importKind([file('a.pvd',''),file('b.pvd','')]),/one PVD/);
+  await assert.rejects(readImport([file('series.pvd',collection(entry(0,'a.vtu'))),file('a.vtu',vtk(1)),file('a.vtu',vtk(2))],options),/Ambiguous selected path/);
+});
+test('aggregate size and count budgets refuse before reading files',async()=>{
+  let reads=0;
+  const huge={name:'a.vtu',size:MESH_LIMITS.bytes+1,text:async()=>{reads++;return vtk(300);}};
+  await assert.rejects(readImport([huge],options),/aggregate 32 MiB/);
+  const files=[file('series.pvd',''),...Array.from({length:513},(_,i)=>file(`f${i}.vtu`,''))];
+  await assert.rejects(readImport(files,options),/512 frame files/);
+  assert.equal(reads,0);
+});
+test('repeated frame files still spend the aggregate field-value budget',async()=>{
+  const points='0 0 0 1 0 0 0 1 0 0 0 1'+Array(4996).fill(' .5 .5 .5').join('');
+  const arrays=Array.from({length:20},(_,i)=>`<DataArray type="Float64" Name="f${i}" format="ascii">${Array(5000).fill(0).join(' ')}</DataArray>`).join('');
+  const large=vtk(300).replace('NumberOfPoints="4"','NumberOfPoints="5000"')
+    .replace('0 0 0 1 0 0 0 1 0 0 0 1',points).replace('<CellData>',`<PointData>${arrays}</PointData><CellData>`);
+  let reads=0;
+  const shared={...file('one.vtu',large),text:async()=>{reads++;return large;}};
+  await assert.rejects(readImport([file('series.pvd',collection(Array.from({length:20},(_,i)=>entry(i,'one.vtu')).join(''))),shared],options),/2,000,000-value/);
+  assert.equal(reads,1);
+});
+test('full 512-frame manifests fit the XML token budget',()=>{
+  const frames=parsePVD(collection(Array.from({length:512},(_,i)=>entry(i,`f${i}.vtu`)).join('\n')));
+  assert.equal(frames.length,512);assert.equal(frames.at(-1).time,511);
+  assert.throws(()=>parsePVD(collection(Array.from({length:513},(_,i)=>entry(i,'f.vtu')).join(''))),/512/);
+});
+for (const [name,body,pattern] of [
+  ['missing clock','<DataSet file="a.vtu"/>',/explicit finite timestep/],
+  ['nonfinite clock',entry('NaN','a.vtu'),/finite/],
+  ['negative clock',entry(-1,'a.vtu'),/nonnegative/],
+  ['duplicate clock',entry(0,'a.vtu')+entry(0,'b.vtu'),/duplicate times/],
+  ['multiple parts',entry(0,'a.vtu','part="0"')+entry(1,'b.vtu','part="1"'),/multiple parts/],
+  ['multiple groups',entry(0,'a.vtu','group="a"')+entry(1,'b.vtu','group="b"'),/multiple parts or groups/],
+  ['absolute path',entry(0,'/tmp/a.vtu'),/relative/],
+  ['remote path',entry(0,'https://example.com/a.vtu'),/relative/],
+  ['parent traversal',entry(0,'../a.vtu'),/Parent-directory/],
+  ['unsupported frame',entry(0,'a.pvtu'),/VTU or VTR/],
+  ['embedded content','<DataSet timestep="0" file="a.vtu"><DataArray/></DataSet>',/Unsupported content/],
+]) test(`PVD refuses ${name}`,()=>assert.throws(()=>parsePVD(collection(body)),pattern));
+test('PVD refuses external declarations and malformed XML',()=>{
+  assert.throws(()=>parsePVD('<!DOCTYPE x [<!ENTITY x SYSTEM "file:///etc/passwd">]>'+collection(entry(0,'a.vtu'))),/DTD/);
+  assert.throws(()=>parsePVD(collection(entry(0,'a.vtu')).replace('</Collection>','</Piece>')),/Mismatched/);
+});

@@ -27,7 +27,7 @@
     <main id="workspace" tabindex="-1">
       <section class="page-heading"><div><p class="eyebrow">THE LOCAL PHYSICS WORKSPACE</p><h1>Make the invisible visible<span>.</span></h1>
         <p class="lede">Explore a specimen. Follow the energy. Hear the difference.</p></div>
-        <button id="import" class="button secondary">↥ <span>Import a run</span></button></section>
+        <div class="import-actions"><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
           <div class="panel-heading"><span class="eyebrow">01 / EXPERIMENT</span><span class="tag">NATIVE RUST</span></div>
@@ -93,7 +93,8 @@
     </main>
   </div>
 </div>
-<input id="file-input" type="file" accept=".csv,.json,text/csv,application/json" hidden>
+<input id="file-input" type="file" accept=".csv,.json,.vtu,.vtr,.pvd,text/csv,application/json" multiple hidden>
+<input id="folder-input" type="file" webkitdirectory multiple hidden>
 <div id="drop-zone" class="drop-zone" hidden><strong>Drop a run into the Observatory</strong><span>Snapshot JSON or numeric CSV · up to 8 MiB</span></div>
 <div id="notification" class="notification" role="status" aria-live="polite" hidden></div>
 <dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-heading"><h2 id="dialog-title">Observatory</h2><button id="close-dialog" class="small-button" aria-label="Close dialog">×</button></div><div id="dialog-content"></div></dialog>

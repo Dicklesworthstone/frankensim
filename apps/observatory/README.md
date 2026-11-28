@@ -9,7 +9,7 @@ physics surrogate. JSON/CSV visualization also works without a Rust toolchain.
 | Part | Origin | Where |
 |---|---|---|
 | Layer temperatures and stresses, the receiver pressure | core solve: fs-couple's `heated_section_sound` example, run as one native child process | `server.mjs` (runs it), `protocol.mjs` (parses its output) |
-| Imported mesh fields | data from `fs-viz`'s VTU writer, displayed as written | `import-vtu.mjs`, `MESH_FIELDS.md` |
+| Imported mesh fields | ASCII VTU/VTR values and explicitly timed PVD collections, displayed as recorded | `import-vtu.mjs`, `import-files.mjs`, `MESH_FIELDS.md` |
 | Cutaway, traces, spectrum, listening | display and signal analysis only. The cutaway's cross-section is exaggerated and each layer shows one uniform value | `app.mjs`, `visuals.mjs` |
 | Test fixtures | test doubles, not physics evidence | `tests/` |
 
@@ -102,6 +102,12 @@ the model for arrow-key orbit, **+/-** zoom and **0** reset; focus the trace for
 adjacent-sample inspection. Escape cancels an active experiment outside dialogs.
 
 ## Import format
+
+**Import a run** accepts VTU and VTR spatial fields as well as JSON and CSV.
+For a recorded mesh history, select one PVD collection and its frame files together;
+**Import folder** retains nested relative paths. The dialog requires coordinate
+units and, for PVD, recorded time units. See `MESH_FIELDS.md` for supported geometry,
+field semantics and the aggregate 32 MiB budget.
 
 Numeric CSV uses `time_s` followed by up to twelve uniquely named channels:
 
