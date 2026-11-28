@@ -670,7 +670,7 @@ async function main() {
         await sleep(300);
         const two = await at(57.2);
         console.log(`[verify-chrome] A week through the walk-in, 2 trucks: ${JSON.stringify(two.week)} | ${two.hud.slice(0, 80)}`);
-        if (two.week.shortLunches !== 741 || !/short by 741/.test(two.status) || !/^Wednesday/.test(two.hud)) throw new Error(`A week through the walk-in: on 2 trucks Wednesday is not 741 lunches short: ${JSON.stringify(two)}`);
+        if (two.week.shortLunches !== 741 || !/^All 741 of Wednesday's lunches of [a-z ]+ come up short:/.test(two.status) || !/^Wednesday/.test(two.hud)) throw new Error(`A week through the walk-in: on 2 trucks Wednesday is not 741 lunches short: ${JSON.stringify(two)}`);
         await page.$eval("[data-wo-stage]", (el) => el.walkin.set({ frozen: true, trucks: 2, cushion: 0.25 }));
         const full = await at(56.5);
         console.log(`[verify-chrome] A week through the walk-in, frozen, 25% over: floor ${full.floor}, ${JSON.stringify(full.shelved)}, ${JSON.stringify(full.tags)}`);

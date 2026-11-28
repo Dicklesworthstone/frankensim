@@ -1143,31 +1143,32 @@ export function mountWalkInLab(root: HTMLElement): void {
     const parts: string[] = [];
     const shortDays = w.events.filter((e) => e.kind === "prep" && (e.shortLunches ?? 0) > 0);
     const trucks = TRUCK_DAYS[policy.trucks];
+    const pct = Math.round(policy.cushion * 100);
     if (!policy.frozen) {
       if (shortDays.length) {
         const d = shortDays[0]!;
         const it = ITEM[d.item!];
         const before = [...trucks].filter((t) => t < d.day).pop();
         parts.push(
-          `${DAY[d.day]}'s ${d.lunches!.toLocaleString("en-US")} lunches of ${it.dish.toLowerCase()} come up short by ${d.shortLunches!.toLocaleString("en-US")}: ${SHORT_NAME[d.item!]} keep ${it.freshDays} days in the walk-in, counting the day they come, so ${before === undefined ? "no truck this week" : `${DAY[before]}'s truck`} can't carry them that far, and the next truck comes too late. They are bought on the day.`,
+          `${d.shortLunches === d.lunches ? `All ${d.lunches!.toLocaleString("en-US")} of ${DAY[d.day]}'s lunches of ${it.dish.toLowerCase()} come up short` : `${DAY[d.day]}'s ${d.lunches!.toLocaleString("en-US")} lunches of ${it.dish.toLowerCase()} come up short by ${d.shortLunches!.toLocaleString("en-US")}`}: ${SHORT_NAME[d.item!]} keep ${it.freshDays} days in the walk-in, counting the day they come, so ${before === undefined ? "no truck this week" : `${DAY[before]}'s truck`} can't carry them that far, and the next truck comes too late. They are bought on the day.`,
         );
       } else if (policy.trucks === 5) {
         parts.push(`A truck every weekday brings each day's meat on the morning it is cooked, ordered at 2 pm the day before with the final count in hand: nothing short, and the cushion never comes into it.`);
       } else {
-        parts.push(`Every lunch is covered off the trucks: each brings the day's final count and the plan, plus a ${Math.round(policy.cushion * 100)}% cushion, for any lunch before the next truck that its meat will last to.`);
+        parts.push(`Every lunch is covered off the trucks: each brings the day's final count and the plan, ${pct ? `plus a ${pct}% cushion` : "with no cushion"}, for any lunch before the next truck that its meat will last to.`);
       }
     } else {
       const lead = (n: number) => listAnd(ITEMS.filter((i) => i.thawDays === n).map((i) => SHORT_NAME[i.key]));
       const thaw = `The thaw starts at 8 am, a day ahead of the lunch for ${lead(1)} and two for the 10 lb packs of ${lead(2)}, before the final count is in`;
       parts.push(
         shortDays.length
-          ? `${thaw}, so it goes by the plan: ${listAnd(shortDays.map((d) => `${DAY[d.day]} comes up ${lunchesN(d.shortLunches!)} short`))} with a ${Math.round(policy.cushion * 100)}% cushion.`
-          : `Frozen keeps for months, so the trucks only decide how full the freezer gets. ${thaw}, so it goes by the plan and its ${Math.round(policy.cushion * 100)}% cushion, a whole case at a time; once thawed it keeps no longer than fresh.`,
+          ? `${thaw}, so it goes by the plan: ${listAnd(shortDays.map((d) => `${DAY[d.day]} comes up ${lunchesN(d.shortLunches!)} short`))} with ${pct ? `a ${pct}% cushion` : "no cushion"}.`
+          : `Frozen keeps for months, so the trucks only decide how full the freezer gets. ${thaw}, so it goes by the plan${pct ? ` and its ${pct}% cushion` : " alone"}, a whole case at a time; once thawed it keeps no longer than fresh.`,
       );
     }
     const thrownBy = ITEMS.filter((i) => w.thrownBy[i.key] > 0.5).map((i) => `${lb(w.thrownBy[i.key])} of ${SHORT_NAME[i.key]}`);
     parts.push(thrownBy.length ? `Thrown out this week, each at the end of its last day: ${listAnd(thrownBy)}, ${lb(w.thrownLb)} in all.` : "Nothing was thrown out this week.");
-    if (m) parts.push(`Over 300 weeks of counts scattered around the plan, two in three within 10% of it, half throw out more than ${lb(m.thrownLb.mid)} and 1 in 10 more than ${lb(m.thrownLb.p90)}; ${m.anyShort === 0 ? "none comes up short" : m.anyShort < 0.005 ? `${Math.round(m.anyShort * 300)} in 300 come up short somewhere` : `${Math.round(m.anyShort * 100)}% come up short somewhere`}.`);
+    if (m) parts.push(`Over 300 weeks of counts scattered around the plan, two in three within 10% of it, half throw out more than ${lb(m.thrownLb.mid)} and 1 in 10 more than ${lb(m.thrownLb.p90)}; ${m.anyShort === 0 ? "none comes up short" : m.anyShort < 0.005 ? `${Math.round(m.anyShort * 300)} in 300 comes up short somewhere` : `${Math.round(m.anyShort * 100)}% come up short somewhere`}.`);
     const floor = film.layout.floorMost.walkin + film.layout.floorMost.freezer;
     if (floor) {
       for (const b of ["walkin", "freezer"] as const) {
