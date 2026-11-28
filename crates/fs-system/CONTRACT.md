@@ -5274,3 +5274,19 @@ z and the swing `theta_n = theta0 + (w0 / omega) sin(n phi)`, `tan(phi / 2) =
 omega dt / 2`, on the ground and on a falling platform. No claim: a pivot off
 the centroid, and the child's mass in its parent's: the parent moves as if the
 child were not on it.
+
+## A turning tip strikes a plate (bead `frankensim-rc-1109-root-3gc12.13.1`)
+
+A Hertz contact whose side `a` is a revolute child declares `:point` (the tip
+from the pivot at turn 0), `:normal` and `:tip-radius` (`R*`, declared). Side
+`b` is an unturned ground box whose axes hold the joint's axis `+-e_k` and the
+normal. A `PoseGap` on the child's turn and the parent's slide coordinate (none
+on the ground) gives the gap from the tip to that face, a plate of the box's
+span and depth, in the basis `e_(k+1)`, `n x e_(k+1)` (`n` the joint's unit
+axis), and starts the contact at minus the gap. The receipt names the face
+(part, axis, sign) with its point, span, depth and normal, and records the tip,
+pivot, slide axis, start pose and gap. Refused by name: `:gap`,
+`:initial-closure`, a moving, turned or non-box side `b`, axes off the box, a
+tip beside it, a parent neither ground nor an in-plane slide, a start overlap.
+fs-runtime's `runtime_core` holds the pose, closure and rebound. No claim:
+another face or corner of either part, friction.

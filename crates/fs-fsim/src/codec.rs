@@ -1512,6 +1512,9 @@ pub fn admit_assembly_source(
                         "restitution",
                         "station-x",
                         "station-y",
+                        "point",
+                        "normal",
+                        "tip-radius",
                     ],
                     &scope,
                 )?;
@@ -1606,6 +1609,7 @@ pub fn admit_assembly_source(
                     ("restitution", "restitution", Dims::NONE),
                     ("station-x", "station_x", LENGTH),
                     ("station-y", "station_y", LENGTH),
+                    ("tip-radius", "tip_radius", LENGTH),
                 ] {
                     let Some(n) = kw.get(flag) else {
                         continue;
@@ -1620,6 +1624,22 @@ pub fn admit_assembly_source(
                             as_qty_d(n, dims, flag)?
                         };
                         state.push((ParameterKey::new(key, dims), q));
+                    }
+                }
+                // A Hertz contact on a turning part: its tip in the part's frame and the outward
+                // normal of the face it strikes, by component.
+                for (flag, dims) in [("point", LENGTH), ("normal", Dims::NONE)] {
+                    let Some(n) = kw.get(flag) else { continue };
+                    if !hertz {
+                        return Err(err(format!("{scope}: :{flag} needs a hertz contact")));
+                    }
+                    let v = if dims == Dims::NONE {
+                        as_vec3(n, flag)?.map(QtyAny::dimensionless)
+                    } else {
+                        as_qty3(n, flag)?
+                    };
+                    for (axis, q) in ["x", "y", "z"].into_iter().zip(v) {
+                        state.push((ParameterKey::new(format!("{flag}_{axis}"), dims), q));
                     }
                 }
                 let bare = "a temperature source takes no card or state";

@@ -2810,6 +2810,7 @@ name = "fs-runtime"
 version = "0.0.1"
 dependencies = [
  "fs-alloc",
+ "fs-dcontact",
  "fs-exec",
  "fs-fsim",
  "fs-matdb",

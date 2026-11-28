@@ -1180,6 +1180,9 @@ fn check_hertz_state(
                 check_qty(*q, VELOCITY, &f, true, false)?;
                 has_v = true;
             }
+            "tip_radius" => check_qty(*q, LENGTH, &f, true, false)?,
+            "point_x" | "point_y" | "point_z" => check_qty(*q, LENGTH, &f, false, false)?,
+            "normal_x" | "normal_y" | "normal_z" => check_qty(*q, Dims::NONE, &f, false, false)?,
             other => {
                 return Err(DraftAssemblyError::new(
                     f,
@@ -1205,6 +1208,11 @@ fn check_hertz_state(
             scope,
             "station_x and station_y pair required",
         ));
+    }
+    let pose = |k: &str| k.starts_with("point_") || k.starts_with("normal_") || k == "tip_radius";
+    if !matches!(state.iter().filter(|(k, _)| pose(&k.name)).count(), 0 | 7) {
+        let why = "a contact on a turning part needs all of point, normal and tip_radius";
+        return Err(DraftAssemblyError::new(scope, why));
     }
     Ok(())
 }

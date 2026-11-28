@@ -22,3 +22,6 @@ fs-system = { path = "../fs-system", features = ["plate-slices"] }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+fs-dcontact = { path = "../fs-dcontact", features = ["component"] }

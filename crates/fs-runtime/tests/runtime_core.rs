@@ -2,14 +2,15 @@
 //! full 10-example `.fsim` sweep against the shared `fs-cli` lowering registry,
 //! live `set_input` work booking, `seed_override`, `render_f32` halt/silence,
 //! inline probe target guards, `from_system` per-step latch checks, the weight
-//! along a vertical prismatic joint, and a revolute child's swing.
+//! along a vertical prismatic joint, a revolute child's swing, and its corner's strike.
 
 use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_dcontact::component::ContactState;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_fsim::{PackCatalog, admit_assembly_source};
 use fs_runtime::AssemblyRuntime;
 use fs_scenario::assembly::draft::{PhysicsDomain, ProbeDecl, ProbeKind};
-use fs_system::elements::Motion;
+use fs_system::elements::{Motion, Pose};
 use fs_system::lowering::Observed;
 use fs_system::{LoweredSystem, LoweringRegistry};
 
@@ -49,6 +50,10 @@ const KATS_PACK: &[u8] = include_bytes!(
 const RUBBER_PACK: &[u8] = include_bytes!(
     "../../../examples/assemblies/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk"
 );
+const HICKORY_PACK: &[u8] =
+    include_bytes!("../../fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+const MYLAR_PACK: &[u8] =
+    include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
 
 const INLINE_THERMAL_FSIM: &str = r#"(assembly "inline_thermal"
   (version 1) (units "SI") (seed 0x11)
@@ -729,4 +734,109 @@ fn a_pawl_sized_revolute_child_swings_on_a_soft_torsional_spring() {
         }
         assert!(rt.ledger().energy_residual_j().abs() < 1.0e-9, "{dt}");
     }
+}
+
+/// A box on a pin, carried by a slide, strikes a ground plate with its corner `d`; the receipt
+/// holds the `.fsim`'s face, tip and start. Each step the pose is the bodies' coordinates bit for
+/// bit and the closure minus the gap at them within 16 eps a step, terms under 1 m (`PoseGap`
+/// gives the exact secant). The rebound is `e` to the step error, plus 1e-6 for turn and springs.
+#[test]
+fn a_turning_box_strikes_a_ground_plate_with_its_corner() {
+    let (x0, v0, e, d, lx, half) = (-0.05, 0.5, 0.8, [0.25, -0.2], 0.02, 0.25_f64);
+    let theta0 = 2.0 * half.sin().atan2(half.cos());
+    let tip = |t: f64| {
+        let (c, s) = (t.cos(), t.sin());
+        [d[0] * c - d[1] * s, d[0] * s + d[1] * c]
+    };
+    let px = tip(theta0)[0] + 2.5e-4 + lx / 2.0;
+    let ax = px - lx / 2.0;
+    let gap = |s: f64, t: f64| ax - (s - x0 + tip(t)[0]);
+    let wood = r#":material "carya-ovata" :query-at (T 293.15K moisture_content 0.12)
+    :physics (mechanics) :fidelity lumped"#;
+    let still = |v: f64| {
+        format!(":linear-velocity ({v:?}m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)")
+    };
+    let text = format!(
+        r#"(assembly "corner"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.01s :dt 0.00001s :sample-rate 100000Hz)
+  (part "platform" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m) {wood}
+    :initial (:position ({x0:?}m 0m 0m) :orientation (1 0 0 0) {go}))
+  (part "rotor" :kind rigid-body :geometry (box 0.5m 0.4m 0.1m) {wood}
+    :initial (:position (0m 0m 0m) :orientation ({c:?} 0 0 {s:?}) {stop}))
+  (part "plate" :kind driven-body :geometry (box {lx:?}m 0.1m 0.1m)
+    :material "polyethylene-terephthalate" :query-temp 293.15K :physics (mechanics) :fidelity lumped
+    :initial (:position ({px:?}m -0.07m 0m) :orientation (1 0 0 0) {stop}))
+  (joint "slide" :kind prismatic :parent root :child "platform" :axis (1 0 0)
+    :stiffness 0.000001N/m)
+  (joint "pin" :kind revolute :parent "platform" :child "rotor" :axis (0 0 1) :stiffness 20N*m/rad)
+  (interface "hit" :kind hertz-contact :a "rotor" :b "plate" :point (0.25m -0.2m 0m)
+    :normal (-1 0 0) :tip-radius 0.0004m :restitution {e:?} :approach-speed {v0:?}m/s
+    :maximum-force 100000N :maximum-penetration 0.001m)
+)"#,
+        c = half.cos(),
+        s = half.sin(),
+        go = still(v0),
+        stop = still(0.0),
+    );
+    let packs = PackCatalog::from_raw_bytes(&[HICKORY_PACK, MYLAR_PACK]).unwrap();
+    let admitted = admit_assembly_source(text.as_bytes(), &packs).unwrap();
+    let lower = || cli_registry().lower(&admitted.draft, &admitted.card_store);
+    let lowered = lower().unwrap();
+    let receipt = &lowered.receipt.interfaces[0].parameter_sources;
+    let value = |name: &str| receipt.iter().find(|p| p.parameter == name).unwrap().value;
+    let names = "face_point[0] face_point[1] face_span face_depth face_normal[0] face_normal[1] \
+        tip_offset[0] tip_offset[1] pivot_at_s0[0] pivot_at_s0[1] slide_axis[0] slide_axis[1] \
+        start_s start_turn start_gap effective_radius";
+    let g0 = gap(x0, theta0);
+    let want = [
+        ax, -0.07, 0.1, lx, -1.0, 0.0, d[0], d[1], -x0, 0.0, 1.0, 0.0, x0, theta0, g0, 4.0e-4,
+    ];
+    let tol = 4.0 * f64::EPSILON;
+    for (name, want) in names.split_whitespace().zip(want) {
+        let got = value(name);
+        assert!((got - want).abs() <= tol, "receipt {name}: {got}");
+    }
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    let key = StreamKey {
+        seed: admitted.seed,
+        kernel_id: 119,
+        tile: 0,
+        iteration: 0,
+    };
+    let rebound = |dt: f64| {
+        let mut lowered = lower().unwrap();
+        let names = ["platform", "rotor", "interface.hit", "interface.hit.pose"];
+        let [slide, pin, hit, pose] = names.map(|n| lowered.node_map[n]);
+        let mut touched = false;
+        for k in 1..=4000_u32 {
+            pool.scope(|a| {
+                let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+                lowered.system.step(dt, &cx).unwrap();
+            });
+            let sys = &lowered.system;
+            let [x, w] = [slide, pin].map(|n| sys.state::<Motion>(n).unwrap());
+            let q = sys.state::<Pose>(pose).unwrap();
+            let bits = [q.s_m, q.theta_rad, x.position_m, w.position_m].map(f64::to_bits);
+            assert!(bits[..2] == bits[2..], "pose at step {k}: {q:?}");
+            let closure = sys.state::<ContactState>(hit).unwrap().closure_m;
+            let g = gap(x.position_m, w.position_m);
+            let tol = 16.0 * f64::EPSILON * f64::from(k);
+            let off = closure + g;
+            assert!(off.abs() <= tol, "closure at step {k}: off by {off:e}");
+            touched |= closure > 0.0;
+            if touched && closure < 0.0 {
+                return (w.velocity_m_s * tip(w.position_m)[1] - x.velocity_m_s) / v0;
+            }
+        }
+        panic!("no rebound in 4000 steps of {dt} s");
+    };
+    let (coarse, fine) = (rebound(1.0e-5), rebound(5.0e-6));
+    let why = format!("rebound {coarse} at dt, {fine} at dt/2, declared {e}");
+    assert!((fine - e).abs() <= (coarse - fine).abs() + 1.0e-6, "{why}");
 }
