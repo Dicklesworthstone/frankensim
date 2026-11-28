@@ -27,7 +27,7 @@
  *   NSF-SLICER-ROTARY: joints "rotary_blade_spin", "carriage_slide", "gauge_plate", "index_knob". tick spins the blade
  *     and strokes the carriage with load; set("carriage", -1..1) places the carriage; set("thickness", 0..1) turns the
  *     index knob and opens the gauge plate.
- *   NSF-PORTION-SCALE-DIGI: set("weight", kg) shows the reading.
+ *   NSF-PORTION-SCALE-DIGI: set("weight", v) shows the reading, in kg; set("unit", 1) switches it to lb (v then in lb).
  *   NSF-GRATER-BOX, NSF-CUTTING-BOARD-HDPE-24X18: none.
  */
 import * as THREE from "three";
@@ -3174,11 +3174,11 @@ function knobGeo(s: Shop, r: number): THREE.BufferGeometry {
 }
 
 /** A seven-segment readout drawn on a canvas: the digits of a weight, green on black. */
-function drawReadout(c: HTMLCanvasElement, kg: number): void {
+function drawReadout(c: HTMLCanvasElement, v: number, unit: "kg" | "lb" = "kg"): void {
   const x = c.getContext("2d")!;
   x.fillStyle = "#050807";
   x.fillRect(0, 0, c.width, c.height);
-  const text = Math.max(0, Math.min(99.99, kg)).toFixed(2).padStart(5, " ");
+  const text = Math.max(0, Math.min(99.99, v)).toFixed(2).padStart(5, " ");
   const seg: Record<string, string> = { "0": "abcdef", "1": "bc", "2": "abged", "3": "abgcd", "4": "fgbc", "5": "afgcd", "6": "afgedc", "7": "abc", "8": "abcdefg", "9": "abcdfg", " ": "" };
   const H = c.height * 0.7;
   const W = H * 0.5;
@@ -3207,7 +3207,7 @@ function drawReadout(c: HTMLCanvasElement, kg: number): void {
   }
   x.fillStyle = "#5dff8a";
   x.font = `${Math.round(c.height * 0.22)}px sans-serif`;
-  x.fillText("kg", c.width - 34, c.height - 10);
+  x.fillText(unit, c.width - 34, c.height - 10);
 }
 
 /**
@@ -3251,13 +3251,7 @@ const portionScale: Builder = (s, e) => {
   if (far) {
     blk(s, p.ss, [w / 2 - pw / 2, h - 0.01, pz - pw / 2], [w / 2 + pw / 2, h, pz + pw / 2], 0);
     s.add(p.ssDull, new THREE.CylinderGeometry(0.03, 0.03, h - 0.01 - 0.088, 6, 1, true), [w / 2, (h - 0.01 + 0.088) / 2, pz]);
-    return () => ({
-      set: (name, v) => {
-        if (name !== "weight") return;
-        drawReadout(canvas, v);
-        tex.needsUpdate = true;
-      },
-    });
+    return readoutHooks(canvas, tex);
   }
   s.add(p.ssDull, cyl(s, 0.03, 0.013, "y", 24), [w / 2, 0.0945, pz]);
   if (s.fine(1)) s.add(p.rubber, torus(s, 0.031, 0.002, "y", Math.PI * 2, 24, 6), [w / 2, 0.089, pz]);
@@ -3277,14 +3271,31 @@ const portionScale: Builder = (s, e) => {
     top.rotateX(-Math.PI / 2);
     s.add(p.ss, top, [0, h - 0.0012, 0]);
   }
-  return () => ({
-    set: (name, v) => {
-      if (name !== "weight") return;
-      drawReadout(canvas, v);
-      tex.needsUpdate = true;
-    },
-  });
+  return readoutHooks(canvas, tex);
 };
+/** The scale's hooks: its reading (redrawn only when the digits change) and its units key. */
+function readoutHooks(canvas: HTMLCanvasElement, tex: THREE.CanvasTexture): () => Hooks {
+  return () => {
+    let unit: "kg" | "lb" = "kg";
+    let shown = "0.00 kg";
+    let value = 0;
+    const draw = () => {
+      const key = `${Math.max(0, Math.min(99.99, value)).toFixed(2)} ${unit}`;
+      if (key === shown) return;
+      shown = key;
+      drawReadout(canvas, value, unit);
+      tex.needsUpdate = true;
+    };
+    return {
+      set: (name, v) => {
+        if (name === "weight") value = v;
+        else if (name === "unit") unit = v ? "lb" : "kg";
+        else return;
+        draw();
+      },
+    };
+  };
+}
 
 /** The box grater's top width over its foot's, which its face patterns are drawn to. */
 const GRATER_TAPER = 0.71;

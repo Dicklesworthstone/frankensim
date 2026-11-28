@@ -775,7 +775,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>04</b><i></i>Cold chain</p>
               <h2 class="d3" id="cold-title">From the walk-in <em class="g">to the doorstep</em>.</h2>
               <p class="kicker">
-                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Over a week, every case of meat and fish has to arrive in time to be ready for its lunch, thawed if it came frozen, and be gone by the end of its last day. All three are live models, and each tells you when the food crosses a safety line.
+                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Over a week, every case of meat and fish has to arrive in time to be ready for its lunch, thawed if it came frozen, and be gone by the end of its last day. And a case of short ribs, weighed from the box to the plate, shows how many lunches it really makes. All four are live models; the first three tell you when the food crosses a safety line.
               </p>
             </div>
             <a class="more" href="#cold-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -926,6 +926,67 @@
               <div>
                 <code class="formula">last day = day in + keeps − 1<br />order = ⌈(count of the truck's day + plan · (1 + cushion) of later days it lasts to − on hand) / case⌉ · case<br />thaw = ⌈(plan · (1 + cushion) − thawed on hand) / case⌉ · case, its thawing days ahead</code>
                 <p class="model">Model: <code>walkInWeek</code>, three weeks run and the middle one shown, its stock carried in from the week before. Keeping times: the federal cold storage chart (foodsafety.gov), USDA's guidance on thawing and Clemson Extension's on canned goods. Counting the days as date marks do, storage height and shelf order: the FDA Food Code (§3-501.17, §3-305.11 and its annex).</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal bo-fig cp-fig" id="case-to-plate">
+            <header class="fig-head">
+              <p class="todo">Weigh a case of short ribs from the box to the plate</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage cp-stage" data-cp-stage>
+                <canvas data-cp-canvas tabindex="0" aria-label="A prep line from the front. A cook behind a steel table lifts boneless short ribs one at a time out of an open 40 lb case, trims each on a cutting board and drops it into a hotel pan on a scale at their left, the reading climbing with every piece. They carry each panful to a tilt skillet behind them and tip it in, braise the meat under the lid, then lift it out piece by piece with tongs into a clean pan a second cook holds. That pan goes back on the scale. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud" aria-hidden="true"><b data-cp-hud-clock>Thursday, 6:00 am</b><span data-cp-hud-doing>…</span></div>
+                <span class="bo-tag" data-cp-tag="scale" style="--c:#f87171" hidden aria-hidden="true"><i>On the scale</i><b>…</b></span>
+                <span class="bo-tag" data-cp-tag="case" style="--c:#d6b98c" hidden aria-hidden="true"><i>The case</i><b>…</b></span>
+                <span class="bo-tag" data-cp-tag="skillet" style="--c:#fb923c" hidden aria-hidden="true"><i>Tilt skillet</i><b>…</b></span>
+              </div>
+              <div class="lab bo-lab cp-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles cp-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>Out of a case</span><b><i data-cp-out>…</i></b><small data-cp-out-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fbbf24"><span>Lunches a case</span><b><i data-cp-lunches>…</i></b><small data-cp-lunches-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>Cases for Thursday</span><b><i data-cp-cases>…</i></b><small data-cp-cases-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>The invoice</span><b><i data-cp-invoice>…</i></b><small data-cp-invoice-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Where the case's 40 lb go</b><span class="wk-keys cp-keys"><span style="--k:#f87171">On the plate</span><span style="--k:#7dd3fc">Water</span><span style="--k:#fcd34d">Fat</span><span style="--k:#a8a29e">Trimmed off</span></span></p>
+                    <div class="bo-chart cp-chart" data-cp-chart role="img" aria-label="The 40 lb case split into the meat on the plate, the water and fat the braise gives up, and the trim, with the spread of USDA's samples below it."></div>
+                    <p class="rs-map-note">The trim is the silverskin and hard fat cut away before it cooks. In the braise the meat's proteins tighten and squeeze out water, and some fat renders; both end up as juice in the pan and steam under the lid, so the meat that comes out weighs less than what went in. USDA weighed 30 samples of this cut before and after braising. On average two thirds came out, but one sample kept less than half and another nearly all of it, so the same case can feed a third fewer lunches or nearly half as many again. A kitchen that weighs each batch in and out learns its own number, and orders and portions by it.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Thursday's short rib braise from the walk-in week, one 40 lb case of it. The cook trims each piece and drops it into a pan on the scale, tips the pan into the tilt skillet, braises the meat covered for three hours and lifts it out into a clean pan to weigh again. What comes out sets how many lunches a case makes, how many cases to order, and whether the invoice adds up.</p>
+                  <label class="range"><span><b>The braise keeps</b><output data-cp-yield-val>66%</output></span><input type="range" min="45" max="97" step="1" value="66" data-cp-yield aria-label="How much of the trimmed weight the braise keeps, in percent" /></label>
+                  <label class="range"><span><b>Each plate gets</b><output data-cp-portion-val>7.4 oz</output></span><input type="range" min="5" max="10" step="0.1" value="7.4" data-cp-portion aria-label="The cooked portion on each plate, in ounces" /></label>
+                  <div class="field">
+                    <p class="micro">Go to</p>
+                    <div class="seg fill cp-go" role="group" aria-label="Go to a step">
+                      <button type="button" data-cp-go="trim0" aria-pressed="true">Trim</button>
+                      <button type="button" data-cp-go="tip0" aria-pressed="false">Skillet</button>
+                      <button type="button" data-cp-go="lidShut" aria-pressed="false">Braise</button>
+                      <button type="button" data-cp-go="out" aria-pressed="false">Out</button>
+                      <button type="button" class="cp-play" data-cp-play>Pause</button>
+                    </div>
+                  </div>
+                  <div class="status" data-cp-status data-state="ok">Weighing the case…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="case-to-plate-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The case is 40 lb of boneless beef chuck short ribs, as bought. USDA's nutrient database lists 7% of this cut as refuse, the connective tissue trimmed off before cooking, so 37.2 lb goes into the skillet. USDA's table of cooking yields weighed 30 samples of the same cut raw and again hot out of the braise: they kept 66.07% of their raw weight on average, two in three between 54% and 78%, the least 44.9% and the most 97.3%. The weight lost splits between water and fat as USDA measured them, 31.27 points of moisture to 4.18 of fat.</p>
+                <p>The plan is the walk-in week's: 12 oz of short rib bought for each lunch, which at the average yield is 7.4 oz on the plate. Thursday's final count is 431 lunches, and the week's truck brought 10 cases for it. A case makes as many whole plates as its cooked weight holds at the portion; the order is the cases the day's lunches need, rounded up. If every plate got its portion, what the truck brought less what the lunches used should still be in the walk-in, raw; if none is, every pound bought went onto those plates, at the larger portion the tile shows, or somewhere else.</p>
+              </div>
+              <div>
+                <code class="formula">into the braise = case · (1 − 7%)<br />on the plate = into the braise · yield<br />lunches = ⌊on the plate · 16 / portion⌋<br />cases = ⌈lunches · portion / 16 / ((1 − 7%) · yield) / 40⌉</code>
+                <p class="model">Model: <code>caseToPlate</code>, with the walk-in week's Thursday. Trim: USDA National Nutrient Database for Standard Reference, Release 28 (NDB 23128). Braising yield, moisture and fat: USDA Table of Cooking Yields for Meat and Poultry (NDB 23125).</p>
               </div>
                 </div>
               </details>

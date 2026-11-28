@@ -4,7 +4,8 @@
  *
  * Verifies:
  *   - ZERO console errors, ZERO uncaught page errors, ZERO failed network fetches (404/500)
- *   - ALL 15 WebGL canvases (14 figures; the two-kitchen figure has two) render non-blank frames (pixel variance > 0)
+ *   - ALL 26 WebGL canvases (22 figures; the two-kitchen figure has two, the combi trip its two screens, the camera
+ *     glasses their own) render non-blank frames (pixel variance > 0)
  *   - Each of the 5 hero kitchens builds cleanly, within the draw-call ceiling (DRAW_CEILING, shadow pass included)
  *   - Clicking "Deglaze 120 mL Wine" drops T_pan and increases vapor_released_g
  *   - The delivery box's fast estimate answers in range (quoting its measured error) and refuses out of range
@@ -166,7 +167,7 @@ async function main() {
     }
 
     // 4. Mount all chapters cleanly by scrolling through each and verifying every figure's WebGL canvas renders non-blank frames
-    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
     const canvasSelectors = [
       "[data-hero-canvas]",
       "[data-eq-canvas]",
@@ -175,6 +176,7 @@ async function main() {
       "[data-oven-canvas]",
       "[data-cold-canvas]",
       "[data-wo-canvas]",
+      "[data-cp-canvas]",
       "[data-brigade-canvas]",
       "[data-pivot-canvas]",
       "[data-week-canvas]",
@@ -687,6 +689,70 @@ async function main() {
         });
       }
 
+      if (sid === "case-to-plate") {
+        // A 40 lb case at USDA's average braise (66.07%) and the plan's 7.4 oz: 24.6 lb cooked, 53 lunches, 9 cases for
+        // Thursday's 431, and of the week's 10 cases 77 lb should be left (as the walk-in week finds). The scale climbs a
+        // trimmed piece (2.66 lb) at a time to 18.6 lb for the first panful, reads nothing while the pan is carried, and
+        // the cooked 24.6 lb once the clean pan is set on it. At 45% kept the same order comes up 75 lb short. Through the
+        // whole film neither cook's hand jumps and no piece of meat does.
+        const info = () => page.$eval("[data-cp-stage]", (el) => el.caseplate.info());
+        const at = async (r) => {
+          await page.$eval("[data-cp-stage]", (el, r) => {
+            el.caseplate.hold(true);
+            el.caseplate.seek(r);
+          }, r);
+          await sleep(250);
+          return info();
+        };
+        const text = (sel) => page.$eval(sel, (el) => el.textContent ?? "");
+        const base = await info();
+        const tiles = [await text("[data-cp-out]"), await text("[data-cp-lunches]"), await text("[data-cp-cases]"), await text("[data-cp-invoice]")];
+        console.log(`[verify-chrome] What a case comes to: ${tiles.join(" | ")} | film ${base.length} s | ${base.status.slice(0, 90)}`);
+        if (tiles.join("|") !== "24.6 lb|53|9 cases|77 lb left" || !/53 lunches of 7\.4 oz/.test(base.status)) throw new Error(`What a case comes to: as set the tiles are not as expected: ${JSON.stringify({ tiles, status: base.status })}`);
+        const k = base.keys;
+        const full = await at(k.pick0 - 0.3);
+        const carried = await at(k.tip0 - 1);
+        const out = await at(base.b.placed + 0.5);
+        console.log(`[verify-chrome] What a case comes to, the scale: ${full.reading} lb before the first trip, ${carried.reading} carried, ${out.reading} out | ${out.hud.slice(0, 100)}`);
+        if (Math.abs(full.reading - 18.6) > 0.05 || carried.reading !== 0 || Math.abs(out.reading - 24.58) > 0.05 || !/24\.6 lb of braised short rib/.test(out.hud)) throw new Error(`What a case comes to: the scale does not read the case as it goes: ${JSON.stringify({ full, carried, out })}`);
+        // Every tenth of a second of the routine, seeking (which shows the moment at once): the fastest hand and piece.
+        const motion = await page.$eval("[data-cp-stage]", (el, end) => {
+          const cp = el.caseplate;
+          cp.hold(true);
+          const fast = { hand: { v: 0, r: 0, i: -1 }, piece: { v: 0, r: 0, i: -1 } };
+          const speed = (a, b, dt) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
+          cp.seek(0);
+          let last = cp.info();
+          for (let r = 0.1; r <= end; r += 0.1) {
+            cp.seek(r);
+            const now = cp.info();
+            const dt = now.r - last.r;
+            for (const [kind, list] of [["hand", "hands"], ["piece", "pieces"]])
+              now[list].forEach((p, i) => {
+                const v = speed(p, last[list][i], dt);
+                if (v > fast[kind].v) fast[kind] = { v: +v.toFixed(2), r: now.r, i };
+              });
+            last = now;
+          }
+          return fast;
+        }, base.b.placed + 2);
+        console.log(`[verify-chrome] What a case comes to, the fastest hand: ${motion.hand.v} m/s at ${motion.hand.r} s; the fastest piece: ${motion.piece.v} m/s at ${motion.piece.r} s`);
+        if (motion.hand.v > 3.5 || motion.piece.v > 3) throw new Error(`What a case comes to: a hand or a piece jumps: ${JSON.stringify(motion)}`);
+        await page.$eval("[data-cp-stage]", (el) => el.caseplate.set({ yield: 0.45 }));
+        await sleep(200);
+        const least = await info();
+        const lt = [await text("[data-cp-lunches]"), await text("[data-cp-cases]"), await text("[data-cp-invoice]")];
+        console.log(`[verify-chrome] What a case comes to, at 45%: ${lt.join(" | ")} | ${least.status.slice(0, 90)}`);
+        if (lt.join("|") !== "36|12 cases|75 lb short" || !/come up 75 lb short/.test(least.status)) throw new Error(`What a case comes to: at 45% kept the order is not short: ${JSON.stringify({ lt, status: least.status })}`);
+        await at(k.tip0 + 1.6);
+        await page.screenshot({ path: path.join(VERIFY_DIR, "ch4-case-to-plate.png"), fullPage: false });
+        console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch4-case-to-plate.png");
+        await page.$eval("[data-cp-stage]", (el) => {
+          el.caseplate.set({ yield: 0.6607, portion: 7.4 });
+          el.caseplate.hold(false);
+        });
+      }
+
       if (sid === "hood") {
         // Flush with the hood's edge and the gap open, the broilers need 5,100 cfm: at the code's 4,000 smoke rolls out
         // under the edge. Pushed 12 inches back with the gap sealed they need 2,800: all of it caught, and none out in
@@ -857,9 +923,9 @@ async function main() {
       }
     }
 
-    // 5. Verify ALL 25 WebGL canvases (21 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
+    // 5. Verify ALL 26 WebGL canvases (22 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
     const nonBlankSummary = await page.evaluate(async () => {
-      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
       const sels = [
         "[data-hero-canvas]",
         "[data-eq-canvas]",
@@ -868,6 +934,7 @@ async function main() {
         "[data-oven-canvas]",
         "[data-cold-canvas]",
         "[data-wo-canvas]",
+        "[data-cp-canvas]",
         "[data-brigade-canvas]",
         "[data-pivot-canvas]",
         "[data-week-canvas]",
@@ -893,7 +960,7 @@ async function main() {
         return { id, w: c?.width || 0, h: c?.height || 0 };
       });
     });
-    console.log("[verify-chrome] All 25 WebGL canvases active:", nonBlankSummary);
+    console.log("[verify-chrome] All 26 WebGL canvases active:", nonBlankSummary);
     for (const item of nonBlankSummary) {
       if (item.w < 200 || item.h < 200) {
         throw new Error(`Canvas backing buffer too small: ${JSON.stringify(item)}`);
