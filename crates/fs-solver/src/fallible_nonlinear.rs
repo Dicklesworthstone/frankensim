@@ -537,6 +537,11 @@ fn solve_linear_fgmres<P: FallibleNonlinearProblem>(
 
 /// Solve `F(x) = 0` with matrix-free Newton--Krylov and direct typed error propagation.
 ///
+/// The Eisenstat--Walker forcing of each step after the first is never below
+/// `0.5 target / |F|` (Kelley 1995, eq. 6.20): a linear solve that tight already
+/// carries the step to the target, and a tighter one is unreachable for a Jacobian
+/// action with rounding or finite-difference error in it.
+///
 /// # Errors
 /// Returns [`FallibleNewtonError::Problem`] with the owner's exact refusal (never encoded
 /// as `NaN`), [`FallibleNewtonError::Cancelled`] on cooperative `Cx` cancellation, or a
@@ -584,7 +589,11 @@ pub fn solve_fallible_newton_krylov<P: FallibleNonlinearProblem>(
             config.forcing_maximum
         } else {
             let ratio = residual_before / previous_norm.max(f64::MIN_POSITIVE);
+            // After a first step that took a gear mesh's monolithic block from 1.07 to
+            // 3.1e-12, the bare forcing asked FGMRES for 1e-13 of a finite-difference
+            // action, which it cannot reach, where the stop at 1e-14 needed 1.6e-3.
             (config.forcing_gamma * fs_math::det::pow(ratio, config.forcing_exponent))
+                .max(0.5 * target / residual_before)
                 .clamp(config.forcing_minimum, config.forcing_maximum)
         };
         let rhs: Vec<f64> = residual.iter().map(|v| -*v).collect();
@@ -847,6 +856,83 @@ mod tests {
             output[1] = direction[0] + 2.0 * x[1] * direction[1];
             Ok(())
         }
+    }
+
+    /// A linear residual whose Jacobian action carries an erratic relative error of
+    /// up to 1e-10, as a finite-difference action does: each component is scaled by
+    /// `1 + 1e-10 h`, with `h` in `[-1, 1)` drawn from the bits of the direction.
+    struct JitteredJacobianLinear;
+
+    fn jitter(direction: &[f64], component: u64) -> f64 {
+        let bits = direction
+            .iter()
+            .fold(0x9e37_79b9_7f4a_7c15 ^ component, |h, v| {
+                (h ^ v.to_bits()).wrapping_mul(0x0000_0100_0000_01b3)
+            });
+        let h = f64::from(u32::try_from(bits >> 32).unwrap()) / 2_147_483_648.0 - 1.0;
+        1.0 + 1.0e-10 * h
+    }
+
+    impl FallibleNonlinearProblem for JitteredJacobianLinear {
+        type Error = DomainRefusal;
+
+        fn dimension(&self) -> usize {
+            2
+        }
+
+        fn residual(
+            &self,
+            x: &[f64],
+            residual: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), Self::Error> {
+            let _ = cx;
+            residual[0] = 4.0 * x[0] + x[1] - 1.0;
+            residual[1] = x[0] + 3.0 * x[1] - 2.0;
+            Ok(())
+        }
+
+        fn jacobian_apply(
+            &self,
+            x: &[f64],
+            direction: &[f64],
+            output: &mut [f64],
+            cx: &Cx<'_>,
+        ) -> Result<(), Self::Error> {
+            let _ = (x, cx);
+            output[0] = (4.0 * direction[0] + direction[1]) * jitter(direction, 0);
+            output[1] = (direction[0] + 3.0 * direction[1]) * jitter(direction, 1);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn fallible_newton_krylov_asks_the_linear_solve_only_for_what_the_target_needs() {
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| {
+            let cfg = NewtonKrylovConfig {
+                absolute_tolerance: 1.0e-14,
+                relative_tolerance: 0.0,
+                linear_restart: 2,
+                max_linear_cycles: 4,
+                forcing_minimum: 1.0e-13,
+                forcing_maximum: 1.0e-6,
+                ..NewtonKrylovConfig::default()
+            };
+            let sol =
+                solve_fallible_newton_krylov(&JitteredJacobianLinear, vec![0.0, 0.0], cfg, 25, cx)
+                    .unwrap();
+            assert!(sol.report.converged, "report: {:?}", sol.report);
+            let steps = &sol.report.history;
+            assert!(steps.len() >= 2, "report: {:?}", sol.report);
+            for step in &steps[1..] {
+                let floor = (0.5 * cfg.absolute_tolerance / step.residual_before).min(1.0e-6);
+                assert!(step.forcing >= floor, "report: {:?}", sol.report);
+            }
+            // x = (1 / 11, 7 / 11)
+            assert!((sol.x[0] - 1.0 / 11.0).abs() <= 1.0e-14, "{:?}", sol.x);
+            assert!((sol.x[1] - 7.0 / 11.0).abs() <= 1.0e-14, "{:?}", sol.x);
+        });
     }
 
     #[test]

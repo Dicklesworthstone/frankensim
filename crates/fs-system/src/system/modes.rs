@@ -352,6 +352,7 @@ impl System {
             x0[n_z + row] = self.inputs[index];
         }
         let mut row_scale = vec![1.0_f64; total_dim];
+        let mut one_probe = Vec::with_capacity(nodes.len());
         let mut r_tmp = Vec::new();
         let mut base_ok = true;
         for (pos, &node) in nodes.iter().enumerate() {
@@ -374,8 +375,10 @@ impl System {
             // cancel, so a slope below one counts as one. With one unknown it is that
             // row's own slope, and it is taken as it is: floored at one, the row of a
             // 15 g pawl (I / dt 2e-4) passed the stop with a residual the polish below
-            // then turned into a velocity thousands of times its tolerance.
+            // then turned into a velocity thousands of times its tolerance. Its outputs'
+            // slopes are kept for the interface bound below.
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+            let mut one_slope = None;
             let ones = vec![1.0_f64; nz_node];
             let mut dr_probe = vec![0.0_f64; nz_node];
             let mut do_probe = vec![0.0_f64; out_r.len()];
@@ -400,12 +403,16 @@ impl System {
                         let s = slope * x0[zr.start + k].abs().max(1.0);
                         if s.is_finite() && s > 0.0 {
                             row_scale[zr.start + k] = s;
+                            if nz_node == 1 {
+                                one_slope = Some(slope);
+                            }
                         }
                     }
                 }
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                 Err(_) => {}
             }
+            one_probe.push(one_slope.map(|slope| (slope, do_probe)));
             if base_ok {
                 r_tmp.resize(nz_node, 0.0);
                 let (old, inp) = (self.accepted[node].as_ref(), &self.inputs[inp_r]);
@@ -436,6 +443,35 @@ impl System {
             }
             if s.is_finite() && s > 0.0 {
                 row_scale[n_z + row] = s;
+            }
+        }
+        // A stage with one unknown stops where its residual r, which the audit's polish
+        // turns into dz = r / slope, moves no interface row by more than that row's own
+        // stop. With only its size floored at one, the 1.9 mrad twist of a 500 N m/rad
+        // gear mesh passed the stop at r = 9.5e-15; the polish moved the mesh's torque by
+        // k / 2 of that, 2.4e-12 N m, and the row of the wheel, which takes twice that
+        // torque, by 4.8e-12 against an allowed 2.0e-12.
+        if base_ok {
+            let mut grad = Vec::new();
+            for (row, &index) in unknowns.iter().enumerate() {
+                self.drivers[index].gradient(&self.outputs, &mut grad);
+                for (pos, probe) in one_probe.iter().enumerate() {
+                    let Some((slope, d_out)) = probe else {
+                        continue;
+                    };
+                    let out_r = self.node_outputs(nodes[pos]);
+                    let reach = grad
+                        .iter()
+                        .filter(|(src, _)| out_r.contains(src))
+                        .map(|&(src, g)| g * d_out[src - out_r.start])
+                        .sum::<f64>()
+                        .abs();
+                    let s = slope * row_scale[n_z + row] / reach;
+                    let at = z_offsets[pos];
+                    if s.is_finite() && s > 0.0 && s < row_scale[at] {
+                        row_scale[at] = s;
+                    }
+                }
             }
         }
 

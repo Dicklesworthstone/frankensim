@@ -5028,6 +5028,12 @@ fn lower_weight(
     Ok(Some(name))
 }
 
+/// An involute mesh between two gear rotors: a torsional spring with the
+/// card's `mesh_stiffness` [N m/rad], referred to the driver's shaft. The
+/// driver joins it at one and the driven gear at `1 / ratio = -z_driven /
+/// z_driver`, so with a stiff mesh the driven gear turns at `ratio =
+/// -z_driver / z_driven` of the driver's speed (the receipt's ratio) and
+/// takes `z_driven / z_driver` of its torque.
 fn lower_involute_gear_mesh(
     ctx: &GearMeshLoweringContext<'_>,
     graph: &mut LoweringGraph,
@@ -5086,9 +5092,19 @@ fn lower_involute_gear_mesh(
             policy: ctx.selection_policy,
         },
     )?;
+    if k_mesh.dims != TORSIONAL_STIFFNESS_DIMS {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: format!(
+                "mesh_stiffness must be torsional, referred to the driver's shaft [N m/rad]; \
+                 the card states dims {:?}",
+                k_mesh.dims
+            ),
+        });
+    }
 
-    // Compliant gear mesh: torsional spring with ratio on the driven side so
-    // power cancels identically across the teeth.
+    // Compliant gear mesh, power cancelling across the teeth: the driven
+    // gear's speed is referred to the driver's shaft by 1 / ratio.
     let spring = Spring::in_domain(PortKind::RotationalTorqueAngularVelocity, k_mesh.value, 0.0)
         .map_err(|source| LoweringError::Element {
             item: scope.clone(),
@@ -5099,7 +5115,7 @@ fn lower_involute_gear_mesh(
     let a = graph.port(node, "a")?;
     let b = graph.port(node, "b")?;
     graph.attach_common_flow(driver_port, a, 1.0);
-    graph.attach_common_flow(driven_port, b, ratio);
+    graph.attach_common_flow(driven_port, b, 1.0 / ratio);
 
     let (property_receipts, parameter_sources) = recorder.finish();
     Ok(LoweredGearMeshOutput {

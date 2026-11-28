@@ -2606,3 +2606,217 @@ fn part_surface_is_not_ground_and_non_thermal_contact_refuses() {
         .expect("must not ground");
     assert!(matches!(err, LoweringError::MissingPort { ref port, .. } if port == "thermal"));
 }
+
+/// A steel pinion and wheel (`z1`, `z2` teeth, module 2 mm, face 15 mm) on an
+/// involute mesh whose card states `mesh_stiffness` in `mesh_dims`; the pinion
+/// starts at `w0` about z and the wheel at rest.
+fn two_gear_draft(z: [u32; 2], k: f64, mesh_dims: Dims, w0: f64) -> (DraftAssembly, CardStore) {
+    let mut cards = CardStore::new();
+    let steel = cards.insert_material(steel_card());
+    let mut claims = ClaimSet::new();
+    claims
+        .insert_claim(scalar_claim("mesh_stiffness", k, mesh_dims, "test-mesh-k"))
+        .unwrap();
+    let mesh_card = cards
+        .insert_interface("involute-gear-mesh", interface_card(claims, "oil-film"))
+        .unwrap();
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("gear_pair"))
+        .unwrap();
+    let ids =
+        ["pinion", "wheel"].map(|n| catalog.declare(EntityDeclaration::part(root, n)).unwrap());
+    let q = QtyAny::new;
+    let vel = Dims([1, 0, -1, 0, 0, 0]);
+    let part = |i: usize, bore: f64, w: f64| DraftPartDecl {
+        name: ["pinion", "wheel"][i].to_owned(),
+        entity: ids[i],
+        kind: DraftPartKind::RigidBody,
+        geometry: DraftGeometrySource::Gear(GearGenerator {
+            teeth: z[i],
+            module: q(0.002, LENGTH),
+            face_width: q(0.015, LENGTH),
+            pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+            profile_shift: 0.0,
+            bore_radius: q(bore, LENGTH),
+        }),
+        materials: vec![mat_ref(steel)],
+        physics: BTreeSet::from([PhysicsDomain::Mechanics]),
+        fidelity: policy_rungs(vec![FidelityRung::Lumped]),
+        uncertainty: Vec::new(),
+        initial: Some(DraftInitialState {
+            position: [q(0.0, LENGTH); 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            linear_velocity: [q(0.0, vel); 3],
+            angular_velocity: [q(0.0, FREQUENCY), q(0.0, FREQUENCY), q(w, FREQUENCY)],
+            temperature: None,
+        }),
+    };
+    let input = DraftAssemblyInput {
+        name: "gear_pair".to_owned(),
+        root,
+        catalog,
+        reference_state: Some(ReferenceState::Unloaded),
+        environment: DraftEnvironment::earth_lab_air(),
+        time_plan: fixed_time_plan(0.2, 1.0e-4),
+        parts: vec![part(0, 0.004, w0), part(1, 0.006, 0.0)],
+        joints: Vec::new(),
+        gear_meshes: vec![GearMeshDecl {
+            name: "m".to_owned(),
+            driver: ids[0],
+            driven: ids[1],
+            teeth_driver: z[0],
+            teeth_driven: z[1],
+            pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
+            center_distance: q(0.001 * f64::from(z[0] + z[1]), LENGTH),
+            backlash: None,
+            mesh_card,
+        }],
+        interfaces: Vec::new(),
+        sources: Vec::new(),
+        controllers: Vec::new(),
+        probes: Vec::new(),
+    };
+    let draft = DraftAssembly::admit(input, &base_scenario("gear_pair")).unwrap();
+    (draft, cards)
+}
+
+/// Bead 3gc12.11.16: the wheel of an involute mesh turns at `-z1 / z2` of the
+/// pinion's speed. A 20-tooth pinion at 10 rad/s drives a 40-tooth wheel at
+/// rest through the mesh spring `k`, referred to the pinion's shaft. Oracle,
+/// independent of the kernel: the implicit-midpoint recurrence of
+/// `[w1, w2, e]` with `I1 w1' = k e`, `I2 w2' = (z2 / z1) k e` and
+/// `e' = -w1 - (z2 / z1) w2`, `I = rho V (r_pitch^2 + r_bore^2) / 2` from each
+/// gear's declared sides and the card's density; and the invariant
+/// `(z2 / z1) I1 w1 - I2 w2` the teeth conserve, over 2000 steps of 0.1 ms.
+/// While the wheel joined the spring at `ratio` instead of `1 / ratio`, it
+/// took `z1 / z2` of the pinion's torque and the invariant was
+/// `(z1 / z2) I1 w1 - I2 w2`.
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn an_involute_mesh_turns_the_wheel_at_the_tooth_ratio() {
+    let (z, k, w0, dt, steps) = ([20_u32, 40], 500.0, 10.0, 1.0e-4, 2000_u32);
+    let (draft, cards) = two_gear_draft(z, k, TORSIONAL_STIFFNESS, w0);
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .unwrap();
+    assert!((lowered.receipt.gear_meshes[0].ratio + 0.5).abs() <= 1.0e-15);
+
+    let rho = 8000.0;
+    let inertia = |teeth: u32, bore: f64| {
+        let r = 0.001 * f64::from(teeth);
+        let vol = std::f64::consts::PI * (r * r - bore * bore) * 0.015;
+        0.5 * rho * vol * (r * r + bore * bore)
+    };
+    let (i1, i2) = (inertia(z[0], 0.004), inertia(z[1], 0.006));
+    let g = f64::from(z[1]) / f64::from(z[0]);
+    let omega = (k * (1.0 / i1 + g * g / i2)).sqrt();
+    // Midpoint: (1 - dt A / 2) x' = (1 + dt A / 2) x, solved by elimination.
+    let a = [[0.0, 0.0, k / i1], [0.0, 0.0, g * k / i2], [-1.0, -g, 0.0]];
+    let mut x = [w0, 0.0, 0.0];
+    let (pinion, wheel) = (lowered.node_map["pinion"], lowered.node_map["wheel"]);
+    let spring = lowered.node_map["gear_mesh.m.compliance"];
+    let invariant = |w1: f64, w2: f64| g * i1 * w1 - i2 * w2;
+    let (mut worst, mut drift) = (0.0_f64, 0.0_f64);
+    let gate = CancelGate::new_clock_free();
+    for n in 1..=steps {
+        let mut m = [[0.0; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for c in 0..3 {
+                let eye = if r == c { 1.0 } else { 0.0 };
+                row[c] = eye - 0.5 * dt * a[r][c];
+                row[3] += (eye + 0.5 * dt * a[r][c]) * x[c];
+            }
+        }
+        for p in 0..3 {
+            let piv = (p..3)
+                .max_by(|&i, &j| m[i][p].abs().total_cmp(&m[j][p].abs()))
+                .unwrap();
+            m.swap(p, piv);
+            for r in p + 1..3 {
+                let f = m[r][p] / m[p][p];
+                for c in p..4 {
+                    m[r][c] -= f * m[p][c];
+                }
+            }
+        }
+        for r in (0..3).rev() {
+            x[r] = (m[r][3] - (r + 1..3).map(|c| m[r][c] * x[c]).sum::<f64>()) / m[r][r];
+        }
+        with_cx(&gate, |cx| {
+            let _ = lowered.system.step(dt, cx).unwrap();
+        });
+        let w1 = lowered.system.state::<Motion>(pinion).unwrap().velocity_m_s;
+        let w2 = lowered.system.state::<Motion>(wheel).unwrap().velocity_m_s;
+        let e = *lowered.system.state::<f64>(spring).unwrap();
+        let scale = 32.0 * f64::EPSILON * f64::from(n);
+        let err = (w1 - x[0]).abs().max((w2 - x[1]).abs()) / w0;
+        assert!(
+            err <= scale,
+            "step {n}: w {w1} {w2} oracle {} {}",
+            x[0],
+            x[1]
+        );
+        assert!(
+            (e - x[2]).abs() <= scale * w0 / omega,
+            "step {n}: e {e} {}",
+            x[2]
+        );
+        let held = (invariant(w1, w2) - invariant(w0, 0.0)).abs() / (g * i1 * w0);
+        assert!(held <= scale, "step {n}: invariant moved by {held}");
+        (worst, drift) = (worst.max(err), drift.max(held));
+    }
+    // Over 140 turns of the mesh mode the wheel has turned back by half the
+    // pinion's angle, to within the mesh's deflection over the pinion's turn.
+    let turned = |node| lowered.system.state::<Motion>(node).unwrap().position_m;
+    let r = turned(wheel) / turned(pinion);
+    assert!(
+        omega * dt * f64::from(steps) > 900.0 && (r + 0.5).abs() < 0.005,
+        "{r}"
+    );
+    assert!(lowered.system.ledger().energy_residual_j().abs() <= 1.0e-12);
+    eprintln!(
+        "GM1 worst |w - oracle| / w0 {worst:.3e}; invariant drift {drift:.3e}; angle ratio {r}"
+    );
+
+    let (draft, cards) = two_gear_draft(z, k, STIFFNESS, w0);
+    let err = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .err()
+        .expect("a linear mesh_stiffness is refused");
+    assert!(
+        matches!(err, LoweringError::Invalid { ref item, ref detail, .. }
+            if item == "gear_mesh:m" && detail.contains("must be torsional")),
+        "{err:?}"
+    );
+}
+
+/// Bead 3gc12.5.13: a 15-tooth pinion at 1 rad/s drives a 45-tooth wheel at
+/// rest through meshes of 50 to 50 000 N m/rad, 500 steps of 0.1 ms each. The
+/// mesh twists by micro- to milliradians. With only its size floored at one,
+/// the spring's stage row passed Newton-Krylov's stop loose enough that the
+/// audit's polish of the spring opened the wheel's interface row past its
+/// allowance, and the step was refused: 37 of 90 such gear pairs, over teeth,
+/// stiffness and start speed (chain Z71), these five at steps 3, 4, 11, 13 and
+/// 459. Every step must be accepted and the ledger must balance.
+#[test]
+fn slow_meshes_of_every_stiffness_step_with_a_balanced_ledger() {
+    let (z, w0, dt, steps) = ([15_u32, 45], 1.0, 1.0e-4, 500_u32);
+    let gate = CancelGate::new_clock_free();
+    for k in [50.0, 200.0, 1000.0, 5000.0, 50_000.0] {
+        let (draft, cards) = two_gear_draft(z, k, TORSIONAL_STIFFNESS, w0);
+        let mut lowered = LoweringRegistry::with_kernel_defaults()
+            .lower(&draft, &cards)
+            .unwrap();
+        for n in 1..=steps {
+            if let Err(err) = with_cx(&gate, |cx| lowered.system.step(dt, cx)) {
+                panic!("k {k}: step {n} refused: {err:?}");
+            }
+        }
+        let residual = lowered.system.ledger().energy_residual_j();
+        assert!(
+            residual.abs() <= 1.0e-12,
+            "k {k}: energy residual {residual}"
+        );
+    }
+}

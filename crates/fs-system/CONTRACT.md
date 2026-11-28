@@ -20,9 +20,13 @@ even when a loop mixes stateful and algebraic owners.
 
 Newton-Krylov judges a monolithic block's rows scaled to their own units. A
 stage row with one internal unknown is scaled by its own slope times the size
-of its unknown, however small the slope (a light body on a short step); a row
-of a stage with several unknowns counts a slope below one as one, since its
-probe sums the slopes of the row.
+of its unknown, however small the slope (a light body on a short step), and no
+larger than its slope times an interface row's scale over that row's rate in
+the unknown, so the audit's polish of the stage moves no interface row by more
+than the row's own stop (a stiff gear mesh twisted by milliradians;
+`tests/lowering_registry.rs`, `slow_meshes_of_every_stiffness_step_with_a_balanced_ledger`).
+A row of a stage with several unknowns counts a slope below one as one, since
+its probe sums the slopes of the row.
 
 A monolithic execution plan reports both the internal stage unknowns and the
 retained interface inputs in its solve dimension and variable names. The
@@ -255,6 +259,14 @@ energy closure (`tests/dry_friction_slice.rs` under `slices`,
 `tests/multiple_load_lines.rs`).
 fs-cli lowers every
 assembly through the kernel defaults plus these groups.
+
+The kernel default `involute-gear-mesh` joins two gear rotors through a
+torsional spring with the mesh card's `mesh_stiffness` [N m/rad], referred to
+the driver's shaft; any other dimensions are refused by name. The driver joins
+the spring at one and the driven gear at `1 / ratio`, so a stiff mesh turns the
+driven gear at the receipt's `ratio = -z_driver / z_driven` of the driver's
+speed with `z_driven / z_driver` of its torque (`tests/lowering_registry.rs`,
+`an_involute_mesh_turns_the_wheel_at_the_tooth_ratio`).
 
 fs-couple's `rigid_damping_heat` target keeps the hand-built graph as the
 oracle and lowers the same pairing declared as a draft. The lowered network,
