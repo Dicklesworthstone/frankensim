@@ -62,11 +62,15 @@ use crate::lowering::{
 use crate::lowering::{CONTACT_RESISTANCE_DIMS, LENGTH_DIMS, query_thermal_conductance};
 use crate::{NodeId, RouteTemperature, System, heat_sink};
 
+mod enthalpy;
+
 /// Group name of the thermal timeline.
 pub const GROUP: &str = "owners.thermal.timeline";
 /// Law id of the product caloric law: the card's constant specific heat
 /// from the model's `datum_temperature`, at which the specific energy is zero.
 pub const SENSIBLE_HEAT_LAW: &str = "sensible-heat";
+/// Card-defined sensible and latent enthalpy chart, evaluated by fs-material.
+pub const EQUILIBRIUM_ENTHALPY_LAW: &str = "equilibrium-enthalpy";
 /// The port of a cell its applied heat source targets.
 pub const HEAT_SOURCE_PORT: &str = "heat_source";
 const TIMELINE: &str = "thermal-timeline";
@@ -131,11 +135,12 @@ impl CaloricLaws {
         Self::default()
     }
 
-    /// The product laws: [`SENSIBLE_HEAT_LAW`].
+    /// The product laws: [`SENSIBLE_HEAT_LAW`] and [`EQUILIBRIUM_ENTHALPY_LAW`].
     #[must_use]
     pub fn product() -> Self {
         let mut laws = Self::new();
         laws.register(SENSIBLE_HEAT_LAW, sensible_heat);
+        laws.register(EQUILIBRIUM_ENTHALPY_LAW, enthalpy::equilibrium_enthalpy);
         laws
     }
 

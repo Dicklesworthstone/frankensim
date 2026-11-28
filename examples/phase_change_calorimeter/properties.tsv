@@ -1,0 +1,8 @@
+frankensim.matdb-source.v1
+observation	synthetic-calorimeter	Authored synthetic calorimeter	Declared constant density and conductivity	These values define an analytic example, not a measured material; no property uncertainty or phase density change is claimed
+scalar	density	synthetic-calorimeter	density	1	kg/m^3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	300	320	K
+scalar	conductivity	synthetic-calorimeter	thermal_conductivity	2	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	T	300	320	K

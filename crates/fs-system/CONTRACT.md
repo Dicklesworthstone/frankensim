@@ -73,6 +73,30 @@ identities, current-driven capacitor transients and the independent equilibrium
 test compares cavity/duct evolution with an independent midpoint recurrence,
 the interface solver, and the energy account.
 
+## Card-defined equilibrium calorics (bead `frankensim-rc-1109-root-3gc12.11.4`)
+
+The product caloric registry admits `equilibrium-enthalpy` version 1 as well as
+`sensible-heat`. Consecutive model parameters `specific_enthalpy_i` [J/kg],
+`temperature_i` [K] and `liquid_mass_fraction_i` [1] define 2 to 4096 knots.
+The existing `fs-material` equilibrium curve owns interpolation, entropy,
+phase fraction and the implicit temperature derivative, including zero slope
+on a latent plateau. Explicit, backward Euler and SDIRK2 timelines consume
+that same caloric law and its original enthalpy datum.
+
+The model requires state schema 1 and `ZeroInternalState`, a T validity band
+equal to its endpoint temperatures, and no other validity axes. Admission
+checks dimensions and the native monotone curve and receipts each parameter
+with its card/model identity. An initial temperature on an isothermal plateau
+refuses: it cannot select an initial enthalpy or phase fraction. Density and
+geometry are held; implicit transport also holds the card's positive thermal
+conductivity. This adds no phase kinetics, moving front or expansion work.
+
+`tests/enthalpy_lowering.rs` covers sensible/latent heating and cooling, exact
+entropy, variable heat capacity, independent implicit boundary calculations,
+two-cell contact through material conductivity, and atomic refusal on domain
+exit. `examples/phase_change_calorimeter` supplies authored synthetic card
+sources and a `.fsim` assembly with an independent temperature/energy oracle.
+
 ## Mapped thermal interfaces in monolithic composition
 
 `ConductanceMatrix` offers `StageResidual` with zero internal unknowns. Its

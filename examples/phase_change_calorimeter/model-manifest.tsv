@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	synthetic-phase-change-calorimeter-model
+redistribution	permitted	Authored synthetic example law, released under CC0; retain its synthetic classification
+citation	FrankenSim phase-change calorimeter: declared equilibrium enthalpy chart with 1000 J/(kg K) solid capacity, 20000 J/kg fusion energy at 310 K, and 2000 J/(kg K) liquid capacity; no measured-material, kinetics or expansion claim
+license	CC0-1.0
+source	primary	model.tsv	constitutive-v1
