@@ -102,7 +102,11 @@ export class WhatIfPanel {
 
   setExemplar(slug: ExemplarSlug): void {
     this.activeExemplar = slug;
+    this.lastComparisonKey = "";
     this.syncControlsFromBus();
+    if (this.compareVisible && this.lastSnapshot) {
+      this.updateFromSnapshot(this.lastSnapshot);
+    }
   }
 
   setWhatIfOpen(open: boolean): void {
@@ -174,6 +178,7 @@ export class WhatIfPanel {
 
   updateFromSnapshot(snap: StudioFrameSnapshot): void {
     this.lastSnapshot = snap;
+    this.activeExemplar = snap.exemplar_slug;
     const clim = Math.round(this.paramBus.get("climate_preset"));
     const cSpec = getClimateSpec(clim);
     const tBoil = snap.plume.boiling_point_c ?? cSpec.boilingPointC;

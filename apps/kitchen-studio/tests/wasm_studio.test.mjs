@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { KITCHEN_ARCHETYPES } from "../src/sim/KitchenSpecs.ts";
 import { ParamBus } from "../src/sim/ParamBus.ts";
 import { KitchenPhysicsEngine } from "../src/sim/PhysicsModel.ts";
-import { StudioWasmAdapter } from "../src/sim/StudioWasmBridge.ts";
+import { STUDIO_SNAP_IDX, StudioWasmAdapter } from "../src/sim/StudioWasmBridge.ts";
 import { computeComparisonDiff } from "../src/controls/ComparisonEngine.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -135,7 +135,7 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
 
     // 48 kHz acoustics + ISO 532-1 loudness: muted probe SPL must match continuous streaming within 2.5 dB
     const kAudio = new mod.StudioKitchenKernel();
-    const mutedSpl = kAudio.evaluate_snapshot()[28];
+    const mutedSpl = kAudio.evaluate_snapshot()[STUDIO_SNAP_IDX.SPL_DB];
     let sq = 0;
     for (let blk = 0; blk < 24; blk += 1) {
       const pcm = kAudio.render_audio_block(1024);
@@ -147,7 +147,7 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     }
     const rms = Math.sqrt(sq / 1024);
     assert.ok(rms > 1e-4, `48 kHz kitchen audio must be audible, rms=${rms}`);
-    const streamedSpl = kAudio.evaluate_snapshot()[28];
+    const streamedSpl = kAudio.evaluate_snapshot()[STUDIO_SNAP_IDX.SPL_DB];
     assert.ok(
       Math.abs(mutedSpl - streamedSpl) < 2.5,
       `unbiased muted SPL (${mutedSpl.toFixed(2)} dB) must agree with 0.51 s streamed SPL (${streamedSpl.toFixed(2)} dB) within 2.5 dB`,
@@ -157,15 +157,15 @@ describe("Kitchen Studio Live 21-Crate FrankenSim WASM Kernel (StudioKitchenKern
     // Deterministic BLAKE3 digest across independent kernel instances + NaN sanitization + reset()
     const k1 = new mod.StudioKitchenKernel();
     const k2 = new mod.StudioKitchenKernel();
-    const frost0 = k1.evaluate_snapshot()[25];
+    const frost0 = k1.evaluate_snapshot()[STUDIO_SNAP_IDX.WALKIN_FROST_MASS_KG];
     for (let i = 0; i < 6; i += 1) {
       k1.step(1 / 60);
       k2.step(1 / 60);
     }
     assert.equal(k1.state_digest_hex(), k2.state_digest_hex());
-    assert.ok(k1.evaluate_snapshot()[25] > frost0, "frost mass must grow on forward step");
+    assert.ok(k1.evaluate_snapshot()[STUDIO_SNAP_IDX.WALKIN_FROST_MASS_KG] > frost0, "frost mass must grow on forward step");
     k1.reset();
-    assert.equal(k1.evaluate_snapshot()[25], frost0, "reset() must restore initial frost mass");
+    assert.equal(k1.evaluate_snapshot()[STUDIO_SNAP_IDX.WALKIN_FROST_MASS_KG], frost0, "reset() must restore initial frost mass");
     k1.set_params(false, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN, Number.NaN, Number.NaN, 25, Number.NaN, false, Number.NaN);
     assert.equal(k1.fallback_mask(), 0, "NaN/Inf inputs must sanitize safely with zero fallbacks");
     assert.ok(Array.from(k1.evaluate_snapshot()).every((v) => Number.isFinite(v)));

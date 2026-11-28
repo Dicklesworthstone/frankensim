@@ -27,6 +27,8 @@ export const STAFF_COHORT_KEY_MAP = {
 
 const sharedLoader = new GLTFLoader();
 const staffTemplateCache = new Map();
+const staffTemplateInFlight = new Map();
+let staffTemplateGeneration = 0;
 
 function countSceneGeometry(root) {
   let meshCount = 0;
@@ -339,24 +341,75 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
 }
 
 /**
+ * Dispose a per-cook cloned staff rig produced by `cloneCanonicalStaffRig`.
+ * Releases only per-instance skeletons and cloned material wrappers while
+ * preserving the shared `BufferGeometry` and `Texture` objects owned by
+ * `staffTemplateCache` (which are freed once by `disposeStaffTemplateCache`).
+ */
+export function disposeClonedStaffRig(root) {
+  if (!root) return;
+  const seenMats = new Set();
+  const seenSkels = new Set();
+
+  root.traverse((obj) => {
+    if (obj && obj.isSkinnedMesh && obj.skeleton && !seenSkels.has(obj.skeleton)) {
+      seenSkels.add(obj.skeleton);
+      if (typeof obj.skeleton.dispose === "function") {
+        obj.skeleton.dispose();
+      }
+    }
+    if (obj && obj.isMesh) {
+      const mats = Array.isArray(obj.material) ? obj.material : obj.material ? [obj.material] : [];
+      for (const m of mats) {
+        if (!m || seenMats.has(m)) continue;
+        seenMats.add(m);
+        if (typeof m.dispose === "function") {
+          m.dispose();
+        }
+      }
+    }
+  });
+}
+
+/**
  * Load & cache one anthropometric SkinnedMesh chef rig template (`P05_FEMALE`, `P50_ADULT`, `P95_MALE`)
  * and return an independent deep-cloned instance with its own Skeleton + named bone map.
  */
 export async function cloneCanonicalStaffRig(cohortId, basePrefix = "./kitchen-assets") {
   const key = STAFF_COHORT_KEY_MAP[cohortId] ?? "p50";
   const url = `${basePrefix}/staff/chef_rig_${key}.glb`;
+  const loadGen = staffTemplateGeneration;
 
   try {
     let cached = staffTemplateCache.get(key);
     if (!cached) {
-      const resp = await fetch(url);
-      if (!resp.ok) return null;
-      const bytes = await resp.arrayBuffer();
-      const gltf = await new Promise((resolve, reject) => {
-        sharedLoader.parse(bytes, "", resolve, reject);
-      });
-      cached = { scene: gltf.scene, bytes: bytes.byteLength };
-      staffTemplateCache.set(key, cached);
+      let pending = staffTemplateInFlight.get(key);
+      if (!pending) {
+        pending = (async () => {
+          const resp = await fetch(url);
+          if (!resp.ok) return null;
+          const bytes = await resp.arrayBuffer();
+          const gltf = await new Promise((resolve, reject) => {
+            sharedLoader.parse(bytes, "", resolve, reject);
+          });
+          const entry = { scene: gltf.scene, bytes: bytes.byteLength };
+          if (staffTemplateGeneration !== loadGen) {
+            disposeLoadedAssetTree(entry.scene);
+            return null;
+          }
+          staffTemplateCache.set(key, entry);
+          return entry;
+        })().finally(() => {
+          if (staffTemplateInFlight.get(key) === pending) {
+            staffTemplateInFlight.delete(key);
+          }
+        });
+        staffTemplateInFlight.set(key, pending);
+      }
+      cached = await pending;
+      if (!cached || staffTemplateGeneration !== loadGen) {
+        return null;
+      }
     }
 
     const instance = SkeletonUtils.clone(cached.scene);
@@ -396,6 +449,8 @@ export async function cloneCanonicalStaffRig(cohortId, basePrefix = "./kitchen-a
 
 /** Release cached staff templates on full page teardown. */
 export function disposeStaffTemplateCache() {
+  staffTemplateGeneration += 1;
+  staffTemplateInFlight.clear();
   for (const entry of staffTemplateCache.values()) {
     disposeLoadedAssetTree(entry.scene);
   }

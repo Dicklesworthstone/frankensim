@@ -175,7 +175,11 @@ function boot(): void {
       getRendererMemoryInfo: () => studio.getRendererMemoryInfo(),
       waitForAssetsReady: () => studio.waitForAssetsReady(),
       waitForWasmReady: () => studio.waitForWasmReady(),
-      toggleAudio: () => studio.toggleAudio(),
+      toggleAudio: () => {
+        const playing = studio.toggleAudio();
+        mountedHud.setAudioPlaying(playing);
+        return playing;
+      },
       selectFixture: (fixtureId: string) => studio.selectEntity({ kind: "fixture", id: fixtureId }),
       setOverlay: (mode: OverlayMode) => {
         studio.setOverlayMode(mode);

@@ -49,4 +49,5 @@ export function cloneCanonicalStaffRig(
 ): Promise<ClonedStaffBinaryRig | null>;
 
 export function disposeLoadedAssetTree(root: THREE.Object3D | null | undefined): void;
+export function disposeClonedStaffRig(root: THREE.Object3D | null | undefined): void;
 export function disposeStaffTemplateCache(): void;

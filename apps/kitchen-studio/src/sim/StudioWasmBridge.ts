@@ -539,8 +539,14 @@ export class StudioAudioPlayer {
         if (!this.active || !this.ctx || !this.adapter?.isReady()) {
           return;
         }
-        if (this.ctx.state === "suspended") {
-          void this.ctx.resume();
+        if (this.ctx.state === "closed") {
+          this.stop();
+          return;
+        }
+        if (this.ctx.state !== "running") {
+          if (this.ctx.state === "suspended") {
+            void this.ctx.resume();
+          }
           return;
         }
         const now = this.ctx.currentTime;
@@ -549,6 +555,9 @@ export class StudioAudioPlayer {
         }
         while (this.nextStartTime < now + 0.22) {
           const pcm = this.adapter.renderAudioBlock(chunkFrames);
+          if (pcm.length === 0) {
+            break;
+          }
           const buf = this.ctx.createBuffer(1, pcm.length, 48_000);
           buf.getChannelData(0).set(pcm);
           const src = this.ctx.createBufferSource();

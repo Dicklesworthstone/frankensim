@@ -155,6 +155,11 @@ export class StudioHud {
     this.playBtn.setAttribute("aria-pressed", paused ? "false" : "true");
   }
 
+  setAudioPlaying(playing: boolean): void {
+    this.audioToggleBtn.setAttribute("aria-pressed", playing ? "true" : "false");
+    this.audioToggleBtn.textContent = playing ? "🔊 48kHz" : "🔇 Audio";
+  }
+
   syncParamSlidersFromBus(): void {
     for (const spec of STUDIO_PARAM_SPECS) {
       const pair = this.paramInputs.get(spec.key);
@@ -306,8 +311,7 @@ export class StudioHud {
     this.audioToggleBtn.textContent = "🔇 Audio";
     this.listen(this.audioToggleBtn, "click", () => {
       const playing = this.actions.onToggleAudio?.() ?? false;
-      this.audioToggleBtn.setAttribute("aria-pressed", playing ? "true" : "false");
-      this.audioToggleBtn.textContent = playing ? "🔊 48kHz" : "🔇 Audio";
+      this.setAudioPlaying(playing);
     });
     overlayCard.appendChild(this.audioToggleBtn);
 

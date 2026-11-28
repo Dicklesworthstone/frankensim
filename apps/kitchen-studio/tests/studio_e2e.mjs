@@ -265,6 +265,36 @@ async function run() {
         assert.equal(inspectorState.visible, true, "Inspector dock failed to open");
         assert.equal(inspectorState.hasEq, true, "Inspector dock missing colorized governing equation");
 
+        // Verify InspectorPanel preserves its Close button DOM identity across live 60 fps ticks and closes on click
+        await page.evaluate(() => {
+          window.__INSPECTOR_CLOSE_REF__ = document.querySelector('[data-testid="inspector-close-btn"]');
+        });
+        await sleep(160);
+        const closeBtnPreserved = await page.evaluate(
+          () => window.__INSPECTOR_CLOSE_REF__ === document.querySelector('[data-testid="inspector-close-btn"]'),
+        );
+        assert.equal(closeBtnPreserved, true, "Inspector close button was recreated during live frame ticks");
+        await page.click('[data-testid="inspector-close-btn"]');
+        await sleep(40);
+        assert.equal(
+          await page.evaluate(() => document.getElementById("inspector-dock").hidden),
+          true,
+          "Clicking inspector close button failed to close inspector dock",
+        );
+
+        // Verify programmatic audio toggle keeps HUD audio button aria-pressed synchronized
+        const audioSync = await page.evaluate(() => {
+          const started = window.__KITCHEN_STUDIO__.toggleAudio();
+          const btn = document.querySelector('[data-testid="audio-toggle"]');
+          const pressedAfterStart = btn?.getAttribute("aria-pressed");
+          const afterSecondToggle = window.__KITCHEN_STUDIO__.toggleAudio();
+          const pressedAfterStop = btn?.getAttribute("aria-pressed");
+          return { started, pressedAfterStart, afterSecondToggle, pressedAfterStop };
+        });
+        assert.equal(audioSync.pressedAfterStart, audioSync.started ? "true" : "false");
+        assert.equal(audioSync.afterSecondToggle, false);
+        assert.equal(audioSync.pressedAfterStop, "false");
+
         // Exercise Hide UI / Show HUD toggle
         await page.click('[data-testid="hide-ui-btn"]');
         await sleep(30);

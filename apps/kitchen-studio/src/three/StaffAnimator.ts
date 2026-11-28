@@ -5,7 +5,7 @@ import { type LoadedKitchenScene } from "./KitchenSceneLoader.ts";
 import { type KitchenMaterialPalette } from "./ProceduralMaterials.ts";
 import {
   cloneCanonicalStaffRig,
-  disposeLoadedAssetTree,
+  disposeClonedStaffRig,
   type ClonedStaffBinaryRig,
 } from "../../loaders/kitchenAssetLoader.mjs";
 
@@ -75,7 +75,7 @@ export class StaffAnimator {
       if (this.disposed) return loaded;
       const cloned = await cloneCanonicalStaffRig(rig.cohort);
       if (this.disposed) {
-        disposeLoadedAssetTree(cloned?.root);
+        disposeClonedStaffRig(cloned?.root);
         return loaded;
       }
       if (!cloned) continue;
@@ -377,7 +377,7 @@ export class StaffAnimator {
     for (const rig of this.rigs.values()) {
       if (rig.skinnedRig) {
         rig.skinnedRig.root.removeFromParent();
-        disposeLoadedAssetTree(rig.skinnedRig.root);
+        disposeClonedStaffRig(rig.skinnedRig.root);
         rig.skinnedRig = null;
       }
     }

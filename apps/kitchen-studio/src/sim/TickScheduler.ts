@@ -120,7 +120,7 @@ export class TickScheduler {
     if (!Number.isFinite(speed)) {
       return;
     }
-    this.speedScale = Math.max(0.1, Math.min(8.0, speed));
+    this.speedScale = Math.max(0.1, Math.min(16.0, speed));
   }
 
   seek(targetTimeSec: number): void {

@@ -34,6 +34,16 @@ export class InspectorPanel {
   private readonly onClose: () => void;
   private readonly onFocusPov: (cookId: string) => void;
   private currentSelection: SelectedEntity;
+  private mountedKey: string | null;
+  private titleEl: HTMLHeadingElement | null;
+  private subEl: HTMLDivElement | null;
+  private badgeEl: HTMLSpanElement | null;
+  private metricsEl: HTMLDivElement | null;
+  private metricKeySig: string;
+  private metricValueEls: HTMLSpanElement[];
+  private equationHostEl: HTMLDivElement | null;
+  private lastEquationSig: string;
+  private citeEl: HTMLParagraphElement | null;
 
   constructor(
     host: HTMLElement,
@@ -44,11 +54,22 @@ export class InspectorPanel {
     this.onClose = onClose;
     this.onFocusPov = onFocusPov;
     this.currentSelection = null;
+    this.mountedKey = null;
+    this.titleEl = null;
+    this.subEl = null;
+    this.badgeEl = null;
+    this.metricsEl = null;
+    this.metricKeySig = "";
+    this.metricValueEls = [];
+    this.equationHostEl = null;
+    this.lastEquationSig = "";
+    this.citeEl = null;
   }
 
   setSelection(selection: SelectedEntity, snapshot: StudioFrameSnapshot): void {
     this.currentSelection = selection;
     if (!selection) {
+      this.clearMountedDom();
       this.host.hidden = true;
       this.host.replaceChildren();
       return;
@@ -64,30 +85,159 @@ export class InspectorPanel {
     this.render(snapshot);
   }
 
+  private clearMountedDom(): void {
+    this.mountedKey = null;
+    this.titleEl = null;
+    this.subEl = null;
+    this.badgeEl = null;
+    this.metricsEl = null;
+    this.metricKeySig = "";
+    this.metricValueEls = [];
+    this.equationHostEl = null;
+    this.lastEquationSig = "";
+    this.citeEl = null;
+  }
+
+  private mountShell(
+    selectionKey: string,
+    title: string,
+    subtitle: string,
+    badge: PhysicsOriginBadge,
+    cookPovId: string | null,
+    includeCitation: boolean,
+  ): void {
+    const fragment = document.createDocumentFragment();
+
+    const head = document.createElement("div");
+    head.className = "inspector-head";
+
+    const titleWrap = document.createElement("div");
+    const h = document.createElement("h3");
+    h.className = "inspector-title";
+    h.textContent = title;
+    const sub = document.createElement("div");
+    sub.className = "inspector-sub";
+    sub.textContent = subtitle;
+    const badgeEl = document.createElement("span");
+    badgeEl.className = originBadgeClassName(badge);
+    badgeEl.style.marginTop = "4px";
+    badgeEl.textContent = badge;
+    titleWrap.append(h, sub, badgeEl);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn";
+    closeBtn.setAttribute("aria-label", "Close inspector");
+    closeBtn.setAttribute("data-testid", "inspector-close-btn");
+    closeBtn.textContent = "×";
+    closeBtn.onclick = () => this.onClose();
+
+    head.append(titleWrap, closeBtn);
+    fragment.appendChild(head);
+
+    const metricsEl = document.createElement("div");
+    metricsEl.className = "inspector-metrics";
+    fragment.appendChild(metricsEl);
+
+    if (cookPovId !== null) {
+      const povBtn = document.createElement("button");
+      povBtn.type = "button";
+      povBtn.className = "btn-primary";
+      povBtn.setAttribute("data-testid", "inspector-pov-btn");
+      povBtn.textContent = "Switch to This Chef's First-Person POV";
+      povBtn.onclick = () => this.onFocusPov(cookPovId);
+      fragment.appendChild(povBtn);
+    }
+
+    const equationHostEl = document.createElement("div");
+    fragment.appendChild(equationHostEl);
+
+    let citeEl: HTMLParagraphElement | null = null;
+    if (includeCitation) {
+      citeEl = document.createElement("p");
+      citeEl.className = "mono-readout";
+      citeEl.style.marginTop = "8px";
+      citeEl.style.color = "var(--muted)";
+      fragment.appendChild(citeEl);
+    }
+
+    this.host.replaceChildren(fragment);
+    this.mountedKey = selectionKey;
+    this.titleEl = h;
+    this.subEl = sub;
+    this.badgeEl = badgeEl;
+    this.metricsEl = metricsEl;
+    this.metricKeySig = "";
+    this.metricValueEls = [];
+    this.equationHostEl = equationHostEl;
+    this.lastEquationSig = "";
+    this.citeEl = citeEl;
+  }
+
+  private syncMetrics(items: readonly [string, string][]): void {
+    if (!this.metricsEl) return;
+    const keySig = items.map(([k]) => k).join("\0");
+    if (keySig !== this.metricKeySig) {
+      this.metricKeySig = keySig;
+      this.metricValueEls = [];
+      const frag = document.createDocumentFragment();
+      for (const [k, v] of items) {
+        const cell = document.createElement("div");
+        cell.className = "inspector-metric";
+        const ke = document.createElement("span");
+        ke.className = "inspector-metric-k";
+        ke.textContent = k;
+        const ve = document.createElement("span");
+        ve.className = "inspector-metric-v";
+        ve.textContent = v;
+        cell.append(ke, ve);
+        frag.appendChild(cell);
+        this.metricValueEls.push(ve);
+      }
+      this.metricsEl.replaceChildren(frag);
+      return;
+    }
+    for (let i = 0; i < items.length; i += 1) {
+      const ve = this.metricValueEls[i];
+      const nextVal = items[i]![1];
+      if (ve && ve.textContent !== nextVal) {
+        ve.textContent = nextVal;
+      }
+    }
+  }
+
   private render(snapshot: StudioFrameSnapshot): void {
     const sel = this.currentSelection;
     if (!sel) {
       return;
     }
 
-    const fragment = document.createDocumentFragment();
-
     if (sel.kind === "fixture") {
       const state = snapshot.equipment.find((e) => e.fixture_id === sel.id);
       if (!state) {
+        this.clearMountedDom();
         this.host.hidden = true;
         return;
       }
       const spec = EQUIPMENT_CATALOG[state.archetype_id];
-      const head = this.buildHeader(
-        spec?.display_name ?? state.fixture_id,
-        `${state.fixture_id} · ${state.archetype_id}`,
-        snapshot.origin.badge,
-      );
-      fragment.appendChild(head);
+      const selectionKey = `fixture:${state.fixture_id}:${state.archetype_id}:${spec ? 1 : 0}`;
+      const title = spec?.display_name ?? state.fixture_id;
+      const subtitle = `${state.fixture_id} · ${state.archetype_id}`;
 
-      const metrics = document.createElement("div");
-      metrics.className = "inspector-metrics";
+      if (this.mountedKey !== selectionKey) {
+        this.mountShell(selectionKey, title, subtitle, snapshot.origin.badge, null, Boolean(spec));
+      } else {
+        if (this.titleEl && this.titleEl.textContent !== title) this.titleEl.textContent = title;
+        if (this.subEl && this.subEl.textContent !== subtitle) this.subEl.textContent = subtitle;
+        if (this.badgeEl) {
+          const nextClass = originBadgeClassName(snapshot.origin.badge);
+          if (this.badgeEl.className !== nextClass) this.badgeEl.className = nextClass;
+          if (this.badgeEl.textContent !== snapshot.origin.badge) {
+            this.badgeEl.textContent = snapshot.origin.badge;
+          }
+        }
+      }
+
       const doorDeg = (state.door_angle_rad * 180) / Math.PI;
       const items: [string, string][] = [
         ["Surface Temp", `${state.surface_temp_c.toFixed(1)} °C`],
@@ -137,14 +287,14 @@ export class InspectorPanel {
           ]);
         }
       }
-      for (const [k, v] of items) {
-        metrics.appendChild(this.buildMetric(k, v));
-      }
-      fragment.appendChild(metrics);
+      this.syncMetrics(items);
 
       // Select appropriate physical governing equation for this equipment class
+      let eqSig: string;
+      let buildEq: () => HTMLElement;
       if (spec?.category === "ventilation") {
-        fragment.appendChild(
+        eqSig = `vent:${snapshot.plume.convective_heat_kw.toFixed(1)}:${snapshot.plume.heskestad_entrainment_kg_s.toFixed(2)}:${Math.round(snapshot.plume.hood_exhaust_cfm)}:${(snapshot.plume.capture_efficiency * 100).toFixed(0)}`;
+        buildEq = () =>
           renderColorizedEquation(
             buildHoodPlumeEquation(
               snapshot.plume.convective_heat_kw,
@@ -152,20 +302,20 @@ export class InspectorPanel {
               snapshot.plume.hood_exhaust_cfm,
               snapshot.plume.capture_efficiency,
             ),
-          ),
-        );
+          );
       } else if (spec?.category === "cold_storage") {
-        fragment.appendChild(
+        eqSig = `cold:${Math.round(snapshot.plume.walkin_infiltration_w)}:${state.core_temp_c.toFixed(1)}:${doorDeg.toFixed(0)}`;
+        buildEq = () =>
           renderColorizedEquation(
             buildWalkinInfiltrationEquation(
               snapshot.plume.walkin_infiltration_w,
               state.core_temp_c,
               doorDeg,
             ),
-          ),
-        );
+          );
       } else {
-        fragment.appendChild(
+        eqSig = `hot:${state.surface_temp_c.toFixed(0)}:${state.core_temp_c.toFixed(0)}:${state.firing_power_kw.toFixed(1)}:${(state.maillard_progress * 100).toFixed(0)}`;
+        buildEq = () =>
           renderColorizedEquation(
             buildHotCookingEquation(
               state.surface_temp_c,
@@ -173,36 +323,47 @@ export class InspectorPanel {
               state.firing_power_kw,
               state.maillard_progress,
             ),
-          ),
-        );
+          );
+      }
+      if (this.equationHostEl && eqSig !== this.lastEquationSig) {
+        this.lastEquationSig = eqSig;
+        this.equationHostEl.replaceChildren(buildEq());
       }
 
-      if (spec) {
-        const cite = document.createElement("p");
-        cite.className = "mono-readout";
-        cite.style.marginTop = "8px";
-        cite.style.color = "var(--muted)";
-        cite.textContent = snapshot.plume.state_digest_hex
+      if (spec && this.citeEl) {
+        const nextCite = snapshot.plume.state_digest_hex
           ? `Spec: ${spec.source_citation} · BLAKE3 ${snapshot.plume.state_digest_hex.slice(0, 12)}…`
           : `Spec: ${spec.source_citation}`;
-        fragment.appendChild(cite);
+        if (this.citeEl.textContent !== nextCite) {
+          this.citeEl.textContent = nextCite;
+        }
       }
     } else {
       const cook = snapshot.cooks.find((c) => c.cook_id === sel.id);
       if (!cook) {
+        this.clearMountedDom();
         this.host.hidden = true;
         return;
       }
       const cohort = ANTHROPOMETRIC_COHORTS[cook.cohort];
-      const head = this.buildHeader(
-        cook.role,
-        `${cook.cook_id} · ${cohort.cohort_label}`,
-        snapshot.origin.badge,
-      );
-      fragment.appendChild(head);
+      const selectionKey = `cook:${cook.cook_id}:${cook.cohort}`;
+      const title = cook.role;
+      const subtitle = `${cook.cook_id} · ${cohort.cohort_label}`;
 
-      const metrics = document.createElement("div");
-      metrics.className = "inspector-metrics";
+      if (this.mountedKey !== selectionKey) {
+        this.mountShell(selectionKey, title, subtitle, snapshot.origin.badge, cook.cook_id, false);
+      } else {
+        if (this.titleEl && this.titleEl.textContent !== title) this.titleEl.textContent = title;
+        if (this.subEl && this.subEl.textContent !== subtitle) this.subEl.textContent = subtitle;
+        if (this.badgeEl) {
+          const nextClass = originBadgeClassName(snapshot.origin.badge);
+          if (this.badgeEl.className !== nextClass) this.badgeEl.className = nextClass;
+          if (this.badgeEl.textContent !== snapshot.origin.badge) {
+            this.badgeEl.textContent = snapshot.origin.badge;
+          }
+        }
+      }
+
       const items: [string, string][] = [
         ["Local WBGT", `${cook.local_wbgt_c.toFixed(1)} °C`],
         ["Standing Height", `${cohort.standing_height_m.toFixed(3)} m`],
@@ -225,70 +386,22 @@ export class InspectorPanel {
           ]);
         }
       }
-      for (const [k, v] of items) {
-        metrics.appendChild(this.buildMetric(k, v));
-      }
-      fragment.appendChild(metrics);
+      this.syncMetrics(items);
 
-      const povBtn = document.createElement("button");
-      povBtn.type = "button";
-      povBtn.className = "btn-primary";
-      povBtn.textContent = "Switch to This Chef's First-Person POV";
-      povBtn.onclick = () => this.onFocusPov(cook.cook_id);
-      fragment.appendChild(povBtn);
-
-      fragment.appendChild(
-        renderColorizedEquation(
-          buildErgonomicClearanceEquation(
-            cook.local_wbgt_c,
-            snapshot.clearance.min_clearance_mm,
-            Math.round(cohort.torso_capsule_radius_m * 1000),
+      const radiusMm = Math.round(cohort.torso_capsule_radius_m * 1000);
+      const eqSig = `cook:${cook.local_wbgt_c.toFixed(1)}:${snapshot.clearance.min_clearance_mm}:${radiusMm}`;
+      if (this.equationHostEl && eqSig !== this.lastEquationSig) {
+        this.lastEquationSig = eqSig;
+        this.equationHostEl.replaceChildren(
+          renderColorizedEquation(
+            buildErgonomicClearanceEquation(
+              cook.local_wbgt_c,
+              snapshot.clearance.min_clearance_mm,
+              radiusMm,
+            ),
           ),
-        ),
-      );
+        );
+      }
     }
-
-    this.host.replaceChildren(fragment);
-  }
-
-  private buildHeader(title: string, subtitle: string, badge: PhysicsOriginBadge): HTMLElement {
-    const head = document.createElement("div");
-    head.className = "inspector-head";
-
-    const titleWrap = document.createElement("div");
-    const h = document.createElement("h3");
-    h.className = "inspector-title";
-    h.textContent = title;
-    const sub = document.createElement("div");
-    sub.className = "inspector-sub";
-    sub.textContent = subtitle;
-    const badgeEl = document.createElement("span");
-    badgeEl.className = originBadgeClassName(badge);
-    badgeEl.style.marginTop = "4px";
-    badgeEl.textContent = badge;
-    titleWrap.append(h, sub, badgeEl);
-
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "btn";
-    closeBtn.setAttribute("aria-label", "Close inspector");
-    closeBtn.textContent = "×";
-    closeBtn.onclick = () => this.onClose();
-
-    head.append(titleWrap, closeBtn);
-    return head;
-  }
-
-  private buildMetric(label: string, value: string): HTMLElement {
-    const cell = document.createElement("div");
-    cell.className = "inspector-metric";
-    const k = document.createElement("span");
-    k.className = "inspector-metric-k";
-    k.textContent = label;
-    const v = document.createElement("span");
-    v.className = "inspector-metric-v";
-    v.textContent = value;
-    cell.append(k, v);
-    return cell;
   }
 }

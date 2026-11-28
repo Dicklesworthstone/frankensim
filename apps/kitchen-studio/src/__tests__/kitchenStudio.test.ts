@@ -94,6 +94,14 @@ describe("TickScheduler & Seeded LCG Determinism", () => {
     });
     assert.equal(r4.reanchored, true);
     assert.equal(r4.stepsExecuted, 0);
+
+    // Playback speed honors the full 0.25x..16x HUD/ParamBus range
+    sched.setSpeed(16);
+    assert.equal(sched.speed, 16);
+    sched.setSpeed(99);
+    assert.equal(sched.speed, 16);
+    sched.setSpeed(0.25);
+    assert.equal(sched.speed, 0.25);
   });
 });
 
