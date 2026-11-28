@@ -212,6 +212,11 @@ impl PengRobinsonMixtureV1 {
             .collect();
         let mut w = vec![0.0; log_w.len()];
         let mut force = vec![0.0; log_w.len()];
+        let mut step = vec![0.0; log_w.len()];
+        let mut prev_step = vec![0.0; log_w.len()];
+        let mut has_prev_step = false;
+        let mut since_accel = 0usize;
+        let mut rollback: Option<(f64, Vec<f64>)> = None;
         let mut last = f64::INFINITY;
         for iteration in 0..options.maximum_iterations {
             if cancelled() {
@@ -263,6 +268,14 @@ impl PengRobinsonMixtureV1 {
             if !tpd.is_finite() || !residual.is_finite() {
                 return Err(E::Unrepresentable("tangent-plane residual"));
             }
+            if let Some((prev_tpd, fallback)) = rollback.take()
+                && tpd > prev_tpd + 1.0e-12 * (1.0 + prev_tpd.abs())
+            {
+                log_w = fallback;
+                has_prev_step = false;
+                since_accel = 0;
+                continue;
+            }
             last = residual;
             if residual <= options.stationarity_tolerance {
                 return Ok(PengRobinsonStabilityTrialV1 {
@@ -275,10 +288,82 @@ impl PengRobinsonMixtureV1 {
             }
             // Damped successive substitution on log-amounts. Subtracting the
             // mean force keeps the gauge bounded without changing composition.
+            let mut max_step = 0.0_f64;
             for i in 0..w.len() {
                 if w[i] > 0.0 {
-                    log_w[i] -= 0.5 * (force[i] - tpd);
+                    step[i] = -0.5 * (force[i] - tpd);
+                    max_step = max_step.max(step[i].abs());
+                } else {
+                    step[i] = 0.0;
                 }
+            }
+            // Safeguarded dominant-eigenvalue extrapolation (Michelsen 1982)
+            // after three consecutive damped steps once slow collinear
+            // contraction is observed, with rollback to the damped iterate.
+            let mut accelerated = false;
+            if has_prev_step && since_accel >= 3 && max_step > 0.0 {
+                let mut denom = 0.0;
+                let mut dot = 0.0;
+                let mut step2 = 0.0;
+                for i in 0..w.len() {
+                    if w[i] > 0.0 {
+                        denom += prev_step[i] * prev_step[i];
+                        dot += step[i] * prev_step[i];
+                        step2 += step[i] * step[i];
+                    }
+                }
+                if denom > 0.0 && step2 > 0.0 {
+                    let mu = dot / denom;
+                    let mut diff2 = 0.0;
+                    for i in 0..w.len() {
+                        if w[i] > 0.0 {
+                            let d = step[i] - mu * prev_step[i];
+                            diff2 += d * d;
+                        }
+                    }
+                    if mu > 0.5 && mu < 1.0 - 1.0e-12 && diff2 <= 0.01 * step2 {
+                        let factor = (1.0 / (1.0 - mu)).min(5.0 / max_step);
+                        if factor > 1.0 && factor.is_finite() {
+                            let mut candidate = log_w.clone();
+                            let mut cand_max = f64::NEG_INFINITY;
+                            for i in 0..w.len() {
+                                if w[i] > 0.0 {
+                                    candidate[i] += factor * step[i];
+                                    cand_max = cand_max.max(candidate[i]);
+                                }
+                            }
+                            let safe = cand_max.is_finite()
+                                && (0..w.len()).all(|i| {
+                                    w[i] == 0.0
+                                        || (candidate[i].is_finite()
+                                            && candidate[i] - cand_max >= -650.0)
+                                });
+                            if safe {
+                                let mut fallback = log_w.clone();
+                                for i in 0..w.len() {
+                                    if w[i] > 0.0 {
+                                        fallback[i] += step[i];
+                                    }
+                                }
+                                log_w = candidate;
+                                rollback = Some((tpd, fallback));
+                                has_prev_step = false;
+                                since_accel = 0;
+                                accelerated = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !accelerated {
+                for i in 0..w.len() {
+                    if w[i] > 0.0 {
+                        log_w[i] += step[i];
+                    }
+                    prev_step[i] = step[i];
+                }
+                has_prev_step = true;
+                since_accel += 1;
             }
         }
         Err(E::StabilityIterationStalled {

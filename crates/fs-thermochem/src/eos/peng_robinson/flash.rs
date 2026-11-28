@@ -702,4 +702,27 @@ mod tests {
             Err(PengRobinsonFlashErrorV1::StabilityIterationStalled { iterations: 1, .. })
         ));
     }
+
+    #[test]
+    fn g1_stability_converges_near_critical_envelope_within_default_budget() {
+        use super::super::stability::PengRobinsonStabilityOptionsV1;
+        let model =
+            PengRobinsonMixtureV1::new(vec![ethane(), methane()], vec![0.5, 0.5], vec![]).unwrap();
+        let options = PengRobinsonStabilityOptionsV1 {
+            stationarity_tolerance: 1e-12,
+            tangent_plane_tolerance: 1e-12,
+            ..Default::default()
+        };
+        for (t_k, p_pa) in [
+            (250.0, 5_335_710.0),
+            (260.0, 5_335_710.0),
+            (247.0, 4_800_000.0),
+        ] {
+            let stability = model
+                .stability_pt(Temperature::new(t_k), Pressure::new(p_pa), options)
+                .unwrap();
+            assert!(stability.vapor_seed().stationarity_residual() <= 1e-12);
+            assert!(stability.liquid_seed().stationarity_residual() <= 1e-12);
+        }
+    }
 }
