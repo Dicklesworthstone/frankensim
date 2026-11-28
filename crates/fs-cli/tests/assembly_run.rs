@@ -1907,3 +1907,117 @@ fn a_turning_body_reports_its_angle_and_refuses_a_position() {
         assert!(e.what.contains("probe `angle`"), "{quantity}: {}", e.what);
     }
 }
+
+/// Bead 3gc12.11.16: an involute gear pair declared in a `.fsim` runs through
+/// `frankensim assembly run`. A steel 20-tooth pinion at 10 rad/s drives a
+/// 40-tooth wheel at rest (module 2 mm, face 15 mm) through a 500 N m/rad mesh
+/// card, 2000 steps of 0.1 ms. Oracle, independent of the kernel: the
+/// implicit-midpoint recurrence of `[w1, w2, e]` with `I1 w1' = k e`,
+/// `I2 w2' = (z2 / z1) k e`, `e' = -w1 - (z2 / z1) w2`, each turn stepped by its
+/// mean speed, `I = rho V (r_pitch^2 + r_bore^2) / 2` from the declared sides
+/// and the card's density. The probes read both turns.
+#[test]
+#[allow(clippy::needless_range_loop)]
+fn a_gear_pair_fsim_turns_the_wheel_at_the_tooth_ratio() {
+    let (rho, k, w0, dt, steps) = (7850.0_f64, 500.0, 10.0, 1.0e-4, 2000_u32);
+    let mut claims = ClaimSet::new();
+    let obs = reg_obs(&mut claims, "gear-mesh");
+    let torsional = Dims([2, 1, -2, 0, 0, 0]);
+    let mesh_k = claim("mesh_stiffness", k, torsional, obs, "gear-mesh-k");
+    claims.insert_claim(mesh_k).unwrap();
+    let mesh = interface_pack("gear-mesh", ["steel"; 2], "oil-film", claims);
+    let steel = material_pack("steel", rho, 470.0, 200.0e9);
+    let packs = CardPackSet::admit(vec![steel, mesh]).unwrap();
+    let card = packs.interfaces()[0].card().to_hex();
+    let gear = |name: &str, z: u32, bore: &str, w: f64| {
+        format!(
+            r#"(part "{name}" :kind rigid-body :geometry (gear :teeth {z} :module 0.002m
+    :face-width 0.015m :pressure-angle 20deg :bore-radius {bore}) :material "steel"
+    :query-temp 293.15K :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s {w:?}rad/s)))"#
+        )
+    };
+    let src = format!(
+        r#"(assembly "gear_pair" (version 1) (units "SI") (seed 0x47)
+  (versions (constellation "2026-07") (workspace "test-v1")) (budget (wall 600s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 600s :ops (assembly.*)) (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.2s :dt 0.0001s :sample-rate 10000Hz)
+  {} {}
+  (gear-mesh "m" :driver "pinion" :driven "wheel" :pressure-angle 20deg
+    :center-distance 0.06m :card "{card}")
+  (probe "a1" :kind field-quantity :target "pinion" :sample-rate 10000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0))
+  (probe "a2" :kind field-quantity :target "wheel" :sample-rate 10000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0)))"#,
+        gear("pinion", 20, "0.004m", w0),
+        gear("wheel", 40, "0.006m", 0.0),
+    );
+    let ledger = Ledger::open(":memory:").unwrap();
+    let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+    let exp = explain_assembly_run(&ledger, id).unwrap();
+    let pj = exp.probe_series_json.as_deref();
+    let (a1, a2) = (
+        extract_probe_values(pj, "a1"),
+        extract_probe_values(pj, "a2"),
+    );
+    assert_eq!((a1.len(), a2.len()), (2001, 2001));
+
+    let inertia = |teeth: u32, bore: f64| {
+        let r = 0.001 * f64::from(teeth);
+        let vol = std::f64::consts::PI * (r * r - bore * bore) * 0.015;
+        0.5 * rho * vol * (r * r + bore * bore)
+    };
+    let (i1, i2, g) = (inertia(20, 0.004), inertia(40, 0.006), 2.0);
+    let a = [[0.0, 0.0, k / i1], [0.0, 0.0, g * k / i2], [-1.0, -g, 0.0]];
+    let (mut x, mut turn) = ([w0, 0.0, 0.0], [0.0_f64; 2]);
+    assert_eq!((a1[0], a2[0]), (0.0, 0.0));
+    for n in 1..=steps {
+        // Midpoint: (1 - dt A / 2) x' = (1 + dt A / 2) x, solved by elimination.
+        let mut m = [[0.0; 4]; 3];
+        for (r, row) in m.iter_mut().enumerate() {
+            for (c, &arc) in a[r].iter().enumerate() {
+                let eye = if r == c { 1.0 } else { 0.0 };
+                row[c] = eye - 0.5 * dt * arc;
+                row[3] += (eye + 0.5 * dt * arc) * x[c];
+            }
+        }
+        for p in 0..3 {
+            let piv = (p..3)
+                .max_by(|&i, &j| m[i][p].abs().total_cmp(&m[j][p].abs()))
+                .unwrap();
+            m.swap(p, piv);
+            for r in p + 1..3 {
+                let f = m[r][p] / m[p][p];
+                for c in p..4 {
+                    m[r][c] -= f * m[p][c];
+                }
+            }
+        }
+        let old = x;
+        for r in (0..3).rev() {
+            x[r] = (m[r][3] - (r + 1..3).map(|c| m[r][c] * x[c]).sum::<f64>()) / m[r][r];
+        }
+        for (t, (o, v)) in turn.iter_mut().zip(old.iter().zip(&x)) {
+            *t += 0.5 * dt * (o + v);
+        }
+        // The speeds agree within 32 eps n w0 a step (fs-system's oracle test), so a
+        // turn within the sum of those over the steps, doubled.
+        let nf = f64::from(n);
+        let tol = 32.0 * f64::EPSILON * nf * nf * dt * w0;
+        let i = usize::try_from(n).unwrap();
+        let (got1, got2) = (a1[i], a2[i]);
+        assert!(
+            (got1 - turn[0]).abs() <= tol && (got2 - turn[1]).abs() <= tol,
+            "step {n}: turns {got1} {got2}, oracle {} {}",
+            turn[0],
+            turn[1]
+        );
+    }
+    let ratio = a2[2000] / a1[2000];
+    assert!(
+        (ratio + 0.5).abs() <= 0.005,
+        "the wheel turned {ratio} of the pinion's turn"
+    );
+}

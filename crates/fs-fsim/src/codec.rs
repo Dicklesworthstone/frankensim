@@ -11,10 +11,10 @@ use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
-    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, JointDecl, JointKind,
-    MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind, SourceDecl,
-    SourceTarget, StepPolicy, TensionedDiskGenerator, ThirdBodyDecl, TimeHistory, TimePlan,
-    TimeScheme, TimingEdge,
+    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
+    JointDecl, JointKind, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl, ProbeKind,
+    SourceDecl, SourceTarget, StepPolicy, TensionedDiskGenerator, ThirdBodyDecl, TimeHistory,
+    TimePlan, TimeScheme, TimingEdge,
 };
 use fs_scenario::assembly::{DimensionBound, MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::entity::ToleranceSource;
@@ -636,9 +636,115 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
     }
 }
 
+/// The card family of every gear mesh: the one gear-mesh lowering the kernel registers.
+const GEAR_MESH_FAMILY: &str = "involute-gear-mesh";
+
+/// `(gear :teeth <int> :module <m> :face-width <m> :pressure-angle <rad> [:profile-shift <x>]
+/// :bore-radius <m>)`: an involute gear, its profile shift 0 unless declared. Draft admission
+/// checks the ranges.
+fn parse_gear(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
+    let scope = "geometry gear";
+    let keys = [
+        "teeth",
+        "module",
+        "face-width",
+        "pressure-angle",
+        "profile-shift",
+        "bore-radius",
+    ];
+    let kw = kwargs(v, &keys, scope)?;
+    let teeth = match req(&kw, "teeth", scope)?.kind {
+        NodeKind::Int(i) if i > 0 => {
+            u32::try_from(i).map_err(|_| err(format!("{scope}: :teeth `{i}` exceeds u32")))?
+        }
+        _ => return Err(err(format!("{scope}: :teeth requires a positive integer"))),
+    };
+    let length = |k: &str| as_qty_d(req(&kw, k, scope)?, LENGTH, &format!("gear.{k}"));
+    let profile_shift = kw.get("profile-shift");
+    Ok(DraftGeometrySource::Gear(GearGenerator {
+        teeth,
+        module: length("module")?,
+        face_width: length("face-width")?,
+        pressure_angle: as_qty_d(
+            req(&kw, "pressure-angle", scope)?,
+            Dims::NONE,
+            "gear.pressure-angle",
+        )?,
+        profile_shift: profile_shift.map_or(Ok(0.0), |n| as_f64(n, "gear.profile-shift"))?,
+        bore_radius: length("bore-radius")?,
+    }))
+}
+
+/// `(gear-mesh "name" :driver "<part>" :driven "<part>" :pressure-angle <rad>
+/// :center-distance <m> [:backlash <m>] :card "<interface card>")`: an involute mesh between
+/// two gear parts declared above it. The tooth counts are the parts' own, and the card is
+/// bound to the `involute-gear-mesh` family.
+fn parse_gear_mesh(
+    items: &[Node],
+    parts: &[DraftPartDecl],
+    packs: &CardPackSet,
+    families: &mut BTreeMap<ContentHash, String>,
+) -> Result<GearMeshDecl, SolveRefusal> {
+    let name = as_str(
+        items.get(1).ok_or_else(|| err("gear-mesh missing name"))?,
+        "gear-mesh.name",
+    )?
+    .to_string();
+    let scope = format!("gear-mesh `{name}`");
+    let keys = [
+        "driver",
+        "driven",
+        "pressure-angle",
+        "center-distance",
+        "backlash",
+        "card",
+    ];
+    let kw = kwargs(&items[2..], &keys, &scope)?;
+    let gear = |k: &str| -> Result<(EntityId, u32), SolveRefusal> {
+        let p = as_str(req(&kw, k, &scope)?, k)?;
+        let part = parts
+            .iter()
+            .find(|d| d.name == p)
+            .ok_or_else(|| err(format!("{scope}: unknown {k} `{p}`")))?;
+        match &part.geometry {
+            DraftGeometrySource::Gear(g) => Ok((part.entity, g.teeth)),
+            _ => Err(err(format!("{scope}: {k} `{p}` has no gear geometry"))),
+        }
+    };
+    let ((driver, teeth_driver), (driven, teeth_driven)) = (gear("driver")?, gear("driven")?);
+    let sel = as_str(req(&kw, "card", &scope)?, "card")?;
+    let mesh_card = resolve_card(packs, CardPackKind::Interface, sel, &scope)?;
+    families.insert(mesh_card, GEAR_MESH_FAMILY.to_owned());
+    Ok(GearMeshDecl {
+        name,
+        driver,
+        driven,
+        teeth_driver,
+        teeth_driven,
+        pressure_angle: as_qty_d(
+            req(&kw, "pressure-angle", &scope)?,
+            Dims::NONE,
+            "gear-mesh.pressure-angle",
+        )?,
+        center_distance: as_qty_d(
+            req(&kw, "center-distance", &scope)?,
+            LENGTH,
+            "gear-mesh.center-distance",
+        )?,
+        backlash: kw
+            .get("backlash")
+            .map(|n| as_qty_d(n, LENGTH, "gear-mesh.backlash"))
+            .transpose()?,
+        mesh_card,
+    })
+}
+
 fn parse_geom(n: &Node) -> Result<DraftGeometrySource, SolveRefusal> {
     let v = as_list(n, "geometry")?;
     let head = v.first().ok_or_else(|| err("empty geometry"))?;
+    if as_sym(head, "geometry")? == "gear" {
+        return parse_gear(&v[1..]);
+    }
     if as_sym(head, "geometry")? == "tensioned-disk" {
         let scope = "geometry tensioned-disk";
         let kw = kwargs(
@@ -1171,7 +1277,7 @@ pub fn admit_assembly_source(
     let mut entity_names = BTreeMap::from([(root, name.clone())]);
     let (mut by_name, mut families) = (BTreeMap::new(), BTreeMap::new());
     let mut by_interface = BTreeMap::new();
-    let mut controllers = Vec::new();
+    let (mut controllers, mut gear_meshes) = (Vec::new(), Vec::new());
     let (mut parts, mut joints, mut interfaces, mut sources, mut probes, mut requirements) = (
         Vec::new(),
         Vec::new(),
@@ -1731,6 +1837,7 @@ pub fn admit_assembly_source(
             }
             "probe" => probes.push(parse_probe(items, &by_name)?),
             "controller" => controllers.push(parse_controller(items, &by_name)?),
+            "gear-mesh" => gear_meshes.push(parse_gear_mesh(items, &parts, packs, &mut families)?),
             "requirement" => {
                 let id = as_str(
                     items.get(1).ok_or_else(|| err("requirement missing id"))?,
@@ -1831,7 +1938,7 @@ pub fn admit_assembly_source(
             time_plan,
             parts,
             joints,
-            gear_meshes: Vec::new(),
+            gear_meshes,
             interfaces,
             sources,
             controllers,
@@ -2681,6 +2788,126 @@ mod tests {
             ),
         ] {
             assert!(run(pr).err().unwrap().what.contains(w));
+        }
+    }
+
+    /// Two gears and a box, then `extra`; `CARD` in `extra` names the interface card.
+    fn gear_pair_source(teeth: u32, extra: &str) -> (String, PackCatalog) {
+        let bytes: &[u8] = include_bytes!("../../../examples/contact-pair/cold-hot.fsintpk");
+        let packs = PackCatalog::from_raw_bytes(&[bytes]).unwrap();
+        let gear = |name: &str, z: u32, more: &str| {
+            format!(
+                "(part \"{name}\" :kind rigid-body :geometry (gear :teeth {z} :module 0.002m \
+                 :face-width 0.015m :pressure-angle 20deg{more}) \
+                 :physics (mechanics) :fidelity lumped)"
+            )
+        };
+        let src = format!(
+            "(assembly \"gears\" (version 1) (units \"SI\") (seed 0x1) \
+             (versions (constellation \"2026-07\") (workspace \"gm2\")) \
+             (budget (wall 60s) (mem 64MiB)) \
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+             (reference-state unloaded) (environment earth-lab-air) \
+             (time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz) {} {} \
+             (part \"frame\" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) \
+             :physics (mechanics) :fidelity lumped) {})",
+            gear("pinion", teeth, " :bore-radius 0.004m"),
+            gear("wheel", 40, " :profile-shift 0.25 :bore-radius 0.006m"),
+            extra.replace("CARD", &packs.interfaces()[0].card.to_hex()),
+        );
+        (src, packs)
+    }
+
+    const MESH: &str = "(gear-mesh \"m\" :driver \"pinion\" :driven \"wheel\" \
+                        :pressure-angle 20deg :center-distance 0.0605m :backlash 0.00005m \
+                        :card \"CARD\")";
+
+    #[test]
+    fn a_gear_pair_and_its_mesh_admit_with_the_parts_own_teeth() {
+        let (src, packs) = gear_pair_source(20, MESH);
+        let a = admit_assembly_source(src.as_bytes(), &packs).expect("a gear pair admits");
+        let input = a.draft.input();
+        let q = QtyAny::new;
+        let DraftGeometrySource::Gear(pinion) = &input.parts[0].geometry else {
+            panic!("pinion geometry {:?}", input.parts[0].geometry);
+        };
+        let angle = pinion.pressure_angle;
+        assert_eq!(angle.dims, Dims::NONE);
+        assert!(
+            (angle.value - 20.0_f64.to_radians()).abs() <= 1.0e-15,
+            "{angle:?}"
+        );
+        let gear = |teeth, profile_shift, bore| {
+            DraftGeometrySource::Gear(GearGenerator {
+                teeth,
+                module: q(0.002, LENGTH),
+                face_width: q(0.015, LENGTH),
+                pressure_angle: angle,
+                profile_shift,
+                bore_radius: q(bore, LENGTH),
+            })
+        };
+        assert_eq!(input.parts[0].geometry, gear(20, 0.0, 0.004));
+        assert_eq!(input.parts[1].geometry, gear(40, 0.25, 0.006));
+        let want = GearMeshDecl {
+            name: "m".to_owned(),
+            driver: input.parts[0].entity,
+            driven: input.parts[1].entity,
+            teeth_driver: 20,
+            teeth_driven: 40,
+            pressure_angle: angle,
+            center_distance: q(0.0605, LENGTH),
+            backlash: Some(q(0.000_05, LENGTH)),
+            mesh_card: packs.interfaces()[0].card,
+        };
+        assert_eq!(input.gear_meshes, vec![want]);
+        let entry = a
+            .card_store
+            .interface(&input.gear_meshes[0].mesh_card)
+            .unwrap();
+        assert_eq!(entry.family, "involute-gear-mesh");
+        let b = admit_assembly_source(&a.canonical_source, &packs).unwrap();
+        assert_eq!(b.draft.input().gear_meshes, input.gear_meshes);
+        assert_eq!(b.draft.input().parts, input.parts);
+    }
+
+    #[test]
+    fn gear_and_gear_mesh_refusals_name_the_form_and_the_field() {
+        let cases = [
+            (
+                20,
+                MESH.replace("\"wheel\" :pressure", "\"frame\" :pressure"),
+                "driven `frame` has no gear geometry",
+            ),
+            (
+                20,
+                MESH.replace(":driver \"pinion\"", ":driver \"crank\""),
+                "unknown driver `crank`",
+            ),
+            (
+                20,
+                MESH.replace(":card \"CARD\"", ":card \"no-such-card\""),
+                "card `no-such-card`",
+            ),
+            (
+                20,
+                MESH.replace("0.0605m", "20deg"),
+                "gear-mesh.center-distance has wrong SI dimensions",
+            ),
+            (
+                20,
+                MESH.replace(":pressure-angle 20deg", ""),
+                "missing `:pressure-angle`",
+            ),
+            (2, MESH.to_owned(), "gear requires at least 3 teeth"),
+            (0, MESH.to_owned(), ":teeth requires a positive integer"),
+        ];
+        for (teeth, extra, want) in cases {
+            let (src, packs) = gear_pair_source(teeth, &extra);
+            let Err(refusal) = admit_assembly_source(src.as_bytes(), &packs) else {
+                panic!("{want}: admitted");
+            };
+            assert!(refusal.what.contains(want), "{want}: {}", refusal.what);
         }
     }
 }
