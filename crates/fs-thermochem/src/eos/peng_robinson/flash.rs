@@ -231,6 +231,16 @@ impl PengRobinsonMixtureV1 {
         let mut x = vec![0.0; z.len()];
         let mut y = vec![0.0; z.len()];
         let mut target = vec![0.0; z.len()];
+        let mut step = vec![0.0; z.len()];
+        let mut prev_step = vec![0.0; z.len()];
+        let mut has_prev_step = false;
+        let mut since_accel = 0usize;
+        let mut rollback: Option<(f64, f64, Vec<f64>)> = None;
+        let feed_potential: Vec<_> = z
+            .iter()
+            .zip(feed.log_fugacity_coefficients())
+            .map(|(&zi, &lp)| if zi > 0.0 { det::ln(zi) + lp } else { 0.0 })
+            .collect();
         let mut last_residual = f64::INFINITY;
         for iteration in 0..options.maximum_iterations {
             if cancelled() {
@@ -302,6 +312,35 @@ impl PengRobinsonMixtureV1 {
                 residual = residual.max((value - log_k[i]).abs());
                 target[i] = value;
             }
+            let mut current_gibbs = 0.0_f64;
+            if beta > 0.0 && beta < 1.0 {
+                for i in 0..z.len() {
+                    if z[i] > 0.0 {
+                        if x[i] > 0.0 && y[i] > 0.0 {
+                            current_gibbs +=
+                                (1.0 - beta) * x[i] * (det::ln(x[i]) + lp[i] - feed_potential[i])
+                                    + beta * y[i] * (det::ln(y[i]) + vp[i] - feed_potential[i]);
+                        } else {
+                            current_gibbs = f64::NAN;
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some((prev_gibbs, prev_res, fallback)) = rollback.take() {
+                let collapsed = beta <= 0.0 || beta >= 1.0;
+                let bad_gibbs = !current_gibbs.is_finite()
+                    || current_gibbs > prev_gibbs + 1.0e-12 * (1.0 + prev_gibbs.abs());
+                let bad_step = (collapsed && prev_gibbs < -1.0e-12)
+                    || bad_gibbs
+                    || (residual > prev_res && current_gibbs >= prev_gibbs - 1.0e-12);
+                if bad_step {
+                    log_k = fallback;
+                    has_prev_step = false;
+                    since_accel = 0;
+                    continue;
+                }
+            }
             last_residual = residual;
             if residual <= options.log_k_tolerance {
                 if beta <= 0.0 || beta >= 1.0 {
@@ -368,8 +407,87 @@ impl PengRobinsonMixtureV1 {
                     gibbs_change_over_rt: gibbs_change,
                 });
             }
+            let mut max_step = 0.0_f64;
             for i in 0..log_k.len() {
-                log_k[i] = 0.5 * (log_k[i] + target[i]);
+                if z[i] > 0.0 {
+                    step[i] = 0.5 * (target[i] - log_k[i]);
+                    max_step = max_step.max(step[i].abs());
+                } else {
+                    step[i] = 0.0;
+                }
+            }
+            // Safeguarded 1-parameter GDEM (Michelsen 1982, Part II) on
+            // interior two-phase iterates after three consecutive damped
+            // steps once slow collinear contraction is observed.
+            let mut accelerated = false;
+            if beta > 0.0
+                && beta < 1.0
+                && current_gibbs.is_finite()
+                && has_prev_step
+                && since_accel >= 3
+                && max_step > 0.0
+            {
+                let mut denom = 0.0;
+                let mut dot = 0.0;
+                let mut step2 = 0.0;
+                for i in 0..z.len() {
+                    if z[i] > 0.0 {
+                        denom += prev_step[i] * prev_step[i];
+                        dot += step[i] * prev_step[i];
+                        step2 += step[i] * step[i];
+                    }
+                }
+                if denom > 0.0 && step2 > 0.0 {
+                    let mu = dot / denom;
+                    let mut diff2 = 0.0;
+                    for i in 0..z.len() {
+                        if z[i] > 0.0 {
+                            let d = step[i] - mu * prev_step[i];
+                            diff2 += d * d;
+                        }
+                    }
+                    if mu > 0.5 && mu < 1.0 - 1.0e-12 && diff2 <= 0.01 * step2 {
+                        let factor = (1.0 / (1.0 - mu)).min(5.0 / max_step);
+                        if factor > 1.0 && factor.is_finite() {
+                            let mut candidate = log_k.clone();
+                            let mut safe = true;
+                            for i in 0..z.len() {
+                                if z[i] > 0.0 {
+                                    candidate[i] += factor * step[i];
+                                    if !candidate[i].is_finite() || candidate[i].abs() > 650.0 {
+                                        safe = false;
+                                        break;
+                                    }
+                                }
+                            }
+                            if safe {
+                                let mut fallback = log_k.clone();
+                                for i in 0..z.len() {
+                                    if z[i] > 0.0 {
+                                        fallback[i] += step[i];
+                                    }
+                                }
+                                log_k = candidate;
+                                rollback = Some((current_gibbs, residual, fallback));
+                                has_prev_step = false;
+                                since_accel = 0;
+                                accelerated = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !accelerated {
+                for i in 0..log_k.len() {
+                    if z[i] > 0.0 {
+                        log_k[i] += step[i];
+                    } else {
+                        log_k[i] = 0.5 * (log_k[i] + target[i]);
+                    }
+                    prev_step[i] = step[i];
+                }
+                has_prev_step = true;
+                since_accel += 1;
             }
         }
         Err(PengRobinsonFlashErrorV1::FugacityIterationStalled {

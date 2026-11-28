@@ -583,11 +583,16 @@ impl ThermochemicalPengRobinsonModel {
         }
         let mut last_candidate_temperature = f64::NAN;
         let mut last_temperature_step = f64::INFINITY;
+        let mut lower_weight = 1.0_f64;
+        let mut upper_weight = 1.0_f64;
+        let mut last_moved_lower: Option<bool> = None;
+        let mut prev_width = upper.temperature.value() - lower.temperature.value();
         let mut iteration = 0;
         loop {
             poll(cancelled)?;
             let lo = lower.temperature.value();
             let hi = upper.temperature.value();
+            let width = hi - lo;
             let low_residual = lower_value - requested;
             let high_residual = upper_value - requested;
             let best_is_lower = low_residual.abs() <= high_residual.abs();
@@ -598,7 +603,7 @@ impl ThermochemicalPengRobinsonModel {
             };
             if best_residual.abs() <= controls.residual_tolerance
                 && (best_residual == 0.0
-                    || hi - lo <= controls.temperature_tolerance_k
+                    || width <= controls.temperature_tolerance_k
                     || (best_t == last_candidate_temperature
                         && last_temperature_step <= controls.temperature_tolerance_k))
             {
@@ -609,14 +614,26 @@ impl ThermochemicalPengRobinsonModel {
                     work,
                 });
             }
-            // Strict-interior secants retain fast smooth-branch convergence;
-            // every fourth step bisects to prevent a stale endpoint stalling.
-            let fraction = (requested - lower_value) / (upper_value - lower_value);
-            let secant = lo + fraction * (hi - lo);
-            let t = if iteration % 4 != 3 && secant.is_finite() && secant > lo && secant < hi {
+            // Safeguarded Illinois secant retains superlinear convergence on
+            // smooth branches while preventing stagnation across phase-boundary
+            // heat-capacity kinks via bracket-progress bisection fallback.
+            let weighted_low = lower_weight * low_residual;
+            let weighted_high = upper_weight * high_residual;
+            let fraction = -weighted_low / (weighted_high - weighted_low);
+            let secant = lo + fraction * width;
+            let stalled = iteration >= 2 && iteration % 2 == 0 && width > 0.5 * prev_width;
+            if iteration % 2 == 0 {
+                prev_width = width;
+            }
+            let t = if !stalled
+                && iteration % 4 != 3
+                && secant.is_finite()
+                && secant > lo
+                && secant < hi
+            {
                 secant
             } else {
-                lo + 0.5 * (hi - lo)
+                lo + 0.5 * width
             };
             if t <= lo || t >= hi {
                 return Err(E::UnresolvedTemperature);
@@ -642,9 +659,19 @@ impl ThermochemicalPengRobinsonModel {
             if value <= requested {
                 lower = candidate;
                 lower_value = value;
+                lower_weight = 1.0;
+                if last_moved_lower == Some(true) {
+                    upper_weight *= 0.5;
+                }
+                last_moved_lower = Some(true);
             } else {
                 upper = candidate;
                 upper_value = value;
+                upper_weight = 1.0;
+                if last_moved_lower == Some(false) {
+                    lower_weight *= 0.5;
+                }
+                last_moved_lower = Some(false);
             }
             iteration += 1;
         }

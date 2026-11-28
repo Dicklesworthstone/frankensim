@@ -35,6 +35,9 @@ fn g1_kinetic_rigid_and_volume_paths_resolve_stiff_thermal_heating() {
     c.initial_step_s = duration;
     c.maximum_step_s = duration;
     c.relative_tolerance = 1e-9;
+    // Strang splitting of P = 10 kW with tau = 1 ms at energy_tolerance_j = 1e-7
+    // and relative_tolerance = 1e-9 requires ~11,250 steps over 0.1 s.
+    c.maximum_steps = 20_000;
     let rigid = advance_kinetic_fusion(
         &initial,
         FusionNetworkChannels::NONE,
