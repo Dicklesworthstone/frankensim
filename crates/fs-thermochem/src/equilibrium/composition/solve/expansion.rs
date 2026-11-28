@@ -461,6 +461,7 @@ impl Workspace {
         let mut residual = upper - target;
         let mut last_t = high;
         let mut steps = preliminary_steps;
+        let mut collapsed = false;
         for step in (preliminary_steps + 1)..=controls.maximum_temperature_iterations {
             poll(cancelled)?;
             steps = step;
@@ -482,29 +483,69 @@ impl Workspace {
             t = if newton.is_finite() && newton > low + margin && newton < high - margin {
                 newton
             } else { low + 0.5 * (high - low) };
-            if t == low || t == high { break; }
+            if t == low || t == high {
+                collapsed = true;
+                break;
+            }
         }
         // The bracket collapsed (or the budget ran out) with the entropy residual outside the tolerance. `residual` belongs to
         // the last composition solved at `last_t`; each trial composition is warm-started and accepted at the composition
         // tolerance without refinement, so its entropy carries an error of about (reaction entropy) x (that tolerance) that is
         // not a property of T (2.1e-8 J/K at the default 1e-9 for the manufactured H/H2 fixture, against a 1e-8 tolerance). Re-solve
         // THAT temperature with tighter composition tolerances, a fixed small number of passes, and stop as soon as the entropy no
-        // longer moves by more than a quarter of the tolerance: then the residual is real and the refusal stands. Only this failing
-        // exit can change; every converged path above returns before reaching it, bit for bit as before.
+        // longer moves by more than a quarter of the tolerance: then the residual is real and the refusal stands. When the bracket
+        // itself collapsed (`t == low || t == high`), an earlier noisy composition sign can have excluded the true root by
+        // ~O(noise / (Cp/T)), so allow a safeguarded Newton step at the tightened composition tolerance within the admitted
+        // temperature bracket and remaining iteration budget. Only this failing exit can change; every converged path above
+        // returns before reaching it, bit for bit as before.
         if polish {
             let mut tightened = controls.equilibrium;
             let mut previous = residual;
+            let mut polished_t = last_t;
+            let mut polish_steps = steps;
             for _ in 0..STAGNATION_POLISH_PASSES {
                 tightened.dimensionless_potential_tolerance *= STAGNATION_POLISH_TIGHTENING;
                 tightened.relative_balance_tolerance *= STAGNATION_POLISH_TIGHTENING;
-                match self.solve(owner, Temperature::new(last_t), tightened, cancelled) {
+                match self.solve(owner, Temperature::new(polished_t), tightened, cancelled) {
                     Ok(extra) => iterations += extra,
                     Err(E::Cancelled) => return Err(E::Cancelled.into()),
                     Err(_) => break,
                 }
-                let polished = entropy(self, Temperature::new(last_t), cancelled)? - target;
+                let polished = entropy(self, Temperature::new(polished_t), cancelled)? - target;
                 if polished.abs() <= controls.entropy_tolerance_j_k {
-                    return Ok((Temperature::new(last_t), iterations, steps));
+                    return Ok((Temperature::new(polished_t), iterations, polish_steps));
+                }
+                if collapsed && polish_steps < controls.maximum_temperature_iterations {
+                    let next = match self.heat_capacity(Temperature::new(polished_t), cancelled) {
+                        Ok(cp) => polished_t - (polished / cp) * polished_t,
+                        Err(E::Cancelled) => return Err(E::Cancelled.into()),
+                        Err(_) => f64::NAN,
+                    };
+                    if next.is_finite()
+                        && next >= controls.minimum_temperature_k
+                        && next <= controls.maximum_temperature_k
+                        && next != polished_t
+                    {
+                        poll(cancelled)?;
+                        polish_steps += 1;
+                        match self.solve(owner, Temperature::new(next), tightened, cancelled) {
+                            Ok(extra) => {
+                                iterations += extra;
+                                let next_residual =
+                                    entropy(self, Temperature::new(next), cancelled)? - target;
+                                if next_residual.abs() <= controls.entropy_tolerance_j_k {
+                                    return Ok((Temperature::new(next), iterations, polish_steps));
+                                }
+                                if next_residual.abs() < polished.abs() {
+                                    polished_t = next;
+                                    previous = next_residual;
+                                    continue;
+                                }
+                            }
+                            Err(E::Cancelled) => return Err(E::Cancelled.into()),
+                            Err(_) => {}
+                        }
+                    }
                 }
                 if (polished - previous).abs() <= 0.25 * controls.entropy_tolerance_j_k { break; }
                 previous = polished;
