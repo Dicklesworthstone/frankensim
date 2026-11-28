@@ -34,6 +34,18 @@ shared residual conformance check also covers zero-unknown owners: output
 derivatives, cancellation, acceptance and conservation remain checked.
 Regression coverage is in `tests/driver_modes_and_store.rs`.
 
+## Closed gas in the residual solver (bead `frankensim-rc-1109-root-3gc12.6.2`)
+
+Owner gas cavities register both analytic `PortTangent` and a condensed
+`StageResidual`. The native bounded Gibbs solve eliminates local gas unknowns;
+the generic monolithic and stationary drivers solve the surrounding port
+equations. Proposal and stage acceptance use the same original candidate and
+energy/entropy receipt. Streaming gas retains its explicit refusal of this
+residual/tangent tier. This does not claim an uncondensed gas Newton solve or
+a speed improvement. `fs-gas`'s `component` tests compare conservative gas/solid
+heat exchange with an independent logarithmic-mean energy oracle and check
+nonlinear heat-capacity equilibrium, original receipts and atomic refusals.
+
 ## StageResidual on default lumped elements (bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2b)
 
 Fifteen lumped elements implement `fs_ports::component::StageResidual`:

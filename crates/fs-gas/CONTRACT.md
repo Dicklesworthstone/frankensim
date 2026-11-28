@@ -10102,6 +10102,22 @@ from the reference, cancelling formation datums before arithmetic and refusing
 a different inventory, source model or auxiliary context. Default library
 features are unchanged.
 
+Closed and insulated cavities also offer `StageResidual` with zero additional
+unknowns. The original bounded discrete-Gibbs solve eliminates the gas's local
+thermodynamic unknowns at each residual evaluation; the surrounding System
+solves the coupled port equations. Its existing analytic `PortTangent` is the
+derivative of that condensed map. This enables monolithic assembly solves and
+stationary analysis without another caloric law. It does not turn the native
+gas inversion into an uncondensed global Newton solve or remove its work cost.
+Residual, proposal and acceptance share one candidate/receipt evaluator;
+published observations retain their accepted-start meaning. Streaming cavities
+explicitly refuse this tier, as they already refuse the analytic tangent.
+Malformed extents and cancelled evaluations publish no state or outputs.
+`tests/component/stage_residual.rs` checks native conformance and exact receipt
+parity, the original variable-capacity/source behavior, a gas/solid thermal
+graph against an independent constant-Cv logarithmic-mean heat-exchange solve,
+and a variable-Cv gas/bath stationary equilibrium with checkpoint restoration.
+
 `GasCavity::publishing()` adds scalar signal outputs `pressure` [Pa],
 `temperature` [K], `mass` [kg] and `volume` [m3], after all physical ports.
 These are the original parcel's accepted values at the start of the proposed

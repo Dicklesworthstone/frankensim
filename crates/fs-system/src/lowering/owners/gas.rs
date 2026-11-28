@@ -128,7 +128,12 @@ fn lower_cavity(
     let cavity = GasCavity::new(parcel.clone(), controls)
         .and_then(|c| if insulated { c.insulated() } else { Ok(c) })
         .map_err(|e| it.invalid(format!("GasCavity refused: {e}")))?;
-    let node = graph.add_with_tangent(&ctx.part.name, Some(ctx.part.entity), cavity, parcel)?;
+    let node = graph.add_with_tangent_and_residual(
+        &ctx.part.name,
+        Some(ctx.part.entity),
+        cavity,
+        parcel,
+    )?;
     graph.observers.insert(
         ctx.part.entity,
         Box::new(move |sys| {
@@ -449,9 +454,15 @@ mod tests {
             .volume_m3();
         assert!((vol - PI * 0.15 * 0.15 * 0.20).abs() < 1e-15);
         assert!(iso.system.port(gas, "p").is_some() && iso.system.port(gas, "heat").is_none());
+        iso.system
+            .check_analysis_capabilities(crate::AnalysisKind::Stationary)
+            .unwrap();
         let th = lower_one(cyl.clone(), true, 300.0).unwrap();
         th.receipt.verify_completeness().unwrap();
         assert!(th.system.port(th.node_map["gas"], "heat").is_some());
+        th.system
+            .check_analysis_capabilities(crate::AnalysisKind::Stationary)
+            .unwrap();
         let bad = |g, t| matches!(lower_one(g, false, t), Err(LoweringError::Invalid { .. }));
         assert!(bad(PrimitiveShape::Sphere { radius: r }, 300.0) && bad(cyl, 1500.0));
     }

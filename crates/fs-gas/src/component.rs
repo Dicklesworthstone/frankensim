@@ -28,6 +28,13 @@
 //! mass and volume at the accepted start of a step. They carry no energy and
 //! introduce no new gas state; feedback through them is held over the step.
 //!
+//! Closed cavities also offer [`StageResidual`] after local elimination of
+//! their thermodynamic unknowns by the same bounded native solve. There are
+//! zero additional stage unknowns; the surrounding system solves the coupled
+//! port equations, using the original analytic [`PortTangent`]. This is a
+//! condensed residual, not a second equation of state or an uncondensed gas
+//! Newton solve. Streaming cavities refuse this tier.
+//!
 //! This component has no reactions, nonideal equation of state or internal
 //! wave field, and without `streaming` no open streams. It does not
 //! know a connected piston's mass or area and therefore cannot enforce the
@@ -46,7 +53,8 @@ use fs_material::thermochemical_gas::energy::parcel::transfer::species::boundary
 };
 use fs_ports::component::{
     Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt, STREAM_CARRIED,
-    STREAM_ENTHALPY_RATE, STREAM_PRESSURE, STREAM_SPECIFIC_ENTHALPY, StreamBasis, StreamQuantity,
+    STREAM_ENTHALPY_RATE, STREAM_PRESSURE, STREAM_SPECIFIC_ENTHALPY, StageResidual, StreamBasis,
+    StreamQuantity,
 };
 use fs_ports::{PortKind, StableId};
 use fs_qty::MolarMass;
@@ -101,6 +109,9 @@ struct StreamPlan {
 /// What a streaming cavity answers a tangent request with.
 const NO_TANGENT: &str =
     "a streaming gas cavity offers no port tangent; add it to a system without one";
+
+const NO_STAGE_RESIDUAL: &str =
+    "a streaming gas cavity offers no condensed stage residual; add it without that tier";
 
 /// Internal energy [J] of `parcel` in its species' own datum.
 fn absolute_energy_j(parcel: &ClosedGasParcel) -> f64 {
@@ -601,6 +612,89 @@ impl GasCavity {
         Ok(Proposal::Step(receipt))
     }
 
+    /// The native closed-cavity candidate and its complete account, shared by
+    /// proposal and the locally condensed stage tier. Nothing is published here.
+    fn closed_step(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<(GasDiscreteGradientCandidate, Receipt), GasEnergyError> {
+        let (trial, stored_old) = self.trial(old, dt_s, inputs, cx)?;
+        let step = trial.step();
+        let pressure = step.work_pressure_pa;
+        let theta = trial.thermodynamic_mean().state().temperature;
+        let stored_new = self
+            .reference
+            .stored_energy_change_to(trial.endpoint(), || cx.is_cancel_requested())?;
+        let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
+        // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
+        // while the kernel independently books the prescribed dt*f on the wire.
+        // That representation defect stays visible in the ledger, not in heat.
+        let rounding = 64.0 * f64::EPSILON;
+        let allowance = budget
+            + rounding * stored_old.abs()
+            + rounding * stored_new.abs()
+            + rounding * step.stored_energy_change_j.abs()
+            + rounding * step.supplied_heat_j.abs()
+            + rounding * step.work_by_gas_j.abs()
+            + rounding * (pressure * old.volume_m3()).abs()
+            + rounding * (pressure * step.final_volume_m3).abs();
+        let residual = step
+            .energy_residual_j
+            .abs()
+            .max(step.gibbs_residual_j.abs())
+            .max(theta * step.entropy_residual_j_k.abs());
+        if !(allowance.is_finite() && residual.is_finite()) {
+            return Err(invalid("gas cavity energy account is unrepresentable"));
+        }
+        let receipt = Receipt {
+            stored_change_j: step.stored_energy_change_j,
+            dissipated_j: 0.0,
+            numerical_loss_j: -step.energy_residual_j,
+            // The gas-side heat entropy is Q/theta. The native Gibbs owner
+            // separately bounds Delta S-Q/theta; a numerical entropy residual
+            // is not physical entropy generation.
+            entropy_generated_j_per_k: 0.0,
+            energy_tolerance_j: allowance,
+            residual,
+            // Converting the owner's entropy bound budget/theta back to
+            // joules can round upward once, although that native gate passed.
+            tolerance: budget.next_up().min(f64::MAX),
+        };
+        poll(cx)?;
+        Ok((trial, receipt))
+    }
+
+    fn closed_outputs(
+        &self,
+        old: &ClosedGasParcel,
+        trial: &GasDiscreteGradientCandidate,
+        outputs: &mut [f64],
+    ) {
+        outputs[0] = trial.step().work_pressure_pa;
+        if !self.insulated {
+            outputs[1] = trial.thermodynamic_mean().state().temperature;
+        }
+        self.publish(old, outputs);
+    }
+
+    /// The stage eliminates the native unknowns locally; none may be supplied.
+    fn admit_stage(&self, dt_s: f64, inputs: &[f64], z: &[f64]) -> Result<(), GasEnergyError> {
+        if self.stream.is_some() {
+            return Err(invalid(NO_STAGE_RESIDUAL));
+        }
+        if !z.is_empty() {
+            return Err(invalid("a condensed gas stage has zero internal unknowns"));
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(invalid("gas cavity requires a positive finite timestep"));
+        }
+        self.held(inputs)?;
+        Ok(())
+    }
+
     fn jacobian(
         &self,
         old: &ClosedGasParcel,
@@ -737,56 +831,10 @@ impl Component for GasCavity {
         if outputs.len() != self.output_width() {
             return Err(invalid("gas cavity output extent must match its physical and signal ports"));
         }
-        let (trial, stored_old) = self.trial(old, dt_s, inputs, cx)?;
-        let step = trial.step();
-        let pressure = step.work_pressure_pa;
-        let theta = trial.thermodynamic_mean().state().temperature;
-        let stored_new = self.reference.stored_energy_change_to(trial.endpoint(), || {
-            cx.is_cancel_requested()
-        })?;
-        let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
-        // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
-        // while the kernel independently books the prescribed dt*f on the wire.
-        // That representation defect stays visible in the ledger, not in heat.
-        let rounding = 64.0 * f64::EPSILON;
-        let allowance = budget
-            + rounding * stored_old.abs()
-            + rounding * stored_new.abs()
-            + rounding * step.stored_energy_change_j.abs()
-            + rounding * step.supplied_heat_j.abs()
-            + rounding * step.work_by_gas_j.abs()
-            + rounding * (pressure * old.volume_m3()).abs()
-            + rounding * (pressure * step.final_volume_m3).abs();
-        let residual = step.energy_residual_j.abs()
-            .max(step.gibbs_residual_j.abs())
-            .max(theta * step.entropy_residual_j_k.abs());
-        if !(allowance.is_finite() && residual.is_finite()) {
-            return Err(invalid("gas cavity energy account is unrepresentable"));
-        }
-        let receipt = Receipt {
-            stored_change_j: step.stored_energy_change_j,
-            dissipated_j: 0.0,
-            numerical_loss_j: -step.energy_residual_j,
-            // The gas-side heat entropy is Q/theta. The native Gibbs owner
-            // separately bounds Delta S-Q/theta; a numerical entropy residual
-            // is not physical entropy generation.
-            entropy_generated_j_per_k: 0.0,
-            energy_tolerance_j: allowance,
-            residual,
-            // Converting the owner's entropy bound budget/theta back to
-            // joules can round upward once, although that native gate passed.
-            tolerance: budget.next_up().min(f64::MAX),
-        };
-        poll(cx)?;
+        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
+        self.closed_outputs(old, &trial, outputs);
         let (endpoint, _) = trial.into_parts();
         *new = endpoint;
-        outputs[0] = pressure;
-        // An insulated cavity has no heat port to return its mean
-        // temperature on.
-        if !self.insulated {
-            outputs[1] = theta;
-        }
-        self.publish(old, outputs);
         Ok(Proposal::Step(receipt))
     }
 
@@ -877,6 +925,108 @@ impl Component for GasCavity {
         if *published {
             words.push(u64::from_le_bytes(*b"gaspub01"));
         }
+    }
+}
+
+/// The native thermodynamic solve is eliminated locally. A surrounding
+/// monolithic solve therefore sees only the pressure/heat port equations,
+/// and their analytic derivatives remain owned by `PortTangent`.
+impl StageResidual for GasCavity {
+    fn unknowns(&self) -> usize {
+        0
+    }
+
+    fn initial_guess(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &mut [f64],
+    ) -> Result<(), GasEnergyError> {
+        self.admit_stage(dt_s, inputs, z)
+    }
+
+    fn residual(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        r: &mut [f64],
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !r.is_empty() || outputs.len() != self.output_width() {
+            return Err(invalid(
+                "condensed gas stage residual/output extent mismatch",
+            ));
+        }
+        let (trial, _) = self.closed_step(old, dt_s, inputs, cx)?;
+        self.closed_outputs(old, &trial, outputs);
+        Ok(())
+    }
+
+    fn jvp_z(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        dz: &[f64],
+        dr: &mut [f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !dz.is_empty() || !dr.is_empty() || d_outputs.len() != self.output_width() {
+            return Err(invalid("condensed gas stage tangent extent mismatch"));
+        }
+        d_outputs.fill(0.0);
+        Ok(())
+    }
+
+    fn vjp_z(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        bar_r: &[f64],
+        bar_outputs: &[f64],
+        bar_z: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !bar_r.is_empty()
+            || !bar_z.is_empty()
+            || bar_outputs.len() != self.output_width()
+            || bar_outputs.iter().any(|value| !value.is_finite())
+        {
+            return Err(invalid(
+                "condensed gas stage transpose extent or weight mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn accept(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        new: &mut ClosedGasParcel,
+        cx: &Cx<'_>,
+    ) -> Result<Receipt, GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
+        *new = trial.into_parts().0;
+        Ok(receipt)
     }
 }
 

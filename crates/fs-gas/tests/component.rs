@@ -34,6 +34,9 @@ use fs_thermochem::{
 #[path = "component/catalog_identity.rs"]
 mod catalog_identity;
 
+#[path = "component/stage_residual.rs"]
+mod stage_residual;
+
 const T0: f64 = 400.0;
 const P0: f64 = 100_000.0;
 const V0: f64 = 0.001;
