@@ -4676,3 +4676,39 @@ button.wk-dish[aria-pressed="true"] {
     margin-right: 0.25rem;
   }
 }
+/* What a case comes to (chapter 04, after the walk-in week). */
+.cp-hud b,
+.cp-hud span {
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.4rem;
+  background: rgb(10 10 12 / 0.7);
+}
+.cp-hud b {
+  font-size: 1.1rem;
+}
+.cp-chart svg {
+  display: block;
+}
+.cp-chart .cp-ax {
+  fill: var(--muted);
+  font: 500 11px var(--mono);
+}
+.cp-chart .cp-in {
+  fill: rgb(14 13 11 / 0.92);
+  font: 700 11px var(--mono);
+}
+.cp-go {
+  grid-auto-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+}
+.cp-go .cp-play {
+  color: #fff;
+}
+@media (max-width: 720px) {
+  .cp-hud b {
+    font-size: 0.95rem;
+  }
+  .cp-hud span {
+    flex-basis: 100%;
+    font-size: 0.7rem;
+  }
+}

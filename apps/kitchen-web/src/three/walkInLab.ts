@@ -169,7 +169,7 @@ const listAnd = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? "") : `${xs.slice(
 /* ------------------------------------------------------------------------------------------------------------ */
 /* The cases' cardboard and labels, drawn once.                                                                   */
 /* ------------------------------------------------------------------------------------------------------------ */
-function kraftCanvas(w: number, h: number, seed: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+export function kraftCanvas(w: number, h: number, seed: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement("canvas");
   c.width = w;
   c.height = h;
@@ -202,7 +202,7 @@ function kraftCanvas(w: number, h: number, seed: number): [HTMLCanvasElement, Ca
   g.fillRect(0, 0, w, h);
   return [c, g];
 }
-const texOf = (c: HTMLCanvasElement) => {
+export const texOf = (c: HTMLCanvasElement): THREE.CanvasTexture => {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 4;
