@@ -88,16 +88,39 @@ function boot(): void {
   try {
     audio = new KitchenAudioPlayer((frames) => worker.requestAudioBlock(frames));
 
+    let lastPacked: ReturnType<typeof packWorkerConfig> | null = null;
+    const diffWorkerConfig = (cfg: LabUiConfigState): Record<string, unknown> => {
+      const next = packWorkerConfig(cfg);
+      if (!lastPacked) {
+        lastPacked = next;
+        return next;
+      }
+      const patch: Record<string, unknown> = {};
+      for (const key of ["stove", "oven", "walkin", "carrier", "prep"] as const) {
+        if (JSON.stringify(next[key]) !== JSON.stringify(lastPacked[key])) {
+          patch[key] = next[key];
+        }
+      }
+      lastPacked = next;
+      return patch;
+    };
+
     hud = new LabHud(hudHost, {
       onSelectLab: (lab) => {
         scene?.setActiveLab(lab);
         worker.selectLab(lab);
       },
       onConfigChange: (cfg, reset) => {
-        worker.updateConfig(packWorkerConfig(cfg), reset);
+        const patch = diffWorkerConfig(cfg);
+        if (Object.keys(patch).length > 0 || reset) {
+          worker.updateConfig(patch, reset);
+        }
       },
       onDeglaze: () => worker.triggerDeglaze(120),
-      onKnifeCut: () => worker.triggerKnifeCut(),
+      onKnifeCut: () => {
+        lastPacked = packWorkerConfig(hud.state);
+        worker.triggerKnifeCut();
+      },
       onToggleSurrogate: (enabled) => worker.setSurrogate(enabled),
       onToggleAudio: () => audio.toggle(),
       onTogglePause: () => {
@@ -108,6 +131,7 @@ function boot(): void {
       },
       onReset: () => worker.resetSim(),
     });
+    lastPacked = packWorkerConfig(hud.state);
 
     worker = new KitchenWorkerClient(
       (snap) => {
@@ -153,7 +177,11 @@ function boot(): void {
         worker.selectLab(lab);
       },
       triggerDeglaze: () => worker.triggerDeglaze(120),
-      triggerKnifeCut: () => worker.triggerKnifeCut(),
+      triggerKnifeCut: () => {
+        hud.state.prepBladeWearCuts = Math.min(5000, hud.state.prepBladeWearCuts + 25);
+        lastPacked = packWorkerConfig(hud.state);
+        worker.triggerKnifeCut();
+      },
       setSurrogate: (enabled) => {
         hud.setSurrogateEnabled(enabled);
         worker.setSurrogate(enabled);

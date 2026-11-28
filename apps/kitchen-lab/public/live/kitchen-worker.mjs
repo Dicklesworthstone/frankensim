@@ -550,10 +550,11 @@ self.addEventListener("message", async (ev) => {
         pushAllConfigsToWasm(doReset);
       }
     } else if (doReset) {
-      stoveState = createInitialStoveState(stoveCfg);
-      ovenState = createInitialOvenState(ovenCfg);
-      walkinState = createInitialWalkinState();
-      carrierState = createInitialCarrierState(carrierCfg);
+      const anySection = Boolean(msg.stove || msg.oven || msg.walkin || msg.carrier || msg.prep);
+      if (msg.stove || !anySection) stoveState = createInitialStoveState(stoveCfg);
+      if (msg.oven || !anySection) ovenState = createInitialOvenState(ovenCfg);
+      if (msg.walkin || !anySection) walkinState = createInitialWalkinState();
+      if (msg.carrier || !anySection) carrierState = createInitialCarrierState(carrierCfg);
     }
     self.postMessage(buildSnapshot());
     return;
@@ -568,7 +569,7 @@ self.addEventListener("message", async (ev) => {
     return;
   }
   if (msg.type === "knife_cut") {
-    prepCfg = { ...prepCfg, bladeWearCuts: Math.round(prepCfg.bladeWearCuts) + 25 };
+    prepCfg = { ...prepCfg, bladeWearCuts: Math.min(5000, Math.round(prepCfg.bladeWearCuts) + 25) };
     if (wasmSim) {
       wasmSim.trigger_knife_cut();
     }

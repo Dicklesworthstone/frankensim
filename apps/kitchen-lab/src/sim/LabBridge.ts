@@ -495,7 +495,9 @@ export class KitchenAudioPlayer {
       }
       this.nextStartTime = this.ctx.currentTime + 0.04;
       this.enabled = true;
-      this.requestChunk(2048);
+      if (this.ctx.state === "running") {
+        this.requestChunk(2048);
+      }
       this.timerId = window.setInterval(() => {
         if (!this.enabled || !this.ctx) return;
         if (this.ctx.state === "suspended") {
