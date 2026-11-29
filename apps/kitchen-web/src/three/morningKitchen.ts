@@ -922,13 +922,14 @@ export class MorningKitchen {
     const first = this.lastMinute < 0;
     for (let k = 0; k < TABLE_SPOTS; k++) {
       const on = this.plated.has(k);
-      const shown = on !== (this.packShown[k] ?? false) || first;
-      if (shown) {
+      // The pan put out or taken away (or the first frame of a morning).
+      const turned = on !== (this.packShown[k] ?? false) || first;
+      if (turned) {
         this.packShown[k] = on;
         this.packPans[k]!.group.visible = on;
         this.boards[k]!.visible = !on;
       }
-      if (!on || !morning || !(shown || minute)) continue;
+      if (!on || !morning || !(turned || minute)) continue;
       let j: Job | null = null;
       const mid = (x: Job) => Math.abs((x.t0 + x.t1) / 2 - t);
       for (const x of morning.jobs) {
@@ -940,7 +941,7 @@ export class MorningKitchen {
         if (!j || mid(x) < mid(j)) j = x;
       }
       const food = j ? dishesOf(morning.settings)[j.slot]!.food : null;
-      if (food !== null && (shown || food !== this.packFood[k])) this.packPans[k]!.hooks.set?.("food", food);
+      if (food !== null && (turned || food !== this.packFood[k])) this.packPans[k]!.hooks.set?.("food", food);
       this.packFood[k] = food;
     }
     if (minute) {
