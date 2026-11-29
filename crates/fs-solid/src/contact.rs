@@ -1196,6 +1196,10 @@ impl ContactProblem<'_> {
         };
         let mut residual = f64::INFINITY;
         let mut lag_history = Vec::new();
+        let mut prev_lag_residual = f64::INFINITY;
+        let mut lag_omega = 1.0_f64;
+        let mut prev_strength_residual: Option<Vec<f64>> = None;
+        let mut relaxing = false;
         for _round in 0..rounds {
             let mut stalled = true;
             let mut history = Vec::new();
@@ -1356,19 +1360,65 @@ impl ContactProblem<'_> {
             // the actual candidate. Numerical iterations never advance the
             // physical slip reference, source history or temperature.
             if let Some(fr) = friction {
-                lag = Some(FrictionLag::capture(
-                    self,
-                    reference_u,
-                    surface_displacement,
-                    &u,
-                    fr,
-                    sources,
-                )?);
-                residual = self.residual_norm_at(&u, load, lag.as_ref())?;
+                let fresh =
+                    FrictionLag::capture(self, reference_u, surface_displacement, &u, fr, sources)?;
+                residual = self.residual_norm_at(&u, load, Some(&fresh))?;
                 lag_history.push(residual);
                 if residual < self.tol {
+                    lag = Some(fresh);
                     break;
                 }
+                let next_lag = if let Some(prev_lag) = lag.as_ref() {
+                    if !relaxing && residual >= 0.9 * prev_lag_residual {
+                        relaxing = true;
+                    }
+                    let prev_s: Vec<f64> = (0..n).map(|i| prev_lag.strength(i)).collect();
+                    let curr_r: Vec<f64> = (0..n).map(|i| fresh.strength(i) - prev_s[i]).collect();
+                    if relaxing {
+                        if let Some(prev_r) = prev_strength_residual.as_ref() {
+                            let mut num = 0.0_f64;
+                            let mut den = 0.0_f64;
+                            for (&rp, &rc) in prev_r.iter().zip(&curr_r) {
+                                let dr = rc - rp;
+                                num = rp.mul_add(dr, num);
+                                den = dr.mul_add(dr, den);
+                            }
+                            if den > 0.0 && num.is_finite() && den.is_finite() {
+                                let aitken = -lag_omega * (num / den);
+                                if aitken.is_finite() && aitken > 0.0 {
+                                    lag_omega = aitken.clamp(1e-4, 1.0);
+                                } else {
+                                    lag_omega = (0.5 * lag_omega).max(1e-4);
+                                }
+                            } else {
+                                lag_omega = (0.5 * lag_omega).max(1e-4);
+                            }
+                        } else {
+                            lag_omega = 0.5;
+                        }
+                        prev_strength_residual = Some(curr_r);
+                        let blended: Vec<f64> = (0..n)
+                            .map(|i| {
+                                if fresh.frames[i].0 == [0.0; 2] {
+                                    0.0
+                                } else {
+                                    (prev_s[i] + lag_omega * (fresh.strength(i) - prev_s[i]))
+                                        .max(0.0)
+                                }
+                            })
+                            .collect();
+                        let mut relaxed = fresh;
+                        relaxed.relaxed_strength = Some(blended);
+                        relaxed
+                    } else {
+                        prev_strength_residual = Some(curr_r);
+                        fresh
+                    }
+                } else {
+                    fresh
+                };
+                prev_lag_residual = residual;
+                lag = Some(next_lag);
             } else {
                 break;
             }
@@ -1552,6 +1602,11 @@ struct FrictionLag<'a> {
     frames: Vec<([f64; 2], f64)>,
     /// Present only on the source-bound route; inactive nodes have no query.
     sources: Option<Vec<Option<ContactFrictionSample>>>,
+    /// Optional Aitken-damped per-node frozen strength `mu * lambda` used only
+    /// by inner Newton when raw Picard outer-lag updates oscillate (e.g. steep
+    /// rate-strengthening friction). Convergence is always checked and accepted
+    /// strictly against unrelaxed `FrictionLag::capture` (`relaxed_strength: None`).
+    relaxed_strength: Option<Vec<f64>>,
 }
 
 impl<'a> FrictionLag<'a> {
@@ -1593,6 +1648,7 @@ impl<'a> FrictionLag<'a> {
             surface_displacement,
             frames,
             sources: None,
+            relaxed_strength: None,
         };
         if let Some(sources) = sources {
             let mut samples = Vec::with_capacity(cp.node_count());
@@ -1632,6 +1688,14 @@ impl<'a> FrictionLag<'a> {
         })
     }
 
+    fn strength(&self, node: usize) -> f64 {
+        if let Some(strengths) = &self.relaxed_strength {
+            strengths[node]
+        } else {
+            self.coefficient(node) * self.frames[node].1
+        }
+    }
+
     /// Signed scalar slip in the frozen 2D tangent frame.
     fn slip(&self, u: &[f64], i: usize) -> f64 {
         let t = self.frames[i].0;
@@ -1661,13 +1725,13 @@ impl<'a> FrictionLag<'a> {
         self.frames
             .iter()
             .enumerate()
-            .map(|(i, (_, lambda))| self.coefficient(i) * lambda * self.huber(self.slip(u, i)))
+            .map(|(i, _)| self.strength(i) * self.huber(self.slip(u, i)))
             .sum()
     }
 
     fn add_residual(&self, u: &[f64], r: &mut [f64]) {
-        for (i, &(t, lambda)) in self.frames.iter().enumerate() {
-            let g = self.coefficient(i) * lambda * self.huber_d1(self.slip(u, i));
+        for (i, &(t, _)) in self.frames.iter().enumerate() {
+            let g = self.strength(i) * self.huber_d1(self.slip(u, i));
             for a in 0..2 {
                 r[2 * i + a] += g * t[a];
             }
@@ -1678,9 +1742,9 @@ impl<'a> FrictionLag<'a> {
     /// In 2D its sliding branch is linear and has zero curvature.
     fn add_terms(&self, u: &[f64], r: &mut [f64], h: &mut [f64]) {
         let ndof = r.len();
-        for (i, &(t, lambda)) in self.frames.iter().enumerate() {
+        for (i, &(t, _)) in self.frames.iter().enumerate() {
             let slip = self.slip(u, i);
-            let coef = self.coefficient(i) * lambda;
+            let coef = self.strength(i);
             let g = coef * self.huber_d1(slip);
             let k = if slip.abs() < self.settings.eps_v {
                 coef / self.settings.eps_v
@@ -1702,10 +1766,10 @@ impl<'a> FrictionLag<'a> {
     /// at the current slip scale without changing forces or the true Hessian.
     fn add_sliding_search_curvature(&self, u: &[f64], h: &mut [f64]) {
         let ndof = u.len();
-        for (i, &(t, lambda)) in self.frames.iter().enumerate() {
+        for (i, &(t, _)) in self.frames.iter().enumerate() {
             let slip = self.slip(u, i).abs();
             if slip >= self.settings.eps_v {
-                let k = self.coefficient(i) * lambda / slip;
+                let k = self.strength(i) / slip;
                 for a in 0..2 {
                     for b in 0..2 {
                         h[(2 * i + a) * ndof + 2 * i + b] += k * t[a] * t[b];
@@ -1719,9 +1783,9 @@ impl<'a> FrictionLag<'a> {
         self.frames
             .iter()
             .enumerate()
-            .map(|(i, (_, lambda))| {
+            .map(|(i, _)| {
                 let slip = self.slip(u, i);
-                self.coefficient(i) * lambda * self.huber_d1(slip) * slip
+                self.strength(i) * self.huber_d1(slip) * slip
             })
             .collect()
     }

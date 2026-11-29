@@ -101,7 +101,9 @@ fn source_with_kinetic_factor(
         vec![],
     )
     .unwrap();
-    let mut point = fs_matdb::QueryPoint::new().with("T", 300.0).unwrap();
+    let mut point = fs_matdb::QueryPoint::new()
+        .with_quantity("T", QuantitySpec::dimensional(Temperature::DIMS), 300.0)
+        .unwrap();
     if axis != "T" {
         point = point.with_quantity(axis, quantity, knots[0].0).unwrap();
     }

@@ -82,7 +82,16 @@ fn all_three_maxwell_rates_and_forced_work_use_one_exact_native_history() {
                         mass * rate * amplitude * decay,
                     );
                     near(runtime.canonical_state()[2], initial_z * decay);
-                    near(report.motion.velocity[3], rate * amplitude * decay);
+                    // After exp(-15) decay against a nonzero driven equilibrium,
+                    // Padé scaling-and-squaring retains O(eps * |v_0|) rounding.
+                    let expected_v = rate * amplitude * decay;
+                    let v_tol = 2e-10 * expected_v.abs().max(1e-7)
+                        + 16.0 * f64::EPSILON * (rate * amplitude).abs();
+                    assert!(
+                        (report.motion.velocity[3] - expected_v).abs() <= v_tol,
+                        "actual={:.16e}, expected={expected_v:.16e}, tol={v_tol:.3e}",
+                        report.motion.velocity[3]
+                    );
                     near(
                         report.material_dissipation_j,
                         1.5 * initial_z * initial_z * square_integral,
