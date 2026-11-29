@@ -392,14 +392,28 @@ pub(super) fn step_evaluated<'a, C: FnMut() -> bool>(
         &initial_load.body_wrench,
     )?;
     poll(cancelled)?;
+    let initial_scale = forcing_acceleration_scale(
+        model,
+        state.base,
+        loads.gravity_world,
+        &stage_effort,
+        &initial_load.body_wrench,
+        &initial_dynamics.generalized_acceleration,
+    );
     let midpoint = PrescribedBaseMotionState {
         time_s: midpoint_time,
         base: path.midpoint,
-        joint_position: advance(&state.joint_position, &state.joint_velocity, half)?,
+        joint_position: advance(
+            &state.joint_position,
+            &state.joint_velocity,
+            half,
+            half * half * initial_scale,
+        )?,
         joint_velocity: advance(
             &state.joint_velocity,
             &initial_dynamics.generalized_acceleration,
             half,
+            half * initial_scale,
         )?,
     };
     let middle = forward_kinematics(
@@ -515,11 +529,29 @@ pub(super) fn finish_step(
     let support = support.scaled(duration);
     let external = midpoint_load.external.scaled(duration);
 
+    let midpoint_scale = forcing_acceleration_scale(
+        model,
+        midpoint.base,
+        loads.gravity_world,
+        loads.generalized_force,
+        &midpoint_load.body_wrench,
+        &generalized_acceleration,
+    );
     let state_after = PrescribedBaseMotionState {
         time_s: endpoint_time,
         base: path.endpoint,
-        joint_position: advance(&state.joint_position, &midpoint.joint_velocity, duration)?,
-        joint_velocity: advance(&state.joint_velocity, &generalized_acceleration, duration)?,
+        joint_position: advance(
+            &state.joint_position,
+            &midpoint.joint_velocity,
+            duration,
+            duration * duration * midpoint_scale,
+        )?,
+        joint_velocity: advance(
+            &state.joint_velocity,
+            &generalized_acceleration,
+            duration,
+            duration * midpoint_scale,
+        )?,
     };
     let after = forward_kinematics(
         model,
@@ -701,10 +733,51 @@ pub(super) fn admit_stage(stage: &PrescribedStage<'_>) -> Result<(), PrescribedB
     Ok(())
 }
 
-pub(super) fn advance(
+fn forcing_acceleration_scale(
+    model: &ArticulatedModel,
+    base: BaseState,
+    gravity_world: Vec3,
+    generalized_force: &[f64],
+    body_wrench: &[Wrench],
+    generalized_acceleration: &[f64],
+) -> f64 {
+    let mut scale = gravity_world
+        .norm()
+        .max(base.acceleration_body.linear.norm())
+        .max(base.acceleration_body.angular.norm());
+    let omega = base.twist_body.angular.norm();
+    scale = scale.max(omega * omega);
+    for &acc in generalized_acceleration {
+        scale = scale.max(acc.abs());
+    }
+    let mut min_inertia = f64::INFINITY;
+    for (link, wrench) in model.links().iter().zip(body_wrench) {
+        let inertia = link.inertia();
+        let mass = inertia.mass();
+        if mass > 0.0 {
+            scale = scale.max(wrench.force.norm() / mass);
+            min_inertia = min_inertia.min(mass);
+        }
+        let rot = inertia.inertia_com();
+        let rot_scale = (rot.m[0].abs() + rot.m[4].abs() + rot.m[8].abs()) / 3.0;
+        if rot_scale > 0.0 {
+            scale = scale.max(wrench.torque.norm() / rot_scale);
+            min_inertia = min_inertia.min(rot_scale);
+        }
+    }
+    if min_inertia.is_finite() && min_inertia > 0.0 {
+        for &effort in generalized_force {
+            scale = scale.max(effort.abs() / min_inertia);
+        }
+    }
+    if scale.is_finite() { scale } else { 0.0 }
+}
+
+fn advance(
     values: &[f64],
     rates: &[f64],
     duration: f64,
+    resolved_step_scale: f64,
 ) -> Result<Vec<f64>, PrescribedBaseMotionError> {
     values
         .iter()
@@ -712,8 +785,17 @@ pub(super) fn advance(
         .map(|(value, rate)| {
             let increment = duration * rate;
             let endpoint = value + increment;
+            // A sub-ULP increment on a nonzero coordinate is only an unrepresentable
+            // motion refusal when the step's active forcing scale cannot move `value`
+            // by at least one ULP either; otherwise it reflects force cancellation at
+            // static equilibrium or a velocity zero-crossing.
+            let magnitude = value.abs();
             #[allow(clippy::float_cmp)]
-            let swallowed = increment != 0.0 && endpoint == *value;
+            let forcing_resolved = resolved_step_scale.is_finite()
+                && resolved_step_scale > 0.0
+                && (magnitude + resolved_step_scale) != magnitude;
+            #[allow(clippy::float_cmp)]
+            let swallowed = increment != 0.0 && endpoint == *value && !forcing_resolved;
             if !increment.is_finite() || !endpoint.is_finite() || swallowed {
                 return Err(PrescribedBaseMotionError::Invalid(
                     "unrepresentable joint update",
