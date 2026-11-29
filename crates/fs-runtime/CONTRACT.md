@@ -1,7 +1,7 @@
 # fs-runtime Contract
 
 ## Purpose and layer
-`fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every step executes `fs_system::System::step` directly.
+`fs-runtime` (layer `L6`, HELM) is the shared runtime crate over `fs-system` for native Rust and browser WebAssembly front ends (`frankensim-rc-1109-root-3gc12.11.9`). It contains no physics or integrator of its own; every accepted substep executes `fs_system::System::step` or its endpoint-capped `step_toward` entry point.
 
 ## Public types and semantics
 - `AssemblyRuntime`: owns a sealed kernel `System`, pre-resolved `Observer` handles, pre-allocated `ArenaPool`, per-step latched `AtomicU64` interactive input slots (initialized from each `InputDescriptor::default_value`), pre-resolved probe readers, generated `SnapshotDescriptor`, and once-delivered refusal state. Entry points: `from_system`, `from_draft`, `from_draft_inputs`, `load`; exposes `block_modes()`.
@@ -15,6 +15,20 @@
 - Every interactive power input (promoted constant power `SourceDecl` matching a physical power domain on a non-driven part, or explicit `LiveInputSpec`) enters the kernel through `LiveSource` (`Component + PortTangent + StageResidual`), preserving `BlockSolveMode::MonolithicNewtonKrylov` parity with static lowering and closing first-law energy conservation in `System::ledger()`. Dimensionless `[0; 6]` constant sources stay static.
 - When live inputs are attached in `from_draft`/`from_draft_inputs`, the draft is re-admitted under world-frame `Scenario::new(&name, seed, environment.base)` (matching `fs-fsim::admit_assembly_source`); custom non-world frames refuse at re-admission (`admit-refused`).
 - Per-step input latching: `set_input` / `set_input_by_name` writes only a `pending` `AtomicU64`; `AssemblyRuntime::step` copies `pending -> live` once before entering `System::step`, so a mid-step write cannot skew `residual` vs `accept` energy booking.
+- A runtime `step(dt)` consumes the requested duration even when events or
+  component limits shorten the first kernel step. Further audited steps reach
+  the requested absolute endpoint through `System::step_toward`, keeping inputs
+  latched throughout and summing report counters. An unshortened first step keeps
+  its existing arithmetic. `render_f32` therefore preserves its sample clock
+  across scheduled events. Nonadvancing/nonfinite clocks and more than 4096
+  accepted substeps in one call halt explicitly; any accepted prefix remains in
+  the system and ledger. An unrepresentable endpoint refuses before stepping.
+- Microphones require uniform sampling at the declared mechanical rate. They
+  sample modal velocities once at each completed runtime interval, including
+  intervals split by kernel events, rather than once per internal substep.
+  A refused partial interval advances no microphone decimator; the accepted
+  mechanical prefix remains inspectable and audio rendering silences the failed
+  frame and the rest of its block.
 - Probe resolution rejects unlowered quantities (`probe-unlowered`), lag-filtered thermocouples (`probe-unsupported`), ambiguous parts with multiple `Motion` or scalar `f64` nodes (`probe-ambiguous`), non-translational-mechanical scalar fallback into `position` (blocking thermal, non-mechanical, and rotational `SpiralSpring` leakage), and 3D `velocity-x` probes on 1D parts.
 - An `angle` probe (`:dims (0 0 0 0 0 0)`) reads a `Motion` node whose port
   `p` is rotational, its turn [rad]; `position` and `velocity` read only one
@@ -43,6 +57,12 @@ None. `fs-system` is built with `features = ["plate-slices"]`; all dependencies 
 - `live_source::tests`: power-port role/dimension guard, `LiveSource` vs static `Force` bit-for-bit & `BlockSolveMode::MonolithicNewtonKrylov` parity (including no-source graph mode check), and first-law work booking.
 - `probes::tests::refuses_non_mechanical_and_spiral_scalar_and_multi_motion`: guards against non-mechanical/rotational scalar fallback and multi-`Motion` ambiguity (`probe-ambiguous`).
 - `tests/no_alloc.rs`: atomic `GlobalAlloc` proof of 0 heap allocations on a 1 kg `Mass` + `ControlledSource` system after warm-up, `from_system` default-cell initialization check, and `render_f32` `f32`-overflow silence halt.
+- `tests/runtime_core.rs::scheduled_events_preserve_runtime_and_render_sample_clocks`:
+  piecewise-constant-force position oracle across two events, complete runtime
+  intervals, and uniformly timed rendered samples. Companion tests exercise the
+  bounded-substep refusal, unrepresentable endpoints, and microphone parity with
+  an explicitly split physics reference;
+  the allocation counter also covers scheduled events within a runtime interval.
 - `tests/runtime_core.rs`: full 10-example `examples/assemblies/*.fsim` 0-ULP and `block_modes()` parity sweep against the shared `fs-cli` registry (9 lowered + `thermo_mech_slider` `probe-unsupported` + lag-stripped parity), `seed_override` parity, per-step latched `set_input_by_name` two-step ledger closure and work booking, `render_f32` parity and halt/silence, inline thermal/3D probe guards, and `from_system` binding guards.
 - Cross-target `wasm32-unknown-unknown` vs native `0-ULP` IEEE-754 parity on `forced_oscillator.fsim`: `crates/fs-runtime-wasm/tests/runtime.test.mjs`.
 

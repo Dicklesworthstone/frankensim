@@ -8,6 +8,7 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::Motion;
+use fs_system::ledger::Sum;
 use fs_system::lowering::{Observed, Observer};
 use fs_system::{BlockSolveMode, Ledger, NodeId, StepReport, System};
 
@@ -15,6 +16,10 @@ use crate::descriptor::{
     InputDescriptor, ProbeDescriptor, RuntimeRefusal, SNAPSHOT_DESCRIPTOR_SCHEMA,
     SnapshotDescriptor, inputs_to_json,
 };
+
+// A caller can request a smaller interval if a single frame would need more
+// work. Accepted substeps remain valid when this bounded runtime call refuses.
+const MAX_STEPS_PER_CALL: usize = 4096;
 
 /// Pre-bound interactive input channel for [`AssemblyRuntime::from_system`].
 pub struct InputBinding {
@@ -242,12 +247,27 @@ impl AssemblyRuntime {
     }
 
     /// Latch staged inputs and advance the kernel by `dt_s` seconds in deterministic mode.
+    ///
+    /// Scheduled events and component limits may require several audited kernel
+    /// steps. Inputs remain latched throughout the interval; the returned report
+    /// sums their work counters. At most 4096 kernel steps are taken per call.
+    /// A refusal retains any already accepted substeps and halts the runtime.
+    /// Microphones sample once at the completed interval's endpoint, retaining
+    /// their declared uniform sampling rate across internal kernel substeps.
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, RuntimeRefusal> {
         if self.halted {
             return Err(err("runtime-halted", "step", "runtime halted"));
         }
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(self.halt("invalid-dt", format!("dt={dt_s}")));
+        }
+        let start_s = self.system.time_s();
+        let end_s = start_s + dt_s;
+        if !(end_s.is_finite() && end_s > start_s) {
+            return Err(self.halt(
+                "invalid-time-range",
+                format!("dt={dt_s} cannot advance the clock from {start_s} s"),
+            ));
         }
         for mic in &self.microphones {
             let want = mic.mechanics_dt_s();
@@ -267,9 +287,52 @@ impl AssemblyRuntime {
                 Budget::INFINITE,
                 ExecMode::Deterministic,
             );
-            self.system.step(dt_s, &cx)
+            // Preserve the ordinary driver's full-step arithmetic. Only an
+            // actually shortened step needs the absolute-endpoint path.
+            let mut report = self
+                .system
+                .step(dt_s, &cx)
+                .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?;
+            let mut elapsed_s = Sum::default();
+            elapsed_s.add(report.dt_s);
+            let mut before_s = start_s;
+            let mut taken = 1;
+            loop {
+                if !(report.time_s.is_finite() && report.time_s > before_s) {
+                    return Err(err(
+                        "kernel-time-progress",
+                        "step",
+                        "accepted kernel step made no finite clock progress",
+                    ));
+                }
+                if (taken == 1 && report.dt_s == dt_s) || report.time_s >= end_s {
+                    break;
+                }
+                if taken == MAX_STEPS_PER_CALL {
+                    return Err(err(
+                        "runtime-step-limit",
+                        "step",
+                        "requested interval needs more than 4096 kernel steps; request a smaller interval",
+                    ));
+                }
+                before_s = report.time_s;
+                let next = self
+                    .system
+                    .step_toward(end_s, dt_s, &cx)
+                    .map_err(|e| err("kernel-step-refused", "step", e.to_string()))?;
+                elapsed_s.add(next.dt_s);
+                report.dt_s = elapsed_s.value();
+                report.time_s = next.time_s;
+                report.iterations = report.iterations.saturating_add(next.iterations);
+                report.shortenings = report.shortenings.saturating_add(next.shortenings);
+                report.unresolved = report.unresolved.saturating_add(next.unresolved);
+                taken += 1;
+            }
+            Ok(report)
         });
-        let rep = res.map_err(|e| self.halt("kernel-step-refused", e.to_string()))?;
+        let rep = res.map_err(|e: RuntimeRefusal| self.halt(e.code, e.message))?;
+        // The decimator consumes uniformly spaced endpoint velocities, not
+        // every internal solver step. A refused partial interval feeds none.
         for mic in &mut self.microphones {
             if let Err(why) = mic.advance(&self.system) {
                 return Err(self.halt("microphone-step-refused", why.to_owned()));

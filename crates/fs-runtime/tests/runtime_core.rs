@@ -423,6 +423,170 @@ fn render_f32_parity_halt_and_probe_target_guards() {
     );
 }
 
+fn scheduled_mass_runtime(events_s: Vec<f64>) -> AssemblyRuntime {
+    let mut builder = fs_system::SystemBuilder::new();
+    let mass = builder
+        .add_with_tangent(
+            "mass",
+            fs_system::elements::Mass::new(2.0).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 1.0,
+            },
+        )
+        .unwrap();
+    builder
+        .scheduled_boundary(
+            builder.port(mass, "p").unwrap(),
+            Box::new(|t, _, out| {
+                out[0] = if t < 0.25 {
+                    2.0
+                } else if t < 0.75 {
+                    -1.0
+                } else {
+                    4.0
+                };
+            }),
+            events_s,
+        )
+        .unwrap();
+    AssemblyRuntime::from_system(
+        "scheduled mass",
+        builder.seal().unwrap(),
+        vec![],
+        vec![fs_runtime::ProbeBinding {
+            descriptor: fs_runtime::ProbeDescriptor {
+                index: 0,
+                name: "position".into(),
+                kind: "field-quantity".into(),
+                target: "mass".into(),
+                quantity: "position".into(),
+                unit: "m".into(),
+                dims: [1, 0, 0, 0, 0, 0],
+                offset: 0,
+                len: 1,
+                shape: Vec::new(),
+            },
+            reader: Box::new(move |s, out| {
+                out[0] = s.state::<Motion>(mass).unwrap().position_m;
+            }),
+        }],
+        7,
+    )
+    .unwrap()
+}
+
+/// G1: integrate a piecewise-constant force exactly at its declared jumps.
+/// A rendered frame consumes its whole physical interval, even across events.
+#[test]
+fn scheduled_events_preserve_runtime_and_render_sample_clocks() {
+    let mut runtime = scheduled_mass_runtime(vec![0.25, 0.75]);
+    let report = runtime.step(1.0).unwrap();
+    assert_eq!(report.time_s, 1.0);
+    assert_eq!(report.dt_s, 1.0);
+    assert_eq!(runtime.steps(), 3);
+    let mut position = [0.0];
+    runtime.read_probes(&mut position).unwrap();
+    assert!((position[0] - 1.15625).abs() < 1.0e-14);
+    assert!(runtime.ledger().energy_residual_j().abs() < 1.0e-13);
+
+    let mut rendered = scheduled_mass_runtime(vec![0.25, 0.75]);
+    let mut samples = [0.0; 2];
+    assert_eq!(rendered.render_f32(0, 1.0, 1, &mut samples), 2);
+    assert_eq!(rendered.time_s(), 2.0);
+    assert_eq!(samples, [1.15625, 3.65625]);
+}
+
+#[test]
+fn runtime_refuses_unrepresentable_intervals_before_stepping() {
+    let mut runtime = scheduled_mass_runtime(vec![0.25, 0.75]);
+    runtime.step(1.0).unwrap();
+    let steps = runtime.steps();
+    let refusal = runtime.step(f64::MIN_POSITIVE).unwrap_err();
+    assert_eq!(refusal.code, "invalid-time-range");
+    assert_eq!(runtime.steps(), steps);
+    assert_eq!(runtime.time_s(), 1.0);
+    assert!(runtime.is_halted());
+    assert_eq!(runtime.take_refusal(), Some(refusal));
+    assert!(runtime.take_refusal().is_none());
+}
+
+#[test]
+fn runtime_bounds_internal_steps_and_retains_the_accepted_prefix() {
+    let events = (1..=4097).map(|i| f64::from(i) / 8192.0).collect();
+    let mut runtime = scheduled_mass_runtime(events);
+    let mut samples = [1.0; 2];
+    assert_eq!(runtime.render_f32(0, 1.0, 1, &mut samples), 0);
+    assert_eq!(runtime.steps(), 4096);
+    assert_eq!(runtime.time_s(), 0.5);
+    assert_eq!(samples, [0.0; 2]);
+    assert_eq!(runtime.take_refusal().unwrap().code, "runtime-step-limit");
+    assert!(runtime.is_halted());
+}
+
+#[test]
+fn microphone_samples_completed_intervals_across_kernel_events() {
+    // Identical constant force, but with an authored knot halfway through a
+    // mechanical sample. Explicitly split the reference physics at that knot,
+    // sampling the reference microphone only at complete mechanical intervals.
+    let source = std::str::from_utf8(DRUM_FSIM).unwrap().replace(
+        "(constant -8938.319931279862N)",
+        "(table (0s -8938.319931279862N) (0.000010416666666666666s -8938.319931279862N))",
+    );
+    let mut runtime = AssemblyRuntime::load(
+        source.as_bytes(),
+        &[MYLAR_PACK, HICKORY_PACK, N2_PACK],
+        None,
+    )
+    .unwrap();
+    let catalog = PackCatalog::from_raw_bytes(&[MYLAR_PACK, HICKORY_PACK, N2_PACK]).unwrap();
+    let admitted = admit_assembly_source(source.as_bytes(), &catalog).unwrap();
+    let mut direct = cli_registry()
+        .lower(&admitted.draft, &admitted.card_store)
+        .unwrap();
+    let dt = 1.0 / 48_000.0;
+    let mut microphone = AcousticMicrophone::from_draft_and_lowered(
+        &admitted.draft.input().probes[0],
+        &admitted.draft,
+        &direct,
+        dt,
+    )
+    .unwrap();
+    let mut samples = [0.0; 96];
+    assert_eq!(runtime.render_f32(0, dt, 1, &mut samples), samples.len());
+    let pool = ArenaPool::new(ArenaConfig::default());
+    let gate = CancelGate::new_clock_free();
+    pool.scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: admitted.seed,
+                kernel_id: 119,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        );
+        for (i, sample) in samples.iter().enumerate() {
+            if i == 0 {
+                direct.system.step(dt / 2.0, &cx).unwrap();
+                direct.system.step(dt / 2.0, &cx).unwrap();
+            } else {
+                direct.system.step(dt, &cx).unwrap();
+            }
+            let expected = microphone.advance(&direct.system).unwrap().unwrap() as f32;
+            assert_eq!(sample.to_bits(), expected.to_bits(), "microphone frame {i}");
+        }
+    });
+    assert_eq!(runtime.time_s().to_bits(), direct.system.time_s().to_bits());
+    assert_eq!(runtime.steps(), 97);
+    assert!(samples.iter().any(|p| p.abs() > 0.1));
+    assert!(!runtime.is_halted());
+    assert!(runtime.take_refusal().is_none());
+}
+
 #[test]
 fn from_system_latches_inputs_per_step_and_rejects_bad_bindings() {
     let rendered = AssemblyRuntime::load(FORCED_FSIM, &[STEEL_PACK], None).unwrap();

@@ -58,9 +58,10 @@ fn osc_sys(cell: Arc<AtomicU64>) -> (System, NodeId) {
         b.port(f, "command").unwrap(),
     );
     b.common_flow(mp, &[fp]).unwrap();
-    b.boundary(
+    b.scheduled_boundary(
         fc,
         Box::new(move |_, _, o| o[0] = f64::from_bits(cell.load(Ordering::Relaxed))),
+        vec![0.0015, 0.01],
     )
     .unwrap();
     (b.seal().unwrap(), m)
