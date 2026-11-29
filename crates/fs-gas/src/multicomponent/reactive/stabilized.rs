@@ -164,16 +164,16 @@ impl MolecularMethod<'_> {
         reservoirs: [Option<Cell<'_>>; 2],
         coupled: Option<&mut super::entropy::CoupledEntropy>,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<MolecularHalf, ReactiveError> {
+    ) -> Result<Box<MolecularHalf>, ReactiveError> {
         match self {
-            Self::Explicit(controls) => Ok(MolecularHalf {
+            Self::Explicit(controls) => Ok(Box::new(MolecularHalf {
                 physical: operator.advance_with_reservoirs_for(
                     flow, duration, *controls, reservoirs, cancelled,
                 )?,
                 stabilized: None,
                 entropy: None,
                 exterior_entropy: None,
-            }),
+            })),
             Self::EntropyExplicit { controls, entropy } => {
                 if reservoirs.iter().any(Option::is_some) {
                     let account = coupled.ok_or(ReactiveError::Invalid(
@@ -194,22 +194,22 @@ impl MolecularMethod<'_> {
                             &mut *cancelled,
                         )?;
                     account.observe_molecular_inventory(flow.gas(), &inventory, cancelled)?;
-                    return Ok(MolecularHalf {
+                    return Ok(Box::new(MolecularHalf {
                         physical,
                         stabilized: None,
                         entropy: None,
                         exterior_entropy: Some(report),
-                    });
+                    }));
                 }
                 let (physical, report) = operator.advance_entropy_consistent_for(
                     flow, duration, *controls, *entropy, cancelled,
                 )?;
-                Ok(MolecularHalf {
+                Ok(Box::new(MolecularHalf {
                     physical,
                     stabilized: None,
                     entropy: Some(report),
                     exterior_entropy: None,
-                })
+                }))
             }
             Self::EntropyStabilized {
                 controls,
@@ -225,7 +225,7 @@ impl MolecularMethod<'_> {
                             "open stabilized entropy requires prescribed exterior accounting",
                         ));
                     }
-                    let (report, measured, inventory) = operator
+                    let (report, measured, inventory) = *operator
                         .advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
                             flow,
                             duration,
@@ -236,12 +236,12 @@ impl MolecularMethod<'_> {
                             &mut *cancelled,
                         )?;
                     account.observe_molecular_inventory(flow.gas(), &inventory, cancelled)?;
-                    return Ok(MolecularHalf {
+                    return Ok(Box::new(MolecularHalf {
                         physical: report.transport,
                         stabilized: Some(report),
                         entropy: None,
                         exterior_entropy: Some(measured),
-                    });
+                    }));
                 }
                 let (report, entropy_report) = operator
                     .advance_stabilized_entropy_consistent_budget(
@@ -252,12 +252,12 @@ impl MolecularMethod<'_> {
                         evaluations,
                         cancelled,
                     )?;
-                Ok(MolecularHalf {
+                Ok(Box::new(MolecularHalf {
                     physical: report.transport,
                     stabilized: Some(report),
                     entropy: Some(entropy_report),
                     exterior_entropy: None,
-                })
+                }))
             }
             Self::Stabilized {
                 controls,
@@ -271,20 +271,20 @@ impl MolecularMethod<'_> {
                     evaluations,
                     cancelled,
                 )?;
-                Ok(MolecularHalf {
+                Ok(Box::new(MolecularHalf {
                     physical: report.transport,
                     stabilized: Some(report),
                     entropy: None,
                     exterior_entropy: None,
-                })
+                }))
             }
         }
     }
 }
 
 pub(super) fn split_halves(
-    first: Option<MolecularHalf>,
-    second: Option<MolecularHalf>,
+    first: Option<Box<MolecularHalf>>,
+    second: Option<Box<MolecularHalf>>,
 ) -> (
     Option<SplitDissipationReport>,
     Option<SplitStabilizedDissipationReport>,
@@ -358,12 +358,12 @@ impl ReactingEuler1d {
         poll(&mut cancelled)?;
         controls.validate()?;
         dissipation_controls.validate()?;
-        let mut account = super::entropy::CoupledEntropy::new(
+        let mut account = Box::new(super::entropy::CoupledEntropy::new(
             &self.accepted,
             controls.transport,
             entropy,
             &mut cancelled,
-        )?;
+        )?);
         let step = self.stabilized_step_inner(
             operator,
             maximum_duration,
@@ -435,6 +435,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
+        .map(|step| *step)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -449,7 +450,7 @@ impl ReactingEuler1d {
         budget: Option<&mut CouplingBudget>,
         entropy: Option<&mut super::entropy::CoupledEntropy>,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<StabilizedReactiveStepReport, ReactiveError> {
+    ) -> Result<Box<StabilizedReactiveStepReport>, ReactiveError> {
         self.stabilized_step_inner_forced(
             operator,
             maximum_duration,
@@ -477,7 +478,7 @@ impl ReactingEuler1d {
         entropy: Option<&mut super::entropy::CoupledEntropy>,
         forcing: Option<(BodyForce<'_>, ForceControl)>,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<StabilizedReactiveStepReport, ReactiveError> {
+    ) -> Result<Box<StabilizedReactiveStepReport>, ReactiveError> {
         let before = *evaluations;
         let molecular = if let Some(account) = entropy.as_ref() {
             MolecularMethod::EntropyStabilized {
@@ -491,7 +492,7 @@ impl ReactingEuler1d {
                 evaluations,
             }
         };
-        let (coupled, dissipation) = self.step_inner_forced(
+        let (coupled, dissipation) = *self.step_inner_forced(
             maximum_duration,
             controls,
             Some(operator),
@@ -503,11 +504,11 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )?;
-        Ok(StabilizedReactiveStepReport {
+        Ok(Box::new(StabilizedReactiveStepReport {
             coupled,
             dissipation: dissipation.expect("accepted stabilized composition has both halves"),
             operator_evaluations: *evaluations - before,
-        })
+        }))
     }
 
     /// Complete a closed reacting duration with source-conjugate inviscid/RKL2
@@ -758,7 +759,15 @@ impl ReactingEuler1d {
         if self.interval_initial.len() != self.accepted.states.len() {
             self.interval_initial = allocated(self.accepted.states.len(), 0.0)?;
         }
+        if self.interval_initial_primitive.len() != self.accepted.work.primitive.len() {
+            self.interval_initial_primitive = allocated(
+                self.accepted.work.primitive.len(),
+                self.accepted.work.primitive[0],
+            )?;
+        }
         self.interval_initial.copy_from_slice(&self.accepted.states);
+        self.interval_initial_primitive
+            .copy_from_slice(&self.accepted.work.primitive);
         let before = self.accepted.totals();
         let n = self.accepted.gas.species_count();
         let mut budget = CouplingBudget {
@@ -768,7 +777,7 @@ impl ReactingEuler1d {
             start,
         };
         let mut evaluations = 0;
-        let mut ledger = IntervalLedger::new();
+        let mut ledger = Box::new(IntervalLedger::new());
         let outcome = (|| {
             if target.value() == start {
                 // A no-op still admits the exact original operator and source.
@@ -812,11 +821,11 @@ impl ReactingEuler1d {
                 let previous_time = self.accepted.time;
                 let remaining = target.value() - previous_time;
                 let mut step_entropy = match entropy.as_deref() {
-                    Some(account) => Some(account.new_step(
+                    Some(account) => Some(Box::new(account.new_step(
                         &self.accepted,
                         controls.step.transport,
                         &mut cancelled,
-                    )?),
+                    )?)),
                     None => None,
                 };
                 let step = self.stabilized_step_inner_forced(
@@ -827,7 +836,7 @@ impl ReactingEuler1d {
                     reservoirs,
                     &mut evaluations,
                     Some(&mut budget),
-                    step_entropy.as_mut(),
+                    step_entropy.as_deref_mut(),
                     forcing,
                     &mut cancelled,
                 )?;
@@ -843,13 +852,13 @@ impl ReactingEuler1d {
                 if let Some(account) = entropy.as_deref_mut() {
                     account.accept_step(
                         step_entropy
-                            .as_ref()
+                            .as_deref()
                             .expect("entropy interval retained its step account"),
                         &mut cancelled,
                     )?;
                 }
                 budget.completed += 1;
-                ledger.add(step, n)?;
+                ledger.add(*step, n)?;
             }
             if !same_duration(ledger.elapsed.value, target.value() - start) {
                 return Err(ReactiveError::Invalid(
@@ -883,6 +892,10 @@ impl ReactingEuler1d {
         })();
         if outcome.is_err() {
             self.accepted.states.copy_from_slice(&self.interval_initial);
+            self.accepted
+                .work
+                .primitive
+                .copy_from_slice(&self.interval_initial_primitive);
             self.accepted.time = start;
         }
         outcome

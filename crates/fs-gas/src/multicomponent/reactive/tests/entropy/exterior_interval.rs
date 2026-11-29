@@ -502,7 +502,7 @@ fn g4_two_open_step_allowances_do_not_accumulate_into_the_complete_window() {
     let mut zero_state = original.duplicate(&mut || false).unwrap();
     let mut operator = molecular(&zero_state, 0.02, 0.0, 0.0);
     let mut evaluations = 0;
-    let (_, _, zero) = operator
+    let (_, _, zero) = *operator
         .advance_stabilized_entropy_consistent_with_reservoir_inventory_budget(
             &mut zero_state,
             Time::new(0.0),

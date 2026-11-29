@@ -80,9 +80,13 @@ impl ReactingEuler1d {
         entropy: MixtureEntropyControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveEntropyStepReport, ReactiveError> {
-        let mut account =
-            CoupledEntropy::new(&self.accepted, controls.transport, entropy, &mut cancelled)?;
-        let (coupled, _) = self.step_inner::<ConstantTransport>(
+        let mut account = Box::new(CoupledEntropy::new(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            &mut cancelled,
+        )?);
+        let (coupled, _) = *self.step_inner::<ConstantTransport>(
             maximum_duration,
             controls,
             None,
@@ -123,9 +127,13 @@ impl ReactingEuler1d {
         entropy: MixtureEntropyControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveEntropyStepReport, ReactiveError> {
-        let mut account =
-            CoupledEntropy::new(&self.accepted, controls.transport, entropy, &mut cancelled)?;
-        let (coupled, _) = self.step_inner(
+        let mut account = Box::new(CoupledEntropy::new(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            &mut cancelled,
+        )?);
+        let (coupled, _) = *self.step_inner(
             maximum_duration,
             controls,
             Some(operator),

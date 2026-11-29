@@ -268,6 +268,10 @@ pub(super) fn reset(
             poll(cancelled)?;
             destination.copy_from_slice(source);
         }
+        trial
+            .work
+            .primitive
+            .copy_from_slice(&accepted.work.primitive);
         trial.time = accepted.time;
     }
     for (trial, accepted) in trial.plenums.iter_mut().zip(&accepted.plenums) {
@@ -280,6 +284,10 @@ pub(super) fn reset(
         trial.state.momentum = accepted.state.momentum;
         trial.state.energy = accepted.state.energy;
     }
+    trial
+        .work
+        .plenum_primitive
+        .copy_from_slice(&accepted.work.plenum_primitive);
     trial.last_report = None;
     Ok(())
 }

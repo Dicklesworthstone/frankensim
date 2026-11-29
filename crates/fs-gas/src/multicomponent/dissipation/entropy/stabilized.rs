@@ -59,7 +59,7 @@ impl<L: TransportLaw> DissipationOperator<L> {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(StabilizedDissipationReport, MolecularEntropyReport), DissipationError> {
         controls.validate()?;
-        let mut account = EntropyTracker::new(flow, entropy, &mut cancelled)?;
+        let mut account = Box::new(EntropyTracker::new(flow, entropy, &mut cancelled)?);
         let report =
             crate::multicomponent::dissipation::stabilized::advance_entropy_consistent_budget(
                 self,
@@ -71,7 +71,7 @@ impl<L: TransportLaw> DissipationOperator<L> {
                 &mut account,
                 &mut cancelled,
             )?;
-        Ok((report, account.report))
+        Ok((*report, account.report))
     }
 
     /// Advance source-conjugate RKL2 transport with stationary thermal/species baths.
@@ -99,7 +99,7 @@ impl<L: TransportLaw> DissipationOperator<L> {
         cancelled: impl FnMut() -> bool,
     ) -> Result<(StabilizedDissipationReport, ReservoirMolecularEntropyReport), DissipationError>
     {
-        let (report, measured, _) = self.advance_stabilized_reservoir_entropy(
+        let (report, measured, _) = *self.advance_stabilized_reservoir_entropy(
             flow, duration, controls, entropy, reservoirs, None, cancelled,
         )?;
         Ok((report, measured))
@@ -119,11 +119,11 @@ impl<L: TransportLaw> DissipationOperator<L> {
         evaluations: &mut usize,
         cancelled: impl FnMut() -> bool,
     ) -> Result<
-        (
+        Box<(
             StabilizedDissipationReport,
             ReservoirMolecularEntropyReport,
             ExteriorTransportInventory,
-        ),
+        )>,
         DissipationError,
     > {
         self.advance_stabilized_reservoir_entropy(
@@ -148,11 +148,11 @@ impl<L: TransportLaw> DissipationOperator<L> {
         evaluations: Option<&mut usize>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<
-        (
+        Box<(
             StabilizedDissipationReport,
             ReservoirMolecularEntropyReport,
             ExteriorTransportInventory,
-        ),
+        )>,
         DissipationError,
     > {
         controls.validate()?;
@@ -167,15 +167,15 @@ impl<L: TransportLaw> DissipationOperator<L> {
                 &mut cancelled,
             )?
         };
-        let mut account = EntropyTracker::new(flow, entropy, &mut cancelled)?;
-        account.boundary = Some(ReservoirEntropyAccount::new(
+        let mut account = Box::new(EntropyTracker::new(flow, entropy, &mut cancelled)?);
+        account.boundary = Some(Box::new(ReservoirEntropyAccount::new(
             &self.gas,
             account.reference_temperature,
             &account.reference_density,
             &account.reference_entropy,
             reservoirs,
             &mut cancelled,
-        )?);
+        )?));
         let report = if let Some(evaluations) = evaluations {
             crate::multicomponent::dissipation::stabilized::advance_entropy_consistent_budget(
                 self,
@@ -209,13 +209,13 @@ impl<L: TransportLaw> DissipationOperator<L> {
             &report.transport,
             boundary.total.throughput,
         );
-        Ok((
-            report,
+        Ok(Box::new((
+            *report,
             account
                 .completed_reservoir_report
                 .expect("native RKL2 final admission retained reservoir entropy"),
             inventory,
-        ))
+        )))
     }
 }
 

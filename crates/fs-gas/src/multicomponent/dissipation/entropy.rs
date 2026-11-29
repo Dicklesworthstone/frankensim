@@ -303,15 +303,15 @@ impl<L: TransportLaw> DissipationOperator<L> {
         } else {
             super::reservoir::admit(&self.gas, self.boundaries, reservoirs, &mut cancelled)?
         };
-        let mut account = EntropyTracker::new(flow, entropy, &mut cancelled)?;
-        account.boundary = Some(ReservoirEntropyAccount::new(
+        let mut account = Box::new(EntropyTracker::new(flow, entropy, &mut cancelled)?);
+        account.boundary = Some(Box::new(ReservoirEntropyAccount::new(
             &self.gas,
             account.reference_temperature,
             &account.reference_density,
             &account.reference_entropy,
             reservoirs,
             &mut cancelled,
-        )?);
+        )?));
         let report = super::evolve::advance_with_reservoirs_and_entropy::<ENTROPY_FACES, L>(
             self,
             flow,
@@ -395,7 +395,7 @@ pub(in crate::multicomponent) struct EntropyTracker {
     trial_relative: f64,
     accepted: usize,
     report: MolecularEntropyReport,
-    boundary: Option<ReservoirEntropyAccount>,
+    boundary: Option<Box<ReservoirEntropyAccount>>,
     completed_reservoir_report: Option<ReservoirMolecularEntropyReport>,
     // One pair per accounted native branch. Keep cached exterior efforts off
     // the closed-lane stack; open networks retain their common source basis.

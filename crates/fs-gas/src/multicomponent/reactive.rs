@@ -12,7 +12,7 @@ use super::dissipation::{
     DissipationReport, TransportLaw,
 };
 use super::{
-    Cell, Error as FlowError, MAX_COMPONENTS, MAX_SPECIES, MixtureEuler1d, StepControl,
+    Cell, Error as FlowError, MAX_COMPONENTS, MAX_SPECIES, MixtureEuler1d, Primitive, StepControl,
     StepReport as TransportStepReport, Totals, allocated, positive, sum,
 };
 use crate::body_force::{BodyForce, ForceChange, ForceControl};
@@ -269,6 +269,7 @@ pub struct ReactingEuler1d {
     amounts: Vec<Amount>,
     // Only complete-duration evolution lazily reserves this physical rollback.
     interval_initial: Vec<f64>,
+    interval_initial_primitive: Vec<Primitive>,
 }
 impl ReactingEuler1d {
     /// Bind a complete mechanism to the flow's identical original species bank.
@@ -316,6 +317,7 @@ impl ReactingEuler1d {
             reactor,
             amounts,
             interval_initial: Vec::new(),
+            interval_initial_primitive: Vec::new(),
         })
     }
     /// Read only the accepted flow, including its original sources and mesh.
@@ -356,7 +358,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Advance molecular diffusion, viscosity and heat conduction together with
@@ -383,7 +385,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Advance finite-rate chemistry, body acceleration and conservative flow.
@@ -422,7 +424,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Compose the original molecular half steps with reacting forced flow.
@@ -456,7 +458,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -469,7 +471,8 @@ impl ReactingEuler1d {
         reservoirs: [Option<Cell<'_>>; 2],
         interval_budget: Option<&mut stabilized::CouplingBudget>,
         cancelled: impl FnMut() -> bool,
-    ) -> Result<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>), ReactiveError> {
+    ) -> Result<Box<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>)>, ReactiveError>
+    {
         self.step_inner(
             maximum_duration,
             controls,
@@ -493,7 +496,8 @@ impl ReactingEuler1d {
         interval_budget: Option<&mut stabilized::CouplingBudget>,
         entropy: Option<&mut entropy::CoupledEntropy>,
         cancelled: impl FnMut() -> bool,
-    ) -> Result<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>), ReactiveError> {
+    ) -> Result<Box<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>)>, ReactiveError>
+    {
         self.step_inner_forced(
             maximum_duration,
             controls,
@@ -521,7 +525,8 @@ impl ReactingEuler1d {
         mut forcing: Option<(BodyForce<'_>, ForceControl)>,
         mut gravity: Option<&mut gravity::GravityAccount<'_>>,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>), ReactiveError> {
+    ) -> Result<Box<(ReactiveStepReport, Option<SplitStabilizedDissipationReport>)>, ReactiveError>
+    {
         poll(&mut cancelled)?;
         controls.validate()?;
         if !positive(maximum_duration.value()) {
@@ -665,7 +670,7 @@ impl ReactingEuler1d {
                     )
                 };
                 if transport.elapsed.value() != duration {
-                    return Ok((transport, false, None, None));
+                    return Ok(Box::new((transport, false, None, None)));
                 }
                 react_cells_inner(
                     &mut self.trial,
@@ -751,31 +756,38 @@ impl ReactingEuler1d {
                     }
                 }
                 let (dissipation, stabilized) = stabilized::split_halves(first, second);
-                Ok::<_, ReactiveError>((transport, true, dissipation, stabilized))
+                Ok::<_, ReactiveError>(Box::new((transport, true, dissipation, stabilized)))
             })();
             match attempt {
-                Ok((transport, false, _, _)) => {
-                    duration = transport.elapsed.value();
-                    last = ReactiveError::Invalid("transport shortened the coupled duration");
-                }
-                Ok((transport, true, dissipation, stabilized)) => {
-                    let after = self.trial.totals();
-                    let complete = coupled_report(
-                        &self.trial.gas,
-                        before,
-                        after,
-                        transport,
-                        report,
-                        dissipation,
-                        retry,
-                    )?;
-                    if let Some(account) = gravity.as_deref_mut() {
-                        account.finish(&self.accepted, &self.trial, complete, &mut cancelled)?;
+                Ok(outcome) => match *outcome {
+                    (transport, false, _, _) => {
+                        duration = transport.elapsed.value();
+                        last = ReactiveError::Invalid("transport shortened the coupled duration");
                     }
-                    poll(&mut cancelled)?;
-                    core::mem::swap(&mut self.accepted, &mut self.trial);
-                    return Ok((complete, stabilized));
-                }
+                    (transport, true, dissipation, stabilized) => {
+                        let after = self.trial.totals();
+                        let complete = coupled_report(
+                            &self.trial.gas,
+                            before,
+                            after,
+                            transport,
+                            report,
+                            dissipation,
+                            retry,
+                        )?;
+                        if let Some(account) = gravity.as_deref_mut() {
+                            account.finish(
+                                &self.accepted,
+                                &self.trial,
+                                complete,
+                                &mut cancelled,
+                            )?;
+                        }
+                        poll(&mut cancelled)?;
+                        core::mem::swap(&mut self.accepted, &mut self.trial);
+                        return Ok(Box::new((complete, stabilized)));
+                    }
+                },
                 Err(ReactiveError::Cancelled) => return Err(ReactiveError::Cancelled),
                 Err(
                     error @ ReactiveError::Dissipation(DissipationError::OperatorWorkLimit {

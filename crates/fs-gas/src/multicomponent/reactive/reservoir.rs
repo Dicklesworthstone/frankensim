@@ -56,7 +56,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Add original molecular bath exchange around a forced reacting interval.
@@ -90,7 +90,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Advance finite-rate chemistry and advection against stationary baths.
@@ -124,7 +124,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Couple the same baths to advection and both SSP RK2 molecular halves.
@@ -163,7 +163,7 @@ impl ReactingEuler1d {
             None,
             cancelled,
         )
-        .map(|(report, _)| report)
+        .map(|boxed| boxed.0)
     }
 
     /// Use RKL2 for both molecular halves with the same fixed exterior baths.

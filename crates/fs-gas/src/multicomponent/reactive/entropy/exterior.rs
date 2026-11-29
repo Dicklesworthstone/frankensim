@@ -137,14 +137,14 @@ impl ReactingEuler1d {
                 self.step_entropy_consistent(maximum_duration, controls, entropy, cancelled)?;
             return Ok(ReactiveExteriorEntropyStepReport::from_closed(closed));
         }
-        let mut account = CoupledEntropy::new_with_exterior_states(
+        let mut account = Box::new(CoupledEntropy::new_with_exterior_states(
             &self.accepted,
             controls.transport,
             entropy,
             exterior_states,
             &mut cancelled,
-        )?;
-        let (coupled, _) = self.step_inner::<ConstantTransport>(
+        )?);
+        let (coupled, _) = *self.step_inner::<ConstantTransport>(
             maximum_duration,
             controls,
             None,

@@ -347,6 +347,7 @@ pub(super) fn advance<L: TransportLaw>(
         None,
         cancelled,
     )
+    .map(|report| *report)
 }
 
 /// The same RKL2 recurrence with source-conjugate faces and measured endpoint
@@ -359,7 +360,7 @@ pub(super) fn advance_entropy_consistent<L: TransportLaw>(
     reservoirs: ReservoirEnds<'_>,
     account: &mut EntropyTracker,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<StabilizedDissipationReport, DissipationError> {
+) -> Result<Box<StabilizedDissipationReport>, DissipationError> {
     advance_entropy_consistent_budget(
         owner, flow, duration, controls, reservoirs, &mut 0, account, cancelled,
     )
@@ -377,7 +378,7 @@ pub(super) fn advance_entropy_consistent_budget<L: TransportLaw>(
     evaluations: &mut usize,
     account: &mut EntropyTracker,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<StabilizedDissipationReport, DissipationError> {
+) -> Result<Box<StabilizedDissipationReport>, DissipationError> {
     advance_inner::<true, L>(
         owner,
         flow,
@@ -400,7 +401,7 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
     evaluations: &mut usize,
     mut entropy: Option<&mut EntropyTracker>,
     cancelled: &mut impl FnMut() -> bool,
-) -> Result<StabilizedDissipationReport, DissipationError> {
+) -> Result<Box<StabilizedDissipationReport>, DissipationError> {
     poll(cancelled)?;
     controls.validate()?;
     if !duration.value().is_finite() || duration.value() < 0.0 {
@@ -446,6 +447,7 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
         ..
     } = owner;
     work.current.copy_from_slice(&flow.states);
+    work.primitive.copy_from_slice(&flow.work.primitive);
     if duration.value() > 0.0 && work.stabilized_faces.len() != work.faces.len() {
         work.stabilized_faces = allocated(work.faces.len(), 0.0)?;
     }
@@ -745,7 +747,7 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
     }
     poll(cancelled)?;
     flow.states.copy_from_slice(&work.current);
-    Ok(StabilizedDissipationReport {
+    Ok(Box::new(StabilizedDissipationReport {
         transport: DissipationReport {
             elapsed: duration,
             accepted_steps,
@@ -764,5 +766,5 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
         operator_evaluations: *evaluations - initial_evaluations,
         maximum_stages_used,
         maximum_scaled_parabolic_number: maximum_scaled_parabolic,
-    })
+    }))
 }
