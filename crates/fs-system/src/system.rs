@@ -5629,7 +5629,8 @@ pub fn thermal_effusivity(
 ///
 /// # Errors
 /// [`AdmissionError::Fractions`] if either effusivity is non-finite or
-/// non-positive.
+/// non-positive, or if the ratio is so extreme that a share rounds to 0 or 1
+/// (one body would take no heat at all).
 pub fn effusivity_partition(e_a: f64, e_b: f64) -> Result<(f64, f64), AdmissionError> {
     if !(e_a.is_finite() && e_a > 0.0) {
         return Err(AdmissionError::Fractions { sum: e_a });
@@ -5643,5 +5644,8 @@ pub fn effusivity_partition(e_a: f64, e_b: f64) -> Result<(f64, f64), AdmissionE
     }
     let f_a = e_a / sum;
     let f_b = 1.0 - f_a;
+    if !(f_a > 0.0 && f_b > 0.0 && f_a < 1.0 && f_b < 1.0) {
+        return Err(AdmissionError::Fractions { sum: f_a.min(f_b) });
+    }
     Ok((f_a, f_b))
 }

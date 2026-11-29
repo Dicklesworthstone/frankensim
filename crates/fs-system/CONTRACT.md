@@ -669,6 +669,13 @@ physics owners below fs-couple can be composed without it.
     receiver are audited together, in the ledger row of the first of them;
     the others' rows stay zero. A source belongs to one route, and a
     receiver of a route takes no other connection.
+    `thermal_effusivity(k, rho, c_p)` and `effusivity_partition(e_a, e_b)`
+    give a contact's two shares, `e_a / (e_a + e_b)` and its complement
+    (the semi-infinite-contact partition law). Non-finite or non-positive
+    properties refuse as `AdmissionError::Fractions`, and so does a ratio
+    so extreme that a share rounds to 0 or 1, since one body would then
+    take no heat at all. `tests/connections_g0.rs` covers the law, both
+    refusals, and the First- and Second-Law closure of a partitioned route.
   - `signal(from, to)`: one-way copy.
   - `signal_map(from, to, map)`: a one-way dense linear signal map, with
     `to.width()` rows and `from.width()` columns in row-major order. This
