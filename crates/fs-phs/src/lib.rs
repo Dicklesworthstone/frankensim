@@ -2244,6 +2244,7 @@ pub fn step_descriptor(
         .and_then(|q| exact_quadratic_dim(q, n, n_d).map(|q_dim| (q, q_dim)));
     let mut cached_grad_x0: Option<Vec<f64>> = None;
     let mut grad_x1_scratch = vec![0.0; n];
+    let mut endpoint_envelopes = vec![0.0; n_d];
     let mut continuity = |x: &[f64], dg: &[f64], res: &[f64], iterations, stagnant_iterations|
         -> Option<(f64, f64, SolveCertificate)> {
         storage_endpoint[..n_d].copy_from_slice(&x[..n_d]);
@@ -2262,18 +2263,27 @@ pub fn step_descriptor(
         let componentwise_rule =
             constitutive_rule || (analytic_remainder.is_some() && exact_quadratic.is_some());
         let mut correction = 0.0;
-        let mut dynamic_endpoint_envelope = false;
         if let Some(remainder) = analytic_remainder {
-            // Opposite dynamic endpoints (e.g. a flow reversal) can cancel near
-            // zero at the midpoint while retaining their endpoint rounding scale.
-            // Exact quadratic storages derive that envelope from Q with zero
+            // Opposite dynamic endpoints (e.g. a flow reversal) or cancelling
+            // off-diagonal Q terms can cancel near zero at the midpoint while
+            // retaining their operand rounding scale. Exact quadratic storages
+            // derive that envelope from Q once per continuity check with zero
             // extra gradient callbacks; nonlinear storages probe endpoints only
             // when a dynamic coordinate actually cancels at the midpoint.
-            if exact_quadratic.is_none()
-                && (0..n_d).any(|i| {
-                    storage_midpoint[i].abs() < 0.25 * (0.5 * x0[i].abs() + 0.5 * x[i].abs())
-                })
-            {
+            if let Some((q, q_dim)) = exact_quadratic {
+                for (col, slot) in endpoint_envelopes.iter_mut().enumerate() {
+                    let mut env = 0.0;
+                    for j in 0..n_d {
+                        let q_entry = q[col * q_dim + j].abs();
+                        if q_entry != 0.0 {
+                            env += q_entry * (0.5 * x0[j].abs() + 0.5 * x[j].abs());
+                        }
+                    }
+                    *slot = env;
+                }
+            } else if (0..n_d).any(|i| {
+                storage_midpoint[i].abs() < 0.25 * (0.5 * x0[i].abs() + 0.5 * x[i].abs())
+            }) {
                 let grad_x0 = cached_grad_x0.get_or_insert_with(|| {
                     let mut out = vec![0.0; n];
                     sys.storage.gradient(x0, &mut out);
@@ -2288,7 +2298,11 @@ pub fn step_descriptor(
                 {
                     return None;
                 }
-                dynamic_endpoint_envelope = true;
+                for (col, slot) in endpoint_envelopes.iter_mut().enumerate() {
+                    *slot = 0.5 * grad_x0[col].abs() + 0.5 * grad_x1_scratch[col].abs();
+                }
+            } else {
+                endpoint_envelopes.fill(0.0);
             }
             // The endpoint scratch is free after evaluating the remainder.
             // Keep both original DG operands in the arithmetic envelope: a
@@ -2328,22 +2342,7 @@ pub fn step_descriptor(
                 // attainable resolution still depends on those SAME coupled
                 // endpoints, not on unrelated voltages/currents.
                 rounding_magnitude += coefficient * if col < n_d {
-                    let endpoint_envelope = if let Some((q, q_dim)) = exact_quadratic {
-                        let mut env = 0.0;
-                        for j in 0..n_d {
-                            let q_entry = q[col * q_dim + j].abs();
-                            if q_entry != 0.0 {
-                                env += q_entry * (0.5 * x0[j].abs() + 0.5 * x[j].abs());
-                            }
-                        }
-                        env
-                    } else if dynamic_endpoint_envelope {
-                        let grad_x0 = cached_grad_x0.as_deref().expect("cached grad_x0");
-                        0.5 * grad_x0[col].abs() + 0.5 * grad_x1_scratch[col].abs()
-                    } else {
-                        0.0
-                    };
-                    storage_endpoint[col].abs().max(endpoint_envelope) + if componentwise_rule {
+                    storage_endpoint[col].abs().max(endpoint_envelopes[col]) + if componentwise_rule {
                         // Bound the operands of the actual source-owned or
                         // componentwise quadratic effort, not a global quotient
                         // this storage never used.
@@ -2680,8 +2679,10 @@ fn discrete_gradient_from_midpoint_unchecked(
                 let qji = q[j * q_dim + i];
                 if qij != 0.0 || qji != 0.0 {
                     let offset = (a[j] - mid[j]) + (b[j] - mid[j]);
-                    correction +=
-                        (0.25 * qij + 0.25 * qji) * offset + (0.5 * qji - 0.5 * qij) * mid[j];
+                    if offset != 0.0 || qij != qji {
+                        correction +=
+                            (0.25 * qij + 0.25 * qji) * offset + (0.5 * qji - 0.5 * qij) * mid[j];
+                    }
                 }
             }
             *value += correction;

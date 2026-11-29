@@ -340,6 +340,13 @@ pub fn hello_spin(
     steps: u32,
 ) -> Result<HelloState, Refusal> {
     let (mut rotation, angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    if steps == 0 {
+        return Ok(HelloState {
+            quaternion: rotation_to_boundary(rotation),
+            omega_body: [angular.x, angular.y, angular.z],
+            steps: 0,
+        });
+    }
     let mut momentum = initial_body_momentum(inertia, angular)?;
     for _ in 0..steps {
         (rotation, momentum) = canonical_rigid_body_step(rotation, momentum, inertia, dt_s)?;
@@ -1052,6 +1059,12 @@ mod tests {
         for i in 0..3 {
             assert_eq!(a.omega_body[i].to_bits(), b.omega_body[i].to_bits());
         }
+        // Zero-step identity preserves exact omega bits even for non-exact I * omega / I pairs.
+        let exact_zero = hello_spin([49.0, 1.3, 1.7], IDENTITY_Q, [1.0 / 49.0, 0.7, -0.3], DT, 0)
+            .expect("zero-step spin succeeds");
+        assert_eq!(exact_zero.omega_body[0].to_bits(), (1.0_f64 / 49.0).to_bits());
+        assert_eq!(exact_zero.omega_body[1].to_bits(), 0.7_f64.to_bits());
+        assert_eq!(exact_zero.omega_body[2].to_bits(), (-0.3_f64).to_bits());
         // Lie-group update preserves the unit norm by construction.
         let norm2: f64 = a.quaternion.iter().map(|v| v * v).sum();
         assert!((norm2 - 1.0).abs() < 1.0e-12, "norm² drift {norm2:e}");
