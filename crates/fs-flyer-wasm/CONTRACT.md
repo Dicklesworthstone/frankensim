@@ -220,8 +220,36 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`), and the
   low-speed / post-stall rotational damping triple (`low_speed_rot_damping_m4 =
   [45.0, 22.0, 55.0]`) are explicitly declared as estimated fields on
-  `FlyerDynamicCard`. A steady 3-D NED wind enters on `wind_inflow`;
-  twin-propeller shaft kinetic energy is `0.5 * I_rot * omega_prop^2`. Wake
+  `FlyerDynamicCard`.
+  - **Ground effect (`frankensim-rc-1109-root-3gc12.13.3.2`):** when
+    `FlyerDynamicCard::ground_effect` is `true` (default on all flight cards),
+    the flat world sand plane `z_world = 0` is expressed in body FRD coordinates
+    as a certified `fs_wing::images::GroundPlane` (`dot(n_body, p) = offset_m`,
+    where `n_body = R(q_mid)^T * [0, 0, 1]`) and bound through
+    `GearedPropulsion::with_ground_plane`, activating exact mirror-horseshoe
+    images in `fs_wing::nonlinear::InfluenceOperator::build_with_ground` and
+    propeller disk inflow (`fs_wing::images::induced_velocity_with_ground_plane`)
+    — no scalar ground-effect multiplier anywhere. For all rail and flight poses
+    with `raw_min_panel_clearance >= 0.80 m` (on the 2.4 m Kitty Hawk rail,
+    `0.94 m`), the plane is bit-identical to `z_world = 0`; when the legacy
+    `wright_openloop_v1` lower canard (`z_panel - cg_z = 1.65 m > skid_drop_m =
+    1.35 m`) or a banked wingtip nears or crosses `z_world = 0` on the skids, a
+    C^1 quadratic clearance floor (`0.60 m`, ~1 canard chord, blended over
+    `[0.40, 0.80] m`) keeps discrete horseshoes outside singular near-wall
+    stall-snap and prevents false skid-landing refusals.
+  - **Wind and seeded gusts (`frankensim-rc-1109-root-3gc12.13.3.2`):** a
+    declared 3-D NED wind enters on `wind_inflow`. When `FlyerDynamicCard::gusts`
+    (or `FlyerFlightSystem::set_gusts` / `FlyerDynamicAircraft::set_gusts`) is
+    set to a validated `FlyerGustSpec { seed, sigma_mps, tau_s }`, three
+    independent exact-discrete Ornstein-Uhlenbeck modes owned by
+    `fs_atmo::ou::StationaryOuPath` advance on the 120 Hz clock from
+    `STATIONARY_ANCHOR_TICK` with counter-addressed Philox innovations (committed
+    only on accepted steps so step shortenings and retries never rewind the
+    path), adding a bounded gust perturbation onto the mean wind (`<= MAX_WIND_MPS`)
+    that replays bit-for-bit across runs at a fixed seed. `FlyerGustSpec::kitty_hawk_dec17_estimated`
+    (`sigma = [1.8, 1.2, 0.4]` m/s, `tau = [2.5, 2.0, 1.0]` s) is explicitly
+    `Estimated` (no 1903 high-frequency anemometer time series exists).
+  Twin-propeller shaft kinetic energy is `0.5 * I_rot * omega_prop^2`. Wake
   drag, slipstream losses and aerodynamic damping route to `atmosphere_ambient`.
 - **`rail_skid_contact`** (`FlyerRailSkidContactComponent`): geometric
   variational 6-DOF unilateral contact for the 4-point launch monorail truck
@@ -247,10 +275,13 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
     the exact bitwise `(old, dt_s, inputs)` of the converged evaluation and
     lazily factors the exact implicit-function-theorem linearization of the
     coupled 28-strip nonlinear lifting-line + 2-disk BEMT system (including
-    exact `d(ratios)/d(stream)` of the 44-panel linear chord-row split and
-    trailing-leg wake-direction gradients), verified against central finite
-    differences to `<= 5e-4` across all 6 coupled unknowns and exact adjoint
-    consistency (`64 * f64::EPSILON`) via `check_port_tangent`.
+    exact `d(ratios)/d(stream, ground)` of the 44-panel linear chord-row split,
+    trailing-leg wake-direction gradients, and 5-direction `Dual5` image-vortex
+    gradients w.r.t. `(stream_e1, stream_e2, ground_g1, ground_g2, offset_m)`
+    when ground effect is active), verified against central finite differences
+    to `<= 5e-4` across all 6 coupled unknowns (both airborne and at rail height
+    `h = 2.4 m` with tilted ground plane) and exact adjoint consistency
+    (`64 * f64::EPSILON`) via `check_port_tangent`.
 - **Events cut the step** (`Proposal::Shorten`), so a support changes between
   steps and never under a Newton iteration: a loaded truck pad about to run off
   the rail's end ends the step inside `RAIL_END_BAND_M` of it and leaves with
@@ -283,7 +314,9 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   `set_controls(canard_offset_rad, warp_cmd_rad, throttle, wind)`, the canard as
   an offset from the trim deflection and held at the dossier's +/-30 deg stop
   (`CANARD_STOP_RAD`); `set_wind`; both refuse a non-finite wind or one faster
-  than `MAX_WIND_MPS` (40 m/s); `set_assist`; `advance(dt_s, steps)`, which
+  than `MAX_WIND_MPS` (40 m/s); `set_gusts(seed, sigma_x, sigma_y, sigma_z,
+  tau_x, tau_y, tau_z)` and `clear_gusts()` for seeded reproducible `fs-atmo`
+  OU wind gusts; `set_assist`; `advance(dt_s, steps)`, which
   returns the steps accepted and ends with the kernel's typed message on a
   refusal; `snapshot_json`; `snapshot_into(out)`, `SNAPSHOT_F64S` words in the
   layout documented on `FlyerFlightSystem::snapshot_into`, refusing a buffer of
@@ -309,32 +342,48 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   ceiling. Transporting them to the scene does not promote them to calibrated
   historical or structural authority.
 - The 6-DOF surface makes **no claim of reproducing the 17 December 1903
-  flights**. On its own numbers the sourced launch (60 ft rail, 27 mph headwind,
-  `rho = 1.294`) does not lift off: under the declared damper it leaves the rail's
-  end at 10.7 s and about 15.0 m/s with 3,176 N of lift against its 3,336 N of
-  weight, about 160 N short on a 1/30 s step (157 N on 1/40 s), drops its nose as
-  the launch truck runs off the rail and comes to rest on its skids at 12.5 s,
-  20 m (66 ft) from the rail head, the damper on or off.
-  `sourced_december_17_launch_under_the_declared_damper_is_recorded` prints
-  these numbers. Ground effect is not modelled and is the first candidate for
-  the difference; a steady wind instead of the morning's gusts is the second.
+  flights** as a calibrated historical reconstruction. On its own numbers, the
+  free-air model (`ground_effect = false`) fell short of weight on the 60 ft
+  rail (`3,160.4 N` peak lift vs `3,336.2 N` weight, `175.8 N` short; `3,244.4 N`
+  at the `15.0 m/s` rail-exit state). Adding exact `fs-wing` vortex-image ground
+  effect across the flat sand plane (`ground_effect = true`, zero multipliers)
+  raises the `15.0 m/s`, `h = 2.4 m` rail-exit lift by `+613.1 N` (`+18.9%`, to
+  `3,857.5 N`, matching linear `solve_weissinger_ground`'s `+18.3%` and within
+  the stated band of an independent single-vortex image pair estimate at `2.4 m`).
+  Under steady 27 mph headwind (`rho = 1.294`, `dt = 1/30 s`) and the declared
+  pitch damper, the sourced launch now lifts off the rail at `4.97 s` (`x ≈ 6.3 m`,
+  `13.95 m/s`, peak on-rail lift `3,412.6 N`, `+76.4 N` above weight) and climbs
+  airborne to `5.14 m` (`x = 22.85 m`) at `14.0 s`; hands-off (`assist = false`)
+  it lifts off at `5.33 s` and flies `3.13 s` (`12.1 m` peak) before pitching up
+  unstabilized and settling onto the sand at `14.1 s`. Adding estimated Kitty
+  Hawk OU gusts (`FlyerGustSpec::kitty_hawk_dec17_estimated`) alters liftoff
+  time (`1.4–7.0 s`) and peak on-rail lift (`3,628–3,947 N`) across seeds while
+  replaying bit-for-bit at any fixed seed (`sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded`).
 - Where each launch ends with the lever left alone, on a 1/30 s step, is printed
   by `page_launches_report_their_outcomes` (run by hand: `--ignored
-  --nocapture`). Past about 17 m/s of headwind the coupled step can refuse once
-  the aircraft is on the sand (a contact contract violation or a
-  non-convergence); the model makes no claim there.
-- Side force, roll from warp and every yaw term are fixed formulas (see
-  `aero_propulsion` above) and are `Estimated`.
+  --nocapture`). Past about 17 m/s of headwind the coupled step can refuse on
+  extreme catapult attitudes (`huffman1904Catapult` at `17.9 m/s`, `assist = false`);
+  the model makes no claim there.
+- Side force, roll from warp and rudder yaw are solved by the framed 3-D spatial
+  lattice and parasite ledger; the two unmeasured rudder offsets, the
+  differential induced-drag yaw coefficient (`-42.0 N*m/rad` at `76.8 Pa`), and
+  the low-speed rotational damping triple are `Estimated`. Classical CG-lumped
+  `InducedDragGroup` does not yet apply the ground-effect induced-drag reduction
+  factor (`D_i` scales with free-air `|F_perp|^2`).
 - The fixed low-speed closure carries no canard or warp term, and the blend into
-  it is switched by airspeed, angle of attack and propeller speed: below about
-  2.4 m/s, past about 31 deg of angle of attack, or with the propellers below
-  about 11 rad/s, control authority and lateral loads vanish and lift depends on
-  engine state. An engine-off glide is outside the model.
+  it is switched smoothly by airspeed (`1.6–2.4 m/s`), propeller advance ratio
+  `v_xz / omega_guess` (`0.075–0.090`, clearing `fs-airscrew`'s pinned
+  root-stall refusal slit near `0.068`), angle of attack (`26–31 deg`), and
+  propeller speed (`10.8–12.5 rad/s`): below those bands control authority and
+  lateral loads vanish and lift depends on engine state. An engine-off glide is
+  outside the model.
 - The regularized sand friction (0.05 m/s slip scale) has no static regime: a
   parked aircraft creeps downwind at a few centimetres per second.
-- One kernel step costs about 10 ms natively and about 35 ms in V8 while the
-  lattice runs (one machine, 2026-11-26; `examples/kernel_step_cost.rs` prints
-  it). The page runs slower than real time on most devices and says so.
+- One kernel step with exact `PortTangent` and vortex-image ground effect costs
+  about `2.0–3.1 ms` natively and `7.4–8.1 ms` in V8 (aarch64-macos,
+  2026-11-29; `examples/kernel_step_cost.rs` prints the native sweep), inside
+  the `33.3 ms` 30 Hz frame budget on that host. The page status chip still
+  measures actual device wall-clock pacing.
 - The pitch damper's gains are hand-tuned for this model. A flight held by them
   is a flight of the model under a controller, not a record of the Wrights'
   piloting.

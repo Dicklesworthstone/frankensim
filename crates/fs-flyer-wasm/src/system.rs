@@ -39,6 +39,7 @@ use std::sync::LazyLock;
 
 use fs_airscrew::bemt_solve;
 use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_atmo::ou::{MAX_ADVANCE_TICKS, OuMode, StationaryOuPath};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_flyer::aerowarp::ReducedAeroelasticWarp;
 use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1};
@@ -49,7 +50,7 @@ use fs_flyer::simloop::{CATAPULT_1904_V1, CatapultSpec, RAIL_MU};
 use fs_flyer::spine::SixDofState;
 use fs_flyer::spine::rotors::geared::{GearedAssembly, GearedRotor};
 use fs_flyer::spine::rotors::propulsion::surfaces::{
-    InducedDragGroup, LiftingSurfaces, Panel, SectionProperties, StripSpec, SurfaceId,
+    GroundPlane, InducedDragGroup, LiftingSurfaces, Panel, SectionProperties, StripSpec, SurfaceId,
 };
 use fs_flyer::spine::rotors::propulsion::{
     GearedPropulsion, PropellerHandedness, PropellerMount, PropulsionInputs,
@@ -94,6 +95,33 @@ const REST_HOLD_S: f64 = 1.0;
 
 /// The most wind any launch or control input may carry [m/s]: a gale is past anything the model was written for.
 pub const MAX_WIND_MPS: f64 = 40.0;
+/// Minimum panel clearance above the aerodynamic vortex-image plane [m] (~1 canard chord).
+/// For all rail and normal flight poses (`raw_min_clearance >= 0.80 m`; on the 2.4 m
+/// Kitty Hawk rail, `raw_min_clearance = 0.94 m`), the image plane is bit-identical to
+/// the physical sand plane `z_world = 0`. Only when the aircraft pitches sharply nose-down
+/// off the rail or rests on its skids (where the legacy `wright_openloop_v1` lower canard
+/// sits `1.65 m` below CG vs `skid_drop_m = 1.35 m`) does the C^1 smooth floor hold a
+/// `0.60 m` lifting-line clearance so discrete horseshoes never approach within a chord
+/// of their mirror images or falsely refuse a skid landing.
+const GROUND_CLEARANCE_FLOOR_M: f64 = 0.60;
+const GROUND_CLEARANCE_BAND_M: f64 = 0.20;
+
+/// C^1 smooth lower floor: returns `x` identically for `x >= floor + band`,
+/// `floor` identically for `x <= floor - band`, and a monotone quadratic blend
+/// (`slope in [0, 1]`) in between.
+#[inline]
+fn smooth_floor(x: f64, floor: f64, band: f64) -> f64 {
+    let lo = floor - band;
+    let hi = floor + band;
+    if x >= hi {
+        x
+    } else if x <= lo {
+        floor
+    } else {
+        let d = x - lo;
+        floor + (d * d) / (4.0 * band)
+    }
+}
 
 /// C^1 Hermite smoothstep mapping `[edge0, edge1]` -> `[0, 1]`.
 #[inline]
@@ -552,6 +580,23 @@ fn ramp_secant_dual(x0: f64, x1: Dual, x_edge: f64) -> Dual {
 }
 
 #[inline]
+fn smooth_floor_dual(x: Dual, floor: f64, band: f64) -> Dual {
+    let lo = floor - band;
+    let hi = floor + band;
+    if x.v >= hi {
+        x
+    } else if x.v <= lo {
+        Dual::c(floor)
+    } else {
+        let d = x.v - lo;
+        Dual {
+            v: floor + (d * d) / (4.0 * band),
+            d: (d / (2.0 * band)) * x.d,
+        }
+    }
+}
+
+#[inline]
 fn smoothstep_range_dual(x: Dual, edge0: f64, edge1: f64) -> Dual {
     if x.v <= edge0 {
         return Dual::c(0.0);
@@ -759,6 +804,212 @@ fn vortex_velocity_with_stream_grad(
         [sum[0].d1, sum[1].d1, sum[2].d1],
         [sum[0].d2, sum[1].d2, sum[2].d2],
     )
+}
+
+/// 5-direction dual number for differentiating ground-image Biot-Savart vortex
+/// kernels w.r.t. `(stream_e1, stream_e2, ground_g1, ground_g2, ground_offset)`.
+#[derive(Clone, Copy)]
+struct Dual5 {
+    v: f64,
+    d: [f64; 5],
+}
+
+impl Dual5 {
+    #[inline]
+    const fn c(v: f64) -> Self {
+        Self { v, d: [0.0; 5] }
+    }
+
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        Self {
+            v: self.v + o.v,
+            d: core::array::from_fn(|i| self.d[i] + o.d[i]),
+        }
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        Self {
+            v: self.v - o.v,
+            d: core::array::from_fn(|i| self.d[i] - o.d[i]),
+        }
+    }
+
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        Self {
+            v: self.v * o.v,
+            d: core::array::from_fn(|i| self.v * o.d[i] + self.d[i] * o.v),
+        }
+    }
+
+    #[inline]
+    fn div(self, o: Self) -> Self {
+        let inv2 = 1.0 / (o.v * o.v);
+        Self {
+            v: self.v / o.v,
+            d: core::array::from_fn(|i| (self.d[i] * o.v - self.v * o.d[i]) * inv2),
+        }
+    }
+
+    #[inline]
+    fn scale(self, s: f64) -> Self {
+        Self {
+            v: self.v * s,
+            d: core::array::from_fn(|i| self.d[i] * s),
+        }
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        let r = self.v.sqrt();
+        if r > 0.0 {
+            let f = 0.5 / r;
+            Self {
+                v: r,
+                d: core::array::from_fn(|i| self.d[i] * f),
+            }
+        } else {
+            Self::c(0.0)
+        }
+    }
+}
+
+#[inline]
+fn d5_sub_const_p(p: [f64; 3], q: [Dual5; 3]) -> [Dual5; 3] {
+    [
+        Dual5::c(p[0]).sub(q[0]),
+        Dual5::c(p[1]).sub(q[1]),
+        Dual5::c(p[2]).sub(q[2]),
+    ]
+}
+
+#[inline]
+fn d5_dot(a: [Dual5; 3], b: [Dual5; 3]) -> Dual5 {
+    a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
+}
+
+#[inline]
+fn d5_cross(a: [Dual5; 3], b: [Dual5; 3]) -> [Dual5; 3] {
+    [
+        a[1].mul(b[2]).sub(a[2].mul(b[1])),
+        a[2].mul(b[0]).sub(a[0].mul(b[2])),
+        a[0].mul(b[1]).sub(a[1].mul(b[0])),
+    ]
+}
+
+#[inline]
+fn d5_seg(p: [f64; 3], p1: [Dual5; 3], p2: [Dual5; 3]) -> [Dual5; 3] {
+    const CORE: f64 = 1.0e-8;
+    let r1 = d5_sub_const_p(p, p1);
+    let r2 = d5_sub_const_p(p, p2);
+    let n1 = d5_dot(r1, r1).sqrt();
+    let n2 = d5_dot(r2, r2).sqrt();
+    let c = d5_cross(r1, r2);
+    let c2 = d5_dot(c, c);
+    if c2.v < CORE || n1.v < CORE || n2.v < CORE {
+        return [Dual5::c(0.0); 3];
+    }
+    let r0 = [p2[0].sub(p1[0]), p2[1].sub(p1[1]), p2[2].sub(p1[2])];
+    let k = d5_dot(r0, r1)
+        .div(n1)
+        .sub(d5_dot(r0, r2).div(n2))
+        .div(c2.scale(4.0 * core::f64::consts::PI));
+    [c[0].mul(k), c[1].mul(k), c[2].mul(k)]
+}
+
+#[inline]
+fn d5_trailing_leg(
+    p: [f64; 3],
+    anchor: [Dual5; 3],
+    ms: [Dual5; 3],
+    sign: f64,
+) -> [Dual5; 3] {
+    const CORE: f64 = 1.0e-8;
+    const FAR: f64 = 1.0e4;
+    let ra = d5_sub_const_p(p, anchor);
+    let na = d5_dot(ra, ra).sqrt();
+    if na.v < CORE {
+        return [Dual5::c(0.0); 3];
+    }
+    let r0 = [ms[0].scale(FAR), ms[1].scale(FAR), ms[2].scale(FAR)];
+    let rf = [ra[0].add(r0[0]), ra[1].add(r0[1]), ra[2].add(r0[2])];
+    let nf = d5_dot(rf, rf).sqrt();
+    if nf.v < CORE {
+        return [Dual5::c(0.0); 3];
+    }
+    let c = d5_cross(r0, ra);
+    let c2 = d5_dot(c, c);
+    if c2.v < CORE {
+        return [Dual5::c(0.0); 3];
+    }
+    let k = d5_dot(r0, rf)
+        .div(nf)
+        .sub(d5_dot(r0, ra).div(na))
+        .div(c2.scale((4.0 * core::f64::consts::PI) * sign));
+    [c[0].mul(k), c[1].mul(k), c[2].mul(k)]
+}
+
+#[inline]
+fn d5_mirror_point(pt: [f64; 3], n: [Dual5; 3], off: Dual5) -> [Dual5; 3] {
+    let signed = n[0]
+        .scale(pt[0])
+        .add(n[1].scale(pt[1]))
+        .add(n[2].scale(pt[2]))
+        .sub(off);
+    let two_s = signed.scale(2.0);
+    [
+        Dual5::c(pt[0]).sub(two_s.mul(n[0])),
+        Dual5::c(pt[1]).sub(two_s.mul(n[1])),
+        Dual5::c(pt[2]).sub(two_s.mul(n[2])),
+    ]
+}
+
+/// Induced velocity and exact 5-direction gradient of the unit-strength IMAGE
+/// horseshoe across `ground` w.r.t. `(stream_e1, stream_e2, ground_g1, ground_g2, offset_m)`.
+fn image_horseshoe_velocity_with_grad(
+    p: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    stream: [f64; 3],
+    e1: [f64; 3],
+    e2: [f64; 3],
+    ground: GroundPlane,
+    g1: [f64; 3],
+    g2: [f64; 3],
+) -> ([f64; 3], [[f64; 3]; 5]) {
+    let s: [Dual5; 3] = core::array::from_fn(|c| Dual5 {
+        v: stream[c],
+        d: [e1[c], e2[c], 0.0, 0.0, 0.0],
+    });
+    let n: [Dual5; 3] = core::array::from_fn(|c| Dual5 {
+        v: ground.normal[c],
+        d: [0.0, 0.0, g1[c], g2[c], 0.0],
+    });
+    let off = Dual5 {
+        v: ground.offset_m,
+        d: [0.0, 0.0, 0.0, 0.0, 1.0],
+    };
+    let proj2 = d5_dot(n, s).scale(2.0);
+    let ms = [
+        s[0].sub(proj2.mul(n[0])),
+        s[1].sub(proj2.mul(n[1])),
+        s[2].sub(proj2.mul(n[2])),
+    ];
+    let a_img = d5_mirror_point(b, n, off);
+    let b_img = d5_mirror_point(a, n, off);
+    let v1 = d5_trailing_leg(p, a_img, ms, 1.0);
+    let v2 = d5_seg(p, a_img, b_img);
+    let v3 = d5_trailing_leg(p, b_img, ms, -1.0);
+    let sum = [
+        v1[0].add(v2[0]).add(v3[0]),
+        v1[1].add(v2[1]).add(v3[1]),
+        v1[2].add(v2[2]).add(v3[2]),
+    ];
+    let val = [sum[0].v, sum[1].v, sum[2].v];
+    let grad = core::array::from_fn(|m| [sum[0].d[m], sum[1].d[m], sum[2].d[m]]);
+    (val, grad)
 }
 
 const FLAT_PLATE_CD90: f64 = 1.98;
@@ -976,6 +1227,103 @@ fn check_step_and_inputs(dt_s: f64, inputs: &[f64], cx: &Cx<'_>) -> Result<(), F
 // Parameter Card
 // ============================================================================
 
+/// Declared seeded Ornstein-Uhlenbeck wind-gust model backed by
+/// [`fs_atmo::ou::StationaryOuPath`].
+///
+/// Advances three independent exact-discrete OU modes (world NED `[x, y, z]`)
+/// on the `fs-atmo` 120 Hz clock with counter-addressed Philox innovations from
+/// `STATIONARY_ANCHOR_TICK`, so a given `(seed, sigma_mps, tau_s)` repeats
+/// bit-for-bit across runs and survives step shortening or retries.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlyerGustSpec {
+    /// Deterministic Philox stream seed.
+    pub seed: u64,
+    /// Stationary RMS gust amplitude `[along_x, cross_y, vertical_z]` in world NED [m/s].
+    /// Each component must be finite and in `[0, MAX_WIND_MPS]`.
+    pub sigma_mps: [f64; 3],
+    /// Integral correlation time `[tau_x, tau_y, tau_z]` [s] (finite and `> 0`).
+    pub tau_s: [f64; 3],
+}
+
+impl FlyerGustSpec {
+    /// Estimated coastal marine boundary-layer gusts for the 17 December 1903
+    /// Kitty Hawk sand flat (`sigma = [1.8, 1.2, 0.4]` m/s, `tau = [2.5, 2.0, 1.0]` s).
+    ///
+    /// **Estimated** (no high-frequency anemometer time series survives from
+    /// 17 December 1903; sized to neutral open-sand turbulence intensity
+    /// `I_u ~ 0.15` on a 12 m/s mean wind, `L_u ~ 30 m`).
+    #[must_use]
+    pub const fn kitty_hawk_dec17_estimated(seed: u64) -> Self {
+        Self {
+            seed,
+            sigma_mps: [1.8, 1.2, 0.4],
+            tau_s: [2.5, 2.0, 1.0],
+        }
+    }
+
+    /// Validate all OU parameters through `fs-atmo::ou::OuMode`.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] on non-finite, negative RMS,
+    /// RMS exceeding [`MAX_WIND_MPS`], or non-positive correlation time.
+    pub fn validate(&self) -> Result<(), FlyerSystemError> {
+        for i in 0..3 {
+            if !self.sigma_mps[i].is_finite() || self.sigma_mps[i] > MAX_WIND_MPS {
+                return Err(FlyerSystemError::InvalidCard(format!(
+                    "gust sigma_mps[{i}] = {} outside [0, {MAX_WIND_MPS}]",
+                    self.sigma_mps[i]
+                )));
+            }
+            OuMode::from_correlation_time(self.sigma_mps[i], self.tau_s[i]).map_err(|e| {
+                FlyerSystemError::InvalidCard(format!("gust axis {i} ({}): {}", e.code, e.message))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Build the canonical `StationaryOuPath` anchored at `STATIONARY_ANCHOR_TICK`
+    /// and advanced to `target_tick` (typically `0` at `t = 0`).
+    fn build_path_at_tick(&self, target_tick: i64) -> Result<StationaryOuPath, FlyerSystemError> {
+        self.validate()?;
+        let mut modes = Vec::with_capacity(3);
+        for i in 0..3 {
+            let m = OuMode::from_correlation_time(self.sigma_mps[i], self.tau_s[i]).map_err(
+                |e| FlyerSystemError::InvalidCard(format!("gust axis {i}: {}", e.message)),
+            )?;
+            modes.push(m);
+        }
+        let mut path = StationaryOuPath::stationary_at_anchor(self.seed, modes)
+            .map_err(|e| FlyerSystemError::InvalidCard(format!("gust path: {}", e.message)))?;
+        advance_ou_bounded(&mut path, target_tick)?;
+        Ok(path)
+    }
+}
+
+fn advance_ou_bounded(path: &mut StationaryOuPath, target_tick: i64) -> Result<(), FlyerSystemError> {
+    while path.tick() < target_tick {
+        let next = target_tick.min(path.tick().saturating_add(MAX_ADVANCE_TICKS));
+        path.advance_to(next)
+            .map_err(|e| FlyerSystemError::InvalidCard(format!("gust advance: {}", e.message)))?;
+    }
+    Ok(())
+}
+
+/// Add a bounded gust perturbation to the base wind without hiding NaNs and
+/// keeping total wind speed within [`MAX_WIND_MPS`].
+#[inline]
+fn apply_wind_gust(base_wind: [f64; 3], gust: [f64; 3]) -> [f64; 3] {
+    let w = v3_add(base_wind, gust);
+    if !w.iter().all(|v| v.is_finite()) {
+        return w;
+    }
+    let speed = v3_norm(w);
+    if speed > MAX_WIND_MPS {
+        v3_scale(w, MAX_WIND_MPS / speed)
+    } else {
+        w
+    }
+}
+
 /// Declared physical parameter card for the 6-DOF convergence Wright Flyer.
 ///
 /// Sourced parameters inherit directly from [`fs_flyer::aircraft::wright_openloop_v1`].
@@ -1079,6 +1427,13 @@ pub struct FlyerDynamicCard {
     pub initial_throttle: f64,
     /// Whether launch rail starts already released (`true` for airborne/skid-landing scenarios).
     pub start_airborne: bool,
+    /// Whether exact `fs-wing` flat-plane vortex images across the Kitty Hawk /
+    /// Huffman Prairie ground plane (`z_world = 0`) are active in the lifting-surface
+    /// influence operator and propeller inflow.
+    pub ground_effect: bool,
+    /// Optional seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence added on
+    /// top of `wind_world_mps` (`None` = steady wind).
+    pub gusts: Option<FlyerGustSpec>,
 }
 
 /// The registered design's fixed-control trim in the December 17 air:
@@ -1146,6 +1501,8 @@ impl FlyerDynamicCard {
             initial_canard_rad: dc_trim,
             initial_throttle: 1.0,
             start_airborne: false,
+            ground_effect: true,
+            gusts: None,
         };
         // Settle initial CG depth to exact static equilibrium on the 4-point launch truck
         let static_sag = (card.mass_kg * GRAVITY_MPS2) / (4.0 * card.rail_point_stiffness_n_per_m);
@@ -1288,6 +1645,9 @@ impl FlyerDynamicCard {
                     "invalid catapult spec".into(),
                 ));
             }
+        }
+        if let Some(gusts) = self.gusts {
+            gusts.validate()?;
         }
         self.mass_properties()?;
         Ok(())
@@ -1443,6 +1803,7 @@ struct CachedWeissState {
     freestream: [f64; 3],
     omega_mid_body: [f64; 3],
     rho: f64,
+    ground: Option<GroundPlane>,
 }
 
 /// Pre-factored implicit-function-theorem linearization of the coupled
@@ -1452,21 +1813,21 @@ struct CachedWeissState {
 #[derive(Debug, Clone)]
 struct WeissLinearization {
     n_s: usize,
+    n_modes: usize,
     stream: [f64; 3],
     vmag: f64,
     e1: [f64; 3],
     e2: [f64; 3],
+    g1: [f64; 3],
+    g2: [f64; 3],
     strip_gamma: Vec<f64>,
     ratios: Vec<Vec<f64>>,
-    dr_de1: Vec<Vec<f64>>,
-    dr_de2: Vec<Vec<f64>>,
+    dr_dp: [Vec<Vec<f64>>; 5],
     d_vec: Vec<[f64; 3]>,
     w_vec: Vec<[f64; 3]>,
-    dw_de1: Vec<[f64; 3]>,
-    dw_de2: Vec<[f64; 3]>,
+    dw_dp: [Vec<[f64; 3]>; 5],
     h_mat: [Vec<f64>; 2],
-    dh_de1: [f64; 2],
-    dh_de2: [f64; 2],
+    dh_dp: [[f64; 2]; 5],
     dt_dv: [f64; 2],
     dq_dv: [f64; 2],
     dt_dom: [f64; 2],
@@ -1849,6 +2210,67 @@ impl FlyerAeroPropulsionComponent {
     pub fn design(&self) -> &OpenLoopDesign {
         &self.design
     }
+
+    /// Compute the body-FRD certified flat ground plane (`z_world = 0`) at
+    /// midpoint pose `(pos_mid, q_mid)` when `card.ground_effect` is enabled.
+    ///
+    /// For every state with `min_panel_clearance >= 0.30 m` (all rail and flight
+    /// poses), the plane is bit-identical to the physical sand plane `z_world = 0`.
+    /// When a panel nears/crosses `z_world = 0` on the skids (e.g., `wright_openloop_v1`
+    /// lower canard at `z_panel - cg_z = 1.65 m > skid_drop_m = 1.35 m`), a C^1
+    /// smooth floor holds a `0.20 m` vortex-image clearance below the lowest panel.
+    fn ground_plane_for_state(&self, pos_mid: [f64; 3], q_mid: UnitQuaternion) -> Option<GroundPlane> {
+        if !self.card.ground_effect {
+            return None;
+        }
+        let n_body = from_vec3(q_mid.rotate_world_to_body(Vec3::new(0.0, 0.0, 1.0)));
+        let raw_offset_m = v3_dot(n_body, self.design.cg_m) - pos_mid[2];
+        let mut max_proj = f64::NEG_INFINITY;
+        for p in &self.panels {
+            max_proj = max_proj
+                .max(v3_dot(n_body, p.a))
+                .max(v3_dot(n_body, p.b))
+                .max(v3_dot(n_body, p.ctrl));
+        }
+        let raw_clearance = raw_offset_m - max_proj;
+        let eff_clearance =
+            smooth_floor(raw_clearance, GROUND_CLEARANCE_FLOOR_M, GROUND_CLEARANCE_BAND_M);
+        Some(GroundPlane {
+            normal: n_body,
+            offset_m: max_proj + eff_clearance,
+            certificate_slope: 0.0,
+            certificate_rms_m: 0.0,
+        })
+    }
+
+    fn ground_plane_dual(
+        &self,
+        pos_mid_d: [Dual; 3],
+        q_mid: [Dual; 4],
+    ) -> Option<([Dual; 3], Dual)> {
+        if !self.card.ground_effect {
+            return None;
+        }
+        let n_body_d = dq_rotate_world_to_body(q_mid, d3_const([0.0, 0.0, 1.0]));
+        let raw_offset_d = d3_dot(n_body_d, d3_const(self.design.cg_m)).sub(pos_mid_d[2]);
+        let n_val = [n_body_d[0].v, n_body_d[1].v, n_body_d[2].v];
+        let mut best_proj = f64::NEG_INFINITY;
+        let mut best_pt = [0.0_f64; 3];
+        for p in &self.panels {
+            for pt in [p.a, p.b, p.ctrl] {
+                let proj = v3_dot(n_val, pt);
+                if proj > best_proj {
+                    best_proj = proj;
+                    best_pt = pt;
+                }
+            }
+        }
+        let max_proj_d = d3_dot(n_body_d, d3_const(best_pt));
+        let raw_clr_d = raw_offset_d.sub(max_proj_d);
+        let eff_clr_d =
+            smooth_floor_dual(raw_clr_d, GROUND_CLEARANCE_FLOOR_M, GROUND_CLEARANCE_BAND_M);
+        Some((n_body_d, max_proj_d.add(eff_clr_d)))
+    }
 }
 
 impl Component for FlyerAeroPropulsionComponent {
@@ -1937,15 +2359,17 @@ impl Component for FlyerAeroPropulsionComponent {
         let min_prop_spin = omega_guess - p_rate.abs();
 
         // C^1 smoothstep weight into the fs-flyer Weissinger VLM + BEMT domain so Newton
-        // never encounters a hard jump near stall, low airspeed, or reversed strip inflow.
+        // never encounters a hard jump near stall, low airspeed, reversed strip inflow,
+        // or fs-airscrew's pinned root-station stall-blend refusal slit near V/omega ~ 0.068.
         let w_v = smoothstep_range(v_xz, MIN_AERO_V_XZ_MPS, 2.4);
+        let w_j = smoothstep_range(v_xz / omega_guess.max(1.0), 0.075, 0.090);
         let w_u = smoothstep_range(min_local_u, 0.6, 1.4);
         let w_a = 1.0 - smoothstep_range(alpha.abs(), 0.45, 0.54);
         let w_om = smoothstep_range(min_prop_spin, 10.8, 12.5)
             * (1.0 - smoothstep_range(omega_guess + p_rate.abs(), 114.0, 118.0));
         let w_p = 1.0 - smoothstep_range(p_rate.abs(), 2.0, 2.7);
         let w_q = 1.0 - smoothstep_range(q_pitch.abs(), 2.0, 2.7);
-        let w_weiss = w_v * w_u * w_a * w_om * w_p * w_q;
+        let w_weiss = w_v * w_j * w_u * w_a * w_om * w_p * w_q;
 
         // Low-speed / engine-off / post-stall smooth closure (evaluated whenever w_weiss < 1.0)
         let eval_low_speed = || -> [f64; 10] {
@@ -2007,10 +2431,15 @@ impl Component for FlyerAeroPropulsionComponent {
                 &self.groups,
             )
             .map_err(map_refusal)?;
-            let propulsion = GearedPropulsion::new_spatial(&self.design, &self.assembly, self.mounts)
-                .map_err(map_refusal)?
-                .with_lifting_surfaces(&surfaces)
-                .map_err(map_refusal)?;
+            let ground_plane = self.ground_plane_for_state(pos_mid, q_mid);
+            let mut propulsion =
+                GearedPropulsion::new_spatial(&self.design, &self.assembly, self.mounts)
+                    .map_err(map_refusal)?
+                    .with_lifting_surfaces(&surfaces)
+                    .map_err(map_refusal)?;
+            if let Some(ground) = ground_plane {
+                propulsion = propulsion.with_ground_plane(ground).map_err(map_refusal)?;
+            }
             let rigid = SixDofState {
                 pos_m: pos_mid,
                 vel_mps: v_mid_world,
@@ -2084,6 +2513,7 @@ impl Component for FlyerAeroPropulsionComponent {
                 freestream: v_rel_body,
                 omega_mid_body,
                 rho,
+                ground: ground_plane,
             };
             Ok((
                 [
@@ -2248,12 +2678,33 @@ impl FlyerAeroPropulsionComponent {
         let e1 = v3_scale(e1_raw, 1.0 / v3_norm(e1_raw));
         let e2 = v3_cross(stream, e1);
 
+        let (n_modes, g1, g2) = if let Some(ground) = ws.ground {
+            let gn = ground.normal;
+            let g_ref = if gn[0].abs() < 0.9 {
+                [1.0, 0.0, 0.0]
+            } else {
+                [0.0, 1.0, 0.0]
+            };
+            let g1_raw = v3_cross(gn, g_ref);
+            let g1 = v3_scale(g1_raw, 1.0 / v3_norm(g1_raw));
+            let g2 = v3_cross(gn, g1);
+            (5_usize, g1, g2)
+        } else {
+            (2_usize, [0.0; 3], [0.0; 3])
+        };
+
         let n_p = self.panels.len();
-        // Differentiate the linear chord-row split `ratios(stream)` along the
-        // 2-D tangent plane (e1, e2) of the unit wake direction `stream`.
+        // Differentiate the linear chord-row split `ratios(stream, ground)` along
+        // the 2-D stream tangent plane `(e1, e2)` and (when ground effect is active)
+        // the 3-D ground-plane tangent `(g1, g2, offset_m)`.
         let mut a_mat = vec![0.0_f64; n_p * n_p];
-        let mut da1 = vec![0.0_f64; n_p * n_p];
-        let mut da2 = vec![0.0_f64; n_p * n_p];
+        let mut da_m: [Vec<f64>; 5] = core::array::from_fn(|m| {
+            if m < n_modes {
+                vec![0.0_f64; n_p * n_p]
+            } else {
+                Vec::new()
+            }
+        });
         let mut b0 = vec![0.0_f64; n_p];
         let mut db1 = vec![0.0_f64; n_p];
         let mut db2 = vec![0.0_f64; n_p];
@@ -2261,11 +2712,22 @@ impl FlyerAeroPropulsionComponent {
             let pi = &self.panels[i];
             for j in 0..n_p {
                 let pj = &self.panels[j];
-                let (vel, dv1, dv2) =
+                let (mut vel, dv1, dv2) =
                     vortex_velocity_with_stream_grad(pi.ctrl, pj.a, pj.b, stream, e1, e2, true);
+                let mut dv = [dv1, dv2, [0.0; 3], [0.0; 3], [0.0; 3]];
+                if let Some(ground) = ws.ground {
+                    let (v_img, dv_img) = image_horseshoe_velocity_with_grad(
+                        pi.ctrl, pj.a, pj.b, stream, e1, e2, ground, g1, g2,
+                    );
+                    vel = v3_add(vel, v_img);
+                    for m in 0..5 {
+                        dv[m] = v3_add(dv[m], dv_img[m]);
+                    }
+                }
                 a_mat[i * n_p + j] = v3_dot(vel, pi.normal);
-                da1[i * n_p + j] = v3_dot(dv1, pi.normal);
-                da2[i * n_p + j] = v3_dot(dv2, pi.normal);
+                for m in 0..n_modes {
+                    da_m[m][i * n_p + j] = v3_dot(dv[m], pi.normal);
+                }
             }
             b0[i] = -v3_dot(stream, pi.normal);
             db1[i] = -v3_dot(e1, pi.normal);
@@ -2274,28 +2736,38 @@ impl FlyerAeroPropulsionComponent {
         let a_lu = SmallLu::factor(a_mat, n_p)?;
         let mut g_lin = vec![0.0_f64; n_p];
         a_lu.solve(&b0, &mut g_lin);
-        let mut rhs1 = vec![0.0_f64; n_p];
-        let mut rhs2 = vec![0.0_f64; n_p];
-        for i in 0..n_p {
-            let mut s1 = db1[i];
-            let mut s2 = db2[i];
-            for j in 0..n_p {
-                let gj = g_lin[j];
-                s1 -= da1[i * n_p + j] * gj;
-                s2 -= da2[i * n_p + j] * gj;
+        let mut dg_m: [Vec<f64>; 5] = core::array::from_fn(|m| {
+            if m < n_modes {
+                vec![0.0_f64; n_p]
+            } else {
+                Vec::new()
             }
-            rhs1[i] = s1;
-            rhs2[i] = s2;
+        });
+        let mut rhs_lin = vec![0.0_f64; n_p];
+        for m in 0..n_modes {
+            for i in 0..n_p {
+                let mut s = match m {
+                    0 => db1[i],
+                    1 => db2[i],
+                    _ => 0.0,
+                };
+                for j in 0..n_p {
+                    s -= da_m[m][i * n_p + j] * g_lin[j];
+                }
+                rhs_lin[i] = s;
+            }
+            a_lu.solve(&rhs_lin, &mut dg_m[m]);
         }
-        let mut dg1 = vec![0.0_f64; n_p];
-        let mut dg2 = vec![0.0_f64; n_p];
-        a_lu.solve(&rhs1, &mut dg1);
-        a_lu.solve(&rhs2, &mut dg2);
 
         let mut strip_gamma: Vec<f64> = Vec::with_capacity(n_s);
         let mut ratios: Vec<Vec<f64>> = Vec::with_capacity(n_s);
-        let mut dr_de1: Vec<Vec<f64>> = Vec::with_capacity(n_s);
-        let mut dr_de2: Vec<Vec<f64>> = Vec::with_capacity(n_s);
+        let mut dr_dp: [Vec<Vec<f64>>; 5] = core::array::from_fn(|m| {
+            if m < n_modes {
+                Vec::with_capacity(n_s)
+            } else {
+                Vec::new()
+            }
+        });
         for strip in &self.base_strips {
             let g_nl: f64 = strip.panel_indices.iter().map(|&j| ws.gamma[j]).sum();
             strip_gamma.push(g_nl);
@@ -2306,35 +2778,35 @@ impl FlyerAeroPropulsionComponent {
                     .iter()
                     .map(|&j| g_lin[j] / total)
                     .collect();
-                let dt1: f64 = strip.panel_indices.iter().map(|&j| dg1[j]).sum();
-                let dt2: f64 = strip.panel_indices.iter().map(|&j| dg2[j]).sum();
-                let d1: Vec<f64> = strip
-                    .panel_indices
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &j)| (dg1[j] - r[k] * dt1) / total)
-                    .collect();
-                let d2: Vec<f64> = strip
-                    .panel_indices
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &j)| (dg2[j] - r[k] * dt2) / total)
-                    .collect();
+                for m in 0..n_modes {
+                    let dt_m: f64 = strip.panel_indices.iter().map(|&j| dg_m[m][j]).sum();
+                    let d_m: Vec<f64> = strip
+                        .panel_indices
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &j)| (dg_m[m][j] - r[k] * dt_m) / total)
+                        .collect();
+                    dr_dp[m].push(d_m);
+                }
                 ratios.push(r);
-                dr_de1.push(d1);
-                dr_de2.push(d2);
             } else {
-                let m = strip.panel_indices.len();
-                ratios.push(vec![1.0 / m as f64; m]);
-                dr_de1.push(vec![0.0; m]);
-                dr_de2.push(vec![0.0; m]);
+                let row_len = strip.panel_indices.len();
+                ratios.push(vec![1.0 / row_len as f64; row_len]);
+                for m in 0..n_modes {
+                    dr_dp[m].push(vec![0.0; row_len]);
+                }
             }
         }
 
         let mut d_vec = vec![[0.0_f64; 3]; n_s * n_s];
         let mut w_vec = vec![[0.0_f64; 3]; n_s];
-        let mut dw_de1 = vec![[0.0_f64; 3]; n_s];
-        let mut dw_de2 = vec![[0.0_f64; 3]; n_s];
+        let mut dw_dp: [Vec<[f64; 3]>; 5] = core::array::from_fn(|m| {
+            if m < n_modes {
+                vec![[0.0_f64; 3]; n_s]
+            } else {
+                Vec::new()
+            }
+        });
         for s in 0..n_s {
             let mid = self.strip_mids_m[s];
             for t in 0..n_s {
@@ -2342,17 +2814,29 @@ impl FlyerAeroPropulsionComponent {
                 let gt = strip_gamma[t];
                 for (row_k, &j) in self.base_strips[t].panel_indices.iter().enumerate() {
                     let p = &self.panels[j];
-                    let (vel, dv1, dv2) =
+                    let (mut vel, dv1, dv2) =
                         vortex_velocity_with_stream_grad(mid, p.a, p.b, stream, e1, e2, false);
+                    let mut dv = [dv1, dv2, [0.0; 3], [0.0; 3], [0.0; 3]];
+                    if let Some(ground) = ws.ground {
+                        let (v_img, dv_img) = image_horseshoe_velocity_with_grad(
+                            mid, p.a, p.b, stream, e1, e2, ground, g1, g2,
+                        );
+                        vel = v3_add(vel, v_img);
+                        for m in 0..5 {
+                            dv[m] = v3_add(dv[m], dv_img[m]);
+                        }
+                    }
                     let rk = ratios[t][row_k];
-                    let dr1 = gt * dr_de1[t][row_k];
-                    let dr2 = gt * dr_de2[t][row_k];
                     let gj = ws.gamma[j];
                     for c in 0..3 {
                         cell[c] += vel[c] * rk;
                         w_vec[s][c] += vel[c] * gj;
-                        dw_de1[s][c] += dv1[c] * gj + vel[c] * dr1;
-                        dw_de2[s][c] += dv2[c] * gj + vel[c] * dr2;
+                    }
+                    for m in 0..n_modes {
+                        let dr_m = gt * dr_dp[m][t][row_k];
+                        for c in 0..3 {
+                            dw_dp[m][s][c] += dv[m][c] * gj + vel[c] * dr_m;
+                        }
                     }
                 }
                 d_vec[s * n_s + t] = cell;
@@ -2360,8 +2844,7 @@ impl FlyerAeroPropulsionComponent {
         }
 
         let mut h_mat = [vec![0.0_f64; n_s], vec![0.0_f64; n_s]];
-        let mut dh_de1 = [0.0_f64; 2];
-        let mut dh_de2 = [0.0_f64; 2];
+        let mut dh_dp = [[0.0_f64; 2]; 5];
         let mut v_disk = [0.0_f64; 2];
         for k in 0..2 {
             let center = self.design.disks[k].center_m;
@@ -2371,13 +2854,24 @@ impl FlyerAeroPropulsionComponent {
                 let gt = strip_gamma[t];
                 for (row_k, &j) in self.base_strips[t].panel_indices.iter().enumerate() {
                     let p = &self.panels[j];
-                    let (vel, dv1, dv2) =
+                    let (mut vel, dv1, dv2) =
                         vortex_velocity_with_stream_grad(center, p.a, p.b, stream, e1, e2, true);
+                    let mut dv = [dv1, dv2, [0.0; 3], [0.0; 3], [0.0; 3]];
+                    if let Some(ground) = ws.ground {
+                        let (v_img, dv_img) = image_horseshoe_velocity_with_grad(
+                            center, p.a, p.b, stream, e1, e2, ground, g1, g2,
+                        );
+                        vel = v3_add(vel, v_img);
+                        for m in 0..5 {
+                            dv[m] = v3_add(dv[m], dv_img[m]);
+                        }
+                    }
                     cell_x += vel[0] * ratios[t][row_k];
                     let gj = ws.gamma[j];
                     v_wing_x += vel[0] * gj;
-                    dh_de1[k] += dv1[0] * gj + vel[0] * (gt * dr_de1[t][row_k]);
-                    dh_de2[k] += dv2[0] * gj + vel[0] * (gt * dr_de2[t][row_k]);
+                    for m in 0..n_modes {
+                        dh_dp[m][k] += dv[m][0] * gj + vel[0] * (gt * dr_dp[m][t][row_k]);
+                    }
                 }
                 h_mat[k][t] = cell_x;
             }
@@ -2482,21 +2976,21 @@ impl FlyerAeroPropulsionComponent {
         let lu = SmallLu::factor(mat, n)?;
         Ok(WeissLinearization {
             n_s,
+            n_modes,
             stream,
             vmag,
             e1,
             e2,
+            g1,
+            g2,
             strip_gamma,
             ratios,
-            dr_de1,
-            dr_de2,
+            dr_dp,
             d_vec,
             w_vec,
-            dw_de1,
-            dw_de2,
+            dw_dp,
             h_mat,
-            dh_de1,
-            dh_de2,
+            dh_dp,
             dt_dv,
             dq_dv,
             dt_dom,
@@ -2603,6 +3097,12 @@ impl FlyerAeroPropulsionComponent {
         let min_prop_spin = omega_guess.sub(p_rate.abs());
 
         let w_v = smoothstep_range_dual(v_xz, MIN_AERO_V_XZ_MPS, 2.4);
+        let om_denom = if omega_guess.v >= 1.0 {
+            omega_guess
+        } else {
+            Dual::c(1.0)
+        };
+        let w_j = smoothstep_range_dual(v_xz.div(om_denom), 0.075, 0.090);
         let w_u = smoothstep_range_dual(min_local_u, 0.6, 1.4);
         let w_a = Dual::c(1.0).sub(smoothstep_range_dual(alpha.abs(), 0.45, 0.54));
         let w_om = smoothstep_range_dual(min_prop_spin, 10.8, 12.5).mul(
@@ -2614,7 +3114,7 @@ impl FlyerAeroPropulsionComponent {
         );
         let w_p = Dual::c(1.0).sub(smoothstep_range_dual(p_rate.abs(), 2.0, 2.7));
         let w_q = Dual::c(1.0).sub(smoothstep_range_dual(q_pitch.abs(), 2.0, 2.7));
-        let w_weiss = w_v.mul(w_u).mul(w_a).mul(w_om).mul(w_p).mul(w_q);
+        let w_weiss = w_v.mul(w_j).mul(w_u).mul(w_a).mul(w_om).mul(w_p).mul(w_q);
 
         let eval_low_speed_dual = || -> [Dual; 7] {
             let q_v = v_air.scale(0.5 * rho);
@@ -2684,7 +3184,7 @@ impl FlyerAeroPropulsionComponent {
                 }
             }
 
-            // Stream tangent coordinates (ds1, ds2)
+            // Stream tangent coordinates (ds1, ds2) + ground-plane tangent (dg1, dg2, d_off)
             let dv_fs = [v_rel_b[0].d, v_rel_b[1].d, v_rel_b[2].d];
             let proj = v3_dot(dv_fs, lin.stream);
             let d_stream = [
@@ -2692,8 +3192,16 @@ impl FlyerAeroPropulsionComponent {
                 (dv_fs[1] - proj * lin.stream[1]) / lin.vmag,
                 (dv_fs[2] - proj * lin.stream[2]) / lin.vmag,
             ];
-            let ds1 = v3_dot(d_stream, lin.e1);
-            let ds2 = v3_dot(d_stream, lin.e2);
+            let mut dp = [v3_dot(d_stream, lin.e1), v3_dot(d_stream, lin.e2), 0.0, 0.0, 0.0];
+            if lin.n_modes > 2 {
+                let pos_mid_d = d3_add(d3_const(old.pos_world_m), d3_scale_f(v_mid_w, 0.5 * dt_s));
+                if let Some((n_body_d, offset_d)) = self.ground_plane_dual(pos_mid_d, q_mid) {
+                    let dn = [n_body_d[0].d, n_body_d[1].d, n_body_d[2].d];
+                    dp[2] = v3_dot(dn, lin.g1);
+                    dp[3] = v3_dot(dn, lin.g2);
+                    dp[4] = offset_d.d;
+                }
+            }
 
             let mut dv_inc_strips = Vec::with_capacity(n_s);
             let mut rhs = vec![0.0_f64; n];
@@ -2724,19 +3232,21 @@ impl FlyerAeroPropulsionComponent {
                 let d_num = duc * wn - dun * wc;
                 let d_w_over_v_u =
                     (d_num * vs2 - num * 2.0 * (uc * duc + un * dun)) / (vs2 * vs2);
-                let dw_stream = [
-                    ds1 * lin.dw_de1[s][0] + ds2 * lin.dw_de2[s][0],
-                    ds1 * lin.dw_de1[s][1] + ds2 * lin.dw_de2[s][1],
-                    ds1 * lin.dw_de1[s][2] + ds2 * lin.dw_de2[s][2],
-                ];
-                let d_alpha_stream = v3_dot(dw_stream, n_inc) / vs;
+                let mut dw_param = [0.0_f64; 3];
+                for m in 0..lin.n_modes {
+                    let dpm = dp[m];
+                    dw_param[0] += dpm * lin.dw_dp[m][s][0];
+                    dw_param[1] += dpm * lin.dw_dp[m][s][1];
+                    dw_param[2] += dpm * lin.dw_dp[m][s][2];
+                }
+                let d_alpha_param = v3_dot(dw_param, n_inc) / vs;
                 let c_m = self.base_strips[s].chord_m;
                 let df_du = 0.5 * c_m * lin.cl_val[s] * dvs
                     + 0.5
                         * vs
                         * c_m
                         * lin.cl_prime[s]
-                        * (d_alpha_inc + d_twist[s] + d_w_over_v_u + d_alpha_stream);
+                        * (d_alpha_inc + d_twist[s] + d_w_over_v_u + d_alpha_param);
                 rhs[s] = -df_du;
             }
 
@@ -2747,7 +3257,10 @@ impl FlyerAeroPropulsionComponent {
             let mut dv_inc_disk_x = [0.0_f64; 2];
             for k in 0..2 {
                 let v_inc_d = d3_add(v_rel_b, d3_cross(omega_mid_b, d3_const(self.disk_arms_m[k])));
-                let dv_x = v_inc_d[0].d + ds1 * lin.dh_de1[k] + ds2 * lin.dh_de2[k];
+                let mut dv_x = v_inc_d[0].d;
+                for m in 0..lin.n_modes {
+                    dv_x += dp[m] * lin.dh_dp[m][k];
+                }
                 dv_inc_disk_x[k] = dv_x;
                 rhs[n_s + k] =
                     -lin.c_v_disk[k] * dv_x + lin.inv_2rho_a * lin.dt_dom[k] * d_om_disk[k];
@@ -2765,7 +3278,10 @@ impl FlyerAeroPropulsionComponent {
             for s in 0..n_s {
                 let gs = lin.strip_gamma[s];
                 for (row_k, &j) in self.base_strips[s].panel_indices.iter().enumerate() {
-                    let d_ratio = ds1 * lin.dr_de1[s][row_k] + ds2 * lin.dr_de2[s][row_k];
+                    let mut d_ratio = 0.0_f64;
+                    for m in 0..lin.n_modes {
+                        d_ratio += dp[m] * lin.dr_dp[m][s][row_k];
+                    }
                     let d_gam = dg[s] * lin.ratios[s][row_k] + gs * d_ratio;
                     gamma_d[j] = Dual::var(ws.gamma[j], d_gam);
                 }
@@ -2801,11 +3317,13 @@ impl FlyerAeroPropulsionComponent {
                 let d_num = duc * wn - dun * wc;
                 let d_w_over_v_u =
                     (d_num * vs2 - num * 2.0 * (uc * duc + un * dun)) / (vs2 * vs2);
-                let mut dw_tot = [
-                    ds1 * lin.dw_de1[s][0] + ds2 * lin.dw_de2[s][0],
-                    ds1 * lin.dw_de1[s][1] + ds2 * lin.dw_de2[s][1],
-                    ds1 * lin.dw_de1[s][2] + ds2 * lin.dw_de2[s][2],
-                ];
+                let mut dw_tot = [0.0_f64; 3];
+                for m in 0..lin.n_modes {
+                    let dpm = dp[m];
+                    dw_tot[0] += dpm * lin.dw_dp[m][s][0];
+                    dw_tot[1] += dpm * lin.dw_dp[m][s][1];
+                    dw_tot[2] += dpm * lin.dw_dp[m][s][2];
+                }
                 for t in 0..n_s {
                     let dgt = dg[t];
                     let cell = lin.d_vec[s * n_s + t];
@@ -3906,6 +4424,15 @@ pub struct FlyerFlightSystem {
     mass_props: MassProperties,
     system: System,
     controls: Rc<RefCell<FlyerControls>>,
+    /// Declared seeded `fs-atmo` OU gust configuration (`None` = steady wind).
+    gust_spec: Rc<Cell<Option<FlyerGustSpec>>>,
+    /// Committed `fs-atmo` 3-axis OU path at the last accepted simulation tick.
+    /// Boundary evaluations clone this tiny 3-mode state so shortened or retried
+    /// steps never rewind the sequential path.
+    gust_path: Rc<RefCell<Option<StationaryOuPath>>>,
+    /// Effective world-NED wind `[wx, wy, wz]` (mean + gust) served on the
+    /// `wind_inflow` boundary during the latest evaluation (or at `t = 0`).
+    last_effective_wind: Rc<Cell<[f64; 3]>>,
     /// Canard deflection the control boundary serves this step: the command plus
     /// any damper correction, held at the stop.
     applied_canard: Rc<Cell<f64>>,
@@ -3933,8 +4460,21 @@ impl FlyerFlightSystem {
         let rigid_body = RigidBody::new(RigidBodyIntegrator::new(gravity), mass_props)
             .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
 
+        let init_gust_path = match card.gusts {
+            Some(spec) => Some(spec.build_path_at_tick(0)?),
+            None => None,
+        };
+        let init_effective_wind = match &init_gust_path {
+            Some(path) => {
+                let a = path.amplitudes();
+                apply_wind_gust(card.wind_world_mps, [a[0], a[1], a[2]])
+            }
+            None => card.wind_world_mps,
+        };
+
         let init_body = card.initial_rigid_body_state()?;
-        let init_aero = AeroPropulsionState::initial(&card)?;
+        let mut init_aero = AeroPropulsionState::initial(&card)?;
+        init_aero.last_airspeed_mps = v3_norm(v3_sub(card.initial_vel_world_mps, init_effective_wind));
         let init_contact = RailSkidContactState::initial(&card)?;
 
         let aero_comp = FlyerAeroPropulsionComponent::new(card.clone());
@@ -3948,6 +4488,9 @@ impl FlyerFlightSystem {
             wind_world_mps: card.wind_world_mps,
             assist: None,
         }));
+        let gust_spec = Rc::new(Cell::new(card.gusts));
+        let gust_path = Rc::new(RefCell::new(init_gust_path));
+        let last_effective_wind = Rc::new(Cell::new(init_effective_wind));
         let applied_canard = Rc::new(Cell::new(card.initial_canard_rad));
         let last_omega_prop = Rc::new(Cell::new(card.initial_omega_prop_rad_s));
 
@@ -4007,13 +4550,37 @@ impl FlyerFlightSystem {
         )
         .expect("route ground_skid_ambient");
 
-        // Declared 3-D wind field boundary (Galilean-invariant power port)
+        // Declared 3-D wind field boundary (Galilean-invariant power port),
+        // adding the seeded `fs-atmo` OU gust perturbation when configured.
         {
             let ctrl = Rc::clone(&controls);
+            let gusts = Rc::clone(&gust_path);
+            let eff_wind = Rc::clone(&last_effective_wind);
             b.boundary(
                 p_aero_wind,
-                Box::new(move |_t0, _dt, out| {
-                    let w = ctrl.borrow().wind_world_mps;
+                Box::new(move |t0, dt, out| {
+                    let base = ctrl.borrow().wind_world_mps;
+                    let w = if let Some(committed) = gusts.borrow().as_ref() {
+                        let raw_tick = ((t0 + 0.5 * dt) * fs_atmo::TICK_HZ).round();
+                        let target = if raw_tick.is_finite() {
+                            (raw_tick as i64).max(committed.tick())
+                        } else {
+                            committed.tick()
+                        };
+                        let amps = if target == committed.tick() {
+                            let a = committed.amplitudes();
+                            [a[0], a[1], a[2]]
+                        } else {
+                            let mut probe = committed.clone();
+                            let _ = advance_ou_bounded(&mut probe, target);
+                            let a = probe.amplitudes();
+                            [a[0], a[1], a[2]]
+                        };
+                        apply_wind_gust(base, amps)
+                    } else {
+                        base
+                    };
+                    eff_wind.set(w);
                     out[0] = w[0];
                     out[1] = w[1];
                     out[2] = w[2];
@@ -4070,6 +4637,9 @@ impl FlyerFlightSystem {
             mass_props,
             system,
             controls,
+            gust_spec,
+            gust_path,
+            last_effective_wind,
             applied_canard,
             last_omega_prop,
             n_airframe,
@@ -4110,15 +4680,56 @@ impl FlyerFlightSystem {
         Self::new(card)
     }
 
-    /// Update pilot controls and wind vector for subsequent steps.
+    /// Update pilot controls and mean wind vector for subsequent steps.
     pub fn set_controls(&mut self, controls: FlyerControls) {
         *self.controls.borrow_mut() = controls;
+        self.refresh_effective_wind();
     }
 
     /// Current control settings.
     #[must_use]
     pub fn controls(&self) -> FlyerControls {
         *self.controls.borrow()
+    }
+
+    /// Enable or disable the seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence.
+    ///
+    /// Anchors the 3-mode `StationaryOuPath` at `STATIONARY_ANCHOR_TICK` and
+    /// advances it to the current simulation tick so replays from the same
+    /// seed and time repeat bit-for-bit.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] if `gusts` fails `fs-atmo` validation.
+    pub fn set_gusts(&mut self, gusts: Option<FlyerGustSpec>) -> Result<(), FlyerSystemError> {
+        let path = match gusts {
+            Some(spec) => {
+                let tick = (self.system.time_s() * fs_atmo::TICK_HZ).round() as i64;
+                Some(spec.build_path_at_tick(tick)?)
+            }
+            None => None,
+        };
+        self.gust_spec.set(gusts);
+        *self.gust_path.borrow_mut() = path;
+        self.refresh_effective_wind();
+        Ok(())
+    }
+
+    /// Active seeded gust specification, if any.
+    #[must_use]
+    pub fn gusts(&self) -> Option<FlyerGustSpec> {
+        self.gust_spec.get()
+    }
+
+    fn refresh_effective_wind(&self) {
+        let base = self.controls.borrow().wind_world_mps;
+        let w = match self.gust_path.borrow().as_ref() {
+            Some(path) => {
+                let a = path.amplitudes();
+                apply_wind_gust(base, [a[0], a[1], a[2]])
+            }
+            None => base,
+        };
+        self.last_effective_wind.set(w);
     }
 
     /// Turn the pitch damper on (`Some`) or off (`None`); it keeps the other inputs.
@@ -4252,8 +4863,15 @@ impl FlyerFlightSystem {
     }
 
     /// Book-keeping after an accepted step: the propeller speed the engine drive
-    /// reads, the rest clock behind [`Outcome::Stopped`], and the step's own report.
+    /// reads, the committed OU gust tick, the rest clock behind [`Outcome::Stopped`],
+    /// and the step's own report.
     fn record_accepted(&mut self, rep: &StepReport) {
+        if let Some(path) = self.gust_path.borrow_mut().as_mut() {
+            let target = (self.system.time_s() * fs_atmo::TICK_HZ).round() as i64;
+            if target > path.tick() {
+                let _ = advance_ou_bounded(path, target);
+            }
+        }
         if let Some(aero) = self.system.state::<AeroPropulsionState>(self.n_aero) {
             self.last_omega_prop.set(aero.omega_prop_rad_s);
         }
@@ -4366,7 +4984,7 @@ impl FlyerFlightSystem {
             commanded_canard_rad: controls.delta_canard_rad,
             applied_canard_rad: self.applied_canard.get(),
             commanded_warp_rad: controls.warp_cmd_rad,
-            wind_world_mps: controls.wind_world_mps,
+            wind_world_mps: self.last_effective_wind.get(),
             lattice_weight: aero.lattice_weight,
             prop_torque_nm: aero.last_prop_torque_nm,
             mass_kg: self.card.mass_kg,
@@ -4845,7 +5463,15 @@ mod tests {
             let q = s_pre.omega_body_rad_s[1];
             ctrl.delta_canard_rad = (dc_trim - 1.4 * (theta - theta_target) - 0.55 * q).clamp(-0.35, 0.35);
             sim.set_controls(ctrl);
-            sim.step(dt).expect("catapult launch step");
+            sim.step(dt).unwrap_or_else(|e| {
+                panic!(
+                    "catapult launch step: {e:?} at t={:.3} x={:.3} h={:.3} Vair={:.3} vel={:?} alpha={:.4} theta={:.4} q={:.4} om_prop={:.3} dc={:.4} lift={:.1} on_rail={} released={}",
+                    s_pre.time_s, s_pre.pos_world_m[0], s_pre.altitude_m, s_pre.airspeed_mps,
+                    s_pre.vel_world_mps, s_pre.alpha_rad, s_pre.euler_rad[1],
+                    s_pre.omega_body_rad_s[1], s_pre.omega_prop_rad_s, ctrl.delta_canard_rad,
+                    s_pre.lift_n, s_pre.on_rail, s_pre.rail_released
+                )
+            });
             let s = sim.snapshot();
             if s.used_weissinger_bemt {
                 weissinger_steps += 1;
@@ -4969,11 +5595,19 @@ mod tests {
              airborne_after_rail={airborne_climb_after_rail}, touched_sand={touched_sand}, ledger_res={:.3e} J",
             s_end.pos_world_m[0], s_end.ledger_energy_residual_j
         );
-        assert!(
-            s_end.pos_world_m[0] > 18.0,
-            "1903 Flyer must travel down the full 60-ft Kitty Hawk rail, got x={:.2} m",
-            s_end.pos_world_m[0]
-        );
+        if lifted_before_rail_end {
+            assert!(
+                s_end.pos_world_m[0] > liftoff_x_m && peak_altitude_m > card.rail_cg_height_m + 0.1,
+                "after lifting off the rail at x={liftoff_x_m:.2} m, Flyer must climb airborne past liftoff: x_end={:.2} m, peak_h={peak_altitude_m:.2} m",
+                s_end.pos_world_m[0]
+            );
+        } else {
+            assert!(
+                s_end.pos_world_m[0] > 18.0,
+                "without early liftoff, 1903 Flyer must travel down the full 60-ft Kitty Hawk rail, got x={:.2} m",
+                s_end.pos_world_m[0]
+            );
+        }
         assert!(
             peak_lift_on_rail_n > 2_500.0 && peak_thrust_on_rail_n > 350.0,
             "real Weissinger VLM + BEMT must generate physical Flyer lift & thrust"
@@ -5228,24 +5862,43 @@ mod tests {
 
     #[test]
     fn the_damper_waits_for_the_rail_on_the_recorded_launch() {
-        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
-        let mut sim = FlyerFlightSystem::launched(card.clone(), 12.070_08, false).unwrap();
-        sim.set_assist(Some(PitchDamper::emergence_test(&card)));
-        let mut carried = 0_u32;
-        for _ in 0..600 {
-            sim.step(1.0 / 30.0).unwrap();
-            let s = sim.snapshot();
-            if s.rail_released {
-                break;
+        // Check BOTH with ground effect (lifts off the rail under real vortex images)
+        // and without ground effect (runs to rail end with lift below weight): in both
+        // cases the pitch damper must stay strictly silent while the rail carries load.
+        for ground_effect in [true, false] {
+            let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            card.ground_effect = ground_effect;
+            let mut sim = FlyerFlightSystem::launched(card.clone(), 12.070_08, false).unwrap();
+            sim.set_assist(Some(PitchDamper::emergence_test(&card)));
+            let mut carried = 0_u32;
+            for _ in 0..600 {
+                sim.step(1.0 / 30.0).unwrap();
+                let s = sim.snapshot();
+                if s.rail_released {
+                    break;
+                }
+                assert!(
+                    !s.on_rail || sim.assist_correction_rad() == 0.0,
+                    "the damper acted on the rail (ground_effect={ground_effect})"
+                );
+                if s.lift_n >= s.weight_n {
+                    carried += 1;
+                }
             }
-            assert!(!s.on_rail || sim.assist_correction_rad() == 0.0, "the damper acted on the rail");
-            if s.lift_n >= s.weight_n {
-                carried += 1;
+            assert!(
+                sim.snapshot().rail_released,
+                "the launch roll must release from the rail (ground_effect={ground_effect})"
+            );
+            if ground_effect {
+                assert!(
+                    carried > 0,
+                    "with ground effect, rail-roll lift exceeds weight before liftoff"
+                );
+            } else {
+                // Without ground effect the lift never carries the weight along the 60-ft rail.
+                assert_eq!(carried, 0);
             }
         }
-        // Through the whole roll the lift never carried the weight, with or without the damper's say.
-        assert_eq!(carried, 0);
-        assert!(sim.snapshot().rail_released, "the launch roll reaches the rail end");
     }
 
     #[test]
@@ -5297,6 +5950,13 @@ mod tests {
         let dt = 1.0 / 30.0;
         for _ in 0..(limit_s / dt) as usize {
             if let Err(error) = sim.step(dt) {
+                let s = sim.snapshot();
+                eprintln!(
+                    "REFUSED at t={:.4} x={:.3} h={:.3} Vair={:.3} vel={:?} euler={:?} om={:?} alpha={:.4} dc={:.4} lift={:.1} on_rail={} rel={} skid={}",
+                    s.time_s, s.pos_world_m[0], s.altitude_m, s.airspeed_mps,
+                    s.vel_world_mps, s.euler_rad, s.omega_body_rad_s, s.alpha_rad,
+                    s.applied_canard_rad, s.lift_n, s.on_rail, s.rail_released, s.skid_in_contact
+                );
                 facts.refused = Some(error.to_string());
                 break;
             }
@@ -5734,5 +6394,393 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn ground_effect_at_rail_exit_matches_independent_image_vortex_estimate() {
+        // Bead frankensim-rc-1109-root-3gc12.13.3.2 acceptance:
+        // Compare the sourced 17 December 1903 launch rail-exit lift WITH and WITHOUT
+        // exact `fs-wing` flat-plane vortex images at the EXACT same state (h = 2.4 m,
+        // V_air = 15.0 m/s, launch pitch & trim canard) against an independent analytic
+        // single-bound-vortex image pair estimate at h = 2.4 m.
+        let gate = CancelGate::new_clock_free();
+        let mut card_free = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        card_free.ground_effect = false;
+        let mut card_ground = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        card_ground.ground_effect = true;
+
+        let comp_free = FlyerAeroPropulsionComponent::new(card_free.clone());
+        let comp_ground = FlyerAeroPropulsionComponent::new(card_ground.clone());
+        let state = AeroPropulsionState::initial(&card_free).unwrap();
+        let drive_pt = comp_free
+            .design()
+            .drive_at(state.omega_prop_rad_s)
+            .unwrap();
+        // Rail-exit state: 15.0 m/s relative airspeed into the 27 mph (12.07 m/s) headwind
+        // -> ground speed ~2.93 m/s along the rail at h = 2.4 m, zero angular rates.
+        let v_air = 15.0;
+        let v_wind_x = card_free.wind_world_mps[0];
+        let v_ground_x = v_air + v_wind_x;
+        let inputs = [
+            -v_ground_x,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            v_wind_x,
+            0.0,
+            0.0,
+            drive_pt.prop_torque_nm,
+            card_free.initial_canard_rad,
+            0.0,
+            card_free.ambient_temp_k,
+        ];
+        let mut st_free = state.clone();
+        let mut st_ground = state.clone();
+        let mut out_free = [0.0_f64; 11];
+        let mut out_ground = [0.0_f64; 11];
+        with_cx(&gate, |cx| {
+            comp_free
+                .propose(&state, 1.0 / 30.0, &inputs, &mut st_free, &mut out_free, cx)
+                .expect("free-air rail-exit solve");
+            comp_ground
+                .propose(
+                    &state,
+                    1.0 / 30.0,
+                    &inputs,
+                    &mut st_ground,
+                    &mut out_ground,
+                    cx,
+                )
+                .expect("ground-effect rail-exit solve");
+        });
+        assert!(st_free.used_weissinger_bemt && st_ground.used_weissinger_bemt);
+        let l_free = st_free.last_lift_n;
+        let l_ground = st_ground.last_lift_n;
+        let delta_l = l_ground - l_free;
+        let weight_n = card_free.mass_kg * GRAVITY_MPS2;
+
+        // Independent single-bound-vortex image pair estimate at h = 2.4 m, b = 12.29 m:
+        //   Bound circulation Gamma = L_free / (rho * V * b).
+        //   Mirror trailing vortex pair at depth 2*h induces midspan upwash
+        //     dw = Gamma * b / (pi * (b^2 + 16 * h^2)),
+        //   giving upwash incidence d_alpha = dw / V.
+        //   On the Flyer biplane (wing area S = 2 * b * c, effective lifting-line slope
+        //   CL_alpha ~ 2*pi / (1 + 2 / (b / c)) ≈ 4.75, reduced by ~0.75 for spanwise
+        //   averaging & biplane gap): dL_est = q * S * CL_alpha_eff * d_alpha.
+        let d = comp_free.design();
+        let b = d.wing_span_m;
+        let h = card_free.rail_cg_height_m;
+        let s_wing = 2.0 * b * d.wing_chord_m;
+        let q = 0.5 * card_free.rho_kg_m3 * v_air * v_air;
+        let gamma_est = l_free / (card_free.rho_kg_m3 * v_air * b);
+        let dw_mid = gamma_est * b / (core::f64::consts::PI * (b * b + 16.0 * h * h));
+        let d_alpha_est = dw_mid / v_air;
+        let ar = b / d.wing_chord_m;
+        let cl_alpha_eff = (2.0 * core::f64::consts::PI / (1.0 + 2.0 / ar)) * 0.75;
+        let delta_l_est = q * s_wing * cl_alpha_eff * d_alpha_est;
+
+        eprintln!(
+            "RAIL-EXIT GROUND EFFECT (h={h:.2} m, V_air={v_air:.2} m/s, W={weight_n:.1} N): \
+             L_free={l_free:.1} N, L_ground={l_ground:.1} N, delta_L={delta_l:+.1} N ({:+.2}%), \
+             single-vortex image-pair estimate={delta_l_est:+.1} N (ratio={:.3}), \
+             D_free={:.1} N, D_ground={:.1} N, T_free={:.1} N, T_ground={:.1} N",
+            100.0 * delta_l / l_free,
+            delta_l / delta_l_est,
+            st_free.last_drag_n,
+            st_ground.last_drag_n,
+            st_free.last_thrust_n,
+            st_ground.last_thrust_n,
+        );
+
+        assert!(
+            delta_l > 0.0,
+            "vortex images across the ground plane must increase rail-exit lift: delta_L={delta_l:.1} N"
+        );
+        // Physical band: the 44-panel biplane + lower canard lattice must agree with the
+        // single-bound-vortex image pair estimate within a factor of 2 (band [0.5, 2.0]).
+        let ratio = delta_l / delta_l_est;
+        assert!(
+            (0.5..=2.0).contains(&ratio),
+            "lattice ground-effect lift gain {delta_l:.1} N outside [0.5, 2.0] x independent estimate {delta_l_est:.1} N (ratio={ratio:.3})"
+        );
+    }
+
+    #[test]
+    fn ground_effect_port_tangent_conforms_at_rail_height() {
+        use fs_ports::component::conformance::check_port_tangent;
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| {
+            let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            card.ground_effect = true;
+            let comp = FlyerAeroPropulsionComponent::new(card.clone());
+            let mut state = AeroPropulsionState::initial(&card).unwrap();
+            // Nonzero pitch + roll at rail height (h = 2.4 m) so tilted GroundPlane
+            // normal (g1, g2) and vertical offset sensitivities are all exercised!
+            state.orientation =
+                UnitQuaternion::from_axis_angle(Vec3::new(0.25, 1.0, -0.15), 0.10).unwrap();
+            let stale = AeroPropulsionState::initial(&card).unwrap();
+            let inputs = [
+                -3.0,
+                -0.6,
+                -0.25,
+                -0.10,
+                -0.08,
+                -0.07,
+                -12.070_08,
+                0.35,
+                -0.10,
+                170.0,
+                card.initial_canard_rad + 0.03,
+                0.04,
+                card.ambient_temp_k,
+            ];
+            check_port_tangent(
+                &comp,
+                &Case {
+                    state: &state,
+                    stale: &stale,
+                    dt_s: 1.0 / 30.0,
+                    inputs: &inputs,
+                },
+                5.0e-4,
+                1.0e-4,
+                cx,
+            )
+            .expect("ground-effect Weissinger+BEMT PortTangent conforms at h = 2.4 m");
+
+            // Column-by-column JVP vs central FD across all 6 coupled Newton unknowns.
+            let h_col = 1.0e-5;
+            for col in 0..6 {
+                let mut p_in = inputs;
+                let mut m_in = inputs;
+                p_in[col] += h_col;
+                m_in[col] -= h_col;
+                let mut st_p = state.clone();
+                let mut st_m = state.clone();
+                let mut out_p = [0.0; 11];
+                let mut out_m = [0.0; 11];
+                let mut dir = [0.0; 13];
+                dir[col] = 1.0;
+                let mut jvp = [0.0; 11];
+                comp.propose(&state, 1.0 / 30.0, &p_in, &mut st_p, &mut out_p, cx)
+                    .unwrap();
+                comp.propose(&state, 1.0 / 30.0, &m_in, &mut st_m, &mut out_m, cx)
+                    .unwrap();
+                comp.jvp(&state, 1.0 / 30.0, &inputs, &dir, &mut jvp, cx)
+                    .unwrap();
+                for r in 0..11 {
+                    let fd = (out_p[r] - out_m[r]) / (2.0 * h_col);
+                    let err = (fd - jvp[r]).abs();
+                    let scale = fd.abs().max(jvp[r].abs()).max(1.0);
+                    assert!(
+                        err <= 5.0e-4 * scale,
+                        "ground-effect JVP mismatch at col {col}, row {r}: fd={fd:.6}, jvp={:.6}, rel={:.3e}",
+                        jvp[r],
+                        err / scale
+                    );
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn seeded_ou_gusts_repeat_bit_for_bit_and_change_trajectory() {
+        // Bead frankensim-rc-1109-root-3gc12.13.3.2 acceptance:
+        // Fixed-seed fs-atmo OU gusts repeat bit-for-bit across runs, vary with
+        // seed, diverge from steady wind, close the Ledger, and refuse invalid params.
+        for bad in [
+            FlyerGustSpec {
+                seed: 1,
+                sigma_mps: [-0.5, 0.0, 0.0],
+                tau_s: [2.0, 2.0, 1.0],
+            },
+            FlyerGustSpec {
+                seed: 1,
+                sigma_mps: [1.0, 0.0, 0.0],
+                tau_s: [0.0, 2.0, 1.0],
+            },
+            FlyerGustSpec {
+                seed: 1,
+                sigma_mps: [f64::NAN, 0.0, 0.0],
+                tau_s: [2.0, 2.0, 1.0],
+            },
+            FlyerGustSpec {
+                seed: 1,
+                sigma_mps: [MAX_WIND_MPS + 1.0, 0.0, 0.0],
+                tau_s: [2.0, 2.0, 1.0],
+            },
+        ] {
+            let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            card.gusts = Some(bad);
+            assert!(
+                matches!(FlyerFlightSystem::new(card), Err(FlyerSystemError::InvalidCard(_))),
+                "invalid gust spec {bad:?} must refuse"
+            );
+        }
+
+        let mut card_a = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        card_a.gusts = Some(FlyerGustSpec::kitty_hawk_dec17_estimated(1903_12_17));
+        let mut card_b = card_a.clone();
+        card_b.gusts = Some(FlyerGustSpec::kitty_hawk_dec17_estimated(1903_12_18));
+        let card_steady = FlyerDynamicCard::kitty_hawk_dec17_1903();
+
+        let mut sim_a1 = FlyerFlightSystem::new(card_a.clone()).unwrap();
+        let mut sim_a2 = FlyerFlightSystem::new(card_a.clone()).unwrap();
+        let mut sim_b = FlyerFlightSystem::new(card_b).unwrap();
+        let mut sim_steady = FlyerFlightSystem::new(card_steady).unwrap();
+
+        let dt = 1.0 / 30.0;
+        let mut w1 = vec![0.0_f64; SNAPSHOT_F64S];
+        let mut w2 = vec![0.0_f64; SNAPSHOT_F64S];
+        let mut wind_x_min = f64::INFINITY;
+        let mut wind_x_max = f64::NEG_INFINITY;
+        for step in 0..120 {
+            sim_a1.step(dt).expect("gust run A1 step");
+            sim_a2.step(dt).expect("gust run A2 step");
+            sim_b.step(dt).expect("gust run B step");
+            sim_steady.step(dt).expect("steady run step");
+
+            sim_a1.snapshot_into(&mut w1).unwrap();
+            sim_a2.snapshot_into(&mut w2).unwrap();
+            for (idx, (&a, &b)) in w1.iter().zip(&w2).enumerate() {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "seeded gust replay must match bit-for-bit at step {step}, word {idx}: {a} vs {b}"
+                );
+            }
+            let wx = sim_a1.snapshot().wind_world_mps[0];
+            wind_x_min = wind_x_min.min(wx);
+            wind_x_max = wind_x_max.max(wx);
+        }
+
+        let sa = sim_a1.snapshot();
+        let sb = sim_b.snapshot();
+        let ss = sim_steady.snapshot();
+        assert!(
+            wind_x_max - wind_x_min > 0.5,
+            "OU gust sequence must actually vary wind along the rail: range [{wind_x_min:.2}, {wind_x_max:.2}] m/s"
+        );
+        assert!(
+            (sa.pos_world_m[0] - sb.pos_world_m[0]).abs() > 1.0e-3
+                || (sa.wind_world_mps[0] - sb.wind_world_mps[0]).abs() > 1.0e-3,
+            "distinct seeds must produce distinct gust realizations"
+        );
+        assert!(
+            (sa.pos_world_m[0] - ss.pos_world_m[0]).abs() > 1.0e-2,
+            "gusts must move the aircraft trajectory relative to steady wind: x_gust={:.3} vs x_steady={:.3}",
+            sa.pos_world_m[0],
+            ss.pos_world_m[0]
+        );
+        assert!(
+            sa.ledger_energy_residual_j.abs() < 1.0e-4,
+            "gust run must close First-Law Ledger: {:.3e} J",
+            sa.ledger_energy_residual_j
+        );
+    }
+
+    #[test]
+    fn sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded() {
+        // Honest comparison of the sourced 17 December 1903 launch (60 ft rail,
+        // 27 mph headwind, rho = 1.294, dt = 1/30 s, declared pitch damper):
+        //   1. Free-air baseline (ground_effect = false, steady wind)
+        //   2. Ground effect active (ground_effect = true, steady wind)
+        //   3. Ground effect + estimated Kitty Hawk OU gusts (3 fixed seeds)
+        let dt = 1.0 / 30.0;
+        let run_case = |label: &str, ground_effect: bool, gusts: Option<FlyerGustSpec>| {
+            let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            card.ground_effect = ground_effect;
+            card.gusts = gusts;
+            let weight_n = card.mass_kg * GRAVITY_MPS2;
+            let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
+            sim.set_assist(Some(PitchDamper::emergence_test(&card)));
+            let mut peak_lift_on_rail_n = 0.0_f64;
+            let mut peak_thrust_n = 0.0_f64;
+            let mut rail_exit_v = 0.0_f64;
+            let mut rail_exit_t = f64::NAN;
+            let mut peak_h = 0.0_f64;
+            let mut flown_s = 0.0_f64;
+            let mut stretch_s = 0.0_f64;
+            let mut refused = None;
+            for _ in 0..(14.0 / dt) as usize {
+                let s_pre = sim.snapshot();
+                if let Err(err) = sim.step(dt) {
+                    refused = Some(format!(
+                        "{err} (at t={:.3} x={:.3} h={:.3} Vair={:.3} alpha={:.4} beta={:.4} euler={:?} om={:?} wind={:?} dc={:.4} lift={:.1})",
+                        s_pre.time_s, s_pre.pos_world_m[0], s_pre.altitude_m, s_pre.airspeed_mps,
+                        s_pre.alpha_rad, s_pre.beta_rad, s_pre.euler_rad, s_pre.omega_body_rad_s,
+                        s_pre.wind_world_mps, s_pre.applied_canard_rad, s_pre.lift_n
+                    ));
+                    break;
+                }
+                let s = sim.snapshot();
+                peak_h = peak_h.max(s.altitude_m);
+                peak_thrust_n = peak_thrust_n.max(s.thrust_n);
+                if s.on_rail {
+                    peak_lift_on_rail_n = peak_lift_on_rail_n.max(s.lift_n);
+                    rail_exit_v = s.airspeed_mps;
+                    rail_exit_t = s.time_s;
+                }
+                if s.outcome == Outcome::Airborne && s.lift_n >= s.weight_n {
+                    stretch_s += s.dt_accepted_s;
+                    flown_s = flown_s.max(stretch_s);
+                } else {
+                    stretch_s = 0.0;
+                }
+            }
+            let end = sim.snapshot();
+            eprintln!(
+                "DEC17 [{label}]: rail_exit t={rail_exit_t:.2} s Vair={rail_exit_v:.2} m/s, \
+                 peak_lift_on_rail={peak_lift_on_rail_n:.1} N (W={weight_n:.1} N, diff={:+.1} N), \
+                 peak_T={peak_thrust_n:.1} N, flown={flown_s:.2} s, peak_h={peak_h:.2} m, \
+                 end x={:.2} m h={:.2} m outcome={:?} ledger_res={:.3e} J refused={refused:?}",
+                peak_lift_on_rail_n - weight_n,
+                end.pos_world_m[0],
+                end.altitude_m,
+                end.outcome,
+                end.ledger_energy_residual_j,
+            );
+            assert!(refused.is_none(), "[{label}] refused: {refused:?}");
+            assert!(
+                end.ledger_energy_residual_j.abs() < 1.0e-4,
+                "[{label}] ledger residual: {:.3e} J",
+                end.ledger_energy_residual_j
+            );
+            (peak_lift_on_rail_n, flown_s, end.pos_world_m[0])
+        };
+
+        let (l_free, _, _) = run_case("free-air steady", false, None);
+        let (l_ground, _, _) = run_case("ground-effect steady", true, None);
+        assert!(
+            l_ground > l_free,
+            "ground effect must increase peak lift on the 60-ft rail: {l_ground:.1} vs {l_free:.1} N"
+        );
+        for seed in [1903_12_17_u64, 1903_12_18, 1903_12_19] {
+            let label = format!("ground-effect gusts seed={seed}");
+            let _ = run_case(
+                &label,
+                true,
+                Some(FlyerGustSpec::kitty_hawk_dec17_estimated(seed)),
+            );
+        }
+    }
+
+    #[test]
+    fn calm_wind_1903_rail_launch_settles_on_sand_without_refusal() {
+        let f = fly_like_the_page(
+            FlyerDynamicCard::kitty_hawk_dec17_1903(),
+            0.0,
+            false,
+            false,
+            15.0,
+        );
+        eprintln!(
+            "CALM 1903 assist=false: rail_exit_t={:?} V={:.2} flown={:.2} x={:.2} t={:.2} outcome={:?} refused={:?}",
+            f.rail_exit_time_s, f.rail_exit_airspeed_mps, f.flown_s, f.x_m, f.time_s, f.outcome, f.refused
+        );
+        assert!(f.refused.is_none(), "calm-wind 1903 launch must not refuse: {:?}", f.refused);
+        assert_eq!(f.outcome, Outcome::Stopped);
     }
 }

@@ -55,13 +55,10 @@ npm run deploy:cf   # gate, wasm engine, kernel tests, web bundle under /wright-
    `Cargo.toml`, build script and `src/`), plus the flyer's `Cargo.lock`.
 2. `npm run wasm` builds the engine from that kernel.
 3. `npm run test:kernel` runs the engine's unit tests natively in release
-   (`cargo ltest --release --lib system::`, fourteen tests today); its log is
+   (`cargo ltest --release --lib system::`, twenty-four tests today); its log is
    `wright-flyer-kernel-test.log` under `$BIG_SCRATCH` (or the temp directory).
    The crate's six other unit tests wrap the earlier JSON path's hello-kernel
-   calls and are not part of the gate: two of them fail on `main`
-   (`hello_digest_is_stable_and_input_sensitive` and
-   `refusals_are_typed_ranked_and_cap_exact`; bead `frankensim-zjdcm` has the
-   numbers), and the page does not call that path.
+   calls (all six pass since `frankensim-zjdcm`), and the page does not call that path.
    `page_launches_report_their_outcomes` is ignored by default: it flies
    twenty-four launches and prints where each ends. Run it by hand with
    `cargo ltest --release --lib page_launches_report -- --ignored --nocapture`.
@@ -94,9 +91,11 @@ npm run deploy:cf   # gate, wasm engine, kernel tests, web bundle under /wright-
   a 48-word snapshot each step (`src/kernel/protocol.ts` mirrors
   `FlyerFlightSystem::snapshot_into`). On the kernel's own runs a 1/30 s step lands
   within about 1% of a 1/120 s step over 14 s.
-- One step costs about 10 ms natively and about 35 ms in V8 while the lattice
-runs, so the engine is slower than real time on most devices. The status chip
-says so when it is: `Running at 0.80× real time on this device`.
+- One step with exact `PortTangent` and vortex-image ground effect costs about
+  `2.0–3.1 ms` natively and `7.4–8.1 ms` in V8 (`aarch64-macos`, 2026-11-29),
+  inside the `33.3 ms` 30 Hz frame budget on that host. The status chip still
+  measures actual device pacing and says when a slower device falls behind real
+  time (e.g. `Running at 0.80× real time on this device`).
 - Before the first step the Flyer stands on its dolly and nothing moves. There is
   no scripted attract loop.
 - Each flight ends with a console receipt, `stage: "flight-ended"`: the outcome,
@@ -147,49 +146,68 @@ the rail has released (`PitchDamper::emergence_test`): the same gains the kernel
 own emergence tests use. They were tuned by hand for this model and are not a
 historical pilot. Within 60° of level wings it holds a pitch reference 0.02 rad
 above the launch pitch and damps the pitch rate; in a steeper bank only the rate
-term acts. It is off while the sand holds the aircraft and below the lattice's
-flying speed, and it does not fly the launch: with the lever left alone the
-recorded launch ends the same way with the damper on or off. The Lab shows the
-deflection the engine applied, damper included, and the brass mark on the canard
-pad shows the same.
+term acts. It is off while the sand or rail holds the aircraft and below the
+lattice's flying speed, so the recorded launch lifts off at the same time and
+airspeed with the damper on or off; once airborne, the damper stabilizes pitch
+rather than letting the unassisted short-period mode pitch up and stall. The Lab
+shows the deflection the engine applied, damper included, and the brass mark on
+the canard pad shows the same.
 
 ## What the model says about 17 December 1903
 
-On the engine's own numbers the sourced launch does not fly. At a 1/30 s step
-with the lever left at its trim, it leaves the end of the 60 ft rail at 10.7 s
-and 15.0 m/s (34 mph) through the air with 3,176 N of lift against its 3,336 N of
-weight (160 N short), drops its nose as the launch truck runs off the rail, and
-comes to rest on its skids at 12.5 s, 20 m (66 ft) from the rail head. The kernel
-test `sourced_december_17_launch_under_the_declared_damper_is_recorded` prints
-these numbers. The page reports the same facts from its own run.
+With exact `fs-wing` vortex-image ground effect active (`FlyerDynamicCard::ground_effect = true`,
+the default on all cards since `frankensim-rc-1109-root-3gc12.13.3.2`), the
+sourced 17 December 1903 launch **lifts off the rail**. At rail-exit speed
+(`15.0 m/s`, `h = 2.40 m`), mirror horseshoe images across the certified flat
+sand plane add `+613.1 N` (`+18.9%`) over the free-air lattice (`3,857.5 N` vs
+`3,244.4 N` against `3,336.2 N` of weight), without any scalar ground-effect
+multiplier.
 
-The other launches, flown the way the page flies them when nothing is touched,
-the assist off (`page_launches_report_their_outcomes`). "Flies" below is the
-longest stretch off the rail and off the sand with the lift carrying the weight:
+At a `1/30 s` step with the lever left at trim and the 27 mph steady headwind:
+
+- **With ground effect (default):** the aircraft unloads the launch truck at
+  `4.97 s` (`x ≈ 6.3 m`) and clears the rail release at `5.37 s` and
+  `13.96 m/s` (`31 mph`) with `3,412.6 N` peak on-rail lift (`+76.4 N` above
+  weight). Under the declared pitch damper (`assist = true`), it climbs airborne
+  to `h = 5.14 m, x = 22.85 m` at `14.0 s` and remains airborne through `30.0 s`
+  (`x = 55.0 m`, peak `9.5 m`). Hands-off (`assist = false`), it still lifts off
+  at `5.37 s` and flies for `3.13 s` up to `12.08 m` (`40 ft`) before the
+  unassisted pitch instability pitches up and the 27 mph headwind carries it
+  back onto the sand at `14.12 s` (`x = -24.5 m`).
+- **Free-air baseline (`ground_effect = false`):** reproduces the earlier
+  shortfall — leaves the rail end at `10.80 s` and `14.97 m/s` (`34 mph`) with
+  `3,160.4 N` peak lift (`-175.8 N` short) and settles on its skids at `x = 20.0 m`.
+- **Seeded gusts (`fs-atmo` `StationaryOuPath`):** opt-in 120 Hz exact-discrete
+  Ornstein-Uhlenbeck gusts (`FlyerGustSpec::kitty_hawk_dec17_estimated`,
+  explicitly `Estimated`) are wired into `FlyerFlightSystem` and `FlyerDynamicAircraft`
+  (`set_gusts` / `clear_gusts`), lift off across tested seeds (`1.37–7.00 s`),
+  and replay bit-for-bit. The kernel test
+  `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` prints
+  the free-air, ground-effect, and gusted comparison.
+- *Pending browser-page sync:* the Rust/WASM engine and `CONTRACT.md` carry
+  ground effect and gusts today; rebuilding `src/wasm-pkg` and updating the
+  browser page card copy and gust controls in `apps/wright-flyer/src/` remain
+  open on `frankensim-rc-1109-root-3gc12.13.3.2`.
+
+The launches flown the way the page flies them when nothing is touched, the
+assist off (`page_launches_report_their_outcomes`, with ground effect active).
+"Flies" below is the longest stretch off the rail and off the sand with the lift
+carrying the weight:
 
 | Launch | Wind | Off the rail | Then |
 |---|---|---|---|
-| 60 ft rail, 1903 | 27 mph (as recorded) | 10.7 s, 34 mph | never flies; on the sand at 12.5 s, 66 ft out |
-| 60 ft rail, 1903 | calm | 4.5 s, 19 mph | never flies; on the sand at 8.9 s, 115 ft out |
-| Derrick catapult, 1904 | 4.5 mph (as registered) | 3.1 s, 36 mph | flies 3.6 s, 46 ft at the highest; on the sand at 10.8 s, 222 ft out |
-| Derrick catapult, 1904 | 16 mph | 1.6 s, 37 mph | flies 2.4 s, 37 ft at the highest; on the sand at 10.0 s, 97 ft out |
-| Already flying | calm | at once | flies 5.4 s, 86 ft at the highest; on the sand at 10.7 s, 284 ft out |
+| 60 ft rail, 1903 | 27 mph (as recorded) | 5.37 s, 31 mph | flies 3.13 s, 40 ft at the highest; pitches up and settles on the sand at 14.1 s, -80 ft from rail head |
+| 60 ft rail, 1903 | calm | 4.74 s, 18 mph | never flies; on the sand at 9.15 s, 118 ft out |
+| Derrick catapult, 1904 | 4.5 mph (as registered) | 2.10 s, 34 mph | flies 4.80 s, 47 ft at the highest; on the sand at 11.4 s, 242 ft out |
+| Derrick catapult, 1904 | 16 mph | 1.43 s, 34 mph | flies 0.77 s, 10 ft at the highest; on the sand at 6.00 s, 95 ft out |
+| Already flying | calm | at once | flies 4.37 s, 86 ft at the highest; on the sand at 9.78 s, 232 ft out |
 
-With the assist on the two rail launches end the same way up to the rail; once
-off it the damper holds the nose, and a launch that got away skimmed on for the
-test's 30 s. A headwind past about 38 mph lifts the Flyer off at once and can
-take the coupled step past where it closes (a contact contract violation on the
-sand, or a non-convergence); the page then reports the engine stopping. The wind
-slider stops at 35 mph.
-
-The first candidate for the difference from the record is ground effect, which
-this model does not have: the real aircraft was 2.4 m over the sand under a
-40 ft span. A steady wind instead of the morning's gusts is the second. Neither is
-modelled here; both are open work under bead
-`frankensim-rc-1109-root-3gc12.13.3`.
-
-What the page offers instead of a reconstruction: fly the sourced launch and read
-the measured shortfall, then change the wind or the launch under Conditions.
+With the assist on, all rail launches end the same way up to rail release; once
+off it the damper holds the nose and every flying launch stays airborne through
+the test's `30 s` horizon (`23/24` launches in `page_launches_report_their_outcomes`
+close with zero refusals; only the unassisted 40 mph gale catapult at `17.9 m/s`,
+above the page's 35 mph wind slider cap, still hits a coupled-step
+non-convergence at `t = 4.01 s`).
 
 ## The page
 
@@ -251,19 +269,21 @@ The classes match the other demos:
 | Propeller thrust and load torque, engine drive | **core solve**: 3-D blade-element momentum and the shaft drive | same | `fs-airscrew`, `fs-flyer` |
 | Launch rail and sand contact | **component model**: unilateral springs, damping and regularized Coulomb friction that exert force; first touch and the rail's end are events that cut the step | `FlyerRailSkidContactComponent::propose` | `fs-ports` |
 | Side force, roll from wing warp, roll damping, weathercock yaw, yaw damping and linked twin-rudder yaw | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces`: aeroelastic wing warp (`ReducedAeroelasticWarp`) enters wing `StripSpec::twist_rad`, twin vertical rudders are `SurfaceId::Vertical` panels (`rudder_z_center_m` and `rudder_half_spacing_m` declared Estimated on `FlyerDynamicCard`), and parasite sideforce comes from the drag ledger. One declared differential induced-drag yaw field (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`) remains where CG-lumped `InducedDragGroup` does not resolve left/right induced-drag asymmetry | `system.rs`, `eval_weissinger` | `fs-wing`, `fs-flyer` |
-| Loads below about 2.4 m/s or past 31° angle of attack, or with the propellers below 11 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term (rotational damping `[45, 22, 55]` declared on `FlyerDynamicCard::low_speed_rot_damping_m4`) | `system.rs`, `eval_low_speed` | — |
+| Ground effect (mirror horseshoe vortex images across flat world sand `z = 0`) | **core solve** through `fs_wing::images::GroundPlane` + `GearedPropulsion::with_ground_plane` (exact mirror images in linear/nonlinear lattice and propeller inflow; C^1 clearance floor `0.60 m` blended over `[0.40, 0.80] m` protects skid-landing canard clearance without altering rail or flight poses) | `system.rs`, `eval_weissinger`, `fs-wing/src/images.rs` | `fs-wing`, `fs-flyer` |
+| Loads below about 2.4 m/s, below advance ratio `v_xz/omega` 0.090, past 31° angle of attack, or with the propellers below 12.5 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term (rotational damping `[45, 22, 55]` declared on `FlyerDynamicCard::low_speed_rot_damping_m4`) | `system.rs`, `eval_low_speed` | — |
 | Air density, inertia tensor, rail and sand stiffness, damping and friction, propeller inertia | declared in `FlyerDynamicCard` | `system.rs` | — |
-| Wind | declared, steady, along the rail | `FlyerControls::wind_world_mps` | — |
+| Mean wind and opt-in seeded gusts | Mean wind declared in `FlyerControls::wind_world_mps`; opt-in gusts **core solve** via 120 Hz exact-discrete Ornstein-Uhlenbeck (`fs_atmo::ou::StationaryOuPath`, `FlyerGustSpec::kitty_hawk_dec17_estimated` declared Estimated) | `system.rs`, `FlyerDynamicAircraft::set_gusts` | `fs-atmo` |
 | Assist | **scripted**: a pitch damper with hand-tuned gains | `PitchDamper` | — |
-| Air density with altitude, gusts | not modelled | — | — |
-| Ground effect, added mass, structural impact, wingtip or canard strike | not modelled | — | — |
+| Air density with altitude, ground-effect induced-drag reduction in CG-lumped `InducedDragGroup`, added mass, structural impact, wingtip or canard strike | not modelled | — | — |
 | Readouts, Lab panel, flight card | **display only**: every number is a snapshot field or a fact read off snapshots | `src/hud.ts`, `src/kernel/engineClient.ts` | — |
 | Diorama, airframe, sound, cameras | **display only**. The wind-made-visible systems are driven at a fixed 10.7 m/s; the engine's wind is not given to them | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
 | The five men | **display only**. The kitchen lab's people system: skinned bodies with two-bone IK, drawn procedurally until each cohort's detailed body has loaded, dressed for 1903 in `src/people.ts`. Orville's stride places his feet by `src/gait.ts`; where he goes and when he lets go come from `src/dressing.ts`; the pilot's hands follow the canard deflection and the warp the engine applied | `src/people.ts`, `src/gait.ts` | `apps/kitchen-web/src/three/models/people.ts` |
 
 ## Not modelled, and what the page does about it
 
-- **Ground effect and gusts.** Stated on the flight card after a no-launch.
+- **Ground-effect induced-drag factor.** Vortex images raise wing and canard
+  lift/circulation through `fs-wing`, while the classical CG-lumped
+  `InducedDragGroup` still scales induced drag with free-air `|F_perp|^2`.
 - **Structural impact.** An arrival on the canard or a wingtip is not caught; the
   skids' contact is the only ground contact. A touchdown faster than 2 m/s of sink
   is reported as a hard arrival, with its sink rate and this limit. The 2 m/s is a

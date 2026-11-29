@@ -876,7 +876,7 @@ mod js {
             format!(
                 "{{\"mass_kg\":{:.3},\"ixx_kg_m2\":{:.3},\"iyy_kg_m2\":{:.3},\"izz_kg_m2\":{:.3},\
                  \"rho_kg_m3\":{:.4},\"rail_length_m\":{:.4},\"rail_cg_height_m\":{:.3},\
-                 \"canard_stop_rad\":{:.6},\"catapult\":{}}}",
+                 \"canard_stop_rad\":{:.6},\"catapult\":{},\"ground_effect\":{}}}",
                 c.mass_kg,
                 c.ixx_kg_m2,
                 c.iyy_kg_m2,
@@ -886,6 +886,7 @@ mod js {
                 c.rail_cg_height_m,
                 c.canard_stop_rad,
                 c.catapult.is_some(),
+                c.ground_effect,
             )
         }
 
@@ -919,13 +920,41 @@ mod js {
             Ok(())
         }
 
-        /// Replace the wind, keeping the other inputs.
+        /// Replace the mean wind, keeping the other inputs.
         pub fn set_wind(&mut self, wind_x_mps: f64, wind_y_mps: f64, wind_z_mps: f64) -> Result<(), JsValue> {
             Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
             let mut ctrl = self.inner.controls();
             ctrl.wind_world_mps = [wind_x_mps, wind_y_mps, wind_z_mps];
             self.inner.set_controls(ctrl);
             Ok(())
+        }
+
+        /// Enable a seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence added on
+        /// top of the mean wind. Replays bit-for-bit for a given seed and parameters.
+        #[allow(clippy::too_many_arguments)]
+        pub fn set_gusts(
+            &mut self,
+            seed: u64,
+            sigma_x_mps: f64,
+            sigma_y_mps: f64,
+            sigma_z_mps: f64,
+            tau_x_s: f64,
+            tau_y_s: f64,
+            tau_z_s: f64,
+        ) -> Result<(), JsValue> {
+            let spec = super::system::FlyerGustSpec {
+                seed,
+                sigma_mps: [sigma_x_mps, sigma_y_mps, sigma_z_mps],
+                tau_s: [tau_x_s, tau_y_s, tau_z_s],
+            };
+            self.inner
+                .set_gusts(Some(spec))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
+        /// Disable gusts and return to steady mean wind.
+        pub fn clear_gusts(&mut self) {
+            let _ = self.inner.set_gusts(None);
         }
 
         /// The wind an entry point takes: finite, and no faster than [`super::system::MAX_WIND_MPS`]. A NaN in

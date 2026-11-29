@@ -122,6 +122,7 @@ pub struct GearedPropulsion<'a, const N: usize> {
     spatial_axes: Option<DiskAxes>,
     surfaces: Option<&'a surfaces::LiftingSurfaces<'a>>,
     material_air: Option<&'a fs_material::gas::GasState>,
+    ground_plane: Option<fs_wing::images::GroundPlane>,
 }
 
 // Both wake models use exactly the same material-air sampling and body/shaft
@@ -188,6 +189,7 @@ struct PropulsionGeometry<'a> {
     spatial_axes: Option<DiskAxes>,
     surfaces: Option<&'a surfaces::LiftingSurfaces<'a>>,
     material_air: Option<&'a fs_material::gas::GasState>,
+    ground_plane: Option<fs_wing::images::GroundPlane>,
 }
 
 #[derive(Clone, Copy)]
@@ -231,6 +233,7 @@ impl<'a, const N: usize> GearedPropulsion<'a, N> {
             spatial_axes: self.spatial_axes,
             surfaces: self.surfaces,
             material_air: self.material_air,
+            ground_plane: self.ground_plane,
         }
     }
 
@@ -276,6 +279,7 @@ impl<'a, const N: usize> GearedPropulsion<'a, N> {
             spatial_axes,
             surfaces: None,
             material_air: None,
+            ground_plane: None,
         }
         .admit(
             assembly.mass_kg(),
@@ -294,7 +298,24 @@ impl<'a, const N: usize> GearedPropulsion<'a, N> {
             spatial_axes,
             surfaces: None,
             material_air: None,
+            ground_plane: None,
         })
+    }
+
+    /// Bind a certified flat ground plane in the panel/body frame
+    /// (`dot(normal, p) = offset_m`) so every aerodynamic stage evaluates the
+    /// exact `fs-wing` vortex-image influence operator and propeller inflow.
+    ///
+    /// # Errors
+    /// Passes through `fs-wing` ground-plane admission refusals
+    /// (`ground-plane-invalid`, `ground-uncertified`).
+    pub fn with_ground_plane(
+        mut self,
+        ground: fs_wing::images::GroundPlane,
+    ) -> Result<Self, Refusal> {
+        ground.admit().map_err(wing_error)?;
+        self.ground_plane = Some(ground);
+        Ok(self)
     }
 
     /// Bind one coherent, homogeneous material gas to every native aerodynamic
@@ -619,7 +640,13 @@ impl PropulsionGeometry<'_> {
                 (Cow::Owned(panels), Cow::Owned(strips))
             }
         };
-        let op = InfluenceOperator::build(&panels, freestream, rho).map_err(wing_error)?;
+        let op = match self.ground_plane {
+            Some(ground) => {
+                InfluenceOperator::build_with_ground(&panels, freestream, rho, ground)
+                    .map_err(wing_error)?
+            }
+            None => InfluenceOperator::build(&panels, freestream, rho).map_err(wing_error)?,
+        };
         let camber = design.camber_ratio;
         // Same existing OpenLoopDesign attached/separated section closure.
         let closure = |strip: usize, a: f64| {

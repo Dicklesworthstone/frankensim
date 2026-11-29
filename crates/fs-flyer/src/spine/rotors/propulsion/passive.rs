@@ -105,6 +105,7 @@ impl<'a, const N: usize> ShaftPropulsion<'a, N> {
             spatial_axes,
             surfaces: None,
             material_air: None,
+            ground_plane: None,
         };
         geometry.admit(
             assembly.reduced_body.mass_kg,
