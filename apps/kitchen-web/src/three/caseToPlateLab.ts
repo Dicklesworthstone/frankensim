@@ -248,7 +248,7 @@ function leanFor(st: Staff, p: BodyPose, i: 0 | 1, at: V3, w: number): void {
 /* ------------------------------------------------------------------------------------------------------------ */
 /* The film.                                                                                                       */
 /* ------------------------------------------------------------------------------------------------------------ */
-/** A piece's pose: its bottom middle, its long side's heading (the turn of the piece about y), a tilt about x. */
+/** A piece's pose: its bottom middle and its long side's heading (the turn of the piece about y). */
 interface PPose {
   p: V3;
   yaw: number;
@@ -267,7 +267,7 @@ type Act =
   | { kind: "tip"; t0: number; t1: number; batch: number }
   | { kind: "lid"; t0: number; t1: number; from: number; to: number }
   /** A piece in the tongs from the skillet to the held pan. */
-  | { kind: "tong"; t0: number; t1: number; piece: number; from: PPose; to: PPose };
+  | { kind: "tong"; t0: number; t1: number; piece: number };
 
 /** A stretch of the film: from routine second r0 to r1 played at `speed` routine seconds a film second. */
 interface Lapse {
@@ -338,15 +338,15 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
   };
   const rawPan = panAt(PAN4);
   const cleanPan = panAt(PAN6);
-  /** A pan at rest: its rim's middle over a base at (x, y, z), its long side along x (turn 0) or z (turn pi/2). */
   /** A pan resting on the scale's platter (its rim h over it, on its middle), wherever its holder is parented. */
   const platterP = V();
   const onPlatter = (holder: THREE.Object3D, h: number) => {
     holder.getWorldPosition(platterP);
     return Math.abs(platterP.y - (SCALE_TOP + h)) < 0.004 && Math.hypot(platterP.x - SCALE_AT.x, platterP.z - SCALE_AT.z) < 0.03;
   };
+  /** A pan at rest: its rim's middle over a base at (x, y, z), its long side along x (turn 0) or z (turn pi/2). */
   const rest = (pan: typeof rawPan, base: V3, turn: number) => {
-    scene.add(pan.holder);
+    if (pan.holder.parent !== scene) scene.add(pan.holder);
     pan.holder.position.set(base.x, base.y + pan.spec.h, base.z);
     pan.holder.rotation.set(0, turn, 0);
   };
@@ -425,6 +425,9 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
   // fist's thumb points across a piece it lifts. Stacked a raw piece's thickness apart.
   const ACROSS = Math.PI;
   const LAYER = RIB.h / 1.105 + 0.002;
+  /** A piece's length and thickness as the braise shrinks it (s 0 raw, up to 0.3): shorter, and thicker. */
+  const ribLen = (s: number) => RIB.w * (1 - 0.45 * s);
+  const ribThick = (s: number) => (RIB.h / 1.105) * (1 + 0.35 * s);
   const CASE_SLOTS: [number, number, number][] = [];
   for (let l = 2; l >= 0; l--) for (const c of [0, 1]) for (const r of [0, 1, 2]) CASE_SLOTS.push([c, r, l]);
   // The case holds 14 of its 18 places, taken from the top: piece 0 is the top layer's.
@@ -466,10 +469,11 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
   }
   const outIndex = new Map(OUT_ORDER.map((o, n) => [o.k, n]));
   /** In the held pan (its own frame, long side along x, the cook at its +x end): each piece along it, as the tongs
-   *  set it down pointing away from the cook; three side by side at the cook's end, three beyond, then a layer up. */
-  const heldLocal = (n: number): PPose => {
+   *  set it down pointing away from the cook; three side by side at the cook's end, three beyond, then a layer up,
+   *  each resting on the one under it as thick as the braise has left them (s). */
+  const heldLocal = (n: number, s: number): PPose => {
     const i = n % 6;
-    return { p: V(i < 3 ? 0.095 : -0.095, -PAN6.h + 0.003 + Math.floor(n / 6) * LAYER * 1.12, ((i % 3) - 1) * 0.083), yaw: Math.PI };
+    return { p: V(i < 3 ? 0.095 : -0.095, -PAN6.h + 0.003 + Math.floor(n / 6) * (ribThick(s) + 0.002), ((i % 3) - 1) * 0.083), yaw: Math.PI };
   };
 
   /* ---------------------------------------------------------------------------------------------------------- */
@@ -551,7 +555,7 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
       walkA(left ? AT_SKILLET_L : AT_SKILLET, false);
       atLeft = left;
     }
-    const iG = actStep(TONG_S, { kind: "tong", ...A0, piece: k, from: inBed(k), to: { p: V(), yaw: n } });
+    const iG = actStep(TONG_S, { kind: "tong", ...A0, piece: k });
     if (n === 0) mark(iG, { key: "out" });
     if (n === 2) mark(iG, { lapse: 3 });
   });
@@ -682,8 +686,6 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
   const TONG_PITCH_OUT = 0.55;
   const tongSwing = (u: number) => smooth(0.4, 0.68, u);
   const tongPitch = (u: number) => lerp(TONG_PITCH_IN, TONG_PITCH_OUT, tongSwing(u));
-  const ribLen = (s: number) => RIB.w * (1 - 0.45 * s);
-  const ribThick = (s: number) => (RIB.h / 1.105) * (1 + 0.35 * s);
   const hL = V();
   const upL = V();
   const inTongsM = new THREE.Matrix4();
@@ -708,7 +710,7 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
     const hOut = panAway();
     const L2 = ribLen(s) / 2 - 0.03;
     const from = V().copy(bed.p).add(V(0, ribThick(s) / 2, 0)).addScaledVector(hIn, -L2);
-    const slot = heldLocal(outIndex.get(k)!);
+    const slot = heldLocal(outIndex.get(k)!, s);
     const to = slot.p.clone().add(V(0, ribThick(s) / 2 + 0.012, 0)).applyMatrix4(cleanPan.holder.matrixWorld).addScaledVector(hOut, -L2);
     const kk = smooth(0.36, 0.72, u);
     const tip = V().lerpVectors(from, to, kk);
@@ -768,7 +770,6 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
   const half = (a: { t0: number; t1: number }, f = 0.5) => a.t0 + f * (a.t1 - a.t0);
   /** Each piece's two hand moves. */
   const moveOf = Array.from({ length: N }, (_, k) => movesOf.filter((a) => a.piece === k));
-  /** The world turn each piece keeps from the tongs into the held pan, and B's turn then (fixed while held). */
   /** The tongs close on a piece over this part of taking it out, and open over this (fractions of the step). */
   const GRAB = [0.3, 0.37] as const;
   const LET_GO = [0.72, 0.78] as const;
@@ -828,6 +829,8 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
     else rest(cleanPan, CLEAN_AT, 0);
     // The braise: browning, the pieces contracting across and thickening, the juice they give up.
     const cookedK = smooth(braiseOn, braiseEnd, r);
+    // The inside comes up to the braise's heat in its first hour, so the cut sides go from raw red to grey-brown early.
+    steak.hooks.set?.("core", 3 + 89 * (Math.round(smooth(0, 0.35, cookedK) * 8) / 8));
     steak.hooks.set?.("browning", 0.06 + 0.74 * (Math.round(cookedK * 30) / 30));
     const s = sh * cookedK;
     for (const p of pieces) p.body.scale.set(1 - 0.45 * s, 1 + 0.35 * s, 1 - 0.45 * s);
@@ -858,8 +861,8 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
         const u = (r - tg.t0) / (tg.t1 - tg.t0);
         inTongs(k, s, tongPitch(u));
         if (u < GRAB[1]) easeIn.push({ k, f: smooth(GRAB[0], GRAB[1], u), other: () => setWorld(k, inBed(k, s)) });
-        else if (u >= LET_GO[0]) easeIn.push({ k, f: 1 - smooth(LET_GO[0], LET_GO[1], u), other: () => setLocal(pieces[k]!.holder, cleanPan.holder, heldLocal(outIndex.get(k)!)) });
-      } else setLocal(pieces[k]!.holder, cleanPan.holder, heldLocal(outIndex.get(k)!));
+        else if (u >= LET_GO[0]) easeIn.push({ k, f: 1 - smooth(LET_GO[0], LET_GO[1], u), other: () => setLocal(pieces[k]!.holder, cleanPan.holder, heldLocal(outIndex.get(k)!, s)) });
+      } else setLocal(pieces[k]!.holder, cleanPan.holder, heldLocal(outIndex.get(k)!, s));
       // Its trim, left at the board's far side as the chop ends.
       const sc = scraps[k]!;
       sc.visible = r >= keyT(`chop${k}`) + CHOP_S * 0.85;
@@ -1158,7 +1161,11 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
             ? `${lb1(ch.trimmed - (ch.trimmed - ch.cooked) * cookedK)}, braising`
             : `${lb1((ch.cooked * (N - taken)) / N)} cooked`;
     placeTag(tagSkillet, skilletTagAt, skText);
-    for (const bt of goBtns) bt.setAttribute("aria-pressed", String(bt.dataset.cpGo === goNow(r)));
+    const now = goNow(r);
+    for (const bt of goBtns) {
+      const on = String(bt.dataset.cpGo === now);
+      if (bt.getAttribute("aria-pressed") !== on) bt.setAttribute("aria-pressed", on);
+    }
   }
 
   function renderNumbers(): void {
@@ -1240,48 +1247,51 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
     }).observe(chartEl);
 
   /* ---------------------------------------------------------------------------------------------------------- */
-  /* The camera: from the front, raised, the cook, the scale and the skillet's bed in view.                      */
+  /* The camera: from the front, raised, the cook, the case, the scale and the skillet in view; while the meat      */
+  /* braises under the lid it comes round to the skillet's right, where the tongs, the held pan and the scale are   */
+  /* all in sight (from the front the two cooks' backs would hide them).                                            */
   /* ---------------------------------------------------------------------------------------------------------- */
   const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.05, 60);
-  const TARGET = V(-0.05, 0.95, -0.85);
-  const VIEW = V();
-  const keep: V3[] = [];
-  const aim = () => {
-    const wide = stageEl.clientWidth >= 1.3 * stageEl.clientHeight;
-    VIEW.set(-0.62, wide ? 0.88 : 1.0, 0.8).normalize();
-    keep.length = 0;
-    keep.push(V(SK.x, RIM_Y + 0.55, SK.z - 0.99), V(SK.x + SKILLET.w, BED_Y, SK.z - 0.99), V(TABLE_X1 - TABLE.w, TOP, -TABLE_Z0), V(TABLE_X1, TOP, -TABLE_Z0));
-    keep.push(V(SIDE_X0 + SIDE.d, TOP, SIDE_Z0), V(AT_BOARD[0], 1.85, AT_BOARD[1]), V(AT_CLEAN[0] - 0.3, 0, AT_CLEAN[1]));
+  /** A framing: looking at `target` from along `view`, pulled back till the points kept are in, then centred. */
+  interface Shot {
+    target: V3;
+    view: V3;
+    keep: V3[];
+    dist: number;
+    sx: number;
+    sy: number;
+  }
+  const FRONT: Shot = { target: V(-0.05, 0.95, -0.85), view: V(), keep: [], dist: 2, sx: 0, sy: 0 };
+  const SKILLET_SIDE: Shot = {
+    target: V(-0.3, 1.0, -1.35),
+    view: V(0.83, 0.54, 0.14).normalize(),
+    // The pieces' row on the bed, the cook at either place along it, the helper's head, and the scale with its tag.
+    keep: [V(-0.86, RIM_Y, -2.05), V(-0.86, BED_Y, -1.72), V(AT_SKILLET_L[0], 1.85, AT_SKILLET[1]), V(AT_HOLD[0], 1.8, AT_HOLD[1]), V(SCALE_AT.x, SCALE_TOP + 0.24, SCALE_AT.z), V(SCALE_AT.x + 0.17, TOP, SCALE_AT.z + 0.18)],
+    dist: 2,
+    sx: 0,
+    sy: 0,
   };
-  const controls = createScrollSafeOrbit(camera, canvas, [TARGET.x, TARGET.y, TARGET.z], { minDistance: 1.2, maxDistance: 12, maxPolarAngle: Math.PI * 0.47 });
+  const controls = createScrollSafeOrbit(camera, canvas, [FRONT.target.x, FRONT.target.y, FRONT.target.z], { minDistance: 1.2, maxDistance: 12, maxPolarAngle: Math.PI * 0.47 });
   let userMoved = false;
   controls.addEventListener("start", () => {
     userMoved = true;
   });
   const hudEl = stageEl.querySelector<HTMLElement>(".cp-hud");
   const ndc = V();
-  const frame = () => {
-    if (userMoved) return;
-    aim();
-    const w = Math.max(1, stageEl.clientWidth);
-    const h = Math.max(1, stageEl.clientHeight);
-    camera.aspect = Math.max(0.2, w / h);
-    camera.clearViewOffset();
-    camera.updateProjectionMatrix();
-    const top = Math.min(0.9, 1 - (2 * ((hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) + 10)) / h);
-    const bot = -0.94;
-    let dist = 2;
+  let stageW = 1;
+  let stageH = 1;
+  const fit = (sh: Shot, top: number, bot: number) => {
     let lo = 0;
     let hi = 0;
     let left = 0;
     let right = 0;
-    for (; dist < 20; dist += 0.04) {
-      camera.position.copy(TARGET).addScaledVector(VIEW, dist);
-      camera.lookAt(TARGET);
+    for (sh.dist = 2; sh.dist < 20; sh.dist += 0.04) {
+      camera.position.copy(sh.target).addScaledVector(sh.view, sh.dist);
+      camera.lookAt(sh.target);
       camera.updateMatrixWorld(true);
       lo = left = Infinity;
       hi = right = -Infinity;
-      for (const k of keep) {
+      for (const k of sh.keep) {
         ndc.copy(k).project(camera);
         lo = Math.min(lo, ndc.y);
         hi = Math.max(hi, ndc.y);
@@ -1290,22 +1300,64 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
       }
       if (right - left < 1.9 && hi - lo < top - bot) break;
     }
-    const shiftY = (top + bot) / 2 - (hi + lo) / 2;
-    const shiftX = (left + right) / 2;
-    if (Math.abs(shiftY) > 0.005 || Math.abs(shiftX) > 0.005) {
-      camera.setViewOffset(w, h, (shiftX * w) / 2, (shiftY * h) / 2, w, h);
-      camera.updateProjectionMatrix();
-    }
+    sh.sy = (top + bot) / 2 - (hi + lo) / 2;
+    sh.sx = (left + right) / 2;
+  };
+  /** Both framings for the stage as it is now. */
+  const frame = () => {
+    stageW = Math.max(1, stageEl.clientWidth);
+    stageH = Math.max(1, stageEl.clientHeight);
+    const wide = stageW >= 1.3 * stageH;
+    FRONT.view.set(-0.62, wide ? 0.88 : 1.0, 0.8).normalize();
+    FRONT.keep.length = 0;
+    FRONT.keep.push(V(SK.x, RIM_Y + 0.55, SK.z - 0.99), V(SK.x + SKILLET.w, BED_Y, SK.z - 0.99), V(TABLE_X1 - TABLE.w, TOP, -TABLE_Z0), V(TABLE_X1, TOP, -TABLE_Z0));
+    FRONT.keep.push(V(SIDE_X0 + SIDE.d, TOP, SIDE_Z0), V(AT_BOARD[0], 1.85, AT_BOARD[1]), V(AT_CLEAN[0] - 0.3, 0, AT_CLEAN[1]));
+    camera.aspect = Math.max(0.2, stageW / stageH);
+    camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    const top = Math.min(0.9, 1 - (2 * ((hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) + 10)) / stageH);
+    fit(FRONT, top, -0.94);
+    fit(SKILLET_SIDE, top, -0.94);
+  };
+  /** The camera k of the way round from the front to the skillet's side: turning about the target, not across. */
+  const camDir = V();
+  const camAt = V();
+  const azOf = (v: V3) => Math.atan2(v.x, v.z);
+  const placeCamera = (k: number) => {
+    const a0 = azOf(FRONT.view);
+    const a1 = azOf(SKILLET_SIDE.view);
+    const a = a0 + Math.atan2(Math.sin(a1 - a0), Math.cos(a1 - a0)) * k;
+    const e = lerp(Math.asin(FRONT.view.y), Math.asin(SKILLET_SIDE.view.y), k);
+    camDir.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+    camAt.lerpVectors(FRONT.target, SKILLET_SIDE.target, k);
+    const dist = lerp(FRONT.dist, SKILLET_SIDE.dist, k);
+    camera.position.copy(camAt).addScaledVector(camDir, dist);
+    camera.lookAt(camAt);
+    const sx = lerp(FRONT.sx, SKILLET_SIDE.sx, k);
+    const sy = lerp(FRONT.sy, SKILLET_SIDE.sy, k);
+    if (Math.abs(sx) > 0.005 || Math.abs(sy) > 0.005) camera.setViewOffset(stageW, stageH, (sx * stageW) / 2, (sy * stageH) / 2, stageW, stageH);
+    else camera.clearViewOffset();
+    camera.updateProjectionMatrix();
+    // Its matrices now, for the tags placed before the next render.
+    camera.updateMatrixWorld();
     const fog = scene.fog as THREE.Fog;
     fog.near = dist * 1.8;
     fog.far = dist * 4;
-    controls.target.copy(TARGET);
-    controls.update();
+    controls.target.copy(camAt);
   };
+  /** How far round the camera is at routine second r: over the braise, eased, and there to the end of the film. */
+  const camK = (r: number) => smooth(keyT("braise") + 0.3, keyT("lidOpen") - 0.1, r);
   const gate = shaderGate(renderer, camera);
   bindCanvasResize(stageEl, renderer, camera, gate);
-  new ResizeObserver(() => frame()).observe(stageEl);
+  // Reframed as the stage changes size, till the visitor takes the camera (fitting moves it; the aspect is kept by
+  // bindCanvasResize either way).
+  new ResizeObserver(() => {
+    if (userMoved) return;
+    frame();
+    placeCamera(camK(Math.max(0, shown.r)));
+  }).observe(stageEl);
   frame();
+  placeCamera(0);
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* Controls and the loop.                                                                                      */
@@ -1357,6 +1409,7 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
     }
     const r = routineAt(ft);
     show(r);
+    if (!userMoved) placeCamera(camK(r));
     controls.update();
     fitClip();
     renderer.render(scene, camera);
@@ -1384,6 +1437,7 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
         hands: [cookA.hand("L"), cookA.hand("R"), cookB.hand("L"), cookB.hand("R")].map((h) => h.getWorldPosition(V()).toArray().map((v) => +v.toFixed(3))),
         pieces: pieces.map((pc) => pc.holder.getWorldPosition(V()).toArray().map((v) => +v.toFixed(3))),
         cooks: [cookA, cookB].map((c) => ({ x: +c.placement.x.toFixed(2), z: +c.placement.z.toFixed(2), yaw: +c.placement.yaw.toFixed(2), visible: c.group.visible })),
+        cam: { front: +FRONT.dist.toFixed(2), side: +SKILLET_SIDE.dist.toFixed(2), k: +camK(Math.max(0, shown.r)).toFixed(2), at: camera.position.toArray().map((v) => +v.toFixed(2)) },
         hud: hudEl?.textContent ?? "",
         status: statusEl?.textContent ?? "",
       }),
@@ -1406,6 +1460,10 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
         // The moment itself at once, drawn or not (off screen, or before the next frame).
         const now = routineAt(ft);
         show(now);
+        if (!userMoved) {
+          placeCamera(camK(now));
+          controls.update();
+        }
         showHud(now);
       },
       hold(on: boolean) {
@@ -1418,7 +1476,11 @@ export function mountCaseToPlateLab(root: HTMLElement): void {
           camera.position.set(...eye);
           controls.target.set(...at);
           controls.update();
-        } else frame();
+        } else {
+          frame();
+          placeCamera(camK(Math.max(0, shown.r)));
+          controls.update();
+        }
       },
     },
   });
