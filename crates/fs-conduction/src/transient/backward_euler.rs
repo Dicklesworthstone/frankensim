@@ -395,7 +395,7 @@ impl<'m> BackwardEuler<'m> {
         for (i, &t) in old.iter().enumerate() { if i % 512 == 0 { poll(cx, i)?; } finite(t)?; }
         self.validate_capacity_temperature(cx, old)?;
         if let Some(materials) = problem.element_materials { materials.validate_for(self.mesh)?; }
-        DofMap::new(problem.boundary, n)
+        DofMap::new_allow_fully_prescribed(problem.boundary, n)
     }
 
     #[allow(clippy::too_many_arguments)]

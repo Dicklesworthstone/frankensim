@@ -175,7 +175,9 @@ fn open_contact_newton_and_surface_picard_keep_the_black_bath_out_of_solid_heat(
         let problem = ConductionProblem { mesh: &mesh, boundary: &bc, material: &material,
             source: &source, element_materials: None };
         let initial = [300.0; 8];
-        for bath in [290.0_f64, 320.0] {
+        // Cold bath 295 K keeps iteration 0 of the temperature-relaxed fixed point inside
+        // the [280, 380] K conductivity/contact span while still rejecting > 4 W to the bath.
+        for bath in [295.0_f64, 320.0] {
             let newton = curve.solve_steady_newton_with_open_gray_diffuse_enclosure(cx, problem,
                 &initial, config(), &model, bath, controls()).unwrap();
             let mut solver = SolveConfig::default();
@@ -207,7 +209,7 @@ fn open_contact_newton_and_surface_picard_keep_the_black_bath_out_of_solid_heat(
                 }
                 let outward = actual.net_outward_heat_w[..2].iter().sum::<f64>();
                 assert!(outward.abs() > 0.1);
-                assert_eq!(outward.is_sign_positive(), bath == 290.0);
+                assert_eq!(outward.is_sign_positive(), bath == 295.0);
                 near(outward, -actual.net_outward_heat_w[2], 1e-12);
                 near(convection + outward, 5.0, 1e-8);
                 near(contact.robin_out_w, convection + outward, 1e-12);
@@ -274,14 +276,19 @@ fn open_contact_enclosure_retains_domain_work_and_cancellation_gates() {
                     relaxation: 0.5, residual_tolerance_w: 1e-8, energy_tolerance_w: 1e-8 },
                 &model, bath, controls()).is_err());
         }
+        // A 290 K open bath drives iteration 0 below the [280, 380] K conductivity span
+        // and must refuse via the material domain gate rather than extrapolating.
+        let out_of_span = contacts.solve_steady_newton_with_open_gray_diffuse_enclosure(cx, problem,
+            &initial, config(), &model, 290.0, controls());
+        assert!(matches!(out_of_span, Err(ConductionError::OutsideTemperatureSpan { .. })));
         let refused = contacts.solve_steady_newton_with_open_gray_diffuse_enclosure(cx, problem,
-            &initial, config(), &model, 290.0, CoupledRadiationConfig {
+            &initial, config(), &model, 295.0, CoupledRadiationConfig {
                 max_iterations: 1, surface_temperature_atol_k: 1e6, ..controls() });
         assert!(matches!(refused, Err(ConductionError::Radiation { .. })));
         let gate = CancelGate::new_clock_free(); gate.request();
         context(&gate, |cx| assert!(matches!(
             contacts.solve_steady_newton_with_open_gray_diffuse_enclosure(cx, problem,
-                &initial, config(), &model, 290.0, controls()), Err(ConductionError::Cancelled { .. }))));
+                &initial, config(), &model, 295.0, controls()), Err(ConductionError::Cancelled { .. }))));
         assert_eq!(initial, [300.0; 8]);
     });
 }

@@ -174,7 +174,7 @@ impl BackwardEuler<'_> {
         interfaces: Option<&ThermalInterfaces>, old: &[f64], dt_s: f64,
         config: StepConfig, regions: &[&str], primal: StepSolution,
     ) -> Result<StepLinearization<'a>, ConductionError> {
-        let dofs = DofMap::new(problem.boundary, self.mesh.vertex_count())?;
+        let dofs = DofMap::new_allow_fully_prescribed(problem.boundary, self.mesh.vertex_count())?;
         let jacobian = assemble_jacobian_with_optional_interfaces(cx, self.mesh,
             problem.boundary, problem.material, &primal.temperature, interfaces, problem.element_materials)?;
         let inverse_dt = finite(1.0 / dt_s)?;
