@@ -78,6 +78,8 @@ fs-em = { path = "../fs-em", features = ["component"] }
 fs-multiphase = { path = "../fs-multiphase" }
 fs-porous = { path = "../fs-porous" }
 fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
+# IAPWS-IF97 water for the ASTM F1521 heat-up grades (tests/kitchen_f1521_grade.rs).
+fs-thermochem = { path = "../fs-thermochem" }
 
 [features]
 # The shipping binary computes the verified mean bound a project's explicit

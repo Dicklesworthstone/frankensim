@@ -6,10 +6,15 @@
 //! - `verify-ledger <receipt.jsonl>` — verify schema and SHA-256 tamper resistance of every line
 //!   in a committed JSONL grade ledger.
 //! - `self-check` — verify pure-Rust SHA-256 NIST vectors and null-baseline determinism.
+//! - `grade <request.json> [--append <receipt.jsonl>] [--host <name>]` — grade one model run
+//!   against its measured reference and print the sealed receipt line (and append it to a ledger).
+//!   The receipt records this process's own argv and host, never values copied from the request.
 
+use kitchengrade::grade_scenario;
 use kitchengrade::holdout::HoldoutManifest;
 use kitchengrade::json::json_string;
-use kitchengrade::ledger::{GRADER_VERSION, verify_ledger_jsonl};
+use kitchengrade::ledger::{GRADER_VERSION, append_receipt_jsonl, verify_ledger_jsonl};
+use kitchengrade::request::parse_grade_request;
 use kitchengrade::sha256::sha256_hex;
 use std::path::Path;
 use std::process::ExitCode;
@@ -93,6 +98,78 @@ fn cmd_self_check() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Host name of this grading run: `--host` when given, else the kernel's own host name.
+fn run_host(flag: Option<&str>) -> Option<String> {
+    if let Some(h) = flag {
+        return Some(h.to_string());
+    }
+    ["/proc/sys/kernel/hostname", "/etc/hostname"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+}
+
+fn cmd_grade(args: &[String]) -> ExitCode {
+    let Some(request_path) = args.first() else {
+        eprintln!(
+            "usage: kitchengrade grade <request.json> [--append <receipt.jsonl>] [--host <name>]"
+        );
+        return ExitCode::FAILURE;
+    };
+    let mut append = None;
+    let mut host_flag = None;
+    let mut rest = args[1..].iter();
+    while let Some(a) = rest.next() {
+        match (a.as_str(), rest.next()) {
+            ("--append", Some(p)) => append = Some(p.clone()),
+            ("--host", Some(h)) => host_flag = Some(h.clone()),
+            _ => {
+                eprintln!("unrecognised grade argument {a:?}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    let Some(host) = run_host(host_flag.as_deref()) else {
+        eprintln!("cannot determine this host's name; pass --host <name>");
+        return ExitCode::FAILURE;
+    };
+    let path = Path::new(request_path);
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error reading {}: {err}", path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut command = vec!["kitchengrade".to_string(), "grade".to_string()];
+    command.extend(args.iter().cloned());
+    let base = path.parent().unwrap_or_else(|| Path::new("."));
+    let request = match parse_grade_request(&raw, base, command, host) {
+        Ok(r) => r,
+        Err(err) => {
+            eprintln!("grade request refused: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let receipt = grade_scenario(&request);
+    let line = match append {
+        Some(ledger) => append_receipt_jsonl(Path::new(&ledger), &receipt),
+        None => receipt.to_jsonl_line(),
+    };
+    match line {
+        Ok(line) => {
+            println!("{line}");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("receipt not written: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -111,9 +188,10 @@ fn main() -> ExitCode {
             cmd_verify_ledger(Path::new(path))
         }
         Some("self-check") => cmd_self_check(),
+        Some("grade") => cmd_grade(&args[2..]),
         _ => {
             eprintln!(
-                "usage: kitchengrade <check-holdout <manifest.json> | verify-ledger <receipt.jsonl> | self-check>"
+                "usage: kitchengrade <check-holdout <manifest.json> | verify-ledger <receipt.jsonl> | self-check | grade <request.json> [--append <receipt.jsonl>] [--host <name>]>"
             );
             ExitCode::FAILURE
         }

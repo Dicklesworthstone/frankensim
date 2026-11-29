@@ -1234,6 +1234,7 @@ dependencies = [
  "fs-surrogate",
  "fs-system",
  "fs-thermal",
+ "fs-thermochem",
  "fs-topols",
  "fs-topopt",
  "fs-tribo",

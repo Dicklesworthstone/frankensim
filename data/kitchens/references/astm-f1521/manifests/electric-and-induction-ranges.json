@@ -1,0 +1,15 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "electric-and-induction-ranges",
+  "calibration_window_end_utc_s": 0,
+  "note": "No scenario was used to calibrate the model: every parameter is a component preset or comes from the scenario's own inputs, so each measured reference is a locked holdout and the calibration window is empty.",
+  "scenarios": [
+    {
+      "id": "f1521-induction-hob-2p6kw",
+      "partition": "holdout",
+      "timestamp_utc_s": 1753315200,
+      "dataset_sha256": "aa82578aea5ed9f55a31230aa30092165f56672f0321ca2a04acf999e2b582fe",
+      "unseen_menu": false
+    }
+  ]
+}
