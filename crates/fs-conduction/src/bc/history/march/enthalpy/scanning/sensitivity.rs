@@ -66,6 +66,31 @@ impl From<EnthalpyAdjointError> for ScanSensitivityError {
 impl From<ConductionError> for ScanSensitivityError {
     fn from(e: ConductionError) -> Self { Self::Source(e) }
 }
+impl ScanSensitivityError {
+    /// Whether this refusal came from a trial state leaving the declared
+    /// constitutive enthalpy or temperature chart domain.
+    ///
+    /// Line-search engines use this to reject an overlong trial step with
+    /// `+inf` so the search zooms back toward the last accepted iterate
+    /// without inventing a finite penalty or widening the constitutive chart.
+    /// Cancellation, configuration, budget, solver, and adjoint errors always
+    /// return `false`.
+    #[must_use]
+    pub fn is_trial_state_outside_domain(&self) -> bool {
+        matches!(
+            self,
+            Self::History(HeterogeneousEnthalpyError::Enthalpy(
+                crate::transient::enthalpy::EnthalpyError::Phase {
+                    source: fs_material::phase::PhaseStateError::OutsideEnthalpyDomain { .. },
+                    ..
+                } | crate::transient::enthalpy::EnthalpyError::SourceEnthalpyOutsideDomain { .. }
+                    | crate::transient::enthalpy::EnthalpyError::Conduction(
+                        ConductionError::OutsideTemperatureSpan { .. }
+                    )
+            ))
+        )
+    }
+}
 
 /// Independent physical radiation controls at this fixed scan endpoint.
 #[derive(Debug, Clone, PartialEq)]
@@ -401,5 +426,61 @@ impl<'h, 'm, 'c> ScanningEnthalpyRun<'h, 'm, 'c> {
         poll(cx, self.sources.len())?;
         Ok(ScanStepLinearization { report, transport, sources, fraction_derivatives,
             start_time_s: start, end_time_s: end })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transient::enthalpy::EnthalpyError;
+    use fs_material::phase::PhaseStateError;
+
+    #[test]
+    fn trial_domain_predicate_matches_only_constitutive_domain_excursions() {
+        let phase_out = ScanSensitivityError::History(HeterogeneousEnthalpyError::Enthalpy(
+            EnthalpyError::Phase {
+                vertex: 0,
+                source: PhaseStateError::OutsideEnthalpyDomain {
+                    specific_enthalpy_j_kg: 901.0,
+                    lower_j_kg: -200.0,
+                    upper_j_kg: 900.0,
+                },
+            },
+        ));
+        assert!(phase_out.is_trial_state_outside_domain());
+
+        let source_out = ScanSensitivityError::History(HeterogeneousEnthalpyError::Enthalpy(
+            EnthalpyError::SourceEnthalpyOutsideDomain {
+                vertex: 0,
+                specific_enthalpy_j_kg: 901.0,
+                lower_j_kg: -200.0,
+                upper_j_kg: 900.0,
+            },
+        ));
+        assert!(source_out.is_trial_state_outside_domain());
+
+        let temp_out = ScanSensitivityError::History(HeterogeneousEnthalpyError::Enthalpy(
+            EnthalpyError::Conduction(ConductionError::OutsideTemperatureSpan {
+                temperature: 450.0,
+                low: 280.0,
+                high: 380.0,
+            }),
+        ));
+        assert!(temp_out.is_trial_state_outside_domain());
+
+        let cancelled = ScanSensitivityError::Source(ConductionError::Cancelled {
+            stage: "test",
+            at: 0,
+        });
+        assert!(!cancelled.is_trial_state_outside_domain());
+
+        let config = ScanSensitivityError::Source(ConductionError::Config {
+            parameter: "p",
+            what: "bad".into(),
+        });
+        assert!(!config.is_trial_state_outside_domain());
+
+        let adjoint = ScanSensitivityError::Adjoint(EnthalpyAdjointError::InvalidInput("bad"));
+        assert!(!adjoint.is_trial_state_outside_domain());
     }
 }
