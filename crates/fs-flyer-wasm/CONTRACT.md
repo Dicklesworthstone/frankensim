@@ -202,18 +202,27 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   kg·m², satisfying the 3-D triangle inequality rejected by the legacy `4 * Ixx`
   reduced lateral constant). Roll, pitch, and yaw dynamics evolve directly on
   this single body with no separate lateral integrator.
-- **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): longitudinal loads,
-  propeller thrust and load torque come from
-  `fs_flyer::aircraft::OpenLoopDesign::force_buildup`, the coupled Weissinger
-  lattice over `fs-wing`, blade-element propellers over `fs-airscrew`, the
-  parasite drag ledger and `ShaftDrive`. Side force, roll from wing warp and its
-  damping, and every yaw term are fixed formulas in `system.rs` (`-42`, `66`,
-  `0.06`, `0.025`, a `5.2 m^2` side area): declared estimates, not lattice
-  results. Wing warp reaches only the roll-moment formula through
-  `ReducedAeroelasticWarp`, not the lattice panels. A steady 3-D NED wind enters
-  on `wind_inflow`; twin-propeller shaft kinetic energy is
-  `0.5 * I_rot * omega_prop^2`. Wake drag, slipstream losses and aerodynamic
-  damping route to `atmosphere_ambient`.
+- **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): six-degree-of-freedom
+  wing, canard, twin vertical rudder, parasite and propeller loads come from the
+  framed spatial owner
+  `fs_flyer::spine::rotors::propulsion::GearedPropulsion::new_spatial` with
+  `LiftingSurfaces` (coupled multisurface Weissinger lattice over `fs-wing`,
+  3-D blade-element propellers over `fs-airscrew`, the parasite drag ledger and
+  `ShaftDrive`). Wing warp enters the 16 wing strips' `StripSpec::twist_rad`
+  directly via `ReducedAeroelasticWarp` (antisymmetric command-driven loaded
+  twist); roll moment, roll damping, side force, weathercock yaw, yaw damping
+  and linked twin-rudder yaw (`SurfaceId::Vertical` panels at `arm_m = -3.35 m`,
+  area `1.86 m^2`, chord `0.4572 m`, slaved twist `2.5 * delta_w` when
+  `rudder_linked`) are solved by the lattice and parasite ledger. Two
+  twin-rudder layout parameters absent from primary sources (`rudder_z_center_m`
+  and `rudder_half_spacing_m`), one differential induced-drag yaw bundle not
+  resolved by CG-lumped `InducedDragGroup`
+  (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`), and the
+  low-speed / post-stall rotational damping triple (`low_speed_rot_damping_m4 =
+  [45.0, 22.0, 55.0]`) are explicitly declared as estimated fields on
+  `FlyerDynamicCard`. A steady 3-D NED wind enters on `wind_inflow`;
+  twin-propeller shaft kinetic energy is `0.5 * I_rot * omega_prop^2`. Wake
+  drag, slipstream losses and aerodynamic damping route to `atmosphere_ambient`.
 - **`rail_skid_contact`** (`FlyerRailSkidContactComponent`): geometric
   variational 6-DOF unilateral contact for the 4-point launch monorail truck
   (a flat rail of declared length, `RAIL_MU = 0.05`) and the 4-point ash-skid

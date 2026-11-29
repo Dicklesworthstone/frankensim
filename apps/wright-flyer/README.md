@@ -247,11 +247,11 @@ The classes match the other demos:
 |---|---|---|---|
 | Coupled stepping, energy ledger | **core solve** | `FlyerFlightSystem::step` | `fs-system`, `fs-ports` |
 | Six-degree-of-freedom airframe | **core solve** | `fs_mbd::component::RigidBody` | `fs-mbd` |
-| Wing and canard lift, pitch moment, profile and induced drag | **core solve** through `OpenLoopDesign::force_buildup` | `FlyerAeroPropulsionComponent::propose` | `fs-wing` (nonlinear Weissinger lattice), `fs-flyer` |
-| Propeller thrust and load torque, engine drive | **core solve**: blade-element momentum and the shaft drive | same | `fs-airscrew` |
+| Wing and canard lift, pitch moment, profile and induced drag | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces` | `FlyerAeroPropulsionComponent::propose` | `fs-wing` (nonlinear Weissinger lattice), `fs-flyer` |
+| Propeller thrust and load torque, engine drive | **core solve**: 3-D blade-element momentum and the shaft drive | same | `fs-airscrew`, `fs-flyer` |
 | Launch rail and sand contact | **component model**: unilateral springs, damping and regularized Coulomb friction that exert force; first touch and the rail's end are events that cut the step | `FlyerRailSkidContactComponent::propose` | `fs-ports` |
-| Side force, roll from wing warp, roll damping, every yaw term | **scripted**: fixed formulas (−42 N·m/rad induced yaw bundle, 66 N·m/rad rudder gain, 0.06 yaw damping, 0.025 weathercock, 5.2 m² side area). Wing warp does not reach the lattice panels | `system.rs`, `eval_weissinger` | — |
-| Loads below about 2.4 m/s or past 31° angle of attack, or with the propellers below 11 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term | `system.rs`, `eval_low_speed` | — |
+| Side force, roll from wing warp, roll damping, weathercock yaw, yaw damping and linked twin-rudder yaw | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces`: aeroelastic wing warp (`ReducedAeroelasticWarp`) enters wing `StripSpec::twist_rad`, twin vertical rudders are `SurfaceId::Vertical` panels (`rudder_z_center_m` and `rudder_half_spacing_m` declared Estimated on `FlyerDynamicCard`), and parasite sideforce comes from the drag ledger. One declared differential induced-drag yaw field (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`) remains where CG-lumped `InducedDragGroup` does not resolve left/right induced-drag asymmetry | `system.rs`, `eval_weissinger` | `fs-wing`, `fs-flyer` |
+| Loads below about 2.4 m/s or past 31° angle of attack, or with the propellers below 11 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term (rotational damping `[45, 22, 55]` declared on `FlyerDynamicCard::low_speed_rot_damping_m4`) | `system.rs`, `eval_low_speed` | — |
 | Air density, inertia tensor, rail and sand stiffness, damping and friction, propeller inertia | declared in `FlyerDynamicCard` | `system.rs` | — |
 | Wind | declared, steady, along the rail | `FlyerControls::wind_world_mps` | — |
 | Assist | **scripted**: a pitch damper with hand-tuned gains | `PitchDamper` | — |

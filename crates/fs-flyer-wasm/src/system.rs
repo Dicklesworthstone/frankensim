@@ -9,11 +9,14 @@
 //!    with physically valid principal inertia satisfying the 3-D triangle inequality;
 //!    lateral roll/yaw dynamics emerge directly on this single body with no separate
 //!    lateral integrator).
-//! 1. `aero_propulsion` — [`FlyerAeroPropulsionComponent`]: calls the real
-//!    [`fs_flyer::aircraft::OpenLoopDesign::force_buildup`] (coupled multisurface
-//!    Weissinger biplane + canard VLM, coupled BEMT twin propellers, parasite drag
+//! 1. `aero_propulsion` — [`FlyerAeroPropulsionComponent`]: calls the framed spatial
+//!    owner [`fs_flyer::spine::rotors::propulsion::GearedPropulsion::new_spatial`]
+//!    with [`fs_flyer::spine::rotors::propulsion::surfaces::LiftingSurfaces`]
+//!    (coupled multisurface Weissinger biplane wings + biplane canard + twin vertical
+//!    rudder `SurfaceId::Vertical` panels, 3-D BEMT twin propellers, parasite drag
 //!    ledger, and `ShaftDrive`) together with [`fs_flyer::aerowarp::ReducedAeroelasticWarp`]
-//!    and a declared 3-D wind field (`wind_inflow` Galilean-invariant power boundary).
+//!    fed directly into wing strip twist and a declared 3-D wind field (`wind_inflow`
+//!    Galilean-invariant power boundary).
 //!    Tracks twin-propeller rotational kinetic energy `0.5 * I_rot * omega_prop^2` and
 //!    routes wake drag + propeller slipstream + rotational aerodynamic damping to
 //!    `atmosphere_ambient`.
@@ -41,6 +44,15 @@ use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1};
 use fs_flyer::lateral::FLYER_ROLL_INERTIA_KG_M2;
 use fs_flyer::longitudinal::IYY_KG_M2;
 use fs_flyer::simloop::{CATAPULT_1904_V1, CatapultSpec, RAIL_MU};
+use fs_flyer::spine::SixDofState;
+use fs_flyer::spine::rotors::geared::{GearedAssembly, GearedRotor};
+use fs_flyer::spine::rotors::propulsion::surfaces::{
+    InducedDragGroup, LiftingSurfaces, Panel, SectionProperties, StripSpec, SurfaceId,
+};
+use fs_flyer::spine::rotors::propulsion::{
+    GearedPropulsion, PropellerHandedness, PropellerMount, PropulsionInputs,
+};
+use fs_ga::Mat3;
 use fs_math::det;
 use fs_mbd::component::RigidBody;
 use fs_mbd::{
@@ -72,8 +84,6 @@ const SKID_TOUCH_BAND_M: f64 = 2.0e-4;
 /// Attempts made to close one step: the asked length, then halves.
 const STEP_RETRIES: usize = 4;
 const REF_DYNAMIC_PRESSURE_PA: f64 = 76.8;
-const K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q: f64 = -42.0;
-const WRIGHT_1903_RUDDER_GAIN_NM_PER_RAD: f64 = 66.0;
 const MIN_AERO_V_XZ_MPS: f64 = 1.6;
 /// Below this ground speed, on the skids, the aircraft counts as at rest [m/s].
 const REST_SPEED_MPS: f64 = 0.05;
@@ -355,8 +365,34 @@ pub struct FlyerDynamicCard {
     /// Whether the vertical rudder is linked to wing warping (`true` = 1903 Flyer,
     /// `false` = 1901 glider adverse-yaw counterfactual).
     pub rudder_linked: bool,
-    /// Linked rudder yaw gain [N*m/rad] at reference dynamic pressure (66.0 N*m/rad).
-    pub rudder_gain_nm_per_rad: f64,
+    /// Sourced warp-to-rudder slaving ratio (`delta_r = ratio * delta_w`) when
+    /// `rudder_linked` is true (`data/wright-flyer/flyer-reference.json`
+    /// `rudder_warp_slaving`: `2.5`, AIAA 2004-0211).
+    pub rudder_warp_slaving_ratio: f64,
+    /// Sourced total projected area of the twin movable vertical rudders [m^2]
+    /// (`data/wright-flyer/flyer-reference.json` `rudder_area_m2`: `1.86` = 20 ft^2).
+    pub rudder_area_m2: f64,
+    /// Sourced chord of each twin vertical rudder vane [m]
+    /// (`data/wright-flyer/flyer-reference.json` `rudder_area_m2` note: `1.5 ft` = `0.4572 m`).
+    pub rudder_chord_m: f64,
+    /// Sourced wing-LE-to-rudder area-centroid longitudinal arm [m] (negative = aft;
+    /// `fs_flyer::RudderGeometry::arm_m = -3.35 m`, `2.756 m` aft of `cg_m[0] = -0.594 m`).
+    pub rudder_arm_m: f64,
+    /// Estimated vertical centroid of the twin rudder vanes in wing-LE FRD frame [m]
+    /// (midpoint `-0.945 m` of the `1.89 m` wing bay; absent from primary sources per C023).
+    pub rudder_z_center_m: f64,
+    /// Estimated half lateral spacing between the twin vertical rudder vanes [m]
+    /// (`0.20 m`, i.e., `0.40 m` spacing; absent from primary sources per C023).
+    pub rudder_half_spacing_m: f64,
+    /// Declared/estimated differential induced-drag yaw coefficient at
+    /// `REF_DYNAMIC_PRESSURE_PA = 76.8 Pa` [N*m/rad] (`fs_flyer::lateral`
+    /// `K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q = -42.0`, first-order `CL_trim * dCL`
+    /// differential induced-drag yaw not resolved by CG-lumped `InducedDragGroup`).
+    pub induced_yaw_nm_per_rad_at_ref_q: f64,
+    /// Declared/estimated rotational aerodynamic damping factors `[roll, pitch, yaw]` [m^4]
+    /// for the low-speed / post-stall / engine-off smooth closure outside the Weissinger
+    /// lattice domain (declared engineering closure in `fs-flyer-wasm`, not historical data).
+    pub low_speed_rot_damping_m4: [f64; 3],
     /// Initial CG position in world NED [m] (`z = -altitude`).
     pub initial_pos_world_m: [f64; 3],
     /// Initial world NED velocity [m/s].
@@ -423,7 +459,14 @@ impl FlyerDynamicCard {
             canard_stop_rad: CANARD_STOP_RAD,
             catapult: None,
             rudder_linked: true,
-            rudder_gain_nm_per_rad: WRIGHT_1903_RUDDER_GAIN_NM_PER_RAD,
+            rudder_warp_slaving_ratio: 2.5,
+            rudder_area_m2: 1.86,
+            rudder_chord_m: 0.4572,
+            rudder_arm_m: -3.35,
+            rudder_z_center_m: -0.945,
+            rudder_half_spacing_m: 0.20,
+            induced_yaw_nm_per_rad_at_ref_q: -42.0,
+            low_speed_rot_damping_m4: [45.0, 22.0, 55.0],
             initial_pos_world_m: [0.0, 0.0, -2.4],
             initial_vel_world_mps: [0.0, 0.0, 0.0],
             initial_pitch_rad: theta_trim,
@@ -512,6 +555,9 @@ impl FlyerDynamicCard {
             ("sand_stiffness_n_per_m", self.sand_stiffness_n_per_m),
             ("friction_v_reg_mps", self.friction_v_reg_mps),
             ("canard_stop_rad", self.canard_stop_rad),
+            ("rudder_area_m2", self.rudder_area_m2),
+            ("rudder_chord_m", self.rudder_chord_m),
+            ("rudder_half_spacing_m", self.rudder_half_spacing_m),
         ];
         for (name, val) in pos {
             if !val.is_finite() || val <= 0.0 {
@@ -529,7 +575,10 @@ impl FlyerDynamicCard {
             ("sand_damping_n_s_per_m", self.sand_damping_n_s_per_m),
             ("sand_mu", self.sand_mu),
             ("initial_omega_prop_rad_s", self.initial_omega_prop_rad_s),
-            ("rudder_gain_nm_per_rad", self.rudder_gain_nm_per_rad),
+            ("rudder_warp_slaving_ratio", self.rudder_warp_slaving_ratio),
+            ("low_speed_rot_damping_m4[0]", self.low_speed_rot_damping_m4[0]),
+            ("low_speed_rot_damping_m4[1]", self.low_speed_rot_damping_m4[1]),
+            ("low_speed_rot_damping_m4[2]", self.low_speed_rot_damping_m4[2]),
         ];
         for (name, val) in nonneg {
             if !val.is_finite() || val < 0.0 {
@@ -546,6 +595,9 @@ impl FlyerDynamicCard {
             || !self.initial_canard_rad.is_finite()
             || !self.initial_throttle.is_finite()
             || !(0.0..=1.0).contains(&self.initial_throttle)
+            || !self.rudder_arm_m.is_finite()
+            || !self.rudder_z_center_m.is_finite()
+            || !self.induced_yaw_nm_per_rad_at_ref_q.is_finite()
             || !self.skid_front_x_m.is_finite()
             || !self.skid_rear_x_m.is_finite()
             || self.skid_front_x_m <= self.skid_rear_x_m
@@ -634,6 +686,9 @@ pub struct AeroPropulsionState {
     pub canard_applied_rad: f64,
     /// Wing-warp command applied on the last step [rad].
     pub warp_applied_rad: f64,
+    /// Converged twin-propeller induced slipstream [m/s] from the previous step,
+    /// used strictly as a fixed-point warm start for `GearedPropulsion::evaluate`.
+    pub last_w_slip: Option<[f64; 2]>,
 }
 
 impl AeroPropulsionState {
@@ -660,6 +715,7 @@ impl AeroPropulsionState {
             lattice_weight: 0.0,
             canard_applied_rad: card.initial_canard_rad,
             warp_applied_rad: 0.0,
+            last_w_slip: None,
         })
     }
 
@@ -686,16 +742,216 @@ impl AeroPropulsionState {
 pub struct FlyerAeroPropulsionComponent {
     card: FlyerDynamicCard,
     design: OpenLoopDesign,
+    assembly: GearedAssembly<2>,
+    mounts: [PropellerMount; 2],
+    panels: Vec<Panel>,
+    base_strips: Vec<StripSpec>,
+    properties: Vec<SectionProperties>,
+    groups: Vec<InducedDragGroup>,
+    rudder_strip_start: usize,
+    sample_arms_m: Vec<[f64; 3]>,
     warp_model: ReducedAeroelasticWarp,
     ports: [PortSpec; 6],
 }
 
+fn build_geared_assembly(card: &FlyerDynamicCard, design: &OpenLoopDesign) -> GearedAssembly<2> {
+    let (ixx, iyy, izz) = if card.mass_properties().is_ok() {
+        (card.ixx_kg_m2, card.iyy_kg_m2, card.izz_kg_m2)
+    } else {
+        (FLYER_ROLL_INERTIA_KG_M2, IYY_KG_M2, 1_040.0)
+    };
+    let rotor_j = if card.prop_inertia_total_kg_m2.is_finite() && card.prop_inertia_total_kg_m2 > 0.0
+    {
+        0.5 * card.prop_inertia_total_kg_m2
+    } else {
+        1.45
+    };
+    GearedAssembly::new(
+        design.gross_mass_kg,
+        Mat3 {
+            m: [ixx, 0.0, 0.0, 0.0, iyy, 0.0, 0.0, 0.0, izz],
+        },
+        [
+            GearedRotor {
+                axis_body: [1.0, 0.0, 0.0],
+                axial_inertia_kgm2: rotor_j,
+                ratio: 1.0,
+            },
+            GearedRotor {
+                axis_body: [1.0, 0.0, 0.0],
+                axial_inertia_kgm2: rotor_j,
+                ratio: -1.0,
+            },
+        ],
+    )
+    .expect("Flyer geared assembly admits physical mass and counter-rotating rotors")
+}
+
+fn build_flyer_surfaces(
+    design: &OpenLoopDesign,
+    card: &FlyerDynamicCard,
+) -> (
+    Vec<Panel>,
+    Vec<StripSpec>,
+    Vec<SectionProperties>,
+    Vec<InducedDragGroup>,
+    usize,
+) {
+    let (mut panels, mut base_strips) = design
+        .layout(0.0)
+        .expect("wright_openloop_v1 four-plane layout admits");
+    let ns_wing = design.n_span_wing;
+    let wing_strips = 2 * ns_wing;
+    let canard_per_plane = (base_strips.len() - wing_strips) / 2;
+    let mut properties = Vec::with_capacity(base_strips.len() + 4);
+    for s in 0..base_strips.len() {
+        let (canard_gain, group) = if s < ns_wing {
+            (0.0, 0)
+        } else if s < wing_strips {
+            (0.0, 1)
+        } else if s < wing_strips + canard_per_plane {
+            (1.0, 2)
+        } else {
+            (1.0, 3)
+        };
+        properties.push(SectionProperties {
+            camber_ratio: design.camber_ratio,
+            attached_cd: design.cd0_wing,
+            canard_gain,
+            induced_drag_group: group,
+        });
+    }
+    let mut groups = vec![
+        InducedDragGroup {
+            span_m: design.wing_span_m,
+            oswald_e: design.oswald_e,
+        },
+        InducedDragGroup {
+            span_m: design.wing_span_m,
+            oswald_e: design.oswald_e,
+        },
+        InducedDragGroup {
+            span_m: design.canard_span_m,
+            oswald_e: design.oswald_e,
+        },
+        InducedDragGroup {
+            span_m: design.canard_span_m,
+            oswald_e: design.oswald_e,
+        },
+    ];
+
+    // Twin vertical movable rudders as SurfaceId::Vertical panels in their own
+    // induced-drag groups. Directed span runs bottom-to-top (-z in FRD) so
+    // SectionFrame::incidence_normal = chord x span = [1,0,0] x [0,0,-1] = [0,+1,0]:
+    //   - positive sideslip (+v_lat) -> positive alpha_incident -> Fy < 0 -> Mz > 0 (weathercock)
+    //   - positive yaw rate (+r) -> negative v_lat at aft arm -> Fy > 0 -> Mz < 0 (yaw damping)
+    //   - positive warp (+delta_w) -> twist_rad = +slaving * delta_w -> Fy < 0 -> Mz > 0 (proverse)
+    let rudder_strip_start = base_strips.len();
+    let rudder_chord = if card.rudder_chord_m.is_finite() && card.rudder_chord_m > 0.0 {
+        card.rudder_chord_m
+    } else {
+        0.4572
+    };
+    let rudder_area = if card.rudder_area_m2.is_finite() && card.rudder_area_m2 > 0.0 {
+        card.rudder_area_m2
+    } else {
+        1.86
+    };
+    let rudder_arm = if card.rudder_arm_m.is_finite() {
+        card.rudder_arm_m
+    } else {
+        -3.35
+    };
+    let rudder_z_center = if card.rudder_z_center_m.is_finite() {
+        card.rudder_z_center_m
+    } else {
+        -0.945
+    };
+    let half_spacing = if card.rudder_half_spacing_m.is_finite() && card.rudder_half_spacing_m > 0.0
+    {
+        card.rudder_half_spacing_m
+    } else {
+        0.20
+    };
+    let rudder_span = (0.5 * rudder_area) / rudder_chord;
+    let x_le = rudder_arm + 0.5 * rudder_chord;
+    let x_qc = x_le - 0.25 * rudder_chord;
+    let x_cp = x_le - 0.75 * rudder_chord;
+    let n_span_rudder = 2_usize;
+    let dz = rudder_span / n_span_rudder as f64;
+    let z_bottom = rudder_z_center + 0.5 * rudder_span;
+
+    for y_vane in [-half_spacing, half_spacing] {
+        let group = groups.len();
+        groups.push(InducedDragGroup {
+            span_m: rudder_span,
+            oswald_e: design.oswald_e,
+        });
+        for s in 0..n_span_rudder {
+            let z_a = z_bottom - (s as f64) * dz;
+            let z_b = z_bottom - ((s + 1) as f64) * dz;
+            let z_mid = 0.5 * (z_a + z_b);
+            let panel_idx = panels.len();
+            panels.push(Panel {
+                surface: SurfaceId::Vertical,
+                a: [x_qc, y_vane, z_a],
+                b: [x_qc, y_vane, z_b],
+                ctrl: [x_cp, y_vane, z_mid],
+                normal: [0.0, -1.0, 0.0],
+                width_m: dz,
+            });
+            base_strips.push(StripSpec {
+                panel_indices: vec![panel_idx],
+                chord_m: rudder_chord,
+                twist_rad: 0.0,
+            });
+            properties.push(SectionProperties {
+                camber_ratio: 0.0,
+                attached_cd: design.cd0_wing,
+                canard_gain: 0.0,
+                induced_drag_group: group,
+            });
+        }
+    }
+
+    (panels, base_strips, properties, groups, rudder_strip_start)
+}
+
 impl FlyerAeroPropulsionComponent {
     /// Construct the Wright Flyer aerodynamic & propulsion component wrapping
-    /// `fs_flyer::aircraft::wright_openloop_v1()` and `ReducedAeroelasticWarp::wright_v1()`.
+    /// `fs_flyer::aircraft::wright_openloop_v1()` on the framed spatial owner
+    /// (`GearedPropulsion::new_spatial` + `LiftingSurfaces`) and
+    /// `ReducedAeroelasticWarp::wright_v1()`.
     #[must_use]
     pub fn new(card: FlyerDynamicCard) -> Self {
         let design = wright_openloop_v1();
+        let assembly = build_geared_assembly(&card, &design);
+        let mounts = [
+            PropellerMount {
+                rotor_index: 0,
+                handedness: PropellerHandedness::Positive,
+                thrust_direction_body: [1.0, 0.0, 0.0],
+            },
+            PropellerMount {
+                rotor_index: 1,
+                handedness: PropellerHandedness::Negative,
+                thrust_direction_body: [1.0, 0.0, 0.0],
+            },
+        ];
+        let (panels, base_strips, properties, groups, rudder_strip_start) =
+            build_flyer_surfaces(&design, &card);
+        let mut sample_arms_m = Vec::with_capacity(base_strips.len() + 2);
+        for strip in &base_strips {
+            let front = &panels[strip.panel_indices[0]];
+            sample_arms_m.push([
+                0.5 * (front.a[0] + front.b[0]) - design.cg_m[0],
+                0.5 * (front.a[1] + front.b[1]) - design.cg_m[1],
+                0.5 * (front.a[2] + front.b[2]) - design.cg_m[2],
+            ]);
+        }
+        for disk in &design.disks {
+            sample_arms_m.push(v3_sub(disk.center_m, design.cg_m));
+        }
         let warp_model = ReducedAeroelasticWarp::wright_v1();
         let ports = [
             PortSpec::power(
@@ -732,6 +988,14 @@ impl FlyerAeroPropulsionComponent {
         Self {
             card,
             design,
+            assembly,
+            mounts,
+            panels,
+            base_strips,
+            properties,
+            groups,
+            rudder_strip_start,
+            sample_arms_m,
             warp_model,
             ports,
         }
@@ -811,7 +1075,13 @@ impl Component for FlyerAeroPropulsionComponent {
         let rho = self.card.rho_kg_m3;
         let i_rot = self.card.prop_inertia_total_kg_m2;
         let omega0 = old.omega_prop_rad_s.max(0.0);
+        let p_rate = omega_mid_body[0];
         let q_pitch = omega_mid_body[1];
+        let r_rate = omega_mid_body[2];
+        let min_local_u = self.sample_arms_m.iter().fold(u, |acc, &arm| {
+            let local_u = u + (q_pitch * arm[2] - r_rate * arm[1]);
+            acc.min(local_u)
+        });
 
         // Estimate midpoint propeller angular speed for aerodynamic evaluation
         let k_q_static = 0.088 * (rho / 1.294);
@@ -821,16 +1091,18 @@ impl Component for FlyerAeroPropulsionComponent {
             let om1_est = (omega0 + (dt_s / i_rot) * (q_drive_nm - q_est0)).max(0.0);
             0.5 * (omega0 + om1_est)
         };
+        let min_prop_spin = omega_guess - p_rate.abs();
 
         // C^1 smoothstep weight into the fs-flyer Weissinger VLM + BEMT domain so Newton
-        // never encounters a hard jump near stall or low airspeed.
+        // never encounters a hard jump near stall, low airspeed, or reversed strip inflow.
         let w_v = smoothstep_range(v_xz, MIN_AERO_V_XZ_MPS, 2.4);
-        let w_u = smoothstep_range(u, 0.6, 1.4);
+        let w_u = smoothstep_range(min_local_u, 0.6, 1.4);
         let w_a = 1.0 - smoothstep_range(alpha.abs(), 0.45, 0.54);
-        let w_om = smoothstep_range(omega_guess, 10.8, 12.5)
-            * (1.0 - smoothstep_range(omega_guess, 114.0, 118.0));
+        let w_om = smoothstep_range(min_prop_spin, 10.8, 12.5)
+            * (1.0 - smoothstep_range(omega_guess + p_rate.abs(), 114.0, 118.0));
+        let w_p = 1.0 - smoothstep_range(p_rate.abs(), 2.0, 2.7);
         let w_q = 1.0 - smoothstep_range(q_pitch.abs(), 2.0, 2.7);
-        let w_weiss = w_v * w_u * w_a * w_om * w_q;
+        let w_weiss = w_v * w_u * w_a * w_om * w_p * w_q;
 
         // Low-speed / engine-off / post-stall smooth closure (evaluated whenever w_weiss < 1.0)
         let eval_low_speed = || -> [f64; 10] {
@@ -844,102 +1116,149 @@ impl Component for FlyerAeroPropulsionComponent {
             let fx = fx_drag + thrust;
             let drag_mag = (fx_drag * fx_drag + fy_drag * fy_drag + fz_drag * fz_drag).sqrt();
             let c_rot = rho * (v_air + 1.0);
-            let mx = -45.0 * c_rot * omega_mid_body[0];
-            let my = -22.0 * c_rot * omega_mid_body[1];
-            let mz = -55.0 * c_rot * omega_mid_body[2];
+            let [c_roll, c_pitch, c_yaw] = self.card.low_speed_rot_damping_m4;
+            let mx = -c_roll * c_rot * omega_mid_body[0];
+            let my = -c_pitch * c_rot * omega_mid_body[1];
+            let mz = -c_yaw * c_rot * omega_mid_body[2];
             [
                 fx, fy_drag, fz_drag, mx, my, mz, q_prop, -fz_drag, drag_mag, thrust,
             ]
         };
 
-        let eval_weissinger = || -> Result<[f64; 10], FlyerSystemError> {
-            let b = self
-                .design
-                .force_buildup(v_xz, alpha, delta_canard_rad, omega_guess, q_pitch, rho)
-                .map_err(|e| FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message)))?;
-
-            // Strip force_buildup's level-flight gravity (`mg(-sin alpha, 0, cos alpha)`)
-            // because fs_mbd::component::RigidBody applies true world gravity once.
-            let mg = self.design.gross_mass_kg * GRAVITY_MPS2;
-            let fx = b.force_n[0] + mg * det::sin(alpha);
-            let fz = b.force_n[2] - mg * det::cos(alpha);
-            let my = b.moment_y_nm;
-
-            // 6-DOF lateral & directional aerodynamics acting directly on the single RigidBody
+        let pos_mid = v3_scale(v3_add(old.pos_world_m, pos1), 0.5);
+        let eval_weissinger = || -> Result<([f64; 10], [f64; 2]), FlyerSystemError> {
+            let map_refusal =
+                |e: fs_flyer::Refusal| FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message));
             let q_dyn = 0.5 * rho * v_air * v_air;
-            let s_wing = 51.0_f64;
-            let b_wing = self.design.wing_span_m;
-            let cl_alpha_strip = 5.5_f64;
 
-            // Sideforce from struts, vertical twin rudders, and pilot/engine cross-section
-            let s_side = 5.2_f64;
-            let fy = -0.5 * rho * v_air * s_side * 1.15 * v_lat;
-
-            // Real aeroelastic wing-warping via fs_flyer::aerowarp::ReducedAeroelasticWarp
-            let loaded_twist = match self.warp_model.evaluate(warp_cmd_rad, q_dyn, alpha) {
-                Ok(rep) => {
-                    let (proj, norm) = rep
-                        .strips
-                        .iter()
-                        .zip(&self.warp_model.basis)
-                        .fold((0.0, 0.0), |(p, n), (st, &bi)| {
-                            (p + st.loaded_rad * bi, n + bi * bi)
-                        });
-                    if norm > 0.0 { proj / norm } else { 0.0 }
+            // Step B + C: real aeroelastic wing-warping via ReducedAeroelasticWarp fed into
+            // the 16 wing strips' StripSpec::twist_rad, and slaved twin vertical rudders
+            // (SurfaceId::Vertical) deflected by rudder_warp_slaving_ratio * warp_cmd_rad.
+            let mut strips = self.base_strips.clone();
+            let loaded_twist = if warp_cmd_rad != 0.0 && q_dyn > 0.0 {
+                match self.warp_model.evaluate(warp_cmd_rad, q_dyn, alpha) {
+                    Ok(rep) => {
+                        let wing_count = (2 * self.design.n_span_wing).min(rep.strips.len());
+                        for s in 0..wing_count {
+                            let st = rep.strips[s];
+                            strips[s].twist_rad += st.commanded_rad * st.effectiveness;
+                        }
+                        warp_cmd_rad * rep.mean_effectiveness
+                    }
+                    Err(_) => 0.0,
                 }
-                Err(_) => 0.0,
-            };
-
-            let p_rate = omega_mid_body[0];
-            let r_rate = omega_mid_body[2];
-            let l_warp = q_dyn * s_wing * b_wing * cl_alpha_strip * loaded_twist * (1.0 / 3.0);
-            let l_damp = -q_dyn
-                * s_wing
-                * b_wing
-                * cl_alpha_strip
-                * (b_wing / (4.0 * v_air.max(1.0)))
-                * p_rate;
-            let mx = l_warp + l_damp;
-
-            let q_ratio = q_dyn / REF_DYNAMIC_PRESSURE_PA;
-            let n_induced = q_ratio * K_INDUCED_YAW_NM_PER_RAD_AT_REF_Q * loaded_twist;
-            let n_rudder = if self.card.rudder_linked {
-                q_ratio * self.card.rudder_gain_nm_per_rad * warp_cmd_rad
             } else {
                 0.0
             };
-            let n_damp =
-                -0.06 * q_dyn * s_wing * b_wing * (b_wing / (2.0 * v_air.max(1.0))) * r_rate;
-            let n_weathercock = 0.025 * q_dyn * s_wing * b_wing * beta;
-            let mz = n_induced + n_rudder + n_damp + n_weathercock;
+            if self.card.rudder_linked && warp_cmd_rad != 0.0 {
+                let rudder_twist = self.card.rudder_warp_slaving_ratio * warp_cmd_rad;
+                for strip in &mut strips[self.rudder_strip_start..] {
+                    strip.twist_rad += rudder_twist;
+                }
+            }
 
-            let q_prop = (b.coupled.torque_nm[0] + b.coupled.torque_nm[1]).max(0.0);
-            Ok([
-                fx,
-                fy,
-                fz,
-                mx,
-                my,
-                mz,
-                q_prop,
-                b.lift_n,
-                b.drag_n,
-                b.thrust_n[0] + b.thrust_n[1],
-            ])
+            let surfaces = LiftingSurfaces::new(
+                &self.panels,
+                &strips,
+                &self.properties,
+                &self.groups,
+            )
+            .map_err(map_refusal)?;
+            let propulsion = GearedPropulsion::new_spatial(&self.design, &self.assembly, self.mounts)
+                .map_err(map_refusal)?
+                .with_lifting_surfaces(&surfaces)
+                .map_err(map_refusal)?;
+            let rigid = SixDofState {
+                pos_m: pos_mid,
+                vel_mps: v_mid_world,
+                quat: q_mid.components(),
+                omega_body: omega_mid_body,
+            };
+            let geared_state = self
+                .assembly
+                .state_from_speed(rigid, 0.0, omega_guess)
+                .map_err(map_refusal)?;
+            let eval = propulsion
+                .evaluate(
+                    &geared_state,
+                    PropulsionInputs {
+                        density_kg_m3: rho,
+                        canard_rad: delta_canard_rad,
+                        motor_nm: 0.0,
+                        gravity_world_mps2: [0.0; 3],
+                    },
+                    &|_| Ok(v_wind_world),
+                    old.last_w_slip,
+                )
+                .map_err(map_refusal)?;
+
+            let [fx, fy, fz] = eval.aerodynamic_force_body_n;
+            let [mx, my, mz_lattice] = eval.loads.carrier.moment_nm;
+
+            let lift_n = eval
+                .coupled
+                .strip_velocity_mps
+                .as_deref()
+                .map_or(-fz, |local| {
+                    let mut lift = 0.0;
+                    for (s, strip) in strips.iter().enumerate() {
+                        let v = local[s];
+                        for &j in &strip.panel_indices {
+                            let p = &self.panels[j];
+                            let seg = v3_sub(p.b, p.a);
+                            let vz = v[0] * seg[1] - v[1] * seg[0];
+                            lift -= rho * eval.coupled.gamma[j] * vz;
+                        }
+                    }
+                    lift
+                });
+            let thrust_total = eval.coupled.thrust_n[0] + eval.coupled.thrust_n[1];
+            let f_aero_only = [fx - thrust_total, fy, fz];
+            let drag_n = if v_air > 0.0 {
+                (-v3_dot(f_aero_only, v_rel_body) / v_air).max(0.0)
+            } else {
+                0.0
+            };
+
+            // All lateral & directional loads (sideforce, roll from warp, roll damping,
+            // rudder yaw, weathercock, yaw damping) come directly from the framed spatial
+            // lattice + parasite ledger. Only the declared first-order differential
+            // induced-drag yaw bundle (not resolved by CG-lumped InducedDragGroup) is added.
+            let q_ratio = q_dyn / REF_DYNAMIC_PRESSURE_PA;
+            let n_induced = q_ratio * self.card.induced_yaw_nm_per_rad_at_ref_q * loaded_twist;
+            let mz = mz_lattice + n_induced;
+
+            let q_prop = (eval.coupled.torque_nm[0] + eval.coupled.torque_nm[1]).max(0.0);
+            Ok((
+                [
+                    fx,
+                    fy,
+                    fz,
+                    mx,
+                    my,
+                    mz,
+                    q_prop,
+                    lift_n,
+                    drag_n,
+                    thrust_total,
+                ],
+                eval.coupled.w_slip,
+            ))
         };
 
-        let (vals, used_weissinger) = if w_weiss >= 1.0 - 1.0e-12 {
-            (eval_weissinger()?, true)
+        let (vals, used_weissinger, next_w_slip) = if w_weiss >= 1.0 - 1.0e-12 {
+            let (hi, w_slip) = eval_weissinger()?;
+            (hi, true, Some(w_slip))
         } else if w_weiss <= 1.0e-12 {
-            (eval_low_speed(), false)
+            (eval_low_speed(), false, None)
         } else {
-            let hi = eval_weissinger()?;
+            let (hi, w_slip) = eval_weissinger()?;
             let lo = eval_low_speed();
             let mut blended = [0.0_f64; 10];
             for i in 0..10 {
                 blended[i] = w_weiss * hi[i] + (1.0 - w_weiss) * lo[i];
             }
-            (blended, true)
+            (blended, true, Some(w_slip))
         };
 
         let [
@@ -1019,6 +1338,7 @@ impl Component for FlyerAeroPropulsionComponent {
             lattice_weight: w_weiss,
             canard_applied_rad: delta_canard_rad,
             warp_applied_rad: warp_cmd_rad,
+            last_w_slip: next_w_slip,
         };
 
         let scale_j = stored_before
@@ -2548,8 +2868,11 @@ mod tests {
         let s03 = sim_1903.snapshot();
         assert!(s01.used_weissinger_bemt && s03.used_weissinger_bemt);
         assert!(
-            s01.euler_rad[0] > 0.01 && s03.euler_rad[0] > 0.01,
-            "positive warp must bank right wing down on the 6-DOF body: phi01={:.4}, phi03={:.4}",
+            s01.euler_rad[0] > 0.01
+                && s01.euler_rad[0] < 0.8
+                && s03.euler_rad[0] > 0.01
+                && s03.euler_rad[0] < 0.8,
+            "positive warp must bank right wing down within physical lattice bounds on the 6-DOF body: phi01={:.4}, phi03={:.4}",
             s01.euler_rad[0],
             s03.euler_rad[0]
         );
@@ -3168,6 +3491,129 @@ mod tests {
             s_end.ledger_energy_residual_j.abs() < 1.0e-4,
             "ledger closes: {:.3e} J",
             s_end.ledger_energy_residual_j
+        );
+    }
+
+    fn probe_aero_wrench(
+        rudder_linked: bool,
+        v_body_mps: [f64; 3],
+        omega_body_rad_s: [f64; 3],
+        warp_cmd_rad: f64,
+    ) -> ([f64; 3], [f64; 3]) {
+        let gate = CancelGate::new_clock_free();
+        let mut card = FlyerDynamicCard::airborne_trim_cruise(rudder_linked);
+        // Zero pitch so body and world axes coincide on this isolated probe.
+        card.initial_pitch_rad = 0.0;
+        let comp = FlyerAeroPropulsionComponent::new(card.clone());
+        let old = AeroPropulsionState::initial(&card).unwrap();
+        let mut new = old.clone();
+        let drive_pt = comp.design().drive_at(old.omega_prop_rad_s).unwrap();
+        // Inputs: -v_mid (3), -omega_mid (3), +v_wind (3), Q_drive (1), [dc, warp] (2), T_amb (1)
+        let inputs = [
+            -v_body_mps[0],
+            -v_body_mps[1],
+            -v_body_mps[2],
+            -omega_body_rad_s[0],
+            -omega_body_rad_s[1],
+            -omega_body_rad_s[2],
+            0.0,
+            0.0,
+            0.0,
+            drive_pt.prop_torque_nm,
+            card.initial_canard_rad,
+            warp_cmd_rad,
+            card.ambient_temp_k,
+        ];
+        let mut outputs = [0.0_f64; 11];
+        let prop = with_cx(&gate, |cx| {
+            comp.propose(&old, 1.0 / 120.0, &inputs, &mut new, &mut outputs, cx)
+        })
+        .expect("isolated spatial lattice probe must converge");
+        assert!(matches!(prop, Proposal::Step(_)));
+        assert!(new.used_weissinger_bemt && new.lattice_weight > 0.999);
+        // Rotate world force back into midpoint body frame so sideslip force is in body axes.
+        let q_mid = old
+            .orientation
+            .right_exp(to_vec3(v3_scale(omega_body_rad_s, 0.5 / 120.0)))
+            .unwrap();
+        let f_body = from_vec3(
+            q_mid.rotate_world_to_body(Vec3::new(outputs[0], outputs[1], outputs[2])),
+        );
+        let tau_body = [outputs[3], outputs[4], outputs[5]];
+        (f_body, tau_body)
+    }
+
+    #[test]
+    fn lattice_roll_moment_opposes_roll_rate() {
+        let v_trim = FlyerDynamicCard::airborne_trim_cruise(true).initial_vel_world_mps[0];
+        let (_, tau_pos) = probe_aero_wrench(true, [v_trim, 0.0, 0.8], [0.25, 0.0, 0.0], 0.0);
+        let (_, tau_neg) = probe_aero_wrench(true, [v_trim, 0.0, 0.8], [-0.25, 0.0, 0.0], 0.0);
+        assert!(
+            tau_pos[0] < -100.0,
+            "positive roll rate must draw negative roll damping torque from the lattice, got Mx={:.2} N*m",
+            tau_pos[0]
+        );
+        assert!(
+            tau_neg[0] > 100.0,
+            "negative roll rate must draw positive roll damping torque from the lattice, got Mx={:.2} N*m",
+            tau_neg[0]
+        );
+        assert!(
+            (tau_pos[0] + tau_neg[0]).abs() < 1.0e-3 * tau_pos[0].abs(),
+            "roll damping must be antisymmetric in roll rate: Mx(+p)={:.3}, Mx(-p)={:.3}",
+            tau_pos[0],
+            tau_neg[0]
+        );
+    }
+
+    #[test]
+    fn lattice_side_force_opposes_sideslip_and_rudder_yaw_has_weathercock_sign() {
+        let v_trim = FlyerDynamicCard::airborne_trim_cruise(true).initial_vel_world_mps[0];
+        // Positive lateral body velocity (+v_lat -> positive sideslip beta > 0) must produce
+        // negative side force (Fy < 0) and positive weathercock yaw moment (Mz > 0, nose right).
+        let (f_pos, tau_pos) = probe_aero_wrench(true, [v_trim, 2.0, 0.8], [0.0, 0.0, 0.0], 0.0);
+        let (f_neg, tau_neg) = probe_aero_wrench(true, [v_trim, -2.0, 0.8], [0.0, 0.0, 0.0], 0.0);
+        assert!(
+            f_pos[1] < -20.0 && f_neg[1] > 20.0,
+            "side force must oppose sideslip: Fy(+beta)={:.2} N, Fy(-beta)={:.2} N",
+            f_pos[1],
+            f_neg[1]
+        );
+        assert!(
+            tau_pos[2] > 50.0 && tau_neg[2] < -50.0,
+            "aft vertical rudders must produce weathercock yaw into sideslip: Mz(+beta)={:.2} N*m, Mz(-beta)={:.2} N*m",
+            tau_pos[2],
+            tau_neg[2]
+        );
+        // Pure positive yaw rate (+r -> aft rudder sweeps left) must draw opposing yaw damping.
+        let (_, tau_r) = probe_aero_wrench(true, [v_trim, 0.0, 0.8], [0.0, 0.0, 0.25], 0.0);
+        assert!(
+            tau_r[2] < -50.0,
+            "positive yaw rate must draw negative yaw damping from the vertical rudders, got Mz={:.2} N*m",
+            tau_r[2]
+        );
+    }
+
+    #[test]
+    fn lattice_wing_warp_and_linked_rudder_signs_and_bounds() {
+        let v_trim = FlyerDynamicCard::airborne_trim_cruise(true).initial_vel_world_mps[0];
+        let (_, tau_unlinked) = probe_aero_wrench(false, [v_trim, 0.0, 0.8], [0.0, 0.0, 0.0], 0.08);
+        let (_, tau_linked) = probe_aero_wrench(true, [v_trim, 0.0, 0.8], [0.0, 0.0, 0.0], 0.08);
+        assert!(
+            tau_unlinked[0] > 200.0 && tau_unlinked[0] < 4_000.0,
+            "positive wing warp through StripSpec::twist_rad must roll right within physical lattice bounds, got Mx={:.2} N*m",
+            tau_unlinked[0]
+        );
+        assert!(
+            tau_linked[0] > 200.0 && tau_linked[0] < 4_000.0,
+            "linked-rudder wing warp roll must remain positive and bounded, got Mx={:.2} N*m",
+            tau_linked[0]
+        );
+        assert!(
+            tau_linked[2] > 100.0 && tau_linked[2] > tau_unlinked[2] + 100.0,
+            "slaved twin vertical rudders must supply proverse yaw: Mz_linked={:.2} N*m vs Mz_unlinked={:.2} N*m",
+            tau_linked[2],
+            tau_unlinked[2]
         );
     }
 }

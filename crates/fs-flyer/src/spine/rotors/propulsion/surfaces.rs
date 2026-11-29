@@ -6,8 +6,10 @@
 
 use super::{AerodynamicFields, GearedPropulsion, Refusal, reject, vec, wing_error};
 use fs_ga::{Vec3, Wrench};
-use fs_wing::nonlinear::{SectionFrame, StripSpec};
-use fs_wing::{MAX_PANELS, Panel};
+use fs_wing::MAX_PANELS;
+pub use fs_wing::nonlinear::StripSpec;
+use fs_wing::nonlinear::SectionFrame;
+pub use fs_wing::{Panel, SurfaceId, flat_surface};
 use std::borrow::Cow;
 
 /// Per-strip section and control data; no horizontal-wing defaults are inferred.
