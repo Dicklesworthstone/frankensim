@@ -52,7 +52,7 @@ Boundary contracts, inherited by every future API entry:
 
 | Entry | Kind | Contract |
 |---|---|---|
-| `hello_spin` / `flyer_hello_spin` | pure / wasm | deterministic free rigid-body CG2 spin over canonical `fs_ga::So3` state (`fs_time::lie::rigid_body_step`); refuses non-finite input, non-positive inertia, orientation outside SO(3), out-of-domain dt, steps > 1,000,000 |
+| `hello_spin` / `flyer_hello_spin` | pure / wasm | deterministic free rigid-body symmetric-split spin over canonical `fs_ga::So3` state (`fs_time::lie::compensated::rigid_body_momentum_step`, eliminating secular scalar-trig norm drift without renormalization); refuses non-finite input, non-positive inertia, orientation outside SO(3), out-of-domain dt, steps > 1,000,000 |
 | `hello_digest` / `flyer_hello_digest` | pure / wasm | full-trajectory bit-exact content digest (hex) under the versioned domain; performs the same admission, including the exact step cap, before allocation |
 | `hello_spin_json`, `refusal_envelope`, `hello_envelope` | pure | the JS envelope renderers (shared by native tests and the boundary) |
 | `aero_step` / `flyer_aero_step` | pure / wasm | second-order symmetric momentum kick–drift–kick rotation through `fs_time::lie::rigid_body_torque_step`; torque is held in the principal body frame over each tick, with the same state/step admission as `hello_spin` |

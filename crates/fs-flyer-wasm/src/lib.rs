@@ -24,7 +24,8 @@
 
 use fs_blake3::hash_domain;
 use fs_ga::{Quat, So3, Vec3};
-use fs_time::lie::{rigid_body_step, rigid_body_torque_step};
+use fs_math::dd::Dd;
+use fs_time::lie::{compensated::rigid_body_momentum_step, rigid_body_torque_step};
 
 pub mod archive;
 pub mod engine;
@@ -224,15 +225,50 @@ fn rotation_to_boundary(rotation: So3) -> [f64; 4] {
 
 fn canonical_rigid_body_step(
     rotation: So3,
-    omega_body: Vec3,
+    momentum: [Dd; 3],
     inertia: Vec3,
     dt_s: f64,
-) -> Result<(So3, Vec3), Refusal> {
-    rigid_body_step(rotation, omega_body, inertia, dt_s).map_err(|error| Refusal {
+) -> Result<(So3, [Dd; 3]), Refusal> {
+    rigid_body_momentum_step(rotation, momentum, inertia, dt_s).map_err(|error| Refusal {
         code: "lie-step-refused",
         message: format!("canonical fs-time rigid-body step refused: {error}"),
         ranked_repairs: vec!["reduce the timestep or inspect the upstream state".into()],
     })
+}
+
+fn initial_body_momentum(inertia: Vec3, omega_body: Vec3) -> Result<[Dd; 3], Refusal> {
+    let momentum = [
+        Dd::from_f64(inertia.x) * Dd::from_f64(omega_body.x),
+        Dd::from_f64(inertia.y) * Dd::from_f64(omega_body.y),
+        Dd::from_f64(inertia.z) * Dd::from_f64(omega_body.z),
+    ];
+    if !momentum
+        .iter()
+        .all(|component| component.hi.is_finite() && component.lo.is_finite())
+    {
+        return Err(Refusal {
+            code: "lie-step-refused",
+            message: "canonical fs-time rigid-body angular momentum is not finite".into(),
+            ranked_repairs: vec!["reduce angular velocity or principal inertia".into()],
+        });
+    }
+    Ok(momentum)
+}
+
+fn body_velocity_from_momentum(momentum: [Dd; 3], inertia: Vec3) -> Result<[f64; 3], Refusal> {
+    let omega = [
+        momentum[0].hi / inertia.x,
+        momentum[1].hi / inertia.y,
+        momentum[2].hi / inertia.z,
+    ];
+    if !omega.iter().all(|value| value.is_finite()) {
+        return Err(Refusal {
+            code: "lie-step-refused",
+            message: "canonical fs-time rigid-body angular velocity is not finite".into(),
+            ranked_repairs: vec!["reduce the timestep or inspect the upstream state".into()],
+        });
+    }
+    Ok(omega)
 }
 
 fn admit_hello(
@@ -303,13 +339,14 @@ pub fn hello_spin(
     dt_s: f64,
     steps: u32,
 ) -> Result<HelloState, Refusal> {
-    let (mut rotation, mut angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let (mut rotation, angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let mut momentum = initial_body_momentum(inertia, angular)?;
     for _ in 0..steps {
-        (rotation, angular) = canonical_rigid_body_step(rotation, angular, inertia, dt_s)?;
+        (rotation, momentum) = canonical_rigid_body_step(rotation, momentum, inertia, dt_s)?;
     }
     Ok(HelloState {
         quaternion: rotation_to_boundary(rotation),
-        omega_body: [angular.x, angular.y, angular.z],
+        omega_body: body_velocity_from_momentum(momentum, inertia)?,
         steps,
     })
 }
@@ -328,7 +365,8 @@ pub fn hello_digest(
     dt_s: f64,
     steps: u32,
 ) -> Result<String, Refusal> {
-    let (mut rotation, mut angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let (mut rotation, angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let mut momentum = initial_body_momentum(inertia, angular)?;
     let canonical_q0 = rotation_to_boundary(rotation);
     let mut payload = Vec::with_capacity(8 * (7 * steps as usize + 11));
     for value in inertia_kg_m2
@@ -341,9 +379,9 @@ pub fn hello_digest(
     }
     payload.extend_from_slice(&steps.to_le_bytes());
     for _ in 0..steps {
-        (rotation, angular) = canonical_rigid_body_step(rotation, angular, inertia, dt_s)?;
+        (rotation, momentum) = canonical_rigid_body_step(rotation, momentum, inertia, dt_s)?;
         let quaternion = rotation_to_boundary(rotation);
-        let omega = [angular.x, angular.y, angular.z];
+        let omega = body_velocity_from_momentum(momentum, inertia)?;
         for value in quaternion.iter().chain(omega.iter()) {
             payload.extend_from_slice(&value.to_bits().to_le_bytes());
         }
@@ -1028,8 +1066,13 @@ mod tests {
         // Native aarch64/x86 and wasm-in-node must all reproduce this exact
         // value (the E6.2 six-lane program consumes it). Golden-bump protocol
         // applies to any change.
+        // Golden bump 2026-11-29 (frankensim-zjdcm): hello_spin/hello_digest
+        // upgraded from the old RK2 step (replaced by 5b0c66da59) to
+        // fs_time::lie::compensated::rigid_body_momentum_step (9c36e0919d),
+        // eliminating scalar det::cos/sin norm drift so MAX_HELLO_STEPS
+        // (1,000,000 steps) completes without renormalization.
         assert_eq!(
-            base, "03bb383e716e64c7315e29639bc8d49f418396e1f929802f55ed9e500dfc063f",
+            base, "6869d7493dce7ba3da50a8495187c1d09a6bf0abfe341c7f3bde669d983277b7",
             "canonical hello digest moved — determinism regression or an \
              intentional kernel change requiring the golden-bump protocol"
         );
@@ -1055,9 +1098,10 @@ mod tests {
     #[test]
     fn refusals_are_typed_ranked_and_cap_exact() {
         // Cap AND cap+1 (workspace law).
-        assert!(hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS - 1).is_ok());
+        hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS - 1)
+            .expect("cap - 1 is admitted");
         let at_cap = hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS);
-        assert!(at_cap.is_ok(), "the cap itself is admitted");
+        assert!(at_cap.is_ok(), "the cap itself is admitted: {at_cap:?}");
         let over = hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS + 1).unwrap_err();
         assert_eq!(over.code, "step-budget-exceeded");
         assert!(!over.ranked_repairs.is_empty());
