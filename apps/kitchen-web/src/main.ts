@@ -14,6 +14,7 @@ import { coolPieces, mountCoolLab } from "./three/coolLab";
 import { holdPieces, mountHoldLab } from "./three/holdLab";
 import { hoodPieces, mountHoodLab } from "./three/hoodLab";
 import { caseToPlatePieces, mountCaseToPlateLab } from "./three/caseToPlateLab";
+import { mountTrayLab, trayPieces } from "./three/trayCostLab";
 import { mountWalkInLab, walkInPieces } from "./three/walkInLab";
 import { prefetchSteakTissue } from "./three/models/steakPrefetch";
 import { prefetchBouleLayers } from "./three/models/boulePrefetch";
@@ -310,6 +311,7 @@ function bootstrap(): void {
     { id: "cold", el: document.getElementById("cold")!, mount: mountColdChainLab, done: false, pieces: coldPieces() },
     { id: "walkin-week", el: document.getElementById("walkin-week")!, mount: mountWalkInLab, done: false, pieces: walkInPieces() },
     { id: "case-to-plate", el: document.getElementById("case-to-plate")!, mount: mountCaseToPlateLab, done: false, pieces: caseToPlatePieces() },
+    { id: "tray-cost", el: document.getElementById("tray-cost")!, mount: mountTrayLab, done: false, pieces: trayPieces() },
     { id: "brigade", el: document.getElementById("brigade")!, mount: mountBrigadeStage, done: false, pieces: BRIGADE_PIECES },
     { id: "pivot", el: document.getElementById("pivot")!, mount: mountPivotLab, done: false, pieces: PIVOT_PIECES },
     { id: "week", el: document.getElementById("week")!, mount: mountWeekLab, done: false, pieces: WEEK_PIECES },

@@ -167,7 +167,7 @@ async function main() {
     }
 
     // 4. Mount all chapters cleanly by scrolling through each and verifying every figure's WebGL canvas renders non-blank frames
-    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
     const canvasSelectors = [
       "[data-hero-canvas]",
       "[data-eq-canvas]",
@@ -177,6 +177,7 @@ async function main() {
       "[data-cold-canvas]",
       "[data-wo-canvas]",
       "[data-cp-canvas]",
+      "[data-tc-canvas]",
       "[data-brigade-canvas]",
       "[data-pivot-canvas]",
       "[data-week-canvas]",
@@ -755,6 +756,77 @@ async function main() {
         });
       }
 
+      if (sid === "tray-cost") {
+        // The lunch for 20 at October 2026's prices against two years before: the chuck tray costs $91 and keeps $149
+        // of its $240 (it kept $167), the lunch keeps $420 of $560 and 28 portions go back. By the end the guests have
+        // taken 14, 11, 15 and 12. Swapped to pork the tray keeps $203, the lunch $474, and only 9 take it. Through the
+        // whole film no hand (3.2 m/s at most: a walking arm's swing) or plate jumps, no two guests come closer than the trays' spacing, and each hand is where
+        // its arm reaches (within 3 cm, in the fastest turns of the spoon).
+        const tc = (fn, arg) => page.$eval("[data-tc-stage]", fn, arg);
+        const tiles = () => page.evaluate(() => ["cost", "kept", "lunch", "left"].map((k) => document.querySelector(`[data-tc-${k}]`)?.textContent ?? "").join("|"));
+        // The film waits for its guests to be dressed; so does the check.
+        await page.waitForFunction(() => document.querySelector("[data-tc-stage]")?.traycost?.info().running, { timeout: 60000 });
+        const base = await tc((el) => el.traycost.info());
+        const t0 = await tiles();
+        console.log(`[verify-chrome] The lunch's trays: ${t0} | film ${base.length} s | ${base.status.slice(0, 100)}`);
+        if (t0 !== "$91|$149|$420 of $560|28 portions" || !/keeps \$149 of its \$240; two years before, the beef as written kept \$167/.test(base.status)) throw new Error(`The lunch's trays: as set the tiles are not as expected: ${JSON.stringify({ t0, status: base.status })}`);
+        const motion = await tc((el) => {
+          const c = el.traycost;
+          c.hold(true);
+          const len = c.info().length;
+          const fast = { hand: { v: 0, t: 0, g: -1 }, plate: { v: 0, t: 0, g: -1 }, pair: { d: 9, t: 0 }, err: { e: 0, t: 0, g: -1 }, seen: 0 };
+          const speed = (a, b, dt) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
+          let last = new Map();
+          for (let t = 0; t < len; t += 0.1) {
+            c.seek(t);
+            const now = new Map(c.probe().guests.map((g) => [g.g, g]));
+            for (const [k, g] of now) {
+              const was = last.get(k);
+              if (was) {
+                fast.seen++;
+                for (const i of [0, 1]) {
+                  const v = speed(g.hands[i], was.hands[i], 0.1);
+                  if (v > fast.hand.v) fast.hand = { v: +v.toFixed(2), t: +t.toFixed(1), g: k };
+                }
+                if (g.plate && was.plate) {
+                  const v = speed(g.plate, was.plate, 0.1);
+                  if (v > fast.plate.v) fast.plate = { v: +v.toFixed(2), t: +t.toFixed(1), g: k };
+                }
+              }
+              const e = Math.max(...g.gripErr);
+              if (e > fast.err.e) fast.err = { e, t: +t.toFixed(1), g: k };
+              for (const [j, h] of now) if (j > k) {
+                const d = Math.hypot(g.at[0] - h.at[0], g.at[1] - h.at[1]);
+                if (d < fast.pair.d) fast.pair = { d: +d.toFixed(3), t: +t.toFixed(1) };
+              }
+            }
+            last = now;
+          }
+          c.seek(len - 1);
+          return { ...fast, taken: c.info().taken };
+        });
+        console.log(`[verify-chrome] The lunch's trays, the film: taken ${motion.taken.join(", ")}; fastest hand ${motion.hand.v} m/s at ${motion.hand.t} s, plate ${motion.plate.v} m/s; closest guests ${motion.pair.d} m; widest reach ${motion.err.e} m; ${motion.seen} guest-steps`);
+        if (motion.taken.join(",") !== "14,11,15,12") throw new Error(`The lunch's trays: by the end the guests have not taken 14, 11, 15 and 12: ${JSON.stringify(motion.taken)}`);
+        if (motion.seen < 1000 || motion.hand.v > 3.2 || motion.plate.v > 3 || motion.pair.d < 0.6 || motion.err.e > 0.03) throw new Error(`The lunch's trays: a hand or plate jumps, two guests crowd, or a hand misses its reach: ${JSON.stringify(motion)}`);
+        await tc((el) => el.traycost.set({ beef: "pork" }));
+        await sleep(200);
+        const tp = await tiles();
+        const pork = await tc((el) => {
+          el.traycost.seek(el.traycost.info().length - 1);
+          return el.traycost.info().taken;
+        });
+        console.log(`[verify-chrome] The lunch's trays, with pork: ${tp} | taken ${pork.join(", ")}`);
+        if (tp !== "$37|$203|$474 of $560|33 portions" || pork[0] !== 9) throw new Error(`The lunch's trays: with pork the tiles or the takers are not as expected: ${JSON.stringify({ tp, pork })}`);
+        await tc((el) => {
+          el.traycost.set({ beef: "chuck" });
+          el.traycost.seek(70);
+        });
+        await sleep(400);
+        await page.screenshot({ path: path.join(VERIFY_DIR, "ch4-tray-cost.png"), fullPage: false });
+        console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch4-tray-cost.png");
+        await tc((el) => el.traycost.hold(false));
+      }
+
       if (sid === "hood") {
         // Flush with the hood's edge and the gap open, the broilers need 5,100 cfm: at the code's 4,000 smoke rolls out
         // under the edge. Pushed 12 inches back with the gap sealed they need 2,800: all of it caught, and none out in
@@ -925,9 +997,9 @@ async function main() {
       }
     }
 
-    // 5. Verify ALL 26 WebGL canvases (22 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
+    // 5. Verify ALL 27 WebGL canvases (23 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
     const nonBlankSummary = await page.evaluate(async () => {
-      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
       const sels = [
         "[data-hero-canvas]",
         "[data-eq-canvas]",
@@ -937,6 +1009,7 @@ async function main() {
         "[data-cold-canvas]",
         "[data-wo-canvas]",
         "[data-cp-canvas]",
+        "[data-tc-canvas]",
         "[data-brigade-canvas]",
         "[data-pivot-canvas]",
         "[data-week-canvas]",
