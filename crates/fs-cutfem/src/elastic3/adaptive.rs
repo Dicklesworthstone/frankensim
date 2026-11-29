@@ -115,7 +115,7 @@ impl AdaptiveElasticity3 {
     ) -> Result<Self, ElasticityError3> {
         control.poll()?;
         let material = MaterialProvider3::from_field(field)?;
-        Self::build_material_core(domain, tree, sdf, &material, clamp, options, true, control)
+        Self::build_material_core(domain, tree, sdf, &material, clamp, options, false, control)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -524,6 +524,11 @@ impl AdaptiveElasticity3 {
         }
         if checkpoint(0).is_break() {
             return Err(ElasticityError3::Cancelled);
+        }
+        if !self.fixed.iter().any(|b| *b) && self.raw.embedded.is_none() {
+            return Err(ElasticityError3::Invalid(
+                "no displacement support selected",
+            ));
         }
         let rhs: Vec<f64> = force
             .iter()

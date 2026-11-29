@@ -205,6 +205,52 @@ pub(super) fn direction_witness(
     )))
 }
 
+/// Project an audited candidate onto the admitted mobility range `Q Q^T p`.
+///
+/// Any component in `ker(W)` carries zero physical velocity and can introduce
+/// opposite tangential gauge impulses on duplicate/coupled rows that defeat
+/// `direction_witness` on the raw Krylov iterate. The caller still re-audits
+/// the projected candidate against the original mobility, Coulomb law, work
+/// and `direction_witness`.
+pub(super) fn range_representative(
+    range: &RangeAdmission,
+    point: &[f64],
+    config: FrictionalContactConfig,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Option<Vec<f64>>, FrictionalContactError> {
+    let d = range.dimension;
+    let n = d / 3;
+    let mut projected = vec![0.0; d];
+    for &mode in &range.retained {
+        poll(cancelled)?;
+        let mut coeff = 0.0;
+        for row in 0..d {
+            coeff += range.vectors[row * d + mode] * point[row];
+        }
+        for row in 0..d {
+            projected[row] += coeff * range.vectors[row * d + mode];
+        }
+    }
+    if projected.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+    let normal_scale = (0..n).fold(0.0_f64, |m, i| m.max(projected[3 * i]));
+    let zero_floor = (512.0 * f64::EPSILON * d as f64 * normal_scale).min(config.impulse_tolerance);
+    for i in 0..n {
+        let a = 3 * i;
+        if projected[a] < 0.0 {
+            if -projected[a] <= zero_floor {
+                projected[a] = 0.0;
+                projected[a + 1] = 0.0;
+                projected[a + 2] = 0.0;
+            } else {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(projected))
+}
+
 /// Try an algebraic representative with common tangential / normal traction
 /// magnitude along the free-slip directions. The proposal is covariant under
 /// independent changes of each tangent basis. It is deliberately not a motion
@@ -293,8 +339,19 @@ pub(super) fn coherent_representative(
             normal[j] += factor.v[j * n + k] * component;
         }
     }
-    if normal.iter().any(|v| !v.is_finite() || *v < 0.0) {
-        return Ok(None);
+    let normal_scale = normal.iter().copied().fold(0.0_f64, f64::max);
+    let zero_floor = (512.0 * f64::EPSILON * d as f64 * normal_scale).min(config.impulse_tolerance);
+    for value in &mut normal {
+        if !value.is_finite() {
+            return Ok(None);
+        }
+        if *value < 0.0 {
+            if -*value <= zero_floor {
+                *value = 0.0;
+            } else {
+                return Ok(None);
+            }
+        }
     }
     let candidate: Vec<_> = normal
         .iter()
