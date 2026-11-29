@@ -693,8 +693,9 @@ async function main() {
         // A 40 lb case at USDA's average braise (66.07%) and the plan's 7.4 oz: 24.6 lb cooked, 53 lunches, 9 cases for
         // Thursday's 431, and of the week's 10 cases 77 lb should be left (as the walk-in week finds). The scale climbs a
         // trimmed piece (2.66 lb) at a time to 18.6 lb for the first panful, reads nothing while the pan is carried, and
-        // the cooked 24.6 lb once the clean pan is set on it. At 45% kept the same order comes up 75 lb short. Through the
-        // whole film neither cook's hand jumps and no piece of meat does.
+        // the cooked 24.6 lb once the clean pan is set on it. The camera is out front for the trim and has come round to
+        // the skillet's side for the tongs and the weigh-out. At 45% kept the same order comes up 75 lb short. Through
+        // the whole film neither cook's hand jumps and no piece of meat does.
         const info = () => page.$eval("[data-cp-stage]", (el) => el.caseplate.info());
         const at = async (r) => {
           await page.$eval("[data-cp-stage]", (el, r) => {
@@ -713,7 +714,8 @@ async function main() {
         const full = await at(k.pick0 - 0.3);
         const carried = await at(k.tip0 - 1);
         const out = await at(base.b.placed + 0.5);
-        console.log(`[verify-chrome] What a case comes to, the scale: ${full.reading} lb before the first trip, ${carried.reading} carried, ${out.reading} out | ${out.hud.slice(0, 100)}`);
+        console.log(`[verify-chrome] What a case comes to, the scale: ${full.reading} lb before the first trip, ${carried.reading} carried, ${out.reading} out | camera round ${full.cam.k} then ${out.cam.k} | ${out.hud.slice(0, 100)}`);
+        if (full.cam.k !== 0 || out.cam.k !== 1) throw new Error(`What a case comes to: the camera is not out front for the trim and at the skillet's side for the weigh-out: ${JSON.stringify({ trim: full.cam, out: out.cam })}`);
         if (Math.abs(full.reading - 18.6) > 0.05 || carried.reading !== 0 || Math.abs(out.reading - 24.58) > 0.05 || !/24\.6 lb of braised short rib/.test(out.hud)) throw new Error(`What a case comes to: the scale does not read the case as it goes: ${JSON.stringify({ full, carried, out })}`);
         // Every tenth of a second of the routine, seeking (which shows the moment at once): the fastest hand and piece.
         const motion = await page.$eval("[data-cp-stage]", (el, end) => {
