@@ -1579,12 +1579,13 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
             // Its geometry admits the current volume together with the force;
             // interval pressure work is evaluated by that same owner below.
             let loaded = |displacement: &[f64], before: Option<&[f64]>| -> Result<
-                (Vec<f64>, f64, Option<Dd>, Vec<pressure::cavity::TetCavityGasLoad<G>>), HyperTetError,
+                (Vec<f64>, f64, Option<Dd>, f64, Vec<pressure::cavity::TetCavityGasLoad<G>>), HyperTetError,
             > {
                 let mut force = f_dead.clone();
                 let mut volume = 0.0;
                 let mut gravity_potential = 0.0;
                 let mut gravity_increment = None;
+                let mut gravity_force_scale = 0.0;
                 if let Some((surface, value)) = applied_pressure {
                     let (current_force, current_volume) =
                         surface.force_and_volume(displacement, value, cx)?;
@@ -1609,6 +1610,8 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                     }
                     gravity_potential = sampled.potential_energy_j;
                     gravity_increment = sampled.potential_energy_change_j;
+                    gravity_force_scale =
+                        load.abs() * free_force_norm(&sampled.force_bound_n, &free);
                 }
                 // Keep the source evaluation and its sparse/rank-one tangent
                 // together: accepted trials need no second thermodynamic solve.
@@ -1632,6 +1635,7 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                 }
                 if !volume.is_finite()
                     || !gravity_potential.is_finite()
+                    || !gravity_force_scale.is_finite()
                     || force.iter().any(|value| !value.is_finite())
                 {
                     return Err(HyperTetError::InvalidInput {
@@ -1639,9 +1643,15 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                             .into(),
                     });
                 }
-                Ok((force, gravity_potential, gravity_increment, cavity_loads))
+                Ok((force, gravity_potential, gravity_increment, gravity_force_scale, cavity_loads))
             };
-            let (mut f_ext, mut current_gravity_potential, _, mut current_cavities) = loaded(&u, None)?;
+            let (
+                mut f_ext,
+                mut current_gravity_potential,
+                _,
+                mut current_gravity_force_scale,
+                mut current_cavities,
+            ) = loaded(&u, None)?;
             let target: Vec<(usize, f64)> = self
                 .prescribed_m
                 .iter()
@@ -1729,12 +1739,13 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                             &u,
                             &free,
                             material_free_norm,
-                            free_force_norm(&f_ext, &free),
+                            free_force_norm(&f_ext, &free).max(current_gravity_force_scale),
                             cx,
                         )
                         .map_err(inertia_error)?
                 } else {
                     static_force_scale(&full, &u, &state.internal, &f_ext, &free, cx)?
+                        .max(current_gravity_force_scale)
                 };
                 if !current_cavities.is_empty() {
                     let acoustic_scale = pressure::cavity::equilibrium::acoustic_force_scale_many(
@@ -1853,8 +1864,13 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                         } else {
                             0.0
                         };
-                        let (trial_ext, trial_gravity_potential, trial_gravity_increment, trial_cavities) =
-                            match loaded(&trial, energy_globalization.then_some(u.as_slice())) {
+                        let (
+                            trial_ext,
+                            trial_gravity_potential,
+                            trial_gravity_increment,
+                            trial_gravity_force_scale,
+                            trial_cavities,
+                        ) = match loaded(&trial, energy_globalization.then_some(u.as_slice())) {
                                 Ok(value) => value,
                                 Err(HyperTetError::Cancelled) => {
                                     return Err(HyperTetError::Cancelled);
@@ -1990,12 +2006,14 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                                     &trial,
                                     &free,
                                     trial_material_free_norm,
-                                    free_force_norm(&trial_ext, &free),
+                                    free_force_norm(&trial_ext, &free)
+                                        .max(trial_gravity_force_scale),
                                     cx,
                                 ).map_err(inertia_error)?
                             } else {
                                 free_force_norm(&evaluated.internal, &free)
                                     .max(free_force_norm(&trial_ext, &free))
+                                    .max(trial_gravity_force_scale)
                             };
                             let trial_norm = norm(&trial_residual);
                             acceptable = trial_norm.is_finite() && trial_scale.is_finite()
@@ -2009,6 +2027,7 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                                 evaluated,
                                 trial_ext,
                                 trial_gravity_potential,
+                                trial_gravity_force_scale,
                                 trial_cavities,
                                 trial_material_free_norm,
                             ));
@@ -2023,6 +2042,7 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                     evaluated,
                     trial_ext,
                     trial_gravity_potential,
+                    trial_gravity_force_scale,
                     trial_cavities,
                     trial_material_free_norm,
                 )) = accepted
@@ -2036,6 +2056,7 @@ impl<L: FiniteStrainPotential> HyperTetProblem<'_, L> {
                 state = evaluated;
                 f_ext = trial_ext;
                 current_gravity_potential = trial_gravity_potential;
+                current_gravity_force_scale = trial_gravity_force_scale;
                 current_cavities = trial_cavities;
                 material_free_norm = trial_material_free_norm;
             }

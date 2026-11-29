@@ -591,12 +591,29 @@ impl<L: SmallStrainLaw> Operator<'_, '_, L> {
                         invalid(format!("shell element {e}, surface point {q}: {error}"))
                     })?;
                 let weight = element.geometry.area_m2 / 3.0;
+                // Cap element stress force per physical resultant subspace
+                // (membrane N/m and bending N) via Cauchy-Schwarz, matching
+                // plastic3/hex: orthogonal stresses (e.g. N_xx on a free y-row)
+                // still govern the constitutive cancellation scale without
+                // admitting an unused penalty when actual resultants are zero.
+                let membrane_norm = response.resultants[0]
+                    .hypot(response.resultants[1])
+                    .hypot(response.resultants[2]);
+                let bending_norm = response.resultants[3]
+                    .hypot(response.resultants[4])
+                    .hypot(response.resultants[5]);
                 for i in 0..18 {
-                    for p in 0..6 {
-                        let term = weight * b[p][i] * response.resultants[p];
-                        element_force[i] += term;
-                        element_bound[i] += term.abs();
+                    let mut b_mem = 0.0_f64;
+                    let mut b_bend = 0.0_f64;
+                    for p in 0..3 {
+                        element_force[i] += weight * b[p][i] * response.resultants[p];
+                        b_mem = b_mem.hypot(b[p][i]);
                     }
+                    for p in 3..6 {
+                        element_force[i] += weight * b[p][i] * response.resultants[p];
+                        b_bend = b_bend.hypot(b[p][i]);
+                    }
+                    element_bound[i] += weight * (b_mem * membrane_norm + b_bend * bending_norm);
                 }
                 if tangent {
                     let cb: [[f64; 18]; 6] = core::array::from_fn(|p| {

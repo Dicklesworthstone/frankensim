@@ -626,6 +626,10 @@ fn late_gauge_refusal_and_cancellation_preserve_native_plastic_state_and_counter
         let mut narrow = gauge(&law, 2, StrainLifeMeanStress::Uncorrected);
         narrow.curve = curve(1000.0);
         let mut run = ShellFatiguePath::new(&p, vec![wide, narrow], config(), cx).unwrap();
+        // Rainflow keeps the latest sample pending until a subsequent reversal
+        // confirms it as a turning point: [0, +0.006, -0.006] buffers two
+        // reversals, and step 2 (+0.006) closes the starting half-cycle on gauge 1.
+        run.advance_next(cx).unwrap();
         run.advance_next(cx).unwrap();
         let saved = run.clone();
         for _ in 0..2 {
@@ -636,8 +640,8 @@ fn late_gauge_refusal_and_cancellation_preserve_native_plastic_state_and_counter
             assert_eq!(run.solution(), saved.solution());
             assert_eq!(run.samples(), saved.samples());
             assert_eq!(run.velocity(), saved.velocity());
-            assert_eq!(run.sample_count(), 2);
-            assert_eq!(run.next_step(), 1);
+            assert_eq!(run.sample_count(), 3);
+            assert_eq!(run.next_step(), 2);
             for gauge in 0..2 {
                 assert_eq!(run.plane_summaries(gauge), saved.plane_summaries(gauge));
             }

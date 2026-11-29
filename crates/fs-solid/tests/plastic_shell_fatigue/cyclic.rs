@@ -260,8 +260,14 @@ fn chaboche_dynamic_continuation_and_late_gauge_refusal_preserve_every_branch() 
         let mut run = ShellFatiguePath::new(&p, vec![wide], config(), cx).unwrap();
         refused.advance_next(cx).unwrap();
         run.advance_next(cx).unwrap();
-        let saved = refused.clone();
         let dt = 0.1;
+        // Step 1 (-1.0) establishes nonzero velocity and buffers the -0.006
+        // turning point; step 2 (+1.0) reverses and closes the starting
+        // half-cycle, triggering gauge 1's life-domain refusal and rollback.
+        refused
+            .advance_next_backward_euler(&reference, dt, cx)
+            .unwrap();
+        let saved = refused.clone();
         assert!(matches!(
             refused.advance_next_backward_euler(&reference, dt, cx),
             Err(ShellFatigueError::Gauge { gauge: 1, .. })

@@ -111,6 +111,10 @@ pub struct TetGravityLoad3 {
 
 pub(super) struct GravityEvaluation {
     pub force_n: Vec<f64>,
+    /// Per-DOF sum of quadrature force magnitudes `sum_q |w_q * N_a(q) * g_i|`.
+    /// Equals `|force_n|` for uniform-sign fields, zero when `g == 0`, and keeps
+    /// the physical quadrature scale when opposing gravity forces cancel to O(eps).
+    pub force_bound_n: Vec<f64>,
     pub tangent: Option<Csr>,
     pub potential_energy_j: f64,
     /// Direct source-owned change, retained before final reduction rounding.
@@ -422,6 +426,7 @@ pub(super) fn evaluate_with_increment(
         ));
     }
     let mut force_n = vec![0.0; dofs];
+    let mut force_bound_n = vec![0.0; dofs];
     let mut potential_energy_j = 0.0;
     let interval = before_m.zip(source.potential_increment);
     let mut potential_energy_change_j = interval.map(|_| Dd::from_f64(0.0));
@@ -445,8 +450,10 @@ pub(super) fn evaluate_with_increment(
                 let share = weight * shape[a];
                 for i in 0..3 {
                     let dof = 3 * element.nodes[a] + i;
+                    let term = share * sample.acceleration_m_s2[i];
                     force_n[dof] =
                         finite(share.mul_add(sample.acceleration_m_s2[i], force_n[dof]))?;
+                    force_bound_n[dof] = finite(force_bound_n[dof] + term.abs())?;
                 }
                 if with_tangent {
                     for b in 0..4 {
@@ -499,6 +506,7 @@ pub(super) fn evaluate_with_increment(
     checkpoint(cx)?;
     Ok(GravityEvaluation {
         force_n,
+        force_bound_n,
         tangent,
         potential_energy_j,
         potential_energy_change_j,
