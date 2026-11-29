@@ -219,3 +219,185 @@ fn the_piston_form_needs_every_mouth_radius_and_reduces_the_coupling_of_large_mo
     let piston_z = mutual_piston_impedance(&gas, omega, 0.05, 0.02, 0.0595, piston()).unwrap();
     assert!(piston_z.abs() < 0.2 * monopole.abs(), "{} vs {}", piston_z.abs(), monopole.abs());
 }
+
+/// Three committed Buffet Prestige Bb clarinet fingerings (`data/instruments/descriptions/clarinet/performances/BbClar.mf.{G4,D5,Bb5}.performance`):
+/// per fingering the open holes in axial order as (axial station [m], mouth radius [m]), then the bell (bore length [m], bell radius [m]).
+const CLARINET_GEOMETRIES: [(&str, &[(f64, f64)], (f64, f64)); 3] = [
+    (
+        "BbClar.G4",
+        &[
+            (0.186662, 0.0027), (0.196762, 0.00255), (0.214462, 0.00245), (0.222962, 0.0039),
+            (0.236262, 0.0025), (0.254562, 0.0023), (0.268762, 0.00335), (0.291762, 0.00385),
+            (0.331462, 0.00355), (0.346662, 0.00405), (0.373262, 0.0039), (0.396062, 0.0048),
+            (0.455562, 0.006), (0.526062, 0.00575),
+        ],
+        (0.655162, 0.028),
+    ),
+    (
+        "BbClar.D5",
+        &[(0.136762, 0.00135), (0.396062, 0.0048), (0.455562, 0.006), (0.526062, 0.00575)],
+        (0.655162, 0.028),
+    ),
+    (
+        "BbClar.Bb5",
+        &[
+            (0.136762, 0.00135), (0.236262, 0.0025), (0.254562, 0.0023), (0.268762, 0.00335),
+            (0.291762, 0.00385), (0.331462, 0.00355), (0.346662, 0.00405), (0.373262, 0.0039),
+            (0.396062, 0.0048), (0.455562, 0.006), (0.526062, 0.00575),
+        ],
+        (0.655162, 0.028),
+    ),
+];
+
+/// Passivity of the radiation resistance matrix with the engine's own self load over 100 Hz to 24 kHz on the committed clarinet hole sets.
+#[test]
+fn the_piston_form_radiation_resistance_is_psd_on_the_clarinet_hole_sets() {
+    let gas = air();
+    for (name, holes, bell) in CLARINET_GEOMETRIES {
+        let q = holes.len() + 1;
+        let (mut fail_piston, mut fail_mono, mut worst_piston, mut worst_mono, mut points) = (0usize, 0usize, 0.0f64, 0.0f64, 0usize);
+        for step in 0..957 {
+            let omega = TAU * (100.0 + 25.0 * step as f64);
+            for use_piston in [true, false] {
+                let r = resistance_matrix(&gas, omega, holes, bell, use_piston);
+                let mean_diagonal = (0..q).map(|i| r[i * q + i]).sum::<f64>() / q as f64;
+                let (eigenvalues, _) = fs_la::eigen::jacobi_eigh(&r, q);
+                let lowest = eigenvalues[0] / mean_diagonal;
+                if use_piston {
+                    worst_piston = worst_piston.min(lowest);
+                    fail_piston += usize::from(lowest < -1.0e-9);
+                } else {
+                    worst_mono = worst_mono.min(lowest);
+                    fail_mono += usize::from(lowest < -1.0e-9);
+                }
+            }
+            points += 1;
+        }
+        eprintln!("PSD {name}: {points} points; piston form fails {fail_piston} (worst {worst_piston:.3e}); monopole form fails {fail_mono} (worst {worst_mono:.3e})");
+        assert_eq!(fail_piston, 0, "{name}: the piston form's load is not passive at {fail_piston} of {points} points (worst {worst_piston:e})");
+        assert!(fail_mono > 0, "{name}: the monopole form is expected to be non-passive somewhere on the grid");
+    }
+}
+
+/// Build a piecewise-conical duct through open-hole stations `(x, hole_r, chimney_h, bore_r)` from `(0, inlet_r)` to `(bell_x, bell_r)`.
+fn bore_with_open_holes(inlet_r: f64, holes: &[(f64, f64, f64, f64)], bell: (f64, f64)) -> Duct {
+    let mut segments = Vec::with_capacity(2 * holes.len() + 1);
+    let (mut prev_x, mut prev_r) = (0.0, inlet_r);
+    for &(x, hole_radius, chimney_height, bore_radius) in holes {
+        let length = x - prev_x;
+        assert!(length > 0.0, "hole stations must increase");
+        segments.push(Segment::Cone { inlet_radius: prev_r, outlet_radius: bore_radius, length });
+        segments.push(Segment::ToneHole {
+            hole_radius,
+            chimney_height,
+            bore_radius,
+            state: crate::HoleState::Open,
+        });
+        prev_x = x;
+        prev_r = bore_radius;
+    }
+    segments.push(Segment::Cone { inlet_radius: prev_r, outlet_radius: bell.1, length: bell.0 - prev_x });
+    Duct { segments }
+}
+
+/// Solve the full coupled bore directly through `solve_coupled` (no independent-radiation fallback).
+fn solve_bore_directly(duct: &Duct, gas: &GasState, omega: f64, interaction: OpenHoleInteraction) -> Result<CoupledSolution, DuctError> {
+    let options = ComposeOptions::default();
+    let (chain, holes) = crate::compose::duct_chain_in_exterior_lengths(
+        duct,
+        gas,
+        gas,
+        omega,
+        LossModel::Bessel,
+        WallModel::Rigid,
+        options,
+        crate::hole_lengths::HoleLengths::Printed,
+        || false,
+    )?;
+    let mut open = holes.iter();
+    let mut ports = Vec::with_capacity(holes.len());
+    for segment in &duct.segments {
+        let Segment::ToneHole { hole_radius, state, .. } = *segment else { continue };
+        if crate::hole_sigma(state) > 0.0 {
+            let site = open.next().expect("one prepared hole per open hole");
+            ports.push(CoupledPort::open_hole(
+                site.axial_position_m,
+                gas,
+                gas,
+                hole_radius,
+                site.chimney_length_m,
+                omega,
+                LossModel::Bessel,
+                WallModel::Rigid,
+            )?);
+        }
+    }
+    let length: f64 = duct.segments.iter().map(Segment::axial_length).sum();
+    let bell_radius = duct.segments.last().expect("nonempty duct").outlet_radius();
+    let (load, _) = crate::exterior::termination_impedance(Termination::FlangedOpen, gas, gas, bell_radius, omega)?;
+    let bell = load.map(|z| CoupledPort::open_end(length, z).with_mouth_radius(bell_radius));
+    solve_coupled(&chain, &holes, &ports, bell, gas, omega, interaction, options.maximum_condition)
+}
+
+/// Bead frankensim-1xe5t acceptance: direct `solve_coupled` (no independent-radiation fallback) stays passive
+/// across 100 Hz to 24 kHz on both the WIAT alto sax D-fingering (`F3`, holes 22/23/24 + 59.5 mm bell)
+/// and the committed clarinet `BbClar.mf.G4` hole set (14 open holes + 28 mm bell).
+#[test]
+fn the_piston_form_coupled_bore_stays_passive_without_fallback_from_100_to_24000_hz() {
+    let gas = air();
+    // WIAT Selmer Super Action Series II alto sax D-fingering (concert F3): open holes 22, 23 (20.05 mm in 29.03 mm bore),
+    // 24 (19.20 mm in 31.79 mm bore), and 59.5 mm bell.
+    let sax_d = bore_with_open_holes(
+        0.00625,
+        &[
+            (0.7294807268933826, 0.01425, 0.004, 0.02518),
+            (0.8672807268933825, 0.02005, 0.004, 0.02903),
+            (0.9234307268933825, 0.0192, 0.004, 0.03179),
+        ],
+        (1.0617307268933824, 0.0595),
+    );
+    // 100..=24000 Hz (25 Hz grid) plus a dense 5 Hz scan over the reported 10.9-16.6 kHz active band.
+    let mut sax_freqs: Vec<f64> = (0..957).map(|step| 100.0 + 25.0 * step as f64).collect();
+    sax_freqs.extend((0..=1140).map(|step| 10_900.0 + 5.0 * step as f64));
+    let mut min_piston_re = f64::INFINITY;
+    for &freq in &sax_freqs {
+        let sol = solve_bore_directly(&sax_d, &gas, TAU * freq, piston())
+            .unwrap_or_else(|e| panic!("sax D (F3) piston coupled solve refused at {freq} Hz: {e:?}"));
+        assert!(!sol.independent_fallback);
+        assert!(sol.input_impedance.re > 0.0, "active at {freq} Hz: {:?}", sol.input_impedance);
+        min_piston_re = min_piston_re.min(sol.input_impedance.re);
+    }
+    eprintln!("sax D (F3) direct solve_coupled with piston: {} frequencies passive, min Re(Z_in) = {min_piston_re:.3e}", sax_freqs.len());
+
+    // Committed BbClar.mf.G4 open holes (14 open holes + 28 mm bell) over 100..=24000 Hz.
+    let clarinet_g4 = bore_with_open_holes(
+        0.006935,
+        &[
+            (0.186662, 0.0027, 0.0069, 0.007386),
+            (0.196762, 0.00255, 0.0067, 0.007331),
+            (0.214462, 0.00245, 0.0057, 0.007325),
+            (0.222962, 0.0039, 0.0109, 0.007325),
+            (0.236262, 0.0025, 0.0088, 0.007325),
+            (0.254562, 0.0023, 0.0067, 0.007325),
+            (0.268762, 0.00335, 0.0089, 0.007325),
+            (0.291762, 0.00385, 0.0073, 0.007325),
+            (0.331462, 0.00355, 0.0064, 0.00732),
+            (0.346662, 0.00405, 0.009, 0.00732),
+            (0.373262, 0.0039, 0.009, 0.00732),
+            (0.396062, 0.0048, 0.009, 0.0073156),
+            (0.455562, 0.006, 0.0051, 0.00739115),
+            (0.526062, 0.00575, 0.0044, 0.0090093889),
+        ],
+        (0.655162, 0.028),
+    );
+    let mut min_clar_re = f64::INFINITY;
+    for step in 0..479 {
+        let freq = 100.0 + 50.0 * step as f64;
+        let sol = solve_bore_directly(&clarinet_g4, &gas, TAU * freq, piston())
+            .unwrap_or_else(|e| panic!("BbClar.G4 piston coupled solve refused at {freq} Hz: {e:?}"));
+        assert!(!sol.independent_fallback);
+        assert!(sol.input_impedance.re > 0.0, "active at {freq} Hz: {:?}", sol.input_impedance);
+        min_clar_re = min_clar_re.min(sol.input_impedance.re);
+    }
+    eprintln!("BbClar.G4 direct solve_coupled with piston: 479 frequencies passive, min Re(Z_in) = {min_clar_re:.3e}");
+}
