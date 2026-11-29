@@ -1,6 +1,6 @@
 // One family: listen (simulation against recording), grades, grading history, qualification evidence, timeline and
 // the screened reference recordings.
-import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack } from '../app.js';
+import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack, physicsPreview } from '../app.js';
 import { Player, controls, focusPlayer, loadBuffer } from '../audio.js';
 import { mapFrame, computeMap } from '../spectro.js';
 import { rulerBar, historyChart, bodyModes, bowedSweep, bandDecays } from '../charts.js';
@@ -220,7 +220,7 @@ function pairDetail(doc, p) {
   const out = [];
   out.push(h('div.detailhead', null, h('h2', null, [p.note, p.dynamic].filter(Boolean).join(' ')), chip(kindLabel(p.kind), `k-${p.kind}`),
     p.duration_s ? h('span.small.muted', null, `${p.duration_s} s analysed`) : null));
-  if (p.ours && p.ours.rendered_utc) out.push(renderStamp(p.ours));
+  if (p.ours && p.ours.rendered_utc) out.push(renderStamp(p.ours, [doc.title, p.note, p.dynamic].filter(Boolean).join(' ')));
   if (p.kind === 'graded' && p.tally) {
     const t = p.tally;
     out.push(t.loose.inside + t.loose.outside
@@ -326,14 +326,19 @@ function compareTable(p) {
     c.caveat ? h('div.note.warn', null, h('p', null, c.caveat)) : null);
 }
 
-// When the simulation side was rendered, from which commit, and the physics it switched on that the render before it lacked.
-function renderStamp(o) {
+// When the simulation side was rendered, from which commit, and the physics it switched on that the render before it
+// lacked: the lead phrase of the first few entries, and every entry in full behind a button.
+function renderStamp(o, name) {
+  const sha = o.git_sha ? String(o.git_sha).slice(0, 9) : null;
   return h('div.renderstamp', null,
     h('div.when', null, h('span.label', null, 'Latest render'),
       h('time', { datetime: o.rendered_utc, title: `${o.rendered_utc} UTC` }, fmt.datetime(o.rendered_utc)),
-      o.git_sha ? h('span.sha', null, String(o.git_sha).slice(0, 9)) : null),
+      sha ? h('span.sha', null, sha) : null),
     o.physics && o.physics.length
-      ? h('div.phys', null, h('span.label', null, 'New physics'), o.physics.map(x => h('span.pchip', null, x)))
+      ? h('div.physrow', null, h('span.label', null, 'New physics'),
+        physicsPreview(o.physics, {
+          max: 3, label: 'New physics', title: name,
+          sub: `${fmt.plural(o.physics.length, 'entry', 'entries')} this render switched on that the render before it lacked${sha ? ` (commit ${sha})` : ''}.` }))
       : null);
 }
 

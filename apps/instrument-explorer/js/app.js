@@ -92,17 +92,38 @@ export const fmt = {
   pct(f, d = 0) {
     return f === null || f === undefined ? '–' : `${(100 * f).toFixed(d)} %`;
   },
+  /** A date alone ("2026-11-24") is a calendar date and shows as exactly that date in every time zone; a time stamp
+   *  shows as its date in the reader's time zone. */
   date(iso) {
     if (!iso) return '–';
-    const d = new Date(iso.length <= 10 ? `${iso}T12:00:00Z` : iso.replace(' ', 'T').replace(/Z?$/, 'Z'));
+    const dateOnly = iso.length <= 10;
+    const d = new Date(dateOnly ? `${iso}T12:00:00Z` : iso.replace(' ', 'T').replace(/Z?$/, 'Z'));
     if (Number.isNaN(d.getTime())) return iso;
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(dateOnly ? { timeZone: 'UTC' } : {}) });
   },
+  /** A date alone ("2026-11-24", as some render stamps are written) shows as that date: read as midnight UTC and moved
+   *  into the reader's time zone it used to show as "Nov 23, 07:00 PM" in New York, a day early and with a made-up time. */
   datetime(iso) {
     if (!iso) return '–';
+    if (iso.length <= 10) return fmt.date(iso);
     const d = new Date(iso.replace(' ', 'T').replace(/Z?$/, 'Z'));
     if (Number.isNaN(d.getTime())) return iso;
     return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  },
+  /** How long ago, in calendar days of the reader's time zone (so a render at 23:00 is "yesterday" the next morning,
+   *  matching the date `date` shows): "today", "yesterday", "5 days ago", "3 weeks ago". */
+  ago(iso) {
+    if (!iso) return '';
+    // a date alone is read as that calendar day's local midnight (no offset: ECMAScript parses it as local time)
+    const d = new Date(iso.length <= 10 ? `${iso}T00:00:00` : iso.replace(' ', 'T').replace(/Z?$/, 'Z'));
+    const day = t => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+    const days = Math.round((day(new Date()) - day(d)) / 864e5); // round: a day across a DST change is 23 or 25 h
+    if (Number.isNaN(days)) return '';
+    if (days <= 0) return 'today';
+    if (days === 1) return 'yesterday';
+    if (days < 14) return `${days} days ago`;
+    if (days < 60) return `${Math.round(days / 7)} weeks ago`;
+    return `${Math.round(days / 30)} months ago`;
   },
   time(t) {
     if (!Number.isFinite(t)) return '0:00.0';
@@ -142,6 +163,118 @@ export function chip(text, cls = '') {
 
 export function empty(text) {
   return h('p.empty', null, text);
+}
+
+// A render's physics list is a list of paragraphs: each entry names what was switched on, then its sources, values and
+// caveats, and one runs to 2,500 characters. Shown whole as chips, 541 of them made the start page 31,000 px tall on a
+// desktop and 52,000 px on a phone. A chip now carries an entry's lead phrase only; every entry opens word for word in
+// a dialog.
+const LEAD_MAX = 56;
+const STOP = /\.\s/g;
+// A full stop that ends an initial ("A. Chaigne") or an abbreviation ("Auvray et al. 2014", "No. 4") ends no lead.
+const NOT_A_STOP = /(?:^|[\s(])(?:[A-Za-z]|al|No|no|vs|cf|ca|Fig|fig|Eq|eq|Ref|ref|approx|resp|incl|e\.g|i\.e)$/;
+
+/** The lead phrase of a physics entry. An entry of at most LEAD_MAX characters is its own lead. A longer one leads
+ *  with the text before its earliest colon, bracket, semicolon, full stop or spaced dash within LEAD_MAX characters, or
+ *  failing those its first comma ("Lip, printed: Q 2.0 …" leads "Lip, printed", not "Lip"). `cut` is where the lead
+ *  ends in `text`, or -1 when there is no such place and `lead` is the first words with an ellipsis. `text` is the
+ *  entry as written, less a leading "NEW:" (reported as `fresh`); only `lead` gets a capital first letter, and only
+ *  when the entry starts with a plain lowercase word, never a symbol such as "q" or "f0". */
+export function physicsLead(entry) {
+  let text = String(entry).trim();
+  const tag = /^NEW[:,]?\s+/.exec(text);
+  if (tag) text = text.slice(tag[0].length);
+  let cut = text.length <= LEAD_MAX ? text.length : -1;
+  if (cut < 0) {
+    for (const re of [/:\s/g, /\s\(/g, /;\s/g, STOP, /\s[–—-]\s/g]) {
+      for (const m of text.matchAll(re)) {
+        if (m.index > LEAD_MAX) break;
+        if (m.index < 3 || (re === STOP && NOT_A_STOP.test(text.slice(0, m.index)))) continue;
+        if (cut < 0 || m.index < cut) cut = m.index;
+        break;
+      }
+    }
+  }
+  if (cut < 0) {
+    const comma = /,\s/.exec(text);
+    if (comma && comma.index >= 3 && comma.index <= LEAD_MAX) cut = comma.index;
+  }
+  let lead = cut >= 0 ? text.slice(0, cut) : text.slice(0, LEAD_MAX);
+  if (cut < 0) {
+    // drop a word the LEAD_MAX characters cut through, then any trailing separator, before the ellipsis
+    if (/\S/.test(text.charAt(LEAD_MAX))) lead = lead.replace(/\s+\S*$/, '');
+    lead = `${lead.replace(/[\s,;:]+$/, '')}…`;
+  }
+  if (/^[a-z]{2,}(?![\w-])/.test(lead)) lead = lead.charAt(0).toUpperCase() + lead.slice(1);
+  return { fresh: Boolean(tag), text, lead, cut, whole: cut === text.length };
+}
+
+/** The first `max` entries' lead phrases as chips, then a button that opens every entry in full (`openPhysics`). */
+export function physicsPreview(entries, { max = 2, ...dialog } = {}) {
+  const leads = entries.map(physicsLead);
+  const shown = leads.slice(0, max);
+  const rest = entries.length - shown.length;
+  const more = rest > 0 || shown.some(p => !p.whole);
+  const n = fmt.plural(entries.length, 'entry', 'entries');
+  const text = rest > 0 ? `+${rest} more` : 'In full';
+  // the accessible name starts with the visible words, so "click +48 more" works by voice (WCAG 2.5.3)
+  const open = more
+    ? h('button.pmore', { type: 'button', 'aria-haspopup': 'dialog',
+      'aria-label': `${text}: all ${n} of ${(dialog.label || 'physics').toLowerCase()}${dialog.title ? ` for ${dialog.title}` : ''}` },
+    text)
+    : null;
+  if (open) open.addEventListener('click', () => openPhysics({ ...dialog, entries }, open));
+  return h('div.phys', null, shown.map(p => h('span.pchip', null, p.fresh ? h('span.newtag', null, 'New') : null, p.lead)), open);
+}
+
+let physDialog = null;
+
+/** Every entry, word for word and numbered, in a modal dialog, each with its lead phrase in bold. Esc, the close
+ *  button, a click outside it and any navigation close it; focus then goes back to the button that opened it. */
+export function openPhysics({ label, title, sub, entries, href, hrefLabel }, opener) {
+  closePhysics();
+  const close = h('button.iconbtn.pd-close', { type: 'button', 'aria-label': 'Close' },
+    s('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' },
+      s('path', { d: 'M6 6l12 12M18 6L6 18', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round' })));
+  const d = h('dialog.physdlg', { 'aria-labelledby': 'physdlg-title' },
+    h('div.pd-head', null,
+      h('div', null, h('p.eyebrow', null, label || 'Physics'), h('h2', { id: 'physdlg-title' }, title || 'Physics'),
+        sub ? h('p.small.muted', null, sub) : null),
+      close),
+    h('div.pd-body', { role: 'region', 'aria-label': 'Entries', tabindex: '0' },
+      // role: Safari drops the list semantics of a list styled `list-style: none`
+      h('ol.physlist', { role: 'list' }, entries.map(e => {
+        const p = physicsLead(e);
+        return h('li', null, p.fresh ? h('span.newtag', null, 'New') : null,
+          p.cut >= 0 ? [h('b', null, p.text.slice(0, p.cut)), p.text.slice(p.cut)] : p.text);
+      }))),
+    href ? h('div.pd-foot', null, h('a.btn.primary', { href }, hrefLabel || 'Open', h('span', { 'aria-hidden': 'true' }, '→'))) : null);
+  close.addEventListener('click', () => d.close());
+  // A click on the backdrop closes the dialog. Its events target the dialog itself; so does a click whose press began
+  // in the text and ended outside (selecting a passage), which must not close it, hence the press is checked too.
+  let pressedOutside = false;
+  d.addEventListener('pointerdown', e => { pressedOutside = e.target === d; });
+  d.addEventListener('click', e => {
+    if (pressedOutside && e.target === d) d.close();
+    pressedOutside = false;
+  });
+  // `close` arrives as a later task, possibly after another dialog has opened: only the current one undoes the page
+  // lock and hands focus back.
+  d.addEventListener('close', () => {
+    d.remove();
+    if (physDialog !== d) return;
+    physDialog = null;
+    document.documentElement.classList.remove('modal');
+    if (opener && opener.isConnected) opener.focus({ preventScroll: true });
+  });
+  document.body.append(d);
+  physDialog = d;
+  document.documentElement.classList.add('modal');
+  d.showModal();
+}
+
+export function closePhysics() {
+  if (physDialog && physDialog.open) physDialog.close();
 }
 
 /** On a phone the rows of a `stack` table become cards, one cell to a line (css/app.css), so no column sits past the
@@ -303,7 +436,7 @@ async function footer() {
   }
 }
 
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { closePhysics(); route(); });
 
 // A link to the page already shown changes nothing in the address bar, so no route would run: on a family page it goes
 // to the section it names again, anywhere else back to the top.

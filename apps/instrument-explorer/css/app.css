@@ -221,7 +221,7 @@ button.ghost:hover { border-color: var(--sim); }
 .hero h1 em { font-style: italic; color: var(--sim-2); }
 .eyebrow { font-size: 0.74rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--sim); font-weight: 600; margin: 0; }
 .lede { font-size: clamp(1rem, 0.95rem + 0.3vw, 1.12rem); color: var(--ink-2); max-width: 40rem; }
-.hero .actions { display: flex; gap: 0.6rem; flex-wrap: wrap; margin-top: 1.1rem; }
+.hero .actions { display: flex; gap: 0.6rem 0.5rem; flex-wrap: wrap; align-items: center; margin-top: 1.1rem; }
 .feature { background: linear-gradient(180deg, var(--panel-2), var(--panel)); border: 1px solid var(--line); border-radius: 18px; padding: 1rem; box-shadow: var(--shadow); }
 .feature .fhead { display: flex; justify-content: space-between; align-items: baseline; gap: 0.6rem; margin-bottom: 0.6rem; flex-wrap: wrap; }
 .feature .fhead b { font-family: var(--serif); font-size: 1.1rem; font-weight: 600; }
@@ -286,13 +286,72 @@ button.ghost:hover { border-color: var(--sim); }
 /* the newest renders: when, and the physics they switched on */
 .newer { margin: 0.5rem 0 0; font-size: 0.86rem; color: var(--ink-2); }
 .newer .pchip { margin-right: 0.2rem; }
-.pchip { display: inline-block; font-size: 0.74rem; line-height: 1.35; padding: 0.18em 0.6em; border-radius: 8px; color: var(--sim-2); background: color-mix(in srgb, var(--sim) 12%, transparent); border: 1px solid color-mix(in srgb, var(--sim) 32%, transparent); }
-.phys { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
-.latestgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 0.8rem; margin: 0 0 1rem; }
-.card.latest { border-top: 2px solid var(--sim); gap: 0.5rem; }
-.card.latest .lhead { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
-.card.latest .lhead b { font-size: 1rem; }
-.card.latest time { font: 0.78rem var(--mono); color: var(--sim-2); white-space: nowrap; }
+/* a chip holds a physics entry's lead phrase only (app.js physicsLead), on one line; the entry opens in full in a dialog */
+.pchip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; font-size: 0.74rem; line-height: 1.35; padding: 0.18em 0.6em; border-radius: 8px; color: var(--sim-2); background: color-mix(in srgb, var(--sim) 12%, transparent); border: 1px solid color-mix(in srgb, var(--sim) 32%, transparent); }
+.phys { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; min-width: 0; }
+.pmore { flex: none; font: 500 0.74rem/1.35 var(--sans); padding: 0.18em 0.65em; min-height: 24px; border-radius: 8px; cursor: pointer; color: var(--ink-2); background: transparent; border: 1px solid var(--line-2); transition: border-color 0.15s, color 0.15s; }
+.pmore:hover { border-color: var(--sim); color: var(--ink); }
+.newtag { display: inline-block; font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.4; color: #1b1307; background: var(--sim); border-radius: 4px; padding: 0 0.4em; margin-right: 0.4em; vertical-align: 1px; }
+.pchip .newtag { font-size: 0.58rem; margin-right: 0.35em; }
+
+/* the start page's latest renders: two full rows of small cards on a desktop ("Show all" for the rest: home.js sets
+   .over6/.over8 on the section when there are more than fit), a swiped strip on a phone */
+.latestgrid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.8rem; margin: 0 0 1rem; }
+.lcard { position: relative; display: flex; flex-direction: column; gap: 0.4rem; min-width: 0; background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--sim); border-radius: var(--radius); padding: 0.8rem 0.95rem 0.9rem; transition: border-color 0.15s, transform 0.15s; }
+.lcard:hover { border-color: var(--line-2); border-top-color: var(--sim-2); transform: translateY(-2px); }
+.lcard:focus-within { border-color: var(--line-2); }
+.lcard .lhead { display: flex; align-items: baseline; justify-content: space-between; gap: 0.6rem; }
+.lcard h3 { margin: 0; font-family: var(--serif); font-size: 1.08rem; font-weight: 600; min-width: 0; }
+.lcard h3 a { color: var(--ink); }
+.lcard h3 a:hover { text-decoration: none; }
+/* the whole card opens the newest render; only the "+N more" button sits above that link */
+.lcard h3 a::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.lcard h3 a:focus-visible { outline: none; }
+.lcard h3 a:focus-visible::after { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lcard time { flex: none; font: 0.76rem var(--mono); color: var(--sim-2); white-space: nowrap; }
+.lcard .lsub { margin: 0; color: var(--muted); font-size: 0.82rem; }
+.lcard .phys { margin-top: auto; padding-top: 0.2rem; }
+.lcard .pmore { position: relative; z-index: 1; }
+.latestmore { flex: none; display: none; }
+/* range syntax, so a zoomed width such as 1100.4px falls in one band and not between two */
+@media (width > 1100px) {
+  .latestgrid:not(.all) > .lcard:nth-child(n + 9) { display: none; }
+  .over8 .latestmore { display: inline-flex; }
+}
+@media (760px < width <= 1100px) {
+  .latestgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .latestgrid:not(.all) > .lcard:nth-child(n + 7) { display: none; }
+  .over6 .latestmore { display: inline-flex; }
+}
+
+/* the full list of a render's physics entries, word for word; the gutter keeps the page from shifting sideways when
+   the lock takes its scroll bar away */
+html.modal { overflow: hidden; scrollbar-gutter: stable; }
+dialog.physdlg { width: min(760px, calc(100vw - 2rem)); max-width: none; max-height: min(86vh, 920px); padding: 0; color: var(--ink); background: var(--panel); border: 1px solid var(--line-2); border-radius: 18px; box-shadow: 0 30px 80px -20px rgba(0, 0, 0, 0.85); overflow: hidden; }
+dialog.physdlg[open] { display: flex; flex-direction: column; animation: dlgin 0.18s ease-out; }
+dialog.physdlg::backdrop { background: rgba(4, 5, 7, 0.72); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
+@keyframes dlgin { from { opacity: 0; transform: translateY(10px) scale(0.99); } }
+.pd-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; padding: 1rem 0.9rem 0.85rem 1.3rem; background: var(--panel-2); border-bottom: 1px solid var(--line); }
+.pd-head > div { min-width: 0; }
+.pd-head h2 { margin: 0.2rem 0 0.25rem; }
+.pd-head p.small { margin: 0; max-width: 36rem; }
+.pd-close { margin-top: -0.1rem; }
+.pd-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0.2rem 1.3rem 0.6rem; }
+.pd-body:focus-visible { outline-offset: -2px; }
+ol.physlist { list-style: none; counter-reset: ph; margin: 0; padding: 0; }
+ol.physlist li { counter-increment: ph; position: relative; padding: 0.7rem 0 0.75rem 2.3rem; border-bottom: 1px solid var(--line); font-size: 0.9rem; line-height: 1.55; color: var(--ink-2); overflow-wrap: anywhere; }
+ol.physlist li:last-child { border-bottom: none; }
+ol.physlist li::before { content: counter(ph); position: absolute; left: 0; top: 0.82rem; width: 1.6rem; text-align: right; font: 0.72rem/1.3 var(--mono); color: var(--faint); }
+ol.physlist li b { color: var(--ink); font-weight: 600; }
+.pd-foot { display: flex; justify-content: flex-end; gap: 0.6rem; padding: 0.75rem 1.3rem; background: var(--panel-2); border-top: 1px solid var(--line); }
+.renderstamp .physrow { display: flex; align-items: baseline; gap: 0.3rem 0.55rem; flex-wrap: wrap; min-width: 0; }
+.renderstamp .physrow .phys { flex: 1 1 14rem; }
+
+/* a text link with an arrow, for the third and quietest of a row of actions */
+a.tlink { display: inline-flex; align-items: center; gap: 0.4rem; min-height: 40px; padding: 0 0 0 0.3rem; font-weight: 500; font-size: 0.92rem; color: var(--link); }
+a.tlink .arrow { transition: transform 0.15s; }
+a.tlink:hover { text-decoration: none; color: var(--sim-2); }
+a.tlink:hover .arrow { transform: translateX(3px); }
 .renderstamp { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.3rem 0 0.9rem; padding: 0.7rem 0.9rem; border-radius: 10px; background: linear-gradient(90deg, color-mix(in srgb, var(--sim) 10%, var(--panel)), var(--panel) 70%); border: 1px solid var(--line); border-left: 3px solid var(--sim); }
 .renderstamp .when { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.55rem; }
 .renderstamp .label { font-size: 0.7rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-right: 0.15rem; }
@@ -714,7 +773,24 @@ ul.credits { padding-left: 1.1rem; margin: 0.4rem 0 0; font-size: 0.86rem; }
   .hero .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; }
   .hero .actions .btn { justify-content: center; text-align: center; padding-left: 0.6rem; padding-right: 0.6rem; }
   .hero .actions .primary { grid-column: 1 / -1; }
+  .hero .actions .tlink { justify-content: center; }
   .hero .lede.muted { font-size: 0.95rem; }
+  /* the latest renders swipe sideways in one strip, the next card peeking in at the edge, so the phrases stay near the top */
+  .latestgrid { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; gap: 0.6rem; margin: 0 calc(-1 * var(--gutter)) 1rem; padding: 0.2rem var(--gutter) 0.5rem; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .latestgrid::-webkit-scrollbar { display: none; }
+  .lcard { flex: 0 0 min(78vw, 17.5rem); scroll-snap-align: start; scroll-margin-left: var(--gutter); }
+  .lcard:hover { transform: none; }
+  .lcard .pmore { min-height: 30px; padding: 0.3em 0.75em; }
+  /* the physics list rises as a sheet from the bottom of the screen */
+  dialog.physdlg { width: 100%; max-width: 100%; height: 92vh; height: 92dvh; max-height: 92vh; max-height: 92dvh; margin: auto 0 0; border-radius: 18px 18px 0 0; border-left: none; border-right: none; border-bottom: none; }
+  @keyframes dlgin { from { transform: translateY(40px); opacity: 0; } }
+  .pd-head { padding: 0.9rem 0.6rem 0.75rem 1rem; gap: 0.5rem; }
+  .pd-close { width: 44px; height: 44px; margin: -0.35rem -0.1rem 0 0; }
+  .pd-body { padding: 0.1rem 1rem 0.5rem; }
+  ol.physlist li { padding-left: 1.9rem; font-size: 0.88rem; }
+  ol.physlist li::before { width: 1.3rem; }
+  .pd-foot { padding: 0.7rem 1rem max(0.7rem, env(safe-area-inset-bottom)); }
+  .pd-foot .btn { flex: 1; justify-content: center; min-height: 44px; }
   .stat { padding: 0.7rem 0.8rem; }
   .stat b { font-size: 1.4rem; }
   .stat span { font-size: 0.8rem; }
