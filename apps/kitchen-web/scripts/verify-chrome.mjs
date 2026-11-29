@@ -4,8 +4,8 @@
  *
  * Verifies:
  *   - ZERO console errors, ZERO uncaught page errors, ZERO failed network fetches (404/500)
- *   - ALL 28 WebGL canvases (24 figures; the two-kitchen figure has two, the combi trip its two screens, the camera
- *     glasses their own) render non-blank frames (pixel variance > 0)
+ *   - ALL 31 WebGL canvases (25 figures; the two-kitchen figure has two, the combi trip its two screens, the camera
+ *     glasses their own, the two cameras their two screens) render non-blank frames (pixel variance > 0)
  *   - Each of the 5 hero kitchens builds cleanly, within the draw-call ceiling (DRAW_CEILING, shadow pass included)
  *   - Clicking "Deglaze 120 mL Wine" drops T_pan and increases vapor_released_g
  *   - The delivery box's fast estimate answers in range (quoting its measured error) and refuses out of range
@@ -167,7 +167,7 @@ async function main() {
     }
 
     // 4. Mount all chapters cleanly by scrolling through each and verifying every figure's WebGL canvas renders non-blank frames
-    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip", "cameras"];
     const canvasSelectors = [
       "[data-hero-canvas]",
       "[data-eq-canvas]",
@@ -193,6 +193,7 @@ async function main() {
       '[data-pair-canvas="hub"]',
       "[data-kit-canvas]",
       "[data-trip-canvas]",
+      "[data-cv-canvas]",
     ];
 
     for (let i = 0; i < sectionIds.length; i += 1) {
@@ -1041,6 +1042,8 @@ async function main() {
         await page.$eval("[data-trip-stage]", (el) => el.trip.hold(215));
         await page.evaluate(() => document.querySelector(".tp-mons")?.scrollIntoView({ behavior: "instant", block: "center" }));
         for (const cam of ["twin", "seen"]) await page.waitForFunction((c) => document.querySelector(`[data-trip-cam="${c}"]`)?.dataset.drawn === "1", { timeout: 20000 }, cam);
+        // The held minute drawn (a figure mounting beside it can hold the page's shaders a while), then the marks in.
+        await page.waitForFunction(() => document.querySelector("[data-trip-stage]")?.trip?.info().t === 215, { timeout: 20000 });
         await sleep(1200);
         const held = await info();
         if (held.pads !== 1 || held.box !== true || !/dark/.test(held.flag || "")) throw new Error(`A combi trips: mid-trip, the combi is not marked out: ${JSON.stringify(held)}`);
@@ -1065,6 +1068,44 @@ async function main() {
         await settle();
         await page.screenshot({ path: path.join(VERIFY_DIR, "ch7-trip.png"), fullPage: false });
         console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch7-trip.png");
+      }
+
+      if (sid === "cameras") {
+        // As set (the second camera at the end of the line): the front camera alone sees the table's hands far more
+        // than the range's, where the cooks have their backs to it; the second brings the range up. From beside the
+        // first it adds little at the range and fixes the hands in space far less well. Every stand stays clear of the
+        // cooks, and the solids agree with the scene as the GPU draws it.
+        const cv = (fn, arg) => page.$eval("[data-cv-stage]", (el, [f, a]) => el.cameras[f](a), [fn, arg]);
+        await page.waitForFunction(() => document.querySelector("[data-cv-stage]")?.cameras?.info().surveyed, { timeout: 90000 });
+        const built = await cv("info");
+        console.log(`[verify-chrome] Two cameras: ${JSON.stringify({ one: built.one, two: built.two, tiles: built.tiles, room: built.standRoom })} | ${built.status.slice(0, 100)}`);
+        if (built.second !== "line-end" || !built.one || !built.two) throw new Error(`Two cameras: not set up as expected: ${JSON.stringify(built)}`);
+        if (!(built.one.at[1] < 40 && built.one.at[2] > 70)) throw new Error(`Two cameras: one camera should see the table's hands, not the range's: ${JSON.stringify(built.one)}`);
+        if (!(built.two.at[1] >= built.one.at[1] + 30 && built.two.seen >= built.one.seen + 15)) throw new Error(`Two cameras: the end of the line did not bring the range into view: ${JSON.stringify(built.two)}`);
+        if (!/^\d+%$/.test(built.tiles.seen) || !/^±\d/.test(built.tiles.fix)) throw new Error(`Two cameras: the tiles are not filled: ${JSON.stringify(built.tiles)}`);
+        for (const [k, v] of Object.entries(built.standRoom)) if (!(v >= 0.15)) throw new Error(`Two cameras: the stand ${k} comes within reach of a cook: ${v}`);
+        const spots = await cv("spots");
+        const beside = spots.find((x) => x.key === "beside");
+        const end = spots.find((x) => x.key === "line-end");
+        if (!(beside.at[1] <= built.one.at[1] + 5 && beside.errMm > 2.5 * end.errMm)) throw new Error(`Two cameras: beside the first should add little at the range and fix hands worse: ${JSON.stringify(spots)}`);
+        const agree = await cv("check", 10);
+        console.log(`[verify-chrome] Two cameras, solids against the drawn scene: ${JSON.stringify(agree)}`);
+        if (!(agree.n > 200 && agree.agree >= 0.85)) throw new Error(`Two cameras: the solids disagree with the drawn scene: ${JSON.stringify(agree)}`);
+        await page.click('[data-cv-spot="none"]');
+        const none = await cv("info");
+        if (none.second !== null || none.tiles.both !== "–" || !/Stand a second camera/.test(none.status)) throw new Error(`Two cameras: no second camera is not shown as such: ${JSON.stringify(none)}`);
+        await page.click('[data-cv-spot="beside"]');
+        const nb = await cv("info");
+        if (!/almost the same angle/.test(nb.status)) throw new Error(`Two cameras: beside the first does not say why it helps little: ${nb.status}`);
+        await page.click('[data-cv-spot="line-end"]');
+        const lanes = await page.$$eval("[data-cv-strip] rect.s1, [data-cv-strip] rect.s2, [data-cv-strip] rect.s3", (r) => r.length);
+        const bars = await page.$$eval("[data-cv-bars] .cv-bar", (r) => r.length);
+        if (!(lanes > 20 && bars === 2)) throw new Error(`Two cameras: the lanes or the bars are missing: ${lanes} ${bars}`);
+        await cv("hold", 280);
+        await sleep(800);
+        await page.screenshot({ path: path.join(VERIFY_DIR, "ch7-cameras.png"), fullPage: false });
+        await cv("hold", null);
+        console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch7-cameras.png");
       }
 
       if (sid === "morning") {
@@ -1093,9 +1134,9 @@ async function main() {
       }
     }
 
-    // 5. Verify ALL 28 WebGL canvases (24 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
+    // 5. Verify ALL 31 WebGL canvases (25 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own, the two cameras their two screens) render non-blank pixels via direct pixel sampling after capture
     const nonBlankSummary = await page.evaluate(async () => {
-      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip", "cameras"];
       const sels = [
         "[data-hero-canvas]",
         "[data-eq-canvas]",
@@ -1121,12 +1162,15 @@ async function main() {
         '[data-pair-canvas="hub"]',
         "[data-kit-canvas]",
         "[data-trip-canvas]",
+        "[data-cv-canvas]",
         '[data-pair-canvas="far"]',
         '[data-trip-cam="twin"]',
         '[data-trip-cam="seen"]',
         "[data-gl-pov]",
+        '[data-cv-cam="0"]',
+        '[data-cv-cam="1"]',
       ];
-      ids.push("pair-far", "trip-twin", "trip-seen", "glasses-pov");
+      ids.push("pair-far", "trip-twin", "trip-seen", "glasses-pov", "cameras-1", "cameras-2");
       return ids.map((id, i) => {
         const c = document.querySelector(sels[i]);
         return { id, w: c?.width || 0, h: c?.height || 0 };

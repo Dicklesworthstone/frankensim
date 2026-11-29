@@ -38,14 +38,14 @@ export const BURNER_X = [0.18, 0.457, 0.734] as const;
 export const BURNER_Z = [0.22, 0.58] as const;
 export const TABLE = { id: "NSF-PREPTABLE-96", w: 2.438, d: 0.762, h: 0.914, x0: -1.98 };
 export const TABLE_Z = 0.8;
-const POT = { id: "NSF-STOCKPOT-8QT", w: 0.24, d: 0.3, h: 0.215 };
+export const POT = { id: "NSF-STOCKPOT-8QT", w: 0.24, d: 0.3, h: 0.215 };
 const SKILLET = { id: "NSF-SKILLET-10IN", w: 0.254, d: 0.42, h: 0.05 };
 const BOARD = { id: "NSF-CUTTING-BOARD-HDPE-24X18", w: 0.61, d: 0.457, h: 0.019 };
-const HPAN = { id: "NSF-HOTEL-PAN-FULL-4IN", w: 0.53, d: 0.325, h: 0.1 };
+export const HPAN = { id: "NSF-HOTEL-PAN-FULL-4IN", w: 0.53, d: 0.325, h: 0.1 };
 export const CARRIER = { id: "NSF-CARRIER-INSULATED", w: 0.46, d: 0.635, h: 0.625 };
 export const CARRIER_X0 = 0.7;
 export const CARRIER_COLS = 3;
-const CARRIER_HIGH = 3;
+export const CARRIER_HIGH = 3;
 /** Hot pans to a carrier, as the van's carriers are loaded. */
 export const PER_CARRIER = 6;
 /** The pieces a kitchen with room for this much equipment builds, for main.ts to build ahead. */
@@ -85,7 +85,7 @@ export const burnerAt = (k: number) => {
 };
 /** Where a cook stands at a range half (0 and 1 the first range's left and right, 2 and 3 the second's). */
 export const rangeSideX = (side: number) => rangeX0(Math.floor(side / RANGE_PLACES)) + (RANGE.w * ((side % RANGE_PLACES) + 0.5)) / RANGE_PLACES;
-const tableX = (k: number) => TABLE.x0 + (TABLE.w * (k + 0.5)) / TABLE_SPOTS;
+export const tableX = (k: number) => TABLE.x0 + (TABLE.w * (k + 0.5)) / TABLE_SPOTS;
 export const ovenX = (o: number) => ovenX0(o) + OVEN.w / 2;
 /** When a morning the plan cannot finish is cut off: 4 pm. */
 export const CUTOFF = "4 pm";
@@ -322,7 +322,9 @@ function wholeAct(j: Job, a: number, b: number, who: number): Act {
       who,
       spot: { key: `table:${j.spot}`, x, z: SPOT_Z.table, yaw: 0 },
       work: pack ? "plate" : "chop",
-      at: new THREE.Vector3(x, TABLE.h + (pack ? 0.07 : BOARD.h), TABLE_Z + 0.27),
+      // Packing, the plating pose's flat left hand (0.145 m to the left of its target, 18 mm up) rests on the pan's
+      // flange at its left end, and the spoon works over the pan's left half, clear of the food.
+      at: pack ? new THREE.Vector3(x + HPAN.w / 2 - 0.145, TABLE.h + 0.0005 + HPAN.h + 0.001 - 0.018, TABLE_Z + 0.27) : new THREE.Vector3(x, TABLE.h + BOARD.h, TABLE_Z + 0.27),
       surf: TABLE.h + (pack ? 0 : BOARD.h),
     };
   }

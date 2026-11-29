@@ -3882,6 +3882,202 @@ button.wk-dish[aria-pressed="true"] {
   }
 }
 
+/* Two cameras (chapter 07, sixth figure): rings round the hands at work, the cameras' pictures, the morning's lanes. */
+.cv-hud em {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.22);
+}
+:is(.cv-legend, .cv-keys) .both {
+  --k: #4ade80;
+}
+:is(.cv-legend, .cv-keys) .one {
+  --k: #fbbf24;
+}
+:is(.cv-legend, .cv-keys) .none,
+.cv-legend .cut {
+  --k: #ef4444;
+}
+/* On the stage they are rings, and a cut line ends in a dot. */
+.cv-legend span::before {
+  border-radius: 50%;
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--k);
+}
+.cv-legend .cut::before {
+  width: 0.9rem;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--k);
+  box-shadow: none;
+  vertical-align: 0.18em;
+}
+.cv-marks {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cv-marks circle {
+  fill: none;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+.cv-marks .seen {
+  stroke: #4ade80;
+}
+.cv-marks .hid {
+  stroke: #ef4444;
+  stroke-dasharray: 3 2.5;
+}
+.cv-off {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  font: 600 0.78rem/1 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.cv-off[hidden] {
+  display: none;
+}
+.cv-mons[data-one] [data-cv-mon="1"] :is(canvas, .tp-src, .tp-ts, .cv-marks) {
+  visibility: hidden;
+}
+.seg.fill.cv-spot {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cv-spot button:first-child {
+  grid-column: 1 / -1;
+}
+.cv-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.cv-lab .wk-tiles {
+  transition: opacity 0.2s;
+}
+.cv-lab .wk-tiles[data-stale] {
+  opacity: 0.45;
+}
+.cv-strip {
+  margin-top: 0.4rem;
+  cursor: pointer;
+}
+/* A cut across a stretch with no hands at work: the stage and the screens fade through dark, with the new time. */
+.cv-cut {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  background: #0b0b0a;
+  opacity: 0;
+  pointer-events: none;
+}
+.cv-cut-text {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  text-align: center;
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+.cv-cut-text b {
+  font: 600 1.6rem/1 var(--mono);
+  color: var(--text);
+}
+.cv-svg .track {
+  fill: rgb(255 255 255 / 0.045);
+}
+.cv-svg .s1 {
+  fill: #ef4444;
+}
+.cv-svg .s2 {
+  fill: #fbbf24;
+}
+.cv-svg .s3 {
+  fill: #4ade80;
+}
+.cv-svg .nm {
+  fill: var(--soft);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  text-anchor: end;
+}
+.cv-svg .van {
+  stroke: var(--soft);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.cv-svg .ph {
+  stroke: #fff;
+  stroke-width: 1.4;
+  opacity: 0.85;
+}
+.cv-svg.stale > :not(.planning) {
+  opacity: 0.4;
+}
+.cv-svg .planning {
+  text-anchor: middle;
+  font-size: 12px;
+  fill: var(--text);
+}
+.cv-bars {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+.cv-bar {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr) 2.7rem;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.82rem;
+  color: var(--text);
+}
+.cv-bar .nm small {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.cv-bar .tr {
+  display: flex;
+  height: 0.75rem;
+  overflow: hidden;
+  border-radius: 0.375rem;
+  background: rgb(255 255 255 / 0.05);
+}
+.cv-bar i {
+  display: block;
+  height: 100%;
+}
+.cv-bar .s3 {
+  background: #4ade80;
+}
+.cv-bar .s2 {
+  background: #fbbf24;
+}
+.cv-bar .s1 {
+  background: #ef4444;
+}
+.cv-bar b {
+  text-align: right;
+  font: 600 0.82rem var(--mono);
+}
+@media (max-width: 599px) {
+  .cv-bar {
+    grid-template-columns: 7.2rem minmax(0, 1fr) 2.5rem;
+    gap: 0.5rem;
+    font-size: 0.76rem;
+  }
+}
+
 /* One cook, two dishes (chapter 07, first figure): the stage, and beside it the camera glasses' own picture. */
 .gl-top {
   display: grid;
