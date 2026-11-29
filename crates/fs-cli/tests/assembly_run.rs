@@ -113,7 +113,7 @@ fn material_pack(chem: &str, rho: f64, cp: f64, youngs: f64) -> RawCardPack {
         ))
         .unwrap();
     claims
-        .insert_claim(claim("youngs_modulus", youngs, MODULUS, obs, "asm-e"))
+        .insert_claim(claim("young_modulus", youngs, MODULUS, obs, "asm-e"))
         .unwrap();
     pack_from_claims(chem, claims)
 }
@@ -1645,7 +1645,7 @@ fn conductive_pack(chem: &str, rho: f64, cp: f64, k: f64) -> RawCardPack {
         ("density", rho, DENSITY, "asm-rho"),
         ("specific_heat_capacity", cp, SPECIFIC_HEAT, "asm-cp"),
         ("thermal_conductivity", k, CONDUCTIVITY, "asm-k"),
-        ("youngs_modulus", 200.0e9, MODULUS, "asm-e"),
+        ("young_modulus", 200.0e9, MODULUS, "asm-e"),
     ] {
         claims
             .insert_claim(claim(name, value, dims, obs, src))

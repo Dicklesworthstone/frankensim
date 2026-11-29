@@ -4624,7 +4624,7 @@ fn lower_lumped_spring_beam(
 ) -> Result<LoweredPartOutput, LoweringError> {
     let scope = format!("part:{}", ctx.part.name);
     let mut recorder = ProvenanceRecorder::default();
-    let (modulus, _) = ctx.query_material(&mut recorder, 0, "youngs_modulus", "youngs_modulus")?;
+    let (modulus, _) = ctx.query_material(&mut recorder, 0, "young_modulus", "young_modulus")?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
 
     let spring = if let DraftGeometrySource::SpiralSpring(s) = &ctx.part.geometry {

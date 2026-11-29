@@ -66,7 +66,7 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/rubber_mount_creep_288k.fsim" "$ASM_DIR/rubber_mount_creep_298k.fsim" "$RUBBER_PACK"
   "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim"
   "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK"
-  "$ASM_DIR/nonmatching_thermal_pair.fsim")
+  "$ASM_DIR/nonmatching_thermal_pair.fsim" "$ASM_DIR/balance_hairspring.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -153,6 +153,8 @@ run_case thermostat "$ASM_DIR/thermostat_pair.fsim" --materials "$ALUM_PACK" --i
 run_case drum "$ASM_DIR/drum_strike.fsim" --materials "$MYLAR_PACK" --materials "$HICKORY_PACK" --materials "$N2_PACK"
 # Two abutting pure-Al FE slabs on non-matching cross grids through Atkins 1964 contact (.11.10 item 5, Slice E)
 run_case nonmatching "$ASM_DIR/nonmatching_thermal_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
+# A steel balance on a spiral hairspring its staff mounts (.13.6): the beat from the blade and the card's modulus
+run_case hairspring "$ASM_DIR/balance_hairspring.fsim" --materials "$STEEL_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -570,6 +572,24 @@ assert nm_fe_rel <= 1.2e-2 and nm_lump_rel >= 0.40, (nm_fe_rel, nm_lump_rel)
 assert nm_enth <= 1e-9 and wres(e_nm) <= 1e-12 and nm_ent > 0.01, (nm_enth, wres(e_nm), nm_ent)
 assert all(nd["entropy_generated_j_per_k"] > 0.0 for nd in e_nm["window_ledger"]["nodes"])
 
+# 15. Balance on a hairspring (Heptonstall music wire: E = 2.12e11 Pa, rho = 7800 kg/m^3; 10 x 10 x 1 mm balance,
+# 12-turn spiral from 0.5 to 2.5 mm, blade 50 um x 0.3 mm). k = E*h*t^3/(12*L), L = 2*pi*r_mean*turns, and
+# I = rho*V*(lx^2 + ly^2)/12. Released at zero twist turning w0, the implicit midpoint turns (omega*theta, w)
+# through phi = 2*atan(omega*dt/2), so theta_n = (w0/omega)*sin(n*phi) exactly.
+hs_E, hs_rho, hs_w0, hs_dt = 2.12e11, 7800.0, 80.0, 1.0e-3
+hs_k = hs_E * 3.0e-4 * 5.0e-5**3 / (12.0 * 2.0 * math.pi * 1.5e-3 * 12.0)
+hs_I = hs_rho * (0.01 * 0.01 * 0.001) * (0.01**2 + 0.01**2) / 12.0
+hs_om = math.sqrt(hs_k / hs_I); hs_phi = 2.0 * math.atan(0.5 * hs_om * hs_dt); hs_A = hs_w0 / hs_om
+e_hs = ld("hairspring.explain.json"); phs = probes(e_hs)["turn"]
+hs_src = {s["parameter"]: s for c in e_hs["lowering_receipt"]["body"]["components"] for s in c["parameter_sources"]}
+assert hs_src["young_modulus"]["value"] == hs_E and hs_src["young_modulus"]["source"]["kind"] == "matdb_claim", hs_src.get("young_modulus")
+hs_dev = [abs(a - hs_A * math.sin(n * hs_phi)) for n, a in enumerate(phs)]
+hs_err = max(hs_dev); hs_ret = next(n for n, a in enumerate(phs) if a < 0.0)
+# Round-off of a few eps of the swing a step, summed over the steps
+assert len(phs) == 1001 and all(d <= 64 * 2.0**-52 * (n + 1) * hs_A for n, d in enumerate(hs_dev)), (len(phs), hs_err)
+assert hs_ret == math.ceil(math.pi / hs_phi) == 149, (hs_ret, math.pi / hs_phi)
+assert wres(e_hs) <= 1e-12, wres(e_hs)
+
 receipt = {
   "schema": "frankensim.e2e.assemblies-summary.v1",
   "authority": "Estimate-only",
@@ -614,6 +634,9 @@ receipt = {
       "biot_number": nm_Bi, "trace_vertices": [9, 16], "overlap_quadrature_points": 144,
       "errors": {"fe_crossed_heat_rel": nm_fe_rel, "lumped_crossed_heat_rel": nm_lump_rel,
                  "enthalpy_j": nm_enth, "entropy_generated_j_per_k": nm_ent, "energy_residual_j": wres(e_nm)}},
+    "balance_hairspring": {"run": ld("hairspring.run.json")["run"],
+      "beat_hz": hs_om / (2.0 * math.pi), "amplitude_rad": hs_A, "first_return_step": hs_ret,
+      "errors": {"turn_rad": hs_err, "energy_residual_j": wres(e_hs)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }

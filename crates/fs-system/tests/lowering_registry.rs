@@ -112,12 +112,7 @@ fn steel_card() -> MaterialCard {
         ))
         .unwrap();
     claims
-        .insert_claim(scalar_claim(
-            "youngs_modulus",
-            193.0e9,
-            MODULUS,
-            "ASM-304-E",
-        ))
+        .insert_claim(scalar_claim("young_modulus", 193.0e9, MODULUS, "ASM-304-E"))
         .unwrap();
     MaterialCard::assemble(
         MaterialStateId {
