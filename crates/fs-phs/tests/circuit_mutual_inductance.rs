@@ -2,8 +2,8 @@
 //! the native Kirchhoff storage/supply/heat balance.
 
 use fs_phs::circuit::{
-    Branch, CircuitDae, CircuitError, CircuitGraph, MutualInductance, assemble_circuit,
-    assemble_circuit_with_mutual_inductance,
+    Branch, CircuitDae, CircuitError, CircuitGraph, MutualInductance, TransformerLink,
+    assemble_circuit, assemble_circuit_with_mutual_inductance,
 };
 
 fn near(actual: f64, expected: f64) {
@@ -284,4 +284,77 @@ fn no_links_preserve_native_circuit_stamps_exactly_and_currents_validate_state()
     );
     let state = initial(&a, [2.0, -0.2], 0.0);
     assert_eq!(a.inductor_currents(&state).unwrap(), [1.0, -0.4]);
+}
+
+#[test]
+fn transformer_coupled_inductors_reach_steady_state_without_rounding_refusal() {
+    // Regression for frankensim-evlpj: 10 V source driving an ideal transformer
+    // (ratio 2) into R1=1 ohm, L1=0.2 H coupled by M=0.1 H to L2=0.3 H, R2=0.5 ohm.
+    // By t ~ 5 s (step 52 of dt = 0.1 s) the secondary current I2 = Q[1,0]*phi1 + Q[1,1]*phi2
+    // cancels near zero against O(1 A) mutual-inductance terms; step_descriptor must
+    // retain the Q-operand rounding envelope rather than refusing at ~1.5e-16 residual.
+    for ratio in [2.0_f64, 0.5] {
+        let graph = CircuitGraph {
+            node_count: 5,
+            branches: vec![
+                (1, 0, Branch::VoltageSource { port: 0 }),
+                (2, 3, Branch::Resistor { ohms: 1.0 }),
+                (3, 0, Branch::Inductor { henries: 0.2 }),
+                (4, 0, Branch::Inductor { henries: 0.3 }),
+                (4, 0, Branch::Resistor { ohms: 0.5 }),
+            ],
+            transformers: vec![TransformerLink {
+                primary: (1, 0),
+                secondary: (2, 0),
+                ratio,
+            }],
+        };
+        let circuit = assemble_circuit_with_mutual_inductance(
+            &graph,
+            &[MutualInductance {
+                branches: (2, 3),
+                henries: 0.1,
+            }],
+        )
+        .unwrap();
+        let u = [10.0];
+        let mut state = circuit
+            .consistent_initial_state(&vec![0.0; circuit.system.state_dim()], &u)
+            .unwrap();
+        let dt = 0.1;
+        for step_idx in 0..200 {
+            let (record, defect) = circuit
+                .step_audited(&state, &u, dt)
+                .unwrap_or_else(|e| panic!("ratio {ratio} step {step_idx} refused: {e:?}"));
+            assert!(
+                defect < 1.0e-9,
+                "ratio {ratio} step {step_idx} energy defect {defect:e} exceeds 1e-9 J"
+            );
+            state = record.x;
+        }
+        // Steady state at t = 20 s (tau <= 0.65 s): V2 = 10 / ratio, I1 = V2 / 1 ohm,
+        // I2 = 0 A, phi1 = 0.2 * I1, phi2 = 0.1 * I1.
+        let i1_expected = 10.0 / ratio;
+        let currents = circuit.inductor_currents(&state).unwrap();
+        assert!(
+            (currents[0] - i1_expected).abs() < 1.0e-10 * i1_expected,
+            "ratio {ratio}: I1 = {}",
+            currents[0]
+        );
+        assert!(
+            currents[1].abs() < 1.0e-10 * i1_expected,
+            "ratio {ratio}: I2 = {}",
+            currents[1]
+        );
+        assert!(
+            (state[circuit.flux_index[0]] - 0.2 * i1_expected).abs() < 1.0e-10 * i1_expected,
+            "ratio {ratio}: phi1 = {}",
+            state[circuit.flux_index[0]]
+        );
+        assert!(
+            (state[circuit.flux_index[1]] - 0.1 * i1_expected).abs() < 1.0e-10 * i1_expected,
+            "ratio {ratio}: phi2 = {}",
+            state[circuit.flux_index[1]]
+        );
+    }
 }
