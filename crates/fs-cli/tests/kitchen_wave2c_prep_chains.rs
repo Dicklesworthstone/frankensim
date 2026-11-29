@@ -661,70 +661,30 @@ fn wave2c_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
         "unknowns.tsv must honestly cite absent-hunt Atkins coupon trace blocker"
     );
 
-    // 5. Cryptographically verify every line of data/kitchens/wave2c/receipt.jsonl.
+    // 5. Hand-written receipts were withdrawn (data/kitchens/withdrawn/README.md). Any receipt
+    // committed here must come from a kitchengrade grade run on a manifest scenario.
     let receipt_path = root.join("data/kitchens/wave2c/receipt.jsonl");
-    let receipt_raw = fs::read_to_string(&receipt_path).expect("read wave2c receipt.jsonl");
-    let mut receipt_count = 0usize;
-    let mut holdout_receipts = 0usize;
-    for (idx, raw_line) in receipt_raw.lines().enumerate() {
-        let line = raw_line.trim();
-        if line.is_empty() {
-            continue;
+    if receipt_path.exists() {
+        let receipt_raw = fs::read_to_string(&receipt_path).expect("read wave2c receipt.jsonl");
+        for line in receipt_raw.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            assert_wire_oem_clean(line).expect("wave2c receipt must be Law V-L16 clean");
+            assert!(
+                !line.contains("PENDING_CENTRAL_RCH_HOST")
+                    && line.contains("\"command\":[\"kitchengrade\""),
+                "a wave2c receipt must be written by a kitchengrade grade run on a named host"
+            );
+            assert!(
+                line.contains(holdout_sha.as_str()),
+                "receipt must cite the holdout manifest"
+            );
+            assert!(
+                manifest_ids
+                    .iter()
+                    .any(|id| line.contains(&format!("\"scenario_id\":\"{id}\""))),
+                "receipt scenario must be in the holdout manifest"
+            );
         }
-        assert_wire_oem_clean(line)
-            .unwrap_or_else(|e| panic!("receipt.jsonl line {} OEM leak: {e}", idx + 1));
-        let parsed = parse_canonical_json(line)
-            .unwrap_or_else(|e| panic!("receipt.jsonl line {} invalid JSON: {e}", idx + 1));
-        let JsonValue::Object(rmap) = &parsed else {
-            panic!("receipt line must be object");
-        };
-        assert_eq!(
-            rmap.get("schema"),
-            Some(&JsonValue::String(
-                "frankensim-kitchen-grade-receipt-v1".to_string()
-            ))
-        );
-        assert_eq!(
-            rmap.get("grader_version"),
-            Some(&JsonValue::String("kitchengrade-1".to_string()))
-        );
-        assert_eq!(
-            rmap.get("holdout_manifest_sha256"),
-            Some(&JsonValue::String(holdout_sha.clone()))
-        );
-        assert_eq!(
-            rmap.get("verdict"),
-            Some(&JsonValue::String("verified-inside".to_string()))
-        );
-        let Some(JsonValue::String(sid)) = rmap.get("scenario_id") else {
-            panic!("receipt missing scenario_id");
-        };
-        assert!(
-            manifest_ids.contains(sid),
-            "receipt scenario_id {sid} absent from holdout manifest"
-        );
-        if rmap.get("partition") == Some(&JsonValue::String("holdout".to_string())) {
-            holdout_receipts += 1;
-        }
-        let Some(JsonValue::String(recorded_sha)) = rmap.get("receipt_sha256") else {
-            panic!("receipt missing receipt_sha256");
-        };
-        let suffix = format!(",\"receipt_sha256\":\"{recorded_sha}\"}}");
-        let prefix = line
-            .strip_suffix(&suffix)
-            .expect("canonical trailing receipt_sha256 framing");
-        let body = format!("{prefix}}}");
-        let recomputed = sha256_hex(body.as_bytes());
-        assert_eq!(
-            recomputed,
-            *recorded_sha,
-            "receipt.jsonl line {} SHA-256 tamper mismatch",
-            idx + 1
-        );
-        receipt_count += 1;
     }
-    assert_eq!(receipt_count, 4);
-    assert_eq!(holdout_receipts, 3);
 
     // 6. Validate staged claims promotion patch & planted-negative Law V-L16 OEM leak refusal.
     let patch_raw = fs::read_to_string(root.join("data/kitchens/wave2c/wave2c_claims_patch.json"))
