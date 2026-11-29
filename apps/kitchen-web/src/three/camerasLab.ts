@@ -405,10 +405,11 @@ export function mountCamerasLab(root: HTMLElement): void {
       const x0 = CARRIER_X0 + c * (CARRIER.w + 0.03);
       aabbInto(m.boxes, m.nBox++, x0, x0 + CARRIER.w, 0, n * (CARRIER.h + 0.002), TABLE_Z, TABLE_Z + CARRIER.d);
     }
-    // A hotel pan at a table place while a cook packs it: its four walls, so a hand down in it shows from above.
-    for (const j of plan.jobs) {
-      if (j.at !== "table" || j.kind !== "pack" || j.t0 > t || j.t1 <= t || m.nBox + 4 > MAX_DYN) continue;
-      const x = tableX(j.spot);
+    // A hotel pan at a table place while a cook plates at it (as the stage shows it): its four walls.
+    for (let i = 0; i < plating.length; i++) {
+      const spot = plating[i]!;
+      if (spot < 0 || plating.indexOf(spot) < i || m.nBox + 4 > MAX_DYN) continue;
+      const x = tableX(spot);
       const x0 = x - HPAN.w / 2;
       const x1 = x + HPAN.w / 2;
       const z0 = TABLE_Z + 0.1;
@@ -430,7 +431,14 @@ export function mountCamerasLab(root: HTMLElement): void {
 
   /** Which cooks are at work at loop time `at`, as the stage shows them: stirring, sautéing, chopping or packing,
    * not walking or standing by. The cooks are posed there as a side effect. */
-  const workingAt = (at: number) => kitchen.cooks.map((k) => k.st.group.visible && !!k.routine && k.routine.apply(at).activity === "work");
+  /** The table place each cook plates at, as of the last workingAt (-1 for none): a pan stands there (MorningKitchen). */
+  const plating: number[] = [];
+  const workingAt = (at: number) =>
+    kitchen.cooks.map((k, i) => {
+      const r = k.st.group.visible && k.routine ? k.routine.apply(at) : null;
+      plating[i] = r && r.activity === "work" && r.work === "plate" ? kitchen.platedSpot(i, at) : -1;
+      return !!r && r.activity === "work";
+    });
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The cameras.                                                                                                */
@@ -444,6 +452,8 @@ export function mountCamerasLab(root: HTMLElement): void {
     group: THREE.Group;
     led: THREE.MeshBasicMaterial;
     legA: number[];
+    /** The height its head was built at (the slider can move on before the rig is rebuilt). */
+    h: number;
     /** Its view, a 16:9 picture: what the twin reckons with. */
     view: THREE.PerspectiveCamera;
     cam: Cam;
@@ -483,7 +493,7 @@ export function mountCamerasLab(root: HTMLElement): void {
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 4));
     const edges = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, toneMapped: false }));
     marks.add(edges);
-    return { spot, group: r.group, led: r.led, legA: r.legA, view, cam: { at: [r.lens.x, r.lens.y, r.lens.z], vp: new Float64Array(vp.elements) }, edges };
+    return { spot, group: r.group, led: r.led, legA: r.legA, h, view, cam: { at: [r.lens.x, r.lens.y, r.lens.z], vp: new Float64Array(vp.elements) }, edges };
   }
   function dropRig(r: Rig | null): void {
     if (!r) return;
@@ -558,7 +568,7 @@ export function mountCamerasLab(root: HTMLElement): void {
   /** What camera `r` sees of each moment's hands at work, by its place and height. */
   const seenCache = new Map<string, Uint8Array>();
   function seenBy(r: Rig): Uint8Array {
-    const key = `${r.spot.key}@${height.toFixed(2)}`;
+    const key = `${r.spot.key}@${r.h.toFixed(2)}`;
     let s = seenCache.get(key);
     if (!s) {
       s = new Uint8Array(N);
@@ -701,7 +711,8 @@ export function mountCamerasLab(root: HTMLElement): void {
               break;
             }
           }
-          if (s < 0) s = 1;
+          // Nothing in the way: unseen only for being out of the picture, so no line is cut.
+          if (s < 0) continue;
           pv.set(o[0] + (tgt[0]! - o[0]) * s, o[1] + (tgt[1]! - o[1]) * s, o[2] + (tgt[2]! - o[2]) * s);
           linePos.set([pv.x, pv.y, pv.z], (v + 1) * 3);
           lineCol.set([cutRGB.r, cutRGB.g, cutRGB.b, 0.85, cutRGB.r, cutRGB.g, cutRGB.b, 0.85], v * 4);
@@ -1073,7 +1084,8 @@ export function mountCamerasLab(root: HTMLElement): void {
       else hidden.add(live.at[k]!);
       if (s === 3) both++;
     }
-    const seenText = !atWork ? "No hands at work" : `${atWork} hands at work · ${seen} in view${rigs[1] ? ` · ${both} by both` : ""}`;
+    // Each phrase kept whole, so a narrow HUD breaks the line only between them.
+    const seenText = !atWork ? "No hands at work" : [`${atWork} hands at work`, `${seen} in view`, ...(rigs[1] ? [`${both} by both`] : [])].map((t) => t.replace(/ /g, "\u00a0")).join(" · ");
     const note = hidden.size ? `Out of sight ${[...hidden].map((s) => STATION_NAME[s]).join(" and ")}` : "";
     const sig = `${Math.floor(t)}|${seenText}|${note}`;
     if (sig === lastHud) return;
@@ -1143,7 +1155,21 @@ export function mountCamerasLab(root: HTMLElement): void {
       else runs.push([i, i + 1]);
     }
     windows = runs.length ? runs.map(([a, b]) => [Math.max(0, a - pad) * DT, Math.min(N, b + pad) * DT]) : [[0, loopS]];
-    win = Math.max(0, windows.findIndex((w) => w[1] > loopT));
+    // The van leaving, and the carriers rolled out to it, are played too: from the last stretch on, if near it.
+    if (plan.finished && runs.length) {
+      const v0 = Math.max(0, plan.depart - CUT_PAD_MIN) * SEC_PER_MIN;
+      const v1 = Math.min(loopS, (plan.depart + ROLL_MIN + CUT_PAD_MIN) * SEC_PER_MIN);
+      const lastW = windows[windows.length - 1]!;
+      if (v0 - lastW[1] <= CUT_GAP_MIN * SEC_PER_MIN) lastW[1] = Math.max(lastW[1], v1);
+      else if (v0 > lastW[1]) windows.push([v0, v1]);
+    }
+    syncWin();
+  }
+  /** The stretch the playhead is in; if it is between stretches, a cut to the start of the next (or the first). */
+  function syncWin(): void {
+    const w = windows.findIndex((x) => x[1] > loopT);
+    win = Math.max(0, w);
+    if (w < 0 || loopT < windows[w]![0]) cutTo(windows[win]![0], win, false);
   }
   /** A cut under way: to loop time `to` in window `win`, `u` seconds in, dark at CUT_OUT_S, clear at CUT_OUT_S + CUT_IN_S. */
   let cut: { to: number; win: number; u: number; jumped: boolean } | null = null;
@@ -1160,11 +1186,13 @@ export function mountCamerasLab(root: HTMLElement): void {
     cutEls[0]!.append(el);
     return el;
   })();
-  /** Cut to loop time `to` (in window `w`). */
-  function cutTo(to: number, w: number): void {
-    const skip = (((to - loopT) % loopS) + loopS) % loopS / SEC_PER_MIN;
+  /** Cut to loop time `to` (in window `w`); `skipped` when it jumps the hours with no hands at work, which the caption
+   * then counts (a jump back is to the top of the morning); a jump asked for shows only the clock. */
+  function cutTo(to: number, w: number, skipped = true): void {
+    const skip = (to - loopT) / SEC_PER_MIN;
     cut = { to, win: w, u: 0, jumped: false };
-    cutText.innerHTML = `<b>${clockOf(to / SEC_PER_MIN)}</b><span>${skip >= 1 && to > loopT ? `${span(skip)} with no hands at work, skipped` : "From the top of the morning"}</span>`;
+    const note = !skipped ? "" : to < loopT ? "From the top of the morning" : skip >= 1 ? `${span(skip)} with no hands at work, skipped` : "";
+    cutText.innerHTML = `<b>${clockOf(to / SEC_PER_MIN)}</b>${note ? `<span>${note}</span>` : ""}`;
   }
   /** Play on `dt` seconds: within a stretch, else a cut to the next (from the last, to the first). */
   function advance(dt: number): void {
@@ -1200,9 +1228,9 @@ export function mountCamerasLab(root: HTMLElement): void {
   }
   /** Watch from loop time `at`: in the stretch it falls in, else from the start of the next one. */
   function watchFrom(at: number): void {
-    let w = windows.findIndex((x) => x[1] > at);
-    if (w < 0) w = 0;
-    cutTo(Math.max(at, windows[w]![0]), w);
+    const w = windows.findIndex((x) => x[1] > at);
+    if (w < 0) cutTo(windows[0]![0], 0, false);
+    else cutTo(Math.max(at, windows[w]![0]), w, false);
   }
   if (stripEl)
     stripEl.addEventListener("click", (e) => {
@@ -1307,23 +1335,28 @@ void main() {
       fragmentShader: `varying float vDist;
 void main() { gl_FragColor = vec4(vDist, 0.0, 0.0, 1.0); }`,
     });
-    const hidden: THREE.Object3D[] = [];
-    scene.traverse((o) => {
-      if (!o.visible) return;
+    // What a camera sees through, not a solid: sprites, lines, points, see-through and glowing meshes. Hidden at
+    // every moment, since the scene shown there can light more (a pot's steam once it boils); each restored after.
+    const was = new Map<THREE.Object3D, boolean>();
+    const seeThrough = (o: THREE.Object3D) => {
       const x = o as THREE.Mesh & { isSprite?: boolean; isLine?: boolean; isPoints?: boolean };
-      if (x.isSprite || x.isLine || x.isPoints) hidden.push(o);
-      else if (x.isMesh) {
-        const ms = Array.isArray(x.material) ? x.material : [x.material];
-        if (ms.some((m) => (m.transparent && m.opacity < 0.99) || m.blending === THREE.AdditiveBlending)) hidden.push(o);
-      }
-    });
+      if (x.isSprite || x.isLine || x.isPoints) return true;
+      if (!x.isMesh) return false;
+      const ms = Array.isArray(x.material) ? x.material : [x.material];
+      return ms.some((m) => (m.transparent && m.opacity < 0.99) || m.blending === THREE.AdditiveBlending);
+    };
+    const hideSeeThrough = () =>
+      scene.traverse((o) => {
+        if (!o.visible || !seeThrough(o)) return;
+        if (!was.has(o)) was.set(o, true);
+        o.visible = false;
+      });
     const bg = scene.background;
     const fog = scene.fog;
     scene.background = null;
     scene.fog = null;
     const clear = renderer.getClearColor(new THREE.Color());
     const clearA = renderer.getClearAlpha();
-    for (const o of hidden) o.visible = false;
     marks.visible = false;
     const buf = new Float32Array(W * H * 4);
     const m = newMoment();
@@ -1337,6 +1370,7 @@ void main() { gl_FragColor = vec4(vDist, 0.0, 0.0, 1.0); }`,
       const t = at / SEC_PER_MIN;
       kitchen.pose(at);
       kitchen.show(t, 10);
+      hideSeeThrough();
       capture(m, t, workingAt(at));
       for (const r of rigs) {
         if (!r) continue;
@@ -1373,7 +1407,7 @@ void main() { gl_FragColor = vec4(vDist, 0.0, 0.0, 1.0); }`,
     renderer.setClearColor(clear, clearA);
     scene.background = bg;
     scene.fog = fog;
-    for (const o of hidden) o.visible = true;
+    for (const [o, v] of was) o.visible = v;
     marks.visible = true;
     target.dispose();
     mat.dispose();
@@ -1418,6 +1452,11 @@ void main() { gl_FragColor = vec4(vDist, 0.0, 0.0, 1.0); }`,
       },
       hold(min: number | null) {
         frozen = min;
+        // A cut under way is dropped (held, it would stay dark), and on release the playback takes up from there.
+        cut = null;
+        for (const el of cutEls) el.style.opacity = "0";
+        if (min !== null) loopT = min * SEC_PER_MIN;
+        else syncWin();
       },
       view(eye: [number, number, number], at: [number, number, number]) {
         userMoved = true;

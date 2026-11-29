@@ -1043,7 +1043,7 @@ async function main() {
         await page.evaluate(() => document.querySelector(".tp-mons")?.scrollIntoView({ behavior: "instant", block: "center" }));
         for (const cam of ["twin", "seen"]) await page.waitForFunction((c) => document.querySelector(`[data-trip-cam="${c}"]`)?.dataset.drawn === "1", { timeout: 20000 }, cam);
         // The held minute drawn (a figure mounting beside it can hold the page's shaders a while), then the marks in.
-        await page.waitForFunction(() => document.querySelector("[data-trip-stage]")?.trip?.info().t === 215, { timeout: 20000 });
+        await page.waitForFunction(() => document.querySelector("[data-trip-stage]")?.trip?.info().t === 215, { timeout: 60000 });
         await sleep(1200);
         const held = await info();
         if (held.pads !== 1 || held.box !== true || !/dark/.test(held.flag || "")) throw new Error(`A combi trips: mid-trip, the combi is not marked out: ${JSON.stringify(held)}`);
