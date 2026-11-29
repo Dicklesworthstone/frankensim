@@ -1,0 +1,67 @@
+{
+  "bead": "frankensim-rc-1109-root-3gc12.15.4",
+  "policy": "Opt-in same-host/same-profile regression bands: fails nonzero on wall slowdown, peak RSS growth, alloc/step growth, plan_hash drift, or repeatability spread beyond noise_band_ratio.",
+  "reference_host": {
+    "arch": "aarch64",
+    "axes_plausible": false,
+    "build_profile": "debug",
+    "cpu_brand": "Apple M5 Ultra",
+    "host_load_1m": 152.63,
+    "logical_cpus": 36,
+    "machine_fingerprint": "3f3123ce97d8ac30",
+    "os": "macos"
+  },
+  "schema": "frankensim.coupled-bench-bands.v1",
+  "workloads": [
+    {
+      "baseline_allocs_per_step": 14298.675,
+      "baseline_peak_rss_bytes": 27295744,
+      "baseline_wall_s": 0.730984,
+      "max_alloc_increase_per_step": 3576.6687,
+      "max_rss_ratio": 1.5,
+      "max_slowdown_ratio": 1.75,
+      "noise_band_ratio": 0.5,
+      "workload": "gas_piston_lumped"
+    },
+    {
+      "baseline_allocs_per_step": 21984.722222,
+      "baseline_peak_rss_bytes": 31752192,
+      "baseline_wall_s": 3.744708,
+      "max_alloc_increase_per_step": 5498.1806,
+      "max_rss_ratio": 1.5,
+      "max_slowdown_ratio": 1.75,
+      "noise_band_ratio": 0.5,
+      "workload": "fe_thermal_contact_field"
+    },
+    {
+      "baseline_allocs_per_step": 2787.1875,
+      "baseline_peak_rss_bytes": 36601856,
+      "baseline_wall_s": 0.825721,
+      "max_alloc_increase_per_step": 698.7969,
+      "max_rss_ratio": 1.5,
+      "max_slowdown_ratio": 1.75,
+      "noise_band_ratio": 0.5,
+      "workload": "drum_strike_audio"
+    },
+    {
+      "baseline_allocs_per_step": null,
+      "baseline_peak_rss_bytes": 18022400,
+      "baseline_wall_s": 1.769413,
+      "max_alloc_increase_per_step": null,
+      "max_rss_ratio": 1.5,
+      "max_slowdown_ratio": 1.75,
+      "noise_band_ratio": 0.5,
+      "workload": "instrument_note_reed"
+    },
+    {
+      "baseline_allocs_per_step": 3.755179,
+      "baseline_peak_rss_bytes": 148389888,
+      "baseline_wall_s": 21.399455,
+      "max_alloc_increase_per_step": 2.9388,
+      "max_rss_ratio": 1.5,
+      "max_slowdown_ratio": 1.75,
+      "noise_band_ratio": 0.5,
+      "workload": "cooling_cht_voxel"
+    }
+  ]
+}

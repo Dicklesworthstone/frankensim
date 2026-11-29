@@ -1,5 +1,16 @@
 # CONTRACT: fs-system
 
+## Opt-in per-block wall timing (bead `frankensim-rc-1109-root-3gc12.15.4`)
+
+`System::set_block_timing_enabled(bool)`, `reset_block_timings()`, and
+`block_timings_ns() -> &[u64]` expose opt-in per-block wall-clock attribution
+for benchmark harnesses. Timing is disabled by default so normal steps perform
+zero `Instant::now()` queries and zero extra allocation. Enabling allocates one
+`u64` slot per execution block once and accumulates nanoseconds across block
+trials without altering accepted physics, ledgers, or `StepDiagnostic` JSONL.
+No-claim: wall-clock timings are host-local profiling telemetry, not
+deterministic or cross-machine evidence.
+
 > Status: version 0. The Component contract in fs-ports is v0 until five kernel
 > slices pass on it (epic `frankensim-rc-1109-root-3gc12`, beads `.6.1` to
 > `.6.7`), and this driver changes with it. Physics owners that implement the

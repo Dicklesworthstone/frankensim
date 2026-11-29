@@ -1685,3 +1685,40 @@ fn budgets_return_typed_partial_outcomes_and_step_diagnosed_emits_valid_jsonl() 
         assert!(line.contains(required), "JSONL missing {required}: {line}");
     }
 }
+
+#[test]
+fn opt_in_block_timing_accumulates_wall_ns_without_changing_physics() {
+    let gate = CancelGate::new_clock_free();
+    let (mut sys_off, _) = build_five_component_chain();
+    let (mut sys_on, _) = build_five_component_chain();
+
+    assert!(sys_off.block_timings_ns().is_empty());
+    assert!(sys_on.block_timings_ns().is_empty());
+
+    sys_on.set_block_timing_enabled(true);
+    assert_eq!(
+        sys_on.block_timings_ns().len(),
+        sys_on.execution_plan().blocks.len()
+    );
+    assert!(sys_on.block_timings_ns().iter().all(|&ns| ns == 0));
+
+    for _ in 0..5 {
+        let (_, diag_off) =
+            with_cx(&gate, |cx| sys_off.step_diagnosed(0.01, cx)).expect("step off");
+        let (_, diag_on) = with_cx(&gate, |cx| sys_on.step_diagnosed(0.01, cx)).expect("step on");
+        assert_eq!(
+            diag_off.to_jsonl(),
+            diag_on.to_jsonl(),
+            "opt-in block timing must never perturb deterministic step diagnostics"
+        );
+    }
+
+    assert!(sys_off.block_timings_ns().is_empty());
+    assert!(
+        sys_on.block_timings_ns().iter().copied().sum::<u64>() > 0,
+        "enabled block timing must accumulate positive nanoseconds: {:?}",
+        sys_on.block_timings_ns()
+    );
+    sys_on.reset_block_timings();
+    assert!(sys_on.block_timings_ns().iter().all(|&ns| ns == 0));
+}

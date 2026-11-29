@@ -85,3 +85,7 @@ workspace = true
 [[test]]
 name = "study_sdf3_cli"
 required-features = ["sdf3-study"]
+
+[[bench]]
+name = "coupled_workloads"
+harness = false

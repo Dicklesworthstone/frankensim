@@ -2799,6 +2799,8 @@ struct StepTracker {
     work_units: u64,
     wall_start: Option<std::time::Instant>,
     blocks: Vec<BlockStepDiagnostic>,
+    block_timing_enabled: bool,
+    block_timings_ns: Vec<u64>,
 }
 
 impl StepTracker {
@@ -2808,6 +2810,8 @@ impl StepTracker {
             work_units: 0,
             wall_start: None,
             blocks: Vec::with_capacity(block_count),
+            block_timing_enabled: false,
+            block_timings_ns: Vec::new(),
         }
     }
 
@@ -3165,6 +3169,34 @@ impl System {
         if self.step_tracker.blocks.len() < self.step_tracker.blocks.capacity() {
             self.step_tracker.blocks.push(diag);
         }
+    }
+
+    /// Enable or disable opt-in per-block wall-clock accumulation for
+    /// performance attribution (bead `frankensim-rc-1109-root-3gc12.15.4`).
+    ///
+    /// Disabled by default so normal steps perform zero `Instant::now()` calls
+    /// and zero extra allocation. Enabling allocates one `u64` slot per block
+    /// once and never enters deterministic receipts or `StepDiagnostic` JSONL.
+    pub fn set_block_timing_enabled(&mut self, enabled: bool) {
+        self.step_tracker.block_timing_enabled = enabled;
+        if enabled && self.step_tracker.block_timings_ns.len() != self.blocks.len() {
+            self.step_tracker.block_timings_ns.clear();
+            self.step_tracker
+                .block_timings_ns
+                .resize(self.blocks.len(), 0);
+        }
+    }
+
+    /// Zero accumulated per-block wall-clock nanoseconds without reallocating.
+    pub fn reset_block_timings(&mut self) {
+        self.step_tracker.block_timings_ns.fill(0);
+    }
+
+    /// Accumulated wall-clock nanoseconds per execution block since the last
+    /// [`Self::reset_block_timings`] call (empty when timing was never enabled).
+    #[must_use]
+    pub fn block_timings_ns(&self) -> &[u64] {
+        &self.step_tracker.block_timings_ns
     }
 
     /// Advance by at most `dt_max_s`, returning a complete per-step diagnostic
@@ -4753,40 +4785,77 @@ impl System {
         let mut iterations = 0_u32;
         for block in 0..self.blocks.len() {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+            let block_start = self
+                .step_tracker
+                .block_timing_enabled
+                .then(std::time::Instant::now);
             // Inputs that come from earlier blocks, boundaries and constants.
             for position in 0..self.blocks[block].known.len() {
                 let index = self.blocks[block].known[position];
                 self.inputs[index] =
                     self.drivers[index].value(&self.outputs, &self.boundary_values);
             }
-            if self.blocks[block].looped() {
-                match self.solve_block(block, dt_s, cx)? {
-                    Ok(spent) => iterations += spent,
-                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+            let block_outcome: Result<Option<f64>, SystemError> = if self.blocks[block].looped() {
+                match self.solve_block(block, dt_s, cx) {
+                    Ok(Ok(spent)) => {
+                        iterations += spent;
+                        Ok(None)
+                    }
+                    Ok(Err(shorter)) => Ok(Some(shorter)),
+                    Err(err) => Err(err),
                 }
             } else {
                 let eval_start = self.step_tracker.evaluations;
+                let mut shortened = None;
+                let mut err_out = None;
                 for position in 0..self.blocks[block].nodes.len() {
                     let node = self.blocks[block].nodes[position];
-                    self.charge_eval(
+                    if let Err(err) = self.charge_eval(
                         self.node_inputs(node).len().max(1) as u64,
                         block,
                         BlockSolveMode::OrderedSweep,
                         0,
                         0.0,
-                    )?;
-                    if let Some(shorter) = self.propose(node, dt_s, cx)? {
-                        return Ok(Trial::Shorten { dt_s: shorter });
+                    ) {
+                        err_out = Some(err);
+                        break;
+                    }
+                    match self.propose(node, dt_s, cx) {
+                        Ok(Some(shorter)) => {
+                            shortened = Some(shorter);
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            err_out = Some(err);
+                            break;
+                        }
                     }
                 }
-                self.record_block_diag(BlockStepDiagnostic {
-                    block,
-                    mode: BlockSolveMode::OrderedSweep,
-                    iterations: 0,
-                    evaluations: self.step_tracker.evaluations - eval_start,
-                    residual_l2: 0.0,
-                    residual_linf: 0.0,
-                });
+                if let Some(err) = err_out {
+                    Err(err)
+                } else if let Some(shorter) = shortened {
+                    Ok(Some(shorter))
+                } else {
+                    self.record_block_diag(BlockStepDiagnostic {
+                        block,
+                        mode: BlockSolveMode::OrderedSweep,
+                        iterations: 0,
+                        evaluations: self.step_tracker.evaluations - eval_start,
+                        residual_l2: 0.0,
+                        residual_linf: 0.0,
+                    });
+                    Ok(None)
+                }
+            };
+            if let Some(start) = block_start {
+                let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                if let Some(slot) = self.step_tracker.block_timings_ns.get_mut(block) {
+                    *slot = slot.saturating_add(elapsed);
+                }
+            }
+            if let Some(shorter) = block_outcome? {
+                return Ok(Trial::Shorten { dt_s: shorter });
             }
         }
         Ok(Trial::Done { iterations })
