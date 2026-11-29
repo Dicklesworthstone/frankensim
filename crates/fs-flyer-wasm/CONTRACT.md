@@ -232,6 +232,25 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   derrick weight. There is no terminate-on-contact
   (`if h <= 0 -> Ended`) and no velocity or position clamping; friction and
   impact losses route to `ground_skid_ambient`.
+- **Analytic `PortTangent` on all three components (`frankensim-bzjxt`):**
+  `FlyerFlightSystem::new` registers `airframe`, `aero_propulsion`, and
+  `rail_skid_contact` with `SystemBuilder::add_with_tangent`, eliminating
+  `fs-system`'s per-column finite differencing and `resolve_column` retries
+  without changing the accepted nonlinear physics or energy ledger:
+  - `fs_mbd::component::RigidBody` differentiates the midpoint translation
+    (`dt / (2 m) * I_3`) and principal-frame implicit angular-momentum equation
+    analytically;
+  - `FlyerRailSkidContactComponent` differentiates the active unilateral
+    contact, friction, catapult, and heat map with exact first-order dual
+    arithmetic (smooth across zero velocity and zero rotation);
+  - `FlyerAeroPropulsionComponent` retains a pure single-slot cache keyed on
+    the exact bitwise `(old, dt_s, inputs)` of the converged evaluation and
+    lazily factors the exact implicit-function-theorem linearization of the
+    coupled 28-strip nonlinear lifting-line + 2-disk BEMT system (including
+    exact `d(ratios)/d(stream)` of the 44-panel linear chord-row split and
+    trailing-leg wake-direction gradients), verified against central finite
+    differences to `<= 5e-4` across all 6 coupled unknowns and exact adjoint
+    consistency (`64 * f64::EPSILON`) via `check_port_tangent`.
 - **Events cut the step** (`Proposal::Shorten`), so a support changes between
   steps and never under a Newton iteration: a loaded truck pad about to run off
   the rail's end ends the step inside `RAIL_END_BAND_M` of it and leaves with

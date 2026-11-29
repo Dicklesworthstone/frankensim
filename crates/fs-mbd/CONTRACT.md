@@ -50,9 +50,15 @@ G0, in `crates/fs-system/tests/rigid_body_slice.rs` (run with
   over 4,000 steps, keeps the size of its body angular momentum, and the
   window ledger closes.
 
-No claim: no contact, constraint or collision; no analytic tangent of the port
-map (a kernel loop differences it); the split variants of the integrator are
-not wrapped; fs-mbd now depends on fs-ports for this module only.
+`component::RigidBody` also implements `PortTangent`: translation has exact
+slope `(dt / (2 m)) I_3`, and rotation differentiates the principal-frame
+implicit midpoint angular-momentum equation `L_mid - (dt / 2) (I^-1 L_mid x
+L_mid) = L_0 + (dt / 2) tau` with respect to held body torque (verified by
+`check_port_tangent` across principal-aligned, rotated-principal, single-axis
+and spherical inertia cases).
+
+No claim: no contact, constraint or collision; the split variants of the
+integrator are not wrapped; fs-mbd now depends on fs-ports for this module only.
 
 ## A damped rigid-body network as a composition-kernel Component
 

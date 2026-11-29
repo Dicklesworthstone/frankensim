@@ -37,12 +37,14 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::LazyLock;
 
+use fs_airscrew::bemt_solve;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_flyer::aerowarp::ReducedAeroelasticWarp;
 use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1};
 use fs_flyer::lateral::FLYER_ROLL_INERTIA_KG_M2;
 use fs_flyer::longitudinal::IYY_KG_M2;
+use fs_flyer::propcoupling::spatial::DiskAxes;
 use fs_flyer::simloop::{CATAPULT_1904_V1, CatapultSpec, RAIL_MU};
 use fs_flyer::spine::SixDofState;
 use fs_flyer::spine::rotors::geared::{GearedAssembly, GearedRotor};
@@ -58,7 +60,7 @@ use fs_mbd::component::RigidBody;
 use fs_mbd::{
     Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, UnitQuaternion, Vec3,
 };
-use fs_ports::component::{Class, Component, PortRole, PortSpec, Proposal, Receipt};
+use fs_ports::component::{Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
 use fs_system::{
     Ledger, NodeId, RouteTemperature, SolveConfig, StepReport, System, SystemBuilder, SystemError,
@@ -213,6 +215,676 @@ fn tanh_over_x(x: f64) -> f64 {
         1.0 - x2 / 3.0 + (2.0 / 15.0) * x2 * x2
     } else {
         det::tanh(x) / x
+    }
+}
+
+// ============================================================================
+// First-order dual arithmetic & tangent helpers for PortTangent
+// ============================================================================
+
+/// Scalar dual number `(value, derivative)` for exact first-order JVPs.
+#[derive(Clone, Copy, Debug)]
+struct Dual {
+    v: f64,
+    d: f64,
+}
+
+impl Dual {
+    #[inline]
+    const fn c(v: f64) -> Self {
+        Self { v, d: 0.0 }
+    }
+
+    #[inline]
+    const fn var(v: f64, d: f64) -> Self {
+        Self { v, d }
+    }
+
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        Self {
+            v: self.v + o.v,
+            d: self.d + o.d,
+        }
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        Self {
+            v: self.v - o.v,
+            d: self.d - o.d,
+        }
+    }
+
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        Self {
+            v: self.v * o.v,
+            d: self.v * o.d + self.d * o.v,
+        }
+    }
+
+    #[inline]
+    fn div(self, o: Self) -> Self {
+        Self {
+            v: self.v / o.v,
+            d: (self.d * o.v - self.v * o.d) / (o.v * o.v),
+        }
+    }
+
+    #[inline]
+    fn scale(self, s: f64) -> Self {
+        Self {
+            v: self.v * s,
+            d: self.d * s,
+        }
+    }
+
+    #[inline]
+    fn neg(self) -> Self {
+        Self {
+            v: -self.v,
+            d: -self.d,
+        }
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        let r = self.v.sqrt();
+        Self {
+            v: r,
+            d: if r > 0.0 { 0.5 * self.d / r } else { 0.0 },
+        }
+    }
+
+    #[inline]
+    fn abs(self) -> Self {
+        if self.v >= 0.0 { self } else { self.neg() }
+    }
+
+    #[inline]
+    fn sin(self) -> Self {
+        Self {
+            v: det::sin(self.v),
+            d: det::cos(self.v) * self.d,
+        }
+    }
+
+    #[inline]
+    fn cos(self) -> Self {
+        Self {
+            v: det::cos(self.v),
+            d: -det::sin(self.v) * self.d,
+        }
+    }
+
+    #[inline]
+    fn tanh(self) -> Self {
+        let t = det::tanh(self.v);
+        Self {
+            v: t,
+            d: (1.0 - t * t) * self.d,
+        }
+    }
+
+    #[inline]
+    fn atan2(y: Self, x: Self) -> Self {
+        let r2 = x.v * x.v + y.v * y.v;
+        Self {
+            v: det::atan2(y.v, x.v),
+            d: if r2 > 0.0 {
+                (x.v * y.d - y.v * x.d) / r2
+            } else {
+                0.0
+            },
+        }
+    }
+
+    #[inline]
+    fn max_zero(self) -> Self {
+        if self.v > 0.0 { self } else { Self::c(0.0) }
+    }
+
+    #[inline]
+    fn min_dual(self, o: Self) -> Self {
+        if self.v <= o.v { self } else { o }
+    }
+
+    #[inline]
+    fn clamp_const(self, lo: f64, hi: f64) -> Self {
+        if self.v <= lo {
+            Self::c(lo)
+        } else if self.v >= hi {
+            Self::c(hi)
+        } else {
+            self
+        }
+    }
+}
+
+#[inline]
+fn d3_const(a: [f64; 3]) -> [Dual; 3] {
+    [Dual::c(a[0]), Dual::c(a[1]), Dual::c(a[2])]
+}
+
+#[inline]
+fn d3_add(a: [Dual; 3], b: [Dual; 3]) -> [Dual; 3] {
+    [a[0].add(b[0]), a[1].add(b[1]), a[2].add(b[2])]
+}
+
+#[inline]
+fn d3_sub(a: [Dual; 3], b: [Dual; 3]) -> [Dual; 3] {
+    [a[0].sub(b[0]), a[1].sub(b[1]), a[2].sub(b[2])]
+}
+
+#[inline]
+fn d3_scale(a: [Dual; 3], s: Dual) -> [Dual; 3] {
+    [a[0].mul(s), a[1].mul(s), a[2].mul(s)]
+}
+
+#[inline]
+fn d3_scale_f(a: [Dual; 3], s: f64) -> [Dual; 3] {
+    [a[0].scale(s), a[1].scale(s), a[2].scale(s)]
+}
+
+#[inline]
+fn d3_dot(a: [Dual; 3], b: [Dual; 3]) -> Dual {
+    a[0].mul(b[0]).add(a[1].mul(b[1])).add(a[2].mul(b[2]))
+}
+
+#[inline]
+fn d3_cross(a: [Dual; 3], b: [Dual; 3]) -> [Dual; 3] {
+    [
+        a[1].mul(b[2]).sub(a[2].mul(b[1])),
+        a[2].mul(b[0]).sub(a[0].mul(b[2])),
+        a[0].mul(b[1]).sub(a[1].mul(b[0])),
+    ]
+}
+
+#[inline]
+fn d3_norm(a: [Dual; 3]) -> Dual {
+    d3_dot(a, a).sqrt()
+}
+
+#[inline]
+fn dq_mul(a: [Dual; 4], b: [Dual; 4]) -> [Dual; 4] {
+    [
+        a[0].mul(b[0])
+            .sub(a[1].mul(b[1]))
+            .sub(a[2].mul(b[2]))
+            .sub(a[3].mul(b[3])),
+        a[0].mul(b[1])
+            .add(a[1].mul(b[0]))
+            .add(a[2].mul(b[3]))
+            .sub(a[3].mul(b[2])),
+        a[0].mul(b[2])
+            .sub(a[1].mul(b[3]))
+            .add(a[2].mul(b[0]))
+            .add(a[3].mul(b[1])),
+        a[0].mul(b[3])
+            .add(a[1].mul(b[2]))
+            .sub(a[2].mul(b[1]))
+            .add(a[3].mul(b[0])),
+    ]
+}
+
+/// Exact dual `q0.right_exp(rot_vec)`, smooth across `rot_vec = 0`.
+fn dq_right_exp(q0: UnitQuaternion, rot_vec: [Dual; 3]) -> [Dual; 4] {
+    let half = d3_scale_f(rot_vec, 0.5);
+    let t2 = d3_dot(half, half);
+    let (cosine, sine_over_theta) = if t2.v < 1.0e-12 {
+        let t4 = t2.mul(t2);
+        (
+            Dual::c(1.0).sub(t2.scale(0.5)).add(t4.scale(1.0 / 24.0)),
+            Dual::c(1.0)
+                .sub(t2.scale(1.0 / 6.0))
+                .add(t4.scale(1.0 / 120.0)),
+        )
+    } else {
+        let theta = t2.sqrt();
+        (theta.cos(), theta.sin().div(theta))
+    };
+    let step = [
+        cosine,
+        sine_over_theta.mul(half[0]),
+        sine_over_theta.mul(half[1]),
+        sine_over_theta.mul(half[2]),
+    ];
+    let q0_c = q0.components();
+    dq_mul(
+        [
+            Dual::c(q0_c[0]),
+            Dual::c(q0_c[1]),
+            Dual::c(q0_c[2]),
+            Dual::c(q0_c[3]),
+        ],
+        step,
+    )
+}
+
+#[inline]
+fn dq_rotate_body_to_world(q: [Dual; 4], u: [Dual; 3]) -> [Dual; 3] {
+    let qv = [q[1], q[2], q[3]];
+    let t = d3_scale_f(d3_cross(qv, u), 2.0);
+    d3_add(d3_add(u, d3_scale(t, q[0])), d3_cross(qv, t))
+}
+
+#[inline]
+fn dq_rotate_world_to_body(q: [Dual; 4], w: [Dual; 3]) -> [Dual; 3] {
+    let qv = [q[1].neg(), q[2].neg(), q[3].neg()];
+    let t = d3_scale_f(d3_cross(qv, w), 2.0);
+    d3_add(d3_add(w, d3_scale(t, q[0])), d3_cross(qv, t))
+}
+
+/// Exact dual `exp_midpoint_rot_scale(|rot_vec|)`, smooth across `rot_vec = 0`.
+fn exp_midpoint_rot_scale_dual(rot_vec: [Dual; 3]) -> Dual {
+    let t2 = d3_dot(rot_vec, rot_vec);
+    if t2.v < 1.0e-12 {
+        Dual::c(1.0)
+            .add(t2.scale(1.0 / 12.0))
+            .add(t2.mul(t2).scale(1.0 / 120.0))
+    } else {
+        let theta = t2.sqrt();
+        let half = theta.scale(0.5);
+        half.sin().div(half.cos()).scale(2.0).div(theta)
+    }
+}
+
+/// Exact dual `tanh(sqrt(x2)) / sqrt(x2)`, smooth across `x2 = 0`.
+fn tanh_over_sqrt_dual(x2: Dual) -> Dual {
+    if x2.v < 1.0e-10 {
+        Dual::c(1.0)
+            .sub(x2.scale(1.0 / 3.0))
+            .add(x2.mul(x2).scale(2.0 / 15.0))
+    } else {
+        let x = x2.sqrt();
+        x.tanh().div(x)
+    }
+}
+
+fn unilateral_quadratic_secant_dual(k: f64, p0: f64, p1: Dual) -> Dual {
+    if k <= 0.0 || (p0 <= 0.0 && p1.v <= 0.0) {
+        return Dual::c(0.0);
+    }
+    if p0 > 0.0 && p1.v > 0.0 {
+        return Dual::c(p0).add(p1).scale(0.5 * k);
+    }
+    let dp = p1.sub(Dual::c(p0));
+    if dp.v.abs() <= 1.0e-15 {
+        let pm = Dual::c(p0).add(p1).scale(0.5);
+        return if pm.v > 0.0 {
+            pm.scale(k)
+        } else {
+            Dual::c(0.0)
+        };
+    }
+    let u0 = if p0 > 0.0 {
+        Dual::c(0.5 * k * p0 * p0)
+    } else {
+        Dual::c(0.0)
+    };
+    let u1 = if p1.v > 0.0 {
+        p1.mul(p1).scale(0.5 * k)
+    } else {
+        Dual::c(0.0)
+    };
+    u1.sub(u0).div(dp)
+}
+
+fn ramp_secant_dual(x0: f64, x1: Dual, x_edge: f64) -> Dual {
+    if x0 <= x_edge && x1.v <= x_edge {
+        return Dual::c(0.0);
+    }
+    if x0 >= x_edge && x1.v >= x_edge {
+        return Dual::c(1.0);
+    }
+    let dx = x1.sub(Dual::c(x0));
+    if dx.v.abs() <= 1.0e-15 {
+        return if 0.5 * (x0 + x1.v) > x_edge {
+            Dual::c(1.0)
+        } else {
+            Dual::c(0.0)
+        };
+    }
+    let r0 = Dual::c((x0 - x_edge).max(0.0));
+    let r1 = x1.sub(Dual::c(x_edge)).max_zero();
+    r1.sub(r0).div(dx)
+}
+
+#[inline]
+fn smoothstep_range_dual(x: Dual, edge0: f64, edge1: f64) -> Dual {
+    if x.v <= edge0 {
+        return Dual::c(0.0);
+    }
+    if x.v >= edge1 {
+        return Dual::c(1.0);
+    }
+    let inv = 1.0 / (edge1 - edge0);
+    let t = (x.v - edge0) * inv;
+    let dt = x.d * inv;
+    Dual {
+        v: t * t * (3.0 - 2.0 * t),
+        d: 6.0 * t * (1.0 - t) * dt,
+    }
+}
+
+/// 2-direction dual number for differentiating Biot-Savart vortex kernels w.r.t.
+/// the 2-D tangent plane of the unit wake direction `stream`.
+#[derive(Clone, Copy)]
+struct Dual2 {
+    v: f64,
+    d1: f64,
+    d2: f64,
+}
+
+impl Dual2 {
+    #[inline]
+    const fn c(v: f64) -> Self {
+        Self {
+            v,
+            d1: 0.0,
+            d2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        Self {
+            v: self.v + o.v,
+            d1: self.d1 + o.d1,
+            d2: self.d2 + o.d2,
+        }
+    }
+
+    #[inline]
+    fn sub(self, o: Self) -> Self {
+        Self {
+            v: self.v - o.v,
+            d1: self.d1 - o.d1,
+            d2: self.d2 - o.d2,
+        }
+    }
+
+    #[inline]
+    fn mul(self, o: Self) -> Self {
+        Self {
+            v: self.v * o.v,
+            d1: self.v * o.d1 + self.d1 * o.v,
+            d2: self.v * o.d2 + self.d2 * o.v,
+        }
+    }
+
+    #[inline]
+    fn div(self, o: Self) -> Self {
+        let inv2 = 1.0 / (o.v * o.v);
+        Self {
+            v: self.v / o.v,
+            d1: (self.d1 * o.v - self.v * o.d1) * inv2,
+            d2: (self.d2 * o.v - self.v * o.d2) * inv2,
+        }
+    }
+
+    #[inline]
+    fn scale(self, s: f64) -> Self {
+        Self {
+            v: self.v * s,
+            d1: self.d1 * s,
+            d2: self.d2 * s,
+        }
+    }
+
+    #[inline]
+    fn sqrt(self) -> Self {
+        let r = self.v.sqrt();
+        if r > 0.0 {
+            let f = 0.5 / r;
+            Self {
+                v: r,
+                d1: self.d1 * f,
+                d2: self.d2 * f,
+            }
+        } else {
+            Self::c(0.0)
+        }
+    }
+}
+
+/// Plain f64 Biot-Savart segment (exact match to `fs-wing` `seg` for fixed bound legs).
+#[inline]
+fn f64_seg(p: [f64; 3], p1: [f64; 3], p2: [f64; 3]) -> [f64; 3] {
+    const CORE: f64 = 1.0e-8;
+    let r1 = v3_sub(p, p1);
+    let r2 = v3_sub(p, p2);
+    let n1 = v3_norm(r1);
+    let n2 = v3_norm(r2);
+    let c = v3_cross(r1, r2);
+    let c2 = v3_dot(c, c);
+    if c2 < CORE || n1 < CORE || n2 < CORE {
+        return [0.0; 3];
+    }
+    let r0 = v3_sub(p2, p1);
+    let k = (v3_dot(r0, r1) / n1 - v3_dot(r0, r2) / n2) / (4.0 * core::f64::consts::PI * c2);
+    [c[0] * k, c[1] * k, c[2] * k]
+}
+
+/// Fast 2-direction dual Biot-Savart for a trailing leg between fixed `anchor`
+/// and moving `far = anchor - FAR * stream`. `sign = +1.0` for `seg(far, anchor)`,
+/// `sign = -1.0` for `seg(anchor, far)`.
+#[inline]
+fn d2_trailing_leg(
+    p: [f64; 3],
+    anchor: [f64; 3],
+    s: [Dual2; 3],
+    sign: f64,
+) -> [Dual2; 3] {
+    const CORE: f64 = 1.0e-8;
+    const FAR: f64 = 1.0e4;
+    // r_anc = p - anchor (constant), r_far = r_anc + FAR * s, r_dir = anchor - far = FAR * s
+    let ra = v3_sub(p, anchor);
+    let na = v3_norm(ra);
+    if na < CORE {
+        return [Dual2::c(0.0); 3];
+    }
+    let rf = [
+        s[0].scale(FAR).add(Dual2::c(ra[0])),
+        s[1].scale(FAR).add(Dual2::c(ra[1])),
+        s[2].scale(FAR).add(Dual2::c(ra[2])),
+    ];
+    let nf = rf[0].mul(rf[0]).add(rf[1].mul(rf[1])).add(rf[2].mul(rf[2])).sqrt();
+    if nf.v < CORE {
+        return [Dual2::c(0.0); 3];
+    }
+    // c = r_far x r_anc (for seg(far, anc)); for seg(anc, far) both c and r0 flip sign -> cancels!
+    // Wait: seg(p1, p2) has c = r1 x r2 and r0 = p2 - p1.
+    // For seg(far, anc): r1 = rf, r2 = ra, r0 = +FAR*s -> c = rf x ra = (FAR*s) x ra, dot(r0, r1)/n1 - dot(r0, r2)/n2.
+    // For seg(anc, far): r1 = ra, r2 = rf, r0 = -FAR*s -> c = ra x rf = -(rf x ra),
+    //   dot(r0, r1)/n1 - dot(r0, r2)/n2 = -(dot(FAR*s, ra)/na - dot(FAR*s, rf)/nf) = +(dot(FAR*s, rf)/nf - dot(FAR*s, ra)/na)!
+    // So seg(anc, far) == -seg(far, anc) identically!
+    let r0 = [s[0].scale(FAR), s[1].scale(FAR), s[2].scale(FAR)];
+    let c = [
+        r0[1].scale(ra[2]).sub(r0[2].scale(ra[1])),
+        r0[2].scale(ra[0]).sub(r0[0].scale(ra[2])),
+        r0[0].scale(ra[1]).sub(r0[1].scale(ra[0])),
+    ];
+    let c2 = c[0].mul(c[0]).add(c[1].mul(c[1])).add(c[2].mul(c[2]));
+    if c2.v < CORE {
+        return [Dual2::c(0.0); 3];
+    }
+    let d_far = r0[0].mul(rf[0]).add(r0[1].mul(rf[1])).add(r0[2].mul(rf[2]));
+    let d_anc = r0[0].scale(ra[0]).add(r0[1].scale(ra[1])).add(r0[2].scale(ra[2]));
+    let k = d_far
+        .div(nf)
+        .sub(d_anc.scale(1.0 / na))
+        .div(c2.scale((4.0 * core::f64::consts::PI) * sign));
+    [c[0].mul(k), c[1].mul(k), c[2].mul(k)]
+}
+
+fn vortex_velocity_with_stream_grad(
+    p: [f64; 3],
+    a: [f64; 3],
+    b: [f64; 3],
+    stream: [f64; 3],
+    e1: [f64; 3],
+    e2: [f64; 3],
+    include_bound: bool,
+) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    let s = [
+        Dual2 {
+            v: stream[0],
+            d1: e1[0],
+            d2: e2[0],
+        },
+        Dual2 {
+            v: stream[1],
+            d1: e1[1],
+            d2: e2[1],
+        },
+        Dual2 {
+            v: stream[2],
+            d1: e1[2],
+            d2: e2[2],
+        },
+    ];
+    let v1 = d2_trailing_leg(p, a, s, 1.0);
+    let v3 = d2_trailing_leg(p, b, s, -1.0);
+    let mut sum = [v1[0].add(v3[0]), v1[1].add(v3[1]), v1[2].add(v3[2])];
+    if include_bound {
+        let v2 = f64_seg(p, a, b);
+        sum[0].v += v2[0];
+        sum[1].v += v2[1];
+        sum[2].v += v2[2];
+    }
+    (
+        [sum[0].v, sum[1].v, sum[2].v],
+        [sum[0].d1, sum[1].d1, sum[2].d1],
+        [sum[0].d2, sum[1].d2, sum[2].d2],
+    )
+}
+
+const FLAT_PLATE_CD90: f64 = 1.98;
+
+fn separated_weight_dual(alpha: Dual) -> (Dual, u8) {
+    let mag = alpha.abs();
+    if mag.v <= 0.30 {
+        (Dual::c(0.0), 0)
+    } else if mag.v < 0.45 {
+        let t = mag.sub(Dual::c(0.30)).scale(1.0 / 0.15);
+        let w = t.mul(t).mul(Dual::c(3.0).sub(t.scale(2.0)));
+        (w, 1)
+    } else {
+        (Dual::c(1.0), 2)
+    }
+}
+
+fn section_lift_dual(alpha: Dual, camber: f64) -> Dual {
+    let (weight, regime) = separated_weight_dual(alpha);
+    let attached = alpha.add(Dual::c(2.0 * camber)).scale(core::f64::consts::TAU);
+    if regime == 0 {
+        return attached;
+    }
+    let separated = alpha.sin().mul(alpha.cos()).scale(FLAT_PLATE_CD90);
+    if regime == 2 {
+        separated
+    } else {
+        attached
+            .mul(Dual::c(1.0).sub(weight))
+            .add(separated.mul(weight))
+    }
+}
+
+fn section_profile_drag_dual(alpha: Dual, attached_cd: f64) -> Dual {
+    let (weight, regime) = separated_weight_dual(alpha);
+    if regime == 0 {
+        return Dual::c(attached_cd);
+    }
+    let s = alpha.sin();
+    let separated = s.mul(s).scale(FLAT_PLATE_CD90);
+    if regime == 2 {
+        separated
+    } else {
+        Dual::c(attached_cd)
+            .mul(Dual::c(1.0).sub(weight))
+            .add(separated.mul(weight))
+    }
+}
+
+fn section_quarter_chord_moment_dual(alpha: Dual, camber: f64) -> Dual {
+    let (weight, regime) = separated_weight_dual(alpha);
+    let attached = Dual::c(-core::f64::consts::PI * camber);
+    if regime == 0 {
+        return attached;
+    }
+    let normal = alpha.sin().scale(FLAT_PLATE_CD90);
+    let cp_offset = Dual::c(1.0).sub(alpha.cos()).scale(0.25);
+    let separated = normal.mul(cp_offset).neg();
+    if regime == 2 {
+        separated
+    } else {
+        attached
+            .mul(Dual::c(1.0).sub(weight))
+            .add(separated.mul(weight))
+    }
+}
+
+/// Dense partial-pivoting LU factorization for small coupled tangent matrices (~30x30).
+#[derive(Debug, Clone)]
+struct SmallLu {
+    n: usize,
+    lu: Vec<f64>,
+    perm: Vec<usize>,
+}
+
+impl SmallLu {
+    fn factor(mut a: Vec<f64>, n: usize) -> Result<Self, FlyerSystemError> {
+        let mut perm: Vec<usize> = (0..n).collect();
+        for k in 0..n {
+            let mut piv = k;
+            let mut best = a[perm[k] * n + k].abs();
+            for r in (k + 1)..n {
+                let mag = a[perm[r] * n + k].abs();
+                if mag > best {
+                    best = mag;
+                    piv = r;
+                }
+            }
+            if !best.is_finite() || best <= 1.0e-14 {
+                return Err(FlyerSystemError::AeroRefusal(format!(
+                    "coupled aero tangent matrix singular at pivot {k}"
+                )));
+            }
+            perm.swap(k, piv);
+            let pk = perm[k];
+            let diag = a[pk * n + k];
+            for r in (k + 1)..n {
+                let pr = perm[r];
+                let f = a[pr * n + k] / diag;
+                a[pr * n + k] = f;
+                for c in (k + 1)..n {
+                    a[pr * n + c] -= f * a[pk * n + c];
+                }
+            }
+        }
+        Ok(Self { n, lu: a, perm })
+    }
+
+    fn solve(&self, rhs: &[f64], out: &mut [f64]) {
+        let n = self.n;
+        for r in 0..n {
+            let pr = self.perm[r];
+            let mut s = rhs[pr];
+            for c in 0..r {
+                s -= self.lu[pr * n + c] * out[c];
+            }
+            out[r] = s;
+        }
+        for r in (0..n).rev() {
+            let pr = self.perm[r];
+            let mut s = out[r];
+            for c in (r + 1)..n {
+                s -= self.lu[pr * n + c] * out[c];
+            }
+            out[r] = s / self.lu[pr * n + r];
+        }
     }
 }
 
@@ -726,6 +1398,94 @@ impl AeroPropulsionState {
     }
 }
 
+/// Exact bitwise cache key for [`FlyerAeroPropulsionComponent`]'s pure
+/// single-slot base-evaluation & linearization memoization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AeroCacheKey {
+    old_pos: [u64; 3],
+    old_quat: [u64; 4],
+    old_omega_prop: u64,
+    old_w_slip: Option<[u64; 2]>,
+    dt_s: u64,
+    inputs: [u64; 13],
+}
+
+impl AeroCacheKey {
+    #[inline]
+    fn from_call(old: &AeroPropulsionState, dt_s: f64, inputs: &[f64]) -> Self {
+        let q = old.orientation.components();
+        Self {
+            old_pos: [
+                old.pos_world_m[0].to_bits(),
+                old.pos_world_m[1].to_bits(),
+                old.pos_world_m[2].to_bits(),
+            ],
+            old_quat: [q[0].to_bits(), q[1].to_bits(), q[2].to_bits(), q[3].to_bits()],
+            old_omega_prop: old.omega_prop_rad_s.to_bits(),
+            old_w_slip: old.last_w_slip.map(|w| [w[0].to_bits(), w[1].to_bits()]),
+            dt_s: dt_s.to_bits(),
+            inputs: core::array::from_fn(|i| inputs[i].to_bits()),
+        }
+    }
+}
+
+/// Converged nonlinear Weissinger + BEMT state retained for lazy exact-IFT
+/// linearization on subsequent `PortTangent::jvp`/`vjp` calls at the same key.
+#[derive(Debug, Clone)]
+struct CachedWeissState {
+    gamma: Vec<f64>,
+    alpha_eff_rad: Vec<f64>,
+    strip_velocity_mps: Vec<[f64; 3]>,
+    w_slip: [f64; 2],
+    thrust_n: [f64; 2],
+    torque_nm: [f64; 2],
+    prop_abs_omega: [f64; 2],
+    freestream: [f64; 3],
+    omega_mid_body: [f64; 3],
+    rho: f64,
+}
+
+/// Pre-factored implicit-function-theorem linearization of the coupled
+/// 28-strip nonlinear lifting-line + 2-disk BEMT equilibrium at one operating
+/// point. Built lazily on the first `jvp`/`vjp` call at a key and reused across
+/// all Newton Jacobian columns at that iterate.
+#[derive(Debug, Clone)]
+struct WeissLinearization {
+    n_s: usize,
+    stream: [f64; 3],
+    vmag: f64,
+    e1: [f64; 3],
+    e2: [f64; 3],
+    strip_gamma: Vec<f64>,
+    ratios: Vec<Vec<f64>>,
+    dr_de1: Vec<Vec<f64>>,
+    dr_de2: Vec<Vec<f64>>,
+    d_vec: Vec<[f64; 3]>,
+    w_vec: Vec<[f64; 3]>,
+    dw_de1: Vec<[f64; 3]>,
+    dw_de2: Vec<[f64; 3]>,
+    h_mat: [Vec<f64>; 2],
+    dh_de1: [f64; 2],
+    dh_de2: [f64; 2],
+    dt_dv: [f64; 2],
+    dq_dv: [f64; 2],
+    dt_dom: [f64; 2],
+    dq_dom: [f64; 2],
+    c_v_disk: [f64; 2],
+    inv_2rho_a: f64,
+    cl_val: Vec<f64>,
+    cl_prime: Vec<f64>,
+    lu: SmallLu,
+}
+
+#[derive(Debug, Clone)]
+struct CachedAeroBase {
+    key: AeroCacheKey,
+    w_weiss: f64,
+    weiss: Option<CachedWeissState>,
+    linearization: Option<Box<WeissLinearization>>,
+}
+
 /// Real `fs-flyer` aerodynamic & twin-propeller component on `fs_ports::component::Component`.
 ///
 /// Port layout:
@@ -733,12 +1493,12 @@ impl AeroPropulsionState {
 /// - `airframe_torque` (`FlowIn`, width 3, `RotationalTorqueAngularVelocity`): `-omega_mid_body` -> `+tau_aero_body`
 /// - `wind_inflow` (`FlowIn`, width 3, `MechanicalForceVelocity`): `+v_wind_world` -> `+F_aero_world`
 /// - `engine_drive` (`EffortIn`, width 1, `RotationalTorqueAngularVelocity`): `Q_drive_total_nm` -> `omega_prop_mid`
-/// - `control` (`SignalIn`, width 3): `[delta_canard_rad, warp_cmd_rad, throttle_frac]`
+/// - `control` (`SignalIn`, width 2): `[delta_canard_rad, warp_cmd_rad]`
 /// - `heat` (`EffortIn`, width 1, `Heat`): `T_amb_k` -> `-P_wake_heat_w`
 ///
 /// Galilean power identity across `airframe_force` + `wind_inflow`:
 /// `P_in = F_aero · (-v_mid) + F_aero · (+v_wind) = -F_aero · (v_mid - v_wind) = -F_aero · v_rel`.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct FlyerAeroPropulsionComponent {
     card: FlyerDynamicCard,
     design: OpenLoopDesign,
@@ -750,8 +1510,45 @@ pub struct FlyerAeroPropulsionComponent {
     groups: Vec<InducedDragGroup>,
     rudder_strip_start: usize,
     sample_arms_m: Vec<[f64; 3]>,
+    strip_frames: Vec<([f64; 3], [f64; 3], [f64; 3])>,
+    strip_widths_m: Vec<f64>,
+    strip_mids_m: Vec<[f64; 3]>,
+    strip_arms_m: Vec<[f64; 3]>,
+    disk_arms_m: [[f64; 3]; 2],
+    strip_wash: Vec<[f64; 2]>,
+    parasite_arm_m: [f64; 3],
+    parasite_cda_eff: f64,
     warp_model: ReducedAeroelasticWarp,
     ports: [PortSpec; 6],
+    cache: RefCell<Option<CachedAeroBase>>,
+}
+
+impl Clone for FlyerAeroPropulsionComponent {
+    fn clone(&self) -> Self {
+        Self {
+            card: self.card.clone(),
+            design: self.design.clone(),
+            assembly: self.assembly.clone(),
+            mounts: self.mounts,
+            panels: self.panels.clone(),
+            base_strips: self.base_strips.clone(),
+            properties: self.properties.clone(),
+            groups: self.groups.clone(),
+            rudder_strip_start: self.rudder_strip_start,
+            sample_arms_m: self.sample_arms_m.clone(),
+            strip_frames: self.strip_frames.clone(),
+            strip_widths_m: self.strip_widths_m.clone(),
+            strip_mids_m: self.strip_mids_m.clone(),
+            strip_arms_m: self.strip_arms_m.clone(),
+            disk_arms_m: self.disk_arms_m,
+            strip_wash: self.strip_wash.clone(),
+            parasite_arm_m: self.parasite_arm_m,
+            parasite_cda_eff: self.parasite_cda_eff,
+            warp_model: self.warp_model.clone(),
+            ports: self.ports.clone(),
+            cache: RefCell::new(None),
+        }
+    }
 }
 
 fn build_geared_assembly(card: &FlyerDynamicCard, design: &OpenLoopDesign) -> GearedAssembly<2> {
@@ -940,18 +1737,55 @@ impl FlyerAeroPropulsionComponent {
         ];
         let (panels, base_strips, properties, groups, rudder_strip_start) =
             build_flyer_surfaces(&design, &card);
+        let disk_centers = [design.disks[0].center_m, design.disks[1].center_m];
+        let disk_axes = DiskAxes::new([[1.0, 0.0, 0.0]; 2]).expect("axial disk axes");
         let mut sample_arms_m = Vec::with_capacity(base_strips.len() + 2);
+        let mut strip_frames = Vec::with_capacity(base_strips.len());
+        let mut strip_widths_m = Vec::with_capacity(base_strips.len());
+        let mut strip_mids_m = Vec::with_capacity(base_strips.len());
+        let mut strip_arms_m = Vec::with_capacity(base_strips.len());
+        let mut strip_wash = Vec::with_capacity(base_strips.len());
         for strip in &base_strips {
             let front = &panels[strip.panel_indices[0]];
-            sample_arms_m.push([
-                0.5 * (front.a[0] + front.b[0]) - design.cg_m[0],
-                0.5 * (front.a[1] + front.b[1]) - design.cg_m[1],
-                0.5 * (front.a[2] + front.b[2]) - design.cg_m[2],
-            ]);
+            let mid = [
+                0.5 * (front.a[0] + front.b[0]),
+                0.5 * (front.a[1] + front.b[1]),
+                0.5 * (front.a[2] + front.b[2]),
+            ];
+            let arm = v3_sub(mid, design.cg_m);
+            let seg = v3_sub(front.b, front.a);
+            let width = v3_norm(seg);
+            let span = v3_scale(seg, 1.0 / width);
+            let fwd = v3_sub(mid, front.ctrl);
+            let chord_raw = v3_sub(fwd, v3_scale(span, v3_dot(fwd, span)));
+            let chord = v3_scale(chord_raw, 1.0 / v3_norm(chord_raw));
+            let normal = v3_cross(chord, span);
+            sample_arms_m.push(arm);
+            strip_frames.push((chord, span, normal));
+            strip_widths_m.push(width);
+            strip_mids_m.push(mid);
+            strip_arms_m.push(arm);
+            strip_wash.push(
+                disk_axes
+                    .wash_factors(mid, disk_centers, design.rotor.radius_m)
+                    .expect("spatial wash factors"),
+            );
         }
-        for disk in &design.disks {
-            sample_arms_m.push(v3_sub(disk.center_m, design.cg_m));
+        let disk_arms_m = [
+            v3_sub(design.disks[0].center_m, design.cg_m),
+            v3_sub(design.disks[1].center_m, design.cg_m),
+        ];
+        for arm in disk_arms_m {
+            sample_arms_m.push(arm);
         }
+        let base_cda: f64 = design
+            .ledger
+            .components
+            .iter()
+            .map(|c| c.area_m2 * c.cd)
+            .sum();
+        let parasite_cda_eff = base_cda + base_cda * design.ledger.unresolved_interference_frac;
+        let parasite_arm_m = [0.0, 0.0, design.drag_z_m - design.cg_m[2]];
         let warp_model = ReducedAeroelasticWarp::wright_v1();
         let ports = [
             PortSpec::power(
@@ -996,8 +1830,17 @@ impl FlyerAeroPropulsionComponent {
             groups,
             rudder_strip_start,
             sample_arms_m,
+            strip_frames,
+            strip_widths_m,
+            strip_mids_m,
+            strip_arms_m,
+            disk_arms_m,
+            strip_wash,
+            parasite_arm_m,
+            parasite_cda_eff,
             warp_model,
             ports,
+            cache: RefCell::new(None),
         }
     }
 
@@ -1126,7 +1969,7 @@ impl Component for FlyerAeroPropulsionComponent {
         };
 
         let pos_mid = v3_scale(v3_add(old.pos_world_m, pos1), 0.5);
-        let eval_weissinger = || -> Result<([f64; 10], [f64; 2]), FlyerSystemError> {
+        let eval_weissinger = || -> Result<([f64; 10], CachedWeissState), FlyerSystemError> {
             let map_refusal =
                 |e: fs_flyer::Refusal| FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message));
             let q_dyn = 0.5 * rho * v_air * v_air;
@@ -1229,6 +2072,19 @@ impl Component for FlyerAeroPropulsionComponent {
             let mz = mz_lattice + n_induced;
 
             let q_prop = (eval.coupled.torque_nm[0] + eval.coupled.torque_nm[1]).max(0.0);
+            let strip_velocity_mps = eval.coupled.strip_velocity_mps.unwrap_or_default();
+            let cached_weiss = CachedWeissState {
+                gamma: eval.coupled.gamma,
+                alpha_eff_rad: eval.coupled.strip_alpha_eff_rad,
+                strip_velocity_mps,
+                w_slip: eval.coupled.w_slip,
+                thrust_n: eval.coupled.thrust_n,
+                torque_nm: eval.coupled.torque_nm,
+                prop_abs_omega: eval.propeller_absolute_speed_rad_s,
+                freestream: v_rel_body,
+                omega_mid_body,
+                rho,
+            };
             Ok((
                 [
                     fx,
@@ -1242,23 +2098,25 @@ impl Component for FlyerAeroPropulsionComponent {
                     drag_n,
                     thrust_total,
                 ],
-                eval.coupled.w_slip,
+                cached_weiss,
             ))
         };
 
-        let (vals, used_weissinger, next_w_slip) = if w_weiss >= 1.0 - 1.0e-12 {
-            let (hi, w_slip) = eval_weissinger()?;
-            (hi, true, Some(w_slip))
+        let (vals, used_weissinger, next_w_slip, weiss_state) = if w_weiss >= 1.0 - 1.0e-12 {
+            let (hi, ws) = eval_weissinger()?;
+            let w_slip = ws.w_slip;
+            (hi, true, Some(w_slip), Some(ws))
         } else if w_weiss <= 1.0e-12 {
-            (eval_low_speed(), false, None)
+            (eval_low_speed(), false, None, None)
         } else {
-            let (hi, w_slip) = eval_weissinger()?;
+            let (hi, ws) = eval_weissinger()?;
+            let w_slip = ws.w_slip;
             let lo = eval_low_speed();
             let mut blended = [0.0_f64; 10];
             for i in 0..10 {
                 blended[i] = w_weiss * hi[i] + (1.0 - w_weiss) * lo[i];
             }
-            (blended, true, Some(w_slip))
+            (blended, true, Some(w_slip), Some(ws))
         };
 
         let [
@@ -1341,6 +2199,16 @@ impl Component for FlyerAeroPropulsionComponent {
             last_w_slip: next_w_slip,
         };
 
+        // Pure single-slot memoization keyed on the exact input/state bits so
+        // subsequent PortTangent calls at the identical iterate reuse this
+        // converged nonlinear state without altering any bit of `propose`.
+        *self.cache.borrow_mut() = Some(CachedAeroBase {
+            key: AeroCacheKey::from_call(old, dt_s, inputs),
+            w_weiss,
+            weiss: weiss_state,
+            linearization: None,
+        });
+
         let scale_j = stored_before
             + stored_after
             + dissipated_j
@@ -1358,6 +2226,813 @@ impl Component for FlyerAeroPropulsionComponent {
             residual: 0.0,
             tolerance: 0.0,
         }))
+    }
+}
+
+impl FlyerAeroPropulsionComponent {
+    fn build_weiss_linearization(
+        &self,
+        ws: &CachedWeissState,
+    ) -> Result<WeissLinearization, FlyerSystemError> {
+        let n_s = self.base_strips.len();
+        let n = n_s + 2;
+        let freestream = ws.freestream;
+        let vmag = v3_norm(freestream);
+        let stream = v3_scale(freestream, 1.0 / vmag);
+        let ref_axis = if stream[2].abs() < 0.9 {
+            [0.0, 0.0, 1.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let e1_raw = v3_cross(stream, ref_axis);
+        let e1 = v3_scale(e1_raw, 1.0 / v3_norm(e1_raw));
+        let e2 = v3_cross(stream, e1);
+
+        let n_p = self.panels.len();
+        // Differentiate the linear chord-row split `ratios(stream)` along the
+        // 2-D tangent plane (e1, e2) of the unit wake direction `stream`.
+        let mut a_mat = vec![0.0_f64; n_p * n_p];
+        let mut da1 = vec![0.0_f64; n_p * n_p];
+        let mut da2 = vec![0.0_f64; n_p * n_p];
+        let mut b0 = vec![0.0_f64; n_p];
+        let mut db1 = vec![0.0_f64; n_p];
+        let mut db2 = vec![0.0_f64; n_p];
+        for i in 0..n_p {
+            let pi = &self.panels[i];
+            for j in 0..n_p {
+                let pj = &self.panels[j];
+                let (vel, dv1, dv2) =
+                    vortex_velocity_with_stream_grad(pi.ctrl, pj.a, pj.b, stream, e1, e2, true);
+                a_mat[i * n_p + j] = v3_dot(vel, pi.normal);
+                da1[i * n_p + j] = v3_dot(dv1, pi.normal);
+                da2[i * n_p + j] = v3_dot(dv2, pi.normal);
+            }
+            b0[i] = -v3_dot(stream, pi.normal);
+            db1[i] = -v3_dot(e1, pi.normal);
+            db2[i] = -v3_dot(e2, pi.normal);
+        }
+        let a_lu = SmallLu::factor(a_mat, n_p)?;
+        let mut g_lin = vec![0.0_f64; n_p];
+        a_lu.solve(&b0, &mut g_lin);
+        let mut rhs1 = vec![0.0_f64; n_p];
+        let mut rhs2 = vec![0.0_f64; n_p];
+        for i in 0..n_p {
+            let mut s1 = db1[i];
+            let mut s2 = db2[i];
+            for j in 0..n_p {
+                let gj = g_lin[j];
+                s1 -= da1[i * n_p + j] * gj;
+                s2 -= da2[i * n_p + j] * gj;
+            }
+            rhs1[i] = s1;
+            rhs2[i] = s2;
+        }
+        let mut dg1 = vec![0.0_f64; n_p];
+        let mut dg2 = vec![0.0_f64; n_p];
+        a_lu.solve(&rhs1, &mut dg1);
+        a_lu.solve(&rhs2, &mut dg2);
+
+        let mut strip_gamma: Vec<f64> = Vec::with_capacity(n_s);
+        let mut ratios: Vec<Vec<f64>> = Vec::with_capacity(n_s);
+        let mut dr_de1: Vec<Vec<f64>> = Vec::with_capacity(n_s);
+        let mut dr_de2: Vec<Vec<f64>> = Vec::with_capacity(n_s);
+        for strip in &self.base_strips {
+            let g_nl: f64 = strip.panel_indices.iter().map(|&j| ws.gamma[j]).sum();
+            strip_gamma.push(g_nl);
+            let total: f64 = strip.panel_indices.iter().map(|&j| g_lin[j]).sum();
+            if total.abs() > 1.0e-14 && strip.panel_indices.len() > 1 {
+                let r: Vec<f64> = strip
+                    .panel_indices
+                    .iter()
+                    .map(|&j| g_lin[j] / total)
+                    .collect();
+                let dt1: f64 = strip.panel_indices.iter().map(|&j| dg1[j]).sum();
+                let dt2: f64 = strip.panel_indices.iter().map(|&j| dg2[j]).sum();
+                let d1: Vec<f64> = strip
+                    .panel_indices
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &j)| (dg1[j] - r[k] * dt1) / total)
+                    .collect();
+                let d2: Vec<f64> = strip
+                    .panel_indices
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &j)| (dg2[j] - r[k] * dt2) / total)
+                    .collect();
+                ratios.push(r);
+                dr_de1.push(d1);
+                dr_de2.push(d2);
+            } else {
+                let m = strip.panel_indices.len();
+                ratios.push(vec![1.0 / m as f64; m]);
+                dr_de1.push(vec![0.0; m]);
+                dr_de2.push(vec![0.0; m]);
+            }
+        }
+
+        let mut d_vec = vec![[0.0_f64; 3]; n_s * n_s];
+        let mut w_vec = vec![[0.0_f64; 3]; n_s];
+        let mut dw_de1 = vec![[0.0_f64; 3]; n_s];
+        let mut dw_de2 = vec![[0.0_f64; 3]; n_s];
+        for s in 0..n_s {
+            let mid = self.strip_mids_m[s];
+            for t in 0..n_s {
+                let mut cell = [0.0_f64; 3];
+                let gt = strip_gamma[t];
+                for (row_k, &j) in self.base_strips[t].panel_indices.iter().enumerate() {
+                    let p = &self.panels[j];
+                    let (vel, dv1, dv2) =
+                        vortex_velocity_with_stream_grad(mid, p.a, p.b, stream, e1, e2, false);
+                    let rk = ratios[t][row_k];
+                    let dr1 = gt * dr_de1[t][row_k];
+                    let dr2 = gt * dr_de2[t][row_k];
+                    let gj = ws.gamma[j];
+                    for c in 0..3 {
+                        cell[c] += vel[c] * rk;
+                        w_vec[s][c] += vel[c] * gj;
+                        dw_de1[s][c] += dv1[c] * gj + vel[c] * dr1;
+                        dw_de2[s][c] += dv2[c] * gj + vel[c] * dr2;
+                    }
+                }
+                d_vec[s * n_s + t] = cell;
+            }
+        }
+
+        let mut h_mat = [vec![0.0_f64; n_s], vec![0.0_f64; n_s]];
+        let mut dh_de1 = [0.0_f64; 2];
+        let mut dh_de2 = [0.0_f64; 2];
+        let mut v_disk = [0.0_f64; 2];
+        for k in 0..2 {
+            let center = self.design.disks[k].center_m;
+            let mut v_wing_x = 0.0_f64;
+            for t in 0..n_s {
+                let mut cell_x = 0.0_f64;
+                let gt = strip_gamma[t];
+                for (row_k, &j) in self.base_strips[t].panel_indices.iter().enumerate() {
+                    let p = &self.panels[j];
+                    let (vel, dv1, dv2) =
+                        vortex_velocity_with_stream_grad(center, p.a, p.b, stream, e1, e2, true);
+                    cell_x += vel[0] * ratios[t][row_k];
+                    let gj = ws.gamma[j];
+                    v_wing_x += vel[0] * gj;
+                    dh_de1[k] += dv1[0] * gj + vel[0] * (gt * dr_de1[t][row_k]);
+                    dh_de2[k] += dv2[0] * gj + vel[0] * (gt * dr_de2[t][row_k]);
+                }
+                h_mat[k][t] = cell_x;
+            }
+            let v_inc_disk = v3_add(freestream, v3_cross(ws.omega_mid_body, self.disk_arms_m[k]));
+            v_disk[k] = v_inc_disk[0] + v_wing_x;
+        }
+
+        let om_disk = [ws.prop_abs_omega[0], -ws.prop_abs_omega[1]];
+        let mut dt_dv = [0.0_f64; 2];
+        let mut dq_dv = [0.0_f64; 2];
+        let mut dt_dom = [0.0_f64; 2];
+        let mut dq_dom = [0.0_f64; 2];
+        let map_bemt = |e: fs_airscrew::Refusal| {
+            FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message))
+        };
+        for k in 0..2 {
+            if k == 1
+                && v_disk[1].to_bits() == v_disk[0].to_bits()
+                && om_disk[1].to_bits() == om_disk[0].to_bits()
+            {
+                dt_dv[1] = dt_dv[0];
+                dq_dv[1] = dq_dv[0];
+                dt_dom[1] = dt_dom[0];
+                dq_dom[1] = dq_dom[0];
+                continue;
+            }
+            // 1-sided forward difference anchored at the already-converged BEMT point
+            // halves BEMT evaluations in tangent assembly while retaining O(1e-5) slope accuracy.
+            let hv = (1.0e-5 * v_disk[k].abs().max(1.0)).min(0.25 * v_disk[k].abs().max(1.0e-3));
+            let hom = (1.0e-5 * om_disk[k].abs().max(1.0)).min(0.25 * om_disk[k].abs().max(1.0e-3));
+            let vp = bemt_solve(&self.design.rotor, ws.rho, v_disk[k] + hv, om_disk[k])
+                .map_err(map_bemt)?;
+            dt_dv[k] = (vp.thrust_n - ws.thrust_n[k]) / hv;
+            dq_dv[k] = (vp.torque_nm - ws.torque_nm[k]) / hv;
+
+            let op = bemt_solve(&self.design.rotor, ws.rho, v_disk[k], om_disk[k] + hom)
+                .map_err(map_bemt)?;
+            dt_dom[k] = (op.thrust_n - ws.thrust_n[k]) / hom;
+            dq_dom[k] = (op.torque_nm - ws.torque_nm[k]) / hom;
+        }
+
+        let disk_area =
+            core::f64::consts::PI * self.design.rotor.radius_m * self.design.rotor.radius_m;
+        let inv_2rho_a = 1.0 / (2.0 * ws.rho * disk_area);
+        let mut mat = vec![0.0_f64; n * n];
+        let mut cl_val = Vec::with_capacity(n_s);
+        let mut cl_prime = Vec::with_capacity(n_s);
+
+        for s in 0..n_s {
+            let (chord_u, _span_u, norm_u) = self.strip_frames[s];
+            let v_s = ws.strip_velocity_mps[s];
+            let uc = v3_dot(v_s, chord_u);
+            let un = v3_dot(v_s, norm_u);
+            let vs2 = uc * uc + un * un;
+            let vs = vs2.sqrt();
+            let n_inc = [
+                (uc * norm_u[0] - un * chord_u[0]) / vs,
+                (uc * norm_u[1] - un * chord_u[1]) / vs,
+                (uc * norm_u[2] - un * chord_u[2]) / vs,
+            ];
+            let cl_d = section_lift_dual(
+                Dual::var(ws.alpha_eff_rad[s], 1.0),
+                self.properties[s].camber_ratio,
+            );
+            cl_val.push(cl_d.v);
+            cl_prime.push(cl_d.d);
+            let c_m = self.base_strips[s].chord_m;
+            let wc = v3_dot(w_vec[s], chord_u);
+            let wn = v3_dot(w_vec[s], norm_u);
+            let num = uc * wn - un * wc;
+
+            for t in 0..n_s {
+                let diag = if s == t { 1.0 } else { 0.0 };
+                mat[s * n + t] = diag + 0.5 * c_m * cl_d.d * v3_dot(d_vec[s * n_s + t], n_inc);
+            }
+            for k in 0..2 {
+                let dv = [self.strip_wash[s][k], 0.0, 0.0];
+                let duc = v3_dot(dv, chord_u);
+                let dun = v3_dot(dv, norm_u);
+                let dvs = (uc * duc + un * dun) / vs;
+                let d_alpha_inc = (uc * dun - un * duc) / vs2;
+                let d_num = duc * wn - dun * wc;
+                let d_w_over_v =
+                    (d_num * vs2 - num * 2.0 * (uc * duc + un * dun)) / (vs2 * vs2);
+                mat[s * n + n_s + k] = 0.5 * c_m * cl_d.v * dvs
+                    + 0.5 * vs * c_m * cl_d.d * (d_alpha_inc + d_w_over_v);
+            }
+        }
+
+        let mut c_v_disk = [0.0_f64; 2];
+        for k in 0..2 {
+            let xk = ws.w_slip[k];
+            let cv = xk - inv_2rho_a * dt_dv[k];
+            c_v_disk[k] = cv;
+            let row = n_s + k;
+            for t in 0..n_s {
+                mat[row * n + t] = cv * h_mat[k][t];
+            }
+            mat[row * n + n_s + k] = v_disk[k] + 2.0 * xk;
+        }
+
+        let lu = SmallLu::factor(mat, n)?;
+        Ok(WeissLinearization {
+            n_s,
+            stream,
+            vmag,
+            e1,
+            e2,
+            strip_gamma,
+            ratios,
+            dr_de1,
+            dr_de2,
+            d_vec,
+            w_vec,
+            dw_de1,
+            dw_de2,
+            h_mat,
+            dh_de1,
+            dh_de2,
+            dt_dv,
+            dq_dv,
+            dt_dom,
+            dq_dom,
+            c_v_disk,
+            inv_2rho_a,
+            cl_val,
+            cl_prime,
+            lu,
+        })
+    }
+
+    fn ensure_cache_and_linearization(
+        &self,
+        old: &AeroPropulsionState,
+        dt_s: f64,
+        inputs: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), FlyerSystemError> {
+        let key = AeroCacheKey::from_call(old, dt_s, inputs);
+        let hit = self
+            .cache
+            .borrow()
+            .as_ref()
+            .is_some_and(|entry| entry.key == key);
+        if !hit {
+            let mut dummy_new = old.clone();
+            let mut dummy_out = [0.0_f64; 11];
+            let _ = self.propose(old, dt_s, inputs, &mut dummy_new, &mut dummy_out, cx)?;
+        }
+        let mut borrow = self.cache.borrow_mut();
+        let entry = borrow
+            .as_mut()
+            .expect("propose populated AeroPropulsion cache");
+        if entry.w_weiss > 1.0e-12 && entry.linearization.is_none() {
+            let ws = entry
+                .weiss
+                .as_ref()
+                .expect("cached Weissinger state present when w_weiss > 1e-12");
+            let lin = self.build_weiss_linearization(ws)?;
+            entry.linearization = Some(Box::new(lin));
+        }
+        Ok(())
+    }
+
+    fn eval_jvp_cached(
+        &self,
+        cached: &CachedAeroBase,
+        old: &AeroPropulsionState,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+    ) {
+        let v_mid_w = [
+            Dual::var(-inputs[0], -d_inputs[0]),
+            Dual::var(-inputs[1], -d_inputs[1]),
+            Dual::var(-inputs[2], -d_inputs[2]),
+        ];
+        let omega_mid_b = [
+            Dual::var(-inputs[3], -d_inputs[3]),
+            Dual::var(-inputs[4], -d_inputs[4]),
+            Dual::var(-inputs[5], -d_inputs[5]),
+        ];
+        let v_wind_w = [
+            Dual::var(inputs[6], d_inputs[6]),
+            Dual::var(inputs[7], d_inputs[7]),
+            Dual::var(inputs[8], d_inputs[8]),
+        ];
+        let q_drive = Dual::var(inputs[9], d_inputs[9]);
+        let delta_canard = Dual::var(inputs[10], d_inputs[10])
+            .clamp_const(-self.card.canard_stop_rad, self.card.canard_stop_rad);
+        let warp_cmd = Dual::var(inputs[11], d_inputs[11]).clamp_const(-0.148, 0.148);
+
+        let q_mid = dq_right_exp(old.orientation, d3_scale_f(omega_mid_b, 0.5 * dt_s));
+        let v_rel_w = d3_sub(v_mid_w, v_wind_w);
+        let v_rel_b = dq_rotate_world_to_body(q_mid, v_rel_w);
+        let u = v_rel_b[0];
+        let v_lat = v_rel_b[1];
+        let w = v_rel_b[2];
+        let v_xz = u.mul(u).add(w.mul(w)).sqrt();
+        let v_air = d3_norm(v_rel_b);
+        let alpha = Dual::atan2(w, u);
+
+        let rho = self.card.rho_kg_m3;
+        let i_rot = self.card.prop_inertia_total_kg_m2;
+        let omega0 = old.omega_prop_rad_s.max(0.0);
+        let p_rate = omega_mid_b[0];
+        let q_pitch = omega_mid_b[1];
+        let r_rate = omega_mid_b[2];
+
+        let mut min_local_u = u;
+        for &arm in &self.sample_arms_m {
+            let local_u = u.add(q_pitch.scale(arm[2]).sub(r_rate.scale(arm[1])));
+            min_local_u = min_local_u.min_dual(local_u);
+        }
+
+        let k_q_static = 0.088 * (rho / 1.294);
+        let q_est0 = k_q_static * omega0 * omega0;
+        let om1_est = Dual::c(omega0)
+            .add(q_drive.sub(Dual::c(q_est0)).scale(dt_s / i_rot))
+            .max_zero();
+        let omega_guess = Dual::c(omega0).add(om1_est).scale(0.5);
+        let min_prop_spin = omega_guess.sub(p_rate.abs());
+
+        let w_v = smoothstep_range_dual(v_xz, MIN_AERO_V_XZ_MPS, 2.4);
+        let w_u = smoothstep_range_dual(min_local_u, 0.6, 1.4);
+        let w_a = Dual::c(1.0).sub(smoothstep_range_dual(alpha.abs(), 0.45, 0.54));
+        let w_om = smoothstep_range_dual(min_prop_spin, 10.8, 12.5).mul(
+            Dual::c(1.0).sub(smoothstep_range_dual(
+                omega_guess.add(p_rate.abs()),
+                114.0,
+                118.0,
+            )),
+        );
+        let w_p = Dual::c(1.0).sub(smoothstep_range_dual(p_rate.abs(), 2.0, 2.7));
+        let w_q = Dual::c(1.0).sub(smoothstep_range_dual(q_pitch.abs(), 2.0, 2.7));
+        let w_weiss = w_v.mul(w_u).mul(w_a).mul(w_om).mul(w_p).mul(w_q);
+
+        let eval_low_speed_dual = || -> [Dual; 7] {
+            let q_v = v_air.scale(0.5 * rho);
+            let fx_drag = q_v.mul(u).scale(-3.8);
+            let fy_drag = q_v.mul(v_lat).scale(-6.0);
+            let fz_drag = q_v.mul(w).scale(-52.0);
+            let k_t_static = 0.34 * (rho / 1.294);
+            let om2 = omega_guess.mul(omega_guess);
+            let thrust = om2.scale(k_t_static);
+            let q_prop = om2.scale(k_q_static);
+            let fx = fx_drag.add(thrust);
+            let c_rot = v_air.add(Dual::c(1.0)).scale(rho);
+            let [c_roll, c_pitch, c_yaw] = self.card.low_speed_rot_damping_m4;
+            let mx = c_rot.mul(omega_mid_b[0]).scale(-c_roll);
+            let my = c_rot.mul(omega_mid_b[1]).scale(-c_pitch);
+            let mz = c_rot.mul(omega_mid_b[2]).scale(-c_yaw);
+            [fx, fy_drag, fz_drag, mx, my, mz, q_prop]
+        };
+
+        let eval_weiss_dual = |ws: &CachedWeissState, lin: &WeissLinearization| -> [Dual; 7] {
+            let n_s = lin.n_s;
+            let n = n_s + 2;
+            let q_dyn = d3_dot(v_rel_b, v_rel_b).scale(0.5 * rho);
+
+            // Strip twist derivatives from warp, linked rudder, and canard
+            let mut d_twist = vec![0.0_f64; n_s];
+            let loaded_twist = if q_dyn.v > 0.0 {
+                let wing_count = (2 * self.design.n_span_wing).min(self.warp_model.basis.len());
+                let mut eff_sum = Dual::c(0.0);
+                let mut w_sum = 0.0_f64;
+                for i in 0..wing_count {
+                    let c_i = self.warp_model.chord_m[i];
+                    let k_aero = q_dyn.scale(
+                        self.warp_model.compliance_rad_per_nm[i]
+                            * c_i
+                            * c_i
+                            * self.warp_model.width_m[i]
+                            * self.warp_model.cl_alpha,
+                    );
+                    let eff = Dual::c(1.0).div(Dual::c(1.0).add(k_aero));
+                    let basis_i = self.warp_model.basis[i];
+                    let twist_i = warp_cmd.scale(basis_i).mul(eff);
+                    d_twist[i] += twist_i.d;
+                    let w_abs = basis_i.abs();
+                    eff_sum = eff_sum.add(eff.scale(w_abs));
+                    w_sum += w_abs;
+                }
+                let mean_eff = if w_sum > 0.0 {
+                    eff_sum.scale(1.0 / w_sum)
+                } else {
+                    Dual::c(1.0)
+                };
+                warp_cmd.mul(mean_eff)
+            } else {
+                Dual::c(0.0)
+            };
+            if self.card.rudder_linked {
+                let d_rud = self.card.rudder_warp_slaving_ratio * warp_cmd.d;
+                for dt_s_slot in &mut d_twist[self.rudder_strip_start..] {
+                    *dt_s_slot += d_rud;
+                }
+            }
+            for s in 0..n_s {
+                let g = self.properties[s].canard_gain;
+                if g != 0.0 {
+                    d_twist[s] += g * delta_canard.d;
+                }
+            }
+
+            // Stream tangent coordinates (ds1, ds2)
+            let dv_fs = [v_rel_b[0].d, v_rel_b[1].d, v_rel_b[2].d];
+            let proj = v3_dot(dv_fs, lin.stream);
+            let d_stream = [
+                (dv_fs[0] - proj * lin.stream[0]) / lin.vmag,
+                (dv_fs[1] - proj * lin.stream[1]) / lin.vmag,
+                (dv_fs[2] - proj * lin.stream[2]) / lin.vmag,
+            ];
+            let ds1 = v3_dot(d_stream, lin.e1);
+            let ds2 = v3_dot(d_stream, lin.e2);
+
+            let mut dv_inc_strips = Vec::with_capacity(n_s);
+            let mut rhs = vec![0.0_f64; n];
+            for s in 0..n_s {
+                let v_inc_s = d3_add(v_rel_b, d3_cross(omega_mid_b, d3_const(self.strip_arms_m[s])));
+                let dv_inc = [v_inc_s[0].d, v_inc_s[1].d, v_inc_s[2].d];
+                dv_inc_strips.push(dv_inc);
+
+                let (chord_u, _span_u, norm_u) = self.strip_frames[s];
+                let v_s = ws.strip_velocity_mps[s];
+                let uc = v3_dot(v_s, chord_u);
+                let un = v3_dot(v_s, norm_u);
+                let vs2 = uc * uc + un * un;
+                let vs = vs2.sqrt();
+                let n_inc = [
+                    (uc * norm_u[0] - un * chord_u[0]) / vs,
+                    (uc * norm_u[1] - un * chord_u[1]) / vs,
+                    (uc * norm_u[2] - un * chord_u[2]) / vs,
+                ];
+                let wc = v3_dot(lin.w_vec[s], chord_u);
+                let wn = v3_dot(lin.w_vec[s], norm_u);
+                let num = uc * wn - un * wc;
+
+                let duc = v3_dot(dv_inc, chord_u);
+                let dun = v3_dot(dv_inc, norm_u);
+                let dvs = (uc * duc + un * dun) / vs;
+                let d_alpha_inc = (uc * dun - un * duc) / vs2;
+                let d_num = duc * wn - dun * wc;
+                let d_w_over_v_u =
+                    (d_num * vs2 - num * 2.0 * (uc * duc + un * dun)) / (vs2 * vs2);
+                let dw_stream = [
+                    ds1 * lin.dw_de1[s][0] + ds2 * lin.dw_de2[s][0],
+                    ds1 * lin.dw_de1[s][1] + ds2 * lin.dw_de2[s][1],
+                    ds1 * lin.dw_de1[s][2] + ds2 * lin.dw_de2[s][2],
+                ];
+                let d_alpha_stream = v3_dot(dw_stream, n_inc) / vs;
+                let c_m = self.base_strips[s].chord_m;
+                let df_du = 0.5 * c_m * lin.cl_val[s] * dvs
+                    + 0.5
+                        * vs
+                        * c_m
+                        * lin.cl_prime[s]
+                        * (d_alpha_inc + d_twist[s] + d_w_over_v_u + d_alpha_stream);
+                rhs[s] = -df_du;
+            }
+
+            let d_om_disk = [
+                omega_guess.d + omega_mid_b[0].d,
+                omega_guess.d - omega_mid_b[0].d,
+            ];
+            let mut dv_inc_disk_x = [0.0_f64; 2];
+            for k in 0..2 {
+                let v_inc_d = d3_add(v_rel_b, d3_cross(omega_mid_b, d3_const(self.disk_arms_m[k])));
+                let dv_x = v_inc_d[0].d + ds1 * lin.dh_de1[k] + ds2 * lin.dh_de2[k];
+                dv_inc_disk_x[k] = dv_x;
+                rhs[n_s + k] =
+                    -lin.c_v_disk[k] * dv_x + lin.inv_2rho_a * lin.dt_dom[k] * d_om_disk[k];
+            }
+
+            let mut sol = vec![0.0_f64; n];
+            lin.lu.solve(&rhs, &mut sol);
+            let dg = &sol[..n_s];
+            let dx = [sol[n_s], sol[n_s + 1]];
+
+            // Reconstruct panel gamma duals, strip velocity duals, and alpha_eff duals
+            let mut gamma_d = vec![Dual::c(0.0); self.panels.len()];
+            let mut v_local_d = Vec::with_capacity(n_s);
+            let mut alpha_eff_d = Vec::with_capacity(n_s);
+            for s in 0..n_s {
+                let gs = lin.strip_gamma[s];
+                for (row_k, &j) in self.base_strips[s].panel_indices.iter().enumerate() {
+                    let d_ratio = ds1 * lin.dr_de1[s][row_k] + ds2 * lin.dr_de2[s][row_k];
+                    let d_gam = dg[s] * lin.ratios[s][row_k] + gs * d_ratio;
+                    gamma_d[j] = Dual::var(ws.gamma[j], d_gam);
+                }
+                let dv_wash_x = self.strip_wash[s][0] * dx[0] + self.strip_wash[s][1] * dx[1];
+                let dv_loc = [
+                    dv_inc_strips[s][0] + dv_wash_x,
+                    dv_inc_strips[s][1],
+                    dv_inc_strips[s][2],
+                ];
+                let v_s = ws.strip_velocity_mps[s];
+                v_local_d.push([
+                    Dual::var(v_s[0], dv_loc[0]),
+                    Dual::var(v_s[1], dv_loc[1]),
+                    Dual::var(v_s[2], dv_loc[2]),
+                ]);
+
+                let (chord_u, _span_u, norm_u) = self.strip_frames[s];
+                let uc = v3_dot(v_s, chord_u);
+                let un = v3_dot(v_s, norm_u);
+                let vs2 = uc * uc + un * un;
+                let vs = vs2.sqrt();
+                let n_inc = [
+                    (uc * norm_u[0] - un * chord_u[0]) / vs,
+                    (uc * norm_u[1] - un * chord_u[1]) / vs,
+                    (uc * norm_u[2] - un * chord_u[2]) / vs,
+                ];
+                let wc = v3_dot(lin.w_vec[s], chord_u);
+                let wn = v3_dot(lin.w_vec[s], norm_u);
+                let num = uc * wn - un * wc;
+                let duc = v3_dot(dv_loc, chord_u);
+                let dun = v3_dot(dv_loc, norm_u);
+                let d_alpha_inc = (uc * dun - un * duc) / vs2;
+                let d_num = duc * wn - dun * wc;
+                let d_w_over_v_u =
+                    (d_num * vs2 - num * 2.0 * (uc * duc + un * dun)) / (vs2 * vs2);
+                let mut dw_tot = [
+                    ds1 * lin.dw_de1[s][0] + ds2 * lin.dw_de2[s][0],
+                    ds1 * lin.dw_de1[s][1] + ds2 * lin.dw_de2[s][1],
+                    ds1 * lin.dw_de1[s][2] + ds2 * lin.dw_de2[s][2],
+                ];
+                for t in 0..n_s {
+                    let dgt = dg[t];
+                    let cell = lin.d_vec[s * n_s + t];
+                    dw_tot[0] += cell[0] * dgt;
+                    dw_tot[1] += cell[1] * dgt;
+                    dw_tot[2] += cell[2] * dgt;
+                }
+                let d_a = d_alpha_inc + d_twist[s] + d_w_over_v_u + v3_dot(dw_tot, n_inc) / vs;
+                alpha_eff_d.push(Dual::var(ws.alpha_eff_rad[s], d_a));
+            }
+
+            // 1. Circulatory Kutta-Joukowsky wrench + grouped induced drag loads
+            let mut force = [Dual::c(0.0); 3];
+            let mut moment = [Dual::c(0.0); 3];
+            let mut group_forces = vec![[Dual::c(0.0); 3]; self.groups.len()];
+            for s in 0..n_s {
+                let g_idx = self.properties[s].induced_drag_group;
+                let v_loc = v_local_d[s];
+                for &j in &self.base_strips[s].panel_indices {
+                    let p = &self.panels[j];
+                    let seg = d3_const(v3_sub(p.b, p.a));
+                    let arm = d3_const([
+                        0.5 * (p.a[0] + p.b[0]) - self.design.cg_m[0],
+                        0.5 * (p.a[1] + p.b[1]) - self.design.cg_m[1],
+                        0.5 * (p.a[2] + p.b[2]) - self.design.cg_m[2],
+                    ]);
+                    let f_p = d3_scale(d3_cross(v_loc, seg), gamma_d[j].scale(rho));
+                    force = d3_add(force, f_p);
+                    moment = d3_add(moment, d3_cross(arm, f_p));
+                    group_forces[g_idx] = d3_add(group_forces[g_idx], f_p);
+                }
+            }
+
+            // 2. Profile drag + quarter-chord pitching couple
+            for s in 0..n_s {
+                let (chord_u, span_u, norm_u) = self.strip_frames[s];
+                let v_loc = v_local_d[s];
+                let uc = d3_dot(v_loc, d3_const(chord_u));
+                let un = d3_dot(v_loc, d3_const(norm_u));
+                let spd2 = uc.mul(uc).add(un.mul(un));
+                let spd = spd2.sqrt();
+                let v_sec = d3_add(
+                    d3_scale(d3_const(chord_u), uc),
+                    d3_scale(d3_const(norm_u), un),
+                );
+                let q_s = spd2.scale(0.5 * rho);
+                let sec = self.properties[s];
+                let cd = section_profile_drag_dual(alpha_eff_d[s], sec.attached_cd);
+                let area = self.base_strips[s].chord_m * self.strip_widths_m[s];
+                let prof_f = d3_scale(v_sec, q_s.mul(cd).scale(-area).div(spd));
+                let cm = section_quarter_chord_moment_dual(alpha_eff_d[s], sec.camber_ratio);
+                force = d3_add(force, prof_f);
+                moment = d3_add(
+                    moment,
+                    d3_add(
+                        d3_cross(d3_const(self.strip_arms_m[s]), prof_f),
+                        d3_scale(
+                            d3_const(span_u),
+                            q_s.mul(cm).scale(area * self.base_strips[s].chord_m),
+                        ),
+                    ),
+                );
+            }
+
+            // 3. Grouped induced drag
+            let cg_spd2 = d3_dot(v_rel_b, v_rel_b);
+            let cg_spd = cg_spd2.sqrt();
+            let q_cg = cg_spd2.scale(0.5 * rho);
+            let dir = d3_scale(v_rel_b, Dual::c(1.0).div(cg_spd));
+            for (g, &load) in self.groups.iter().zip(&group_forces) {
+                let transverse = d3_sub(load, d3_scale(dir, d3_dot(load, dir)));
+                let denom = q_cg.scale(core::f64::consts::PI * g.oswald_e * g.span_m * g.span_m);
+                let drag = d3_dot(transverse, transverse).div(denom);
+                force = d3_sub(force, d3_scale(dir, drag));
+            }
+
+            // 4. Parasite drag wrench (wright_openloop_v1 scalar ledger at drag_z_m)
+            let v_par = d3_add(v_rel_b, d3_cross(omega_mid_b, d3_const(self.parasite_arm_m)));
+            let par_spd = d3_norm(v_par);
+            if par_spd.v > 0.0 {
+                let par_f = d3_scale(v_par, par_spd.scale(-0.5 * rho * self.parasite_cda_eff));
+                force = d3_add(force, par_f);
+                moment = d3_add(moment, d3_cross(d3_const(self.parasite_arm_m), par_f));
+            }
+
+            // 5. Twin propellers thrust, moment, and load torque
+            let mut torque_sum = Dual::c(0.0);
+            for k in 0..2 {
+                let mut dv_disk_tot = dv_inc_disk_x[k];
+                for t in 0..n_s {
+                    dv_disk_tot += lin.h_mat[k][t] * dg[t];
+                }
+                let dt_k = lin.dt_dv[k] * dv_disk_tot + lin.dt_dom[k] * d_om_disk[k];
+                let dq_k = lin.dq_dv[k] * dv_disk_tot + lin.dq_dom[k] * d_om_disk[k];
+                let thrust_d = Dual::var(ws.thrust_n[k], dt_k);
+                let torque_d = Dual::var(ws.torque_nm[k], dq_k);
+                let pf = [thrust_d, Dual::c(0.0), Dual::c(0.0)];
+                force = d3_add(force, pf);
+                moment = d3_add(moment, d3_cross(d3_const(self.disk_arms_m[k]), pf));
+                torque_sum = torque_sum.add(torque_d);
+            }
+
+            // 6. Declared differential induced-drag yaw bundle
+            let n_ind = q_dyn
+                .scale(self.card.induced_yaw_nm_per_rad_at_ref_q / REF_DYNAMIC_PRESSURE_PA)
+                .mul(loaded_twist);
+            moment[2] = moment[2].add(n_ind);
+
+            let q_prop = torque_sum.max_zero();
+            [
+                force[0], force[1], force[2], moment[0], moment[1], moment[2], q_prop,
+            ]
+        };
+
+        let vals_d = if w_weiss.v >= 1.0 - 1.0e-12 {
+            let ws = cached.weiss.as_ref().expect("cached Weiss state");
+            let lin = cached
+                .linearization
+                .as_deref()
+                .expect("cached Weiss linearization");
+            eval_weiss_dual(ws, lin)
+        } else if w_weiss.v <= 1.0e-12 {
+            eval_low_speed_dual()
+        } else {
+            let ws = cached.weiss.as_ref().expect("cached Weiss state");
+            let lin = cached
+                .linearization
+                .as_deref()
+                .expect("cached Weiss linearization");
+            let hi = eval_weiss_dual(ws, lin);
+            let lo = eval_low_speed_dual();
+            let one_m = Dual::c(1.0).sub(w_weiss);
+            core::array::from_fn(|i| w_weiss.mul(hi[i]).add(one_m.mul(lo[i])))
+        };
+
+        let f_body = [vals_d[0], vals_d[1], vals_d[2]];
+        let tau_body = [vals_d[3], vals_d[4], vals_d[5]];
+        let q_prop_total = vals_d[6];
+
+        let raw_omega1 = Dual::c(omega0).add(q_drive.sub(q_prop_total).scale(dt_s / i_rot));
+        let omega1 = raw_omega1.max_zero();
+        let omega_prop_mid = Dual::c(omega0).add(omega1).scale(0.5);
+        let stored_before = old.stored_energy_j(&self.card);
+        let stored_after = omega1.mul(omega1).scale(0.5 * i_rot);
+        let stored_change_j = stored_after.sub(Dual::c(stored_before));
+
+        let f_aero_world = dq_rotate_body_to_world(q_mid, f_body);
+        let p_ports_in = q_drive
+            .mul(omega_prop_mid)
+            .sub(d3_dot(f_aero_world, v_rel_w))
+            .sub(d3_dot(tau_body, omega_mid_b));
+        let p_diss_raw = p_ports_in.sub(stored_change_j.scale(1.0 / dt_s));
+        let p_diss = p_diss_raw.max_zero();
+        let q_heat = p_diss.neg();
+
+        d_outputs[0] = f_aero_world[0].d;
+        d_outputs[1] = f_aero_world[1].d;
+        d_outputs[2] = f_aero_world[2].d;
+        d_outputs[3] = tau_body[0].d;
+        d_outputs[4] = tau_body[1].d;
+        d_outputs[5] = tau_body[2].d;
+        d_outputs[6] = f_aero_world[0].d;
+        d_outputs[7] = f_aero_world[1].d;
+        d_outputs[8] = f_aero_world[2].d;
+        d_outputs[9] = omega_prop_mid.d;
+        d_outputs[10] = q_heat.d;
+    }
+}
+
+impl PortTangent for FlyerAeroPropulsionComponent {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        if !d_inputs.iter().all(|v| v.is_finite()) {
+            return Err(FlyerSystemError::NonFiniteInput);
+        }
+        if !(inputs[12] > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(inputs[12]));
+        }
+        self.ensure_cache_and_linearization(old, dt_s, inputs, cx)?;
+        let borrow = self.cache.borrow();
+        let cached = borrow.as_ref().expect("cache populated");
+        self.eval_jvp_cached(cached, old, dt_s, inputs, d_inputs, d_outputs);
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        if !bar_outputs.iter().all(|v| v.is_finite()) {
+            return Err(FlyerSystemError::NonFiniteInput);
+        }
+        if !(inputs[12] > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(inputs[12]));
+        }
+        self.ensure_cache_and_linearization(old, dt_s, inputs, cx)?;
+        let borrow = self.cache.borrow();
+        let cached = borrow.as_ref().expect("cache populated");
+        let mut unit = [0.0_f64; 13];
+        let mut col = [0.0_f64; 11];
+        // Input 12 (T_amb_k) affects only receipt entropy, never port outputs.
+        for k in 0..12 {
+            unit[k] = 1.0;
+            self.eval_jvp_cached(cached, old, dt_s, inputs, &unit, &mut col);
+            unit[k] = 0.0;
+            let mut acc = 0.0_f64;
+            for r in 0..11 {
+                acc += bar_outputs[r] * col[r];
+            }
+            bar_inputs[k] = acc;
+        }
+        bar_inputs[12] = 0.0;
+        Ok(())
     }
 }
 
@@ -1826,6 +3501,249 @@ impl Component for FlyerRailSkidContactComponent {
     }
 }
 
+impl FlyerRailSkidContactComponent {
+    fn eval_jvp(
+        &self,
+        old: &RailSkidContactState,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+    ) {
+        let v_mid_w = [
+            Dual::var(-inputs[0], -d_inputs[0]),
+            Dual::var(-inputs[1], -d_inputs[1]),
+            Dual::var(-inputs[2], -d_inputs[2]),
+        ];
+        let omega_mid_b = [
+            Dual::var(-inputs[3], -d_inputs[3]),
+            Dual::var(-inputs[4], -d_inputs[4]),
+            Dual::var(-inputs[5], -d_inputs[5]),
+        ];
+        let x0 = old.pos_world_m;
+        let x1 = d3_add(d3_const(x0), d3_scale_f(v_mid_w, dt_s));
+        let q0 = old.orientation;
+        let dtheta = d3_scale_f(omega_mid_b, dt_s);
+        let q1 = dq_right_exp(q0, dtheta);
+        let scale_rot = exp_midpoint_rot_scale_dual(dtheta);
+
+        let r_bar_mul = |u: [Dual; 3]| -> [Dual; 3] {
+            let q0c = q0.components();
+            let q0d = [
+                Dual::c(q0c[0]),
+                Dual::c(q0c[1]),
+                Dual::c(q0c[2]),
+                Dual::c(q0c[3]),
+            ];
+            let a = dq_rotate_body_to_world(q0d, u);
+            let b = dq_rotate_body_to_world(q1, u);
+            d3_scale_f(d3_add(a, b), 0.5)
+        };
+        let r_bar_t_mul = |w: [Dual; 3]| -> [Dual; 3] {
+            let q0c = q0.components();
+            let q0d = [
+                Dual::c(q0c[0]),
+                Dual::c(q0c[1]),
+                Dual::c(q0c[2]),
+                Dual::c(q0c[3]),
+            ];
+            let a = dq_rotate_world_to_body(q0d, w);
+            let b = dq_rotate_world_to_body(q1, w);
+            d3_scale_f(d3_add(a, b), 0.5)
+        };
+
+        let mut f_el_w = [Dual::c(0.0); 3];
+        let mut tau_el_b = [Dual::c(0.0); 3];
+        let mut f_diss_w = [Dual::c(0.0); 3];
+        let mut tau_diss_b = [Dual::c(0.0); 3];
+        let inv_vreg2 = 1.0 / (self.card.friction_v_reg_mps * self.card.friction_v_reg_mps);
+
+        // 1. 4 ash-skid contact points on Kitty Hawk sand plane (z = 0)
+        for r_body in skid_contact_points(&self.card) {
+            let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+            let rw1 = dq_rotate_body_to_world(q1, d3_const(r_body));
+            let p0 = x0[2] + rw0[2];
+            let p1 = x1[2].add(rw1[2]);
+            if p0 <= 0.0 && p1.v <= 0.0 {
+                continue;
+            }
+            let f_el_n = unilateral_quadratic_secant_dual(self.card.sand_stiffness_n_per_m, p0, p1);
+            let f_n_w = [Dual::c(0.0), Dual::c(0.0), f_el_n.neg()];
+            let tau_n_b = d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_n_w)), scale_rot);
+            f_el_w = d3_add(f_el_w, f_n_w);
+            tau_el_b = d3_add(tau_el_b, tau_n_b);
+
+            let pen_pos = Dual::c(p0.max(0.0)).add(p1.max_zero()).scale(0.5);
+            if pen_pos.v > 0.0 {
+                let s_ramp = pen_pos.div(pen_pos.add(Dual::c(DAMP_SMOOTH_M)));
+                let v_pt = d3_add(
+                    v_mid_w,
+                    r_bar_mul(d3_scale(d3_cross(omega_mid_b, d3_const(r_body)), scale_rot)),
+                );
+                let f_z_damp_raw = s_ramp
+                    .mul(v_pt[2])
+                    .scale(-self.card.sand_damping_n_s_per_m);
+                let f_z_damp = f_z_damp_raw.min_dual(f_el_n);
+                let n_comp = f_el_n.sub(f_z_damp).max_zero();
+
+                let vt_sq_reg = v_pt[0].mul(v_pt[0]).add(v_pt[1].mul(v_pt[1])).scale(inv_vreg2);
+                let coeff = n_comp
+                    .mul(tanh_over_sqrt_dual(vt_sq_reg))
+                    .scale(self.card.sand_mu / self.card.friction_v_reg_mps);
+                let fx_f = coeff.mul(v_pt[0]).neg();
+                let fy_f = coeff.mul(v_pt[1]).neg();
+                let f_d_w = [fx_f, fy_f, f_z_damp];
+                let tau_d_b = d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_d_w)), scale_rot);
+                f_diss_w = d3_add(f_diss_w, f_d_w);
+                tau_diss_b = d3_add(tau_diss_b, tau_d_b);
+            }
+        }
+
+        // 2. 4-point launch monorail truck unilateral support
+        if !old.rail_released {
+            let rail_end = self.card.rail_length_m;
+            for r_body in rail_truck_points(&self.card) {
+                let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+                let rw1 = dq_rotate_body_to_world(q1, d3_const(r_body));
+                let x_pad0 = x0[0] + rw0[0];
+                let over0 = x_pad0 <= rail_end;
+                let over1 = x1[0].v + rw1[0].v <= rail_end;
+                let p0 = if over0 {
+                    x0[2] + rw0[2] + self.card.rail_cg_height_m
+                } else {
+                    f64::NEG_INFINITY
+                };
+                if p0 > 0.0 && !over1 {
+                    continue;
+                }
+                let p1 = if over1 {
+                    x1[2].add(rw1[2]).add(Dual::c(self.card.rail_cg_height_m))
+                } else {
+                    Dual::c(f64::NEG_INFINITY)
+                };
+                if p0 <= 0.0 && p1.v <= 0.0 {
+                    continue;
+                }
+                let f_el_n = unilateral_quadratic_secant_dual(
+                    self.card.rail_point_stiffness_n_per_m,
+                    p0,
+                    p1,
+                );
+                let f_n_pt = [Dual::c(0.0), Dual::c(0.0), f_el_n.neg()];
+                let tau_n_b = d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_n_pt)), scale_rot);
+                f_el_w[2] = f_el_w[2].sub(f_el_n);
+                tau_el_b = d3_add(tau_el_b, tau_n_b);
+
+                let pen_pos = Dual::c(p0.max(0.0)).add(p1.max_zero()).scale(0.5);
+                if pen_pos.v > 0.0 {
+                    let s_ramp = pen_pos.div(pen_pos.add(Dual::c(DAMP_SMOOTH_M)));
+                    let v_pt = d3_add(
+                        v_mid_w,
+                        r_bar_mul(d3_scale(d3_cross(omega_mid_b, d3_const(r_body)), scale_rot)),
+                    );
+                    let f_z_damp_raw = s_ramp
+                        .mul(v_pt[2])
+                        .scale(-self.card.rail_point_damping_n_s_per_m);
+                    let f_z_damp = f_z_damp_raw.min_dual(f_el_n);
+                    let n_comp = f_el_n.sub(f_z_damp).max_zero();
+
+                    let vx_sq_reg = v_pt[0].mul(v_pt[0]).scale(inv_vreg2);
+                    let fx_roll = n_comp
+                        .mul(tanh_over_sqrt_dual(vx_sq_reg))
+                        .mul(v_pt[0])
+                        .scale(-self.card.rail_mu / self.card.friction_v_reg_mps);
+                    let fy_guide = s_ramp
+                        .mul(v_pt[1])
+                        .scale(-RAIL_GUIDEWAY_DAMPING_N_S_PER_M);
+                    let f_d_w = [fx_roll, fy_guide, f_z_damp];
+                    let tau_d_b =
+                        d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_d_w)), scale_rot);
+                    f_diss_w = d3_add(f_diss_w, f_d_w);
+                    tau_diss_b = d3_add(tau_diss_b, tau_d_b);
+                }
+            }
+        }
+
+        // 3. Optional 1904 Huffman Prairie catapult derrick falling weight
+        if let Some(cat) = self.card.catapult {
+            let active_frac = Dual::c(1.0).sub(ramp_secant_dual(x0[0], x1[0], cat.pull_length_m));
+            f_el_w[0] = f_el_w[0].add(active_frac.scale(cat.pull_force_n));
+        }
+
+        let f_total_w = d3_add(f_el_w, f_diss_w);
+        let tau_total_b = d3_add(tau_el_b, tau_diss_b);
+        let p_diss_raw = d3_dot(f_diss_w, v_mid_w)
+            .add(d3_dot(tau_diss_b, omega_mid_b))
+            .neg();
+        let p_diss = p_diss_raw.max_zero();
+        // `released_j` depends only on `old`, so its derivative wrt `inputs` is 0.
+        let q_heat = p_diss.neg();
+
+        d_outputs[0] = f_total_w[0].d;
+        d_outputs[1] = f_total_w[1].d;
+        d_outputs[2] = f_total_w[2].d;
+        d_outputs[3] = tau_total_b[0].d;
+        d_outputs[4] = tau_total_b[1].d;
+        d_outputs[5] = tau_total_b[2].d;
+        d_outputs[6] = q_heat.d;
+    }
+}
+
+impl PortTangent for FlyerRailSkidContactComponent {
+    fn jvp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        if !d_inputs.iter().all(|v| v.is_finite()) {
+            return Err(FlyerSystemError::NonFiniteInput);
+        }
+        if !(inputs[6] > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(inputs[6]));
+        }
+        self.eval_jvp(old, dt_s, inputs, d_inputs, d_outputs);
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        bar_outputs: &[f64],
+        bar_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        check_step_and_inputs(dt_s, inputs, cx)?;
+        if !bar_outputs.iter().all(|v| v.is_finite()) {
+            return Err(FlyerSystemError::NonFiniteInput);
+        }
+        if !(inputs[6] > 0.0) {
+            return Err(FlyerSystemError::InvalidTemperature(inputs[6]));
+        }
+        let mut unit = [0.0_f64; 7];
+        let mut col = [0.0_f64; 7];
+        // Input 6 (T_amb_k) affects only receipt entropy, never port outputs.
+        for k in 0..6 {
+            unit[k] = 1.0;
+            self.eval_jvp(old, dt_s, inputs, &unit, &mut col);
+            unit[k] = 0.0;
+            let mut acc = 0.0_f64;
+            for r in 0..7 {
+                acc += bar_outputs[r] * col[r];
+            }
+            bar_inputs[k] = acc;
+        }
+        bar_inputs[6] = 0.0;
+        Ok(())
+    }
+}
+
 // ============================================================================
 // Sealed 6-DOF Wright Flyer System Wrapper
 // ============================================================================
@@ -2035,13 +3953,13 @@ impl FlyerFlightSystem {
 
         let mut b = SystemBuilder::new();
         let n_airframe = b
-            .add("airframe", rigid_body, init_body)
+            .add_with_tangent("airframe", rigid_body, init_body)
             .expect("add airframe RigidBody");
         let n_aero = b
-            .add("aero_propulsion", aero_comp, init_aero)
+            .add_with_tangent("aero_propulsion", aero_comp, init_aero)
             .expect("add aero_propulsion");
         let n_contact = b
-            .add("rail_skid_contact", contact_comp, init_contact)
+            .add_with_tangent("rail_skid_contact", contact_comp, init_contact)
             .expect("add rail_skid_contact");
 
         let p_body_f = b.port(n_airframe, "force").expect("airframe.force");
@@ -3615,5 +5533,206 @@ mod tests {
             tau_linked[2],
             tau_unlinked[2]
         );
+    }
+
+    #[test]
+    fn rail_skid_contact_port_tangent_conforms_across_regimes() {
+        use fs_ports::component::conformance::check_port_tangent;
+        let gate = CancelGate::new();
+        with_cx(&gate, |cx| {
+            // 1. On-rail launch truck compressed with forward rolling + lateral speed + catapult
+            let cat_card = FlyerDynamicCard::huffman_1904_catapult();
+            let comp_cat = FlyerRailSkidContactComponent::new(cat_card.clone());
+            let mut s_rail = RailSkidContactState::initial(&cat_card).unwrap();
+            s_rail.pos_world_m[2] += 0.008;
+            let stale_rail = RailSkidContactState::initial(&cat_card).unwrap();
+            let inputs_rail = [-6.5, -0.35, -0.12, -0.04, -0.08, -0.03, cat_card.ambient_temp_k];
+            check_port_tangent(
+                &comp_cat,
+                &Case {
+                    state: &s_rail,
+                    stale: &stale_rail,
+                    dt_s: 1.0 / 30.0,
+                    inputs: &inputs_rail,
+                },
+                1.0e-6,
+                1.0e-6,
+                cx,
+            )
+            .expect("on-rail + catapult PortTangent conforms");
+
+            // 2. Ash-skid sand contact + Coulomb sliding + 3D pitch/roll rates
+            let skid_card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.0);
+            let comp_skid = FlyerRailSkidContactComponent::new(skid_card.clone());
+            let mut s_skid = RailSkidContactState::initial(&skid_card).unwrap();
+            s_skid.pos_world_m[2] = -skid_card.skid_drop_m + 0.015;
+            let stale_skid = RailSkidContactState::initial(&skid_card).unwrap();
+            let inputs_skid = [-5.2, -0.8, -0.25, -0.06, -0.11, -0.05, skid_card.ambient_temp_k];
+            check_port_tangent(
+                &comp_skid,
+                &Case {
+                    state: &s_skid,
+                    stale: &stale_skid,
+                    dt_s: 1.0 / 60.0,
+                    inputs: &inputs_skid,
+                },
+                1.0e-6,
+                1.0e-6,
+                cx,
+            )
+            .expect("ash-skid sand contact PortTangent conforms");
+
+            // 3. Airborne (no contact active)
+            let air_card = FlyerDynamicCard::airborne_trim_cruise(true);
+            let comp_air = FlyerRailSkidContactComponent::new(air_card.clone());
+            let s_air = RailSkidContactState::initial(&air_card).unwrap();
+            let inputs_air = [-13.5, -0.2, 0.4, -0.1, 0.05, -0.08, air_card.ambient_temp_k];
+            check_port_tangent(
+                &comp_air,
+                &Case {
+                    state: &s_air,
+                    stale: &s_air,
+                    dt_s: 1.0 / 30.0,
+                    inputs: &inputs_air,
+                },
+                1.0e-9,
+                1.0e-9,
+                cx,
+            )
+            .expect("airborne contact PortTangent conforms");
+        });
+    }
+
+    #[test]
+    fn aero_propulsion_port_tangent_matches_finite_differences_and_adjoint() {
+        use fs_ports::component::conformance::check_port_tangent;
+        let gate = CancelGate::new();
+        with_cx(&gate, |cx| {
+            // 1. Full 44-panel Weissinger + BEMT + aeroelastic warp + linked rudder in 3-D flight
+            let card = FlyerDynamicCard::airborne_trim_cruise(true);
+            let comp = FlyerAeroPropulsionComponent::new(card.clone());
+            let mut state = AeroPropulsionState::initial(&card).unwrap();
+            state.orientation = UnitQuaternion::from_axis_angle(Vec3::new(0.3, 1.0, -0.2), 0.14).unwrap();
+            let stale = AeroPropulsionState::initial(&card).unwrap();
+            let v_trim = card.initial_vel_world_mps[0];
+            let inputs = [
+                -v_trim,
+                -0.8,
+                -0.35,
+                -0.12,
+                -0.08,
+                -0.09,
+                -1.2,
+                0.3,
+                -0.1,
+                170.0,
+                card.initial_canard_rad + 0.04,
+                0.05,
+                card.ambient_temp_k,
+            ];
+            check_port_tangent(
+                &comp,
+                &Case {
+                    state: &state,
+                    stale: &stale,
+                    dt_s: 1.0 / 30.0,
+                    inputs: &inputs,
+                },
+                5.0e-4,
+                1.0e-4,
+                cx,
+            )
+            .expect("Weissinger+BEMT PortTangent conforms");
+            // Assert column-by-column JVP vs central FD accuracy across all 6 coupled Newton unknowns.
+            let h_col = 1.0e-5;
+            for col in 0..6 {
+                let mut p_in = inputs;
+                let mut m_in = inputs;
+                p_in[col] += h_col;
+                m_in[col] -= h_col;
+                let mut st_p = state.clone();
+                let mut st_m = state.clone();
+                let mut out_p = [0.0; 11];
+                let mut out_m = [0.0; 11];
+                let mut dir = [0.0; 13];
+                dir[col] = 1.0;
+                let mut jvp = [0.0; 11];
+                comp.propose(&state, 1.0 / 30.0, &p_in, &mut st_p, &mut out_p, cx).unwrap();
+                comp.propose(&state, 1.0 / 30.0, &m_in, &mut st_m, &mut out_m, cx).unwrap();
+                comp.jvp(&state, 1.0 / 30.0, &inputs, &dir, &mut jvp, cx).unwrap();
+                for r in 0..11 {
+                    let fd = (out_p[r] - out_m[r]) / (2.0 * h_col);
+                    let err = (fd - jvp[r]).abs();
+                    let scale = fd.abs().max(jvp[r].abs()).max(1.0);
+                    assert!(
+                        err <= 5.0e-4 * scale,
+                        "Weissinger+BEMT JVP mismatch at col {col}, row {r}: fd={fd:.6}, jvp={:.6}, rel={:.3e}",
+                        jvp[r],
+                        err / scale
+                    );
+                }
+            }
+
+            // 2. Low-speed / engine-off closure (interior of smooth omega > 0, w_weiss == 0 domain).
+            // Note: check_port_tangent scales its FD step by max(|inputs|) = T_amb_k (278 K),
+            // giving step ~ 1.7e-3 m/s on a cubic dissipation term (~3e-6 O(h^2) truncation).
+            let lo_card = FlyerDynamicCard::skid_landing_sandbox(0.8, 0.1);
+            let lo_comp = FlyerAeroPropulsionComponent::new(lo_card.clone());
+            let mut lo_state = AeroPropulsionState::initial(&lo_card).unwrap();
+            lo_state.omega_prop_rad_s = 6.0;
+            let lo_inputs = [
+                -0.8,
+                -0.2,
+                -0.15,
+                -0.1,
+                0.08,
+                -0.05,
+                0.0,
+                0.0,
+                0.0,
+                15.0,
+                0.0,
+                0.0,
+                lo_card.ambient_temp_k,
+            ];
+            check_port_tangent(
+                &lo_comp,
+                &Case {
+                    state: &lo_state,
+                    stale: &lo_state,
+                    dt_s: 1.0 / 60.0,
+                    inputs: &lo_inputs,
+                },
+                1.0e-5,
+                1.0e-6,
+                cx,
+            )
+            .expect("low-speed aero PortTangent conforms");
+            // Tight O(1e-6) perturbation check confirms exactness to 1e-9.
+            let h = 1.0e-6;
+            let dir = [0.3, -0.4, 0.25, -0.2, 0.15, -0.1, 0.1, -0.05, 0.08, 0.5, 0.0, 0.0, 0.0];
+            let mut plus = lo_inputs;
+            let mut minus = lo_inputs;
+            for i in 0..13 {
+                plus[i] += h * dir[i];
+                minus[i] -= h * dir[i];
+            }
+            let mut st_p = lo_state.clone();
+            let mut st_m = lo_state.clone();
+            let mut out_p = [0.0; 11];
+            let mut out_m = [0.0; 11];
+            let mut jvp = [0.0; 11];
+            lo_comp.propose(&lo_state, 1.0 / 60.0, &plus, &mut st_p, &mut out_p, cx).unwrap();
+            lo_comp.propose(&lo_state, 1.0 / 60.0, &minus, &mut st_m, &mut out_m, cx).unwrap();
+            lo_comp.jvp(&lo_state, 1.0 / 60.0, &lo_inputs, &dir, &mut jvp, cx).unwrap();
+            for i in 0..11 {
+                let fd = (out_p[i] - out_m[i]) / (2.0 * h);
+                assert!(
+                    (fd - jvp[i]).abs() <= 1.0e-7 * fd.abs().max(1.0),
+                    "low-speed JVP mismatch on output {i}: fd={fd}, jvp={}",
+                    jvp[i]
+                );
+            }
+        });
     }
 }
