@@ -964,7 +964,7 @@ export function mountCamerasLab(root: HTMLElement): void {
       const w = (n: number) => ((100 * n) / sh.hand).toFixed(2);
       // Hand time to cook time: two hands to a cook.
       const work = (sh.hand / 2) * MOMENT_MIN;
-      html += `<div class="cv-bar"><span class="nm">${STATION_NAME[s]!.replace(/^./, (x) => x.toUpperCase())}<small>${span(work)} at work</small></span><span class="tr" title="${pctOf(sh.either, sh.hand)}% in view, ${pctOf(both, sh.hand)}% seen by both">${both ? `<i class="s3" style="width:${w(both)}%"></i>` : ""}${oneOnly ? `<i class="s2" style="width:${w(oneOnly)}%"></i>` : ""}${none ? `<i class="s1" style="width:${w(none)}%"></i>` : ""}</span><b>${pctOf(sh.either, sh.hand)}%</b></div>`;
+      html += `<div class="cv-bar"><span class="nm">${STATION_NAME[s]!.replace(/^./, (x) => x.toUpperCase())}<small>${span(work)} at work</small></span><span class="tr" title="${pctOf(sh.either, sh.hand)}% in view${two ? `, ${pctOf(both, sh.hand)}% seen by both` : ""}">${both ? `<i class="s3" style="width:${w(both)}%"></i>` : ""}${oneOnly ? `<i class="s2" style="width:${w(oneOnly)}%"></i>` : ""}${none ? `<i class="s1" style="width:${w(none)}%"></i>` : ""}</span><b>${pctOf(sh.either, sh.hand)}%</b></div>`;
     }
     barsEl.innerHTML = html;
   }
@@ -1014,7 +1014,7 @@ export function mountCamerasLab(root: HTMLElement): void {
     } else {
       const sp = second!;
       const mm = Number.isFinite(two.err) ? `${(two.err * 1000).toFixed(1)} mm` : "";
-      text = `With a second camera ${sp.name}, the hands are in view ${pc(two.all)}% of their time at work, against ${pc(one.all)}% with one; ${STATION_NAME[worst]} goes from ${pc(one.at[worst]!)}% to ${pc(two.at[worst]!)}%.`;
+      text = `With a second camera ${sp.name}, the hands are in view ${pc(two.all)}% of their time at work, against ${pc(one.all)}% with one; ${STATION_NAME[worst]}, from ${pc(one.at[worst]!)}% to ${pc(two.at[worst]!)}%.`;
       if (two.all.both > 0) text += ` Both cameras see a hand ${pctOf(two.all.both, two.all.hand)}% of the time, and there their two pictures fix it in space to within ${mm}.`;
       if (sp.key === "beside") text += ` From beside the first it sees the kitchen from almost the same angle: what hides a hand from one hides it from both, and the two sight lines cross so narrowly that a pixel's error slides the hand along them.`;
     }
