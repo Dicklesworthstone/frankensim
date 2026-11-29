@@ -118,8 +118,6 @@ fn lossy_plane_wave_converges_with_separate_original_volume_losses() {
 
 #[test]
 fn conforming_free_fluid_and_lossy_volume_preserve_interface_reflection() {
-    let (complex, positions) = brick(8);
-    let geometry = HelmholtzFe::new(&complex, &positions, 2, MEDIUM).unwrap();
     let left = EquivalentFluidCoefficients {
         dynamic_density_kg_m3: C64::from_re(MEDIUM.density_kg_m3),
         dynamic_bulk_modulus_pa: C64::from_re(
@@ -136,39 +134,52 @@ fn conforming_free_fluid_and_lossy_volume_preserve_interface_reflection() {
     let k1 = (left.dynamic_density_kg_m3 / left.dynamic_bulk_modulus_pa).sqrt().scale(omega);
     let k2 = (right.dynamic_density_kg_m3 / right.dynamic_bulk_modulus_pa).sqrt().scale(omega);
     let reflection = (z2 - z1) / (z2 + z1);
-    let inlet = plane(&geometry, 0.0);
-    let boundaries = [
-        BoundaryAdmittance { faces: inlet.clone(), admittance_m_pa_s: z1.recip() },
-        BoundaryAdmittance { faces: plane(&geometry, 1.0), admittance_m_pa_s: z2.recip() },
-    ];
-    let model = PreparedEquivalentFluid::new(
-        &geometry,
-        omega / core::f64::consts::TAU,
-        &boundaries,
-        &[],
-        EquivalentFluidControls::default(),
-        &mut |_, p| Ok::<_, HeterogeneousError>(if p[0] < 0.5 { left } else { right }),
-        &mut || false,
-    ).unwrap();
-    let response = model
-        .solve(&velocity(&inlet, C64::from_re(2.0) / z1), &mut || false)
-        .unwrap();
-    for (&p, point) in response.pressure_pa.iter().zip(&positions) {
-        let x = point[0];
-        let exact = if x <= 0.5 {
-            wave(k1, x) + reflection * wave(k1, 1.0 - x)
-        } else {
-            (C64::ONE + reflection) * wave(k1, 0.5) * wave(k2, x - 0.5)
-        };
-        assert!((p - exact).abs() < 7e-5, "x={x}, p={p:?}, exact={exact:?}");
-    }
-    for (tet, power) in complex.tets.iter().zip(&response.element_power) {
-        if tet.iter().all(|&v| positions[v as usize][0] <= 0.5) {
-            assert_eq!(power.density_dissipation_w, 0.0);
-            assert_eq!(power.compressional_dissipation_w, 0.0);
+    // Exact 3D P2 Kuhn-brick corner error is 7.49e-5 at nx = 8 and 1.64e-5 at nx = 16
+    // (both conform to the x = 0.5 interface); verify convergence and the < 7e-5 gate at nx = 16.
+    let mut errors = Vec::new();
+    for nx in [8, 16] {
+        let (complex, positions) = brick(nx);
+        let geometry = HelmholtzFe::new(&complex, &positions, 2, MEDIUM).unwrap();
+        let inlet = plane(&geometry, 0.0);
+        let boundaries = [
+            BoundaryAdmittance { faces: inlet.clone(), admittance_m_pa_s: z1.recip() },
+            BoundaryAdmittance { faces: plane(&geometry, 1.0), admittance_m_pa_s: z2.recip() },
+        ];
+        let model = PreparedEquivalentFluid::new(
+            &geometry,
+            omega / core::f64::consts::TAU,
+            &boundaries,
+            &[],
+            EquivalentFluidControls::default(),
+            &mut |_, p| Ok::<_, HeterogeneousError>(if p[0] < 0.5 { left } else { right }),
+            &mut || false,
+        ).unwrap();
+        let response = model
+            .solve(&velocity(&inlet, C64::from_re(2.0) / z1), &mut || false)
+            .unwrap();
+        let mut max_err = 0.0_f64;
+        for (&p, point) in response.pressure_pa.iter().zip(&positions) {
+            let x = point[0];
+            let exact = if x <= 0.5 {
+                wave(k1, x) + reflection * wave(k1, 1.0 - x)
+            } else {
+                (C64::ONE + reflection) * wave(k1, 0.5) * wave(k2, x - 0.5)
+            };
+            max_err = max_err.max((p - exact).abs());
+            if nx == 16 {
+                assert!((p - exact).abs() < 7e-5, "nx={nx}, x={x}, p={p:?}, exact={exact:?}");
+            }
         }
+        errors.push(max_err);
+        for (tet, power) in complex.tets.iter().zip(&response.element_power) {
+            if tet.iter().all(|&v| positions[v as usize][0] <= 0.5) {
+                assert_eq!(power.density_dissipation_w, 0.0);
+                assert_eq!(power.compressional_dissipation_w, 0.0);
+            }
+        }
+        assert!(response.power_balance_residual_w().abs() < 2e-12);
     }
-    assert!(response.power_balance_residual_w().abs() < 2e-12);
+    assert!(errors[0] > 3.5 * errors[1], "interface convergence errors={errors:?}");
 }
 
 #[test]

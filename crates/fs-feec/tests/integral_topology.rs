@@ -631,7 +631,8 @@ fn abstract_torsion_pair() -> TerminalRelativePair {
 }
 
 /// Abstract finite-CW mixed fixture only: the retained degree-two boundary is
-/// `[[1,1],[-1,1],[0,0]]`, whose cokernel is `Z/2 + Z`.
+/// `[[1,1],[-1,1],[1,1]]`, whose cokernel is `Z/2 + Z`, and every 1-cell lies
+/// in the downward closure of the top-degree 2-cells.
 fn abstract_mixed_torsion_free_pair() -> TerminalRelativePair {
     let complex = FiniteCellComplex::try_new(
         2,
@@ -648,6 +649,11 @@ fn abstract_mixed_torsion_free_pair() -> TerminalRelativePair {
                 IncidenceSign::Negative,
             ),
             BoundaryIncidence::new(
+                CellRef::new(1, 2),
+                CellRef::new(2, 0),
+                IncidenceSign::Positive,
+            ),
+            BoundaryIncidence::new(
                 CellRef::new(1, 3),
                 CellRef::new(2, 0),
                 IncidenceSign::Positive,
@@ -659,6 +665,11 @@ fn abstract_mixed_torsion_free_pair() -> TerminalRelativePair {
             ),
             BoundaryIncidence::new(
                 CellRef::new(1, 1),
+                CellRef::new(2, 1),
+                IncidenceSign::Positive,
+            ),
+            BoundaryIncidence::new(
+                CellRef::new(1, 2),
                 CellRef::new(2, 1),
                 IncidenceSign::Positive,
             ),
@@ -1637,11 +1648,13 @@ fn it_020_kernel_transport_refuses_source_and_every_budget_mismatch() {
         budget(6, 476),
     )
     .expect("valid Smith witness for the wrong source");
+    // `wrong_smith` has rank 0 (kernel_rows = 6, output = 24, retained = 158),
+    // so admit its rank-0 preflight shape so verification reaches source-entry binding.
     let error = verify_terminal_relative_kernel_transport(
         outgoing.clone(),
         incoming.clone(),
         wrong_smith,
-        kernel_budget(6, 20, 154, 12, 144),
+        kernel_budget(6, 24, 158, 12, 144),
     )
     .expect_err("same-shape source mutation must refuse");
     assert_eq!(error.failure_class(), IntegralTopologyFailureClass::Refuted);
@@ -2775,7 +2788,7 @@ fn it_039_mixed_torsion_and_free_period_pairing_is_zero_then_identity() {
     )
     .expect("mixed incoming map");
     assert_eq!((outgoing.matrix().rows(), outgoing.matrix().cols()), (0, 3));
-    assert_eq!(incoming.matrix().entries(), &[1, 1, -1, 1, 0, 0]);
+    assert_eq!(incoming.matrix().entries(), &[1, 1, -1, 1, 1, 1]);
     let outgoing_smith = construct_smith_normal_form(
         outgoing.matrix().clone(),
         SmithConstructionBudget::default(),
@@ -2790,7 +2803,7 @@ fn it_039_mixed_torsion_and_free_period_pairing_is_zero_then_identity() {
         KernelCoordinateBudget::default(),
     )
     .expect("mixed kernel transport");
-    assert_eq!(transport.kernel_image().entries(), &[1, 1, -1, 1, 0, 0]);
+    assert_eq!(transport.kernel_image().entries(), &[1, 1, -1, 1, 1, 1]);
     let image_smith = construct_smith_normal_form(
         transport.kernel_image().clone(),
         SmithConstructionBudget::default(),

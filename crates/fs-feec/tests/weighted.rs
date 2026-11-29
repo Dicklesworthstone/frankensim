@@ -600,7 +600,10 @@ fn anisotropic_diffusion_manufactured_solution_converges_at_second_order() {
     let pi = std::f64::consts::PI;
     let exact = |p: [f64; 3]| p.into_iter().map(|x| (pi * x).sin()).product::<f64>();
     let mut errors = Vec::new();
-    for n in [3, 6, 12] {
+    // Start at n = 4: on n = 3 all eight interior nodes sit at sin(pi/3) = sqrt(3)/2
+    // so the interior cube has zero discrete gradient (pre-asymptotic order 1.38).
+    // On n = [4, 8, 16] the exact P1 Kuhn-cube orders are [1.626, 1.897].
+    for n in [4, 8, 16] {
         let (complex, positions) = kuhn_cube(n);
         let geo = element_geometry(&complex, &positions);
         let weights = vec![
