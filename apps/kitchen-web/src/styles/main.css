@@ -4712,3 +4712,101 @@ button.wk-dish[aria-pressed="true"] {
     font-size: 0.7rem;
   }
 }
+/* What a tray keeps (chapter 04, after the case to plate). */
+.tc-chart svg {
+  display: block;
+  max-width: 100%;
+}
+.tc-chart .tc-ax {
+  fill: var(--muted);
+  font: 500 11px var(--mono);
+}
+.tc-chart .tc-ql {
+  fill: rgb(255 255 255 / 0.34);
+  font: 600 10.5px var(--mono);
+  letter-spacing: 0.02em;
+}
+.tc-chart .tc-q {
+  stroke: rgb(255 255 255 / 0.28);
+  stroke-dasharray: 4 3;
+}
+.tc-chart .tc-grid {
+  stroke: rgb(255 255 255 / 0.07);
+}
+.tc-chart .tc-span {
+  fill: rgb(255 255 255 / 0.06);
+}
+.tc-chart .tc-dl {
+  fill: #fff;
+  font: 600 11px var(--mono);
+  paint-order: stroke;
+  stroke: rgb(11 11 12 / 0.9);
+  stroke-width: 3px;
+}
+.tc-chart .tc-dl.tc-alt {
+  fill: var(--soft);
+  font-weight: 500;
+}
+.tc-fig .bo-chart-wrap + .bo-chart-wrap {
+  margin-top: 1.1rem;
+}
+/* The trays' tags hang below the table's front edge, on the linen: name, money, portions served. */
+.tc-tag {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.3rem 0.5rem;
+  box-shadow:
+    inset 0 2px 0 var(--c),
+    0 0 0 1px rgb(255 255 255 / 0.12);
+  translate: -50% 0;
+  margin-top: var(--stem, 6px);
+}
+.tc-tag::after {
+  top: auto;
+  bottom: 100%;
+}
+.tc-tag em {
+  font-style: normal;
+  font-weight: 500;
+  color: #fff;
+}
+.tc-tag[data-compact] b {
+  display: none;
+}
+.tc-tag[data-compact] {
+  gap: 0.16rem;
+  padding: 0.22rem 0.32rem;
+}
+@media (max-width: 720px) {
+  .tc-tag {
+    font-size: 0.6rem;
+    padding: 0.24rem 0.4rem;
+  }
+  .tc-tag i {
+    display: block;
+  }
+}
+.tc-dots {
+  display: flex;
+  gap: 2px;
+}
+.tc-dots u {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.tc-dots u[data-off] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent);
+}
+@media (max-width: 720px) {
+  .tc-dots {
+    gap: 1px;
+  }
+  .tc-dots u {
+    width: 2px;
+    height: 2px;
+  }
+}

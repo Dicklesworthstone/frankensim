@@ -992,6 +992,83 @@
               </details>
             </figcaption>
           </figure>
+          <figure class="fig reveal bo-fig tc-fig" id="tray-cost">
+            <header class="fig-head">
+              <p class="todo">Cost the lunch's trays and see which ones earn their place</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage tc-stage" data-tc-stage>
+                <canvas data-tc-canvas tabindex="0" aria-label="A buffet seen from behind it: two tables end to end in black linen, four chafing dishes on wire racks over lit fuel cans, holding braised beef, braised chicken, mac and cheese and rice, a stack of plates at the near end. Twenty guests come down the far side one at a time, take a plate, and serve themselves with the spoon in each tray they want, so the popular trays go down faster. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud" aria-hidden="true"><b data-tc-hud-clock>12:00, lunch for 20</b><span data-tc-hud-doing>…</span></div>
+                <span class="bo-tag tc-tag" data-tc-tag="0" style="--c:#f87171" hidden aria-hidden="true"><i>Braised beef</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="1" style="--c:#fbbf24" hidden aria-hidden="true"><i>Braised chicken legs</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="2" style="--c:#facc15" hidden aria-hidden="true"><i>Mac and cheese</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="3" style="--c:#e7e5e4" hidden aria-hidden="true"><i>Rice</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+              </div>
+              <div class="lab bo-lab tc-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles tc-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>The beef tray costs</span><b><i data-tc-cost>…</i></b><small data-tc-cost-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fb923c"><span>It keeps</span><b><i data-tc-kept>…</i></b><small data-tc-kept-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>The lunch keeps</span><b><i data-tc-lunch>…</i></b><small data-tc-lunch-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>Goes back to the kitchen</span><b><i data-tc-left>…</i></b><small data-tc-left-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>How many take each tray, and what it keeps</b><span class="wk-keys"><span style="--k:#f87171">Beef</span><span style="--k:#fbbf24">Chicken</span><span style="--k:#facc15">Mac</span><span style="--k:#e7e5e4">Rice</span></span></p>
+                    <div class="tc-chart" data-tc-matrix role="img" aria-label="Each tray placed by how many of 100 guests take some of it, across, and what it keeps of its price after its ingredients, up, with an arrow from where it stood at the earlier month to where it stands now, and the beef tray's two swaps as dashed rings."></div>
+                    <p class="rs-map-note">This is the chart caterers and restaurants use to engineer a menu. The two lines are the four trays' averages, and they split it into four corners. Up and to the right is a tray guests want that keeps a lot of its price: leave it alone. Down and to the right is one they want that keeps little: re-cost it or raise its price, but keep it, because it is what brings them. Up and to the left keeps a lot but few take it, so it needs a better spot or a better name. Down and to the left does neither and comes off the menu. The faint dot is where a tray stood at the earlier month, and the arrow is what ingredient prices did to it since. As beef climbs, the beef tray slides down toward the line. The dashed rings are its swaps: round roast costs less and keeps most of the guests, and pork keeps the most money but sends more of the tray back. Choose one and its arrow starts from the chuck as written, so it shows both what the swap saves and the guests it loses.</p>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>What the ingredients cost a pound</b><span class="wk-keys"><span style="--k:#f87171">Chuck roast</span><span style="--k:#fb923c">Round roast</span><span style="--k:#facc15">Cheddar</span><span style="--k:#f9a8d4">Pork</span><span style="--k:#fbbf24">Chicken legs</span><span style="--k:#e7e5e4">Rice</span></span></p>
+                    <div class="tc-chart" data-tc-prices role="img" aria-label="Monthly U.S. average retail prices a pound from January 2019 to October 2026 for chuck roast, round roast, cheddar, pork, chicken legs and rice, the compared span shaded."></div>
+                    <p class="rs-map-note">The menu price stays put for months at a time, but the trays' ingredients are bought every week at that week's prices. Beef has climbed the most of these, so the beef tray's cost moves the most and the other three hardly move. A kitchen that re-costs every tray each month sees what the beef keeps shrink long before the year's totals show it.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">A family-style lunch for 20, sold by the tray: $240 for the braised beef, $150 for the chicken, $110 for the mac and cheese, $60 for the rice. The guests serve themselves, so the trays they like go down fastest and the rest of each goes back to the kitchen. Each tray's cost is its ingredients at the month's U.S. average prices. Drag through the lunch, slide the month, choose what to compare it with, and swap the beef.</p>
+                  <label class="range"><span><b>The lunch at</b><output data-tc-time-val>12:00</output></span><input type="range" min="0" max="1000" step="1" value="0" data-tc-time aria-label="How far into the lunch, from the first guest to the last" /></label>
+                  <div class="seg fill" role="group" aria-label="The lunch">
+                    <button type="button" class="cp-play" data-tc-play>Pause</button>
+                    <button type="button" data-tc-restart>From the start</button>
+                  </div>
+                  <label class="range"><span><b>Prices of</b><output data-tc-now-val>October 2026</output></span><input type="range" min="24" max="93" step="1" value="93" data-tc-now aria-label="The month whose ingredient prices the trays are costed at" /></label>
+                  <div class="field">
+                    <p class="micro">Against the prices of</p>
+                    <div class="seg fill" role="group" aria-label="Compare with the prices of">
+                      <button type="button" data-tc-ago="6" aria-pressed="false">6 months before</button>
+                      <button type="button" data-tc-ago="12" aria-pressed="false">A year before</button>
+                      <button type="button" data-tc-ago="24" aria-pressed="true">Two years before</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The beef tray</p>
+                    <div class="seg fill" role="group" aria-label="The beef tray">
+                      <button type="button" data-tc-beef="chuck" aria-pressed="true">Chuck</button>
+                      <button type="button" data-tc-beef="round" aria-pressed="false">Round roast</button>
+                      <button type="button" data-tc-beef="pork" aria-pressed="false">Pork</button>
+                    </div>
+                  </div>
+                  <div class="status" data-tc-status data-state="ok">Costing the trays…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="tray-cost-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Each tray is a full hotel pan, 20 portions. The braised beef is 10 lb of chuck roast; its swaps are 10 lb of boneless round roast or of pork, sold at the beef's price. The chicken is 12 lb of legs. The mac and cheese is 3 lb of pasta, 2.5 lb of cheddar, half a gallon of milk and half a pound of butter; the rice is 3 lb of rice and a quarter pound of butter. The pantry (onions, garlic, stock, oil and spices) is left out of every tray.</p>
+                <p>Every price is the Bureau of Labor Statistics' U.S. city average retail price for that month, January 2019 to October 2026. BLS published none for October 2025, and none for pork or rice in April 2020; those months take the straight line between the months either side. A tray keeps its menu price less its ingredients. Of 100 guests, 70 take some of the chuck, 60 of the round roast, 45 of the pork, 55 of the chicken, 75 of the mac and cheese and 60 of the rice; the lunch's 20 guests take as many portions as that share of 20.</p>
+              </div>
+              <div>
+                <code class="formula">cost = Σ pounds · price that month<br />keeps = menu price − cost<br />then = menu price − cost of the tray as written, the earlier month<br />portions taken = round(20 · share who take it)<br />back to the kitchen = 20 − portions taken</code>
+                <p class="model">Model: <code>trayCost</code>. Prices: BLS average prices, U.S. city average, not seasonally adjusted (boneless chuck roast and round roast, all other pork, bone-in chicken legs, spaghetti and macaroni, cheddar cheese, whole milk, butter, rice). The matrix: Kasavana and Smith, <em>Menu Engineering</em> (1982), popularity against contribution margin.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
         </div>
       </section>
 

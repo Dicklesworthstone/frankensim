@@ -190,7 +190,7 @@ function dirToBody(v: V3, yaw: number, out = V()): V3 {
  * of grip (the knife hand chopping, both hands on a carried pan), it blends from that grip to this one; otherwise
  * from the arm at rest.
  */
-function hold(st: Staff, p: BodyPose, i: 0 | 1, w: number, kind: "tool" | "bar", at: V3, axis: V3, b: V3, radius: number, close: number, rest: V3 | null): void {
+export function hold(st: Staff, p: BodyPose, i: 0 | 1, w: number, kind: "tool" | "bar", at: V3, axis: V3, b: V3, radius: number, close: number, rest: V3 | null): void {
   if (w <= 1e-3) return;
   const A = p.arms[i];
   const yaw = st.placement.yaw;
@@ -227,7 +227,7 @@ function hold(st: Staff, p: BodyPose, i: 0 | 1, w: number, kind: "tool" | "bar",
   else A.pole.set(i === 0 ? 0.6 : -0.6, -0.75, -0.25).normalize();
 }
 /** Lean the trunk toward a far reach: forward (and to the side) by as much as the hand is beyond an easy reach. */
-function leanFor(st: Staff, p: BodyPose, i: 0 | 1, at: V3, w: number): void {
+export function leanFor(st: Staff, p: BodyPose, i: 0 | 1, at: V3, w: number): void {
   const b = st.toBody(at, V());
   const sx = i === 0 ? 0.19 : -0.19;
   const s = st.B.s;
