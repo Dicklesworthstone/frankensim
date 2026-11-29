@@ -122,5 +122,13 @@ required-features = ["phs"]
 name = "circuit"
 required-features = ["phs"]
 
+[[test]]
+name = "battery"
+required-features = ["phs"]
+
+[[test]]
+name = "commutated_drive"
+required-features = ["phs"]
+
 [lints]
 workspace = true

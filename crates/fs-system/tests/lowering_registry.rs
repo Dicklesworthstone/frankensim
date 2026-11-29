@@ -20,8 +20,8 @@ use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
     DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
-    JointDecl, JointKind, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget, StepPolicy,
-    ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme,
+    JointDecl, JointKind, JointLimits, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget,
+    StepPolicy, ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme,
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState, UnknownProperty};
 use fs_scenario::{
@@ -2191,6 +2191,224 @@ fn port_src(n: &str, e: EntityId, p: &str, history: TimeHistory) -> SourceDecl {
         },
         history,
     }
+}
+
+fn one_joint_draft(kind: JointKind) -> (DraftAssemblyInput, CardStore) {
+    let mut cards = CardStore::new();
+    let material = cards.insert_material(steel_card());
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("joint"))
+        .unwrap();
+    let body = catalog
+        .declare(EntityDeclaration::part(root, "body"))
+        .unwrap();
+    let mut part = box_part(
+        "body",
+        body,
+        DraftPartKind::RigidBody,
+        material,
+        &[PhysicsDomain::Mechanics],
+    );
+    let mut initial = DraftInitialState {
+        position: [QtyAny::new(0.0, LENGTH); 3],
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+        angular_velocity: [QtyAny::new(0.0, FREQUENCY); 3],
+        temperature: None,
+    };
+    if kind == JointKind::Revolute {
+        initial.angular_velocity[2].value = 1.0;
+    } else {
+        initial.position[0].value = 0.25;
+        initial.linear_velocity[0].value = 1.0;
+    }
+    part.initial = Some(initial);
+    let mut input = empty_draft("joint", root, catalog, vec![part], vec![]);
+    input.environment.base.gravity = [QtyAny::new(0.0, Dims([1, 0, -2, 0, 0, 0])); 3];
+    input.joints.push(JointDecl {
+        name: "guide".to_owned(),
+        parent: root,
+        child: body,
+        frame: FrameId(0),
+        kind,
+        axis: if kind == JointKind::Revolute {
+            [0.0, 0.0, 3.0]
+        } else {
+            [1.0, 0.0, 0.0]
+        },
+        pitch: None,
+        limits: None,
+        damping: None,
+        stiffness: (kind == JointKind::Fixed).then_some(QtyAny::new(80.0, STIFFNESS)),
+        spring: None,
+    });
+    (input, cards)
+}
+
+#[test]
+fn free_joints_coast_and_accelerate_from_declared_sources() {
+    // G1: zero axial resistance means uniform motion, while a constant force
+    // or torque produces the independent x = x0 + v0*t + a*t^2/2 solution.
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let scenario = base_scenario("joint");
+    for kind in [JointKind::Prismatic, JointKind::Revolute] {
+        for acceleration in [0.0, 2.0] {
+            let (mut input, cards) = one_joint_draft(kind);
+            let (inertia, start, port, dims) = if kind == JointKind::Revolute {
+                // Uniform 0.1 m cube, density 8000 kg/m^3, about its z axis.
+                (
+                    8.0 * (0.1_f64.powi(2) + 0.1_f64.powi(2)) / 12.0,
+                    0.0,
+                    "rotation",
+                    TORSIONAL_STIFFNESS,
+                )
+            } else {
+                (8.0, 0.25, "mechanics", FORCE)
+            };
+            if acceleration != 0.0 {
+                input.sources.push(port_src(
+                    "drive",
+                    input.parts[0].entity,
+                    port,
+                    TimeHistory::Constant(QtyAny::new(inertia * acceleration, dims)),
+                ));
+            }
+            let mut lowered = registry
+                .lower(&DraftAssembly::admit(input, &scenario).unwrap(), &cards)
+                .unwrap();
+            let body = lowered.node_map["body"];
+            let free = lowered.node_map["joint.guide.free"];
+            with_cx(&CancelGate::new_clock_free(), |cx| {
+                for _ in 0..10 {
+                    let report = lowered.system.step(0.05, cx).unwrap();
+                    let t = report.time_s;
+                    let motion = lowered.system.state::<Motion>(body).unwrap();
+                    assert!((motion.velocity_m_s - 1.0 - acceleration * t).abs() < 1e-12);
+                    assert!(
+                        (motion.position_m - start - t - 0.5 * acceleration * t * t).abs() < 1e-12
+                    );
+                }
+            });
+            assert_eq!(
+                lowered
+                    .system
+                    .state::<SourceAccount>(free)
+                    .unwrap()
+                    .energy_in_j,
+                0.0,
+            );
+            assert!(lowered.system.ledger().energy_residual_j().abs() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn joint_units_limits_and_incompatible_prismatic_axes_refuse_by_name() {
+    let scenario = base_scenario("joint");
+    let registry = LoweringRegistry::with_kernel_defaults();
+    let lower_error = |input, cards: &CardStore| {
+        registry
+            .lower(&DraftAssembly::admit(input, &scenario).unwrap(), cards)
+            .err()
+            .expect("unsupported joint declaration must refuse")
+            .to_string()
+    };
+    for kind in [JointKind::Prismatic, JointKind::Revolute, JointKind::Fixed] {
+        let (input, cards) = one_joint_draft(kind);
+        for field in ["stiffness", "damping"] {
+            for value in [0.0, 1.0] {
+                // Fixed joints separately require a positive stiffness.
+                if kind == JointKind::Fixed && field == "stiffness" && value == 0.0 {
+                    continue;
+                }
+                let mut bad = input.clone();
+                let quantity = Some(QtyAny::new(value, POWER));
+                if field == "stiffness" {
+                    bad.joints[0].stiffness = quantity;
+                } else {
+                    bad.joints[0].damping = quantity;
+                }
+                let error = lower_error(bad, &cards);
+                assert!(
+                    error.contains("joint:guide")
+                        && error.contains(field)
+                        && error.contains("dimensions"),
+                    "{error}",
+                );
+            }
+        }
+        if kind != JointKind::Fixed {
+            let mut limited = input;
+            let dims = if kind == JointKind::Prismatic {
+                LENGTH
+            } else {
+                Dims::NONE
+            };
+            limited.joints[0].limits = Some(JointLimits {
+                lower: QtyAny::new(-1.0, dims),
+                upper: QtyAny::new(1.0, dims),
+            });
+            let error = lower_error(limited, &cards);
+            assert!(
+                error.contains("joint:guide") && error.contains("travel limits"),
+                "{error}",
+            );
+        }
+    }
+
+    let (mut input, cards) = one_joint_draft(JointKind::Prismatic);
+    let mut second = input.joints[0].clone();
+    second.name = "second".to_owned();
+    input.joints.push(second);
+    for axis in [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]] {
+        // Gravity is zero: comparing only g . n would admit these two distinct
+        // signed coordinates on the same scalar body.
+        input.joints[1].axis = axis;
+        let error = lower_error(input.clone(), &cards);
+        assert!(
+            error.contains("joint:guide") && error.contains("second") && error.contains("axis"),
+            "{error}",
+        );
+    }
+    input.joints[1].axis = [4.0, 0.0, 0.0];
+    let mut lowered = registry
+        .lower(&DraftAssembly::admit(input, &scenario).unwrap(), &cards)
+        .unwrap();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        lowered.system.step(0.1, cx).unwrap()
+    });
+    let motion = lowered
+        .system
+        .state::<Motion>(lowered.node_map["body"])
+        .unwrap();
+    assert!((motion.position_m - 0.35).abs() < 1e-14);
+}
+
+#[test]
+fn fixed_joint_damping_acts_on_its_compliant_tie() {
+    // G1: independent first-step solution of m v' + c v + k x = 0
+    // under implicit midpoint, with the joint spring initially unstrained.
+    let (mut input, cards) = one_joint_draft(JointKind::Fixed);
+    input.joints[0].damping = Some(QtyAny::new(16.0, DAMPING));
+    let scenario = base_scenario("joint");
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&DraftAssembly::admit(input, &scenario).unwrap(), &cards)
+        .unwrap();
+    let (dt, mass, k, c) = (0.01, 8.0, 80.0, 16.0);
+    let mean = 1.0 / (1.0 + c * dt / (2.0 * mass) + k * dt * dt / (4.0 * mass));
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        lowered.system.step(dt, cx).unwrap()
+    });
+    let motion = lowered
+        .system
+        .state::<Motion>(lowered.node_map["body"])
+        .unwrap();
+    assert!((motion.velocity_m_s - (2.0 * mean - 1.0)).abs() < 1e-13);
+    assert!((motion.position_m - (0.25 + dt * mean)).abs() < 1e-13);
+    assert!(lowered.node_map.contains_key("joint.guide.tie"));
+    assert!(lowered.node_map.contains_key("joint.guide.damper"));
+    assert!(lowered.system.ledger().energy_residual_j().abs() < 1e-12);
 }
 
 #[test]

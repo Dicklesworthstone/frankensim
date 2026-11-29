@@ -62,6 +62,9 @@ pub mod owners;
 /// Controllers from the description, lowered onto held sampled laws.
 mod control;
 
+/// Card-bound diffuse-gray surface exchange on the shared thermal ports.
+mod radiation;
+
 /// Schema identifier for serialized [`LoweringReceipt`] payloads stored in
 /// `fs-ledger`.
 pub const LOWERING_RECEIPT_SCHEMA: &str = "frankensim.lowering_receipt.v1";
@@ -82,6 +85,8 @@ pub const ROPE_FAMILY: &str = "rope";
 pub const LATCH_FAMILY: &str = "latch";
 /// Dispatch family of a card-less [`DraftInterfaceKind::NormalLoad`].
 pub const NORMAL_LOAD_FAMILY: &str = "normal-load";
+/// Dispatch family of equal-area, full-view diffuse-gray thermal exchange.
+pub const THERMAL_RADIATION_FAMILY: &str = "thermal-radiation";
 
 /// BLAKE3 domain for parametric geometry fingerprints minted during lowering.
 pub const LOWERING_GEOMETRY_HASH_DOMAIN: &str = "org.frankensim.fs-system.lowering.geometry.v1";
@@ -4079,6 +4084,10 @@ pub fn register_kernel_defaults(registry: &mut LoweringRegistry) {
         |c, g| lower_thermal_interface(c, g, true),
     );
     registry.register_interface(
+        InterfaceLoweringKey::new(tc, THERMAL_RADIATION_FAMILY),
+        radiation::lower,
+    );
+    registry.register_interface(
         InterfaceLoweringKey::new(InterfaceKindTag::MechanicalContact, "viscous-damper"),
         lower_viscous_damper_interface,
     );
@@ -4822,53 +4831,27 @@ fn lower_fixed_joint(
     graph: &mut LoweringGraph,
 ) -> Result<LoweredJointOutput, LoweringError> {
     let scope = format!("joint:{}", ctx.joint.name);
-    let mut recorder = ProvenanceRecorder::default();
     let stiffness = ctx.joint.stiffness.ok_or_else(|| LoweringError::Invalid {
         item: scope.clone(),
         detail:
             "lumped fixed joint requires explicit finite stiffness to realize as a compliant tie"
                 .to_owned(),
     })?;
-    recorder.record_declared_field(
-        "stiffness",
-        stiffness.value,
-        stiffness.dims,
-        &scope,
-        "stiffness",
-    );
-    let child_port = graph
-        .entity_port(ctx.joint.child, "mechanics")
-        .ok_or_else(|| LoweringError::MissingPort {
-            item: scope.clone(),
-            entity: ctx.joint.child,
-            port: "mechanics".to_owned(),
-        })?;
-    let spring = Spring::new(stiffness.value, 0.0).map_err(|source| LoweringError::Element {
-        item: scope.clone(),
-        source,
-    })?;
-    let node_name = format!("joint.{}.tie", ctx.joint.name);
-    let node = graph.add_with_tangent_and_residual(&node_name, None, spring, 0.0)?;
-    let a = graph.port(node, "a")?;
-    let b = graph.port(node, "b")?;
-    graph.attach_common_flow(child_port, a, 1.0);
-    if ctx.joint.parent == ctx.draft.input().root {
-        graph.bind_zero_boundary(b);
-    } else {
-        let parent_port = graph
-            .entity_port(ctx.joint.parent, "mechanics")
-            .ok_or_else(|| LoweringError::MissingPort {
-                item: scope,
-                entity: ctx.joint.parent,
-                port: "mechanics".to_owned(),
-            })?;
-        graph.attach_common_flow(parent_port, b, 1.0);
+    if stiffness.value <= 0.0 {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "lumped fixed joint requires positive stiffness to realize as a compliant tie"
+                .to_owned(),
+        });
     }
-    let (_, parameter_sources) = recorder.finish();
-    Ok(LoweredJointOutput {
-        created_nodes: vec![node_name],
-        parameter_sources,
-    })
+    lower_1dof_joint(
+        ctx,
+        graph,
+        PortKind::MechanicalForceVelocity,
+        "mechanics",
+        STIFFNESS_DIMS,
+        DAMPING_DIMS,
+    )
 }
 
 fn lower_1dof_joint(
@@ -4880,6 +4863,56 @@ fn lower_1dof_joint(
     damping_dims: Dims,
 ) -> Result<LoweredJointOutput, LoweringError> {
     let scope = format!("joint:{}", ctx.joint.name);
+    if ctx.joint.limits.is_some() {
+        return Err(LoweringError::Invalid {
+            item: scope,
+            detail: "joint travel limits require a contact/stop law; the lumped joint does not implement them"
+                .to_owned(),
+        });
+    }
+    for (field, value, expected) in [
+        ("stiffness", ctx.joint.stiffness, stiffness_dims),
+        ("damping", ctx.joint.damping, damping_dims),
+    ] {
+        if let Some(value) = value
+            && value.dims != expected
+        {
+            return Err(LoweringError::Invalid {
+                item: scope,
+                detail: format!(
+                    "{field} dimensions {:?} do not match {} joint dimensions {:?}",
+                    value.dims.0,
+                    JointLoweringKey(ctx.joint.kind).as_str(),
+                    expected.0,
+                ),
+            });
+        }
+    }
+    if ctx.joint.kind == JointKind::Prismatic {
+        let unit = |joint: &JointDecl| {
+            let length = joint.axis.iter().map(|a| a * a).sum::<f64>().sqrt();
+            joint.axis.map(|a| a / length)
+        };
+        let axis = unit(ctx.joint);
+        for other in ctx.draft.input().joints.iter().filter(|joint| {
+            joint.child == ctx.joint.child && joint.kind == JointKind::Prismatic
+        }) {
+            if other.frame != ctx.joint.frame
+                || axis
+                    .iter()
+                    .zip(unit(other))
+                    .any(|(a, b)| (a - b).abs() > 8.0 * f64::EPSILON)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: format!(
+                        "another prismatic joint `{}` of this child has a different oriented axis or frame; a lumped body moves along one axis",
+                        other.name,
+                    ),
+                });
+            }
+        }
+    }
     let mut recorder = ProvenanceRecorder::default();
     let mut created_nodes = Vec::new();
     let root = ctx.draft.input().root;
@@ -4921,7 +4954,12 @@ fn lower_1dof_joint(
                 item: scope.clone(),
                 source,
             })?;
-        let name = format!("joint.{}.spring", ctx.joint.name);
+        let suffix = if ctx.joint.kind == JointKind::Fixed {
+            "tie"
+        } else {
+            "spring"
+        };
+        let name = format!("joint.{}.{suffix}", ctx.joint.name);
         let node = graph.add_with_tangent_and_residual(&name, None, spring, 0.0)?;
         let a = graph.port(node, "a")?;
         let b = graph.port(node, "b")?;
@@ -4975,10 +5013,30 @@ fn lower_1dof_joint(
     }
 
     if created_nodes.is_empty() && ctx.joint.spring.is_none() {
-        return Err(LoweringError::Invalid {
-            item: scope,
-            detail: "lumped 1-DOF joint requires positive stiffness and/or damping to lower into kernel elements".to_owned(),
-        });
+        // The free coordinate still needs a terminated effort input when no
+        // source or interface drives it. A zero-effort member is additive, so
+        // later declared sources join the same hub without being overwritten.
+        let value = Waveform::constant(0.0).map_err(|source| LoweringError::Element {
+            item: scope.clone(),
+            source,
+        })?;
+        let name = format!("joint.{}.free", ctx.joint.name);
+        let node = graph.add_with_tangent_and_residual(
+            &name,
+            None,
+            Force::in_domain(domain, value),
+            SourceAccount::default(),
+        )?;
+        let port = graph.port(node, "p")?;
+        graph.attach_common_flow(child_port, port, 1.0);
+        recorder.record_declared_field(
+            "free_effort",
+            0.0,
+            domain.canonical_effort_dimensions(),
+            &scope,
+            "unconstrained coordinate: no spring, damping or weight",
+        );
+        created_nodes.push(name);
     }
 
     let (_, parameter_sources) = recorder.finish();

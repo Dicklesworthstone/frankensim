@@ -113,6 +113,36 @@ widths, exact proposal/acceptance receipts and guard/cancellation refusals.
 against an independent midpoint Stefan–Boltzmann solve, and the stationary
 heated-body temperature against its fourth-power equilibrium law.
 
+## Card-bound surface radiation (bead `frankensim-rc-1109-root-3gc12.11.2`)
+
+The default registry accepts a `ThermalContact` on an `InterfaceSystemCard`
+in the `thermal-radiation` family. Its state supplies positive `area` [m²];
+the card supplies dimensionless scalar `emissivity_a` and `emissivity_b`
+in `(0, 1]`, ordered by the interface's two features. Their selected claims
+and query points are retained as `emissivity_a.held` and `emissivity_b.held`
+in the lowering receipt. They are fixed model parameters for this run;
+temperature-dependent emissivity curves refuse rather than being sampled
+and silently treated as constants.
+
+The interface lowers to the existing `ConductanceMatrix::gray_radiation`
+with both tangent and stage-residual tiers. Heat transfer uses the live
+surface temperatures through `sigma A epsilon_eff (T_a^4 - T_b^4)`, where
+`epsilon_eff = 1 / (1/epsilon_a + 1/epsilon_b - 1)`. The same thermal hubs
+allow several heat paths and sources on each body; a ground feature instead
+connects that end to the declared ambient bath. Finite-body exchange closes
+energy and entropy through the existing kernel ledger, and stationary solves
+retain the nonlinear fourth-power law.
+
+This family explicitly describes opaque diffuse-gray surfaces of equal
+participating area with full mutual view, using their lumped temperatures as
+surface temperatures. It adds no geometry-derived view factor, enclosure
+radiosity, surface resistance, variable emissivity or participating medium.
+A third body on either the declaration or card refuses. Missing area, wrong
+emissivity units and out-of-range emissivities refuse by name. Coverage in
+`tests/radiation/lowering.rs` checks an independently solved midpoint heat
+exchange, conservation, a heated body's analytic stationary temperature,
+provenance, and admission failures.
+
 ## Assembly source admission
 
 The lowering registry checks source-history dimensions against the receiving
@@ -5276,6 +5306,27 @@ A `HertzContact` between a spherical striker (`Sphere`) and a modal circular `Sh
 
 ## Weight along a prismatic joint (bead `frankensim-rc-1109-root-3gc12.13.1`)
 
+A free prismatic or revolute joint needs no artificial spring or damper to
+lower. With no spring, damping or weight, a zero-effort member terminates its
+child's port; declared sources and interfaces add their efforts on that same
+junction. Its body can coast without a source or accelerate under a declared
+force or torque. This does not constrain other degrees of freedom: the lumped
+body still owns only its declared scalar coordinate.
+
+Joint stiffness and damping are checked in their physical dimensions before
+lowering, including explicitly authored zeros: N/m and N s/m for a prismatic
+joint or compliant fixed tie, N m/rad and N m s/rad for a revolute joint.
+A fixed tie retains its required positive stiffness and now executes declared
+damping through the same damper and heat-accounting path. Travel limits refuse
+by joint name: the lumped joint has no contact/stop law to enforce them.
+Multiple prismatic joints on one child must declare the same oriented axis in
+the same frame, even when gravity projects to zero on both. Positive rescaling
+of that axis is equivalent; a reversed axis is a different signed coordinate.
+The local initial-coordinate convention below is unchanged.
+`tests/lowering_registry.rs` checks free coasting and constant acceleration
+against closed form, a damped tie against its independent midpoint solution,
+dimensional refusals, unsupported limits and inconsistent axes.
+
 A prismatic joint gives its child the weight `m (g . n)`, a constant `Force`
 on the child's mechanics port (`joint.<name>.weight`): `m` is the mass the
 lumped rigid body lowered (density times volume), `g` the environment's
@@ -5284,7 +5335,7 @@ gravity and `n` the joint's unit axis. The joint's receipt records
 every joint of the gallery, nothing is added. With a weight, a prismatic
 joint lowers without stiffness or damping: a free slide. A child is weighed
 once. Refused by name: a second prismatic joint that gives the child another
-`g . n`, and a nonzero `g . n` on a child with no translational lumped mass.
+oriented axis or frame, and a nonzero `g . n` on a child with no translational lumped mass.
 fs-runtime's `runtime_core` test holds a free fall to `x = a t^2 / 2` and a
 damped spring to its sag `m (g . n) / k`. The lumped body's coordinate is its
 travel along `n`, its initial position still read from `initial.position[0]`.

@@ -1,5 +1,8 @@
 //! Surface radiation through the same heat ports and step driver as other thermal devices.
 
+#[path = "radiation/lowering.rs"]
+mod lowering;
+
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ports::component::conformance::{Case, Observed, check_component, check_port_tangent};
