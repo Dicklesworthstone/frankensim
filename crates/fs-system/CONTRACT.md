@@ -634,6 +634,19 @@ physics owners below fs-couple can be composed without it.
     Unequal metrics require `power_map`. Interface power magnitudes and
     input-error energy allowances use the declared metric, and a non-finite
     interface energy allowance refuses the step.
+  - Declared `fs-qty` dimensions (`fs-ports` `PortSpec::effort_dims`,
+    `flow_dims`, `metric_dims`, `signal_dims`) are checked at admission.
+    A bond, a junction and a `signal` wire need every declared dimension to
+    agree, so a typed signal output does not feed an untyped input; a geared
+    junction and a scalar transformer need equal metric dimensions. Each
+    refuses as `AdmissionError::Dimensions` with both labels, before any
+    port is claimed. `transformer_with_dims(a, b, ratio, dims)` and
+    `power_map_with_dims(a, b, P, dims)` also check the ratio's or every
+    entry's units against `transformer_ratio_dims` / `power_map_dims`
+    (a piston's area is [m^2]), then admit as `transformer` / `power_map`;
+    the step runs on the plain `f64` values. `tests/power_maps.rs`
+    refuses three wrong units for both and then connects and steps the
+    same ports with [m^2].
   - `power_map_members([(a_k, P_k)], b)`: several effort-receiving ports onto
     one flow-receiving port as one connection. The kernel generates
     `f_b = -sum(P_k f_a_k)` and, member by member, `e_a_k = M_a_k^-1 P_k^T

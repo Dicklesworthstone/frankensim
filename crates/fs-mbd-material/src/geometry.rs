@@ -268,7 +268,13 @@ impl VolumeMoments {
 
         let mut boundary_area = 0.0;
         let mut boundary_r2_area = 0.0;
+        let mut boundary_shell_r2_area = 0.0;
         for (face, count) in face_counts {
+            if count > 2 {
+                return Err(MaterialInertiaError::Invalid(
+                    "tetrahedral mesh has a non-manifold face shared by more than two tetrahedra",
+                ));
+            }
             if count != 1 {
                 continue;
             }
@@ -284,18 +290,24 @@ impl VolumeMoments {
             let da = a - c;
             let db = b - c;
             let dd = d - c;
-            let r2_mean = (da.dot(da)
+            let r2_mean = ((da.dot(da)
                 + db.dot(db)
                 + dd.dot(dd)
                 + da.dot(db)
                 + db.dot(dd)
                 + dd.dot(da))
-                / 6.0;
+                / 6.0)
+                .max(0.0);
+            let r_rms = r2_mean.sqrt();
+            // By triangle inequality + Cauchy-Schwarz, a point displaced outward by
+            // at most δ = surface_hausdorff_m satisfies ∫(|r-c|+δ)² dA <= A*(r_rms + δ)².
+            let r_shell = r_rms + surface_hausdorff_m;
             boundary_area += area;
-            boundary_r2_area += area * r2_mean.max(0.0);
+            boundary_r2_area += area * r2_mean;
+            boundary_shell_r2_area += area * r_shell * r_shell;
         }
         let volume_error_bound_m3 = boundary_area * surface_hausdorff_m;
-        let inertia_error_bound_m5 = boundary_r2_area * surface_hausdorff_m;
+        let inertia_error_bound_m5 = boundary_shell_r2_area * surface_hausdorff_m;
         if !(volume_error_bound_m3.is_finite() && inertia_error_bound_m5.is_finite()) {
             return Err(MaterialInertiaError::Invalid(
                 "mesh error bound arithmetic overflowed",

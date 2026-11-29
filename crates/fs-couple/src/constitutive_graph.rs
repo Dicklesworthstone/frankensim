@@ -648,7 +648,11 @@ impl ConstitutiveGraphComponent {
                     "input port must bind a unique, dimensioned external graph input",
                 ));
             }
-            ports.push(PortSpec::signal_in(binding.id.clone(), NonZeroUsize::MIN));
+            ports.push(PortSpec::signal_in_with_dims(
+                binding.id.clone(),
+                NonZeroUsize::MIN,
+                binding.dims,
+            ));
         }
 
         for unknown in &unknowns {
@@ -673,7 +677,11 @@ impl ConstitutiveGraphComponent {
                     "output port must bind a declared graph value with matching dimensions",
                 ));
             }
-            ports.push(PortSpec::signal_out(binding.id.clone(), NonZeroUsize::MIN));
+            ports.push(PortSpec::signal_out_with_dims(
+                binding.id.clone(),
+                NonZeroUsize::MIN,
+                binding.dims,
+            ));
         }
 
         PortLayout::new(&ports)

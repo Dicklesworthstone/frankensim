@@ -230,6 +230,26 @@ alone is insufficient. Six G0/G3 tests cover off-diagonal work in both roles,
 identity pairing, independent multiplication and solve, admission and arithmetic
 refusals, and a field component whose Euclidean energy account is rejected.
 
+Ports also carry `fs-qty` SI dimensions, checked at construction and compared
+at admission; stepping still moves plain `f64` coefficients.
+`PowerDimensions::new(effort, flow, metric)` admits only a triple whose
+product `effort * metric * flow` is power [W] and otherwise refuses as
+`ContractViolation::PortDimensions`. `PortSpec::field_power_with_dims`
+declares such a triple on a field port (traction [Pa], velocity [m/s] and a
+surface trace metric [m^2]); a triple equal to the kind's canonical units is
+stored as no declaration, so that port equals the plain `field_power` port.
+`signal_in_with_dims` and `signal_out_with_dims` type a signal port.
+`effort_dims`, `flow_dims` and `metric_dims` give a power port's declared or
+canonical units (a heat port is temperature [K] and heat rate [W] with no
+metric); `signal_dims` is `None` for an untyped signal, and `None` is not a
+wildcard: `dimensions_compatible` requires all four to agree.
+`transformer_ratio_dims` and `power_map_dims` give the units a scalar ratio
+or every power-map entry needs for its two equations to agree, or `None`
+when they cannot (a metric mismatch for a ratio, a heat or signal port).
+Five tests in `tests/port_dimensions.rs` cover the watt check, the canonical
+defaults, typed against untyped signals, declared field dimensions, and the
+ratio and map units, including the `None` cases.
+
 `Carrier::Stream` (`PortSpec::stream(id, role, carried)`, width `2 + carried`)
 carries material between a storage and a transport element. The storage
 (`FlowIn`) returns what it holds is like: pressure [Pa], specific enthalpy

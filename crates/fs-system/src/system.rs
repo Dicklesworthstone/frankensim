@@ -906,6 +906,23 @@ impl SystemBuilder {
                     b: self.label(b),
                 });
             }
+            if !left.dimensions_compatible(right) {
+                return Err(AdmissionError::Dimensions {
+                    a: self.label(a),
+                    b: self.label(b),
+                    detail: format!(
+                        "effort {:?} vs {:?}, flow {:?} vs {:?}, metric {:?} vs {:?}, signal {:?} vs {:?}",
+                        left.effort_dims(),
+                        right.effort_dims(),
+                        left.flow_dims(),
+                        right.flow_dims(),
+                        left.metric_dims(),
+                        right.metric_dims(),
+                        left.signal_dims(),
+                        right.signal_dims(),
+                    ),
+                });
+            }
             self.need_pairing_match(a, b)
         } else {
             Err(AdmissionError::Mismatch {
@@ -964,6 +981,17 @@ impl SystemBuilder {
                     return Err(AdmissionError::Mismatch {
                         a: self.label(setter),
                         b: self.label(member),
+                    });
+                }
+                if self.spec(setter).metric_dims() != self.spec(member).metric_dims() {
+                    return Err(AdmissionError::Dimensions {
+                        a: self.label(setter),
+                        b: self.label(member),
+                        detail: format!(
+                            "geared junction requires matching metric dimensions ({:?} vs {:?})",
+                            self.spec(setter).metric_dims(),
+                            self.spec(member).metric_dims(),
+                        ),
                     });
                 }
                 self.need_pairing_match(setter, member)?;
@@ -1182,6 +1210,17 @@ impl SystemBuilder {
                 b: self.label(b),
             });
         }
+        if self.spec(a).metric_dims() != self.spec(b).metric_dims() {
+            return Err(AdmissionError::Dimensions {
+                a: self.label(a),
+                b: self.label(b),
+                detail: format!(
+                    "scalar transformer requires matching metric dimensions ({:?} vs {:?})",
+                    self.spec(a).metric_dims(),
+                    self.spec(b).metric_dims(),
+                ),
+            });
+        }
         self.need_pairing_match(a, b)?;
         if !ratio.is_finite() || ratio == 0.0 {
             return Err(AdmissionError::TransformerRatio { ratio });
@@ -1191,6 +1230,33 @@ impl SystemBuilder {
         self.connections
             .push(Connection::Transformer { a, b, ratio });
         Ok(())
+    }
+
+    /// Connect power ports through an ideal transformer after checking the
+    /// ratio's `fs-qty` SI dimensions (`e_a = ratio * e_b`, `f_b = -ratio * f_a`)
+    /// at admission. Runtime steps execute with the plain `f64` ratio.
+    ///
+    /// # Errors
+    /// [`AdmissionError::Dimensions`] if `ratio_dims` disagrees with the
+    /// ports' effort, flow, or metric dimensions, plus the refusals of
+    /// [`Self::transformer`].
+    pub fn transformer_with_dims(
+        &mut self,
+        a: PortRef,
+        b: PortRef,
+        ratio: f64,
+        ratio_dims: fs_qty::Dims,
+    ) -> Result<(), AdmissionError> {
+        self.need_power_map_roles(a, b)?;
+        let expected = self.spec(a).transformer_ratio_dims(self.spec(b));
+        if expected != Some(ratio_dims) {
+            return Err(AdmissionError::Dimensions {
+                a: self.label(a),
+                b: self.label(b),
+                detail: format!("transformer ratio dims {ratio_dims:?}, expected {expected:?}"),
+            });
+        }
+        self.transformer(a, b, ratio)
     }
 
     /// Connect power ports of possibly different widths by an adjoint pair.
@@ -1218,6 +1284,33 @@ impl SystemBuilder {
         map: Vec<f64>,
     ) -> Result<(), AdmissionError> {
         self.power_map_members(vec![(a, map)], b)
+    }
+
+    /// Connect power ports by an adjoint pair after checking the flow-map
+    /// matrix's `fs-qty` SI dimensions (`f_b = -P f_a`,
+    /// `e_a = M_a^-1 P^T M_b e_b`) at admission. Runtime steps keep plain `f64`.
+    ///
+    /// # Errors
+    /// [`AdmissionError::Dimensions`] if `map_dims` disagrees with the ports'
+    /// effort, flow, and metric dimensions, plus the refusals of
+    /// [`Self::power_map`].
+    pub fn power_map_with_dims(
+        &mut self,
+        a: PortRef,
+        b: PortRef,
+        map: Vec<f64>,
+        map_dims: fs_qty::Dims,
+    ) -> Result<(), AdmissionError> {
+        self.need_power_map_roles(a, b)?;
+        let expected = self.spec(a).power_map_dims(self.spec(b));
+        if expected != Some(map_dims) {
+            return Err(AdmissionError::Dimensions {
+                a: self.label(a),
+                b: self.label(b),
+                detail: format!("power-map entry dims {map_dims:?}, expected {expected:?}"),
+            });
+        }
+        self.power_map(a, b, map)
     }
 
     /// Connect several effort-receiving power ports to one flow-receiving
