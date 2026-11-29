@@ -1089,9 +1089,13 @@ where
             match &half {
                 Some(Ok(v)) => {
                     let why = match mode {
-                        BudgetMode::Transient { .. } => format!(
-                            "2*|stat(dt)-stat(dt/2)| for nominal dt={dt}s assuming order p>=1 (Estimated)"
-                        ),
+                        BudgetMode::Transient { .. } => match adm.draft.input().time_plan.step_policy {
+                            StepPolicy::Fixed { .. } => format!(
+                                "2*|stat(dt)-stat(dt/2)| for nominal dt={dt}s assuming order p>=1 (Estimated)"
+                            ),
+                            StepPolicy::Adaptive { .. } =>
+                                "2*|stat(nominal)-stat(refined)| after bisecting every retained adaptive interval, assuming order p>=1 (Estimated)".into(),
+                        },
                         BudgetMode::Stationary { .. } => {
                             "2*|stat(probe_dt)-stat(probe_dt/2)| on stationary midpoint probe step (Estimated)".into()
                         }

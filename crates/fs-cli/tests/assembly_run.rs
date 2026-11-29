@@ -468,6 +468,248 @@ const OSCILLATOR_ASSEMBLY: &str = r#"(assembly "harmonic_oscillator"
   (analysis-options :harmonic-frequencies (1.0 2.0 5.0) :modal-max 4)
 )"#;
 
+fn json_number_field(json: &str, key: &str) -> f64 {
+    let needle = format!("\"{key}\":");
+    json.split(&needle)
+        .nth(1)
+        .and_then(|rest| rest.split([',', '}', ']']).next())
+        .unwrap_or_else(|| panic!("missing number `{key}` in {json}"))
+        .trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("bad number `{key}` in {json}: {e}"))
+}
+
+fn retained_transient_trace(ledger: &Ledger, run_receipt: &str) -> (String, Vec<f64>) {
+    let receipt = read_report_receipt(ledger, run_receipt);
+    let trace = read_report_receipt(ledger, json_str_field(&receipt, "trace_artifact"));
+    let times = trace
+        .split("\"times_s\":[")
+        .nth(1)
+        .unwrap()
+        .split(']')
+        .next()
+        .unwrap()
+        .split(',')
+        .map(|value| value.parse().unwrap())
+        .collect();
+    (trace, times)
+}
+
+fn adaptive_oscillator_source(relative_tol: f64, sample_rate_hz: u32, horizon_s: f64) -> String {
+    OSCILLATOR_ASSEMBLY
+        .replace(
+            "(time-plan :horizon 0.05s :dt 0.001s :sample-rate 1000Hz)",
+            &format!(
+                "(time-plan :horizon {horizon_s}s :dt-initial 0.1s :dt-min 0.000000001s \
+                 :dt-max 0.1s :relative-tol {relative_tol} :order 2 \
+                 :sample-rate {sample_rate_hz}Hz)"
+            ),
+        )
+        .replace(
+            "  (analysis-options :harmonic-frequencies (1.0 2.0 5.0) :modal-max 4)",
+            &format!(
+                r#"  (source "load" :part "mass" :port "mechanics" :history (constant 10N))
+  (probe "position" :kind field-quantity :target "mass" :sample-rate {sample_rate_hz}Hz
+    :quantity "position" :dims (1 0 0 0 0 0))"#
+            ),
+        )
+}
+
+#[test]
+fn adaptive_heating_hits_mixed_rate_samples_source_events_and_nonmultiple_horizon() {
+    // C = 500 J/K. A 500 -> 1000 W step at 0.115 s has a piecewise-exact solution.
+    let packs = CardPackSet::admit(vec![material_pack("fixture", 1000.0, 500.0, 1.0e9)]).unwrap();
+    let src = HEATED_BODY
+        .replace(
+            "(time-plan :horizon 0.01025s :dt 0.003s :sample-rate 333.3333333333333Hz)",
+            "(time-plan :horizon 0.31s :dt-initial 0.1s :dt-min 0.000000001s \
+             :dt-max 0.1s :relative-tol 0.000001 :order 1 :sample-rate 20Hz)",
+        )
+        .replace(
+            "(constant 500W)",
+            "(step :t 0.115s :before 500W :after 1000W)",
+        )
+        .replace(
+            r#"(probe "temperature" :kind thermocouple :target "body" :sample-rate 333.3333333333333Hz)"#,
+            r#"(probe "temperature" :kind thermocouple :target "body" :sample-rate 30Hz)
+  (probe "temperature20" :kind thermocouple :target "body" :sample-rate 20Hz)"#,
+        );
+    let ledger = Ledger::open(":memory:").unwrap();
+    let (out, _) = run_assembly(
+        &ledger,
+        src.as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .expect("adaptive heating crosses source events and both sample clocks");
+    assert_eq!(out.status, SolveRunStatus::Completed);
+    let (trace, times) = retained_transient_trace(&ledger, &out.stages[3].receipt);
+    assert_eq!((times[0], *times.last().unwrap()), (0.0, 0.31));
+    assert!(times.windows(2).all(|pair| pair[1] > pair[0]));
+    assert!(times.iter().any(|time| (*time - 0.115).abs() < 1.0e-14));
+    // 6 * (1/20) and 9 * (1/30) differ by one ulp. They must share one endpoint.
+    assert_eq!(
+        times
+            .iter()
+            .filter(|time| (**time - 0.3).abs() < 1.0e-14)
+            .count(),
+        1,
+        "coincident sample clocks must not create an unbisectable interval: {times:?}"
+    );
+    let final_temperature: f64 = trace
+        .rsplit("\"temperature_k\":")
+        .next()
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((final_temperature - 300.505).abs() < 2.0e-11);
+    let exp = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+    for (probe, rate, count) in [("temperature", 30.0, 10), ("temperature20", 20.0, 7)] {
+        let values = extract_probe_values(exp.probe_series_json.as_deref(), probe);
+        assert_eq!(
+            values.len(),
+            count,
+            "{probe} must include only its own sample ticks"
+        );
+        for (index, actual) in values.iter().enumerate() {
+            let t = index as f64 / rate;
+            let expected = 300.0 + t.min(0.115) + 2.0 * (t - 0.115).max(0.0);
+            assert!(
+                (actual - expected).abs() < 2.0e-11,
+                "{probe} at {t}: {actual} != {expected}"
+            );
+        }
+    }
+    let window = exp.window_ledger_json.as_deref().unwrap();
+    assert_eq!(
+        json_number_field(window, "steps") as usize,
+        2 * (times.len() - 1)
+    );
+    assert!((json_number_field(window, "duration_s") - 0.31).abs() < 1.0e-14);
+}
+
+#[test]
+fn adaptive_oscillator_tolerance_refines_the_analytic_step_response() {
+    // m = 2 kg, c = 4 N*s/m, k = 200 N/m, with a constant 10 N load from rest.
+    let packs =
+        CardPackSet::admit(vec![material_pack("AISI-304", 8000.0, 500.0, 193.0e9)]).unwrap();
+    let mut results = Vec::new();
+    for relative_tol in [0.01, 0.00001] {
+        let src = adaptive_oscillator_source(relative_tol, 8, 1.0);
+        let ledger = Ledger::open(":memory:").unwrap();
+        let (out, _) = run_assembly(
+            &ledger,
+            src.as_bytes(),
+            &packs,
+            AssemblyAnalysisMode::Transient,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan::default(),
+        )
+        .expect("adaptive forced oscillator completes");
+        assert_eq!(out.status, SolveRunStatus::Completed);
+        let (_, times) = retained_transient_trace(&ledger, &out.stages[3].receipt);
+        assert_eq!((times[0], *times.last().unwrap()), (0.0, 1.0));
+        assert!(times.windows(2).all(|pair| pair[1] > pair[0]));
+        let exp = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+        let values = extract_probe_values(exp.probe_series_json.as_deref(), "position");
+        assert_eq!(values.len(), 9, "8 Hz samples through one second");
+        let omega = 99.0_f64.sqrt();
+        let mut max_error = 0.0_f64;
+        for (index, actual) in values.iter().enumerate() {
+            let t = index as f64 / 8.0;
+            let exact = 0.05 * (1.0 - (-t).exp() * ((omega * t).cos() + (omega * t).sin() / omega));
+            max_error = max_error.max((actual - exact).abs());
+        }
+        let window = exp.window_ledger_json.as_deref().unwrap();
+        let intervals = times.len() - 1;
+        assert_eq!(json_number_field(window, "steps") as usize, 2 * intervals);
+        results.push((intervals, max_error));
+    }
+    let (loose, tight) = (results[0], results[1]);
+    assert!(
+        tight.0 > loose.0,
+        "tighter tolerance must do more work: {results:?}"
+    );
+    assert!(
+        loose.1 > 1.0e-6,
+        "the fixture must exercise truncation error"
+    );
+    assert!(
+        tight.1 < 0.25 * loose.1,
+        "tight tolerance must improve accuracy: {results:?}"
+    );
+    assert!(
+        tight.1 < 1.0e-4,
+        "tight solution must match the analytic response: {results:?}"
+    );
+}
+
+#[test]
+fn adaptive_qoi_refinement_bisects_the_actual_nominal_intervals() {
+    let packs =
+        CardPackSet::admit(vec![material_pack("AISI-304", 8000.0, 500.0, 193.0e9)]).unwrap();
+    // Output ticks already cap every nominal interval below dt_initial / 2.
+    // Merely reducing that cap would reproduce the nominal grid and claim zero error.
+    let src = adaptive_oscillator_source(0.001, 100, 0.5).replace(
+        "\n)",
+        "\n  (requirement \"position_cap\" :probe \"position\" :stat max \
+         :relation at-most :limit 0.2m)\n)",
+    );
+    let ledger = Ledger::open(":memory:").unwrap();
+    let (out, _) = run_assembly(
+        &ledger,
+        src.as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .expect("adaptive QoI comparison completes");
+    assert_eq!(out.status, SolveRunStatus::Completed);
+    let (_, times) = retained_transient_trace(&ledger, &out.stages[3].receipt);
+    assert!(
+        times
+            .windows(2)
+            .all(|pair| pair[1] - pair[0] <= 0.01 + 1.0e-14)
+    );
+    let exp = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+    let budget = exp.qoi_budget_json.as_deref().unwrap();
+    let half_run = budget
+        .split("\"label\":\"step_halving\"")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    assert_eq!(json_str_field(half_run, "status"), "ok", "{budget}");
+    let refined_intervals = json_number_field(half_run, "steps") as usize;
+    assert!(
+        refined_intervals >= 2 * (times.len() - 1),
+        "every actual nominal interval must be bisected: {budget}"
+    );
+    let discretization = budget
+        .split("\"kind\":\"discretization\"")
+        .nth(1)
+        .unwrap()
+        .split('}')
+        .next()
+        .unwrap();
+    assert_eq!(
+        json_str_field(discretization, "state"),
+        "measured",
+        "{budget}"
+    );
+    assert!(
+        json_number_field(discretization, "value") > 1.0e-9,
+        "a real refinement of this oscillator must expose nonzero discretization error: {budget}"
+    );
+}
+
 #[test]
 fn assembly1_thermo_mech_slider_runs_explains_and_resumes_at_every_stage() {
     let packs =

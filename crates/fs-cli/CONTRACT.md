@@ -146,10 +146,11 @@ remaining duration; owner or scheduled-event shortenings cannot prematurely
 complete a run. The 200,000 accepted-step limit is a named refusal, including
 an early refusal when the fixed-step plan already exceeds it, never a
 successful truncated trajectory. Nonadvancing or nonfinite clocks refuse.
-The current assembly wire format admits fixed stepping; an adaptive policy
-without a bound state-error metric refuses instead of running at a fixed
-initial step. Version 2 gives these runs a new identity and refuses old
-driver checkpoints rather than accepting their potentially truncated results.
+The assembly wire format admits fixed and adaptive stepping. Adaptive plans
+use the kernel's transactional coarse-step/two-half-step comparison and keep
+the refined state and its two audited ledger steps. Version 2 gives these
+runs a new identity and refuses old driver checkpoints rather than accepting
+their potentially truncated results.
 
 `crates/fs-cli/src/assembly_run.rs` (with `assembly_run/codec.rs` and
 `assembly_run/report.rs`) implements the six-stage generic assembly pipeline
@@ -7366,3 +7367,64 @@ schema still authors scalar normal flux; native world-vector derivatives are
 available through the conduction owner without adding a second project schema.
 Pinned Rust syntax and scoped diff checks passed; compilation and native CLI
 regressions were not run in this session.
+
+
+## Adaptive assembly transients
+
+A time plan may replace :dt with all of :dt-initial, :dt-min, :dt-max,
+:relative-tol and :order. The three step bounds have time dimensions; the
+relative tolerance is in (0, 1), and the declared method order is 1..=32.
+The same plan is admitted from s-expressions and their canonical JSON form.
+
+The generic assembly runner binds every lowered component to an explicit
+state metric before starting. It covers scalar storage, both coordinates of
+lumped Motion, vector state, closed/native gas volume, temperature, mass and
+composition, GasContents and its carried masses, sampled-controller memory
+and held output, and source-work increments. Stateless elements and exact
+signal clocks add no physical coordinate. A state type without a complete
+mapping refuses by component name; it is never silently dropped from the
+norm. Uniform-step acoustic microphone decimation still requires fixed
+stepping.
+
+Each coordinate contributes its coarse/refined difference divided by the
+maximum magnitude of its initial, coarse and refined values, then by the
+authored relative tolerance. An all-zero coordinate contributes zero; an
+empty or nonfinite norm refuses. Source accounts compare the interval's
+energy increments so a large historical total cannot hide current error.
+No unit-dependent absolute floor is invented. Relative-only control can
+require very small steps near a zero crossing. The kernel applies the
+Richardson divisor once; the authored order must actually hold for the
+selected components, sampled inputs and nonsmooth events. The result is a
+local estimate, not a certified global trajectory or QoI error bound.
+
+The full comparison interval respects the authored maximum and the next
+declared output time or final horizon. A shorter output/horizon remainder
+may be below the normal minimum; an inaccurate interval still refuses when
+it cannot be resolved. Kernel source/controller events continue to shorten
+trials through the ordinary component driver. Rejected and cancelled trials
+restore state, source accounts, clock, warm starts and ledger. The run's
+200,000-step guard counts the two retained kernel steps per accepted
+adaptive interval. The Run operation records assembly.adaptive.intervals,
+assembly.adaptive.attempts, assembly.adaptive.trial_steps and
+assembly.adaptive.max_error_norm metrics; discarded trial work contributes
+only to work counters, never the physical ledger.
+
+Thermocouple and field probes read retained values at their own absolute
+sample ticks. Distinct rates need not be integer multiples; floating-point
+coincidences such as the 20 Hz and 30 Hz ticks at 0.3 s share a retained
+endpoint. Probe values are not interpolated. An off-grid final horizon
+remains in the run trace without becoming an extra regular probe sample.
+Timing probes continue to observe crossings on the accepted trace.
+
+A QoI step-halving comparison bisects every actual retained nominal
+interval, retaining its midpoint and endpoint, even when adaptivity already
+selected a step smaller than half the authored initial step. It also
+applies the half-initial-step cap. The comparison retains the same requested
+probe ticks and remains an Estimated discretization term. Unrepresentable
+midpoints or exhausted refinement budgets produce a named unknown term.
+
+Focused regressions in tests/assembly_run.rs exercise exact heated-body
+trajectories, source events, nonmultiple horizons, mixed output rates,
+analytic oscillator convergence and the refinement comparison. The helper
+unit tests cover unit rescaling, zero/nonfinite coordinates and genuine
+refinement of a nonuniform grid.

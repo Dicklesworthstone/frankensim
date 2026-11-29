@@ -366,7 +366,7 @@ fn rate_refusal(probe: &str, why: impl Into<String>) -> SolveRefusal {
         "cli-assembly-probe-rate",
         "probe",
         format!("probe `{probe}` {}", why.into()),
-        "declare a :sample-rate of 1/dt, or of 1/dt divided by a whole number",
+        "for fixed stepping declare 1/dt or 1/dt divided by a whole number; adaptive traces must retain each output tick",
     )
 }
 
@@ -377,6 +377,8 @@ fn rate_refusal(probe: &str, why: impl Into<String>) -> SolveRefusal {
 /// `t = t0 + k / rate` (a thermocouple's lag runs at every step first). A faster rate, a
 /// period between whole steps, and a sample time the run did not step on (a source knot moves the
 /// steps after it) refuse by name; no value is interpolated.
+/// Adaptive runs land on each declared output tick and select those retained values;
+/// internal error-control steps and a final endpoint off the output grid are not samples.
 #[allow(clippy::cast_precision_loss)]
 fn at_declared_rate(
     p: &ProbeDecl,
@@ -385,7 +387,31 @@ fn at_declared_rate(
     values: Vec<f64>,
 ) -> Result<Vec<f64>, SolveRefusal> {
     let Some(dt) = plan_dt_s else {
-        return Ok(values);
+        if values.len() != times_s.len() {
+            return Err(rate_refusal(
+                &p.name,
+                "has a series whose length is not the trace's",
+            ));
+        }
+        let Some(&origin_s) = times_s.first() else {
+            return Ok(values);
+        };
+        let period_s = 1.0 / p.sample_rate.value;
+        let mut kept = Vec::new();
+        for (&time_s, &value) in times_s.iter().zip(&values) {
+            let sample_s = origin_s + kept.len() as f64 * period_s;
+            if (time_s - sample_s).abs()
+                <= super::adaptive::sample_tolerance(time_s, sample_s, period_s)
+            {
+                kept.push(value);
+            } else if time_s > sample_s {
+                return Err(rate_refusal(
+                    &p.name,
+                    format!("adaptive trace is missing its declared sample at {sample_s} s"),
+                ));
+            }
+        }
+        return Ok(kept);
     };
     let (rate, step_rate) = (p.sample_rate.value, 1.0 / dt);
     let steps = step_rate / rate;

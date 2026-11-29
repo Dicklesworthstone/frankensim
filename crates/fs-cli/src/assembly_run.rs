@@ -4,10 +4,12 @@
 
 #![allow(clippy::result_large_err)]
 
+mod adaptive;
 mod budget;
 pub(crate) mod cli;
 mod report;
 
+use adaptive::AdaptiveRun;
 use budget::{
     BudgetMode, BudgetRun, EvaluatedQoiBudget, QOI_BUDGET_KIND, attach_wall_metrics,
     evaluate_qoi_budgets,
@@ -409,22 +411,16 @@ impl AssemblyPipeline<'_> {
     fn run_transient_with(
         &self,
         lowered: &mut LoweredSystem,
-        dt_override: Option<f64>,
+        refinement: Option<(f64, &[f64])>,
     ) -> Result<(RunTrace, fs_system::LedgerExport), SolveRefusal> {
-        let tp = &self.admitted.draft.input().time_plan;
-        let dt_s = match dt_override {
-            Some(dt) => dt,
-            None => match tp.step_policy {
-                StepPolicy::Fixed { dt } => dt.value,
-                StepPolicy::Adaptive { .. } => {
-                    return Err(staged_refusal(
-                        "cli-assembly-step-policy",
-                        "run",
-                        "the assembly runner does not yet bind an adaptive state-error metric",
-                        "use the fixed step policy",
-                    ));
-                }
-            },
+        let input = self.admitted.draft.input();
+        let tp = &input.time_plan;
+        let mut adaptive = AdaptiveRun::bind(lowered, tp, &input.probes, refinement)?;
+        let dt_s = match tp.step_policy {
+            StepPolicy::Fixed { dt } => refinement.map_or(dt.value, |(cap, _)| cap),
+            StepPolicy::Adaptive { dt_initial, .. } => {
+                refinement.map_or(dt_initial.value, |(cap, _)| dt_initial.value.min(cap))
+            }
         };
         let end_s = lowered.system.time_s() + tp.horizon.value;
         if !(end_s.is_finite() && end_s > lowered.system.time_s()) {
@@ -443,7 +439,7 @@ impl AssemblyPipeline<'_> {
                     "the full {} s horizon requires more than {MAX_TRANSIENT_STEPS} accepted steps",
                     tp.horizon.value,
                 ),
-                "increase the fixed step size or reduce the horizon",
+                "increase the allowed step size, lower output rates, or reduce the horizon",
             )
         };
         // A count estimated from the requested step is only a capacity hint:
@@ -451,7 +447,7 @@ impl AssemblyPipeline<'_> {
         let estimated_steps = (tp.horizon.value / dt_s).ceil();
         // Leave one step of slack for division rounding at the limit. The
         // accepted-step guard below is authoritative.
-        if estimated_steps > (MAX_TRANSIENT_STEPS + 1) as f64 {
+        if adaptive.is_none() && estimated_steps > (MAX_TRANSIENT_STEPS + 1) as f64 {
             return Err(step_limit());
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -525,6 +521,10 @@ impl AssemblyPipeline<'_> {
         }
         times_s.push(lowered.system.time_s());
         sample(&lowered.system, &mut entities);
+        let initial_steps = lowered.system.steps();
+        let (mut adaptive_intervals, mut adaptive_attempts, mut adaptive_trials) =
+            (0_u64, 0_u64, 0_u64);
+        let mut adaptive_max_error = 0.0_f64;
         ArenaPool::new(ArenaConfig::default()).scope(|arena| {
             let cx = Cx::new(
                 &self.gate,
@@ -546,18 +546,27 @@ impl AssemblyPipeline<'_> {
                         "resume",
                     ));
                 }
-                if times_s.len() - 1 == MAX_TRANSIENT_STEPS {
+                let cost = if adaptive.is_some() { 2 } else { 1 };
+                if lowered.system.steps() - initial_steps + cost > MAX_TRANSIENT_STEPS as u64 {
                     return Err(step_limit());
                 }
                 let before_s = lowered.system.time_s();
-                lowered.system.step_toward(end_s, dt_s, &cx).map_err(|e| {
-                    staged_refusal(
-                        "cli-assembly-step",
-                        "run",
-                        format!("kernel step failed: {e}"),
-                        "check step size",
-                    )
-                })?;
+                if let Some(driver) = &mut adaptive {
+                    let report = driver.advance(&mut lowered.system, end_s, &cx)?;
+                    adaptive_intervals += 1;
+                    adaptive_attempts += u64::from(report.attempts);
+                    adaptive_trials += report.trial_steps;
+                    adaptive_max_error = adaptive_max_error.max(report.error_norm);
+                } else {
+                    lowered.system.step_toward(end_s, dt_s, &cx).map_err(|e| {
+                        staged_refusal(
+                            "cli-assembly-step",
+                            "run",
+                            format!("kernel step failed: {e}"),
+                            "check step size",
+                        )
+                    })?;
+                }
                 let after_s = lowered.system.time_s();
                 if !(after_s.is_finite() && after_s > before_s) {
                     return Err(staged_refusal(
@@ -597,6 +606,27 @@ impl AssemblyPipeline<'_> {
             Ok(())
         })?;
         let microphones = mics.into_iter().map(|(n, _, s)| (n, s)).collect();
+        let mut export = lowered.system.ledger().export();
+        if adaptive.is_some() {
+            export.metrics.extend([
+                (
+                    "assembly.adaptive.intervals".into(),
+                    adaptive_intervals as f64,
+                ),
+                (
+                    "assembly.adaptive.attempts".into(),
+                    adaptive_attempts as f64,
+                ),
+                (
+                    "assembly.adaptive.trial_steps".into(),
+                    adaptive_trials as f64,
+                ),
+                (
+                    "assembly.adaptive.max_error_norm".into(),
+                    adaptive_max_error,
+                ),
+            ]);
+        }
         Ok((
             RunTrace {
                 analysis: "transient".into(),
@@ -609,7 +639,7 @@ impl AssemblyPipeline<'_> {
                 stationary_norm: None,
                 stationary_state: Vec::new(),
             },
-            lowered.system.ledger().export(),
+            export,
         ))
     }
 
@@ -1112,9 +1142,9 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         mode,
                         state.consumed_wall_s,
                         |ls, run| match (self.analysis, run) {
-                            (Am::Transient, Br::HalfStep(d)) => {
-                                self.run_transient_with(ls, d).map(|(t, _)| t)
-                            }
+                            (Am::Transient, Br::HalfStep(d)) => self
+                                .run_transient_with(ls, d.map(|dt| (dt, trace.times_s.as_slice())))
+                                .map(|(t, _)| t),
                             (Am::Transient, _) => self.run_transient_with(ls, None).map(|(t, _)| t),
                             (_, Br::HalfStep(_)) => self.run_non_transient_with(ls, 0.5, false),
                             (_, Br::TightSolver) => self.run_non_transient_with(ls, 1.0, true),
