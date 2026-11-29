@@ -1309,18 +1309,39 @@ export function mountTrayLab(root: HTMLElement): void {
     svg += `<text x="${L + 4}" y="${B - 6}" class="tc-ql">${Q[3]}</text>`;
     for (const v of [0, 50, 100, 150, 200]) svg += `<text x="${L - 6}" y="${(sy(v) + 4).toFixed(1)}" text-anchor="end" class="tc-ax">$${v}</text>`;
     for (const v of [40, 50, 60, 70, 80]) svg += `<text x="${sx(v).toFixed(1)}" y="${B + 16}" text-anchor="middle" class="tc-ax">${v}</text>`;
-    // A point's label to its right, or to its left where it would run off the chart (11 px mono: ~6.7 px a letter).
-    const label = (x: number, y: number, text: string, cls: string) => {
-      const right = x + 10 + text.length * 6.7 <= R;
-      return `<text x="${(right ? x + 10 : x - 10).toFixed(1)}" y="${y.toFixed(1)}" text-anchor="${right ? "start" : "end"}" class="${cls}">${text}</text>`;
-    };
     svg += `<text x="${((L + R) / 2).toFixed(1)}" y="${H - 2}" text-anchor="middle" class="tc-ax">Of 100 guests, how many take some</text>`;
+    // Labels go where they clear every mark and every label already placed: right of their point, else left, above,
+    // below, or a corner (11 px mono: ~6.7 px a letter). The corner labels, the points and the arrows are placed first, then the four
+    // trays' labels, then the swaps'; the labels are drawn last, over the marks.
+    const taken: [number, number, number, number][] = [];
+    const clash = (b: [number, number, number, number]) =>
+      b[0] < L - 4 || b[2] > W - 2 || b[1] < 0 || b[3] > B + 2 || taken.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+    const mark = (x: number, y: number, r: number) => taken.push([x - r, y - r, x + r, y + r]);
+    taken.push([R - 4 - Q[0]!.length * 6.4, Tp, R, Tp + 15], [L, Tp, L + 4 + Q[1]!.length * 6.4, Tp + 15]);
+    taken.push([R - 4 - Q[2]!.length * 6.4, B - 18, R, B - 2], [L, B - 18, L + 4 + Q[3]!.length * 6.4, B - 2]);
+    let labels = "";
+    const label = (x: number, y: number, text: string, cls: string) => {
+      const w = text.length * 6.7;
+      const at: { tx: number; ty: number; a: string; b: [number, number, number, number] }[] = [
+        { tx: x + 10, ty: y + 4, a: "start", b: [x + 9, y - 6, x + 11 + w, y + 6] },
+        { tx: x - 10, ty: y + 4, a: "end", b: [x - 11 - w, y - 6, x - 9, y + 6] },
+        { tx: x, ty: y - 12, a: "middle", b: [x - w / 2 - 1, y - 22, x + w / 2 + 1, y - 9] },
+        { tx: x, ty: y + 21, a: "middle", b: [x - w / 2 - 1, y + 10, x + w / 2 + 1, y + 23] },
+        // Corners: under or over the point, the text ending or starting just past it.
+        { tx: x + 6, ty: y + 21, a: "end", b: [x + 5 - w, y + 10, x + 7, y + 23] },
+        { tx: x - 6, ty: y + 21, a: "start", b: [x - 7, y + 10, x - 5 + w, y + 23] },
+        { tx: x + 6, ty: y - 12, a: "end", b: [x + 5 - w, y - 22, x + 7, y - 9] },
+        { tx: x - 6, ty: y - 12, a: "start", b: [x - 7, y - 22, x - 5 + w, y - 9] },
+      ];
+      const c = at.find((c) => !clash(c.b)) ?? at[0]!;
+      taken.push(c.b);
+      labels += `<text x="${c.tx.toFixed(1)}" y="${c.ty.toFixed(1)}" text-anchor="${c.a}" class="${cls}">${text}</text>`;
+    };
     // The other beef trays, hollow, where they would be now.
-    for (const k of BEEF_KEYS) {
-      if (k === beef) continue;
-      const r = whole(menuRows(k, now - ago, now))[0]!;
+    const alts = BEEF_KEYS.filter((k) => k !== beef).map((k) => ({ k, r: whole(menuRows(k, now - ago, now))[0]! }));
+    for (const { r } of alts) {
       svg += `<circle cx="${sx(r.takes).toFixed(1)}" cy="${sy(r.kept).toFixed(1)}" r="6" fill="none" stroke="#f87171" stroke-width="1.5" stroke-dasharray="3 2"/>`;
-      svg += label(sx(r.takes), sy(r.kept) + 4, k === "round" ? "Round roast" : k === "pork" ? "Pork" : "Chuck", "tc-dl tc-alt");
+      mark(sx(r.takes), sy(r.kept), 7);
     }
     rows.forEach((r, s) => {
       const x = sx(r.takes);
@@ -1336,9 +1357,17 @@ export function mountTrayLab(root: HTMLElement): void {
       svg += `<defs><marker id="tc-arrow-${s}" markerWidth="8" markerHeight="8" refX="4" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="${COL[s]}"/></marker></defs>`;
       svg += `<circle cx="${xa.toFixed(1)}" cy="${ya.toFixed(1)}" r="3" fill="${COL[s]}" opacity="0.5"/>`;
       svg += `<circle cx="${x.toFixed(1)}" cy="${yb.toFixed(1)}" r="6.5" fill="${COL[s]}" stroke="#111" stroke-width="1.5"/>`;
-      const name = r.name.replace("Braised ", "");
-      svg += label(x, yb - 8, `${name[0]!.toUpperCase() + name.slice(1)} ${usd(r.kept)}`, "tc-dl");
+      mark(xa, ya, 4);
+      mark(x, yb, 8);
+      // The arrow too, so no label is struck through by it.
+      for (let d = 6; d < len - 6; d += 6) mark(xa + ((x - xa) * d) / len, ya + ((yb - ya) * d) / len, 2.5);
     });
+    for (const r of rows) {
+      const name = r.name.replace("Braised ", "");
+      label(sx(r.takes), sy(r.kept), `${name[0]!.toUpperCase() + name.slice(1)} ${usd(r.kept)}`, "tc-dl");
+    }
+    for (const { k, r } of alts) label(sx(r.takes), sy(r.kept), k === "round" ? "Round roast" : k === "pork" ? "Pork" : "Chuck", "tc-dl tc-alt");
+    svg += labels;
     svg += `</svg>`;
     matrixEl.innerHTML = svg;
   }
