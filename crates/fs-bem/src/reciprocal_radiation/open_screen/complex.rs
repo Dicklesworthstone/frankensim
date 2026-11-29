@@ -133,7 +133,7 @@ impl PreparedScreen<'_> {
         let workers = self.options.workers.min(nf);
         let block = (ROWS_PER_WORKER * workers).min(nf);
         let entries = N as u128 * n * n;
-        let directions = 64_u128 << (2 * self.options.angular_refinement);
+        let directions = self.angular_directions() as u128;
         let pair_bytes = if workers > 1 {
             block as u128 * nf as u128 * core::mem::size_of::<Pair<N>>() as u128
                 + 128 * (block + workers) as u128
@@ -299,7 +299,7 @@ impl PreparedScreen<'_> {
         }
         // The closure's mutable matrix borrows end before the angular part.
         drop(add);
-        for (direction, weight) in directions(self.options.angular_refinement) {
+        for (direction, weight) in spherical_gl_directions(self.angular_order) {
             poll(&mut cancelled)?;
             let coefficients = if real_axis && N == 1 {
                 core::array::from_fn(|_| Vec::new())

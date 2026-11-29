@@ -79,7 +79,7 @@ pub(super) fn samples(f: &Facet, order: usize) -> Vec<Sample> {
     }
     out
 }
-/// Antipodal-pair angular rule used by both closed and open Calderon images.
+/// Antipodal-pair angular rule used by closed Calderon images (fixed `r = 0..=2` ladder).
 pub(super) fn directions(refinement: u32) -> Vec<(Point, f64)> {
     let segments = 1_usize << refinement;
     let mut out = Vec::with_capacity(64 * segments * segments);
@@ -94,6 +94,95 @@ pub(super) fn directions(refinement: u32) -> Vec<(Point, f64)> {
                     2.0 * W8[polar] / segments as f64 * TAU / (16 * segments) as f64,
                 ));
             }
+        }
+    }
+    out
+}
+
+/// Symmetric `n`-point Gauss-Legendre nodes and weights on `[-1, 1]`,
+/// computed deterministically via Newton iteration on `P_n(x)` using only
+/// `fs_math::det::cos` and IEEE-754 arithmetic (zero host libm).
+fn gauss_legendre_nodes_weights(n: usize) -> (Vec<f64>, Vec<f64>) {
+    assert!(n >= 1, "Gauss-Legendre order must be positive");
+    let mut nodes = vec![0.0_f64; n];
+    let mut weights = vec![0.0_f64; n];
+    let half = n.div_ceil(2);
+    for i in 0..half {
+        let j = n - 1 - i;
+        if i == j {
+            // Exact central node x = 0 for odd n.
+            let mut p0 = 1.0_f64;
+            let mut p1 = 0.0_f64;
+            for k in 2..=n {
+                let next = -((k - 1) as f64) * p0 / (k as f64);
+                p0 = p1;
+                p1 = next;
+            }
+            let dp = (n as f64) * p0;
+            nodes[i] = 0.0;
+            weights[i] = 2.0 / (dp * dp);
+            continue;
+        }
+        let mut x = det::cos(PI * (i as f64 + 0.75) / (n as f64 + 0.5));
+        for _ in 0..16 {
+            let mut p0 = 1.0_f64;
+            let mut p1 = x;
+            for k in 2..=n {
+                let kf = k as f64;
+                let next = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
+                p0 = p1;
+                p1 = next;
+            }
+            let dp = (n as f64) * (x * p1 - p0) / (x * x - 1.0);
+            let dx = p1 / dp;
+            x -= dx;
+            if dx.abs() <= 4.0 * f64::EPSILON * x.abs().max(1.0) {
+                break;
+            }
+        }
+        let mut p0 = 1.0_f64;
+        let mut p1 = x;
+        for k in 2..=n {
+            let kf = k as f64;
+            let next = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf;
+            p0 = p1;
+            p1 = next;
+        }
+        let dp = (n as f64) * (x * p1 - p0) / (x * x - 1.0);
+        let w = 2.0 / ((1.0 - x * x) * dp * dp);
+        nodes[i] = -x;
+        nodes[j] = x;
+        weights[i] = w;
+        weights[j] = w;
+    }
+    (nodes, weights)
+}
+
+/// Antipodal-pair spherical product Gauss-Legendre rule for open screens:
+/// `polar_order` symmetric Gauss-Legendre nodes in `mu in [-1, 1]` crossed
+/// with `polar_order` antipodal azimuths on `[0, pi)` (`2 * polar_order`
+/// full-circle azimuths, `polar_order^2` antipodal direction pairs).
+///
+/// Exact for every spherical harmonic `Y_l^m` with `l <= 2 * polar_order - 1`
+/// and `|m| < 2 * polar_order`. Antipodal partners share exact weights so the
+/// outgoing Gram operator stays positive semidefinite and `2 * sum(w) = 4*pi`.
+pub(super) fn spherical_gl_directions(polar_order: usize) -> Vec<(Point, f64)> {
+    let (mus, wmus) = gauss_legendre_nodes_weights(polar_order);
+    let m_full = (2 * polar_order) as f64;
+    let dphi = PI / (polar_order as f64);
+    let mut cos_phi = Vec::with_capacity(polar_order);
+    let mut sin_phi = Vec::with_capacity(polar_order);
+    for azimuth in 0..polar_order {
+        let phi = TAU * (azimuth as f64 + 0.5) / m_full;
+        cos_phi.push(det::cos(phi));
+        sin_phi.push(det::sin(phi));
+    }
+    let mut out = Vec::with_capacity(polar_order * polar_order);
+    for (&mu, &wmu) in mus.iter().zip(&wmus) {
+        let radial = (1.0 - mu * mu).max(0.0).sqrt();
+        let weight = wmu * dphi;
+        for azimuth in 0..polar_order {
+            out.push(([radial * cos_phi[azimuth], radial * sin_phi[azimuth], mu], weight));
         }
     }
     out

@@ -487,7 +487,7 @@ impl<'p, 's> ScreenVelocityPortSolution<'p, 's> {
         let jump = self.pressure_jump(rates, &mut cancelled)?;
         let source = &self.solutions[0];
         let mut sum = 0.0;
-        for (direction, weight) in directions(source.prepared.options.angular_refinement) {
+        for (direction, weight) in spherical_gl_directions(source.prepared.angular_order) {
             poll(&mut cancelled)?;
             sum += weight
                 * (source.far_field_with_jump(&jump, direction)?.abs().powi(2)

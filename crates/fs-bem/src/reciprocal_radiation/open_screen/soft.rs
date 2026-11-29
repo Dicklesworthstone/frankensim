@@ -30,6 +30,7 @@ pub struct PreparedSoftScreen<'s> {
     samples: Vec<Vec<Sample>>,
     static_single: Vec<f64>,
     options: OpenOptions,
+    angular_order: usize,
     highest_k: f64,
     bytes: usize,
 }
@@ -159,9 +160,6 @@ impl<'s> PreparedSoftScreen<'s> {
                 maximum_bytes: options.maximum_cache_bytes,
             });
         }
-        if work(n, n, options) > u128::from(options.maximum_work) {
-            return Err(bad("soft-screen frequency work cap exceeded"));
-        }
         // A bounding-box diagonal bounds all source-pair separations without
         // an O(vertices²) scan before admission. Its conservatism is explicit:
         // this is a sufficient angular-support condition, not an error bound.
@@ -180,10 +178,11 @@ impl<'s> PreparedSoftScreen<'s> {
             (upper[axis] - lower[axis]).next_up()
         }))
         .next_up();
-        if highest_k * diameter_bound
-            > ANGULAR_REACH * f64::from(1_u32 << options.angular_refinement)
-        {
-            return Err(bad("soft-screen band exceeds its angular-resolution chart"));
+        let angular_order =
+            angular_order_for_band(highest_k * diameter_bound, options.angular_refinement)
+                .map_err(|_| bad("soft-screen band exceeds its angular-resolution chart"))?;
+        if work(n, n, options, angular_order) > u128::from(options.maximum_work) {
+            return Err(bad("soft-screen frequency work cap exceeded"));
         }
         let mut facets = Vec::with_capacity(n);
         for &ids in &surface.triangles {
@@ -208,6 +207,7 @@ impl<'s> PreparedSoftScreen<'s> {
             samples,
             static_single: zeroed(n * n, 0.0)?,
             options,
+            angular_order,
             highest_k,
             bytes,
         };
@@ -246,6 +246,14 @@ impl<'s> PreparedSoftScreen<'s> {
 
     pub fn unknowns(&self) -> usize {
         self.facets.len()
+    }
+    /// Polar order `N` of the `k * diameter_bound`-scaled spherical Gauss-Legendre rule.
+    pub const fn angular_order(&self) -> usize {
+        self.angular_order
+    }
+    /// Antipodal direction-pair count (`N^2`) of the outgoing Gram rule.
+    pub const fn angular_directions(&self) -> usize {
+        self.angular_order * self.angular_order
     }
     pub fn cache_bytes(&self) -> usize {
         self.bytes
@@ -323,7 +331,7 @@ impl<'s> PreparedSoftScreen<'s> {
         // Im G = k/(16*pi²) integral_S² exp(ik d.(x-y)) dOmega.
         // The original rule stores one partner of each antipodal pair.
         // This Gram form retains nonnegative outgoing power before solving.
-        for (direction, weight) in directions(self.options.angular_refinement) {
+        for (direction, weight) in spherical_gl_directions(self.angular_order) {
             poll(&mut cancelled)?;
             let c = self.coefficients(k, direction, &mut cancelled)?;
             let scale = k * weight / (8.0 * PI * PI);
@@ -464,7 +472,7 @@ impl<'p, 's> SoftScreenFrequency<'p, 's> {
         let source_work = terms * points;
         if incidents.len() as u128 * n as u128 > limits.maximum_density_entries as u128
             || source_work > limits.maximum_source_point_products as u128
-            || work(n, n, self.prepared.options)
+            || work(n, n, self.prepared.options, self.prepared.angular_order)
                 + 256 * source_work
                 + 128 * incidents.len() as u128 * n as u128 * n as u128
                 > self.prepared.options.maximum_work as u128
