@@ -552,7 +552,10 @@ async function main() {
         if (!(built.limits["100"] > built.limits["000"]) || built.limits["010"] !== built.limits["000"]) throw new Error(`Buy one thing: the limits do not favour the combi: ${JSON.stringify(built.limits)}`);
         await page.click('[data-kt-buy="combi"]');
         await settle();
-        await sleep(1800);
+        // The combi rolls in by frame time, slowly on a loaded machine: wait for it rather than a fixed time.
+        await page
+          .waitForFunction(() => document.querySelector("[data-kit-stage]")?.kit?.info().inPlace.ovens[2] === 1, { timeout: 30000 })
+          .catch(() => {});
         const combi = await info();
         if (!combi.made || combi.kit.ovens !== 3 || combi.inPlace.ovens[2] !== 1) throw new Error(`Buy one thing: a third combi did not roll in and make the van: ${JSON.stringify(combi)}`);
         await page.click('[data-kt-buy="combi"]');
