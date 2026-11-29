@@ -760,8 +760,8 @@ async function main() {
         // The lunch for 20 at October 2026's prices against two years before: the chuck tray costs $91 and keeps $149
         // of its $240 (it kept $167), the lunch keeps $420 of $560 and 28 portions go back. By the end the guests have
         // taken 14, 11, 15 and 12. Swapped to pork the tray keeps $203, the lunch $474, and only 9 take it. Through the
-        // whole film no hand (3.2 m/s at most: a walking arm's swing) or plate jumps, no two guests come closer than the trays' spacing, and each hand is where
-        // its arm reaches (within 3 cm, in the fastest turns of the spoon).
+        // whole film no hand (3.2 m/s at most: a walking arm's swing) or plate jumps, no two guests come closer than the
+        // trays' spacing, and each hand is where its arm reaches (within 3 cm, in the fastest turns of the spoon).
         const tc = (fn, arg) => page.$eval("[data-tc-stage]", fn, arg);
         const tiles = () => page.evaluate(() => ["cost", "kept", "lunch", "left"].map((k) => document.querySelector(`[data-tc-${k}]`)?.textContent ?? "").join("|"));
         // The film waits for its guests to be dressed; so does the check.

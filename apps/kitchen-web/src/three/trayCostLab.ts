@@ -2,7 +2,7 @@
  * What a tray keeps (chapter 04, after the case to plate): a family-style lunch for 20 on a buffet, and what each of
  * its four trays costs to make at the month's prices against the price the menu sells it for. The guests come down
  * the line one by one, take a plate from the stack and serve themselves from the trays they want, so the trays they
- * like go down fast and the others come back full: the popularity half of the menu-engineering matrix, watched. The
+ * like go down fast and more of the others goes back: the popularity half of the menu-engineering matrix, watched. The
  * money half is sim/trayCost.ts: each tray's ingredients at the U.S. average retail prices BLS publishes.
  *
  * The room, looking across the buffet from behind it: two six-foot tables end to end in black linen, four chafing
@@ -199,24 +199,23 @@ function linen(): THREE.Group {
     const corner = new THREE.CylinderGeometry(r, r, H - r, 6, 1, true, a0, Math.PI / 2);
     corner.translate(cx, (H - r) / 2, cz);
     add(corner);
-    const ball = new THREE.SphereGeometry(r, 6, 4, a0, Math.PI / 2, 0, Math.PI / 2);
+    // A sphere's phi runs from -x toward +z, a quarter turn behind a cylinder's theta (from +z toward +x).
+    const ball = new THREE.SphereGeometry(r, 6, 4, a0 + Math.PI / 2, Math.PI / 2, 0, Math.PI / 2);
     ball.translate(cx, H - r, cz);
     add(ball);
   }
   for (const sz of [1, -1]) {
     const e = new THREE.CylinderGeometry(r, r, L - 2 * r, 6, 1, true, sz > 0 ? 0 : Math.PI, Math.PI / 2);
+    // Along x, the quarter facing up and out (+y, sz z).
     e.rotateZ(Math.PI / 2);
-    e.rotateX(sz > 0 ? 0 : 0);
-    // Turned so the quarter faces up and out (+y, sz z).
-    const m = new THREE.Matrix4().makeRotationX(sz > 0 ? 0 : Math.PI / 2);
-    e.applyMatrix4(m);
+    if (sz < 0) e.rotateX(Math.PI / 2);
     e.translate(0, H - r, sz * (D / 2 - r));
     add(e);
   }
   for (const sx of [1, -1]) {
-    const e = new THREE.CylinderGeometry(r, r, D - 2 * r, 6, 1, true, 0, Math.PI / 2);
+    // Along z, the quarter facing up and out (+y, sx x): turned onto z, theta's direction (sin, cos) lies at (x, -y).
+    const e = new THREE.CylinderGeometry(r, r, D - 2 * r, 6, 1, true, sx > 0 ? Math.PI / 2 : Math.PI, Math.PI / 2);
     e.rotateX(Math.PI / 2);
-    e.applyMatrix4(new THREE.Matrix4().makeRotationZ(sx > 0 ? 0 : Math.PI / 2));
     e.translate(sx * (L / 2 - r), H - r, 0);
     add(e);
   }
@@ -388,8 +387,9 @@ function tentCard(name: string): THREE.Group {
   for (const s of [1, -1]) {
     const face = new THREE.Mesh(new THREE.BoxGeometry(W, Hh, 0.0006), [back, back, back, back, mat, back]);
     face.geometry.translate(0, Hh / 2, 0);
-    face.position.set(0, 0, s * Math.sin(lean) * Hh * 0.5);
-    face.rotation.set(s * lean, s > 0 ? 0 : Math.PI, 0);
+    // Each face's foot out by its lean, its top in, so the two meet in the fold along the top.
+    face.position.set(0, 0, s * Math.sin(lean) * Hh);
+    face.rotation.set(-s * lean, s > 0 ? 0 : Math.PI, 0);
     face.castShadow = true;
     face.receiveShadow = true;
     g.add(face);
@@ -1311,8 +1311,8 @@ export function mountTrayLab(root: HTMLElement): void {
     for (const v of [40, 50, 60, 70, 80]) svg += `<text x="${sx(v).toFixed(1)}" y="${B + 16}" text-anchor="middle" class="tc-ax">${v}</text>`;
     svg += `<text x="${((L + R) / 2).toFixed(1)}" y="${H - 2}" text-anchor="middle" class="tc-ax">Of 100 guests, how many take some</text>`;
     // Labels go where they clear every mark and every label already placed: right of their point, else left, above,
-    // below, or a corner (11 px mono: ~6.7 px a letter). The corner labels, the points and the arrows are placed first, then the four
-    // trays' labels, then the swaps'; the labels are drawn last, over the marks.
+    // below, or a corner (11 px mono: ~6.7 px a letter). The corner labels, the points and the arrows are placed
+    // first, then the four trays' labels, then the swaps'; the labels are drawn last, over the marks.
     const taken: [number, number, number, number][] = [];
     const clash = (b: [number, number, number, number]) =>
       b[0] < L - 4 || b[2] > W - 2 || b[1] < 0 || b[3] > B + 2 || taken.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
@@ -1459,7 +1459,7 @@ export function mountTrayLab(root: HTMLElement): void {
       const r = rows[s]!;
       const name = compact ? SHORT[s]! : r.name;
       const line = `costs ${usd(r.cost)}, keeps ${usd(r.kept)}`;
-      const served = compact ? `${shown.taken[s]} of 20` : `${shown.taken[s]} of 20 served`;
+      const served = compact ? `${shown.taken[s]} of ${PORTIONS}` : `${shown.taken[s]} of ${PORTIONS} served`;
       const i = el.querySelector("i");
       const b = el.querySelector("b");
       const em = el.querySelector("em");
@@ -1639,6 +1639,7 @@ export function mountTrayLab(root: HTMLElement): void {
     timeIn.addEventListener("change", release);
     timeIn.addEventListener("input", () => {
       ft = clamp((Number(timeIn.value) / 1000) * filmLen, 0, filmLen - 0.01);
+      timeIn.setAttribute("aria-valuetext", clockOf(ft));
       // Taken to the end, the lunch stays there (playing on would start it over).
       if (ft >= filmLen - END_HOLD_S && playing) {
         playing = false;
