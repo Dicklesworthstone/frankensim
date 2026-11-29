@@ -3,10 +3,15 @@ use fs_conduction::bc::history::march::enthalpy::scanning::sensitivity::objectiv
     ScanObservationWithLoss, ScanResidualLoss};
 use fs_ascent::scan_design::value::ScanValueResponseBudget;
 
+#[path = "value/feasibility.rs"]
 mod feasibility;
+#[path = "value/batch.rs"]
 mod batch;
+#[path = "value/polish.rs"]
 mod polish;
+#[path = "value/slew.rs"]
 mod slew;
+#[path = "value/path_speed.rs"]
 mod path_speed;
 
 #[test]

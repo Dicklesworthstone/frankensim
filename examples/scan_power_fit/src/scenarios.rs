@@ -113,7 +113,7 @@ impl<F, O: ScanObservationSpec> ScenarioPopulationStudy<F, O> {
         Ok(())
     }
 
-    pub fn advance<'h,'m,'c>(&mut self,cx:&Cx<'_>,additional:usize)
+    pub fn advance<'h,'m: 'h,'c>(&mut self,cx:&Cx<'_>,additional:usize)
         -> Result<ScenarioPopulationReport,ScenarioPopulationError>
     where F:FnMut(&Cx<'_>,Vec<MovingHeatSource>)->Result<ScanningEnthalpyRun<'h,'m,'c>,ScanSensitivityError>
     {
@@ -127,7 +127,7 @@ impl<F, O: ScanObservationSpec> ScenarioPopulationStudy<F, O> {
         Ok(self.report(search))
     }
 
-    pub fn advance_parallel<'h,'m,'c>(&mut self,cx:&Cx<'_>,pool:&TilePool,lease:&OperationMemoryLease,
+    pub fn advance_parallel<'h,'m: 'h,'c>(&mut self,cx:&Cx<'_>,pool:&TilePool,lease:&OperationMemoryLease,
         additional:usize,max_wave:usize)->Result<ScenarioPopulationReport,ScenarioPopulationParallelError>
     where F:Fn(&Cx<'_>,Vec<MovingHeatSource>)->Result<ScanningEnthalpyRun<'h,'m,'c>,ScanSensitivityError>+Sync,
         O:Sync,
@@ -150,7 +150,7 @@ impl<F, O: ScanObservationSpec> ScenarioPopulationStudy<F, O> {
     /// Repeat all original cases at the selected design. A score match is not
     /// a stationarity or uncertainty-coverage certificate. The immutable model
     /// must remain deterministic; cached DE scores do not retain all old fields.
-    pub fn replay_best<'h,'m,'c>(&mut self,cx:&Cx<'_>)
+    pub fn replay_best<'h,'m: 'h,'c>(&mut self,cx:&Cx<'_>)
         -> Result<ScenarioPopulationReplay,ScenarioPopulationError>
     where F:FnMut(&Cx<'_>,Vec<MovingHeatSource>)->Result<ScanningEnthalpyRun<'h,'m,'c>,ScanSensitivityError>
     {

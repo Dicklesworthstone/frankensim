@@ -218,7 +218,7 @@ impl ScanSpecimen {
 
 fn numbers<const N: usize>(args: &[&str]) -> Result<[f64; N]> {
     if args.len() != N { return Err(format!("expected {N} numeric values").into()); }
-    let mut out = [0.0; N];
+    let mut out = [0.0_f64; N];
     for (dst, text) in out.iter_mut().zip(args) {
         *dst = text.parse()?;
         if !dst.is_finite() { return Err("specimen numbers must be finite SI values".into()); }
