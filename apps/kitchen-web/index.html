@@ -1069,6 +1069,73 @@
               </details>
             </figcaption>
           </figure>
+          <figure class="fig reveal bo-fig tc-fig is-fig" id="in-season">
+            <header class="fig-head">
+              <p class="todo">Let the prices say which fruit is in season</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage is-stage" data-is-stage>
+                <canvas data-is-canvas tabindex="0" aria-label="A prep table seen from the front: a cook behind it at a cutting board, a case of the month's fruit at their left and a sheet pan of clear cups in front of the case. In a strawberry month the cook takes eight berries from a pint basket one at a time, cuts off each hull, halves the berry and gathers the halves into a cup. In an orange month they cut one navel orange in half across and each half into quarters. The full cup then goes onto the tray with the others. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud is-hud" aria-hidden="true"><b data-is-hud-month>October 2026: strawberries</b><span data-is-hud-doing>…</span></div>
+                <span class="bo-tag is-tag" data-is-tag="case" style="--c:#f87171" hidden aria-hidden="true"><i>…</i><b>…</b><em>…</em></span>
+                <span class="bo-tag is-tag" data-is-tag="cup" style="--c:#e7e5e4" hidden aria-hidden="true"><i>…</i><b>…</b><em>…</em></span>
+                <div class="is-fade" data-is-fade aria-hidden="true"></div>
+              </div>
+              <div class="lab bo-lab is-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles is-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#facc15"><span>This month's cup</span><b><i data-is-fruit>…</i></b><small data-is-fruit-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fb923c"><span>A cup costs</span><b><i data-is-cup>…</i></b><small data-is-cup-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>The year's cups cost</span><b><i data-is-year>…</i></b><small data-is-year-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>Months of strawberries</span><b><i data-is-months>…</i></b><small data-is-months-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Each fruit's price against its own past year</b><span class="wk-keys"><span style="--k:#f87171">Strawberries</span><span style="--k:#fb923c">Navel oranges</span></span></p>
+                    <div class="tc-chart" data-is-ratio role="img" aria-label="The U.S. average price of strawberries and of navel oranges each month from January 2020 to October 2026, as a share of the same fruit's average over the twelve months before, with a strip under the lines colored by the fruit the cup had that month."></div>
+                    <p class="rs-map-note">A fruit is cheap for itself when there is plenty of it. Strawberries drop under their usual price in late spring and stay under through the summer, then climb over it every winter. Navel oranges run the other way, by less: lowest against their usual from winter into spring, and over it every fall. The strip under the lines is the cup. It changes fruit only when the other one is 5 points cheaper for itself, so a single odd month does not change the menu and the order. The dashed stretches are months BLS did not price, most of them navels between July and November.</p>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>What a cup costs</b><span class="wk-keys"><span style="--k:#f87171">Strawberries</span><span style="--k:#fb923c">Navel oranges</span><span style="--k:#fff">The season's cup</span></span></p>
+                    <div class="tc-chart" data-is-cups role="img" aria-label="What a cup of strawberries and a cup of navel oranges cost each month from January 2020 to October 2026, with a heavier line for the cup the season chose."></div>
+                    <p class="rs-map-note">An orange cup costs less than a strawberry cup in every month here but June 2024 and July 2025. A kitchen that always bought the cheaper cup would serve oranges all year and drop the strawberries the menu promises. Following the season keeps strawberries in the cup through the summer, when they cost least, for a little more than oranges all year and far less than strawberries all year.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">A fruit cup comes with each of 700 weekday lunches. The menu says strawberries, but each month the cook puts in whichever fruit is cheaper for itself: its price that month against what the same fruit cost over the year before. Strawberries win in summer and navel oranges in winter, so the cup follows the seasons without anyone reading a calendar. Slide the month to see which fruit the prices pick and what a year of cups costs.</p>
+                  <label class="range"><span><b>Prices of</b><output data-is-now-val>October 2026</output></span><input type="range" min="23" max="93" step="1" value="93" data-is-now aria-label="The month whose prices choose the cup's fruit" /></label>
+                  <div class="field">
+                    <p class="micro">The year's cost against</p>
+                    <div class="seg fill" role="group" aria-label="Compare the year's cost with">
+                      <button type="button" data-is-vs="straw" aria-pressed="true">Strawberries all year</button>
+                      <button type="button" data-is-vs="orange" aria-pressed="false">Oranges all year</button>
+                    </div>
+                  </div>
+                  <div class="seg fill" role="group" aria-label="The film">
+                    <button type="button" class="cp-play" data-is-play>Pause</button>
+                    <button type="button" data-is-restart>From the start</button>
+                  </div>
+                  <div class="status" data-is-status data-state="ok">Reading the prices…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="in-season-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Prices are the Bureau of Labor Statistics' U.S. city average retail prices, monthly and not seasonally adjusted: strawberries by the 12 oz dry pint and navel oranges by the pound, January 2019 to October 2026. BLS has no strawberry price for 4 of those months and no navel price for 15. Each of those months takes the straight line between the months either side, and October 2026's navel price, not yet published, holds September's.</p>
+                <p>A cup is USDA's cup equivalent of the cut fruit, with the Economic Research Service's weights and yields: 0.32 lb of hulled strawberries, which is 94% of the berries as bought (about eight large ones), or 0.41 lb of orange, which is 68% of the orange as bought (one large navel). A cup costs the price a pound over that share, times the cup's weight. The kitchen makes 700 cups a weekday, 260 weekdays a year.</p>
+                <p>A fruit's usual price is its average over the twelve months before. The cup starts in January 2020 with whichever fruit is lower against its usual, and changes only when the other is at least 5 points lower against its own. A year's cost is the twelve months to the month shown, so the slider starts at December 2020, the first whole year of cups.</p>
+              </div>
+              <div>
+                <code class="formula">usual = average price, the 12 months before<br />against = price ÷ usual<br />cup = price a pound ÷ yield × cup weight<br />change when against(other) &lt; against(this) − 0.05<br />year = Σ over 12 months of cup · 700 · 260 ÷ 12</code>
+                <p class="model">Model: <code>inSeason</code>. Prices: BLS average prices, U.S. city average (strawberries, dry pint, APU0000711415; oranges, navel, per lb, APU0000711311). Cup weights and yields: USDA ERS, <em>Fruit and Vegetable Prices</em>.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
         </div>
       </section>
 

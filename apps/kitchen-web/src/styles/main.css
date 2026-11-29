@@ -4810,3 +4810,37 @@ button.wk-dish[aria-pressed="true"] {
     height: 2px;
   }
 }
+/* The season's fruit cup (chapter 04, after the trays' costing): the case's and the cup's tags stand over them; the
+   film dips through black where it loops, over the tags too. */
+.is-fade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+}
+.is-tag {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.3rem 0.5rem;
+  box-shadow:
+    inset 0 2px 0 var(--c),
+    0 0 0 1px rgb(255 255 255 / 0.12);
+}
+.is-tag em {
+  font-style: normal;
+  font-weight: 500;
+  color: #fff;
+}
+@media (max-width: 720px) {
+  .is-tag {
+    font-size: 0.6rem;
+    padding: 0.24rem 0.4rem;
+  }
+  .is-tag i {
+    display: block;
+  }
+}
