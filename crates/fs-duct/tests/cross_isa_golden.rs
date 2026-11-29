@@ -90,7 +90,10 @@ fn sweep_digest(duct: &Duct, air: &GasState, peak_count_out: &mut usize) -> u64 
 /// v3: the open holes' flanged mouths are the multimodal flanged-pipe
 /// load, which moves the three-closed sweep. x86_64 release reproduced
 /// 2026-10-16. Two-mode status is in `golden-couplings.json`.
-const GOLDEN_HASH: u64 = 0xacaf_4b34_dc44_eb57;
+/// v4 (0xa29a_368f_a167_1568, aarch64-apple debug and release 2026-11-29):
+/// homogeneous tone-hole scattering (`cec111c129`) and direct bounded
+/// cylinder propagation (`3c332d3585`), both in `fs_math::det`.
+const GOLDEN_HASH: u64 = 0xa29a_368f_a167_1568;
 
 #[test]
 fn tmm_sweep_digest_is_cross_isa_golden() {
