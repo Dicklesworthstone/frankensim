@@ -2245,6 +2245,8 @@ pub fn step_descriptor(
     let mut cached_grad_x0: Option<Vec<f64>> = None;
     let mut grad_x1_scratch = vec![0.0; n];
     let mut endpoint_envelopes = vec![0.0; n_d];
+    let mut row_magnitudes = vec![0.0; n];
+    let mut row_rounding_magnitudes = vec![0.0; n];
     let mut continuity = |x: &[f64], dg: &[f64], res: &[f64], iterations, stagnant_iterations|
         -> Option<(f64, f64, SolveCertificate)> {
         storage_endpoint[..n_d].copy_from_slice(&x[..n_d]);
@@ -2322,13 +2324,11 @@ pub fn step_descriptor(
             if !correction.is_finite()
                 || storage_endpoint.iter().any(|value| !value.is_finite()) { return None; }
         }
-        let mut relative = 0.0_f64;
-        let mut worst_score = 0.0_f64;
-        let mut worst_certificate = SolveBudget::default().certificate(
-            NewtonSite::Descriptor, 0.0, 1.0, 0.0, iterations, stagnant_iterations)
-            .with_rounding_allowance();
+        row_magnitudes.fill(0.0);
+        row_rounding_magnitudes.fill(0.0);
         for row in 0..n {
-            if !direct_rows[row] && analytic_remainder.is_none() { continue; }
+            let audited = direct_rows[row] || analytic_remainder.is_some();
+            if !audited && row < n_d { continue; }
             let factor = if row < n_d { dt } else { 1.0 };
             let mut magnitude = factor * gu[row].abs()
                 + if row < n_d { x0[row].abs() + x[row].abs() } else { 0.0 };
@@ -2342,15 +2342,98 @@ pub fn step_descriptor(
                 // attainable resolution still depends on those SAME coupled
                 // endpoints, not on unrelated voltages/currents.
                 rounding_magnitude += coefficient * if col < n_d {
-                    storage_endpoint[col].abs().max(endpoint_envelopes[col]) + if componentwise_rule {
-                        // Bound the operands of the actual source-owned or
-                        // componentwise quadratic effort, not a global quotient
-                        // this storage never used.
-                        (dg[col] - storage_endpoint[col]).abs()
-                    } else { (correction * (x[col] - x0[col])).abs() }
+                    if analytic_remainder.is_some() {
+                        storage_endpoint[col].abs().max(endpoint_envelopes[col]) + if componentwise_rule {
+                            // Bound the operands of the actual source-owned or
+                            // componentwise quadratic effort, not a global quotient
+                            // this storage never used.
+                            (dg[col] - storage_endpoint[col]).abs()
+                        } else { (correction * (x[col] - x0[col])).abs() }
+                    } else {
+                        dg[col].abs()
+                    }
                 } else {
                     0.5 * x0[col].abs() + 0.5 * x[col].abs()
                 };
+            }
+            if !magnitude.is_finite() || !rounding_magnitude.is_finite() {
+                if audited {
+                    return None;
+                }
+                continue;
+            }
+            row_magnitudes[row] = magnitude;
+            row_rounding_magnitudes[row] = rounding_magnitude;
+        }
+        let mut relative = 0.0_f64;
+        let mut worst_score = 0.0_f64;
+        let mut worst_certificate = SolveBudget::default().certificate(
+            NewtonSite::Descriptor, 0.0, 1.0, 0.0, iterations, stagnant_iterations)
+            .with_rounding_allowance();
+        for row in 0..n {
+            if !direct_rows[row] && analytic_remainder.is_none() { continue; }
+            let mut magnitude = row_magnitudes[row];
+            let mut rounding_magnitude = row_rounding_magnitudes[row];
+            // A homogeneous algebraic constraint (such as a 0 V voltage clamp
+            // v_1 = 0 or a zero-bias ideal-transformer row v_1 - N v_2 = 0) has
+            // gu[row] == 0 and vanishing terms at the exact root. Evaluating
+            // |res[row]| / |row terms| then gives ~1.0 for ANY nonzero LU
+            // roundoff down to subnormal underflow, rejecting the converged
+            // root as worse than an unmoved iterate. Recover a dimensionally
+            // consistent effort scale for each coupled algebraic column from
+            // its own dissipative balance row (row_scale[col] / R[col, col]),
+            // or from lossless peer algebraic rows when R[col, col] == 0.
+            // Forced rows (gu[row] != 0) and differential rows are untouched.
+            if row >= n_d && gu[row] == 0.0 {
+                for col in n_d..n {
+                    let c_rc = sys.j[row * n + col].abs() + sys.r[row * n + col].abs();
+                    if c_rc == 0.0 { continue; }
+                    let r_diag = sys.r[col * n + col];
+                    let (coupled_mag, coupled_round) = if col != row && r_diag > 0.0 {
+                        (
+                            row_magnitudes[col] / r_diag,
+                            row_rounding_magnitudes[col] / r_diag,
+                        )
+                    } else if r_diag == 0.0 {
+                        let mut best_mag = f64::INFINITY;
+                        let mut best_round = f64::INFINITY;
+                        for other in n_d..n {
+                            if other == row { continue; }
+                            let c_oc = sys.j[other * n + col].abs() + sys.r[other * n + col].abs();
+                            if c_oc == 0.0 { continue; }
+                            if row_magnitudes[other] > 0.0 {
+                                let cm = row_magnitudes[other] / c_oc;
+                                if cm.is_finite() && cm < best_mag {
+                                    best_mag = cm;
+                                }
+                            }
+                            if row_rounding_magnitudes[other] > 0.0 {
+                                let cr = row_rounding_magnitudes[other] / c_oc;
+                                if cr.is_finite() && cr < best_round {
+                                    best_round = cr;
+                                }
+                            }
+                        }
+                        (
+                            if best_mag.is_finite() { best_mag } else { 0.0 },
+                            if best_round.is_finite() { best_round } else { 0.0 },
+                        )
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    if coupled_mag.is_finite() && coupled_mag > 0.0 {
+                        let scaled = c_rc * coupled_mag;
+                        if scaled.is_finite() {
+                            magnitude = magnitude.max(scaled);
+                        }
+                    }
+                    if coupled_round.is_finite() && coupled_round > 0.0 {
+                        let scaled = c_rc * coupled_round;
+                        if scaled.is_finite() {
+                            rounding_magnitude = rounding_magnitude.max(scaled);
+                        }
+                    }
+                }
             }
             if !magnitude.is_finite() || !rounding_magnitude.is_finite() { return None; }
             if magnitude > 0.0 {

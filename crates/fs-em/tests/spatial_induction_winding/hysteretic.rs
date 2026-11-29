@@ -318,3 +318,101 @@ fn cancelled_or_foreign_source_trials_leave_magnetized_native_history_unchanged(
         good.circuit().field().cell_states()
     );
 }
+
+#[test]
+fn separate_resistor_body_releases_from_120v_to_0v_and_retains_play_memory() {
+    // Regression for frankensim-ua08k: two-body configuration (graph resistor
+    // refreshed to its own body temperature) driven at 120 V then released to
+    // 0 V must converge cleanly, match the exact one-mode scalar play balances
+    // across all four heat accounts, and retain remanent vector polarization.
+    let card = material::card_with_heat_capacity(500.0, CAPACITY);
+    let source = material::conductor(&card, 300.0);
+    let problem = cube(&card);
+    let length = (GRAPH_R / material::resistivity(300.0)).sqrt();
+    let area = 1.0 / length;
+    let original = circuit(&problem, &source)
+        .with_graph_resistors(
+            vec![GraphResistorMaterial {
+                branch: 1,
+                conductor: source.clone().into_uniform_conductor(length, area).unwrap(),
+            }],
+            &mut || false,
+        )
+        .unwrap();
+
+    let solve_temps = |old: Mode, t0: f64, tr0: f64, input: f64| -> (f64, f64, Mode) {
+        let mut t = t0;
+        let mut tr = tr0;
+        for _ in 0..80 {
+            let r = material::resistivity(tr) * length / area;
+            let next = voltage_endpoint(old, t, input, r);
+            let q_coil = core_heat(old, next, t)
+                + pinning_heat(old, next)
+                + DT * 8.0 * material::resistivity(t) * next.i.powi(2);
+            let q_res = DT * r * next.i.powi(2);
+            t = t0 + q_coil / CAPACITY;
+            tr = tr0 + q_res / CAPACITY;
+        }
+        let r = material::resistivity(tr) * length / area;
+        (t, tr, voltage_endpoint(old, t, input, r))
+    };
+
+    let mut accepted = original;
+    let mut old = Mode::default();
+    let (mut t_coil, mut t_res) = (300.0, 300.0);
+    for (index, input) in [120.0, 0.0].into_iter().enumerate() {
+        let (t, tr, expected) = solve_temps(old, t_coil, t_res, input);
+        let r_expected = material::resistivity(tr) * length / area;
+        let c = material::conductor(&card, t);
+        let r_cond = material::conductor(&card, tr);
+        let core: Vec<_> = (0..48)
+            .map(|cell| (26..30).contains(&cell).then(|| c.clone()))
+            .collect();
+        let strands_refreshed = strands(&vec![profile(&problem)], &c, 1.0);
+        let candidate = accepted
+            .with_graph_resistors(
+                vec![GraphResistorMaterial {
+                    branch: 1,
+                    conductor: r_cond.into_uniform_conductor(length, area).unwrap(),
+                }],
+                &mut || false,
+            )
+            .unwrap()
+            .step_with_conductors_candidate(
+                (index + 1) as f64 * DT,
+                core,
+                strands_refreshed,
+                &[input],
+                controls(),
+                &mut || false,
+            )
+            .unwrap();
+        let next = candidate.circuit();
+        let step = candidate.step();
+        assert_field(next.field(), expected);
+        near(next.currents_a()[0], expected.i, 4e-7);
+        near(step.field.joule_heat_j, core_heat(old, expected, t), 3e-8);
+        near(step.field.hysteresis_heat_j, pinning_heat(old, expected), 3e-8);
+        near(
+            step.cells.iter().map(|cell| cell.heat_j).sum(),
+            DT * 8.0 * material::resistivity(t) * expected.i.powi(2),
+            4e-7,
+        );
+        near(
+            step.graph_resistors[0].heat_j,
+            DT * r_expected * expected.i.powi(2),
+            4e-7,
+        );
+        near(step.graph_materials[0].conductor.resistance_ohm(), r_expected, 1e-12);
+        near(step.supplied_work_j, DT * input * expected.i, 7e-7);
+        near(step.energy_residual_j, 0.0, controls().energy_tolerance_j);
+        if index == 1 {
+            assert!(step.stored_change_j < 0.0 && expected.i > 0.0);
+            assert!(expected.z > material::play(0.0, expected.h) + 0.1);
+        }
+        old = expected;
+        t_coil = t;
+        t_res = tr;
+        accepted = candidate.into_parts().0;
+    }
+}
