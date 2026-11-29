@@ -31,6 +31,7 @@ import { PAIR_PIECES, mountPairLab } from "./three/pairLab";
 import { KIT_PIECES, mountKitLab } from "./three/kitLab";
 import { GLASSES_PIECES, mountGlassesLab } from "./three/glassesLab";
 import { TRIP_PIECES, mountTripLab } from "./three/tripLab";
+import { CAMERAS_PIECES, mountCamerasLab } from "./three/camerasLab";
 
 declare global {
   interface Window {
@@ -328,6 +329,7 @@ function bootstrap(): void {
     { id: "pair", el: document.getElementById("pair")!, mount: mountPairLab, done: false, pieces: PAIR_PIECES },
     { id: "kit", el: document.getElementById("kit")!, mount: mountKitLab, done: false, pieces: KIT_PIECES },
     { id: "trip", el: document.getElementById("trip")!, mount: mountTripLab, done: false, pieces: TRIP_PIECES },
+    { id: "cameras", el: document.getElementById("cameras")!, mount: mountCamerasLab, done: false, pieces: CAMERAS_PIECES },
   ].filter((entry) => entry.el !== null);
 
   // Each chapter mounts in a task of its own, in the order asked. Two that come into range together, or the stove

@@ -51,19 +51,22 @@ const STAND = new THREE.Vector3(-3.3, 0, 2.55);
 const HEAD_Y = 2.6;
 const LOOK = new THREE.Vector3(-0.4, 0.45, -0.2);
 /** The camera's field of view, degrees up and down. */
-const CCTV_FOV = 48;
+export const CCTV_FOV = 48;
 /** The stand's legs: angles on the floor, one leg straight back, away from the kitchen, and how far they spread. */
 const LEG_A = Array.from({ length: 3 }, (_, i) => Math.atan2(STAND.z - LOOK.z, STAND.x - LOOK.x) + (i * 2 * Math.PI) / 3);
-const SPREAD = 0.4;
+export const SPREAD = 0.4;
 /** Seconds between frames on the camera's screens (each screen draws at half that rate). */
 const SCREEN_S = 1 / 16;
 
 /**
- * A camera on a light stand, built for the stage: three legs spread from a collar, a two-piece column with its lock,
- * and a white bullet camera under its sun shield on a tilt bracket, its cable run down the column to the floor. The
- * head looks at `look`; `lens` is where its view starts.
+ * A camera on a light stand, built for the stage: three legs spread from a collar, one leg straight back from where
+ * it looks, a column in two pieces with its lock (three, with a second lock, for a head above 2.65 m), and a white
+ * bullet camera under its sun shield on a tilt bracket, its cable run down the column to the floor. The stand's foot
+ * is at `stand` (y ignored), its head `headY` up, looking at `look`; `lens` is where its view starts, and `legA` the
+ * legs' angles on the floor, each SPREAD out.
  */
-function cameraOnStand(look: THREE.Vector3): { group: THREE.Group; lens: THREE.Vector3; led: THREE.MeshBasicMaterial } {
+export function cameraOnStand(stand: THREE.Vector3, headY: number, look: THREE.Vector3): { group: THREE.Group; lens: THREE.Vector3; led: THREE.MeshBasicMaterial; legA: number[] } {
+  const legA = Array.from({ length: 3 }, (_, i) => Math.atan2(stand.z - look.z, stand.x - look.x) + (i * 2 * Math.PI) / 3);
   const group = new THREE.Group();
   const metal = new THREE.MeshStandardMaterial({ color: 0x1b1c1f, metalness: 0.62, roughness: 0.38 });
   const collar = new THREE.MeshStandardMaterial({ color: 0x2a2b2f, metalness: 0.35, roughness: 0.52 });
@@ -87,11 +90,11 @@ function cameraOnStand(look: THREE.Vector3): { group: THREE.Group; lens: THREE.V
     x.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
     return x;
   };
-  const at = (x: number, y: number, z: number) => new THREE.Vector3(STAND.x + x, y, STAND.z + z);
+  const at = (x: number, y: number, z: number) => new THREE.Vector3(stand.x + x, y, stand.z + z);
 
   /* The stand: legs spread 0.4 m from a collar at 0.66 m, braced to the column; rubber feet. */
   const HUB = 0.66;
-  for (const a of LEG_A) {
+  for (const a of legA) {
     const foot = at(Math.cos(a) * SPREAD, 0.03, Math.sin(a) * SPREAD);
     group.add(rod(at(Math.cos(a) * 0.03, HUB, Math.sin(a) * 0.03), foot, 0.0105, metal));
     const f = mesh(new THREE.CylinderGeometry(0.017, 0.019, 0.03, 18), rubber);
@@ -103,7 +106,7 @@ function cameraOnStand(look: THREE.Vector3): { group: THREE.Group; lens: THREE.V
   }
   const ring = (y: number, r: number, h: number) => {
     const x = mesh(new THREE.CylinderGeometry(r, r, h, 24), collar);
-    x.position.set(STAND.x, y, STAND.z);
+    x.position.set(stand.x, y, stand.z);
     group.add(x);
   };
   ring(HUB, 0.027, 0.075);
@@ -116,13 +119,24 @@ function cameraOnStand(look: THREE.Vector3): { group: THREE.Group; lens: THREE.V
   knob.position.copy(at(0.056, 1.33, 0));
   knob.rotation.x = Math.PI / 2;
   group.add(knob);
-  group.add(rod(at(0, 1.33, 0), at(0, HEAD_Y - 0.06, 0), 0.0128, metal, 20));
+  // Up high, a third piece out of the second, with its own lock.
+  const TOP = 2.2;
+  if (headY > 2.65) {
+    group.add(rod(at(0, 1.33, 0), at(0, TOP, 0), 0.0128, metal, 20));
+    ring(TOP, 0.0175, 0.045);
+    group.add(rod(at(0.0175, TOP, 0), at(0.044, TOP, 0), 0.004, collar, 10));
+    const knob2 = mesh(new THREE.CylinderGeometry(0.0036, 0.0036, 0.034, 10), rubber);
+    knob2.position.copy(at(0.048, TOP, 0));
+    knob2.rotation.x = Math.PI / 2;
+    group.add(knob2);
+    group.add(rod(at(0, TOP, 0), at(0, headY - 0.06, 0), 0.0096, metal, 18));
+  } else group.add(rod(at(0, 1.33, 0), at(0, headY - 0.06, 0), 0.0128, metal, 20));
   // The spigot and the tilt bracket's foot.
-  group.add(rod(at(0, HEAD_Y - 0.07, 0), at(0, HEAD_Y - 0.02, 0), 0.0085, collar, 14));
+  group.add(rod(at(0, headY - 0.07, 0), at(0, headY - 0.02, 0), 0.0085, collar, 14));
 
   /* The head: a bullet camera, its lens along its +z, turned to look at `look`. */
   const head = new THREE.Group();
-  head.position.copy(at(0, HEAD_Y, 0));
+  head.position.copy(at(0, headY, 0));
   head.lookAt(look);
   group.add(head);
   // The bracket: a block on the spigot, the camera on a short arm above it.
@@ -172,16 +186,16 @@ function cameraOnStand(look: THREE.Vector3): { group: THREE.Group; lens: THREE.V
   const out = head.localToWorld(new THREE.Vector3(0, BODY.y - 0.012, -front - 0.016));
   const back = head.localToWorld(new THREE.Vector3(0, BODY.y - 0.06, -front - 0.07));
   // Down the column's back, and off along the floor away from the kitchen, beside the back leg.
-  const bx = Math.cos(LEG_A[0]!);
-  const bz = Math.sin(LEG_A[0]!);
+  const bx = Math.cos(legA[0]!);
+  const bz = Math.sin(legA[0]!);
   const sx = -bz * 0.012;
   const sz = bx * 0.012;
   const off = (k: number, y: number, s = 1) => at(bx * 0.03 * k + sx * s, y, bz * 0.03 * k + sz * s);
   const floor = (d: number, s: number) => at(bx * d - bz * s, 0.0036, bz * d + bx * s);
-  const pts = [out, back, off(1, HEAD_Y - 0.22), off(1, 1.6), off(1.2, 1.0), off(1.5, 0.72, 1.5), off(3.6, 0.2, 2), floor(0.3, 0.1), floor(0.75, 0.24)];
+  const pts = [out, back, off(1, headY - 0.22), off(1, Math.min(1.6, headY - 0.6)), off(1.2, 1.0), off(1.5, 0.72, 1.5), off(3.6, 0.2, 2), floor(0.3, 0.1), floor(0.75, 0.24)];
   const cable = mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, false, "centripetal"), 140, 0.0032, 8, false), rubber);
   group.add(cable);
-  return { group, lens, led };
+  return { group, lens, led, legA };
 }
 
 export function mountTripLab(root: HTMLElement): void {
@@ -237,7 +251,7 @@ export function mountTripLab(root: HTMLElement): void {
   /* What only the stage shows: the camera on its stand and its view's edges, the red floor, the pause badges. */
   const marks = new THREE.Group();
   scene.add(marks);
-  const rig = cameraOnStand(LOOK);
+  const rig = cameraOnStand(STAND, HEAD_Y, LOOK);
   marks.add(rig.group);
   const outPads = Array.from({ length: OVENS }, (_, o) => {
     const mat = new THREE.MeshBasicMaterial({ color: RED, map: softPadTexture(), toneMapped: false, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });

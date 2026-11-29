@@ -2095,6 +2095,76 @@
               </details>
             </figcaption>
           </figure>
+          <figure class="fig reveal cv-fig" id="cameras">
+            <header class="fig-head">
+              <p class="todo">Stand a second camera, and see which hands it brings into view</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage tp-stage cv-stage" data-cv-stage>
+                <canvas data-cv-canvas tabindex="0" aria-label="The morning's kitchen with three cooks, watched by one or two cameras on stands, each camera's view edged in its colour. A ring round each hand at work shows how many cameras see it: green both, amber one, red neither. A line runs from each camera to each hand at work in its picture, in the camera's colour where nothing is in the way, red and cut short where something is. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud mo-hud tp-hud cv-hud" aria-hidden="true"><b data-cv-hud-clock>6:00</b><span data-cv-hud-seen>…</span><em data-cv-hud-note hidden></em></div>
+                <p class="wk-legend rs-legend cv-legend" aria-hidden="true"><span class="both">Seen by both cameras</span><span class="one">By one</span><span class="none">By neither</span><span class="cut">Sight line cut</span></p>
+              </div>
+              <div class="tp-mons cv-mons">
+                <figure class="tp-mon" data-cv-mon="0">
+                  <div class="tp-screen"><canvas data-cv-cam="0" aria-label="What the first camera sees, with a ring round each hand at work it sees and a dashed ring round each one in its picture that something hides"></canvas><svg class="cv-marks" data-cv-marks="0" viewBox="0 0 160 90" preserveAspectRatio="none" aria-hidden="true"></svg><span class="tp-ts" data-cv-ts="0">CAM 1 · 06:00</span><span class="tp-src rec"><i></i>REC</span></div>
+                  <figcaption data-cv-cap="0">Camera 1, front left</figcaption>
+                </figure>
+                <figure class="tp-mon" data-cv-mon="1">
+                  <div class="tp-screen"><canvas data-cv-cam="1" aria-label="What the second camera sees, with the same rings"></canvas><svg class="cv-marks" data-cv-marks="1" viewBox="0 0 160 90" preserveAspectRatio="none" aria-hidden="true"></svg><span class="tp-ts" data-cv-ts="1">CAM 2 · 06:00</span><span class="tp-src rec"><i></i>REC</span><span class="cv-off" data-cv-off hidden>No second camera</span></div>
+                  <figcaption data-cv-cap="1">Camera 2</figcaption>
+                </figure>
+              </div>
+              <div class="lab cv-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>Hands in view</span><b><i data-cv-seen>…</i><em data-cv-seen-d hidden></em></b><small data-cv-seen-s>…</small></div>
+                    <div class="wk-tile"><span>Seen by both</span><b><i data-cv-both>…</i></b><small data-cv-both-s>…</small></div>
+                    <div class="wk-tile"><span>Longest out of sight</span><b><i data-cv-gap>…</i></b><small data-cv-gap-s>…</small></div>
+                    <div class="wk-tile"><span>Fixed in space to</span><b><i data-cv-fix>…</i></b><small data-cv-fix-s>…</small></div>
+                  </div>
+                  <div class="rs-map-wrap cv-chart-wrap">
+                    <p class="rs-map-head"><b>Every hand at work, all morning</b><span class="wk-keys cv-keys"><span class="both">Both cameras</span><span class="one">One</span><span class="none">Neither</span></span></p>
+                    <div class="cv-strip" data-cv-strip role="img" aria-label="For each cook, two lanes, the left hand above the right, across the morning from 6:00: green where both cameras see the hand at work, amber where one does, red where neither does, and blank where the cook is not at work."></div>
+                    <div class="cv-bars" data-cv-bars role="img" aria-label="For each station, how long the cooks' hands are at work there, and the shares of that time seen by both cameras, by one and by neither."></div>
+                    <p class="rs-map-note" data-cv-note></p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Plan the cameras in the twin before you buy them.</p>
+                  <div class="field">
+                    <p class="micro">Where the second camera stands</p>
+                    <div class="seg fill cv-spot" role="group" aria-label="Where the second camera stands">
+                      <button type="button" data-cv-spot="none" aria-pressed="false">No second camera</button>
+                      <button type="button" data-cv-spot="beside" aria-pressed="false">Beside the first</button>
+                      <button type="button" data-cv-spot="front-right" aria-pressed="false">Front right</button>
+                      <button type="button" data-cv-spot="left-end" aria-pressed="false">Left end of the aisle</button>
+                      <button type="button" data-cv-spot="line-end" aria-pressed="true">End of the line</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>Both cameras up at</b><output data-cv-height-val>2.6 m</output></span><input type="range" min="1.8" max="3" step="0.1" value="2.6" data-cv-height aria-label="How high the cameras stand" /></label>
+                  <div class="status" data-cv-status data-state="warn">Watching the morning from each camera…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="cameras-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Footage is what the twin learns a kitchen from: how long each step takes, which hands it needs, how full each pan goes. A step no camera sees is one it cannot time. This is the kitchen of the figures above on a morning of the written menu: 400 meals and three cooks, the prep at the table from 6:00, facing the front of the kitchen, and the braise and the sauté on the range from 10:15, with the cooks' backs to it. The stage plays only the stretches with hands at work, as a camera that records on motion keeps only those, and cuts across the hours between.</p>
+                <p>Every 15 seconds of the morning, the twin takes the cooks as they stand and draws a straight line from each camera's lens to three points on each hand at work: the wrist, the palm and the fingertips. A hand at work is a cook at a station doing a step; a cook walking, or standing with nothing to do, does not count. A camera sees a point when it is in its picture and nothing solid crosses the line to it, and it sees a hand when it sees two of its three points. The cooks' bodies are rounded tubes round their bones, fitted to the jacket and the sleeves: the torso as wide and as deep as the chest, the head with its cap, the arms, the hands and the legs. A cook's own forearm hides the hand too, when the camera looks down the sleeve. The kitchen's pieces are boxes: each combi a shell round its cavity, so a hand reaching in shows through the doorway while the door stands open; the door where it stands; the range with its flue riser and high shelf; the table with its raised edge, legs and shelf; the walls of the pan being packed; the carriers as they stack up; a stockpot on a burner. Drawn from each camera as the screen draws the scene, the picture and these solids call a hand seen or hidden the same way 88 to 94 times in 100, by where the second camera stands.</p>
+                <p>The cameras are 4K, 3,840 pixels across a picture 77° wide and 48° high. Each picture puts a hand on a line from its camera, to within a pixel, and with two pictures the hand is where the two lines cross. Where they cross at a wide angle, a pixel's error moves the crossing about a pixel's width; where they cross at a narrow angle, as from two cameras side by side, it slides far along them. The figure gives the error in the worst direction, for a pixel out in each picture, at the middle of the morning's hands seen by both.</p>
+              </div>
+              <div>
+                <code class="formula">in view = seen by either camera<br />seen = 2 of 3 points in the picture, nothing in the way<br />error = 1 / √λ<sub>min</sub>(Σ (I − u uᵀ) / (σ d)²) ≈ σ d / √(1 − |cos θ|)<br />σ = one pixel = 1 / 2,426 radian</code>
+                <p class="model">Model: <code>coverOf</code> over the morning's moments, from <code>handSeen</code> and <code>fixError</code>, with <code>planMorning</code>'s plan.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
         </div>
       </section>
 
