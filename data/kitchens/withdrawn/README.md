@@ -1,0 +1,46 @@
+# Withdrawn grade receipts
+
+Every file listed here was committed as a kitchen grade receipt (`frankensim-kitchen-grade-receipt-v1`),
+but no grade run produced it. The family receipts name a placeholder host (`wave1-oracle-verification-host`,
+`wave2a-oracle-verification-host`, `wave2b-oracle-verification-host`, `PENDING_CENTRAL_RCH_HOST`), and their
+errors, rulers and null-baseline errors are round numbers written by hand: no model run computed them against
+a measured reference. The KQ3 surge receipt was computed, but from a fixture written in code
+(`canonical_tuesday_surge_fixture`) whose "held-out day" and site are invented; it is not an observation of
+a kitchen.
+
+They are kept here, byte for byte, so the history is easy to read. Nothing reads this folder. With them
+gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, every family
+is ungraded, which is the true state. A family gets a receipt again only when `kitchengrade` runs its
+model against a published measured reference and writes the sealed line itself.
+
+The proposed claims patches (`wave1_claims_patch.json`, `wave2a_claims_patch.json`,
+`wave2b_claims_patch.json`, `wave2c_claims_patch.json`) were never applied to `kitchen-claims.json`; each
+says it must not be applied until a real build-host run. They stay where they are and stay unapplied.
+
+| Was | Family | Lines | Why withdrawn |
+|---|---|---|---|
+| `grades/boiling-pots-tilt-skillets-and-kettles/receipt.jsonl` | boiling-pots-tilt-skillets-and-kettles | 1 | placeholder host wave2a-oracle-verification-host |
+| `grades/cold-chain-walkins-blast-chillers-and-ice-machines/receipt.jsonl` | cold-chain-walkins-blast-chillers-and-ice-machines | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/commercial-air-fryers/receipt.jsonl` | commercial-air-fryers | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/commercial-deep-fryers/receipt.jsonl` | commercial-deep-fryers | 1 | placeholder host wave2a-oracle-verification-host |
+| `grades/conveyor-and-popup-toasters/receipt.jsonl` | conveyor-and-popup-toasters | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/dish-pit-booster-heater-and-warewasher-load/receipt.jsonl` | dish-pit-booster-heater-and-warewasher-load | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/electric-and-induction-ranges/receipt.jsonl` | electric-and-induction-ranges | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/frying-pans-and-searing/receipt.jsonl` | frying-pans-and-searing | 1 | placeholder host wave2a-oracle-verification-host |
+| `grades/gas-ranges-and-woks/receipt.jsonl` | gas-ranges-and-woks | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/griddles-charbroilers-and-salamanders/receipt.jsonl` | griddles-charbroilers-and-salamanders | 1 | placeholder host wave2a-oracle-verification-host |
+| `grades/hot-holding-cabinets-and-cambros/receipt.jsonl` | hot-holding-cabinets-and-cambros | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/kq3_tuesday_surge_receipt.jsonl` | kq3-unseen-live-kitchen-parity | 1 | built from a code fixture |
+| `grades/overhead-ir-heat-lamps/receipt.jsonl` | overhead-ir-heat-lamps | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/sous-vide-immersion-circulators/receipt.jsonl` | sous-vide-immersion-circulators | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/wave2a_induct_receipt.jsonl` | electric-and-induction-ranges | 1 | placeholder host wave2a-oracle-verification-host |
+| `grades/wine-deglazing-and-pan-sauces/receipt.jsonl` | wine-deglazing-and-pan-sauces | 1 | placeholder host wave2a-oracle-verification-host |
+| `wave2b/grades/air-fryer-v2/receipt.jsonl` | air-fryer-v2 | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/baking-and-cold-retarding/receipt.jsonl` | baking-and-cold-retarding | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/combi-ovens/receipt.jsonl` | combi-ovens | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/commercial-microwaves/receipt.jsonl` | commercial-microwaves | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/conveyor-toaster-v2/receipt.jsonl` | conveyor-toaster-v2 | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/insulated-carrier-crispness-v2/receipt.jsonl` | insulated-carrier-crispness-v2 | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/sous-vide-v2-hydrolysis/receipt.jsonl` | sous-vide-v2-hydrolysis | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2b/grades/walkin-v2-preos-ice/receipt.jsonl` | walkin-v2-preos-ice | 1 | placeholder host wave2b-oracle-verification-host |
+| `wave2c/receipt.jsonl` | knives-slicers-graters-and-food-processors | 4 | placeholder host PENDING_CENTRAL_RCH_HOST |

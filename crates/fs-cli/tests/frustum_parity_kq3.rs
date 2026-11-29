@@ -240,16 +240,10 @@ fn pass_p9_oem_gates_cli_dispatch_and_committed_receipt_hygiene() {
     assert_eq!(leak_res.exit_code, 4);
     assert!(format!("{}{}", leak_res.stdout, leak_res.stderr).contains("HoldoutLeakageDetected"));
 
-    // 4. Verify committed data/kitchens/grades/kq3_tuesday_surge_receipt.jsonl hygiene & parity.
-    let committed_path = repo_root().join("data/kitchens/grades/kq3_tuesday_surge_receipt.jsonl");
-    let committed = fs::read_to_string(&committed_path)
-        .expect("committed kq3_tuesday_surge_receipt.jsonl must exist");
-    let line = committed.trim();
-    assert!(!line.is_empty());
-    assert_pass_p9_clean(line).expect("committed receipt Pass-P9 clean");
-    assert_oem_clean("committed_receipt", line).expect("committed receipt OEM clean");
-    assert!(line.contains("\"qualification_tier\":\"KQ3\""));
-    assert!(line.contains("\"no_video_bytes\":true"));
-    assert!(line.contains("\"color\":\"Estimated\""));
-    assert!(line.contains("\"beaten\":true"));
+    // 4. The committed KQ3 receipt was withdrawn: its holdout is a code fixture, not an observed day.
+    assert!(
+        !repo_root()
+            .join("data/kitchens/grades/kq3_tuesday_surge_receipt.jsonl")
+            .exists()
+    );
 }

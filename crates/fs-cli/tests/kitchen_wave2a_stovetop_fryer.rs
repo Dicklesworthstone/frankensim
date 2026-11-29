@@ -437,7 +437,7 @@ fn wave2a_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
         "Wave-2a holdout partition {holdout_count}/{total} violated >= 25% rule"
     );
 
-    // 4. Validate all 5 new Wave-2a family truth surfaces + sealed receipts.
+    // 4. Validate all 5 new Wave-2a family truth surfaces (receipts only from grade runs).
     for fid in WAVE2A_FAMILIES {
         let status_path = root
             .join("data/kitchens/descriptions")
@@ -473,37 +473,34 @@ fn wave2a_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
             .unwrap_or_else(|e| panic!("{fid} unknowns.tsv OEM leak: {e}"));
         assert!(unknowns_raw.lines().count() >= 2);
 
-        let receipt_raw = fs::read_to_string(&receipt_path)
-            .unwrap_or_else(|e| panic!("missing {}: {e}", receipt_path.display()));
-        let first_line = receipt_raw.lines().next().expect("non-empty receipt.jsonl");
-        assert_wire_oem_clean(first_line)
-            .unwrap_or_else(|e| panic!("{fid} receipt.jsonl OEM leak: {e}"));
-        let rval = parse_canonical_json(first_line).expect("parse receipt JSON");
-        let JsonValue::Object(rmap) = &rval else {
-            panic!("{fid} receipt must be object");
-        };
-        assert_eq!(
-            rmap.get("schema"),
-            Some(&JsonValue::String(
-                "frankensim-kitchen-grade-receipt-v1".to_string()
-            ))
-        );
-        assert_eq!(
-            rmap.get("verdict"),
-            Some(&JsonValue::String("verified-inside".to_string()))
-        );
-        let Some(JsonValue::String(sha)) = rmap.get("receipt_sha256") else {
-            panic!("{fid} receipt missing trailing receipt_sha256");
-        };
-        assert_eq!(sha.len(), 64);
+        // Hand-written receipts were withdrawn (data/kitchens/withdrawn/README.md). A family is
+        // ungraded until `kitchengrade` grades its model against a measured reference; any receipt
+        // committed here must name the run that wrote it.
+        if receipt_path.exists() {
+            let receipt_raw = fs::read_to_string(&receipt_path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", receipt_path.display()));
+            for line in receipt_raw.lines().filter(|l| !l.trim().is_empty()) {
+                assert_wire_oem_clean(line)
+                    .unwrap_or_else(|e| panic!("{fid} receipt.jsonl OEM leak: {e}"));
+                assert!(
+                    !line.contains("oracle-verification-host")
+                        && !line.contains("PENDING_CENTRAL_RCH_HOST"),
+                    "{fid}: a receipt must name the host that ran the grade"
+                );
+                assert!(
+                    line.contains("\"command\":[\"kitchengrade\""),
+                    "{fid}: a receipt must be written by a kitchengrade grade run"
+                );
+            }
+        }
     }
 
-    // 5. Verify KX-INDUCT-01 sidecar receipt & Wave-2a claims promotion patch.
-    let induct_rec =
-        fs::read_to_string(root.join("data/kitchens/grades/wave2a_induct_receipt.jsonl"))
-            .expect("read wave2a_induct_receipt.jsonl");
-    assert_wire_oem_clean(induct_rec.trim()).expect("induct sidecar receipt OEM clean");
-    parse_canonical_json(induct_rec.trim()).expect("induct sidecar receipt valid JSON");
+    // 5. The KX-INDUCT-01 sidecar receipt was withdrawn with the others; the claims patch stays unapplied.
+    assert!(
+        !root
+            .join("data/kitchens/grades/wave2a_induct_receipt.jsonl")
+            .exists()
+    );
 
     let patch_raw = fs::read_to_string(root.join("data/kitchens/grades/wave2a_claims_patch.json"))
         .expect("read wave2a_claims_patch.json");

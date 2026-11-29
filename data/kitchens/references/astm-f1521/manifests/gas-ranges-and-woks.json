@@ -1,0 +1,15 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "gas-ranges-and-woks",
+  "calibration_window_end_utc_s": 0,
+  "note": "No scenario was used to calibrate the model: every parameter is a component preset or comes from the scenario's own inputs, so each measured reference is a locked holdout and the calibration window is empty.",
+  "scenarios": [
+    {
+      "id": "f1521-gas-open-top-28k",
+      "partition": "holdout",
+      "timestamp_utc_s": 1721174400,
+      "dataset_sha256": "866f2f308474b6b40b06c974b1aefdbf48f769e76e519da41b4867f96656fbb2",
+      "unseen_menu": false
+    }
+  ]
+}
