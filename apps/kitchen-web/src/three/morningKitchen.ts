@@ -635,8 +635,9 @@ export class MorningKitchen {
   private readonly skillets: THREE.Group[] = [];
   private readonly boards: THREE.Group[] = [];
   private readonly packPans: Model[] = [];
-  /** Whether each table place shows its pan; the places a cook is plating at now (pose). */
+  /** Whether each table place shows its pan, and the food in it; the places a cook is plating at now (pose). */
   private readonly packShown: boolean[] = [];
+  private readonly packFood: unknown[] = [];
   private readonly plated = new Set<number>();
   private readonly carrier: Model;
   private readonly carriers: THREE.Object3D[] = [];
@@ -913,21 +914,35 @@ export class MorningKitchen {
     const roll = Math.min(1, gone / ROLL_S);
     this.stack.position.x = ROLL_M * roll * roll * (3 - 2 * roll);
     this.stack.visible = roll < 1;
-    // The table: a pan where a cook is plating (the flat hand of the pose rests on its flange), with the food of the
-    // place's nearest pack job, else the board. Followed every frame, as the cooks come and go.
-    for (let k = 0; k < TABLE_SPOTS; k++) {
-      const on = this.plated.has(k);
-      if (on === (this.packShown[k] ?? false) && this.lastMinute >= 0) continue;
-      this.packShown[k] = on;
-      this.packPans[k]!.group.visible = on;
-      this.boards[k]!.visible = !on;
-      if (!on || !morning) continue;
-      let j: Job | null = null;
-      for (const x of morning.jobs) if (x.at === "table" && x.spot === k && x.kind === "pack" && (!j || Math.abs((x.t0 + x.t1) / 2 - t) < Math.abs((j.t0 + j.t1) / 2 - t))) j = x;
-      if (j) this.packPans[k]!.hooks.set?.("food", dishesOf(morning.settings)[j.slot]!.food);
-    }
+    // The table: a pan where a cook is plating (the flat hand of the pose rests on its flange), else the board.
+    // Followed every frame, as the cooks come and go. The pan's food is the dish the place packs now (its pack job
+    // under way, else the nearest), looked at each minute: one cook can pack two dishes at a place without a break.
     const m = Math.floor(t);
     const minute = m !== this.lastMinute;
+    const first = this.lastMinute < 0;
+    for (let k = 0; k < TABLE_SPOTS; k++) {
+      const on = this.plated.has(k);
+      const shown = on !== (this.packShown[k] ?? false) || first;
+      if (shown) {
+        this.packShown[k] = on;
+        this.packPans[k]!.group.visible = on;
+        this.boards[k]!.visible = !on;
+      }
+      if (!on || !morning || !(shown || minute)) continue;
+      let j: Job | null = null;
+      const mid = (x: Job) => Math.abs((x.t0 + x.t1) / 2 - t);
+      for (const x of morning.jobs) {
+        if (x.at !== "table" || x.spot !== k || x.kind !== "pack") continue;
+        if (x.t0 <= t && x.t1 > t) {
+          j = x;
+          break;
+        }
+        if (!j || mid(x) < mid(j)) j = x;
+      }
+      const food = j ? dishesOf(morning.settings)[j.slot]!.food : null;
+      if (food !== null && (shown || food !== this.packFood[k])) this.packPans[k]!.hooks.set?.("food", food);
+      this.packFood[k] = food;
+    }
     if (minute) {
       this.lastMinute = m;
       // The carriers: full ones shut, the one being loaded open with its pans.
