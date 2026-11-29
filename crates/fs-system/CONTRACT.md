@@ -777,6 +777,14 @@ physics owners below fs-couple can be composed without it.
   remain caller obligations. Source-work norms should compare interval
   increments, so a large past account cannot hide a new error. External
   side effects of boundary, metric or component calls cannot be rolled back.
+- `System::step_adaptive_toward(end_s, dt_max_s, config, metric, cx)`
+  applies the compensated endpoint cap from `step_toward` to the existing
+  step-doubling controller. It validates the original configuration before
+  limiting `min_step_s` to this call's cap, so a shorter final interval can
+  be accepted without masking an invalid floor. Components, events and error
+  control can still stop before the endpoint; repeat while `time_s() < end_s`.
+  Ordinary adaptive rollback is unchanged. Intervals that cannot split into
+  two representably advancing half steps still refuse.
 - `System::checkpoint() -> Result<Checkpoint, CheckpointError>` captures
   accepted typed states, interface warm starts and outputs, last-step receipts
   and interface allowances, the exact compensated clock, step count, complete
@@ -2066,7 +2074,10 @@ closed-form motion, checks tighter-tolerance refinement, and compares retained
 states, source clocks, warm starts and every ledger row with two explicit
 half steps after an error rejection. It also exercises a late half-step
 shortening, invalid norms, exhausted attempts, cancellation after both fine
-steps, rollback/retry, and per-coordinate tolerance scaling.
+steps, rollback/retry, and per-coordinate tolerance scaling. Absolute-endpoint
+cases cover compensated nonmultiple horizons, strict-cap roundoff-tail avoidance,
+validation before minimum-step clipping, and a short-final-interval cancellation
+and retry.
 
 `tests/checkpoints.rs` checks reusable restore/replay of a driven dissipative
 graph, source and kernel clocks, interface warm starts, every ledger field

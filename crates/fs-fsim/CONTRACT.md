@@ -32,6 +32,16 @@
   its reaction into the one dry-friction mechanical contact on part `:a` as that
   friction's normal force. `:reference-normal-force <N>` on a mechanical contact
   (and on no other kind) is the force its card is read at.
+- A time plan admits either fixed `:dt <s>` or all five adaptive controls:
+  `:dt-initial <s> :dt-min <s> :dt-max <s> :relative-tol <number> :order <integer>`.
+  Fixed and adaptive controls cannot be combined. Adaptive bounds satisfy
+  `0 < dt-min <= dt-initial <= dt-max <= horizon`, relative tolerance is in
+  `(0, 1)`, and the declared order is in the kernel's supported `1..=32` range.
+  `:horizon`, `:sample-rate`, and the optional `:scheme` retain their ordinary
+  meanings in both policies. Missing controls, duplicates, wrong dimensions,
+  and invalid bounds refuse by name through the same s-expression/JSON codec.
+  The declared order and tolerance are execution inputs, not evidence that a
+  component achieves that order or a bound on accumulated trajectory error.
 - `UNIT_DIMS`, `dims_to_unit`: canonical 17-unit SI dimension-to-unit mapping (exact union of `fs-cli` and `fs-runtime` tables) re-exported by both crates.
 
 ## Invariants

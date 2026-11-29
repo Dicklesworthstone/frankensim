@@ -1459,8 +1459,46 @@ pub fn admit_assembly_source(
                 env = Some(e);
             }
             "time-plan" => {
-                let keys = ["horizon", "dt", "sample-rate", "scheme"];
+                let keys = [
+                    "horizon",
+                    "dt",
+                    "dt-initial",
+                    "dt-min",
+                    "dt-max",
+                    "relative-tol",
+                    "order",
+                    "sample-rate",
+                    "scheme",
+                ];
                 let kw = kwargs(&items[1..], &keys, "time-plan")?;
+                let adaptive_keys = ["dt-initial", "dt-min", "dt-max", "relative-tol", "order"];
+                let step_policy = if adaptive_keys.iter().any(|key| kw.contains_key(key)) {
+                    if kw.contains_key("dt") {
+                        return Err(err("time-plan cannot combine :dt with adaptive controls"));
+                    }
+                    let order = match req(&kw, "order", "time-plan")?.kind {
+                        NodeKind::Int(value @ 1..=32) => value as u8,
+                        _ => return Err(err("time-plan :order must be an integer in 1..=32")),
+                    };
+                    StepPolicy::Adaptive {
+                        dt_initial: as_qty_d(
+                            req(&kw, "dt-initial", "time-plan")?,
+                            TIME,
+                            "dt-initial",
+                        )?,
+                        dt_min: as_qty_d(req(&kw, "dt-min", "time-plan")?, TIME, "dt-min")?,
+                        dt_max: as_qty_d(req(&kw, "dt-max", "time-plan")?, TIME, "dt-max")?,
+                        relative_tol: as_f64(
+                            req(&kw, "relative-tol", "time-plan")?,
+                            "relative-tol",
+                        )?,
+                        order,
+                    }
+                } else {
+                    StepPolicy::Fixed {
+                        dt: as_qty_d(req(&kw, "dt", "time-plan")?, TIME, "dt")?,
+                    }
+                };
                 let scheme = kw.get("scheme").map(|s| as_sym(s, "scheme")).transpose()?;
                 let scheme = match scheme {
                     None | Some("explicit") => TimeScheme::Explicit,
@@ -1470,9 +1508,7 @@ pub fn admit_assembly_source(
                 };
                 time_plan = Some(TimePlan {
                     horizon: as_qty_d(req(&kw, "horizon", "time-plan")?, TIME, "horizon")?,
-                    step_policy: StepPolicy::Fixed {
-                        dt: as_qty_d(req(&kw, "dt", "time-plan")?, TIME, "dt")?,
-                    },
+                    step_policy,
                     default_sample_rate: as_qty_d(
                         req(&kw, "sample-rate", "time-plan")?,
                         FREQUENCY,
@@ -2211,6 +2247,144 @@ mod tests {
         assert_eq!(scheme("backward-euler").unwrap(), TimeScheme::BackwardEuler);
         assert_eq!(scheme("sdirk2").unwrap(), TimeScheme::Sdirk2);
         assert!(scheme("rk4").is_err());
+    }
+
+    fn source_for_time_plan(policy: &str) -> String {
+        format!(
+            r#"(assembly "adaptive" (version 1) (units "SI") (seed 0x1)
+             (versions (constellation "2026-07") (workspace "adaptive-test"))
+             (budget (wall 60s) (mem 64MiB))
+             (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+             (reference-state unloaded) (environment earth-lab-air)
+             (time-plan :horizon 0.05s {policy} :sample-rate 1000Hz :scheme sdirk2)
+             (part "body" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m)
+             :physics (mechanics) :fidelity lumped))"#
+        )
+    }
+
+    #[test]
+    fn adaptive_time_plan_round_trips_both_syntaxes_with_explicit_controls() {
+        let source = source_for_time_plan(
+            ":dt-initial 5ms :dt-min 0.000001s :dt-max 10ms :relative-tol 1e-5 :order 2",
+        );
+        let packs = PackCatalog::default();
+        let admitted = admit_assembly_source(source.as_bytes(), &packs).unwrap();
+        let expected = TimePlan {
+            horizon: QtyAny::new(0.05, TIME),
+            step_policy: StepPolicy::Adaptive {
+                dt_initial: QtyAny::new(0.005, TIME),
+                dt_min: QtyAny::new(1e-6, TIME),
+                dt_max: QtyAny::new(0.01, TIME),
+                relative_tol: 1e-5,
+                order: 2,
+            },
+            default_sample_rate: QtyAny::new(1000.0, FREQUENCY),
+            scheme: TimeScheme::Sdirk2,
+        };
+        assert_eq!(&admitted.draft.input().time_plan, &expected);
+        let canonical = admit_assembly_source(&admitted.canonical_source, &packs).unwrap();
+        assert_eq!(&canonical.draft.input().time_plan, &expected);
+        let ast = crate::sexpr::parse(&source).unwrap();
+        let json = crate::json::print_checked(&ast).unwrap();
+        let from_json = admit_assembly_source(json.as_bytes(), &packs).unwrap();
+        assert_eq!(&from_json.draft.input().time_plan, &expected);
+        assert_eq!(from_json.source_hash, admitted.source_hash);
+
+        // Admission keeps the kernel's supported order endpoints, and fixed
+        // stepping still uses the same explicit integration-scheme spelling.
+        for order in [1, 32] {
+            let src = source.replace(":order 2", &format!(":order {order}"));
+            assert!(admit_assembly_source(src.as_bytes(), &packs).is_ok());
+        }
+        let fixed = source_for_time_plan(":dt 0.001s");
+        let fixed = admit_assembly_source(fixed.as_bytes(), &packs).unwrap();
+        assert_eq!(
+            fixed.draft.input().time_plan.step_policy,
+            StepPolicy::Fixed {
+                dt: QtyAny::new(0.001, TIME)
+            }
+        );
+        assert_eq!(fixed.draft.input().time_plan.scheme, TimeScheme::Sdirk2);
+    }
+
+    #[test]
+    fn adaptive_time_plan_refuses_partial_mixed_and_invalid_controls_by_name() {
+        let controls =
+            ":dt-initial 0.005s :dt-min 0.000001s :dt-max 0.01s :relative-tol 1e-5 :order 2";
+        let packs = PackCatalog::default();
+        let refuses = |policy: &str, expected: &str| {
+            let source = source_for_time_plan(policy);
+            let Err(refusal) = admit_assembly_source(source.as_bytes(), &packs) else {
+                panic!("invalid time plan admitted: {policy}");
+            };
+            assert_eq!(refusal.code, "cli-assembly-admit");
+            assert!(
+                refusal.what.contains(expected),
+                "{expected}: {}",
+                refusal.what
+            );
+        };
+        for (field, value) in [
+            ("dt-initial", "0.005s"),
+            ("dt-min", "0.000001s"),
+            ("dt-max", "0.01s"),
+            ("relative-tol", "1e-5"),
+            ("order", "2"),
+        ] {
+            refuses(
+                &controls.replace(&format!(":{field} {value}"), ""),
+                &format!("missing `:{field}`"),
+            );
+            refuses(
+                &format!(":dt 0.001s :{field} {value}"),
+                "cannot combine :dt",
+            );
+        }
+        refuses(&format!(":dt 0.001s {controls}"), "cannot combine :dt");
+        refuses(&format!("{controls} :dt-min 1s"), "repeats `:dt-min`");
+        for (before, after, expected) in [
+            (
+                ":dt-initial 0.005s",
+                ":dt-initial 5m",
+                "dt-initial has wrong SI dimensions",
+            ),
+            (":dt-min 0.000001s", ":dt-min 0s", "step_policy.dt_min"),
+            (":dt-max 0.01s", ":dt-max 0.1s", "adaptive step bounds"),
+            (
+                ":dt-initial 0.005s",
+                ":dt-initial 0.02s",
+                "adaptive step bounds",
+            ),
+            (
+                ":dt-min 0.000001s",
+                ":dt-min 0.008s",
+                "adaptive step bounds",
+            ),
+            (":relative-tol 1e-5", ":relative-tol 0", "relative_tol"),
+            (":relative-tol 1e-5", ":relative-tol 1", "relative_tol"),
+            (
+                ":relative-tol 1e-5",
+                ":relative-tol 1s",
+                "finite number for relative-tol",
+            ),
+            (
+                ":order 2",
+                ":order 0",
+                ":order must be an integer in 1..=32",
+            ),
+            (
+                ":order 2",
+                ":order 33",
+                ":order must be an integer in 1..=32",
+            ),
+            (
+                ":order 2",
+                ":order 1.5",
+                ":order must be an integer in 1..=32",
+            ),
+        ] {
+            refuses(&controls.replace(before, after), expected);
+        }
     }
 
     #[test]

@@ -5024,6 +5024,12 @@ impl System {
         dt_max_s: f64,
         cx: &Cx<'_>,
     ) -> Result<StepReport, SystemError> {
+        let dt_s = self.step_cap_toward(end_s, dt_max_s)?;
+        self.step(dt_s, cx)
+    }
+
+    /// Validate and cap an interval using the accepted clock's low bits.
+    pub(crate) fn step_cap_toward(&self, end_s: f64, dt_max_s: f64) -> Result<f64, SystemError> {
         if !(dt_max_s.is_finite() && dt_max_s > 0.0) {
             return Err(SystemError::Step { dt_s: dt_max_s });
         }
@@ -5035,11 +5041,10 @@ impl System {
         {
             return Err(SystemError::Step { dt_s: remaining_s });
         }
-        let dt_s = self
+        Ok(self
             .time
             .limit_before_event(dt_max_s, remaining_s)
-            .min(remaining_s);
-        self.step(dt_s, cx)
+            .min(remaining_s))
     }
 
     /// Advance by at most `dt_max_s`.

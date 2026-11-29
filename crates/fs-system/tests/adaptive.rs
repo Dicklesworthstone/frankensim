@@ -322,11 +322,20 @@ fn tighter_local_tolerances_reduce_oscillator_error_against_the_analytic_traject
     };
     let loose = run(1.0e-3);
     let tight = run(1.0e-6);
-    assert!(loose.0 > 1.0e-4, "loose run must expose phase error: {loose:?}");
+    assert!(
+        loose.0 > 1.0e-4,
+        "loose run must expose phase error: {loose:?}"
+    );
     assert!(tight.0 < 0.1 * loose.0, "loose {loose:?}, tight {tight:?}");
     assert!(tight.0 < 5.0e-4, "tight trajectory error: {tight:?}");
-    assert!(tight.1 > 4 * loose.1, "tighter control must refine the trajectory");
-    assert!(loose.2 > 0 && tight.2 > 0, "both initial coarse trials must be rejected");
+    assert!(
+        tight.1 > 4 * loose.1,
+        "tighter control must refine the trajectory"
+    );
+    assert!(
+        loose.2 > 0 && tight.2 > 0,
+        "both initial coarse trials must be rejected"
+    );
 }
 
 #[test]
@@ -360,7 +369,10 @@ fn rejected_trials_leave_exactly_the_two_retained_half_steps_in_every_account() 
     assert_eq!(comparisons, 2);
     assert_eq!(report.attempts, 2);
     assert_eq!(report.trial_steps, 6);
-    assert_eq!(report.error_norm, 0.5, "apply the order-two divisor exactly once");
+    assert_eq!(
+        report.error_norm, 0.5,
+        "apply the order-two divisor exactly once"
+    );
     assert_eq!(report.shortenings, 0);
     let retained = observe(&system, &device);
     assert_eq!(retained.steps, before.steps + 2);
@@ -524,7 +536,11 @@ fn invalid_estimates_exhausted_attempts_and_late_cancellation_restore_and_retry(
             }
             (_, error) => panic!("{failure:?} returned the wrong error: {error:?}"),
         }
-        assert_eq!(observe(&system, &device), before, "rollback after {failure:?}");
+        assert_eq!(
+            observe(&system, &device),
+            before,
+            "rollback after {failure:?}"
+        );
 
         let retry = with_cx(&CancelGate::new_clock_free(), |cx| {
             system.step_adaptive(0.0625, controller(), |_, _, _| 0.0, cx)
@@ -532,7 +548,11 @@ fn invalid_estimates_exhausted_attempts_and_late_cancellation_restore_and_retry(
         .unwrap();
         assert_eq!(retry.attempts, 1);
         assert_eq!(retry.trial_steps, 3);
-        assert_eq!(observe(&system, &device), expected_retry, "retry after {failure:?}");
+        assert_eq!(
+            observe(&system, &device),
+            expected_retry,
+            "retry after {failure:?}"
+        );
     }
 }
 
@@ -571,13 +591,34 @@ fn invalid_norm_coordinates_and_tolerances_remain_poisoned_after_valid_data() {
         relative: 0.0,
     };
     let invalid_tolerances = [
-        ErrorTolerance { absolute: 0.0, ..valid },
-        ErrorTolerance { absolute: -1.0, ..valid },
-        ErrorTolerance { absolute: f64::NAN, ..valid },
-        ErrorTolerance { absolute: f64::INFINITY, ..valid },
-        ErrorTolerance { relative: -0.5, ..valid },
-        ErrorTolerance { relative: f64::NAN, ..valid },
-        ErrorTolerance { relative: f64::INFINITY, ..valid },
+        ErrorTolerance {
+            absolute: 0.0,
+            ..valid
+        },
+        ErrorTolerance {
+            absolute: -1.0,
+            ..valid
+        },
+        ErrorTolerance {
+            absolute: f64::NAN,
+            ..valid
+        },
+        ErrorTolerance {
+            absolute: f64::INFINITY,
+            ..valid
+        },
+        ErrorTolerance {
+            relative: -0.5,
+            ..valid
+        },
+        ErrorTolerance {
+            relative: f64::NAN,
+            ..valid
+        },
+        ErrorTolerance {
+            relative: f64::INFINITY,
+            ..valid
+        },
     ];
     for tolerance in invalid_tolerances {
         for precomputed in [false, true] {
@@ -732,4 +773,214 @@ fn supplied_error_poison_survives_valid_entries_and_arithmetic_overflow() {
             "error={error}, scale={scale}, tolerance={tolerance:?}"
         );
     }
+}
+
+#[test]
+fn absolute_adaptive_horizons_keep_clock_compensation_without_roundoff_tail_steps() {
+    let before_one = f64::from_bits(1.0_f64.to_bits() - 1);
+    for (end_s, cap_s, expected_intervals, minimum_s, floor_s) in [
+        (0.01, 0.001, 10, 0.0009, 0.00075),
+        (0.0105, 0.001, 11, 0.0004, 0.00075),
+        (1.0, before_one, 2, 0.49, 0.75),
+    ] {
+        let (mut system, device) = oscillator(false);
+        let mut intervals = 0_u64;
+        with_cx(&CancelGate::new_clock_free(), |cx| {
+            while system.time_s() < end_s {
+                assert!(
+                    intervals < expected_intervals,
+                    "no extra roundoff-only interval"
+                );
+                let before_s = system.time_s();
+                let report = system
+                    .step_adaptive_toward(
+                        end_s,
+                        cap_s,
+                        AdaptiveConfig {
+                            min_step_s: floor_s,
+                            ..controller()
+                        },
+                        |a, b, c| motion_norm(a, b, c, device.mass, 1.0),
+                        cx,
+                    )
+                    .unwrap();
+                assert!(report.dt_s >= minimum_s && report.dt_s <= cap_s);
+                assert!(report.time_s > before_s && report.time_s <= end_s);
+                assert_eq!(report.attempts, 1);
+                intervals += 1;
+            }
+        });
+        assert_eq!(intervals, expected_intervals);
+        assert_eq!(system.time_s().to_bits(), end_s.to_bits());
+        assert_eq!(system.steps(), 2 * expected_intervals);
+        assert_eq!(system.ledger().steps, system.steps());
+        assert_eq!(
+            system.ledger().duration_s.value().to_bits(),
+            end_s.to_bits()
+        );
+        assert_eq!(
+            system
+                .state::<SourceAccount>(device.source)
+                .unwrap()
+                .time_s()
+                .to_bits(),
+            end_s.to_bits()
+        );
+    }
+}
+
+#[test]
+fn absolute_adaptive_steps_validate_original_controls_before_clipping_or_trials() {
+    let (mut system, device) = oscillator(true);
+    prime(&mut system, &device);
+    let before = observe(&system, &device);
+    let current_s = system.time_s();
+    let suggested = system.suggested_dt_s();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for (config, field) in [
+            (
+                AdaptiveConfig {
+                    order: 0,
+                    ..controller()
+                },
+                "order",
+            ),
+            (
+                AdaptiveConfig {
+                    min_step_s: 0.0,
+                    ..controller()
+                },
+                "min_step_s",
+            ),
+            (
+                AdaptiveConfig {
+                    min_step_s: -1.0,
+                    ..controller()
+                },
+                "min_step_s",
+            ),
+            (
+                AdaptiveConfig {
+                    min_step_s: f64::NAN,
+                    ..controller()
+                },
+                "min_step_s",
+            ),
+            (
+                AdaptiveConfig {
+                    min_step_s: f64::INFINITY,
+                    ..controller()
+                },
+                "min_step_s",
+            ),
+            (
+                AdaptiveConfig {
+                    max_attempts: 0,
+                    ..controller()
+                },
+                "max_attempts",
+            ),
+        ] {
+            let error = system
+                .step_adaptive_toward(
+                    current_s + 0.0005,
+                    0.001,
+                    config,
+                    |_, _, _| panic!("invalid configuration must not reach the metric"),
+                    cx,
+                )
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                AdaptiveError::InvalidConfig { field: refused } if refused == field
+            ));
+            assert_eq!(observe(&system, &device), before);
+            assert_eq!(system.suggested_dt_s(), suggested);
+        }
+        for (end_s, cap_s) in [
+            (current_s, 0.001),
+            (current_s - 0.001, 0.001),
+            (f64::NAN, 0.001),
+            (f64::INFINITY, 0.001),
+            (current_s + 0.001, 0.0),
+            (current_s + 0.001, -1.0),
+            (current_s + 0.001, f64::NAN),
+            (current_s + 0.001, f64::INFINITY),
+        ] {
+            assert!(matches!(
+                system.step_adaptive_toward(
+                    end_s,
+                    cap_s,
+                    controller(),
+                    |_, _, _| panic!("invalid endpoint or cap must not reach the metric"),
+                    cx,
+                ),
+                Err(AdaptiveError::Step(SystemError::Step { .. }))
+            ));
+            assert_eq!(observe(&system, &device), before);
+            assert_eq!(system.suggested_dt_s(), suggested);
+        }
+    });
+}
+
+#[test]
+fn a_short_final_adaptive_interval_rewinds_late_cancellation_and_retries_exactly() {
+    let (mut system, device) = oscillator(true);
+    prime(&mut system, &device);
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        system
+            .step_adaptive(0.001, controller(), |_, _, _| 0.0, cx)
+            .unwrap();
+    });
+    let before = observe(&system, &device);
+    let initial = system.checkpoint().unwrap();
+    let suggested = system.suggested_dt_s();
+    let end_s = system.time_s() + 0.0005;
+    let config = AdaptiveConfig {
+        min_step_s: 0.00075,
+        ..controller()
+    };
+    let gate = CancelGate::new_clock_free();
+    let refused = with_cx(&gate, |cx| {
+        system.step_adaptive_toward(
+            end_s,
+            0.001,
+            config,
+            |_, _, _| {
+                cx.cancel_gate().request();
+                0.0
+            },
+            cx,
+        )
+    });
+    assert!(matches!(
+        refused,
+        Err(AdaptiveError::Step(SystemError::Cancelled))
+    ));
+    assert_eq!(observe(&system, &device), before);
+    assert_eq!(system.suggested_dt_s(), suggested);
+
+    let report = with_cx(&CancelGate::new_clock_free(), |cx| {
+        system.step_adaptive_toward(
+            end_s,
+            0.001,
+            config,
+            |a, b, c| motion_norm(a, b, c, device.mass, 1.0),
+            cx,
+        )
+    })
+    .unwrap();
+    assert_eq!(report.attempts, 1);
+    assert!(report.dt_s > 0.0 && report.dt_s < config.min_step_s);
+    assert_eq!(report.time_s.to_bits(), end_s.to_bits());
+    assert_eq!(system.suggested_dt_s(), Some(report.suggested_dt_s));
+    let retained = observe(&system, &device);
+    assert_eq!(retained.steps, before.steps + 2);
+
+    system.restore(&initial).unwrap();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        system.step(0.5 * report.dt_s, cx).unwrap();
+        system.step(0.5 * report.dt_s, cx).unwrap();
+    });
+    assert_eq!(observe(&system, &device), retained);
 }
