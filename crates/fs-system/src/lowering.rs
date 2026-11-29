@@ -1683,6 +1683,7 @@ pub struct LoweringGraph {
     common_effort_hubs: BTreeMap<PortRef, Vec<(PortRef, f64)>>,
     heat_routes: Vec<HeatRouteSpec>,
     boundary_zero_ports: BTreeSet<PortRef>,
+    fallback_zero_ports: BTreeSet<PortRef>,
     ground_entities: BTreeSet<EntityId>,
     initial_guesses: BTreeMap<PortRef, Vec<f64>>,
     deferred_signals: Vec<(EntityId, &'static str, EntityId, &'static str, String)>,
@@ -1708,6 +1709,7 @@ impl LoweringGraph {
             common_effort_hubs: BTreeMap::new(),
             heat_routes: Vec::new(),
             boundary_zero_ports: BTreeSet::new(),
+            fallback_zero_ports: BTreeSet::new(),
             ground_entities: BTreeSet::new(),
             initial_guesses: BTreeMap::new(),
             deferred_signals: Vec::new(),
@@ -2022,6 +2024,13 @@ impl LoweringGraph {
         self.boundary_zero_ports.insert(port);
     }
 
+    /// Supply zero input only if no declared connection or boundary uses
+    /// this port once lowering finishes. An owner's optional external heat
+    /// input can therefore remain insulated without pre-empting loss routes.
+    pub fn bind_zero_boundary_if_unconnected(&mut self, port: PortRef) {
+        self.fallback_zero_ports.insert(port);
+    }
+
     /// Look up a `PortRef` on a previously added node.
     ///
     /// # Errors
@@ -2078,6 +2087,17 @@ impl LoweringGraph {
             };
             self.builder
                 .signal(get(fe, fp, item.clone())?, get(te, tp, item)?)?;
+        }
+        for port in self.fallback_zero_ports {
+            match self.builder.boundary(
+                port,
+                Box::new(|_t_s: f64, _dt_s: f64, out: &mut [f64]| out.fill(0.0)),
+            ) {
+                // Boundary admission refuses an occupied port before
+                // mutation; every actual connection keeps priority.
+                Ok(()) | Err(AdmissionError::AlreadyConnected { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         let mut system = self.builder.seal()?;
         // Seed positive ambient temperature starting guesses for looped heat
@@ -5296,7 +5316,12 @@ fn wire_thermal_ends(
     );
     let resolve = |feat| {
         if let Some(p) = graph.resolve_entity_port(cat, feat, "thermal") {
-            Ok(Some(p))
+            Ok(Some((p, false)))
+        } else if let Some(p) = graph.resolve_entity_port(cat, feat, "heat") {
+            // Owner cells receive summed heat through routes. Keeping this
+            // connection a route lets contacts share a cell with dissipation
+            // already delivered by a bushing's declared HeatRoute.
+            Ok(Some((p, true)))
         } else if graph.is_ground_feature(cat, feat, root) {
             Ok(None)
         } else {
@@ -5318,8 +5343,17 @@ fn wire_thermal_ends(
         });
     }
     for (target, port) in [(pa, ports[0]), (pb, ports[1])] {
-        if let Some(t) = target {
-            graph.attach_common_effort(t, port, 1.0);
+        if let Some((t, routed)) = target {
+            if routed {
+                graph.add_heat_route(
+                    port,
+                    vec![(t, 1.0)],
+                    None,
+                    RouteTemperature::SinkEquivalent,
+                );
+            } else {
+                graph.attach_common_effort(t, port, 1.0);
+            }
         } else {
             recorder.record_declared_field(
                 "ambient_bath_temperature_k",

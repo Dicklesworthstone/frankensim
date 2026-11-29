@@ -3,6 +3,9 @@
 
 #![cfg(feature = "slices")]
 
+#[path = "enthalpy_lowering/shared_contacts.rs"]
+mod shared_contacts;
+
 use std::collections::BTreeMap;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
@@ -23,6 +26,7 @@ use fs_scenario::assembly::draft::{
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
+use fs_system::lowering::THERMAL_RADIATION_FAMILY;
 use fs_system::lowering::owners::{THERMAL_BOUNDARY_FAMILY, register_owner_defaults};
 use fs_system::{CardStore, LoweredSystem, LoweringError, LoweringRegistry};
 use fs_thermal::component::TimelineState;
@@ -86,6 +90,7 @@ enum Case {
     Isolated,
     Bath,
     Contact,
+    RadiationWithLoss,
 }
 
 fn scalar_claims(values: &[(&str, f64, Dims)]) -> ClaimSet {
@@ -117,6 +122,7 @@ fn lower_case(
         Case::Isolated => (45.0, 1.0, 300.0),
         Case::Bath => (400.0, 100.0, 320.0),
         Case::Contact => (2000.0, 1000.0, 300.0),
+        Case::RadiationWithLoss => (1.0, 0.1, 300.0),
     };
     let claims = scalar_claims(&[
         ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
@@ -144,6 +150,9 @@ fn lower_case(
         .unwrap();
     let mut environment = DraftEnvironment::earth_lab_air();
     environment.base.ambient_temperature = QtyAny::new(ambient, TEMPERATURE);
+    if matches!(case, Case::RadiationWithLoss) {
+        environment.base.gravity = [QtyAny::new(0.0, Dims([1, 0, -2, 0, 0, 0])); 3];
+    }
     let scenario = Scenario::new("calorimeter", 114, environment.base.clone());
     let mut input = DraftAssemblyInput {
         name: "calorimeter".to_owned(),
@@ -209,7 +218,14 @@ fn lower_case(
     };
     if !matches!(case, Case::Isolated) {
         let bath = matches!(case, Case::Bath);
-        let name = if bath { "bath" } else { "contact" };
+        let radiation = matches!(case, Case::RadiationWithLoss);
+        let name = if bath {
+            "bath"
+        } else if radiation {
+            "radiation"
+        } else {
+            "contact"
+        };
         let other = input
             .catalog
             .declare(EntityDeclaration::part(root, "neighbour"))
@@ -259,6 +275,11 @@ fn lower_case(
                 ("reservoir_area", 0.0, Dims([2, 0, 0, 0, 0, 0])),
                 ("reservoir_conductance", 0.0, Dims([2, 1, -3, -1, 0, 0])),
             ])
+        } else if radiation {
+            scalar_claims(&[
+                ("emissivity_a", 0.8, Dims::NONE),
+                ("emissivity_b", 0.6, Dims::NONE),
+            ])
         } else {
             scalar_claims(&[(
                 "area-specific-thermal-contact-resistance",
@@ -283,6 +304,8 @@ fn lower_case(
             .insert_interface(
                 if bath {
                     THERMAL_BOUNDARY_FAMILY
+                } else if radiation {
+                    THERMAL_RADIATION_FAMILY
                 } else {
                     "thermal-contact-resistance"
                 },
@@ -305,6 +328,9 @@ fn lower_case(
                 },
             },
         });
+        if radiation {
+            shared_contacts::add_bushing_heat_route(&mut input, &mut cards, sample_face);
+        }
     }
     let draft = DraftAssembly::admit(input, &scenario).unwrap();
     let mut registry = LoweringRegistry::with_kernel_defaults();

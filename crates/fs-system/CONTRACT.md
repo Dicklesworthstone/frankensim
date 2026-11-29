@@ -288,6 +288,23 @@ constructors:
   bushing's shift or curves the cell's published temperature, whatever share
   of the heat the cell takes; its family is `temperature-source`.
 
+Kernel thermal contacts and radiation can also terminate on a caloric
+timeline cell. Its `heat` port receives a signed, full-share heat route from
+each interface end; the cell's returned temperature drives that end's law.
+If no external connection uses a cell's heat port, it receives zero external
+heat after all declared wiring is complete. This admits isolated cells and
+cells driven entirely by their owner's internal sources, boundaries or
+conduction, while every actual connection retains priority over insulation.
+These routes sum with any bushing loss already routed to the same cell, so
+adding radiative cooling does not claim the cell's port as an incompatible
+second connection. A contact between a kernel lumped body and a timeline
+cell retains the kernel's card-only conductance; contacts between two
+timeline cells retain the owner's centre-to-face conduction model above.
+`tests/enthalpy_lowering/shared_contacts.rs` lowers actual radiating cells
+and an axial viscous bushing into one graph, bounds radiative heat by the
+Stefan-Boltzmann endpoint rates, and closes the cells' total energy gain
+against the free pair's independent exponential dissipation.
+
 Interface sides are surfaces or regions, so each of these joins faces; a
 route's bushing is found by part, since a `.fsim` gives each interface its own
 faces. Owner groups lower before any part, so the frame is recognised by its

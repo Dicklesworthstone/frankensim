@@ -555,6 +555,9 @@ fn expose_cell(
 ) -> Result<(), LoweringError> {
     let port = graph.port(node, &format!("cell{cell}"))?;
     graph.expose_port(entity, "heat", port);
+    // Internal sources, boundaries and conduction need no external heat.
+    // Defer insulation until loss routes and shared contacts have attached.
+    graph.bind_zero_boundary_if_unconnected(port);
     if let Ok(port) = graph.port(node, &format!("temperature{cell}")) {
         graph.expose_port(entity, "temperature", port);
     }
