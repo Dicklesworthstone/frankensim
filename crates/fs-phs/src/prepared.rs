@@ -287,6 +287,7 @@ impl StepWorkspace {
             sys.storage.as_ref(),
             x0,
             &self.x,
+            &self.midpoint,
             &self.effort,
             &sys.j,
             &sys.r,

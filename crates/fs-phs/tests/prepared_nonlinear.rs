@@ -243,13 +243,12 @@ fn original_resistance_heat_and_port_work_match_independent_discrete_effort_traj
     )
     .unwrap();
     let step = runtime.step(&initial, &[input]).unwrap();
-    let dq = step.x[0] - initial[0];
-    let dp = step.x[1] - initial[1];
-    let mid = 0.5 * (step.x[0] + initial[0]);
-    // Independent Gonzalez gradient of U(q)=cubic*q^4/4. The correction uses
-    // the complete original state increment, including momentum.
-    let correction = 0.25 * cubic * mid * dq.powi(3) / (dq * dq + dp * dp);
-    let held = [cubic * mid.powi(3) + correction * dq, correction * dp];
+    let mid = f64::midpoint(initial[0], step.x[0]);
+    // Independent separable discrete gradient of U(q)=cubic*q^4/4
+    // (DuffingStorage::discrete_gradient_rule polarizes spring work separately
+    // from kinetic storage, so the momentum effort remainder is zero).
+    let mean_q_squared = f64::midpoint(initial[0] * initial[0], step.x[0] * step.x[0]);
+    let held = [cubic * mid * mean_q_squared, 0.0];
     let reference = rk4([initial[0], initial[1], 0.0, 0.0, 0.0], dt, 4096, |x| {
         let e = [stiffness * x[0] + held[0], x[1] / mass + held[1]];
         [

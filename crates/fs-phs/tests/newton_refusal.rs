@@ -296,11 +296,53 @@ fn iteration_limit_n_accepts_n_plus_one_refuses() {
     );
 }
 
+struct RawGonzalezQuadratic(QuadraticStorage);
+
+impl Storage for RawGonzalezQuadratic {
+    fn hamiltonian(&self, x: &[f64]) -> f64 {
+        self.0.hamiltonian(x)
+    }
+
+    fn gradient(&self, x: &[f64], out: &mut [f64]) {
+        self.0.gradient(x, out);
+    }
+
+    fn exact_quadratic_matrix(&self) -> Option<&[f64]> {
+        self.0.exact_quadratic_matrix()
+    }
+}
+
 #[test]
 fn noise_floor_converged_iterate_still_accepted() {
-    // The reed casebook's actual physical lamella and load; no fabricated
-    // residual or hand-typed allowance enters the stepping path.
-    let sys = mass_spring_damper(3e-6, 120.0, 0.02).unwrap();
+    // 1. With QuadraticStorage's cancellation-stable midpoint_energy_remainder,
+    // the stationary reed converges cleanly within its strict requested budget.
+    let stable_sys = mass_spring_damper(3e-6, 120.0, 0.02).unwrap();
+    let mut stable_x = vec![0.0, 0.0];
+    for _ in 0..60_000 {
+        let record = step(&stable_sys, &stable_x, &[0.03], 2e-5).unwrap();
+        let c = record.solver_certificate.unwrap();
+        assert_eq!(c.requested_budget, 1e-13 * c.scale);
+        assert_eq!(c.effective_budget, c.requested_budget.max(c.rounding_floor));
+        assert!(c.residual <= c.requested_budget);
+        stable_x = record.x;
+    }
+    assert!((stable_x[0] - 2.5e-4).abs() <= 1e-6 * 2.5e-4);
+    assert!(stable_x[1].abs() <= 1e-8);
+
+    // 2. Under raw endpoint-energy subtraction Gonzalez (no midpoint_energy_remainder),
+    // the same reed lamella and load encounter genuine H(x1) - H(x0) cancellation
+    // noise near stationarity and must expose their computed roundoff allowance.
+    let sys = PortHamiltonian::new(
+        2,
+        1,
+        vec![0.0, 1.0, -1.0, 0.0],
+        vec![0.0, 0.0, 0.0, 0.02],
+        vec![0.0, 1.0],
+        Box::new(RawGonzalezQuadratic(
+            QuadraticStorage::new(vec![120.0, 0.0, 0.0, 1.0 / 3e-6], 2).unwrap(),
+        )),
+    )
+    .unwrap();
     let mut x = vec![0.0, 0.0];
     let mut raised = None;
     // Run through the stationary tail. Stopping at the first raised certificate

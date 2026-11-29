@@ -2773,6 +2773,8 @@ pub fn step(sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64) -> Result<Ste
         .chain(gu.iter().map(|v| (dt * v).abs()))
         .fold(1.0e-30f64, f64::max);
     let mut x1 = x0.to_vec();
+    let mut mid = vec![0.0; n];
+    let mut dg = vec![0.0; n];
     let mut iters = 0usize;
     let mut stagnant = 0usize;
     let mut previous_norm = f64::INFINITY;
@@ -2781,10 +2783,10 @@ pub fn step(sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64) -> Result<Ste
         if constitutive && !sys.storage.hamiltonian(&x1).is_finite() {
             return Err(PhsError::Dimension { what: "constitutive Newton trial is outside finite support" });
         }
-        let dg = discrete_gradient(sys.storage.as_ref(), x0, &x1);
+        discrete_gradient_into_unchecked(sys.storage.as_ref(), x0, &x1, &mut mid, &mut dg);
         let res = residual(&x1, &dg);
         let rnorm = res.iter().fold(0.0f64, |a, &v| a.max(v.abs()));
-        let rows = newton::constitutive_row_certificate(sys.storage.as_ref(), x0, &x1,
+        let rows = newton::constitutive_row_certificate(sys.storage.as_ref(), x0, &x1, &mid,
             &dg, &sys.j, &sys.r, &gu, dt, &[], &res, SolveBudget::default(),
             NewtonSite::Step, iters, stagnant, true)?;
         let progress = rows.as_ref().map_or(rnorm, |rows| {
@@ -2811,7 +2813,7 @@ pub fn step(sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64) -> Result<Ste
         previous_norm = progress;
         if stagnant >= 3 || iters >= NEWTON_MAX {
             let (bx, _) = best.expect("at least one iterate");
-            let dg = discrete_gradient(sys.storage.as_ref(), x0, &bx);
+            discrete_gradient_into_unchecked(sys.storage.as_ref(), x0, &bx, &mut mid, &mut dg);
             let res = residual(&bx, &dg);
             let brnorm = res.iter().fold(0.0_f64, |a, &v| a.max(v.abs()));
             let floor = newton::residual_rounding_floor(sys.storage.as_ref(), x0, &bx,
@@ -2819,7 +2821,7 @@ pub fn step(sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64) -> Result<Ste
             admit_default_newton_iterate(SolveBudget::default().certificate(
                 NewtonSite::Step, brnorm, scale, floor, iters, stagnant).with_rounding_allowance())?;
             if let Some(rows) = newton::constitutive_row_certificate(sys.storage.as_ref(), x0, &bx,
-                &dg, &sys.j, &sys.r, &gu, dt, &[], &res, SolveBudget::default(),
+                &mid, &dg, &sys.j, &sys.r, &gu, dt, &[], &res, SolveBudget::default(),
                 NewtonSite::Step, iters, stagnant, true)?
                 && let Some(certificate) = rows.certificate
             { admit_default_newton_iterate(certificate)?; }
@@ -2841,10 +2843,10 @@ pub fn step(sys: &PortHamiltonian, x0: &[f64], u: &[f64], dt: f64) -> Result<Ste
     }
     // Ledger at the converged discrete gradient.
     let solver_residual = {
-        let dg = discrete_gradient(sys.storage.as_ref(), x0, &x1);
+        discrete_gradient_into_unchecked(sys.storage.as_ref(), x0, &x1, &mut mid, &mut dg);
         let res = residual(&x1, &dg);
         if let Some(rows) = newton::constitutive_row_certificate(sys.storage.as_ref(), x0, &x1,
-            &dg, &sys.j, &sys.r, &gu, dt, &[], &res, SolveBudget::default(),
+            &mid, &dg, &sys.j, &sys.r, &gu, dt, &[], &res, SolveBudget::default(),
             NewtonSite::Step, iters, stagnant, true)?
             && let Some(certificate) = rows.certificate
         { admit_default_newton_iterate(certificate)?; }

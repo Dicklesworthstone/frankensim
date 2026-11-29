@@ -216,10 +216,13 @@ fn electrode_with_no_lumped_branch_floats_at_zero_net_current() {
         transformers: vec![],
     };
     let dae = assemble_circuit_with_conductance(&graph, std::slice::from_ref(&block)).unwrap();
-    let mut initial = vec![0.0; dae.system.state_dim()];
-    initial[dae.charge_index[0]] = 1.0;
-    let initial = dae.consistent_initial_state(&initial, &[]).unwrap();
-    close(initial[dae.node_potential_index[1]], 0.5);
+    let mut seed = vec![0.0; dae.system.state_dim()];
+    seed[dae.charge_index[0]] = 1.0;
+    let initial = dae.consistent_initial_state(&seed, &[]).unwrap();
+    // consistent_initial_state follows step_descriptor's dt=0 endpoint
+    // convention: the physical algebraic node potential is midpoint(seed, initial).
+    let floating = dae.node_potential_index[1];
+    close(f64::midpoint(seed[floating], initial[floating]), 0.5);
     let (step, _) = dae.step_audited(&initial, &[], 0.4).unwrap();
     close(step.x[dae.charge_index[0]], 7.0 / 13.0);
     let voltage = [0.0, 10.0 / 13.0, 5.0 / 13.0];

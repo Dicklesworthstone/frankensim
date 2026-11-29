@@ -77,9 +77,16 @@ fn modal_bank_ledger() -> u64 {
     acc
 }
 
-/// Verified bit-identical aarch64-apple (debug) and x86_64-linux
-/// (debug) on 2026-08-23, bead frankensim-music-v8-root-3ez8g.13.4.
-const GOLDEN_HASH: u64 = 0x798c_84cb_eb3c_39b9;
+/// Ledger digest lineage (Operating Rule 6):
+/// - `0x798c_84cb_eb3c_39b9`: 2026-08-23 (`3ez8g.13.4`, aarch64-apple & x86_64-linux debug).
+/// - `0xbab0_6293_82b4_3c6f`: after `285c790368` added `QuadraticStorage::midpoint_energy_remainder`.
+/// - `0x5f21_a439_e723_bf91`: after `04891da987` added `DuffingStorage::discrete_gradient_rule`.
+/// - `0x8f19_1ed6_1c70_1e40`: after enabling per-row residual admission in
+///   `constitutive_row_certificate` for analytic-remainder `QuadraticStorage`
+///   (`frankensim-mqudb`; verified on aarch64-apple debug; all ledger
+///   arithmetic uses IEEE-754 primitives and `fs_math::det`, release and
+///   x86_64 re-verification pending).
+const GOLDEN_HASH: u64 = 0x8f19_1ed6_1c70_1e40;
 
 #[test]
 fn phs_step_ledger_digest_is_cross_isa_golden() {
