@@ -174,8 +174,13 @@ must be the actuator's effort over the sensor's quantity, times s^-1 for ki
 and s for kd. Its receipt row joins the sources as `controller:<name>`. A
 lumped thermal body publishes its `temperature` the same way, and a law whose
 actuator is a thermal port commands a `Heater::commanded()` through a
-`SignalLimiter` at [0, f64::MAX]: a heater does not cool. A lookup-table or
-card-backed law, more than one sensor, another sensor signal and wrong gain
+`SignalLimiter` at [0, f64::MAX]: a heater does not cool. A lookup-table law
+samples and holds the sensor before piecewise-linear interpolation of its
+dimensioned breakpoints. Its closed input interval refuses extrapolation at a
+sample; physical substeps keep the held command even if the unsampled sensor
+leaves that interval. Input units must match the sensor and output units the
+actuator's effort or thermal power. Every breakpoint and the sample rate are
+receipted. A card-backed law, more than one sensor, another sensor signal and wrong gain
 units refuse by name; a feedback law is never silently dropped. Parts no
 controller reads lower as before.
 Regression coverage uses the lowering source tests and the real mechanical,
@@ -4503,6 +4508,21 @@ dynamic controller state or stability. The `feedback_control` example builds
 a complete body/controller/actuator graph from these production components.
 
 ## Sampled control and replayable references
+
+`LookupSignal` is the reusable stateless scalar table behind assembly lookup
+controllers. It admits at least two finite knots with strictly increasing
+inputs and representable segment slopes. It includes both endpoints, returns
+authored knot values exactly, and refuses inputs outside the interval. JVP and
+VJP use the same segment slope; at an interior corner they select its right
+segment and at the final endpoint its left segment. This is a generalized
+derivative, with no classical smoothness or extrapolation claim. Its native
+empty-state codec binds every knot into the problem identity. Evaluation and
+tangents allocate nothing and refuse shape, arithmetic and cancellation errors
+before writing outputs. `tests/signal_limiter.rs` checks interpolation,
+conformance, slopes and refusals. `tests/lowering_registry.rs` compares sampled
+mechanical and thermal feedback with independent discrete recurrences, checks
+source work, and proves that a domain-exit refusal preserves the plant,
+controller memory, source accounts and clock; checkpoint replay is bitwise.
 
 `SampledController` implements the authored discrete state-space law
 `x_next = A*x + B*u`, `y = C*x + D*u`. It samples at time zero and at integer

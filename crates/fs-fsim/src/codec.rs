@@ -956,8 +956,9 @@ fn build_card_store(
 }
 
 /// `(controller "name" :sensor ("part" "signal") :actuator ("part" "port")
-/// :sample-rate <Hz> :law (pid :kp .. :ki .. :kd .. :setpoint ..))`. The gains'
-/// units are checked against the sensor and actuator when the assembly lowers.
+/// :sample-rate <Hz> :law (pid :kp .. :ki .. :kd .. :setpoint ..))` or a
+/// `(lookup-table (<input> <output>) ...)` law. The law's units are checked
+/// against the sensor and actuator when the assembly lowers.
 fn parse_controller(
     items: &[Node],
     parts: &BTreeMap<String, EntityId>,
@@ -995,9 +996,26 @@ fn parse_controller(
                 setpoint,
             }
         }
+        "lookup-table" => {
+            let breakpoints = law[1..]
+                .iter()
+                .enumerate()
+                .map(|(i, node)| {
+                    let point = format!("{scope} lookup-table breakpoint {i}");
+                    let [input, output] = as_list(node, &point)? else {
+                        return Err(err(format!("{point} must pair an input and an output")));
+                    };
+                    Ok((
+                        as_qty(input, &format!("{point} input"))?,
+                        as_qty(output, &format!("{point} output"))?,
+                    ))
+                })
+                .collect::<Result<Vec<_>, SolveRefusal>>()?;
+            ControllerLaw::LookupTable { breakpoints }
+        }
         o => {
             return Err(err(format!(
-                "{scope} law `{o}` does not parse; declare (pid ...)"
+                "{scope} law `{o}` does not parse; declare (pid ...) or (lookup-table ...)"
             )));
         }
     };
@@ -2496,6 +2514,58 @@ mod tests {
         ] {
             let why = refused(&form(sensor, law));
             assert!(why.contains(named), "{named}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_lookup_controller_round_trips_and_refuses_invalid_breakpoints_by_name() {
+        let form = |law: &str| {
+            format!(
+                "(controller \"schedule\" :sensor (\"rotor\" \"position\") \
+                 :actuator (\"rotor\" \"mechanics\") :sample-rate 16Hz :law {law})"
+            )
+        };
+        let a = with_cell(&form("(lookup-table (-10mm 2N) (0m 0N) (20mm -3N))"), &[]).unwrap();
+        let expected = ControllerLaw::LookupTable {
+            breakpoints: vec![
+                (QtyAny::new(-0.01, LENGTH), QtyAny::new(2.0, FORCE)),
+                (QtyAny::new(0.0, LENGTH), QtyAny::new(0.0, FORCE)),
+                (QtyAny::new(0.02, LENGTH), QtyAny::new(-3.0, FORCE)),
+            ],
+        };
+        assert_eq!(a.draft.input().controllers[0].law, expected);
+        let packs = PackCatalog::default();
+        let canonical = admit_assembly_source(&a.canonical_source, &packs).unwrap();
+        assert_eq!(
+            canonical.draft.input().controllers,
+            a.draft.input().controllers
+        );
+        let ast = crate::sexpr::parse(std::str::from_utf8(&a.canonical_source).unwrap()).unwrap();
+        let json = crate::json::print_checked(&ast).unwrap();
+        let from_json = admit_assembly_source(json.as_bytes(), &packs).unwrap();
+        assert_eq!(
+            from_json.draft.input().controllers,
+            a.draft.input().controllers
+        );
+        assert_eq!(from_json.source_hash, a.source_hash);
+
+        for (law, named) in [
+            ("(lookup-table)", "at least 2 breakpoints"),
+            ("(lookup-table (0m 0N))", "at least 2 breakpoints"),
+            ("(lookup-table (0m) (1m 1N))", "breakpoint 0 must pair"),
+            (
+                "(lookup-table (0m 0N 3N) (1m 1N))",
+                "breakpoint 0 must pair",
+            ),
+            ("(lookup-table (0 0N) (1m 1N))", "breakpoint 0 input"),
+            ("(lookup-table (0m 0) (1m 1N))", "breakpoint 0 output"),
+            ("(lookup-table (0m 0N) (1s 1N))", "breakpoints[1].x"),
+            ("(lookup-table (0m 0N) (1m 1K))", "breakpoints[1].y"),
+            ("(lookup-table (0m 0N) (0m 1N))", "strictly increasing"),
+            ("(lookup-table (1m 0N) (0m 1N))", "strictly increasing"),
+        ] {
+            let refusal = with_cell(&form(law), &[]).err().unwrap();
+            assert!(refusal.what.contains(named), "{law}: {}", refusal.what);
         }
     }
 

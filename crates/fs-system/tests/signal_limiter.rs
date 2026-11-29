@@ -8,7 +8,8 @@ use fs_ports::PortKind;
 use fs_ports::component::conformance::{Case, Observed, check_component, check_port_tangent};
 use fs_ports::component::{Class, Component, PortRole, PortTangent};
 use fs_system::elements::{
-    AffineSignal, ControlledSource, ElementError, Mass, Motion, SignalLimiter, SourceAccount,
+    AffineSignal, ControlledSource, ElementError, LookupSignal, Mass, Motion, SignalLimiter,
+    SourceAccount,
 };
 use fs_system::{NodeId, System, SystemBuilder};
 
@@ -100,6 +101,126 @@ fn vector_limits_conform_and_the_interior_tangent_is_its_transpose() {
                 .unwrap();
             assert_eq!(tangent, [0.0; 3]);
         }
+    });
+}
+
+#[test]
+fn lookup_signal_interpolates_and_uses_the_declared_corner_tangent() {
+    let lookup = LookupSignal::new(vec![(-2.0, 6.0), (0.0, 2.0), (4.0, 4.0)]).unwrap();
+    assert_eq!(lookup.class(), Class::NonSmooth);
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for (input, expected, slope) in [
+            (-2.0, 6.0, -2.0),
+            (-1.0, 4.0, -2.0),
+            (0.0, 2.0, 0.5),
+            (2.0, 3.0, 0.5),
+            (4.0, 4.0, 0.5),
+        ] {
+            let inputs = [input];
+            let case = Case {
+                state: &(),
+                stale: &(),
+                dt_s: 0.125,
+                inputs: &inputs,
+            };
+            let Observed::Stepped {
+                outputs, receipt, ..
+            } = check_component(&lookup, &case, cx).unwrap()
+            else {
+                panic!("a lookup does not shorten a step")
+            };
+            assert_eq!(outputs, [expected]);
+            assert_eq!(receipt.stored_change_j, 0.0);
+            assert_eq!(receipt.dissipated_j, 0.0);
+            if input == -1.0 || input == 2.0 {
+                check_port_tangent(&lookup, &case, 1.0e-6, 1.0e-8, cx).unwrap();
+            }
+            let (mut push, mut pull) = ([0.0], [0.0]);
+            lookup
+                .jvp(&(), 0.125, &inputs, &[3.0], &mut push, cx)
+                .unwrap();
+            lookup
+                .vjp(&(), 0.125, &inputs, &[-7.0], &mut pull, cx)
+                .unwrap();
+            assert_eq!(push, [3.0 * slope]);
+            assert_eq!(pull, [-7.0 * slope]);
+            assert_eq!(-7.0 * push[0], 3.0 * pull[0]);
+        }
+    });
+    let (mut state, mut identity) = (Vec::new(), Vec::new());
+    assert!(lookup.encode_state(&(), &mut state));
+    assert_eq!(lookup.decode_state(&state), Some(()));
+    assert_eq!(lookup.decode_state(&[0]), None);
+    lookup.identity_words(&mut identity);
+    let changed = LookupSignal::new(vec![(-2.0, 6.0), (0.0, 2.0), (4.0, 5.0)]).unwrap();
+    let mut other = Vec::new();
+    changed.identity_words(&mut other);
+    assert_ne!(identity, other);
+}
+
+#[test]
+fn lookup_signal_refuses_extrapolation_and_invalid_calls_without_writing() {
+    for knots in [
+        vec![],
+        vec![(0.0, 1.0)],
+        vec![(0.0, 1.0), (0.0, 2.0)],
+        vec![(1.0, 1.0), (0.0, 2.0)],
+        vec![(0.0, f64::NAN), (1.0, 2.0)],
+        vec![(0.0, 1.0), (f64::INFINITY, 2.0)],
+        vec![(0.0, -f64::MAX), (1.0, f64::MAX)],
+        vec![(0.0, 0.0), (f64::MIN_POSITIVE, f64::MAX)],
+    ] {
+        assert!(LookupSignal::new(knots).is_err());
+    }
+    let lookup = LookupSignal::new(vec![(10.0, -2.0), (20.0, 3.0)]).unwrap();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let mut output = [91.0];
+        for (dt, inputs) in [
+            (0.0, &[15.0][..]),
+            (f64::NAN, &[15.0][..]),
+            (1.0, &[][..]),
+            (1.0, &[15.0, 15.0][..]),
+            (1.0, &[f64::NAN][..]),
+            (1.0, &[9.0][..]),
+            (1.0, &[21.0][..]),
+        ] {
+            assert!(
+                lookup
+                    .propose(&(), dt, inputs, &mut (), &mut output, cx)
+                    .is_err()
+            );
+            assert!(
+                lookup
+                    .jvp(&(), dt, inputs, &[1.0], &mut output, cx)
+                    .is_err()
+            );
+            assert!(
+                lookup
+                    .vjp(&(), dt, inputs, &[1.0], &mut output, cx)
+                    .is_err()
+            );
+            assert_eq!(output, [91.0]);
+        }
+        assert!(
+            lookup
+                .jvp(&(), 1.0, &[15.0], &[f64::NAN], &mut output, cx)
+                .is_err()
+        );
+        assert_eq!(output, [91.0]);
+        cx.cancel_gate().request();
+        assert_eq!(
+            lookup.propose(&(), 1.0, &[15.0], &mut (), &mut output, cx),
+            Err(ElementError::Cancelled)
+        );
+        assert_eq!(
+            lookup.jvp(&(), 1.0, &[15.0], &[1.0], &mut output, cx),
+            Err(ElementError::Cancelled)
+        );
+        assert_eq!(
+            lookup.vjp(&(), 1.0, &[15.0], &[1.0], &mut output, cx),
+            Err(ElementError::Cancelled)
+        );
+        assert_eq!(output, [91.0]);
     });
 }
 

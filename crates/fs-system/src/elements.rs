@@ -100,6 +100,8 @@ mod electrical;
 pub use electrical::{IdealDiode, IdealSwitch};
 mod gap_field;
 pub use gap_field::{GapField, GapFieldState};
+mod lookup_signal;
+pub use lookup_signal::LookupSignal;
 mod modulated_transformer;
 pub use modulated_transformer::ModulatedTransformer;
 mod multiport_inertia;

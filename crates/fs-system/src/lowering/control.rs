@@ -1,4 +1,4 @@
-//! Controllers from the description: a declared PID law, lowered onto the
+//! Controllers from the description: PID and lookup laws, lowered onto the
 //! kernel's held [`SampledController`]. It reads a signal a lumped body
 //! publishes and commands an ideal effort source, or a heater, on the
 //! actuator's port.
@@ -14,7 +14,7 @@ use super::{
     ProvenanceRecorder, SourceLoweringReceipt, TEMPERATURE_DIMS, TIME_DIMS,
 };
 use crate::elements::{
-    ControlledSource, ControllerState, HeatCapacity, Heater, Mass, SampledController,
+    ControlledSource, ControllerState, HeatCapacity, Heater, LookupSignal, Mass, SampledController,
     SignalLimiter, SourceAccount,
 };
 use crate::{NodeId, PortRef};
@@ -105,7 +105,7 @@ fn pid(ctrl: &ControllerDecl, scope: &str) -> Result<[QtyAny; 4], LoweringError>
     ))
 }
 
-/// The one signal a PID law reads, and its dimensions: a lumped body's
+/// The one signal a controller reads, and its dimensions: a lumped body's
 /// position or velocity in its power port's coordinates, or its temperature.
 fn sensor_signal(
     ctrl: &ControllerDecl,
@@ -117,7 +117,7 @@ fn sensor_signal(
         let n = ctrl.sensor_ports.len();
         return Err(refuse(
             scope,
-            format!("a PID law reads one sensor, not {n}"),
+            format!("a controller reads one sensor, not {n}"),
         ));
     };
     if !BODY_SIGNALS.contains(&sensor.as_str()) && sensor != THERMAL_SIGNAL {
@@ -182,7 +182,7 @@ fn actuator(
     }
 }
 
-/// Lower one declared controller: a PID law on one published sensor signal,
+/// Lower one declared controller: a PID or lookup law on one published sensor signal,
 /// sampled at its declared rate and held between samples, commanding an
 /// ideal effort source on the actuator's power port, or a heater behind a
 /// limiter at 0 on its thermal port. Its receipt row joins the sources as
@@ -196,6 +196,9 @@ pub(super) fn lower_controller(
     catalog: &EntityCatalog,
     graph: &mut LoweringGraph,
 ) -> Result<SourceLoweringReceipt, LoweringError> {
+    if let ControllerLaw::LookupTable { breakpoints } = &ctrl.law {
+        return lower_lookup(ctrl, breakpoints, catalog, graph);
+    }
     let scope = format!("controller:{}", ctrl.name);
     let [kp, ki, kd, setpoint] = pid(ctrl, &scope)?;
     let (sensor_port, sensor) = sensor_signal(ctrl, &scope, catalog, graph)?;
@@ -252,6 +255,85 @@ pub(super) fn lower_controller(
     graph.connect_signal(sensor_port, input)?;
     let created_nodes = wire(graph, &scope, law_name, output, target, drive)?;
 
+    let (_, parameter_sources) = recorder.finish();
+    let (sensed, signal) = &ctrl.sensor_ports[0];
+    let (entity, port) = &ctrl.actuator_port;
+    Ok(SourceLoweringReceipt {
+        source_name: scope,
+        target_description: format!("{}.{port} from {}.{signal}", entity.token(), sensed.token()),
+        created_nodes,
+        parameter_sources,
+    })
+}
+
+/// Sample the sensor before looking up the command: a physical substep must
+/// neither update the held command nor check the unsampled sensor's domain.
+fn lower_lookup(
+    ctrl: &ControllerDecl,
+    breakpoints: &[(QtyAny, QtyAny)],
+    catalog: &EntityCatalog,
+    graph: &mut LoweringGraph,
+) -> Result<SourceLoweringReceipt, LoweringError> {
+    let scope = format!("controller:{}", ctrl.name);
+    let (sensor_port, sensor_dims) = sensor_signal(ctrl, &scope, catalog, graph)?;
+    let (target, drive) = actuator(ctrl, &scope, catalog, graph)?;
+    let output_dims = match drive {
+        Drive::Effort(kind) => kind.canonical_effort_dimensions(),
+        Drive::Heat => POWER_DIMS,
+    };
+    let mut recorder = ProvenanceRecorder::default();
+    for (index, &(input, output)) in breakpoints.iter().enumerate() {
+        for (side, quantity, wanted) in [
+            ("input", input, sensor_dims),
+            ("output", output, output_dims),
+        ] {
+            if quantity.dims != wanted {
+                return Err(refuse(
+                    &scope,
+                    format!(
+                        "breakpoint {index} {side} has dimensions {:?}; this sensor and actuator need {:?}",
+                        quantity.dims.0, wanted.0,
+                    ),
+                ));
+            }
+            recorder.record_declared_field(
+                format!("breakpoint_{index}_{side}"),
+                quantity.value,
+                quantity.dims,
+                &scope,
+                format!("law.lookup_table.breakpoints[{index}].{side}"),
+            );
+        }
+    }
+    let rate = ctrl.sample_rate.value;
+    recorder.record_declared_field("sample_rate", rate, FREQUENCY_DIMS, &scope, "sample_rate");
+    let element = |source| LoweringError::Element {
+        item: scope.clone(),
+        source,
+    };
+    let lookup = LookupSignal::new(
+        breakpoints
+            .iter()
+            .map(|(x, y)| (x.value, y.value))
+            .collect(),
+    )
+    .map_err(element)?;
+    let sampler = SampledController::new(1.0 / rate, 0, 1, 1, vec![], vec![], vec![], vec![1.0])
+        .map_err(element)?;
+    let state = ControllerState::new(&sampler, vec![]).map_err(element)?;
+    let law_name = format!("controller.{}", ctrl.name);
+    let sampler = graph.add_with_tangent(&law_name, None, sampler, state)?;
+    graph.connect_signal(sensor_port, graph.port(sampler, "input0")?)?;
+    let lookup_name = format!("{law_name}.lookup");
+    let lookup = graph.add_with_tangent(&lookup_name, None, lookup, ())?;
+    graph.connect_signal(graph.port(sampler, "output")?, graph.port(lookup, "input")?)?;
+    // Signal wires otherwise start at zero, which need not lie in an
+    // authored table (a temperature schedule commonly begins above 0 K).
+    // This is only the nonlinear solve's first guess, never a sensor value.
+    graph.set_initial_guess(graph.port(lookup, "input")?, vec![breakpoints[0].0.value]);
+    let output = graph.port(lookup, "output")?;
+    let mut created_nodes = wire(graph, &scope, law_name, output, target, drive)?;
+    created_nodes.insert(1, lookup_name);
     let (_, parameter_sources) = recorder.finish();
     let (sensed, signal) = &ctrl.sensor_ports[0];
     let (entity, port) = &ctrl.actuator_port;

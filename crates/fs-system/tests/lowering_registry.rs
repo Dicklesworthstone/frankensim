@@ -28,8 +28,8 @@ use fs_scenario::{
     EntityCatalog, EntityDeclaration, EntityId, Environment, FrameId, InterfacePair, Scenario,
 };
 use fs_system::elements::{
-    Admittance, Damper, Force, HeatCapacity, Mass, Motion, Slider, SliderEnd, Slip, SourceAccount,
-    Spring, Storage, Waveform,
+    Admittance, ControllerState, Damper, Force, HeatCapacity, Mass, Motion, Slider, SliderEnd,
+    Slip, SourceAccount, Spring, Storage, Waveform,
 };
 use fs_system::{
     AcousticAssemblySpec, AcousticMemberSpec, AnalysisKind, BlockSolveMode, BlockSolverPolicy,
@@ -2569,6 +2569,207 @@ fn a_declared_pid_servo_holds_a_pushed_body_at_its_setpoint() {
 }
 
 #[test]
+fn a_declared_lookup_controller_samples_a_nonlinear_force_law_and_replays() {
+    let (cards, mut inp, _) = servo_draft();
+    inp.controllers[0].law = ControllerLaw::LookupTable {
+        breakpoints: [(-1.0, 36.0), (0.0, 20.0), (0.02, 16.0), (1.0, -32.0)]
+            .into_iter()
+            .map(|(x, y)| (QtyAny::new(x, LENGTH), QtyAny::new(y, FORCE)))
+            .collect(),
+    };
+    let draft = DraftAssembly::admit(inp, &base_scenario("servo")).unwrap();
+    let mut lo = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .unwrap();
+    let row = lo
+        .receipt
+        .sources
+        .iter()
+        .find(|s| s.source_name == "controller:servo")
+        .unwrap();
+    assert_eq!(
+        row.created_nodes,
+        [
+            "controller.servo",
+            "controller.servo.lookup",
+            "controller.servo.drive"
+        ]
+    );
+    assert_eq!(row.parameter_sources.len(), 9);
+    for side in ["input", "output"] {
+        for index in 0..4 {
+            assert!(
+                row.parameter_sources
+                    .iter()
+                    .any(|p| p.parameter == format!("breakpoint_{index}_{side}"))
+            );
+        }
+    }
+    let (body, controller, drive) = (
+        lo.node_map["body"],
+        lo.node_map["controller.servo"],
+        lo.node_map["controller.servo.drive"],
+    );
+    let start = lo.system.checkpoint().unwrap();
+    let (dt, mut x, mut v, mut work, mut crossed) = (1.0 / 64.0, 0.0, 0.0, 0.0, false);
+    for _ in 0..32 {
+        // Independently stated force law, evaluated only every four physics steps.
+        let force = if x < 0.0 {
+            20.0 - 16.0 * x
+        } else if x < 0.02 {
+            20.0 - 200.0 * x
+        } else {
+            crossed = true;
+            16.0 - 48.0 * (x - 0.02) / 0.98
+        };
+        for _ in 0..4 {
+            let next_v = v + (force + SERVO_PUSH_N) * dt / 8.0;
+            let dx = (v + next_v) * 0.5 * dt;
+            x += dx;
+            v = next_v;
+            work -= force * dx;
+            with_cx(&CancelGate::new_clock_free(), |cx| {
+                lo.system.step(dt, cx).unwrap()
+            });
+            let got = lo.system.state::<Motion>(body).unwrap();
+            assert!((got.position_m - x).abs() < 1.0e-11);
+            assert!((got.velocity_m_s - v).abs() < 1.0e-11);
+        }
+    }
+    assert!(
+        crossed,
+        "the trajectory must exercise both positive-position segments"
+    );
+    assert!((lo.system.state::<SourceAccount>(drive).unwrap().energy_in_j - work).abs() < 1.0e-10);
+    assert_eq!(
+        lo.system
+            .state::<ControllerState>(controller)
+            .unwrap()
+            .samples(),
+        32
+    );
+    let end = lo.system.checkpoint().unwrap();
+    lo.system.restore(&start).unwrap();
+    for _ in 0..128 {
+        with_cx(&CancelGate::new_clock_free(), |cx| {
+            lo.system.step(dt, cx).unwrap()
+        });
+    }
+    assert_eq!(lo.system.state::<Motion>(body), end.state::<Motion>(body));
+    assert_eq!(
+        lo.system.state::<ControllerState>(controller),
+        end.state::<ControllerState>(controller)
+    );
+    assert_eq!(
+        lo.system.state::<SourceAccount>(drive),
+        end.state::<SourceAccount>(drive)
+    );
+}
+
+#[test]
+fn a_lookup_controller_holds_heat_until_its_sample_and_clips_cooling() {
+    let (cards, mut inp, warm) = servo_draft();
+    let t0 = inp.environment.base.ambient_temperature.value;
+    inp.controllers[0].sensor_ports = vec![(warm, "temperature".to_owned())];
+    inp.controllers[0].actuator_port = (warm, "thermal".to_owned());
+    inp.controllers[0].law = ControllerLaw::LookupTable {
+        breakpoints: [
+            (200.0, 100_000.0),
+            (t0, 100_000.0),
+            (t0 + 1.0, 0.0),
+            (600.0, -200_000.0),
+        ]
+        .into_iter()
+        .map(|(x, y)| (QtyAny::new(x, TEMPERATURE), QtyAny::new(y, POWER)))
+        .collect(),
+    };
+    let draft = DraftAssembly::admit(inp, &base_scenario("servo")).unwrap();
+    let mut lo = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .unwrap();
+    let capacity = lo
+        .receipt
+        .components
+        .iter()
+        .find(|c| c.part_name == "warm")
+        .unwrap()
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "heat_capacity")
+        .unwrap()
+        .value;
+    let (body, dt) = (lo.node_map["warm"], 1.0 / 64.0);
+    let (mut temperature, mut work) = (t0, 0.0);
+    for sample in 0..4 {
+        // The first sample holds 100 kW for a whole period, overshooting by
+        // 0.5625 K. Later samples request cooling; the heater's limiter holds 0 W.
+        let power = if sample == 0 { 100_000.0 } else { 0.0 };
+        for _ in 0..4 {
+            temperature += power * dt / capacity;
+            work += power * dt;
+            with_cx(&CancelGate::new_clock_free(), |cx| {
+                lo.system.step(dt, cx).unwrap()
+            });
+            assert!((lo.system.state::<f64>(body).unwrap() - temperature).abs() < 1.0e-10);
+        }
+    }
+    assert!(temperature > t0 + 1.0);
+    let source = lo
+        .system
+        .state::<SourceAccount>(lo.node_map["controller.servo.drive"])
+        .unwrap();
+    assert!((source.energy_in_j + work).abs() < 1.0e-9);
+}
+
+#[test]
+fn a_lookup_domain_exit_refuses_only_at_sampling_and_preserves_all_state() {
+    let (cards, mut inp, _) = servo_draft();
+    inp.controllers[0].law = ControllerLaw::LookupTable {
+        breakpoints: [(0.0, 16.0), (0.001, 16.0)]
+            .into_iter()
+            .map(|(x, y)| (QtyAny::new(x, LENGTH), QtyAny::new(y, FORCE)))
+            .collect(),
+    };
+    let draft = DraftAssembly::admit(inp, &base_scenario("servo")).unwrap();
+    let mut lo = LoweringRegistry::with_kernel_defaults()
+        .lower(&draft, &cards)
+        .unwrap();
+    let dt = 1.0 / 64.0;
+    for _ in 0..8 {
+        with_cx(&CancelGate::new_clock_free(), |cx| {
+            lo.system.step(dt, cx).unwrap()
+        });
+    }
+    let body = lo.node_map["body"];
+    assert!(lo.system.state::<Motion>(body).unwrap().position_m > 0.001);
+    let before = lo.system.checkpoint().unwrap();
+    let energy_before = lo.system.ledger().energy_residual_j();
+    let error = with_cx(&CancelGate::new_clock_free(), |cx| lo.system.step(dt, cx)).unwrap_err();
+    assert!(error.to_string().contains("lookup"), "{error}");
+    assert!(
+        error.to_string().contains("outside authored interval"),
+        "{error}"
+    );
+    assert_eq!(lo.system.time_s(), 0.125);
+    assert_eq!(lo.system.steps(), 8);
+    assert_eq!(
+        lo.system.state::<Motion>(body),
+        before.state::<Motion>(body)
+    );
+    let controller = lo.node_map["controller.servo"];
+    assert_eq!(
+        lo.system.state::<ControllerState>(controller),
+        before.state::<ControllerState>(controller)
+    );
+    let drive = lo.node_map["controller.servo.drive"];
+    assert_eq!(
+        lo.system.state::<SourceAccount>(drive),
+        before.state::<SourceAccount>(drive)
+    );
+    assert_eq!(lo.system.ledger().energy_residual_j(), energy_before);
+}
+
+#[test]
 fn a_controller_that_cannot_lower_refuses_by_name() {
     type Edit = fn(&mut DraftAssemblyInput);
     let (cards, inp, warm) = servo_draft();
@@ -2576,11 +2777,18 @@ fn a_controller_that_cannot_lower_refuses_by_name() {
         LoweringRegistry::with_kernel_defaults(),
         base_scenario("servo"),
     );
-    let cases: [(&str, Edit); 5] = [
-        ("lookup-table", |i| {
-            let (a, b) = (QtyAny::new(0.0, LENGTH), QtyAny::new(1.0, LENGTH));
+    let cases: [(&str, Edit); 6] = [
+        ("breakpoint 0 input has dimensions", |i| {
+            let (a, b) = (QtyAny::new(0.0, TIME), QtyAny::new(1.0, TIME));
             let (fa, fb) = (QtyAny::new(0.0, FORCE), QtyAny::new(1.0, FORCE));
             let breakpoints = vec![(a, fa), (b, fb)];
+            i.controllers[0].law = ControllerLaw::LookupTable { breakpoints };
+        }),
+        ("breakpoint 0 output has dimensions", |i| {
+            let breakpoints = [(0.0, 0.0), (1.0, 1.0)]
+                .into_iter()
+                .map(|(x, y)| (QtyAny::new(x, LENGTH), QtyAny::new(y, POWER)))
+                .collect();
             i.controllers[0].law = ControllerLaw::LookupTable { breakpoints };
         }),
         ("card-backed", |i| {
