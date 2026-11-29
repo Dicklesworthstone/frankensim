@@ -9,12 +9,20 @@ use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::SnapshotV2Error;
 use fs_ports::StableId;
 use fs_ports::component::{
-    CarriedStepAudit, Carrier, Class, Component, ContractViolation, EndOfStep, LoadLine,
-    MassStepAudit, PortLayout, PortRole, PortSpec, PortTangent, Proposal, Receipt, STREAM_CARRIED,
-    STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, audit_carried_step, audit_mass_step, audit_step,
+    CarriedStepAudit, Carrier, Class, Component, ContractViolation, EndOfStep, EntropyStepAudit,
+    LoadLine, MassStepAudit, PortLayout, PortRole, PortSpec, PortTangent, Proposal, Receipt,
+    STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE, StageResidual, audit_carried_step,
+    audit_entropy_step, audit_mass_step, audit_step,
 };
 
-use crate::erased::{Node, OnLine, OwnerError, Plain, Tangent};
+use crate::accelerator::{
+    AitkenConfig, BlockAcceleratorState, ControllerState, IqnIlsScratch, MAX_IQN_HISTORY,
+};
+use crate::diagnostics::{
+    BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, BudgetKind, PartialStepOutcome,
+    ReceiptDiagnostic, StepBudgets, StepDiagnostic, StepVerdict,
+};
+use crate::erased::{Node, OnLine, OwnerError, Plain, Stage, Tangent, TangentStage};
 use crate::ledger::{
     Account, BoundaryAccount, ConnectionAccount, Ledger, NodeAccount, SinkAccount, Sum,
 };
@@ -24,12 +32,41 @@ use crate::wiring::{
     RouteTemperature, blocks_in_dependency_order, tolerance_group,
 };
 
+mod analysis;
+mod events;
 mod line;
+mod modes;
+mod multirate;
+mod plan;
+mod scalar;
 mod snapshot;
 
+pub use analysis::{
+    AnalysisError, AnalysisKind, AnalysisOutcome, AnalysisRequest, BoundaryChannel,
+    HarmonicResponse, LinearizeConfig, ModalAnalysis, ModalConfig, ModalMode, OutputChannel,
+    PeriodicHbConfig, PeriodicHbSolution, PeriodicShootingConfig, PeriodicShootingSolution,
+    RequiredTier, SensitivityConfig, StateMap, StateSpaceLinearization, StationaryConfig,
+    StationarySolution, StepAdjointSensitivity, StepObjective, StepTangentSensitivity,
+    TrajectoryAdjointResult, TrajectoryStepPartials,
+};
+pub use events::{
+    EventBracket, EventConfig, EventDirection, EventError, EventReport, EventSetConfig,
+    EventSetError, EventSetReport, EventSetStatus, EventStatus, LocatedEvent,
+};
+pub use multirate::{
+    CrossRateChannel, MAX_CROSS_RATE_ITERATIONS, MAX_MULTIRATE_SUBSTEPS, MultirateConfig,
+    MultirateError, MultirateEventReport, MultiratePlan, MultirateStepReport, RateGroup,
+    SlowInterpolation,
+};
+pub use plan::{
+    AlgebraicLoopAudit, BlockClass, BlockCostEstimate, BlockPlan, CAUSALIZATION_AUDIT_SCHEMA,
+    CausalDetermination, CausalMatchingEntry, CausalizationAudit, EXECUTION_PLAN_SCHEMA,
+    ExecutionPlan, TearStrategy, TimeScaleGroup, TimeScaleTier,
+};
 pub use snapshot::SystemImage;
 
 use line::{Line, LineTear};
+use scalar::ScalarPlan;
 
 /// A prescribed port input: `(t0, dt, values)` fills the value held over the
 /// step that starts at `t0` and lasts `dt`.
@@ -170,7 +207,8 @@ pub struct SolveConfig {
     pub relative_tolerance: f64,
     /// Interface residual always allowed, in the unknown's own unit.
     pub absolute_tolerance: f64,
-    /// Newton iterations allowed per block and trial.
+    /// Scalar bracket probes, Newton updates and backtracks allowed per
+    /// block and trial.
     pub max_iterations: u32,
     /// Times one step may be shortened at a component's request.
     pub max_shortenings: u32,
@@ -313,6 +351,9 @@ pub enum SystemError {
         /// The rejected step [s].
         dt_s: f64,
     },
+    /// An explicit step budget (evaluations, work units, or wall time) ran out
+    /// before convergence or publication. Nothing was published.
+    BudgetExhausted(PartialStepOutcome),
     /// Cancellation was requested.
     Cancelled,
 }
@@ -320,8 +361,15 @@ pub enum SystemError {
 impl fmt::Display for SystemError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InterfaceCarried { connection, carried, defect, tolerance } => write!(f,
-                "connection {connection} left carried coordinate {carried} uncancelled by {defect} (tolerance {tolerance})"),
+            Self::InterfaceCarried {
+                connection,
+                carried,
+                defect,
+                tolerance,
+            } => write!(
+                f,
+                "connection {connection} left carried coordinate {carried} uncancelled by {defect} (tolerance {tolerance})"
+            ),
             Self::Component { node, phase, error } => {
                 write!(f, "component `{node}` refused in {phase:?}: {error:?}")
             }
@@ -351,7 +399,10 @@ impl fmt::Display for SystemError {
                 write!(f, "component `{node}` is inside a loop and needs {needs}")
             }
             Self::LoadLine { node, reason } => {
-                write!(f, "component `{node}` cannot be put on its load line: {reason}")
+                write!(
+                    f,
+                    "component `{node}` cannot be put on its load line: {reason}"
+                )
             }
             Self::GuessRequired { port } => write!(
                 f,
@@ -383,6 +434,17 @@ impl fmt::Display for SystemError {
                 write!(f, "the step was shortened too often (last {dt_s} s)")
             }
             Self::Step { dt_s } => write!(f, "step {dt_s} s is not positive and finite"),
+            Self::BudgetExhausted(partial) => write!(
+                f,
+                "step {} budget exhausted on block {} ({}) after {} iterations ({} evals, {} work, worst residual {})",
+                partial.budget,
+                partial.block_index,
+                partial.mode,
+                partial.iterations,
+                partial.spent_evaluations,
+                partial.spent_work_units,
+                partial.worst_residual
+            ),
             Self::Cancelled => write!(f, "cancelled"),
         }
     }
@@ -455,7 +517,8 @@ impl std::error::Error for CheckpointError {}
 /// A reusable in-memory checkpoint of one sealed [`System`].
 ///
 /// It retains accepted component states, interface values and warm starts,
-/// the compensated clock, step count, complete ledger and solve configuration.
+/// last-step receipts and interface allowances, the compensated clock, step
+/// count, complete ledger and solve configuration.
 /// It can be inspected after its system is dropped, but can be restored only
 /// into the same system that created it. It contains no candidate trial state.
 ///
@@ -468,10 +531,13 @@ pub struct Checkpoint {
     accepted: Vec<Box<dyn Any>>,
     inputs: Vec<f64>,
     outputs: Vec<f64>,
+    allowance: Vec<f64>,
+    receipts: Vec<Receipt>,
     time: Sum,
     steps: u64,
     ledger: Ledger,
     config: SolveConfig,
+    controller: ControllerState,
 }
 
 impl fmt::Debug for Checkpoint {
@@ -515,6 +581,21 @@ impl Checkpoint {
     #[must_use]
     pub fn config(&self) -> SolveConfig {
         self.config
+    }
+
+    /// Adaptive step-size controller memory captured by this checkpoint [s].
+    #[must_use]
+    pub fn suggested_dt_s(&self) -> Option<f64> {
+        self.controller.suggested_dt_s
+    }
+
+    /// Fixed-point dynamic relaxation weight stored for `block` in this checkpoint.
+    #[must_use]
+    pub fn block_relaxation_omega(&self, block: usize) -> Option<f64> {
+        self.controller
+            .blocks
+            .get(block)
+            .map(BlockAcceleratorState::relaxation_omega)
     }
 }
 
@@ -642,9 +723,11 @@ impl SystemBuilder {
     /// of the flow, to be stepped on the load line its neighbours present
     /// ([`LoadLine`]): dry friction, a contact.
     ///
-    /// Inside a loop the solve finds the line once per step and the
-    /// component settles on it; one such component per loop. Where every
-    /// flow of its line is prescribed or comes from an earlier block, there
+    /// Inside a loop the solve finds each owner's line once per step with
+    /// the other load-line owners' efforts held, then solves their coupled
+    /// relations together. Redundant active constraints can leave the
+    /// interface Jacobian singular and are refused rather than regularized.
+    /// Where every flow is prescribed or comes from an earlier block, there
     /// is no line to find and the component is stepped by its mandatory
     /// tier.
     ///
@@ -675,7 +758,61 @@ impl SystemBuilder {
             });
         }
         let candidate = Box::new(state.clone());
-        self.insert(name, Box::new(OnLine(component)), Box::new(state), candidate)
+        self.insert(
+            name,
+            Box::new(OnLine(component)),
+            Box::new(state),
+            candidate,
+        )
+    }
+
+    /// Add a component that offers the [`StageResidual`] monolithic tier.
+    ///
+    /// When every component in a looped block offers [`StageResidual`], the
+    /// coupled-step driver solves the block monolithically through `fs-solver`'s
+    /// fallible Newton--Krylov adapter.
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_with_stage_residual<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: StageResidual + 'static,
+        C::State: 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert(name, Box::new(Stage(component)), Box::new(state), candidate)
+    }
+
+    /// Add a component offering both [`PortTangent`] and [`StageResidual`],
+    /// enabling runtime selection between interface Newton, fixed-point, and
+    /// monolithic Newton--Krylov solve modes on the same sealed graph.
+    ///
+    /// # Errors
+    /// A repeated name or an invalid port list.
+    #[allow(clippy::result_large_err)]
+    pub fn add_with_tangent_and_stage_residual<C>(
+        &mut self,
+        name: &str,
+        component: C,
+        state: C::State,
+    ) -> Result<NodeId, AdmissionError>
+    where
+        C: PortTangent + StageResidual + 'static,
+        C::State: 'static,
+    {
+        let candidate = Box::new(state.clone());
+        self.insert(
+            name,
+            Box::new(TangentStage(component)),
+            Box::new(state),
+            candidate,
+        )
     }
 
     /// The port of `node` with identifier `id`.
@@ -769,23 +906,6 @@ impl SystemBuilder {
                     b: self.label(b),
                 });
             }
-            if !left.dimensions_compatible(right) {
-                return Err(AdmissionError::Dimensions {
-                    a: self.label(a),
-                    b: self.label(b),
-                    detail: format!(
-                        "effort {:?} vs {:?}, flow {:?} vs {:?}, metric {:?} vs {:?}, signal {:?} vs {:?}",
-                        left.effort_dims(),
-                        right.effort_dims(),
-                        left.flow_dims(),
-                        right.flow_dims(),
-                        left.metric_dims(),
-                        right.metric_dims(),
-                        left.signal_dims(),
-                        right.signal_dims(),
-                    ),
-                });
-            }
             self.need_pairing_match(a, b)
         } else {
             Err(AdmissionError::Mismatch {
@@ -844,17 +964,6 @@ impl SystemBuilder {
                     return Err(AdmissionError::Mismatch {
                         a: self.label(setter),
                         b: self.label(member),
-                    });
-                }
-                if self.spec(setter).metric_dims() != self.spec(member).metric_dims() {
-                    return Err(AdmissionError::Dimensions {
-                        a: self.label(setter),
-                        b: self.label(member),
-                        detail: format!(
-                            "geared junction requires matching metric dimensions ({:?} vs {:?})",
-                            self.spec(setter).metric_dims(),
-                            self.spec(member).metric_dims(),
-                        ),
                     });
                 }
                 self.need_pairing_match(setter, member)?;
@@ -1073,17 +1182,6 @@ impl SystemBuilder {
                 b: self.label(b),
             });
         }
-        if self.spec(a).metric_dims() != self.spec(b).metric_dims() {
-            return Err(AdmissionError::Dimensions {
-                a: self.label(a),
-                b: self.label(b),
-                detail: format!(
-                    "scalar transformer requires matching metric dimensions ({:?} vs {:?})",
-                    self.spec(a).metric_dims(),
-                    self.spec(b).metric_dims(),
-                ),
-            });
-        }
         self.need_pairing_match(a, b)?;
         if !ratio.is_finite() || ratio == 0.0 {
             return Err(AdmissionError::TransformerRatio { ratio });
@@ -1093,33 +1191,6 @@ impl SystemBuilder {
         self.connections
             .push(Connection::Transformer { a, b, ratio });
         Ok(())
-    }
-
-    /// Connect power ports through an ideal transformer after checking the
-    /// ratio's `fs-qty` SI dimensions (`e_a = ratio * e_b`, `f_b = -ratio * f_a`)
-    /// at admission. Runtime steps execute with the plain `f64` ratio.
-    ///
-    /// # Errors
-    /// [`AdmissionError::Dimensions`] if `ratio_dims` disagrees with the
-    /// ports' effort, flow, or metric dimensions, plus the refusals of
-    /// [`Self::transformer`].
-    pub fn transformer_with_dims(
-        &mut self,
-        a: PortRef,
-        b: PortRef,
-        ratio: f64,
-        ratio_dims: fs_qty::Dims,
-    ) -> Result<(), AdmissionError> {
-        self.need_power_map_roles(a, b)?;
-        let expected = self.spec(a).transformer_ratio_dims(self.spec(b));
-        if expected != Some(ratio_dims) {
-            return Err(AdmissionError::Dimensions {
-                a: self.label(a),
-                b: self.label(b),
-                detail: format!("transformer ratio dims {ratio_dims:?}, expected {expected:?}"),
-            });
-        }
-        self.transformer(a, b, ratio)
     }
 
     /// Connect power ports of possibly different widths by an adjoint pair.
@@ -1147,33 +1218,6 @@ impl SystemBuilder {
         map: Vec<f64>,
     ) -> Result<(), AdmissionError> {
         self.power_map_members(vec![(a, map)], b)
-    }
-
-    /// Connect power ports by an adjoint pair after checking the flow-map
-    /// matrix's `fs-qty` SI dimensions (`f_b = -P f_a`,
-    /// `e_a = M_a^-1 P^T M_b e_b`) at admission. Runtime steps keep plain `f64`.
-    ///
-    /// # Errors
-    /// [`AdmissionError::Dimensions`] if `map_dims` disagrees with the ports'
-    /// effort, flow, and metric dimensions, plus the refusals of
-    /// [`Self::power_map`].
-    pub fn power_map_with_dims(
-        &mut self,
-        a: PortRef,
-        b: PortRef,
-        map: Vec<f64>,
-        map_dims: fs_qty::Dims,
-    ) -> Result<(), AdmissionError> {
-        self.need_power_map_roles(a, b)?;
-        let expected = self.spec(a).power_map_dims(self.spec(b));
-        if expected != Some(map_dims) {
-            return Err(AdmissionError::Dimensions {
-                a: self.label(a),
-                b: self.label(b),
-                detail: format!("power-map entry dims {map_dims:?}, expected {expected:?}"),
-            });
-        }
-        self.power_map(a, b, map)
     }
 
     /// Connect several effort-receiving power ports to one flow-receiving
@@ -1412,6 +1456,54 @@ impl SystemBuilder {
         Ok(())
     }
 
+    /// Map a signal output to an input of possibly different width.
+    ///
+    /// `map` is row-major with `to.width()` rows and `from.width()`
+    /// columns. Each input receives the corresponding row's weighted sum
+    /// of the output. A row such as `[0, 1, 0]` selects a controller's
+    /// second output for a scalar actuator; multiple connections may read
+    /// the same output. Negative gains, zero rows and rank-deficient maps
+    /// are allowed. The coefficients supply any conversion between the
+    /// authored signal coordinates; no units are inferred.
+    ///
+    /// Signals carry no physical power. This connection adds no storage,
+    /// delay or controller state, and is not a power-port transformer.
+    /// Its fixed coefficients enter the execution plan, including loop
+    /// tangents, and the system's durable problem identity.
+    ///
+    /// # Errors
+    /// Wrong roles, a matrix with the wrong number of entries, a nonfinite
+    /// coefficient, or an input already driven. Refusal leaves the builder
+    /// unchanged.
+    pub fn signal_map(
+        &mut self,
+        from: PortRef,
+        to: PortRef,
+        map: Vec<f64>,
+    ) -> Result<(), AdmissionError> {
+        self.need_role(from, PortRole::SignalOut, "a signal output")?;
+        self.need_role(to, PortRole::SignalIn, "a signal input")?;
+        let rows = self.spec(to).width();
+        let columns = self.spec(from).width();
+        if rows.checked_mul(columns) != Some(map.len()) {
+            return Err(AdmissionError::MapShape {
+                rows,
+                columns,
+                entries: map.len(),
+            });
+        }
+        for (index, &value) in map.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(AdmissionError::MapCoefficient { index, value });
+            }
+        }
+        self.check_free(&[to])?;
+        self.take(&[to]);
+        self.connections
+            .push(Connection::SignalMap { from, to, map });
+        Ok(())
+    }
+
     /// Prescribe the input side of `port` from outside the system.
     ///
     /// # Errors
@@ -1633,6 +1725,19 @@ impl SystemBuilder {
                         drivers[index] = Driver::Linear(vec![(from_out + offset, 1.0)]);
                     }
                 }
+                Connection::SignalMap { from, to, map } => {
+                    let from_out = output_of(*from).start;
+                    let columns = self.spec(*from).width();
+                    for (row, index) in input_of(*to).enumerate() {
+                        let terms = (0..columns)
+                            .filter_map(|column| {
+                                let coefficient = map[row * columns + column];
+                                (coefficient != 0.0).then_some((from_out + column, coefficient))
+                            })
+                            .collect();
+                        drivers[index] = Driver::Linear(terms);
+                    }
+                }
             }
         }
         for (boundary, (port, _)) in self.boundaries.iter().enumerate() {
@@ -1660,12 +1765,14 @@ impl SystemBuilder {
         // taken over what its neighbours return as the END of their flows:
         // the same outputs' companions, with the same signs and ratios. A
         // port that names none is joined only to neighbours whose flow ends
-        // the step by the midpoint relation.
+        // the step by the midpoint relation, unless its line reads only the
+        // means of its flows: then it is joined to any.
         for node in 0..count {
             let Some(line_ports) = self.nodes[node].line_ports() else {
                 continue;
             };
             let ends = self.nodes[node].line_ends();
+            let mean_only = self.nodes[node].reads_mean_flows_only();
             for (position, &port) in line_ports.iter().enumerate() {
                 let refuse = |reason: &'static str| AdmissionError::LineEnd {
                     port: self.label(PortRef { node, port }),
@@ -1692,6 +1799,7 @@ impl SystemBuilder {
                         }
                         Some(range)
                     }
+                    None if mean_only => continue,
                     None => None,
                 };
                 for (offset, flow) in flows.enumerate() {
@@ -1828,9 +1936,9 @@ impl SystemBuilder {
         // A component on a load line whose flows are solved in a loop: the
         // drivers of those flows gain a term per effort of the component,
         // for the line's compliance, and the block keeps the line.
-        let mut lines: Vec<Option<Line>> = Vec::new();
-        lines.resize_with(blocks.len(), || None);
-        let mut line_of = vec![usize::MAX; count];
+        let mut lines: Vec<Vec<Line>> = Vec::new();
+        lines.resize_with(blocks.len(), Vec::new);
+        let mut line_of = vec![(usize::MAX, usize::MAX); count];
         for node in 0..count {
             let Some(ports) = self.nodes[node].line_ports() else {
                 continue;
@@ -1852,12 +1960,6 @@ impl SystemBuilder {
             }
             if places.iter().all(|&(_, _, unknown)| unknown == usize::MAX) {
                 continue;
-            }
-            if let Some(first) = &lines[block] {
-                return Err(AdmissionError::TwoLines {
-                    first: self.names[first.node].clone(),
-                    second: self.names[node].clone(),
-                });
             }
             let own = places.len();
             for &(input, _, unknown) in &places {
@@ -1899,8 +2001,8 @@ impl SystemBuilder {
                     ends.push((input, unknown));
                 }
             }
-            line_of[node] = block;
-            lines[block] = Some(Line::new(node, places, ends));
+            line_of[node] = (block, lines[block].len());
+            lines[block].push(Line::new(node, places, ends));
         }
         let block_work = blocks
             .iter()
@@ -1915,10 +2017,10 @@ impl SystemBuilder {
                 let affine = block.nodes.iter().all(|&node| {
                     self.nodes[node].class() == Class::ExactLinear && self.nodes[node].has_tangent()
                 });
-                let line_node = line.as_ref().map(|line| line.node);
-                let affine_line_nodes = line_node.is_some()
+                let single_line_node = (line.len() == 1).then(|| line[0].node);
+                let affine_line_nodes = single_line_node.is_some()
                     && block.nodes.iter().all(|&node| {
-                        Some(node) == line_node
+                        Some(node) == single_line_node
                             || (self.nodes[node].class() == Class::ExactLinear
                                 && self.nodes[node].has_tangent())
                     });
@@ -1928,10 +2030,13 @@ impl SystemBuilder {
                     &input_owner,
                     &output_start,
                     affine,
-                    line_node,
+                    single_line_node,
                     affine_line_nodes,
                 );
-                if line.is_some() {
+                if line.is_empty() {
+                    work.scalar = self.scalar_plan(block, &drivers, &input_owner, &output_owner);
+                }
+                if !line.is_empty() {
                     let declares = |node: usize| self.nodes[node].has_tangent();
                     work.found =
                         Found::plan(block, &input_owner, &input_start, &output_start, &declares);
@@ -1996,8 +2101,15 @@ impl SystemBuilder {
                 .enumerate()
                 .map(|(index, name)| NodeAccount {
                     name: name.clone(),
-                    carried: vec![None; self.nodes[index].ports().iter()
-                        .map(PortSpec::carried_quantities).max().unwrap_or(0)],
+                    carried: vec![
+                        None;
+                        self.nodes[index]
+                            .ports()
+                            .iter()
+                            .map(PortSpec::carried_quantities)
+                            .max()
+                            .unwrap_or(0)
+                    ],
                     has_streams: self.nodes[index]
                         .ports()
                         .iter()
@@ -2005,16 +2117,23 @@ impl SystemBuilder {
                     ..NodeAccount::default()
                 })
                 .collect(),
-            connections: self.connections.iter().map(|connection| {
-                let mut members = Vec::new();
-                connection.energy_members(&mut members);
-                let carried = members.iter().map(|port| self.spec(*port).carried_quantities())
-                    .max().unwrap_or(0);
-                ConnectionAccount {
-                    carried_defect: vec![Account::default(); carried],
-                    ..ConnectionAccount::default()
-                }
-            }).collect(),
+            connections: self
+                .connections
+                .iter()
+                .map(|connection| {
+                    let mut members = Vec::new();
+                    connection.energy_members(&mut members);
+                    let carried = members
+                        .iter()
+                        .map(|port| self.spec(*port).carried_quantities())
+                        .max()
+                        .unwrap_or(0);
+                    ConnectionAccount {
+                        carried_defect: vec![Account::default(); carried],
+                        ..ConnectionAccount::default()
+                    }
+                })
+                .collect(),
             boundaries: self
                 .boundaries
                 .iter()
@@ -2034,7 +2153,7 @@ impl SystemBuilder {
                 .collect(),
             ..Ledger::default()
         };
-        let boundary_values = self
+        let boundary_values: Vec<Vec<f64>> = self
             .boundaries
             .iter()
             .map(|(port, _)| vec![0.0; self.spec(*port).input_width()])
@@ -2103,6 +2222,24 @@ impl SystemBuilder {
             .iter()
             .map(|connection| vec![0.0; connection.carried_defect.len()])
             .collect();
+        let init_omega = AitkenConfig::default().initial_relaxation;
+        let controller_blocks: Vec<BlockAcceleratorState> = blocks
+            .iter()
+            .map(|block| {
+                let hist = if block.looped() { MAX_IQN_HISTORY } else { 0 };
+                BlockAcceleratorState::new(block.unknowns.len(), hist, init_omega)
+            })
+            .collect();
+        let accepted_controller = ControllerState {
+            suggested_dt_s: None,
+            blocks: controller_blocks,
+        };
+        let candidate_controller = accepted_controller.clone();
+        let block_count = blocks.len();
+        let boundary_bias: Vec<Vec<f64>> = boundary_values
+            .iter()
+            .map(|vals| vec![0.0; vals.len()])
+            .collect();
         Ok(System {
             identity: Rc::new(()),
             names: self.names,
@@ -2115,6 +2252,7 @@ impl SystemBuilder {
             boundaries: self.boundaries,
             boundary_events: self.boundary_events,
             boundary_values,
+            boundary_bias,
             drivers,
             blocks,
             block_work,
@@ -2137,6 +2275,7 @@ impl SystemBuilder {
             input_allowance: vec![0.0; inputs],
             accepted_allowance: vec![0.0; inputs],
             receipts: vec![Receipt::lossless(0.0, 0.0); count],
+            accepted_receipts: vec![Receipt::lossless(0.0, 0.0); count],
             port_energy: vec![0.0; ports],
             port_entropy: vec![0.0; ports],
             port_mass: vec![0.0; ports],
@@ -2153,6 +2292,12 @@ impl SystemBuilder {
             steps: 0,
             ledger,
             config: SolveConfig::default(),
+            accepted_controller,
+            candidate_controller,
+            accepted_generation: 0,
+            solver_policy: BlockSolverPolicy::default(),
+            budgets: StepBudgets::default(),
+            step_tracker: StepTracker::with_capacity(block_count),
         })
     }
 }
@@ -2167,6 +2312,7 @@ enum Trial {
 struct StepScratch {
     defects: Vec<f64>,
     mass_audits: Vec<Option<MassStepAudit>>,
+    entropy_audits: Vec<Option<EntropyStepAudit>>,
     members: Vec<PortRef>,
     group_members: Vec<PortRef>,
     connection_rows: Vec<(f64, f64, f64)>,
@@ -2178,7 +2324,14 @@ struct StepScratch {
 /// that is affine throughout, the factors of its interface Jacobian.
 #[derive(Default)]
 struct BlockWork {
+    /// A single monotone feedback coordinate, with the remaining graph
+    /// evaluated in dependency order before the ordinary convergence audit.
+    scalar: Option<ScalarPlan>,
     residual: Vec<f64>,
+    /// Valid inputs before a Newton update. A smooth block can retract a
+    /// refused update along this same correction without changing the state
+    /// from which any component proposes.
+    update_start: Vec<f64>,
     /// First-order size of the rounding in each residual: how strongly its
     /// driver's sources depend on the block's inputs, times the size of
     /// those inputs. Known after a tangent assembly.
@@ -2200,13 +2353,11 @@ struct BlockWork {
     /// readers: `slots[slot_start[column]..]`, in the readers' order.
     slots: Vec<usize>,
     slot_start: Vec<usize>,
-    /// For a block with a load line: the interface Jacobian with the line
-    /// component's own columns left out (`I - T_neighbours`), and its slots.
+    /// Condensed factorization with a single load-line owner's columns left
+    /// out, used for load-line compliance and Woodbury tearing.
     line_condensed: Condensed,
     line_slots: Vec<usize>,
     line_slot_start: Vec<usize>,
-    /// When tearing on the line component's outputs reduces the dense solve
-    /// size, the Woodbury tear workspace for `J = M - B D_L P_L`.
     line_tear: Option<LineTear>,
     /// Rows whose driver's slopes depend on the outputs it reads, each with
     /// its part of `varying_terms`: per term of the driver, the reader that
@@ -2223,13 +2374,11 @@ struct BlockWork {
     /// Of an affine block: the step its factors were made for (NaN if it
     /// has none).
     kept_dt_s: f64,
-    /// For a block with a load line: every neighbour is `ExactLinear` with a
-    /// declared tangent and every varying driver is `Driver::OnLine`, so the
-    /// neighbour factors, compliance matrix, neighbour columns and `Z = M^-1 B`
-    /// depend on the step length alone.
+    /// Every neighbour of a single-load-line block is `ExactLinear` with a
+    /// declared tangent and every varying driver is a load line, so the
+    /// neighbour factors, compliance matrix, and Woodbury `Z` basis depend
+    /// on `dt_s` alone.
     affine_line: bool,
-    /// Step length for which the affine-line factors, compliance and neighbour
-    /// columns are valid (NaN if none).
     kept_line_dt_s: f64,
     /// The Jacobian's entries off the identity as `(row, column, value)`,
     /// in the order the most recent assembly formed them: how the target
@@ -2253,11 +2402,61 @@ struct BlockWork {
     /// What finding the block's load line evaluated, kept for the solve's
     /// first pass. Empty for a block without a load line.
     found: Found,
+    /// Pre-allocated fixed-point iterate vectors (current `x`, image `G(x)`,
+    /// next `x_next`) and IQN-ILS scratch so warm fixed-point steps allocate nothing.
+    fp_current: Vec<f64>,
+    fp_image: Vec<f64>,
+    fp_next: Vec<f64>,
+    iqn_scratch: IqnIlsScratch,
 }
 
 impl BlockWork {
+    /// Drop any cached Jacobian/load-line factors so the next solve rebuilds
+    /// them freshly from the accepted state.
+    fn invalidate_caches(&mut self) {
+        self.kept_dt_s = f64::NAN;
+        self.kept_line_dt_s = f64::NAN;
+        self.found.clear();
+    }
+
+    /// Bytes of pre-allocated static workspace held by this block.
+    fn workspace_bytes(&self, group_count: usize) -> usize {
+        use core::mem::size_of;
+        let vec_f64 = (self.residual.len()
+            + self.update_start.len()
+            + self.rounding.len()
+            + self.allowance.len()
+            + group_count
+            + self.floor.len()
+            + self.carried.len()
+            + self.scale.len()
+            + self.kind_rounding.len()
+            + self.fp_current.len()
+            + self.fp_image.len()
+            + self.fp_next.len())
+            * size_of::<f64>();
+        let structural = self.column_readers.len() * size_of::<Range<usize>>()
+            + self.readers.len() * size_of::<(usize, usize, f64)>()
+            + (self.slots.len()
+                + self.slot_start.len()
+                + self.line_slots.len()
+                + self.line_slot_start.len()
+                + self.varying_terms.len())
+                * size_of::<usize>()
+            + self.varying.len() * size_of::<(usize, Range<usize>)>()
+            + self.slots.len() * size_of::<(usize, usize, f64)>();
+        let found = self.found.inputs.len() * size_of::<f64>()
+            + self.found.columns.len() * size_of::<f64>();
+        vec_f64
+            + structural
+            + found
+            + self.condensed.workspace_bytes()
+            + self.line_condensed.workspace_bytes()
+            + self.line_tear.as_ref().map_or(0, LineTear::workspace_bytes)
+    }
     /// Workspaces and reader lists of `block`. `affine` says whether every
     /// component of it is exactly linear and declares its tangent.
+    #[allow(clippy::too_many_lines)]
     fn plan(
         block: &Block,
         drivers: &[Driver],
@@ -2345,80 +2544,81 @@ impl BlockWork {
             );
         }
         let entries = slots.len();
-        let (line_condensed, line_slots, line_slot_start, line_tear) =
-            if let Some(ln) = line_node {
-                let line_pattern: Vec<Vec<usize>> = pattern
-                    .iter()
-                    .enumerate()
-                    .map(|(column, rows)| {
-                        if input_owner[block.unknowns[column]] == ln {
-                            Vec::new()
-                        } else {
-                            rows.clone()
-                        }
-                    })
-                    .collect();
-                let line_condensed = Condensed::plan(&line_pattern);
-                let mut line_slots = Vec::new();
-                let mut line_slot_start = Vec::with_capacity(m);
-                for (column, range) in column_readers.iter().enumerate() {
-                    line_slot_start.push(line_slots.len());
-                    if input_owner[block.unknowns[column]] != ln {
-                        line_slots.extend(
-                            readers[range.clone()]
-                                .iter()
-                                .map(|&(row, _, _)| line_condensed.slot(row, column)),
-                        );
+        let (line_condensed, line_slots, line_slot_start, line_tear) = if let Some(ln) = line_node {
+            let line_pattern: Vec<Vec<usize>> = pattern
+                .iter()
+                .enumerate()
+                .map(|(column, rows)| {
+                    if input_owner[block.unknowns[column]] == ln {
+                        Vec::new()
+                    } else {
+                        rows.clone()
                     }
+                })
+                .collect();
+            let line_condensed = Condensed::plan(&line_pattern);
+            let mut line_slots = Vec::new();
+            let mut line_slot_start = Vec::with_capacity(m);
+            for (column, range) in column_readers.iter().enumerate() {
+                line_slot_start.push(line_slots.len());
+                if input_owner[block.unknowns[column]] != ln {
+                    line_slots.extend(
+                        readers[range.clone()]
+                            .iter()
+                            .map(|&(row, _, _)| line_condensed.slot(row, column)),
+                    );
                 }
-                let ln_pos = block
-                    .nodes
-                    .binary_search(&ln)
-                    .expect("a block's load-line component belongs to its block");
-                let ln_outputs = output_start[ln]..output_start[ln + 1];
-                let mut active_outputs = Vec::new();
-                for &target in &block.unknowns {
-                    match &drivers[target] {
-                        Driver::OnLine { terms, own } => {
-                            for &(source, _) in &terms[..terms.len() - own] {
-                                if ln_outputs.contains(&source) {
-                                    active_outputs.push(source - ln_outputs.start);
-                                }
-                            }
-                        }
-                        other => {
-                            sources.clear();
-                            other.sources(&mut sources);
-                            for &source in &sources {
-                                if ln_outputs.contains(&source) {
-                                    active_outputs.push(source - ln_outputs.start);
-                                }
+            }
+            let ln_pos = block
+                .nodes
+                .binary_search(&ln)
+                .expect("a block's load-line component belongs to its block");
+            let ln_outputs = output_start[ln]..output_start[ln + 1];
+            let mut active_outputs = Vec::new();
+            for &target in &block.unknowns {
+                match &drivers[target] {
+                    Driver::OnLine { terms, own } => {
+                        for &(source, _) in &terms[..terms.len() - own] {
+                            if ln_outputs.contains(&source) {
+                                active_outputs.push(source - ln_outputs.start);
                             }
                         }
                     }
+                    other => {
+                        sources.clear();
+                        other.sources(&mut sources);
+                        for &source in &sources {
+                            if ln_outputs.contains(&source) {
+                                active_outputs.push(source - ln_outputs.start);
+                            }
+                        }
+                    }
                 }
-                active_outputs.sort_unstable();
-                active_outputs.dedup();
-                let line_tear = LineTear::plan(
-                    m,
-                    ln,
-                    &block.unknowns,
-                    input_owner,
-                    active_outputs,
-                    of_node[ln_pos].clone(),
-                )
-                .filter(|tear| line_condensed.kept() + tear.width() < condensed.kept());
-                (line_condensed, line_slots, line_slot_start, line_tear)
-            } else {
-                (Condensed::default(), Vec::new(), Vec::new(), None)
-            };
+            }
+            active_outputs.sort_unstable();
+            active_outputs.dedup();
+            let line_tear = LineTear::plan(
+                m,
+                ln,
+                &block.unknowns,
+                input_owner,
+                active_outputs,
+                of_node[ln_pos].clone(),
+            )
+            .filter(|tear| line_condensed.kept() + tear.width() < condensed.kept());
+            (line_condensed, line_slots, line_slot_start, line_tear)
+        } else {
+            (Condensed::default(), Vec::new(), Vec::new(), None)
+        };
         let affine_line = line_node.is_some()
             && affine_line_nodes
             && varying
                 .iter()
                 .all(|&(row, _)| matches!(drivers[block.unknowns[row]], Driver::OnLine { .. }));
         Self {
+            scalar: None,
             residual: vec![0.0; m],
+            update_start: vec![0.0; m],
             rounding: vec![0.0; m],
             allowance: vec![0.0; m],
             group_scale: Vec::new(),
@@ -2445,6 +2645,14 @@ impl BlockWork {
             scale: vec![0.0; m],
             kind_rounding: vec![0.0; m],
             found: Found::default(),
+            fp_current: vec![0.0; m],
+            fp_image: vec![0.0; m],
+            fp_next: vec![0.0; m],
+            iqn_scratch: if m > 0 {
+                IqnIlsScratch::new(m, MAX_IQN_HISTORY)
+            } else {
+                IqnIlsScratch::default()
+            },
         }
     }
 }
@@ -2583,6 +2791,44 @@ impl Found {
     }
 }
 
+/// Zero-allocation per-step evaluation, work, wall-clock, and block-diagnostic
+/// tracker owned by [`System`].
+#[derive(Default)]
+struct StepTracker {
+    evaluations: u64,
+    work_units: u64,
+    wall_start: Option<std::time::Instant>,
+    blocks: Vec<BlockStepDiagnostic>,
+    block_timing_enabled: bool,
+    block_timings_ns: Vec<u64>,
+}
+
+impl StepTracker {
+    fn with_capacity(block_count: usize) -> Self {
+        Self {
+            evaluations: 0,
+            work_units: 0,
+            wall_start: None,
+            blocks: Vec::with_capacity(block_count),
+            block_timing_enabled: false,
+            block_timings_ns: Vec::new(),
+        }
+    }
+
+    fn reset(&mut self, budgets: StepBudgets) {
+        self.evaluations = 0;
+        self.work_units = 0;
+        self.wall_start = budgets.max_wall_ns.map(|_| std::time::Instant::now());
+        self.blocks.clear();
+    }
+
+    fn elapsed_wall_ns(&self) -> u64 {
+        self.wall_start.map_or(0, |start| {
+            u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX)
+        })
+    }
+}
+
 /// Components joined by connections, stepped as one.
 ///
 /// The system owns every state in two generations, accepted and candidate. A
@@ -2606,15 +2852,16 @@ pub struct System {
     boundaries: Vec<(PortRef, BoundaryFn)>,
     boundary_events: Vec<Vec<f64>>,
     boundary_values: Vec<Vec<f64>>,
+    boundary_bias: Vec<Vec<f64>>,
     drivers: Vec<Driver>,
     blocks: Vec<Block>,
     /// Per block, what its solve keeps between steps.
     block_work: Vec<BlockWork>,
-    /// Per block, its component on a load line, if its flows are solved
-    /// there; and per component, the block whose line it is on
-    /// (`usize::MAX` for none).
-    lines: Vec<Option<Line>>,
-    line_of: Vec<usize>,
+    /// Per block, its components on load lines whose flows are solved
+    /// there; and per component, its block and position in that list
+    /// (`usize::MAX` in both positions for none).
+    lines: Vec<Vec<Line>>,
+    line_of: Vec<(usize, usize)>,
     step_scratch: StepScratch,
     input_start: Vec<usize>,
     output_start: Vec<usize>,
@@ -2642,6 +2889,8 @@ pub struct System {
     /// `input_allowance` of the last accepted step; zero after a restore.
     accepted_allowance: Vec<f64>,
     receipts: Vec<Receipt>,
+    /// Receipts of the last accepted step, in declared component order.
+    accepted_receipts: Vec<Receipt>,
     port_energy: Vec<f64>,
     port_entropy: Vec<f64>,
     port_mass: Vec<f64>,
@@ -2662,6 +2911,18 @@ pub struct System {
     steps: u64,
     ledger: Ledger,
     config: SolveConfig,
+    /// Accepted numerical controller and fixed-point accelerator state (two-generation).
+    accepted_controller: ControllerState,
+    /// Trial candidate numerical controller and accelerator state.
+    candidate_controller: ControllerState,
+    /// Monotonic accepted-state generation counter (advanced on publish, restore, resume).
+    accepted_generation: u64,
+    /// Active solve-mode selection policy.
+    solver_policy: BlockSolverPolicy,
+    /// Explicit step resource budgets (evaluations, work units, wall time).
+    budgets: StepBudgets,
+    /// Pre-allocated per-step evaluation/work/diagnostic tracker.
+    step_tracker: StepTracker,
 }
 
 impl System {
@@ -2678,10 +2939,13 @@ impl System {
             accepted: self.clone_states(&self.accepted)?,
             inputs: self.accepted_inputs.clone(),
             outputs: self.accepted_outputs.clone(),
+            allowance: self.accepted_allowance.clone(),
+            receipts: self.accepted_receipts.clone(),
             time: self.time,
             steps: self.steps,
             ledger: self.ledger.clone(),
             config: self.config,
+            controller: self.accepted_controller.clone(),
         })
     }
 
@@ -2701,18 +2965,27 @@ impl System {
         let accepted = self.clone_states(&checkpoint.accepted)?;
         let inputs = checkpoint.inputs.clone();
         let outputs = checkpoint.outputs.clone();
+        let allowance = checkpoint.allowance.clone();
+        let receipts = checkpoint.receipts.clone();
         let ledger = checkpoint.ledger.clone();
+        let controller = checkpoint.controller.clone();
 
         self.accepted = accepted;
         self.accepted_inputs = inputs;
         self.accepted_outputs = outputs;
-        self.accepted_allowance.fill(0.0);
+        self.accepted_allowance = allowance;
+        self.accepted_receipts = receipts;
         self.inputs.copy_from_slice(&self.accepted_inputs);
         self.outputs.copy_from_slice(&self.accepted_outputs);
         self.time = checkpoint.time;
         self.steps = checkpoint.steps;
         self.ledger = ledger;
         self.config = checkpoint.config;
+        self.accepted_controller = controller;
+        self.candidate_controller
+            .copy_from(&self.accepted_controller);
+        self.accepted_generation = self.accepted_generation.wrapping_add(1);
+        self.invalidate_caches();
         Ok(())
     }
 
@@ -2734,6 +3007,312 @@ impl System {
     /// Replace the driver's limits.
     pub fn set_config(&mut self, config: SolveConfig) {
         self.config = config;
+    }
+
+    /// Configure the block solve-mode selection policy.
+    pub fn set_solver_policy(&mut self, policy: BlockSolverPolicy) {
+        self.solver_policy = policy;
+    }
+
+    /// Active block solve-mode selection policy.
+    #[must_use]
+    pub fn solver_policy(&self) -> BlockSolverPolicy {
+        self.solver_policy
+    }
+
+    /// Configure explicit step resource budgets (evaluations, work units, wall time).
+    pub fn set_budgets(&mut self, budgets: StepBudgets) {
+        self.budgets = budgets;
+    }
+
+    /// Active step resource budgets.
+    #[must_use]
+    pub fn budgets(&self) -> StepBudgets {
+        self.budgets
+    }
+
+    /// Adaptive step-size controller memory retained in the accepted generation [s].
+    #[must_use]
+    pub fn suggested_dt_s(&self) -> Option<f64> {
+        self.accepted_controller.suggested_dt_s
+    }
+
+    pub(crate) fn set_accepted_suggested_dt_s(&mut self, dt_s: Option<f64>) {
+        self.accepted_controller.suggested_dt_s = dt_s;
+        self.candidate_controller.suggested_dt_s = dt_s;
+    }
+
+    /// Accepted dynamic Aitken relaxation weight for `block`.
+    #[must_use]
+    pub fn block_relaxation_omega(&self, block: usize) -> Option<f64> {
+        self.accepted_controller
+            .blocks
+            .get(block)
+            .map(BlockAcceleratorState::relaxation_omega)
+    }
+
+    /// Accepted IQN-ILS secant history depth for `block`.
+    #[must_use]
+    pub fn block_accelerator_history_len(&self, block: usize) -> Option<usize> {
+        self.accepted_controller
+            .blocks
+            .get(block)
+            .map(BlockAcceleratorState::history_len)
+    }
+
+    /// Monotonic accepted-state generation counter (increments on publish,
+    /// `restore`, and `resume`). Use with [`crate::StateCacheKey`] to bind
+    /// caches strictly to the accepted generation.
+    #[must_use]
+    pub fn accepted_generation(&self) -> u64 {
+        self.accepted_generation
+    }
+
+    /// Receipts of the last accepted step, in declared component order.
+    #[must_use]
+    pub fn last_receipts(&self) -> &[Receipt] {
+        &self.accepted_receipts
+    }
+
+    /// Solve mode currently selected for each block in execution order.
+    #[must_use]
+    pub fn block_modes(&self) -> Vec<BlockSolveMode> {
+        (0..self.blocks.len())
+            .map(|b| self.select_block_mode(b))
+            .collect()
+    }
+
+    /// Invalidate all internal Jacobian and load-line factor caches so the next
+    /// solve recomputes them freshly from the accepted state.
+    pub fn invalidate_caches(&mut self) {
+        for work in &mut self.block_work {
+            work.invalidate_caches();
+        }
+    }
+
+    pub(super) fn check_budgets_at(
+        &self,
+        evaluations: u64,
+        work_units: u64,
+        block_index: usize,
+        mode: BlockSolveMode,
+        iterations: u32,
+        worst_residual: f64,
+    ) -> Result<(), SystemError> {
+        let elapsed_wall_ns = self.step_tracker.elapsed_wall_ns();
+        if let Some(max_evals) = self.budgets.max_evaluations
+            && evaluations > max_evals
+        {
+            return Err(SystemError::BudgetExhausted(PartialStepOutcome {
+                budget: BudgetKind::Evaluations,
+                spent_evaluations: evaluations,
+                spent_work_units: work_units,
+                elapsed_wall_ns,
+                block_index,
+                mode,
+                iterations,
+                worst_residual,
+            }));
+        }
+        if let Some(max_work) = self.budgets.max_work_units
+            && work_units > max_work
+        {
+            return Err(SystemError::BudgetExhausted(PartialStepOutcome {
+                budget: BudgetKind::Work,
+                spent_evaluations: evaluations,
+                spent_work_units: work_units,
+                elapsed_wall_ns,
+                block_index,
+                mode,
+                iterations,
+                worst_residual,
+            }));
+        }
+        if let Some(max_wall) = self.budgets.max_wall_ns
+            && elapsed_wall_ns > max_wall
+        {
+            return Err(SystemError::BudgetExhausted(PartialStepOutcome {
+                budget: BudgetKind::WallTime,
+                spent_evaluations: evaluations,
+                spent_work_units: work_units,
+                elapsed_wall_ns,
+                block_index,
+                mode,
+                iterations,
+                worst_residual,
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn charge_eval(
+        &mut self,
+        weight: u64,
+        block_index: usize,
+        mode: BlockSolveMode,
+        iterations: u32,
+        worst_residual: f64,
+    ) -> Result<(), SystemError> {
+        self.step_tracker.evaluations = self.step_tracker.evaluations.saturating_add(1);
+        self.step_tracker.work_units = self.step_tracker.work_units.saturating_add(weight.max(1));
+        self.check_budgets_at(
+            self.step_tracker.evaluations,
+            self.step_tracker.work_units,
+            block_index,
+            mode,
+            iterations,
+            worst_residual,
+        )
+    }
+
+    pub(super) fn record_block_diag(&mut self, diag: BlockStepDiagnostic) {
+        if self.step_tracker.blocks.len() < self.step_tracker.blocks.capacity() {
+            self.step_tracker.blocks.push(diag);
+        }
+    }
+
+    /// Enable or disable opt-in per-block wall-clock accumulation for
+    /// performance attribution (bead `frankensim-rc-1109-root-3gc12.15.4`).
+    ///
+    /// Disabled by default so normal steps perform zero `Instant::now()` calls
+    /// and zero extra allocation. Enabling allocates one `u64` slot per block
+    /// once and never enters deterministic receipts or `StepDiagnostic` JSONL.
+    pub fn set_block_timing_enabled(&mut self, enabled: bool) {
+        self.step_tracker.block_timing_enabled = enabled;
+        if enabled && self.step_tracker.block_timings_ns.len() != self.blocks.len() {
+            self.step_tracker.block_timings_ns.clear();
+            self.step_tracker
+                .block_timings_ns
+                .resize(self.blocks.len(), 0);
+        }
+    }
+
+    /// Zero accumulated per-block wall-clock nanoseconds without reallocating.
+    pub fn reset_block_timings(&mut self) {
+        self.step_tracker.block_timings_ns.fill(0);
+    }
+
+    /// Accumulated wall-clock nanoseconds per execution block since the last
+    /// [`Self::reset_block_timings`] call (empty when timing was never enabled).
+    #[must_use]
+    pub fn block_timings_ns(&self) -> &[u64] {
+        &self.step_tracker.block_timings_ns
+    }
+
+    /// Advance by at most `dt_max_s`, returning a complete per-step diagnostic
+    /// record (with deterministic JSONL rendering) on both acceptance and refusal.
+    ///
+    /// # Errors
+    /// Returns `(SystemError, StepDiagnostic)` on refusal, budget exhaustion,
+    /// or cancellation; accepted state remains bitwise untouched.
+    #[allow(clippy::result_large_err)]
+    pub fn step_diagnosed(
+        &mut self,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(StepReport, StepDiagnostic), (SystemError, StepDiagnostic)> {
+        match self.step(dt_max_s, cx) {
+            Ok(report) => {
+                let diag = self.build_step_diagnostic(
+                    report.dt_s,
+                    report.iterations,
+                    report.shortenings,
+                    StepVerdict::Accepted,
+                    true,
+                );
+                Ok((report, diag))
+            }
+            Err(err) => {
+                let (verdict, fallback_mode, extra_iters) = match &err {
+                    SystemError::Cancelled => (StepVerdict::Cancelled, None, 0),
+                    SystemError::BudgetExhausted(partial) => (
+                        StepVerdict::BudgetExhausted {
+                            budget: partial.budget,
+                        },
+                        Some(partial.mode.as_str()),
+                        partial.iterations,
+                    ),
+                    other => (
+                        StepVerdict::Refused {
+                            reason: other.to_string(),
+                        },
+                        None,
+                        0,
+                    ),
+                };
+                let iters: u32 = self
+                    .step_tracker
+                    .blocks
+                    .iter()
+                    .map(|b| b.iterations)
+                    .sum::<u32>()
+                    .saturating_add(extra_iters);
+                let mut diag = self.build_step_diagnostic(dt_max_s, iters, 0, verdict, false);
+                if diag.blocks.is_empty()
+                    && let Some(m) = fallback_mode
+                {
+                    diag.mode = m;
+                }
+                Err((err, diag))
+            }
+        }
+    }
+
+    fn build_step_diagnostic(
+        &self,
+        dt_s: f64,
+        iterations: u32,
+        shortenings: u32,
+        verdict: StepVerdict,
+        accepted: bool,
+    ) -> StepDiagnostic {
+        let blocks = self.step_tracker.blocks.clone();
+        let mode = match blocks.as_slice() {
+            [] => "none",
+            [single] => single.mode.as_str(),
+            many => {
+                let first = many[0].mode;
+                if many.iter().all(|b| b.mode == first) {
+                    first.as_str()
+                } else {
+                    "mixed"
+                }
+            }
+        };
+        let residual_l2 = blocks
+            .iter()
+            .map(|b| b.residual_l2 * b.residual_l2)
+            .sum::<f64>()
+            .sqrt();
+        let residual_linf = blocks
+            .iter()
+            .fold(0.0_f64, |acc, b| acc.max(b.residual_linf));
+        let receipts_src = if accepted {
+            &self.accepted_receipts
+        } else {
+            &self.receipts
+        };
+        let receipts = self
+            .names
+            .iter()
+            .zip(receipts_src)
+            .map(|(name, &receipt)| ReceiptDiagnostic::from_receipt(name.clone(), receipt))
+            .collect();
+        StepDiagnostic {
+            step: self.steps,
+            time_s: self.time.value(),
+            dt_s,
+            mode,
+            iterations,
+            shortenings,
+            evaluations: self.step_tracker.evaluations,
+            work_units: self.step_tracker.work_units,
+            residual_l2,
+            residual_linf,
+            blocks,
+            receipts,
+            verdict,
+        }
     }
 
     /// Simulated time [s].
@@ -2801,6 +3380,18 @@ impl System {
         })
     }
 
+    /// Port specification of `port`, when `port` belongs to this system.
+    #[must_use]
+    pub fn port_spec(&self, port: PortRef) -> Option<&PortSpec> {
+        self.nodes.get(port.node)?.ports().get(port.port)
+    }
+
+    /// Declared SI dimensions of `node`'s dynamic scalar state coordinate, if any.
+    #[must_use]
+    pub fn node_state_dimensions(&self, node: NodeId) -> Option<fs_qty::Dims> {
+        self.nodes.get(node.0)?.state_dimensions()
+    }
+
     fn input_range(&self, port: PortRef) -> Range<usize> {
         let range = self.layouts[port.node].input_range(port.port);
         self.input_start[port.node] + range.start..self.input_start[port.node] + range.end
@@ -2829,8 +3420,8 @@ impl System {
     /// with a load line also the rounding of the largest wire of its kind
     /// in the block, or for a flow on the line the rounding of the
     /// difference it is. Never the solve's relative tolerance. Zero for an
-    /// input that no block solved for, and after [`Self::restore`] until a
-    /// step is taken: a checkpoint does not carry it.
+    /// input that no block solved for. [`Self::restore`] retains the values
+    /// belonging to the checkpoint's last accepted step.
     #[must_use]
     pub fn last_allowance(&self, port: PortRef) -> &[f64] {
         &self.accepted_allowance[self.input_range(port)]
@@ -2894,7 +3485,8 @@ impl System {
         let (inputs, outputs) = (self.node_inputs(node), self.node_outputs(node));
         // A component on a load line is stepped there: its flow inputs
         // hold the released flows of this step's line.
-        let line = self.lines.get(self.line_of[node]).and_then(Option::as_ref);
+        let (block, position) = self.line_of[node];
+        let line = self.lines.get(block).and_then(|lines| lines.get(position));
         let proposal = if let Some(line) = line {
             self.nodes[node].propose_on_line(
                 self.accepted[node].as_ref(),
@@ -2942,6 +3534,7 @@ impl System {
         local: usize,
         dt_s: f64,
         group_scale: &[f64],
+        bracketed: bool,
         cx: &Cx<'_>,
     ) -> Result<Option<f64>, SystemError> {
         let (inputs, outputs) = (self.node_inputs(node), self.node_outputs(node));
@@ -2971,6 +3564,7 @@ impl System {
         // warms a body).
         if self.nodes[node].line_ports().is_none()
             && !matches!(self.nodes[node].class(), Class::ExactLinear | Class::Smooth)
+            && !(bracketed && self.nodes[node].class() == Class::Monotone1d)
         {
             return Err(SystemError::Unsupported {
                 node: self.names[node].clone(),
@@ -2984,48 +3578,86 @@ impl System {
         // output by less than its rounding, the column is differenced again
         // at a longer step (`resolve_column`).
         //
-        // A perturbed proposal that asks for a shorter step is not the
-        // step's: the component took the step at the iterate itself, and
-        // the perturbation, the kernel's own, has carried one input over
-        // the edge of an event (a slip that passes zero just beyond where
-        // this step ends at rest). The column is then differenced on the
-        // other side of the iterate, where the component still takes the
-        // step. Only if it asks on both sides is the step shortened, to
-        // the shorter of the two.
+        // A perturbed proposal that asks for a shorter step or refuses is
+        // not the step's: the component took the step at the iterate
+        // itself, and the kernel's move can cross an event or leave a
+        // material law's support. Try the other side before rejecting a
+        // valid step. If neither side steps, preserve the first owner's
+        // error, or shorten to the smaller request when both ask to shorten.
+        // Cancellation is never a recoverable probe refusal.
         let index = inputs.start + local;
         let base = self.inputs[index];
         let scale = base.abs().max(group_scale[self.input_group[index]]);
         let step = f64::EPSILON.sqrt() * if scale > 0.0 { scale } else { 1.0 };
         let mut asked: Option<f64> = None;
-        for side in [step, -step] {
-            self.inputs[index] = base + side;
-            let proposal = self.propose_perturbed(node, dt_s, cx);
-            self.inputs[index] = base;
-            match proposal {
-                Err(error) => return Err(self.refused(node, error, cx)),
-                Ok(Proposal::Shorten { dt_s: shorter }) => {
-                    let shorter = self.shorter(node, dt_s, shorter)?;
-                    asked = match (asked, shorter) {
-                        (Some(first), Some(second)) => Some(first.min(second)),
-                        (first, second) => first.or(second),
-                    };
-                }
-                Ok(Proposal::Step(_)) => {
-                    for (column, current) in self.scratch_outputs[..width]
-                        .iter_mut()
-                        .zip(&self.outputs[outputs])
-                    {
-                        *column = (*column - current) / side;
+        let mut first_refusal: Option<OwnerError> = None;
+        // A bracketed monotone law can have support much narrower than the
+        // usual difference step. Its accepted iterate is in that support;
+        // shrink refused probes toward it instead of refusing the whole
+        // step. Other classes retain the original two-probe policy.
+        let narrow_support = bracketed && self.nodes[node].class() == Class::Monotone1d;
+        let mut probe_step = step;
+        for _ in 0..if narrow_support { 64 } else { 1 } {
+            let mut representable = false;
+            for side in [probe_step, -probe_step] {
+                let next = base + side;
+                let displacement = if narrow_support { next - base } else { side };
+                if narrow_support {
+                    cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+                    if !next.is_finite() || displacement == 0.0 {
+                        continue;
                     }
-                    // No step longer than `2^-10` of the input's scale, or
-                    // of one unit where that is less.
-                    let widest = scale.max(1.0) * WIDEST;
-                    self.resolve_column(node, index, side, widest, dt_s, cx)?;
-                    return Ok(None);
+                    representable = true;
+                }
+                self.inputs[index] = next;
+                let proposal = self.propose_perturbed(node, dt_s, cx);
+                self.inputs[index] = base;
+                match proposal {
+                    Err(error) => {
+                        if cx.is_cancel_requested() {
+                            return Err(SystemError::Cancelled);
+                        }
+                        if first_refusal.is_none() {
+                            first_refusal = Some(error);
+                        }
+                    }
+                    Ok(Proposal::Shorten { dt_s: shorter }) => {
+                        let shorter = self.shorter(node, dt_s, shorter)?;
+                        asked = match (asked, shorter) {
+                            (Some(first), Some(second)) => Some(first.min(second)),
+                            (first, second) => first.or(second),
+                        };
+                    }
+                    Ok(Proposal::Step(_)) => {
+                        for (column, current) in self.scratch_outputs[..width]
+                            .iter_mut()
+                            .zip(&self.outputs[outputs])
+                        {
+                            // Near the support's edge the requested move
+                            // can round to a different representable step.
+                            *column = (*column - current) / displacement;
+                        }
+                        // No step longer than `2^-10` of the input's scale,
+                        // or of one unit where that is less.
+                        let widest = scale.max(1.0) * WIDEST;
+                        self.resolve_column(node, index, displacement, widest, dt_s, cx)?;
+                        return Ok(None);
+                    }
                 }
             }
+            if !narrow_support || !representable {
+                break;
+            }
+            probe_step *= 0.5;
         }
-        Ok(asked)
+        match first_refusal {
+            Some(error) => Err(self.refused(node, error, cx)),
+            None if narrow_support && asked.is_none() => Err(SystemError::Unsupported {
+                node: self.names[node].clone(),
+                needs: "a representable in-domain perturbation or a port tangent",
+            }),
+            None => Ok(asked),
+        }
     }
 
     /// Propose `node` at the current inputs into `scratch_outputs`, on its
@@ -3038,7 +3670,8 @@ impl System {
         cx: &Cx<'_>,
     ) -> Result<Proposal, OwnerError> {
         let (inputs, width) = (self.node_inputs(node), self.node_outputs(node).len());
-        let line = self.lines.get(self.line_of[node]).and_then(Option::as_ref);
+        let (block, position) = self.line_of[node];
+        let line = self.lines.get(block).and_then(|lines| lines.get(position));
         if let Some(line) = line {
             self.nodes[node].propose_on_line(
                 self.accepted[node].as_ref(),
@@ -3331,23 +3964,97 @@ impl System {
         }
     }
 
-    /// Solve one looped block by Newton iteration on its interface inputs.
+    /// Size of a trial's residual, using scales and rounding floors frozen
+    /// at the preceding valid iterate. A trial cannot hide growth by making
+    /// its own outputs large. This is only a search merit: the ordinary
+    /// residual and conservation checks still decide acceptance.
+    fn update_merit(&self, unknowns: &[usize], scale: &[f64], floor: &[f64]) -> f64 {
+        let mut merit = 0.0_f64;
+        for (row, &index) in unknowns.iter().enumerate() {
+            let target = self.drivers[index].value(&self.outputs, &self.boundary_values);
+            let residual = self.inputs[index] - target;
+            if !residual.is_finite() {
+                return f64::INFINITY;
+            }
+            // A zero row with a zero Newton correction has no scale yet.
+            // Curvature can open it on this update; it participates in the
+            // next iterate's merit and in every ordinary residual check.
+            if scale[row] > 0.0 {
+                let size = (residual.abs() - floor[row]).max(0.0) / scale[row];
+                if !size.is_finite() {
+                    return f64::INFINITY;
+                }
+                merit = merit.max(size);
+            }
+        }
+        merit
+    }
+
+    /// Halve a refused or growing update toward the valid iterate it came
+    /// from. Each retry consumes the same block budget as a Newton update;
+    /// stop before rounding turns the retry into no update at all.
+    fn backtrack_update(
+        &mut self,
+        unknowns: &[usize],
+        start: &[f64],
+        correction: &[f64],
+        fraction: &mut f64,
+        iterations: &mut u32,
+    ) -> bool {
+        if *iterations >= self.config.max_iterations {
+            return false;
+        }
+        *fraction *= 0.5;
+        if start
+            .iter()
+            .zip(correction)
+            .all(|(&from, &step)| from + *fraction * step == from)
+        {
+            return false;
+        }
+        for ((&index, &from), &step) in unknowns.iter().zip(start).zip(correction) {
+            self.inputs[index] = from + *fraction * step;
+        }
+        *iterations += 1;
+        true
+    }
+
+    /// Solve one looped block using the mode selected from its component tiers
+    /// and the configured [`BlockSolverPolicy`].
     fn solve_block(
         &mut self,
         block: usize,
         dt_s: f64,
         cx: &Cx<'_>,
     ) -> Result<Result<u32, f64>, SystemError> {
+        let mode = self.select_block_mode(block);
         // The block's lists and workspace are lent to the solve and handed
         // back, so a step allocates nothing for them.
         let unknowns = core::mem::take(&mut self.blocks[block].unknowns);
         let nodes = core::mem::take(&mut self.blocks[block].nodes);
         let mut work = core::mem::take(&mut self.block_work[block]);
-        let result = self.solve_lent(block, &unknowns, &nodes, &mut work, dt_s, cx);
+        let result = match mode {
+            BlockSolveMode::FixedPointAitken | BlockSolveMode::FixedPointIqnIls => {
+                self.solve_fixed_point_block(block, &unknowns, &nodes, &mut work, dt_s, mode, cx)
+            }
+            BlockSolveMode::MonolithicNewtonKrylov => {
+                self.solve_monolithic_block(block, &unknowns, &nodes, &mut work, dt_s, cx)
+            }
+            BlockSolveMode::InterfaceNewton
+            | BlockSolveMode::LoadLineNewton
+            | BlockSolveMode::OrderedSweep => {
+                self.solve_lent(block, &unknowns, &nodes, &mut work, dt_s, cx)
+            }
+        };
         self.blocks[block].unknowns = unknowns;
         self.blocks[block].nodes = nodes;
         self.block_work[block] = work;
-        if matches!(result, Ok(Ok(_))) {
+        if matches!(result, Ok(Ok(_)))
+            && matches!(
+                mode,
+                BlockSolveMode::LoadLineNewton | BlockSolveMode::InterfaceNewton
+            )
+        {
             // The flow inputs of a load line held released flows during
             // the solve; what is published is what crossed.
             self.line_flows(block);
@@ -3380,13 +4087,44 @@ impl System {
         work.allowance.fill(0.0);
         // A block with a component on a load line: the line of this step,
         // found from the starting values, before anything is judged.
-        if self.lines[block].is_some()
+        if !self.lines[block].is_empty()
             && let Some(shorter) = self.find_line(block, unknowns, nodes, work, dt_s, cx)?
         {
             return Ok(Err(shorter));
         }
+        let mut iterations = if let Some(plan) = &work.scalar {
+            match self.scalar_seed(plan, unknowns, nodes, dt_s, cx)? {
+                Ok(spent) => spent,
+                Err(shorter) => return Ok(Err(shorter)),
+            }
+        } else {
+            0
+        };
+        // Load-line and monotone blocks keep their own search/event policy.
+        // Only a smooth Newton block retracts its generated update; an
+        // owner's refusal at the starting iterate remains authoritative.
+        let can_backtrack = self.lines[block].is_empty()
+            && work.scalar.is_none()
+            && nodes
+                .iter()
+                .any(|&node| self.nodes[node].class() == Class::Smooth)
+            && nodes.iter().all(|&node| {
+                matches!(self.nodes[node].class(), Class::ExactLinear | Class::Smooth)
+            });
+        // A non-smooth non-load-line block (e.g. a SignalLimiter feeding a
+        // domain-checked actuator) can overshoot across a kink on a linearized
+        // Newton update; one Picard substitution to g(x_old) moves onto the
+        // active branch without extrapolating past authored signal bounds.
+        let can_picard_recover = !can_backtrack
+            && self.lines[block].is_empty()
+            && work.scalar.is_none()
+            && nodes
+                .iter()
+                .any(|&node| self.nodes[node].class() == Class::NonSmooth);
         let BlockWork {
+            scalar,
             residual,
+            update_start,
             rounding,
             allowance,
             group_scale,
@@ -3412,10 +4150,17 @@ impl System {
             scale,
             kind_rounding,
             found,
+            ..
         } = work;
         let affine = *affine;
         let affine_line = *affine_line;
-        let line_node = self.lines[block].as_ref().map(|line| line.node);
+        let single_line_node = (self.lines[block].len() == 1).then(|| self.lines[block][0].node);
+        let mode = if self.lines[block].is_empty() {
+            BlockSolveMode::InterfaceNewton
+        } else {
+            BlockSolveMode::LoadLineNewton
+        };
+        let eval_start = self.step_tracker.evaluations;
         // Until the first update: the inputs of every component other than
         // the line component are those finding the line proposed it at,
         // unless shown otherwise below (`Found::repeats`).
@@ -3426,6 +4171,10 @@ impl System {
         // Whether this step has assembled the block's Jacobian yet, so that
         // `slopes` are this step's own.
         let mut assembled = false;
+        // Zero until the block has a valid iterate and a Newton correction.
+        // `residual` holds that correction until the next proposals succeed.
+        let mut update_fraction = 0.0;
+        let mut preceding_merit = 0.0;
         // A trial starts from the values the last step ended with. For the
         // component on a load line those are the flows of the last step, not
         // the released flows of this one, and whatever it answers there is
@@ -3437,31 +4186,111 @@ impl System {
         // such as a span) take one update with its efforts held, which is
         // exact where the other components are affine; every other unknown
         // keeps its start.
-        if self.lines[block].is_some() {
+        if single_line_node.is_some() {
             self.release(block, unknowns, residual, line_condensed)?;
+        } else if !self.lines[block].is_empty() {
+            self.release(block, unknowns, residual, condensed)?;
         }
-        let mut iterations = 0_u32;
         loop {
-            cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
-            for (position, &node) in nodes.iter().enumerate() {
-                // In the first pass, a component that finding the line
-                // proposed, at bit for bit the inputs it holds now, is not
-                // proposed again: its accepted state and the step are the
-                // same (states change only when a step is published), and a
-                // proposal is pure (fs-ports: equal arguments give
-                // bitwise-equal results), so its candidate, outputs and
-                // receipt are already this proposal's. Only a component
-                // that declares its tangent: differencing a component
-                // overwrites its candidate. The line component's inputs
-                // were moved by `release`; it was not proposed there.
-                if first_pass
-                    && !found.proposed.is_empty()
-                    && found.repeats(position, &self.inputs[self.node_inputs(node)])
-                {
-                    continue;
+            let mut first_refusal = None;
+            let mut merit_exhausted = false;
+            loop {
+                cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+                let mut refused = None;
+                for (position, &node) in nodes.iter().enumerate() {
+                    // In the first pass, a component that finding the line
+                    // proposed, at bit for bit the inputs it holds now, is not
+                    // proposed again: its accepted state and the step are the
+                    // same (states change only when a step is published), and a
+                    // proposal is pure (fs-ports: equal arguments give
+                    // bitwise-equal results), so its candidate, outputs and
+                    // receipt are already this proposal's. Only a component
+                    // that declares its tangent: differencing a component
+                    // overwrites its candidate. The line component's inputs
+                    // were moved by `release`; it was not proposed there.
+                    if first_pass
+                        && !found.proposed.is_empty()
+                        && found.repeats(position, &self.inputs[self.node_inputs(node)])
+                    {
+                        continue;
+                    }
+                    let worst_prev = if iterations == 0 {
+                        f64::NAN
+                    } else {
+                        residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()))
+                    };
+                    self.charge_eval(
+                        self.node_inputs(node).len().max(1) as u64,
+                        block,
+                        mode,
+                        iterations,
+                        worst_prev,
+                    )?;
+                    match self.propose(node, dt_s, cx) {
+                        Ok(Some(shorter)) => return Ok(Err(shorter)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            refused = Some(error);
+                            break;
+                        }
+                    }
                 }
-                if let Some(shorter) = self.propose(node, dt_s, cx)? {
-                    return Ok(Err(shorter));
+                if let Some(error) = refused {
+                    let is_propose = matches!(
+                        error,
+                        SystemError::Component {
+                            phase: Phase::Propose,
+                            ..
+                        }
+                    );
+                    if can_picard_recover
+                        && update_fraction > 0.5
+                        && is_propose
+                        && iterations < self.config.max_iterations
+                    {
+                        first_refusal = Some(error);
+                        for (row, &index) in unknowns.iter().enumerate() {
+                            self.inputs[index] = update_start[row];
+                        }
+                        update_fraction = 0.5;
+                        iterations += 1;
+                        continue;
+                    }
+                    if !can_backtrack || update_fraction == 0.0 || !is_propose {
+                        return Err(if can_picard_recover && is_propose {
+                            first_refusal.unwrap_or(error)
+                        } else {
+                            error
+                        });
+                    }
+                    // An owner's first typed refusal stays authoritative if
+                    // this ray exhausts its budget, even if a later proposal
+                    // succeeds but fails the residual-decrease test.
+                    if first_refusal.is_none() {
+                        first_refusal = Some(error);
+                    }
+                } else if !can_backtrack
+                    || update_fraction == 0.0
+                    || self.update_merit(unknowns, scale, floor)
+                        <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit
+                {
+                    break;
+                }
+                if !self.backtrack_update(
+                    unknowns,
+                    update_start,
+                    residual,
+                    &mut update_fraction,
+                    &mut iterations,
+                ) {
+                    if let Some(error) = first_refusal {
+                        return Err(error);
+                    }
+                    // Every proposal succeeded. Measure its actual residual
+                    // below before reporting exhaustion, not the correction
+                    // still held in `residual` here.
+                    merit_exhausted = true;
+                    break;
                 }
             }
             // The scale of an unknown is the size of the terms its driver
@@ -3480,6 +4309,9 @@ impl System {
                 let driver = &self.drivers[index];
                 let target = driver.value(&self.outputs, &self.boundary_values);
                 residual[row] = self.inputs[index] - target;
+                if can_picard_recover {
+                    update_start[row] = target;
+                }
                 let group = self.input_group[index];
                 let (own, terms) = match self.crossing(block, row) {
                     Some((flow, _)) => (
@@ -3517,7 +4349,7 @@ impl System {
             let power_scale = self.block_power_scale(nodes);
             let mut worst = (0_usize, 0.0_f64);
             let mut converged = true;
-            let on_a_line = self.lines[block].is_some();
+            let on_a_line = !self.lines[block].is_empty();
             for (row, &index) in unknowns.iter().enumerate() {
                 // The interface audit is told only this part: it keeps its
                 // own relative tolerance, so a loose solver tolerance is
@@ -3573,6 +4405,9 @@ impl System {
                         worst = (row, excess);
                     }
                 }
+            }
+            if merit_exhausted {
+                return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
             }
             // A residual that passes its own test can still be large for
             // what reads it. An effort is a gauge quantity: a temperature
@@ -3636,9 +4471,29 @@ impl System {
                 for (row, &index) in unknowns.iter().enumerate() {
                     self.input_allowance[index] = allowance[row];
                 }
+                let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
+                let linf = residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
+                self.record_block_diag(BlockStepDiagnostic {
+                    block,
+                    mode,
+                    iterations,
+                    evaluations: self.step_tracker.evaluations - eval_start,
+                    residual_l2: l2,
+                    residual_linf: linf,
+                });
                 return Ok(Ok(iterations));
             }
             if iterations >= self.config.max_iterations && !judged_below {
+                let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
+                let linf = residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
+                self.record_block_diag(BlockStepDiagnostic {
+                    block,
+                    mode,
+                    iterations,
+                    evaluations: self.step_tracker.evaluations - eval_start,
+                    residual_l2: l2,
+                    residual_linf: linf,
+                });
                 return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
             }
 
@@ -3678,7 +4533,7 @@ impl System {
                     let mut line_col_pos = 0_usize;
                     for (column, &index) in unknowns.iter().enumerate() {
                         let node = self.input_owner[index];
-                        let is_line_col = Some(node) == line_node;
+                        let is_line_col = Some(node) == single_line_node;
                         let local = index - self.input_start[node];
                         let width = self.node_outputs(node).len();
                         if !is_line_col
@@ -3693,9 +4548,14 @@ impl System {
                             self.scratch_outputs[..kept.len()].copy_from_slice(kept);
                         } else if self.given_on_line(block, index) {
                             self.scratch_outputs[..width].fill(0.0);
-                        } else if let Some(shorter) =
-                            self.tangent_column(node, local, dt_s, group_scale, cx)?
-                        {
+                        } else if let Some(shorter) = self.tangent_column(
+                            node,
+                            local,
+                            dt_s,
+                            group_scale,
+                            scalar.is_some(),
+                            cx,
+                        )? {
                             return Ok(Err(shorter));
                         }
                         let reading = &readers[column_readers[column].clone()];
@@ -3740,7 +4600,7 @@ impl System {
                     condensed.clear();
                     for (column, &index) in unknowns.iter().enumerate() {
                         let node = self.input_owner[index];
-                        let is_line_col = Some(node) == line_node;
+                        let is_line_col = Some(node) == single_line_node;
                         let local = index - self.input_start[node];
                         let width = self.node_outputs(node).len();
                         // The first assembly takes a repeated component's
@@ -3760,9 +4620,14 @@ impl System {
                             // moves: its column is held at zero, and nothing is
                             // asked at a perturbation of it (`given_on_line`).
                             self.scratch_outputs[..width].fill(0.0);
-                        } else if let Some(shorter) =
-                            self.tangent_column(node, local, dt_s, group_scale, cx)?
-                        {
+                        } else if let Some(shorter) = self.tangent_column(
+                            node,
+                            local,
+                            dt_s,
+                            group_scale,
+                            scalar.is_some(),
+                            cx,
+                        )? {
                             return Ok(Err(shorter));
                         }
                         // Every row that reads this component's outputs, where
@@ -3834,9 +4699,29 @@ impl System {
                         told += kind_rounding[row];
                         self.input_allowance[index] = told;
                     }
+                    let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
+                    let linf = residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
+                    self.record_block_diag(BlockStepDiagnostic {
+                        block,
+                        mode,
+                        iterations,
+                        evaluations: self.step_tracker.evaluations - eval_start,
+                        residual_l2: l2,
+                        residual_linf: linf,
+                    });
                     return Ok(Ok(iterations));
                 };
                 if iterations >= self.config.max_iterations {
+                    let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
+                    let linf = residual.iter().fold(0.0_f64, |acc, &r| acc.max(r.abs()));
+                    self.record_block_diag(BlockStepDiagnostic {
+                        block,
+                        mode,
+                        iterations,
+                        evaluations: self.step_tracker.evaluations - eval_start,
+                        residual_l2: l2,
+                        residual_linf: linf,
+                    });
                     return Err(self.not_converged(nodes, unknowns, residual, iterations, open));
                 }
             }
@@ -3854,43 +4739,161 @@ impl System {
                     nodes: self.names_of(nodes),
                 });
             }
+            if can_backtrack {
+                // These scratch arrays are free after the residual/carried
+                // checks. Freeze a unit-aware metric before changing inputs.
+                // The correction gives an initially zero wire a scale when
+                // its linearization moves it; no arbitrary unit floor is
+                // introduced. Rounding floors are frozen on the same ray.
+                for (row, &index) in unknowns.iter().enumerate() {
+                    scale[row] = scale[row].max(residual[row].abs());
+                    floor[row] = self.config.absolute_tolerance
+                        + ROUNDING_UNITS * f64::EPSILON * scale[row]
+                        + ROUNDING_UNITS * f64::EPSILON * rounding[row];
+                    if self.input_is_energy_rate[index] {
+                        floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                    }
+                    update_start[row] = self.inputs[index];
+                }
+                preceding_merit = self.update_merit(unknowns, scale, floor);
+            }
             for (row, &index) in unknowns.iter().enumerate() {
                 self.inputs[index] += residual[row];
             }
+            update_fraction = 1.0;
         }
     }
 
     /// Fill every candidate for a step of `dt_s`.
     fn trial(&mut self, dt_s: f64, cx: &Cx<'_>) -> Result<Trial, SystemError> {
         self.input_allowance.fill(0.0);
+        self.step_tracker.blocks.clear();
         let t0 = self.time.value();
-        for ((_, value), slot) in self.boundaries.iter().zip(&mut self.boundary_values) {
+        for (((_, value), slot), bias) in self
+            .boundaries
+            .iter()
+            .zip(&mut self.boundary_values)
+            .zip(&self.boundary_bias)
+        {
             value(t0, dt_s, slot);
+            for (v, &offset) in slot.iter_mut().zip(bias) {
+                if offset != 0.0 {
+                    *v += offset;
+                }
+            }
         }
         let mut iterations = 0_u32;
         for block in 0..self.blocks.len() {
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
+            let block_start = self
+                .step_tracker
+                .block_timing_enabled
+                .then(std::time::Instant::now);
             // Inputs that come from earlier blocks, boundaries and constants.
             for position in 0..self.blocks[block].known.len() {
                 let index = self.blocks[block].known[position];
                 self.inputs[index] =
                     self.drivers[index].value(&self.outputs, &self.boundary_values);
             }
-            if self.blocks[block].looped() {
-                match self.solve_block(block, dt_s, cx)? {
-                    Ok(spent) => iterations += spent,
-                    Err(shorter) => return Ok(Trial::Shorten { dt_s: shorter }),
+            let block_outcome: Result<Option<f64>, SystemError> = if self.blocks[block].looped() {
+                match self.solve_block(block, dt_s, cx) {
+                    Ok(Ok(spent)) => {
+                        iterations += spent;
+                        Ok(None)
+                    }
+                    Ok(Err(shorter)) => Ok(Some(shorter)),
+                    Err(err) => Err(err),
                 }
             } else {
+                let eval_start = self.step_tracker.evaluations;
+                let mut shortened = None;
+                let mut err_out = None;
                 for position in 0..self.blocks[block].nodes.len() {
                     let node = self.blocks[block].nodes[position];
-                    if let Some(shorter) = self.propose(node, dt_s, cx)? {
-                        return Ok(Trial::Shorten { dt_s: shorter });
+                    if let Err(err) = self.charge_eval(
+                        self.node_inputs(node).len().max(1) as u64,
+                        block,
+                        BlockSolveMode::OrderedSweep,
+                        0,
+                        0.0,
+                    ) {
+                        err_out = Some(err);
+                        break;
+                    }
+                    match self.propose(node, dt_s, cx) {
+                        Ok(Some(shorter)) => {
+                            shortened = Some(shorter);
+                            break;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            err_out = Some(err);
+                            break;
+                        }
                     }
                 }
+                if let Some(err) = err_out {
+                    Err(err)
+                } else if let Some(shorter) = shortened {
+                    Ok(Some(shorter))
+                } else {
+                    self.record_block_diag(BlockStepDiagnostic {
+                        block,
+                        mode: BlockSolveMode::OrderedSweep,
+                        iterations: 0,
+                        evaluations: self.step_tracker.evaluations - eval_start,
+                        residual_l2: 0.0,
+                        residual_linf: 0.0,
+                    });
+                    Ok(None)
+                }
+            };
+            if let Some(start) = block_start {
+                let elapsed = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                if let Some(slot) = self.step_tracker.block_timings_ns.get_mut(block) {
+                    *slot = slot.saturating_add(elapsed);
+                }
+            }
+            if let Some(shorter) = block_outcome? {
+                return Ok(Trial::Shorten { dt_s: shorter });
             }
         }
         Ok(Trial::Done { iterations })
+    }
+
+    /// The entropy audit of `node`'s candidate. Every owner is asked; one
+    /// that does not declare its entropy answers None at both ends and is
+    /// not audited.
+    fn audit_entropy(
+        &self,
+        node: usize,
+        dt_s: f64,
+    ) -> Result<Option<EntropyStepAudit>, SystemError> {
+        let measure = |state: &dyn Any| {
+            self.nodes[node]
+                .stored_entropy_j_per_k(state)
+                .map_err(|error| SystemError::Component {
+                    node: self.names[node].clone(),
+                    phase: Phase::Measure,
+                    error,
+                })
+        };
+        let old = measure(self.accepted[node].as_ref())?;
+        let new = measure(self.candidate[node].as_ref())?;
+        audit_entropy_step(
+            self.nodes[node].ports(),
+            &self.layouts[node],
+            dt_s,
+            &self.inputs[self.node_inputs(node)],
+            &self.outputs[self.node_outputs(node)],
+            self.receipts[node].entropy_generated_j_per_k,
+            old,
+            new,
+        )
+        .map_err(|violation| SystemError::Contract {
+            node: self.names[node].clone(),
+            violation,
+        })
     }
 
     /// Audit every candidate and fill the per-port energies.
@@ -3901,6 +4904,7 @@ impl System {
         dt_s: f64,
         defects: &mut [f64],
         mass_audits: &mut [Option<MassStepAudit>],
+        entropy_audits: &mut [Option<EntropyStepAudit>],
     ) -> Result<(), SystemError> {
         for node in 0..self.nodes.len() {
             let measure = |state: &dyn Any| {
@@ -3970,23 +4974,77 @@ impl System {
                     violation,
                 })?;
             }
+            entropy_audits[node] = self.audit_entropy(node, dt_s)?;
             for carried in 0..self.carried_audits[node].len() {
-                let measure = |state: &dyn Any| self.nodes[node]
-                    .stored_carried_quantity(state, carried)
-                    .map_err(|error| SystemError::Component {
-                        node: self.names[node].clone(), phase: Phase::Measure, error,
-                    });
+                let measure = |state: &dyn Any| {
+                    self.nodes[node]
+                        .stored_carried_quantity(state, carried)
+                        .map_err(|error| SystemError::Component {
+                            node: self.names[node].clone(),
+                            phase: Phase::Measure,
+                            error,
+                        })
+                };
                 let old = measure(self.accepted[node].as_ref())?;
                 let new = measure(self.candidate[node].as_ref())?;
                 self.carried_audits[node][carried] = audit_carried_step(
-                    ports, &self.layouts[node], dt_s,
-                    &self.inputs[inputs.clone()], &self.outputs[outputs.clone()], carried, old, new,
-                ).map_err(|violation| SystemError::Contract {
-                    node: self.names[node].clone(), violation,
+                    ports,
+                    &self.layouts[node],
+                    dt_s,
+                    &self.inputs[inputs.clone()],
+                    &self.outputs[outputs.clone()],
+                    carried,
+                    old,
+                    new,
+                )
+                .map_err(|violation| SystemError::Contract {
+                    node: self.names[node].clone(),
+                    violation,
                 })?;
             }
         }
         Ok(())
+    }
+
+    /// Take one step of at most `dt_max_s` toward the absolute time `end_s`.
+    ///
+    /// The remaining interval retains the compensated clock's low bits.
+    /// If taking the full cap would leave only clock roundoff before the
+    /// endpoint, take at most half the remaining interval instead. The
+    /// ordinary driver still owns component limits, scheduled events,
+    /// shortening, audits and publication. Call again while `time_s() < end_s`.
+    ///
+    /// # Errors
+    /// [`SystemError::Step`] if the cap is not finite and positive, or if
+    /// the endpoint is not finite and strictly later than the current time.
+    /// Any ordinary [`Self::step`] refusal leaves the system unchanged.
+    pub fn step_toward(
+        &mut self,
+        end_s: f64,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<StepReport, SystemError> {
+        let dt_s = self.step_cap_toward(end_s, dt_max_s)?;
+        self.step(dt_s, cx)
+    }
+
+    /// Validate and cap an interval using the accepted clock's low bits.
+    pub(crate) fn step_cap_toward(&self, end_s: f64, dt_max_s: f64) -> Result<f64, SystemError> {
+        if !(dt_max_s.is_finite() && dt_max_s > 0.0) {
+            return Err(SystemError::Step { dt_s: dt_max_s });
+        }
+        let remaining_s = self.time.interval_to(end_s);
+        if !(end_s.is_finite()
+            && end_s > self.time.value()
+            && remaining_s.is_finite()
+            && remaining_s > 0.0)
+        {
+            return Err(SystemError::Step { dt_s: remaining_s });
+        }
+        Ok(self
+            .time
+            .limit_before_event(dt_max_s, remaining_s)
+            .min(remaining_s))
     }
 
     /// Advance by at most `dt_max_s`.
@@ -4004,33 +5062,36 @@ impl System {
             return Err(SystemError::Step { dt_s: dt_max_s });
         }
         cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
-        let mut dt_s = dt_max_s;
+        let mut cap_s = dt_max_s;
+        let mut earliest_event_s = f64::INFINITY;
         for node in 0..self.nodes.len() {
             let limited = self.nodes[node]
-                .limit_dt_s(self.accepted[node].as_ref(), dt_s)
+                .limit_dt_s(self.accepted[node].as_ref(), cap_s)
                 .map_err(|error| SystemError::Component {
                     node: self.names[node].clone(),
                     phase: Phase::Negotiate,
                     error,
                 })?;
             // The limit and the event are checked one at a time: `min` would
-            // silently drop a NaN from either.
+            // silently drop a NaN from either. Keep the cap separate from
+            // scheduled events so one component's exact event does not trigger
+            // another component's anti-sliver cap halving on an adjacent jump.
+            let proposed_s = cap_s;
             let refuse = |returned_s: f64| SystemError::Negotiation {
                 node: self.names[node].clone(),
-                proposed_s: dt_s,
+                proposed_s,
                 returned_s,
             };
-            if !(limited > 0.0 && limited <= dt_s) {
+            if !(limited > 0.0 && limited <= cap_s) {
                 return Err(refuse(limited));
             }
-            let mut next = limited;
+            cap_s = limited;
             if let Some(event) = self.nodes[node].next_event_s(self.accepted[node].as_ref()) {
                 if !(event > 0.0) {
                     return Err(refuse(event));
                 }
-                next = next.min(event);
+                earliest_event_s = earliest_event_s.min(event);
             }
-            dt_s = next;
         }
 
         // Schedules are immutable: lookup from the accepted clock needs no
@@ -4050,16 +5111,21 @@ impl System {
             if !(event_s > 0.0) {
                 return Err(SystemError::Negotiation {
                     node: self.ledger.boundaries[boundary].port.clone(),
-                    proposed_s: dt_s,
+                    proposed_s: cap_s,
                     returned_s: event_s,
                 });
             }
-            dt_s = self.time.limit_before_event(dt_s, event_s).min(event_s);
+            cap_s = self.time.limit_before_event(cap_s, event_s);
+            earliest_event_s = earliest_event_s.min(event_s);
         }
+        let mut dt_s = cap_s.min(earliest_event_s);
 
         self.unresolved = 0;
+        self.step_tracker.reset(self.budgets);
         let mut shortenings = 0_u32;
         let iterations = loop {
+            self.candidate_controller
+                .copy_from(&self.accepted_controller);
             match self.trial(dt_s, cx)? {
                 Trial::Done { iterations } => break iterations,
                 // `shorter` was checked against `dt_s` where it was asked for.
@@ -4079,6 +5145,7 @@ impl System {
         let StepScratch {
             mut defects,
             mut mass_audits,
+            mut entropy_audits,
             mut members,
             mut group_members,
             mut connection_rows,
@@ -4088,7 +5155,9 @@ impl System {
         defects.resize(self.nodes.len(), 0.0);
         mass_audits.clear();
         mass_audits.resize(self.nodes.len(), None);
-        self.audit(dt_s, &mut defects, &mut mass_audits)?;
+        entropy_audits.clear();
+        entropy_audits.resize(self.nodes.len(), None);
+        self.audit(dt_s, &mut defects, &mut mass_audits, &mut entropy_audits)?;
 
         // Connection and boundary rows of this step.
         members.clear();
@@ -4239,9 +5308,16 @@ impl System {
             }
             connection_rows.push((energy, entropy, mass_defect_kg));
             for carried in 0..self.connection_carried[index].len() {
-                let amount = |port: &PortRef| self.port_carried[self.port_start[port.node] + port.port]
-                    .get(carried).copied().unwrap_or(0.0);
-                let scale = members.iter().map(|port| amount(port).abs()).fold(0.0_f64, f64::max);
+                let amount = |port: &PortRef| {
+                    self.port_carried[self.port_start[port.node] + port.port]
+                        .get(carried)
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                let scale = members
+                    .iter()
+                    .map(|port| amount(port).abs())
+                    .fold(0.0_f64, f64::max);
                 let mut sum = Sum::default();
                 let mut magnitude = 0.0;
                 let mut slack = 0.0;
@@ -4253,17 +5329,21 @@ impl System {
                     }
                     let spec = &self.nodes[port.node].ports()[port.port];
                     if spec.role() == PortRole::FlowIn && carried < spec.carried_quantities() {
-                        slack += dt_s * self.input_allowance[
-                            self.input_range(*port).start + STREAM_CARRIED + carried
-                        ];
+                        slack += dt_s
+                            * self.input_allowance
+                                [self.input_range(*port).start + STREAM_CARRIED + carried];
                     }
                 }
                 let defect = sum.value() * scale;
-                let tolerance = (128.0 * f64::EPSILON + self.config.relative_tolerance)
-                    * magnitude * scale + slack;
+                let tolerance =
+                    (128.0 * f64::EPSILON + self.config.relative_tolerance) * magnitude * scale
+                        + slack;
                 if !(defect.is_finite() && tolerance.is_finite() && defect.abs() <= tolerance) {
                     return Err(SystemError::InterfaceCarried {
-                        connection: index, carried, defect, tolerance,
+                        connection: index,
+                        carried,
+                        defect,
+                        tolerance,
                     });
                 }
                 self.connection_carried[index][carried] = defect;
@@ -4290,13 +5370,20 @@ impl System {
         }
         cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
 
-        // Publish: every state at once, then the clock and the ledger.
+        // Publish: every state and controller generation at once, then clock and ledger.
         for (accepted, candidate) in self.accepted.iter_mut().zip(&mut self.candidate) {
             core::mem::swap(accepted, candidate);
         }
+        core::mem::swap(
+            &mut self.accepted_controller,
+            &mut self.candidate_controller,
+        );
         self.accepted_inputs.copy_from_slice(&self.inputs);
         self.accepted_outputs.copy_from_slice(&self.outputs);
-        self.accepted_allowance.copy_from_slice(&self.input_allowance);
+        self.accepted_allowance
+            .copy_from_slice(&self.input_allowance);
+        self.accepted_receipts.copy_from_slice(&self.receipts);
+        self.accepted_generation = self.accepted_generation.wrapping_add(1);
         self.time.add(dt_s);
         self.steps += 1;
         self.ledger.steps += 1;
@@ -4322,6 +5409,25 @@ impl System {
                 mass.balance_defect_kg.add(audit.balance_defect_kg);
                 mass.absolute_defect_kg.add(audit.balance_defect_kg.abs());
                 mass.audited_steps += 1;
+            }
+            if let Some(audit) = &entropy_audits[node] {
+                let entropy = account.entropy.get_or_insert_with(Default::default);
+                entropy
+                    .port_entropy_in_j_per_k
+                    .add(audit.port_entropy_in_j_per_k);
+                entropy
+                    .entropy_generated_j_per_k
+                    .add(audit.entropy_generated_j_per_k);
+                entropy
+                    .stored_change_j_per_k
+                    .add(audit.stored_change_j_per_k);
+                entropy
+                    .balance_defect_j_per_k
+                    .add(audit.balance_defect_j_per_k);
+                entropy
+                    .absolute_defect_j_per_k
+                    .add(audit.balance_defect_j_per_k.abs());
+                entropy.audited_steps += 1;
             }
             for (account, audit) in account.carried.iter_mut().zip(&self.carried_audits[node]) {
                 if let Some(audit) = audit {
@@ -4359,6 +5465,7 @@ impl System {
         self.step_scratch = StepScratch {
             defects,
             mass_audits,
+            entropy_audits,
             members,
             group_members,
             connection_rows,
@@ -4369,7 +5476,11 @@ impl System {
             account.energy_in_j.add(self.port_energy[global]);
             account.entropy_in_j_per_k.add(self.port_entropy[global]);
             account.mass_in_kg.add(self.port_mass[global]);
-            for (total, &value) in account.carried_in.iter_mut().zip(&self.port_carried[global]) {
+            for (total, &value) in account
+                .carried_in
+                .iter_mut()
+                .zip(&self.port_carried[global])
+            {
                 total.add(value);
             }
         }

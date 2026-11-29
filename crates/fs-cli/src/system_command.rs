@@ -8,13 +8,19 @@
 //! Nothing here integrates anything: every number comes from the kernel and its elements.
 
 mod adaptive_metric;
+mod battery;
+mod circuit;
 mod conduction;
 mod contact;
+mod dirac;
+mod dissipation;
 mod friction;
+mod gap_field;
 mod gas;
 mod hydraulic;
 mod materials;
 mod modal;
+mod motor_drive;
 mod phs;
 mod snapshot;
 mod solid;
@@ -29,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use fs_conduction::transient::enthalpy::material::MaterialEnthalpyTransport;
+use fs_control::component::{SampledSpeedController, SampledSpeedState};
+use fs_control::speed::{ShaftPowerLimits, SpeedControllerParameters};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_gas::component::ClosedGasParcel;
 use fs_material::conductor::component::{OhmicResistor, Terminals};
@@ -60,15 +68,20 @@ use fs_mbd::spatial_loads::internal_motion::viscous::network::ViscousNetworkMoti
 use fs_mbd::spatial_loads::internal_motion::viscous::network::relaxation::RelaxationNetworkMotionControls;
 use fs_mbd::{Gravity, MassProperties, Pose, RigidBodyState, UnitQuaternion, Vec3};
 use fs_ports::PortKind;
-use fs_ports::component::{Carrier, Component, PortRole, PortSpec, PortTangent};
+use fs_ports::component::{
+    Carrier, Component, PortRole, PortSpec, PortTangent, STREAM_CARRIED, StreamQuantity,
+};
+use fs_qty::chemistry::SpeciesId;
 use fs_system::constitutive::{
     CapacitorChargeCurve, InductorFluxCurve, MAX_CAPACITOR_KNOTS, MAX_INDUCTOR_KNOTS,
     NonlinearCapacitor, NonlinearInductor,
 };
 use fs_system::elements::{
-    Admittance, Conductance, Damper, FlowSource, Force, GasContents, GasVolume, Gyrator,
-    HeatCapacity, HeatNode, Heater, Mass, ModulatedTransformer, Motion, Resistance, Restriction,
-    Slider, SliderEnd, Slip, SourceAccount, Spring, Storage, Waveform,
+    Admittance, AffineSignal, Conductance, ConductanceMatrix, ControlledSource, ControllerState,
+    Damper, FlowSource, Force, GasContents, GasVolume, Gyrator, HeatCapacity, HeatNode, Heater,
+    IdealDiode, IdealSwitch, Mass, ModulatedTransformer, Motion, Resistance, Restriction,
+    SampledController, SignalClock, SignalLimiter, SignalSource, Slider, SliderEnd, Slip,
+    SourceAccount, Spring, Storage, Waveform,
 };
 use fs_system::ledger::{Account, CarriedAccount, Ledger};
 use fs_system::{
@@ -100,6 +113,8 @@ const MAX_CARRIED: usize = 16;
 const MAX_NODE_BODIES: usize = 64;
 /// Coordinates in one dense, positive-definite resistance law.
 const MAX_RESISTANCE_COORDINATES: usize = 64;
+/// Each input, output or memory dimension of an authored signal law.
+const MAX_SIGNAL_COORDINATES: usize = 64;
 /// Authored caloric support retained by one uniform enthalpy body.
 const MAX_ENTHALPY_KNOTS: usize = 4096;
 const ADAPTIVE_NO_CLAIM: &str = "step-doubling estimates control the declared state coordinates and source-work increments under the selected order assumption; they are local numerical estimates, not global error bounds or physical validation; dissipated heat and interface balances retain the kernel's separate ledger audits; no material-card resolution, contact, friction or phase change";
@@ -149,7 +164,10 @@ in that field's SI units; relative tolerances are nonnegative. Source-work
 tolerances apply to each trial interval's energy increment. Derived endpoint
 voltage/current and stateless last-step means are not independent accounts.
 A gas_volume needs mass_kg, energy_j, volume_m3 and carried<i>_kg for each
-carried quantity; a gas_cavity needs volume_m3 and temperature_k.
+carried quantity; a closed gas_cavity needs volume_m3 and temperature_k.
+A streaming gas_cavity additionally needs mass_kg, energy_j and
+species<i>_mass_kg for every species in its declared stream catalog. Its
+material-transfer step is first order, so adaptive.order must be 1.
 Every network body needs body<i>.position_m, body<i>.velocity_m_s,
 body<i>.angular_velocity_rad_s and body<i>.orientation_rad under its element
 name. These control complete vector differences and rotation angle, not
@@ -158,6 +176,13 @@ connector<i>.branch<j>.amplitude_sqrt_j for its complete signed memory vector.
 Vector relative scales use initial/refined lengths; orientation uses angular
 motion during the interval. All body and branch accounts are mandatory.
 The default order is 1; choose order 2 only for a smooth second-order model.
+Affine maps, signal sources, signal limiters, modulated restrictions, published
+inertance or gas observations and controlled commands supplied by signals or
+point-sampled value admit order 1 only. SI-named controlled-source prescriptions retain
+their interval-mean rules. sampled_controller and
+speed_controller require fixed-step operation; their sample events still cap
+steps exactly, but no adaptive discrete-memory metric is supplied. ideal_diode
+and ideal_switch also require fixed stepping; no switching error metric is supplied.
 The refined two-half-step state is retained; rejected trials leave no state
 or ledger entries. step_s remains the largest interval.
 The final externally capped interval may be shorter than min_step_s; an
@@ -184,16 +209,90 @@ initial-value freezing or extrapolation. Reports retain content identities, clai
 source uncertainty is retained but not propagated. At most 64 declarations,
 4 MiB per pack and 64 MiB total pack bytes. No phase transition is inferred.
 
-Elements (ports in brackets; SI units in every field name):
+Elements (ports in brackets; physical fields use SI units):
   mass           mass_kg, position_m = 0, velocity_m_s = 0            [p]
+                 publish = false; true adds scalar position and velocity
+                 signals from accepted state at the start of the step.
+                 publish_state is an equivalent alias; if both are supplied
+                 they must agree. Both default to false.
+                 The same option applies to inertia and inductor, with
+                 angle/angular velocity or charge/current in their SI units.
   spring         stiffness_n_m, cubic_n_m3 = 0, extension_m = 0       [a, b]
   damper         damping_n_s_m                                        [a, b, heat]
+                 damper, rotary_damper and scalar resistor may add
+                 dissipation_law = {quadratic_flow_scale, shift}, with
+                 either member optional but at least one required.
+                 Effort = reference_coefficient * a_T(T) *
+                   (1 + abs(u)/quadratic_flow_scale) * u, u = flow_a-flow_b.
+                 Without a scale the flow factor is 1; the positive scale
+                 uses m/s, rad/s or A for the respective element.
+                 shift uses the Arrhenius/WLF declaration below; without
+                 it a_T = 1. T is the LIVE heat-port temperature, solved
+                 together with any attached body; off-band trials refuse.
+                 All absorbed work leaves heat. Authored calibration only;
+                 no source material-card provenance or added heat storage.
+                 This option does not apply to material-backed resistors.
   resistance_matrix domain, matrix (square, 1 to 64 rows)              [u, heat]
-                 domain is translation, rotation or electrical; matrix
-                 is symmetric positive definite, in SI effort/flow units
-                 (N s/m, N m s/rad or ohm). u receives a flow vector and
+                 domain is translation, rotation, electrical or hydraulic;
+                 matrix is symmetric positive definite, in SI effort/flow units
+                 (N s/m, N m s/rad, ohm or Pa s/m^3). u receives a flow vector and
                  returns matrix times that vector; heat must be connected.
   force          force_n (waveform)                                   [p]
+  affine_signal  matrix (m by n), bias (m numbers)      [input0..input<n-1>, output]
+                 y = bias + matrix * u; n scalar inputs, one m-wide output.
+  signal_limiter lower, upper (equal nonempty arrays)                [input, output]
+                 Clamp each signal coordinate to its authored finite bounds.
+                 lower[i] <= upper[i]; equality fixes that coordinate.
+                 Connect a vector signal or prescribe value (one waveform per
+                 coordinate). Bounds carry the signal's units; no physical
+                 energy or actuator dynamics are added. Adaptive order 1 only.
+  signal_source  waveforms (array of waveforms)                       [output]
+                 One output coefficient per waveform, evaluated at the start
+                 of each step. The source clock and definitions are replayable;
+                 table knots cap steps. Signals carry no physical energy.
+  sampled_controller sample_period_s, a, b, c, d, initial
+                                                     [input0..input<m-1>, output]
+                 Discrete law y = C*x + D*u, x_next = A*x + B*u at t = k*period,
+                 starting at t = 0; output is held between samples. initial
+                 gives n state coordinates; A is n by n, B n by m, C p by n,
+                 D p by m. n may be zero (A and B [], C rows []); m,p >= 1.
+                 Use fixed step_s; sample events cap larger physical steps.
+  controlled_effort domain                                           [p, command]
+  controlled_flow domain                                             [p, command]
+                 domain is translation, rotation, electrical or hydraulic.
+                 command is a scalar held effort or flow in that domain's SI unit.
+                 Prescribe force_n, torque_n_m, voltage_v or pressure_pa for effort;
+                 velocity_m_s, angular_velocity_rad_s, current_a or flow_m3_s for flow.
+                 Those SI-named prescriptions supply the interval mean;
+                 value instead supplies a signed start-of-step point sample.
+                 Flow is positive INTO the source: negative current or liquid
+                 flow supplies a node_capacitor or accumulator. Reports the declared
+                 SI field, command and signed energy_in_j, negative when
+                 energy is supplied.
+  Signal matrices and vectors contain finite numbers, with at most 64 inputs,
+  outputs or memory coordinates. Signal gains, units and initial memory are
+  authored; limiting requires signal_limiter. No power-supply model or control
+  stability is inferred.
+  Reports expose output0, output1, ...; sampled controllers also expose x0,
+  x1, ..., sample_count and time_s. signal_source exposes accepted time_s.
+  speed_controller sample_period_s, proportional_gain_nm_s_per_rad,
+                 integral_gain_nm_per_rad, anti_windup_time_s,
+                 positive_torque_limit_nm, negative_torque_limit_nm,
+                 motoring_power_w, regeneration_power_w,
+                 integral_torque_nm = 0
+                 [reference, feedforward, rotor_speed, stator_speed, torque]
+                 fs-control's sampled PI policy for rotor-minus-stator speed;
+                 torque drives a rotational controlled_effort.command. Its
+                 four inputs are scalar signals: reference in relative rad/s,
+                 feedforward in N m, both measured shaft speeds in rad/s.
+                 Prescribe them with relative_speed_rad_s, torque_n_m and
+                 angular_velocity_rad_s respectively, or connect signals.
+                 Prescribed signals are sampled at the interval's start.
+                 The kernel stops at each sample; torque is held across plant
+                 substeps. Reports integral_torque_nm, held_torque_nm,
+                 sample_phase_s and sample_count. Fixed step_s only: adaptive
+                 refuses this discrete policy. No physical actuator, sensor
+                 dynamics, current allocation or stability claim is inferred.
   velocity_source velocity_m_s (waveform)                             [p, span]
                  (prescribed motion: span publishes its start/end velocities;
                  join p to a slider end and signal span to that end's span input)
@@ -291,7 +390,7 @@ Elements (ports in brackets; SI units in every field name):
                  displacement and velocity, each attachment's flow at the
                  end of the last step, and heat_w; requires fixed step_s.)
   contact_interface stiffness, exponent, gap_m = 0, closure_m = 0, solve,
-                 reads_ends = []                                     [a, b]
+                 internal_loss_s_per_m = 0, reads_ends = []     [a, b, heat*]
                  (fs-dcontact's one-point normal contact on the load line:
                  the reaction R = stiffness [x - gap_m]_+^exponent pushes a
                  and b apart, where the closure x is the displacement of a
@@ -299,7 +398,11 @@ Elements (ports in brackets; SI units in every field name):
                  closure_m. exponent >= 1 (1.5 is Hertz); stiffness in
                  N/m^exponent. Each step's reaction is the secant of the
                  law's potential over the step's move, so a lossless
-                 contact gives back the work it takes. solve holds the
+                 contact gives back the work it takes. Positive
+                 internal_loss_s_per_m adds Hunt–Crossley damping and a
+                 required heat port; connect it to a thermal receiver or
+                 prescribe its positive temperature. Zero loss retains
+                 the original two mechanical ports. solve holds the
                  search budgets: maximum_force_n and maximum_penetration_m
                  (required ceilings), max_iterations 100 (1 to 128),
                  force_absolute_tolerance_n 1e-9, force_relative_tolerance
@@ -326,6 +429,13 @@ Elements (ports in brackets; SI units in every field name):
                  Alternatively, material = \"name\" replaces phase and
                  enthalpy_curve with the declared source calorics.
   conductance    conductance_w_k                                      [a, b]
+  gray_radiation area_m2, emissivity_a, emissivity_b                    [a, b]
+                 Equal-area diffuse-gray surfaces with full mutual view.
+                 Area is positive; both fixed emissivities are in (0, 1].
+                 Heat follows sigma*A*(T_a^4-T_b^4)/(1/eps_a+1/eps_b-1),
+                 using the temperatures supplied at the two heat ports.
+                 Reports heat_rate_w, positive from a to b. No medium,
+                 enclosure view-factor solve or separate surface storage.
   layer_conductor conductivity_a, conductivity_b                     [a, b]
                  (each 2 to 4096 [temperature_k, k_w_m_k] knots),
                  geometry = {kind: planar, distances_m: [a, b], area_m2}
@@ -464,6 +574,15 @@ capacities; all joined volumes must hold the same gas):
                                                       [stream, heat, p if wall]
   restriction    conductance_kg_s_pa, carried = 0 (how many quantities)
                                                                       [a, b]
+  modulated_restriction
+                 the same fields, plus a dimensionless opening signal
+                                                             [a, b, opening]
+  A modulated restriction multiplies conductance by opening in [0, 1]:
+  zero shuts the valve; one restores its full conductance. Connect a signal
+  to opening, or prescribe opening as a waveform held at the step's start.
+  An out-of-range opening is refused by the native proposal at runtime.
+  Source-backed restrictions of either kind use stream_basis instead of
+  carried (below). Modulated restrictions admit adaptive order 1 only.
   A restriction passes conductance (p_a - p_b) [kg/s] with the enthalpy and
   carried quantities of the side the gas leaves. Join each end to a volume's
   stream port; several restrictions may meet at one volume. heat takes the
@@ -471,7 +590,7 @@ capacities; all joined volumes must hold the same gas):
   With wall = true, p is the pressure on a moving wall: join it to a mass
   as {\"port\": volume.p, \"ratio\": area_m2}, positive for a wall whose
   motion in the mass's positive direction enlarges the volume.
-A closed gas of cited thermochemistry (fs-gas: frozen composition, ideal
+A gas of cited thermochemistry (fs-gas: frozen chemistry, ideal
 gas, the calorics of its NASA-9 packs):
   gas_cavity     gas (a record \"thermochemical T_K p_Pa mole|mass N
                  species fraction ...\"), sources = [{species, nasa9,
@@ -479,8 +598,14 @@ gas, the calorics of its NASA-9 packs):
                  scene, one triple per species), volume_m3,
                  temperature_min_k, temperature_max_k (the bracket of the
                  owner's caloric solve), energy_tolerance_j_kg = 1e-7,
-                 max_iterations = 128, insulated = false
-                                                 [p, heat unless insulated]
+                 max_iterations = 128, insulated = false,
+                 stream_mass_tolerance_kg (optional; enables material flow),
+                 publish = false (accepted pressure, temperature, mass, volume)
+                                        [p, heat unless insulated, stream if enabled]
+  publish adds scalar signals pressure [Pa], temperature [K], mass [kg] and
+  volume [m3] from accepted state at the start of each step. It works with
+  closed, insulated and streaming cavities; published cavities admit adaptive
+  order 1 only. These observations carry no energy and change no gas law.
   p receives the compression flow [m3/s], positive when the cavity
   shrinks, and returns the step's work pressure [Pa]: prescribe flow_m3_s
   on it, or join it to a mass as {\"port\": cavity.p, \"ratio\": area_m2},
@@ -489,6 +614,18 @@ gas, the calorics of its NASA-9 packs):
   resolves the packs at its end state, transport claims included, so the
   gas stays inside every claim's validity (the seed-v1 transport cards
   hold from 75 to 101.325 kPa).
+  stream_mass_tolerance_kg must be positive and finite; it is the native
+  inventory-transfer tolerance, not a relaxation of the kernel's mass audit.
+  It cannot be combined with insulated: prescribe zero heat_rate_w on heat
+  for an adiabatic streaming cavity. Its stream carries mass, enthalpy and
+  each catalog species' mass. A restriction between these cavities names
+  stream_basis: \"cavity.stream\" instead of carried, copying that port's
+  source identity and coordinate order. Both ends still need ordinary joins;
+  mismatched source catalogs or energy references refuse at connection.
+  The reference works in any element order. Streaming state reports include
+  energy_j in the native species datum, species<i>_mass_kg and
+  mass_fraction<i> in the declared catalog order;
+  stream_species in JSON names the species, including depleted zero slots.
 The same four laws about a shaft, with angle, angular velocity and torque:
   inertia        inertia_kg_m2, angle_rad = 0, angular_velocity_rad_s = 0  [p]
   torsion_spring stiffness_n_m_rad, cubic_n_m_rad3 = 0, twist_rad = 0  [a, b]
@@ -505,6 +642,34 @@ share that voltage (current is positive into each component):
   node_capacitor capacitance_f, charge_c = 0                          [p]
   resistor_branch resistance_ohm, or material, length_m, area_m2      [a, b, heat]
   current_source current_a (waveform; negative supplies the node)     [p]
+  ideal_diode    no parameters; i >= 0, v <= 0, i*v = 0              [p]
+  ideal_switch   no parameters; closed signal is exactly 0 or 1      [p, closed]
+An ideal device's p receives current and returns voltage, positive power into
+the device. Join a resistor_branch.a to a voltage.p, node_capacitor.p and
+ideal device.p for a series RC circuit; prescribe 0 V at the resistor's b.
+A closed switch has zero voltage; an open switch has zero current. Connect
+a signal_source to closed or prescribe value there, using held_table for
+binary schedules. Reports expose current_a, voltage_v and the switch's closed
+command from the last step (null initially). Fixed stepping only; these ideal
+relations contain no semiconductor loss, recovery, arcing or impulse model.
+Moving-gap fields couple an electrical circuit to a guided mechanical end:
+  gap_capacitor epsilon_area_f_m, gap_limits_m: [lower, upper],
+                 gap_m, charge_c = 0                                 [field, gap]
+  gap_inductor  mu_turns_area_h_m, gap_limits_m: [lower, upper],
+                 gap_m, flux_linkage_wb = 0                          [field, gap]
+  These are fs-system's uniform gap fields, with constant epsilon A or
+  mu N^2 A. field receives current and returns voltage for the capacitor;
+  it receives voltage and returns current for the inductor. gap receives
+  opening velocity and returns the positive attractive force opposing it.
+  In a join on mass.p, give gap the member ratio -1 so positive mass motion
+  opens the gap and the field pulls back. Both limits and the initial gap
+  are required: 0 <= lower < gap_m < upper. A step outside that open interval
+  refuses, never clamps. Reports and samples include the field coordinate,
+  gap_m, and last-step voltage_v, current_a, attraction_n, gap_velocity_m_s
+  (the last-step values are null initially). Adaptive tolerances must name
+  both state coordinates; supported order is at most 2. The same native
+  field energy supplies both electrical effort and mechanical force;
+  no fringe field, saturation, temperature dependence or impact is inferred.
 A resistor or resistor_branch that names a scene material whose declaration
 names a resistivity_property is that material's uniform conductor of length
 length_m and cross-section area_m2: in every trial fs-material's Ohmic node
@@ -549,8 +714,9 @@ the kernel exchanges work-conjugate means over each step.
 Between two domains, without loss (an ideal DC machine with a = electrical,
 b = rotation and ratio in N m/A: torque ratio * i on the rotor, back-EMF
 ratio * w against the loop):
-  gyrator        ratio, a, b (translation | rotation | electrical)    [a, b]
-  modulated_transformer a, b (translation | rotation | electrical)    [a, b, ratio]
+  gyrator        ratio, a, b                                        [a, b]
+  modulated_transformer a, b                                        [a, b, ratio]
+                 a and b name translation, rotation, electrical or hydraulic.
                  a receives flow and b receives effort; the scalar ratio
                  signal sets e_a = ratio * e_b, f_b = -ratio * f_a.
                  Prescribe ratio as a waveform or connect a scalar signal.
@@ -558,6 +724,16 @@ ratio * w against the loop):
                  ratio, effort_a and flow_b in the declared domains' SI units.
                  This is an ideal held-ratio power map, not crank/cam geometry
                  or a displacement constraint; no ratio-actuator work is modeled.
+An authored lossless N-port relation in one scalar power domain:
+  dirac_junction domain, ports = [name, ...], incidence (n x n) [each port]
+                 domain is translation, rotation, electrical or hydraulic;
+                 name 2 to 64 distinct ports, in matrix row/column order.
+                 Every port receives effort and returns flow = incidence * effort.
+                 incidence must be finite and exactly skew, with zero diagonal;
+                 singular and zero matrices are valid. Entries carry the declared
+                 domain's SI flow/effort units. Reports each port's last-step
+                 effort and flow as <port>.<SI quantity>, null before a step.
+                 The junction has no state, heat outlet or adaptive error account.
 A linear port-Hamiltonian system written as matrices, stepped by the exact
 held-input owner of fs-system:
   port_hamiltonian energy, structure, dissipation (each n x n, 1 <= n <= 64),
@@ -566,14 +742,90 @@ held-input owner of fs-system:
                  (dx/dt = (structure - dissipation) energy x + input u, with
                  stored energy x' energy x / 2 in J. energy and dissipation
                  are symmetric positive semidefinite, structure is skew. The
-                 domain is translation, rotation or electrical. An effort_in
-                 port receives an effort and returns the step mean of its row
+                 domain is translation, rotation, electrical or hydraulic.
+                 An effort_in port receives an effort and returns the step mean of its row
                  of input' energy x as a flow; a flow_in port receives a flow
                  and returns an effort. heat is routed like a damper's and
                  carries the work dissipation absorbs. Reports x0, x1, ...,
                  each port's returned mean and heat_w; adaptive tolerances
                  name <element>.x<i>. Exact for held inputs only. Its state
                  is saved by --checkpoint and resumed.)
+An OCV/SOC equivalent-circuit battery, stepped by its fs-system owner:
+  battery        capacity_c, soc_voltage = [[soc, V], ...] (soc from 0 to
+                 1), series_resistance_ohm, polarization_resistance_ohm,
+                 polarization_capacitance_f, bus_capacitance_f, soc,
+                 polarization_v = 0, bus_v, energy_tolerance_j,
+                 solve = {relative, absolute, max_iterations} (default
+                 1e-13, 1e-12, 40), backtracking_halvings = 10
+                                       [terminal, heat_series, heat_polarization]
+                 (terminal receives current, positive charging the battery,
+                 and returns the step's mean bus voltage; join it like a
+                 node_capacitor.p. Each heat port takes the temperature where
+                 that resistance's heat leaves. Reports the owner's state,
+                 remaining_charge_c, polarization_charge_c and bus_charge_c,
+                 then soc, polarization_v, bus_v, the last step's current_a,
+                 terminal_v, heat_series_w, heat_polarization_w (null
+                 initially) and the controls the run used. Adaptive
+                 tolerances name the three charges; order at most 2.
+                 Constant resistances: the owner's temperature laws are not
+                 exposed. A step leaving the curve's soc support refuses.)
+A netlist of fs-phs, stepped by its fs-system owner:
+  kirchhoff_circuit node_count (node 0 is ground), branches =
+                 [{nodes = [a, b] and exactly one of resistance_ohm,
+                 inductance_h (flux_wb = 0), capacitance_f (charge_c = 0),
+                 voltage_port or current_port (a port index below 64)},
+                 ...], mutual = [{branches = [i, j], inductance_h}, ...],
+                 transformers = [{primary = [a, b], secondary = [a, b],
+                 ratio}, ...], energy_tolerance_j
+                                       [source<p>, heat<b>]
+                 (Ports are numbered from 0 without gaps, one source branch
+                 each. A voltage port receives the voltage and returns the
+                 step's mean current into the circuit, a current port the
+                 reverse. heat<b> is resistor branch b's heat port. Reports the
+                 owner's state, flux<b>_wb for each inductor then
+                 charge<b>_c for each capacitor in branch order, then
+                 source<p>.current_a or source<p>.voltage_v, heat<b>_w (null
+                 initially) and energy_tolerance_j. Adaptive tolerances name
+                 the state coordinates; order at most 2. Constant
+                 resistances: the owner's resistance laws and operating-point
+                 iteration are not exposed.)
+A battery-fed commutated motor drive of fs-phs, stepped by its fs-system owner:
+  motor_drive    battery = {the battery's curve and four constants},
+                 lead_resistance_ohm, converter = {inductance_h,
+                 bus_capacitance_f = [input, output], winding_resistance_ohm,
+                 switch = {on_resistance_ohm, off_resistance_ohm,
+                 diode_forward_v, diode_resistance_ohm, max_reverse_v,
+                 max_channel_a, max_diode_a} or four of them (input high,
+                 input low, output high, output low)}, motor = {inductance_h,
+                 winding_resistance_ohm, rotor_inertia_kg_m2,
+                 stator_inertia_kg_m2, coupling_nm_per_a,
+                 bearing_drag_nm_s_per_rad}, output_capacitance_f = [4]
+                 (optional: the switches then store charge), program =
+                 {intervals = [{on = [4 booleans], duration_s}, ...],
+                 substeps}, start = {soc, polarization_v = 0, bus_v,
+                 converter_current_a, converter_bus_v = [2], node_v = [2]
+                 (with output_capacitance_f only), motor_current_a,
+                 shaft_rad_s = [rotor, stator]}, energy_tolerance_j, solve
+                 and backtracking_halvings as for battery, interval_tolerance
+                 = {absolute_j, relative} (default 1e-10, 1e-12), cycle =
+                 {max_intervals, absolute_j, relative} (default 64, 1e-9,
+                 1e-11)    [rotor, stator, heat_converter_winding,
+                 heat_input_high, heat_input_low, heat_output_high,
+                 heat_output_low, heat_battery_series,
+                 heat_battery_polarization, heat_lead, heat_motor_winding,
+                 heat_bearing]
+                 (A step is the whole program: step_s must be its period and
+                 duration_s a whole number of steps; fixed step_s only, and
+                 --until with --whole-steps, as the owner refuses a cut step.
+                 Each shaft receives a torque and returns its mean speed.
+                 Reports the owner's state by name, soc, polarization_v,
+                 battery_bus_v, converter_current_a, motor_current_a,
+                 rotor_rad_s, stator_rad_s, relative_rad_s, without
+                 output_capacitance_f input_bus_v and output_bus_v, each heat
+                 port's <port>_w (null initially), the controls the run used
+                 and period_s. Not exposed: the gate lane, charge-curve
+                 storage, auxiliary loads, scheduled programs, resistance and
+                 switch laws.)
 Rigid bodies in three dimensions joined by viscous connectors, stepped by the
 fs-mbd network owner. Vectors are [x, y, z] in world axes unless said
 otherwise; a body's principal axes are its own axes and its centre of mass
@@ -628,12 +880,18 @@ is its origin:
                  connector then has a signal input temperature<e> [K], read
                  once a step; a temperature outside valid_k refuses the step.
 A waveform is a number, {\"sine\": {amplitude, frequency_hz, phase_rad = 0,
-offset = 0}} or {\"table\": [[time_s, value], ...]} (linear, ends held).
+offset = 0}}, {\"table\": [[time_s, value], ...]} (linear, ends held), or
+{\"held_table\": [[time_s, value], ...]} (constant between knots; a knot's
+new value applies at that time). Both tables hold their first/last values
+outside their span and require nonempty, finite, strictly increasing times.
+Times and values are bounded to magnitude 1e150. Held tables schedule each
+knot after the first and integrate each constant segment exactly.
 
 Connections, ports written element.port:
   {\"join\": [ports]}       the ports meet at one node: a mass (inertia,
                           inductor) and the ends that share its velocity
-                          (angular velocity, current), or a heat capacity and
+                          (angular velocity, current), or a resistor_branch
+                          end setting series current, or a heat capacity and
                           the elements at its temperature
   {\"common_effort\": [ports]}
                           one effort-setting port (node_capacitor,
@@ -673,9 +931,11 @@ Connections, ports written element.port:
                           send the heat leaving a port by fraction
   {\"signal\": port, \"to\": [ports]}
                           copy a signal output (heat_capacity.temperature or
-                          velocity_source.span) to matching signal inputs
+                          velocity_source.span, a published mass observation,
+                          or a control element's output) to matching signal inputs
                           (a network's temperature<e>, slider.span_a/span_b,
-                          or modulated_transformer.ratio);
+                          modulated_transformer.ratio,
+                          modulated_restriction.opening, input<i> or command);
                           it carries no energy
   {\"prescribe\": port, <quantity>: waveform}
                           hold a port's input from outside: velocity_m_s for a
@@ -703,7 +963,15 @@ Connections, ports written element.port:
                           restriction's end held from outside, contents
                           (pressure [Pa], specific enthalpy [J/kg], then each
                           carried mass fraction); ratio for a
-                          modulated_transformer's ratio signal
+                          modulated_transformer's ratio signal; opening for
+                          modulated_restriction.opening; value for
+                          affine/sampled_controller inputs, signal_limiter.input,
+                          ideal_switch.closed
+                          or controlled-source commands (the latter also accept
+                          their SI field name).
+  A prescribed value, valve opening and speed_controller input are point
+  samples at the step's start, matching signal_source. SI-named controlled-source commands
+  and physical prescriptions use interval means.
   On slider.span_a/span_b, prescribe velocity_m_s as the same waveform
   moving that end; its two endpoint values are supplied, not its step mean.
   Prescribed table knots are scheduled automatically, including vector and
@@ -1058,8 +1326,10 @@ impl SystemScene {
     ///
     /// Returns true after acceptance and false when already finished. The
     /// caller's ceiling must be positive and finite. Adaptive retries and
-    /// component events may shorten it further. A refusal leaves the accepted
-    /// state, ledger, samples and driver statistics unchanged.
+    /// component events may shorten it further. A scene with a motor drive
+    /// steps whole periods only: a ceiling within 1e-5 of the step is the
+    /// step, and the drive's owner refuses a shorter one. A refusal leaves the
+    /// accepted state, ledger, samples and driver statistics unchanged.
     pub fn advance(&mut self, max_interval_s: f64, cx: &Cx<'_>) -> Result<bool, SystemSceneError> {
         if !max_interval_s.is_finite() || max_interval_s <= 0.0 {
             return Err(SystemSceneError {
@@ -1278,13 +1548,13 @@ struct Names {
 }
 
 impl Domain {
-    /// The domain named by a gyrator, transformer or resistance matrix. The
-    /// hydraulic domain is not offered there: no scene has run it there.
+    /// The power domain named by a generic source, converter or matrix law.
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
             "translation" => Self::Translation,
             "rotation" => Self::Rotation,
             "electrical" => Self::Electrical,
+            "hydraulic" => Self::Hydraulic,
             _ => return None,
         })
     }
@@ -1372,6 +1642,20 @@ enum Kind {
     ResistanceMatrix,
     /// A prescribed effort (force, torque, voltage).
     Source(Domain),
+    /// An authored dense affine map over scalar signal inputs.
+    AffineSignal,
+    /// Authored coordinate bounds on a zero-power signal.
+    SignalLimiter,
+    /// Replayable point-sampled signal waveforms on an accepted clock.
+    SignalSource,
+    /// An authored discrete recurrence with a sampled, held output.
+    SampledController,
+    /// A sampled speed policy with owner-defined PI and command limits.
+    SpeedController,
+    /// An ideal effort source commanded through a scalar signal.
+    ControlledEffort,
+    /// An ideal flow source, with flow positive into the source.
+    ControlledFlow,
     /// Prescribed translation, publishing the velocities at the step's ends.
     VelocitySource,
     /// Constant-coefficient dry friction on the kernel's load line.
@@ -1397,6 +1681,10 @@ enum Kind {
     ResistorBranch(Domain),
     /// A prescribed flow, positive into the source.
     CurrentSource(Domain),
+    /// An ideal one-way electrical relation on the kernel's load line.
+    IdealDiode,
+    /// An ideal electrical open/short relation with a binary signal input.
+    IdealSwitch,
     /// The fs-material laminar pipe of a Carreau-Yasuda liquid, whose
     /// viscosity follows the temperature at its heat port.
     CarreauPipe,
@@ -1404,12 +1692,28 @@ enum Kind {
     NonlinearCapacitor,
     /// Flux storage governed by a source-owned I(flux) curve.
     NonlinearInductor,
+    /// The uniform electric field of a capacitor with a moving gap.
+    GapCapacitor,
+    /// The uniform magnetic field of an inductor with a moving gap.
+    GapInductor,
     Gyrator,
     /// A lossless power map whose scalar ratio comes from a signal.
     ModulatedTransformer,
+    /// An authored lossless scalar N-port law in one power domain.
+    DiracJunction,
     /// Authored linear port-Hamiltonian matrices, stepped exactly for held
     /// inputs by the fs-system owner, with a heat port.
     PortHamiltonian,
+    /// An OCV/SOC equivalent-circuit battery stepped by its fs-system owner,
+    /// with a terminal and a heat port for each resistance.
+    Battery,
+    /// A netlist of fs-phs stepped by its fs-system owner, with a port per
+    /// source and a heat port per resistor.
+    KirchhoffCircuit,
+    /// A battery-fed commutated motor drive of fs-phs stepped by its
+    /// fs-system owner one gate program per step, with its two shafts and
+    /// ten heat ports.
+    MotorDrive,
     /// Rigid bodies and viscous connectors, stepped by their fs-mbd owner.
     RigidNetwork,
     /// The same with Maxwell branches and actuators on the connectors.
@@ -1418,6 +1722,8 @@ enum Kind {
     /// Fixed material mass on an authored sensible/latent enthalpy chart.
     EnthalpyBody,
     Conductance,
+    /// Full-view exchange between two diffuse-gray surfaces at their heat ports.
+    GrayRadiation,
     /// Original temperature-dependent layer integrals and contact jump.
     LayerConductor,
     /// A thermal node of no capacity joined to bodies by conductances, with
@@ -1436,6 +1742,8 @@ enum Kind {
     GasVolume,
     /// A linear flow restriction between two gas volumes.
     Restriction,
+    /// The same native stream law with a held dimensionless opening signal.
+    ModulatedRestriction,
     Heater,
     /// A closed, uniform gas of NASA-9 thermochemistry from cited packs,
     /// `fs-gas`'s cavity, with a pressure-work port and a heat port.
@@ -1443,12 +1751,19 @@ enum Kind {
 }
 
 impl Kind {
-    const TABLE: [(&'static str, Self); 47] = [
+    const TABLE: [(&'static str, Self); 64] = [
         ("mass", Self::Inertance(Domain::Translation)),
         ("spring", Self::Compliance(Domain::Translation)),
         ("damper", Self::Resistance(Domain::Translation)),
         ("resistance_matrix", Self::ResistanceMatrix),
         ("force", Self::Source(Domain::Translation)),
+        ("affine_signal", Self::AffineSignal),
+        ("signal_limiter", Self::SignalLimiter),
+        ("signal_source", Self::SignalSource),
+        ("sampled_controller", Self::SampledController),
+        ("speed_controller", Self::SpeedController),
+        ("controlled_effort", Self::ControlledEffort),
+        ("controlled_flow", Self::ControlledFlow),
         ("velocity_source", Self::VelocitySource),
         ("slider", Self::Slider),
         ("friction_interface", Self::FrictionInterface),
@@ -1467,6 +1782,8 @@ impl Kind {
         ("node_capacitor", Self::NodeCapacitor(Domain::Electrical)),
         ("resistor_branch", Self::ResistorBranch(Domain::Electrical)),
         ("current_source", Self::CurrentSource(Domain::Electrical)),
+        ("ideal_diode", Self::IdealDiode),
+        ("ideal_switch", Self::IdealSwitch),
         ("accumulator", Self::NodeCapacitor(Domain::Hydraulic)),
         (
             "hydraulic_resistor",
@@ -1477,14 +1794,21 @@ impl Kind {
         ("carreau_pipe", Self::CarreauPipe),
         ("nonlinear_capacitor", Self::NonlinearCapacitor),
         ("nonlinear_inductor", Self::NonlinearInductor),
+        ("gap_capacitor", Self::GapCapacitor),
+        ("gap_inductor", Self::GapInductor),
         ("gyrator", Self::Gyrator),
         ("modulated_transformer", Self::ModulatedTransformer),
+        ("dirac_junction", Self::DiracJunction),
         ("port_hamiltonian", Self::PortHamiltonian),
+        ("battery", Self::Battery),
+        ("kirchhoff_circuit", Self::KirchhoffCircuit),
+        ("motor_drive", Self::MotorDrive),
         ("rigid_network", Self::RigidNetwork),
         ("viscoelastic_network", Self::ViscoelasticNetwork),
         ("heat_capacity", Self::HeatCapacity),
         ("enthalpy_body", Self::EnthalpyBody),
         ("conductance", Self::Conductance),
+        ("gray_radiation", Self::GrayRadiation),
         ("layer_conductor", Self::LayerConductor),
         ("heat_node", Self::HeatNode),
         ("thermal_timeline", Self::ThermalTimeline),
@@ -1492,6 +1816,7 @@ impl Kind {
         ("trace_contact", Self::TraceContact),
         ("gas_volume", Self::GasVolume),
         ("restriction", Self::Restriction),
+        ("modulated_restriction", Self::ModulatedRestriction),
         ("heater", Self::Heater),
         ("gas_cavity", Self::GasCavity),
     ];
@@ -1516,6 +1841,11 @@ struct Element {
     kind: Kind,
     node: NodeId,
     ports: Vec<PortSpec>,
+    /// A controlled source driven by a signal or prescribed through `value`
+    /// uses a held sample; SI-named prescriptions retain interval-mean semantics.
+    point_sampled_command: bool,
+    /// A scalar dissipator evaluates an authored flow/temperature law live.
+    nonlinear_dissipation: bool,
     /// Initial temperature of a heat capacity, used as the starting value of
     /// the temperature inputs joined to it.
     temperature_k: Option<f64>,
@@ -1561,6 +1891,31 @@ struct Element {
     /// A card-backed pipe, for reporting its viscosity at the temperature
     /// its heat port read.
     laminar: Option<MaterialLaminarPipe>,
+    /// A battery's capacity, capacitances and the controls its run used.
+    battery: Option<battery::Declared>,
+    /// A circuit's state coordinate names and the tolerance its run used.
+    circuit: Option<circuit::Declared>,
+    /// A motor drive's lane, period, constants and the controls its run used.
+    drive: Option<motor_drive::Declared>,
+}
+
+/// A controlled source's scalar command uses the SI unit of what its physical
+/// port returns. Signal connections carry those authored numbers unchanged.
+fn controlled_quantity(element: &Element) -> Option<&'static str> {
+    let flow = match element.kind {
+        Kind::ControlledEffort => false,
+        Kind::ControlledFlow => true,
+        _ => return None,
+    };
+    let domain = element.ports.iter().find_map(|port| match port.carrier() {
+        Carrier::Power(kind) => Domain::of(kind),
+        _ => None,
+    })?;
+    Some(if flow {
+        domain.names().flow
+    } else {
+        domain.names().effort
+    })
 }
 
 struct Device {
@@ -1578,21 +1933,32 @@ struct Device {
     adaptive: Option<AdaptiveSettings>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Coordinate {
     Position,
     Velocity,
     Scalar,
+    /// Charge or flux linkage of a moving-gap field.
+    FieldCoordinate,
+    /// The moving-gap field's independent mechanical coordinate.
+    GapWidth,
     Enthalpy,
     SourceWork,
     Network(adaptive_metric::NetworkCoordinate),
     /// One coordinate of a port-Hamiltonian element's state vector.
     State(usize),
+    /// One of a battery's three charges.
+    Charge(usize),
     /// What a gas volume holds.
     Held(Held),
     /// A gas cavity's volume, and the temperature of its gas.
     CavityVolume,
     CavityTemperature,
+    /// A streaming cavity's native extensive inventory and caloric energy.
+    CavityMass,
+    CavityEnergy,
+    /// Stable stream identity, independent of the active mixture's ordering.
+    CavitySpecies(SpeciesId),
 }
 
 /// A coordinate of what a gas volume holds: its mass, its internal energy,
@@ -1619,6 +1985,10 @@ impl ErrorAccount {
             Coordinate::Velocity => checkpoint.state::<Motion>(self.node)
                 .map_or(f64::NAN, |state| state.velocity_m_s),
             Coordinate::Scalar => checkpoint.state::<f64>(self.node).copied().unwrap_or(f64::NAN),
+            Coordinate::FieldCoordinate => checkpoint.state::<gap_field::State>(self.node)
+                .map_or(f64::NAN, |state| state.coordinate),
+            Coordinate::GapWidth => checkpoint.state::<gap_field::State>(self.node)
+                .map_or(f64::NAN, |state| state.gap_m),
             Coordinate::Enthalpy => checkpoint.state::<EquilibriumPhaseState>(self.node)
                 .map_or(f64::NAN, |state| state.specific_enthalpy_j_kg()),
             Coordinate::SourceWork => checkpoint.state::<SourceAccount>(self.node)
@@ -1629,6 +1999,9 @@ impl ErrorAccount {
                 .and_then(|state| state.get(index))
                 .copied()
                 .unwrap_or(f64::NAN),
+            Coordinate::Charge(index) => checkpoint
+                .state::<[f64; 3]>(self.node)
+                .map_or(f64::NAN, |state| state[index]),
             Coordinate::Held(held) => checkpoint
                 .state::<GasContents>(self.node)
                 .and_then(|gas| match held {
@@ -1644,6 +2017,16 @@ impl ErrorAccount {
             Coordinate::CavityTemperature => checkpoint
                 .state::<ClosedGasParcel>(self.node)
                 .map_or(f64::NAN, |gas| gas.state().state().temperature),
+            Coordinate::CavityMass => checkpoint
+                .state::<ClosedGasParcel>(self.node)
+                .map_or(f64::NAN, ClosedGasParcel::mass_kg),
+            Coordinate::CavityEnergy => checkpoint
+                .state::<ClosedGasParcel>(self.node)
+                .map_or(f64::NAN, gas::energy_j),
+            Coordinate::CavitySpecies(ref species) => checkpoint
+                .state::<ClosedGasParcel>(self.node)
+                .and_then(|gas| gas.species_mass_kg(species).ok())
+                .unwrap_or(f64::NAN),
         }
     }
 }
@@ -1667,12 +2050,50 @@ fn gas_volume_accounts(element: &Element) -> Vec<(String, NodeId, Coordinate)> {
         .collect()
 }
 
+/// Source-backed gas keeps its native temperature and volume coordinates.
+/// Material transfer additionally controls every extensive inventory and
+/// the caloric energy, using the stream catalog even after species depletion.
+fn gas_cavity_accounts(element: &Element) -> Vec<(String, NodeId, Coordinate)> {
+    let mut coordinates = vec![
+        ("volume_m3".to_owned(), Coordinate::CavityVolume),
+        ("temperature_k".to_owned(), Coordinate::CavityTemperature),
+    ];
+    if let Some(basis) = gas::stream_basis(&element.ports) {
+        coordinates.push(("mass_kg".to_owned(), Coordinate::CavityMass));
+        coordinates.push(("energy_j".to_owned(), Coordinate::CavityEnergy));
+        for (index, quantity) in basis.quantities().iter().enumerate() {
+            if let StreamQuantity::SpeciesMass(species) = quantity {
+                coordinates.push((
+                    format!("species{index}_mass_kg"),
+                    Coordinate::CavitySpecies(species.clone()),
+                ));
+            }
+        }
+    }
+    coordinates
+        .into_iter()
+        .map(|(field, coordinate)| {
+            (format!("{}.{field}", element.name), element.node, coordinate)
+        })
+        .collect()
+}
+
 /// The refusal of an element whose kind has no error account, with the
 /// reason for its kind.
 fn no_error_account(element: &Element) -> String {
     let why = match element.kind {
         Kind::SlidingInterface => "its law's state is not given as numbers",
         Kind::ThermalTimeline => "its cells are born and joined at events",
+        Kind::SampledController => {
+            "its discrete memory and sample events have no step-doubling error metric here"
+        }
+        Kind::SpeedController => {
+            "its sample count, phase and held command form a discrete policy, not a continuous error coordinate"
+        }
+        Kind::IdealDiode | Kind::IdealSwitch => {
+            "its switching relation has no event-resolved step-doubling error metric here"
+        }
+        Kind::MotorDrive => "a step is its whole gate program, which step doubling cannot halve",
         // A slider, a friction interface, a Hertz patch, a contact interface.
         _ => {
             "its force jumps where it sticks, slips or strikes, and an estimate by step \
@@ -1705,16 +2126,54 @@ fn whole_state_account(element: &Element) -> (&'static str, Coordinate) {
     (name, Coordinate::Network(account))
 }
 
-/// The order of a kind's own step, for the kinds a scene's declared
-/// `adaptive.order` is held to, each measured by halving a fixed step. A
+/// The supported scene order for kinds that bound `adaptive.order`. Physical
+/// owners' step orders are measured by halving a fixed step. A
 /// conduction body steps by backward Euler. A modal structure is exact for a
 /// held effort and holds one that varies within a step, which leaves the
 /// coupled step at order two. A gas volume steps by the trapezoidal rule, and
-/// a gas cavity measures order two. None: the order is the scene's to establish.
-fn step_order(kind: Kind) -> Option<u32> {
-    match kind {
-        Kind::ConductionBody => Some(1),
-        Kind::ModalStructure | Kind::GasVolume | Kind::GasCavity => Some(2),
+/// an unpublished closed gas cavity measures order two. The native streaming
+/// cavity's explicit material transfer and subsequent heat/work solve are first order.
+/// Point-sampled commands and accepted-state observations conservatively limit
+/// control scenes to order one.
+/// None: the order is the scene's to establish.
+fn step_order(element: &Element) -> Option<u32> {
+    if element.point_sampled_command {
+        return Some(1);
+    }
+    match element.kind {
+        Kind::ConductionBody
+        | Kind::AffineSignal
+        | Kind::SignalLimiter
+        | Kind::SignalSource
+        | Kind::ModulatedRestriction => Some(1),
+        Kind::Inertance(_)
+            if element
+                .ports
+                .iter()
+                .any(|port| port.carrier() == Carrier::Signal) =>
+        {
+            Some(1)
+        }
+        Kind::GasCavity => Some(
+            if gas::stream_basis(&element.ports).is_some()
+                || element
+                    .ports
+                    .iter()
+                    .any(|port| port.role() == PortRole::SignalOut)
+            {
+                1
+            } else {
+                2
+            },
+        ),
+        // A battery: the owner's discrete gradient of a separable energy; a
+        // circuit: the owner's midpoint rule.
+        Kind::ModalStructure
+        | Kind::GasVolume
+        | Kind::GapCapacitor
+        | Kind::GapInductor
+        | Kind::Battery
+        | Kind::KirchhoffCircuit => Some(2),
         _ => None,
     }
 }
@@ -1723,7 +2182,28 @@ fn step_order(kind: Kind) -> Option<u32> {
 /// so a scene may not declare an order above that of a kind it accounts.
 fn declared_order_fits(order: f64, elements: &[Element]) -> Result<(), String> {
     for element in elements {
-        if let Some(own) = step_order(element.kind).filter(|own| order > f64::from(*own)) {
+        if let Some(own) = step_order(element).filter(|own| order > f64::from(*own)) {
+            let held_control = matches!(
+                element.kind,
+                Kind::AffineSignal
+                    | Kind::SignalLimiter
+                    | Kind::SignalSource
+                    | Kind::ControlledEffort
+                    | Kind::ControlledFlow
+                    | Kind::ModulatedRestriction
+                    | Kind::Inertance(_)
+            ) || (element.kind == Kind::GasCavity
+                && gas::stream_basis(&element.ports).is_none()
+                && element
+                    .ports
+                    .iter()
+                    .any(|port| port.role() == PortRole::SignalOut));
+            if held_control {
+                return Err(format!(
+                    "adaptive.order: {} uses held start-of-step control signals; the supported order is 1, but the scene declares order {order}",
+                    element.name,
+                ));
+            }
             return Err(format!(
                 "adaptive.order: {} is a {}, whose step is of order {own}; the scene declares order {order}",
                 element.name,
@@ -1844,7 +2324,7 @@ fn waveform(value: &J, what: &str) -> Result<Waveform, String> {
     }
     let object = value
         .as_object()
-        .ok_or_else(|| format!("{what}: a waveform is a number, a sine or a table"))?;
+        .ok_or_else(|| format!("{what}: a waveform is a number, sine, table or held_table"))?;
     match object {
         [(key, sine)] if key == "sine" => {
             let inner = format!("{what}.sine");
@@ -1857,10 +2337,10 @@ fn waveform(value: &J, what: &str) -> Result<Waveform, String> {
             )
             .map_err(|e| format!("{inner}: {e}"))
         }
-        [(key, table)] if key == "table" => {
+        [(key, table)] if key == "table" || key == "held_table" => {
             let rows = table
                 .as_array()
-                .ok_or_else(|| format!("{what}.table: expected an array of [time_s, value]"))?;
+                .ok_or_else(|| format!("{what}.{key}: expected an array of [time_s, value]"))?;
             let knots = rows
                 .iter()
                 .map(|row| match row.as_array() {
@@ -1868,11 +2348,16 @@ fn waveform(value: &J, what: &str) -> Result<Waveform, String> {
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| format!("{what}.table: every row is [time_s, value]"))?;
-            Waveform::table(knots).map_err(|e| format!("{what}: {e}"))
+                .ok_or_else(|| format!("{what}.{key}: every row is [time_s, value]"))?;
+            let waveform = if key == "held_table" {
+                Waveform::held_table(knots)
+            } else {
+                Waveform::table(knots)
+            };
+            waveform.map_err(|e| format!("{what}: {e}"))
         }
         _ => Err(format!(
-            "{what}: a waveform object has exactly one key, sine or table"
+            "{what}: a waveform object has exactly one key, sine, table or held_table"
         )),
     }
 }
@@ -2305,7 +2790,7 @@ fn resistance_matrix(
     let domain = definition
         .str_field("domain")
         .and_then(Domain::parse)
-        .ok_or_else(|| format!("{what}: domain is one of translation, rotation, electrical"))?;
+        .ok_or_else(|| format!("{what}: domain is one of translation, rotation, electrical, hydraulic"))?;
     let rows = definition
         .get("matrix")
         .and_then(J::as_array)
@@ -2319,6 +2804,162 @@ fn resistance_matrix(
     add(builder, name, resistance, ())
 }
 
+/// The nonempty rectangular shape that admits a bounded signal map.
+fn signal_shape(definition: &J, key: &str, what: &str) -> Result<(usize, usize), String> {
+    let rows = definition
+        .get(key)
+        .and_then(J::as_array)
+        .filter(|rows| (1..=MAX_SIGNAL_COORDINATES).contains(&rows.len()))
+        .ok_or_else(|| {
+            format!("{what}.{key}: expected 1 to {MAX_SIGNAL_COORDINATES} matrix rows")
+        })?;
+    let columns = rows[0]
+        .as_array()
+        .filter(|row| (1..=MAX_SIGNAL_COORDINATES).contains(&row.len()))
+        .ok_or_else(|| {
+            format!("{what}.{key}: expected 1 to {MAX_SIGNAL_COORDINATES} matrix columns")
+        })?
+        .len();
+    Ok((rows.len(), columns))
+}
+
+fn signal_coefficients(value: Option<&J>, count: usize, what: &str) -> Result<Vec<f64>, String> {
+    value
+        .and_then(J::as_array)
+        .filter(|values| values.len() == count)
+        .ok_or_else(|| format!("{what}: expected {count} coefficients"))?
+        .iter()
+        .enumerate()
+        .map(|(index, value)| {
+            value
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| format!("{what}[{index}]: expected a finite number"))
+        })
+        .collect()
+}
+
+fn affine_signal(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(definition, &["kind", "matrix", "bias"], what)?;
+    let (outputs, inputs) = signal_shape(definition, "matrix", what)?;
+    let matrix = coefficient_matrix(definition.get("matrix"), outputs, inputs, what)?;
+    let bias = signal_coefficients(definition.get("bias"), outputs, &format!("{what}.bias"))?;
+    let signal = AffineSignal::new(inputs, outputs, matrix, bias)
+        .map_err(|error| format!("{what}: {error}"))?;
+    add(builder, name, signal, ())
+}
+
+fn signal_source(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(definition, &["kind", "waveforms"], what)?;
+    let values = definition
+        .get("waveforms")
+        .and_then(J::as_array)
+        .filter(|values| (1..=MAX_SIGNAL_COORDINATES).contains(&values.len()))
+        .ok_or_else(|| {
+            format!("{what}.waveforms: expected 1 to {MAX_SIGNAL_COORDINATES} waveforms")
+        })?;
+    let waves = values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| waveform(value, &format!("{what}.waveforms[{index}]")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let source = SignalSource::new(waves).map_err(|error| format!("{what}: {error}"))?;
+    add(builder, name, source, SignalClock::default())
+}
+
+fn signal_limiter(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(definition, &["kind", "lower", "upper"], what)?;
+    let count = definition
+        .get("lower")
+        .and_then(J::as_array)
+        .filter(|values| (1..=MAX_SIGNAL_COORDINATES).contains(&values.len()))
+        .ok_or_else(|| format!("{what}.lower: expected 1 to {MAX_SIGNAL_COORDINATES} bounds"))?
+        .len();
+    let lower = signal_coefficients(definition.get("lower"), count, &format!("{what}.lower"))?;
+    let upper = signal_coefficients(definition.get("upper"), count, &format!("{what}.upper"))?;
+    let limiter = SignalLimiter::new(lower, upper).map_err(|error| format!("{what}: {error}"))?;
+    add(builder, name, limiter, ())
+}
+
+fn sampled_controller(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(
+        definition,
+        &["kind", "sample_period_s", "a", "b", "c", "d", "initial"],
+        what,
+    )?;
+    let memory = definition
+        .get("initial")
+        .and_then(J::as_array)
+        .filter(|values| values.len() <= MAX_SIGNAL_COORDINATES)
+        .ok_or_else(|| {
+            format!("{what}.initial: expected 0 to {MAX_SIGNAL_COORDINATES} coordinates")
+        })?
+        .len();
+    let initial = signal_coefficients(
+        definition.get("initial"),
+        memory,
+        &format!("{what}.initial"),
+    )?;
+    let (outputs, inputs) = signal_shape(definition, "d", what)?;
+    let matrix = |key: &str, rows, columns| {
+        coefficient_matrix(definition.get(key), rows, columns, &format!("{what}.{key}"))
+    };
+    let controller = SampledController::new(
+        positive(definition, "sample_period_s", what)?,
+        memory,
+        inputs,
+        outputs,
+        matrix("a", memory, memory)?,
+        matrix("b", memory, inputs)?,
+        matrix("c", outputs, memory)?,
+        matrix("d", outputs, inputs)?,
+    )
+    .map_err(|error| format!("{what}: {error}"))?;
+    let state = ControllerState::new(&controller, initial)
+        .map_err(|error| format!("{what}.initial: {error}"))?;
+    add(builder, name, controller, state)
+}
+
+fn controlled_source(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    kind: Kind,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(definition, &["kind", "domain"], what)?;
+    let domain = definition
+        .str_field("domain")
+        .and_then(Domain::parse)
+        .ok_or_else(|| format!("{what}: domain is one of translation, rotation, electrical, hydraulic"))?;
+    let source = if kind == Kind::ControlledEffort {
+        ControlledSource::effort(domain.port_kind())
+    } else {
+        ControlledSource::flow(domain.port_kind())
+    };
+    add(builder, name, source, SourceAccount::default())
+}
+
 fn gyrator(
     builder: &mut SystemBuilder,
     name: &str,
@@ -2330,7 +2971,7 @@ fn gyrator(
         definition
             .str_field(key)
             .and_then(Domain::parse)
-            .ok_or_else(|| format!("{what}: {key} is one of translation, rotation, electrical"))
+            .ok_or_else(|| format!("{what}: {key} is one of translation, rotation, electrical, hydraulic"))
     };
     let (a, b) = (side("a")?, side("b")?);
     let gyrator = Gyrator::new(a.port_kind(), b.port_kind(), number(definition, "ratio", what)?)
@@ -2349,7 +2990,7 @@ fn modulated_transformer(
         definition
             .str_field(key)
             .and_then(Domain::parse)
-            .ok_or_else(|| format!("{what}: {key} is one of translation, rotation, electrical"))
+            .ok_or_else(|| format!("{what}: {key} is one of translation, rotation, electrical, hydraulic"))
     };
     let (a, b) = (side("a")?, side("b")?);
     add(
@@ -2930,6 +3571,47 @@ fn viscoelastic_network(
     })
 }
 
+fn speed_controller(
+    builder: &mut SystemBuilder,
+    name: &str,
+    definition: &J,
+    what: &str,
+) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    fields(
+        definition,
+        &[
+            "kind",
+            "sample_period_s",
+            "proportional_gain_nm_s_per_rad",
+            "integral_gain_nm_per_rad",
+            "anti_windup_time_s",
+            "positive_torque_limit_nm",
+            "negative_torque_limit_nm",
+            "motoring_power_w",
+            "regeneration_power_w",
+            "integral_torque_nm",
+        ],
+        what,
+    )?;
+    let parameters = SpeedControllerParameters {
+        sample_period_s: number(definition, "sample_period_s", what)?,
+        proportional_gain_nm_s_per_rad: number(definition, "proportional_gain_nm_s_per_rad", what)?,
+        integral_gain_nm_per_rad: number(definition, "integral_gain_nm_per_rad", what)?,
+        anti_windup_time_s: number(definition, "anti_windup_time_s", what)?,
+    };
+    let limits = ShaftPowerLimits {
+        positive_torque_limit_nm: number(definition, "positive_torque_limit_nm", what)?,
+        negative_torque_limit_nm: number(definition, "negative_torque_limit_nm", what)?,
+        motoring_power_w: number(definition, "motoring_power_w", what)?,
+        regeneration_power_w: number(definition, "regeneration_power_w", what)?,
+    };
+    let invalid = |error: fs_control::ControlError| Refusal::Input(format!("{what}: {error}"));
+    let controller = SampledSpeedController::new(parameters, limits).map_err(invalid)?;
+    let initial = SampledSpeedState::new(number_or(definition, "integral_torque_nm", 0.0, what)?)
+        .map_err(invalid)?;
+    add(builder, name, controller, initial)
+}
+
 fn element(
     builder: &mut SystemBuilder,
     name: &str,
@@ -2937,6 +3619,7 @@ fn element(
     materials: &materials::Materials,
     prepared: &mut conduction::Prepared,
     scene: &Path,
+    existing: &[Element],
 ) -> Result<Element, Refusal> {
     let what = format!("elements.{name}");
     let kind_name = definition
@@ -2961,10 +3644,17 @@ fn element(
     let mut modal = None;
     let mut ohmic = None;
     let mut laminar = None;
+    let mut battery_declared = None;
+    let mut circuit_declared = None;
+    let mut drive_declared = None;
     let (node, ports) = match kind {
         Kind::Inertance(domain) => {
             let names = domain.names();
-            fields(definition, &["kind", names.inertance, names.displacement, names.flow], &what)?;
+            fields(
+                definition,
+                &["kind", names.inertance, names.displacement, names.flow, "publish", "publish_state"],
+                &what,
+            )?;
             let state = Motion {
                 position_m: number_or(definition, names.displacement, 0.0, &what)?,
                 velocity_m_s: number_or(definition, names.flow, 0.0, &what)?,
@@ -2979,6 +3669,19 @@ fn element(
             let inertance = number(definition, names.inertance, &what)?;
             let node = Mass::in_domain(domain.port_kind(), inertance)
                 .map_err(|_| format!("{what}: {} must be positive", names.inertance))?;
+            let flag = |key: &str| -> Result<Option<bool>, String> {
+                match definition.get(key) {
+                    None => Ok(None),
+                    Some(J::Bool(value)) => Ok(Some(*value)),
+                    _ => Err(format!("{what}.{key}: expected a boolean")),
+                }
+            };
+            let publish = flag("publish")?;
+            let publish_state = flag("publish_state")?;
+            if matches!((publish, publish_state), (Some(a), Some(b)) if a != b) {
+                return Err(format!("{what}: publish and publish_state must agree when both are supplied").into());
+            }
+            let node = if publish.or(publish_state).unwrap_or(false) { node.publishing() } else { node };
             add(builder, name, node, state)?
         }
         Kind::Compliance(domain) => compliance(builder, name, definition, domain, &what)?,
@@ -2991,13 +3694,25 @@ fn element(
         }
         Kind::Resistance(domain) => {
             let names = domain.names();
-            fields(definition, &["kind", names.resistance], &what)?;
+            fields(definition, &["kind", names.resistance, "dissipation_law"], &what)?;
             let resistance = number(definition, names.resistance, &what)?;
             let damper = Damper::in_domain(domain.port_kind(), resistance)
                 .map_err(|_| format!("{what}: {} must be positive", names.resistance))?;
+            let damper = match dissipation::law(definition, &what)? {
+                Some(law) => damper.following(law),
+                None => damper,
+            };
             add(builder, name, damper, ())?
         }
         Kind::ResistanceMatrix => resistance_matrix(builder, name, definition, &what)?,
+        Kind::AffineSignal => affine_signal(builder, name, definition, &what)?,
+        Kind::SignalLimiter => signal_limiter(builder, name, definition, &what)?,
+        Kind::SignalSource => signal_source(builder, name, definition, &what)?,
+        Kind::SampledController => sampled_controller(builder, name, definition, &what)?,
+        Kind::SpeedController => speed_controller(builder, name, definition, &what)?,
+        Kind::ControlledEffort | Kind::ControlledFlow => {
+            controlled_source(builder, name, definition, kind, &what)?
+        }
         Kind::Source(domain) => {
             let names = domain.names();
             fields(definition, &["kind", names.effort], &what)?;
@@ -3044,6 +3759,24 @@ fn element(
             let storage = Storage::in_domain(domain.port_kind(), capacity).map_err(invalid)?;
             node_capacity = Some(capacity);
             add(builder, name, storage, content)?
+        }
+        Kind::IdealDiode => {
+            fields(definition, &["kind"], &what)?;
+            let diode = IdealDiode::new();
+            let ports = diode.ports().to_vec();
+            let node = builder
+                .add_on_line(name, diode, ())
+                .map_err(|error| Refusal::Admission(error.to_string()))?;
+            (node, ports)
+        }
+        Kind::IdealSwitch => {
+            fields(definition, &["kind"], &what)?;
+            let switch = IdealSwitch::new();
+            let ports = switch.ports().to_vec();
+            let node = builder
+                .add_on_line(name, switch, ())
+                .map_err(|error| Refusal::Admission(error.to_string()))?;
+            (node, ports)
         }
         Kind::ResistorBranch(Domain::Electrical) if definition.get("material").is_some() => {
             let (resistor, material) =
@@ -3108,12 +3841,41 @@ fn element(
             flux_current_curve = Some(curve.clone());
             add(builder, name, NonlinearInductor::new(curve), flux)?
         }
+        Kind::GapCapacitor | Kind::GapInductor => {
+            gap_field::element(builder, name, definition, kind == Kind::GapInductor, &what)?
+        }
         Kind::Gyrator => gyrator(builder, name, definition, &what)?,
         Kind::ModulatedTransformer => modulated_transformer(builder, name, definition, &what)?,
+        Kind::DiracJunction => add(builder, name, dirac::junction(definition, name, &what)?, ())?,
         Kind::PortHamiltonian => {
             let (owner, state) = phs::port_hamiltonian(definition, &what)?;
             coordinates = state.len();
             add(builder, name, owner, state)?
+        }
+        Kind::Battery => {
+            let (owner, state, declared) = battery::battery(definition, &what)?;
+            battery_declared = Some(declared);
+            // The owner offers no port tangent: it is added plainly.
+            let ports = owner.ports().to_vec();
+            let node = builder
+                .add(name, owner, state)
+                .map_err(|e| Refusal::Admission(e.to_string()))?;
+            (node, ports)
+        }
+        Kind::KirchhoffCircuit => {
+            let (owner, state, declared) = circuit::circuit(definition, &what)?;
+            circuit_declared = Some(declared);
+            // As the battery: no port tangent.
+            let ports = owner.ports().to_vec();
+            let node = builder
+                .add(name, owner, state)
+                .map_err(|e| Refusal::Admission(e.to_string()))?;
+            (node, ports)
+        }
+        Kind::MotorDrive => {
+            let (node, ports, declared) = motor_drive::add(builder, name, definition, &what)?;
+            drive_declared = Some(declared);
+            (node, ports)
         }
         Kind::RigidNetwork | Kind::ViscoelasticNetwork => {
             let parts = if kind == Kind::RigidNetwork {
@@ -3150,6 +3912,22 @@ fn element(
             let wall =
                 Conductance::new(number(definition, "conductance_w_k", &what)?).map_err(invalid)?;
             add(builder, name, wall, ())?
+        }
+        Kind::GrayRadiation => {
+            fields(
+                definition,
+                &["kind", "area_m2", "emissivity_a", "emissivity_b"],
+                &what,
+            )?;
+            let exchange = ConductanceMatrix::gray_radiation(
+                number(definition, "area_m2", &what)?,
+                [
+                    number(definition, "emissivity_a", &what)?,
+                    number(definition, "emissivity_b", &what)?,
+                ],
+            )
+            .map_err(invalid)?;
+            add(builder, name, exchange, ())?
         }
         Kind::LayerConductor => {
             let conductor = layer_conductor(definition, materials, &what)?;
@@ -3208,7 +3986,15 @@ fn element(
             gas = Some(volume.clone());
             add(builder, name, volume, contents)?
         }
-        Kind::Restriction => add(builder, name, restriction(definition, &what)?, ())?,
+        Kind::Restriction | Kind::ModulatedRestriction => {
+            let law = restriction(definition, &what, builder, existing)?;
+            let law = if kind == Kind::ModulatedRestriction {
+                law.modulated()
+            } else {
+                law
+            };
+            add(builder, name, law, ())?
+        }
         Kind::Heater => {
             fields(definition, &["kind", "power_w"], &what)?;
             let wave = definition
@@ -3228,6 +4014,8 @@ fn element(
         kind,
         node,
         ports,
+        point_sampled_command: false,
+        nonlinear_dissipation: definition.get("dissipation_law").is_some(),
         temperature_k,
         port_temperatures_k,
         node_capacity,
@@ -3245,6 +4033,9 @@ fn element(
         modal,
         ohmic,
         laminar,
+        battery: battery_declared,
+        circuit: circuit_declared,
+        drive: drive_declared,
     })
 }
 
@@ -3407,12 +4198,48 @@ fn slider(
 }
 
 /// A `restriction` between gas volumes.
-fn restriction(definition: &J, what: &str) -> Result<Restriction, Refusal> {
+fn restriction(
+    definition: &J,
+    what: &str,
+    builder: &SystemBuilder,
+    elements: &[Element],
+) -> Result<Restriction, Refusal> {
     fields(
         definition,
-        &["kind", "conductance_kg_s_pa", "carried"],
+        &["kind", "conductance_kg_s_pa", "carried", "stream_basis"],
         what,
     )?;
+    let conductance = number(definition, "conductance_kg_s_pa", what)?;
+    if definition.get("stream_basis").is_some() {
+        if definition.get("carried").is_some() {
+            return Err(format!(
+                "{what}: stream_basis determines the carried coordinates; omit carried"
+            )
+            .into());
+        }
+        let reference = definition
+            .str_field("stream_basis")
+            .ok_or_else(|| format!("{what}.stream_basis: expected a port name, cavity.stream"))?;
+        let target = resolve(builder, elements, reference)?;
+        let owner = &elements[target.element];
+        let spec = owner
+            .ports
+            .iter()
+            .find(|port| port.carrier() == Carrier::Stream)
+            .filter(|port| {
+                owner.kind == Kind::GasCavity
+                    && target.carrier == Carrier::Stream
+                    && port.stream_basis().is_some()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{what}.stream_basis: {reference:?} must name the stream port of a \
+                     gas_cavity with stream_mass_tolerance_kg"
+                )
+            })?;
+        return Restriction::for_stream(conductance, spec)
+            .map_err(|error| Refusal::Input(format!("{what}: {error}")));
+    }
     let carried = number_or(definition, "carried", 0.0, what)?;
     if !(0.0..=MAX_CARRIED as f64).contains(&carried) || carried.fract() != 0.0 {
         return Err(format!(
@@ -3421,7 +4248,7 @@ fn restriction(definition: &J, what: &str) -> Result<Restriction, Refusal> {
         .into());
     }
     Restriction::new(
-        number(definition, "conductance_kg_s_pa", what)?,
+        conductance,
         carried as usize,
     )
     .map_err(|e| Refusal::Input(format!("{what}: {e}")))
@@ -3562,8 +4389,8 @@ fn member(value: &J, what: &str) -> Result<(String, Option<f64>), String> {
     }
 }
 
-/// Starting values for temperature inputs inside loops.
-type Guesses = Vec<(PortRef, f64)>;
+/// Starting values for inputs inside loops, in each port's coefficient order.
+type Guesses = Vec<(PortRef, Vec<f64>)>;
 
 /// A trace contact was computed for two traces. Its port `a` is joined to
 /// the first and its port `b` to the second, each alone: any other trace,
@@ -3676,7 +4503,11 @@ fn join(
     };
     result.map_err(|e| Refusal::Admission(format!("{what}: {e}")))?;
     if let (Carrier::Heat, Some(kelvin)) = (ports[setter].carrier, ports[setter].temperature_k) {
-        guesses.extend(members.iter().map(|&member| (member, kelvin)));
+        guesses.extend(
+            members
+                .iter()
+                .map(|&member| (member, vec![kelvin; ports[setter].width])),
+        );
     }
     Ok(())
 }
@@ -3812,22 +4643,22 @@ fn route(
         RouteTemperature::SinkEquivalent => None,
     };
     if let Some(kelvin) = start {
-        guesses.push((source.port, kelvin));
+        guesses.push((source.port, vec![kelvin]));
     }
     Ok(())
 }
 
-/// `{"signal": output, "to": [inputs]}`: copy a signal output (a heat
-/// capacity's start-of-step temperature) to signal inputs (the temperatures
-/// a network's shift is read at).
+/// `{"signal": output, "to": [inputs], "matrix": [[...]]}`: copy a signal,
+/// or apply the same finite rectangular map to it at each destination.
+/// Rows follow the receiving port and columns follow the source port.
 fn signal(
     builder: &mut SystemBuilder,
-    elements: &[Element],
+    elements: &mut [Element],
     connection: &J,
     guesses: &mut Guesses,
     what: &str,
 ) -> Result<(), Refusal> {
-    fields(connection, &["signal", "to"], what)?;
+    fields(connection, &["signal", "to", "matrix"], what)?;
     let source = resolve(
         builder,
         elements,
@@ -3840,13 +4671,48 @@ fn signal(
         .ok_or_else(|| format!("{what}: to is an array of the ports that read the signal"))?;
     for target in targets {
         let target = resolve(builder, elements, &port_text(target, what)?)?;
-        builder
-            .signal(source.port, target.port)
-            .map_err(|e| Refusal::Admission(format!("{what}: {e}")))?;
-        // The kernel solves a signal with the rest of its block and starts
-        // from the publisher's temperature.
-        if let Some(kelvin) = source.temperature_k {
-            guesses.push((target.port, kelvin));
+        let map = connection
+            .get("matrix")
+            .map(|value| coefficient_matrix(Some(value), target.width, source.width, what))
+            .transpose()?;
+        // Keep temperature-informed starts consistent with the connection.
+        // A rectangular map may give each receiving coefficient a different
+        // value, so the old uniform broadcast is only the copy case.
+        let initial_temperature = source.temperature_k.filter(|_| {
+            let owner = &elements[source.element];
+            // Gas observations other than temperature have different units.
+            owner.kind != Kind::GasCavity
+                || builder.port(owner.node, "temperature").ok() == Some(source.port)
+        });
+        let initial = initial_temperature.map(|kelvin| {
+            if let Some(map) = &map {
+                map.chunks_exact(source.width)
+                    .map(|row| row.iter().map(|&coefficient| coefficient * kelvin).sum())
+                    .collect::<Vec<f64>>()
+            } else {
+                vec![kelvin; target.width]
+            }
+        });
+        if initial
+            .as_ref()
+            .is_some_and(|values| values.iter().any(|value| !value.is_finite()))
+        {
+            return Err(format!("{what}: initial mapped signal must be finite").into());
+        }
+        let wired = if let Some(map) = map {
+            builder.signal_map(source.port, target.port, map)
+        } else {
+            builder.signal(source.port, target.port)
+        };
+        wired.map_err(|e| Refusal::Admission(format!("{what}: {e}")))?;
+        if matches!(
+            elements[target.element].kind,
+            Kind::ControlledEffort | Kind::ControlledFlow
+        ) {
+            elements[target.element].point_sampled_command = true;
+        }
+        if let Some(initial) = initial {
+            guesses.push((target.port, initial));
         }
     }
     Ok(())
@@ -3854,7 +4720,7 @@ fn signal(
 
 fn prescribe(
     builder: &mut SystemBuilder,
-    elements: &[Element],
+    elements: &mut [Element],
     connection: &J,
     what: &str,
 ) -> Result<(), Refusal> {
@@ -3888,23 +4754,63 @@ fn prescribe(
         Carrier::Power(kind) => Domain::of(kind),
         _ => None,
     };
-    let quantity = match (target.carrier, target.role, domain) {
-        (Carrier::Signal, PortRole::SignalIn, _)
-            if elements[target.element].kind == Kind::ModulatedTransformer => "ratio",
-        // Slider spans and transformer ratios were handled above; remaining
-        // signal inputs are the temperatures a network's shift is read at.
-        (Carrier::Heat, PortRole::EffortIn, _) | (Carrier::Signal, PortRole::SignalIn, _) => {
+    let element = &elements[target.element];
+    let controlled = controlled_quantity(element);
+    let value_command = controlled.is_some() && connection.get("value").is_some();
+    let point_sample = target.carrier == Carrier::Signal
+        && (value_command
+            || matches!(
+                element.kind,
+                Kind::AffineSignal
+                    | Kind::SignalLimiter
+                    | Kind::SampledController
+                    | Kind::SpeedController
+                    | Kind::IdealSwitch
+                    | Kind::ModulatedRestriction
+            ));
+    let signal_quantity = if element.kind == Kind::ModulatedRestriction {
+        Some("opening")
+    } else if element.kind == Kind::SpeedController {
+        Some(
+            if builder.port(element.node, "reference").ok() == Some(target.port) {
+                "relative_speed_rad_s"
+            } else if builder.port(element.node, "feedforward").ok() == Some(target.port) {
+                "torque_n_m"
+            } else {
+                "angular_velocity_rad_s"
+            },
+        )
+    } else if value_command
+        || matches!(
+            element.kind,
+            Kind::AffineSignal | Kind::SignalLimiter | Kind::SampledController | Kind::IdealSwitch
+        )
+    {
+        Some("value")
+    } else {
+        controlled
+    };
+    let quantity = match (target.carrier, target.role, domain, signal_quantity) {
+        (Carrier::Signal, PortRole::SignalIn, _, Some(quantity)) => quantity,
+        (Carrier::Signal, PortRole::SignalIn, _, _)
+            if element.kind == Kind::ModulatedTransformer =>
+        {
+            "ratio"
+        }
+        // Control signals, spans, openings and ratios were handled above; remaining
+        // signals are temperatures at which a network's shift is read.
+        (Carrier::Heat, PortRole::EffortIn, _, _) | (Carrier::Signal, PortRole::SignalIn, _, _) => {
             "temperature_k"
         }
-        (Carrier::Heat, PortRole::FlowIn, _) => "heat_rate_w",
-        (Carrier::Power(_), PortRole::EffortIn, Some(domain)) => domain.names().effort,
-        (Carrier::Power(_), PortRole::FlowIn, Some(domain)) => domain.names().flow,
+        (Carrier::Heat, PortRole::FlowIn, _, _) => "heat_rate_w",
+        (Carrier::Power(_), PortRole::EffortIn, Some(domain), _) => domain.names().effort,
+        (Carrier::Power(_), PortRole::FlowIn, Some(domain), _) => domain.names().flow,
         // What crosses into a gas volume: mass rate [kg/s], enthalpy rate
         // [W] and the rate of each carried quantity [kg/s].
-        (Carrier::Stream, PortRole::FlowIn, _) => "stream",
+        (Carrier::Stream, PortRole::FlowIn, _, _) => "stream",
         // What a restriction's end is held at: pressure [Pa], specific
         // enthalpy [J/kg] and the mass fraction of each carried quantity.
-        (Carrier::Stream, PortRole::EffortIn, _) => "contents",
+        (Carrier::Stream, PortRole::EffortIn, _, _) => "contents",
         _ => return Err(format!("{what}: this port cannot be prescribed").into()),
     };
     fields(connection, &["prescribe", quantity], what)
@@ -3940,15 +4846,19 @@ fn prescribe(
     // signed zeros as the same physical time as the builder's ordering does.
     events.dedup_by(|a, b| (*a).partial_cmp(&*b) == Some(std::cmp::Ordering::Equal));
     // A series element end carried by a node receives minus the node's
-    // flow. A node capacitor instead receives current into its own stored
-    // charge, so its prescribed current keeps the component's positive sign,
-    // and a gas cavity keeps its compression flow's.
+    // flow. Node capacitors and ideal electrical devices instead use current
+    // positive into their own p port, so their prescriptions keep that sign;
+    // a gas cavity likewise keeps its compression flow's.
     let prescribed_flow = matches!(
         (target.carrier, target.role),
         (Carrier::Power(_), PortRole::FlowIn)
     ) && !matches!(
         elements[target.element].kind,
-        Kind::NodeCapacitor(_) | Kind::NonlinearCapacitor | Kind::GasCavity
+        Kind::NodeCapacitor(_)
+            | Kind::NonlinearCapacitor
+            | Kind::IdealDiode
+            | Kind::IdealSwitch
+            | Kind::GasCavity
     );
     let sign = if prescribed_flow { -1.0 } else { 1.0 };
     builder
@@ -3956,12 +4866,20 @@ fn prescribe(
             target.port,
             Box::new(move |t0, dt, values| {
                 for (value, wave) in values.iter_mut().zip(&waves) {
-                    *value = sign * wave.mean(t0, dt);
+                    *value = sign
+                        * if point_sample {
+                            wave.value_at(t0)
+                        } else {
+                            wave.mean(t0, dt)
+                        };
                 }
             }),
             events,
         )
         .map_err(|e| Refusal::Admission(format!("{what}: {e}")))?;
+    if value_command && target.carrier == Carrier::Signal {
+        elements[target.element].point_sampled_command = true;
+    }
     Ok(())
 }
 
@@ -4023,26 +4941,64 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             }
             Kind::NonlinearCapacitor => vec![("charge_c", Coordinate::Scalar)],
             Kind::NonlinearInductor => vec![("flux_wb", Coordinate::Scalar)],
+            Kind::GapCapacitor | Kind::GapInductor => vec![
+                (
+                    gap_field::coordinate_name(element.kind == Kind::GapInductor),
+                    Coordinate::FieldCoordinate,
+                ),
+                ("gap_m", Coordinate::GapWidth),
+            ],
             Kind::HeatCapacity => vec![("temperature_k", Coordinate::Scalar)],
             Kind::EnthalpyBody => vec![("specific_enthalpy_j_kg", Coordinate::Enthalpy)],
-            Kind::Source(_) | Kind::VelocitySource | Kind::CurrentSource(_) | Kind::Heater => {
+            Kind::Battery => battery::CHARGES
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| (name, Coordinate::Charge(index)))
+                .collect(),
+            Kind::Source(_)
+            | Kind::VelocitySource
+            | Kind::CurrentSource(_)
+            | Kind::ControlledEffort
+            | Kind::ControlledFlow
+            | Kind::Heater => {
                 vec![("energy_in_j", Coordinate::SourceWork)]
             }
             Kind::Resistance(_)
+            | Kind::AffineSignal
+            | Kind::SignalLimiter
+            | Kind::SignalSource
             | Kind::ResistanceMatrix
             | Kind::ResistorBranch(_)
             | Kind::CarreauPipe
             | Kind::Gyrator
             | Kind::ModulatedTransformer
+            | Kind::DiracJunction
             | Kind::Conductance
+            | Kind::GrayRadiation
             | Kind::TraceContact
             | Kind::LayerConductor
             | Kind::HeatNode
-            | Kind::Restriction => Vec::new(),
+            | Kind::Restriction
+            | Kind::ModulatedRestriction => Vec::new(),
             Kind::PortHamiltonian => {
                 for index in 0..element.coordinates {
                     expected.push((
                         format!("{}.x{index}", element.name),
+                        element.node,
+                        Coordinate::State(index),
+                    ));
+                }
+                Vec::new()
+            }
+            Kind::KirchhoffCircuit => {
+                // The reported names of the owner's coordinates, in its order.
+                let names = element
+                    .circuit
+                    .iter()
+                    .flat_map(|declared| &declared.coordinates);
+                for (index, name) in names.enumerate() {
+                    expected.push((
+                        format!("{}.{name}", element.name),
                         element.node,
                         Coordinate::State(index),
                     ));
@@ -4084,16 +5040,21 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
                 expected.extend(gas_volume_accounts(element));
                 Vec::new()
             }
-            Kind::GasCavity => vec![
-                ("volume_m3", Coordinate::CavityVolume),
-                ("temperature_k", Coordinate::CavityTemperature),
-            ],
+            Kind::GasCavity => {
+                expected.extend(gas_cavity_accounts(element));
+                Vec::new()
+            }
             Kind::ConductionBody | Kind::ModalStructure => vec![whole_state_account(element)],
             Kind::Slider
             | Kind::FrictionInterface
             | Kind::SlidingInterface
             | Kind::HertzPatch
             | Kind::ContactInterface
+            | Kind::SampledController
+            | Kind::SpeedController
+            | Kind::IdealDiode
+            | Kind::IdealSwitch
+            | Kind::MotorDrive
             | Kind::ThermalTimeline => return Err(no_error_account(element)),
         };
         for (field, coordinate) in coordinates {
@@ -4179,15 +5140,34 @@ fn load_text(text: &str, source_path: &Path) -> Result<Device, Refusal> {
     // A trace contact is computed from two bodies, so those are built first.
     let mut prepared = conduction::prepare(definitions, &materials, source_path)?;
     let mut elements = Vec::with_capacity(definitions.len());
-    for (name, definition) in definitions {
-        elements.push(element(
-            &mut builder,
-            name,
-            definition,
-            &materials,
-            &mut prepared,
-            source_path,
-        )?);
+    // Source-identified restrictions copy a cavity's native port declaration.
+    // Build those after the storages, regardless of the scene's element order.
+    for deferred in [false, true] {
+        for (name, definition) in definitions {
+            let needs_basis = matches!(
+                definition.str_field("kind"),
+                Some("restriction") | Some("modulated_restriction")
+            ) && definition.get("stream_basis").is_some();
+            if needs_basis != deferred {
+                continue;
+            }
+            let added = element(
+                &mut builder,
+                name,
+                definition,
+                &materials,
+                &mut prepared,
+                source_path,
+                &elements,
+            )?;
+            elements.push(added);
+        }
+    }
+    for element in &elements {
+        if let Some(declared) = &element.drive {
+            let what = format!("elements.{}", element.name);
+            motor_drive::admit(declared, step_s, duration_s, &what)?;
+        }
     }
     let connections = root
         .get("connections")
@@ -4221,9 +5201,9 @@ fn load_text(text: &str, source_path: &Path) -> Result<Device, Refusal> {
         } else if connection.get("route").is_some() {
             route(&mut builder, &elements, connection, &mut guesses, &what)?;
         } else if connection.get("signal").is_some() {
-            signal(&mut builder, &elements, connection, &mut guesses, &what)?;
+            signal(&mut builder, &mut elements, connection, &mut guesses, &what)?;
         } else if connection.get("prescribe").is_some() {
-            prescribe(&mut builder, &elements, connection, &what)?;
+            prescribe(&mut builder, &mut elements, connection, &what)?;
         } else {
             return Err(format!(
                 "{what}: expected join, common_effort, transformer, power_map, route, \
@@ -4238,10 +5218,8 @@ fn load_text(text: &str, source_path: &Path) -> Result<Device, Refusal> {
     if let Some(definition) = root.get("solver") {
         system.set_config(solver(definition)?);
     }
-    for (port, kelvin) in guesses {
-        // A trace takes the node's temperature at every one of its points.
-        let width = system.last_input(port).len();
-        system.guess(port, &vec![kelvin; width]);
+    for (port, values) in guesses {
+        system.guess(port, &values);
     }
     let adaptive = root.get("adaptive")
         .map(|definition| adaptive(definition, &elements, step_s)).transpose()?;
@@ -4280,6 +5258,28 @@ impl Device {
             NO_CLAIM
         };
         let mut description = std::borrow::Cow::Borrowed(base);
+        if self
+            .elements
+            .iter()
+            .any(|element| element.kind == Kind::GrayRadiation)
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; gray radiation exchanges Stefan-Boltzmann heat between equal-area \
+                 diffuse-gray surfaces with full mutual view and fixed authored emissivities; \
+                 no participating medium, enclosure view-factor solve or separate surface storage"
+            ));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| matches!(element.kind, Kind::IdealDiode | Kind::IdealSwitch))
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; ideal electrical devices enforce their open/short relation on \
+                 each representative step with binary held switch commands; no semiconductor \
+                 losses, recovery, breakdown, arcing, impulses or interior zero-crossing model"
+            ));
+        }
         if self
             .elements
             .iter()
@@ -4524,6 +5524,30 @@ impl Device {
         if self
             .elements
             .iter()
+            .any(|element| element.kind == Kind::SpeedController)
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; speed_controller executes fs-control's sampled PI policy \
+                 with authored torque and power limits and holds each command until the \
+                 next sample; ideal sampled measurements and torque actuation, with no \
+                 machine current allocation, sensor dynamics or stability claim"
+            ));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| matches!(element.kind, Kind::ControlledEffort | Kind::ControlledFlow))
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; controlled sources exchange signed physical work while their \
+                 scalar commands carry no energy and are held over each step in the \
+                 declared SI unit; no saturation, power-supply or controller stability \
+                 model is inferred"
+            ));
+        }
+        if self
+            .elements
+            .iter()
             .any(|element| element.kind == Kind::ModulatedTransformer)
         {
             let base = description.replace(
@@ -4534,6 +5558,30 @@ impl Device {
                 "{base}; transformer ratios are held over each step in declared SI conversion \
                  units; no crank/cam geometry, displacement constraint, ratio-actuator work \
                  or control stability is inferred"
+            ));
+        }
+        if self.elements.iter().any(|element| {
+            matches!(
+                element.kind,
+                Kind::AffineSignal
+                    | Kind::SignalSource
+                    | Kind::SampledController
+            )
+        }) {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; control gains, units and memory are authored; measurements and \
+                 reference waveforms are sampled from accepted start-of-step state, and sampled \
+                 controllers update only at their declared clock events; ideal actuator commands \
+                 are held and their signed physical work is included in the ledger; no saturation, \
+                 power-supply dynamics or control stability is inferred"
+            ));
+        }
+        if self.elements.iter().any(|element| element.kind == Kind::SignalLimiter) {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; signal_limiter enforces authored coordinate bounds with no \
+                 physical storage, actuator dynamics or anti-windup; its port tangent selects \
+                 the saturated-side derivative at a bound, and bound crossings are not \
+                 separately located in time"
             ));
         }
         if self
@@ -4571,6 +5619,41 @@ impl Device {
         if self
             .elements
             .iter()
+            .any(|element| element.kind == Kind::Battery)
+        {
+            let base = description.replace(
+                "constant parameters or",
+                "constant parameters, authored battery OCV/SOC curves or",
+            );
+            description = std::borrow::Cow::Owned(format!(
+                "{base}; a battery is stepped by its fs-system owner on its authored curve with \
+                 constant resistances: no temperature-dependent OCV or resistance, reversible \
+                 entropic heat, ageing or protection events"
+            ));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| element.kind == Kind::KirchhoffCircuit)
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; a kirchhoff_circuit is fs-phs's descriptor circuit, stepped by \
+                 its fs-system owner on the midpoint rule with constant resistances: no \
+                 resistance laws or operating-point iteration, no switching, saturation or \
+                 parasitic elements"
+            ));
+        }
+        if self.elements.iter().any(|element| element.drive.is_some()) {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; a motor_drive is fs-phs's battery-fed commutated drive, \
+                 stepped by its fs-system owner one authored gate program per step at its \
+                 authored resistances and switches: no gate drivers, charge curves, \
+                 auxiliary loads, scheduled programs or resistance and switch laws"
+            ));
+        }
+        if self
+            .elements
+            .iter()
             .any(|element| !element.material_sources.is_empty())
         {
             let base = description
@@ -4601,14 +5684,26 @@ impl Device {
                     "limited to declared pure-phase thermal laws; no ",
                     "limited to declared pure-phase thermal laws and gas cavities' packs; no ",
                 );
-            description = std::borrow::Cow::Owned(format!(
-                "{base}; a gas_cavity holds a closed, uniform, frozen ideal-gas mixture whose \
+            let claim = if self.elements.iter().any(|element| {
+                element.kind == Kind::GasCavity && gas::stream_basis(&element.ports).is_some()
+            }) {
+                "gas_cavity calorics and pressure use the original NASA-9 and species packs; \
+                 streaming cavities use fs-gas's native inventory and energy transfer, with \
+                 first-order transfer and independently audited total and species mass; restrictions \
+                 use the donor's enthalpy and composition, and exact source/enthalpy identity \
+                 is required at every stream connection; transport packs bound admitted states \
+                 but do not supply the authored restriction conductance; stream entropy is not \
+                 carried or audited, and no reactions, condensation, real-gas equation of \
+                 state, internal waves or wall heat capacity is modeled"
+            } else {
+                "a gas_cavity holds a closed, uniform, frozen ideal-gas mixture whose \
                  calorics and pressure are its NASA-9 and species packs', stepped by the fs-gas \
                  discrete-gradient heat and work solve; its transport packs are resolved at \
                  every step end and bound the admitted states though no transport is used; no \
                  reactions, condensation, real-gas equation of state, internal waves, leakage \
                  or wall heat capacity"
-            ));
+            };
+            description = std::borrow::Cow::Owned(format!("{base}; {claim}"));
         }
         if self
             .elements
@@ -4717,6 +5812,29 @@ impl Device {
                  propagated"
             ));
         }
+        if self.elements.iter().any(|element| element.nonlinear_dissipation) {
+            let base = description.replacen(
+                "constant parameters",
+                "constant parameters or authored passive dissipation",
+                1,
+            );
+            description = std::borrow::Cow::Owned(format!(
+                "{base}; scalar dissipation uses its live heat-port temperature and relative \
+                 flow, with optional linear-plus-quadratic resistance and the fs-material \
+                 Arrhenius/WLF shift; authored calibrations refuse outside their temperature \
+                 band and confer no material-card provenance or extra heat storage"
+            ));
+        }
+        if self.elements.iter().any(|element| {
+            matches!(element.kind, Kind::GapCapacitor | Kind::GapInductor)
+        }) {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; moving-gap fields use fs-system's native discrete gradient \
+                 to exchange electrical and mechanical work between one fixed and one guided \
+                 boundary, with constant epsilon A or mu N^2 A and an open admitted gap \
+                 interval; no fringe field, saturation, temperature dependence or impact law"
+            ));
+        }
         description
     }
 
@@ -4761,10 +5879,17 @@ impl Device {
             adaptive.record(&report);
             report.time_s
         } else {
-            let report = self
-                .system
-                .step(self.step_s.min(remaining), cx)
-                .map_err(RunError::Step)?;
+            // A motor drive's owner refuses to cut its period, so an interval
+            // within 1e-5 of the step (the summed time's rounding at the end,
+            // or a ceiling at a period's end) is the step.
+            let whole = remaining > self.step_s * (1.0 - 1e-5)
+                && self.elements.iter().any(|element| element.drive.is_some());
+            let dt_s = if whole {
+                self.step_s
+            } else {
+                self.step_s.min(remaining)
+            };
+            let report = self.system.step(dt_s, cx).map_err(RunError::Step)?;
             self.iterations += u64::from(report.iterations);
             self.shortenings += u64::from(report.shortenings);
             report.time_s
@@ -4802,9 +5927,15 @@ impl Device {
         self.samples.push((self.system.time_s(), values));
     }
 
-    /// The state of an element, and for stateless ones the step-mean values
-    /// of the last step.
+    /// Accepted state and the last step's outputs (means for power ports,
+    /// point samples or held commands for control signals).
     fn values(&self, element: &Element) -> Vec<(String, f64)> {
+        if matches!(
+            element.kind,
+            Kind::AffineSignal | Kind::SignalLimiter | Kind::SignalSource | Kind::SampledController
+        ) {
+            return self.signal_values(element);
+        }
         if matches!(element.kind, Kind::RigidNetwork | Kind::ViscoelasticNetwork) {
             return self.network_values(element);
         }
@@ -4812,7 +5943,10 @@ impl Device {
             return self.gas_values(element);
         }
         if element.kind == Kind::GasCavity {
-            return gas::values(&self.system, element.node);
+            return gas::values(&self.system, element.node, &element.ports);
+        }
+        if element.kind == Kind::ModulatedRestriction {
+            return self.modulated_restriction_values(element);
         }
         if element.kind == Kind::ModalStructure {
             return modal::values(&self.system, element.node, &element.ports);
@@ -4833,6 +5967,18 @@ impl Device {
         }
         if element.kind == Kind::PortHamiltonian {
             return self.phs_values(element);
+        }
+        if let Some(declared) = &element.battery {
+            return battery::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.circuit {
+            return circuit::values(&self.system, element.node, &element.ports, declared);
+        }
+        if let Some(declared) = &element.drive {
+            return motor_drive::values(&self.system, element.node, declared);
+        }
+        if element.kind == Kind::DiracJunction {
+            return self.dirac_values(element);
         }
         if element.kind == Kind::ThermalTimeline {
             let system = &self.system;
@@ -4914,6 +6060,46 @@ impl Device {
         values
     }
 
+    /// Control outputs, followed by any accepted clock and discrete memory.
+    fn signal_values(&self, element: &Element) -> Vec<(String, f64)> {
+        let width = element
+            .ports
+            .iter()
+            .find(|port| port.id().as_str() == "output")
+            .map_or(0, PortSpec::output_width);
+        let output = self
+            .system
+            .port(element.node, "output")
+            .filter(|_| self.system.steps() > 0)
+            .map(|port| self.system.last_output(port));
+        let mut values: Vec<_> = (0..width)
+            .map(|index| {
+                (
+                    format!("output{index}"),
+                    output
+                        .and_then(|values| values.get(index))
+                        .copied()
+                        .unwrap_or(f64::NAN),
+                )
+            })
+            .collect();
+        if let Some(clock) = self.system.state::<SignalClock>(element.node) {
+            values.push(("time_s".to_owned(), clock.time_s()));
+        }
+        if let Some(state) = self.system.state::<ControllerState>(element.node) {
+            values.extend(
+                state
+                    .coordinates()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &value)| (format!("x{index}"), value)),
+            );
+            values.push(("sample_count".to_owned(), state.samples() as f64));
+            values.push(("time_s".to_owned(), state.time_s()));
+        }
+        values
+    }
+
     /// A resistance has no state: these are its last-step mean efforts and heat.
     fn resistance_values(&self, element: &Element) -> Vec<(String, f64)> {
         let Some(port) = element.ports.iter().find(|port| port.id().as_str() == "u") else {
@@ -4947,6 +6133,33 @@ impl Device {
             .and_then(|values| values.first())
             .map_or(f64::NAN, |value| -value);
         values.push(("heat_w".to_owned(), heat_w));
+        values
+    }
+
+    /// The last step's conjugate effort and flow at every named Dirac port.
+    fn dirac_values(&self, element: &Element) -> Vec<(String, f64)> {
+        let mut values = Vec::with_capacity(2 * element.ports.len());
+        for port in &element.ports {
+            let Carrier::Power(kind) = port.carrier() else {
+                continue;
+            };
+            let Some(domain) = Domain::of(kind) else {
+                continue;
+            };
+            let name = port.id().as_str();
+            let accepted = self
+                .system
+                .port(element.node, name)
+                .filter(|_| self.system.steps() > 0);
+            let effort = accepted
+                .and_then(|port| self.system.last_input(port).first().copied())
+                .unwrap_or(f64::NAN);
+            let flow = accepted
+                .and_then(|port| self.system.last_output(port).first().copied())
+                .unwrap_or(f64::NAN);
+            values.push((format!("{name}.{}", domain.names().effort), effort));
+            values.push((format!("{name}.{}", domain.names().flow), flow));
+        }
         values
     }
 
@@ -4996,6 +6209,10 @@ impl Device {
             Some(port) if system.steps() > 0 => system.last_output(port)[0],
             _ => f64::NAN,
         };
+        let input = |port: &str| match system.port(element.node, port) {
+            Some(port) if system.steps() > 0 => system.last_input(port)[0],
+            _ => f64::NAN,
+        };
         match element.kind {
             Kind::Inertance(domain) => {
                 let names = domain.names();
@@ -5023,6 +6240,12 @@ impl Device {
                     ),
                 ]
             }
+            Kind::IdealDiode => vec![("current_a", input("p")), ("voltage_v", output("p"))],
+            Kind::IdealSwitch => vec![
+                ("current_a", input("p")),
+                ("voltage_v", output("p")),
+                ("closed", input("closed")),
+            ],
             Kind::NonlinearCapacitor => {
                 let charge = system.state::<f64>(element.node).copied().unwrap_or(f64::NAN);
                 let voltage = element.charge_voltage_curve.as_ref()
@@ -5034,6 +6257,9 @@ impl Device {
                 let current = element.flux_current_curve.as_ref()
                     .and_then(|curve| curve.current_a(flux).ok()).unwrap_or(f64::NAN);
                 vec![("flux_wb", flux), ("current_a", current)]
+            }
+            Kind::GapCapacitor | Kind::GapInductor => {
+                gap_field::values(system, element.node, element.kind == Kind::GapInductor)
             }
             Kind::HeatCapacity => vec![(
                 "temperature_k",
@@ -5055,6 +6281,39 @@ impl Device {
                         .state::<SourceAccount>(element.node)
                         .map_or(f64::NAN, |account| account.energy_in_j),
                 )]
+            }
+            Kind::ControlledEffort | Kind::ControlledFlow => {
+                let mut values = vec![(
+                    "energy_in_j",
+                    system.state::<SourceAccount>(element.node)
+                        .map_or(f64::NAN, |account| account.energy_in_j),
+                )];
+                if let Some(quantity) = controlled_quantity(element) {
+                    values.push((quantity, output("p")));
+                }
+                values.push(("command", output("p")));
+                values
+            }
+            Kind::SpeedController => {
+                let state = system.state::<SampledSpeedState>(element.node);
+                vec![
+                    (
+                        "integral_torque_nm",
+                        state.map_or(f64::NAN, SampledSpeedState::integral_torque_nm),
+                    ),
+                    (
+                        "held_torque_nm",
+                        state.map_or(f64::NAN, SampledSpeedState::held_torque_nm),
+                    ),
+                    (
+                        "sample_phase_s",
+                        state.map_or(f64::NAN, SampledSpeedState::phase_s),
+                    ),
+                    (
+                        "sample_count",
+                        state.map_or(f64::NAN, |state| state.samples() as f64),
+                    ),
+                ]
             }
             Kind::Resistance(domain) => {
                 let mut values = vec![
@@ -5142,7 +6401,9 @@ impl Device {
                 };
                 vec![("ratio", ratio), ("effort_a", output("a")), ("flow_b", output("b"))]
             }
-            Kind::Conductance | Kind::LayerConductor => vec![("heat_rate_w", output("a"))],
+            Kind::Conductance | Kind::GrayRadiation | Kind::LayerConductor => {
+                vec![("heat_rate_w", output("a"))]
+            }
             // The temperature the node's balance gave it in the last step.
             Kind::HeatNode => vec![("temperature_k", output("source"))],
             // What crossed from `a` to `b` during the last step.
@@ -5155,16 +6416,63 @@ impl Device {
             }
             // Read by their vector-valued report functions.
             Kind::RigidNetwork
+            | Kind::AffineSignal
+            | Kind::SignalLimiter
+            | Kind::SignalSource
+            | Kind::SampledController
             | Kind::ViscoelasticNetwork
             | Kind::GasVolume
+            | Kind::ModulatedRestriction
             | Kind::ResistanceMatrix
+            | Kind::DiracJunction
             | Kind::PortHamiltonian
+            | Kind::Battery
+            | Kind::KirchhoffCircuit
+            | Kind::MotorDrive
             | Kind::ModalStructure
             | Kind::ThermalTimeline
             | Kind::ConductionBody
             | Kind::TraceContact
             | Kind::GasCavity => Vec::new(),
         }
+    }
+
+    /// The opening actually used and native transport from a to b.
+    /// Stream coordinates retain their source catalog order.
+    fn modulated_restriction_values(&self, element: &Element) -> Vec<(String, f64)> {
+        let crossing = self
+            .system
+            .port(element.node, "a")
+            .filter(|_| self.system.steps() > 0)
+            .map(|port| self.system.last_output(port));
+        let rate = |index: usize| {
+            crossing
+                .and_then(|values| values.get(index).copied())
+                .unwrap_or(f64::NAN)
+        };
+        let opening = self
+            .system
+            .port(element.node, "opening")
+            .filter(|_| self.system.steps() > 0)
+            .and_then(|port| self.system.last_input(port).first().copied())
+            .unwrap_or(f64::NAN);
+        let mut values = vec![
+            ("mass_rate_kg_s".to_owned(), rate(0)),
+            ("enthalpy_rate_w".to_owned(), rate(1)),
+            ("opening".to_owned(), opening),
+        ];
+        let carried = element
+            .ports
+            .iter()
+            .find(|port| port.id().as_str() == "a")
+            .map_or(0, PortSpec::carried_quantities);
+        for index in 0..carried {
+            values.push((
+                format!("carried{index}_rate_kg_s"),
+                rate(STREAM_CARRIED + index),
+            ));
+        }
+        values
     }
 
     /// What a gas volume holds: pressure, temperature, mass, volume and the
@@ -5354,6 +6662,14 @@ impl Device {
             // the card's identities, beside the contact's rows.
             if let Some(declared) = &element.contact {
                 out.push_str(&declared.json_member());
+            }
+            if element.kind == Kind::GasCavity && gas::stream_basis(&element.ports).is_some() {
+                let species = gas::species_names(&element.ports)
+                    .into_iter()
+                    .map(quote)
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let _ = write!(out, ",\"stream_species\":[{species}]");
             }
             out.push('}');
         }
@@ -5709,6 +7025,94 @@ mod tests {
             unused.is_empty(),
             "no element of the {scenes} scenes in examples/system has kind {unused:?}: \
              add a scene that uses each, so that a test saves and resumes it"
+        );
+    }
+
+    #[test]
+    fn declared_order_fits_names_held_controls_for_limiter_and_published_closed_cavity() {
+        use fs_ports::StableId;
+        use fs_ports::component::{PortRole, PortSpec, StreamBasis};
+        use fs_system::SystemBuilder;
+        use fs_system::elements::{Mass, Motion};
+        use std::num::NonZeroUsize;
+
+        let mut builder = SystemBuilder::new();
+        let rest = Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        };
+        let node = builder.add("n", Mass::new(1.0).unwrap(), rest).unwrap();
+        let make = |name: &str, kind: Kind, ports: Vec<PortSpec>| super::Element {
+            name: name.to_owned(),
+            kind,
+            node,
+            ports,
+            point_sampled_command: false,
+            nonlinear_dissipation: false,
+            temperature_k: None,
+            port_temperatures_k: Vec::new(),
+            node_capacity: None,
+            charge_voltage_curve: None,
+            flux_current_curve: None,
+            bodies: Vec::new(),
+            branches: Vec::new(),
+            gas: None,
+            material_sources: Vec::new(),
+            solids: Vec::new(),
+            coordinates: 0,
+            radius_m: None,
+            contact: None,
+            enthalpy: None,
+            modal: None,
+            ohmic: None,
+            laminar: None,
+            battery: None,
+            circuit: None,
+            drive: None,
+        };
+        let sig_out = PortSpec::signal_out(StableId::new("pressure").unwrap(), NonZeroUsize::MIN);
+        let basis = StreamBasis::new(
+            StableId::new("m").unwrap(),
+            StableId::new("d").unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
+        let stream_port =
+            PortSpec::identified_stream(StableId::new("s").unwrap(), PortRole::FlowIn, basis)
+                .unwrap();
+
+        let lim_err = super::declared_order_fits(2.0, &[make("lim", Kind::SignalLimiter, vec![])])
+            .unwrap_err();
+        assert!(
+            lim_err
+                .contains("lim uses held start-of-step control signals; the supported order is 1"),
+            "unexpected limiter message: {lim_err}"
+        );
+
+        let pub_closed = make("cav_pub", Kind::GasCavity, vec![sig_out.clone()]);
+        let pub_err = super::declared_order_fits(2.0, &[pub_closed]).unwrap_err();
+        assert!(
+            pub_err.contains(
+                "cav_pub uses held start-of-step control signals; the supported order is 1"
+            ),
+            "unexpected published closed cavity message: {pub_err}"
+        );
+
+        let streaming_cav = make("cav_open", Kind::GasCavity, vec![stream_port, sig_out]);
+        let open_err = super::declared_order_fits(2.0, &[streaming_cav]).unwrap_err();
+        assert!(
+            open_err.contains("cav_open is a gas_cavity, whose step is of order 1"),
+            "unexpected streaming cavity message: {open_err}"
+        );
+
+        let plain_closed = make("cav_closed", Kind::GasCavity, vec![]);
+        assert!(super::declared_order_fits(2.0, &[plain_closed]).is_ok());
+        let plain_err =
+            super::declared_order_fits(3.0, &[make("cav_closed", Kind::GasCavity, vec![])])
+                .unwrap_err();
+        assert!(
+            plain_err.contains("cav_closed is a gas_cavity, whose step is of order 2"),
+            "unexpected unpublished closed cavity message: {plain_err}"
         );
     }
 }

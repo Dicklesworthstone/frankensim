@@ -694,6 +694,7 @@ impl StageResidual for ExteriorRadiationComponent {
         inputs: &[f64],
         z: &[f64],
         new: &mut Vec<f64>,
+        _cx: &Cx<'_>,
     ) -> Result<Receipt, ExteriorObserverError> {
         self.validate_call(old, dt_s, inputs)?;
         if z.len() != self.load.state_dim() || z.iter().any(|v| !v.is_finite()) {

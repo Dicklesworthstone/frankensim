@@ -326,7 +326,7 @@
       "title": "Steady conduction FEM solve on solids",
       "level": "L2",
       "owner": "jemanuel",
-      "last_review": "2026-11-24",
+      "last_review": "2026-11-26",
       "crates": ["fs-conduction", "fs-feec", "fs-solid"],
       "evidence": [
         {
@@ -368,7 +368,7 @@
           "ref": "crates/fs-conduction/tests/adjoint.rs::ift_gradient_matches_central_differences"
         }
       ],
-      "notes": "Demoted from L3 to L2 on 2026-11-24 (bead frankensim-rc-1109-root-3gc12.3.3): the historical L3 receipt (spine-e2e-summary.json at HEAD b98d4c1ff, 2026-09-24) is flagged stale because it predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and subsequent solve-path changes. L2 remains backed by independent MMS, analytic slab, and IFT adjoint tests. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD; no L4 corpus validation exists."
+      "notes": "Demoted from L3 to L2 on 2026-11-24 (bead frankensim-rc-1109-root-3gc12.3.3): the historical L3 receipt (spine-e2e-summary.json at HEAD b98d4c1ff, 2026-09-24) is flagged stale because it predates cited lane scripts/ci/solve_stage_producers_e2e.sh commit 7115a1b63 and subsequent solve-path changes. L2 remains backed by independent MMS, analytic slab, and IFT adjoint tests. Re-promotion to L3 requires a fresh retained lane receipt at a current HEAD; no L4 corpus validation exists. Since 285a8fefcf (bead frankensim-k0org) the default binary also computes an explicitly requested `temperature-volume-mean-bound` report: a Verified interval for the temperature-max region's volume mean under the nominal linear conduction PDE, shown end to end on the tracked examples/verified-mean project. It bounds the mean, not the maximum that the requirement checks."
     },
     {
       "id": "ledger.design-ledger",
@@ -390,7 +390,7 @@
       "title": "Browser-facing reduced flagship campaigns",
       "level": "L1",
       "owner": "CyanBarn",
-      "last_review": "2026-07-22",
+      "last_review": "2026-11-26",
       "crates": ["fs-wasm"],
       "evidence": [
         {
@@ -398,7 +398,7 @@
           "ref": "crates/fs-wasm/CONTRACT.md"
         }
       ],
-      "notes": "Builds again as of the safe-step propagation (bead f85xj.2.39): the browser payload now carries an interval-derived certified sign margin at schema v3 instead of a nominal |f|/L quotient; v3 also crosses the typed surface-localization record through the ABI (bead frankensim-o33vo). Still L1: two campaign tests (grammarforge, sensorforge) are red from an earlier code-first slice, so no test evidence is cited yet."
+      "notes": "Deployed to frankensim.org on 2026-11-26 from source c45e5a3723, which made the ornithoid and frame flagships run in the browser again (bead frankensim-rc-root-q61wp.33); the build receipt with both artifact sha256s is https://frankensim.org/fs-wasm/BUILD.json. The browser payload carries an interval-derived certified sign margin at schema v3 (bead f85xj.2.39) and the typed surface-localization record (bead frankensim-o33vo). Still L1: on that source the native lib tests give 56 passed, 3 failed (campaigns grammarforge_defaults, sensorforge_defaults and trusspath_defaults; bead frankensim-vxnd3) and 1 ignored, so no test evidence is cited."
     },
     {
       "id": "coupled.multiphysics",

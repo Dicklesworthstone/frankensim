@@ -13,6 +13,8 @@
 //! The gas has constant heat capacities. A gas whose properties come from
 //! sources belongs to its physics owner (`fs_gas::component::GasCavity`).
 
+use core::num::NonZeroUsize;
+
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::component::{
@@ -93,6 +95,19 @@ struct Trial {
     temperature_k: f64,
     change_j: f64,
     scale_j: f64,
+}
+
+/// The nonzero coefficients shared by all rows of a gas port tangent.
+/// Enthalpy and heat rates have the same response; every carried quantity
+/// adds only its own rate and the dilution caused by the total mass rate.
+struct GasTangent {
+    mass_kg: f64,
+    pressure_rate: f64,
+    pressure_wall: f64,
+    temperature_mass: f64,
+    temperature_rate: f64,
+    temperature_wall: f64,
+    carried_rate: f64,
 }
 
 impl GasVolume {
@@ -351,14 +366,36 @@ impl GasVolume {
         })
     }
 
-    /// The derivative of every output with respect to every input, row-major.
-    fn jacobian(
+    /// Shared sparse coefficients, without assembling a dense port Jacobian.
+    fn tangent(
         &self,
         old: &GasContents,
         dt_s: f64,
         inputs: &[f64],
-    ) -> Result<Vec<f64>, ElementError> {
+        direction: &[f64],
+        output_len: usize,
+        cx: &Cx<'_>,
+    ) -> Result<GasTangent, ElementError> {
+        cx.checkpoint()?;
+        let width = self.ports.iter().map(PortSpec::width).sum::<usize>();
+        for (name, actual) in [
+            ("gas volume tangent input width", inputs.len()),
+            ("gas volume tangent direction width", direction.len()),
+            ("gas volume tangent output width", output_len),
+        ] {
+            if actual != width {
+                return Err(ElementError::Parameter {
+                    name,
+                    value: actual as f64,
+                });
+            }
+        }
+        positive("gas volume tangent timestep [s]", dt_s)?;
         inputs_finite(inputs)?;
+        for values in direction.chunks(1024) {
+            cx.checkpoint()?;
+            inputs_finite(values)?;
+        }
         self.admit(old)?;
         let Some(trial) = self.trial(old, dt_s, inputs) else {
             return Err(ElementError::Parameter {
@@ -366,50 +403,32 @@ impl GasVolume {
                 value: dt_s,
             });
         };
-        let k = self.carried;
-        let n = self.ports.iter().map(PortSpec::width).sum::<usize>();
-        let (heat_at, wall_at) = (STREAM_CARRIED + k, STREAM_CARRIED + k + 1);
         let capacity = self.heat_capacity_j_kg_k();
         let gamma_1 = self.ratio - 1.0;
-        // Derivative of the new energy with respect to each input.
-        let mut energy = vec![0.0; n];
-        energy[STREAM_ENTHALPY_RATE] = dt_s / trial.pivot;
-        energy[heat_at] = dt_s / trial.pivot;
-        // And of the new pressure.
-        let mut pressure = vec![0.0; n];
+        // U1 depends on the two energy rates and the compression alone.
+        let energy_rate = dt_s / trial.pivot;
+        let mut energy_wall = 0.0;
+        let mut pressure_wall = 0.0;
         if self.has_wall() {
             let half = 0.5 * gamma_1 * dt_s * self.compression(inputs);
             let d_half = 0.5 * gamma_1 * dt_s;
             let d_pivot =
                 -(d_half / trial.volume_m3 + half * dt_s / (trial.volume_m3 * trial.volume_m3));
-            energy[wall_at] =
+            energy_wall =
                 (old.energy_j * d_half / old.volume_m3 - trial.energy_j * d_pivot) / trial.pivot;
-            pressure[wall_at] =
-                gamma_1 * trial.energy_j * dt_s / (trial.volume_m3 * trial.volume_m3);
+            pressure_wall = gamma_1 * trial.energy_j * dt_s / (trial.volume_m3 * trial.volume_m3);
         }
-        for (slope, energy) in pressure.iter_mut().zip(&energy) {
-            *slope += gamma_1 * energy / trial.volume_m3;
-        }
-        let mut matrix = vec![0.0; n * n];
-        for column in 0..n {
-            let mut kelvin = 0.5 * energy[column] / (trial.mass_kg * capacity);
-            if column == STREAM_MASS_RATE {
-                kelvin -= 0.5 * trial.energy_j * dt_s / (trial.mass_kg * trial.mass_kg * capacity);
-            }
-            matrix[STREAM_PRESSURE * n + column] = 0.5 * pressure[column];
-            matrix[STREAM_SPECIFIC_ENTHALPY * n + column] = self.ratio * capacity * kelvin;
-            matrix[heat_at * n + column] = kelvin;
-            if self.has_wall() {
-                matrix[wall_at * n + column] = 0.5 * pressure[column];
-            }
-        }
-        for (index, held) in old.carried_kg.iter().enumerate() {
-            let row = (STREAM_CARRIED + index) * n;
-            let new = held + dt_s * inputs[STREAM_CARRIED + index];
-            matrix[row + STREAM_CARRIED + index] = 0.5 * dt_s / trial.mass_kg;
-            matrix[row + STREAM_MASS_RATE] = -0.5 * new * dt_s / (trial.mass_kg * trial.mass_kg);
-        }
-        Ok(matrix)
+        pressure_wall += gamma_1 * energy_wall / trial.volume_m3;
+        Ok(GasTangent {
+            mass_kg: trial.mass_kg,
+            pressure_rate: 0.5 * (gamma_1 * energy_rate / trial.volume_m3),
+            pressure_wall: 0.5 * pressure_wall,
+            temperature_mass: -0.5 * trial.energy_j * dt_s
+                / (trial.mass_kg * trial.mass_kg * capacity),
+            temperature_rate: 0.5 * energy_rate / (trial.mass_kg * capacity),
+            temperature_wall: 0.5 * energy_wall / (trial.mass_kg * capacity),
+            carried_rate: 0.5 * dt_s / trial.mass_kg,
+        })
     }
 }
 
@@ -555,14 +574,68 @@ impl PortTangent for GasVolume {
         inputs: &[f64],
         d_inputs: &[f64],
         d_outputs: &mut [f64],
-        _cx: &Cx<'_>,
+        cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
-        let matrix = self.jacobian(old, dt_s, inputs)?;
-        let n = d_inputs.len();
-        for (row, slot) in d_outputs.iter_mut().enumerate() {
-            *slot = (0..n)
-                .map(|column| matrix[row * n + column] * d_inputs[column])
-                .sum();
+        let tangent = self.tangent(old, dt_s, inputs, d_inputs, d_outputs.len(), cx)?;
+        let heat_at = STREAM_CARRIED + self.carried;
+        let action = |mass: f64, rate: f64, wall: f64| {
+            let value = mass * d_inputs[STREAM_MASS_RATE]
+                + rate * d_inputs[STREAM_ENTHALPY_RATE]
+                + rate * d_inputs[heat_at];
+            if self.has_wall() {
+                value + wall * d_inputs[heat_at + 1]
+            } else {
+                value
+            }
+        };
+        let pressure = finite(
+            "gas pressure direction",
+            action(0.0, tangent.pressure_rate, tangent.pressure_wall),
+        )?;
+        let kelvin = finite(
+            "gas temperature direction",
+            action(
+                tangent.temperature_mass,
+                tangent.temperature_rate,
+                tangent.temperature_wall,
+            ),
+        )?;
+        let cp = self.ratio * self.heat_capacity_j_kg_k();
+        let enthalpy = finite(
+            "gas specific enthalpy direction",
+            action(
+                cp * tangent.temperature_mass,
+                cp * tangent.temperature_rate,
+                cp * tangent.temperature_wall,
+            ),
+        )?;
+        let carried = |index: usize, held: f64| {
+            let at = STREAM_CARRIED + index;
+            let new = held + dt_s * inputs[at];
+            let mass = -0.5 * new * dt_s / (tangent.mass_kg * tangent.mass_kg);
+            mass * d_inputs[STREAM_MASS_RATE] + tangent.carried_rate * d_inputs[at]
+        };
+        // Validate before writing: an invalid direction leaves the output
+        // untouched. A second linear pass needs no temporary vector; if it
+        // is cancelled, the caller discards the partial tangent scratch.
+        for (index, &held) in old.carried_kg.iter().enumerate() {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            finite("gas carried fraction direction", carried(index, held))?;
+        }
+        cx.checkpoint()?;
+        d_outputs[STREAM_PRESSURE] = pressure;
+        d_outputs[STREAM_SPECIFIC_ENTHALPY] = enthalpy;
+        d_outputs[heat_at] = kelvin;
+        if self.has_wall() {
+            d_outputs[heat_at + 1] = pressure;
+        }
+        for (index, &held) in old.carried_kg.iter().enumerate() {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            d_outputs[STREAM_CARRIED + index] = carried(index, held);
         }
         Ok(())
     }
@@ -574,14 +647,59 @@ impl PortTangent for GasVolume {
         inputs: &[f64],
         bar_outputs: &[f64],
         bar_inputs: &mut [f64],
-        _cx: &Cx<'_>,
+        cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
-        let matrix = self.jacobian(old, dt_s, inputs)?;
-        let n = bar_outputs.len();
-        for (column, slot) in bar_inputs.iter_mut().enumerate() {
-            *slot = (0..n)
-                .map(|row| matrix[row * n + column] * bar_outputs[row])
-                .sum();
+        let tangent = self.tangent(old, dt_s, inputs, bar_outputs, bar_inputs.len(), cx)?;
+        let heat_at = STREAM_CARRIED + self.carried;
+        let cp = self.ratio * self.heat_capacity_j_kg_k();
+        let pullback = |pressure: f64, kelvin: f64| {
+            let value = pressure * bar_outputs[STREAM_PRESSURE]
+                + (cp * kelvin) * bar_outputs[STREAM_SPECIFIC_ENTHALPY]
+                + kelvin * bar_outputs[heat_at];
+            if self.has_wall() {
+                value + pressure * bar_outputs[heat_at + 1]
+            } else {
+                value
+            }
+        };
+        let rate = finite(
+            "gas energy rate covector",
+            pullback(tangent.pressure_rate, tangent.temperature_rate),
+        )?;
+        let wall = finite(
+            "gas compression covector",
+            pullback(tangent.pressure_wall, tangent.temperature_wall),
+        )?;
+        let mut mass = (cp * tangent.temperature_mass) * bar_outputs[STREAM_SPECIFIC_ENTHALPY];
+        for (index, &held) in old.carried_kg.iter().enumerate() {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            let at = STREAM_CARRIED + index;
+            let new = held + dt_s * inputs[at];
+            mass += (-0.5 * new * dt_s / (tangent.mass_kg * tangent.mass_kg)) * bar_outputs[at];
+            finite(
+                "gas carried rate covector",
+                tangent.carried_rate * bar_outputs[at],
+            )?;
+        }
+        mass = finite(
+            "gas mass rate covector",
+            mass + tangent.temperature_mass * bar_outputs[heat_at],
+        )?;
+        cx.checkpoint()?;
+        bar_inputs[STREAM_MASS_RATE] = mass;
+        bar_inputs[STREAM_ENTHALPY_RATE] = rate;
+        bar_inputs[heat_at] = rate;
+        if self.has_wall() {
+            bar_inputs[heat_at + 1] = wall;
+        }
+        for index in 0..self.carried {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            let at = STREAM_CARRIED + index;
+            bar_inputs[at] = tangent.carried_rate * bar_outputs[at];
         }
         Ok(())
     }
@@ -611,7 +729,7 @@ impl PortTangent for GasVolume {
 pub struct Restriction {
     conductance_kg_s_pa: f64,
     carried: usize,
-    ports: [PortSpec; 2],
+    ports: Vec<PortSpec>,
     /// The gas whose state function gives the entropy of the pressure drop.
     gas: Option<GasVolume>,
 }
@@ -665,7 +783,7 @@ impl Restriction {
         Ok(Self {
             conductance_kg_s_pa: positive("conductance_kg_s_pa", conductance_kg_s_pa)?,
             carried,
-            ports: [
+            ports: vec![
                 stream("a", PortRole::EffortIn, carried),
                 stream("b", PortRole::EffortIn, carried),
             ],
@@ -673,17 +791,79 @@ impl Restriction {
         })
     }
 
+    /// Add a dimensionless scalar signal port `opening` after `a` and `b`.
+    ///
+    /// The held opening lies in [0, 1] and multiplies the authored conductance.
+    /// Zero closes the stream exactly; one retains the ordinary restriction.
+    /// Material/source identities and the optional native throttle entropy
+    /// remain unchanged. Repeated calls add no further ports.
+    ///
+    /// The controller owns sampling and transition resolution. This ideal
+    /// linear valve models no actuator work, leakage, choking or valve geometry.
+    #[must_use]
+    pub fn modulated(mut self) -> Self {
+        if !self.is_modulated() {
+            self.ports.push(PortSpec::signal_in(
+                StableId::new("opening").expect("static restriction signal name"),
+                NonZeroUsize::MIN,
+            ));
+        }
+        self
+    }
+
+    fn is_modulated(&self) -> bool {
+        self.ports.len() == 3
+    }
+
     fn width(&self) -> usize {
         STREAM_CARRIED + self.carried
     }
 
-    /// Mass rate from `a` to `b` [kg/s] and where the side it leaves starts
-    /// in the input vector.
-    fn flow(&self, inputs: &[f64]) -> (f64, usize) {
+    fn extent(name: &'static str, actual: usize, expected: usize) -> Result<(), ElementError> {
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(ElementError::Parameter { name, value: actual as f64 })
+        }
+    }
+
+    fn validate(&self, dt_s: f64, inputs: &[f64], output_len: usize) -> Result<(), ElementError> {
         let n = self.width();
-        let rate =
-            self.conductance_kg_s_pa * (inputs[STREAM_PRESSURE] - inputs[n + STREAM_PRESSURE]);
-        (rate, if rate >= 0.0 { 0 } else { n })
+        Self::extent(
+            "restriction input width",
+            inputs.len(),
+            2 * n + usize::from(self.is_modulated()),
+        )?;
+        Self::extent("restriction output width", output_len, 2 * n)?;
+        positive("restriction timestep [s]", dt_s)?;
+        inputs_finite(inputs)?;
+        if self.is_modulated() && !(0.0..=1.0).contains(&inputs[2 * n]) {
+            return Err(ElementError::Parameter {
+                name: "restriction opening in [0, 1]",
+                value: inputs[2 * n],
+            });
+        }
+        Ok(())
+    }
+
+    /// Rate, donor offset, effective conductance, and pressure difference.
+    fn flow(&self, inputs: &[f64]) -> Result<(f64, usize, f64, f64), ElementError> {
+        let n = self.width();
+        let drop = finite(
+            "restriction pressure difference [Pa]",
+            inputs[STREAM_PRESSURE] - inputs[n + STREAM_PRESSURE],
+        )?;
+        let conductance = if self.is_modulated() {
+            self.conductance_kg_s_pa * inputs[2 * n]
+        } else {
+            self.conductance_kg_s_pa
+        };
+        let rate = finite("restriction mass rate [kg/s]", conductance * drop)?;
+        // A closed valve's right derivative in opening still uses the side
+        // that will supply material. Rate alone loses that sign at zero.
+        // Retain the ordinary restriction's exact donor choice otherwise.
+        let forward = if self.is_modulated() { drop >= 0.0 } else { rate >= 0.0 };
+        Ok((rate, if forward { 0 } else { n }, conductance, drop))
     }
 
     /// Entropy [J/K] the pressure drop makes in a step of `dt_s` at mass
@@ -755,23 +935,36 @@ impl Component for Restriction {
         cx: &Cx<'_>,
     ) -> Result<Proposal, ElementError> {
         cx.checkpoint()?;
-        inputs_finite(inputs)?;
+        self.validate(dt_s, inputs, outputs.len())?;
         let n = self.width();
-        let (rate, upstream) = self.flow(inputs);
+        let (rate, upstream, _, _) = self.flow(inputs)?;
+        let mut receipt = Receipt::lossless(
+            0.0,
+            finite(
+                "restriction energy allowance [J]",
+                roundoff(dt_s * (rate * inputs[upstream + STREAM_SPECIFIC_ENTHALPY]).abs()),
+            )?,
+        );
+        if let Some(gas) = &self.gas {
+            receipt.entropy_generated_j_per_k = finite(
+                "restriction throttle entropy [J/K]",
+                Self::throttled(gas, dt_s, rate, upstream, n - upstream, inputs)?,
+            )?;
+        }
+        // Validate all carried rates before exposing any output.
+        for index in STREAM_SPECIFIC_ENTHALPY..n {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            finite("restriction carried rate", rate * inputs[upstream + index])?;
+        }
+        cx.checkpoint()?;
         outputs[STREAM_MASS_RATE] = rate;
         outputs[n + STREAM_MASS_RATE] = -rate;
-        // Position 1 is the specific enthalpy and the enthalpy rate; the
-        // carried values and their rates follow in the same places.
         for index in STREAM_SPECIFIC_ENTHALPY..n {
             let crossing = rate * inputs[upstream + index];
             outputs[index] = crossing;
             outputs[n + index] = -crossing;
-        }
-        let scale = dt_s * outputs[STREAM_ENTHALPY_RATE].abs();
-        let mut receipt = Receipt::lossless(0.0, roundoff(scale));
-        if let Some(gas) = &self.gas {
-            receipt.entropy_generated_j_per_k =
-                Self::throttled(gas, dt_s, rate, upstream, n - upstream, inputs)?;
         }
         Ok(Proposal::Step(receipt))
     }
@@ -792,8 +985,8 @@ impl Component for Restriction {
         words.is_empty().then_some(())
     }
 
-    /// The conductance, as bits, and the number of carried quantities;
-    /// then 0, or 1 and the words of the gas whose entropy it reports.
+    /// The original conductance, carried count and optional gas identity.
+    /// A modulated restriction appends its mode tag; ordinary identities are unchanged.
     fn identity_words(&self, words: &mut Vec<u64>) {
         words.extend([self.conductance_kg_s_pa.to_bits(), self.carried as u64]);
         match &self.gas {
@@ -803,6 +996,9 @@ impl Component for Restriction {
                 gas.identity_words(words);
             }
         }
+        if self.is_modulated() {
+            words.push(u64::from_le_bytes(*b"valve-v1"));
+        }
     }
 }
 
@@ -810,16 +1006,34 @@ impl PortTangent for Restriction {
     fn jvp(
         &self,
         (): &(),
-        _dt_s: f64,
+        dt_s: f64,
         inputs: &[f64],
         d_inputs: &[f64],
         d_outputs: &mut [f64],
-        _cx: &Cx<'_>,
+        cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
+        cx.checkpoint()?;
+        self.validate(dt_s, inputs, d_outputs.len())?;
+        Self::extent("restriction input direction width", d_inputs.len(), inputs.len())?;
+        inputs_finite(d_inputs)?;
         let n = self.width();
-        let (rate, upstream) = self.flow(inputs);
-        let d_rate =
-            self.conductance_kg_s_pa * (d_inputs[STREAM_PRESSURE] - d_inputs[n + STREAM_PRESSURE]);
+        let (rate, upstream, conductance, drop) = self.flow(inputs)?;
+        let mut d_rate = conductance
+            * (d_inputs[STREAM_PRESSURE] - d_inputs[n + STREAM_PRESSURE]);
+        if self.is_modulated() {
+            d_rate += (self.conductance_kg_s_pa * d_inputs[2 * n]) * drop;
+        }
+        finite("restriction mass rate direction", d_rate)?;
+        for index in STREAM_SPECIFIC_ENTHALPY..n {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
+            finite(
+                "restriction carried rate direction",
+                inputs[upstream + index] * d_rate + rate * d_inputs[upstream + index],
+            )?;
+        }
+        cx.checkpoint()?;
         d_outputs[STREAM_MASS_RATE] = d_rate;
         d_outputs[n + STREAM_MASS_RATE] = -d_rate;
         for index in STREAM_SPECIFIC_ENTHALPY..n {
@@ -833,24 +1047,51 @@ impl PortTangent for Restriction {
     fn vjp(
         &self,
         (): &(),
-        _dt_s: f64,
+        dt_s: f64,
         inputs: &[f64],
         bar_outputs: &[f64],
         bar_inputs: &mut [f64],
-        _cx: &Cx<'_>,
+        cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
+        cx.checkpoint()?;
+        self.validate(dt_s, inputs, bar_outputs.len())?;
+        Self::extent("restriction input covector width", bar_inputs.len(), inputs.len())?;
+        inputs_finite(bar_outputs)?;
         let n = self.width();
-        let (rate, upstream) = self.flow(inputs);
-        bar_inputs.fill(0.0);
-        // Each crossing rate enters `a` and leaves `b`.
+        let (rate, upstream, conductance, drop) = self.flow(inputs)?;
         let mut bar_rate = bar_outputs[STREAM_MASS_RATE] - bar_outputs[n + STREAM_MASS_RATE];
         for index in STREAM_SPECIFIC_ENTHALPY..n {
+            if index % 1024 == 0 {
+                cx.checkpoint()?;
+            }
             let bar_crossing = bar_outputs[index] - bar_outputs[n + index];
             bar_rate += inputs[upstream + index] * bar_crossing;
-            bar_inputs[upstream + index] = rate * bar_crossing;
+            finite("restriction carried value covector", rate * bar_crossing)?;
         }
-        bar_inputs[STREAM_PRESSURE] += self.conductance_kg_s_pa * bar_rate;
-        bar_inputs[n + STREAM_PRESSURE] -= self.conductance_kg_s_pa * bar_rate;
+        finite("restriction mass rate covector", bar_rate)?;
+        let bar_pressure = finite(
+            "restriction pressure covector",
+            conductance * bar_rate,
+        )?;
+        let bar_opening = if self.is_modulated() {
+            finite(
+                "restriction opening covector",
+                self.conductance_kg_s_pa * (drop * bar_rate),
+            )?
+        } else {
+            0.0
+        };
+        cx.checkpoint()?;
+        bar_inputs.fill(0.0);
+        for index in STREAM_SPECIFIC_ENTHALPY..n {
+            bar_inputs[upstream + index] =
+                rate * (bar_outputs[index] - bar_outputs[n + index]);
+        }
+        bar_inputs[STREAM_PRESSURE] += bar_pressure;
+        bar_inputs[n + STREAM_PRESSURE] -= bar_pressure;
+        if self.is_modulated() {
+            bar_inputs[2 * n] = bar_opening;
+        }
         Ok(())
     }
 }

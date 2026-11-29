@@ -96,7 +96,11 @@ impl ErrorNorm {
     /// The dimensionless maximum, or NaN for an empty or invalid norm.
     #[must_use]
     pub fn value(self) -> f64 {
-        if self.count == 0 { f64::NAN } else { self.maximum }
+        if self.count == 0 {
+            f64::NAN
+        } else {
+            self.maximum
+        }
     }
 }
 
@@ -110,8 +114,9 @@ pub struct AdaptiveConfig {
     /// time order. Nonsmooth laws and unresolved input events can reduce it.
     pub order: u32,
     /// Smallest allowed full comparison interval [s]. Its two accepted
-    /// substeps each have half this duration. A caller imposing a shorter
-    /// final interval must explicitly lower this floor for that call.
+    /// substeps each have half this duration. `System::step_adaptive_toward`
+    /// limits this floor to its endpoint-aware cap for a shorter final interval;
+    /// callers of `System::step_adaptive` must lower it explicitly.
     pub min_step_s: f64,
     /// Maximum full/coarse-versus-refined attempts in one call. An attempt
     /// uses at most three calls of the ordinary step driver.
@@ -120,7 +125,11 @@ pub struct AdaptiveConfig {
 
 impl Default for AdaptiveConfig {
     fn default() -> Self {
-        Self { order: 1, min_step_s: 1.0e-12, max_attempts: 32 }
+        Self {
+            order: 1,
+            min_step_s: 1.0e-12,
+            max_attempts: 32,
+        }
     }
 }
 
@@ -130,10 +139,14 @@ impl AdaptiveConfig {
             return Err(AdaptiveError::InvalidConfig { field: "order" });
         }
         if !(self.min_step_s.is_finite() && self.min_step_s > 0.0) {
-            return Err(AdaptiveError::InvalidConfig { field: "min_step_s" });
+            return Err(AdaptiveError::InvalidConfig {
+                field: "min_step_s",
+            });
         }
         if self.max_attempts == 0 {
-            return Err(AdaptiveError::InvalidConfig { field: "max_attempts" });
+            return Err(AdaptiveError::InvalidConfig {
+                field: "max_attempts",
+            });
         }
         Ok(())
     }
@@ -213,16 +226,31 @@ impl fmt::Display for AdaptiveError {
         match self {
             Self::InvalidConfig { field } => write!(f, "invalid adaptive configuration: {field}"),
             Self::InvalidEstimate { value } => {
-                write!(f, "adaptive error metric must be finite and nonnegative, got {value}")
+                write!(
+                    f,
+                    "adaptive error metric must be finite and nonnegative, got {value}"
+                )
             }
             Self::StepUnderflow { dt_s } => {
-                write!(f, "adaptive interval {dt_s} s is below its floor or clock resolution")
+                write!(
+                    f,
+                    "adaptive interval {dt_s} s is below its floor or clock resolution"
+                )
             }
             Self::Attempts { attempts, dt_s } => {
-                write!(f, "adaptive attempt budget exhausted after {attempts} attempts; next interval {dt_s} s")
+                write!(
+                    f,
+                    "adaptive attempt budget exhausted after {attempts} attempts; next interval {dt_s} s"
+                )
             }
-            Self::Endpoint { coarse_s, refined_s } => {
-                write!(f, "adaptive endpoints differ: coarse {coarse_s} s, refined {refined_s} s")
+            Self::Endpoint {
+                coarse_s,
+                refined_s,
+            } => {
+                write!(
+                    f,
+                    "adaptive endpoints differ: coarse {coarse_s} s, refined {refined_s} s"
+                )
             }
             Self::Step(error) => fmt::Display::fmt(error, f),
             Self::Checkpoint(error) => fmt::Display::fmt(error, f),
@@ -241,11 +269,15 @@ impl std::error::Error for AdaptiveError {
 }
 
 impl From<SystemError> for AdaptiveError {
-    fn from(error: SystemError) -> Self { Self::Step(error) }
+    fn from(error: SystemError) -> Self {
+        Self::Step(error)
+    }
 }
 
 impl From<CheckpointError> for AdaptiveError {
-    fn from(error: CheckpointError) -> Self { Self::Checkpoint(error) }
+    fn from(error: CheckpointError) -> Self {
+        Self::Checkpoint(error)
+    }
 }
 
 #[derive(Default)]
@@ -259,7 +291,9 @@ impl Work {
     fn record(&mut self, report: StepReport) {
         self.trial_steps = self.trial_steps.saturating_add(1);
         self.iterations = self.iterations.saturating_add(u64::from(report.iterations));
-        self.shortenings = self.shortenings.saturating_add(u64::from(report.shortenings));
+        self.shortenings = self
+            .shortenings
+            .saturating_add(u64::from(report.shortenings));
     }
 }
 
@@ -278,6 +312,45 @@ fn half_interval(start_s: f64, dt_s: f64, floor_s: f64) -> Result<f64, AdaptiveE
 }
 
 impl System {
+    /// Advance one error-controlled interval toward the absolute time `end_s`.
+    ///
+    /// Uses the same compensated-clock cap as [`Self::step_toward`], retaining
+    /// the clock's low bits and avoiding a roundoff-only tail. The supplied
+    /// configuration is validated before its minimum interval is limited to
+    /// that cap. A final interval shorter than `config.min_step_s` can thus
+    /// be accepted without masking an invalid floor.
+    ///
+    /// [`Self::step_adaptive`] still owns error estimation, component limits,
+    /// scheduled events, audited half steps and rollback. It may accept less
+    /// than the cap; call again while `time_s() < end_s`.
+    ///
+    /// # Errors
+    /// Invalid configuration, a nonfinite or nonpositive cap, or an endpoint
+    /// that is not finite and strictly later than the current time. All
+    /// ordinary adaptive refusals remain possible, including an interval
+    /// that cannot split into two representably advancing half steps. Every
+    /// refusal leaves the accepted system unchanged.
+    pub fn step_adaptive_toward(
+        &mut self,
+        end_s: f64,
+        dt_max_s: f64,
+        config: AdaptiveConfig,
+        metric: impl FnMut(&Checkpoint, &Checkpoint, &Checkpoint) -> f64,
+        cx: &Cx<'_>,
+    ) -> Result<AdaptiveReport, AdaptiveError> {
+        config.validate()?;
+        let dt_s = self.step_cap_toward(end_s, dt_max_s)?;
+        self.step_adaptive(
+            dt_s,
+            AdaptiveConfig {
+                min_step_s: config.min_step_s.min(dt_s),
+                ..config
+            },
+            metric,
+            cx,
+        )
+    }
+
     /// Advance one coupled interval with step-doubling error control.
     ///
     /// From the entry checkpoint, take one step of length `h`, then rewind
@@ -389,6 +462,7 @@ impl System {
             };
             let suggested_dt_s = (h * factor).min(f64::MAX).max(config.min_step_s);
             if error_norm <= 1.0 {
+                self.set_accepted_suggested_dt_s(Some(suggested_dt_s));
                 return Ok(AdaptiveReport {
                     dt_s: h,
                     time_s: second.time_s,
@@ -407,6 +481,9 @@ impl System {
                 return Err(AdaptiveError::StepUnderflow { dt_s });
             }
         }
-        Err(AdaptiveError::Attempts { attempts: config.max_attempts, dt_s })
+        Err(AdaptiveError::Attempts {
+            attempts: config.max_attempts,
+            dt_s,
+        })
     }
 }

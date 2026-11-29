@@ -39,9 +39,6 @@ pub mod rotor_thermal;
 /// Complete tensor equilibrium, Maxwell and Kelvin laws on native rigid graphs.
 pub mod spatial_relaxation;
 
-/// Geometry services for assembly lowering: surface pairs, transformer ratios,
-/// broad-phase contact candidates, and certified clearances with thermal dilation.
-pub mod lowering_services;
 /// Source-integrated free expansion with conserved reference material mass.
 pub mod thermal;
 

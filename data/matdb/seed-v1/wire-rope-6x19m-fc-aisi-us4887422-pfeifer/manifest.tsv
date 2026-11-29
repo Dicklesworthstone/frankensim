@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	wire-rope-6x19m-fc-aisi-us4887422-pfeifer
+redistribution	permitted	Numerical values retained as published facts with attribution; no patent or data-sheet text, figure or table is reproduced
+citation	Modulus: the AISI Wire Rope Users Guide rated modulus of standard 8x19G fiber core elevator rope, as quoted in U.S. Patent 4,887,422 (Amsted Industries, issued 1989-12-19), column 6. Metallic-area factor: PFEIFER Holding GmbH & Co. KG, data sheet 6x19M-FC, standard round strand ropes (Revision 1/2018), nominal metallic cross-sectional area factor C
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature
+axis	rope_diameter	rope_diameter	dimensional

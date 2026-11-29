@@ -1,0 +1,580 @@
+//! G1/G2/G4: card-defined sensible and latent energy through the assembly runner.
+//! All numbers describe a synthetic calorimeter, not a measured material.
+
+#![cfg(feature = "slices")]
+
+#[path = "enthalpy_lowering/shared_contacts.rs"]
+mod shared_contacts;
+
+use std::collections::BTreeMap;
+
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_blake3::hash_bytes;
+use fs_evidence::ValidityDomain;
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_matdb::{
+    ClaimSet, ConstitutiveModelCard, InitialStatePolicy, InterfaceSystemCard, InterpolationPolicy,
+    LawId, LawParameter, MaterialCard, MaterialStateId, PropertyClaim, PropertyKey, PropertyValue,
+    Provenance, SurfaceSpec, SystemContext, UncertaintyModel,
+};
+use fs_qty::{Dims, QtyAny};
+use fs_scenario::assembly::draft::{
+    DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftInitialState,
+    DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind, FidelityErrorBudget,
+    FidelityPolicy, FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget,
+    StepPolicy, TimeHistory, TimePlan, TimeScheme,
+};
+use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
+use fs_system::lowering::THERMAL_RADIATION_FAMILY;
+use fs_system::lowering::owners::{THERMAL_BOUNDARY_FAMILY, register_owner_defaults};
+use fs_system::{CardStore, LoweredSystem, LoweringError, LoweringRegistry};
+use fs_thermal::component::TimelineState;
+use fs_thermal::enthalpy::{CellId, StepConfig};
+
+const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
+const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
+const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
+const SPECIFIC_ENERGY: Dims = Dims([2, 0, -2, 0, 0, 0]);
+const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
+
+fn provenance() -> Provenance {
+    Provenance {
+        source: "declared synthetic calorimeter; not measured material data".to_owned(),
+        license: "CC0-1.0".to_owned(),
+        artifact: Some(hash_bytes(b"equilibrium-enthalpy calorimeter fixture v1")),
+    }
+}
+
+fn model() -> ConstitutiveModelCard {
+    let mut parameters = BTreeMap::new();
+    for (i, (h, t, fraction)) in [
+        (0.0, 300.0, 0.0),
+        (10_000.0, 310.0, 0.0),
+        (30_000.0, 310.0, 1.0),
+        (50_000.0, 320.0, 1.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (name, value, dims) in [
+            ("specific_enthalpy", h, SPECIFIC_ENERGY),
+            ("temperature", t, TEMPERATURE),
+            ("liquid_mass_fraction", fraction, Dims::NONE),
+        ] {
+            parameters.insert(format!("{name}_{i}"), LawParameter { value, dims });
+        }
+    }
+    ConstitutiveModelCard {
+        law: LawId("equilibrium-enthalpy".to_owned()),
+        law_version: 1,
+        parameters,
+        state_schema_version: 1,
+        initial_state: InitialStatePolicy::ZeroInternalState,
+        validity: ValidityDomain::unconstrained().with("T", 300.0, 320.0),
+        sources: Vec::new(),
+        provenance: provenance(),
+    }
+}
+
+fn lower(
+    model: ConstitutiveModelCard,
+    initial_k: f64,
+    power_w: f64,
+    scheme: TimeScheme,
+) -> Result<LoweredSystem, LoweringError> {
+    lower_case(model, initial_k, power_w, scheme, Case::Isolated)
+}
+
+enum Case {
+    Isolated,
+    Bath,
+    Contact,
+    RadiationWithLoss,
+}
+
+fn scalar_claims(values: &[(&str, f64, Dims)]) -> ClaimSet {
+    let mut claims = ClaimSet::new();
+    for &(name, value, dims) in values {
+        claims
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new(name, dims),
+                value: PropertyValue::Scalar { value, dims },
+                validity: ValidityDomain::unconstrained(),
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: Vec::new(),
+                provenance: provenance(),
+            })
+            .unwrap();
+    }
+    claims
+}
+
+fn lower_case(
+    model: ConstitutiveModelCard,
+    initial_k: f64,
+    power_w: f64,
+    scheme: TimeScheme,
+    case: Case,
+) -> Result<LoweredSystem, LoweringError> {
+    let (horizon, dt, ambient) = match case {
+        Case::Isolated => (45.0, 1.0, 300.0),
+        Case::Bath => (400.0, 100.0, 320.0),
+        Case::Contact => (2000.0, 1000.0, 300.0),
+        Case::RadiationWithLoss => (1.0, 0.1, 300.0),
+    };
+    let claims = scalar_claims(&[
+        ("density", 1.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("thermal_conductivity", 2.0, Dims([1, 1, -3, -1, 0, 0])),
+    ]);
+    let card = MaterialCard::assemble(
+        MaterialStateId {
+            chemistry: "synthetic-calorimeter".to_owned(),
+            phase: "declared-equilibrium-solid-liquid".to_owned(),
+            process: "analytic-fixture".to_owned(),
+            revision: 0,
+        },
+        claims,
+        vec![model],
+    )
+    .unwrap();
+    let mut cards = CardStore::new();
+    let card = cards.insert_material(card);
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("calorimeter"))
+        .unwrap();
+    let part = catalog
+        .declare(EntityDeclaration::part(root, "sample"))
+        .unwrap();
+    let mut environment = DraftEnvironment::earth_lab_air();
+    environment.base.ambient_temperature = QtyAny::new(ambient, TEMPERATURE);
+    if matches!(case, Case::RadiationWithLoss) {
+        environment.base.gravity = [QtyAny::new(0.0, Dims([1, 0, -2, 0, 0, 0])); 3];
+    }
+    let scenario = Scenario::new("calorimeter", 114, environment.base.clone());
+    let mut input = DraftAssemblyInput {
+        name: "calorimeter".to_owned(),
+        root,
+        catalog,
+        reference_state: Some(ReferenceState::Unloaded),
+        environment,
+        time_plan: TimePlan {
+            horizon: QtyAny::new(horizon, TIME),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(dt, TIME),
+            },
+            default_sample_rate: QtyAny::new(1.0, Dims([0, 0, -1, 0, 0, 0])),
+            scheme,
+        },
+        parts: vec![DraftPartDecl {
+            name: "sample".to_owned(),
+            entity: part,
+            kind: DraftPartKind::Solid,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                lx: QtyAny::new(1.0, LENGTH),
+                ly: QtyAny::new(1.0, LENGTH),
+                lz: QtyAny::new(1.0, LENGTH),
+            }),
+            materials: vec![MaterialRef {
+                card,
+                query_point: Vec::new(),
+                frame: FrameId(0),
+                layer: None,
+                unknown: Vec::new(),
+            }],
+            physics: [PhysicsDomain::Thermal].into(),
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::Lumped],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1e-8,
+                    absolute_tol: QtyAny::dimensionless(1e-7),
+                    max_work_units: Some(10_000),
+                },
+            },
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [QtyAny::new(0.0, LENGTH); 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+                angular_velocity: [QtyAny::new(0.0, Dims([0, 0, -1, 0, 0, 0])); 3],
+                temperature: Some(QtyAny::new(initial_k, TEMPERATURE)),
+            }),
+        }],
+        sources: vec![SourceDecl {
+            name: "power".to_owned(),
+            target: SourceTarget::Port {
+                entity: part,
+                port: "heat_source".to_owned(),
+            },
+            history: TimeHistory::Constant(QtyAny::new(power_w, POWER)),
+        }],
+        joints: Vec::new(),
+        gear_meshes: Vec::new(),
+        interfaces: Vec::new(),
+        controllers: Vec::new(),
+        probes: Vec::new(),
+    };
+    if !matches!(case, Case::Isolated) {
+        let bath = matches!(case, Case::Bath);
+        let radiation = matches!(case, Case::RadiationWithLoss);
+        let name = if bath {
+            "bath"
+        } else if radiation {
+            "radiation"
+        } else {
+            "contact"
+        };
+        let other = input
+            .catalog
+            .declare(EntityDeclaration::part(root, "neighbour"))
+            .unwrap();
+        let sample_face = input
+            .catalog
+            .declare(EntityDeclaration::surface(part, "face"))
+            .unwrap();
+        let other_face = input
+            .catalog
+            .declare(EntityDeclaration::surface(other, "face"))
+            .unwrap();
+        let pair = InterfacePair::ordered(sample_face, other_face);
+        let entity = input
+            .catalog
+            .declare(EntityDeclaration::interface(root, name, pair))
+            .unwrap();
+        let mut neighbour = input.parts[0].clone();
+        neighbour.name = "neighbour".to_owned();
+        neighbour.entity = other;
+        if bath {
+            neighbour.kind = DraftPartKind::DrivenBody;
+            neighbour.physics = [PhysicsDomain::Mechanics].into();
+            neighbour.initial = None;
+        } else {
+            let initial = neighbour.initial.as_mut().unwrap();
+            initial.position[0] = QtyAny::new(1.0, LENGTH);
+            initial.temperature = Some(QtyAny::new(315.0, TEMPERATURE));
+        }
+        input.parts.push(neighbour);
+        let surface = |name: &str| SurfaceSpec {
+            material: MaterialStateId {
+                chemistry: name.to_owned(),
+                phase: "fixture".to_owned(),
+                process: "fixture".to_owned(),
+                revision: 0,
+            },
+            texture_frame: name.to_owned(),
+        };
+        let interface_claims = if bath {
+            scalar_claims(&[
+                (
+                    "convection_coefficient",
+                    10.0 / 6.0,
+                    Dims([0, 1, -3, -1, 0, 0]),
+                ),
+                ("reservoir_area", 0.0, Dims([2, 0, 0, 0, 0, 0])),
+                ("reservoir_conductance", 0.0, Dims([2, 1, -3, -1, 0, 0])),
+            ])
+        } else if radiation {
+            scalar_claims(&[
+                ("emissivity_a", 0.8, Dims::NONE),
+                ("emissivity_b", 0.6, Dims::NONE),
+            ])
+        } else {
+            scalar_claims(&[(
+                "area-specific-thermal-contact-resistance",
+                0.5,
+                Dims([0, -1, 3, 1, 0, 0]),
+            )])
+        };
+        let boundary = InterfaceSystemCard::assemble(
+            surface("sample"),
+            surface("neighbour"),
+            SystemContext {
+                medium: format!("synthetic-{name}"),
+                third_body: None,
+                environment: "declared fixture".to_owned(),
+                history: "constant".to_owned(),
+            },
+            interface_claims,
+            Vec::new(),
+        )
+        .unwrap();
+        let law_card = cards
+            .insert_interface(
+                if bath {
+                    THERMAL_BOUNDARY_FAMILY
+                } else if radiation {
+                    THERMAL_RADIATION_FAMILY
+                } else {
+                    "thermal-contact-resistance"
+                },
+                boundary,
+            )
+            .unwrap();
+        input.interfaces.push(DraftInterfaceDecl {
+            name: name.to_owned(),
+            entity,
+            feature_a: sample_face,
+            feature_b: other_face,
+            kind: DraftInterfaceKind::ThermalContact {
+                law_card,
+                third_body: None,
+                state: if bath {
+                    Vec::new()
+                } else {
+                    let area = Dims([2, 0, 0, 0, 0, 0]);
+                    vec![(ParameterKey::new("area", area), QtyAny::new(1.0, area))]
+                },
+            },
+        });
+        if radiation {
+            shared_contacts::add_bushing_heat_route(&mut input, &mut cards, sample_face);
+        }
+    }
+    let draft = DraftAssembly::admit(input, &scenario).unwrap();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    registry.lower(&draft, &cards)
+}
+
+fn with_cx(f: impl FnOnce(&Cx<'_>)) {
+    let gate = CancelGate::new_clock_free();
+    let pool = ArenaPool::new(ArenaConfig::default());
+    pool.scope(|arena| {
+        let key = StreamKey {
+            seed: 114,
+            kernel_id: 1,
+            tile: 0,
+            iteration: 0,
+        };
+        f(&Cx::new(
+            &gate,
+            arena,
+            key,
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        ));
+    });
+}
+
+fn temperature(h: f64) -> f64 {
+    if h < 10_000.0 {
+        300.0 + h / 1000.0
+    } else if h <= 30_000.0 {
+        310.0
+    } else {
+        310.0 + (h - 30_000.0) / 2000.0
+    }
+}
+
+#[test]
+fn card_enthalpy_heats_and_cools_across_a_latent_plateau_in_every_scheme() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        for (initial_k, initial_h, power, steps) in
+            [(305.0, 5000.0, 1000.0, 40), (315.0, 40_000.0, -1000.0, 35)]
+        {
+            let mut run = lower(model(), initial_k, power, scheme).unwrap();
+            let node = run.node_map["thermal-timeline"];
+            with_cx(|cx| {
+                for k in 1..=steps {
+                    run.system.step(1.0, cx).unwrap();
+                    let expected_h = initial_h + power * f64::from(k);
+                    let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                    let sim = state.simulation();
+                    assert!((sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-7);
+                    assert!(
+                        (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs()
+                            < 1e-9
+                    );
+                    assert!((sim.energy_j() - initial_h - power * f64::from(k)).abs() < 1e-7);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn lowered_caloric_law_retains_latent_entropy() {
+    let run = lower(model(), 305.0, 1000.0, TimeScheme::Explicit).unwrap();
+    let state = run
+        .system
+        .state::<TimelineState<'static>>(run.node_map["thermal-timeline"])
+        .unwrap();
+    let (_, energy, entropy) = state
+        .simulation()
+        .advance_to_with_entropy(
+            40.0,
+            StepConfig {
+                max_dt_s: 1.0,
+                energy_tolerance_j: 1e-7,
+            },
+            || Ok(()),
+        )
+        .unwrap();
+    let expected =
+        1000.0 * (310.0_f64 / 305.0).ln() + 20_000.0 / 310.0 + 2000.0 * (317.5_f64 / 310.0).ln();
+    assert!((entropy.thermal_storage_change_j_k - expected).abs() < 1e-10);
+    assert!((energy.stored_energy_change_j - 40_000.0).abs() < 1e-7);
+}
+
+#[test]
+fn an_explicit_single_phase_card_uses_its_declared_enthalpy_slopes() {
+    let mut law = model();
+    law.parameters.get_mut("temperature_1").unwrap().value = 305.0;
+    law.parameters
+        .get_mut("liquid_mass_fraction_2")
+        .unwrap()
+        .value = 0.0;
+    law.parameters
+        .get_mut("liquid_mass_fraction_3")
+        .unwrap()
+        .value = 0.0;
+    let mut run = lower(law, 305.0, 1000.0, TimeScheme::Explicit).unwrap();
+    with_cx(|cx| {
+        run.system.step(1.0, cx).unwrap();
+    });
+    let state = run
+        .system
+        .state::<TimelineState<'static>>(run.node_map["thermal-timeline"])
+        .unwrap();
+    // The second interval holds 20 kJ/kg over 5 K: cp = 4000 J/(kg K).
+    assert!((state.simulation().temperature_k(CellId(0)).unwrap() - 305.25).abs() < 1e-12);
+}
+
+/// Closed-form root of h = rhs + alpha * G * (320 - T(h)), G = 10 W/K.
+fn bath_stage(rhs: f64, alpha: f64) -> f64 {
+    let solid = (rhs + alpha * 10.0 * 20.0) / (1.0 + alpha * 10.0 / 1000.0);
+    if solid <= 10_000.0 {
+        return solid;
+    }
+    let latent = rhs + alpha * 100.0;
+    if latent <= 30_000.0 {
+        return latent;
+    }
+    (rhs + alpha * 10.0 * 25.0) / (1.0 + alpha * 10.0 / 2000.0)
+}
+
+#[test]
+fn implicit_bath_exchange_follows_the_original_piecewise_enthalpy_law() {
+    for scheme in [TimeScheme::BackwardEuler, TimeScheme::Sdirk2] {
+        let mut run = lower_case(model(), 305.0, 0.0, scheme, Case::Bath).unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let mut expected_h = 5000.0;
+        with_cx(|cx| {
+            for _ in 0..4 {
+                expected_h = match scheme {
+                    TimeScheme::BackwardEuler => bath_stage(expected_h, 100.0),
+                    TimeScheme::Sdirk2 => {
+                        let gamma = 1.0 - 1.0 / 2.0_f64.sqrt();
+                        let first = bath_stage(expected_h, gamma * 100.0);
+                        let rhs = expected_h
+                            + 100.0 * (1.0 - gamma) * 10.0 * (320.0 - temperature(first));
+                        bath_stage(rhs, gamma * 100.0)
+                    }
+                    TimeScheme::Explicit => unreachable!(),
+                };
+                run.system.step(100.0, cx).unwrap();
+                let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                let sim = state.simulation();
+                assert!(
+                    (sim.cells()[&CellId(0)].specific_h_j_kg - expected_h).abs() < 1e-6,
+                    "scheme={scheme:?}: actual={}, expected={expected_h}",
+                    sim.energy_j()
+                );
+                assert!(
+                    (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs() < 1e-9
+                );
+                assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+            }
+        });
+        assert!(
+            expected_h > 30_000.0,
+            "the sample has traversed the latent plateau"
+        );
+    }
+}
+
+#[test]
+fn implicit_contact_combines_card_conductivity_with_latent_storage() {
+    let mut run = lower_case(
+        model(),
+        305.0,
+        0.0,
+        TimeScheme::BackwardEuler,
+        Case::Contact,
+    )
+    .unwrap();
+    let node = run.node_map["thermal-timeline"];
+    // Two 1 kg cubes: G = 1 / (0.5/2 + 0.5/2 + 0.5) = 1 W/K.
+    // Backward Euler at dt = 1000 s first transfers 4000 J, then 2000 J:
+    // x = 1000*(10 - x/1000 - x/2000), then x = 1000*(3 - x/2000).
+    // The cold cell enters the latent plateau during the second step.
+    with_cx(|cx| {
+        for expected in [[9000.0, 36_000.0], [11_000.0, 34_000.0]] {
+            run.system.step(1000.0, cx).unwrap();
+            let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+            let sim = state.simulation();
+            for (cell, h) in [CellId(0), CellId(1)].into_iter().zip(expected) {
+                assert!((sim.cells()[&cell].specific_h_j_kg - h).abs() < 1e-6);
+                assert!((sim.temperature_k(cell).unwrap() - temperature(h)).abs() < 1e-9);
+            }
+            assert!((sim.energy_j() - 45_000.0).abs() < 1e-6);
+            assert!(run.system.ledger().boundary_energy_in_j().abs() < 1e-7);
+            assert!(run.system.ledger().stored_change_j().abs() < 1e-7);
+            assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+        }
+    });
+}
+
+#[test]
+fn phase_domain_exit_keeps_the_accepted_state_and_clock() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower(model(), 320.0, 1000.0, scheme).unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let before = run
+            .system
+            .state::<TimelineState<'static>>(node)
+            .unwrap()
+            .clone();
+        let ledger = run.system.ledger().clone();
+        with_cx(|cx| assert!(run.system.step(1.0, cx).is_err()));
+        assert_eq!(
+            run.system.state::<TimelineState<'static>>(node),
+            Some(&before)
+        );
+        assert_eq!(run.system.time_s(), 0.0);
+        assert_eq!(run.system.ledger(), &ledger);
+    }
+}
+
+#[test]
+fn lowering_refuses_an_ambiguous_initial_phase_and_malformed_knots() {
+    let refusal = |law, initial| match lower(law, initial, 1000.0, TimeScheme::Explicit) {
+        Err(LoweringError::Invalid { item, detail }) => {
+            assert_eq!(item, "part:sample");
+            assert!(!detail.is_empty());
+        }
+        Err(error) => panic!("unexpected refusal: {error:?}"),
+        Ok(_) => panic!("unsupported caloric data were accepted"),
+    };
+    refusal(model(), 310.0);
+    let mut bad = model();
+    bad.parameters.get_mut("specific_enthalpy_2").unwrap().dims = POWER;
+    refusal(bad, 305.0);
+    let mut bad = model();
+    bad.parameters.remove("liquid_mass_fraction_2");
+    refusal(bad, 305.0);
+    let mut bad = model();
+    bad.parameters.get_mut("specific_enthalpy_2").unwrap().value = 9000.0;
+    refusal(bad, 305.0);
+}

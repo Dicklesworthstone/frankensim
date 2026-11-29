@@ -18,8 +18,8 @@ use fs_ports::component::conformance::{Case, Observed, check_component, check_lo
 use fs_ports::component::{Class, Component, LoadLine, PortRole, PortSpec, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
 use fs_system::elements::{
-    Damper, ElementError, FlowSource, Force, Gyrator, HeatCapacity, Mass, Motion, Slider,
-    SliderEnd, SliderRow, Slip, SourceAccount, Spring, Waveform,
+    Damper, ElementError, FlowSource, Force, Gyrator, HeatCapacity, IdealDiode, IdealSwitch, Mass,
+    Motion, Slider, SliderEnd, SliderRow, Slip, SourceAccount, Spring, Waveform,
 };
 use fs_system::{
     AdmissionError, Checkpoint, NodeId, RouteTemperature, SolveConfig, System, SystemBuilder,
@@ -2275,6 +2275,7 @@ fn a_held_mass_is_taken_under_any_push_and_a_planted_flow_is_still_refused() {
     });
     let (net, at_slider) = (system.port(mass, "p").unwrap(), system.port(rubbing, "a").unwrap());
     let at_rest = system.checkpoint().unwrap();
+    let at_rest_allowance = system.last_allowance(at_slider).to_vec();
     let settled_n = system.last_input(net)[0];
     let held_n = system.last_output(at_slider)[0].abs();
     assert!((held_n - push).abs() <= 1.0e-12 * push && settled_n.abs() <= 1.0e-12 * push);
@@ -2335,14 +2336,14 @@ fn a_held_mass_is_taken_under_any_push_and_a_planted_flow_is_still_refused() {
     assert_eq!(system.steps(), 3);
     // A quarter of it is taken, with no update. Of that step, the two
     // terms are what the solve told the audit for the wire, read back;
-    // a restore forgets it.
+    // restoring recovers the allowance of the preceding accepted step.
     let report = planted(&mut system, leaving(0.25)).unwrap();
     assert_eq!(report.iterations, 0);
     assert_eq!(system.steps(), 4);
     let told = system.last_allowance(at_slider)[0];
     assert!(within(told, published + wire), "{told} against {published} and {wire}");
     system.restore(&at_rest).unwrap();
-    assert_eq!(system.last_allowance(at_slider), [0.0]);
+    assert_eq!(system.last_allowance(at_slider), at_rest_allowance);
 
     // At the solve's ordinary tolerance the plant never reaches the audit:
     // the force that was refused a hundred times over is corrected in one
@@ -4522,8 +4523,9 @@ fn what_the_tier_cannot_solve_is_refused_by_name() {
     }
     builder.add_on_line("misplaced", slider(), Slip::default()).unwrap();
 
-    // Two sliders on one mass are two lines in one loop: refused at
-    // sealing, both named.
+    // Two sliders may share one mass. The unforced state is a valid fixed
+    // point; determinate motion and nonunique loaded constraints have their
+    // own regressions in multiple_load_lines.rs.
     let mut builder = SystemBuilder::new();
     let mass = builder
         .add_with_tangent(
@@ -4547,16 +4549,9 @@ fn what_the_tier_cannot_solve_is_refused_by_name() {
         members.push(port(&builder, rubbing, "a"));
     }
     builder.common_flow(port(&builder, mass, "p"), &members).unwrap();
-    let Err(refusal) = builder.seal() else {
-        panic!("two lines in one loop are refused");
-    };
-    assert_eq!(
-        refusal,
-        AdmissionError::TwoLines {
-            first: "front".to_owned(),
-            second: "rear".to_owned()
-        }
-    );
+    let mut system = builder.seal().unwrap();
+    with_cx(|cx| system.step(0.01, cx).unwrap());
+    assert_eq!(system.state::<Motion>(mass).unwrap().velocity_m_s, 0.0);
 
     // A neighbour that answers a force with motion against it gives a
     // line of negative compliance, and one of no inertia answers with a
@@ -5689,6 +5684,11 @@ fn a_line_port_and_its_neighbours_must_agree_on_how_a_step_ends() {
         .unwrap();
     on_the_ground(&mut builder, rubbing);
     refused(builder, "does not tell its end");
+    // The slider's stick reads the end, and the ideal diode and switch have
+    // not been read for it: none of them reads mean flows only.
+    assert!(!slider().reads_mean_flows_only());
+    assert!(!IdealDiode::new().reads_mean_flows_only());
+    assert!(!IdealSwitch::new().reads_mean_flows_only());
 
     // One that tells its end, beside a port that takes none.
     let mut builder = SystemBuilder::new();
@@ -6586,6 +6586,11 @@ fn a_held_mass_is_not_proposed_or_differentiated_again_where_finding_the_line_al
         let expected_tangents = usize::from(step == 0);
         // The slider first: what it is asked says how many assemblies the
         // step made, and is the same before and after.
+        // Because all smooth neighbours are `ExactLinear` with declared
+        // tangents and the step length `dt` is constant, `affine_line` caches
+        // the neighbour factors and tangent columns after step 0: step 0 takes
+        // 1 mass tangent, and subsequent steps reuse it (0 mass tangents).
+        let expected_tangents = usize::from(step == 0);
         let expected = match (n, asks) {
             // An exact fixed point at the first check: no assembly.
             (0, 1) => (1, expected_tangents),
@@ -6737,4 +6742,190 @@ fn a_flow_of_the_line_no_effort_moves_is_not_differenced() {
         eprintln!("side moved by a source: {moved}; steps that assembled: {assembled} of 200");
         assert!(assembled >= 1, "no step of 200 assembled");
     }
+}
+
+fn build_affine_line_stick_slip_spring() -> (System, fs_system::NodeId, fs_system::NodeId) {
+    let mut builder = SystemBuilder::new();
+    let mass = builder
+        .add_with_tangent(
+            "mass",
+            Mass::new(MASS_KG).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 0.08,
+            },
+        )
+        .unwrap();
+    let spring = builder
+        .add_with_tangent("spring", Spring::new(250.0, 0.0).unwrap(), 0.0)
+        .unwrap();
+    let rubbing = builder
+        .add_on_line("slider", slider(), Slip::sliding(-0.08))
+        .unwrap();
+    let pusher = builder
+        .add_with_tangent(
+            "push",
+            Force::new(Waveform::sine(3.5, 2.0 * PI * 2.0, 0.0, 0.0).unwrap()),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    builder
+        .common_flow(
+            port(&builder, mass, "p"),
+            &[
+                port(&builder, spring, "a"),
+                port(&builder, rubbing, "a"),
+                port(&builder, pusher, "p"),
+            ],
+        )
+        .unwrap();
+    builder
+        .boundary(
+            port(&builder, spring, "b"),
+            Box::new(|_, _, values| values[0] = 0.0),
+        )
+        .unwrap();
+    builder
+        .boundary(
+            port(&builder, rubbing, "b"),
+            Box::new(|_, _, values| values[0] = 0.0),
+        )
+        .unwrap();
+    builder
+        .boundary(
+            port(&builder, rubbing, "heat"),
+            Box::new(|_, _, values| values[0] = 300.0),
+        )
+        .unwrap();
+    (builder.seal().unwrap(), mass, rubbing)
+}
+
+#[test]
+fn affine_line_cache_matches_uncached_bitwise_under_alternating_step_lengths() {
+    // Regression for `affine_line` cache keying on `kept_line_dt_s == dt_s`:
+    // alternating two step lengths (`dt_a`, `dt_b`) across a single-load-line
+    // block whose smooth neighbours (`Mass`, `Spring`, `Force`) are `ExactLinear`
+    // must invalidate and rebuild the neighbour factors, compliance matrix, and
+    // tangent columns on every `dt` change, matching an uncached run bit for bit.
+    let (mut cached, cm, cs) = build_affine_line_stick_slip_spring();
+    let (mut uncached, um, us) = build_affine_line_stick_slip_spring();
+    assert!(
+        cached.execution_plan().blocks[0].affine_line_cached,
+        "single-line ExactLinear block must enable affine_line caching"
+    );
+
+    let dts = [1.0e-3_f64, 5.0e-3_f64];
+    let mut saw_stuck = false;
+    let mut saw_sliding = false;
+    with_cx(|cx| {
+        for step in 0..40 {
+            let dt = dts[step % 2];
+            uncached.invalidate_caches();
+            let rep_c = cached
+                .step(dt, cx)
+                .unwrap_or_else(|e| panic!("cached step {step} (dt={dt}): {e}"));
+            let rep_u = uncached
+                .step(dt, cx)
+                .unwrap_or_else(|e| panic!("uncached step {step} (dt={dt}): {e}"));
+            assert_eq!(rep_c.dt_s.to_bits(), rep_u.dt_s.to_bits(), "step {step} dt");
+            let mc = cached.state::<Motion>(cm).unwrap();
+            let mu = uncached.state::<Motion>(um).unwrap();
+            assert_eq!(
+                mc.position_m.to_bits(),
+                mu.position_m.to_bits(),
+                "step {step} (dt={dt}): cached position drifted from uncached"
+            );
+            assert_eq!(
+                mc.velocity_m_s.to_bits(),
+                mu.velocity_m_s.to_bits(),
+                "step {step} (dt={dt}): cached velocity drifted from uncached"
+            );
+            let stuck_c = cached.state::<Slip>(cs).unwrap().is_stuck();
+            let stuck_u = uncached.state::<Slip>(us).unwrap().is_stuck();
+            assert_eq!(
+                stuck_c, stuck_u,
+                "step {step} (dt={dt}): stick/slip state drifted"
+            );
+            assert_eq!(
+                cached.ledger().duration_s.value().to_bits(),
+                uncached.ledger().duration_s.value().to_bits(),
+                "step {step} (dt={dt}): duration drifted"
+            );
+            assert_eq!(
+                rep_c.iterations, rep_u.iterations,
+                "step {step} (dt={dt}): iteration count drifted from uncached"
+            );
+            saw_stuck |= stuck_c;
+            saw_sliding |= !stuck_c;
+        }
+    });
+    assert!(saw_stuck && saw_sliding, "expected both stuck and sliding steps");
+}
+
+#[test]
+fn multi_line_solve_failure_names_the_failing_component() {
+    // Two load-line owners in one strongly connected block: the shared Jacobian
+    // factors cleanly (`c * dt / m_b = 1e-3`, largest entry `ratio * dt / m_b =
+    // 1e297 < MAX`) and `slider_a` (`lines[0]`) solves with finite positive
+    // compliance, while `slider_b` (`lines[1]`) overflows during
+    // back-substitution (`ratio^2 * dt / m_b = 1e447 = Inf`). The refusal must
+    // name `slider_b`, not `lines[0]` (`slider_a`).
+    let rest = Motion {
+        position_m: 0.0,
+        velocity_m_s: 0.0,
+    };
+    let mut builder = SystemBuilder::new();
+    let mass_a = builder
+        .add("mass_a", Mass::new(1.0).unwrap(), rest)
+        .unwrap();
+    let mass_b = builder
+        .add("mass_b", Mass::new(1.0e-150).unwrap(), rest)
+        .unwrap();
+    let damper = builder
+        .add("coupler", Damper::new(1.0e-150).unwrap(), ())
+        .unwrap();
+    let slider_a = builder
+        .add_on_line("slider_a", slider(), Slip::default())
+        .unwrap();
+    let slider_b = builder
+        .add_on_line("slider_b", slider(), Slip::default())
+        .unwrap();
+    builder
+        .common_flow(
+            port(&builder, mass_a, "p"),
+            &[port(&builder, slider_a, "a"), port(&builder, damper, "a")],
+        )
+        .unwrap();
+    builder
+        .common_flow_ratios(
+            port(&builder, mass_b, "p"),
+            &[
+                (port(&builder, slider_b, "a"), 1.0e150),
+                (port(&builder, damper, "b"), 1.0),
+            ],
+        )
+        .unwrap();
+    for s in [slider_a, slider_b] {
+        builder
+            .boundary(port(&builder, s, "b"), Box::new(|_, _, v| v[0] = 0.0))
+            .unwrap();
+        builder
+            .boundary(port(&builder, s, "heat"), Box::new(|_, _, v| v[0] = 300.0))
+            .unwrap();
+    }
+    builder
+        .boundary(
+            port(&builder, damper, "heat"),
+            Box::new(|_, _, v| v[0] = 300.0),
+        )
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    assert_eq!(system.execution_plan().blocks.len(), 1);
+    let refusal = with_cx(|cx| system.step(1.0e-3, cx)).unwrap_err();
+    assert!(
+        matches!(&refusal, SystemError::LoadLine { node, reason }
+            if node == "slider_b" && reason.contains("do not determine")),
+        "expected slider_b LoadLine refusal, got: {refusal}"
+    );
+    assert_eq!(system.steps(), 0);
 }

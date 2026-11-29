@@ -14,6 +14,7 @@ pub mod authority;
 pub mod axes;
 pub mod baseline;
 pub mod checkpoint;
+pub mod coupled_bench;
 pub mod kernels;
 pub mod pipeline_attribution;
 pub mod production;

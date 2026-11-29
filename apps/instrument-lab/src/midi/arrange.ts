@@ -7,14 +7,14 @@
 
 import { chordTimeline } from "./chords";
 import { orchestrate, type Role, type SourcePart } from "./orchestrate";
-import { tempoClock, type DecodedMidi, type DecodedTrack, type PairedNote } from "./smf";
+import { performanceClock, type DecodedMidi, type DecodedTrack, type PairedNote } from "./smf";
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "../live/hiHat";
 
 import { DRUM_MAP, stickFactor, type PieceId } from "./drums";
 export { PIECE_NAMES, stickFactor, type PieceId } from "./drums";
 
 /** A key the piano plays: times in seconds of the file at its own tempo. */
-export interface PianoNote { key: number; t: number; off: number; vel: number; speed: number }
+export interface PianoNote { key: number; t: number; off: number; vel: number; speed: number; onOrder?: number; offOrder?: number }
 /** A key event for the engine (strike, release) or a pedal position. */
 export interface PianoEvent { t: number; on?: number; off?: number; silent?: number; speed?: number; sustain?: number; unaCorda?: boolean; sostenuto?: boolean }
 /** A roll marker: stroke position/rate, or note 44's pedal closure (g=0, never a stick strike). */
@@ -104,14 +104,15 @@ export function pianoEventsFrom(events: readonly PianoEvent[], from: number): Pi
   }
   const alreadyHeld = new Set(held.keys());
   let j = i, pedalAtStart = false, softAtStart = false, captureAtStart = false, releaseAtStart = false;
+  let struck = false, captured = false;
   for (; j < events.length && events[j]!.t === from; j++) {
     const e = events[j]!;
-    if (e.on !== undefined) held.delete(e.on);
+    if (e.on !== undefined) { held.delete(e.on); struck = true; }
     else if (e.silent !== undefined) held.delete(e.silent);
-    else if (e.off !== undefined) { held.delete(e.off); alreadyHeld.delete(e.off); }
-    else if (e.sustain !== undefined) pedalAtStart = true;
-    else if (e.unaCorda !== undefined) softAtStart = true;
-    else if (e.sostenuto === true) captureAtStart = true;
+    else if (e.off !== undefined) { held.delete(e.off); if (!captured) alreadyHeld.delete(e.off); }
+    else if (e.sustain !== undefined && !captured) pedalAtStart = true;
+    else if (e.unaCorda !== undefined && !struck) softAtStart = true;
+    else if (e.sostenuto === true) { captureAtStart = true; captured = true; }
     else if (e.sostenuto === false) releaseAtStart = true;
   }
   const setup: PianoEvent[] = [];
@@ -261,7 +262,8 @@ function classify(name: string, notes: readonly PairedNote[], channel: number): 
 
 // ------------------------------------------------------------------- arrange
 export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
-  const sec = tempoClock(midi);
+  const clock = performanceClock(midi);
+  const sec = clock.secondsAtTick;
   const report: Arrangement["report"] = {
     pianoNotesIn: 0, drumNotesIn: 0, folded: 0, merged: 0, thinnedChord: 0, thinnedDensity: 0, pedalChanges: 0, pedalSkipped: 0, softPedalChanges: 0, sostenutoChanges: 0,
     peakKeys: 0, tempoChanges: Math.max(0, midi.tempoMap.length - 1), drumsMapped: {}, drumsSkipped: {}, ignoredControllers: 0,
@@ -277,31 +279,69 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
   // MIDI controllers are per channel, whichever track sends them; a note plays at its written
   // velocity times the channel's volume (CC7) and expression (CC11) when it starts. A file that
   // sends neither plays as written.
-  const cc = new Map<number, { t: number; c: number; v: number }[]>();
-  const pedalByChannel = new Map<number, { t: number; value: number }[]>();
-  const switchedPedals: { t: number; channel: number; controller: 66 | 67; on: boolean }[] = [];
+  type SourcePosition = { tick: number; order: number };
+  type LevelChange = SourcePosition & { value: number };
+  const volume = new Map<number, LevelChange[]>();
+  const expression = new Map<number, LevelChange[]>();
+  const releasesByChannel = new Map<number, SourcePosition[]>();
+  const pedalByChannel = new Map<number, { t: number; value: number; order?: number }[]>();
+  const switchedPedals: { t: number; channel: number; controller: 66 | 67; on: boolean; order?: number }[] = [];
   for (const track of midi.tracks) for (const c of track.controls) {
-    if (c.controller === 7 || c.controller === 11) {
-      const list = cc.get(c.channel) ?? [];
-      list.push({ t: sec(c.tick), c: c.controller, v: c.value });
-      cc.set(c.channel, list);
-    } else if (c.controller === 64 && c.channel !== 9) {
-      const list = pedalByChannel.get(c.channel) ?? [];
-      list.push({ t: sec(c.tick), value: c.value / 127 });
-      pedalByChannel.set(c.channel, list);
-    } else if ((c.controller === 66 || c.controller === 67) && c.channel !== 9) {
-      // Sostenuto and soft pedal are switches (0..63 off, 64..127 on).
-      switchedPedals.push({ t: sec(c.tick), channel: c.channel, controller: c.controller, on: c.value >= 64 });
-    } else if (c.controller !== 0 && c.controller !== 32 && c.controller < 120) report.ignoredControllers++;
+    const { controller, channel, value } = c;
+    const t = sec(c.tick);
+    const order = c.order ?? 0;
+    const reset = controller === 121;
+    const soundOff = controller === 120;
+    if (controller === 7 || controller === 11 || reset) {
+      // Reset All Controllers restores expression to full and leaves channel volume alone.
+      const levels = controller === 7 ? volume : expression;
+      const list = levels.get(channel) ?? [];
+      list.push({ tick: c.tick, order, value: reset ? 127 : value });
+      levels.set(channel, list);
+      if (!reset) continue;
+    }
+    if (channel !== 9) {
+      if (soundOff || controller === 123) {
+        const releases = releasesByChannel.get(channel) ?? [];
+        releases.push({ tick: c.tick, order });
+        releasesByChannel.set(channel, releases);
+      }
+      if (controller === 64 || reset || soundOff) {
+        const list = pedalByChannel.get(channel) ?? [];
+        list.push({ t, order: c.order, value: controller === 64 ? value / 127 : 0 });
+        pedalByChannel.set(channel, list);
+        if (controller === 64) continue;
+        switchedPedals.push({ t, channel, controller: 66, on: false, order: c.order }, { t, channel, controller: 67, on: false, order: c.order });
+      } else if (controller === 66 || controller === 67) {
+        switchedPedals.push({ t, channel, controller, on: value >= 64, order: c.order });
+        continue;
+      }
+    }
+    if (controller !== 0 && controller !== 32 && controller < 120) report.ignoredControllers++;
   }
-  for (const list of cc.values()) list.sort((a, b) => a.t - b.t);
-  const levelAt = (ch: number, t: number): number => {
-    const list = cc.get(ch);
-    if (!list) return 1;
-    let vol = 127, expr = 127;
-    for (const e of list) { if (e.t > t + 1e-6) break; if (e.c === 7) vol = e.v; else expr = e.v; }
-    return (vol / 127) * (expr / 127);
-  };
+  const bySource = (a: SourcePosition, b: SourcePosition) => a.tick - b.tick || a.order - b.order;
+  for (const list of releasesByChannel.values()) list.sort(bySource);
+  for (const list of volume.values()) list.sort(bySource);
+  for (const list of expression.values()) list.sort(bySource);
+
+  // Controls can be written in another track. Search in merged source order,
+  // including the relative order of a controller and an attack at the same tick.
+  function firstAfter(events: readonly SourcePosition[], note: PairedNote): number {
+    const at = { tick: note.onTick, order: note.onOrder ?? Infinity };
+    let lo = 0, hi = events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (bySource(events[mid]!, at) <= 0) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+  function valueAt(timeline: Map<number, LevelChange[]>, note: PairedNote): number {
+    const events = timeline.get(note.channel);
+    if (!events) return 127;
+    return events[firstAfter(events, note) - 1]?.value ?? 127;
+  }
+  const levelAt = (note: PairedNote): number =>
+    (valueAt(volume, note) / 127) * (valueAt(expression, note) / 127);
   report.pitchBends = midi.counters.pitchBends;
 
   // ---------------------------------------------------------------- parts
@@ -327,8 +367,17 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
       } else {
         report.pianoNotesIn += notes.length;
         sourceOf.push(parts.length - 1);
+        const releases = releasesByChannel.get(ch) ?? [];
         sources.push({ track: track.index, channel: ch, name, program, baseRole: role,
-          notes: notes.map((n) => ({ t: sec(n.onTick), off: sec(n.offTick), key: n.key, vel: n.onVelocity, level: levelAt(ch, sec(n.onTick)) })) });
+          notes: notes.map((n) => {
+            const t = sec(n.onTick);
+            // A release after an attack can end it at that same tick.
+            const release = releases[firstAfter(releases, n)];
+            const releaseAt = release && sec(release.tick);
+            return { t, off: Math.min(sec(n.offTick), releaseAt ?? Infinity), releaseAt,
+              key: n.key, vel: n.onVelocity, level: levelAt(n), onOrder: n.onOrder,
+              offOrder: n.offOrder, releaseOrder: release?.order };
+          }) });
       }
     }
   }
@@ -347,7 +396,7 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
         continue;
       }
       const t = sec(n.onTick);
-      const eff = n.onVelocity * levelAt(9, t);
+      const eff = n.onVelocity * levelAt(n);
       if (eff < 6) { silenced++; continue; }
       const vel = flat ? (DRUM_WEIGHT[rule.piece] ?? 90) * (eff / n.onVelocity) : eff;
       if (rule.label) report.drumsMapped[rule.label] = (report.drumsMapped[rule.label] ?? 0) + 1;
@@ -397,7 +446,7 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
     while (key < 21) key += 12;
     while (key > 108) key -= 12;
     if (key !== n.key) report.folded++;
-    return { key, t: n.t, off: n.off, vel: n.vel, speed: hammerSpeed(n.vel), prio: n.prio };
+    return { key, t: n.t, off: n.off, vel: n.vel, speed: hammerSpeed(n.vel), prio: n.prio, onOrder: n.onOrder, offOrder: n.offOrder };
   });
 
   // --------------------------------------------- merge doublings, then thin
@@ -409,14 +458,20 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
     if (prev && n.t - prev.t < MERGE_S) {
       prev.vel = Math.max(prev.vel, n.vel);
       prev.speed = hammerSpeed(prev.vel);
-      prev.off = Math.max(prev.off, n.off);
+      if (n.off > prev.off || (n.off === prev.off && (n.offOrder ?? 0) > (prev.offOrder ?? 0))) {
+        prev.off = n.off;
+        prev.offOrder = n.offOrder;
+      }
       prev.prio = Math.max(prev.prio, n.prio);
       report.merged++;
       continue;
     }
     // a key cannot be struck again sooner than its action repeats (about 14 times a second)
     if (prev && n.t - prev.t < REPEAT_S) {
-      prev.off = Math.max(prev.off, n.off);
+      if (n.off > prev.off || (n.off === prev.off && (n.offOrder ?? 0) > (prev.offOrder ?? 0))) {
+        prev.off = n.off;
+        prev.offOrder = n.offOrder;
+      }
       report.tooFast++;
       continue;
     }
@@ -461,13 +516,47 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
   }
   notes = dense;
 
+  // Coalesce simultaneous requests across channels only while no intervening
+  // key action can observe the handover. Sostenuto can also capture the
+  // position of the sustain pedal, and must see it at the right source event.
+  const keyBoundaries = new Map<number, number[]>();
+  const sustainBoundaries = new Map<number, number[]>();
+  const captureBoundaries = new Map<number, number[]>();
+  const boundary = (map: Map<number, number[]>, t: number, order?: number) => {
+    if (order === undefined) return;
+    const list = map.get(t) ?? [];
+    list.push(order);
+    map.set(t, list);
+  };
+  for (const n of notes) { boundary(keyBoundaries, n.t, n.onOrder); boundary(keyBoundaries, n.off, n.offOrder); }
+  for (const list of pedalByChannel.values()) for (const p of list) boundary(sustainBoundaries, p.t, p.order);
+  for (const p of switchedPedals) if (p.controller === 66) boundary(captureBoundaries, p.t, p.order);
+  for (const map of [keyBoundaries, sustainBoundaries, captureBoundaries]) {
+    for (const list of map.values()) list.sort((a, b) => a - b);
+  }
+  const between = (map: Map<number, number[]>, t: number, before?: number, after?: number) => {
+    const list = map.get(t);
+    if (!list || before === undefined || after === undefined) return false;
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid]! <= before) lo = mid + 1; else hi = mid;
+    }
+    return lo < list.length && list[lo]! < after;
+  };
+  const eventOrder = new Map<PianoEvent, number>();
+  const ordered = (event: PianoEvent, order?: number): PianoEvent => {
+    if (order !== undefined) eventOrder.set(event, order);
+    return event;
+  };
   // ------------------------------------------------------------- pedal
   // The pedal is down as far as any pitched channel holds it (a two-hand file pedals on one).
-  const pedalRaw: { t: number; ch: number; value: number }[] = [];
-  for (const [ch, list] of pedalByChannel) for (const e of list) pedalRaw.push({ t: e.t, ch, value: e.value });
-  pedalRaw.sort((a, b) => a.t - b.t);
+  const pedalRaw: { t: number; ch: number; value: number; order?: number }[] = [];
+  for (const [ch, list] of pedalByChannel) for (const e of list) pedalRaw.push({ ...e, ch });
+  pedalRaw.sort((a, b) => a.t - b.t || (a.order ?? 0) - (b.order ?? 0));
   const level = new Map<number, number>();
   const pedal: { t: number; value: number }[] = [];
+  const pedalEvents: PianoEvent[] = [];
   let last = 0;
   for (let i = 0; i < pedalRaw.length;) {
     const t = pedalRaw[i]!.t, start = i;
@@ -476,7 +565,8 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
     do {
       const e = pedalRaw[i++]!;
       level.set(e.ch, e.value);
-    } while (i < pedalRaw.length && pedalRaw[i]!.t === t);
+    } while (i < pedalRaw.length && pedalRaw[i]!.t === t && !between(keyBoundaries, t, pedalRaw[i - 1]!.order, pedalRaw[i]!.order)
+      && !between(captureBoundaries, t, pedalRaw[i - 1]!.order, pedalRaw[i]!.order));
     report.pedalSkipped += i - start - 1;
     const v = Math.max(0, ...level.values());
     const prev = pedal[pedal.length - 1];
@@ -485,7 +575,9 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
     // away arrival at or departure from either endpoint, even in a fast ramp.
     const endpoint = v !== last && (v === 0 || v === 1 || last === 0 || last === 1);
     if (!crossing && !endpoint && (Math.abs(v - last) < 0.05 || (prev && t - prev.t < 0.012))) { report.pedalSkipped++; continue; }
-    pedal.push({ t, value: Math.round(v * 100) / 100 });
+    const value = Math.round(v * 100) / 100;
+    pedal.push({ t, value });
+    pedalEvents.push(ordered({ t, sustain: value }, pedalRaw[i - 1]!.order));
     last = v;
   }
   report.pedalChanges = pedal.length;
@@ -494,43 +586,62 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
   // one key, one set of strings: a key struck again while still held is re-struck, and released
   // only when the last of its overlapping notes ends
   const events: PianoEvent[] = [];
+  const postStrikeReleases = new Set<PianoEvent>();
   const perKey = new Map<number, PianoNote[]>();
   for (const n of notes) { const l2 = perKey.get(n.key) ?? []; l2.push(n); perKey.set(n.key, l2); }
   for (const [key, list] of perKey) {
-    let end = -Infinity;
+    let end = -Infinity, lastStrike = -Infinity, endOrder: number | undefined;
+    const release = () => {
+      const e = { t: end, off: key };
+      if (end === lastStrike) postStrikeReleases.add(e);
+      events.push(ordered(e, endOrder));
+    };
     for (const n of list) {
-      if (n.t >= end && end > -Infinity) events.push({ t: end, off: key });
-      events.push({ t: n.t, on: key, speed: n.speed });
-      end = n.t >= end ? n.off : Math.max(end, n.off);
+      if (n.t >= end && end > -Infinity) release();
+      events.push(ordered({ t: n.t, on: key, speed: n.speed }, n.onOrder));
+      lastStrike = n.t;
+      if (n.off > end || (n.off === end && (n.offOrder ?? 0) > (endOrder ?? 0))) {
+        end = n.off;
+        endOrder = n.offOrder;
+      }
     }
-    if (end > -Infinity) events.push({ t: end, off: key });
+    if (end > -Infinity) release();
   }
-  for (const p of pedal) events.push({ t: p.t, sustain: p.value });
+  for (const p of pedalEvents) events.push(p);
   // One shared grand: either pitched hand/part can keep either switch down.
-  switchedPedals.sort((a, b) => a.t - b.t);
+  switchedPedals.sort((a, b) => a.t - b.t || (a.order ?? 0) - (b.order ?? 0));
   for (const controller of [66, 67]) {
     const channels = new Set<number>();
     let down = false;
-    for (let i = 0; i < switchedPedals.length;) {
-      const t = switchedPedals[i]!.t;
+    const requests = switchedPedals.filter(p => p.controller === controller);
+    for (let i = 0; i < requests.length;) {
+      const t = requests[i]!.t;
       // Resolve simultaneous requests together: an across-part handover cannot
       // lift the shared sostenuto rod and catch a different set of dampers.
+      let order: number | undefined;
+      let seenChannels = 0;
       do {
-        const p = switchedPedals[i++]!;
-        if (p.controller === controller) {
-          if (p.on) channels.add(p.channel); else channels.delete(p.channel);
-        }
-      } while (i < switchedPedals.length && switchedPedals[i]!.t === t);
+        const p = requests[i++]!;
+        order = p.order;
+        seenChannels |= 1 << p.channel;
+        if (p.on) channels.add(p.channel); else channels.delete(p.channel);
+      } while (i < requests.length && requests[i]!.t === t
+        && !between(keyBoundaries, t, order, requests[i]!.order)
+        && (controller !== 66 || (!between(sustainBoundaries, t, order, requests[i]!.order)
+          // One channel can release and re-capture a different set of dampers.
+          && (order === undefined || (seenChannels & (1 << requests[i]!.channel)) === 0))));
       const on = channels.size > 0;
       if (on !== down) {
-        if (controller === 66) { events.push({ t, sostenuto: on }); report.sostenutoChanges++; }
-        else { events.push({ t, unaCorda: on }); report.softPedalChanges++; }
+        if (controller === 66) { events.push(ordered({ t, sostenuto: on }, order)); report.sostenutoChanges++; }
+        else { events.push(ordered({ t, unaCorda: on }, order)); report.softPedalChanges++; }
       }
       down = on;
     }
   }
-  // releases before strikes at the same instant, so a repeated key is struck after it is let go
-  events.sort((a, b) => a.t - b.t || rank(a) - rank(b));
+  // File events at one tick keep source order. Synthetic releases, pedal states
+  // and strikes without that metadata use the arranger’s established order.
+  const eventRank = (e: PianoEvent) => eventOrder.get(e) ?? (postStrikeReleases.has(e) ? Number.MAX_SAFE_INTEGER : rank(e) - 4);
+  events.sort((a, b) => a.t - b.t || eventRank(a) - eventRank(b));
 
   // Control-based overlap estimate, before quiet-key retirement and the mode budget.
   report.peakKeys = peakSounding(events);
@@ -550,9 +661,15 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
   const bars: { t: number; n: number }[] = [];
   for (let i = 0; i < meters.length && bars.length < 20000; i++) {
     const m = meters[i]!;
-    const barTicks = (m.numerator * midi.division * 4) / 2 ** m.denominatorPower;
-    const end = meters[i + 1]?.tick ?? lastTick + 1;
-    for (let tick = m.tick; tick < end && bars.length < 20000; tick += Math.max(1, barTicks)) bars.push({ t: sec(tick), n: bars.length });
+    const start = clock.quartersAtTick(m.tick);
+    const next = meters[i + 1];
+    const end = clock.quartersAtTick(next?.tick ?? lastTick);
+    const quartersPerBar = (m.numerator * 4) / 2 ** m.denominatorPower;
+    for (let bar = 0; bars.length < 20000; bar++) {
+      const quarter = start + bar * quartersPerBar;
+      if (next ? quarter >= end : quarter > end) break;
+      bars.push({ t: clock.secondsAtQuarter(quarter), n: bars.length });
+    }
   }
 
   const lastNote = notes.reduce((m, n) => Math.max(m, n.off), 0);
@@ -560,7 +677,6 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
   const lastEventS = Math.max(lastNote, lastHit, events.at(-1)?.t ?? 0);
   const usedPieces = [...new Set(hits.map((h) => h.piece))];
   const order: PieceId[] = ["kick", "snare", "snare-off", "hihat", "tom-12", "tom-14", "ride", "crash"];
-  const tempo0 = midi.tempoMap.find((e) => e.tick <= 0) ?? midi.tempoMap[0];
   const meter0 = midi.meterMap.reduce<{ m: (typeof midi.meterMap)[number] | null; span: number }>((best, m, i) => {
     const span = (midi.meterMap[i + 1]?.tick ?? lastTick) - m.tick;
     return span > best.span ? { m, span } : best;
@@ -582,7 +698,7 @@ export function arrange(midi: DecodedMidi, fileName: string): Arrangement {
     sections,
     bars,
     parts,
-    tempoBpm: tempo0 ? 60e6 / tempo0.microsecondsPerQuarter : 120,
+    tempoBpm: clock.initialBpm,
     meter: meter0 ? `${meter0.numerator}/${2 ** meter0.denominatorPower}` : "4/4",
     report,
   };

@@ -1,0 +1,630 @@
+//! 3-D finite-element thermal conduction bodies and mapped trace contacts.
+//!
+//! Lowers axis-aligned thermal-only `Solid` box parts declaring
+//! `FidelityRung::FiniteElement { order: 1, h_target }` onto owned
+//! `fs_conduction::component::ConductionBody<'static>` components, and lowers
+//! `thermal-contact-resistance` interfaces between touching faces onto
+//! `ConductanceMatrix` via `ConductionBody::mapped_contact`.
+//!
+//! No claim: bulk `density`, `specific_heat_capacity`, and
+//! `thermal_conductivity` are queried once at the part's declared query point
+//! (or `environment.ambient_temperature`) and held constant across the run
+//! (marked `*.held` in the lowering receipt); each body's initial temperature
+//! is checked against the interface card's temperature domain and
+//! temperature-varying interface `R''(T)`, volumetric sources, external
+//! heaters, non-box geometry, rotated boxes, and polynomial orders other than 1
+//! are refused.
+
+use std::collections::BTreeSet;
+
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_conduction::component::{ConductionBody, PatchPort};
+use fs_conduction::fixtures::box_grid;
+use fs_conduction::interface::NonmatchingOptions;
+use fs_conduction::transient::VolumetricHeatCapacity;
+use fs_conduction::transient::backward_euler::StepConfig;
+use fs_conduction::{
+    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel,
+    InterfaceResistance, LinearConfig, ThermalBc, ThermalBoundaryBuilder,
+};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_qty::{Dims, QtyAny};
+use fs_scenario::assembly::draft::{
+    DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
+    FidelityRung, PhysicsDomain, PrimitiveShape,
+};
+use fs_scenario::entity::EntityId;
+
+use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
+use crate::elements::{ConductanceMatrix, InterfacePoint};
+use crate::lowering::{
+    AREA_DIMS, CONDUCTANCE_DIMS, CONTACT_RESISTANCE_DIMS, CardStore, GroupLoweringContext,
+    GroupSelection, LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed,
+    build_query_point,
+};
+use crate::{NodeId, System};
+
+/// Group name of the finite-element thermal conduction owner.
+pub const GROUP: &str = "owners.conduction.bodies";
+
+const CONTACT_FAMILY: &str = "thermal-contact-resistance";
+const DENSITY_DIMS: Dims = Dims([-3, 1, 0, 0, 0, 0]);
+const SPECIFIC_HEAT_DIMS: Dims = Dims([2, 0, -2, -1, 0, 0]);
+const CONDUCTIVITY_DIMS: Dims = Dims([1, 1, -3, -1, 0, 0]);
+const VOL_CAP_DIMS: Dims = Dims([-1, 1, -2, -1, 0, 0]);
+const MAX_CELLS_PER_AXIS: usize = 64;
+const MAX_CELLS: usize = 4096;
+const FACE_NAMES: [[&str; 2]; 3] = [["x_min", "x_max"], ["y_min", "y_max"], ["z_min", "z_max"]];
+
+/// Register the finite-element thermal conduction group.
+pub(crate) fn register(registry: &mut LoweringRegistry) {
+    registry.register_group(GROUP, select, lower);
+}
+
+fn is_fe_thermal_solid(part: &DraftPartDecl) -> bool {
+    part.kind == DraftPartKind::Solid
+        && part.physics.iter().eq([&PhysicsDomain::Thermal])
+        && part
+            .fidelity
+            .rungs
+            .iter()
+            .any(|rung| matches!(rung, FidelityRung::FiniteElement { .. }))
+}
+
+#[allow(clippy::unnecessary_wraps)] // Signature required by GroupSelector.
+fn select(draft: &DraftAssembly, cards: &CardStore) -> Result<Vec<GroupSelection>, LoweringError> {
+    let input = draft.input();
+    let parts: Vec<usize> = (0..input.parts.len())
+        .filter(|&i| is_fe_thermal_solid(&input.parts[i]))
+        .collect();
+    if parts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let has = |end| owning_part(input, end).is_some_and(|p| parts.contains(&p));
+    let interfaces = of_family(draft, cards, CONTACT_FAMILY)
+        .interfaces
+        .into_iter()
+        .filter(|&idx| {
+            let iface = &input.interfaces[idx];
+            has(iface.feature_a) && has(iface.feature_b)
+        })
+        .collect();
+    Ok(vec![GroupSelection {
+        parts,
+        interfaces,
+        ..GroupSelection::default()
+    }])
+}
+
+type FaceTag = (&'static str, usize, bool);
+type ContactGeom = (FaceTag, FaceTag, [f64; 3]);
+
+struct BoxSpec {
+    entity: EntityId,
+    name: String,
+    extent: [f64; 3],
+    min: [f64; 3],
+    max: [f64; 3],
+    cells: [usize; 3],
+    t0_k: f64,
+    k_w_m_k: f64,
+    rho_c: f64,
+    faces: Vec<FaceTag>,
+}
+
+struct ContactSpec {
+    iface_idx: usize,
+    a: usize,
+    b: usize,
+    face_a: &'static str,
+    face_b: &'static str,
+    offset_m: [f64; 3],
+    resistance: InterfaceResistance,
+}
+
+fn step_config() -> StepConfig {
+    StepConfig {
+        linear: LinearConfig {
+            tolerance: 1.0e-13,
+            max_iterations: 4000,
+            restart: 20,
+        },
+        energy_tolerance_j: 1.0e-8,
+    }
+}
+
+fn refinement_options() -> NonmatchingOptions {
+    NonmatchingOptions {
+        plane_tolerance_m: 1.0e-12,
+        coverage_relative_tolerance: 1.0e-10,
+        max_pair_tests: 100_000,
+        max_overlap_triangles: 10_000,
+    }
+}
+
+fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
+    let gate = CancelGate::new_clock_free();
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 0,
+            kernel_id: 0xC0AD_0005,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        f(&cx)
+    })
+}
+
+fn query_box_material(
+    ctx: &GroupLoweringContext<'_>,
+    part: &DraftPartDecl,
+    it: &mut Scoped,
+) -> Result<(f64, f64), LoweringError> {
+    let [material] = part.materials.as_slice() else {
+        return Err(it.invalid("finite-element body requires exactly one material card"));
+    };
+    let env = query_env(ctx);
+    let rho = it.material(ctx, material, "density", DENSITY_DIMS)?;
+    let (cp_q, _) = it.r.query_material_property(
+        &it.item,
+        ctx.cards,
+        material,
+        "specific_heat_capacity",
+        "specific_heat_capacity.held",
+        env,
+    )?;
+    let (k_q, _) = it.r.query_material_property(
+        &it.item,
+        ctx.cards,
+        material,
+        "thermal_conductivity",
+        "thermal_conductivity.held",
+        env,
+    )?;
+    if !(rho > 0.0
+        && cp_q.dims == SPECIFIC_HEAT_DIMS
+        && cp_q.value > 0.0
+        && k_q.dims == CONDUCTIVITY_DIMS
+        && k_q.value > 0.0)
+    {
+        return Err(it.invalid(
+            "material card requires positive density, specific_heat_capacity, and thermal_conductivity",
+        ));
+    }
+    let rho_c = rho * cp_q.value;
+    it.r.record_declared_field(
+        "volumetric_heat_capacity.held",
+        rho_c,
+        VOL_CAP_DIMS,
+        &it.item,
+        "density * specific_heat_capacity (held)",
+    );
+    Ok((k_q.value, rho_c))
+}
+
+fn parse_box_part(
+    ctx: &GroupLoweringContext<'_>,
+    part: &DraftPartDecl,
+) -> Result<(BoxSpec, Scoped), LoweringError> {
+    let mut it = Scoped::new("part", &part.name);
+    let [FidelityRung::FiniteElement { order, h_target }] = part.fidelity.rungs.as_slice() else {
+        return Err(it.invalid("finite-element conduction requires one FiniteElement rung"));
+    };
+    if *order != 1 {
+        return Err(it.invalid("finite-element conduction supports only P1 (:order 1)"));
+    }
+    let h = h_target.value;
+    if !(h.is_finite() && h > 0.0) {
+        return Err(it.invalid("finite-element :h-target must be positive and finite"));
+    }
+    it.declare("fidelity.h_target", *h_target);
+    let DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) = part.geometry else {
+        return Err(it.invalid("finite-element conduction requires box geometry"));
+    };
+    let initial = part
+        .initial
+        .as_ref()
+        .ok_or_else(|| it.invalid("finite-element box requires :initial pose and temperature"))?;
+    let [w, qi, qj, qk] = initial.orientation;
+    if !((w.abs() - 1.0).abs() <= 1.0e-12
+        && qi.abs() <= 1.0e-12
+        && qj.abs() <= 1.0e-12
+        && qk.abs() <= 1.0e-12)
+    {
+        return Err(it.invalid("finite-element conduction box requires axis-aligned orientation"));
+    }
+    let _ = it.pose(initial)?;
+    let ambient = ctx.draft.input().environment.base.ambient_temperature;
+    let temp = if let Some(t) = initial.temperature {
+        it.declare("initial.temperature", t);
+        t
+    } else {
+        it.declare_on("environment", "base.ambient_temperature", ambient);
+        ambient
+    };
+    if !(temp.value.is_finite() && temp.value > 0.0) {
+        return Err(it.invalid("initial temperature must be positive and finite"));
+    }
+    let extent = [lx.value, ly.value, lz.value];
+    let pos = initial.position.map(|q| q.value);
+    let min = [
+        pos[0] - 0.5 * extent[0],
+        pos[1] - 0.5 * extent[1],
+        pos[2] - 0.5 * extent[2],
+    ];
+    let max = [
+        pos[0] + 0.5 * extent[0],
+        pos[1] + 0.5 * extent[1],
+        pos[2] + 0.5 * extent[2],
+    ];
+    let mut cells = [0_usize; 3];
+    for (axis, (&side, slot_n)) in extent.iter().zip(&mut cells).enumerate() {
+        let ratio = (side / h).round();
+        if !(1.0..=(MAX_CELLS_PER_AXIS as f64)).contains(&ratio) {
+            return Err(it.invalid(format!(
+                "axis {axis} cell count {ratio} exceeds 1..={MAX_CELLS_PER_AXIS}"
+            )));
+        }
+        *slot_n = ratio as usize;
+    }
+    if cells[0] * cells[1] * cells[2] > MAX_CELLS {
+        return Err(it.invalid(format!(
+            "box mesh {}x{}x{} exceeds MAX_CELLS={MAX_CELLS}",
+            cells[0], cells[1], cells[2]
+        )));
+    }
+    for (name, count) in ["cells_x", "cells_y", "cells_z"].into_iter().zip(cells) {
+        it.derive(
+            part,
+            name,
+            count as f64,
+            Dims::NONE,
+            "round(side / h_target)",
+        );
+    }
+    let (k_w_m_k, rho_c) = query_box_material(ctx, part, &mut it)?;
+    Ok((
+        BoxSpec {
+            entity: part.entity,
+            name: part.name.clone(),
+            extent,
+            min,
+            max,
+            cells,
+            t0_k: temp.value,
+            k_w_m_k,
+            rho_c,
+            faces: Vec::new(),
+        },
+        it,
+    ))
+}
+
+fn touching_faces(
+    a: &BoxSpec,
+    b: &BoxSpec,
+    area_m2: f64,
+    it: &Scoped,
+) -> Result<ContactGeom, LoweringError> {
+    let mut found = None;
+    for (axis, names) in FACE_NAMES.iter().enumerate() {
+        let tol = 1.0e-9 * (a.extent[axis] + b.extent[axis]);
+        let hit = if (a.max[axis] - b.min[axis]).abs() <= tol {
+            Some((true, false))
+        } else if (a.min[axis] - b.max[axis]).abs() <= tol {
+            Some((false, true))
+        } else {
+            None
+        };
+        let Some((a_hi, b_hi)) = hit else {
+            continue;
+        };
+        let mut tang = [0.0; 2];
+        let mut t_i = 0;
+        let mut aligned = true;
+        for other in 0..3 {
+            if other == axis {
+                continue;
+            }
+            let t_tol = 1.0e-9 * a.extent[other].max(b.extent[other]);
+            if (a.min[other] - b.min[other]).abs() > t_tol
+                || (a.max[other] - b.max[other]).abs() > t_tol
+            {
+                aligned = false;
+                break;
+            }
+            tang[t_i] = a.extent[other];
+            t_i += 1;
+        }
+        if !aligned {
+            return Err(it.invalid("touching finite-element box faces must cover each other"));
+        }
+        let face_area = tang[0] * tang[1];
+        if (face_area - area_m2).abs() > 1.0e-9 * area_m2 {
+            return Err(it.invalid(format!(
+                "declared :area {area_m2} m^2 does not match touching face area {face_area} m^2"
+            )));
+        }
+        if found.is_some() {
+            return Err(it.invalid("finite-element boxes abut on more than one axis"));
+        }
+        let fa = (names[usize::from(a_hi)], axis, a_hi);
+        let fb = (names[usize::from(b_hi)], axis, b_hi);
+        let offset = [
+            b.min[0] - a.min[0],
+            b.min[1] - a.min[1],
+            b.min[2] - a.min[2],
+        ];
+        found = Some((fa, fb, offset));
+    }
+    found.ok_or_else(|| it.invalid("finite-element boxes do not abut on any shared face"))
+}
+
+fn parse_contacts(
+    ctx: &GroupLoweringContext<'_>,
+    specs: &mut [BoxSpec],
+) -> Result<(Vec<ContactSpec>, Vec<Scoped>), LoweringError> {
+    let input = ctx.draft.input();
+    let env = query_env(ctx);
+    let mut contacts = Vec::new();
+    let mut scopes = Vec::new();
+    let mut used_faces: BTreeSet<(usize, &'static str)> = BTreeSet::new();
+    for &idx in &ctx.selection.interfaces {
+        let iface = &input.interfaces[idx];
+        let mut it = Scoped::new("interface", &iface.name);
+        let Some((entry, state)) = family_entry(ctx.cards, iface, CONTACT_FAMILY) else {
+            return Err(it.invalid("expected thermal-contact-resistance interface"));
+        };
+        if let DraftInterfaceKind::ThermalContact {
+            third_body: Some(_),
+            ..
+        } = &iface.kind
+        {
+            return Err(it.invalid("finite-element contact with third body is unsupported"));
+        }
+        let (Some(a), Some(b)) = (
+            slot(input, &ctx.selection.parts, iface.feature_a),
+            slot(input, &ctx.selection.parts, iface.feature_b),
+        ) else {
+            return Err(it.invalid("contact must join two finite-element conduction bodies"));
+        };
+        if a == b {
+            return Err(it.invalid("contact must join two distinct bodies"));
+        }
+        let area = state
+            .iter()
+            .find(|(k, _)| k.name == "area")
+            .filter(|(_, q)| q.dims == AREA_DIMS && q.value.is_finite() && q.value > 0.0)
+            .map(|(_, q)| *q)
+            .ok_or_else(|| it.invalid("thermal-contact-resistance requires positive :area"))?;
+        it.declare("state.area", area);
+        let (fa, fb, offset_m) = touching_faces(&specs[a], &specs[b], area.value, &it)?;
+        if !used_faces.insert((a, fa.0)) || !used_faces.insert((b, fb.0)) {
+            return Err(it.invalid("a box face may participate in at most one trace contact"));
+        }
+        if !specs[a].faces.contains(&fa) {
+            specs[a].faces.push(fa);
+        }
+        if !specs[b].faces.contains(&fb) {
+            specs[b].faces.push(fb);
+        }
+        let prop = AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY;
+        let (r_val, _) =
+            it.interface_receipt(ctx, (entry, state), prop, CONTACT_RESISTANCE_DIMS)?;
+        let point = build_query_point(
+            &it.item,
+            state,
+            env.ambient_temp_k,
+            env.ambient_pressure_pa,
+            (entry.card.claims(), prop),
+        )?;
+        // Verify both bodies' initial temperatures lie inside the card's T domain
+        // and that R'' does not vary with temperature over [t0_a, t0_b].
+        for t0 in [specs[a].t0_k, specs[b].t0_k] {
+            let t_pt = build_query_point(
+                &it.item,
+                state,
+                t0,
+                env.ambient_pressure_pa,
+                (entry.card.claims(), prop),
+            )?;
+            let ans = entry
+                .card
+                .claims()
+                .query(prop, &t_pt, env.policy)
+                .map_err(|source| LoweringError::MatDb {
+                    item: it.item.clone(),
+                    source: Box::new(source),
+                })?;
+            if (ans.evidence.value.value - r_val).abs() > 1.0e-12 * r_val.abs().max(1.0) {
+                return Err(
+                    it.invalid("temperature-dependent contact resistance R''(T) is unsupported")
+                );
+            }
+        }
+        let resistance =
+            InterfaceResistance::from_card(&iface.name, &entry.card, &point, env.policy)
+                .map_err(|err| it.invalid(format!("contact resistance: {err}")))?;
+        contacts.push(ContactSpec {
+            iface_idx: idx,
+            a,
+            b,
+            face_a: fa.0,
+            face_b: fb.0,
+            offset_m,
+            resistance,
+        });
+        scopes.push(it);
+    }
+    Ok((contacts, scopes))
+}
+
+fn build_body(
+    cx: &Cx<'_>,
+    spec: &BoxSpec,
+    it: &Scoped,
+) -> Result<ConductionBody<'static>, LoweringError> {
+    if spec.faces.is_empty() {
+        return Err(it.invalid("finite-element conduction body needs at least one contact face"));
+    }
+    let (complex, positions) = box_grid(spec.cells, spec.extent);
+    let mesh = ConductionMesh::new(complex, positions)
+        .map_err(|err| it.invalid(format!("mesh construction: {err}")))?;
+    let mut b_builder = ThermalBoundaryBuilder::new(&mesh);
+    for &(name, axis, high) in &spec.faces {
+        let target = if high { spec.extent[axis] } else { 0.0 };
+        let h_axis = spec.extent[axis] / spec.cells[axis] as f64;
+        let tol = (1.0e-9 * spec.extent[axis]).min(0.25 * h_axis);
+        b_builder = b_builder
+            .region(
+                name,
+                move |face| (face.centroid[axis] - target).abs() < tol,
+                ThermalBc::adiabatic(),
+            )
+            .map_err(|err| it.invalid(format!("boundary face {name}: {err}")))?;
+    }
+    let boundary = b_builder
+        .adiabatic_remainder()
+        .finish()
+        .map_err(|err| it.invalid(format!("boundary finish: {err}")))?;
+    let mat = ConductivityModel::isotropic_declared(spec.k_w_m_k)
+        .map_err(|err| it.invalid(format!("conductivity model: {err}")))?;
+    let cap = VolumetricHeatCapacity::declared(spec.rho_c)
+        .map_err(|err| it.invalid(format!("heat capacity: {err}")))?;
+    let ports: Vec<PatchPort<'_>> = spec
+        .faces
+        .iter()
+        .map(|&(n, _, _)| PatchPort::Trace(n))
+        .collect();
+    ConductionBody::owned(cx, mesh, boundary, mat, cap, &ports, step_config())
+        .map_err(|err| it.invalid(format!("conduction body: {err}")))
+}
+
+fn observe_body(
+    graph: &mut LoweringGraph,
+    node: NodeId,
+    entity: EntityId,
+    weights: Vec<f64>,
+    total_c: f64,
+) {
+    let read = move |system: &System| {
+        let field = system.state::<Vec<f64>>(node)?;
+        if field.len() != weights.len() || !(total_c > 0.0) {
+            return None;
+        }
+        let energy: f64 = weights.iter().zip(field).map(|(w, t)| w * t).sum();
+        energy
+            .is_finite()
+            .then_some(Observed::Cell(energy / total_c))
+    };
+    graph.observers.insert(entity, Box::new(read));
+}
+
+fn lower(
+    ctx: &GroupLoweringContext<'_>,
+    graph: &mut LoweringGraph,
+) -> Result<LoweredGroupOutput, LoweringError> {
+    let input = ctx.draft.input();
+    let mut specs = Vec::with_capacity(ctx.selection.parts.len());
+    let mut part_scopes = Vec::with_capacity(ctx.selection.parts.len());
+    for &idx in &ctx.selection.parts {
+        let (spec, scope) = parse_box_part(ctx, &input.parts[idx])?;
+        specs.push(spec);
+        part_scopes.push(scope);
+    }
+    let (contacts, mut contact_scopes) = parse_contacts(ctx, &mut specs)?;
+
+    let (bodies, walls) = with_cx(|cx| {
+        let mut bodies = Vec::with_capacity(specs.len());
+        for (spec, scope) in specs.iter().zip(&part_scopes) {
+            bodies.push(build_body(cx, spec, scope)?);
+        }
+        let mut walls = Vec::with_capacity(contacts.len());
+        for (c, scope) in contacts.iter().zip(&mut contact_scopes) {
+            let port_a = specs[c.a]
+                .faces
+                .iter()
+                .position(|&(n, _, _)| n == c.face_a)
+                .ok_or_else(|| scope.invalid("missing trace port on side a"))?;
+            let port_b = specs[c.b]
+                .faces
+                .iter()
+                .position(|&(n, _, _)| n == c.face_b)
+                .ok_or_else(|| scope.invalid("missing trace port on side b"))?;
+            let joint = bodies[c.a]
+                .mapped_contact(
+                    cx,
+                    port_a,
+                    &bodies[c.b],
+                    port_b,
+                    c.offset_m,
+                    &c.resistance,
+                    refinement_options(),
+                )
+                .map_err(|err| scope.invalid(format!("mapped contact: {err}")))?;
+            let total_g: f64 = joint.points.iter().map(|p| p.conductance_w_k).sum();
+            scope.r.record_declared_field(
+                "contact_conductance",
+                total_g,
+                CONDUCTANCE_DIMS,
+                &scope.item,
+                "sum of mapped quadrature conductances (A / R'')",
+            );
+            scope.declare(
+                "trace_a_vertices",
+                QtyAny::dimensionless(joint.width_a as f64),
+            );
+            scope.declare(
+                "trace_b_vertices",
+                QtyAny::dimensionless(joint.width_b as f64),
+            );
+            scope.declare(
+                "overlap_quadrature_points",
+                QtyAny::dimensionless(joint.points.len() as f64),
+            );
+            let pts: Vec<InterfacePoint> = joint
+                .points
+                .iter()
+                .map(|p| InterfacePoint {
+                    a: p.a,
+                    b: p.b,
+                    conductance_w_k: p.conductance_w_k,
+                })
+                .collect();
+            let wall = ConductanceMatrix::new(joint.width_a, joint.width_b, pts)
+                .map_err(|err| scope.invalid(format!("conductance matrix: {err}")))?;
+            walls.push((wall, joint.width_a, joint.width_b));
+        }
+        Ok::<_, LoweringError>((bodies, walls))
+    })?;
+
+    let mut out = LoweredGroupOutput::default();
+    let mut body_nodes = Vec::with_capacity(bodies.len());
+    for ((spec, body), scope) in specs.iter().zip(bodies).zip(part_scopes) {
+        let start = vec![spec.t0_k; body.vertex_count()];
+        let weights = body.capacitance_weights().to_vec();
+        let total_c = body.total_capacitance_j_per_k();
+        let node_name = format!("fe_conduction.{}", spec.name);
+        let node = graph.add_with_tangent(&node_name, Some(spec.entity), body, start)?;
+        observe_body(graph, node, spec.entity, weights, total_c);
+        body_nodes.push(node);
+        out.parts.push(scope.part(&node_name));
+    }
+    for ((c, (wall, width_a, width_b)), scope) in contacts.iter().zip(walls).zip(contact_scopes) {
+        let iface = &input.interfaces[c.iface_idx];
+        let wall_name = format!("fe_contact.{}", iface.name);
+        let wall_node = graph.add_with_tangent(&wall_name, Some(iface.entity), wall, ())?;
+        let port_a = graph.port(body_nodes[c.a], c.face_a)?;
+        let port_b = graph.port(body_nodes[c.b], c.face_b)?;
+        let wall_a = graph.port(wall_node, "a")?;
+        let wall_b = graph.port(wall_node, "b")?;
+        graph.builder_mut().bond(port_a, wall_a)?;
+        graph.builder_mut().bond(wall_b, port_b)?;
+        graph.set_initial_guess(wall_a, vec![specs[c.a].t0_k; width_a]);
+        graph.set_initial_guess(wall_b, vec![specs[c.b].t0_k; width_b]);
+        out.interfaces
+            .push(scope.interface_output(Some(&wall_name)));
+    }
+    Ok(out)
+}

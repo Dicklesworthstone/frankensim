@@ -11,11 +11,15 @@
 use core::num::NonZeroUsize;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cancelled, Cx, ExecMode, StreamKey};
 use fs_ports::component::{Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
+use fs_system::elements::{
+    ConductanceLaw, ConductanceMatrix, ElementError, HeatCapacity, InterfacePoint,
+};
 use fs_system::{
     AdmissionError, NodeId, Phase, RouteTemperature, SolveConfig, System, SystemBuilder,
     SystemError, heat_sink,
@@ -761,6 +765,270 @@ fn a_one_way_graph_is_swept_once_and_matches_a_hand_staggered_run_bitwise() {
     assert!(ledger.connections[0].energy_defect_j.value().abs() <= 1.0e-14 * routed);
 }
 
+/// A genuine nonlinear storage law offered at the monotone tier, with no
+/// tangent. Its finite support deliberately rejects exploratory proposals.
+struct MonotoneSpring {
+    spring: Spring,
+    support_m_s: f64,
+    max_step_s: f64,
+    refused: Rc<Cell<u32>>,
+    cancel_on_refusal: Rc<Cell<bool>>,
+}
+
+impl Component for MonotoneSpring {
+    type State = f64;
+    type Error = ElementError;
+
+    fn ports(&self) -> &[PortSpec] {
+        self.spring.ports()
+    }
+    fn class(&self) -> Class {
+        Class::Monotone1d
+    }
+    fn stored_energy_j(&self, state: &f64) -> Result<f64, ElementError> {
+        self.spring.stored_energy_j(state).map_err(Into::into)
+    }
+    fn propose(
+        &self,
+        old: &f64,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut f64,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ElementError> {
+        cx.checkpoint()?;
+        if dt_s > self.max_step_s {
+            return Ok(Proposal::Shorten {
+                dt_s: self.max_step_s,
+            });
+        }
+        if inputs[0].abs() > self.support_m_s {
+            self.refused.set(self.refused.get() + 1);
+            if self.cancel_on_refusal.get() {
+                cx.cancel_gate().request();
+            }
+            return Err(ElementError::Law {
+                reason: "outside declared rate support".into(),
+            });
+        }
+        self.spring
+            .propose(old, dt_s, inputs, new, outputs, cx)
+            .map_err(Into::into)
+    }
+}
+
+fn monotone_oscillator(
+    support_m_s: f64,
+    max_step_s: f64,
+    reverse: bool,
+    refused: Rc<Cell<u32>>,
+    cancel_on_refusal: Rc<Cell<bool>>,
+) -> (System, NodeId, NodeId) {
+    let mut builder = SystemBuilder::new();
+    let element = MonotoneSpring {
+        spring: Spring::new(4.0, 8.0),
+        support_m_s,
+        max_step_s,
+        refused,
+        cancel_on_refusal,
+    };
+    let (mass, spring) = if reverse {
+        let spring = builder.add("spring", element, 0.0).unwrap();
+        (
+            builder
+                .add_with_tangent("mass", Inertia::new(1.0), 1.0)
+                .unwrap(),
+            spring,
+        )
+    } else {
+        let mass = builder
+            .add_with_tangent("mass", Inertia::new(1.0), 1.0)
+            .unwrap();
+        (mass, builder.add("spring", element, 0.0).unwrap())
+    };
+    builder
+        .bond(
+            builder.port(mass, "p").unwrap(),
+            builder.port(spring, "p").unwrap(),
+        )
+        .unwrap();
+    (builder.seal().unwrap(), mass, spring)
+}
+
+#[test]
+fn monotone_storage_without_a_tangent_matches_the_monolithic_cubic_and_closes_energy() {
+    // For m=1, k=4, k3=8, q0=0 and v0=1 the step-mean velocity obeys
+    // dt^4 v^3 + (1 + dt^2) v - 1 = 0. This independent scalar equation
+    // contains neither the graph nor the kernel's bracketing implementation.
+    for reverse in [false, true] {
+        for support in [f64::INFINITY, 0.6] {
+            let refused = Rc::new(Cell::new(0));
+            let (mut system, mass, spring) = monotone_oscillator(
+                support,
+                f64::INFINITY,
+                reverse,
+                Rc::clone(&refused),
+                Rc::new(Cell::new(false)),
+            );
+            let gate = CancelGate::new_clock_free();
+            let report = with_cx(&gate, |cx| system.step(1.0, cx)).expect("monotone step");
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for _ in 0..80 {
+                let v = 0.5 * (lo + hi);
+                if v * v * v + 2.0 * v < 1.0 {
+                    lo = v;
+                } else {
+                    hi = v;
+                }
+            }
+            let mean = 0.5 * (lo + hi);
+            assert!((*system.state::<f64>(mass).unwrap() - (2.0 * mean - 1.0)).abs() < 2.0e-11);
+            assert!((*system.state::<f64>(spring).unwrap() + mean).abs() < 2.0e-11);
+            assert_eq!(
+                report.shortenings, 0,
+                "a refused search probe is not a physical step"
+            );
+            assert!(system.ledger().energy_residual_j().abs() < 2.0e-12);
+            assert!(system.ledger().stored_change_j().abs() < 2.0e-12);
+            if support.is_finite() {
+                assert!(refused.get() > 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn monotone_feedback_tracks_a_tangent_reference_across_repeated_steps() {
+    let (mut system, mass, spring) = monotone_oscillator(
+        1.1,
+        f64::INFINITY,
+        false,
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(false)),
+    );
+    let mut builder = SystemBuilder::new();
+    let reference_mass = builder
+        .add_with_tangent("mass", Inertia::new(1.0), 1.0)
+        .unwrap();
+    let reference_spring = builder
+        .add_with_tangent("spring", Spring::new(4.0, 8.0), 0.0)
+        .unwrap();
+    builder
+        .bond(
+            builder.port(reference_mass, "p").unwrap(),
+            builder.port(reference_spring, "p").unwrap(),
+        )
+        .unwrap();
+    let mut reference = builder.seal().unwrap();
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        for step in 0..128 {
+            // Warm starts must follow the accepted state even when the next
+            // physical step has a different duration or crosses a turning point.
+            let dt_s = [0.02, 0.11, 0.03, 0.17][step % 4];
+            system.step(dt_s, cx).expect("monotone trajectory");
+            reference.step(dt_s, cx).expect("tangent reference");
+            for (actual, expected) in [(mass, reference_mass), (spring, reference_spring)] {
+                assert!(
+                    (system.state::<f64>(actual).unwrap()
+                        - reference.state::<f64>(expected).unwrap())
+                    .abs()
+                        < 2.0e-9,
+                    "trajectory diverged at step {step}"
+                );
+            }
+        }
+    });
+    assert_eq!(system.steps(), 128);
+    assert_eq!(system.time_s(), reference.time_s());
+    assert!(system.ledger().stored_change_j().abs() < 1.0e-10);
+    assert!(system.ledger().energy_residual_j().abs() < 1.0e-10);
+}
+
+#[test]
+fn monotone_search_exhaustion_rolls_back_and_retry_replays_exactly() {
+    let (mut system, mass, spring) = monotone_oscillator(
+        0.6,
+        f64::INFINITY,
+        false,
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(false)),
+    );
+    let initial = system.checkpoint().unwrap();
+    let config = SolveConfig::default();
+    system.set_config(SolveConfig {
+        max_iterations: 1,
+        ..config
+    });
+    let gate = CancelGate::new_clock_free();
+    assert!(matches!(
+        with_cx(&gate, |cx| system.step(1.0, cx)),
+        Err(SystemError::NotConverged { .. })
+    ));
+    assert_eq!(*system.state::<f64>(mass).unwrap(), 1.0);
+    assert_eq!(*system.state::<f64>(spring).unwrap(), 0.0);
+    assert_eq!(system.ledger(), initial.ledger());
+    assert_eq!((system.time_s(), system.steps()), (0.0, 0));
+    system.set_config(config);
+    with_cx(&gate, |cx| system.step(1.0, cx)).unwrap();
+    let result = (
+        *system.state::<f64>(mass).unwrap(),
+        *system.state::<f64>(spring).unwrap(),
+    );
+    let ledger = system.ledger().clone();
+    system.restore(&initial).unwrap();
+    with_cx(&gate, |cx| system.step(1.0, cx)).unwrap();
+    assert_eq!(
+        result,
+        (
+            *system.state::<f64>(mass).unwrap(),
+            *system.state::<f64>(spring).unwrap()
+        )
+    );
+    assert_eq!(system.ledger(), &ledger);
+}
+
+#[test]
+fn monotone_search_cancellation_is_never_recovered_as_a_domain_boundary() {
+    let cancel = Rc::new(Cell::new(true));
+    let (mut system, mass, spring) = monotone_oscillator(
+        0.6,
+        f64::INFINITY,
+        false,
+        Rc::new(Cell::new(0)),
+        Rc::clone(&cancel),
+    );
+    let ledger = system.ledger().clone();
+    let gate = CancelGate::new_clock_free();
+    assert!(matches!(
+        with_cx(&gate, |cx| system.step(1.0, cx)),
+        Err(SystemError::Cancelled)
+    ));
+    assert_eq!(*system.state::<f64>(mass).unwrap(), 1.0);
+    assert_eq!(*system.state::<f64>(spring).unwrap(), 0.0);
+    assert_eq!((system.time_s(), system.steps()), (0.0, 0));
+    assert_eq!(system.ledger(), &ledger);
+    cancel.set(false);
+    with_cx(&CancelGate::new_clock_free(), |cx| system.step(1.0, cx))
+        .expect("retry after cancellation");
+}
+
+#[test]
+fn monotone_owner_can_negotiate_a_shorter_physical_step() {
+    let (mut system, _, _) = monotone_oscillator(
+        f64::INFINITY,
+        0.25,
+        false,
+        Rc::new(Cell::new(0)),
+        Rc::new(Cell::new(false)),
+    );
+    let report = with_cx(&CancelGate::new_clock_free(), |cx| system.step(1.0, cx)).unwrap();
+    assert_eq!(report.shortenings, 1);
+    assert_eq!(system.time_s(), 0.25);
+    assert!(system.ledger().energy_residual_j().abs() < 2.0e-12);
+}
+
 #[test]
 fn a_nonlinear_spring_without_a_tangent_converges_and_conserves_energy() {
     let gate = CancelGate::new_clock_free();
@@ -812,6 +1080,156 @@ fn a_nonlinear_spring_without_a_tangent_converges_and_conserves_energy() {
     // The cubic term matters at this amplitude: a linear spring would reach
     // more than twice as far.
     assert!(turning < 0.5 * (2.0 * start_j / STIFFNESS).sqrt());
+}
+
+/// A material law valid only on a closed temperature interval. Its endpoint
+/// derivative is the inward derivative, as for a tabulated material card.
+#[derive(Debug)]
+struct BoundedConductance {
+    lower_k: f64,
+    upper_k: f64,
+    cancel_on_refusal: Option<Arc<CancelGate>>,
+}
+
+impl ConductanceLaw for BoundedConductance {
+    fn factor(&self, kelvin_a: f64, _kelvin_b: f64) -> Result<(f64, [f64; 2]), String> {
+        let refusal = if kelvin_a > self.upper_k {
+            Some("temperature above card support")
+        } else if kelvin_a < self.lower_k {
+            Some("temperature below card support")
+        } else {
+            None
+        };
+        if let Some(reason) = refusal {
+            if let Some(gate) = &self.cancel_on_refusal {
+                gate.request();
+            }
+            return Err(reason.into());
+        }
+        Ok((1.0, [0.0; 2]))
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        words.extend([self.lower_k.to_bits(), self.upper_k.to_bits()]);
+    }
+}
+
+fn bounded_cooling(law: BoundedConductance, tangent: bool) -> (System, NodeId) {
+    let mut builder = SystemBuilder::new();
+    let body = builder
+        .add_with_tangent("body", HeatCapacity::new(2.0).unwrap(), 400.0)
+        .unwrap();
+    let link = ConductanceMatrix::new(
+        1,
+        1,
+        vec![InterfacePoint {
+            a: [(0, 1.0), (0, 0.0), (0, 0.0)],
+            b: [(0, 1.0), (0, 0.0), (0, 0.0)],
+            conductance_w_k: 3.0,
+        }],
+    )
+    .unwrap()
+    .following(Arc::new(law));
+    let link = if tangent {
+        builder.add_with_tangent("contact", link, ())
+    } else {
+        builder.add("contact", link, ())
+    }
+    .unwrap();
+    let hot = builder.port(link, "a").unwrap();
+    builder
+        .bond(builder.port(body, "heat").unwrap(), hot)
+        .unwrap();
+    builder
+        .boundary(
+            builder.port(link, "b").unwrap(),
+            Box::new(|_, _, t| t[0] = 300.0),
+        )
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(hot, &[400.0]));
+    (system, body)
+}
+
+#[test]
+fn a_differenced_material_law_steps_inward_from_its_support_boundary() {
+    let gate = CancelGate::new_clock_free();
+    let law = || BoundedConductance {
+        lower_k: 300.0,
+        upper_k: 400.0,
+        cancel_on_refusal: None,
+    };
+    let (mut system, body) = bounded_cooling(law(), false);
+    let (mut analytic, reference_body) = bounded_cooling(law(), true);
+    let mut reference_k = 400.0;
+    with_cx(&gate, |cx| {
+        for _ in 0..16 {
+            let report = system.step(0.1, cx).expect("inward material step");
+            analytic.step(0.1, cx).expect("declared tangent");
+            // C dT/dt = -G (T - 300): independent implicit-midpoint recurrence.
+            reference_k = 300.0 + (reference_k - 300.0) * (1.0 - 0.075) / (1.0 + 0.075);
+            let actual_k = *system.state::<f64>(body).unwrap();
+            assert!(
+                (actual_k - reference_k).abs() < 2.0e-10,
+                "{actual_k} vs {reference_k}"
+            );
+            assert!((actual_k - analytic.state::<f64>(reference_body).unwrap()).abs() < 2.0e-10);
+            assert_eq!(report.shortenings, 0);
+        }
+    });
+    assert!(system.ledger().energy_residual_j().abs() < 1.0e-9);
+}
+
+#[test]
+fn unavailable_difference_sides_preserve_the_first_owner_error_and_accepted_state() {
+    let gate = CancelGate::new_clock_free();
+    // First: the iterate is valid but neither difference side is. Second:
+    // the iterate itself is outside support and must still fail directly.
+    for (lower_k, upper_k) in [(400.0, 400.0), (300.0, 399.0)] {
+        let (mut system, body) = bounded_cooling(
+            BoundedConductance {
+                lower_k,
+                upper_k,
+                cancel_on_refusal: None,
+            },
+            false,
+        );
+        let ledger = system.ledger().clone();
+        let error = with_cx(&gate, |cx| system.step(0.1, cx)).expect_err("no supported tangent");
+        let SystemError::Component { node, phase, error } = error else {
+            panic!("expected the material owner's refusal");
+        };
+        assert_eq!((node.as_str(), phase), ("contact", Phase::Propose));
+        assert_eq!(
+            error.downcast_ref::<ElementError>(),
+            Some(&ElementError::Law {
+                reason: "temperature above card support".into()
+            }),
+        );
+        assert_eq!(*system.state::<f64>(body).unwrap(), 400.0);
+        assert_eq!((system.steps(), system.time_s()), (0, 0.0));
+        assert_eq!(system.ledger(), &ledger);
+    }
+}
+
+#[test]
+fn cancellation_during_a_refused_difference_probe_is_not_recovered() {
+    let gate = Arc::new(CancelGate::new_clock_free());
+    let (mut system, body) = bounded_cooling(
+        BoundedConductance {
+            lower_k: 300.0,
+            upper_k: 400.0,
+            cancel_on_refusal: Some(Arc::clone(&gate)),
+        },
+        false,
+    );
+    let error = with_cx(&gate, |cx| system.step(0.1, cx)).expect_err("cancelled during probe");
+    assert!(matches!(error, SystemError::Cancelled), "{error}");
+    assert_eq!(*system.state::<f64>(body).unwrap(), 400.0);
+    assert_eq!(
+        (system.steps(), system.time_s(), system.ledger().steps),
+        (0, 0.0, 0)
+    );
 }
 
 /// Refuses in `admit` while the shared flag is set.
@@ -2012,6 +2430,91 @@ fn scheduled_resting_inertia(events: Option<Vec<f64>>) -> System {
         None => builder.boundary(port, value).unwrap(),
     }
     builder.seal().unwrap()
+}
+
+#[test]
+fn absolute_horizons_keep_clock_compensation_and_avoid_roundoff_only_tail_steps() {
+    let before_one = f64::from_bits(1.0_f64.to_bits() - 1);
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for (end_s, cap_s, steps, minimum_s) in [
+            (0.01, 0.001, 10, 0.0009),
+            (0.0105, 0.001, 11, 0.0004),
+            (1.0, before_one, 2, 0.49),
+        ] {
+            let mut system = scheduled_resting_inertia(None);
+            while system.time_s() < end_s {
+                let before = system.time_s();
+                let report = system.step_toward(end_s, cap_s, cx).unwrap();
+                assert!(report.dt_s >= minimum_s && report.dt_s <= cap_s);
+                assert!(report.time_s > before && report.time_s <= end_s);
+                assert!(system.steps() <= steps);
+            }
+            assert_eq!(system.time_s(), end_s);
+            assert_eq!(system.steps(), steps);
+            assert_eq!(system.ledger().duration_s.value(), end_s);
+        }
+    });
+}
+
+#[test]
+fn absolute_horizons_preserve_component_and_scheduled_step_shortening() {
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for announce in [false, true] {
+            let mut builder = SystemBuilder::new();
+            builder.add("timer", Timer { announce }, 0.125).unwrap();
+            let mut system = builder.seal().unwrap();
+            let first = system.step_toward(0.5, 1.0, cx).unwrap();
+            assert_eq!(first.time_s, 0.125);
+            assert_eq!(first.shortenings, u32::from(!announce));
+            assert_eq!(system.step_toward(0.5, 1.0, cx).unwrap().time_s, 0.5);
+            assert_eq!(system.steps(), 2);
+        }
+        let mut system = scheduled_resting_inertia(Some(vec![0.25, 0.75, 1.0]));
+        for expected_s in [0.25, 0.75, 1.0, 1.25] {
+            let report = system.step_toward(1.25, 2.0, cx).unwrap();
+            assert_eq!(report.time_s, expected_s);
+        }
+        assert_eq!(system.steps(), 4);
+    });
+}
+
+#[test]
+fn invalid_or_cancelled_absolute_horizon_steps_leave_the_system_unchanged() {
+    let mut system = scheduled_resting_inertia(None);
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        system.step(1.0, cx).unwrap();
+        let before = system.checkpoint().unwrap();
+        let receipts = system.last_receipts().to_vec();
+        for (end_s, cap_s) in [
+            (1.0, 1.0),
+            (0.5, 1.0),
+            (f64::NAN, 1.0),
+            (f64::INFINITY, 1.0),
+            (2.0, 0.0),
+            (2.0, -1.0),
+            (2.0, f64::NAN),
+            (2.0, f64::INFINITY),
+        ] {
+            assert!(matches!(
+                system.step_toward(end_s, cap_s, cx),
+                Err(SystemError::Step { .. })
+            ));
+            assert_eq!(system.time_s(), before.time_s());
+            assert_eq!(system.steps(), before.steps());
+            assert_eq!(system.ledger(), before.ledger());
+            assert_eq!(system.last_receipts(), receipts);
+        }
+    });
+    let gate = CancelGate::new_clock_free();
+    gate.request();
+    let before = system.checkpoint().unwrap();
+    assert!(matches!(
+        with_cx(&gate, |cx| system.step_toward(2.0, 1.0, cx)),
+        Err(SystemError::Cancelled)
+    ));
+    assert_eq!(system.time_s(), before.time_s());
+    assert_eq!(system.steps(), before.steps());
+    assert_eq!(system.ledger(), before.ledger());
 }
 
 #[test]

@@ -346,7 +346,7 @@ impl ImplicitConductionWorkspace {
 /// not the lifetime of this optional tangent adapter.
 pub struct ImplicitConductionChain<'a> {
     conduction: ConductionObserver<'a>,
-    laws: BTreeMap<MaterialId, &'a dyn ImplicitConductionLaw>,
+    laws: BTreeMap<MaterialId, LawRef<'a, dyn ImplicitConductionLaw + 'a>>,
     cells: BTreeMap<CellId, BoundCell>,
     ids: Vec<CellId>,
     index: BTreeMap<CellId, usize>,
@@ -431,6 +431,17 @@ impl<'a> ImplicitConductionChain<'a> {
         conduction: &ConductionObserver<'a>,
         laws: &[(MaterialId, &'a dyn ImplicitConductionLaw)],
         topology: LinearTopology,
+        checkpoint: impl FnMut() -> Result<(), DepositionError>,
+    ) -> Result<Self, ImplicitConductionError> {
+        let laws = laws.iter().map(|&(id, law)| (id, LawRef::Borrowed(law)));
+        Self::bind(thermal, conduction, laws.collect(), topology, checkpoint)
+    }
+
+    fn bind(
+        thermal: &DepositionSimulation<'_>,
+        conduction: &ConductionObserver<'a>,
+        laws: Vec<(MaterialId, LawRef<'a, dyn ImplicitConductionLaw + 'a>)>,
+        topology: LinearTopology,
         mut checkpoint: impl FnMut() -> Result<(), DepositionError>,
     ) -> Result<Self, ImplicitConductionError> {
         checkpoint()?;
@@ -441,7 +452,7 @@ impl<'a> ImplicitConductionChain<'a> {
             ));
         }
         let mut bindings = BTreeMap::new();
-        for &(id, law) in laws {
+        for (id, law) in laws {
             checkpoint()?;
             if bindings.insert(id, law).is_some() {
                 return Err(ImplicitConductionError::Invalid(
@@ -598,7 +609,7 @@ impl<'a> ImplicitConductionChain<'a> {
             }
             if let Some(k) = self.conduction.laws.get(&cell.material_id) {
                 if !std::ptr::addr_eq(
-                    *k as *const dyn ConductivityLaw,
+                    &**k as *const dyn ConductivityLaw,
                     law.conductivity_law() as *const dyn ConductivityLaw,
                 ) {
                     return Err(ImplicitConductionError::Invalid(
@@ -662,7 +673,7 @@ impl<'a> ImplicitConductionChain<'a> {
         for &id in &self.ids {
             checkpoint()?;
             let cell = &thermal.cells[&id];
-            let law = self.laws[&cell.material_id];
+            let law = &*self.laws[&cell.material_id];
             let [lo, hi] = law.enthalpy_bounds_j_kg();
             if !(lo..=hi).contains(&cell.specific_h_j_kg) {
                 return Err(DepositionError::MaterialDomain.into());
@@ -1034,6 +1045,8 @@ impl<'a> ImplicitConductionChain<'a> {
         // Share the bounded checkpoint with the original owner and its nested
         // constitutive callback. Calls are sequential, with no retained borrow.
         let checkpoint = std::cell::RefCell::new(checkpoint);
+        // A declared passive exchange's entropy, sampled inside `resolve`.
+        let exchange = std::cell::Cell::new(None);
         let resolve = |thermal: &DepositionSimulation<'m>| {
             let mut endpoint = self.endpoint(thermal, &mut || (checkpoint.borrow_mut())())?;
             let boundaries = endpoint.boundary_values.clone();
@@ -1048,10 +1061,15 @@ impl<'a> ImplicitConductionChain<'a> {
             if let (Some(source), Some(state)) =
                 (&self.coupled_heat_source, &endpoint.coupled_heat_source_state)
             {
-                for (&id, &power) in source.cells.iter().zip(&state.powers_w) {
-                    (checkpoint.borrow_mut())()?;
-                    sources.add(thermal, id, power)?;
-                }
+                let dt_s = quadrature.map_or(step.duration_s(), |stage| stage.implicit_dt_s);
+                exchange.set(source.add_powers(
+                    thermal,
+                    state,
+                    &mut sources,
+                    transfers,
+                    entropy.then_some(dt_s),
+                    &mut || (checkpoint.borrow_mut())(),
+                )?);
             }
             let mut transfers = transfers.to_vec();
             if let Some(advection) = &self.advection {
@@ -1112,6 +1130,10 @@ impl<'a> ImplicitConductionChain<'a> {
                 classified.advection, classified.source_entropy_j_k,
                 classified.has_unclassified_sources, quadrature,
             )?;
+        }
+        if let Some(exchange) = exchange.get() {
+            let (production, others) = (exchange.generation_j_k, exchange.source_entropy_j_k);
+            trial.classify_endpoint_exchange(production, others, quadrature)?;
         }
         if trial.entropy_audit().is_some() {
             let owned_sources = trial.payload().heat_source_states

@@ -1,0 +1,73 @@
+# fs-fsim Contract
+
+## Purpose and layer
+`fs-fsim` (layer `L6`, HELM) owns the wasm32-clean FrankenScript AST (`ast`), isomorphic canonical s-expression (`sexpr`) and JSON (`json`) syntaxes, structured `IrError`, the single `.fsim` assembly codec (`codec`), and the unified SI display unit table (`UNIT_DIMS`, `dims_to_unit`) shared by `fs-cli`, `fs-ir`, and `fs-runtime`.
+
+## Public types and semantics
+- `ast::{CountUnit, CountValue, Node, NodeKind, Span}`: span-bearing typed AST over `fs-qty` dimensions.
+- `sexpr` and `json`: deterministic total parsers and canonical checked printers with lossless round-trip isomorphism.
+- `IrError`, `IrErrorKind`: structured syntax and shape refusals carrying byte spans and fix hints.
+- `codec::{AdmittedAssembly, AssemblyAnalysisMode, CodecRefusal, MAX_PACK_BYTES, MAX_PACKS, PackCatalog, PackEntry, PackKind, admit_assembly_source}`: single shared `.fsim` parser, Five Explicits admission, and `fs-matdb` card-pack store builder used by both `fs-cli` and `fs-runtime`. Supports `:kind shell`, `:fidelity (modal <mode_count>)`, and `(tensioned-disk :radius <m> :thickness <m> :tension <N/m> :radial-intervals <int> :azimuths <int>)`, refusing missing attributes or wrong tension dimensions (`N`/`Pa`) by name. Parses `(controller "<name>" :sensor ("<part>" "<signal>") :actuator ("<part>" "<port>") :sample-rate <Hz> :law (pid :kp .. :ki .. :kd .. :setpoint ..))` into a `ControllerDecl`; unsupported laws, an unknown part or a malformed pair refuse by name, and the gains' units are checked when the assembly lowers. Parses `(gear :teeth <int> :module <m> :face-width <m> :pressure-angle <rad> [:profile-shift <x>] :bore-radius <m>)` geometry into a `GearGenerator` (profile shift 0 unless declared) and `(gear-mesh "<name>" :driver "<part>" :driven "<part>" :pressure-angle <rad> :center-distance <m> [:backlash <m>] :card "<interface card>")` into a `GearMeshDecl` whose tooth counts are the two parts' own and whose card is bound to the `involute-gear-mesh` family; a part declared below the mesh, a part without gear geometry or a missing card refuses by name. Parses `(spiral-spring :inner-radius <m> :outer-radius <m> :turns <x> :blade-thickness <m> :blade-height <m>)` geometry into a `SpiralSpringGenerator`, and a joint's `:spring "<part>"` into `JointDecl::spring`, the spring-beam part declared above the joint that the joint mounts; an unknown part refuses by name, and draft admission refuses the rest (see fs-system's CONTRACT).
+- A rope: `(interface "<name>" :kind rope :a "<part>" :b "<part>" :point
+  (<m> <m> <m>) :normal (<x> <y> <z>) :diameter <m> :length <m> :maximum-force
+  <N> :material "<card>" [:query-temp <K>])` admits a `DraftInterfaceKind::Rope`
+  whose one card is its own material card, read at `:query-temp` (293.15 K
+  unless declared). Any other key on a rope, and `:diameter`, `:length`,
+  `:material` or `:query-temp` on another kind, refuse by name.
+- A latch: `(interface "<name>" :kind latch :a "<part>" :b "<part>")` admits a
+  `DraftInterfaceKind::Latch`, which takes no card or state (any other key
+  refuses by name); a `(source ... :interface "<name>" :port "closed" ...)`
+  drives it with a dimensionless history: a cut is `(step :t <s> :before 0%
+  :after 100%)`, since a bare number is not a quantity.
+- A controller also accepts `:law (lookup-table (<input> <output>) ...)`, with
+  at least two dimensioned breakpoint pairs, uniform input and output units,
+  and strictly increasing inputs. Malformed pairs, missing units and invalid
+  ordering refuse by name. Its sensor and actuator spellings and declared
+  sample rate are the same as PID; lowering checks the breakpoint dimensions
+  against those ports and owns interpolation, sample-and-hold and domain
+  refusal. Both canonical syntaxes retain the authored breakpoints.
+- A normal load: `(interface "<name>" :kind normal-load :a "<part>" :b "<part>")`
+  admits a `DraftInterfaceKind::NormalLoad`, which takes no card or state (any
+  other key refuses by name); fs-system feeds the one Hertz contact on part `:b`
+  its reaction into the one dry-friction mechanical contact on part `:a` as that
+  friction's normal force. `:reference-normal-force <N>` on a mechanical contact
+  (and on no other kind) is the force its card is read at.
+- A time plan admits either fixed `:dt <s>` or all five adaptive controls:
+  `:dt-initial <s> :dt-min <s> :dt-max <s> :relative-tol <number> :order <integer>`.
+  Fixed and adaptive controls cannot be combined. Adaptive bounds satisfy
+  `0 < dt-min <= dt-initial <= dt-max <= horizon`, relative tolerance is in
+  `(0, 1)`, and the declared order is in the kernel's supported `1..=32` range.
+  `:horizon`, `:sample-rate`, and the optional `:scheme` retain their ordinary
+  meanings in both policies. Missing controls, duplicates, wrong dimensions,
+  and invalid bounds refuse by name through the same s-expression/JSON codec.
+  The declared order and tolerance are execution inputs, not evidence that a
+  component achieves that order or a bound on accumulated trajectory error.
+- `UNIT_DIMS`, `dims_to_unit`: canonical 17-unit SI dimension-to-unit mapping (exact union of `fs-cli` and `fs-runtime` tables) re-exported by both crates.
+
+## Invariants
+- Pure Rust, zero filesystem, zero `fs-ledger`/SQLite dependencies; compiles natively and for `wasm32-unknown-unknown`.
+- `fs-ir` re-exports `ast`, `json`, `sexpr`, `IrError`, and `IrErrorKind` verbatim from `fs-fsim`.
+- `PackCatalog::from_raw_bytes` matches `fs-cli::cards::CardPackSetBuilder`: enforces `MAX_PACK_BYTES` (`4 MiB`) per pack before decoding, collapses byte-identical repeats before enforcing `MAX_PACKS` (`128`) distinct packs, and returns `cli-solve-card-pack-*` refusal codes.
+
+## Error model
+Syntax and shape failures return `IrError { span, kind, detail, hint }`; `.fsim` admission and card-pack failures return `CodecRefusal { code, what, fix }`. Depth caps (`sexpr::MAX_DEPTH = 256`) and `MAX_PACKS` (`128`) guard hostile input.
+
+## Determinism class
+Pure deterministic parsing, admission, and canonical formatting; identical input bytes and card packs produce identical ASTs, `DraftAssembly` structures, and canonical output bytes.
+
+## Cancellation behavior
+Synchronous parsing and admission bounded by input length, `sexpr::MAX_DEPTH` (`256`), and `MAX_PACKS` (`128`); no background tasks or `Cx` cancellation polling.
+
+## Unsafe boundary
+`#![forbid(unsafe_code)]`. Zero `unsafe` blocks.
+
+## Feature flags
+None.
+
+## Conformance tests
+- `fs-fsim` `tests::sexpr_and_json_round_trip_and_dims_to_unit_match` (`src/lib.rs`) and `codec::tests` (`.fsim` admission, pack dedup/cap, and round-trip unit tests).
+- `fs-ir` unit tests exercising the re-exported `ast`, `sexpr`, `json`, and `IrError` API.
+- `fs-cli` `assembly_run` lib and integration tests exercising the shared `fs_fsim::admit_assembly_source` path.
+
+## No-claim boundaries
+Syntax parsing, card-pack decoding, and structural admission do not mint scientific authority or run physics stepping; those belong to `fs-matdb` cards and `fs-system`.

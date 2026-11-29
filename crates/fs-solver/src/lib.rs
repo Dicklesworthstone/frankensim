@@ -25,6 +25,8 @@ pub mod block;
 pub mod checked_cg;
 /// Bounded parameter stepping through existing source-owned nonlinear correctors.
 pub mod continuation;
+/// Fallible matrix-free Newton--Krylov carrying `Result` without `NaN` refusal encoding.
+pub mod fallible_nonlinear;
 /// Source-refusing numerical Jacobian actions for the existing nonlinear owner.
 pub mod finite_difference;
 /// Outward residual evaluation and checked discrete algebraic goal bounds.
@@ -45,6 +47,10 @@ pub use block::{
     RealEquivalentComplexOp, RectLinearOp, SchurSolveSign, SquareBlock, ZeroBlock,
 };
 pub use checked_cg::{CheckedCgConfig, CheckedCgError, CheckedCgSolution, checked_cg};
+pub use fallible_nonlinear::{
+    FallibleNewtonError, FallibleNewtonSolution, FallibleNonlinearProblem,
+    solve_fallible_newton_krylov,
+};
 pub use krylov::{
     CgState, GmresState, MinresState, PminresState, ResidualClaim, SolveReport, StallDiagnosis,
 };
@@ -69,11 +75,28 @@ pub use fs_spectral as spectral_service;
 
 /// Deterministic inner product: elementwise products folded through
 /// the fixed-shape chunked combiner (shape = f(length) only, never on threads).
+///
+/// The products are summed in [`fs_tilelang::deterministic_sum`]'s order
+/// (sequential partials over fixed `REDUCTION_CHUNK` chunks, combined in
+/// chunk order) as they are formed, so no workspace is allocated and the
+/// bits equal that sum over the collected products. Each product is rounded
+/// before it is added: Rust never contracts `x * y + p` into a fused
+/// multiply-add.
 #[must_use]
 pub fn dot(a: &[f64], b: &[f64]) -> f64 {
     assert_eq!(a.len(), b.len(), "dot length mismatch");
-    let prods: Vec<f64> = a.iter().zip(b).map(|(x, y)| x * y).collect();
-    fs_tilelang::deterministic_sum(&prods)
+    let mut total = 0.0;
+    for (chunk_a, chunk_b) in a
+        .chunks(fs_tilelang::REDUCTION_CHUNK)
+        .zip(b.chunks(fs_tilelang::REDUCTION_CHUNK))
+    {
+        let mut partial = 0.0;
+        for (x, y) in chunk_a.iter().zip(chunk_b) {
+            partial += x * y;
+        }
+        total += partial;
+    }
+    total
 }
 
 /// Deterministic 2-norm, with amplitude scaling before the squared reduction.
@@ -156,5 +179,35 @@ mod norm_tests {
                 fs_math::det::sqrt(dot(&values, &values)).to_bits()
             );
         }
+    }
+
+    #[test]
+    fn dot_equals_the_deterministic_sum_of_the_collected_products_bit_for_bit() {
+        let collected = |a: &[f64], b: &[f64]| {
+            let products: Vec<f64> = a.iter().zip(b).map(|(x, y)| x * y).collect();
+            fs_tilelang::deterministic_sum(&products)
+        };
+        for count in [0, 1, 2, 63, 64, 65, 128, 129, 1000, 4097] {
+            let a: Vec<_> = (0..count)
+                .map(|i| (f64::from(i * 37 % 101) - 50.0) * 10f64.powi(i % 7 - 3))
+                .collect();
+            let b: Vec<_> = (0..count)
+                .map(|i| (f64::from(i * 53 % 89) - 44.5) * 10f64.powi(i % 5 - 2))
+                .collect();
+            assert_eq!(
+                dot(&a, &b).to_bits(),
+                collected(&a, &b).to_bits(),
+                "length {count}"
+            );
+        }
+        for (a, b) in [
+            ([-0.0, 0.0], [1.0, -1.0]),
+            ([f64::MAX, f64::MAX], [2.0, 1.0]),
+            ([f64::MIN_POSITIVE, 1e-300], [0.5, 1e-300]),
+        ] {
+            assert_eq!(dot(&a, &b).to_bits(), collected(&a, &b).to_bits());
+        }
+        assert!(dot(&[f64::INFINITY, 1.0], &[0.0, 1.0]).is_nan());
+        assert!(dot(&[f64::NAN], &[1.0]).is_nan());
     }
 }

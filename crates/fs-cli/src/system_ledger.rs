@@ -42,7 +42,7 @@ const REPORT_HTML_KIND: &str = "system-report-html";
 const REPORT_JSON_KIND: &str = "system-report-json";
 const PACKAGE_KIND: &str = "system-package";
 const MAX_SCENE_BYTES: u64 = 1024 * 1024;
-const MAX_ARTIFACT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
 const COMPARE_NO_CLAIM: &str = "this comparison projects retained ledger receipts of two completed composition-kernel runs without replaying physics and adds no physical, numerical, or validation authority; differences compare two Estimated discrete runs";
 
 /// Return `true` when `path` is a bounded regular `.json` file whose parsed
@@ -112,8 +112,11 @@ fn render_failure(command: &'static str, subject: &str, mode: OutputMode, f: Fai
     }
 }
 
-fn op_ir(scene_hash: ContentHash) -> ContentHash {
-    hash_domain("org.frankensim.fs-cli.system-run-op.v1", scene_hash.as_bytes())
+fn op_ir(scene_hash: ContentHash) -> String {
+    format!(
+        "{{\"driver\":{DRIVER:?},\"op_hash\":\"{}\"}}",
+        hash_domain("org.frankensim.fs-cli.system-run-op.v1", scene_hash.as_bytes()).to_hex()
+    )
 }
 
 fn json_f64(value: f64) -> String {

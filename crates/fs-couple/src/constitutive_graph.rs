@@ -648,11 +648,7 @@ impl ConstitutiveGraphComponent {
                     "input port must bind a unique, dimensioned external graph input",
                 ));
             }
-            ports.push(PortSpec::signal_in_with_dims(
-                binding.id.clone(),
-                NonZeroUsize::MIN,
-                binding.dims,
-            ));
+            ports.push(PortSpec::signal_in(binding.id.clone(), NonZeroUsize::MIN));
         }
 
         for unknown in &unknowns {
@@ -677,11 +673,7 @@ impl ConstitutiveGraphComponent {
                     "output port must bind a declared graph value with matching dimensions",
                 ));
             }
-            ports.push(PortSpec::signal_out_with_dims(
-                binding.id.clone(),
-                NonZeroUsize::MIN,
-                binding.dims,
-            ));
+            ports.push(PortSpec::signal_out(binding.id.clone(), NonZeroUsize::MIN));
         }
 
         PortLayout::new(&ports)
@@ -1584,6 +1576,7 @@ impl StageResidual for ConstitutiveGraphComponent {
         inputs: &[f64],
         z: &[f64],
         new: &mut Vec<f64>,
+        _cx: &Cx<'_>,
     ) -> Result<Receipt, MaterialGraphError> {
         self.validate_step(old, dt_s, inputs)?;
         let external = self.external_from_stage(inputs, z)?;

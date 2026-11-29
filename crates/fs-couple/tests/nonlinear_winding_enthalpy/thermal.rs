@@ -6,7 +6,7 @@ use super::*;
 #[path = "heat.rs"]
 mod heat;
 #[path = "../../../fs-em/tests/winding_ohmic/common.rs"]
-mod linear;
+pub(super) mod linear;
 
 use fs_couple::circuit_enthalpy::eddy::thermal::MagneticThermalLaw;
 use fs_em::{
@@ -22,21 +22,46 @@ use fs_material::{
 };
 use fs_phs::circuit::{Branch, CircuitGraph};
 
-const VOLTAGE: f64 = 20.0;
-const END_H: f64 = 0.2;
-const HEAT_CAPACITY: f64 = 4.0 * VOLUME;
+pub(super) const VOLTAGE: f64 = 20.0;
+pub(super) const END_H: f64 = 0.2;
+pub(super) const HEAT_CAPACITY: f64 = 4.0 * VOLUME;
 const RHO_SLOPE: f64 = 0.005;
 
-fn card(slope: f64) -> MaterialCard {
+/// The quantity `linear::absolute_point` asks `T` with.
+pub(super) fn absolute_temperature() -> fs_qty::QuantitySpec {
+    fs_qty::QuantitySpec::semantic(fs_qty::semantic::SemanticType::new(
+        fs_qty::semantic::QuantityKind::AbsoluteTemperature,
+        fs_qty::semantic::ValueForm::Static,
+    ))
+}
+
+/// `card` with every claim's `T` bounded as an absolute temperature, as
+/// `linear::absolute_affine_magnetic_card` bounds its own. These fixtures
+/// query at `linear::absolute_point`, and fs-matdb compares a claim's axis
+/// quantity with the query's exactly (fs-matdb CONTRACT.md: untyped is not
+/// a wildcard).
+pub(super) fn absolute(card: &MaterialCard) -> MaterialCard {
+    let mut claims = fs_matdb::ClaimSet::new();
+    for (_, source) in card.claims().claims_ordered() {
+        let mut claim = source.clone();
+        claim.validity = claim
+            .validity
+            .with_quantity("T", absolute_temperature(), 200.0, 2000.0);
+        claims.insert_claim(claim).unwrap();
+    }
+    MaterialCard::assemble(card.id().clone(), claims, vec![]).unwrap()
+}
+
+pub(super) fn card(slope: f64) -> MaterialCard {
     if slope == 0.0 {
-        linear::card(
+        absolute(&linear::card(
             1.0 / 18.0,
             RHO_SLOPE,
             1.0,
             ElectricalPropertyBasis::Resistivity,
-        )
+        ))
     } else {
-        linear::affine_magnetic_card(
+        linear::absolute_affine_magnetic_card(
             1.0 / 18.0,
             RHO_SLOPE,
             1.0,
@@ -46,7 +71,7 @@ fn card(slope: f64) -> MaterialCard {
     }
 }
 
-fn problem(card: &MaterialCard) -> PlanarNonlinearMagnetostatics {
+pub(super) fn problem(card: &MaterialCard) -> PlanarNonlinearMagnetostatics {
     // Reuse the existing manufactured two-square geometry and winding profile.
     let geometry = field::problem(&field::source(false, 18.0), DEPTH);
     let material = linear::bundle_at(
@@ -63,7 +88,10 @@ fn problem(card: &MaterialCard) -> PlanarNonlinearMagnetostatics {
     .unwrap()
 }
 
-fn circuit(problem: &PlanarNonlinearMagnetostatics, initial: f64) -> NonlinearWindingCircuit<'_> {
+pub(super) fn circuit(
+    problem: &PlanarNonlinearMagnetostatics,
+    initial: f64,
+) -> NonlinearWindingCircuit<'_> {
     let profiles = field::profiles(1);
     let conductors = problem
         .materials()
@@ -107,7 +135,7 @@ fn circuit(problem: &PlanarNonlinearMagnetostatics, initial: f64) -> NonlinearWi
     .unwrap()
 }
 
-fn caloric(card: &MaterialCard) -> ResolvedHeatCapacityCurve {
+pub(super) fn caloric(card: &MaterialCard) -> ResolvedHeatCapacityCurve {
     ResolvedHeatCapacityCurve::try_new(
         card,
         HeatCapacitySourceQuery {
@@ -125,7 +153,7 @@ fn caloric(card: &MaterialCard) -> ResolvedHeatCapacityCurve {
     .unwrap()
 }
 
-fn thermal(curve: &ResolvedHeatCapacityCurve) -> DepositionSimulation<'_> {
+pub(super) fn thermal(curve: &ResolvedHeatCapacityCurve) -> DepositionSimulation<'_> {
     DepositionSimulation::new(
         vec![TimedEvent {
             time_s: 0.0,
@@ -171,7 +199,10 @@ fn thermal(curve: &ResolvedHeatCapacityCurve) -> DepositionSimulation<'_> {
     .0
 }
 
-fn laws(card: &MaterialCard, problem: &PlanarNonlinearMagnetostatics) -> Vec<MagneticThermalLaw> {
+pub(super) fn laws(
+    card: &MaterialCard,
+    problem: &PlanarNonlinearMagnetostatics,
+) -> Vec<MagneticThermalLaw> {
     problem
         .materials()
         .iter()
@@ -185,28 +216,28 @@ fn laws(card: &MaterialCard, problem: &PlanarNonlinearMagnetostatics) -> Vec<Mag
         .collect()
 }
 
-fn mu(t: f64, slope: f64) -> f64 {
+pub(super) fn mu(t: f64, slope: f64) -> f64 {
     1.0 + slope * (t - 300.0)
 }
-fn field_u(t: f64, b: f64, slope: f64) -> f64 {
+pub(super) fn field_u(t: f64, b: f64, slope: f64) -> f64 {
     VOLUME * b * b / (2.0 * mu(t, slope)) * (1.0 + t * slope / mu(t, slope))
 }
 fn resistance(t: f64) -> f64 {
     72.0 * DEPTH / 18.0 * (1.0 + RHO_SLOPE * (t - 300.0)) + SERIES_OHM
 }
 
-struct Reference {
-    temperature: f64,
-    current: f64,
-    b: f64,
-    stored: f64,
-    heat: f64,
-    numerical: f64,
+pub(super) struct Reference {
+    pub(super) temperature: f64,
+    pub(super) current: f64,
+    pub(super) b: f64,
+    pub(super) stored: f64,
+    pub(super) heat: f64,
+    pub(super) numerical: f64,
     parameter: f64,
     reversible: f64,
 }
 
-fn reference(i0: f64, t0: f64, slope: f64) -> Reference {
+pub(super) fn reference(i0: f64, t0: f64, slope: f64) -> Reference {
     let b0 = mu(t0, slope) * i0;
     let current = |t| {
         (2.0 * DEPTH * b0 + END_H * i0 + DT * VOLTAGE)

@@ -1,0 +1,25 @@
+(assembly "nonmatching_thermal_pair"
+  (version 1) (units "SI") (seed 0x15)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 2.7s :dt 0.05s :sample-rate 20Hz)
+  (part "slab_hot" :kind solid :geometry (box 0.048m 0.024m 0.024m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (thermal) :fidelity (finite-element :order 1 :h-target 0.012m)
+    :initial (:position (0.024m 0.012m 0.012m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 305K))
+  (part "slab_cold" :kind solid :geometry (box 0.048m 0.024m 0.024m)
+    :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+    :physics (thermal) :fidelity (finite-element :order 1 :h-target 0.008m)
+    :initial (:position (0.072m 0.012m 0.012m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 290K))
+  (interface "atkins_joint" :kind thermal-contact :a "slab_hot" :b "slab_cold"
+    :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+    :area 0.000576m^2 :normal-pressure 7696000Pa)
+  (probe "hot_mean_temp" :kind thermocouple :target "slab_hot" :sample-rate 20Hz)
+  (probe "cold_mean_temp" :kind thermocouple :target "slab_cold" :sample-rate 20Hz)
+  (requirement "hot_temp_window" :probe "hot_mean_temp" :stat max :relation at-most :limit 305.85K)
+)

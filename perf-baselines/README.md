@@ -90,3 +90,66 @@ Interactive workspace builds instead carry the explicit
 `FRANKENSIM_DEPGRAPH_SALT` development equivalence class from
 `.cargo/config.toml`; that salt is never verified graph evidence. Builds with
 neither class fail closed in `crates/fs-la/build.rs`.
+
+## Coupled-workload benchmark receipts (bead `frankensim-rc-1109-root-3gc12.15.4`)
+
+`perf-baselines/coupled-workloads/` stores five retained per-workload roofline
+receipts (`frankensim.coupled-bench-receipt.v1`) and one regression-band
+manifest (`regression-bands.json`, `frankensim.coupled-bench-bands.v1`):
+
+1. `gas_piston_lumped.jsonl` — `examples/assemblies/gas_piston.fsim` (40 steps @ 0.5 ms)
+2. `fe_thermal_contact_field.jsonl` — `examples/assemblies/nonmatching_thermal_pair.fsim` (54 steps @ 50 ms)
+3. `drum_strike_audio.jsonl` — `examples/assemblies/drum_strike.fsim` (240 steps @ 48 kHz = 5 ms)
+4. `instrument_note_reed.jsonl` — `music_render reed --seconds 0.25` (12,000 samples @ 48 kHz)
+5. `cooling_cht_voxel.jsonl` — `examples/cooling-cht/heatsink-duct.json` (16,800 voxel cells)
+
+Each receipt carries machine fingerprint, CPU brand, logical CPU count, OS/arch,
+`MachineAxes::probe()` bandwidth/GFLOP/s axes with `axes.plausible` and
+`host_load_1m`, build profile, binary SHA-256, wall time (median + samples +
+IQR), microseconds per step/sample/cell, wall seconds per audio second where
+applicable, heap allocations/step and bytes/step (`null` across subprocess
+boundary), peak live heap bytes, peak RSS, thread count, content-addressed
+`plan_hash`, and per-block wall-time fractions (`fs-system` opt-in block timer).
+
+### Machine-axis baseline status & refresh commands
+
+The three root host files (`m4-pro-macos.jsonl`, `ts1-5975wx-linux.jsonl`,
+`ts2-5995wx-linux.jsonl`) were promoted on day `20645` (`2026-07-11`) with a
+90-day age policy and have therefore lapsed as of `2026-11-28`. Probing the
+local Apple M5 Ultra (`3f3123ce97d8ac30`, 36 logical CPUs, `Darwin-27.0.0`)
+under shared-host load (`load_1m ~ 400–970`) produced `bandwidth_all_core_gbs`
+well below `0.5 * bandwidth_single_gbs`, so `roofline promote` correctly
+refused promotion rather than writing a contended-host baseline. Likewise, the
+five coupled receipts were captured by the lane itself (`--retain`) on that
+shared host in `debug` profile (`build_profile="debug"`, `axes.plausible=false`,
+`host_load_1m=152.63`) as honest diagnostic baselines.
+
+When a quiet reference host is available, refresh both the machine-axis
+baselines and release-profile coupled receipts via:
+
+    # 1. Machine-axis baseline refresh (quiet host only; refuses when loaded):
+    cargo build --release --locked --offline -p fs-roofline --bin roofline
+    ./target/release/roofline promote \
+      --store perf-baselines/<machine>.jsonl \
+      --firmware "$(uname -s)-$(uname -r)" \
+      --operator "<operator>" \
+      --justification "Quiet-host baseline refresh (bead 15.4)"
+
+    # 2. Release-profile coupled benchmarks + regression bands (opt-in weekly lane):
+    cargo bench --no-run --locked --offline -p fs-cli --bench coupled_workloads
+    cargo build --release --locked --offline -p fs-couple --bin music_render
+    bash scripts/ci/coupled_perf_lane.sh \
+      --artifact-dir /tmp/coupled-perf-run \
+      --repeatability \
+      --retain perf-baselines/coupled-workloads
+
+Running `scripts/ci/coupled_perf_lane.sh` without `--retain` checks a fresh run
+(and with `--repeatability`, a second same-host run) against
+`perf-baselines/coupled-workloads/regression-bands.json` via
+`roofline check-coupled` and exits nonzero if any workload exceeds its wall-time
+slowdown, peak-RSS, allocation-per-step or repeatability band, if `plan_hash`
+drifts between the two repeats, or if the run's machine fingerprint or build
+profile is not the bands' `reference_host` (retain new bands on that host first).
+The lane's first step, `roofline axes`, runs its bandwidth and FMA probes on
+every logical CPU; under AGENTS.md RULE 1.1 (at most 8 cores per run) that needs
+the owner's written OK on any host with more than 8.

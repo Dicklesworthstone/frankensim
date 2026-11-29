@@ -1,0 +1,26 @@
+(assembly "balance_hairspring"
+  (version 1) (units "SI") (seed 0x48)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 1s :dt 0.001s :sample-rate 1000Hz)
+  ; A square music-wire steel balance, 10 x 10 x 1 mm, turning on a staff that mounts a flat spiral
+  ; hairspring of the same wire: 12 turns from 0.5 mm to 2.5 mm, a 50 um blade 0.3 mm high. The
+  ; spring's stiffness comes from the blade and the card's Young's modulus, the balance's inertia from
+  ; its box and density. Released at zero twist turning 80 rad/s, it swings about 216 degrees each way
+  ; at 3.38 Hz, about 24 300 beats an hour, a watch balance's rate.
+  (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 80rad/s)))
+  (part "hairspring" :kind spring-beam :geometry (spiral-spring :inner-radius 0.0005m
+    :outer-radius 0.0025m :turns 12 :blade-thickness 0.00005m :blade-height 0.0003m)
+    :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped)
+  (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
+    :spring "hairspring")
+  (probe "turn" :kind field-quantity :target "balance" :sample-rate 1000Hz
+    :quantity "angle" :dims (0 0 0 0 0 0))
+)

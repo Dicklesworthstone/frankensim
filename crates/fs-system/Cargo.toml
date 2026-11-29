@@ -13,7 +13,7 @@ layer = "L3"
 [features]
 # Owner slices: tests that compose real physics owners on the kernel. Off by
 # default so that the kernel's own tests build nothing but the kernel.
-slices = ["dep:fs-mbd", "dep:fs-thermal"]
+slices = ["dep:fs-dcontact", "dep:fs-gas", "dep:fs-material", "dep:fs-mbd", "dep:fs-thermal"]
 # Source-owned nonlinear electrical storage; keeps the default kernel small.
 constitutive = ["dep:fs-phs"]
 # Complete source-owned port-Hamiltonian blocks with a physical heat outlet.
@@ -21,16 +21,34 @@ phs = ["dep:fs-phs"]
 # Owner slice for the linear modal structure of fs-nlmodal, kept apart from `slices` so that
 # neither build pulls in the other's owners.
 modal-slices = ["dep:fs-nlmodal"]
+# Owner slice for modal circular plates (TensionedDisk + slice_window -> ModalStructure).
+plate-slices = ["slices", "modal-slices", "dep:fs-plate", "dep:fs-modal"]
+# Owner slice for 3-D finite-element thermal conduction (ConductionBody + mapped_contact).
+conduction-slices = ["slices", "dep:fs-alloc", "dep:fs-conduction"]
 
 [dependencies]
+fs-adjoint = { path = "../fs-adjoint" }
+fs-alloc = { path = "../fs-alloc", optional = true }
 fs-blake3 = { path = "../fs-blake3" }
+fs-conduction = { path = "../fs-conduction", features = ["component"], optional = true }
+fs-dcontact = { path = "../fs-dcontact", features = ["component"], optional = true }
+fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-gas = { path = "../fs-gas", features = ["component"], optional = true }
+fs-la = { path = "../fs-la" }
+fs-matdb = { path = "../fs-matdb" }
+fs-material = { path = "../fs-material", optional = true }
 fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd", optional = true }
+fs-modal = { path = "../fs-modal", optional = true }
 fs-nlmodal = { path = "../fs-nlmodal", optional = true }
 fs-phs = { path = "../fs-phs", optional = true }
+fs-plate = { path = "../fs-plate", optional = true }
+fs-orbit = { path = "../fs-orbit" }
 fs-ports = { path = "../fs-ports" }
 fs-qty = { path = "../fs-qty" }
+fs-scenario = { path = "../fs-scenario" }
+fs-solver = { path = "../fs-solver" }
 fs-thermal = { path = "../fs-thermal", optional = true }
 
 [dev-dependencies]
@@ -54,6 +72,34 @@ name = "relaxation_network_slice"
 required-features = ["slices"]
 
 [[test]]
+name = "gas_cavity_slice"
+required-features = ["slices"]
+
+[[test]]
+name = "modal_plate_slice"
+required-features = ["plate-slices"]
+
+[[test]]
+name = "modal_cavity_slice"
+required-features = ["plate-slices", "phs"]
+
+[[test]]
+name = "modal_strike_slice"
+required-features = ["plate-slices"]
+
+[[test]]
+name = "painleve_rod"
+required-features = ["slices"]
+
+[[test]]
+name = "pose_gap"
+required-features = ["slices"]
+
+[[test]]
+name = "pawl_catch"
+required-features = ["slices"]
+
+[[test]]
 name = "modal_structure_slice"
 required-features = ["modal-slices"]
 
@@ -71,6 +117,18 @@ required-features = ["phs"]
 
 [[test]]
 name = "phs_exact"
+required-features = ["phs"]
+
+[[test]]
+name = "circuit"
+required-features = ["phs"]
+
+[[test]]
+name = "battery"
+required-features = ["phs"]
+
+[[test]]
+name = "commutated_drive"
 required-features = ["phs"]
 
 [lints]

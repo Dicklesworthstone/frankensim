@@ -647,18 +647,6 @@ fn assemble_one_band(
 }
 
 impl Coo {
-    /// Empty staging buffer pre-sized for `triplet_capacity` staged triplets.
-    #[must_use]
-    pub fn with_capacity(nrows: usize, ncols: usize, triplet_capacity: usize) -> Coo {
-        Coo {
-            nrows,
-            ncols,
-            rows: Vec::with_capacity(triplet_capacity),
-            cols: Vec::with_capacity(triplet_capacity),
-            vals: Vec::with_capacity(triplet_capacity),
-        }
-    }
-
     /// Append pre-validated structure-of-arrays triplet buffers in order.
     ///
     /// Preserves the exact insertion sequence of calling [`Coo::push`] for

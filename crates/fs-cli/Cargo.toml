@@ -24,6 +24,7 @@ fs-assimilate = { path = "../fs-assimilate" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-checker = { path = "../fs-checker" }
 fs-conduction = { path = "../fs-conduction", features = ["component"] }
+fs-control = { path = "../fs-control", features = ["component"] }
 fs-convection = { path = "../fs-convection" }
 fs-couple = { path = "../fs-couple" }
 fs-cutfem = { path = "../fs-cutfem", optional = true }
@@ -32,6 +33,7 @@ fs-eproc = { path = "../fs-eproc" }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-fsim = { path = "../fs-fsim" }
 fs-ga = { path = "../fs-ga" }
 fs-gas = { path = "../fs-gas", features = ["component"] }
 fs-geom = { path = "../fs-geom" }
@@ -62,7 +64,7 @@ fs-scenario = { path = "../fs-scenario" }
 fs-session = { path = "../fs-session" }
 fs-solver = { path = "../fs-solver" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
-fs-system = { path = "../fs-system", features = ["constitutive", "phs"] }
+fs-system = { path = "../fs-system", features = ["conduction-slices", "constitutive", "phs", "plate-slices"] }
 fs-thermal = { path = "../fs-thermal" }
 fs-topols = { path = "../fs-topols" }
 fs-topopt = { path = "../fs-topopt", features = ["cutfem-marquee"], optional = true }
@@ -78,6 +80,10 @@ fs-porous = { path = "../fs-porous" }
 fs-solid = { path = "../fs-solid", features = ["cutting-split"] }
 
 [features]
+# The shipping binary computes the verified mean bound a project's explicit
+# output row requests and runs `cooling-network resistance-design`;
+# `--no-default-features` builds refuse each of them by name.
+default = ["thermal-verification", "cooling-design"]
 # Bounded resistance sizing with the existing projected AL optimizer.
 cooling-design = ["dep:fs-ascent"]
 # Explicit nominal linear continuum bounds retain the verifier's feature gate.
@@ -91,3 +97,7 @@ workspace = true
 [[test]]
 name = "study_sdf3_cli"
 required-features = ["sdf3-study"]
+
+[[bench]]
+name = "coupled_workloads"
+harness = false

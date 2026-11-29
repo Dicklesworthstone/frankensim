@@ -24,6 +24,17 @@
 //! the heat and wall work on what the cavity then holds. The stream side is
 //! therefore explicit and first order in the step.
 //!
+//! [`GasCavity::publishing`] adds scalar signals for the pressure, temperature,
+//! mass and volume at the accepted start of a step. They carry no energy and
+//! introduce no new gas state; feedback through them is held over the step.
+//!
+//! Closed cavities also offer [`StageResidual`] after local elimination of
+//! their thermodynamic unknowns by the same bounded native solve. There are
+//! zero additional stage unknowns; the surrounding system solves the coupled
+//! port equations, using the original analytic [`PortTangent`]. This is a
+//! condensed residual, not a second equation of state or an uncondensed gas
+//! Newton solve. Streaming cavities refuse this tier.
+//!
 //! This component has no reactions, nonideal equation of state or internal
 //! wave field, and without `streaming` no open streams. It does not
 //! know a connected piston's mass or area and therefore cannot enforce the
@@ -42,7 +53,8 @@ use fs_material::thermochemical_gas::energy::parcel::transfer::species::boundary
 };
 use fs_ports::component::{
     Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt, STREAM_CARRIED,
-    STREAM_ENTHALPY_RATE, STREAM_PRESSURE, STREAM_SPECIFIC_ENTHALPY, StreamBasis, StreamQuantity,
+    STREAM_ENTHALPY_RATE, STREAM_PRESSURE, STREAM_SPECIFIC_ENTHALPY, StageResidual, StreamBasis,
+    StreamQuantity,
 };
 use fs_ports::{PortKind, StableId};
 use fs_qty::MolarMass;
@@ -81,6 +93,8 @@ pub struct GasCavity {
     stream: Option<StreamPlan>,
     /// Set by [`Self::insulated`]: there is no heat port, and no heat.
     insulated: bool,
+    /// Set by [`Self::publishing`]: accepted-state observations follow the physical ports.
+    published: bool,
 }
 
 /// What a streaming cavity needs besides its parcel: the species of its
@@ -96,6 +110,9 @@ struct StreamPlan {
 const NO_TANGENT: &str =
     "a streaming gas cavity offers no port tangent; add it to a system without one";
 
+const NO_STAGE_RESIDUAL: &str =
+    "a streaming gas cavity offers no condensed stage residual; add it without that tier";
+
 /// Internal energy [J] of `parcel` in its species' own datum.
 fn absolute_energy_j(parcel: &ClosedGasParcel) -> f64 {
     parcel.mass_kg() * parcel.state().specific_internal_energy_j_kg()
@@ -110,39 +127,18 @@ fn identity_bytes(identity: &mut String, bytes: &[u8]) {
     }
 }
 
-/// Bind the immutable thermodynamic catalog, never its live composition/state.
-/// Region card identities already cover the retained coefficients and ranges.
+/// Bind the complete native source catalog, never live composition or state.
 fn stream_basis(parcel: &ClosedGasParcel) -> StreamBasis {
-    let mut medium = String::from("nasa9-gas-v1");
+    let mut catalog = Vec::new();
+    parcel.model().catalog_identity_words(&mut catalog);
+    let mut medium = String::from("native-gas-catalog-v1/");
+    for word in catalog {
+        identity_bytes(&mut medium, &word.to_le_bytes());
+    }
     let mut datum = String::from("nasa9-caloric-reference-v1");
     let mut quantities = Vec::new();
     for model in parcel.model().thermodynamics().components() {
         quantities.push(StreamQuantity::SpeciesMass(model.species().clone()));
-        medium.push('/');
-        identity_bytes(&mut medium, model.species().as_str().as_bytes());
-        let convention = model.convention();
-        match (convention.phase(), convention.eos()) {
-            (
-                fs_thermochem::StandardStatePhaseV1::Gas,
-                fs_thermochem::ReferenceEquationOfStateV1::IdealGas,
-            ) => medium.push_str("/gas/ideal"),
-        }
-        write!(
-            &mut medium,
-            "/{:016x}/{:016x}/",
-            model.molar_mass().value().to_bits(),
-            convention.reference_pressure().value().to_bits(),
-        )
-        .expect("writing to a String");
-        identity_bytes(
-            &mut medium,
-            convention.elemental_reference().as_str().as_bytes(),
-        );
-        for region in model.regions() {
-            medium.push_str("/region/");
-            identity_bytes(&mut medium, region.card_identity());
-        }
-
         datum.push('/');
         identity_bytes(&mut datum, model.species().as_str().as_bytes());
         if let Some(reference) = model.caloric_reference() {
@@ -238,16 +234,41 @@ impl GasCavity {
             ],
             stream: None,
             insulated: false,
+            published: false,
         })
     }
 
-    /// The same cavity behind an insulating wall: its one port is `p`, and
+    /// Publish accepted pressure [Pa], temperature [K], mass [kg] and volume
+    /// [m3] as scalar signals `pressure`, `temperature`, `mass` and `volume`.
+    ///
+    /// These observations are held at the start of each proposed step, not
+    /// the endpoint or the work-conjugate mean returned by a physical port.
+    /// They carry no energy. Their input derivatives are zero at fixed accepted
+    /// state; control accuracy and stability remain properties of the assembled
+    /// system and its step size. Publishing is idempotent and may precede or
+    /// follow [`Self::insulated`] or [`Self::streaming`]. Physical ports always
+    /// precede these signals, and publishing changes no native state codec.
+    #[must_use]
+    pub fn publishing(mut self) -> Self {
+        if !self.published {
+            for name in ["pressure", "temperature", "mass", "volume"] {
+                self.ports.push(PortSpec::signal_out(
+                    StableId::new(name).expect("static gas observation name"),
+                    NonZeroUsize::MIN,
+                ));
+            }
+            self.published = true;
+        }
+        self
+    }
+
+    /// The same cavity behind an insulating wall: its one physical port is `p`, and
     /// a step is the two-port cavity's with a heat rate of exactly zero.
     ///
     /// The work pressure it returns rises with the compression flow it
-    /// receives, so its class is [`Class::Monotone1d`]. The two-port
-    /// cavity's stays [`Class::Smooth`]: with a heat partner in a loop its
-    /// map has two inputs, and no scalar class describes it.
+    /// receives, so without published signals its class is [`Class::Monotone1d`].
+    /// With a heat port or published observations the map is vector-valued
+    /// and stays [`Class::Smooth`].
     ///
     /// Two things follow from the class. A kernel that differences only
     /// smooth components (fs-system today) needs this cavity's tangent: in
@@ -263,8 +284,10 @@ impl GasCavity {
         if self.stream.is_some() {
             return Err(invalid("a streaming gas cavity keeps its heat port"));
         }
-        self.ports.truncate(1);
-        self.insulated = true;
+        if !self.insulated {
+            self.ports.remove(1);
+            self.insulated = true;
+        }
         Ok(self)
     }
 
@@ -276,10 +299,14 @@ impl GasCavity {
     /// species' own datum and each species' mass rate [kg/s], and returns
     /// the pressure [Pa], specific enthalpy [J/kg] and species mass
     /// fractions the cavity had when the step began. The species rates are
-    /// what changes the inventory; the mass rate is not read, and nothing
-    /// checks that it is their sum. A species increment too small to change
-    /// what is held is dropped. A step that would draw more of a species
-    /// than is held, or all of the gas, is shortened.
+    /// what changes the inventory. The component exposes the native total
+    /// and species masses for the kernel's independent endpoint audits, so
+    /// inconsistent total/species transport cannot publish an accepted step.
+    /// Proposals themselves allow independent port probes for the interface
+    /// Jacobian. A species increment too small to change what is held is
+    /// dropped within the shared audit's rounding allowance. A step that
+    /// would draw more of a species than is held, or all of the gas, is
+    /// shortened.
     ///
     /// The stream declares its ordered species, source cards, molar masses
     /// and caloric conventions. Connections refuse a different catalog or
@@ -313,7 +340,8 @@ impl GasCavity {
             .map(|species| species.species().clone())
             .collect();
         if self.stream.is_none() {
-            self.ports.push(
+            self.ports.insert(
+                2,
                 PortSpec::identified_stream(
                     StableId::new("stream").expect("static port name"),
                     PortRole::FlowIn,
@@ -341,21 +369,31 @@ impl GasCavity {
         self.controls
     }
 
+    fn output_width(&self) -> usize {
+        let physical = self.stream.as_ref().map_or_else(
+            || if self.insulated { 1 } else { 2 },
+            |stream| 2 + STREAM_CARRIED + stream.species.len(),
+        );
+        physical + if self.published { 4 } else { 0 }
+    }
+
+    /// Called only after admission and the final cancellation poll. Every
+    /// observation is a native accepted-state value, independent of this trial.
+    fn publish(&self, old: &ClosedGasParcel, outputs: &mut [f64]) {
+        if self.published {
+            let start = outputs.len() - 4;
+            outputs[start..].copy_from_slice(&[
+                old.state().state().pressure,
+                old.state().state().temperature,
+                old.mass_kg(),
+                old.volume_m3(),
+            ]);
+        }
+    }
+
     /// Depletion may remove species; it may not replace a retained source.
     fn admit_stream_state(&self, state: &ClosedGasParcel) -> Result<(), GasEnergyError> {
-        let catalog = self.reference.model().thermodynamics().components();
-        for active in state.model().thermodynamics().components() {
-            if catalog
-                .iter()
-                .find(|model| model.species() == active.species())
-                != Some(active)
-            {
-                return Err(invalid(
-                    "streaming state differs from the declared gas catalog",
-                ));
-            }
-        }
-        Ok(())
+        self.reference.admit_inventory_state(state)
     }
 
     /// Compression flow and heat rate of a step: as received, or for an
@@ -490,7 +528,7 @@ impl GasCavity {
         poll(cx)?;
         let width = 2 + STREAM_CARRIED + stream.species.len();
         if inputs.len() != width
-            || outputs.len() != width
+            || outputs.len() != self.output_width()
             || inputs.iter().any(|value| !value.is_finite())
         {
             return Err(invalid(
@@ -583,8 +621,92 @@ impl GasCavity {
         outputs[1] = theta;
         outputs[2 + STREAM_PRESSURE] = pressure_old;
         outputs[2 + STREAM_SPECIFIC_ENTHALPY] = enthalpy_old;
-        outputs[2 + STREAM_CARRIED..].copy_from_slice(&fractions);
+        outputs[2 + STREAM_CARRIED..width].copy_from_slice(&fractions);
+        self.publish(old, outputs);
         Ok(Proposal::Step(receipt))
+    }
+
+    /// The native closed-cavity candidate and its complete account, shared by
+    /// proposal and the locally condensed stage tier. Nothing is published here.
+    fn closed_step(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        cx: &Cx<'_>,
+    ) -> Result<(GasDiscreteGradientCandidate, Receipt), GasEnergyError> {
+        let (trial, stored_old) = self.trial(old, dt_s, inputs, cx)?;
+        let step = trial.step();
+        let pressure = step.work_pressure_pa;
+        let theta = trial.thermodynamic_mean().state().temperature;
+        let stored_new = self
+            .reference
+            .stored_energy_change_to(trial.endpoint(), || cx.is_cancel_requested())?;
+        let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
+        // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
+        // while the kernel independently books the prescribed dt*f on the wire.
+        // That representation defect stays visible in the ledger, not in heat.
+        let rounding = 64.0 * f64::EPSILON;
+        let allowance = budget
+            + rounding * stored_old.abs()
+            + rounding * stored_new.abs()
+            + rounding * step.stored_energy_change_j.abs()
+            + rounding * step.supplied_heat_j.abs()
+            + rounding * step.work_by_gas_j.abs()
+            + rounding * (pressure * old.volume_m3()).abs()
+            + rounding * (pressure * step.final_volume_m3).abs();
+        let residual = step
+            .energy_residual_j
+            .abs()
+            .max(step.gibbs_residual_j.abs())
+            .max(theta * step.entropy_residual_j_k.abs());
+        if !(allowance.is_finite() && residual.is_finite()) {
+            return Err(invalid("gas cavity energy account is unrepresentable"));
+        }
+        let receipt = Receipt {
+            stored_change_j: step.stored_energy_change_j,
+            dissipated_j: 0.0,
+            numerical_loss_j: -step.energy_residual_j,
+            // The gas-side heat entropy is Q/theta. The native Gibbs owner
+            // separately bounds Delta S-Q/theta; a numerical entropy residual
+            // is not physical entropy generation.
+            entropy_generated_j_per_k: 0.0,
+            energy_tolerance_j: allowance,
+            residual,
+            // Converting the owner's entropy bound budget/theta back to
+            // joules can round upward once, although that native gate passed.
+            tolerance: budget.next_up().min(f64::MAX),
+        };
+        poll(cx)?;
+        Ok((trial, receipt))
+    }
+
+    fn closed_outputs(
+        &self,
+        old: &ClosedGasParcel,
+        trial: &GasDiscreteGradientCandidate,
+        outputs: &mut [f64],
+    ) {
+        outputs[0] = trial.step().work_pressure_pa;
+        if !self.insulated {
+            outputs[1] = trial.thermodynamic_mean().state().temperature;
+        }
+        self.publish(old, outputs);
+    }
+
+    /// The stage eliminates the native unknowns locally; none may be supplied.
+    fn admit_stage(&self, dt_s: f64, inputs: &[f64], z: &[f64]) -> Result<(), GasEnergyError> {
+        if self.stream.is_some() {
+            return Err(invalid(NO_STAGE_RESIDUAL));
+        }
+        if !z.is_empty() {
+            return Err(invalid("a condensed gas stage has zero internal unknowns"));
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0) {
+            return Err(invalid("gas cavity requires a positive finite timestep"));
+        }
+        self.held(inputs)?;
+        Ok(())
     }
 
     fn jacobian(
@@ -659,12 +781,12 @@ impl Component for GasCavity {
     }
 
     fn class(&self) -> Class {
-        if self.insulated {
+        if self.insulated && !self.published {
             // One input, and the work pressure rises with the compression.
             return Class::Monotone1d;
         }
-        // There are two coupled nonlinear inputs; the scalar monotone
-        // pressure solve does not classify the complete heat/volume map.
+        // A heat port or published observations make the map vector-valued;
+        // the scalar monotone pressure solve does not classify that map.
         Class::Smooth
     }
 
@@ -683,6 +805,36 @@ impl Component for GasCavity {
         self.reference.stored_energy_change_to(state, || false)
     }
 
+    fn stored_mass_kg(&self, state: &ClosedGasParcel) -> Result<Option<f64>, GasEnergyError> {
+        if self.stream.is_some() {
+            self.admit_stream_state(state)?;
+        } else {
+            // The native endpoint check retains the closed parcel's mass,
+            // complete source model and auxiliary material coordinates.
+            self.reference.stored_energy_change_to(state, || false)?;
+        }
+        Ok(Some(state.mass_kg()))
+    }
+
+    fn stored_carried_quantity(
+        &self,
+        state: &ClosedGasParcel,
+        carried: usize,
+    ) -> Result<Option<f64>, GasEnergyError> {
+        let Some(species) = self
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.species.get(carried))
+        else {
+            return Ok(None);
+        };
+        self.admit_stream_state(state)?;
+        // The stream keeps its reference catalog order even after depletion
+        // removes a species from the active mixture. The native inventory
+        // owner measures that species as zero until it enters again.
+        state.species_mass_kg(species).map(Some)
+    }
+
     fn propose(
         &self,
         old: &ClosedGasParcel,
@@ -695,82 +847,33 @@ impl Component for GasCavity {
         if let Some(stream) = &self.stream {
             return self.propose_streaming(stream, old, dt_s, inputs, new, outputs, cx);
         }
-        if outputs.len() != self.ports.len() {
-            return Err(invalid(if self.insulated {
-                "an insulated gas cavity requires one scalar port output"
-            } else {
-                "gas cavity requires two scalar port outputs"
-            }));
+        if outputs.len() != self.output_width() {
+            return Err(invalid("gas cavity output extent must match its physical and signal ports"));
         }
-        let (trial, stored_old) = self.trial(old, dt_s, inputs, cx)?;
-        let step = trial.step();
-        let pressure = step.work_pressure_pa;
-        let theta = trial.thermodynamic_mean().state().temperature;
-        let stored_new = self
-            .reference
-            .stored_energy_change_to(trial.endpoint(), || cx.is_cancel_requested())?;
-        let budget = old.mass_kg() * self.controls.energy_tolerance_j_kg;
-        // Include p*V: forming V1=V0-dt*f rounds the represented displacement,
-        // while the kernel independently books the prescribed dt*f on the wire.
-        // That representation defect stays visible in the ledger, not in heat.
-        let rounding = 64.0 * f64::EPSILON;
-        let allowance = budget
-            + rounding * stored_old.abs()
-            + rounding * stored_new.abs()
-            + rounding * step.stored_energy_change_j.abs()
-            + rounding * step.supplied_heat_j.abs()
-            + rounding * step.work_by_gas_j.abs()
-            + rounding * (pressure * old.volume_m3()).abs()
-            + rounding * (pressure * step.final_volume_m3).abs();
-        let residual = step
-            .energy_residual_j
-            .abs()
-            .max(step.gibbs_residual_j.abs())
-            .max(theta * step.entropy_residual_j_k.abs());
-        if !(allowance.is_finite() && residual.is_finite()) {
-            return Err(invalid("gas cavity energy account is unrepresentable"));
-        }
-        let receipt = Receipt {
-            stored_change_j: step.stored_energy_change_j,
-            dissipated_j: 0.0,
-            numerical_loss_j: -step.energy_residual_j,
-            // The gas-side heat entropy is Q/theta. The native Gibbs owner
-            // separately bounds Delta S-Q/theta; a numerical entropy residual
-            // is not physical entropy generation.
-            entropy_generated_j_per_k: 0.0,
-            energy_tolerance_j: allowance,
-            residual,
-            // Converting the owner's entropy bound budget/theta back to
-            // joules can round upward once, although that native gate passed.
-            tolerance: budget.next_up().min(f64::MAX),
-        };
-        poll(cx)?;
+        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
+        self.closed_outputs(old, &trial, outputs);
         let (endpoint, _) = trial.into_parts();
         *new = endpoint;
-        outputs[0] = pressure;
-        // An insulated cavity has no heat port to return its mean
-        // temperature on.
-        if let Some(mean) = outputs.get_mut(1) {
-            *mean = theta;
-        }
         Ok(Proposal::Step(receipt))
     }
 
     const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
         owner: "fs-gas::component::GasCavity",
-        state_family: "closed-gas-parcel-state",
-        schema_grammar: "a closed parcel's volume, temperature and pressure on the cavity's reference",
-        codec_grammar: "three words: the bits of the volume, the temperature and the pressure",
+        state_family: "gas-cavity-parcel-state",
+        schema_grammar: "closed cavity: parcel volume, temperature and pressure on the cavity's reference; streaming cavity: version tag, mass, volume, temperature, pressure, fraction basis and N reference species fractions",
+        codec_grammar: "closed: three u64 words (f64 bits of volume, temperature, pressure); streaming: 6+N u64 words (version tag, f64 bits of mass, volume, temperature, pressure, basis code, and N f64 fraction bits)",
         codec_version: 1,
     });
 
-    /// Refuses, writing nothing, for a streaming cavity, whose inventory is
-    /// part of its state, and for a parcel that is not on the reference's
-    /// model, mass and other point axes (the owner's own check of an energy
-    /// increment from the reference).
+    /// A closed cavity retains its three-word codec. An open cavity delegates
+    /// accepted mass and composition to the native inventory codec. Both
+    /// refuse foreign source models or auxiliary axes without writing anything.
     fn encode_state(&self, state: &ClosedGasParcel, words: &mut Vec<u64>) -> bool {
+        if self.stream.is_some() {
+            return self.reference.encode_inventory_state(state, words).is_ok();
+        }
         let on_reference = self.reference.stored_energy_change_to(state, || false);
-        if self.stream.is_some() || on_reference.is_err() {
+        if on_reference.is_err() {
             return false;
         }
         state.state_words(words);
@@ -786,12 +889,12 @@ impl Component for GasCavity {
     /// owner computes for the other two is refused, and only if the cavity
     /// can measure its energy from the reference.
     fn decode_state(&self, words: &[u64]) -> Option<ClosedGasParcel> {
+        if self.stream.is_some() {
+            return self.reference.decode_inventory_state(words).ok();
+        }
         let &[volume, temperature, _] = words else {
             return None;
         };
-        if self.stream.is_some() {
-            return None;
-        }
         let mut rebuilt = Vec::with_capacity(words.len());
         self.reference.state_words(&mut rebuilt);
         let state = if rebuilt == words {
@@ -808,15 +911,17 @@ impl Component for GasCavity {
         (rebuilt == words && held.is_ok()).then_some(state)
     }
 
-    /// Nothing at all for a streaming cavity, which has no codec.
+    /// The reference, solve controls and port mode bind durable state.
+    /// Unpublished identities remain unchanged; published ones add a version tag.
     fn identity_words(&self, words: &mut Vec<u64>) {
         let Self {
             reference,
             controls,
-            // Derived from `insulated` and `stream`.
+            // Derived from `insulated`, `stream` and `published`.
             ports: _,
             stream,
             insulated,
+            published,
         } = self;
         let GasEnergySolve {
             minimum_temperature_k,
@@ -824,14 +929,123 @@ impl Component for GasCavity {
             energy_tolerance_j_kg,
             maximum_iterations,
         } = controls;
-        if stream.is_some() {
-            return;
-        }
-        words.push(u64::from_le_bytes(*b"gascavty"));
+        words.push(u64::from_le_bytes(if stream.is_some() {
+            *b"gasopen1"
+        } else {
+            *b"gascavty"
+        }));
         reference.identity_words(words);
         words.extend([minimum_temperature_k, maximum_temperature_k].map(|x| x.to_bits()));
         words.push(energy_tolerance_j_kg.to_bits());
         words.extend([*maximum_iterations as u64, u64::from(*insulated)]);
+        if let Some(stream) = stream {
+            words.push(stream.mass_tolerance_kg.to_bits());
+        }
+        if *published {
+            words.push(u64::from_le_bytes(*b"gaspub01"));
+        }
+    }
+}
+
+/// The native thermodynamic solve is eliminated locally. A surrounding
+/// monolithic solve therefore sees only the pressure/heat port equations,
+/// and their analytic derivatives remain owned by `PortTangent`.
+impl StageResidual for GasCavity {
+    fn unknowns(&self) -> usize {
+        0
+    }
+
+    fn initial_guess(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &mut [f64],
+    ) -> Result<(), GasEnergyError> {
+        self.admit_stage(dt_s, inputs, z)
+    }
+
+    fn residual(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        r: &mut [f64],
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !r.is_empty() || outputs.len() != self.output_width() {
+            return Err(invalid(
+                "condensed gas stage residual/output extent mismatch",
+            ));
+        }
+        let (trial, _) = self.closed_step(old, dt_s, inputs, cx)?;
+        self.closed_outputs(old, &trial, outputs);
+        Ok(())
+    }
+
+    fn jvp_z(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        dz: &[f64],
+        dr: &mut [f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !dz.is_empty() || !dr.is_empty() || d_outputs.len() != self.output_width() {
+            return Err(invalid("condensed gas stage tangent extent mismatch"));
+        }
+        d_outputs.fill(0.0);
+        Ok(())
+    }
+
+    fn vjp_z(
+        &self,
+        _old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        bar_r: &[f64],
+        bar_outputs: &[f64],
+        bar_z: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        if !bar_r.is_empty()
+            || !bar_z.is_empty()
+            || bar_outputs.len() != self.output_width()
+            || bar_outputs.iter().any(|value| !value.is_finite())
+        {
+            return Err(invalid(
+                "condensed gas stage transpose extent or weight mismatch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn accept(
+        &self,
+        old: &ClosedGasParcel,
+        dt_s: f64,
+        inputs: &[f64],
+        z: &[f64],
+        new: &mut ClosedGasParcel,
+        cx: &Cx<'_>,
+    ) -> Result<Receipt, GasEnergyError> {
+        poll(cx)?;
+        self.admit_stage(dt_s, inputs, z)?;
+        let (trial, receipt) = self.closed_step(old, dt_s, inputs, cx)?;
+        *new = trial.into_parts().0;
+        Ok(receipt)
     }
 }
 
@@ -848,13 +1062,15 @@ impl PortTangent for GasCavity {
         if self.stream.is_some() {
             return Err(invalid(NO_TANGENT));
         }
+        if d_outputs.len() != self.output_width() {
+            return Err(invalid("gas cavity tangent output extent must match its ports"));
+        }
         if self.insulated {
-            return self.insulated_slope(old, dt_s, inputs, d_inputs, d_outputs, cx);
+            self.insulated_slope(old, dt_s, inputs, d_inputs, &mut d_outputs[..1], cx)?;
+            d_outputs[1..].fill(0.0);
+            return Ok(());
         }
         let direction = pair(d_inputs)?;
-        if d_outputs.len() != 2 {
-            return Err(invalid("gas cavity requires two scalar tangent outputs"));
-        }
         let j = self.jacobian(old, dt_s, inputs, cx)?;
         let result = [
             j[0][0] * direction[0] + j[0][1] * direction[1],
@@ -862,7 +1078,8 @@ impl PortTangent for GasCavity {
         ];
         pair(&result)?;
         poll(cx)?;
-        d_outputs.copy_from_slice(&result);
+        d_outputs[..2].copy_from_slice(&result);
+        d_outputs[2..].fill(0.0);
         Ok(())
     }
 
@@ -878,11 +1095,16 @@ impl PortTangent for GasCavity {
         if self.stream.is_some() {
             return Err(invalid(NO_TANGENT));
         }
+        if bar_outputs.len() != self.output_width()
+            || bar_outputs.iter().any(|value| !value.is_finite())
+        {
+            return Err(invalid("gas cavity requires one finite tangent weight per output"));
+        }
         if self.insulated {
             // One by one: the transpose is the slope itself.
-            return self.insulated_slope(old, dt_s, inputs, bar_outputs, bar_inputs, cx);
+            return self.insulated_slope(old, dt_s, inputs, &bar_outputs[..1], bar_inputs, cx);
         }
-        let weights = pair(bar_outputs)?;
+        let weights = pair(&bar_outputs[..2])?;
         if bar_inputs.len() != 2 {
             return Err(invalid("gas cavity requires two scalar tangent inputs"));
         }
@@ -896,4 +1118,109 @@ impl PortTangent for GasCavity {
         bar_inputs.copy_from_slice(&result);
         Ok(())
     }
+}
+
+/// Build a pure-species [`ClosedGasParcel`] from a single [`fs_matdb::MaterialCard`]
+/// carrying a `molar_mass` claim (with `[elemental_reference=...]` provenance),
+/// NASA-9 constitutive model cards (`nasa9-standard-state` v1), and transport claims.
+///
+/// # Errors
+/// Refuses missing or ambiguous species metadata, NASA-9 cards, or out-of-domain states.
+pub fn parcel_from_material_card(
+    card: &fs_matdb::MaterialCard,
+    point: fs_matdb::QueryPoint,
+    volume_m3: f64,
+) -> Result<ClosedGasParcel, GasEnergyError> {
+    use fs_matdb::PropertyValue;
+    use fs_material::state_point::MaterialPropertySelection;
+    use fs_material::thermochemical_gas::{SpeciesTransportMaterial, ThermochemicalGasModel};
+    use fs_qty::Pressure;
+    use fs_thermochem::mixture::FrozenIdealGasMixtureModelV1;
+    use fs_thermochem::{
+        Composition, CompositionBasis, ElementalReferenceIdV1, NASA9_LAW_ID_V1, Nasa9RegionV1,
+        Nasa9StandardStateModelV1, ReferenceEquationOfStateV1, StandardStateConventionV1,
+        StandardStatePhaseV1,
+    };
+
+    if card.id().phase != "gas" {
+        return Err(invalid("gas cavity material card must declare phase `gas`"));
+    }
+    let species = SpeciesId::new(&card.id().chemistry)
+        .map_err(|_| invalid("gas cavity material card chemistry is not a valid SpeciesId"))?;
+    let mut molar_claims = card
+        .claims()
+        .claims_ordered()
+        .filter(|(_, c)| c.key.name() == "molar_mass" && c.key.dims() == MolarMass::DIMS);
+    let (_, molar_claim) = molar_claims
+        .next()
+        .ok_or_else(|| invalid("gas cavity material card has no molar_mass claim"))?;
+    if molar_claims.next().is_some() {
+        return Err(invalid(
+            "gas cavity material card has multiple molar_mass claims",
+        ));
+    }
+    let PropertyValue::Scalar {
+        value: molar_mass, ..
+    } = molar_claim.value
+    else {
+        return Err(invalid("gas cavity molar_mass claim must be a scalar"));
+    };
+    let elem = molar_claim
+        .provenance
+        .source
+        .split_once("[elemental_reference=")
+        .and_then(|(_, rest)| rest.split_once(']').map(|(id, _)| id))
+        .ok_or_else(|| invalid("molar_mass provenance missing [elemental_reference=...]"))?;
+    let elemental_ref = ElementalReferenceIdV1::new(elem)
+        .map_err(|_| invalid("invalid elemental_reference in molar_mass provenance"))?;
+    let mut regions: Vec<Nasa9RegionV1> = card
+        .models()
+        .iter()
+        .filter(|m| m.law.0 == NASA9_LAW_ID_V1)
+        .cloned()
+        .map(Nasa9RegionV1::from_card)
+        .collect::<Result<_, _>>()
+        .map_err(|_| invalid("invalid NASA-9 constitutive model card on material card"))?;
+    if regions.is_empty() {
+        return Err(invalid(
+            "gas cavity material card has no NASA-9 model cards",
+        ));
+    }
+    regions.sort_by(|a, b| {
+        a.temperature_min()
+            .value()
+            .total_cmp(&b.temperature_min().value())
+    });
+    let ref_p = regions[0]
+        .card()
+        .parameters
+        .get("reference_pressure")
+        .filter(|p| p.dims == Pressure::DIMS)
+        .map(|p| p.value)
+        .ok_or_else(|| invalid("NASA-9 region missing reference_pressure [Pa]"))?;
+    let convention = StandardStateConventionV1::new(
+        StandardStatePhaseV1::Gas,
+        ReferenceEquationOfStateV1::IdealGas,
+        Pressure::new(ref_p),
+        elemental_ref,
+    )
+    .map_err(|_| invalid("invalid ideal-gas standard-state convention"))?;
+    let thermo = Nasa9StandardStateModelV1::new(
+        species.clone(),
+        MolarMass::new(molar_mass),
+        convention,
+        regions,
+    )
+    .map_err(|_| invalid("NASA-9 species construction refused"))?;
+    let comp = Composition::new(CompositionBasis::MoleFraction, vec![1.0])
+        .map_err(|_| invalid("pure-species mole composition refused"))?;
+    let mixture = FrozenIdealGasMixtureModelV1::new(vec![thermo], comp)
+        .map_err(|_| invalid("frozen ideal-gas mixture construction refused"))?;
+    let transport = SpeciesTransportMaterial {
+        species,
+        material: card.clone(),
+        selection: MaterialPropertySelection::SingleClaimOnly,
+    };
+    let model = ThermochemicalGasModel::new(mixture, vec![transport], None)?;
+    ClosedGasParcel::new(model, point, volume_m3)
 }

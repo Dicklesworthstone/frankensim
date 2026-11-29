@@ -2,6 +2,9 @@
 //! analytic thermal paths and a piston assembled without pairing code.
 #![cfg(feature = "component")]
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -17,7 +20,7 @@ use fs_material::thermochemical_gas::{SpeciesTransportMaterial, ThermochemicalGa
 use fs_ports::component::conformance::{
     Case, Observed, ReversalAllowance, check_component, check_port_tangent, check_time_reversal,
 };
-use fs_ports::component::{Class, Component, PortTangent, Proposal};
+use fs_ports::component::{Class, Component, ContractViolation, PortTangent, Proposal};
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{DynViscosity, MolarMass, Pressure, QuantitySpec, Temperature};
 use fs_system::elements::{Force, Mass, Motion, Restriction, SourceAccount, Waveform};
@@ -29,6 +32,12 @@ use fs_thermochem::{
     ReferenceEquationOfStateV1, SpeciesId, StandardStateConventionV1, StandardStatePhaseV1,
     UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R, required_nasa9_parameter_dims,
 };
+
+#[path = "component/catalog_identity.rs"]
+mod catalog_identity;
+
+#[path = "component/stage_residual.rs"]
+mod stage_residual;
 
 const T0: f64 = 400.0;
 const P0: f64 = 100_000.0;
@@ -976,6 +985,31 @@ fn exchange(
             worst[5] = worst[5].max(gap(returned(&system, "p"), work_pa) / work_pa);
         }
     });
+    // Both native cavities now expose independent inventories to the same
+    // audits as the transport. Coverage must include every accepted step;
+    // an unavailable inventory must not look like a closed balance.
+    let ledger = system.ledger();
+    close(ledger.mass_residual_kg().unwrap(), 0.0, 1.0e-16);
+    for coordinate in 0..2 {
+        close(ledger.carried_residual(coordinate).unwrap(), 0.0, 1.0e-16);
+    }
+    for account in &ledger.nodes {
+        assert_eq!(account.mass.as_ref().unwrap().audited_steps, u64::from(steps));
+        for carried in &account.carried {
+            assert_eq!(carried.as_ref().unwrap().audited_steps, u64::from(steps));
+        }
+    }
+    let final_mass: f64 = nodes.iter()
+        .map(|node| system.state::<ClosedGasParcel>(*node).unwrap().mass_kg()).sum();
+    close(final_mass, start.iter().map(ClosedGasParcel::mass_kg).sum(), 1.0e-16);
+    for species in start[0].model().thermodynamics().components() {
+        let initial: f64 = start.iter()
+            .map(|gas| gas.species_mass_kg(species.species()).unwrap()).sum();
+        let final_inventory: f64 = nodes.iter()
+            .map(|node| system.state::<ClosedGasParcel>(*node).unwrap()
+                .species_mass_kg(species.species()).unwrap()).sum();
+        close(final_inventory, initial, 1.0e-16);
+    }
     Exchange {
         worst,
         steps: directions,
@@ -1048,6 +1082,89 @@ fn a_heated_and_compressed_cavity_turns_the_flow_round_and_keeps_the_owners_orde
     // The ledger closes on the heat supplied and the wall's work. Measured
     // 9.1e-13 J of the 32 J of heat.
     close(run.ledger_j, 0.0, 1.0e-10);
+}
+
+#[test]
+fn stream_mass_mismatch_is_refused_before_a_system_publishes() {
+    let gas = mixture(0.6, 1.5e5);
+    let cavity = streaming(gas.clone());
+    let rate = 1.0e-4;
+    let fraction = heavy_kg(&gas) / gas.mass_kg();
+    let enthalpy = gas.state().specific_enthalpy_j_kg();
+    let valid = [rate, rate * enthalpy, rate * fraction, rate * (1.0 - fraction)];
+    let prescribed = Rc::new(Cell::new(valid));
+    let mut builder = SystemBuilder::new();
+    let node = builder.add("cavity", cavity, gas).unwrap();
+    for name in ["p", "heat"] {
+        builder.boundary(
+            builder.port(node, name).unwrap(), Box::new(|_, _, values| values.fill(0.0)),
+        ).unwrap();
+    }
+    let stream = builder.port(node, "stream").unwrap();
+    let boundary = Rc::clone(&prescribed);
+    builder.boundary(stream, Box::new(move |_, _, values| {
+        values.copy_from_slice(&boundary.get());
+    })).unwrap();
+    let mut system = builder.seal().unwrap();
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        system.step(1.0e-3, cx).unwrap();
+        let before = system.state::<ClosedGasParcel>(node).unwrap().clone();
+        let ledger = system.ledger().clone();
+        let time = system.time_s().to_bits();
+        let steps = system.steps();
+        let input = system.last_input(stream).to_vec();
+        let output = system.last_output(stream).to_vec();
+        // A phantom total-mass inflow and real species inflow with no total
+        // mass on the wire both used to pass the energy-only cavity audit.
+        for invalid in [
+            [rate, 0.0, 0.0, 0.0],
+            [0.0, valid[1], valid[2], valid[3]],
+        ] {
+            prescribed.set(invalid);
+            let result = system.step(1.0e-3, cx);
+            assert!(matches!(
+                result,
+                Err(SystemError::Contract {
+                    ref node, violation: ContractViolation::MassBalance { .. },
+                }) if node == "cavity"
+            ), "{result:?}");
+            assert_eq!(system.state::<ClosedGasParcel>(node).unwrap(), &before);
+            assert_eq!(system.ledger(), &ledger);
+            assert_eq!(system.time_s().to_bits(), time);
+            assert_eq!(system.steps(), steps);
+            assert_eq!(system.last_input(stream), input);
+            assert_eq!(system.last_output(stream), output);
+        }
+        prescribed.set(valid);
+        system.step(1.0e-3, cx).unwrap();
+        assert_eq!(system.steps(), steps + 1);
+        assert_eq!(system.ledger().nodes[node.index()].mass.as_ref().unwrap().audited_steps, steps + 1);
+    });
+}
+
+#[test]
+fn cavity_inventory_measurements_preserve_source_admission_and_catalog_order() {
+    let gas = mixture(0.6, 1.5e5);
+    let closed = GasCavity::new(gas.clone(), controls()).unwrap();
+    assert_eq!(closed.stored_mass_kg(&gas).unwrap(), Some(gas.mass_kg()));
+    assert_eq!(closed.stored_carried_quantity(&gas, 0).unwrap(), None);
+    let cavity = closed.clone().streaming(1.0e-15).unwrap();
+    // The active mixture may store the same original models in a different
+    // order. Stream coordinates always name the reference catalog's order.
+    let reordered = catalog_parcel(
+        gas.model().thermodynamics().components().iter().rev().cloned().collect(),
+        vec![0.4, 0.6],
+        1.5e5,
+    );
+    for (index, species) in gas.model().thermodynamics().components().iter().enumerate() {
+        assert_eq!(cavity.stored_carried_quantity(&reordered, index).unwrap(),
+            Some(reordered.species_mass_kg(species.species()).unwrap()));
+    }
+    assert_eq!(cavity.stored_carried_quantity(&gas, 2).unwrap(), None);
+    let foreign = parcel(0.0, 0.0);
+    assert!(closed.stored_mass_kg(&foreign).is_err());
+    assert!(cavity.stored_mass_kg(&foreign).is_err());
+    assert!(cavity.stored_carried_quantity(&foreign, 0).is_err());
 }
 
 #[test]
@@ -1144,6 +1261,9 @@ fn a_streaming_cavity_conforms_with_gas_entering_and_leaving_and_refuses_what_it
         // catalog. Pure light gas, with heavy gas arriving.
         let light = mixture(0.0, 1.0e5);
         assert_eq!(light.model().thermodynamics().components().len(), 1);
+        assert_eq!(cavity.stored_mass_kg(&light).unwrap(), Some(light.mass_kg()));
+        assert_eq!(cavity.stored_carried_quantity(&light, 0).unwrap(), Some(0.0));
+        assert_eq!(cavity.stored_carried_quantity(&light, 1).unwrap(), Some(light.mass_kg()));
         let arriving = [0.0, 0.0, 2.0e-4, 2.0e-4 * enthalpy, 2.0e-4, 0.0];
         let case = Case { state: &light, stale: &stale, dt_s: 1.0e-3, inputs: &arriving };
         let Ok(Observed::Stepped { outputs: held, .. }) = check_component(&cavity, &case, cx) else {
@@ -1152,9 +1272,37 @@ fn a_streaming_cavity_conforms_with_gas_entering_and_leaving_and_refuses_what_it
         assert_eq!([held[4].to_bits(), held[5].to_bits()], [0.0_f64.to_bits(), 1.0_f64.to_bits()]);
         let mut mixed = stale.clone();
         cavity.propose(&light, 1.0e-3, &arriving, &mut mixed, &mut six, cx).unwrap();
+        let saved = encoded(&cavity, &mixed).expect("streaming inventory codec");
+        assert_eq!(cavity.decode_state(&saved), Some(mixed.clone()));
         assert_eq!(mixed.model().thermodynamics().components().len(), 2);
         close(heavy_kg(&mixed), 2.0e-7, 1.0e-20);
         close(mixed.mass_kg(), light.mass_kg() + 2.0e-7, 1.0e-18);
+
+        // Remove the newly introduced species completely, with the native
+        // source's partial enthalpy, and then introduce it again. Its slot
+        // remains measured zero while absent, never unavailable or shifted.
+        let heavy = SpeciesId::new("heavy").unwrap();
+        let held_kg = mixed.species_mass_kg(&heavy).unwrap();
+        let partial_h = mixed.model().species_specific_enthalpy_j_kg(
+            &heavy, mixed.state().state().temperature,
+        ).unwrap();
+        let draining = [0.0, 0.0, -held_kg, -held_kg * partial_h, -held_kg, 0.0];
+        let case = Case { state: &mixed, stale: &stale, dt_s: 1.0, inputs: &draining };
+        assert!(matches!(check_component(&cavity, &case, cx), Ok(Observed::Stepped { .. })));
+        let mut depleted = stale.clone();
+        cavity.propose(&mixed, 1.0, &draining, &mut depleted, &mut six, cx).unwrap();
+        assert_eq!(depleted.model().thermodynamics().components().len(), 1);
+        assert_eq!(cavity.stored_carried_quantity(&depleted, 0).unwrap(), Some(0.0));
+        assert_eq!(cavity.stored_carried_quantity(&depleted, 1).unwrap(), Some(depleted.mass_kg()));
+        let saved = encoded(&cavity, &depleted).expect("depleted inventory codec");
+        assert_eq!(cavity.decode_state(&saved), Some(depleted.clone()));
+        let case = Case { state: &depleted, stale: &stale, dt_s: 1.0e-3, inputs: &arriving };
+        assert!(matches!(check_component(&cavity, &case, cx), Ok(Observed::Stepped { .. })));
+        let mut restored = stale.clone();
+        cavity.propose(&depleted, 1.0e-3, &arriving, &mut restored, &mut six, cx).unwrap();
+        close(cavity.stored_carried_quantity(&restored, 0).unwrap().unwrap(), 2.0e-7, 1.0e-20);
+        let saved = encoded(&cavity, &restored).expect("re-entered inventory codec");
+        assert_eq!(cavity.decode_state(&saved), Some(restored));
 
         // Cancellation, last: the gate stays requested.
         cx.cancel_gate().request();
@@ -1299,7 +1447,7 @@ fn the_same_source_cards_with_another_caloric_datum_do_not_connect() {
     let corrected = streaming(catalog_parcel(vec![corrected], vec![1.0], P0));
     let a = raw.ports()[2].stream_basis().unwrap();
     let b = corrected.ports()[2].stream_basis().unwrap();
-    assert_eq!(a.medium(), b.medium());
+    assert_ne!(a.medium(), b.medium());
     assert_ne!(a.enthalpy_reference(), b.enthalpy_reference());
     assert!(matches!(
         connect_streams(raw, corrected),
@@ -1342,6 +1490,164 @@ fn stepped(reference: &ClosedGasParcel, cx: &Cx<'_>) -> ClosedGasParcel {
     let cavity = GasCavity::new(reference.clone(), controls()).unwrap();
     let (first, _) = step(&cavity, reference, 1.0e-3, [0.03, 40.0], cx);
     step(&cavity, &first, 1.0e-3, [-0.01, -15.0], cx).0
+}
+
+#[test]
+fn publishing_closed_and_insulated_cavities_preserves_physics_and_exposes_accepted_state() {
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let reference = parcel(0.002, 7.0e6);
+        let old = stepped(&reference, cx);
+        let closed = GasCavity::new(reference, controls()).unwrap();
+        for insulated in [false, true] {
+            let plain = if insulated { closed.clone().insulated().unwrap() } else { closed.clone() };
+            let published = plain.clone().publishing().publishing();
+            let before_wall = closed.clone().publishing();
+            let before_wall = if insulated {
+                before_wall.insulated().unwrap().insulated().unwrap()
+            } else {
+                before_wall
+            };
+            assert_eq!(before_wall.ports(), published.ports());
+            assert_eq!(cavity_identity(&before_wall), cavity_identity(&published));
+            assert_ne!(cavity_identity(&plain), cavity_identity(&published));
+            assert_eq!(published.class(), Class::Smooth);
+            let inputs = if insulated { vec![0.02] } else { vec![0.02, 15.0] };
+            let physical = inputs.len();
+            let names: Vec<_> = published.ports()[physical..].iter()
+                .map(|port| port.id().as_str()).collect();
+            assert_eq!(names, ["pressure", "temperature", "mass", "volume"]);
+            let case = Case { state: &old, stale: &old, dt_s: 1.0e-3, inputs: &inputs };
+            check_component(&published, &case, cx).unwrap();
+            check_port_tangent(&published, &case, 2.0e-5, 1.0e-5, cx).unwrap();
+
+            let (mut expected, mut next) = (old.clone(), old.clone());
+            let mut original_outputs = vec![f64::NAN; physical];
+            let mut outputs = vec![f64::NAN; physical + 4];
+            let receipt = plain.propose(
+                &old, case.dt_s, &inputs, &mut expected, &mut original_outputs, cx,
+            ).unwrap();
+            assert_eq!(published.propose(
+                &old, case.dt_s, &inputs, &mut next, &mut outputs, cx,
+            ).unwrap(), receipt);
+            assert_eq!(next, expected);
+            assert_eq!(outputs[..physical].iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
+                original_outputs.iter().map(|value| value.to_bits()).collect::<Vec<_>>());
+            let observed = [old.state().state().pressure, old.state().state().temperature,
+                old.mass_kg(), old.volume_m3()];
+            assert_eq!(outputs[physical..].iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
+                observed.map(f64::to_bits));
+            assert_ne!(observed[0], next.state().state().pressure);
+            assert_ne!(observed[1], next.state().state().temperature);
+            assert_ne!(observed[3], next.volume_m3());
+            assert_eq!(encoded(&plain, &next), encoded(&published, &next));
+            let saved = encoded(&published, &next).unwrap();
+            assert_eq!(published.decode_state(&saved), Some(next));
+
+            let direction = vec![0.5; physical];
+            let mut jvp = vec![7.0; physical + 4];
+            let mut original_jvp = vec![7.0; physical];
+            published.jvp(&old, case.dt_s, &inputs, &direction, &mut jvp, cx).unwrap();
+            plain.jvp(&old, case.dt_s, &inputs, &direction, &mut original_jvp, cx).unwrap();
+            assert_eq!(&jvp[..physical], original_jvp.as_slice());
+            assert!(jvp[physical..].iter().all(|value| *value == 0.0));
+            let mut weights = vec![0.0; physical + 4];
+            weights[physical..].copy_from_slice(&[3.0, -7.0, 11.0, 13.0]);
+            let mut back = vec![7.0; physical];
+            published.vjp(&old, case.dt_s, &inputs, &weights, &mut back, cx).unwrap();
+            assert!(back.iter().all(|value| *value == 0.0));
+            weights[physical] = f64::NAN;
+            back.fill(7.0);
+            assert!(published.vjp(&old, case.dt_s, &inputs, &weights, &mut back, cx).is_err());
+            assert!(back.iter().all(|value| *value == 7.0));
+        }
+    });
+}
+
+#[test]
+fn publishing_streaming_cavities_preserves_source_catalog_mixing_and_inventory_codec() {
+    let reference = mixture(0.6, 1.5e5);
+    let old = mixture(0.0, 1.0e5);
+    let plain = streaming(reference.clone());
+    let published = plain.clone().publishing().publishing();
+    let before_stream = GasCavity::new(reference.clone(), controls()).unwrap().publishing()
+        .streaming(1.0e-15).unwrap().streaming(1.0e-15).unwrap();
+    assert_eq!(published.ports(), before_stream.ports());
+    assert_eq!(published.ports()[2], plain.ports()[2]);
+    assert_eq!(cavity_identity(&published), cavity_identity(&before_stream));
+    assert_ne!(cavity_identity(&published), cavity_identity(&plain));
+    let names: Vec<_> = published.ports().iter().map(|port| port.id().as_str()).collect();
+    assert_eq!(names, ["p", "heat", "stream", "pressure", "temperature", "mass", "volume"]);
+    // The reference catalog includes a currently absent species. Observations
+    // must use the accepted mixture, not the reference or the incoming candidate.
+    let rate = 2.0e-4;
+    let inputs = [2.0e-4, 15.0, rate, rate * reference.state().specific_enthalpy_j_kg(), rate, 0.0];
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let case = Case { state: &old, stale: &reference, dt_s: 1.0e-3, inputs: &inputs };
+        check_component(&published, &case, cx).unwrap();
+        let (mut expected, mut next) = (reference.clone(), reference.clone());
+        let (mut original, mut outputs) = ([f64::NAN; 6], [f64::NAN; 10]);
+        let receipt = plain.propose(&old, case.dt_s, &inputs, &mut expected, &mut original, cx).unwrap();
+        assert_eq!(published.propose(&old, case.dt_s, &inputs, &mut next, &mut outputs, cx).unwrap(), receipt);
+        assert_eq!(next, expected);
+        assert_eq!(outputs[..6].iter().map(|value| value.to_bits()).collect::<Vec<_>>(), original.map(f64::to_bits));
+        let observed = [old.state().state().pressure, old.state().state().temperature,
+            old.mass_kg(), old.volume_m3()];
+        assert_eq!(outputs[6..].iter().map(|value| value.to_bits()).collect::<Vec<_>>(), observed.map(f64::to_bits));
+        assert_ne!(observed[2], next.mass_kg());
+        assert_ne!(observed[3], next.volume_m3());
+        assert_eq!(published.stored_carried_quantity(&old, 0).unwrap(), Some(0.0));
+        close(published.stored_carried_quantity(&next, 0).unwrap().unwrap(), case.dt_s * rate, 1.0e-20);
+        assert_eq!(encoded(&plain, &next), encoded(&published, &next));
+        let saved = encoded(&published, &next).unwrap();
+        assert_eq!(published.decode_state(&saved), Some(next));
+        assert!(matches!(published.jvp(&old, case.dt_s, &inputs, &[0.0; 6], &mut outputs, cx),
+            Err(GasEnergyError::Invalid(why)) if why.contains("no port tangent")));
+        assert!(matches!(published.vjp(&old, case.dt_s, &inputs, &[0.0; 10], &mut original, cx),
+            Err(GasEnergyError::Invalid(why)) if why.contains("no port tangent")));
+    });
+}
+
+#[test]
+fn published_gas_signals_are_untouched_by_refusal_shortening_or_cancellation() {
+    let old = mixture(0.6, 1.5e5);
+    let stale = mixture(0.3, 1.0e5);
+    let foreign = parcel(0.0, 0.0);
+    for mode in 0..3 {
+        let cavity = GasCavity::new(old.clone(), controls()).unwrap().publishing();
+        let cavity = match mode {
+            0 => cavity,
+            1 => cavity.insulated().unwrap(),
+            _ => cavity.streaming(1.0e-15).unwrap(),
+        };
+        let mut inputs = vec![0.0; match mode { 0 => 2, 1 => 1, _ => 6 }];
+        let mut outputs = vec![7.0; inputs.len() + 4];
+        let mut next = stale.clone();
+        with_cx(&CancelGate::new_clock_free(), |cx| {
+            let last = outputs.len() - 1;
+            assert!(cavity.propose(&old, 1.0e-3, &inputs, &mut next, &mut outputs[..last], cx).is_err());
+            // A physical source refusal after shape admission still publishes nothing.
+            inputs[0] = 2.0;
+            assert!(cavity.propose(&old, 1.0e-3, &inputs, &mut next, &mut outputs, cx).is_err());
+            inputs[0] = 0.0;
+            assert!(cavity.propose(&foreign, 1.0e-3, &inputs, &mut next, &mut outputs, cx).is_err());
+            if mode == 2 {
+                // An overdraw is shortened before any observation can escape.
+                inputs[2] = -10.0;
+                inputs[3] = -10.0 * old.state().specific_enthalpy_j_kg();
+                inputs[5] = -10.0;
+                assert!(matches!(cavity.propose(&old, 1.0e-3, &inputs, &mut next, &mut outputs, cx).unwrap(),
+                    Proposal::Shorten { .. }));
+            }
+            assert_eq!(next, stale);
+            assert!(outputs.iter().all(|value| *value == 7.0));
+            inputs.fill(0.0);
+            cx.cancel_gate().request();
+            assert!(matches!(cavity.propose(&old, 1.0e-3, &inputs, &mut next, &mut outputs, cx),
+                Err(GasEnergyError::Cancelled)));
+            assert_eq!(next, stale);
+            assert!(outputs.iter().all(|value| *value == 7.0));
+        });
+    }
 }
 
 /// Claims, declared before the first run: a parcel's identity words are
@@ -1458,8 +1764,8 @@ fn the_cavity_writes_three_words_and_reads_back_the_parcel_that_goes_on_alike() 
 /// Claims, declared before the first run: the cavity's identity is equal for
 /// a cavity built again, and different for each limit of its solve, an
 /// insulating wall, another gas and a reference at another volume and
-/// temperature. A streaming cavity has no identity words, writes no state
-/// and reads none.
+/// temperature. A streaming cavity binds its mode and mass tolerance while
+/// preserving the reference source catalog in its inventory codec.
 #[test]
 fn the_cavitys_identity_follows_its_reference_its_solve_and_its_wall() {
     let reference = parcel(1.0e-4, 0.0);
@@ -1500,8 +1806,14 @@ fn the_cavitys_identity_follows_its_reference_its_solve_and_its_wall() {
         seen.push(named);
     }
     let streaming = cavity.streaming(1.0e-15).unwrap();
-    assert!(cavity_identity(&streaming).is_empty());
-    assert_eq!(encoded(&streaming, &moved), None);
+    let identity = cavity_identity(&streaming);
+    assert!(!identity.is_empty() && !seen.contains(&identity));
+    assert_ne!(
+        identity,
+        cavity_identity(&streaming.clone().streaming(2.0e-15).unwrap())
+    );
+    let saved = encoded(&streaming, &moved).expect("streaming codec");
+    assert_eq!(streaming.decode_state(&saved), Some(moved.clone()));
     assert!(streaming.decode_state(&state_of(&moved)).is_none());
 }
 
@@ -1539,4 +1851,312 @@ fn closed_gas_cavity_is_time_reversible() {
             }
         }
     });
+}
+
+#[test]
+fn streaming_inventory_snapshots_replay_native_mixing_heat_and_motion_exactly() {
+    let reference = mixture(0.6, 1.5e5);
+    let cavity = streaming(reference.clone());
+    let rebuilt_cavity = streaming(reference.clone());
+    let mut state = reference.clone();
+    let mut replay = None;
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        for step in 0..24 {
+            let rate = if step < 12 { 1.0e-4 } else { -7.0e-5 };
+            let fraction = if rate > 0.0 {
+                0.2
+            } else {
+                heavy_kg(&state) / state.mass_kg()
+            };
+            let inputs = [
+                1.0e-4,
+                5.0,
+                rate,
+                rate * state.state().specific_enthalpy_j_kg(),
+                rate * fraction,
+                rate * (1.0 - fraction),
+            ];
+            let mut next = reference.clone();
+            let mut outputs = [0.0; 6];
+            let proposal = cavity
+                .propose(&state, 1.0e-3, &inputs, &mut next, &mut outputs, cx)
+                .unwrap();
+            assert!(matches!(proposal, Proposal::Step(_)));
+            if let Some(previous) = &replay {
+                let mut resumed = reference.clone();
+                let mut resumed_outputs = [0.0; 6];
+                let result = rebuilt_cavity
+                    .propose(
+                        previous,
+                        1.0e-3,
+                        &inputs,
+                        &mut resumed,
+                        &mut resumed_outputs,
+                        cx,
+                    )
+                    .unwrap();
+                assert!(matches!(result, Proposal::Step(_)));
+                assert_eq!(resumed, next);
+                assert_eq!(resumed_outputs.map(f64::to_bits), outputs.map(f64::to_bits));
+            }
+            let words = encoded(&cavity, &next).unwrap();
+            let restored = rebuilt_cavity.decode_state(&words).unwrap();
+            assert_eq!(
+                restored, next,
+                "every native model, point and resolved-state field"
+            );
+            assert_eq!(encoded(&rebuilt_cavity, &restored), Some(words));
+            replay = Some(restored);
+            state = next;
+        }
+    });
+    assert_ne!(state.mass_kg(), reference.mass_kg());
+    assert_ne!(
+        state.model().thermodynamics().mole_composition(),
+        reference.model().thermodynamics().mole_composition()
+    );
+    assert_ne!(state.volume_m3(), reference.volume_m3());
+
+    // The original declared basis is part of the model's retained receipts.
+    let single = parcel(0.0, 0.0);
+    let model = single
+        .model()
+        .with_composition(Composition::new(CompositionBasis::MassFraction, vec![1.0]).unwrap())
+        .unwrap();
+    let by_mass = ClosedGasParcel::new(model, single.point().clone(), V0).unwrap();
+    let source = streaming(by_mass.clone());
+    assert_eq!(
+        source.decode_state(&encoded(&source, &by_mass).unwrap()),
+        Some(by_mass)
+    );
+}
+
+#[test]
+fn streaming_inventory_codec_and_admission_refuse_foreign_sources_and_bad_words() {
+    use MaterialPropertySelection::{PreferObservationBacked, SingleClaimOnly};
+    let reference = parcel(0.0, 0.0);
+    let cavity = streaming(reference.clone());
+    let original = encoded(&cavity, &reference).unwrap();
+    for foreign in [
+        parcel(1.0e-4, 0.0),
+        parcel_of(0.0, 0.0, 3.0e-5, SingleClaimOnly, false),
+        parcel_of(0.0, 0.0, 2.0e-5, PreferObservationBacked, false),
+        parcel_of(0.0, 0.0, 2.0e-5, SingleClaimOnly, true),
+        ClosedGasParcel::new(
+            reference.model().clone(),
+            reference.point().clone().with("material-lot", 7.0).unwrap(),
+            V0,
+        )
+        .unwrap(),
+    ] {
+        assert_eq!(encoded(&cavity, &foreign), None);
+        assert!(cavity.stored_mass_kg(&foreign).is_err());
+        assert!(cavity.stored_carried_quantity(&foreign, 0).is_err());
+        let mut target = reference.clone();
+        let mut output = [17.0; 5];
+        with_cx(&CancelGate::new_clock_free(), |cx| {
+            assert!(
+                cavity
+                    .propose(&foreign, 1.0e-3, &[0.0; 5], &mut target, &mut output, cx)
+                    .is_err()
+            );
+        });
+        assert_eq!(target, reference);
+        assert_eq!(output, [17.0; 5]);
+    }
+    for (index, bad) in [
+        (0, 0),
+        (1, 0),
+        (2, (-1.0_f64).to_bits()),
+        (3, f64::NAN.to_bits()),
+        (4, (2.0 * P0).to_bits()),
+        (5, 2),
+        (6, 0.5_f64.to_bits()),
+        (6, f64::INFINITY.to_bits()),
+    ] {
+        let mut words = original.clone();
+        words[index] = bad;
+        assert!(cavity.decode_state(&words).is_none(), "word {index}");
+    }
+    assert!(cavity.decode_state(&[]).is_none());
+    assert!(
+        cavity
+            .decode_state(&original[..original.len() - 1])
+            .is_none()
+    );
+    let mut extra = original.clone();
+    extra.push(0);
+    assert!(cavity.decode_state(&extra).is_none());
+    assert_eq!(encoded(&cavity, &reference), Some(original));
+
+    let catalog = streaming(mixture(0.6, 1.5e5));
+    let mut absent = encoded(&catalog, &mixture(0.0, P0)).unwrap();
+    assert_eq!(absent[6], 0.0_f64.to_bits());
+    absent[6] = (-0.0_f64).to_bits();
+    assert!(catalog.decode_state(&absent).is_none());
+}
+
+#[test]
+fn state_charter_describes_both_closed_and_streaming_codecs() {
+    let charter = GasCavity::STATE_CHARTER.expect("GasCavity declares a state charter");
+    assert_eq!(charter.owner, "fs-gas::component::GasCavity");
+    assert!(
+        charter.schema_grammar.contains("closed") && charter.schema_grammar.contains("streaming"),
+        "schema_grammar must describe both closed and streaming cavities: {}",
+        charter.schema_grammar
+    );
+    assert!(
+        charter.codec_grammar.contains("three") && charter.codec_grammar.contains("6+N"),
+        "codec_grammar must describe both 3-word closed and 6+N-word streaming codecs: {}",
+        charter.codec_grammar
+    );
+    let ref_closed = parcel(0.0, 0.0);
+    let closed = GasCavity::new(ref_closed.clone(), controls()).unwrap();
+    assert_eq!(encoded(&closed, &ref_closed).unwrap().len(), 3);
+    let ref_mix = mixture(0.6, 1.5e5);
+    let open = streaming(ref_mix.clone());
+    assert_eq!(encoded(&open, &ref_mix).unwrap().len(), 6 + 2);
+}
+
+#[test]
+fn n2_material_card_pack_matches_seed_v1_records_bit_for_bit_and_builds_cavity() {
+    use fs_gas::component::parcel_from_material_card;
+    use fs_matdb::NormalizedMaterialCardPack;
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(
+        root.join("examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk"),
+    )
+    .expect("generated N2 material-card pack must exist");
+    let pack = NormalizedMaterialCardPack::from_bytes(&bytes).expect("pack must decode");
+    let card = pack.card();
+    let id = card.id();
+    assert_eq!((id.chemistry.as_str(), id.phase.as_str()), ("N2", "gas"));
+    assert_eq!((id.process.as_str(), id.revision), ("dilute-ideal-gas", 0));
+    assert_eq!(card.claims().claims_ordered().count(), 3);
+
+    // 1. Seed `nitrogen` (species.tsv): molar mass, normalization receipt, elemental reference.
+    let sp_tsv =
+        std::fs::read_to_string(root.join("data/matdb/seed-v1/nitrogen/species.tsv")).unwrap();
+    let sp: Vec<&str> = sp_tsv
+        .lines()
+        .find(|l| l.starts_with("species\t"))
+        .unwrap()
+        .split('\t')
+        .collect();
+    assert_eq!((sp[1], sp[3]), ("N2", "g/mol"));
+    let (want_mm, want_ref_p) = (
+        sp[2].parse::<f64>().unwrap() * 1.0e-3,
+        sp[6].parse::<f64>().unwrap() * 1.0e3,
+    );
+    let (mm_id, mm) = card
+        .claims()
+        .claims_ordered()
+        .find(|(_, c)| c.key.name() == "molar_mass")
+        .expect("molar_mass claim from seed `nitrogen`");
+    let PropertyValue::Scalar { value: got_mm, .. } = mm.value else {
+        panic!("scalar molar_mass")
+    };
+    assert_eq!(got_mm.to_bits(), want_mm.to_bits());
+    assert_eq!(mm.uncertainty, UncertaintyModel::Unstated);
+    let eref = format!("[elemental_reference={}]", sp[8]);
+    assert!(mm.provenance.source.contains(&eref));
+    let id_tag = format!("{mm_id:?}");
+    assert!(pack.claims_pack().normalizations().iter().any(|n| {
+        n.source_basis() == "g/mol"
+            && n.scale().to_bits() == 1.0e-3_f64.to_bits()
+            && format!("{:?}", n.target()).contains(&id_tag)
+    }));
+
+    // 2. Seed `nitrogen-nasa9-mcbride2002` (nasa9.tsv): both regions, bounds, ref_p, a0..a8.
+    let n9_tsv = std::fs::read_to_string(
+        root.join("data/matdb/seed-v1/nitrogen-nasa9-mcbride2002/nasa9.tsv"),
+    )
+    .unwrap();
+    let mut regions: BTreeMap<&str, (f64, f64, f64, BTreeMap<&str, f64>)> = BTreeMap::new();
+    for cols in n9_tsv.lines().map(|l| l.split('\t').collect::<Vec<_>>()) {
+        match cols.first().copied() {
+            Some("region") => {
+                let (lo, hi) = (cols[3].parse().unwrap(), cols[4].parse().unwrap());
+                regions.insert(cols[2], (lo, hi, cols[6].parse().unwrap(), BTreeMap::new()));
+            }
+            Some("coefficient") => {
+                let v = cols[4].parse().unwrap();
+                regions.get_mut(cols[2]).unwrap().3.insert(cols[3], v);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(card.models().len(), regions.len());
+    for (name, (lo, hi, ref_p, coeffs)) in &regions {
+        assert_eq!(ref_p.to_bits(), want_ref_p.to_bits());
+        let m = card
+            .models()
+            .iter()
+            .find(|m| m.validity.bound("T") == Some((*lo, *hi)))
+            .unwrap_or_else(|| panic!("missing NASA-9 region `{name}`"));
+        assert_eq!(m.law.0, NASA9_LAW_ID_V1);
+        let rp = m.parameters["reference_pressure"].value;
+        assert_eq!(rp.to_bits(), ref_p.to_bits());
+        for (k, v) in coeffs {
+            assert_eq!(m.parameters[*k].value.to_bits(), v.to_bits());
+        }
+    }
+
+    // 3. Seed `nitrogen-transport-lemmon2004` (properties.tsv): knots & Unstated uncertainty.
+    let tr_tsv = std::fs::read_to_string(
+        root.join("data/matdb/seed-v1/nitrogen-transport-lemmon2004/properties.tsv"),
+    )
+    .unwrap();
+    let mut checked = 0usize;
+    for line in tr_tsv.lines().filter(|l| l.starts_with("curve\t")) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let prop = cols[3];
+        let want: Vec<(f64, f64)> = cols[7]
+            .split(',')
+            .map(|p| {
+                let (t, v) = p.split_once(':').unwrap();
+                (t.parse().unwrap(), v.parse().unwrap())
+            })
+            .collect();
+        let (_, c) = card
+            .claims()
+            .claims_ordered()
+            .find(|(_, c)| c.key.name() == prop)
+            .expect("transport claim from nitrogen-transport-lemmon2004");
+        assert_eq!(c.uncertainty, UncertaintyModel::Unstated);
+        assert_eq!(c.validity.bound("temperature"), Some((200.0, 1000.0)));
+        assert_eq!(c.validity.bound("pressure"), Some((75_000.0, 101_325.0)));
+        let PropertyValue::Curve { knots, .. } = &c.value else {
+            panic!("curve `{prop}`")
+        };
+        assert_eq!(knots.len(), want.len());
+        for ((gt, gv), (wt, wv)) in knots.iter().zip(&want) {
+            assert_eq!((gt.to_bits(), gv.to_bits()), (wt.to_bits(), wv.to_bits()));
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 2);
+
+    // 4. Construct ClosedGasParcel + insulated GasCavity from the card; refuse wrong phase.
+    let tk = quantity(QuantityKind::AbsoluteTemperature);
+    let pk = quantity(QuantityKind::Pressure);
+    let pt = QueryPoint::new()
+        .with_quantity("temperature", tk, 300.0)
+        .unwrap()
+        .with_quantity("pressure", pk, 90_000.0)
+        .unwrap();
+    let parcel = parcel_from_material_card(card, pt.clone(), 1.0e-3).expect("card parcel");
+    let cav = GasCavity::new(parcel.clone(), controls()).unwrap();
+    assert_eq!(cav.insulated().unwrap().class(), Class::Monotone1d);
+    let st = parcel.state().state();
+    assert_eq!(st.temperature.to_bits(), 300.0_f64.to_bits());
+    assert_eq!(st.pressure.to_bits(), 90_000.0_f64.to_bits());
+    let mut bad_id = id.clone();
+    bad_id.phase = "solid".into();
+    let bad =
+        MaterialCard::assemble(bad_id, card.claims().clone(), card.models().to_vec()).unwrap();
+    assert!(parcel_from_material_card(&bad, pt, 1.0e-3).is_err());
 }

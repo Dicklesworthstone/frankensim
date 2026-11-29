@@ -217,7 +217,7 @@ impl BackwardEuler<'_> {
                     true_relative_residual: 1.0, tolerance: config.linear.tolerance,
                 });
             }
-            let jacobian = assemble_jacobian_with_optional_interfaces(cx, self.mesh,
+            let jacobian = assemble_jacobian_with_optional_interfaces(cx, &self.mesh,
                 problem.boundary, problem.material, &temperature, interfaces, problem.element_materials)?;
             let full = axpy_csr(&self.capacity, 1.0, &jacobian, dt_s);
             // Newton increments on fixed nodes are ZERO: no absolute lift.
@@ -372,7 +372,7 @@ impl BackwardEuler<'_> {
                 cx, problem.boundary, &temperature, max_face_pairs,
             )?;
             let bulk = assemble_jacobian_with_optional_interfaces(
-                cx, self.mesh, problem.boundary, problem.material, &temperature,
+                cx, &self.mesh, problem.boundary, problem.material, &temperature,
                 Some(contact.physical_contacts().frozen_interfaces()),
                 problem.element_materials,
             )?;
@@ -476,7 +476,7 @@ impl BackwardEuler<'_> {
     ) -> Result<Evaluation, ConductionError> {
         poll(cx, 0)?;
         self.validate_capacity_temperature(cx, temperature)?;
-        let system = assemble_operator_scaled_with_interfaces(cx, self.mesh, problem.boundary,
+        let system = assemble_operator_scaled_with_interfaces(cx, &self.mesh, problem.boundary,
             problem.material, problem.source, temperature, None, interfaces, problem.element_materials)?;
         let delta = temperature.iter().zip(old).map(|(t, old)| finite(t - old))
             .collect::<Result<Vec<_>, _>>()?;

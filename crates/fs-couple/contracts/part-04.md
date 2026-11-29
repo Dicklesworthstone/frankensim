@@ -5558,6 +5558,71 @@ work and numerical loss. They also exercise incomplete routes, trial budgets,
 late cancellation, clock mismatch and deterministic retry. The integration
 tests are added and parsed; full native execution is not yet claimed.
 
+On the composition kernel, `tests/nonlinear_winding_enthalpy/graph.rs`
+declares the fixtures of the G1/G3/G4 regression and of the material
+resistor regression below as graphs. fs-em's `PlanarWinding` (feature
+`component`), built with `at_port_temperatures`, sits beside a
+backward-Euler `ThermalTimeline` whose cell ports return end temperatures,
+with one heat route per destination cell:
+- the winding's conductors follow the cell's card at the temperature the
+  port receives, rebound as the module rebinds them;
+- the material graph resistor follows its card over the `CellResistor`
+  path, with the sources the module pins;
+- the authored 1-ohm resistor keeps its ohms.
+
+The laws use only public fs-material and fs-matdb calls. Before any graph
+runs, both give the module's own conductors at each of its end
+temperatures, bit for bit. The interface closes to a relative 1e-10, the
+stop of the winding's field Newton; the kernel's default 1e-12 is tighter
+than that heat is answered.
+
+Held over four steps of 1/4 s, on both saturation cards, and with the
+resistor's R(T) off and at 8 % per kelvin:
+- each interval against the module within 6.6e-11 K, 2.3e-11 A, 3.0e-12 C,
+  6.8e-11 J and 2.3e-13 J/K, the entropy being the losses' at their cells'
+  temperatures and the link's conduction; the bounds sit about fifty times
+  above;
+- each interval of the one-cell fixture against `reference()`, the
+  independent bisection fixed point, from the kernel's own start of
+  interval: within 3.1e-11 K, 1.6e-11 A and 6.0e-11 J of Joule heat, and
+  the stored change, numerical loss and supplied work `DT V I` within
+  2.7e-11, 5.4e-11 and 3.2e-11 J. The linear and saturating graphs end
+  more than 0.2 A, 0.1 K and 0.05 J of field energy apart;
+- each interval's step as the kernel's winding state keeps it, in the
+  one-cell fixture: every copper record carries the cell's card,
+  `resistivity(T)` and the query temperature `T`, the cell's end
+  temperature, and the records' heat is `DT winding_resistance(T) I^2` at
+  the end current, to the module test's tolerance. This runs after the
+  ledger and before the comparison with `reference()`;
+- each interval of the two-cell fixture against graph_material.rs's
+  `oracle` (a scalar current bisection with the two cells' exact linear
+  heat equations), from the kernel's own start of interval: within
+  2.8e-11 A, 7.1e-12 C of capacitor charge, 4.0e-11 K, 9.4e-11 J of Joule
+  heat with the resistor at `1 + alpha (T1 - 300)` ohm, and 7.3e-11 J in
+  the resistor cell's own balance over link 17's 1 W/K. The accepted
+  circuit carries the resistor card's source on branch 2 at that
+  resistance for the resistor cell's end temperature, and alpha moves that
+  cell by more than 1e-3 K;
+- the ledger: residual within 1e-8 J; the supplied work, less the circuit's
+  stored change and numerical loss, equals the cells' stored change within
+  1e-8 J; the routes' entropy stays within the interface tolerance.
+
+Nine planted defects in the graph and its laws each failed a test. Seven
+more each failed a new check: the stored change and the numerical loss
+misread from the ledger (summed over the run; the dissipated energy) and
+the supplied work's closed form at the start current, at graph 1's
+comparison with `reference()`; both cases linear, at their contrast;
+fs-em's Component evaluating every resistor law at 300 K, at graph 3's
+comparison with `oracle` (alpha 0.08); the accepted resistance expected at
+299 K; and alpha 0 in both runs, at the resistor cell's contrast. A defect
+in fs-em's field account that moves 1e-6 J from numerical loss to stored
+change, keeping the owner's balance, is refused by the kernel's
+`EndpointEnergy` contract at the first step of every graph.
+Two defects in fs-em each failed graph 1/2 at its copper records: the
+kept step's last copper record dropped, at the coil heat (seven of the
+eight records' heat); and the conductors resolved 1e-3 K above the port
+temperatures, at the query temperature.
+
 ### Ordinary resistor material feedback in nonlinear field circuits
 
 `WindingThermalNetwork::step_nonlinear_material_candidate` extends that SAME
@@ -5631,6 +5696,48 @@ and physical-energy references for data-only permeability changes, nonzero end
 inductance, continuing intervals, constant-law equivalence, replay and atomic
 refusal. Parser/source checks and independent reference-equation evaluations
 are reported separately from native execution of these regressions.
+
+On the composition kernel, `tests/nonlinear_winding_enthalpy/graph_caloric.rs`
+declares that trial as a graph: graph.rs's winding and backward-Euler cell,
+the winding built with fs-em's `PlanarWinding::magnetic_at_port_temperatures`
+(feature `component`) from the trial's eight laws and started at 300 K. Both
+sides evaluate the laws at the cell's end temperature. They differ in one
+heat: beside the Joule heat, the module deposits `-P - (T1 s1 - T0 s0)` per
+law triangle and the Component's port returns `-T1 (s1 - s0)`. The Component
+books the difference, `-(P + (T1 - T0) s0)`, as numerical loss.
+
+Held over four steps of 1/4 s, which keep the cell within the laws' 290-360 K:
+- slope 0, no term: each interval against the module within 1.6e-10 K and
+  2.1e-11 A (graph.rs's bounds hold), the end field potential within 1.1e-11
+  Wb/m, the booked loss and the cell gap within 1.5e-10 and 3.3e-10 J;
+- slope 0.004 per kelvin: the kernel's numerical loss, less the owner's
+  dissipation in closed form, is the closed-form term within 1.7e-11 J. The
+  term is -3.1e-3, -2.4e-2 and -5.4e-2 J over intervals 2 to 4 (the first
+  starts with no field). The module's cell energy, less the kernel's, is the
+  summed term (-8.17e-2 J) within 1.8 % of it; the kernel's cell ends 4.0e-2 K
+  warmer. That departure is the cooler cell's feedback: its resistivity and
+  permeability move the module's current by 7.9e-4 A and its end field
+  potential by 1.9e-4 Wb/m;
+- slope 0, against the trial's `reference()` (thermal.rs) from the kernel's
+  own start of interval: within 1.3e-10 K, 1.5e-11 A, and 7.9e-11, 1.3e-10
+  and 1.4e-10 J of stored change, Joule heat and numerical loss. At the end,
+  every triangle's flux density is the reference's within 1.4e-11 T, and
+  the field energy its internal energy within 5.6e-11 J. The summed term is
+  bit-for-bit 0;
+- the slope moves the end current by more than 1e-3 A and the cell by more
+  than 0.1 K;
+- every kernel step passes the System's audits, the winding's entropy audit on
+  every step, and the ledger closes as in graph.rs.
+
+Six planted defects in the Component's magnetic lane each failed this test.
+Five break the receipt's balance and are refused at Propose. The sixth
+deposits the term through the port as the module does, with the balance and
+the entropy kept consistent: every step passes the audits, and the booked
+loss fails its bound. Five more each failed a new check: the trial's
+`reference()` with its series resistance 0.1 % high, and the misread stored
+change and numerical loss, at the comparison with `reference()`; `closed`
+with the entropy's slope shifted by 1e-9, at the bit-for-bit zero; and
+slope 0 in both runs, at the slopes' contrast.
 
 ## Source gas fields and source walls in the native DG operator
 

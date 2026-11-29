@@ -2909,6 +2909,717 @@ Synthetic `nonlinear_winding_circuit` regressions exercise independent nonlinear
 RL and coupled-winding/capacitor equations, source-only H(B)/resistivity swaps,
 core/strand loss separation, temperature refresh and transactional failure.
 
+### The planar nonlinear winding as one Component
+
+Behind the optional `component` feature, which is off by default and adds the
+fs-exec dependency, `winding::component::PlanarWinding` is
+`NonlinearWindingCircuit` as one Component of the composition contract
+(fs-ports; epic `frankensim-rc-1109-root-3gc12`, the planar winding pair of
+`fs_couple::circuit_enthalpy`).
+
+Ports, in order:
+- `source<p>` for each original external input `p` of the native graph:
+  - `EffortIn` when the input drives a voltage source, `FlowIn` when it drives
+    a current source;
+  - each returns the native step-average conjugate `StepRecord::y[p]`;
+  - the owner's private winding ports stay inside, and its `supplied_work_j`
+    is exactly the work on these wires.
+- `heat<k>` for each declared `HeatReceiver`. It receives temperature and
+  returns minus the mean heat rate of the elements mapped to it: stranded
+  cells (`WindingCellHeat`) and core cells (`EddyCellHeat`) by triangle, and
+  native graph resistors (`WindingGraphResistorHeat`) by branch.
+
+Every dissipating element maps to exactly one receiver, or construction
+refuses. The owner is backward Euler with held inputs, so every port answers
+`EndOfStep::Untold`. The Component is `Class::Smooth`.
+
+The state is the owner's accepted circuit, which carries the field history.
+Its stored energy, measured from the state alone, is:
+- the native descriptor's Hamiltonian at the circuit state;
+- plus the field energy;
+- plus the end-mode energy at the accepted currents.
+
+The owner sums `stored_before_j` the same way. Two states are equal when they
+share the owner's topology and hold the same bits in every accepted coordinate.
+In the magnetic lane each step builds its own problem, so states there compare
+problems by mesh, thickness and materials, and temperatures by bits.
+
+A proposal steps the owner once, with `step_to_candidate`:
+- from the accepted state, to its clock plus the step;
+- with the conductors given at construction, or those its laws give at the
+  temperatures its heat ports received (below);
+- with cancellation polled through the context.
+
+The candidate's circuit is the new state. The receipt takes:
+- the owner's stored change;
+- the heat that leaves through the ports, as dissipation;
+- the generated entropy: each receiver's heat over the temperature its port
+  received.
+
+Its numerical loss is the supplied work minus the stored change minus that
+heat. The step refuses (`Balance`) when this differs from the owner's
+backward-Euler `numerical_dissipation_j` by more than the arithmetic rounding
+floor plus the caller's energy tolerance. The receipt's `energy_tolerance_j` is
+that floor. Its residual and tolerance are the interface Newton solve's final
+residual and its own convergence target. A step with mechanical work, or with
+magnetic parameter work outside the magnetic lane's law triangles, refuses
+(`UnaccountedWork`): the receipt has no term for either.
+
+A proposed state also keeps the owner's step that produced it, shared
+through an `Rc`, so a clone does not copy it. `PlanarWindingState::step`
+gives it, typed by owner: `NonlinearWindingStep` for the saturating owner
+and, with `magnetic-hysteresis`, `HystereticWindingStep` for the play-memory
+owner. It is the owner's own step: its cells, graph resistors, field record,
+energies and solve report are those `step_to_candidate` gives from the same
+state with the same conductors, equal in their `Debug` text, which prints
+each `f64` so that it parses back to the same bits (tests/winding_component.rs
+and its `hysteretic` and `magnetic` modules). A constructed state (`new`,
+`at_temperatures`) keeps none. Equality and the identity words do not read
+the kept step, so a proposed state equals the constructed one with the same
+coordinates. The step is held as `dyn Any`, not through the owner's
+associated type, so the state stays covariant in `'m`.
+
+The Component borrows the owner's problem for `'m` and leaks nothing. A
+kernel `System` holds `'static` members, so a caller that adds this Component
+to a system gives it a problem that lives for `'static`. The state has no
+codec: a system holding it cannot be written to a durable snapshot.
+
+The owner is a type parameter. `PlanarWinding<'m, C, F>` steps a circuit `C`
+that implements the sealed `WindingOwner<'m>`, whose field's controls are `F`.
+Both default to the saturating owner (`NonlinearWindingCircuit`,
+`NonlinearEddyControls`), so `PlanarWinding<'m>` and `PlanarWindingState<'m>`
+name the same types as before. The owner gives the Component:
+- its step and its graph-resistor rebinding;
+- each field cell's heat by triangle;
+- the triangles its field heats beyond the conductors, and whether its fit
+  in each holds at a temperature;
+- its stored energy and the coordinates that state equality reads, its
+  field memory included;
+- its lane words;
+- for the magnetic lane, its materials, flux densities and cell records.
+
+No field reaches `C` through an associated type, so the Component and its
+state stay covariant in `'m`.
+
+`PlanarWinding::at_port_temperatures` takes laws instead of conductors:
+- a `ConductorLaw` per receiver, asked for the source-bound conductor state
+  of each of its triangles at the temperature its port received;
+- a `ResistorLaw` per native graph resistor, asked for the source-bound
+  resistor (`ResolvedConductor`) at the temperature of the port its heat
+  leaves through; or no resistor law, and the graph resistors keep the
+  construction circuit's values.
+
+The owner's `with_graph_resistors` rebinds the resistors before the step. It
+refuses a source that is not a static Ohmic scalar, and checks that storage,
+ports and the Hamiltonian are unchanged, so a resistance change does no
+parameter work. The core and stranded triangles and the core regions are the
+construction circuit's own.
+
+Construction refuses:
+- a law count other than the receiver count;
+- laws for some graph resistors and not others, since the owner rebinds
+  them all;
+- a law on a branch that is not a resistor.
+
+A law with no answer refuses the step (`Law`), naming the receiver, the
+element and the temperature; the temperature is never clamped. A law whose
+answer changes card, basis or claims meets the owner's continuity refusal.
+With resistor laws, the topology check ignores resistor values, which the
+laws set at every step. Without them, and with fixed conductors, it compares
+them too. The check and state equality read each element's value bit for
+bit, so a winding's NaN inductor placeholder, which the owner replaces by
+the field, equals itself. Compared by value, every state of such a graph
+was another topology and every step was refused.
+
+A port's temperature is the one the kernel gives it, held over the step.
+Under a timeline built `returning_end_temperatures` it is the cell's end
+temperature, which is the endpoint-conductivity protocol of
+`fs_couple::circuit_enthalpy`. The Component claims no convergence of that
+fixed point.
+
+The identity words bind:
+- the graph;
+- every fixed conductor's triangle, region, resistivity bits and card
+  identity, or, with laws, every cell's triangle and region and each law's
+  own words;
+- the receiver map;
+- the controls, by their `Debug` text, which prints each `f64` so that it
+  parses back to the same bits;
+- the energy tolerance;
+- the owner's lane words: none for the saturating owner, whose words are as
+  they were;
+- in the magnetic lane, `b"magtemp1"`, each law's triangle and words, and the
+  assembly bounds.
+
+With the `magnetic-hysteresis` feature, the owner can also be the
+play-memory circuit `winding::hysteretic::HystereticWindingCircuit`
+(`PlanarWinding<'m, HystereticWindingCircuit<'m>, HystereticEddyControls>`):
+- Its field heat is each eddy cell's Joule heat and each magnetic cell's
+  pinning plus viscous heat (`PlanarHystereticCellStep::irreversible_heat_j`),
+  by triangle, the two channels `fs_couple::circuit_enthalpy` deposits.
+- Every triangle of its mesh can dissipate, conducting or not, so each maps
+  to exactly one receiver, and a receiver may name a triangle that carries no
+  conductor. A linear triangle maps too; its heat is zero.
+- Its magnetic fits are constant on their source-admitted temperature
+  support. Before each step, the fit in every triangle must hold over the
+  interval between the fit's own temperature and the temperature of the
+  triangle's port (`ResolvedVectorHysteresis::admit_temperature_interval`).
+  The fit's temperature is its one query coordinate that is a static
+  absolute temperature, typed so or the untyped `T`. A fit with none, or a
+  port outside the support, refuses the step (`Law`, element
+  `LawElement::Field`); at the fit's own temperature the fit holds. The
+  module admits each receiver's whole caloric chart once, at bind. The
+  Component sees only port temperatures, so it refuses when a port leaves
+  the support, not when the chart could.
+- State equality also compares, bit for bit, every cell's vector memory
+  (field, flux density, branch polarizations, stored energy density), the
+  field's flux density and its stored energy.
+- Its identity words end with one lane word, `b"vecplay1"` read
+  little-endian.
+- Parameter work stays refused; this owner books none.
+
+#### The magnetic lane
+
+`PlanarWinding::magnetic_at_port_temperatures` adds `MagneticLaws`: per law
+triangle, fs-material's linear `ThermalMagneticMaterial` (affine in absolute
+temperature) at its receiver's port temperature, and the bounds of each
+refreshed assembly. The state carries the temperatures its materials were
+evaluated at (`PlanarWindingState::at_temperatures`).
+
+Construction refuses an owner without temperature refresh (the play-memory
+owner), no law, two laws on one triangle, a law on a nonlinear triangle or
+beyond the mesh, a law whose source is not its triangle's material, and a law
+triangle mapped to no receiver; only a law triangle may be a receiver's triangle
+without a conductor. A step refuses a lane state without temperatures or with
+another count, temperatures outside the lane, a law with no answer at its port's
+temperature (`Law`, `Permeability`; never clamped), and a law whose free energy
+at either end differs from the field's beyond the energy tolerance.
+
+A step from `T0` to the ports' `T1` steps the owner with
+`step_with_materials_candidate`, each law triangle at its law at `T1`. With
+`s = -dpsi/dT` from the law at the cell records' flux densities:
+- each port returns its Joule and field heat less `T1 dS` of its law
+  triangles. Only this reversible part may make it negative: the Joule and
+  field heat alone is `dissipated_j`, refused when negative, and generates
+  entropy over `T1`;
+- the stored change adds the change of `T s` (`U = psi + T s`), and the
+  stored energy adds `T s` measured from the state;
+- parameter work `P` is allowed in law triangles only; the expected numerical
+  loss adds each one's computed `-(P + (T1 - T0) s0)`, second order in the
+  change of temperature (`fs_couple::circuit_enthalpy` deposits it as heat).
+
+The Component declares its stored entropy (`stored_entropy_j_per_k`): the sum
+of `s` over the law triangles, measured from the state alone, each law at its
+receiver's stored temperature and at the flux density recovered from the
+potential. It and the stored `T s` are summed with fs-math's `two_sum`. The
+other lanes declare none. The kernel's entropy audit then checks each step's
+arithmetic against that reading: the entropy in through the ports,
+`-sum (Q_r - T1 dS_r) / T1`, plus the generation, `sum Q_r / T1`, is the
+measured `sum dS_r`.
+
+`tests/winding_component.rs` (11 tests). With fixed conductors:
+- the ports of a graph with a voltage source, and of one with a current source
+  driving a resistor of its own (`FlowIn`; 1.5 A into 2 ohm returns 3 V and
+  4.5 W);
+- three steps of a voltage source driving the winding into a graph resistor
+  with a capacitor across it, with core conductors, an end inductance and a
+  NaN placeholder for the winding's graph inductor. Each step is the owner's
+  own `step_to_candidate`, bit for bit, in state, source output,
+  per-receiver heat rate, stored change and entropy. What the heat ports
+  return equals the owner's `heat_j` within the receipt's floor. Each step
+  passes the kernel's `audit_step` with balance defects of at most 2.4e-15 J
+  and endpoint defects of at most 1.1e-16 J;
+- `check_component` conformance;
+- refusals: an element mapped to no receiver (a triangle, a resistor) or to
+  two, an empty receiver, a receiver naming a non-resistor branch or a triangle
+  without a conductor, a zero tolerance, a cold port, a short or non-finite
+  input, and a state of another topology;
+- identity words that tell apart a core conductor at another temperature,
+  swapped receivers, other controls and another tolerance; two graphs that
+  differ in one resistor's value alone; and two receiver maps that differ
+  only in which receiver heats each of two graph resistors.
+
+With laws, all reading the fixture's card. Its resistivity is affine in
+temperature, and at 400 K its conductivity is 2/3 of its 300 K value:
+- three steps with ports at different temperatures, each the owner's own
+  `with_graph_resistors` and `step_to_candidate`, bit for bit, with every
+  element resolved by hand at its receiver's temperature. The graph resistor
+  goes 0.45, 0.315 and 0.39 ohm. Each step passes `audit_step` with balance
+  defects of at most 2.4e-15 J;
+- a law that ignores temperature steps as fixed conductors do, bit for bit;
+- with no resistor law, a step is the owner's own with the authored
+  resistor, bit for bit; a state with another resistor value is refused,
+  and so are laws for one of two graph resistors;
+- `check_component` conformance;
+- refusals:
+  - a law count and a resistor law on an inductor;
+  - a stranded law and a resistor law asked at 520 K, beyond the card's
+    500 K validity;
+  - another card's law, refused by the owner ("winding electrical source
+    basis or triangle correspondence changed");
+  - a state with another element across the resistor;
+  - with fixed conductors, a state whose resistor value is not the
+    Component's;
+- identity words that tell apart fixed conductors and laws, a frozen law,
+  another card's conductor or resistor law, and relabelled core regions.
+
+Eighteen defects in the fixed-conductor paths, planted one at a time, each
+failed at least one of these tests:
+1. the heat rate's sign;
+2. a graph resistor booked twice (the `Balance` refusal fires);
+3. the same with the `Balance` check off (the heat-sum assertion fires);
+4. a source port returning a private port's output;
+5. entropy at 300 K;
+6. the stored change's sign;
+7. the state not advanced;
+8. each triangle mapped to the next receiver;
+9. the receiver map left out of the identity;
+10. the end-mode term left out of the stored energy;
+11. the native circuit left out of the stored energy;
+12. the cold-port check dropped;
+13. the topology check dropped;
+14. ports telling the midpoint end;
+15. a current source read as `EffortIn`;
+16. an unmapped triangle admitted;
+17. an unmapped resistor admitted;
+18. a doubly mapped element admitted.
+
+Nineteen in the laws' paths each did too:
+1. conductor laws asked at the next receiver's temperature;
+2. resistor laws asked at the first port's temperature;
+3. the temperature clamped to 500 K;
+4. resistor laws skipped;
+5. laws comparing the whole graph;
+6. the masked comparison ignoring element kinds;
+7. fixed conductors comparing the masked graph;
+8. states comparing the graph by pointer;
+9. the conductor laws' words dropped;
+10. the resistor laws' words dropped;
+11. the cells' regions dropped from the words;
+12. core cells read as stranded;
+13. the law count check dropped;
+14. a resistor law on a non-resistor admitted;
+15. laws for one of two graph resistors admitted;
+16. a conductor law's refusal named as a resistor's;
+17. the cold-port check dropped;
+18. the fixed topology check dropped;
+19. with no resistor laws, the topology check ignoring resistor values.
+
+With `magnetic-hysteresis`, `tests/winding_component/hysteretic.rs` (6
+tests) steps the play-memory owner on the paired squares of
+`tests/hysteretic_eddy/common.rs`, the fixture it shares with
+`hysteretic_eddy.rs`. The fits switch with pinning and viscosity in every
+triangle but triangle 6, which is linear. The core conducts in triangles 1
+and 7, the copper is stranded in 0, 3, 4 and 5, and triangles 2 and 6 are
+magnetic only. Every claim holds from 200 K to 500 K, and the fits are
+resolved at 300 K:
+- six steps through two minor loops (20, 0, 8, 0, -20 and 0 V), each the
+  owner's own `step_to_candidate`, bit for bit, in state (vector memory
+  included), source output, per-receiver heat rate and entropy. Each
+  receiver's heat is booked by hand from the stranded cells, the eddy cells
+  and every magnetic cell's pinning plus viscous heat, by triangle. Triangle
+  2, which conducts nothing, dissipates; triangle 6 never does. Each step
+  passes `audit_step` with balance defects of at most 1.3e-14 J and endpoint
+  defects of at most 4.4e-16 J;
+- `check_component` conformance from a switched state;
+- ports at 200 K and 500 K step. A port at 520 K or at 150 K refuses with
+  the first triangle it heats (`Law`, `LawElement::Field`), and so does a
+  fit with no temperature of its own. A cancelled step, and a step refused
+  after its solve, leave the state they were handed as it was. The second
+  is refused by an allowance of the rounding floor alone: the owner's own
+  closure defect reaches 2.0e-11 J against a floor of 1.2e-12 J, which the
+  1e-9 J tolerance of the other tests covers. A state whose field has
+  another mesh (one square, four triangles) is another topology;
+- construction refuses a magnetic-only triangle mapped to no receiver or to
+  two, and a triangle beyond the mesh. The identity words end with the
+  tolerance and the lane word, the saturating Component's with the
+  tolerance, and swapping the two magnetic-only triangles between receivers
+  changes them;
+- conductor laws that answer the owner's own conductors step as fixed
+  conductors do, bit for bit;
+- the magnetic lane refuses this owner.
+
+Seven defects in the play-memory paths, planted one at a time, each failed
+at least one of these tests:
+1. every magnetic cell's heat booked to the other square's triangle;
+2. the viscous heat dropped (pinning only);
+3. the fits' temperature check skipped;
+4. every triangle's fit checked at the first heat port's temperature;
+5. the check that the state's field has the Component's triangles dropped;
+6. the lane word dropped;
+7. the candidate published before the balance check.
+
+`tests/winding_component/magnetic.rs` (8 tests): copper in triangles 0, 1, 4 and
+5 of the two-square mesh, and a permeability of `1 + 0.002 (T - 300)` H/m in
+every triangle. Every step passes `audit_step`. Ten steps each held, rising 2 K
+per step, and from rest pass `check_component`, its entropy audit included, and
+the stored entropy of a state is the hand sum within 1e-15 J/K. Held at 300 K, a
+step is the owner's own, bit for bit; each port's heat is Joule less `T dS`. One
+step raised by 16, 8, 4 and 2 K books -2.98e-4, -7.56e-5, -1.90e-5 and -4.78e-6
+J, each `-(P + dT s0)` by hand within 1e-12 J; halving the rise divides it by
+3.94, 3.97 and 3.98. From rest, a rising field draws 2.13 W from each half.
+Twenty-two defects, planted one at a time, each failed a test: parameter work
+refused in the lane; the reversible heat dropped or of the wrong sign; `T s`
+dropped from the stored change or energy; the second-order term dropped or at
+the end entropy; the free-energy, temperature-count, source and one-law checks
+off; law triangles refused as receivers'; states or problems compared by
+address, or temperatures ignored; the assembly bounds dropped from the identity;
+the stored readings at 300 K; the materials not refreshed; the next state
+without temperatures; the play-memory owner admitted; the stored entropy
+undeclared, or summed as `T s`.
+
+No test builds two states that differ in vector memory alone: their field
+energies or potentials always differed too.
+
+No fixture reaches the `UnaccountedWork` refusal. The saturating fixtures
+reach no `Balance` refusal without a planted defect: their balance defects
+stay below 2.4e-15 J. No fixture reaches the step's refusal of a heat record
+that no receiver maps, because construction maps every conductor triangle
+and every play-memory field triangle.
+
+Not claimed:
+- convergence of the fixed point between a port's temperature and the heat
+  it returns;
+- the play-memory owner with conductor laws that follow temperature, or with
+  resistor laws;
+- magnetic temperature refresh, motion, a tangent, a codec;
+- any comparison with `fs_couple`'s winding modules.
+
+### The 3D saturating winding as one Component
+
+Behind the same `component` feature,
+`winding::component::spatial::SpatialWinding` is the 3D saturating winding
+circuit `SpatialNonlinearWindingCircuit` as one Component. It shares
+`PlanarWinding`'s owner-independent core, the crate-private
+`winding::component::shared`: port layout and admission, heat by receiver,
+the balance closure, the receipt and the identity words. Its ports, receipt,
+balance check, refusals and resistor laws are `PlanarWinding`'s. It differs
+in these:
+- A `SpatialHeatReceiver` maps tetrahedra (`cells`) and graph resistors
+  (`resistors`). A cell is a strand's (`SpatialWindingCellHeat`) or a core
+  conductor's (`SpatialInductionCell`). A receiver may not name a cell that
+  carries neither.
+- The field steps at standstill: `step_with_conductors_candidate` with every
+  vertex at zero velocity. There is no mechanical port. A step with
+  mechanical work, or parameter work outside the magnetic lane's law cells,
+  refuses (`UnaccountedWork`), and the owner itself refuses stranded
+  geometry that moves.
+- The state, `SpatialWindingState`, carries its stored energy, so the
+  kernel's reading needs no field reconstruction. A constructed state sums
+  three terms in the owner's order for `stored_before_j`: the field's energy
+  recomputed from the accepted potential, then the native Hamiltonian, then
+  the end-mode energy. A proposed state takes the step's `stored_after_j`.
+- Two states are equal when they share the graph, bit for bit, and the
+  problem, by address, and hold the same bits in clock, circuit state,
+  currents, linkages, resistances, strands, core conductors, potential and
+  field clock. The stored energy is not compared, and neither is the kept
+  step (`SpatialWindingState::step`, the owner's `SpatialNonlinearWindingStep`).
+  In the magnetic lane the problems are compared by content instead (below).
+- `SpatialWinding::at_port_temperatures` takes one `SpatialConductorLaw` per
+  receiver and `ResistorLaw`s by branch, as `PlanarWinding` does. Each
+  conductor law is asked, at the temperature its port received, for each
+  core cell's conductor (`core`) and each strand's (`strand`, by winding and
+  cell). A law with no answer refuses the step (`Law`), naming
+  `SpatialLawElement::Core`, `Strand` or `Resistor`, the receiver and the
+  temperature.
+- The identity words begin with `b"spatial1"` read little-endian. A fixed
+  core conductor gives its cell, conductivity, axes, source basis and keys
+  and card identity; a strand gives its winding, cell, fill fraction and
+  conductor.
+
+`tests/spatial_winding_component.rs` (10 tests) works on the unit cube in 48
+tetrahedra, with the reversible card of `tests/nonlinear_eddy/common.rs`
+(at 400 K its conductivity is 2/3 of its 300 K value). One winding loops
+around the centre vertex through the 24 cells that touch it, its strands
+filling 0.6 of each. The other 24 cells carry core conductors. A 2 V source
+drives the winding into a 0.3 ohm graph resistor with 0.05 F across it. The
+winding has an end inductance of 0.03 H, and its graph inductor is a NaN
+placeholder. The tests:
+- ports;
+- three steps. Each is the owner's own standstill step, bit for bit, in
+  state, source output, per-receiver heat rate, stored change and entropy,
+  and every receiver heats. Each state's stored energy equals, bit for bit,
+  the owner's `stored_before_j` of the next step and the sum recomputed from
+  its own field. Each step passes `audit_step` with balance defects of at
+  most 1.1e-16 J and endpoint defects of at most 6.9e-18 J;
+- `check_component` conformance, with fixed conductors and with laws;
+- refusals:
+  - an element mapped to no receiver or to two, an empty receiver, and a
+    receiver naming a non-resistor branch or a cell without a conductor
+    (one beyond the mesh, since every cell of the cube carries one);
+  - a zero tolerance, a cold port, and a short or non-finite input;
+  - a state with another element across the resistor and, with fixed
+    conductors, a state whose resistor value is not the Component's.
+  A state whose core conductors alone differ is another state;
+- with laws, three steps with ports at different temperatures. Each is the
+  owner's own, with every element resolved by hand at its receiver's
+  temperature. The graph resistor goes 0.45, 0.315 and 0.39 ohm, and the
+  balance defects stay at most 8.3e-17 J;
+- a law that ignores temperature steps as fixed conductors do, bit for bit;
+- law refusals:
+  - a law count, a resistor law on an inductor, and laws for one of two
+    graph resistors;
+  - a strand, core and resistor law asked at 520 K, each named;
+  - another card's law, refused by the owner ("magnetic refresh must retain
+    the complete original card, requirements, coordinate schema and selected
+    claims");
+- identity words that tell apart:
+  - a core or strands at another temperature, thinner strands, swapped
+    receivers, other controls and another tolerance;
+  - two graphs that differ in one resistor's value alone, and two receiver
+    maps that differ only in which receiver heats each of two graph
+    resistors;
+  - fixed conductors and laws, a frozen law, another card's conductor or
+    resistor law, and thinner strands under laws.
+
+Nineteen defects in the 3D paths, planted one at a time, each failed at
+least one of these tests:
+1. the new state keeping the owner's `stored_before_j`;
+2. the end-mode term dropped from a state's stored energy;
+3. the stored energy grouped as field + (circuit + end);
+4. the field stepped moving (the owner refuses);
+5. the core cells' heat dropped (`Balance`);
+6. the strands' heat dropped (`Balance`);
+7. core laws asked 10 K above their port;
+8. strand laws asked 10 K above their port;
+9. a core law's refusal named as a resistor's;
+10. the fixed strands' fill fractions dropped from the words;
+11. the laws' strands' fill fractions dropped from the words;
+12. the fixed core conductors dropped from the words;
+13. the fixed strands' conductors dropped from the words;
+14. the conductor laws' words dropped;
+15. states not comparing core conductors;
+16. the topology check dropped;
+17. resistor laws comparing the whole graph;
+18. the law count check dropped;
+19. fixed conductors comparing the graph without resistor values.
+
+Three in the shared core each failed tests of both Components:
+1. elements compared by value, so the NaN placeholder never equals itself;
+2. a resistor's value dropped from the graph's words (the topology check
+   reads the same words);
+3. the receivers' graph resistor branches dropped from their words.
+
+The grouping (field + end) + circuit gave the owner's bits at every step,
+so no test tells it from the owner's order.
+
+#### The 3D magnetic lane
+
+`SpatialWinding::magnetic_at_port_temperatures` is `PlanarWinding`'s
+magnetic lane on the 3D owner, built from the lane terms the two share in
+`winding::component::shared`. It takes one `SpatialMagneticLaw` per law
+cell: fs-material's linear `ThermalMagneticMaterial`, affine in absolute
+temperature, whose source is the cell's linear field material. Each step:
+- sets each law cell to its law at its port's temperature;
+- steps the owner at standstill with `step_with_materials_candidate`;
+- reads each cell's flux density as the length of its vector.
+
+The 3D materials step takes no assembly bounds, so the lane has none. The
+state carries the temperatures (`SpatialWindingState::at_temperatures`).
+These are `PlanarWinding`'s lane terms: the heat less `T dS`, the stored
+`T s`, the second-order numerical loss `-(P + (T1 - T0) s0)` and the
+declared stored entropy. A state's `T s` and `s` are recomputed from its
+own field. Two lane states compare their temperatures bit for bit and their
+problems by positions, tetrahedra and materials. A state with temperatures
+never equals one without. The identity words end with `b"magtemp1"` and
+each law's cell and words.
+
+The refusals are `PlanarWinding`'s lane refusals, by cell.
+- Construction refuses:
+  - no law, or two laws on one cell;
+  - a law on a cell whose material is not linear (a reversible cell, or one
+    beyond the mesh);
+  - a law whose source is not its cell's material;
+  - a law cell mapped to no receiver.
+- A step refuses:
+  - a lane state without temperatures or with another count;
+  - temperatures outside the lane;
+  - a law with no answer at its port's temperature (`Law`,
+    `SpatialLawElement::Permeability`; never clamped);
+  - a law whose free energy at either end is not the field's.
+
+`tests/spatial_winding_component/magnetic.rs` (9 tests) gives every cell of
+the cube a linear material and a law, from the affine card of
+`tests/winding_ohmic/common.rs`: 1/18 ohm m at 300 K, with a permeability
+of `1 + 0.002 (T - 300)` H/m. The strands cross 24 cells, core conductors
+fill the other 12 of the lower half, and the other 12 cells are magnetic
+only. Receiver 0 takes the conducting cells, receiver 1 the magnetic-only
+cells, and receiver 2 the graph resistor. Two held steps from rest charge
+the field first. The tests:
+- held at 300 K, a step is the owner's own `step_with_materials_candidate`,
+  bit for bit in state and source output, and does no parameter work. Each
+  port's heat is its Joule heat less `T dS`, within 1e-12 W. The numerical
+  loss exceeds the owner's dissipation by 1.7e-13 J, inside the rounding
+  floor of 5.5e-13 J;
+- five steps rising 2 K per step pass `audit_step`. One step raised by 16,
+  8, 4 and 2 K books -1.95e-5, -4.95e-6, -1.25e-6 and -3.13e-7 J beyond the
+  owner's dissipation, each `-(P + dT s0)` by hand within 1e-12 J. Halving
+  the rise divides the term by 3.94, 3.97 and 3.98;
+- from rest, the magnetic-only cells draw 0.0244 W, while the conducting
+  cells and the graph resistor give heat out;
+- the refusals above, each by its message or element;
+- the stored entropy of a state is the hand sum within 1e-15 J/K, and the
+  stored energy adds `T s`. A state without temperatures or with another
+  count refuses, and the fixed and conductor-law Components declare none;
+- two proposals build two problems and are equal. States at rest on another
+  allocation of the same problem are equal. These make states at rest
+  unequal, each alone: a magnetic-only cell's material at 310 K, two
+  magnetic-only cells swapped, and the corner vertex (0, 0, 1), which only
+  magnetic-only cells touch, moved in its plane;
+- identity words that tell apart a narrower law, a conducting cell without
+  a law, a magnetic-only cell moved to receiver 0, and the Component outside
+  the lane;
+- `check_component`, its entropy audit included, for three steps each:
+  charged and held, charged and rising 2 K per step, and from rest.
+
+Twenty-eight defects in the lane, planted one at a time, each failed at
+least one of these tests:
+- a permeability refusal named as a resistor's;
+- the source, one-law, no-law and linear checks off;
+- law cells not among the cells receivers may map;
+- the state's temperatures not admitted;
+- every law at the first receiver's temperature;
+- the materials not refreshed;
+- flux density magnitudes without z, in the step's records or in the
+  state's;
+- the step's start temperatures taken as the ports';
+- the temperature count unchecked for the stored entropy;
+- `T s` dropped from the stored energy;
+- the stored entropy undeclared;
+- parameter work refused in the lane;
+- the lane's terms dropped from the account;
+- the next state without temperatures;
+- the lane's words dropped;
+- temperatures ignored in equality;
+- problems compared by address;
+- a state with temperatures equal to one without;
+- the problems' materials, tetrahedra or positions not compared;
+- the conductors' step taken with the lane's materials;
+- the lane never set;
+- `at_temperatures` keeping no temperatures.
+
+In the shared core, `same_vectors` comparing lengths alone fails the
+problem test here. The planar targets do not catch it: no planar test
+builds two states that differ in vector memory alone.
+
+#### The 3D play-memory owner
+
+With `magnetic-hysteresis`, `SpatialWinding` also takes the play-memory
+owner, `SpatialHystereticWindingCircuit`. The Component is the same one;
+the sealed owner trait carries what differs:
+- The field steps with the owner's `step_with_conductors_candidate`, which
+  takes no velocity. The owner has no temperature refresh, so
+  `magnetic_at_port_temperatures` refuses it ("this owner refreshes no
+  field materials with temperature").
+- Every field cell is an element, conducting or not. Its pinning and
+  viscous heat (`irreversible_heat_j`) goes to the receiver that maps it,
+  beside any eddy heat there. A magnetic cell mapped to no receiver or to
+  two refuses construction.
+- Before the field steps, each field cell's fit is asked, in mesh order, at
+  its receiver's port temperature. The fit must hold over the whole
+  interval from the temperature it was resolved at to the port's, or the
+  step refuses (`Law`, `SpatialLawElement::Field`, with the receiver and
+  the temperature). A fit resolved at no single absolute temperature
+  refuses too. This is `PlanarWinding`'s check for its play-memory owner,
+  now in `winding::component::shared`, and the planar play-memory test
+  covers that last refusal through it.
+- A state whose field has another cell count is another topology.
+- Two states also compare their play memory bit for bit: each cell's
+  stored energy density, field, flux density and polarizations.
+- The identity words carry `b"vecplay1"` after the tolerance.
+- `SpatialWindingState::step` gives the owner's
+  `SpatialHystereticWindingStep`. A state's stored energy sums the same
+  three terms in the same order.
+
+`tests/spatial_winding_component/hysteretic.rs` (6 tests) uses the
+one-mode cube of `tests/spatial_induction_winding/hysteretic_common.rs`:
+2 x 2 x 2 sub-cubes in 48 tetrahedra, every edge prescribed but the body
+diagonal [9, 22], so only the six cells around it carry flux. On the grid
+those six are congruent and heat alike, so vertices 12, 18 and 19 of the
+star leave it, by 0.04, 0.07 and -0.03 m along z, z and y. Every cell
+has the fixture's play fit with a branch viscosity of 0.6, resolved at
+300 K and valid from 200 to 400 K. The fixture's winding loops around the
+centre vertex, into the 0.7 ohm graph resistor. Of the six cells around
+the diagonal, the strands cross 24 and 25, the core conducts in 26 and 27,
+and 28 and 29 are magnetic only. Receivers take the strands' cells, the
+eddy cells, every other cell and the graph resistor. Seven source voltages
+switch the play through two minor loops: the fixture's one-mode reference
+driven to 12, 0, 6, 1, 6, -12 and 0 A/m. The owner closes its account only
+to its controls' `energy_tolerance_j`, 4e-7 J, so that is the tests'
+allowance. The tests:
+- seven steps, ports at 300, 310, 320 and 330 K. Each is the owner's own,
+  bit for bit, in state (play memory included), step record (every heat
+  record) and source output. Each heat port returns minus its receiver's
+  heat as booked by hand, bit for bit, and the entropy is the ports' sum,
+  bit for bit. No two cells of the star heat alike in any step, so a heat
+  booked at another cell's receiver would show at a port. A state built
+  from the owner's circuit equals the proposed one, and its stored energy
+  is the owner's `stored_after_j`, bit for bit. Each step passes
+  `audit_step` with balance defects of at most 1.8e-12 J and endpoint
+  defects of at most 2.3e-13 J. In the first step cells 28 and 29, which
+  carry no conductor, heat by 0.3068 J, and viscous switching gives
+  0.6993 J across the field;
+- `check_component` after two steps, every heat port giving heat out;
+- step refusals:
+  - ports at 400 K and 200 K step (the support is inclusive);
+  - 420 K at the strands' port refuses naming cell 0, 150 K at the eddy
+    port cell 26, and 400.5 K at the magnetic-only port cell 2, each the
+    first cell of its receiver in mesh order;
+  - the graph resistor's port at 600 K steps, since it reaches no fit;
+  - a cancelled step;
+  - from rest, an allowance of `f64::MIN_POSITIVE` refuses the first step
+    (`Balance`): the owner's defect of -4.143e-9 J is beyond the rounding
+    floor of 3.387e-9 J;
+  - a state on a three-layer mesh (72 cells) is another topology.
+  Each refused step leaves the state handed to it, play memory included,
+  as it was;
+- construction refusals: cell 28 mapped to no receiver or to two, and a
+  receiver naming cell 48, beyond the mesh. The identity words end with
+  the tolerance and the owner's word, and the saturating Component's end
+  with its tolerance. Swapping an eddy cell and a magnetic-only cell
+  between their receivers changes the words;
+- laws that answer the owner's own conductors step as fixed conductors do
+  for three steps, bit for bit;
+- the magnetic lane refuses the owner.
+
+Seventeen defects in the owner's paths were planted one at a time.
+Fifteen failed at least one of these tests:
+- magnetic cells heating by pinning alone;
+- each magnetic cell's heat booked at the cell before it. On the grid this
+  one passed every test, which is why the star leaves the grid;
+- the eddy heat dropped;
+- the owner declaring no field cells, or field cells left out of the
+  elements, with fixed conductors or with laws;
+- the fits asked at their own temperature, all at the first receiver's
+  temperature, or not at all;
+- the field-cell topology check dropped (the owner then refuses the
+  taller mesh itself, with another error);
+- the owner's word dropped;
+- the end-mode term dropped from the stored energy;
+- the owner offering an empty material list to the lane;
+- the state keeping no step;
+- a field refusal named as a core conductor's.
+
+Two passed every test. States that compare no play memory pass because
+no test can build two states that differ in it alone (not claimed,
+below). The owner stepping with refreshed materials passes because the
+lane refuses the owner at construction, so no step reaches it.
+
+In the shared check, two defects each failed one test here and one in
+`tests/winding_component/hysteretic.rs`: every temperature admitted, and
+the interval taken from the fit's temperature upward only (its 200 K step
+then refuses).
+
+Not claimed:
+- two states that differ in play memory alone: no public route builds
+  them, so no test shows that the memory comparison matters;
+- a temperature refresh of the play fits;
+- a law in a reversible or recoil cell;
+- convergence of the fixed point between a port's temperature and the heat
+  it returns;
+- motion, a tangent or a codec;
+- any comparison with `fs_couple`'s winding modules.
+
 ## Accepted induction and nonlinear circuit fields drive mechanical loads
 
 `PlanarEddy::maxwell_wrench` and `PlanarNonlinearEddy::maxwell_wrench` recover

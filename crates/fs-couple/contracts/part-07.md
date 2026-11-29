@@ -2623,179 +2623,211 @@ motoring/regenerative fourteen-heat calorimetry, threshold-only feedback into
 motion, finite-liquid-coolant exchange and transactional refusal. Sources are
 manufactured fixtures, not measured device qualification.
 
-
-### Dynamic device output charge with fixed material capacitance
-
-`converter::commutation::battery_motor::capacitance` connects the original
-eleven-state finite battery/converter/motor owner to the existing material and
-HeatAssembly enthalpy path. Both switch-node charges remain continuous across
-gate and thermal boundaries. Incoming bus/node coordinates are total electrode
-charges. Binding requires four explicit authored capacitances and a bitwise
-match to original positive farad claims on the corresponding semiconductor
-packages; replacing capacitance at fixed incoming charge is refused.
-
-`DeviceCapacitanceBinding` and `DeviceCapacitanceMaterial` retain the original
-card, claim, property key, package and held external context. Every actual
-caloric proposal refreshes source validity, even when the electrical trajectory
-cache is reused. Only original zero-axis `ConstantWithinValidity` laws with
-owned static applicability are admitted. A sampled temperature- or
-voltage-dependent capacitance is refused. All storage coefficients remain fixed;
-variable charge laws and their reversible parameter/entropy work require a
-separate coupled model.
-
-Equality of the retained source snapshots (`DeviceConductionMaterial`,
-`DeviceCapacitanceMaterial`, `DeviceChargeMaterial`, `GateConductanceMaterial`,
-`GateCurrentSurfaceMaterial` with its thermal multiplier, and
+Equality of the retained source snapshots (`DeviceConductionMaterial` and
 `ConverterChannelMaterial`) means the same material state: card, material, axes,
 query point, requirement, source axes, selected claim and value bits. The
 receipt's selection-policy tag and hash are left out on purpose, because a
 refresh at the same state re-resolves under `PinnedByProperty`, so a source bound
 under `SingleClaimOnly` still equals its own refresh; a changed claim or value
-bit still refuses the step. Every knot of a retained charge or gate source path,
-including a 0 V charge knot the library inserts into an authored law without
-one, is queried under a pin of the selected claim, so a path compares as it is.
-
-The actual eleven-state receipt retains four signed device-capacitor energy
-changes and the original bus/inductor storage. Their independently summed
-partition precedes the seven-constituent and fourteen-loss physical balances.
-Only those fourteen dissipative terms and optionally routed actual auxiliary
-work heat the finite bodies. Stored capacitor energy is never deposited as
-package heat or reconstructed from a balance remainder.
-
-The nine-state public network/candidate/sample interfaces remain available.
-Both lanes share the same source-refresh and enthalpy loop, exact coefficient
-cache, full subdivision budgets, represented endpoint clocks and original
-HeatAssembly/radiation closure. The capacitor lane has explicit eleven-state
-accepted histories, source bundles and native receipts; no synthetic nine-state
-receipt or sequential electrical/thermal trajectory replaces them.
-
-Four regression definitions cover steady motoring/regeneration calorimetry,
-dynamic capacitor energy with hot-diode feedback and gate continuation,
-source/charge/package/domain refusal, and two finite thermal inventories.
-Fixture values are synthetic. These new coupled regressions were not compiled
-or executed in this delivery; the dependency set was incomplete and the runtime
-became unavailable. Gate-drive energy, reverse recovery, avalanche, nonlinear
-Coss and unresolved-peak qualification remain outside this constant-C lane.
-
-### Full device charge curves through the material and heat owners
-
-`converter::commutation::battery_motor::charge` connects four original Q(V)
-laws to the same eleven-state finite battery/converter/motor owner and shared
-finite-cell/`HeatAssembly` thermal path. Curves follow input high/low then
-output high/low drain-to-source signs. Binding compares every authored
-charge/voltage knot and its full support against the material law before
-accepting total electrode charges. Constant-capacitance coordinates and a
-sampled differential capacitance cannot replace that law.
-
-Each source declares a coulomb property, an owned typed volt axis and finite
-support on both voltage polarities. The complete selected `PropertyLineSlice`
-and claim remain retained. An exactly uncharged point inside an original
-affine segment may be inserted without changing its law or integral.
-Temperature/phase applicability refreshes at each actual caloric proposal;
-only voltage may change constitutive charge. A temperature-dependent charge
-law, changed support/claim/held context or changed curve refuses. Once the
-fresh complete path matches the retained law, its original admitted slope
-and energy tables are shared rather than rebuilt.
-
-Native device energy is the original integral of V dQ. Its four signed
-changes remain separate in the actual receipt and contribute to converter
-storage, while the existing fourteen physical losses alone heat their declared
-bodies. Optional auxiliary routing uses actual delivered work. The same
-independent energy gates, coefficient cache, full electrical trial charge,
-represented clock and original heat/radiation transport serve nonlinear and
-constant laws. Exact native chord traversal has an explicit numerical budget
-recorded with each proposal; exhaustion refuses instead of resampling or
-weakening the law.
-
-Four regression definitions exercise independent motoring/regenerative heat,
-integral energy distinct from QV/2 with all eleven discrete balance equations
-and hot-diode continuation, full-law/source/domain/temperature refusals and
-affine zero-reference insertion, and original two-inventory heat transport.
-The new coupled source and tests pass a syntax parse with the pinned Rust
-formatter. Coupled typechecking and execution remain unverified because the
-available native dependency set is incomplete. Endpoint feedback requires
-time refinement. Synthetic curves do not qualify measured devices, gate
-dynamics, recovery, hysteresis, avalanche, temperature-dependent reversible
-field energy or unresolved operating peaks.
+bit still refuses the step.
 
 ### Finite gate charge, Miller feedback and separately received driver heat
 
-`converter::commutation::battery_motor::gate` connects the original
+`converter::commutation::battery_motor::gate` coupled the original
 fifteen-state gate-controlled finite battery/converter/motor trajectory to the
-same material and finite-cell/`HeatAssembly` enthalpy owners. Its nine converter
-coordinates retain four gate charges in addition to flux, two bus charges and
-two node charges grouped with the high-side gate electrodes. All accepted
-coordinates continue through commands and thermal boundaries.
+same material and finite-cell/`HeatAssembly` enthalpy owners by hand. It
+retired, with the gate, drain-charge and capacitance materials of
+`converter::commutation` that it bound; its fixtures run only as the declared
+graphs below.
 
-`GateMaterialBindings<B>` requires four complete intrinsic drain-source Q(V)
-sources, four positive constant Cgs sources, four nonnegative constant Cgd
-sources, four complete channel sources and eight original on/off
-driver-resistance bindings. Its historical `channel_conductance` field defaults
-to positive G(Vgs,T) lines and also accepts `GateCurrentSurfaceBinding` for
-complete original channel-only Iref(Vds,Vgs) surfaces. Both material forms
-implement the sealed `GateChannelBinding`/`GateChannelMaterial` interface and
-share the same preparation, electrical solve, thermal iteration and accounting.
-Charge, capacitance and channel response belong to the corresponding
-semiconductor package. Each on/off resistor pair names one explicit
-driver-heat receiver; shared receivers sum their actual heats. Gate-clamped
-Coss is not silently reinterpreted as intrinsic Qds.
+On the composition kernel, `tests/commutated_converter_enthalpy/battery_motor/
+gate/graph.rs` declares this lane's fixtures as graphs. fs-system's
+`CommutatedBatteryMotorDrive` runs in its `GateStorage` lane:
+- its storage is read once from the package card (Qds over -100 V to 100 V,
+  Cgs, Cgd at 300 K) and must equal the authored storage, as the module's
+  bind required;
+- each channel follows the card's G line over -4 V to 4 V at its package's
+  temperature, resolved as the module resolved it;
+- each gate's on and off resistances follow the card at its driver cell.
 
-A current binding owns two distinct existing typed voltage coordinates, an
-ampere property and a finite operating rectangle containing both drain signs.
-It retains the complete original claim and `PreparedSurfaceResponse`, including
-its original samples and triangles. The original full-rectangle envelope
-query proves continuous coverage including the interior. No conductance-grid
-conversion, I/V division, nominal drain voltage, resampling or extrapolation
-is used. Original affine cells supply current and both analytical partials;
-source-owned cutoff, saturation and passive negative differential slope are
-admitted. Same-sign drain cells, zero current on the authored zero-drain mesh
-and correctly signed vertex currents establish passivity over each original
-cell. Cells crossing zero drain bias and isolated operating samples without
-a tangent refuse. The channel excludes body-diode current, which remains with
-its original separate owner.
+The card laws live in the test file and use only public fs-material and
+fs-matdb calls. The four driver cells join the backward-Euler timeline after
+the seven, each receiving its gate's driver heat. Eight rail ports hold the
+authored on and off voltages. A coolant is a timeline cell without a port,
+joined to the input high gate's driver cell by the stand-in for
+`FixedCooling`.
 
-An optional `GateCurrentThermalScale` supplies an explicitly authored positive
-dimensionless s(T,phase), giving I=s*Iref and scaling both voltage partials.
-Without it the admitted surface remains fixed. The scale may depend only on
-owned thermal coordinates and permitted fixed external conditions; evolving
-voltage response or voltage applicability cannot be frozen at a reference
-point. Both the complete current claim and any scale must qualify the actual
-thermal proposal. This separable law does not infer a three-coordinate
-response from two-coordinate data.
+Until the module retired, these were held to it step for step, within
+5e-13 relative and 5e-12 K:
+- the finite driver on, then off (steps of 1 s);
+- the Miller fixture with the G(Vgs, T) surface (three steps of 1/8 s);
+- the driver's coolant through the module's heat assembly (2 kg, joined at
+  0.5 W/K).
 
-Full typed voltage support, material claims, package, held context and caloric
-applicability remain retained. Current/scale source receipts and full-rectangle
-support refresh before numerical reuse, as do legacy conductance and driver
-resistance sources. Changed source authority, unowned bias/frequency,
-reinterpreted incoming charge and incomplete receivers refuse. Intrinsic Qds,
-Cgs and Cgd remain unchanged along accepted charge history; temperature-dependent
-reversible storage requires its own caloric model and is refused here.
+Held without the module, to `PreparedGateBatteryMotorCycle` built by hand at
+the graph's end temperatures with the card's laws in closed form:
+- the new state within 1e-14 relative, or 2e-13 for the Miller fixture
+  (the owner's surface has three knots, the card's line more) and for the
+  coolant;
+- each cell's energy change equal to the owner's heat routed to it, plus
+  the link's `G h (T_a - T_b)` over a step h, within 5e-12 J (1e-12 J for
+  the Miller fixture).
 
-Every proposal uses the same native gate-controlled solve and original
-electrical/thermal loop. The numerical cache compares the complete current
-response axes, samples, triangulation, voltage ranges and exact scale, or the
-complete resolved legacy G(Vgs) curves, together with all driver coefficients
-and the existing 33-word drive key. Retained immutable surface data is shared;
-allocation identity alone never proves coefficient equality. Fresh source
-admission and full subdivision-budget charging precede reuse.
+Also held without the module:
+- the module's closed forms: the gate at 2 V with its driver cell at 302 K,
+  then at 1.6 V and 302.32 K, while the other driver cells stay at 300 K;
+- with the coolant, 300 + 10/7 K and 300 + 2/7 K;
+- the Miller charge moving a gate-drain voltage by more than 1 uV.
 
-Converter storage includes the separate intrinsic drain, Cgs and Cgd energy
-changes. The same represented channel current supplies electrical flow and
-Vds*I device heat. Four signed gate-supply works and four nonnegative driver
-heats extend the original fourteen-loss physical balance; driver recovery
-does not become negative heat or an inferred battery transfer. The original
-finite coolant, contact and radiation owners transport the deposited heat.
+The module's drive was bound at one accepted state, and it refused a step
+from another state when a driver resistance or a channel line varied with
+temperature. The graph binds nothing. From the 320 K state of those two
+fixtures, it takes the step at the laws' answers there. That step has the
+owner's new state bit for bit, and each cell balanced within 5e-13 J. Until
+the module retired, the step also equaled the module's step with its drive
+bound at 320 K, within 1e-14 relative and 1e-12 K.
 
-Focused G0/G1 fixtures specify source-owned current saturation/cutoff and signed
-reverse current, original-cell derivatives, explicit thermal scaling,
-full-rectangle support and source/receiver/continuation refusals, in addition
-to the existing finite-RC/temperature-feedback and Miller energy-account cases.
-The coupled extension and fixtures passed pinned Rust syntax formatting and
-source/API review. Full coupled typechecking and execution remain unverified
-because the complete native dependency graph is unavailable. Endpoint thermal
-feedback requires time refinement. Manufactured surfaces and thermal scales
-do not qualify measured devices or unresolved waveform peaks; reverse
-recovery, avalanche and finite-energy gate-rail dynamics remain separate gaps.
+Every cell ends at or above 320 K. At those end temperatures, the driver
+resistance and each channel line differ in their bits from their 300 K
+values.
+
+Each defect below was planted on its own with the module comparison switched
+off. Each one failed at least one of these tests:
+- each channel answering at 300 K;
+- each resistance law answering at 300 K;
+- each driver heat routed to the next gate's cell;
+- the on and off rails swapped;
+- the on and off resistance claims swapped;
+- each channel read from the next package's claim (the drive refuses its
+  step: "actual commutated device voltage/current leaves authored support");
+- Cgd given the Cgs value, or each Qds read from the next package's claim
+  (the storage check);
+- the coolant linked to the inductor's cell;
+- the cells started at 300 K;
+- in fs-system's drive, each channel asked at its gate driver's port, or
+  each driver law asked at its switch's package port.
+
+Not carried by the graph:
+- the drive bound at one state refusing a step from another accepted state
+  (above);
+- the refusals in
+  `storage_authority_gate_bias_and_driver_receivers_are_retained_without_state_reinterpretation`.
+  At bind:
+  - "device capacitance requires an original constant law with owned
+    applicability; variable charge laws cannot be frozen";
+  - "gate-only conductance cannot freeze an unowned drain-bias, frequency or
+    other response coordinate";
+  - "incoming gate/electrode charge must retain its authored intrinsic Qds,
+    Cgs, Cgd and bus storage";
+  - "gate conductance needs a siemens property and an ordered finite voltage
+    domain";
+  - "intrinsic drain charge, gate storage, channel law and diode must share
+    their original semiconductor package";
+  - "one gate driver's on/off resistors need the same explicitly authored
+    heat receiver".
+
+  At a step: "switching device cannot change its held original source
+  context".
+
+  The graph keeps no authored storage beside the cards, so it has no copy to
+  compare with them. It does not check which package's claim a law reads; a
+  claim from another package is caught only by its numbers. Both resistances
+  of a driver heat that driver's one port.
+- the Cgs and Cgd claims at each step's temperatures, after the first
+  reading.
+
+`gate/current/graph.rs` declares the current-surface fixtures in the same
+lane. Each channel follows its package card's complete I(Vds, Vgs) surface
+times the card's thermal multiplier at the package's temperature. The
+harness resolves both through public fs-material and fs-matdb calls as the
+module did: the claim that the reference point (0 V drain, -4 V gate)
+selects, then that claim's surface. It evaluates the surface on the
+module's support, -20 V to 20 V drain and -4 V to 4 V gate. As in the
+module's tests, the steps of 1/1024 s run without the auxiliary load, so
+the graph routes no load port.
+
+Each channel law at 300 K meets the module test
+`original_triangles_retain_signed_saturation_cutoff_zero_mesh_and_named_partials`'s
+own point values, applied to the harness's copy of the module's surface law
+(`a_current_graph_channel_keeps_the_signed_saturation_cutoff_zero_row_and_partials`):
+- 2 A at 2 V drain and 2 V gate, -0.8 A at -2 V and 2 V, 0.5 A at 0.75 V
+  and 0.75 V, and none at 2 V and -1 V, each with both partials, within
+  2e-10. Each partial is also within 2e-10 of a central difference over
+  1e-5 V;
+- no current on the 0 V drain row, and a refusal at three points just
+  outside the support;
+- the selected claim's own samples and triangles, the drain axis first on
+  the even packages, and the multiplier 1.
+
+Until the module retired, the copy was also held bit for bit to the
+module's bound sources, on a grid of 63 points per channel. Two steps from
+the module's current state (Cgd 0.05 F, the multiplier rising 0.2 per K)
+were held to the module within 1e-14 relative and 1e-12 K.
+
+Held without the module:
+- to `PreparedGateBatteryMotorCycle` built by hand at the graph's end
+  temperatures, with the surface in closed form: the new state within 1e-14
+  relative, each cell's energy change within 2e-13 J. Where the drain is
+  beyond 1 V and the gate positive, as at the first step's midpoints, each
+  of the card's triangles carries the closed form's affine law;
+- to the module's closed forms for the first step. Each package warms by
+  its channel's and its diode's heat at the midpoint voltages, the current
+  scaled by 1 + 0.2 (T - 300 K) at its end temperature. Each driver cell
+  warms by its resistor's heat.
+
+The module's drive was bound at one accepted state, and it refused a step
+from another state when the channels' multiplier varied with temperature
+(`current_surface_drive_bound_at_one_state_refuses_a_step_from_another_accepted_state`).
+From that fixture's 320 K state, the graph takes the step at the laws'
+answers there. That step has the new state of the owner built by hand at
+the laws' answers at the end temperatures bit for bit, and each cell
+balanced within 2e-13 J. Until the module retired, the step also equaled
+the module's step with its drive bound at 320 K, within 1e-14 relative and
+1e-12 K.
+
+Every cell ends at or above 320 K. At those end temperatures, each
+multiplier differs in its bits from its 300 K value.
+
+Each defect below was planted on its own with the module comparison switched
+off. Each one failed at least one test:
+- each surface channel answering at 300 K (the 320 K step's state is no
+  longer the owner's, bit for bit);
+- the surface read with its drain and gate swapped;
+- the channel current without its multiplier;
+- the support check dropped;
+- the gate lane's drivers left at their authored resistances;
+- the load port routed without a load (the graph refuses to build);
+- in fs-system's drive, each channel asked at its gate driver's port.
+
+Not carried by the current-surface graph:
+- the drive bound at one state refusing a step from another accepted state
+  (above);
+- the refusals at bind in
+  `missing_surface_support_active_vertices_and_bias_conditioned_multiplier_are_refused`:
+  - "passive channel source cells must meet on an authored zero-drain
+    mesh; crossing cells are not split or inferred" (no 0 V drain line);
+  - a surface that does not cover the operating rectangle: "an exposed
+    source edge enters the requested surface rectangle" (a hole) and no
+    claim in the domain (a gate domain to 3 V);
+  - "original channel source violates signed passive current or exact
+    zero-drain current" (an active vertex, and a 0 V drain row that carries
+    current);
+  - "separable channel multiplier can vary only with owned thermal
+    coordinates or fixed external conditions" (a multiplier conditioned on
+    the drain or the gate voltage);
+- the changed "lot" at a step: "switching device cannot change its held
+  original source context";
+- the source records kept at the accepted temperature: the claim, samples
+  and triangles, the card's identity and the query point. The graph keeps
+  no record;
+- the module's step through its generic heat assembly
+  (`current_surface_thermal_feedback_uses_the_original_generic_heat_assembly`)
+  was not compared with the graph. Its closed forms and its energy balance
+  hold on the graph's step (above).
+
+The surface law makes none of these checks. It evaluates the card's surface
+wherever the drive asks. It refuses only a point outside the support or
+outside every surface cell.
 
 ## Finite source impedance, regulated demand and material heat
 

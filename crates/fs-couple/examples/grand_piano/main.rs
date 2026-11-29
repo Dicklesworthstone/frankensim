@@ -57,9 +57,10 @@ const USAGE: &str = "grand_piano [--render piano.wav] [--scale strings.csv]
     [--mesh-divisions 4..32] [--dump-geometry panel.fsb] [--dump-obj soundboard.obj]
     [--board-band-hz Hz] [--board-reduction SPEC]
     [--performance events.csv] [--observer-gain Pa/(m^3/s)]
-    [--midi performance.mid] [--midi-channel 1..16]
+    [--midi performance.mid] [--midi-channel CHANNEL[,CHANNEL...]]
     [--midi-velocity-max-m-s V] [--midi-half-pedal]
     [--microphone x_m,y_m,z_m] [--microphone-right x_m,y_m,z_m] [--diagnostic-volume]
+    [--microphone-pattern alpha,x,y,z] [--microphone-right-pattern alpha,x,y,z]
     [--acoustic-refinement-levels 0..3]
     [--note 21..108] [--velocity m/s] [--duration seconds]
     [--bridge-trace-csv paired.csv]
@@ -76,22 +77,26 @@ felt cards and shank mechanics. Its native header selects flat FSB or crowned
 3-D shell FSS. An invalid/missing supplied board never falls back to the preset.
 Mesh-generation/export controls cannot accompany a supplied board override.
 The preset cannot be combined with --board modal CSV.
-The preset's strings meet its bridges at the source's 84 published coupling
-points, projected onto this approximate board's bridges; four end keys remain
-extrapolated (--rt0425-bridge-contacts names this default). The former estimate,
---estimated-bridge-contacts, spaces stations evenly along each bridge: with the
-published string lengths it puts most agraffes over the soundboard itself and
-reverses the bass order, so it only reproduces earlier renders.
+By default the preset's strings meet its bridges at stations spaced evenly
+along each bridge (--estimated-bridge-contacts names this default). With the
+published string lengths this puts most agraffes over the soundboard itself and
+reverses the bass order, so it is not the instrument's geometry; it is the
+default because the owner, listening, preferred its sound (Satie A/B,
+2026-11-25). --rt0425-bridge-contacts uses the source's 84 published coupling
+points instead, projected onto this approximate board's bridges; four end keys
+remain extrapolated.
 --rt0425-hammer-stiffness applies the source K_H to each unison string.
 --rt0425-hammer-dissipation requires that stiffness and uses the published
 per-key R_H d(e^p)/dt instead of estimated crush and Prony relaxation.
-By default the preset plays the felt pack's hammers, as the browser does:
-Stulov's 88 measured Abel hammers, each the whole hammer's K u^p + R d(u^p)/dt
-shared by its unison, with the pack's hammer mass (--felt-pack-hammers names
-this default). The RT-0425 hammer flags, --hammers or --legacy-felt-cards (the
-former default card, RT-0425's K_H divided across the unison with estimated
-crush and Prony terms) choose another card instead.
---felt-pack FILE supplies that felt pack (default: the built-in Stulov Abel set).
+By default the preset plays its estimated felt card: RT-0425's K_H divided
+across the unison with estimated crush and Prony terms (--legacy-felt-cards
+names this default; the owner preferred its sound in the same A/B).
+--felt-pack-hammers plays the felt pack's hammers instead, as the browser does:
+Stulov's 88 measured (unvoiced) Abel hammers, each the whole hammer's
+K u^p + R d(u^p)/dt shared by its unison, with the pack's hammer mass. The
+RT-0425 hammer flags or --hammers choose another card.
+--felt-pack FILE supplies that felt pack and plays it (default pack: the
+built-in Stulov Abel set).
 --board-panel-pack, --board-rib-pack and --board-bridge-pack FILE supply the preset
 board's fs-matdb packs (default: the built-in FPL Sitka spruce, sugar pine and
 hard maple); the cut-off bar takes the rib pack. The board's wood moisture
@@ -114,11 +119,10 @@ The optional FSB stiffener-mass row accepts lumped, consistent-hermite or
 consistent-eccentric. The last adds the supplied bending rotary and offset
 centroid inertia to Hermite translation; it does not infer torsional polar inertia.
 These opt-in corrections have not passed a perceptual similarity gate.
---acoustic-refinement-levels uniformly subdivides flat radiating triangles for
-Rayleigh integration, evaluating the same P1 or edge-cubic displacement field
-at every new point. It preserves the structural mesh, modes and bridge mechanics.
-Level 0 is unchanged; the 120000-point receiver budget still applies.
-Crowned fields and diagnostic-volume output are excluded.
+--acoustic-refinement-levels subdivides the Rayleigh integration triangles for
+flat P1, edge-cubic and projected crowned boards, including loaded equilibria.
+Every point samples the original displacement field. Levels 0..3 share the
+120000-point receiver budget. This option requires geometric pressure output.
 It uses Chabassier/Durufle's wrapped-string MODEL table (84 notes plus four
 estimated extensions), separate per-key hammer force and relaxation cards, and
 published shank geometry reduced to rigid rotation plus one bending coordinate.
@@ -270,6 +274,10 @@ The complete score must fit --duration, leaving room for acoustic ringdown.
 Unsupported physical controls refuse or are reported as ignored; see MIDI.md.
 Geometric boards default to a spatial Rayleigh half-space pressure microphone
 at (0.675,1,1) metres in the mesh coordinate system. --microphone moves it.
+--microphone-pattern alpha,x,y,z sets the pressure fraction and unit front axis
+pointing toward the source. 1 is omni (default), 0.5 cardioid, 0 figure eight.
+Directional output is Pa-equivalent and includes reactive near-field velocity.
+--microphone-right-pattern sets the pattern of an explicit right receiver.
 --microphone-right adds a second spatial receiver and writes left/right stereo
 from one mechanical performance. The original/default microphone is left;
 no panning, duplicated mono, peak normalization or second physics run. See STEREO.md.
@@ -345,7 +353,8 @@ struct Options {
     board_reduction: Option<board_geometry::ritz::RitzOptions>,
     rayleigh_loading: Option<rayleigh_loading::Options>,
     radiation_ports: Option<usize>,
-    microphone: Option<[f64; 3]>, microphone_right: Option<[f64; 3]>, diagnostic_volume: bool,
+    microphone: Option<[f64; 3]>, microphone_right: Option<[f64; 3]>,
+    microphone_patterns: [microphone::FirstOrder; 2], diagnostic_volume: bool,
     acoustic_refinement_levels: usize,
     dump_scale: Option<String>, dump_board: Option<String>,
     bridge_trace_csv: Option<String>, modal_pressure_csv: Option<String>, receiver_pressure_csv: Option<String>,
@@ -369,7 +378,7 @@ impl Default for Options {
             mesh_divisions: 8, dump_geometry: None, dump_obj: None,
             board_band_hz: 400.0, observer_gain: 10_000.0, dump_scale: None,
             board_reduction: None, rayleigh_loading: None, radiation_ports: None,
-            microphone: None, microphone_right: None, diagnostic_volume: false,
+            microphone: None, microphone_right: None, microphone_patterns: Default::default(), diagnostic_volume: false,
             acoustic_refinement_levels: 0,
             dump_board: None, bridge_trace_csv: None, modal_pressure_csv: None, receiver_pressure_csv: None,
             pressure_basis_json: None,
@@ -433,8 +442,7 @@ impl Options {
                 "--performance" => options.performance = Some(value.clone()),
                 "--midi" => options.midi = Some(value.clone()),
                 "--midi-channel" => {
-                    options.midi_mapping.channel = value.parse::<u8>().map_err(|_| invalid())?
-                        .checked_sub(1).ok_or_else(invalid)?;
+                    options.midi_mapping.channels = value.parse()?;
                 }
                 "--midi-velocity-max-m-s" => options.midi_mapping.maximum_velocity_m_s =
                     value.parse().map_err(|_| invalid())?,
@@ -444,6 +452,10 @@ impl Options {
                     if values.len() != 3 { return Err(invalid()); }
                     let position=Some([values[0], values[1], values[2]]);
                     if flag=="--microphone" {options.microphone=position;} else {options.microphone_right=position;}
+                }
+                "--microphone-pattern" | "--microphone-right-pattern" => {
+                    let channel = usize::from(flag == "--microphone-right-pattern");
+                    options.microphone_patterns[channel] = microphone::parse_pattern(value)?;
                 }
                 "--board-band-hz" => options.board_band_hz = value.parse().map_err(|_| invalid())?,
                 "--board-reduction" => options.board_reduction = Some(board_geometry::ritz::RitzOptions::parse(value)?),
@@ -498,20 +510,17 @@ impl Options {
             || (options.rt0425_hammer_dissipation && !options.rt0425_hammer_stiffness) {
             return Err("bridge-contact choices need the preset board and exclude each other; hammer stiffness needs a preset render without --hammers; hammer dissipation also requires source stiffness".into());
         }
-        if options.legacy_felt_cards && (options.preset.is_none() || options.felt_pack_hammers
+        if options.legacy_felt_cards && (options.preset.is_none() || options.plays_felt_pack()
             || options.hammers.is_some() || options.rt0425_hammer_stiffness || options.rt0425_hammer_dissipation) {
-            return Err("--legacy-felt-cards selects the preset's former card; it excludes the felt pack, --hammers and the RT-0425 hammer flags".into());
-        }
-        if options.felt_pack.is_some() && !options.plays_felt_pack() {
-            return Err("--felt-pack supplies the felt-pack hammers, which the chosen hammer card does not play".into());
+            return Err("--legacy-felt-cards names the preset's default card; it excludes the felt pack (--felt-pack-hammers, --felt-pack), --hammers and the RT-0425 hammer flags".into());
         }
         if (options.board_panel_pack.is_some() || options.board_rib_pack.is_some() || options.board_bridge_pack.is_some())
             && !options.uses_preset_board() {
             return Err("board packs build the preset Model D board; they need --preset without --board or --board-geometry".into());
         }
-        if options.felt_pack_hammers && (options.preset.is_none() || options.hammers.is_some()
+        if options.plays_felt_pack() && (options.preset.is_none() || options.hammers.is_some()
             || options.render.is_none() || options.rt0425_hammer_stiffness || options.rt0425_hammer_dissipation) {
-            return Err("felt-pack hammers need a preset render without --hammers or the RT-0425 hammer flags".into());
+            return Err("felt-pack hammers (--felt-pack-hammers or --felt-pack) need a preset render without --hammers or the RT-0425 hammer flags".into());
         }
         if options.rt0425_string_damping && (options.preset.is_none()
             || options.scale.is_some() || options.string_sections.is_some() || options.render.is_none()) {
@@ -559,7 +568,7 @@ impl Options {
             return Err("--midi requires --render and excludes --performance/--note/--velocity".into());
         }
         let mapping = options.midi_mapping;
-        if mapping.channel > 15 || !mapping.maximum_velocity_m_s.is_finite()
+        if !mapping.maximum_velocity_m_s.is_finite()
             || mapping.maximum_velocity_m_s <= 0.0 || mapping.maximum_velocity_m_s > 8.0
             || mapping.maximum_velocity_m_s / 127.0 == 0.0
             || (options.midi.is_none() && ["--midi-channel", "--midi-velocity-max-m-s", "--midi-half-pedal"]
@@ -600,7 +609,7 @@ impl Options {
         }
         if options.acoustic_refinement_levels > 3 || (seen.contains("--acoustic-refinement-levels")
             && (!geometric || options.render.is_none() || options.diagnostic_volume)) {
-            return Err("--acoustic-refinement-levels requires a flat P1 or edge-cubic geometric pressure render and levels 0..3".into());
+            return Err("--acoustic-refinement-levels requires a geometric pressure render and levels 0..3".into());
         }
         if options.equilibrate_board_mass && !geometric {
             return Err("--equilibrate-board-mass requires a flat geometric board".into());
@@ -613,9 +622,12 @@ impl Options {
             || (options.render.is_none() && options.dump_board.is_none())) {
             return Err("--edge-cubic-board-mass requires a flat geometric board solve for --render or --dump-board and excludes --consistent-board-mass".into());
         }
+        if seen.contains("--microphone-right-pattern") && options.microphone_right.is_none() {
+            return Err("--microphone-right-pattern requires --microphone-right".into());
+        }
         if [options.microphone,options.microphone_right].iter().flatten()
             .any(|p| p.iter().any(|x|!x.is_finite()) || p[2]<0.05)
-            || ((options.microphone.is_some() || options.microphone_right.is_some())
+            || ((options.microphone.is_some() || options.microphone_right.is_some() || seen.contains("--microphone-pattern"))
                 && (!geometric || options.render.is_none() || options.diagnostic_volume)) {
             return Err("microphones need a geometric render, finite x,y,z with z>=0.05, and no --diagnostic-volume".into());
         }
@@ -679,11 +691,10 @@ impl Options {
                 |f| format!("tensions adjusted to A4={f} Hz first-partial equal temperament; L, mass and EI preserved"))
         }
     }
-    /// The preset plays the felt pack's hammers unless another card is chosen:
-    /// --hammers, the RT-0425 hammer flags, or --legacy-felt-cards.
+    /// The felt pack's hammers play only when asked for: --felt-pack-hammers, or a
+    /// supplied --felt-pack. The preset's default is the estimated (legacy) card.
     fn plays_felt_pack(&self) -> bool {
-        self.felt_pack_hammers || (self.preset.is_some() && self.hammers.is_none()
-            && !self.rt0425_hammer_stiffness && !self.rt0425_hammer_dissipation && !self.legacy_felt_cards)
+        self.felt_pack_hammers || self.felt_pack.is_some()
     }
     fn uses_preset_board(&self) -> bool {
         self.preset.is_some() && self.board_geometry.is_none()
@@ -806,7 +817,7 @@ fn prepare_instrument_with_admitted_materials(scale: Vec<geometry::Course>, mode
         return Err("supplied string polarization was not projected from the played board; no one-plane fallback".into());
     }
     let secondary = polarization.map(string_polarization::Prepared::secondary);
-    // Supplied hammer cards (--hammers text) win over the default felt pack.
+    // The felt pack plays only when selected; refusals above keep --hammers out of it.
     let pack_hammers = (options.plays_felt_pack() && text.is_none()).then(|| {
         let card = selected_felt_card(options)?;
         scale.iter().map(|c| card.hammer(c.midi)).collect::<Result<Vec<_>, String>>()
@@ -887,37 +898,33 @@ fn prepare_geometric_board_with_reduction(text: &str, keys: &[u8], band_hz: f64,
     acoustic_refinement_levels: usize, retain_motion: bool,
     reduction: Option<&board_geometry::ritz::RitzOptions>) -> Result<board_geometry::PreparedBoard, String> {
     prepare_geometric_board_with_source_ports(text, keys, band_hz, equilibrate_mass,
-        consistent_mass, edge_cubic_mass, acoustic_refinement_levels, retain_motion, reduction, None)
+        consistent_mass, edge_cubic_mass, acoustic_refinement_levels, retain_motion, reduction, None, &[])
 }
 #[allow(clippy::too_many_arguments)]
 fn prepare_geometric_board_with_source_ports(text: &str, keys: &[u8], band_hz: f64,
     equilibrate_mass: bool, consistent_mass: bool, edge_cubic_mass: bool,
     acoustic_refinement_levels: usize, retain_motion: bool,
     reduction: Option<&board_geometry::ritz::RitzOptions>,
-    frames: Option<&[board_geometry::motion::SourceBridgeFrame]>) -> Result<board_geometry::PreparedBoard, String> {
-    if let Some(reduction) = reduction {
-        if crowned_board::is_crowned(text) {
-            if equilibrate_mass || consistent_mass || edge_cubic_mass || acoustic_refinement_levels != 0 {
-                return Err("flat-board mass controls require a flat geometric board".into());
-            }
-            return crowned_board::CrownedBoard::read(text)?
-                .prepare_reduced_with_ports(keys, band_hz, retain_motion, reduction, frames);
-        }
-        return board_geometry::BoardGeometry::read(text)?
-            .with_acoustic_refinement(acoustic_refinement_levels)?
-            .prepare_reduced_with_ports(keys, band_hz, retain_motion, equilibrate_mass,
-                consistent_mass, edge_cubic_mass, reduction, frames);
-    }
+    frames: Option<&[board_geometry::motion::SourceBridgeFrame]>,
+    wave_keys: &[u8]) -> Result<board_geometry::PreparedBoard, String> {
     if crowned_board::is_crowned(text) {
-        if equilibrate_mass || consistent_mass || edge_cubic_mass || acoustic_refinement_levels != 0 {
+        if equilibrate_mass || consistent_mass || edge_cubic_mass {
             return Err("flat-board mass controls require a flat geometric board".into());
         }
-        let geometry = crowned_board::CrownedBoard::read(text)?;
-        if retain_motion { geometry.prepare_with_motion(keys, band_hz) }
+        let geometry = crowned_board::CrownedBoard::read(text)?
+            .with_acoustic_refinement(acoustic_refinement_levels)?;
+        if let Some(reduction) = reduction {
+            geometry.prepare_reduced_with_ports(keys, band_hz, retain_motion, reduction, frames)
+        } else if retain_motion { geometry.prepare_with_motion(keys, band_hz) }
         else { geometry.prepare(keys, band_hz) }
     } else {
         let geometry=board_geometry::BoardGeometry::read(text)?
             .with_acoustic_refinement(acoustic_refinement_levels)?;
+        if let Some(reduction) = reduction {
+            let geometry = if frames.is_none() { geometry.with_axial_reduction_keys(wave_keys)? } else { geometry };
+            return geometry.prepare_reduced_with_ports(keys, band_hz, retain_motion, equilibrate_mass,
+                consistent_mass, edge_cubic_mass, reduction, frames);
+        }
         if retain_motion && edge_cubic_mass { geometry.prepare_with_motion_edge_cubic_transverse_mass(keys,band_hz,equilibrate_mass) }
         else if retain_motion && consistent_mass { geometry.prepare_with_motion_consistent_transverse_mass(keys,band_hz,equilibrate_mass) }
         else if retain_motion && equilibrate_mass { geometry.prepare_with_motion_mass_equilibrated(keys,band_hz) }
@@ -974,11 +981,11 @@ fn bridge_acceleration(velocity: &[f64], sample: usize, rate: u32) -> f64 {
     (velocity[right] - velocity[left]) * f64::from(rate) / (right - left) as f64
 }
 fn write_bridge_trace(path: &str, velocity: &[f64], pressure: &[f64],
-    rate: u32, channels: usize) -> Result<(), String> {
+    rate: u32, channels: usize, left_unit: &str) -> Result<(), String> {
     use std::io::Write;
     let file = fresh_output(path)?;
     let mut out = std::io::BufWriter::new(file);
-    writeln!(out, "sample,time_s,bridge_velocity_m_s,bridge_acceleration_m_s2,pressure_left_pa")
+    writeln!(out, "sample,time_s,bridge_velocity_m_s,bridge_acceleration_m_s2,pressure_left_{left_unit}")
         .map_err(|e| format!("{path}: {e}"))?;
     for (i, &v) in velocity.iter().enumerate() {
         writeln!(out, "{i},{:.17e},{:.17e},{:.17e},{:.17e}",
@@ -988,16 +995,17 @@ fn write_bridge_trace(path: &str, velocity: &[f64], pressure: &[f64],
     out.flush().map_err(|e| format!("{path}: {e}"))
 }
 fn write_modal_pressure(path: &str, modal: &[f64], pressure: &[f64],
-    rate: u32, channels: usize, modes: usize) -> Result<(), String> {
+    rate: u32, channels: usize, modes: usize, units: [&str; 2]) -> Result<(), String> {
     use std::io::Write;
     let file = fresh_output(path)?;
     let mut out = std::io::BufWriter::new(file);
     write!(out, "sample,time_s").map_err(|e| format!("{path}: {e}"))?;
     for channel in 0..channels {
         let side = if channel == 0 {"left"} else {"right"};
-        write!(out, ",pressure_{side}_pa").map_err(|e| format!("{path}: {e}"))?;
+        let unit = units[channel];
+        write!(out, ",pressure_{side}_{unit}").map_err(|e| format!("{path}: {e}"))?;
         for mode in 0..modes {
-            write!(out, ",{side}_mode_{mode}_pa").map_err(|e| format!("{path}: {e}"))?;
+            write!(out, ",{side}_mode_{mode}_{unit}").map_err(|e| format!("{path}: {e}"))?;
         }
     }
     writeln!(out).map_err(|e| format!("{path}: {e}"))?;
@@ -1021,13 +1029,13 @@ fn write_modal_pressure(path: &str, modal: &[f64], pressure: &[f64],
     out.flush().map_err(|e| format!("{path}: {e}"))
 }
 fn write_receiver_pressure(out: &mut impl std::io::Write, pressure: &[f64],
-    rate: u32, channels: usize) -> Result<(), String> {
+    rate: u32, channels: usize, units: [&str; 2]) -> Result<(), String> {
     if !(1..=2).contains(&channels) || rate == 0 || !pressure.len().is_multiple_of(channels)
         || pressure.iter().any(|p|!p.is_finite()) {
         return Err("receiver pressure needs complete finite mono/stereo frames and a positive clock".into());
     }
-    write!(out,"sample,time_s,pressure_left_pa").map_err(|e|e.to_string())?;
-    if channels==2 {write!(out,",pressure_right_pa").map_err(|e|e.to_string())?;}
+    write!(out,"sample,time_s,pressure_left_{}",units[0]).map_err(|e|e.to_string())?;
+    if channels==2 {write!(out,",pressure_right_{}",units[1]).map_err(|e|e.to_string())?;}
     writeln!(out).map_err(|e|e.to_string())?;
     for (sample,frame) in pressure.chunks_exact(channels).enumerate() {
         write!(out,"{sample},{:.17e}",sample as f64/f64::from(rate)).map_err(|e|e.to_string())?;
@@ -1078,7 +1086,7 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
         let parsed = midi::load(path, &keys, rate, u64::from(count), options.midi_mapping)?;
         let report = &parsed.report;
         println!("MIDI: {} tracks, channel {}, {} hammer launches, end sample {}, {} end releases; {} other-channel messages, {} unsupported channel messages and {} SysEx events ignored.",
-            report.tracks, options.midi_mapping.channel + 1, report.selected_note_ons,
+            report.tracks, options.midi_mapping.channels, report.selected_note_ons,
             report.end_sample, report.end_releases, report.other_channel_messages,
             report.ignored_channel_messages, report.ignored_sysex_events);
         println!("Uncalibrated MIDI mapping: velocity 127 -> {} m/s, linear hammer launch; sustain mapping {}. No output gain, sample bank or pitch-wheel substitution.",
@@ -1147,14 +1155,13 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
             options.dampers.as_deref().unwrap_or("supplied"));
     }
     let surface = if options.diagnostic_volume { None } else { surface };
-    let left=options.microphone.unwrap_or([0.675,1.0,1.0]);
-    let mut stream = match options.microphone_right {
-        Some(right)=>audio::AudioStream::new_stereo(piano,score,
-            surface.ok_or("stereo pressure requires a geometric soundboard surface")?,
-            [left,right],ambient.medium())?,
-        None=>audio::AudioStream::new(piano,score,surface,left,
-            ambient.medium(),options.observer_gain)?,
+    let [left_pattern,right_pattern] = options.microphone_patterns;
+    let left = microphone::Placement {
+        position_m: options.microphone.unwrap_or([0.675,1.0,1.0]), pattern: left_pattern,
     };
+    let right = options.microphone_right.map(|position_m| microphone::Placement {position_m, pattern: right_pattern});
+    let mut stream = audio::AudioStream::with_receivers(piano,score,surface,left,right,
+        ambient.medium(),options.observer_gain)?;
     // A supplied record must reach the sound: the microphone's medium,
     // Rayleigh loading, a gas,ambient cavity or the preset board's wood.
     if options.gas_record.is_some() && stream.microphone().is_none() && options.rayleigh_loading.is_none()
@@ -1172,6 +1179,13 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
             right.position_m,right.delay_samples,right.filter_delay_samples());
     }
     let channels=stream.channels();
+    let units = options.microphone_patterns.map(microphone::pressure_unit);
+    for (channel, pattern) in options.microphone_patterns[..channels].iter().enumerate() {
+        if pattern.pressure_fraction() < 1.0 {
+            println!("Channel {} is Pa-equivalent, pressure fraction {}, front axis {:?} (board frame).",
+                channel + 1, pattern.pressure_fraction(), pattern.front_axis());
+        }
+    }
     let mut pressure = vec![0.0; count as usize*channels];
     let mut bridge_velocity = bridge_row.as_ref().map(|_| Vec::with_capacity(count as usize));
     let modal_modes = stream.instrument().bank.board_count;
@@ -1219,18 +1233,18 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
     let wav = options.wav_format.encode(&pressure, rate, channels as u16, options.pcm_full_scale_pa)?;
     write_fresh_output(path, &wav)?;
     if let (Some(csv), Some(velocity)) = (&options.bridge_trace_csv, &bridge_velocity) {
-        write_bridge_trace(csv, velocity, &pressure, rate, channels)?;
+        write_bridge_trace(csv, velocity, &pressure, rate, channels, units[0])?;
         println!("Modeled vertical bridge motion at key {key}: {csv}; centered output-rate acceleration, left pressure, same sample indices. Pressure includes propagation and anti-alias delay.");
     }
     if let (Some(csv), Some(modal)) = (&options.modal_pressure_csv, &modal_pressure) {
-        write_modal_pressure(csv, modal, &pressure, rate, channels, modal_modes)?;
+        write_modal_pressure(csv, modal, &pressure, rate, channels, modal_modes, units)?;
         println!("Loaded-board modal pressure at key {key}: {csv}; signed contributions at each physical receiver on the WAV clock. Basis indices are not bare-board eigenfrequencies.");
     }
     if let Some(csv)=&options.receiver_pressure_csv {
         let file=fresh_output(csv)?;
-        write_receiver_pressure(&mut std::io::BufWriter::new(file),&pressure,rate,channels)
+        write_receiver_pressure(&mut std::io::BufWriter::new(file),&pressure,rate,channels,units)
             .map_err(|e|format!("{csv}: {e}"))?;
-        println!("Total receiver pressure: {csv}; unquantized Pa, same frames and channels as WAV, no modal trace allocation.");
+        println!("Total receiver pressure: {csv}; unquantized receiver output, units in column headers, same frames and channels as WAV, no modal trace allocation.");
     }
     if let Some(json) = &options.pressure_basis_json {
         let file = fresh_output(json)?;
@@ -1239,7 +1253,7 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
         println!("Loaded pressure basis: {json}; exact projection map and diagonal reference frequencies, not full instrument poles.");
     }
     if stream.microphone().is_some() {
-        println!("Computed half-space pressure in Pa; {} full scale {} Pa, no peak normalization. Infinite baffle; no room/lid scattering or measured-SPL calibration. Air backreaction: {}.", options.wav_format.label(), options.pcm_full_scale_pa,
+        println!("Computed half-space microphone output; {} full scale {} Pa, no peak normalization. Infinite baffle; no room/lid scattering or measured-SPL calibration. Air backreaction: {}.", options.wav_format.label(), options.pcm_full_scale_pa,
             if options.rayleigh_loading.is_some() { "explicit passive Rayleigh load" } else { "absent" });
     } else {
         println!("Diagnostic volume-velocity observer, gain {} Pa/(m^3/s); no peak normalization or calibrated SPL claim.", options.observer_gain);
@@ -1327,7 +1341,7 @@ fn run_with(args: &[String]) -> Result<(), String> {
     let tuning_source = options.tuning_report();
     let preset = options.uses_preset_board().then(|| {
         let materials = preset_board_materials(&options, &air)?;
-        steinway_d::build_with_materials(options.mesh_divisions, !options.estimated_bridge_contacts, &materials)
+        steinway_d::build_with_materials(options.mesh_divisions, options.rt0425_bridge_contacts, &materials)
     }).transpose()?;
     if let Some(preset) = &preset {
         if let Some(path) = &options.dump_geometry { write_fresh_output(path, preset.geometry.as_bytes())?; }
@@ -1365,7 +1379,7 @@ fn run_with(args: &[String]) -> Result<(), String> {
             options.board_band_hz, options.equilibrate_board_mass, options.consistent_board_mass,
             options.edge_cubic_board_mass, options.acoustic_refinement_levels,
             polarization.is_some() || cavity.is_some() || want_slopes || want_axial,
-            options.board_reduction.as_ref(), source_ports.as_deref())?;
+            options.board_reduction.as_ref(), source_ports.as_deref(), &axial_keys)?;
         let projected = polarization.as_ref().map(|spec|
             spec.project(&scale, &prepared.modes, prepared.motion.as_ref())).transpose()?;
         let cavity = cavity.as_ref().map(|spec| spec.project(&prepared)).transpose()?;
@@ -1720,11 +1734,12 @@ mod render_tests {
     #[test]
     fn preset_dampers_reach_nodal_partials_after_key_and_pedal_release() {
         // A free bridge isolates the twentieth speaking partial from board
-        // loss. Its node at x/L=.35 defeats the original point damper.
+        // loss. Struck at 0.205 L, the estimated damper stands 45 mm further,
+        // at x/L = .25: a node of that partial, which defeats the point damper.
         let c = geometry::Course { midi:69, unison:1, length_m:1.0,
             linear_density_kg_m:0.02, tension_n:100.0, flexural_rigidity_nm2:0.0,
             bonded_section:None,
-            strike_fraction:0.12, hammer_mass_kg:0.008, felt_thickness_m:0.008,
+            strike_fraction:0.205, hammer_mass_kg:0.008, felt_thickness_m:0.008,
             felt_area_m2:0.0001, duplex_length_m:0.0, detune_cents:0.0 };
         let board = [linear::BoardMode { frequency_hz:100.0, damping_ratio:0.0,
             bridge:[0.0;88], volume:0.1 }];
@@ -1842,7 +1857,8 @@ mod render_tests {
         assert!(options(&["--board-panel-pack", engelmann.as_str()]).is_err());
         assert!(with(&["--legacy-felt-cards", "--felt-pack", engelmann.as_str()]).is_err());
         let felt = write("felt.fsmatpk", include_bytes!("packs/hammer-felt-abel-stulov2005.fsmatpk"));
-        // The felt pack is the preset's default card, so --felt-pack alone supplies it.
+        // Supplying --felt-pack selects the felt-pack card, so --felt-pack alone plays it.
+        assert!(with(&["--felt-pack", felt.as_str()]).unwrap().plays_felt_pack());
         assert!(selected_felt_card(&with(&["--felt-pack", felt.as_str()]).unwrap()).is_ok());
         let card = selected_felt_card(&with(&["--felt-pack-hammers", "--felt-pack", felt.as_str()]).unwrap()).unwrap();
         assert_eq!(card.pack_id(), "hammer-felt-abel-stulov2005");
@@ -1850,12 +1866,13 @@ mod render_tests {
         assert!(selected_felt_card(&with(&["--felt-pack-hammers", "--felt-pack", engelmann.as_str()]).unwrap()).unwrap().hammer(69).is_err());
     }
     #[test]
-    fn the_preset_plays_the_felt_pack_by_default_and_the_legacy_card_on_request() {
+    fn the_preset_plays_the_legacy_card_by_default_and_the_felt_pack_on_request() {
         let base = ["--preset", "steinway-d", "--render", "piano.wav"];
         let with = |extra: &[&str]| options(&base.iter().copied().chain(extra.iter().copied()).collect::<Vec<_>>());
         let (default, legacy) = (with(&[]).unwrap(), with(&["--legacy-felt-cards"]).unwrap());
-        assert!(default.plays_felt_pack() && !legacy.plays_felt_pack());
-        assert!(with(&["--felt-pack-hammers"]).unwrap().plays_felt_pack());
+        assert!(!default.plays_felt_pack() && !legacy.plays_felt_pack());
+        let felt_pack = with(&["--felt-pack-hammers"]).unwrap();
+        assert!(felt_pack.plays_felt_pack());
         assert!(!with(&["--rt0425-hammer-stiffness"]).unwrap().plays_felt_pack());
         for extra in [
             vec!["--legacy-felt-cards", "--felt-pack-hammers"],
@@ -1863,18 +1880,23 @@ mod render_tests {
             vec!["--legacy-felt-cards", "--hammers", "felt.fsh"],
         ] { assert!(with(&extra).is_err(), "accepted {extra:?}"); }
         assert!(options(&["--legacy-felt-cards"]).is_err());
-        // The golden bump in numbers: the same strike, felt pack against the former card.
+        // The golden bump in numbers: the same strike, felt pack against the legacy card,
+        // and the default against --legacy-felt-cards (the same card: identical samples).
         let modes = board::demonstration();
         for midi in [36u8, 60, 84] {
             let course = steinway_scale::courses().unwrap()[usize::from(midi - 21)];
-            let mut pack = prepare_instrument_with_hammers(vec![course], &modes, &default, None).unwrap();
+            let mut pack = prepare_instrument_with_hammers(vec![course], &modes, &felt_pack, None).unwrap();
             let mut old = prepare_instrument_with_hammers(vec![course], &modes, &legacy, None).unwrap();
+            let mut plain = prepare_instrument_with_hammers(vec![course], &modes, &default, None).unwrap();
+            plain.note_on(midi, 2.5).unwrap();
             pack.note_on(midi, 2.5).unwrap();
             old.note_on(midi, 2.5).unwrap();
             let (mut a, mut b) = (Vec::new(), Vec::new());
             for _ in 0..4800 {
                 a.push(pack.step().unwrap());
-                b.push(old.step().unwrap());
+                let sample = old.step().unwrap();
+                assert_eq!(plain.step().unwrap().to_bits(), sample.to_bits(), "key {midi}: the default is not the legacy card");
+                b.push(sample);
             }
             let rms = |v: &[f64]| (v.iter().map(|x| x * x).sum::<f64>() / v.len() as f64).sqrt();
             let difference: Vec<f64> = a.iter().zip(&b).map(|(x, y)| x - y).collect();
@@ -1975,10 +1997,28 @@ mod render_tests {
         }
     }
     #[test]
+    fn directional_microphones_require_valid_physical_channels() {
+        let base = ["--preset","steinway-d","--render","p.wav"];
+        let parse = |extra: &[&str]| options(&[&base[..],extra].concat());
+        let selected = parse(&["--microphone-pattern","0.5,0,0,-1"]).unwrap();
+        assert_eq!(selected.microphone_patterns[0].pressure_fraction(),0.5);
+        assert_eq!(selected.microphone_patterns[1].pressure_fraction(),1.0);
+        for pattern in ["NaN,0,0,1","1.1,0,0,1","0,0,0,2","0,1,0","0,1,0,0,1"] {
+            assert!(parse(&["--microphone-pattern",pattern]).is_err());
+        }
+        assert!(parse(&["--microphone-right-pattern","0.5,0,0,-1"]).is_err());
+        assert!(parse(&["--microphone-pattern","0.5,0,0,-1","--diagnostic-volume"]).is_err());
+        let mixed = parse(&["--microphone-right","0.2,0.5,1","--microphone-right-pattern","0,0,0,-1"]).unwrap();
+        let mut csv = Vec::new();
+        write_receiver_pressure(&mut csv,&[0.,0.],48_000,2,mixed.microphone_patterns.map(microphone::pressure_unit)).unwrap();
+        assert!(csv.starts_with(b"sample,time_s,pressure_left_pa,pressure_right_pa_equivalent\n"));
+    }
+
+    #[test]
     fn compact_receiver_csv_retains_frame_channel_order_and_physical_units() {
         for channels in [1,2] {
             let values=[0.125,-0.25,0.5,-1.0]; let mut output=Vec::new();
-            write_receiver_pressure(&mut output,&values,48_000,channels).unwrap();
+            write_receiver_pressure(&mut output,&values,48_000,channels,["pa";2]).unwrap();
             let text=String::from_utf8(output).unwrap(); let mut lines=text.lines();
             assert_eq!(lines.next().unwrap(),if channels==1 {
                 "sample,time_s,pressure_left_pa"
@@ -1995,7 +2035,7 @@ mod render_tests {
         for (values,rate,channels) in [(&[0.0][..],48_000,2),(&[f64::NAN][..],48_000,1),
             (&[0.0][..],0,1),(&[0.0][..],48_000,0)] {
             let mut output=Vec::new();
-            assert!(write_receiver_pressure(&mut output,values,rate,channels).is_err());
+            assert!(write_receiver_pressure(&mut output,values,rate,channels,["pa";2]).is_err());
             assert!(output.is_empty());
         }
         assert!(options(&["--preset","steinway-d","--midi","score.mid","--render","p.wav",
@@ -2011,10 +2051,10 @@ mod render_tests {
     #[test]
     fn midi_options_compose_with_physical_inputs_without_overwriting_the_score() {
         let o = options(&["--preset", "steinway-d", "--midi", "score.mid", "--render", "piano.wav",
-            "--midi-channel", "16", "--midi-velocity-max-m-s", "2", "--midi-half-pedal",
+            "--midi-channel", "2,16", "--midi-velocity-max-m-s", "2", "--midi-half-pedal",
             "--hammers", "felt.fsh"]).unwrap();
         assert_eq!(o.midi.as_deref(), Some("score.mid"));
-        assert_eq!(o.midi_mapping.channel, 15);
+        assert_eq!(o.midi_mapping.channels.to_string(), "2,16");
         assert_eq!(o.midi_mapping.maximum_velocity_m_s, 2.0);
         assert!(o.midi_mapping.continuous_sustain);
         for args in [vec!["--midi", "score.mid"], vec!["--midi-channel", "1"],
@@ -2192,9 +2232,10 @@ mod render_tests {
         let keys: Vec<u8> = (21..=108).collect();
         let prepared = prepare_geometric_board(&source.geometry, &keys, 1200.0, true, false, false, 0)
             .expect("mass-equilibrated mesh-20 source board");
-        assert_eq!(prepared.free_dofs, 4236);
-        // 48 from the FPL-GTR-282 board packs; the former hand-typed constants gave 43.
-        assert_eq!(prepared.modes.len(), 48);
+        assert_eq!(prepared.free_dofs, 4308);
+        // 47 from the FPL-GTR-282 board packs with the bass bridge reaching E2 (48 when it
+        // stopped at D2); the former hand-typed constants gave 43.
+        assert_eq!(prepared.modes.len(), 47);
         assert!(prepared.frequency_intervals_hz.iter().all(|(lo, hi)|
             lo.is_finite() && hi.is_finite() && *lo > 0.0 && *lo <= *hi && *hi <= 1200.0));
     }

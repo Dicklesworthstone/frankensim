@@ -36,6 +36,8 @@
 //! the five kernel slices pass on it.
 
 pub mod conformance;
+mod observed;
+pub use observed::{ObservationError, StateSignals};
 
 use core::fmt;
 use core::num::NonZeroUsize;
@@ -790,6 +792,18 @@ impl PortSpec {
         }
     }
 
+    /// SI dimensions of this port's input wire, when the carrier defines one.
+    #[must_use]
+    pub const fn input_dimensions(&self) -> Option<Dims> {
+        match (self.carrier, self.role) {
+            (Carrier::Power(k), PortRole::EffortIn) => Some(k.canonical_effort_dimensions()),
+            (Carrier::Power(k), PortRole::FlowIn) => Some(k.canonical_flow_dimensions()),
+            (Carrier::Heat, PortRole::EffortIn) => Some(Dims([0, 0, 0, 1, 0, 0])),
+            (Carrier::Heat, PortRole::FlowIn) => Some(Dims([2, 1, -3, 0, 0, 0])),
+            _ => None,
+        }
+    }
+
     /// Energy [J] that entered the owner through this port during a step of
     /// `dt_s`, from the port's own input and output coefficients.
     ///
@@ -1347,6 +1361,11 @@ pub trait Component {
     /// Ports in a stable order; index `i` is the same port in every call.
     fn ports(&self) -> &[PortSpec];
 
+    /// SI dimensions of this component's dynamic scalar state coordinate, when declared.
+    fn state_dimensions(&self) -> Option<Dims> {
+        None
+    }
+
     /// How the port map behaves.
     fn class(&self) -> Class;
 
@@ -1360,6 +1379,20 @@ pub trait Component {
     /// `None` means unavailable, not zero. A stateless stream transport may
     /// return `Some(0.0)`. Available inventories must be finite and nonnegative.
     fn stored_mass_kg(&self, _state: &Self::State) -> Result<Option<f64>, Self::Error> {
+        Ok(None)
+    }
+
+    /// Stored entropy [J/K], measured from the state when this owner exposes
+    /// it.
+    ///
+    /// `None` means unavailable, not zero, and is the default. Entropy has a
+    /// free reference: an owner that declares it states its reference, and
+    /// available values must be finite but may be negative. Declaring opts
+    /// into [`audit_entropy_step`]: the entropy the ports carry in plus the
+    /// receipt's `entropy_generated_j_per_k` must equal the measured change
+    /// to roundoff relative to the inventories reported here, so a reference
+    /// far from the states loosens that check in proportion.
+    fn stored_entropy_j_per_k(&self, _state: &Self::State) -> Result<Option<f64>, Self::Error> {
         Ok(None)
     }
 
@@ -1576,13 +1609,30 @@ pub trait LoadLine: Component {
     ///
     /// A port with none takes the flow it is given to end the step by the
     /// midpoint relation ([`EndOfStep::Midpoint`]), and a system joins it
-    /// only to neighbours that promise that. A port with an end input is
-    /// joined only to neighbours that tell the end of their flow
+    /// only to neighbours that promise that, unless the line reads mean
+    /// flows only ([`Self::reads_mean_flows_only`]). A port with an end
+    /// input is joined only to neighbours that tell the end of their flow
     /// ([`EndOfStep::Told`]); the system makes the wire, with the signs and
     /// ratios of the port's own junction, and nothing else is connected to
     /// the input. It has the width of its port.
     fn line_ends(&self) -> &[Option<usize>] {
         &[]
+    }
+
+    /// Whether the line reads its ports' flows only through their means:
+    /// its proposal and its new state are functions of its own state and of
+    /// its ports' mean flows over the step, and its state stores no flow. A
+    /// contact's closure moves by `dt` times the mean closure rate; a
+    /// dry-friction pair's stick depends on how the flow ends the step.
+    ///
+    /// A system joins a port of such a line that names no end input to
+    /// neighbours of every [`EndOfStep`]. A wrong `true` admits a neighbour
+    /// whose end the line would then misread, so only a line whose law has
+    /// been read for it answers `true`, per instance, and a line that names
+    /// any end input ([`Self::line_ends`]) answers `false`. The default is
+    /// `false`.
+    fn reads_mean_flows_only(&self) -> bool {
+        false
     }
 
     /// [`Component::propose`] on the load line.
@@ -1637,7 +1687,8 @@ pub trait LoadLine: Component {
 ///         -> Result<(), ()> { Ok(()) }
 ///     fn vjp_z(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &[f64], _: &[f64], _: &mut [f64], _: &Cx<'_>)
 ///         -> Result<(), ()> { Ok(()) }
-///     fn accept(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &mut ()) -> Result<Receipt, ()> {
+///     fn accept(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &mut (), _: &Cx<'_>)
+///         -> Result<Receipt, ()> {
 ///         Ok(Receipt::lossless(0.0, 0.0))
 ///     }
 /// }
@@ -1696,7 +1747,8 @@ pub trait StageResidual: Component {
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error>;
 
-    /// Build the candidate state and receipt from converged unknowns.
+    /// Build the candidate state and receipt from converged unknowns. `cx`
+    /// serves any work the receipt needs, as it serves `propose`'s.
     fn accept(
         &self,
         old: &Self::State,
@@ -1704,6 +1756,7 @@ pub trait StageResidual: Component {
         inputs: &[f64],
         z: &[f64],
         new: &mut Self::State,
+        cx: &Cx<'_>,
     ) -> Result<Receipt, Self::Error>;
 }
 
@@ -1901,6 +1954,32 @@ pub enum ContractViolation {
         /// Roundoff allowance [kg].
         tolerance_kg: f64,
     },
+    /// Stored entropy is available at only one endpoint of a step.
+    EntropyAvailability {
+        /// Whether the accepted endpoint exposes its inventory.
+        old_available: bool,
+        /// Whether the candidate endpoint exposes its inventory.
+        new_available: bool,
+    },
+    /// An available entropy inventory is not finite.
+    StoredEntropy {
+        /// The accepted or candidate endpoint.
+        endpoint: &'static str,
+        /// Rejected entropy [J/K].
+        value_j_per_k: f64,
+    },
+    /// Port entropy plus generated entropy does not equal the measured
+    /// inventory change.
+    EntropyBalance {
+        /// Net entropy into the component through its ports [J/K].
+        port_entropy_in_j_per_k: f64,
+        /// Entropy generated, from the receipt [J/K].
+        entropy_generated_j_per_k: f64,
+        /// Measured inventory change [J/K].
+        stored_change_j_per_k: f64,
+        /// Roundoff allowance [J/K].
+        tolerance_j_per_k: f64,
+    },
     /// Port energy does not equal stored change plus numerical loss.
     EnergyBalance {
         /// Net energy into the component through its ports [J].
@@ -2066,6 +2145,32 @@ impl fmt::Display for ContractViolation {
                 "mass balance: port mass in {port_mass_in_kg} kg != stored change \
                  {stored_change_kg} kg within {tolerance_kg} kg"
             ),
+            Self::EntropyAvailability {
+                old_available,
+                new_available,
+            } => write!(
+                f,
+                "stored entropy availability changed: accepted={old_available}, \
+                 candidate={new_available}"
+            ),
+            Self::StoredEntropy {
+                endpoint,
+                value_j_per_k,
+            } => write!(
+                f,
+                "{endpoint} stored entropy {value_j_per_k} J/K is not finite"
+            ),
+            Self::EntropyBalance {
+                port_entropy_in_j_per_k,
+                entropy_generated_j_per_k,
+                stored_change_j_per_k,
+                tolerance_j_per_k,
+            } => write!(
+                f,
+                "entropy balance: port entropy in {port_entropy_in_j_per_k} J/K + generated \
+                 {entropy_generated_j_per_k} J/K != stored change {stored_change_j_per_k} J/K \
+                 within {tolerance_j_per_k} J/K"
+            ),
             Self::EnergyBalance {
                 port_energy_in_j,
                 stored_change_j,
@@ -2230,6 +2335,176 @@ fn mass_sum(values: impl IntoIterator<Item = f64>) -> Result<f64, ContractViolat
     crate::fixed_order_window_sum("mass account", values).map_err(|_| {
         ContractViolation::NonFinite {
             quantity: "mass account",
+        }
+    })
+}
+
+/// Measured entropy closure for an owner that exposes its stored entropy.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntropyStepAudit {
+    /// Net entropy into the component through all its ports [J/K].
+    pub port_entropy_in_j_per_k: f64,
+    /// Entropy generated inside the component, from the receipt [J/K].
+    pub entropy_generated_j_per_k: f64,
+    /// Candidate inventory minus accepted inventory [J/K].
+    pub stored_change_j_per_k: f64,
+    /// Port input plus generation minus inventory change, using compensated
+    /// reduction [J/K].
+    pub balance_defect_j_per_k: f64,
+    /// Roundoff allowance applied to the balance [J/K].
+    pub tolerance_j_per_k: f64,
+}
+
+/// Audit port and generated entropy against independently measured endpoint
+/// inventories.
+///
+/// The entropy account of an owner that declares
+/// [`Component::stored_entropy_j_per_k`]: the entropy its ports carry in plus
+/// `entropy_generated_j_per_k` must equal the measured change. No allocation.
+/// `None` at both endpoints means unavailable, not a passing balance; even
+/// then the step, vectors, generation and individual port transfers must be
+/// valid. Available inventories may be negative, since entropy has a free
+/// reference. The terms are reduced in a fixed, compensated order, scaled
+/// before summation, with tolerance `128 * EPSILON` times the largest of the
+/// two inventories' sizes and the sum of the absolute port transfers and the
+/// generation. The tolerance is relative to the inventories the owner
+/// reports, so a reference far from the states loosens it in proportion.
+///
+/// # Errors
+/// Refuses invalid step/vector data, nonfinite port values or transfers,
+/// negative or nonfinite generation, nonfinite inventories, changing
+/// inventory availability, an unrepresentable account and an entropy balance
+/// defect.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn audit_entropy_step(
+    ports: &[PortSpec],
+    layout: &PortLayout,
+    dt_s: f64,
+    inputs: &[f64],
+    outputs: &[f64],
+    entropy_generated_j_per_k: f64,
+    stored_old_j_per_k: Option<f64>,
+    stored_new_j_per_k: Option<f64>,
+) -> Result<Option<EntropyStepAudit>, ContractViolation> {
+    if !(dt_s.is_finite() && dt_s > 0.0) {
+        return Err(ContractViolation::Step { dt_s });
+    }
+    for (vector, expected, actual) in [
+        ("ports", layout.ports(), ports.len()),
+        ("inputs", layout.input_len(), inputs.len()),
+        ("outputs", layout.output_len(), outputs.len()),
+    ] {
+        if expected != actual {
+            return Err(ContractViolation::VectorLength {
+                vector,
+                expected,
+                actual,
+            });
+        }
+    }
+    if !inputs.iter().chain(outputs).all(|value| value.is_finite()) {
+        return Err(ContractViolation::NonFinite {
+            quantity: "entropy port values",
+        });
+    }
+    if !entropy_generated_j_per_k.is_finite() {
+        return Err(ContractViolation::NonFinite {
+            quantity: "entropy_generated_j_per_k",
+        });
+    }
+    if entropy_generated_j_per_k < 0.0 {
+        return Err(ContractViolation::NegativeProduction {
+            quantity: "entropy_generated_j_per_k",
+            value: entropy_generated_j_per_k,
+        });
+    }
+    let transfer = |(index, port): (usize, &PortSpec)| {
+        port.entropy_in_j_per_k(
+            dt_s,
+            &inputs[layout.input_range(index)],
+            &outputs[layout.output_range(index)],
+        )
+    };
+    let mut scale = entropy_generated_j_per_k;
+    for value in ports.iter().enumerate().map(transfer) {
+        if !value.is_finite() {
+            return Err(ContractViolation::NonFinite {
+                quantity: "port entropy transfer",
+            });
+        }
+        scale = scale.max(value.abs());
+    }
+    for (endpoint, inventory) in [
+        ("accepted", stored_old_j_per_k),
+        ("candidate", stored_new_j_per_k),
+    ] {
+        if let Some(value_j_per_k) = inventory {
+            if !value_j_per_k.is_finite() {
+                return Err(ContractViolation::StoredEntropy {
+                    endpoint,
+                    value_j_per_k,
+                });
+            }
+            scale = scale.max(value_j_per_k.abs());
+        }
+    }
+    let (old, new) = match (stored_old_j_per_k, stored_new_j_per_k) {
+        (Some(old), Some(new)) => (old, new),
+        (None, None) => return Ok(None),
+        _ => {
+            return Err(ContractViolation::EntropyAvailability {
+                old_available: stored_old_j_per_k.is_some(),
+                new_available: stored_new_j_per_k.is_some(),
+            });
+        }
+    };
+    // All-zero accounts need no special arithmetic and have zero tolerance.
+    let scale = if scale == 0.0 { 1.0 } else { scale };
+    let transfers = ports
+        .iter()
+        .enumerate()
+        .map(transfer)
+        .map(|value| value / scale);
+    let generated = entropy_generated_j_per_k / scale;
+    let net = entropy_sum(transfers.clone())?;
+    let absolute = entropy_sum(transfers.clone().map(f64::abs).chain([generated]))?;
+    let defect = entropy_sum(transfers.chain([generated, old / scale, -new / scale]))?;
+    let tolerance = 128.0 * f64::EPSILON * absolute.max(old.abs() / scale).max(new.abs() / scale);
+    let audit = EntropyStepAudit {
+        port_entropy_in_j_per_k: net * scale,
+        entropy_generated_j_per_k,
+        stored_change_j_per_k: new - old,
+        balance_defect_j_per_k: defect * scale,
+        tolerance_j_per_k: tolerance * scale,
+    };
+    if ![
+        audit.port_entropy_in_j_per_k,
+        audit.stored_change_j_per_k,
+        audit.balance_defect_j_per_k,
+        audit.tolerance_j_per_k,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+    {
+        return Err(ContractViolation::NonFinite {
+            quantity: "entropy account",
+        });
+    }
+    if !(defect.abs() <= tolerance) {
+        return Err(ContractViolation::EntropyBalance {
+            port_entropy_in_j_per_k: audit.port_entropy_in_j_per_k,
+            entropy_generated_j_per_k,
+            stored_change_j_per_k: audit.stored_change_j_per_k,
+            tolerance_j_per_k: audit.tolerance_j_per_k,
+        });
+    }
+    Ok(Some(audit))
+}
+
+fn entropy_sum(values: impl IntoIterator<Item = f64>) -> Result<f64, ContractViolation> {
+    crate::fixed_order_window_sum("entropy account", values).map_err(|_| {
+        ContractViolation::NonFinite {
+            quantity: "entropy account",
         }
     })
 }

@@ -501,15 +501,15 @@ fn the_native_rigid_body_is_time_reversible() {
         .expect("reversed state")
     };
     let observe = |s: &RigidBodyState| {
-        let p = s.pose().position();
-        let q = s.pose().orientation();
+        let p = s.pose().position_world();
+        let [qw, qx, qy, qz] = s.pose().orientation().components();
         let lin = s.linear_momentum_world();
         let ang = s.angular_momentum_body();
         // Compare quaternion up to sign by aligning positive w (unit q near identity here).
-        let sign = if q.w < 0.0 { -1.0 } else { 1.0 };
+        let sign = if qw < 0.0 { -1.0 } else { 1.0 };
         vec![
             p.x, p.y, p.z,
-            sign * q.w, sign * q.x, sign * q.y, sign * q.z,
+            sign * qw, sign * qx, sign * qy, sign * qz,
             lin.x, lin.y, lin.z,
             ang.x, ang.y, ang.z,
         ]

@@ -12,6 +12,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -34,6 +35,9 @@ use fs_system::elements::Conductance;
 use fs_system::{Ledger, NodeId, RouteTemperature, System, SystemBuilder, heat_sink};
 use fs_thermal::component::{
     ImplicitScheme, ThermalTimeline, TimelineBuildError, TimelineRefusal, TimelineState,
+};
+use fs_thermal::enthalpy::conduction::implicit::coupled_source::{
+    ImplicitCoupledHeatSourceLaw, ImplicitCoupledHeatSourceState,
 };
 use fs_thermal::enthalpy::conduction::implicit::{
     ImplicitConductionControls, ImplicitConductionError, ImplicitConductionGraph,
@@ -205,15 +209,20 @@ impl Scene {
         (simulation, law)
     }
 
+    /// The timeline on laws it borrows or, when [`shared_laws`], on laws it
+    /// keeps alive itself. Either way the test keeps a handle on each law.
     fn build_laws(&self) -> (DepositionSimulation<'static>, [&'static Sensible; 2]) {
-        let [law, other] = self.datums_j_kg.map(|datum_j_kg| {
-            let law: &'static Sensible = Box::leak(Box::new(Sensible {
+        let laws = self.datums_j_kg.map(|datum_j_kg| {
+            Rc::new(Sensible {
                 datum_j_kg,
                 tripwire: Cell::new(None),
                 refuse: Cell::new(false),
                 conductivity_slope_per_k: self.conductivity_slope_per_k,
-            }));
-            law
+            })
+        });
+        let [law, other] = [0, 1].map(|i| {
+            let kept: &'static Rc<Sensible> = Box::leak(Box::new(Rc::clone(&laws[i])));
+            &**kept
         });
         let at = |event| TimedEvent {
             time_s: self.birth_s,
@@ -233,19 +242,29 @@ impl Scene {
             })));
         }
         schedule.extend(self.extra.iter().cloned());
-        let simulation = DepositionSimulation::new(
-            schedule,
-            &[
-                (MaterialId(0), law as &dyn ThermalLaw),
-                (MaterialId(1), other as &dyn ThermalLaw),
-            ],
-            DepositionBudget {
-                max_cells: 8,
-                max_links: 8,
-                max_events: 16,
-                max_substeps: 100_000,
-            },
-        )
+        let budget = DepositionBudget {
+            max_cells: 8,
+            max_links: 8,
+            max_events: 16,
+            max_substeps: 100_000,
+        };
+        let simulation = if shared_laws() {
+            let [first, second] = laws.map(|law| law as Rc<dyn ThermalLaw>);
+            DepositionSimulation::new_shared(
+                schedule,
+                &[(MaterialId(0), first), (MaterialId(1), second)],
+                budget,
+            )
+        } else {
+            DepositionSimulation::new(
+                schedule,
+                &[
+                    (MaterialId(0), law as &dyn ThermalLaw),
+                    (MaterialId(1), other as &dyn ThermalLaw),
+                ],
+                budget,
+            )
+        }
         .expect("timeline");
         (simulation, [law, other])
     }
@@ -253,6 +272,13 @@ impl Scene {
     fn timeline(&self) -> DepositionSimulation<'static> {
         self.build().0
     }
+}
+
+/// Whether this run builds every [`Scene`] on laws the timeline keeps alive
+/// itself (`FS_THERMAL_SHARED_LAWS` set) instead of laws it borrows: the
+/// suite run both ways shows the two forms step alike.
+fn shared_laws() -> bool {
+    std::env::var_os("FS_THERMAL_SHARED_LAWS").is_some()
 }
 
 fn boundary_event(time_s: f64, cell: CellId, boundary: Boundary) -> TimedEvent {
@@ -1212,6 +1238,153 @@ fn the_implicit_timeline_conforms_and_its_step_is_the_owners_solve() {
     }
     // The second scheme is another quadrature of the same step.
     assert!((ends[1][0] - ends[0][0]).abs() > 1.0e-6, "{ends:?}");
+}
+
+#[test]
+fn an_implicit_timeline_books_its_owners_conduction_entropy() {
+    // Cell 10 also loses heat to a 280 K film over the faces the link does
+    // not cover; cell 20 is insulated.
+    let gate = CancelGate::new_clock_free();
+    let film = Boundary {
+        ambient_k: 280.0,
+        htc_w_m2_k: 5.0,
+        ..insulated()
+    };
+    let scene = Scene {
+        boundaries: [film, insulated()],
+        ..Scene::default()
+    };
+    let (active, laws) = scene.active();
+    let controls = implicit_controls(0.5);
+    let (dt_s, rates) = (0.25, [2.0, -0.5]);
+    let held = HeldSources::new([(A, rates[0]), (B, rates[1])]);
+    let inputs = [rates[0], rates[1], 280.0];
+    for scheme in [ImplicitScheme::BackwardEuler, ImplicitScheme::Sdirk2] {
+        let component =
+            ThermalTimeline::implicit(vec![A, B], scene.graph(&active, laws), controls, scheme)
+                .expect("component");
+        let start = component.start(&active).expect("start");
+        let (next, receipt, _) = propose(&component, &start, dt_s, &inputs, &gate).expect("step");
+        let twin = scene.graph(&active, laws);
+        let (native, report) = owner_solve(&twin, &active, &held, dt_s, controls, scheme);
+        same_cells(&next, &native);
+        let (booked, owner) = (
+            receipt.entropy_generated_j_per_k,
+            report.entropy.conduction_generation_j_k,
+        );
+        assert!(owner > 0.0);
+        assert!(
+            (booked - owner).abs() <= 1.0e-12 * owner,
+            "{booked} vs {owner}"
+        );
+        if matches!(scheme, ImplicitScheme::BackwardEuler) {
+            // Backward Euler's own reading at the end temperatures: the link's
+            // G (Ta - Tb)^2 / (Ta Tb) and the film's q (T0 - Ta) / (Ta T0).
+            let (ta, tb) = (temperature(&next, A), temperature(&next, B));
+            let film_j = dt_s * 5.0 * (SURFACE_M2 - LINK_AREA_M2) * (280.0 - ta);
+            let by_hand = dt_s * LINK_W_K * (ta - tb).powi(2) / (ta * tb)
+                + film_j * (280.0 - ta) / (ta * 280.0);
+            assert!(
+                (booked - by_hand).abs() <= 1.0e-12 * by_hand,
+                "{booked} vs {by_hand}"
+            );
+        }
+    }
+    // The explicit rule keeps no entropy account and books zero.
+    let simulation = scene.timeline();
+    let explicit = ThermalTimeline::new(vec![A, B], true, config(0.05)).expect("component");
+    let start = explicit.start(&simulation).expect("start");
+    let (_, receipt, _) = propose(&explicit, &start, 0.01, &inputs, &gate).expect("step");
+    assert_eq!(
+        receipt.entropy_generated_j_per_k.to_bits(),
+        0.0_f64.to_bits()
+    );
+}
+
+/// Heat `q_w` moved from cell 10 into cell 20 at every query: a closed
+/// passive exchange while cell 10 is the warmer, declared with `tolerance_w`.
+struct Moved {
+    calorics: [&'static dyn ThermalLaw; 2],
+    q_w: f64,
+    tolerance_w: f64,
+}
+
+impl ImplicitCoupledHeatSourceLaw for Moved {
+    fn caloric_laws(&self) -> &[&dyn ThermalLaw] {
+        &self.calorics
+    }
+
+    fn power_dependencies(&self) -> &[(usize, usize)] {
+        &[]
+    }
+
+    fn state_at_specific_enthalpies_and_time(
+        &self,
+        _specific_h_j_kg: &[f64],
+        _time_s: f64,
+        checkpoint: &mut dyn FnMut() -> Result<(), DepositionError>,
+    ) -> Result<ImplicitCoupledHeatSourceState, DepositionError> {
+        checkpoint()?;
+        Ok(ImplicitCoupledHeatSourceState {
+            powers_w: vec![-self.q_w, self.q_w],
+            power_enthalpy_derivatives_w_kg_j: Vec::new(),
+        })
+    }
+
+    fn passive_exchange_tolerance_w(&self) -> Option<f64> {
+        Some(self.tolerance_w)
+    }
+}
+
+#[test]
+fn an_implicit_timeline_books_a_declared_exchanges_production_and_none_below_zero() {
+    // 0.05 W moved inside the graph from cell 10 (310 K) to cell 20 (295 K),
+    // declared closed, adds its production to the link's. 1e-3 W moved the
+    // other way, inside a declared 1 W, leaves the owner's signed loss in its
+    // audit and books the conduction alone.
+    let gate = CancelGate::new_clock_free();
+    let scene = Scene::default();
+    let (active, laws) = scene.active();
+    let controls = implicit_controls(0.5);
+    let (dt_s, rates) = (0.25, [2.0, -0.5]);
+    let held = HeldSources::new([(A, rates[0]), (B, rates[1])]);
+    let inputs = [rates[0], rates[1], 293.15];
+    let calorics = laws.map(|law| law as &'static dyn ThermalLaw);
+    for (q_w, tolerance_w) in [(0.05, 0.0), (-1.0e-3, 1.0)] {
+        let moved: &'static Moved = Box::leak(Box::new(Moved {
+            calorics,
+            q_w,
+            tolerance_w,
+        }));
+        let graph = || {
+            scene
+                .graph(&active, laws)
+                .with_coupled_heat_source(&active, &[A, B], moved, 0, || Ok(()))
+                .expect("declared exchange")
+        };
+        for scheme in [ImplicitScheme::BackwardEuler, ImplicitScheme::Sdirk2] {
+            let component = ThermalTimeline::implicit(vec![A, B], graph(), controls, scheme)
+                .expect("component");
+            let start = component.start(&active).expect("start");
+            let (_, receipt, _) = propose(&component, &start, dt_s, &inputs, &gate).expect("step");
+            let (_, report) = owner_solve(&graph(), &active, &held, dt_s, controls, scheme);
+            let (conduction, exchange) = (
+                report.entropy.conduction_generation_j_k,
+                report.entropy.passive_exchange_generation_j_k,
+            );
+            let (booked, owner) = if q_w > 0.0 {
+                assert!(exchange > 0.0, "{exchange}");
+                (receipt.entropy_generated_j_per_k, conduction + exchange)
+            } else {
+                assert!(exchange < 0.0, "{exchange}");
+                (receipt.entropy_generated_j_per_k, conduction)
+            };
+            assert!(
+                (booked - owner).abs() <= 1.0e-12 * owner,
+                "{booked} vs {owner}"
+            );
+        }
+    }
 }
 
 #[test]

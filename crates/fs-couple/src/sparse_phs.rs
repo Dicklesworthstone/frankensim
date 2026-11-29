@@ -817,6 +817,7 @@ impl StageResidual for SparsePortHamiltonianComponent {
         inputs: &[f64],
         z: &[f64],
         new: &mut Vec<f64>,
+        _cx: &Cx<'_>,
     ) -> Result<Receipt, SparsePhsError> {
         self.validate_inputs(old, dt_s, inputs)?;
         self.validate_state(z)?;

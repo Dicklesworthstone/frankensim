@@ -668,7 +668,7 @@ mod body {
             observed: vec![1.0e-11, 1.0e-11, 1.0e-12],
             energy_j: 1.0e-11,
         };
-        with_cx(|cx| {
+        in_cx(&CancelGate::new_clock_free(), |cx| {
             // Solid, latent-melting plateau, and liquid states, including crossing a knot.
             for (h0, q_w) in [(0.0, 25.0), (200.0, 40.0), (80.0, 120.0), (700.0, -50.0)] {
                 let start = curve.state_at_specific_enthalpy(h0).unwrap();

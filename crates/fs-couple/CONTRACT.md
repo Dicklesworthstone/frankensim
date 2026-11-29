@@ -86,6 +86,92 @@ outward (`kg/s`), opposite in sign to legacy `MoistureStepReport::boundary_water
 `crates/fs-couple/tests/legacy/moisture/shared_diffusion.rs` checks agreement
 with the legacy slab across Dirichlet, sealed, finite surface-exchange Robin,
 implicit nonlinear harmonic `D(M)`, and degenerate Kirchhoff `D(0) = 0` wetting.
+### The bows' omitted modes compose with geometric stretching and longitudinal waves (`MultipleTrial::stage`, `NonlinearInternalStorage::numerical_loss_j`)
+
+`with_friction_residual_ports` binds the bows' omitted-mode compliance `G` on their fixed ports (the example's `bow-residual-flexibility exact-static-green`). It
+refused any bound nonlinear storage, so the all-options violin cards were staged without the record (bead frankensim-zrvrx). No omitted endpoint velocity is
+involved: the tail is a static compliance on the ports' tractions, storing `F G F / 2` at the tractions `F` and declaring `dF G dF / 2` a step as numerical loss,
+which the linear ledger (`stage_multiple_once`) books. The nonlinear trial's joint balance lacked both terms: `MultipleTrial::stage` took its internal storage from
+the shear layers, Mindlin contacts and series drives only, and `stage_with_nonlinear`'s starting energy left the tail out.
+
+With the tail bound, the starting energy now adds `FrictionResidual::energy_j` at the accepted tractions, and each trial's internal storage adds the frame's
+`friction_residual_energy_j` at its staged tractions and carries `friction_residual_loss_j` in the new field `NonlinearInternalStorage::numerical_loss_j`. `iterate`
+adds that loss to the balance and to the energy scale, each only when it is nonzero, so a step without the tail keeps its bits. Beside fixed stops bound with the
+same residual flexibility (a9c5f2e777), the stops' own tail and the stop/bow cross part `-R G_sb t` were already in the trial's contact energy
+(`ObstacleSet::energy`, and the staged frames), so the joint form closes once the bow block is added. `admit_friction_residual` now refuses bound nonlinear material
+histories instead of any nonlinear storage; histories bound after the tail keep their own refusal (`with_mapped_material_histories`). Moving maps, Mindlin contacts
+and dry-interface source histories are refused as before. The old clause also refused a fiber ribbon with axial-transverse strain, which is bound before the tail
+like the string's strain laws; the bank's `with_bow_residual_flexibility` now refuses that ribbon by name ("bow residual flexibility does not carry nonlinear
+fiber strain"), since the tail has not been assessed against it.
+
+Three approximations are stated in the docs of `with_friction_residual_ports` and `with_bow_residual_flexibility` and in the example's README. The tail's compliance
+stays the static tension's while the tension moves. The nonlinear reaction acts on the retained modes only. The tail's own deflection adds nothing to the string's
+stretch. The record order is unchanged: `bow-residual-flexibility` goes right after `residual-flexibility` and before the strain-law record, and the other order
+does not parse. The README no longer lists fixed normal stops, the quasistatic `bow_compliance` ribbon or linear receiving fibers as refused: the stops are
+admitted since a9c5f2e777, the fibers since 80e7fea8a3, and the bin's `quasistatic_hair_and_omitted_string_bending_compose_without_retuning` composes the ribbon
+with the tail.
+
+Evidence (2026-11-21: a `git archive` export of 925f971b6e with the six files, `--locked --offline --jobs 2`, tests at one thread with CI's
+`RUST_MIN_STACK=33554432`). Three tests in the bin's tests/residual.rs play 1-sample blocks of `bowed()` with `longitudinal-waves`, and hold every step to the
+nonlinear owner with `|energy_residual_j| <= energy_tolerance_j` and the bow storage to the bound tail's `t G t / 2`. On a point bow
+(`the_bow_tail_beside_longitudinal_waves_closes_every_nonlinear_step_and_changes_the_sound`) the tail's loss exceeds the step's tolerance on 120 of 256 steps and
+its storage moves past it on 134. Beside a fixed stop held at 0.5 N from the static preload (`..._a_held_stop_and_longitudinal_waves_closes_the_joint_form_every_step`)
+the counts are 97 and 116, with the cross part past the tolerance on 137. On all--violin-B6's quasistatic `bow_compliance` ribbon over three cells
+(`..._a_compliant_ribbon_and_longitudinal_waves_closes_every_nonlinear_step`, a 3 x 3 tail) they are 93 and 126, with a series hair dashpot dissipating on 187. No
+frame field holds the hair springs' storage, so that test reads it only through the dissipation. Without the record, each card sounds different.
+`cargo test -p fs-couple --bin material_strings -- tests::residual::`: 12 passed. Five changes fail these tests:
+- the tail's storage and loss out of the nonlinear balance: all three refused for their energy balance at sample 69;
+- only the loss out: the same, each residual half the first change's, as a step from zero traction has `dF = F`;
+- the old refusal of any nonlinear storage: all three refused at bind;
+- the cross part out of the starting energy: the held stop, at sample 70;
+- the bank's fiber-strain refusal removed: `material_multi_bow`'s
+  `fiber_ribbon::residual::receiving_residual_uses_source_string_tail_without_replacing_fiber_or_bridge_work`.
+
+In the same run the base and the package fail the same tests of `modal_multi_friction` (1 of 38, bead frankensim-kva2b), `material_string_nonlinear` (7 of 49) and
+`material_multi_bow` (11 of 116; both bead frankensim-5telw). The bin's `fibers`, `shear_layers`, `normal_sources`, `nonlinear` and `longitudinal` modules (91
+tests) and `material_string_torsion`'s `polarization::` (26) pass on the package. Clippy, paired by place with the base: `iterate` grows from 192 to 195 lines, the
+storage struct gains `struct_field_names` (all its fields end in `_j`), and the bin's tests gain one `range_plus_one`. Viola D4 at `--workers 7`, a card that
+does not take this lane, on this package's binary (md5 aeeac387) against one built from 925f971b6e's source (39e992ed): the first 89472 frames, all that this
+package's 600 s render wrote, are byte-equal; both computed their shell modes (BrightOsprey's P8K and P7C, 2026-11-21), at different times, so they give no
+timing. Not tested: geometric stretching beside the tail, and linear receiving fibers under a card (only the library's `material_multi_bow` tests).
+
+### The held air force's rounding bound is computed only past the tolerance (`upper_rows::held_force_defect`); `losses` continues the kept state sums
+
+With two-way air, `advance` holds each step's two port forces, the one the mechanics were held at and the one the air's own step implies, to
+`max(0, max_i(|a_i - b_i| - r_i)) <= 1e-9 force_scale`, `r_i` being each port's rounding bound on the difference (`air::PreparedAir::force_rounding`, eedf0d9e6c).
+Each `r_i` is `2 gamma` times a sum of absolute values, so at least zero, and the rounded `|a_i - b_i| - r_i` is at most `|a_i - b_i|`: when the plain defect
+`max(0, max_i |a_i - b_i|)` is within the tolerance, the bounded one is too. `advance` now computes the bounds only when the plain defect exceeds the tolerance, and then
+holds the bounded defect, the same fold as before. On 302bf89e06's binary at all--violin-B6's size (52 ports, 1360 poles) `force_rounding` was under 433 of the
+main thread's 5282 samples (8.2 %; MagentaBadger's zo7/samp-all-B6-p6.txt, 2026-11-21): a sum over each port's row of z and one over every pole's coupling row.
+
+This changes which steps are refused in one case. `force_rounding`'s layout checks are the ones `air::PreparedAir::advance` has made on the same step before it, and
+its drives are `advance`'s, so the only refusals of its own are the overflows of its sums of absolute values. A step whose forces agree within the tolerance without
+the bound is now admitted without computing it, so a step whose bound would overflow is no longer refused for that; it is still held to the exchange's energy closure,
+as every step is. Every other step is refused or admitted as before.
+
+`losses`, which `exact::stage` calls after every step, summed each port's row whole over z (`air::PreparedAir::port_increments` without kept sums). It now takes the
+increments as `propagate` does (`port_increments`): each row continued from its kept sum over the state's columns, whose bits are the whole sum's (`upper_rows::row_from`,
+the section below). Its z is `advance`'s last, the start state under the held input, and `exact::stage` forms no product between `advance` and `losses`, so the sums
+are the ones the step's product kept; on another state they are computed and kept first. No value changes.
+
+Evidence. `a_held_force_defect_computes_its_bounds_only_past_the_tolerance_and_refuses_as_with_them` (tests/upper_row_forms.rs) holds `held_force_defect` to the fold
+that always computes the bounds, in 600 cases of 1 to 9 forces from 1e-300 to 1e12 (the second equal, a few units in the last place off, or 1e-6 off; bounds zero or up
+to twice each difference), each at the tolerances 0, the plain defect less one unit in its last place, the plain defect, half and twice it: the same refusal in every
+case, the bounds computed exactly when the plain defect exceeds the tolerance, and then the bounded defect's bits. It also holds the change above: an error of the
+bounds is returned past the tolerance and not met within it. `a_mode_resting_on_a_preload_steps_under_the_air_from_its_first_increments`, eedf0d9e6c's test in
+exact/prepared/air_tests.rs (the lib test crate, which does not build under the memory guard), now runs in `coupled_damping_update` too: on some of its steps the
+forces differ past the tolerance without their bounds, so those steps compute them, and all 480 steps are admitted with their energy closed. Four changes fail these
+tests: the skip inverted and the bounds always computed fail the first (bounds computed for a plain defect within the tolerance), and the inverted skip also has a
+step of the preload test refused as "prepared air exchange residual"; all bounds zero has a step of the preload test refused the same way; and `losses` taking the
+increments of a z without the held force fails two tests of `coupled_damping_update`, `intrinsic_refresh_preserves_warm_maxwell_and_radiation_history` and the
+preload test, each with a step refused as "prepared independent loss channels disagree with total". `upper_row_forms`, `coupled_damping_update`,
+`coupled_coefficient_update`, `coupled_impulse`, `modal_material_composition` and `measured_string_bank` pass at one test thread (47 tests). Clippy on the lib and
+test crates: the package's four files keep their warnings, place for place. Viola D4 at `--workers 7`, a card without air, on this package's binary against
+302bf89e06's (md5 948ea2d8): the first 72064 frames, all that the earlier render wrote, are byte-equal; this package's render computed its shell modes, the
+earlier one read them from a store (BrightOsprey's P7C and P6A, 2026-11-21). The two renders ran at different times, so they give no timing. The viola Db4
+control renders md5 fa81fa11cac8cb645d68d729ddd7b502 on both binaries (P7C).
+
+Not tested: a step whose bound overflows while its forces agree (no test target builds one).
 
 ### The air's port sums continue the sums the product keeps for its state (`upper_rows::state_sums`, `upper_rows::row_from`)
 
@@ -101,8 +187,9 @@ do moments later. `row_from` continues a port's row from its row's kept sum over
 sums. `advance` takes each port's increment from the propagated end state, `endpoint[2 mode] - x[2 mode]`: the product's entry on the final `z`, divided by the mode's
 weight, less the start displacement, which is what `port_increments` computed on that `z`, each value checked when `propagate` formed it. So every increment has its
 bits, and no refusal moves: the checks `advance` no longer makes could refuse only values `propagate` had already passed. Under a poisoned lock the port rows are
-summed whole as before; `losses`, which only tests call, sums them whole as before. `force_rounding` is unchanged: it computes its drives from the increments
-`advance` passes it, the ones the air steps with, and carries nothing from one call to the next, so no drive it reads can belong to another step's increments.
+summed whole as before; `losses`, which `exact::stage` calls after every step, still summed them whole (the section above continues them). `force_rounding` is
+unchanged: it computes its drives from the increments `advance` passes it, the ones the air steps with, and carries nothing from one call to the next, so no drive it
+reads can belong to another step's increments.
 
 On more than one product thread, a `propagate` on a state the operator does not hold now starts the product's threads twice, once to keep the state's sums and once
 for the product's held-force columns; on one thread it starts none.

@@ -10102,7 +10102,45 @@ from the reference, cancelling formation datums before arithmetic and refusing
 a different inventory, source model or auxiliary context. Default library
 features are unchanged.
 
-Both ports receive flow. Pressure port `p` receives compression volume rate
+Closed and insulated cavities also offer `StageResidual` with zero additional
+unknowns. The original bounded discrete-Gibbs solve eliminates the gas's local
+thermodynamic unknowns at each residual evaluation; the surrounding System
+solves the coupled port equations. Its existing analytic `PortTangent` is the
+derivative of that condensed map. This enables monolithic assembly solves and
+stationary analysis without another caloric law. It does not turn the native
+gas inversion into an uncondensed global Newton solve or remove its work cost.
+Residual, proposal and acceptance share one candidate/receipt evaluator;
+published observations retain their accepted-start meaning. Streaming cavities
+explicitly refuse this tier, as they already refuse the analytic tangent.
+Malformed extents and cancelled evaluations publish no state or outputs.
+`tests/component/stage_residual.rs` checks native conformance and exact receipt
+parity, the original variable-capacity/source behavior, a gas/solid thermal
+graph against an independent constant-Cv logarithmic-mean heat-exchange solve,
+and a variable-Cv gas/bath stationary equilibrium with checkpoint restoration.
+
+`GasCavity::publishing()` adds scalar signal outputs `pressure` [Pa],
+`temperature` [K], `mass` [kg] and `volume` [m3], after all physical ports.
+These are the original parcel's accepted values at the start of the proposed
+step. They are neither candidate endpoints nor the work-conjugate means on
+the physical ports, and a rejected or shortened proposal publishes none of
+them. They carry no energy and add no state or separate thermodynamic law.
+Feedback based on them is held over the step and is first order; callers must
+resolve the assembled dynamics. No sensor calibration, lag, noise or control
+stability is inferred.
+
+Publication is idempotent and commutes with `insulated()` and `streaming()`.
+The physical stream remains after `p` and `heat`, with its complete original
+source catalog. Closed and insulated analytic JVPs append zero rows, since
+port derivatives keep the accepted state fixed; their VJPs ignore finite
+observation weights. Streaming cavities retain their no-tangent refusal.
+An insulated cavity with published signals is `Smooth`, because its full map
+has several outputs. The native state codec and physical proposals remain
+unchanged; publication appends a version tag to component identity, and the
+kernel also binds the changed port layout. The focused publication tests in
+`tests/component.rs` cover these laws, native conformance, source-preserving
+mixing, unchanged receipts/codecs and refusal/cancellation atomicity.
+
+Both default physical ports receive flow. Pressure port `p` receives compression volume rate
 [m3/s], positive into the cavity, so `V1 = V0 - dt*f`; it returns absolute
 work pressure [Pa]. Heat port `heat` receives heat rate [W] into the gas and
 returns the entropy-conjugate mean temperature [K]. The original
@@ -10139,9 +10177,9 @@ time refinement and combined energy closure. They were written without being
 compiled; they first compiled and ran on 2026-11-11 (233aa70285) and pass.
 
 `GasCavity::insulated()` is the same cavity behind an insulating wall: its
-one port is `p`, and a step is the two-port cavity's with a heat rate of
+one physical port is `p`, and a step is the two-port cavity's with a heat rate of
 exactly zero. Its one relation, work pressure against compression flow, is
-scalar and rising, so its class is `Monotone1d`, with the 1 by 1 tangent
+scalar and rising, so without published observations its class is `Monotone1d`, with the 1 by 1 tangent
 taken from the two-port cavity's analytic one. The two-port cavity stays
 `Smooth`: with a heat partner in a loop its map has two inputs, and a scalar
 class would be a false claim there. An insulated cavity takes no stream
@@ -10229,8 +10267,8 @@ returns the pressure, specific enthalpy and species mass fractions the cavity
 had when the step began. One step is the parcel's
 `exchange_species_boundary` at the old volume with what crossed (the species
 rates change the inventory; the whole enthalpy is supplied on one row, which
-the owner sums; the mass rate is not read), then the same discrete-gradient
-heat and volume step on what the cavity then holds. So the stream side is
+the owner sums; the total mass rate is audited after the solve), then the same
+discrete-gradient heat and volume step on what the cavity then holds. So the stream side is
 explicit and first order in the step, while heat and wall work keep their
 rule. The reference's model is the catalog: a species the cavity runs out of
 may come back, and a cavity holding none of a species returns a zero fraction
@@ -10244,29 +10282,61 @@ controls' per-kilogram tolerance times the larger of the masses before and
 after. With nothing crossing, the step is the closed cavity's to the bit.
 
 The total mass rate is not compared with the sum of the species rates inside
-the component: a system differences this cavity one input at a time, which
-such a guard would refuse. The stream does declare an explicit `StreamBasis`.
-It binds the ordered species masses, molar masses, phase/EOS/reference
-conventions and original NASA-9 card identities, including every retained
-region. The enthalpy reference binds the raw/reconciled policy and exact
-caloric correction metadata and offset bits. Identifiers use deterministic
-hex encoding of these immutable fields, not display/debug text. Composition,
-mass, pressure, temperature and volume do not enter the identity. Different
-mixtures of the same catalog therefore connect; a same-width catalog with a
-different species, source card, molar mass or energy datum is refused by the
-kernel before any exchange. A transport element copies the basis on both
+a proposal: a system differences this cavity one input at a time, which
+such a guard would refuse. Instead, `Component::stored_mass_kg` exposes the
+native parcel's total mass and `stored_carried_quantity` measures each
+catalog species through `ClosedGasParcel::species_mass_kg`. Both retain the
+same source admission as the component's energy measurement. Species keep
+their reference-catalog coordinates when the active mixture is reordered or
+depleted; an absent species is measured zero, not unavailable. Closed
+cavities expose their unchanged total mass and no carried coordinates.
+
+The shared fs-ports audits and System driver compare those independently
+measured endpoint inventories with the total and species transfers on the
+wire. An inconsistent mass rate is a named `MassBalance` refusal before
+any state, clock, accepted port value or ledger entry is published. The
+native exchange's mass tolerance does not relax this audit: the kernel uses
+its own roundoff allowance for each measured inventory. Direct users of
+`propose` must likewise perform the Component contract audits before
+acceptance. No second mass/species equation or local audit is introduced.
+
+The stream declares an explicit `StreamBasis`.
+It binds the ordered species masses and the complete native catalog through
+`ThermochemicalGasModel::catalog_identity_words`: every NASA-9 model and its
+caloric corrections, transport card and selection policy, explicit water
+identity and original source-pack receipt. The enthalpy reference also binds
+the raw/reconciled policy and exact caloric correction metadata and offset
+bits. Identifiers use deterministic hex encoding of these immutable fields,
+not display/debug text. Composition, mass, pressure, temperature, volume and
+local material query axes do not enter the port identity. Different mixtures
+and local conditions of the same catalog therefore connect; a same-width
+catalog with a different source law, selection, receipt or energy datum is
+refused by the kernel before any exchange. A transport element copies the basis on both
 ports (`Restriction::for_stream`); an unidentified transport is not a
 wildcard. These identities retain the source owner's declarations; they do
 not authenticate the source data or convert a mismatched energy datum.
-Accepted streaming states must retain the declared active caloric models,
-including on a step with no transfer. Species depletion is allowed; source
-substitution refuses before the candidate or port outputs change.
+Accepted streaming states must retain the complete active source catalog and
+their own reference's auxiliary material coordinates, including on a step
+with no transfer. Species depletion is allowed; source substitution refuses
+before the candidate or port outputs change.
 
 Three focused admission regressions exercise changed live mixtures/states,
 equal-width species/source/molar-mass/reference mismatches, and identical
 source cards with different caloric reconciliation. The existing finite
 exchange and flow-reversal comparisons use the identified restriction and
 retain their original physical reference and numerical tolerances.
+
+`tests/component/catalog_identity.rs` additionally refuses equal-caloric
+catalogs with different transport data, selection policies, water labels or
+pack bindings, while admitting changed live composition and local material
+conditions on the same catalog.
+
+The inventory regressions additionally exercise phantom total-mass inflow,
+species inflow with zero declared total mass, atomic System refusal after an
+accepted step, source substitution refusal, active-catalog reordering,
+complete species depletion and re-entry. The existing finite-exchange and
+flow-reversal cases require a measured total and species account on every
+accepted step and compare final native inventories with the starting totals.
 
 A streaming cavity's stored energy is its internal energy in the species'
 datum (mass times specific internal energy), not the increment from the
@@ -10336,11 +10406,23 @@ refused, and only if the cavity can measure its energy from the reference.
 The cavity's identity is a kind word, the
 reference parcel whole (fs-material's words: the gas model, the point, the
 mass, the volume), the four limits of its solve and whether it is insulated;
-`ports` follows from the last and from `stream`. Because the reference is
+`ports` follows from the last, `stream` and publication. Because the reference is
 bound whole, a cavity built on another initial volume or temperature refuses
-a snapshot of this one: the stored energy is measured from the reference. A
-streaming cavity has no codec, no identity words, and is refused a snapshot
-by its node's name: its inventory changes, so its model and mass are state.
+a snapshot of this one: the stored energy is measured from the reference.
+
+A streaming cavity delegates its versioned variable-inventory state to
+`ClosedGasParcel::{encode_inventory_state, decode_inventory_state}`. The
+accepted total mass and original declared mass/mole fractions are stored
+directly, with canonical zero slots for depleted species, plus volume,
+temperature and pressure. The native model is rebuilt from the reference's
+source catalog and evaluated at that exact point; no species masses are
+renormalized to recover the accepted total mass. Density must agree with mass
+and volume to the parcel owner's 64-eps allowance, and every state word must
+round-trip exactly. Open identity has a distinct version tag and includes
+the stream mass tolerance in addition to the complete reference and controls.
+Closed identity and three-word states are unchanged. Streaming source admission
+also uses the native complete catalog check, retaining transport selections,
+pack receipts, active water identity and auxiliary material coordinates.
 
 Tests in `tests/component.rs`: a parcel two steps from the reference is
 written as its three words by the two-port and by the insulated cavity, and
@@ -10351,8 +10433,11 @@ pressure on the number line and no volume are not read; a parcel of another
 model and one
 of another mass are not written; the identity is equal for a cavity built
 again and differs for each limit of the solve, an insulating wall, another
-gas and a reference at another volume and temperature; a streaming cavity
-has no identity words, writes nothing and reads nothing. The kernel's own
+gas and a reference at another volume and temperature. Streaming tests cover
+exact native replay through mixing, heat and motion, mass-basis preservation,
+depleted-species zero slots and re-entry, changed mass-tolerance identity,
+foreign caloric/transport/selection/water/auxiliary sources, and malformed
+state words with atomic refusal. The kernel's own
 save and resume of a piston on a cavity is fs-cli's test on
 `examples/system/n2_gas_spring.json`, through the binary; fs-gas's tests
 cannot seal a snapshot, since fs-blake3 is not among its test dependencies.

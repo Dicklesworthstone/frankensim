@@ -1,10 +1,14 @@
 //! Finite chemical/shaft power, diode heat and the original finite caloric owners.
-#[path = "battery_motor/capacitance.rs"]
+#[path = "battery_motor/capacitance/graph.rs"]
 mod capacitance;
-#[path = "battery_motor/charge.rs"]
+#[path = "battery_motor/charge/graph.rs"]
 mod charge;
-#[path = "battery_motor/gate.rs"]
+#[path = "battery_motor/gate/graph.rs"]
 mod gate;
+#[path = "battery_motor/graph.rs"]
+mod graph;
+#[path = "battery_motor/nine_state.rs"]
+mod nine_state;
 
 use super::*;
 use fs_couple::circuit_enthalpy::{

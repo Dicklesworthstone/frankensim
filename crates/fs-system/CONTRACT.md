@@ -1,5 +1,16 @@
 # CONTRACT: fs-system
 
+## Opt-in per-block wall timing (bead `frankensim-rc-1109-root-3gc12.15.4`)
+
+`System::set_block_timing_enabled(bool)`, `reset_block_timings()`, and
+`block_timings_ns() -> &[u64]` expose opt-in per-block wall-clock attribution
+for benchmark harnesses. Timing is disabled by default so normal steps perform
+zero `Instant::now()` queries and zero extra allocation. Enabling allocates one
+`u64` slot per execution block once and accumulates nanoseconds across block
+trials without altering accepted physics, ledgers, or `StepDiagnostic` JSONL.
+No-claim: wall-clock timings are host-local profiling telemetry, not
+deterministic or cross-machine evidence.
+
 > Status: version 0. The Component contract in fs-ports is v0 until five kernel
 > slices pass on it (epic `frankensim-rc-1109-root-3gc12`, beads `.6.1` to
 > `.6.7`), and this driver changes with it. Physics owners that implement the
@@ -7,6 +18,562 @@
 > fs-mbd, the rigid body and the damped rigid-body
 > network. The crate's own `elements` are ideal lumped elements, and
 > `frankensim system <scene.json>` runs devices made of them from a data file.
+
+## Algebraic owners in monolithic composition
+
+A registered `StageResidual` owner may declare zero internal unknowns.
+Its residual and stage vectors are empty, but its output equations still
+participate in the coupled interface solve, and its acceptance receipt is
+audited before atomic publication. Automatic tier selection and an explicit
+monolithic policy both admit these owners, including wholly algebraic loops.
+Stationary analysis uses its configured monolithic solver after tier admission
+even when a loop mixes stateful and algebraic owners.
+
+Newton-Krylov judges a monolithic block's rows scaled to their own units. A
+stage row with one internal unknown is scaled by its own slope times the size
+of its unknown, however small the slope (a light body on a short step), and no
+larger than its slope times an interface row's scale over that row's rate in
+the unknown, so the audit's polish of the stage moves no interface row by more
+than the row's own stop (a stiff gear mesh twisted by milliradians;
+`tests/lowering_registry.rs`, `slow_meshes_of_every_stiffness_step_with_a_balanced_ledger`).
+A row of a stage with several unknowns counts a slope below one as one, since
+its probe sums the slopes of the row.
+
+A monolithic execution plan reports both the internal stage unknowns and the
+retained interface inputs in its solve dimension and variable names. The
+shared residual conformance check also covers zero-unknown owners: output
+derivatives, cancellation, acceptance and conservation remain checked.
+Regression coverage is in `tests/driver_modes_and_store.rs`.
+
+## Closed gas in the residual solver (bead `frankensim-rc-1109-root-3gc12.6.2`)
+
+Owner gas cavities register both analytic `PortTangent` and a condensed
+`StageResidual`. The native bounded Gibbs solve eliminates local gas unknowns;
+the generic monolithic and stationary drivers solve the surrounding port
+equations. Proposal and stage acceptance use the same original candidate and
+energy/entropy receipt. Streaming gas retains its explicit refusal of this
+residual/tangent tier. This does not claim an uncondensed gas Newton solve or
+a speed improvement. `fs-gas`'s `component` tests compare conservative gas/solid
+heat exchange with an independent logarithmic-mean energy oracle and check
+nonlinear heat-capacity equilibrium, original receipts and atomic refusals.
+
+## StageResidual on default lumped elements (bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2b)
+
+Fifteen lumped elements implement `fs_ports::component::StageResidual`:
+
+- Stateful (`unknowns() == 1`, exact midpoint/discrete-gradient residual matching `propose` to roundoff, with analytic `jvp_z` and exact transpose `vjp_z`): `Mass`, `Spring`, `HeatCapacity`, `Storage`.
+- Zero-unknown (`unknowns() == 0`, residual outputs and `accept` matching `propose`): `Damper`, `Force`, `Conductance`, `Heater`, `Admittance`, `FlowSource`, `Gyrator`, `ControlledSource`, `AffineSignal`, `SignalSource`, `DiracJunction`.
+
+The dual laws support common-effort networks with the same source clocks,
+work, heat and entropy accounts as their ordinary proposal path. A publishing
+flow source retains both endpoint values in its signal output. The gyrator
+keeps its lossless cross-domain power relation.
+
+`LoweringGraph::add_with_tangent_and_residual` registers components carrying both
+`PortTangent` and `StageResidual`; the default lumped and acoustic cavity
+constructors in `lowering.rs` use it. A cavity's integrated volume is its storage
+unknown, so the existing cavity/duct graph can participate in monolithic solves
+and stationary-analysis admission. Other elements such as `GapField`,
+`Slider`, `Restriction` and `GasVolume`
+still lack this tier. Direct `SystemBuilder::add` and `add_with_tangent` callers
+do not attach `StageResidual`, even when the concrete type implements it.
+
+`tests/elements_stage_residual.rs` checks residual conformance, derivative
+identities, current-driven capacitor transients and the independent equilibrium
+`V = I/G`, and refusal when the tier was not registered. The acoustic lowering
+test compares cavity/duct evolution with an independent midpoint recurrence,
+the interface solver, and the energy account.
+
+## Card-defined equilibrium calorics (bead `frankensim-rc-1109-root-3gc12.11.4`)
+
+The product caloric registry admits `equilibrium-enthalpy` version 1 as well as
+`sensible-heat`. Consecutive model parameters `specific_enthalpy_i` [J/kg],
+`temperature_i` [K] and `liquid_mass_fraction_i` [1] define 2 to 4096 knots.
+The existing `fs-material` equilibrium curve owns interpolation, entropy,
+phase fraction and the implicit temperature derivative, including zero slope
+on a latent plateau. Explicit, backward Euler and SDIRK2 timelines consume
+that same caloric law and its original enthalpy datum.
+
+The model requires state schema 1 and `ZeroInternalState`, a T validity band
+equal to its endpoint temperatures, and no other validity axes. Admission
+checks dimensions and the native monotone curve and receipts each parameter
+with its card/model identity. An initial temperature on an isothermal plateau
+refuses: it cannot select an initial enthalpy or phase fraction. Density and
+geometry are held; implicit transport also holds the card's positive thermal
+conductivity. This adds no phase kinetics, moving front or expansion work.
+
+`tests/enthalpy_lowering.rs` covers sensible/latent heating and cooling, exact
+entropy, variable heat capacity, independent implicit boundary calculations,
+two-cell contact through material conductivity, and atomic refusal on domain
+exit. `examples/phase_change_calorimeter` supplies authored synthetic card
+sources and a `.fsim` assembly with an independent temperature/energy oracle.
+
+## Mapped thermal interfaces in monolithic composition
+
+`ConductanceMatrix` offers `StageResidual` with zero internal unknowns. Its
+field temperatures remain system inputs; its conservative loads, live
+conductance law, guard rows and entropy receipt use the same evaluation as
+`propose`. Acceptance computes that receipt without allocating a temporary
+trace. Callers register both optional tiers to include mapped thermal contact
+or gray radiation in monolithic and stationary graphs. This supplies no new
+material law or spatial accuracy claim.
+
+G0/G2/G4 coverage in `tests/conductance_matrix.rs` checks residual conformance on unequal trace
+widths, exact proposal/acceptance receipts and guard/cancellation refusals.
+`tests/radiation.rs` checks both interface and monolithic transient solves
+against an independent midpoint Stefan–Boltzmann solve, and the stationary
+heated-body temperature against its fourth-power equilibrium law.
+
+## Card-bound surface radiation (bead `frankensim-rc-1109-root-3gc12.11.2`)
+
+The default registry accepts a `ThermalContact` on an `InterfaceSystemCard`
+in the `thermal-radiation` family. Its state supplies positive `area` [m²];
+the card supplies dimensionless scalar `emissivity_a` and `emissivity_b`
+in `(0, 1]`, ordered by the interface's two features. Their selected claims
+and query points are retained as `emissivity_a.held` and `emissivity_b.held`
+in the lowering receipt. They are fixed model parameters for this run;
+temperature-dependent emissivity curves refuse rather than being sampled
+and silently treated as constants.
+
+The interface lowers to the existing `ConductanceMatrix::gray_radiation`
+with both tangent and stage-residual tiers. Heat transfer uses the live
+surface temperatures through `sigma A epsilon_eff (T_a^4 - T_b^4)`, where
+`epsilon_eff = 1 / (1/epsilon_a + 1/epsilon_b - 1)`. The same thermal hubs
+allow several heat paths and sources on each body; a ground feature instead
+connects that end to the declared ambient bath. Finite-body exchange closes
+energy and entropy through the existing kernel ledger, and stationary solves
+retain the nonlinear fourth-power law.
+
+This family explicitly describes opaque diffuse-gray surfaces of equal
+participating area with full mutual view, using their lumped temperatures as
+surface temperatures. It adds no geometry-derived view factor, enclosure
+radiosity, surface resistance, variable emissivity or participating medium.
+A third body on either the declaration or card refuses. Missing area, wrong
+emissivity units and out-of-range emissivities refuse by name. Coverage in
+`tests/radiation/lowering.rs` checks an independently solved midpoint heat
+exchange, conservation, a heated body's analytic stationary temperature,
+provenance, and admission failures.
+
+## Assembly source admission
+
+The lowering registry checks source-history dimensions against the receiving
+port before constructing a source or a scheduled boundary. Power ports require
+their domain's canonical effort or flow units according to the input role;
+heat ports require temperature in kelvin or heat rate in watts. Scalar histories
+cannot broadcast into vector ports or mixed-unit material streams. Signal ports
+currently declare no physical dimensions, so only dimensionless scalar source
+histories are supported there. A source refusal names its declaration and target
+port. A declared PID controller lowers onto a held `SampledController`. It
+reads the `position` or `velocity` that a lumped rigid body publishes once a
+controller names it, and commands a `ControlledSource` effort on the
+actuator's power port. At sample k of period t = 1 / sample_rate, with
+e[-1] = S[-1] = 0, e[k] = setpoint - y[k], S[k] = S[k-1] + e[k] and
+u[k] = kp e[k] + ki t S[k] + kd (e[k] - e[k-1]) / t. The first sample's
+derivative therefore sees the error rise from zero. The gains' dimensions
+must be the actuator's effort over the sensor's quantity, times s^-1 for ki
+and s for kd. Its receipt row joins the sources as `controller:<name>`. A
+lumped thermal body publishes its `temperature` the same way, and a law whose
+actuator is a thermal port commands a `Heater::commanded()` through a
+`SignalLimiter` at [0, f64::MAX]: a heater does not cool. A lookup-table law
+samples and holds the sensor before piecewise-linear interpolation of its
+dimensioned breakpoints. Its closed input interval refuses extrapolation at a
+sample; physical substeps keep the held command even if the unsampled sensor
+leaves that interval. Input units must match the sensor and output units the
+actuator's effort or thermal power. Every breakpoint and the sample rate are
+receipted. A card-backed law, more than one sensor, another sensor signal and wrong gain
+units refuse by name; a feedback law is never silently dropped. Parts no
+controller reads lower as before.
+Regression coverage uses the lowering source tests and the real mechanical,
+thermal and electrical graphs in `tests/lowering_registry.rs`.
+
+A declared query-point key takes the axis spec that every claim bounding that
+axis gives it: a dimension-only spec when the dims match, or absolute
+temperature for a kelvin value. A key the claims type differently, or whose dims
+differ from their spec, is refused by name. Under any other semantic kind the
+key stays untyped, and the query refuses that axis.
+
+## Owner groups and owner constructors (bead `frankensim-rc-1109-root-3gc12.11.2`)
+
+`LoweringRegistry::register_group` adds a named group. Before any per-item
+constructor runs, each group's selector picks parts, interfaces and sources of
+the draft, and its constructor lowers each selection whole. Selected items skip
+their per-item constructors, and their receipts name the group. Registering a
+name again replaces that group in its place. An item two groups select is
+refused, naming both groups.
+
+With `slices`, `lowering::owners::register_owner_defaults` adds three groups.
+They lower into the physics owners' own Components through those owners' public
+constructors:
+
+- `owners::mbd`: rigid bodies joined by `viscous-bushing` interfaces or
+  card-less `ShearFilm`s lower to one fs-mbd `ViscousNetwork`. A film's normal
+  is the bushing's z axis. Its damping is `mu A / h` on x and y, `mu J / h` on
+  rz with `J = A^2 / (2 pi)` (a full disk), and 0 on z, rx and ry, each
+  receipted with its reason. `mu` is read from the third body's card at the
+  declared query point and held there (one-way coupling). A film's receipt
+  has a null `card_hash`, family `shear-film`, and its fluid as
+  `third_body_card`. Bodies joined by `relaxation-bushing` interfaces lower
+  to one `RelaxationNetwork` instead, and a network that mixes the families
+  is refused, naming both sets. Such a card holds the damping and, for each
+  branch `k`, a diagonal stiffness `stiffness_<k>_x` .. `_rz` (factor
+  `L = sqrt(K)`) and `relaxation_time_<k>`. It may also hold an equilibrium
+  spring, `k = eq`: `stiffness_eq_x` .. `_rz` and no time (fs-mbd's lossless
+  `Equilibrium` branch; `relaxation_time_eq` is refused by name). The memory
+  has no default: the interface's state declares each branch's elastic
+  displacement `displacement_<k>_x` .. `_rz`, held as `a = L x` (an assembly
+  file spells them `:memory`, fs-cli's CONTRACT). An axis states every
+  branch's stiffness or none, and some axis states one; `damping_<axis>` is
+  stated or not on its own. What the card leaves unstated is 0 for that
+  bushing, receipted "not stated by the card: 0 for this bushing", and an
+  unstated axis declares no displacement. A partly stated axis, a card with
+  no stiffness and a displacement on an unstated axis are refused by name.
+  In fs-couple's `rigid_damping_heat`, the memory pair with an equilibrium
+  spring beside its branch steps with its graph bit for bit and resumes from
+  a checkpoint as the plain run, and stating only its x axis steps as the
+  explicit zeros do, bit for bit. The card may state a
+  temperature shift `a_T` (fs-material's): `shift_reference_temperature`,
+  `shift_lowest_temperature`, `shift_highest_temperature` and one model,
+  `activation_energy` (J/mol) or `wlf_c1` and `wlf_c2`. Its Kelvin viscosity
+  and branch times are then `a_T` times the card's, at the temperature of
+  the cell its one `TemperatureSource` names, as that cell is at the start
+  of each step (lagged feedback). A partial or two-model shift, a shift on a
+  `viscous-bushing` card and a network of shifted and unshifted bushings are
+  refused by name. Either family's `damping_<axis>` may instead be a `Curve`
+  over `T`, `LinearInside`: at each step fs-matdb evaluates the claim the
+  lowering selected, at its query point and that cell's temperature, and a
+  temperature outside its knots refuses the step (`OutsideKnotSpan`). A
+  network's bushings follow curves all or none and never with a shift; a
+  curve off `T` or not `LinearInside`, and a branch's stiffness or time as a
+  curve, are refused by name. A relaxation bushing may hold a force and couple on its
+  second body, in its first body's axes (`DriveFrame::MaterialFirst`): one
+  constant source on each held component, the bushing's ports `drive_x` ..
+  `drive_z` (N) and `couple_x` .. `couple_z` (N m), any other component 0.
+  A held force on a viscous bushing or film, a history that is not
+  constant, a source in other units and two sources on one component are
+  refused by name.
+- `owners::thermal`: thermal solids whose material card names a registered
+  caloric law lower to the cells of one fs-thermal `ThermalTimeline`. The
+  card picks the path: a model-bearing card on a thermal-only `Solid` moves
+  that part from the kernel's lumped lowering to the timeline. A
+  `thermal-boundary` interface from a cell's face to a face of a stationary
+  `DrivenBody` frame is the cell's exchange with the ambient. A
+  `thermal-boundary` applies the card's total coefficients to the cell's
+  lumped temperature (no centre-to-face term, i.e. Biot ≪ 1), unlike a
+  `thermal-contact`. A
+  `thermal-contact` between two cells on a `thermal-contact-resistance` or
+  `thermal-conductance` card covers a whole box face of each at its `:area`:
+  `G = A / (d_a/k_a + d_b/k_b + R'')`, `d` half the side normal to that face
+  and each `k` the card's held `thermal_conductivity`; a third body is
+  refused. The kernel's lumped contact is the card-only `d -> 0` form.
+  A cell outside
+  the product law's `T` band is refused at lowering or stops the run; nothing
+  clamps. A cell's heat source is constant or a `Step`, whose one boundary
+  event at `t_switch` changes the source alone (at 0, before the first
+  step); any other history is refused by name. The time plan's `scheme` is
+  the timeline's; the mechanical owners
+  run beside any scheme. Under `backward-euler` or `sdirk2` the cells step on
+  fs-thermal's implicit conduction graph, with the step, tolerance and work
+  limits above and the graph's other controls at their defaults. A contact
+  is a graph link with the same `d` and `R''`; a boundary keeps the card's
+  `h`, and one with a reservoir (fs-thermal's graph binds each) is refused
+  by name. Each law
+  gives its implicit form; the product law's needs its `T` band and the
+  card's `thermal_conductivity`, read at the declared query point and held
+  for the run (`thermal_conductivity.held`). A law without one is refused
+  by name.
+- `owners::conduction` (feature `conduction-slices`): axis-aligned thermal-only
+  `Solid` box parts declaring `FidelityRung::FiniteElement` (`order: 1`,
+  `h_target`) lower onto owned `fs-conduction` `ConductionBody<'static>` nodes
+  with Kuhn-tetrahedron meshes sized by `round(side / h_target)` (`<= 64` per
+  axis, `<= 4096` cells total). `thermal-contact-resistance` interfaces joining
+  abutting box faces of matching rectangle and declared `:area` lower via
+  `ConductionBody::mapped_contact` onto `ConductanceMatrix` trace contacts,
+  supporting both matching and non-matching cross grids. Each body's observer
+  publishes its capacitance-weighted mean temperature `Observed::Cell`.
+  No claim: bulk `density`, `specific_heat_capacity.held`,
+  `thermal_conductivity.held`, and interface `R''` are queried once and held
+  constant (initial temperatures are checked against the interface card's `T`
+  domain and temperature-varying `R''(T)` is refused); order `!= 1`, non-box
+  or rotated geometry, non-abutting faces, third bodies, and external heat
+  sources on FE conduction bodies are refused.
+- Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
+  interface) from a part that exactly one bushing joins to a cell carries its
+  declared fraction of that bushing's heat. The rest goes to a sink named
+  `unallocated`. Its receipt's `card_hash` is null, its family `heat-route`.
+  A card-less `TemperatureSource` from such a part to a cell gives that
+  bushing's shift or curves the cell's published temperature, whatever share
+  of the heat the cell takes; its family is `temperature-source`.
+
+Kernel thermal contacts and radiation can also terminate on a caloric
+timeline cell. Its `heat` port receives a signed, full-share heat route from
+each interface end; the cell's returned temperature drives that end's law.
+If no external connection uses a cell's heat port, it receives zero external
+heat after all declared wiring is complete. This admits isolated cells and
+cells driven entirely by their owner's internal sources, boundaries or
+conduction, while every actual connection retains priority over insulation.
+These routes sum with any bushing loss already routed to the same cell, so
+adding radiative cooling does not claim the cell's port as an incompatible
+second connection. A contact between a kernel lumped body and a timeline
+cell retains the kernel's card-only conductance; contacts between two
+timeline cells retain the owner's centre-to-face conduction model above.
+`tests/enthalpy_lowering/shared_contacts.rs` lowers actual radiating cells
+and an axial viscous bushing into one graph, bounds radiative heat by the
+Stefan-Boltzmann endpoint rates, and closes the cells' total energy gain
+against the free pair's independent exponential dissipation.
+
+Interface sides are surfaces or regions, so each of these joins faces; a
+route's bushing is found by part, since a `.fsim` gives each interface its own
+faces. Owner groups lower before any part, so the frame is recognised by its
+declared kind, not by the kernel's ground mark.
+
+The groups override no kernel default, so a draft naming none of these
+families or laws lowers as before. A body's pose and motion come from the
+part's declared initial state (`DraftPartDecl.initial`), and a body without one
+is refused. A cell's temperature comes from the initial state, or the ambient
+when none is declared. The kernel's lumped defaults likewise honour
+`DraftPartDecl.initial` on 1-DOF `RigidBody` (x position/velocity, or z
+angular velocity for gear geometry, plus temperature when thermal) and lumped
+`Solid` (temperature), refusing any non-zero off-axis component or non-identity
+orientation by axis and value rather than ignoring it. A lumped `DrivenBody`
+without a mechanical source remains a stationary ground anchor; with one
+velocity source (`[1, 0, -1, 0, 0, 0]`) targeting its `mechanics` port it lowers
+to `FlowSource::publishing`, exposing `mechanics` and `span` and consuming that
+source receipt (wrong dimensions or duplicate sources refuse). `LoweringGraph` exposes `add_on_line` and `connect_signal` for non-smooth
+`LoadLine` components; `is_ground_feature` returns true only for `root`, marked
+ground entities (and their descendants), and surfaces parented directly to
+`root`, never for surfaces owned by an unmarked part. The kernel default
+registers the `"dry-friction"` `MechanicalContact` family: it refuses
+third-body films, requires positive `normal_force`, queries both
+`static-friction-coefficient` and `kinetic-friction-coefficient`
+(`0 < mu_k <= mu_s`) once at `(T_init, N, |v|)` marking both one-way held in
+the receipt (refusing kinetic-only cards or out-of-validity queries by name),
+wires `Slider` on the non-smooth `LoadLine` tier with automatic
+`span_a`/`span_b` signal coupling for moving `DrivenBody` ends and consistent
+initial slip (breakaway and re-catch resolve on step boundaries, so stick-slip
+period error is below `dt` by design), and routes friction heat via explicit
+`heat_partition_a` (required when both ends are thermal; 100% to a sole thermal
+end when omitted; remainder to ambient sink). Opt-in `heat_partition_effusivity = 1`
+(mutually exclusive with `heat_partition_a`, two thermal bodies only) derives
+`beta_a = e_a / (e_a + e_b)` from both parts' `density`, `specific_heat_capacity`,
+and `thermal_conductivity` cards and records it as a Carslaw & Jaeger / Blok
+stationary semi-infinite contact model (valid for `t << L^2/alpha` and `Pe << 1`;
+lumped bodies take as declared split, not a measured interface property). Card-less `HertzContact` (under
+`slices`, `owners::contact`) lowers `Sphere`/`Box` primitives and both parts'
+`young_modulus` and `poisson_ratio` cards to `fs_dcontact::ContactInterface`
+with `publishing_reaction()` (refusing missing `poisson_ratio` or flat-on-flat
+geometry), with optional Hunt–Crossley loss when both `restitution` in `(0, 1]`
+and `approach_speed > 0` are declared. Card-less `NormalLoad` connects a
+`HertzContact`'s `reaction_n` signal to a `dry-friction` `Slider::loaded_by_signal`
+`normal_n` input (refusing both `normal_force` and `NormalLoad`, or neither):
+`mu_s`/`mu_k` are queried once at `reference_normal_force` and marked held
+with provenance stating the live contact load can leave the card's
+`normal_force` validity. Multiple `LoadLine` components (such as lossy
+`HertzContact` and `Slider`) compose in one SCC on shared thermal bodies with
+energy closure (`tests/dry_friction_slice.rs` under `slices`,
+`tests/multiple_load_lines.rs`).
+fs-cli lowers every
+assembly through the kernel defaults plus these groups.
+
+The kernel default `involute-gear-mesh` joins two gear rotors through a
+torsional spring with the mesh card's `mesh_stiffness` [N m/rad], referred to
+the driver's shaft; any other dimensions are refused by name. The driver joins
+the spring at one and the driven gear at `1 / ratio`, so a stiff mesh turns the
+driven gear at the receipt's `ratio = -z_driver / z_driven` of the driver's
+speed with `z_driven / z_driver` of its torque (`tests/lowering_registry.rs`,
+`an_involute_mesh_turns_the_wheel_at_the_tooth_ratio`).
+
+fs-couple's `rigid_damping_heat` target keeps the hand-built graph as the
+oracle and lowers the same pairing declared as a draft. The lowered network,
+cells and routes match that graph bit for bit in every step size, body state,
+cell temperature and ledger account. The lowered ledger closes to 1e-12 of the
+dissipated energy. The bodies' mass properties are held to the boxes' own.
+The beds carry the fixture's reservoir, which exchanges nothing, so a nonzero
+exchange is not compared. Replacing any one group with an empty one is refused
+by name. The source also steps to the fixture's 4 W at 0.35 s, at 0.25 s (a
+step's end) and at 0, bit for bit. The fixture's contact has no
+conductance, which no contact card can state, so both sides of the compare
+leave it out. Fixture values; not a
+seed-dataset authority.
+
+## Live passive constitutive laws for scalar dissipation
+
+A Damper can follow an `Arc<dyn DissipationLaw>` through `Damper::following`.
+The law receives the LIVE heat-port temperature and signed relative flow
+f_a - f_b at every proposal and tangent evaluation. It returns a finite
+nonnegative dimensionless factor and its two finite partials, ordered
+[temperature, relative flow], multiplying the original reference resistance.
+The resulting effort is R(T,u) u and the heat output is -R(T,u) u^2.
+Both JVP and VJP carry the dependence through force and emitted heat.
+
+The law may explicitly return zero dissipation. Negative or nonfinite
+factors, unrepresentable responses, and declared source-support failures
+refuse the trial; negative differential resistance alone is not treated
+as negative dissipation. This remains a Smooth component and confers no
+monotonicity or global uniqueness guarantee. A factor cusp at zero flow
+is admissible only when its effort and heat products have the supplied
+continuous derivatives there.
+
+The complete authored law contributes identity words in addition to the
+reference coefficient. Stateless checkpoint encoding is unchanged.
+Dampers without a law retain their original arithmetic and identity.
+The hook adds no material dependency to fs-system: a physics/material
+owner supplies its source law, while the shared component owns the heat,
+entropy, tangent and composition behavior.
+
+## Diffuse-gray radiative exchange
+
+`ConductanceMatrix::gray_radiation(area_m2, [emissivity_a, emissivity_b])`
+constructs a two-port heat interface for equal-area, diffuse-gray surfaces
+with full mutual view. It uses the existing conductance component's proposal,
+heat delivery, entropy receipt, tangent and identity paths; it adds no
+integration driver or separate surface state.
+
+The heat rate from `a` to `b` is
+`sigma * area * epsilon_eff * (T_a^4 - T_b^4)`, where
+`sigma = 5.670374419e-8 W/(m^2 K^4)` and
+`epsilon_eff = 1 / (1/epsilon_a + 1/epsilon_b - 1)`.
+The effective emissivity is evaluated without taking reciprocals of tiny
+emissivities. The temperature factor uses the fourth-power secant, preserving
+small temperature differences. A 1 K reference normalizes the law's factor
+to a dimensionless value and its base conductance to W/K; its two exact
+partials feed the ordinary JVP/VJP. Every proposal uses the current port
+temperatures. The optional `ConductanceLaw::rate_partials` supplies direct
+normalized-rate derivatives; other laws retain the product-rule fallback.
+Radiation uses direct cubic partials so a large temperature contrast does not
+cancel the colder surface's derivative.
+
+Admission requires finite positive area and emissivities in `(0, 1]`.
+Unrepresentable coefficients or law evaluations refuse; the interface does
+not clamp temperatures. Identity retains the original area and ordered
+emissivities. Fixed authored properties confer no material-card provenance.
+There is no participating medium, general enclosure/view-factor solve,
+coating/half-cell resistance or separate surface storage.
+`tests/radiation.rs` contains independent Stefan-Boltzmann, reversal,
+equilibrium, tangent and finite-body energy-balance checks.
+
+## Recovery and residual decrease in smooth Newton blocks
+
+For a feedback block containing a `Smooth` component and otherwise only
+`Smooth` or `ExactLinear` components, the driver retracts a generated
+Newton update when an owner refuses it or its successful proposals fail
+a sufficient residual-decrease test. It retains the preceding valid inputs
+and halves the same correction. Each retry consumes the existing
+`max_iterations` budget; rounding that returns every input to its starting
+value stops the search.
+
+The search merit is the maximum residual above a frozen absolute/roundoff
+allowance, normalized by scales from the preceding valid iterate and the
+full Newton correction. These remain fixed on that correction's search,
+so a growing trial cannot disguise its error with its own large outputs.
+The accepted trial satisfies merit <= (1 - 1e-4 * fraction) * prior_merit.
+A coordinate with zero prior scale and zero correction is omitted only
+from this merit: curvature can open it, and the ordinary residual checks
+still judge it immediately.
+
+If that search exhausts after any typed owner refusal, its first such
+refusal is returned. If all proposals succeeded, `NotConverged` reports
+the actual last trial residual. This does not publish candidate state.
+An exact fixed point still requires no iteration budget.
+
+Recovery starts only after valid initial proposals. Initial-input
+refusals, cancellation, tangent failures, malformed shortening requests and
+`Proposal::Shorten` retain their meanings. Load-line blocks and scalar
+bracket plans retain their policies. Residual propagation, conservation,
+admission and atomic publication still govern physical-step acceptance.
+Sufficient decrease does not establish global convergence or uniqueness.
+
+Numeric workspace is allocated at sealing; the merit reuses existing
+scale/floor scratch. A recovered typed error still uses the existing boxed
+error representation, so that failure path is not claimed allocation-free.
+`tests/smooth_support.rs` compares logarithmic and exponential feedback
+with independent analytic/bracketed references, with declared/differenced
+tangents, finite overshoot, initially zero nonlinear coordinates, budget
+exhaustion, rollback/replay, cancellation and shortening.
+
+## State-triggered thresholds
+
+`System::step_to_event(dt_max, config, guard, cx)` locates a directional zero
+of a caller-supplied continuous guard on accepted physical state or time.
+The initial ordinary step respects scheduled events and owner step limits;
+only its actual accepted interval is searched. Bisection replays that same
+kernel from the entry checkpoint. The driver retains one ordinary audited
+step at the crossing-side endpoint once its duration bracket is within
+`EventConfig::time_tolerance_s`, or at a sampled exact zero. Its report
+includes the bracket and guard values, retained `StepReport`, and trial count.
+Discarded trials contribute no accepted steps or ledger rows. The state,
+compensated clock, warm starts, port values, configuration, ledger, last-step
+receipts and interface allowances are restored together through the public
+checkpoint. Cancellation, nonfinite guards, owner refusals,
+spent bisections and unresolvable brackets restore the complete entry state.
+
+An exact zero on entry returns `AtStart` without advancing, independently of
+direction; the caller must handle or disarm it. No bracket returns `Advanced`
+with the original ordinary step. A shortened refinement is sampled at its
+actual duration and refuses if it cannot advance the lower bracket endpoint.
+The guard, boundaries and proposals must be externally pure, except for
+cancellation requests. A guard may not depend on last-step means, counters or
+solver diagnostics. This assumes at most one zero per trial interval; hidden
+multiple crossings, grazing roots and discontinuous guards are not detected
+reliably. It locates the numerical one-step trajectory, supplies no physical
+reset/impact law, and makes no trajectory-accuracy or allocation-free claim.
+The initial full ordinary trial must be admissible. An owner that refuses an
+invalid endpoint causes this call to refuse; the driver does not first recover
+and locate an event preceding that endpoint.
+`tests/events.rs` covers ballistic and heated-body time oracles, scheduled
+caps, direction, replay, retained accounting and diagnostic allowances, and
+atomic cancellation, refusal, trial-budget and clock-resolution boundaries.
+
+`System::step_to_events(dt_max, config, directions, guards, cx)` extends the
+same driver to a nonempty set of competing thresholds. The callback fills one
+finite output for each direction; unwritten outputs are reset to NaN and
+refused with their index. Every output is checked before returning all exact
+entry zeros as `EventSetStatus::AtStart`, independently of direction. Each
+guard must satisfy the same continuity and at-most-one-zero assumptions.
+
+All guards share one duration bisection and `EventSetConfig` trial budget.
+Its lower endpoint precedes every requested crossing; its upper endpoint
+reaches at least one. Once the common bracket is within tolerance,
+`EventSetStatus::Located` contains every requested crossing reached in that
+bracket, in declaration order. These events are numerically unresolved within
+the bracket, without a claim of exact simultaneity. A later root just beyond
+the retained endpoint is not included, even if its distance from the earliest
+root is less than the tolerance. An exact sampled upper zero collapses the
+bracket only if it is the sole crossed guard: an exact later zero must not
+hide another guard's earlier crossing. Final guard values and all located
+brackets correspond to the single retained ordinary step. Increasing the
+guard count adds guard work, not a separate physics search per guard.
+
+The scalar API uses this same search and preserves its original report and
+`EventError` variants; the batch API returns `EventSetError` with indexed
+invalid outputs, an explicit empty-set refusal, and every unresolved crossing
+on budget exhaustion. Both have identical complete rollback and cancellation
+semantics. No reset, priority-dependent reset ordering, or impact law is
+introduced. `tests/event_sets.rs` covers competing physical thresholds,
+declaration order, exact later roots, unresolved simultaneous brackets,
+initial-zero validation, scalar parity, shared physics work and full rollback.
+
+## Scalar monotone feedback
+
+A `Class::Monotone1d` component without `PortTangent` can close a feedback loop
+when it has one unknown input and removing that input's incoming dependencies
+makes the rest of the block acyclic. Sealing retains that evaluation order.
+Each trial evaluates the original components and connections in that order;
+an expanding, safeguarded scalar bracket locates the feedback solution.
+Refused exploratory inputs narrow the search domain without inventing a
+residual sign or publishing a candidate. The initial owner's refusal or
+shortening request remains authoritative, and cancellation always propagates.
+
+The resulting candidate still passes the ordinary per-wire and propagated
+residual checks, independent conservation audits, and atomic admission.
+Bracket probes and subsequent Newton corrections share `max_iterations`.
+The path allocates its plan at sealing and reuses the original step buffers.
+The native nonlinear-storage regression compares with an independently solved
+monolithic cubic and checks energy, finite support, declaration order,
+shortening, cancellation, exhausted work and exact checkpoint replay.
+Multiple remaining feedback coordinates and general set-valued relations do
+not acquire a scalar solve; they retain their existing tier requirements.
+This supplies a numerical solve for an admitted continuous relation, without
+a global uniqueness, global error or physical model-accuracy certificate.
 
 ## Purpose and layer
 
@@ -90,6 +657,17 @@ physics owners below fs-couple can be composed without it.
     the others' rows stay zero. A source belongs to one route, and a
     receiver of a route takes no other connection.
   - `signal(from, to)`: one-way copy.
+  - `signal_map(from, to, map)`: a one-way dense linear signal map, with
+    `to.width()` rows and `from.width()` columns in row-major order. This
+    selects individual outputs of a vector controller for scalar actuators,
+    or mixes signal coordinates. Negative and zero coefficients, zero rows,
+    rectangular and rank-deficient maps are admitted; nonfinite coefficients,
+    wrong shapes/roles and an already-driven input refuse before changing the
+    builder. One output may feed several mapped or ordinary connections.
+    Exact-zero coefficients add no dependency. The fixed map participates in
+    the ordinary execution plan and loop tangent, and in durable problem
+    identity. It contributes no energy, storage, delay or physical transformer
+    law; coordinate units and gains are authored by the caller.
   - Streams (`Carrier::Stream`, crates/fs-ports/CONTRACT.md) need no
     connection of their own. A storage's stream port is the setter of a
     `common_effort` (or one end of a `bond`): every transport element joined
@@ -140,6 +718,21 @@ physics owners below fs-couple can be composed without it.
   `elements::GasVolume` validates its contents and reports `mass_kg`;
   `elements::Restriction` reports zero. Other owners must opt in before the
   kernel can claim their inventory balance.
+- `Component::stored_entropy_j_per_k(state)` (fs-ports) optionally measures
+  stored entropy [J/K] from the typed state; the default `None` means not
+  declared. The driver asks every owner, at the accepted and the candidate
+  state, and when both are declared checks with fs-ports'
+  `audit_entropy_step` that the entropy entering through heat ports
+  (`dt q / T`) plus the receipt's `entropy_generated_j_per_k` equals the
+  measured change, within the fs-ports rounding allowance. The allowance is
+  relative to the reported inventories, so an owner measures its entropy
+  with rounding relative to the value it reports: `C ln(T / T_ref)` taken as
+  `ln` of the quotient is refused near `T_ref` (`tests/entropy_accounting.rs`).
+  `elements::Conductance` declares zero: it stores nothing, so each step's
+  generation must cancel the entropy its heat carries through its ports.
+  `HeatCapacity` does not declare: it books no generation and publishes its
+  step-mean temperature, so its measured change would differ from its port
+  entropy at third order in the step.
 - `boundary(port, f)`: the input side of a port prescribed as `f(t0, dt)`.
 - `scheduled_boundary(port, f, event_times_s)`: the same input with immutable,
   finite, strictly increasing absolute event times. The step negotiation
@@ -153,8 +746,16 @@ physics owners below fs-couple can be composed without it.
   the interface audit it had left in each input of the port, in the
   input's unit: rounding and the configured absolute tolerance, never the
   relative one (for a block with a load line see "The load line"). A
-  checkpoint does not carry it: after `restore` it is zero until a step is
-  taken.
+  checkpoint retains it together with `last_receipts`, so both describe the
+  restored last accepted step rather than a discarded trial.
+- `System::step_toward(end_s, dt_max_s, cx) -> StepReport` caps one ordinary
+  step at an absolute endpoint using the compensated clock. It retains the
+  clock's low bits when finding the remaining interval; when a full cap would
+  leave only clock roundoff before the endpoint, it takes at most half the
+  remaining interval. Component limits, scheduled events, trial shortening,
+  audits and atomic publication still use `step`. The endpoint must be finite
+  and strictly later than `time_s()`, and the cap finite and positive. Repeated
+  calls support nonmultiple horizons without a rounded-time subtraction tail.
 - `System::step_adaptive(dt_max, config, metric, cx) -> AdaptiveReport`:
   error-controlled stepping of the same coupled graph. From one checkpoint,
   compare one coarse step to two equal half steps at the same end time. The
@@ -176,11 +777,20 @@ physics owners below fs-couple can be composed without it.
   remain caller obligations. Source-work norms should compare interval
   increments, so a large past account cannot hide a new error. External
   side effects of boundary, metric or component calls cannot be rolled back.
+- `System::step_adaptive_toward(end_s, dt_max_s, config, metric, cx)`
+  applies the compensated endpoint cap from `step_toward` to the existing
+  step-doubling controller. It validates the original configuration before
+  limiting `min_step_s` to this call's cap, so a shorter final interval can
+  be accepted without masking an invalid floor. Components, events and error
+  control can still stop before the endpoint; repeat while `time_s() < end_s`.
+  Ordinary adaptive rollback is unchanged. Intervals that cannot split into
+  two representably advancing half steps still refuse.
 - `System::checkpoint() -> Result<Checkpoint, CheckpointError>` captures
-  accepted typed states, interface warm starts and outputs, the exact
-  compensated clock, step count, complete ledger and solve configuration.
-  Mass accounts, coverage counts and both words of every account are part
-  of that ledger and rewind with the other accepted accounts.
+  accepted typed states, interface warm starts and outputs, last-step receipts
+  and interface allowances, the exact compensated clock, step count, complete
+  ledger and solve configuration.
+  Mass and entropy accounts, coverage counts and both words of every account
+  are part of that ledger and rewind with the other accepted accounts.
   `restore(&checkpoint)` atomically rewinds the originating sealed system;
   the same checkpoint may be reused. A checkpoint from another system is
   refused before anything changes, even when the graphs have the same names
@@ -201,12 +811,17 @@ physics owners below fs-couple can be composed without it.
     holds the accepted wire values, the compensated clock, the step count, the
     solve configuration and every number of the ledger. Names are not in it;
     they come from the resuming system.
-  - The image's charter is at codec version 2 (item 5): each ledger account is
-    written as the hi and lo words of its normalized double-double total, and
-    the absolute accounts sit beside the signed ones. A decode refuses a pair
-    that is not normalized. An image of codec version 1 (7a35133254, a sum and
-    its compensation per account) names the same state type and another
-    schema and codec, so fs-exec refuses to open it as a `SystemImage`.
+  - The image's charter is at codec version 3. Since version 2 (item 5) each
+    ledger account is written as the hi and lo words of its normalized
+    double-double total, and the absolute accounts sit beside the signed ones.
+    A decode refuses a pair that is not normalized. The carried accounts
+    (06a4a2d4ba) and the per-node entropy flag and account (17c5438df5) were
+    added to the words under version 2's number, so version 3 has version 2's
+    schema and another codec identity. fs-exec refuses an image of version 2
+    as `WrongStateSchema` before reading its words. An image of codec
+    version 1 (7a35133254, a sum and its compensation per account) names the
+    same state type and another schema and codec, so fs-exec refuses to open
+    it as a `SystemImage`.
   - The context names the problem. `System::problem_id()` hashes:
     - the `Debug` text of the description the system was sealed from: names,
       ports, classes and tiers, load lines, connections, driven ports and heat
@@ -244,6 +859,13 @@ physics owners below fs-couple can be composed without it.
     - `Restriction`: no words. Identity: conductance, carried count, and its
       gas's identity if it has one.
     - `Mass`: two words, position and velocity; identity: inertance.
+    - `MultiportInertia`: `n` words, the velocities; identity: `n`, the port
+      count, the mass matrix and the port map.
+    - `PoseGap`: two words, the translation and the turn, both finite;
+      identity: the gap's four coefficients `g0`, `a`, `c`, `k`.
+    - `GapField`: two words, the field coordinate and the gap; a decode
+      refuses a gap outside the open range. Identity: the kind (capacitor
+      or inductor), the coupling scale and both limits.
     - `Storage`, `Spring`, `HeatCapacity`: one word, respectively integrated
       flow, extension and temperature. Identities retain capacity, both spring
       coefficients, or thermal capacity.
@@ -305,6 +927,7 @@ physics owners below fs-couple can be composed without it.
     the kernel users).
   - The absolute accounts (`NodeAccount::absolute_defect_j`,
     `MassAccount::absolute_defect_kg`, `CarriedAccount::absolute_defect`,
+    `EntropyAccount::absolute_defect_j_per_k`,
     `ConnectionAccount::absolute_energy_defect_j` and
     `absolute_mass_defect_kg`) add the size of each accepted step's defect
     where the signed account adds the defect, at publish only. A refused step
@@ -322,7 +945,12 @@ physics owners below fs-couple can be composed without it.
   transport, and `NodeAccount::mass: Option<MassAccount>` carries measured
   inventory accounting. `MassAccount` has `port_mass_in_kg`,
   `stored_change_kg`, `balance_defect_kg` and `absolute_defect_kg` accounts,
-  plus `audited_steps`.
+  plus `audited_steps`. `NodeAccount::entropy: Option<EntropyAccount>` is
+  the same for a declaring owner's entropy: `port_entropy_in_j_per_k`,
+  `entropy_generated_j_per_k` (the audited steps' receipts),
+  `stored_change_j_per_k`, `balance_defect_j_per_k` and
+  `absolute_defect_j_per_k`, plus `audited_steps`; `None` for an owner that
+  declares nothing.
   `BoundaryAccount::mass_in_kg` records signed mass entering through a stream
   boundary, and `ConnectionAccount::mass_defect_kg` records the accepted
   uncancelled mass at a connection; non-stream rows contribute zero.
@@ -359,7 +987,7 @@ physics owners below fs-couple can be composed without it.
   temperature at the start of the step, which carries no power and leaves
   state and receipt unchanged, so a law that reads it is held over the step:
   first-order feedback), `Conductance` (heat ports `a`, `b`, entropy
-  `G (Ta - Tb)^2 / (Ta Tb) dt`), `HeatNode` (a thermal node of no capacity
+  `G (Ta - Tb)^2 / (Ta Tb) dt`, stored entropy declared zero), `HeatNode` (a thermal node of no capacity
   joined to `n` bodies by conductances, with a heat source at the node:
   port `source` receives the heat rate put into the node and returns its
   temperature `T_n = (P + sum G_k T_k) / sum G_k`; `body<k>` receives that
@@ -374,7 +1002,8 @@ physics owners below fs-couple can be composed without it.
   compensated sum like the kernel's, so they read the time a boundary
   receives bit for bit; their stored energy is the energy that entered them
   (negative when they deliver), so a driven device closes its first law.
-  `Waveform` is a constant, a sine or a piecewise-linear table with
+  `Waveform` is a constant, a sine, a piecewise-linear table or a
+  piecewise-constant held table with
   validating constructors (parameters finite and at most 1e150 in size);
   `mean(t0, dt)` is the step average in closed form, over the interval the
   two floating-point ends span, and NaN at a time that is not finite, which
@@ -389,6 +1018,11 @@ physics owners below fs-couple can be composed without it.
   source publishing its span can therefore carry a stuck slider across a change of
   acceleration without an artificial catch-up force or friction heat.
   Constants, sine waves and one-knot tables have no scheduled event.
+  `Waveform::held_table` takes each new value at its knot and holds it
+  until the next knot; its first value also applies before the first knot.
+  Its events start at the second knot, and its mean weights the constant
+  intervals without interpolating across jumps. The interpolation law has
+  its own identity tag, so the same knots as a ramp describe another problem.
   Raw boundary closures still require the caller to cap steps at their
   own input events; a span alone does not locate an interior change.
   `Mass`, `Spring`, `Damper` and `Force` have `in_domain(kind, ..)`
@@ -448,6 +1082,108 @@ physics owners below fs-couple can be composed without it.
     factor `(1 - r dt / 2m) / (1 + r dt / 2m)` per step while the heat it books
     equals the kinetic energy lost and warms the body on its heat port. The
     kernel test has one row.
+  - `MultiportInertia::new(kind, mass, map, ports)` is the many-port `Mass`:
+    `n` generalized velocities `v` (the state, a `Vec<f64>`), a constant
+    symmetric positive definite mass matrix `M` (row-major `n x n`) and a
+    constant port map `G` (row-major `n x ports`). Ports `p0` to
+    `p<ports-1>` receive the efforts `e` and return the step-mean flows
+    `G^T (v0 + v1) / 2`, where `M (v1 - v0) = dt G e` is solved by the factor
+    `M = L D L^T`: the implicit midpoint rule, so each port ends its step by
+    the midpoint relation and a load line may sit beside it. The receipt is
+    lossless: the stored change `(v0 + v1)^T M (v1 - v0) / 2` is the port
+    work within `n^2 ports` roundoff units of the size of the kinetic
+    energies and the work. The constructor refuses `ElementError::Parameter`
+    (a mass matrix that is not `n x n`, a map that is not `n x ports`, no
+    port, an entry that is not finite), `ElementError::Asymmetric`, and
+    `ElementError::NotPositiveDefinite` (the first pivot of `L D L^T` that is
+    not positive and finite). Exact-linear, with analytic JVP and VJP. No
+    claim: `M` and `G` are constants, exact for a body whose configuration
+    does not change over the window it is used for; it is not a rigid body
+    that rotates, and it keeps no positions. It declares no state
+    dimension: a row is in the port flow's unit over its entries of `G`, so
+    a lever arm in `G` makes its row an angular velocity, and `M` carries
+    the matching mixed units. `tests/multiport_inertia.rs`
+    checks conformance, tangents and exact linearity over a sweep of shapes,
+    the step, flows and receipt against sums by hand, that one row and one
+    port with `G = [1]` give the `Mass` step, receipt and stored energy to the
+    bit, the refusals, and a coupled `M = [[2, 1], [1, 2]]` on two anchored
+    springs through the kernel, whose velocities follow the modal closed
+    form of the midpoint rule (each mode turned by `2 atan(omega dt / 2)`
+    per step) within `8 steps` roundoff units, with its energy kept.
+    `tests/painleve_rod.rs` (under `slices`) is Painleve's rod: rows
+    `(vx, vy, omega)`, `G` held at the starting pose over windows in which
+    the rod turns by under a degree, the end on a Hertz `ContactInterface`
+    and a `Slider`. At mu = 1 the end slides at the closed form of
+    `W = G^T M^-1 G`, each step within its own error (the contact's force
+    tolerance and the kernel's relative tolerance, carried by `M^-1 G`),
+    and sticks in the step the closed form stops it. At mu = 1.5, where no
+    slide is consistent, the normal force grows while the end slides, and
+    the end jams and holds for the rest of the window: the mechanical
+    energy never rises past rounding, the closure stays under the contact's
+    ceiling, and the stuck end does not slip. A stuck end has no size: the
+    runs tell the solve an absolute tolerance of 1e-15 m/s, and under the
+    default solve the stuck end is refused by name (`NotConverged` on
+    `slider.a`).
+  - `PoseGap::new(pivot, axis, point, face, normal)` is the gap from a point
+    on a planar body that translates by `s` along a unit `axis` and turns by
+    `theta` about a pivot the translation carries, to a fixed straight face
+    with outward unit `normal`: `g = g0 + a s + c cos(theta) + k sin(theta)`
+    (`axis` and `normal` are scaled to unit length). It is the geometry
+    owner of a contact on a moving, turning body, and the junction it
+    presents is not constant over a step. Ports `s` (mechanical) and `theta`
+    (rotational) receive the pose's rates, `gap` (mechanical) receives the
+    effort `R` of what it is joined to; the state is the `Pose`, moved by
+    `dt` times the rates. The gap's rate is `J . (ds, dtheta) / dt` with `J`
+    the exact discrete gradient of `g` over the move (`J_theta` in the
+    product-to-sum form `sinc(dtheta / 2) (k cos(theta_m) - c sin(theta_m))`,
+    so no digit is lost as the turn goes to zero), and the efforts are `-R J`:
+    the ports' powers cancel, nothing is stored, and the receipt is lossless
+    with a rounding allowance from each port's work. The gap's end does not
+    follow the midpoint relation (`EndOfStep::Untold`), so the element sits
+    only beside lines that read mean flows only, such as fs-dcontact's
+    contact. `bounded(ends, depth)` cuts the face to a thin plate: a span of
+    the point's coordinate `z` along the face and a band `depth` deep behind
+    it. In the span `g = x` in front and in the band, `-x` behind it; past an
+    end `g` is the distance to that end, `hypot(x, y)`. A step within one
+    region takes the exact secant (its sign flipped behind); a step with an
+    end outside takes the discrete gradient `grad g(q_m) + (dg - grad g(q_m)
+    . dq) W dq / (dq . W dq)`, `W = diag(1, |d|^2)`, so `J . dq = dg`, and
+    below `|dq|_W = 256 eps l` (`l` the size of the terms of `g` at both
+    ends) `grad g(q_m)`, with `|dg - J . dq| <= 2 sqrt(2) |dq|_W` where `g`
+    is continuous along the step. `g >= 0` at both ends of such a step, so a
+    contact started at `-g` carries no load over it. A step from the band to
+    behind (pushed through) or across an end inside the band (an end struck
+    sideways) is refused (`ElementError::Law`); in a block with a load line
+    the kernel proposes at every trial iterate, and a refusal there ends the
+    step. One point and one straight face, unbounded or a plate: a flank, a
+    curved face or a face on a second moving body is not this element; a
+    step's regions are read at its ends, and a point that enters and leaves
+    a region within one step is not seen.
+    `tests/pose_gap.rs` (under `slices`) swings a rotor on a torsional spring
+    (`I = 1e-3 kg m^2`, `k = 1 N m/rad`, released at rest from 0.3 rad) whose
+    arm tip meets a Hertz wall at 0.15 rad. The contact closes in the step
+    of the closed form `t_c = acos(0.15 / 0.3) / omega` (3312 at
+    `dt = 1e-5 s`); at every step the contact's closure is `-g` at the pose
+    within a rounding bound that grows with the step count, and so is the
+    energy with the contact's potential taken at `-g`; the swing returns to
+    its release turn within the sampling bound `omega^2 theta0 dt^2 / 8`. It
+    also checks conformance and tangents at three turn rates (zero among
+    them), the rate against the geometry's change and the slope at a pose
+    that does not turn, the codec, and the refusals; and that a contact that
+    reads an end input at `a` is refused beside the gap (`LineEnd` on
+    `wall.a`). For a plate it checks one step of each kind (within the
+    front, the band and behind, outside, and each allowed crossing) for
+    conformance, tangents, `g` and the rate against the geometry's distance
+    and the ports' power; the four refused crossings; a closure that stays
+    `-g` over twelve steps that leave the span and come back; and one step
+    below the threshold.
+    `tests/pawl_catch.rs` (under `slices`): a platform falling on a rail
+    with dry friction is caught by a spring-set pawl, a strut on a lossy
+    stop, on the second of four lossy Hertz tooth plates. At `dt` and
+    `dt / 2` it checks the steps of entry, stop and contact, the fall, the
+    closure `-g` of every gap, the rail's heat and the ledger at the arrest
+    against hand calculations, and the impact's first integral within the
+    change from `dt` to `dt / 2`; its module doc names what it omits.
   - `ConductanceMatrix::new(width_a, width_b, points)` is the linear
     conductance between two heat traces, the many-point `Conductance`: field
     heat ports `a` and `b` receive the temperatures at their points and
@@ -579,20 +1315,24 @@ an iterate it is affine, `flow = released - C effort`. A component added with
 is given the released flows and the matrix `C` and returns the efforts its own
 relation allows there.
 
-- The line is found once per step, before anything is judged, from the
-  block's starting values. The other components are evaluated with the line
-  component's efforts held at what the last step accepted; the block's
-  interface Jacobian is assembled with the line component's own columns left
-  out and factored; one back-substitution per effort gives how the flows at
-  the line's ports answer a unit of that effort, with every other unknown of
-  the block eliminated. `C` is minus that. It is frozen for the step: where a
-  neighbour is not linear, it is the neighbour's slope at the step's start.
+- Each owner's line is found once per step, before anything is judged, from
+  the block's starting values. All load-line owners' outputs are held at what
+  the last step accepted while the other components are evaluated. The
+  block's interface Jacobian excludes every load-line owner's columns and
+  is factored once; a back-substitution per effort gives that owner's
+  self-response with the remaining unknowns eliminated. `C` is minus that
+  response. The other load-line owners' efforts stay independent unknowns,
+  not part of `C`: the full Newton solve resolves their cross-coupling.
+  Each line's drivers add only `C * own effort`, so its owner still receives
+  the line defined by the unchanged `LoadLine` contract. The matrices are
+  frozen for the step; a nonlinear neighbour contributes its slope at the
+  step's start. The one-owner case keeps its original arithmetic order.
 - What finding the line evaluated is not evaluated again in the solve's first
-  pass. A component other than the line component that declares its tangent,
+  pass. A component other than the load-line owners that declares its tangent,
   and whose inputs are bit for bit those finding the line proposed it at, is
   not proposed again in the first pass: its candidate, outputs and receipt
   are already those of that proposal. The first assembly takes its columns
-  from finding the line. Between the two only the line component's inputs
+  from finding the lines. Between the two only the load-line owners' inputs
   are written (the released flows, then `release`), the step length is the
   same, and an accepted state changes only when a step is published; a
   proposal is pure (`fs_ports`: equal arguments give bitwise-equal results)
@@ -725,8 +1465,8 @@ relation allows there.
   1.8e-15 N of the push. Asserted in `tests/load_line.rs`.)
 - `C` need not be symmetric. The step is refused (`SystemError::LoadLine`,
   naming the component and the reason, nothing published) when the other
-  components do not determine a line (their Jacobian, with the component's
-  columns left out, is singular or not finite), or when the symmetric part
+  components do not determine a line (their Jacobian, with all load-line
+  owners' columns left out, is singular or not finite), or when the symmetric part
   of `C` has an eigenvalue below minus 1e-6 of its largest entry: the
   neighbours then answer an effort with more flow, not less, and a relation
   such as friction has no point to settle on. The margin is what `C` is known
@@ -739,10 +1479,16 @@ relation allows there.
   at those flows, and if it is in a loop through another port (a slider
   between prescribed velocities whose heat warms a body) it is differenced
   there as a function of its other inputs.
-- One component on a line per block: `seal` refuses two
-  (`AdmissionError::TwoLines`, both named). `add_on_line` refuses a line that
-  is not over power ports that receive a flow, in increasing order
-  (`AdmissionError::LinePorts`), and claims no name.
+- Several components may be on load lines in one block. Their relations are
+  solved together; declaring two rubbing surfaces on one body is no longer
+  an admission refusal. This does not select a force distribution for
+  redundant active constraints: a singular interface Jacobian returns
+  `SystemError::Singular` with the block's component names and publishes
+  nothing. A fixed point already satisfying the equations can be accepted
+  without factorization; no uniqueness claim is made. `AdmissionError::TwoLines`
+  remains an API variant but is no longer emitted by sealing.
+  `add_on_line` still refuses a line that is not over power ports receiving a
+  flow, in increasing order (`AdmissionError::LinePorts`), and claims no name.
 - The end of a step on the line. A port's flow is its mean over the step,
   and the elements of this crate end a step at twice that mean less its
   start (the midpoint rule); a component that is exact for a held effort
@@ -751,7 +1497,10 @@ relation allows there.
   of a load line to it:
   - A line port that names no end input (`LoadLine::line_ends`) is joined
     only to neighbours whose flow ends the step by the midpoint relation.
-    `Slider` names none.
+    `Slider` names none. The exception is a line that reads its flows only
+    through their means (`LoadLine::reads_mean_flows_only`, fs-dcontact's
+    `ContactInterface`): such a port is joined to neighbours of every
+    `EndOfStep`, `Untold` included.
   - A line port that names one is joined only to neighbours that tell the
     end of their flow. The kernel makes the wire: the end input is driven
     by the sum that drives the port's flow, taken over the neighbours' end
@@ -766,14 +1515,15 @@ relation allows there.
     proposal is made that was not made before, and a block without end
     inputs runs the code it ran.
   - Refused (`AdmissionError::LineEnd`, the port named, and what does not
-    go together): a neighbour that answers `Untold`; a neighbour that tells
-    its end beside a port that takes none; an end input beside neighbours
-    that all keep the midpoint promise; neighbours of both kinds in one
-    port's flow; an end input that is already connected, or is not a signal
-    input of the port's width; an end input on a port whose flow is
+    go together), except at a port without an end input on a line that
+    reads mean flows only: a neighbour that answers `Untold`; a neighbour
+    that tells its end beside a port that takes none; an end input beside
+    neighbours that all keep the midpoint promise; neighbours of both kinds in
+    one port's flow; an end input that is already connected, or is not a
+    signal input of the port's width; an end input on a port whose flow is
     prescribed (a prescribed flow is held over its step, or the component
     is told its span).
-- A block with a component on a line keeps no factors between steps and
+- A block with one or more components on lines keeps no factors between steps and
   costs, per step, one assembly of the neighbours' columns (a differenced
   column one proposal of its component, and up to five more where it is
   resolved, below), one factorization and one back-substitution per effort,
@@ -801,6 +1551,12 @@ line's matrix, the neighbours' at the step's start, and those a block
 solve's updates are made with. The shares below are numerical policy of the
 differenced branch:
 
+- If the initial forward probe is refused, the kernel tries the same-sized
+  backward probe: a material law can admit an inward step from the edge of
+  its support without admitting the kernel's outward perturbation. Cancellation
+  is returned immediately. If neither side steps, the first typed owner error
+  is retained when present; when both request shortening, the shorter request
+  is retained. A refusal at the actual iterate still rejects the trial.
 - An entry is resolved when its change is at least `2^-32` of its output,
   `2^20` units in its last place: a change of `2^20` units puts the column's
   rounding under about 1e-6 of the entry. An entry whose output is nothing
@@ -911,11 +1667,11 @@ that locates an event (a friction interface that cuts the step at a stop,
   the new flow of a prescribed end is among the step's inputs from the
   start, and a block on a side that jumps is dragged and caught on the
   kernel before that commit as after it. Not run before it was written.) So
-  before the component is first asked in a trial, every input of it (the
+  before any load-line owner is first asked in a trial, every input of each (the
   line's flows, the ends of its flows, and any other, such as the span of a
-  side it is told) takes one update with its efforts held at what the last
+  side it is told) takes one update with every owner's efforts held at what the last
   step accepted, by the factors the search for the line has just made (the
-  block's Jacobian without the component's own columns). That update gives
+  block's Jacobian without any load-line owner's columns). That update gives
   the released flows of the step, and what the others give its other
   inputs, exactly where the other components are affine, and their first
   Newton iterate where they are not. Every other unknown of the block keeps
@@ -948,6 +1704,11 @@ that locates an event (a friction interface that cuts the step at a stop,
   when energy balances. Uncancelled connection mass beyond tolerance is
   `InterfaceMass`. Either refusal leaves all states, clock, warm starts and
   ledger rows unchanged, including nodes audited before the failing one.
+- Entropy measurement and the owner entropy audit also precede every
+  publication. A declared change that port entropy and booked generation do
+  not explain is refused by name as `Contract` with
+  `ContractViolation::EntropyBalance`, with the same guarantee: nothing is
+  published.
 - Junction equations use coefficients of exactly plus or minus one, so the
   connection itself adds no rounding. A junction always closes a loop between
   its setter and its members, so its interface energy cancels to the solver
@@ -1264,7 +2025,8 @@ that locates an event (a friction interface that cuts the step at a stop,
 `TransformerRatio`, `MapShape` and `MapCoefficient` for invalid power maps,
 `Empty` for a junction or a power map without members,
 `HeatRouteWidth` for a heat route that names a field heat port,
-and `LinePorts`, `TwoLines` and `LineEnd` for load lines.
+and `LinePorts` and `LineEnd` for load lines. `TwoLines` remains an API variant
+but multiple load-line owners are admitted.
 `SystemError` for a failed
 step: the component's own error unchanged (`Component`, with the phase), a
 contract breach (`Contract`), a bad negotiation answer, `NotConverged` naming
@@ -1308,10 +2070,10 @@ None. The crate denies `unsafe_code`.
   whose curve is not odd: reversed, its motion follows `-I(-flux)`, which is
   another law.
 
-`slices` (off by default) adds fs-mbd and fs-thermal as dependencies and
+`slices` (off by default) adds fs-mbd and fs-thermal as dependencies. It
 enables the owner slice tests, which compose real physics owners on the
-kernel. The library itself uses neither. Without the feature the crate and its
-tests build only fs-ports and fs-exec.
+kernel, and `lowering::owners`, the only library code that uses either crate.
+Without the feature the crate and its tests build only fs-ports and fs-exec.
 
 `modal-slices` (off by default) adds fs-nlmodal as a dependency for the owner
 slices of its linear modal structure and its joint loaded basis, apart from
@@ -1325,7 +2087,10 @@ closed-form motion, checks tighter-tolerance refinement, and compares retained
 states, source clocks, warm starts and every ledger row with two explicit
 half steps after an error rejection. It also exercises a late half-step
 shortening, invalid norms, exhausted attempts, cancellation after both fine
-steps, rollback/retry, and per-coordinate tolerance scaling.
+steps, rollback/retry, and per-coordinate tolerance scaling. Absolute-endpoint
+cases cover compensated nonmultiple horizons, strict-cap roundoff-tail avoidance,
+validation before minimum-step clipping, and a short-final-interval cancellation
+and retry.
 
 `tests/checkpoints.rs` checks reusable restore/replay of a driven dissipative
 graph, source and kernel clocks, interface warm starts, every ledger field
@@ -1338,8 +2103,8 @@ sealing system: the device of `tests/checkpoints.rs` at step 73 (a sine force
 whose account holds a clock, a moving support, damper heat routed to a body,
 a recorder whose words grow with the run, and a window), and the two vessels
 of `tests/elements.rs` with their restriction at step 250. A child process of
-the same test binary receives only the envelope bytes (3,504 and 2,888 bytes
-with the ledger of codec version 2, measured on ts2 2026-11-14) and the
+the same test binary receives only the envelope bytes (3,560 and 2,912 bytes
+with the ledger of codec version 3, measured 2026-11-24) and the
 subject id the sealer kept, on its stdin. The child first refuses a wrong
 subject and a flipped byte with nothing changed. It then shows, to the bit,
 what the uninterrupted run shows after the split and after each of the 184
@@ -1353,8 +2118,11 @@ refuses another width (`Decode`, after the members before it decoded), and a
 context of another problem at sealing. Truncated bytes, and a byte flipped at
 the start, middle or end, never open. A gas constant one ulp lower or a
 conductance one ulp higher is another problem. The image charter derives its
-pinned ids: codec version 2, the state type of version 1, and a schema and
-codec other than version 1's. Mechanical, thermal and source elements use their
+pinned ids: codec version 3, the state type of version 1, version 2's schema,
+a codec other than version 2's, and a schema and codec other than version 1's.
+An image sealed under version 2's identity holding a current image's words
+opens as version 2, a version 3 reader refuses it as `WrongStateSchema`, and
+the system that sealed it is unchanged. Mechanical, thermal and source elements use their
 production codecs, without test-only serialization wrappers. Native codec
 regressions also change every core physical coefficient, every waveform
 parameter and knot, the power domain and optional signal layout; a resumed
@@ -1396,6 +2164,10 @@ G0, `tests/system_g0.rs`, on one-port elements defined in the test:
   looped block, spends no iteration and equals a hand-staggered run bitwise;
 - a cubic spring with its tangent hidden converges by differencing and
   conserves energy;
+- a conductance at its material law's temperature limit steps inward with
+  its tangent hidden, against the declared tangent and an independent cooling
+  recurrence; two refused probes preserve the owner's first error, and
+  cancellation during a probe publishes nothing;
 - a refusal in `admit` by the last component publishes nothing, returns the
   owner's error unchanged, and a retry equals a first attempt bitwise;
 - cancellation requested during a step publishes nothing;
@@ -1580,7 +2352,10 @@ bodies and two connectors, one with off-centre arms and rotational damping.
 - A propose returns the owner's own states, bit for bit, and the mean
   velocities of its displacements.
 - Refusals: no bodies, a connector to a missing body or to one body twice, a
-  temperature that is not positive, a state of the wrong length, cancellation.
+  temperature that is not positive, a state of the wrong length, cancellation
+  on entry, and cancellation that a damping law requests when the network
+  asks it for a form, after the network's entry poll, which only the
+  owner's poll sees.
 - The damping-heat pairing as a declared graph: connector 0's heat goes 60 %
   to one `HeatCapacity`, 30 % to another and the rest to a named sink,
   connector 1's heat all to the second (a shared receiver). Over 400 steps the
@@ -1766,9 +2541,27 @@ behind the contract), two linked cells with a law each.
   16.758 J to the room in the owner's audit and in the kernel's sink, to
   1e-9 of it; the same cells not in contact, whose films act on the whole
   faces, end 0.19 K away, which is what losing the covered area would be.
+- Entropy (`an_implicit_timeline_books_its_owners_conduction_entropy`): the
+  quarter-second step with a 280 K film on cell 10 books, under both schemes,
+  the owner's own `conduction_generation_j_k` to 1e-12 of it. Under backward
+  Euler that is the link's `G (T_a - T_b)^2 / (T_a T_b)` plus the film's
+  `q (T_0 - T_a) / (T_a T_0)` at the end temperatures. The explicit rule books
+  exactly zero.
+- Declared exchange
+  (`an_implicit_timeline_books_a_declared_exchanges_production_and_none_below_zero`):
+  a coupled source moving 0.05 W from cell 10 to cell 20, declared closed with
+  a zero tolerance, books the owner's conduction plus exchange production, to
+  1e-12 of it, under both schemes. 1e-3 W moved the other way inside a 1 W
+  tolerance leaves a negative production in the owner's audit and books the
+  conduction alone.
 Thirty-seven planted defects in the explicit component were each caught, and
 twenty-three in the implicit driver; none was planted for the end-of-step
-option or for the contact carried outside.
+option or for the contact carried outside. Five more were planted in the
+entropy wiring, and each failed the entropy test: the implicit step booking
+zero, its storage change, or its generation plus its reservoir input; the
+explicit rule booking heat; the receipt ignoring the solve. Two more, in the
+declared exchange's booking (the conduction alone; a negative production
+booked), each failed the declared-exchange test.
 
 Against the hand-written coupling,
 `crates/fs-couple/tests/legacy/rigid_damping_heat/graph.rs` (run with
@@ -2147,6 +2940,35 @@ Mass accounting, `tests/mass_accounting.rs`:
   has no mass account or system mass-conservation verdict;
 - a finite balanced transfer of `1e308` kg succeeds with zero mass defect and
   residual even though the unscaled sum of its absolute transfers overflows.
+
+Entropy accounting, `tests/entropy_accounting.rs`, a hot and a cold body
+(backward Euler, entropy `C ln(T / T_ref)`) through a stateless wall, all
+three declaring; every step is asserted taken whole, with no shortening:
+
+- over 200 steps every member has 200 audited steps and an absolute defect
+  below 1e-10 J/K, and its port, generation, change and signed defect
+  accounts agree; each body's booked change is its measured
+  `C ln(T_end / T_start)`; the members' generation sums to the ledger's
+  `entropy_generated_j_per_k`, and the pair's stored change equals it;
+- undeclared, the same pair has no entropy account and a bitwise equal
+  trajectory and generation: the audit moves no state;
+- a hot body whose entropy is skewed by 1e-6 is refused at its first step as
+  `Contract` with `EntropyBalance`, naming it, and nothing is published;
+- a cold body that takes `ln` of the quotient passes its first step from its
+  reference and is refused at the second;
+- a hot body that books 4e-14 J/K too little at every step, inside its
+  allowance, ends with a negative signed defect account and a positive
+  absolute one of about 200 times that;
+- a body whose measurement refuses is named as `Component` in the
+  `Measure` phase, and nothing is published;
+- a checkpoint rewinds the entropy accounts and a replay restores them
+  exactly; a snapshot resumed into a fresh pair carries them, and both
+  continue to the same ledger;
+- the shipped `Conductance` in the wall's place declares `Some(0.0)` and,
+  from 400 K and from 3000 K against 300 K, gives the test wall's states and
+  entropy accounts to the bit over 200 steps: 200 audited steps, no stored
+  change, positive generation, and port entropy that cancels it within
+  1e-12 of it.
 
 Shared receivers, `tests/elements.rs`: two heaters routed into one body (one
 of them also into a second body and a named sink) deliver the sum of their
@@ -2736,12 +3558,19 @@ material, a surface card, a temperature or a slip history stays in `fs-tribo`.
   restore take the same iterations and reach the same bits over 80 steps:
   sliding, at the arrest and at rest.
 - Refused: a line on a heat port, over no port, out of order, over a port
-  twice or over a port the component does not have (at `add_on_line`); two
-  sliders on one mass (at `seal`, both named); a neighbour of negative
+  twice or over a port the component does not have (at `add_on_line`); a neighbour of negative
   inertia, which gives a line of negative compliance, and one of no
   inertia, whose answer is not finite (the first step, the slider named
   with the reason, nothing published). A slider with both ends prescribed
   and no loop is stepped by its mandatory tier with no iteration.
+- Multiple owners, `tests/multiple_load_lines.rs`: two brakes on one moving
+  body against constant-force motion and heat, two spring-coupled bodies with
+  one brake sticking and one sliding against an independent midpoint
+  oscillator update, iteration-budget refusal and cancellation without
+  publication, and bitwise state/wire/account replay across different step
+  lengths. Two loaded sticking brakes on the same body exercise the named
+  singular-block refusal; two unforced brakes at rest exercise acceptance of
+  an already consistent fixed point in `tests/load_line.rs`.
 - Requests to shorten inside a loop, with a test component that cuts the
   step at a stop (`CutsAtAStop`: one constant force to the ground, the stop
   located from the line as for a body under a held force; its heat warms a
@@ -2927,12 +3756,14 @@ solved together. Nothing in the module is deleted.
   nonsymmetric and state-varying pairings are not admitted. No conditioning
   bound or continuum trace-map accuracy is inferred from metric admission.
   No gyrator as a connection (the `Gyrator` element is a component);
-  the non-smooth tier solves one component on a load line per block, with a
-  line frozen at the step's start, and locates no event itself (a component
+  the non-smooth tier solves multiple load-line owners together, each with its
+  self-response frozen at the step's start, and locates no event itself (a component
   on the line may ask for the step that ends at one; `Slider` does not, and
-  a step in which its friction switches is first order); two such components in one loop (two
-  rubbing surfaces on one body, a contact with friction) are refused; no
-  multirate stepping; no
+  a step in which its friction switches is first order). No general
+  multi-contact complementarity algorithm or force-sharing selection is
+  supplied: redundant active constraints may leave a singular block, which
+  is refused with its component names; convergence and uniqueness are not
+  guaranteed. No multirate stepping; no
   monolithic solve through `StageResidual`; no embedded error estimator or
   PI controller (step doubling and proportional control are available).
   All `elements` and the optional nonlinear electrical storage adapters have
@@ -3230,8 +4061,10 @@ resume through the binary).
 
 The end of a step. The step is exact for a held input, not the midpoint rule,
 so the default `Component::end_of_step` promise (the midpoint relation) is not
-this owner's: its ports answer `EndOfStep::Untold`, and a system does not join
-one to a load line. `publishing_ends()` adds one signal output per power port
+this owner's: its ports answer `EndOfStep::Untold`, and a system joins one
+only to a load line that reads mean flows only
+(`LoadLine::reads_mean_flows_only`); a line that reads ends, a `Slider` among
+them, needs `publishing_ends()`. That adds one signal output per power port
 after `heat`, `<id>.end`, of width one, carrying that port's output at the end
 state of the same native step, `y1 = G^T grad H(x1)`; the port then answers
 `EndOfStep::Told` with it, and a load line that reads ends (fs-dcontact's
@@ -3275,6 +4108,358 @@ its volume spring, each coordinate within -120 dB of its full scale.
 These numerical checks do not establish physical validity of an authored model;
 the other numerical adapters and sparse work in bead `.5.12` remain open.
 
+## Kirchhoff circuit Component with heat ports
+
+The same optional `phs` feature exposes `circuit::KirchhoffCircuit` (epic
+`frankensim-rc-1109-root-3gc12`, the circuit/enthalpy coupling of
+`fs-couple`). It owns an `fs_phs::circuit::CircuitGraph` and its signed mutual
+inductances: any netlist that owner admits (resistors, inductors, capacitors,
+voltage and current sources, ideal transformers) is one Component. Ports, in
+order: `source<p>` for each external port, `EffortIn` when the port drives a
+voltage source and `FlowIn` when it drives a current source, returning the
+owner's step-mean conjugate; then `heat<b>` for each resistor, by branch
+index, receiving temperature and returning minus the resistor's Joule power.
+An external port must drive exactly one source branch, or construction
+refuses. State is the owner's differential history only: inductor flux
+linkages, then capacitor charges. Node potentials and constraint currents
+start each step at zero, as `fs_couple::material_circuit` starts them.
+
+A proposal assembles the circuit at the resistances of the step and runs the
+owner's `CircuitDae::step_audited`; nothing is integrated here. A resistor
+given a `ResistanceLaw` with `following(branch, law)` takes `law.ohms(T)` at
+the temperature `T` its heat port receives; a law with no answer, or with a
+resistance that is not positive and finite, refuses the step with the branch
+index (`CircuitComponentError::Law`). It is never clamped. Each resistor's
+heat is `dt v^2 / R`, `v` the voltage across it at the algebraic midpoint of
+the step. Its entropy is that heat over the temperature its port received.
+Supplied work minus stored change minus the resistors' heat is booked as
+numerical loss and refused (`Balance`) beyond the arithmetic rounding floor
+plus the caller's `energy_tolerance_j`. The receipt's `energy_tolerance_j` is
+that rounding floor, as in `phs::PortHamiltonianComponent`; its residual and
+tolerance are those of the owner's solve certificate, and a step without one
+is refused. The circuit is `Class::Smooth` and declares no tangent. Identity
+words bind the netlist, transformers, mutual couplings, each law's branch and
+its words, counted, the tolerance, and the operating-point iteration's
+controls when the circuit has one. The codec is one word of `f64` bits per
+coordinate.
+
+Operating point. A law may also follow the voltage across its resistor and the
+current through it (`ResistanceLaw::follows_operating_point`, answered by
+`ohms_at(T, v, i)`), as a conductor whose resistivity follows the field or the
+current density does. Such a law needs the circuit's `OperatingPointIteration`,
+given by `iterating(iteration)` before the law; `following` refuses it
+otherwise, and the battery refuses it always. The circuit then solves the step
+by the constitutive iteration of `fs_couple::material_circuit::conductivity`:
+- every trial steps the owner from the same start, each such resistor at its
+  law's resistance at an applied operating point, zero in the first trial;
+- the point a trial solves is the step's midpoint voltage across the resistor
+  and that voltage over the applied resistance;
+- a trial is accepted when every such law, asked at the point it solved,
+  answers within `absolute_resistance_tolerance_ohm` plus
+  `relative_resistance_tolerance` times the larger resistance of the applied
+  one, and the trial's power `v i` is within `power_tolerance_w` of the law's
+  `R i^2`. The heat is the accepted trial's;
+- otherwise the next trial applies the solved point, or with a `relaxation`
+  below one the point that fraction of the way from the applied one;
+- a circuit that has not met its tolerances by its `maximum_trials`-th trial
+  refuses with `CircuitComponentError::OperatingPoint`.
+A circuit with no such law takes one trial, whatever its iteration.
+
+Which temperature a law sees is a property of the graph, not of this
+Component. Joined by `common_effort` to an `elements::HeatCapacity`, it is the
+body's step-mean temperature. Joined by a `heat_route` with
+`RouteTemperature::SinkEquivalent` to a backward-Euler
+`fs_thermal::component::ThermalTimeline` built `returning_end_temperatures`,
+it is the cell's end-of-step temperature. That is the protocol of
+`fs_couple::circuit_enthalpy`: backward Euler for the cells, circuit midpoint
+currents, endpoint material resistance.
+
+`tests/circuit.rs` (15 tests):
+- the ports for a netlist with both kinds of source;
+- a series RC discharging into two heat capacities: charge equal to the
+  midpoint rule's `q0 ((1 - a) / (1 + a))^n`, heats split as the
+  resistances, ledger closed;
+- a voltage source driving R and L: current on the midpoint recurrence,
+  source work equal to field energy plus body heat;
+- an RC whose resistor follows the temperature of the body it heats, against
+  a fixed point solved by bisection in the test, with the resistance moved
+  by more than 5 %;
+- a current source into a resistor: the port returns `I R` and the resistor
+  takes `I^2 R`;
+- `fs-phs`'s own reflected-load case (12 V, 100 ohm, a 3:1 ideal transformer,
+  50 ohm), a circuit with no stored coordinate: primary current
+  `U / (R1 + N^2 R2)`, each resistor's heat rate, the step's heat;
+- `check_component` conformance with a source and a law;
+- refusals: a law without an answer, by branch; a cold port; a port
+  driving two sources; a port driving none; a law given to a capacitor or
+  given twice; a zero tolerance;
+- the receipt's heat and entropy at the received temperatures;
+- codec round trip, a nonfinite word refused, and an identity that tells
+  two laws apart by value and by branch and keeps apart laws whose words run
+  together;
+- a resistor following its field (`R = 1 + 0.05 |v|` in an RC), unrelaxed and
+  relaxed by half, against the midpoint step solved by bisection in the test:
+  within 2.1e-13 C and 1.5e-11 W on the export of 1e611fdf33 with series 1-8,
+  under bounds of 1e-11 C and 1e-9 W. With the resistance tolerance at half
+  the resistance, the power tolerance alone holds the step to 4.8e-11 C of
+  it (bound 2.5e-9 C). One trial is refused;
+- a steep current law (`R = 0.1 + 1000 |i|`): unrelaxed it is refused after
+  64 trials, and relaxed by half it meets the closed form (charge to the bit,
+  heat rates within 2e-14 W, bounds 1e-12);
+- the iteration's admission: a following law before it, the iteration given
+  twice, and each control out of its range are refused;
+- a circuit whose law follows temperature alone steps bit for bit the same
+  with an iteration as without; the iteration and its relaxation each change
+  the identity; the iterated circuit passes `check_component`.
+Ten defects planted one at a time in the iteration each failed at least one
+of the last four tests: the relaxation ignored or reversed, the law asked at
+the applied point, the point taken at the step's end, the power check
+dropped, the first trial accepted, one trial past the cap, the iteration left
+out of the identity, a following law admitted before the iteration, a
+relaxation up to two admitted.
+Fourteen defects planted one at a time in the Component each failed at least
+one of these tests: heat at the end potentials, the law asked at 300 K, the
+heat-rate sign, the source-output sign, a state not advanced, entropy at
+300 K, every resistor at the first resistance, the stored-change sign, a law
+left out of the identity, temperatures given to the wrong resistors, a port
+driving no source admitted, a port driving two sources admitted, the law
+words not counted, one resistor's heat rate left unwritten.
+
+`fs-couple`'s `tests/circuit_enthalpy/graph.rs` builds the module's own
+endpoint-feedback fixture (two material cards, one resistor rising 0.5 % per
+kelvin, a 1 W/K link, eight intervals of 0.25 s) as such a graph. The
+resistors follow the cards through the same `MaterialOhmicBody` resolution as
+the module, and the comparison is against `circuit_enthalpy::step_candidate`.
+On the export of 1e611fdf33 the cell temperatures and the charge agree bit
+for bit over the first four intervals and the Joule heat within 9e-16 J;
+after that all agree within 2e-9 K, 1.4e-12 C and 4e-12 J. The test's bounds are
+1e-7 K, 1e-10 C and 2e-10 J. Six defects planted in the graph each failed
+it: heat routed to the other cell, one resistor left at its placeholder
+resistance, resistors at a fixed 300 K, cells returning step-mean
+temperatures, the link conductance halved, a resistor's cell volume doubled
+(the card then refuses the conductor's geometry). The same file declares the
+module's mutual-coil fixture (2 H and 3 H coupled by 1 H, each shunted by a
+card resistor rising 0.5 % and 0.2 % per kelvin, linkages 3.5 and 0.5 Wb, six
+intervals of 0.25 s) with the same graph and only the netlist changed: it
+agrees within 2e-9 K, 1.1e-11 Wb and 7.1e-12 J at every interval, under
+bounds of 1e-7 K, 5e-10 Wb and 4e-10 J. The six planted defects above fail
+it as well, and three more fail it alone: the coupling left out, its sign
+flipped, the starting linkages swapped.
+
+A third fixture is the module's independent-sources case: constant cards, a
+2 W/K link, 2 W into cell 30 and 1 W out of cell 10. The graph needs no new
+code for it. The sources become the cells' authored boundary sources, which
+the timeline books on its `environment` port and the kernel routes to the
+300 K sink. Over three intervals of 1 s the charge agrees bit for bit, the
+temperatures within 3e-12 K and the Joule heat within 4e-15 J. The heat from
+outside the circuit agrees exactly: 1 J an interval on both sides, the
+module's `non_electrical_heat_j` against what the sink gave. The bounds are
+1.5e-10 K, 1e-10 C and 2e-10 J. Four planted defects fail this fixture alone:
+the graph's cells without their sources, the sources swapped between the
+cells, the outside heat read with the sink's sign, and the module side without
+its sources. Four of the six graph defects above also fail it; resistors at
+300 K and step-mean cell temperatures do not, since its constant cards make
+the resistance independent of temperature.
+
+Entropy. Each interval of the three fixtures also holds the module's own
+entropy account (`circuit_enthalpy::entropy::step_candidate`, which returns
+the same candidate) to the kernel's ledger:
+- its `electrical_loss_generation_j_k` to the circuit's entropy, which is
+  each resistor's heat over the temperature its port received;
+- its `conduction_generation_j_k` to the timeline's entropy, which is the
+  owner's own now that fs-thermal's implicit timeline books it.
+
+On the export of 1e611fdf33 the two sides agree within 1.7e-14, 6.6e-15 and
+3.5e-16 J/K; the bounds are 1e-12, 3e-13 and 2e-14 J/K. The heat routes
+carry only the interface iteration's residue: each route's heat times the
+difference of the reciprocal temperatures that the port and the cell last
+saw. The residue is at most 5.4e-16 J/K, 4.3e-15 of the total, and the
+bound is 2e-13 of the total. Three defects planted in the comparison each
+failed it: the module's two terms swapped, the kernel's two nodes swapped,
+and the environment route at 290 K against the 300 K sink (the sources
+fixture alone). Of the timeline-wiring defects listed with the timeline
+slice, the three that change what the implicit step books also fail it: zero,
+the storage change, and the receipt ignoring the solve. The one that adds the
+reservoir input does not, since these fixtures have no film or reservoir.
+
+Conductivity. `fs-couple`'s `tests/circuit_enthalpy_conductivity/graph.rs`
+declares the fixtures of `circuit_enthalpy::conductivity` the same way. Each
+resistor follows its card through a `ResistanceLaw` that resolves it as the
+module does: the seed conductor at the phase state of the temperature its
+port receives, as the fixtures' `coefficients` resolve it, then at the field
+`V / L` or current density `I / A` of its operating point on each axis the
+card binds, as the material circuit refreshes it. The circuit iterates with
+the module's conductivity controls (64 trials, 1e-12 ohm, 1e-12 of the
+resistance, the circuit's 1e-8 W). Both run on the backward-Euler timeline
+returning end temperatures.
+- The module's field fixture: resistivity `1 + 0.05 E` on resistor 1, resistor
+  2 rising 0.5 % per kelvin, the 1 F capacitor at 10 C, a 1 W/K link, eight
+  intervals of 0.2 s, unrelaxed. The two sides agree within 3.5e-9 K,
+  9.2e-12 C and 9.9e-12 J at every interval, under bounds of 2e-7 K, 5e-10 C
+  and 5e-10 J. Cell 10 warms 9 K.
+- The module's steep current-density card, `0.1 + 1000 J`, with a constant
+  heat capacity and resistor 2 as above, relaxed by half, six intervals. The
+  charge agrees bit for bit, the temperatures within 1.8e-12 K and the Joule
+  heat within 1.7e-16 J, under bounds of 1e-10 K, 5e-10 C and 1e-14 J.
+  Unrelaxed, both sides refuse the first interval after 64 trials: the
+  module with `ConductivityConvergence`, the kernel's circuit with
+  `OperatingPoint`.
+Of the ten iteration defects above, six fail these comparisons too: the
+relaxation ignored or reversed, the law asked at the applied point, the end
+point, the first trial accepted, one trial past the cap. Two defects planted
+in the graph also fail them: the card's law at temperature alone, and the
+kernel unrelaxed beside the relaxed module.
+
+Not claimed: a tangent or `PortTangent`; second-order accuracy of the
+coupled step, which is first order with endpoint coefficients as the module
+documents; the module's storage, reservoir-input, temporal and algebraic
+entropy terms, since the ledger books generation, not storage; the module's
+phase-dependent resistance at a latent plateau, which the fixture's
+single-phase cards do not reach; sources, conductances or reservoirs that the
+module's coefficients resolve from the state of each trial (the comparison
+uses constant sources only). For conductivity, also not claimed:
+- the module's adaptive relaxation (`with_adaptive_relaxation`);
+- series electrical contacts and their own contact laws;
+- the module's relaxed fixture with a heat capacity that varies with
+  temperature, which the comparison's timeline of one caloric segment does
+  not hold;
+- relaxation of a magnitude coordinate. The kernel relaxes the signed voltage
+  and current, the module each bound coordinate, a magnitude on a magnitude
+  axis. The two agree while a resistor's voltage keeps its sign from trial to
+  trial, as in these fixtures.
+The module is kept as the regression reference, and no `fs-couple` source
+changes. Its test fixture gains `sourced`, which `initial` now calls with no
+sources.
+
+## Equivalent-circuit battery Component with heat ports
+
+The optional `phs` feature also exposes `battery::EquivalentCircuitBattery`
+(bead `frankensim-rc-1109-root-3gc12.9.2`, the battery coupling of
+`fs_couple::circuit_enthalpy::battery`). It owns the battery of
+`fs_phs::circuit::battery`: an OCV/SOC curve that owns the chemical energy, a
+series resistance, one polarization RC pair and a bus capacitor. Ports, in
+order:
+- `terminal`, electrical and `FlowIn`: it receives the current entering the
+  bus and returns the owner's discrete bus voltage;
+- `heat_series` and `heat_polarization`, each receiving the temperature where
+  that resistance's heat leaves and returning minus its heat over the step
+  divided by the step.
+
+State is the owner's `[chemical, polarization, bus]` charge in coulombs.
+Stored energy is the owner's Hamiltonian, which no resistance changes.
+
+A proposal builds the owner at the resistances of the step and runs its own
+`PreparedBatterySource::step_controlled`, the componentwise discrete gradient,
+exact across OCV knots; nothing is integrated here. A resistance given a
+`circuit::ResistanceLaw` with `following(loss, law)` takes `law.ohms(T)` at
+the temperature its heat port receives. A law with no answer, or with an
+answer that is not positive and finite, refuses the step with the loss
+(`BatteryComponentError::Law`); it never clamps. A law that follows the
+operating point is refused when it is given: the battery asks its laws at
+temperature alone.
+
+**Heat and balance.** The heats and the terminal work are the owner's own
+interval accounts. Work minus stored change minus heat is booked as numerical
+loss, and that loss and the differences between these accounts and the owner's
+native step record are each refused (`Balance`) beyond the arithmetic rounding
+floor plus the caller's `energy_tolerance_j`. A refused step writes neither
+outputs nor state. The receipt's residual and tolerance come from the owner's
+solve certificate, and a step without one is refused.
+
+**Class and identity.** The battery is `Class::Smooth`: the chemical energy
+integrates a continuous piecewise-linear OCV, so it and its discrete gradient
+are continuously differentiable. No tangent is declared. Identity words bind
+the capacity, the knots, the parameters, the solve budget and its halvings,
+each law's words (counted), and the tolerance. The codec is one word of `f64`
+bits per charge.
+
+`tests/battery.rs` (8 tests):
+- the port order and kinds;
+- a flat curve's stationary state under discharge and charge: only the
+  chemical charge moves, each resistance takes `R I^2`, the terminal returns
+  `U + I (R_s + R_p)`;
+- both resistances following their temperatures, against the bus and
+  polarization midpoint equations eliminated by hand (the module's own
+  oracle);
+- a step across an OCV knot whose stored change is the curve's closed-form
+  chemical energy plus both capacitors';
+- five steps on the kernel with a current source and two heat capacities:
+  charges, both temperatures and the source's energy in closed form, and the
+  ledger closed;
+- `check_component` conformance with both laws;
+- refusals that publish nothing: a law with no answer and one answering a
+  negative resistance, each by its loss; a cold port; a zero step; a step
+  that would empty the cell; a law given twice; a law that follows the
+  operating point; a zero tolerance; a curve the owner refuses;
+- the codec round trip, nonfinite and short words refused, and identities
+  told apart by law, by loss and by curve.
+
+Sixteen defects planted one at a time in the Component each failed at least
+one of these tests:
+- the law asked at 300 K;
+- the laws given to the other loss;
+- the port temperatures swapped;
+- the heat-rate sign;
+- the heat rates on the other port;
+- the terminal returning the OCV;
+- the state not advanced;
+- the entropy at 300 K;
+- the terminal current's sign;
+- the law's answer ignored;
+- a negative answer passed to the owner;
+- the laws, and then the knots, left out of the identity;
+- a law given twice admitted;
+- a nonfinite state decoded;
+- the heat booked as stored.
+A seventeenth, the refusal of a law that follows the operating point removed,
+fails the refusals test.
+
+`fs-couple`'s `tests/battery_enthalpy/graph.rs` builds the module's three
+stepping fixtures as graphs. Each graph is the battery, an
+`elements::FlowSource` drawing the terminal current, the backward-Euler
+timeline of `tests/circuit_enthalpy/kernel.rs`, and one `SinkEquivalent` heat
+route per loss into the module's receiving cell. A cell that receives no loss
+gets a zero heat boundary. Resistances that the module resolves from the
+receiving cell's card follow that card through the same state-point
+resolution. On the export of 1e611fdf33:
+- **The knot fixture** (no current, one step of 30 ms across the 0.5 SOC knot)
+  agrees bit for bit.
+- **The card fixture** (both resistances rising 0.4 % per kelvin of their
+  cell's end temperature, 1 A drawn for four steps of 0.2 s, cell 30 warming
+  by more than 15 K): the first step agrees bit for bit, and every step
+  within 3.9e-12 K, 4.7e-15 C and 5.6e-16 J.
+- **The common-receiver fixture** (both losses into cell 30, both signs of the
+  current) agrees bit for bit except one rounding of 5.7e-14 K.
+
+The bounds are 2e-10 K, 2.5e-13 C and 3e-14 J for the card fixture and
+1e-11 K, 1e-13 C and 1e-13 J for the others. The kernel's ledger closes, and
+the cells hold the heat the battery released. Eight defects planted in the
+graph each failed it:
+- the losses routed to the other cell;
+- a law from the other cell's card;
+- the resistances not following their cards;
+- cells returning step-mean temperatures;
+- the load current's sign;
+- the card law asked at 300 K;
+- the unused cell heated by 1 W;
+- the module side at fixed resistances.
+
+The kernel side shared by both comparisons is in
+`tests/circuit_enthalpy/kernel.rs`: the cell timeline, its conduction law and
+the execution context, moved there from `graph.rs` unchanged.
+
+Not claimed:
+- OCV that depends on temperature, reversible entropic heat, capacitance
+  drift, ageing, or protection events;
+- second-order accuracy of the coupled step, which is first order with
+  endpoint resistances, as the module documents.
+
+The module stays as the regression reference, and no `fs-couple` source
+changes. The module's fourth test,
+`unsupported_sources_exhaustion_events_and_cancellation_publish_neither_history`,
+fails on the unmodified export of 1e611fdf33 (a card query outside its
+claim's domain at line 530) and is not touched here.
+
 ## Signal-controlled power sources
 
 `elements::ControlledSource::effort(kind)` and `flow(kind)` connect controller
@@ -3286,14 +4471,29 @@ supplies positive current to a connected capacitor. A command signal carries
 zero power; all exchanged work enters the existing `SourceAccount`, negative
 when the source delivers energy. Its compensated clock advances with the step.
 
+`elements::Heater::commanded()` is the thermal counterpart: port `heat`
+returns the heat rate [W] its signal input `command` sets into the node,
+held over the step, and a negative command refuses, since Joule heating
+only turns work into heat. Its account and receipt are the prescribed
+heater's: work `-dt P`, dissipation `dt P`, entropy `dt P / T`. Its port
+derivative is `[0, -1]` in input order `[temperature, command]`.
+`tests/controlled_sources.rs` checks its conformance and refusal.
+
 The complete port derivative is `[0, 1]` in input order `[conjugate, command]`;
 JVP and VJP preserve that signal-to-power response. Wrong extents, nonfinite
 inputs, invalid steps and unrepresentable work/accounts refuse before publishing
 state or outputs. Proposals and both tangent actions poll cancellation before
 work and before publication, allocate nothing, and retain deterministic order.
 
-`tests/controlled_sources.rs` checks Component/tangent conformance in four power
-domains, signed capacitor charging and recovery against independent charge/work
+The optional `StageResidual` tier has zero internal unknowns: the command is
+an algebraic output, and the source work account advances only on acceptance.
+Residual evaluation and acceptance share the native step's work calculation,
+finite-value guards and cancellation checks. Register both optional tiers with
+`SystemBuilder::add_with_tangent_and_stage_residual` to use a commanded source
+in monolithic or stationary composition.
+
+`tests/controlled_sources.rs` checks Component/tangent/residual conformance in four power
+domains, monolithic signed capacitor charging and recovery against independent charge/work
 equations, and an actual Mass driven and braked by a signal feedback component
 against its independent discrete recurrence and the full energy ledger. Invalid
 inputs and cancellation preserve caller state, port and derivative buffers.
@@ -3301,30 +4501,146 @@ Sampling, event scheduling, control policy, gains, limits, delay, source
 impedance and finite supply physics belong to the caller or their own
 Components. This ideal source makes no control stability or hardware claim.
 
+## Reusable signal feedback
+
+`elements::AffineSignal::new(n, m, matrix, bias)` is the stateless authored
+map `y = bias + matrix * input`, with scalar signal ports `input0` through
+`input{n-1}` and one `m`-wide `output`. Both dimensions are positive, matrix
+and bias extents are exact, and every coefficient is finite. It is
+`ExactLinear`, with analytic JVP `A` and VJP `A^T`, zero physical energy and
+dissipation, and no per-step allocation. Its native stateless codec binds
+dimensions and every coefficient/bias bit into the problem identity.
+Arithmetic or shape errors and cancellation refuse; the kernel publishes
+none of a failed coupled trial. Its optional `StageResidual` has zero internal
+unknowns and uses the same map for residual outputs and acceptance validation.
+Registering both optional tiers admits the map's signal equations to monolithic
+algebraic loops and stationary analysis without adding controller state.
+
+`Mass::publishing()` adds accepted, left-end `position` and `velocity`
+signals without changing motion, power outputs or receipts. Their port-input
+derivatives are zero at fixed accepted state. The same observations apply to
+the inertance's chosen domain: position/velocity, angle/angular velocity,
+or passed charge/current. Repeated publication requests add no duplicate ports.
+
+`tests/affine_signal.rs` checks rectangular maps and transpose actions,
+unchanged Mass stepping, independent PD feedback dynamics and source work in
+both interface and monolithic solves, stationary recovery of the authored
+setpoint, rejected/cancelled steps and bitwise monolithic checkpoint replay. The existing durable
+snapshot tests reject changed gains, bias or published-port shape. Gains and
+signal units are authored; this map infers no saturation, delay, sample period,
+dynamic controller state or stability. The `feedback_control` example builds
+a complete body/controller/actuator graph from these production components.
+
+## Sampled control and replayable references
+
+`LookupSignal` is the reusable stateless scalar table behind assembly lookup
+controllers. It admits at least two finite knots with strictly increasing
+inputs and representable segment slopes. It includes both endpoints, returns
+authored knot values exactly, and refuses inputs outside the interval. JVP and
+VJP use the same segment slope; at an interior corner they select its right
+segment and at the final endpoint its left segment. This is a generalized
+derivative, with no classical smoothness or extrapolation claim. Its native
+empty-state codec binds every knot into the problem identity. Evaluation and
+tangents allocate nothing and refuse shape, arithmetic and cancellation errors
+before writing outputs. `tests/signal_limiter.rs` checks interpolation,
+conformance, slopes and refusals. `tests/lowering_registry.rs` compares sampled
+mechanical and thermal feedback with independent discrete recurrences, checks
+source work, and proves that a domain-exit refusal preserves the plant,
+controller memory, source accounts and clock; checkpoint replay is bitwise.
+
+`SampledController` implements the authored discrete state-space law
+`x_next = A*x + B*u`, `y = C*x + D*u`. It samples at time zero and at integer
+multiples of its positive period. The output uses the pre-update memory, then
+is held through physical substeps until the next sample. Scalar `input0`,
+`input1`, etc. and a vector `output` use the same wiring as `AffineSignal`;
+zero memory coordinates admit a sampled gain. Matrices are row-major and their
+exact finite extents are checked at construction. State, held output, sample
+count and the compensated clock are accepted together and are restored on
+rejection or checkpoint replay. No state update is committed by a trial alone.
+
+Sample boundaries constrain the kernel's event schedule. Indexed sample times
+avoid repeatedly adding the period; loss of representable time resolution is
+an explicit refusal. The input tangent is `D` when sampling and zero while
+holding, with the matching transpose; the component is `Smooth`, so the
+kernel does not cache a state-independent `ExactLinear` tangent across phases.
+It stores no physical energy: actuator work belongs to `ControlledSource` and
+the connected plant. Scratch is allocated at construction, separate from the
+native replay state and problem identity.
+
+`SignalSource` produces a nonempty vector of authored `Waveform` point values
+at the accepted start time, independent of proposed step duration. This makes
+a sampled controller's reference independent of physical subcycling. Table
+knots are declared events; sine references leave temporal resolution to the
+authored schedule. Its compensated `SignalClock` has a native codec, and every
+waveform is bound into the problem identity. These are zero-power signals;
+gains, units, filtering, saturation and stability remain authored choices.
+
+`SignalSource` also offers a zero-unknown `StageResidual`. Residual trials keep
+sampling the accepted start time; only acceptance advances the compensated
+clock. Native proposals, residual evaluation, acceptance and tangent actions
+share interval admission. Native steps crossing a table knot still shorten;
+residual and tangent calls crossing it refuse. Explicitly register both
+optional tiers to admit authored-reference graphs to stationary analysis. A
+zero-input source remains an ordered transient block, and this tier makes no
+claim that a time-varying reference has a time-independent equilibrium.
+
+`tests/sampled_controller.rs` compares controller recurrence, sample-and-hold
+behavior and physical capacitor work against independent calculations, checks
+analytic transpose actions, and exercises refusal, cancellation and replay.
+`tests/signal_source.rs` checks point sampling, table event clipping, codec
+identity, residual conformance and refusal without publication. Its production
+reference/feedback/actuator/mass graph recovers a constant reference's known
+stationary setpoint and restores motion, source accounts, clocks, ledger and
+step count after noncommitting analysis. It also checks held-command jumps,
+interval means, distinct interpolation identities and a switched force's
+trajectory and physical work against piecewise constant-acceleration formulas,
+including checkpoint replay. `feedback_control --sampled-pi`
+composes a replayable reference, a 50 ms PI controller, a measured inertance
+and a controlled actuator while stepping the physical system at most 10 ms.
+
 ## Executable general Dirac junctions
 
-`elements::DiracJunction::new(schema)` executes the admitted scalar
-`fs_ports::JunctionLaw::Dirac` relation as a stateless, exact-linear Component.
-Its ports retain the schema's identifiers and order, receive effort, and return
-`J * effort`. The schema endpoints denote attached owners: their outward flows
-enter the junction, and ordinary bonds negate those flows into the owners.
-No matrix inversion, storage, dissipation or integration rule is introduced;
+`elements::DiracJunction::new(schema)` executes an admitted scalar or
+Euclidean-vector `fs_ports::JunctionLaw::Dirac` relation as a stateless,
+exact-linear Component. Its ports retain the schema's identifiers and order,
+receive effort, and return `J * effort`. For a common vector width `d`, the
+relation is `J ⊗ I_d`: each coordinate is coupled independently across the
+ports. Runtime arrays are port-major, with a port's `d` coordinates contiguous.
+The schema endpoints denote attached owners: their outward flows enter the
+junction, and ordinary bonds negate those flows into the owners. No matrix
+inversion, storage, dissipation or integration rule is introduced;
 odd-dimensional, singular and zero skew matrices are valid.
 
-The existing `JunctionSchema` owns structural admission. The adapter refuses
-other junction laws and non-scalar endpoints. JVP applies `J`; VJP applies
-`J^T = -J`. Finite vector extents, positive steps and representable arithmetic
-are checked, and evaluation polls cancellation by row. The energy allowance
-uses the magnitudes of the individual work terms before cancellation.
+The existing `JunctionSchema` owns structural admission, including equal
+endpoint shape, basis, frame, orientation, clock and power pairing. The adapter
+refuses other junction laws, tensor and field endpoints, and an unrepresentable
+packed extent. JVP applies `J ⊗ I_d`; VJP applies `-J ⊗ I_d`. Finite vector
+extents, positive steps and representable arithmetic are checked, and
+evaluation polls cancellation. The energy allowance counts the magnitudes of
+individual work terms across every coordinate before cancellation. Scalar
+evaluation retains its original arithmetic order and problem identity; vector
+shape and coordinates are already bound by the retained schema.
 
-`tests/dirac_junction.rs` checks exact relations and tangent duality, and a
-three-capacitor network against an independent midpoint rotation, total charge,
-energy and the kernel ledger. It also covers malformed source laws, unsupported
+The optional `StageResidual` tier has zero internal unknowns. Registering both
+optional tiers admits the same scalar and vector junction laws to monolithic
+and stationary graphs. Proposals, residual outputs and acceptance share the
+native map and energy allowance. Acceptance uses no output-buffer allocation,
+but still computes and validates each returned flow: zero power cannot hide an
+overflowing flow. Internal-state derivative actions are zero, with the input
+sensitivity supplied by the existing `PortTangent`.
+
+`tests/dirac_junction.rs` covers exact scalar and vector relations, power
+cancellation, tangent/residual conformance and native/accepted receipt parity.
+Its scalar storage network follows the independent midpoint-rotation oracle
+under both interface and monolithic policies; a full-rank two-port network
+recovers its zero-charge stationary state without changing the preceding
+trajectory. It also covers a returned-flow overflow with zero work terms,
+malformed source laws, unsupported
 shapes, invalid calls and cancellation. The retained schema exposes the common
 coordinate/frame/clock declarations, but runtime `PortSpec` power ports do not
 enforce those labels: attached owners must already use the same coordinates.
-This scalar relation supplies no field metric, coordinate conversion, material
-law or hardware validity claim.
+This relation supplies no field metric, coordinate conversion, material law or
+hardware validity claim.
 
 ## Signal-modulated lossless transformer
 
@@ -3384,8 +4700,9 @@ with no scheduled boundaries retain their previous identities. Boundary
 callback captures remain external to snapshots and must reproduce on replay.
 
 `Waveform::event_times_s` exposes all knots of a table with at least two rows,
-including its transitions to and from held endpoint values. Constants, sines
-and one-knot tables expose none. A vector input uses the sorted, deduplicated
+including its transitions to and from held endpoint values. A held table
+exposes every knot after the first, where its value may jump. Constants,
+sines and one-knot tables expose none. A vector input uses the sorted, deduplicated
 union of its waveforms' event times. Raw unscheduled callbacks remain supported;
 the kernel does not infer their events, and knowing event times supplies no
 accuracy bound between them or guarantee that the declared schedule is complete.
@@ -3396,3 +4713,811 @@ checkpoint replay, compensated near-knot steps and adjacent times, atomic
 schedule admission and problem identity. `tests/adaptive.rs` exercises the same
 negotiation through step doubling, an invalid-estimate rewind and independently
 integrated heat input. The waveform-event assertions remain in `tests/elements.rs`.
+
+## Ideal electrical diode and commanded switch
+
+`elements::IdealDiode` and `elements::IdealSwitch` are stateless, lossless
+`LoadLine` components, added with `SystemBuilder::add_on_line`. Their scalar
+electrical port `p` receives current [A] and returns voltage [V], with positive
+power entering the device. For the diode, current runs from anode to cathode
+and voltage is anode minus cathode: the ideal relation is `i >= 0`, `v <= 0`,
+`i * v = 0`. Forward conduction has zero voltage; reverse bias has zero current.
+The switch's scalar signal `closed` must be exactly `0` or `1`: open enforces
+zero current, closed enforces zero voltage and admits either current direction.
+Fractional commands refuse. Prescribe changes with a scheduled boundary or
+`SignalSource` using `Waveform::held_table`, so steps respect authored events.
+
+The kernel supplies `i = released - C * v`, with finite nonnegative compliance
+`C`. An open device with `C = 0` and nonzero prescribed current refuses; with
+both zero it chooses zero voltage without asserting uniqueness. Neither device
+stores energy, dissipates heat or substitutes a large resistance. Both have
+native empty-state codecs with distinct identities. Invalid inputs, impossible
+current constraints and cancellation refuse without publishing outputs.
+
+These are ideal relations between a step's representative values. They do not
+locate circuit-induced zero crossings, model semiconductor forward drops,
+recovery or breakdown, or resolve arcing and ideal-storage switching impulses.
+The caller owns temporal resolution and event schedules; a binary command is
+not a continuous control law for instantaneous feedback inside a nonlinear solve.
+
+`IdealSwitch::in_domain(kind)` is the same law on a mechanical or rotational
+port, where closed (zero effort) is free, a cut or a released clutch, and open
+(zero flow) holds the port still, a latch or a brake. Thermal, fluid, magnetic
+and chemical ports are refused by name. Only these two append an identity
+word, naming the domain. An open switch refuses a prescribed flow, or an
+effort it cannot represent, in its domain's words: a latch's velocity and
+force [N], a brake's angular velocity and torque [N m]. A test frees a held
+mass on a spring at a scheduled event, step by step on the midpoint rule's
+turn.
+
+Run `cargo run -p fs-system --example electrical_switching` for two RC branches
+whose resistors heat a shared thermal capacity. One diode blocks discharge
+when its supply reverses; a commanded switch interrupts the other branch's
+charging. The example emits capacitor voltages, branch currents, temperature,
+source work and the energy residual from the composition kernel. The seven
+regressions in `tests/electrical_switches.rs` cover constitutive and energy
+conformance, analytic resistive circuits, event boundaries, refusal and replay,
+native codecs, and independent midpoint RC charge and thermal-work balances.
+
+## Signal-controlled stream restriction
+
+`Restriction::modulated()` adds a scalar, zero-power `opening` signal to
+any existing anonymous, identified or gas-aware restriction. The two stream
+ports and their exact material/source, caloric-reference and carried-quantity
+identities are retained. Inputs are the two native stream value vectors followed
+by opening; outputs remain the two native mass/enthalpy/carried-rate vectors.
+A finite opening in [0, 1] multiplies the authored conductance. Zero closes
+transport exactly and one reproduces the ordinary law. The original donor rule
+and, for `for_gas`, its original throttle-entropy calculation are retained.
+There is no mass, energy or species storage and no alternate stepping scheme.
+
+The analytic JVP and VJP include the command derivative as well as both stream
+inputs. At zero opening the donor for the right derivative is selected by the
+pressure difference, including reverse pressure; at equal pressures the existing
+donor kink remains. Endpoint derivatives in opening are one-sided. Commands
+outside [0, 1], wrong vector extents, nonfinite inputs/directions, invalid steps
+and unrepresentable rates refuse. Calls poll cancellation before work and while
+checking carried data. Evaluation allocates no storage. The empty state codec
+is retained; a mode tag distinguishes a modulated restriction, while ordinary
+restriction identities and valid-input arithmetic are retained.
+
+`tests/modulated_restriction.rs` adds conformance and directional/transpose
+checks, full-open parity, closed-valve one-sided derivatives, source-basis and
+codec checks, refusals, and a scheduled two-vessel graph with conserved mass,
+energy and species and checkpoint replay. These authored tests are numerical
+evidence only when executed on the corresponding revision. The signal source
+owns sampling and event resolution. This is an ideal linear valve; it supplies
+no actuator work, choking, leakage, geometric valve law or experimental claim.
+
+## Explicit signal limits
+
+`elements::SignalLimiter::new(lower, upper)` is the stateless, coordinatewise
+control law `output[i] = clamp(input[i], lower[i], upper[i])`. Its vector
+`input` and `output` ports have the same nonzero width. Both bound vectors
+are finite and equally sized, with `lower[i] <= upper[i]`; equal bounds hold
+a coordinate constant. The bounds are authored in the signal coordinates'
+units. This is an explicit part of the controller, never silent clamping of
+physical state or a waiver of an actuator's command admission rules.
+
+The component is `NonSmooth`, has an empty native state codec, and binds every
+bound bit and its width into the durable problem identity. It stores no energy
+or mass and exchanges no power. Add it with `add_with_tangent` in a feedback
+loop: the ordinary kernel solves the same graph through its declared diagonal
+tangent. Entries are one strictly inside the bounds and zero outside. At a
+bound the tangent selects zero from the generalized Jacobian, identically in
+JVP and VJP; no classical derivative is claimed at a nondegenerate kink.
+Validation refuses malformed extents, nonfinite inputs or directions, invalid
+steps and cancellation. Finite input magnitudes outside the interval are
+accepted. Evaluation allocates nothing and polls at bounded vector intervals.
+
+`tests/signal_limiter.rs` checks component conformance and finite-difference
+tangents away from kinks, the selected tangent at bounds, transpose duality,
+fixed coordinates, native codec identity, refusal and cancellation. An
+algebraic feedback graph changes between both saturation branches and its
+interior while driving a real mass through a controlled effort source; its
+motion and work follow independently solved forces, and checkpoint replay
+crosses the active-set change bitwise. This law supplies no anti-windup,
+smoothing, time-of-crossing search or feedback-stability guarantee.
+
+## Field in a gap of variable width
+
+`elements::GapField` stores `H = x^2 g / (2 s)` in a gap of width `g` [m]:
+- the field of a parallel-plate capacitor (`GapField::capacitor`), with `x`
+  the charge [C] and `s = epsilon A` [F m];
+- the air gap of a winding whose return path stores no field
+  (`GapField::inductor`), with `x` the flux linkage [Wb] and `s = mu N^2 A`
+  [H m].
+
+Its state is `GapFieldState { coordinate, gap_m }`. Port `field` receives the
+rate of `x` and returns its conjugate. A capacitor's port is `FlowIn` (current
+into the positive plate); an inductor's is `EffortIn` (voltage across the
+winding). Port `gap` (`FlowIn`) receives the rate at which the gap opens and
+returns the force the field holds against that opening, positive as the
+plates or poles attract.
+
+Both returned efforts are the exact mean of the gradient along the segment
+between the step's end points: the average-vector-field discrete gradient,
+the formula of fs-couple's moving field.
+
+```text
+e_x = x_m g_m / s + (dx / 12) (dg / s)
+e_g = (x_m^2 + dx^2 / 12) / (2 s)
+```
+
+The receipt is lossless. Its stored change `e_x dx + e_g dg` is
+`H(end) - H(start)` within rounding, for every step. The class is `Smooth`,
+and the port tangent is the exact, symmetric derivative of the two efforts.
+
+The gap is admitted strictly inside `gap_limits_m`, which must be finite with
+`0 <= lower < upper`. A state or a step end outside that range is refused
+(`ElementError::Law`), never clamped. The coupling scale and its reciprocal
+must be positive and finite. The scale is constant: a coefficient that changed
+with temperature would need the field's entropy, which the element does not
+hold. The element has no fringing, saturation or leakage, and no motion of its
+own. A `Mass` carries the moving boundary, joined to `gap` by a common-flow
+junction with ratio -1, so that the mass's velocity opens the gap.
+
+`tests/gap_field.rs` (4 tests):
+- the conformance kit and the tangent check, over 64 states and inputs of
+  both kinds. The efforts are held to Simpson's rule on the gradient (which
+  is quadratic along the segment) within 16 eps of its size, and the stored
+  change to `H(end) - H(start)` within 32 eps;
+- a held field (no current into the plates, no voltage across the winding)
+  joined to a mass and a held force, over ten steps:
+  - the coordinate is held bit for bit;
+  - the gap moves bit for bit with the mass;
+  - both follow the uniform acceleration `(F - x^2 / (2 s)) / m` within
+    1e-14 m and 1e-15 m/s;
+  - the force's work is the field's and the mass's energy change;
+- a gap discharging through a resistance (an inductor's `Damper`, a
+  capacitor's `Admittance`) while a mass and a force move it, against the
+  monolithic discrete-gradient step solved by hand with Newton:
+  - twenty steps agree within 4.5e-15 (bounds 1e-13);
+  - the resistance's heat reaches the heat capacity within 1.3e-14 J;
+  - the work balance closes;
+- refusals:
+  - the scale and the limits at construction;
+  - states outside the range (energy, codec);
+  - a step end outside it, and a non-finite input, with the outputs and the
+    candidate untouched;
+  - the kind, the scale and each limit change the identity.
+
+Nine defects planted one at a time in the element each failed at least one
+of these tests, as did two in the graph below:
+- in the element:
+  - either effort without its increment term;
+  - either tangent term wrong;
+  - a closed lower limit;
+  - the identity without a limit;
+  - the inductor's port receiving flow;
+  - a decode admitting any gap;
+  - the gap advanced at the field's rate;
+- in the graph:
+  - the mass closing the gap;
+  - the force reversed.
+
+fs-couple's `tests/circuit_enthalpy_motion/graph.rs` declares the moving
+field of `circuit_enthalpy::motion::step_candidate` as a graph:
+- the module's netlist in a `KirchhoffCircuit`, with the gap's branch
+  replaced by a source port (a voltage source for a capacitor, a current
+  source for an inductor), and each resistor following its card at the
+  temperature its heat port receives;
+- a `GapField` bonded to that port;
+- a `Mass` and a `Force` in one common-flow junction with the gap;
+- the backward-Euler timeline and one heat route per resistor.
+
+Against the module, at every interval:
+- a gap inductor shorted through two heated resistors (8 x 0.1 s): within
+  1.2e-9 K, 1.9e-12 Wb, 3.4e-15 m, 1.0e-14 m/s and 1.9e-12 J;
+- a gap capacitor pushed open while it discharges (8 x 0.1 s): within
+  2.7e-11 K, 1.4e-14 C, 1.3e-14 m, 1.8e-14 m/s and 1.1e-13 J;
+- a linkage held by a 0 V port beside a driven branch (4 x 0.25 s): the
+  linkage, the gap and the velocity are equal, and the sides agree within
+  1.3e-8 K and 7.0e-11 J. Both meet the uniform acceleration within 1e-10.
+
+The graph's work balance closes within 1e-8 J: the force's and the ports'
+supply against the gap's, the mass's and the cells' energy change.
+
+Not claimed:
+- the module's layered axial support;
+- its coupled multi-winding gap;
+- its nonlinear dielectric;
+- its conductivity and contact variants;
+- its gap-limit and budget refusals as graph behaviour;
+- a field coefficient that depends on temperature;
+- fringing.
+
+## Commutated battery-motor drive Component with heat ports
+
+The optional `phs` feature also exposes
+`commutated_drive::CommutatedBatteryMotorDrive` (bead
+`frankensim-rc-1109-root-3gc12.6.6`, under `.9.2`). It is the drive that
+`fs_couple::circuit_enthalpy::converter::commutation::battery_motor` coupled
+by hand in its `capacitance` and `charge` lanes, which the graphs below
+replaced. Its owner is the drive of
+`fs_phs::circuit::converter::commutation::capacitance::battery_motor`: the
+equivalent-circuit battery and its lead, a two-leg converter of four switches
+(channel, body diode and output storage each) and a DC motor whose rotor and
+stator both turn.
+
+**Lanes.** The drive's type parameter, a sealed `DriveLane`, fixes the
+switches' storage, the state and the owner the drive prepares:
+- `DeviceStorage`, the default: the drive above, eleven coordinates. Code
+  that names no lane is in this one;
+- `NoDeviceStorage`: switches without output storage, the owner
+  `PreparedCommutatedBatteryMotorCycle` of
+  `fs_phs::circuit::converter::commutation::battery_motor`. Its nine
+  coordinates are the battery's three, the converter's flux linkage and two
+  bus charges, and the motor's three. It is the drive that
+  `fs_couple::circuit_enthalpy::converter::commutation::battery_motor`
+  itself couples by hand;
+- `GateStorage`: switches with driven gates, the owner
+  `PreparedGateBatteryMotorCycle`. Each switch keeps an intrinsic
+  drain-source charge curve, a gate-source and a gate-drain capacitance and
+  a `ChannelLaw`; each gate a driver with on and off resistances and a
+  current limit. Either resistance may follow a `ResistanceLaw`
+  (`driver_following(switch, rail, law)`). Its fifteen coordinates are the eleven's, with each node
+  charge grouped with its high-side gate electrode, then four gate charges.
+  The rail voltages are not in the lane: each step takes them from the rail
+  ports, so a source holding a rail and the drive cannot disagree.
+
+Ports, laws, programs, heat, balance and refusals are the same in every
+lane; what follows holds for all unless it names one.
+
+A step is the owner's whole gate program, `step_interval_commands_controlled`
+over every interval and substep in one native workspace; nothing is
+integrated here. The owner is built with the resistances and switches of the
+step. A step is one period of the program; any other length is refused.
+
+Ports, in order:
+- `rotor`, `stator`: rotational, `EffortIn`. Each receives the torque on its
+  shaft, held through the program, and returns the owner's time-weighted mean
+  shaft velocity. Torque times mean velocity times the step is the owner's
+  shaft work.
+- In the gate lane, the eight rails of `RAIL_PORTS`, electrical, `EffortIn`:
+  each switch's on rail, then its off rail. Each receives its voltage, held
+  through the program, and returns the mean current its gate drew from it,
+  from fs-phs's per-rail charge (`GatePowerAccount::rail_charge_c`). Voltage
+  times mean current times the step is the rail's work exactly; one port per
+  gate at its mean voltage and current would not be, since a gate switches
+  rails within the program.
+- The ten heat ports of `HEAT_PORTS`: the converter winding; the four
+  switches, each with its channel and diode heat together; the battery's two
+  resistances; the lead; the motor winding; the bearing. In the gate lane
+  the four of `DRIVER_HEAT_PORTS` follow, each gate's on and off driver
+  resistances together.
+- `heat_auxiliary_load` when the program has an auxiliary load: the work the
+  load took.
+
+Each heat port receives the temperature where its heat leaves and returns
+minus that heat over the step divided by the step.
+
+State is the owner's coordinates, eleven, nine or fifteen by lane. Stored
+energy is the owner's Hamiltonian: the battery's, the converter's (switch storage
+included) and the motor's. Without switch storage the converter's is its
+averaged bridge's: the inductor's and the two buses'. The switch storage is
+one `DeviceStorage` parameter: four constant capacitances or four
+charge-voltage curves. It is fixed; storage that changed with temperature
+would need its entropy. fs-phs builds the gate storage from a whole
+parameter set, though neither the channel nor the drivers enter its energy.
+The gate lane builds it with a stand-in channel that refuses every
+evaluation and the drivers at zero rail voltage, and admits each program on
+it when built; no step runs on it.
+
+**Laws.** `following(resistor, law)` gives one of the five resistances a
+`circuit::ResistanceLaw`. `switch_following(position, law)` gives a switch a
+`SwitchLaw`: its channel, diode and limits at a temperature. Each is asked at
+the temperature its heat port receives. A law with no answer, or a resistance
+that is not positive and finite, refuses the step with the port's name
+(`CommutatedDriveError::Law`); nothing is clamped. Inductances, capacitances,
+the OCV, the motor's coupling and inertias and the bearing drag are fixed.
+In the gate lane each switch's `ChannelLaw` is asked at its heat port's
+temperature too; the `SwitchLaw` there gives only the body diode and the
+limits, since fs-phs takes the channel from the response. A driver
+resistance following a law is given its answer at its gate's driver heat
+port; a law that follows the operating point is refused there too.
+The error type is the drive's own, as for the battery: `ElementError` has no
+variant for an owner's refusal or a balance defect.
+
+**Programs.** The drive runs the program it was built with every step unless
+`scheduled(programs)` gives it further ones. It then has a signal input
+`program` after its heat ports, and the load port if any program has a load.
+The signal names the step's program: `0` the first, `k` the `k`-th further
+one. It must be an exact whole number naming a program, as `IdealSwitch`
+takes `closed`; anything else refuses the step. A `SignalSource` of
+`Waveform::held_table` schedules it. Every further program has an auxiliary
+load entry per interval, is admitted by the owner and has the drive's period;
+the drive takes its further programs once.
+
+**Heat and balance.** The heats, the load's work and the shaft works are the
+owner's cycle accounts. Each of the following is refused (`Balance`) beyond
+the rounding floor plus the caller's `energy_tolerance_j`:
+- the owner's balance residual, booked as numerical loss;
+- the differences of stored change, heat and supplied work from the owner's
+  native record;
+- the difference of each shaft port's work from the owner's shaft work;
+- in the gate lane, the difference of each gate's two rail works from the
+  owner's source work for that gate. The supplied work there adds the rails'
+  works, and the heat the drivers'.
+
+A refused step writes neither outputs nor state. The owner keeps each
+substep's Newton residual within its budget and gives the cycle no
+certificate, so the receipt reports the largest substep residual as both
+residual and tolerance.
+
+**Class and identity.** The drive is `Class::Smooth` with no tangent: the
+kernel differences the port map. The map is smooth except where a body diode
+starts or stops conducting, a switch reaches a limit or the load changes
+branch as the inputs move. Identity words bind the curve, every parameter,
+the storage law (a tag, 0 for capacitances, 1 for charge curves, 2 for
+none and 3 for driven gates, then its words; for gates the chord budget,
+the curves, both capacitances, the drivers, and each channel and driver
+law's words, counted), the program, both controls, each law's words (counted) and the
+tolerance, then any further programs. The codec is one
+word of `f64` bits per coordinate; encode and decode refuse a state whose
+energy the laws do not admit. Each lane has its own state charter.
+
+`tests/commutated_drive.rs` (5 tests with both storage laws each, and one of
+the lane without switch storage), on a program
+of a dead time then input low and output high on, with an auxiliary load;
+both the input low and output high diodes conduct:
+- a step with all five resistances and four switches following laws against
+  the owner built by hand at the laws' answers: state, mean velocities and
+  every heat port bit for bit; stored change, entropy; the conformance kit;
+- six periods on the kernel with two torque sources and eleven heat
+  capacities. Proposed again at the temperatures the bodies returned, the
+  drive takes the kernel's step within 1.5e-16 relative (bound 1.5e-15) and
+  gives each body its heat within 2.6e-14 J (bound 2.5e-13). The ledger
+  closes within 6.2e-18 J (bound 1e-16), and the input high body warms
+  past 330 K, so its diode threshold feeds back;
+- refusals:
+  - construction;
+  - a second law on the same resistance or switch;
+  - a step that is not one period;
+  - a non-finite torque or temperature, and a zero temperature;
+  - a switch law out of its range (`Law` naming `heat_input_low`);
+  - the owner's channel limit (`Step`);
+  - cancellation.
+
+  Each leaves outputs and candidate untouched. The codec refuses a short
+  word list and a state outside the curve, and the identity changes with
+  the storage law and with every law followed;
+- a drive given a further program, with only the output high switch on after
+  the dead time. Signalled `0` or `1`, it takes bit for bit the step of the
+  drive built with that program alone, and the two steps differ. `0.5`,
+  `2` and `-1` are refused, as are no programs, a program of another
+  period, a program short of a load entry and a second list. The
+  conformance kit passes with the signal. The identity changes with the
+  further programs;
+- the lane without switch storage, from the fixture's cell, motor and bus
+  voltages, against `PreparedCommutatedBatteryMotorCycle` built by hand at
+  the laws' answers: state, mean velocities and every heat port bit for
+  bit. Its stored energy is the owner's whole Hamiltonian (measured equal,
+  bound 1e-14 relative). The receipt's stored change is within 8.4e-14 J
+  of the energies' (bound: the receipt's tolerance, 2.0e-10 J). The
+  conformance kit passes. A step that is not one period, and a switch law
+  out of its range (`Law` naming `heat_input_low`), are refused, leaving
+  outputs and candidate untouched. The codec keeps nine words and refuses
+  the eleven of a stored drive's state. The identity parts from a
+  capacitance drive's at the storage tag, 2 against 0;
+- in `tests/commutated_drive/gate.rs`, the gate lane equals
+  `PreparedGateBatteryMotorCycle` built by hand at the laws' answers and
+  the rails' voltages, bit for bit, with Miller coupling, channel laws that
+  vary with temperature and six of the eight driver resistances following
+  laws; each channel law is asked once, at its switch's heat port. It
+  refuses a non-finite rail, a zero driver temperature, a rail past its
+  driver's current limit (`Step`), and a channel or driver law with no
+  answer or a negative one (`Law` naming the heat port), leaving outputs
+  and candidate untouched. `driver_following` refuses a second law and one
+  that follows the operating point. Its identity changes with the Miller
+  capacitances, a driver resistance, the channel laws and the driver laws;
+- without Miller coupling and with channels that conduct nothing, each
+  gate's voltage, rail charges and driver heat meet the closed form of the
+  owner's implicit midpoint at its driver laws' answers, (2RC - h)/(2RC + h) per substep, within 1e-12
+  relative. Every other coordinate and port equals, bit for bit, that of a
+  program whose gates never switch;
+- on the kernel, with a source on every rail and shaft, the ledger closes
+  within 1e-15 J.
+
+Planted in the gate lane with the comparison to the owner by hand switched
+off, one at a time, each failed at least one gate test: each gate's rails
+swapped; each channel asked at the next switch's port; the driver heat
+ports given nothing, or in reverse order; each rail returning its charge
+for its mean current; the rails' work left out of the supplied work; the
+driver heats left out of the drive's heat; each rail's work at the other
+rail's voltage; the identity without the Miller capacitances, the drivers'
+resistances or the channel laws; the Miller capacitances taken from the
+gate-source ones, which fails the closed form and, with the closed form
+switched off, the run whose gates never switch; each driver law asked at
+the next gate's driver port; the on and off driver laws swapped; a driver
+law's answer ignored; the identity without the driver laws; a second
+driver law replacing the first; a driver law following the operating point
+accepted; a driver law's refusal naming its switch's heat port; a negative
+driver resistance passed to the owner. Not carried from fs-phs's
+gate tests: the channel's refusals of a gate voltage outside its support
+or a current past its limit, and final cancellation.
+
+Planted defects, one at a time, each failed at least one test:
+- a switch's heat taken with another switch's diode;
+- the load's work not routed;
+- the stator given the rotor's torque;
+- two resistance laws asked at each other's ports;
+- a switch law asked at its neighbour's temperature;
+- a step of any length;
+- a decode that admits any state;
+- a switch law with no answer replaced by the authored switch;
+- an identity without the resistance laws;
+- the program's end velocity in place of its mean;
+- entropy without the load;
+- the program signal ignored;
+- a fractional program signal rounded down;
+- the identity without the further programs;
+- a further program of any period;
+- in the lane without switch storage:
+  - the converter's energy with its two buses swapped;
+  - a decode that takes a word list of any length;
+  - the energy split where the stored lane's motor starts;
+  - the owner prepared with one more substep;
+  - the storage tagged as the capacitances';
+  - the stored lane's charter.
+
+fs-couple's `tests/commutated_converter_enthalpy/battery_motor/graph.rs`
+declares the drive of the retired `capacitance` and `charge` lanes ("the
+module") as a graph:
+- this drive with the fixture's storage, its five resistances and four
+  switches following the fixture's card at the temperature each heat port
+  receives. A switch's law also asks its package's storage claim, so a
+  temperature outside that claim is refused as the module refused it;
+- two `Force` sources holding the command's shaft torques;
+- the seven cells as the backward-Euler timeline returning end-of-step
+  temperatures, and one heat route per heat port;
+- where the module links two cells, the same link in the timeline. A
+  test-local `ImplicitLinkLaw`, the stand-in for `FixedCooling` and not a
+  material law, gives the module's fixed conductance and the flux's
+  derivatives in both cells' enthalpies.
+
+Until the module retired, three steps of each fixture were held to it, for
+both storage files:
+- steady motoring and regeneration (1/64 s, four substeps, the load's work
+  into a package): bit for bit, held to 1e-14 relative and 1e-11 K;
+- the hot dynamic fixture (cells of 0.01 J/K, a diode threshold rising
+  20 mV/K, 1/1024 s):
+  - constant capacitances: within 4.2e-15 relative and 2.2e-11 K;
+  - charge curves: within 9.3e-15 relative and 4.9e-11 K;
+
+  held to 1e-13 (2e-13 for charge curves) and 1e-9 K. The output high
+  package passes 300.75 K, so its diode threshold feeds back;
+- the same fixture as the module continues it, with only the output high
+  switch on in the second step and the first gates again in the third. The
+  graph schedules the drive's program with a `SignalSource`:
+  - constant capacitances: within 2.8e-15 relative and 1.4e-11 K, held to
+    1e-13 and 5e-10 K;
+  - charge curves: within 5.5e-15 relative and 2.7e-11 K, held to 1e-13 and
+    1e-9 K.
+
+  Keeping the first gates ends the second step elsewhere;
+- the module's heat-assembly fixture, a link of 0.25 W/K between the
+  inductor's cell and the motor's (`FixedCooling` on the module's heat
+  network), in steady motoring, then the hot fixture with the same link:
+  - steady: the drive bit for bit and the cells within 1.7e-13 K, held to
+    1e-14 relative and 1e-11 K;
+  - hot, constant capacitances: bit for bit; charge curves: within
+    7.8e-16 relative and 1.6e-11 K; held to 1e-13 and 1e-9 K.
+
+  The graph's first steady step also meets the module's closed form for
+  backward Euler through the link, X = hG(Q0 - Q6)/(1 + 2hG): within
+  5.7e-14 K, held to 1e-12 K. The drive's laws at the two linked cells do
+  not vary with temperature here, so the link reaches the cells only.
+
+Each run is also checked without the module; these checks remain:
+- the steady runs against `steady_drive`'s closed form over the three
+  periods: each cell k times its steady heat, the drive back at its start
+  but for the battery's charge, k dt `cell_current_a` lower. Within
+  1.1e-15 relative and 2.7e-14 K, held to 2e-14 and 1e-12 K;
+- the other runs against the owner's step built by hand from the graph's
+  old state at its end temperatures, and each cell's backward-Euler
+  balance (with the link's flux where linked). The owner is the card's
+  authored laws in closed form: constant resistances, a diode threshold of
+  0.5 V + 0.02 V/K (T - 300 K). The owner agrees bit for bit and the
+  balances within 5.5e-16 J (4.4e-14 J with the steady link), held to
+  1e-14 relative and 1e-14 J (1e-12 J with the link).
+
+With the module comparison switched off, the lead's heat in the
+polarization's cell and the timeline returning mean temperatures still
+failed these checks. The references themselves failed with the owner at
+the start temperatures, with half the threshold slope, and with the
+battery's charge kept in the steady closed form.
+
+The graph refuses two steps, as the module did:
+- a storage claim qualified only up to 300.000001 K (the graph with `Law`
+  naming `heat_input_high`);
+- a step that is not one program.
+
+After each refusal the graph's drive and cells keep their states. The
+kernel's ledger closes within 1e-9 J.
+
+Nine defects planted in the graph, one at a time, each failed at least one of
+these tests:
+- the lead's heat in the polarization's cell;
+- the stator given the rotor's torque;
+- a switch law that does not ask its storage claim;
+- the timeline returning mean temperatures;
+- the storage claims in reverse order;
+- the load's work left outside;
+- the schedule's third step on the second program;
+- the link's conductance doubled;
+- the timeline without the link's law.
+
+`battery_motor/nine_state.rs` declares the lane `battery_motor` still
+couples by hand (from here on "the module"), switches without output
+storage, the same way: the drive in the `NoDeviceStorage` lane, its switches
+asking no storage claim. The harness takes the lane as a type parameter
+(`Lane`); each lane's owner is built by hand (the gate lane's in
+gate/graph.rs, at its cells' temperatures). Against the module, three
+steps of each fixture:
+- steady motoring and regeneration (1/64 s, four substeps, the load's work
+  into a package): bit for bit, held to 1e-14 relative and 1e-11 K;
+- the feedback fixture (cells of 0.001 J/K, a diode threshold rising
+  20 mV/K, 1/1024 s, one substep): within 4.4e-14 relative and 1.2e-9 K
+  (1.2e-12 J in these cells), held to 5e-13 and 1e-8 K. The output high
+  package passes 300.1 K in the first step.
+
+Without the module, the steady runs meet the closed form within 1.1e-15
+relative and 2.7e-14 K, held to 2e-14 and 1e-12 K. The feedback run meets
+the owner, `PreparedCommutatedBatteryMotorCycle` built by hand, bit for bit,
+and each cell's balance within 5.3e-17 J, held to 1e-14 relative and
+1e-14 J.
+
+Both sides refuse:
+- a card qualified only up to 300.0001 K, cells and devices alike, which
+  the step passes. The module refuses the cells' state
+  (`MaterialDomain`). In the graph the cells' solve rejects the step, the
+  timeline asks for half of it, and the drive refuses a step that is not
+  one period; drive and cells keep their states. Qualified to 350 K, the
+  graph takes the step;
+- a channel limit of 0.01 A: the owner's refusal on both sides;
+- a step that is not one program.
+
+Planted with the module comparison switched off, one at a time, each failed:
+the lead's heat in the polarization's cell; the owner at half the threshold
+slope; the steady closed form keeping the battery's charge; the owner by
+hand with one more substep.
+
+The module's finite liquid coolant on its heat assembly (the fixture's
+claims as a liquid, 2 kg at 299.5 K) is an eighth timeline cell with no
+port and its own caloric law, joined to the inductor's cell by the
+stand-in at the heat assembly's conductance. Over three steps of 1/64 s:
+- against the module, the drive bit for bit and the cells within 1.1e-13 K,
+  held to 1e-14 relative and 1e-11 K;
+- against the owner by hand, the drive bit for bit and each cell's balance
+  within 8.1e-14 J, the coolant's by its own caloric curve; held to
+  1e-14 relative and 1e-12 J;
+- the first step meets the module's backward-Euler closed form exactly,
+  held to 1e-12 K, and the coolant warms.
+
+Planted with the module comparison switched off, each failed: the link's
+conductance doubled in the stand-in; the coolant's temperature read from
+the inductor's cell; the coolant linked to the motor's cell; the owner's
+coolant starting at 300 K. One plant cannot fire: swapping the coolant's
+caloric law for the fixture's swaps a law identical by construction, since
+the module's liquid card copies the fixture's claims. What holds the
+coolant instead is the closed form from 299.5 K with a cell of 2 J/K.
+
+Not carried from the module's nine-state tests: its clock budget and final
+cancellation (a step out of circuit trials, or cancelled at its last poll,
+publishes nothing), its single-claim binding, and its drive bound at one
+state refusing a step from another.
+
+Not claimed: torques and rail voltages that change within the program;
+reverse recovery and avalanche; storage, OCV or bearing drag that change
+with temperature. The
+retired lanes' refusals of a source that changed or was bound another way
+retired with them; the graphs do not cover them.
+
+## Multirate stepping (bead `frankensim-rc-1109-root-3gc12.5.9`)
+
+`System::plan_multirate` assigns components to rate groups from each component's
+`limit_dt_s` and optional per-node `node_max_dt_s` / `node_substeps` bounds
+(refusing overrides coarser than a component's own `limit_dt_s` or exceeding
+`max_substeps`). Any load-line loop stays intact in one rate group (promoted to
+its fastest member when `promote_load_line_blocks` is `true`, otherwise refused
+with `MultirateError::SplitLoadLineBlock`).
+
+`System::step_multirate` advances each rate group on its own local clock
+`dt_g = H / substeps_g` over one macro window `[t_0, t_0 + H]`:
+
+- **Bitwise single-rate identity**: when every rate group has `substeps == 1`,
+  `step_multirate` and `step_multirate_to_events` delegate directly to
+  `System::step` and `System::step_to_events`, reproducing state, clock,
+  outputs, and ledger accounts bit for bit.
+- **Conserved cross-rate accumulators**: fast-to-slow port outputs, port
+  energies, entropies, stream masses, and carried inventories are summed across
+  substeps in double-double (`fs_math::dd::Dd`). Cyclic cross-rate stages solve
+  the macro window-average interface equations with dense safeguarded Newton
+  (generalizing `fs_phs::multirate::MultiratePair` to arbitrary `Component`
+  graphs and connection types).
+- **Declared slow-to-fast interpolation**: `SlowInterpolation::ZeroOrderHold`
+  holds slower outputs constant across fast substeps so cross-rate work, heat,
+  impulse, mass, and carried quantities cancel to double-double roundoff
+  (`interpolation_numerical_loss_j == 0.0`, certifying `Color::Verified`).
+  `SlowInterpolation::Linear` ramps slower outputs linearly across fast
+  substeps (after step 0) and computes the exact quadrature energy discrepancy
+  in double-double, booking it explicitly into `interpolation_numerical_loss_j`
+  and the receiving node's `numerical_loss_j` account (leaving
+  `Ledger::energy_residual_j` closed while coloring the window
+  `Color::Estimated`).
+- **Synchronized clocks and atomic rollback**: component `next_event_s`,
+  mid-substep shortening requests, scheduled boundary events, and
+  `System::step_multirate_to_events` guards synchronize all rate groups to one
+  shared `Sum` clock. Every refusal or cancellation restores the exact entry
+  checkpoint, clock, and ledger without partial publication.
+- **Limits**: held/interpolated cross-rate interfaces do not eliminate macro-
+  window phase error on strongly coupled oscillators; refine the macro window
+  alongside local clocks.
+
+## Gas cavity owner lowering (`owners::gas`, bead `frankensim-rc-1109-root-3gc12.6.2`)
+
+Under `slices`, `fs-system` depends optionally on `fs-gas` (`component`) to lower `Cavity` parts
+(`{Fluid}` insulated or `{Fluid, Thermal}`) to `GasCavity` and `DraftInterfaceKind::PistonFace`
+interfaces to `common_flow_ratios`. `fs-gas` retains a `[dev-dependencies]` edge on `fs-system`
+(L3 dev-only cycle; non-dev deps acyclic). No hidden ambient force is attached; exterior pressure
+is declared explicitly as a `SourceDecl`. `lower_cavity` registers an `Observed::Cell`
+observer reading the parcel's temperature [K].
+
+## Modal circular plate owner lowering (`owners::plate`, bead `frankensim-rc-1109-root-3gc12.11.9.2`)
+
+Under `plate-slices` (`slices`, `modal-slices`, `fs-plate`, `fs-modal`), `owners::register_owner_defaults` registers `PartLoweringKey(Shell, {Mechanics}, Modal)` lowering `TensionedDisk` onto `ModalStructure` via `fs_modal::slice_window` (bounded Weyl doubling `MAX_WINDOW_DOUBLINGS = 24`, refusing at bound and refusing split degenerate pairs with `(lambda_{N+1} - lambda_N) / lambda_N <= 1e-6`, naming nearest counts). Damping requires `loss_tangent_tensile` only and sets `zeta_k = 0.5 * eta(f_k) * (phi_k^T K_bend phi_k) / lambda_k` on the zero-prestress DKT bending matrix: film material bending loss only, with no air loading, radiation, or rim loss.
+
+## Composed modal heads and sealed gas cavity (`owners::plate` + `owners::gas`, bead `frankensim-rc-1109-root-3gc12.11.9.3`)
+
+Modal `Shell` (`TensionedDisk`) parts compose with `GasCavity` through `PistonFace` without a fused owner group: `owners::plate` adds one width-1 `ModalAttachment` (`weights: a_k / A` from raw `TensionedDisk::modal_area` with no sign flip, `A = pi * R^2`) exposed as `mechanics` on each distinct touching `PistonFace` or `mechanics`-source surface feature, keeping `(part, "mechanics")` at center `phi_k(center)` (zero-bound when unconnected). `owners::gas::lower_piston_face` refuses explicit `:area` override on modal shells, derives `A = pi * R^2` from the modal shell's `TensionedDisk`, applies `:sign` (`+1`/`-1`, default `+1`) once, and joins cavities touched by two or more `PistonFace` interfaces into one `common_effort_ratios` hub on the cavity pressure port (keeping single-face `common_flow_ratios` bit-identical for 1-port rigid pistons with co-located ambient `Force` sources).
+
+## Modal-attachment Hertz contact with strike-station participation (`owners::plate` + `owners::contact`, bead `frankensim-rc-1109-root-3gc12.11.9.4`)
+
+A `HertzContact` between a spherical striker (`Sphere`) and a modal circular `Shell` (`TensionedDisk`) composes directly on the kernel load line (`ContactInterface::reads_mean_flows_only`, no `publishing_ends`/`reading_ends` wiring): `owners::plate` evaluates exact P1 barycentric weights `phi_k(station_x, station_y)` (`TensionedDisk::locate_barycentric`, default `(0, 0)`, no nearest-node snapping) on a dedicated width-1 `ModalAttachment` (`strike_{idx}`) exposed as `mechanics` on the touching surface feature, and exposes `(part, "face")` (`a_k / A`) only when targeted by a source. `owners::plate` refuses combining `PistonFace`/source and `HertzContact` or two `HertzContact` interfaces on the same surface feature, targeting the part entity directly, outside-mesh stations, and zero-participation rim stations; `owners::contact` admits `TensionedDisk` as zero-curvature (`1/R* = 1/R_stick`), refuses `station_x`/`station_y` on non-disk pairs, and refuses rim overhang `hypot(x, y) + R_stick > R`. No-claim: the Hertz half-space `E*` applied to a film much thinner than the contact radius is not the film's physical contact compliance; membrane deflection is carried by the retained modes while the striker tip's own compliance governs local contact.
+
+## Weight along a prismatic joint (bead `frankensim-rc-1109-root-3gc12.13.1`)
+
+A free prismatic or revolute joint needs no artificial spring or damper to
+lower. With no spring, damping or weight, a zero-effort member terminates its
+child's port; declared sources and interfaces add their efforts on that same
+junction. Its body can coast without a source or accelerate under a declared
+force or torque. This does not constrain other degrees of freedom: the lumped
+body still owns only its declared scalar coordinate.
+
+Joint stiffness and damping are checked in their physical dimensions before
+lowering, including explicitly authored zeros: N/m and N s/m for a prismatic
+joint or compliant fixed tie, N m/rad and N m s/rad for a revolute joint.
+A fixed tie retains its required positive stiffness and now executes declared
+damping through the same damper and heat-accounting path. Travel limits refuse
+by joint name: the lumped joint has no contact/stop law to enforce them.
+Multiple prismatic joints on one child must declare the same oriented axis in
+the same frame, even when gravity projects to zero on both. Positive rescaling
+of that axis is equivalent; a reversed axis is a different signed coordinate.
+The local initial-coordinate convention below is unchanged.
+`tests/lowering_registry.rs` checks free coasting and constant acceleration
+against closed form, a damped tie against its independent midpoint solution,
+dimensional refusals, unsupported limits and inconsistent axes.
+
+A prismatic joint gives its child the weight `m (g . n)`, a constant `Force`
+on the child's mechanics port (`joint.<name>.weight`): `m` is the mass the
+lumped rigid body lowered (density times volume), `g` the environment's
+gravity and `n` the joint's unit axis. The joint's receipt records
+`gravity[i]`, `axis_unit[i]`, `mass` and `weight`. When `g . n = 0`, as on
+every joint of the gallery, nothing is added. With a weight, a prismatic
+joint lowers without stiffness or damping: a free slide. A child is weighed
+once. Refused by name: a second prismatic joint that gives the child another
+oriented axis or frame, and a nonzero `g . n` on a child with no translational lumped mass.
+fs-runtime's `runtime_core` test holds a free fall to `x = a t^2 / 2` and a
+damped spring to its sag `m (g . n) / k`. The lumped body's coordinate is its
+travel along `n`, its initial position still read from `initial.position[0]`.
+No claim: a body with no prismatic joint declares no axis and takes no
+weight, and neither does a revolute child.
+
+## A spring part mounted by a joint (bead `frankensim-rc-1109-root-3gc12.13.6`)
+
+`JointDecl::spring` names a `SpringBeam` part whose own lowering made the
+spring: torsional `k = E h t^3 / (12 L)`, `L = 2 pi r_mean turns`, for a
+`SpiralSpring` (a hairspring or mainspring), axial `E A / L` for a box,
+cylinder or tube. The joint binds the spring's end `a` to its child's port
+and its end `b` to its parent's, or to the ground: for a revolute joint
+always the ground, its parent not turning. The joint may also declare its
+own stiffness and damping, which act beside the spring. Draft admission
+refuses by name a spring that is not a declared spring-beam part, a
+non-spiral spring on a revolute joint, a spiral one on a prismatic joint,
+a spring on any other joint, and a spring that a second joint mounts.
+fs-cli's `assembly_run` holds a balance on a hairspring, from a `.fsim`, to
+the closed form of its implicit-midpoint oscillation at the frequency the
+declared blade and balance give. No claim: a spring part that no joint
+mounts lowers as before, its ends free; the spring has no mass.
+
+## Baffled-pressure modal microphone observer (`acoustic`, bead `.11.9.5`)
+
+Under `plate-slices`, `owners::plate` registers one `RadiatingModalSurface`
+per lowered `TensionedDisk` (P1 lumped free-node areas, outward normal `+z`
+aligned with touching `PistonFace :sign`, default `+1`, refusing conflicting
+signs). `acoustic::AcousticMicrophone` observes modal velocities into acoustic
+pressure [Pa] matching `fs_couple::pcm_wav::baffled::BaffledPressure`
+(`new_multirate`, double-double fractional-delay Rayleigh kernel and
+Blackman-Harris cascade `Decimator`, ratio `1..=16`, zero hot-path allocation).
+Lowering records moist-air `exterior_air_density` and
+`exterior_air_sound_speed` from `GasState::try_new_moist_air` on
+`LoweringReceipt::acoustic_members`, and refuses missing or non-radiating
+targets, adaptive step policies, `z <= 0`, `z < 0.05 m`, non-omnidirectional
+patterns, invalid decimation ratios, and modes crossing `0.45 * mechanics_rate`.
+No-claim: one-way observation only — no radiation backreaction (fluid loading
+or radiation damping) on the modes, and no diffraction or reflection off the
+drum shell or room.
+
+## A revolute child turns (bead `frankensim-rc-1109-root-3gc12.13.1`)
+
+The child of a revolute joint, a lumped box, lowers as a rotational `Mass`
+whose coordinate is its turn [rad] about the joint's unit axis `n`, pivoted
+at its centroid (so gravity gives it no torque), with the inertia `rho n^T J
+n` of the box about it. Its receipt records `axis_unit[i]`,
+`moment_of_inertia`, its spin and `initial_turn_rad = 2 atan2(v . n, w)` of
+its orientation `(w, v)`, at which its spring rests. A parent that
+translates does not turn: the joint's far end is then the ground. Refused by
+name: a second joint of the child, a parent that turns, another shape, an
+orientation or angular velocity off `n`, and any linear velocity.
+fs-runtime's `runtime_core` test holds the inertia bit for bit about x, y and
+z and the swing `theta_n = theta0 + (w0 / omega) sin(n phi)`, `tan(phi / 2) =
+omega dt / 2`, on the ground and on a falling platform. No claim: a pivot off
+the centroid, and the child's mass in its parent's: the parent moves as if the
+child were not on it.
+
+## A turning tip strikes a plate (bead `frankensim-rc-1109-root-3gc12.13.1`)
+
+A Hertz contact whose side `a` is a revolute child declares `:point` (the tip
+from the pivot at turn 0), `:normal` and `:tip-radius` (`R*`, declared). Side
+`b` is an unturned ground box whose axes hold the joint's axis `+-e_k` and the
+normal. A `PoseGap` on the child's turn and the parent's slide coordinate (none
+on the ground) gives the gap from the tip to that face, a plate of the box's
+span and depth, in the basis `e_(k+1)`, `n x e_(k+1)` (`n` the joint's unit
+axis), and starts the contact at minus the gap. The receipt names the face
+(part, axis, sign) with its point, span, depth and normal, and records the tip,
+pivot, slide axis, start pose and gap. Refused by name: `:gap`,
+`:initial-closure`, a moving, turned or non-box side `b`, axes off the box, a
+tip beside it, a parent neither ground nor an in-plane slide, a start overlap.
+fs-runtime's `runtime_core` holds the pose, closure and rebound. No claim:
+another face or corner of either part, friction.
+
+## A rope (bead `frankensim-rc-1109-root-3gc12.13.1`, O4e)
+
+A `Rope` interface lowers to a lossless one-sided linear spring (a
+`ContactInterface` of exponent 1), `K = E f d^2 / L`: `E` (`rope_modulus`)
+and `f` (`metallic_area_factor`) from the rope's own card, read at its query
+point and at `rope_diameter = d`, so that the card's validity box holds the
+diameter; that card is the receipt's third body. The tie is `point` on side
+`a`, carried by a pin as above or by side `a`'s own root slide along the rope
+(the turn held at zero). The rope runs along `normal`, a world axis from the
+tie toward side `b`, and pulls only along it. The far end is side `b`'s place
+along `normal`: a ground part, or a root slide along the rope whose rate joins
+the contact's `b` at `axis . n`. A `PoseGap` from the tie to a face `length`
+before the far end gives minus the stretch; a slack start is admitted. A step
+whose pull passes the breaking `maximum_force` (or whose stretch passes it over
+`K`) is refused. The receipt records `K`, `d`, `L`, both ceilings, the far end,
+the face, tie, pivot, slide axis and start pose. Refused by name: side `a` or
+`b` on neither, a pin whose axis is the rope's, a `normal` off a world axis.
+fs-runtime's `runtime_core` holds `K` against the card's numbers, a hang at
+`m g / K`, a drop's peak stretch against its energy and its refusal past the
+breaking force, two falling slides on one rope (their centre of mass falls
+free), the card's refusal of a 2 mm rope, and the refusals by name. No claim:
+a break, the rope's damping, mass and waves, a sheave.
+
+## A latch (bead `frankensim-rc-1109-root-3gc12.13.1`, O4e2)
+
+A card-less `Latch` interface lowers to a mechanical `IdealSwitch` on the flow
+of side `a`'s root slide: a `closed` command of 0 holds the slide still, 1
+frees it. The interface exposes the switch's `closed` port, which a `(source
+... :interface ... :port "closed")` drives with a dimensionless history (a cut
+is a step from `0%` to `100%`); a step history announces the cut as an event,
+so no step straddles it. With no source the port is unconnected and the
+assembly is refused. The receipt records the held slide's axis
+(`slide_axis[i]`, the joint's declared `axis`). Refused by name: side `a` on
+no root slide, side `b` not ground. fs-runtime's `runtime_core` holds a car
+hung by a rope from a latched fitting still (within the solve's 1e-12 m) until
+the cut, then the pair's centre of mass falling free and the stretch on the
+two slides' discrete oscillator until the rope goes slack. No claim: the
+latch's mass, compliance, release impulse or partial release; a latch on a pin
+(a brake).

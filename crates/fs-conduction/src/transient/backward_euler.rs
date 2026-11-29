@@ -31,6 +31,10 @@ pub use endpoint::EndpointEvaluation;
 pub(crate) mod enclosure;
 pub use enclosure::{EnclosureEndpointEvaluation, EnclosureStepSolution};
 
+use std::ops::Deref;
+#[cfg(feature = "component")]
+use std::sync::Arc;
+
 use fs_exec::Cx;
 use fs_solver::{CheckedCgConfig, CheckedCgError, CsrOp, checked_cg, norm2};
 use fs_sparse::Csr;
@@ -90,11 +94,30 @@ pub struct StepSolution {
     pub krylov_iterations: usize,
 }
 
+#[derive(Debug)]
+enum MeshRef<'m> {
+    Borrowed(&'m ConductionMesh),
+    #[cfg(feature = "component")]
+    Owned(Arc<ConductionMesh>),
+}
+
+impl Deref for MeshRef<'_> {
+    type Target = ConductionMesh;
+
+    fn deref(&self) -> &ConductionMesh {
+        match self {
+            Self::Borrowed(mesh) => mesh,
+            #[cfg(feature = "component")]
+            Self::Owned(mesh) => mesh,
+        }
+    }
+}
+
 /// Capacity bound to one exact mesh. Reused across time steps and coupling trials.
 /// History is supplied by immutable borrow on each call, never modified in place.
 #[derive(Debug)]
 pub struct BackwardEuler<'m> {
-    mesh: &'m ConductionMesh,
+    mesh: MeshRef<'m>,
     capacity: Csr,
     // Original bulk storage retained on the first nonzero coating addition.
     // Never recover it by subtracting a large coating from the combined matrix.
@@ -114,8 +137,27 @@ impl<'m> BackwardEuler<'m> {
         poll(cx, 0)?;
         let capacity = assemble_capacitance(cx, mesh, capacity)?;
         poll(cx, 0)?;
-        Ok(Self { mesh, capacity, volume_capacity: None,
+        Ok(Self { mesh: MeshRef::Borrowed(mesh), capacity, volume_capacity: None,
             material_capacities: Vec::new(), capacity_temperature_spans: None })
+    }
+
+    /// Prepare one uniform volumetric heat capacity holding a shared owned mesh.
+    #[cfg(feature = "component")]
+    pub(crate) fn uniform_owned(
+        cx: &Cx<'_>,
+        mesh: Arc<ConductionMesh>,
+        capacity: VolumetricHeatCapacity,
+    ) -> Result<BackwardEuler<'static>, ConductionError> {
+        poll(cx, 0)?;
+        let capacity = assemble_capacitance(cx, &mesh, capacity)?;
+        poll(cx, 0)?;
+        Ok(BackwardEuler {
+            mesh: MeshRef::Owned(mesh),
+            capacity,
+            volume_capacity: None,
+            material_capacities: Vec::new(),
+            capacity_temperature_spans: None,
+        })
     }
 
     /// Prepare one declared volumetric heat capacity per tetrahedron, in mesh order.
@@ -129,7 +171,7 @@ impl<'m> BackwardEuler<'m> {
         }
         let capacity = assemble_capacitance_from(cx, mesh, |e| capacities[e].value_j_per_m3_k())?;
         poll(cx, 0)?;
-        Ok(Self { mesh, capacity, volume_capacity: None,
+        Ok(Self { mesh: MeshRef::Borrowed(mesh), capacity, volume_capacity: None,
             material_capacities: Vec::new(), capacity_temperature_spans: None })
     }
 
@@ -143,7 +185,7 @@ impl<'m> BackwardEuler<'m> {
         poll(cx, 0)?;
         let capacity = assemble_nodal_capacitance(cx, mesh, capacities)?;
         poll(cx, 0)?;
-        Ok(Self { mesh, capacity, volume_capacity: None,
+        Ok(Self { mesh: MeshRef::Borrowed(mesh), capacity, volume_capacity: None,
             material_capacities: Vec::new(), capacity_temperature_spans: None })
     }
 
@@ -216,7 +258,7 @@ impl<'m> BackwardEuler<'m> {
         let capacity = assemble_capacitance_from(cx, mesh,
             |element| sources[of_element[element]].value_j_per_m3_k())?;
         poll(cx, 0)?;
-        Ok(Self { mesh, capacity, volume_capacity: None,
+        Ok(Self { mesh: MeshRef::Borrowed(mesh), capacity, volume_capacity: None,
             material_capacities: sources.to_vec(),
             capacity_temperature_spans: Some(spans) })
     }
@@ -226,7 +268,7 @@ impl<'m> BackwardEuler<'m> {
 
     // The mesh this storage was assembled on; the heat-port body checks it.
     #[cfg(feature = "component")]
-    pub(crate) const fn mesh(&self) -> &'m ConductionMesh { self.mesh }
+    pub(crate) fn mesh(&self) -> &ConductionMesh { &self.mesh }
 
     // Whether the capacitance matrix is all of this storage: no bulk matrix
     // is retained under a coating and no capacity came from a material
@@ -318,7 +360,7 @@ impl<'m> BackwardEuler<'m> {
                 return Err(invalid("linear backward Euler requires temperature-independent conductivity; use advance_nonlinear with an explicit nonlinear policy"));
             }
         }
-        let system = assemble_operator_scaled_with_interfaces(cx, self.mesh, problem.boundary,
+        let system = assemble_operator_scaled_with_interfaces(cx, &self.mesh, problem.boundary,
             problem.material, problem.source, old, None, interfaces, problem.element_materials)?;
         let lhs = axpy_csr(&self.capacity, 1.0, &system.operator, dt_s);
         // The unknown is a CORRECTION. Only g_new - T_old is prescribed;
@@ -380,7 +422,10 @@ impl<'m> BackwardEuler<'m> {
         old: &[f64], dt_s: f64, config: StepConfig) -> Result<DofMap, ConductionError>
     {
         poll(cx, 0)?;
-        if !std::ptr::eq(self.mesh, problem.mesh) {
+        if !std::ptr::eq(
+            std::ptr::from_ref::<ConductionMesh>(&self.mesh),
+            std::ptr::from_ref(problem.mesh),
+        ) {
             return Err(invalid("capacity and spatial problem must use the same mesh"));
         }
         if !(dt_s.is_finite() && dt_s > 0.0 && config.energy_tolerance_j.is_finite()
@@ -394,7 +439,7 @@ impl<'m> BackwardEuler<'m> {
         }
         for (i, &t) in old.iter().enumerate() { if i % 512 == 0 { poll(cx, i)?; } finite(t)?; }
         self.validate_capacity_temperature(cx, old)?;
-        if let Some(materials) = problem.element_materials { materials.validate_for(self.mesh)?; }
+        if let Some(materials) = problem.element_materials { materials.validate_for(&self.mesh)?; }
         DofMap::new_allow_fully_prescribed(problem.boundary, n)
     }
 
@@ -423,7 +468,7 @@ impl<'m> BackwardEuler<'m> {
         self.capacity.spmv(&delta, &mut applied);
         poll(cx, 0)?;
         let stored_energy_change_j = sum(applied.iter().copied())?;
-        let (energy, robin_fluxes) = energy_balance(self.mesh, problem.boundary, problem.source,
+        let (energy, robin_fluxes) = energy_balance(&self.mesh, problem.boundary, problem.source,
             system, dofs, &temperature);
         let mut dirichlet_in_w = finite(energy.dirichlet_in_w
             + sum(dofs.fixed().iter().map(|&v| applied[v]))? / dt_s)?;

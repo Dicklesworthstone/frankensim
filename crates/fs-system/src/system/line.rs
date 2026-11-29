@@ -1,4 +1,4 @@
-//! The load line of a looped block.
+//! The load lines of a looped block.
 //!
 //! A component whose effort is not a function of the flow it receives (dry
 //! friction, a closed contact) cannot be iterated on that flow. Its
@@ -13,11 +13,12 @@
 //! ([`fs_ports::component::LoadLine`]). This module finds the line once per
 //! step and keeps the block's unknowns consistent with it:
 //!
-//! - The compliance is how the block's other components, with every other
-//!   unknown eliminated, turn an effort of the line component into flow at
-//!   its own ports. It comes from one assembly of the block's Jacobian with
-//!   the line component's own columns left out, and one back-substitution
-//!   per effort.
+//! - The compliance is how the block's smooth components, with their
+//!   unknowns eliminated and every load-line owner's effort held, turn an
+//!   effort into flow at that owner's ports. One Jacobian assembly excludes
+//!   all load-line owners' columns; one back-substitution per effort gives
+//!   each owner's self-compliance. Other owners' efforts remain independent
+//!   unknowns of the full interface solve, so their coupling is not lost.
 //! - During the solve the line's flow inputs hold the released flows. Their
 //!   drivers gain the term `compliance * own effort`, so the residual of a
 //!   line input is still the residual of the actual flow, and Newton runs
@@ -83,6 +84,14 @@ impl Line {
         }
     }
 
+    pub(super) fn workspace_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.places.len() * size_of::<(usize, usize, usize)>()
+            + self.ends.len() * size_of::<(usize, usize)>()
+            + self.compliance.len() * size_of::<f64>()
+            + self.factor.len() * size_of::<f64>()
+    }
+
     /// Write the matrix into the drivers of the line's flows: the last
     /// terms of each are the component's own efforts.
     fn write_drivers(&self, drivers: &mut [Driver]) {
@@ -134,7 +143,10 @@ impl Line {
         if !self.compliance.iter().all(|value| value.is_finite()) {
             return false;
         }
-        let largest = self.compliance.iter().fold(0.0_f64, |seen, value| seen.max(value.abs()));
+        let largest = self
+            .compliance
+            .iter()
+            .fold(0.0_f64, |seen, value| seen.max(value.abs()));
         if largest == 0.0 {
             return true;
         }
@@ -221,6 +233,26 @@ impl LineTear {
 
     pub(super) fn width(&self) -> usize {
         self.active_outputs.len()
+    }
+
+    pub(super) fn active_outputs(&self) -> &[usize] {
+        &self.active_outputs
+    }
+
+    pub(super) fn line_column_count(&self) -> usize {
+        self.line_columns.len()
+    }
+
+    pub(super) fn workspace_bytes(&self) -> usize {
+        use core::mem::size_of;
+        self.active_outputs.len() * size_of::<usize>()
+            + self.line_columns.len() * size_of::<usize>()
+            + self.d_line.len() * size_of::<f64>()
+            + self.z_cols.len() * size_of::<f64>()
+            + self.w_dense.len() * size_of::<f64>()
+            + self.w_pivots.len() * size_of::<usize>()
+            + self.rhs_y.len() * size_of::<f64>()
+            + self.b_saved.len() * size_of::<f64>()
     }
 
     pub(super) fn set_column(&mut self, col_pos: usize, outputs: &[f64]) {
@@ -315,15 +347,161 @@ impl System {
         dt_s: f64,
         cx: &Cx<'_>,
     ) -> Result<Option<f64>, SystemError> {
-        let mut line = self.lines[block]
-            .take()
-            .expect("a block asked for its line has one");
-        let found = self.find_lent(&mut line, unknowns, nodes, work, dt_s, cx);
-        self.lines[block] = Some(line);
+        let mut lines = core::mem::take(&mut self.lines[block]);
+        let found = self.find_lent(block, &mut lines, unknowns, nodes, work, dt_s, cx);
+        self.lines[block] = lines;
         found
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn find_lent(
+        &mut self,
+        block: usize,
+        lines: &mut [Line],
+        unknowns: &[usize],
+        nodes: &[usize],
+        work: &mut BlockWork,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<Option<f64>, SystemError> {
+        if lines.len() == 1 {
+            return self.find_lent_single(&mut lines[0], unknowns, nodes, work, dt_s, cx);
+        }
+        // All load-line owners are held while the smooth neighbours are
+        // condensed. Asking another non-smooth owner for a tangent here
+        // would make a stuck constraint part of a supposedly released line.
+        for line in lines.iter_mut() {
+            line.compliance.fill(0.0);
+            line.write_drivers(&mut self.drivers);
+            let held = self.node_outputs(line.node);
+            self.outputs[held.clone()].copy_from_slice(&self.accepted_outputs[held]);
+        }
+        // What is evaluated here and still holds at the solve's first pass
+        // is kept for it (`Found`): the inputs each component with a
+        // declared tangent was proposed at, and the columns its tangent
+        // gives below.
+        work.found.clear();
+        for (position, &node) in nodes.iter().enumerate() {
+            if self.line_of[node].0 == block {
+                continue;
+            }
+            if let Some(shorter) = self.propose(node, dt_s, cx)? {
+                return Ok(Some(shorter));
+            }
+            let inputs = self.node_inputs(node);
+            work.found.keep_inputs(position, &self.inputs[inputs]);
+        }
+        work.group_scale.fill(0.0);
+        for &index in unknowns {
+            let group = self.input_group[index];
+            work.group_scale[group] = work.group_scale[group]
+                .max(self.inputs[index].abs())
+                .max(self.drivers[index].magnitude(&self.outputs, &self.boundary_values));
+        }
+
+        // I - T with every load-line owner's columns left out: their
+        // outputs are independent efforts carried through the smooth
+        // neighbors. The same factors supply every owner's self response.
+        work.condensed.clear();
+        for (row, terms) in &work.varying {
+            self.drivers[unknowns[*row]].gradient(&self.outputs, &mut work.gradient);
+            for (&reader, &(_, slope)) in work.varying_terms[terms.clone()]
+                .iter()
+                .zip(work.gradient.iter())
+            {
+                if reader != usize::MAX {
+                    work.readers[reader].2 = slope;
+                }
+            }
+        }
+        for (column, &index) in unknowns.iter().enumerate() {
+            let node = self.input_owner[index];
+            if self.line_of[node].0 == block {
+                continue;
+            }
+            let local = index - self.input_start[node];
+            if let Some(shorter) =
+                self.tangent_column(node, local, dt_s, &work.group_scale, false, cx)?
+            {
+                return Ok(Some(shorter));
+            }
+            // A declared tangent's column depends on the inputs, the
+            // accepted state and the step only.
+            let values = &self.scratch_outputs[..self.node_outputs(node).len()];
+            work.found.keep_column(column, values);
+            let reading = &work.readers[work.column_readers[column].clone()];
+            for (&(_, offset, slope), &slot) in
+                reading.iter().zip(&work.slots[work.slot_start[column]..])
+            {
+                work.condensed
+                    .subtract(slot, slope * self.scratch_outputs[offset]);
+            }
+        }
+        // Singular or not finite: the other components do not say what
+        // flow answers an effort, so there is no line. The refusal names
+        // the component that needed one.
+        let no_line = |system: &Self, component: usize| SystemError::LoadLine {
+            node: system.names[component].clone(),
+            reason: "the other components of its block do not determine how the flows at its \
+                     ports answer an effort: their Jacobian is singular or not finite",
+        };
+        if !work.condensed.factor() {
+            return Err(no_line(self, lines[0].node));
+        }
+        for line in lines.iter_mut() {
+            let width = line.places.len();
+            // Every row that reads this owner's output, whichever of its
+            // inputs the representative column belongs to.
+            let own_column = unknowns
+                .iter()
+                .rposition(|&input| self.input_owner[input] == line.node)
+                .expect("a looped load-line owner has an unknown");
+            let reading = work.column_readers[own_column].clone();
+            let first_output = self.output_start[line.node];
+            for effort in 0..width {
+                let local = line.places[effort].1 - first_output;
+                work.residual.fill(0.0);
+                for &(row, offset, slope) in &work.readers[reading.clone()] {
+                    if offset == local {
+                        work.residual[row] += slope;
+                    }
+                }
+                if !work.condensed.solve(&mut work.residual) {
+                    return Err(no_line(self, line.node));
+                }
+                for (flow, &(_, _, unknown)) in line.places.iter().enumerate() {
+                    line.compliance[flow * width + effort] = if unknown == usize::MAX {
+                        0.0
+                    } else {
+                        -work.residual[unknown]
+                    };
+                }
+                line.end_answers(effort, &work.residual);
+            }
+            if !line.passive() {
+                return Err(SystemError::LoadLine {
+                    node: self.names[line.node].clone(),
+                    reason: "its neighbours do not answer an effort with less flow: the line's \
+                             matrix is not finite or its symmetric part is negative",
+                });
+            }
+        }
+
+        // Each owner's inputs release its own efforts only. The other
+        // efforts are still carried by the original connection equations
+        // and are solved together in the full Newton iteration.
+        for line in lines {
+            line.write_drivers(&mut self.drivers);
+            self.released_flows(line);
+        }
+        Ok(None)
+    }
+
+    /// Single-load-line fast path using `work.line_condensed`, optional
+    /// Woodbury `LineTear`, and `affine_line` factor/compliance caching at an
+    /// unchanged `dt_s`. Multi-line blocks use `find_lent` above.
+    #[allow(clippy::too_many_lines)]
+    fn find_lent_single(
         &mut self,
         line: &mut Line,
         unknowns: &[usize],
@@ -393,8 +571,9 @@ impl System {
         work.line_condensed.clear();
         for (row, terms) in &work.varying {
             self.drivers[unknowns[*row]].gradient(&self.outputs, &mut work.gradient);
-            for (&reader, &(_, slope)) in
-                work.varying_terms[terms.clone()].iter().zip(work.gradient.iter())
+            for (&reader, &(_, slope)) in work.varying_terms[terms.clone()]
+                .iter()
+                .zip(work.gradient.iter())
             {
                 if reader != usize::MAX {
                     work.readers[reader].2 = slope;
@@ -409,24 +588,22 @@ impl System {
                 continue;
             }
             let local = index - self.input_start[node];
-            if let Some(shorter) = self.tangent_column(node, local, dt_s, &work.group_scale, cx)? {
+            if let Some(shorter) =
+                self.tangent_column(node, local, dt_s, &work.group_scale, false, cx)?
+            {
                 return Ok(Some(shorter));
             }
-            // A declared tangent's column depends on the inputs, the
-            // accepted state and the step only.
             let values = &self.scratch_outputs[..self.node_outputs(node).len()];
             work.found.keep_column(column, values);
             let reading = &work.readers[work.column_readers[column].clone()];
-            for (&(_, offset, slope), &slot) in
-                reading.iter().zip(&work.line_slots[work.line_slot_start[column]..])
+            for (&(_, offset, slope), &slot) in reading
+                .iter()
+                .zip(&work.line_slots[work.line_slot_start[column]..])
             {
                 work.line_condensed
                     .subtract(slot, slope * self.scratch_outputs[offset]);
             }
         }
-        // Singular or not finite: the other components do not say what
-        // flow answers an effort, so there is no line. The refusal names
-        // the component that needed one.
         let component = line.node;
         let no_line = |system: &Self| SystemError::LoadLine {
             node: system.names[component].clone(),
@@ -436,8 +613,6 @@ impl System {
         if !work.line_condensed.factor() {
             return Err(no_line(self));
         }
-        // Every row that reads an output of the line component, whichever
-        // of its inputs the column is.
         let reading = work.column_readers[own_column].clone();
         let first_output = self.output_start[line.node];
         for effort in 0..width {
@@ -467,15 +642,13 @@ impl System {
                          matrix is not finite or its symmetric part is negative",
             });
         }
-
-        // On the line: the drivers carry the matrix, and the flow inputs
-        // become the released flows of the efforts accepted last.
         line.write_drivers(&mut self.drivers);
         if work.affine_line {
             for (row, terms) in &work.varying {
                 self.drivers[unknowns[*row]].gradient(&self.outputs, &mut work.gradient);
-                for (&reader, &(_, slope)) in
-                    work.varying_terms[terms.clone()].iter().zip(work.gradient.iter())
+                for (&reader, &(_, slope)) in work.varying_terms[terms.clone()]
+                    .iter()
+                    .zip(work.gradient.iter())
                 {
                     if reader != usize::MAX {
                         work.readers[reader].2 = slope;
@@ -538,27 +711,25 @@ impl System {
         residual: &mut [f64],
         condensed: &mut Condensed,
     ) -> Result<(), SystemError> {
-        let node = self.lines[block]
-            .as_ref()
-            .expect("a block asked to release its line has one")
-            .node;
         // The efforts the last step accepted, whatever an earlier trial of
         // this step left in the outputs.
-        let held = self.node_outputs(node);
-        self.outputs[held.clone()].copy_from_slice(&self.accepted_outputs[held]);
+        for line in &self.lines[block] {
+            let held = self.node_outputs(line.node);
+            self.outputs[held.clone()].copy_from_slice(&self.accepted_outputs[held]);
+        }
         for (row, &index) in unknowns.iter().enumerate() {
-            residual[row] =
-                self.drivers[index].value(&self.outputs, &self.boundary_values) - self.inputs[index];
+            residual[row] = self.drivers[index].value(&self.outputs, &self.boundary_values)
+                - self.inputs[index];
         }
         if !condensed.solve(residual) {
             return Err(SystemError::LoadLine {
-                node: self.names[node].clone(),
+                node: self.names[self.lines[block][0].node].clone(),
                 reason: "the other components of its block do not determine the flows its held \
                          efforts release: their Jacobian is singular or not finite",
             });
         }
         for (row, &index) in unknowns.iter().enumerate() {
-            if self.input_owner[index] == node {
+            if self.line_of[self.input_owner[index]].0 == block {
                 self.inputs[index] += residual[row];
             }
         }
@@ -587,24 +758,27 @@ impl System {
     /// audit refused a mass held under a constant push for one push in
     /// seven.)
     pub(super) fn crossing(&self, block: usize, row: usize) -> Option<(f64, f64)> {
-        let line = self.lines[block].as_ref()?;
-        let width = line.places.len();
-        // A flow of the line, or the end of one: the same difference.
-        let (flow, input) = if let Some(flow) = line.places.iter().position(|place| place.2 == row)
-        {
-            (flow, line.places[flow].0)
-        } else {
-            let end = line.ends.iter().position(|end| end.1 == row)?;
-            (width + end, line.ends[end].0)
-        };
-        let mut crossing = self.inputs[input];
-        let mut terms = crossing.abs();
-        for (effort, &(_, output, _)) in line.places.iter().enumerate() {
-            let taken = line.compliance[flow * width + effort] * self.outputs[output];
-            crossing -= taken;
-            terms += taken.abs();
+        for line in &self.lines[block] {
+            let width = line.places.len();
+            // A flow of this line, or its end: the same difference.
+            let (flow, input) =
+                if let Some(flow) = line.places.iter().position(|place| place.2 == row) {
+                    (flow, line.places[flow].0)
+                } else if let Some(end) = line.ends.iter().position(|end| end.1 == row) {
+                    (width + end, line.ends[end].0)
+                } else {
+                    continue;
+                };
+            let mut crossing = self.inputs[input];
+            let mut terms = crossing.abs();
+            for (effort, &(_, output, _)) in line.places.iter().enumerate() {
+                let taken = line.compliance[flow * width + effort] * self.outputs[output];
+                crossing -= taken;
+                terms += taken.abs();
+            }
+            return Some((crossing, ROUNDING_UNITS * f64::EPSILON * terms));
         }
-        Some((crossing, ROUNDING_UNITS * f64::EPSILON * terms))
+        None
     }
 
     /// Whether input `index` is a flow of `block`'s load line, or the end of
@@ -621,9 +795,11 @@ impl System {
     /// kernel's own perturbation of `2^-26` m/s took to stop (bead
     /// `.5.8.1`).
     pub(super) fn given_on_line(&self, block: usize, index: usize) -> bool {
-        let Some(line) = self.lines[block].as_ref() else {
+        let (owner_block, position) = self.line_of[self.input_owner[index]];
+        if owner_block != block {
             return false;
-        };
+        }
+        let line = &self.lines[block][position];
         let width = line.places.len();
         let row = if let Some(flow) = line.places.iter().position(|place| place.0 == index) {
             flow
@@ -642,25 +818,25 @@ impl System {
     /// ledger see what crossed. The rounding of these flows is already in
     /// what the solve told the audit ([`Self::crossing`]).
     pub(super) fn line_flows(&mut self, block: usize) {
-        let Some(line) = &self.lines[block] else {
-            return;
-        };
-        let width = line.places.len();
-        for (flow, &(input, _, unknown)) in line.places.iter().enumerate() {
-            if unknown == usize::MAX {
-                continue;
+        for line in &self.lines[block] {
+            let width = line.places.len();
+            for (flow, &(input, _, unknown)) in line.places.iter().enumerate() {
+                if unknown == usize::MAX {
+                    continue;
+                }
+                for (effort, &(_, output, _)) in line.places.iter().enumerate() {
+                    self.inputs[input] -=
+                        line.compliance[flow * width + effort] * self.outputs[output];
+                }
             }
-            for (effort, &(_, output, _)) in line.places.iter().enumerate() {
-                self.inputs[input] -= line.compliance[flow * width + effort] * self.outputs[output];
-            }
-        }
-        for (end, &(input, unknown)) in line.ends.iter().enumerate() {
-            if unknown == usize::MAX {
-                continue;
-            }
-            for (effort, &(_, output, _)) in line.places.iter().enumerate() {
-                self.inputs[input] -=
-                    line.compliance[(width + end) * width + effort] * self.outputs[output];
+            for (end, &(input, unknown)) in line.ends.iter().enumerate() {
+                if unknown == usize::MAX {
+                    continue;
+                }
+                for (effort, &(_, output, _)) in line.places.iter().enumerate() {
+                    self.inputs[input] -=
+                        line.compliance[(width + end) * width + effort] * self.outputs[output];
+                }
             }
         }
     }

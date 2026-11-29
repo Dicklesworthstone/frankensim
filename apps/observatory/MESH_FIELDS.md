@@ -9,9 +9,10 @@ node apps/observatory/server.mjs --open
 
 ## Open an existing native export
 
-Drop an ASCII `.vtu` file emitted by `fs-viz::vtu::VtuWriter::write_ascii` into the
-workspace, or use **Import a run**. Declare the original coordinate unit in the
-import dialog: metres, centimetres or millimetres. Only coordinates are converted;
+Drop an ASCII `.vtu` file emitted by `fs-viz::vtu::VtuWriter::write_ascii`, or a
+`.vtr` rectilinear export from a cooling run, into the workspace. **Import a run**
+accepts both formats. Declare the original coordinate unit in the import dialog:
+metres, centimetres or millimetres. Only coordinates are converted;
 field `Unit` attributes are retained without rescaling. A field without a unit is
 shown as `unspecified`. No material properties or physical units are inferred from
 an attractive color, filename or model label.
@@ -22,8 +23,10 @@ Point and cell fields remain separate. Scalar and three-component vector arrays
 retain their source entity indices and full-precision values. Volume meshes are
 shown through their **exterior faces**, with original cell connectivity retained;
 interior cell values remain available by entering their original probe index.
-This is not a cutting-plane or volume renderer. Mixed volume/surface cells,
-nonplanar quads, binary/appended/compressed VTU, VTR, PVD and XDMF are not supported.
+This is not a cutting-plane or volume renderer. VTR supports one complete
+rectilinear piece with nonuniform, strictly increasing coordinate axes; original
+point and cell indices retain VTK X-fastest ordering. Mixed volume/surface cells,
+nonplanar quads, binary/appended/compressed VTK, parallel pieces and XDMF are not supported.
 Unsupported files are refused, not partially imported or silently repaired.
 
 ## Inspect a field
@@ -58,7 +61,24 @@ geometry with a warning; it never loses the accepted field history.
 
 ## Replay a recorded sequence
 
-Convert already-exported native snapshots without running a replacement solver:
+For an existing ParaView **PVD collection**, select its `.pvd` file together with
+every referenced `.vtu` or `.vtr` frame through **Import a run**, or drop those
+files together. Use **Import folder** when the collection references subdirectories;
+this preserves relative paths even when different folders contain the same basename.
+Choose one self-contained results folder with one collection and at most 512 frames
+(513 selected files including the manifest).
+
+Declare both the coordinate unit and the **recorded time unit**: seconds,
+milliseconds or microseconds. PVD timestep values are ordered numerically and
+converted to seconds; filenames and frame numbers never establish elapsed time.
+Every time must identify exactly one complete dataset. Multiple parts or groups,
+duplicate times, missing files and changes in geometry or field layout refuse the
+whole import and leave the accepted result intact. References must be local paths
+inside the selected folder; absolute paths and parent-directory references refuse.
+Only explicitly selected files are read. A PVD file is an external collection of
+recorded data, not evidence that a native FrankenSim solver produced it.
+
+Alternatively, convert already-exported native snapshots with explicit times:
 
 ```sh
 node apps/observatory/tools/vtu-to-observatory.mjs \
@@ -93,7 +113,7 @@ entity/component's complete probe history. PNG includes the source classificatio
 field, color limits, frame and displacement multiplier. Restored/imported results
 remain labeled as such; source assertions are not authenticated certificates.
 
-Maximum import: **32 MiB**, 50,000 points, 50,000 original cells, 100,000 exterior
+Maximum import: **32 MiB total across selected files**, 50,000 points, 50,000 original cells, 100,000 exterior
 triangles, 512 frames, 24 fields and 2 million total numeric values. These are
 explicit browser working-set limits, not a claim of unbounded production-scale
 postprocessing. Signal CSV and signal JSON retain their original 8 MiB limit.

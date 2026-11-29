@@ -1,0 +1,10 @@
+frankensim.matdb-source.v1
+observation	aisi-elevator	Standard 8x19G fiber core elevator rope at the design factors listed for elevator applications	The AISI Wire Rope Users Guide rated modulus, 8,100,000 psi (571,000 kg/cm^2), as U.S. Patent 4,887,422 quotes it in column 6; stored in Pa as 8.1e6 psi x 6894.757293168361 Pa/psi	Not a measurement on a specimen. The cross-sectional area the modulus is on is not stated in the source; a rope lowering takes it on the metallic area. Temperature is not stated; admitted at T = 293.15 K
+observation	pfeifer-6x19m-fc	PFEIFER 6x19M-FC standard round strand rope: fibre core, right hand lay, not compacted, galvanized, to EN 12385-4, nominal diameters from 3 to 12 mm	The data sheet's nominal metallic cross-sectional area factor C: the metallic area is C d^2, d the nominal diameter (average fill factor 0.454)	A catalogue value, not a measurement on a specimen. Temperature is not stated; admitted at T = 293.15 K
+scalar	rope-modulus	aisi-elevator	rope_modulus	55847534074.66372	Pa	constant
+uncertainty	rope-modulus	unstated	-	-	-	-
+validity	rope-modulus	T	293.15	293.15	K
+scalar	metallic-area-factor	pfeifer-6x19m-fc	metallic_area_factor	0.357	1	constant
+uncertainty	metallic-area-factor	unstated	-	-	-	-
+validity	metallic-area-factor	T	293.15	293.15	K
+validity	metallic-area-factor	rope_diameter	0.003	0.012	m

@@ -163,7 +163,7 @@ fn solve_multibody_gray_inner(
         let matrix = assemble_radiosity_matrix(cx, view_factors, surface_emissivities)?;
         let factors = DenseRadiosityFactorization::new(cx, &matrix)?;
         let report = solve_radiosity_system(
-            cx,
+            &mut |stage, at| poll(cx, stage, at),
             surface_temperatures_k,
             |i| surface_emissivities[i],
             |i| view_factors.areas_m2[i],
@@ -193,7 +193,7 @@ fn solve_multibody_gray_inner(
         (report, Some(jac))
     } else {
         let report = solve_radiosity_system(
-            cx,
+            &mut |stage, at| poll(cx, stage, at),
             surface_temperatures_k,
             |i| surface_emissivities[i],
             |i| view_factors.areas_m2[i],
