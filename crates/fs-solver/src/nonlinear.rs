@@ -1460,7 +1460,14 @@ impl NewtonKrylovState {
             self.config.forcing_maximum
         } else {
             let ratio = residual_before / self.previous_residual_norm.max(f64::MIN_POSITIVE);
-            (self.config.forcing_gamma * fs_math::det::pow(ratio, self.config.forcing_exponent))
+            let ew =
+                self.config.forcing_gamma * fs_math::det::pow(ratio, self.config.forcing_exponent);
+            // Eisenstat & Walker (1996) §2.1 / Kelley (1995) §6.2 oversolving guard:
+            // once ||F(x_k)|| is near the nonlinear stopping target, driving the linear
+            // residual far below 0.5 * target / ||F(x_k)|| cannot speed convergence and
+            // causes finite-difference Jv operators to stall at their linearity floor.
+            let oversolve_floor = 0.5 * self.target() / residual_before.max(f64::MIN_POSITIVE);
+            ew.max(oversolve_floor)
                 .clamp(self.config.forcing_minimum, self.config.forcing_maximum)
         };
         let rhs: Vec<f64> = self.residual.iter().map(|value| -*value).collect();
@@ -1897,4 +1904,44 @@ fn validate_newton_config(config: NewtonKrylovConfig) -> Result<(), NewtonError>
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod oversolve_tests {
+    use super::*;
+    use crate::finite_difference::FallibleFiniteDifference;
+    use std::convert::Infallible;
+
+    #[test]
+    fn finite_difference_newton_does_not_oversolve_below_fd_floor_near_target() {
+        // Large-datum affine+mild-quadratic residual: one-sided FD with h=1e-5 on datum=1e8
+        // has a ~2e-7 linearity floor in J_fd v. Without the Eisenstat-Walker oversolving
+        // guard, a fast prior drop clamps forcing to 1e-10 right above absolute_tolerance and
+        // inner FGMRES hits BudgetExhausted instead of taking one final loose step.
+        let datum = 1.0e8_f64;
+        let problem = FallibleFiniteDifference::new(2, 1.0e-5, move |x: &[f64]| {
+            let h0 = datum + 100.0 * x[0];
+            let h1 = datum + 100.0 * x[1];
+            let r0 = ((h0 - datum) / 100.0 - 0.35) + 0.02 * (x[0] - 0.35) * (x[0] - 0.35)
+                - 0.1 * (x[1] - 0.12);
+            let r1 = ((h1 - datum) / 100.0 - 0.12) + 0.03 * (x[1] - 0.12) * (x[1] - 0.12)
+                + 0.05 * (x[0] - 0.35);
+            Ok::<_, Infallible>(vec![r0, r1])
+        })
+        .unwrap();
+        let config = NewtonKrylovConfig {
+            absolute_tolerance: 1.0e-10,
+            relative_tolerance: 0.0,
+            ..NewtonKrylovConfig::default()
+        };
+        let mut state = NewtonKrylovState::new(&problem, vec![0.0, 0.0], config).unwrap();
+        let report = state.run(&problem, 20);
+        assert!(
+            report.converged,
+            "FD Newton stalled instead of taking final inexact step: {report:?}"
+        );
+        assert!(report.residual_norm <= 1.0e-10);
+        assert!((state.x[0] - 0.35).abs() < 1.0e-9);
+        assert!((state.x[1] - 0.12).abs() < 1.0e-9);
+    }
 }
