@@ -215,7 +215,7 @@ impl DragLedger {
             });
         }
         let [u, v, w] = relative_velocity_mps;
-        let speed = u.hypot(v).hypot(w);
+        let speed = fs_math::det::hypot(fs_math::det::hypot(u, v), w);
         if speed == 0.0 {
             return Ok(DragWrench::default());
         }

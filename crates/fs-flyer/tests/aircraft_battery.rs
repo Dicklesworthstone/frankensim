@@ -944,8 +944,13 @@ fn trim_golden_digest() {
     // lift. The measured trim changes; its physical acceptance bands do not.
     // Golden bump 2026-11-03: the coupling spec v3 binds accepted-circulation
     // continuation, with changed final solver ulps and unchanged trim bands.
+    // Golden bump 2026-11-29 (frankensim-zjdcm): reconciles unrun post-Nov-3
+    // aircraft physics commits (3804f92c1e parasite-drag load point via det::hypot,
+    // 9e376ece4e separated lift pressure moments, a5bac2bf32 per-plane induced
+    // drag, 53e582cc45 shaft drivetrain design digest). Verified bit-identical
+    // in debug and release on aarch64; all physical trim bands remain unchanged.
     assert_eq!(
-        digest, "c4e842d466e5d9a77b5026acbbb94d684e18dd5479f601c5d5d3a5608799f4e0",
+        digest, "3673369a276a9973e3040305c7381e310fa0139f478d7751ac02a34c89faebc3",
         "trim golden moved — determinism regression or an intentional \
          model change requiring the golden-bump protocol"
     );
