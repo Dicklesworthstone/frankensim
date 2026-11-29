@@ -5,6 +5,7 @@ use fs_material::elastic::OrthotropicElastic;
 use fs_material::laminate::{LaminaLayer, LaminateSection, LayerLaw, ReferenceSurface};
 use fs_material::sheet::SheetMatrix;
 use fs_material::visco::tensor::TensorProny;
+use fs_plate::shell::mitc::strain::{PreparedElementStrain, integration_rule};
 use fs_plate::shell::mitc::{
     ConstraintFrame, MitcBudget, MitcShellModel, NodalDirectors, ShearShellSection,
     ShellConstraint, ShellMass, assemble_mitc3p, solve_static,
@@ -82,6 +83,64 @@ fn g0_single_layer_flat_shell_matches_homogeneous_owner() {
     }
 }
 
+fn integrated_laminate_work(
+    mesh: &ShellMesh,
+    directors: &NodalDirectors,
+    source: &LaminateSection,
+    field: &[f64],
+) -> (f64, f64) {
+    let base = ShearShellSection::from_laminate(source, 0.0).unwrap();
+    let a = source.a_pa_m();
+    let b = source.b_pa_m2();
+    let d = source.d_pa_m3();
+    let h = source.shear_pa_m();
+    let quad = integration_rule();
+    let mut total = 0.0;
+    let mut shear_only = 0.0;
+    let dot3 = |x: [f64; 3], m: &[f64; 9], y: [f64; 3]| -> f64 {
+        (0..3)
+            .map(|i| (0..3).map(|j| x[i] * m[3 * i + j] * y[j]).sum::<f64>())
+            .sum()
+    };
+    for (e, tri) in mesh.tris.iter().enumerate() {
+        let g = mesh.facet(e).unwrap();
+        let angle = g.frame[1][0].atan2(g.frame[0][0]);
+        let section = base.with_material_angle_rad(angle).unwrap();
+        let prepared =
+            PreparedElementStrain::new(mesh, e, directors, &section, &mut || false).unwrap();
+        let mut u18 = [0.0; 18];
+        for (local, &node) in tri.iter().enumerate() {
+            u18[6 * local..6 * (local + 1)].copy_from_slice(&field[6 * node..6 * (node + 1)]);
+        }
+        let strain = prepared.real_field(&u18, &mut || false).unwrap();
+        let (s, c) = angle.sin_cos();
+        let rotate3 = |v: [f64; 3]| {
+            [
+                c * c * v[0] + s * s * v[1] + s * c * v[2],
+                s * s * v[0] + c * c * v[1] - s * c * v[2],
+                -2.0 * s * c * v[0] + 2.0 * s * c * v[1] + (c * c - s * s) * v[2],
+            ]
+        };
+        for &(lambda, weight) in &quad {
+            let p = strain.at_barycentric(lambda).unwrap();
+            let mem = rotate3(p.membrane);
+            let ben = rotate3(p.gradient_per_m);
+            let gam = [
+                c * p.transverse_shear[0] + s * p.transverse_shear[1],
+                -s * p.transverse_shear[0] + c * p.transverse_shear[1],
+            ];
+            let sh = 0.5
+                * (h[0] * gam[0] * gam[0]
+                    + (h[1] + h[2]) * gam[0] * gam[1]
+                    + h[3] * gam[1] * gam[1]);
+            let mb = 0.5 * dot3(mem, a, mem) + dot3(mem, b, ben) + 0.5 * dot3(ben, d, ben);
+            shear_only += g.area_m2 * weight * sh;
+            total += g.area_m2 * weight * (mb + sh);
+        }
+    }
+    (total, shear_only)
+}
+
 #[test]
 fn g1_equilibrated_laminate_cross_shear_reaches_actual_shell_work() {
     let mut first = layer(2.0e8,0.002,400.0);
@@ -95,18 +154,40 @@ fn g1_equilibrated_laminate_cross_shear_reaches_actual_shell_work() {
     let source = LaminateSection::try_new_equilibrated_shear(vec![first,second],
         ReferenceSurface::Midsurface,0.17).unwrap();
     let (mesh,directors) = mesh(2,0.4);
-    let model = assemble(&mesh,&directors,ShearShellSection::from_laminate(&source,0.0).unwrap(),
-        &[],ShellMass::Consistent);
+    let section = ShearShellSection::from_laminate(&source,0.0).unwrap();
+    let model = assemble(&mesh,&directors,section,&[],ShellMass::Consistent);
     let h = source.shear_pa_m();
     assert!(h[1].abs()>1e-3*h[0]);
+    // Same A/B/D and diagonal H_11/H_22, but with off-diagonal cross-shear H_12 zeroed.
+    let uncoupled = ShearShellSection::new_coupled(
+        SheetMatrix::from_coefficients(*source.a_pa_m()).unwrap(),
+        *source.b_pa_m2(),
+        SheetMatrix::from_coefficients(*source.d_pa_m3()).unwrap(),
+        [h[0], 0.0, h[3]],
+        1.0,
+        source.i0_kg_m2(),
+        source.i1_kg_m(),
+        source.i2_kg(),
+        0.0,
+    )
+    .unwrap();
+    let uncoupled_model = assemble(&mesh, &directors, uncoupled, &[], ShellMass::Consistent);
     for gamma in [[0.002,0.003],[0.002,-0.003]] {
-        // Linear w with zero rotation is constant transverse shear; membrane,
-        // curvature and drilling strain all vanish on this planar shell.
+        // Linear w with zero nodal rotation induces both transverse shear and
+        // condensed internal MITC3+ director-bubble bending; independently
+        // integrate the condensed A/B/D/H strain energy and verify H_12 enters
+        // the actual shell operator with nonzero signed work.
         let field: Vec<_> = mesh.nodes.iter().flat_map(|p|
             [0.0,0.0,gamma[0]*p[0]+gamma[1]*p[1],0.0,0.0,0.0]).collect();
-        let expected = 0.5*0.4*(h[0]*gamma[0]*gamma[0]
-            +2.0*h[1]*gamma[0]*gamma[1]+h[3]*gamma[1]*gamma[1]);
-        near(model.strain_energy(&field).unwrap(),expected,2e-11);
+        let (expected, shear_work) = integrated_laminate_work(&mesh, &directors, &source, &field);
+        let actual = model.strain_energy(&field).unwrap();
+        assert!(shear_work > 0.0);
+        near(actual, expected, 2e-11);
+        let without_cross = uncoupled_model.strain_energy(&field).unwrap();
+        assert!(
+            (actual - without_cross).abs() > 1e-6 * actual,
+            "equilibrated cross-shear H_12 did not affect shell work: {actual:e} vs {without_cross:e}"
+        );
     }
 }
 
@@ -128,6 +209,7 @@ fn g1_prony_layer_preserves_directional_shear_in_actual_shell_energy() {
             gxz * s * s + gyz * c * c,
         ]
         .map(|g| (5.0 / 6.0) * h * g);
+        let mut energies_by_law = Vec::new();
         for law in [
             LayerLaw::Elastic(elastic.clone()),
             LayerLaw::Prony(prony.clone()),
@@ -143,6 +225,9 @@ fn g1_prony_layer_preserves_directional_shear_in_actual_shell_energy() {
                 ReferenceSurface::Midsurface,
             )
             .unwrap();
+            for (actual, expected) in source.shear_pa_m().iter().zip(shear) {
+                near(*actual, expected, 2e-12);
+            }
             let model = assemble(
                 &mesh,
                 &directors,
@@ -150,21 +235,24 @@ fn g1_prony_layer_preserves_directional_shear_in_actual_shell_energy() {
                 &[],
                 ShellMass::Consistent,
             );
+            let mut law_energies = Vec::new();
             for gamma in [[0.002, 0.0], [0.0, 0.003], [0.002, 0.003], [0.002, -0.003]] {
-                // Constant transverse shear in the actual MITC displacement
-                // field; membrane, bending and drilling work vanish.
                 let field: Vec<_> = mesh
                     .nodes
                     .iter()
                     .flat_map(|p| [0.0, 0.0, gamma[0] * p[0] + gamma[1] * p[1], 0.0, 0.0, 0.0])
                     .collect();
-                let expected = 0.5
-                    * width
-                    * (shear[0] * gamma[0] * gamma[0]
-                        + 2.0 * shear[1] * gamma[0] * gamma[1]
-                        + shear[3] * gamma[1] * gamma[1]);
-                near(model.strain_energy(&field).unwrap(), expected, 2e-11);
+                let (expected, shear_work) =
+                    integrated_laminate_work(&mesh, &directors, &source, &field);
+                let actual = model.strain_energy(&field).unwrap();
+                assert!(shear_work > 0.0);
+                near(actual, expected, 2e-11);
+                law_energies.push(actual);
             }
+            energies_by_law.push(law_energies);
+        }
+        for (e_elastic, e_prony) in energies_by_law[0].iter().zip(&energies_by_law[1]) {
+            near(*e_prony, *e_elastic, 2e-11);
         }
     }
 }
