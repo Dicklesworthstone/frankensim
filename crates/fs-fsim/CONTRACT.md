@@ -19,6 +19,12 @@
   refuses by name); a `(source ... :interface "<name>" :port "closed" ...)`
   drives it with a dimensionless history: a cut is `(step :t <s> :before 0%
   :after 100%)`, since a bare number is not a quantity.
+- A normal load: `(interface "<name>" :kind normal-load :a "<part>" :b "<part>")`
+  admits a `DraftInterfaceKind::NormalLoad`, which takes no card or state (any
+  other key refuses by name); fs-system feeds the one Hertz contact on part `:b`
+  its reaction into the one dry-friction mechanical contact on part `:a` as that
+  friction's normal force. `:reference-normal-force <N>` on a mechanical contact
+  (and on no other kind) is the force its card is read at.
 - `UNIT_DIMS`, `dims_to_unit`: canonical 17-unit SI dimension-to-unit mapping (exact union of `fs-cli` and `fs-runtime` tables) re-exported by both crates.
 
 ## Invariants

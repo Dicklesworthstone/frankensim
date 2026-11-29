@@ -2079,3 +2079,103 @@ fn a_balance_on_a_hairspring_fsim_beats_at_the_frequency_its_blade_gives() {
     let half = pi / phi;
     assert_eq!(f64::from(u32::try_from(first_return).unwrap()), half.ceil());
 }
+
+/// A NormalLoad from its `.fsim` (bead 3gc12.11.17): a steel ball rests on a held flat at its Hertz
+/// equilibrium under its own weight, and the contact's reaction is the normal force of a sled's dry
+/// friction on a held base. The ball does not move, so the reaction is its weight `m_b g`; the sled
+/// then slows at the constant `mu_k m_b g / m_s`, which the implicit midpoint integrates exactly, to
+/// rest at `t = v0 m_s / (mu_k m_b g)`, where static friction holds it.
+#[test]
+fn a_hertz_reaction_loads_a_sleds_dry_friction_from_its_fsim() {
+    let (young, nu, rho) = (200.0e9_f64, 0.3_f64, 7850.0_f64);
+    let (r, v0, dt, g, mu_k) = (0.05_f64, 0.1_f64, 1.0e-4_f64, 9.80665_f64, 0.3_f64);
+    let packs = CardPackSet::admit(vec![
+        elastic_pack("hz-steel", rho, young, nu),
+        dry_friction_pack("dry-good", "S355-ground", Some(0.5), mu_k),
+    ])
+    .unwrap();
+    let ledger = Ledger::open(":memory:").unwrap();
+    // Hertz (Johnson 1985, sec. 4.2): a sphere on a flat of the same steel, K = 4/3 E* sqrt(R), the
+    // weight held at the closure delta = (m_b g / K)^(2/3).
+    let m_b = rho * 4.0 / 3.0 * std::f64::consts::PI * r.powi(3);
+    let k = 4.0 / 3.0 * young / (2.0 * (1.0 - nu * nu)) * r.sqrt();
+    let delta = (m_b * g / k).powf(2.0 / 3.0);
+    let a = mu_k * m_b * g / (rho * 0.1 * 0.1 * 0.05);
+    let free = |part: &str, geometry: &str, v: f64| {
+        format!(
+            "(part \"{part}\" :kind rigid-body :geometry {geometry} :material \"hz-steel\" \
+             :query-temp 293.15K :physics (mechanics) :fidelity lumped :initial (:position \
+             (0m 0m 0m) :orientation (1 0 0 0) :linear-velocity ({v}m/s 0m/s 0m/s) \
+             :angular-velocity (0rad/s 0rad/s 0rad/s)))"
+        )
+    };
+    let held = |part: &str| {
+        format!(
+            "(part \"{part}\" :kind driven-body :geometry (box 0.2m 0.2m 0.02m) :material \
+             \"hz-steel\" :query-temp 293.15K :physics (mechanics) :fidelity lumped) (source \
+             \"hold_{part}\" :part \"{part}\" :port \"mechanics\" :history (constant 0m/s))"
+        )
+    };
+    let src = format!(
+        r#"(assembly "loaded_sled" (version 1) (units "SI") (seed 0x47)
+  (versions (constellation "2026-07") (workspace "test-v1")) (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) (reference-state assembled)
+  (environment earth-lab-air)
+  (time-plan :horizon 0.05s :dt 0.0001s :sample-rate 10000Hz)
+  {} {} {} {}
+  (joint "drop" :kind prismatic :parent root :child "ball" :axis (0 0 1))
+  (interface "seat" :kind hertz-contact :a "ball" :b "flat" :maximum-force 1000N :maximum-penetration 0.0001m :initial-closure {delta:.24}m)
+  (interface "pad" :kind mechanical-contact :a "sled" :b "base" :card "S355-ground" :family "dry-friction" :reference-normal-force 40N :initial-slip 0.1m/s :query-at (sliding_speed 0.1m/s))
+  (interface "press" :kind normal-load :a "sled" :b "ball")
+  (probe "sled_v" :kind field-quantity :target "sled" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 10000Hz)
+  (probe "ball_x" :kind field-quantity :target "ball" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 10000Hz))"#,
+        free("ball", "(sphere 0.05m)", 0.0),
+        held("flat"),
+        free("sled", "(box 0.1m 0.1m 0.05m)", v0),
+        held("base"),
+    );
+    let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+    let exp = explain_assembly_run(&ledger, id).unwrap();
+    let pj = exp.probe_series_json.as_deref();
+    let v = extract_probe_values(pj, "sled_v");
+    let x = extract_probe_values(pj, "ball_x");
+    // Kinetic friction while the slip stays positive, then held at rest.
+    let n_stop = (v0 / (a * dt)).floor();
+    assert_eq!(v.len(), 501);
+    let mut worst = 0.0_f64;
+    for (n, vn) in v.iter().enumerate() {
+        let nf = f64::from(u32::try_from(n).unwrap());
+        let want = if nf <= n_stop { v0 - a * nf * dt } else { 0.0 };
+        worst = worst.max((vn - want).abs());
+        let tol = 64.0 * f64::EPSILON * (nf + 1.0) * v0;
+        assert!((vn - want).abs() <= tol, "step {n}: v {vn} against {want}");
+    }
+    // The ball stays at its equilibrium: the reaction it feeds the friction is its weight.
+    let x_worst = x.iter().map(|xn| (xn - x[0]).abs()).fold(0.0_f64, f64::max);
+    assert!(x_worst <= 1.0e-9 * delta, "ball moved {x_worst} m");
+    eprintln!("NL_MEASURED worst_v {worst:e} ball_x {x_worst:e} delta {delta:e} a {a} {n_stop}");
+    let rcpt = exp.lowering_receipt_json.as_deref().unwrap();
+    assert!(rcpt.contains("normal_load_signal") && rcpt.contains("reference_normal_force"));
+    let press = r#":kind normal-load :a "sled" :b "ball""#;
+    for (bad, want) in [
+        (
+            src.replace(":reference-normal-force 40N", ":normal-force 40N"),
+            "both normal_force and NormalLoad given",
+        ),
+        (
+            src.replace(" :reference-normal-force 40N", ""),
+            "NormalLoad requires reference_normal_force",
+        ),
+        (
+            src.replace(press, r#":kind normal-load :a "sled" :b "base""#),
+            "NormalLoad needs one dry-friction (a) and one HertzContact (b)",
+        ),
+        (
+            src.replace(press, &format!("{press} :card \"S355-ground\"")),
+            "a normal load takes no card or state",
+        ),
+    ] {
+        let msg = run_dry_fsim(&ledger, &packs, &bad).unwrap_err();
+        assert!(msg.contains(want), "expected `{want}` in: {msg}");
+    }
+}

@@ -1669,6 +1669,7 @@ pub fn admit_assembly_source(
                         "memory",
                         "sign",
                         "normal-force",
+                        "reference-normal-force",
                         "heat-partition-a",
                         "heat-partition-effusivity",
                         "initial-slip",
@@ -1740,6 +1741,7 @@ pub fn admit_assembly_source(
                     ("normal-pressure", "normal_pressure", PRESSURE),
                     ("thickness", "thickness", LENGTH),
                     ("normal-force", "normal_force", FORCE),
+                    ("reference-normal-force", "reference_normal_force", FORCE),
                     ("initial-slip", "initial_slip", VELOCITY),
                 ] {
                     if let Some(n) = kw.get(flag) {
@@ -1895,12 +1897,20 @@ pub fn admit_assembly_source(
                         return Err(err(format!("{scope}: a latch takes no card or state")));
                     }
                     "latch" => DraftInterfaceKind::Latch,
+                    // A normal load carries the one Hertz contact's reaction on part `:b` into
+                    // the one dry friction on part `:a`, as that friction's normal force.
+                    "normal-load" if kw.len() > 3 => {
+                        let what = "a normal load takes no card or state";
+                        return Err(err(format!("{scope}: {what}")));
+                    }
+                    "normal-load" => DraftInterfaceKind::NormalLoad,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
                 let contact = matches!(kind, DraftInterfaceKind::MechanicalContact { .. });
                 for flag in [
                     "memory",
                     "normal-force",
+                    "reference-normal-force",
                     "heat-partition-a",
                     "heat-partition-effusivity",
                     "initial-slip",
@@ -2300,6 +2310,39 @@ mod tests {
                 panic!("expected refusal for {bad}")
             };
             assert!(e.what.contains(needle), "`{}` missing `{needle}`", e.what);
+        }
+    }
+
+    #[test]
+    fn a_normal_load_admits_without_a_card_round_trips_and_refuses_by_name() {
+        let nl = |kind: &str, extra: &str| {
+            admit(&format!(
+                ") (part \"sled\" :kind rigid-body :geometry (box 0.1m 0.1m 0.05m) \
+                 :physics (mechanics) :fidelity lumped) (interface \"press\" :kind {kind} \
+                 :a \"sled\" :b \"rotor\"{extra}"
+            ))
+        };
+        let a = nl("normal-load", "").expect("a normal load admits without a card");
+        let txt = std::str::from_utf8(&a.canonical_source).unwrap();
+        let js = crate::json::print_checked(&crate::sexpr::parse(txt).unwrap()).unwrap();
+        let none = PackCatalog::from_raw_bytes(&[]).unwrap();
+        for b in [a.canonical_source.as_slice(), js.as_bytes()] {
+            let again = admit_assembly_source(b, &none).unwrap();
+            let kind = &again.draft.input().interfaces[0].kind;
+            assert_eq!(kind, &DraftInterfaceKind::NormalLoad);
+        }
+        let nc = "a normal load takes no card or state";
+        let hc = ":maximum-force needs a hertz contact";
+        let mc = ":reference-normal-force needs a mechanical contact";
+        for (kind, extra, want) in [
+            ("normal-load", " :card \"x\" :family \"y\"", nc),
+            ("normal-load", " :normal-force 5N", nc),
+            ("normal-load", " :maximum-force 5N", hc),
+            ("heat-route", " :reference-normal-force 5N", mc),
+            ("normal-lode", "", "unsupported kind `normal-lode`"),
+        ] {
+            let e = nl(kind, extra).err().unwrap();
+            assert!(e.what.contains(want), "{kind}{extra}: {}", e.what);
         }
     }
 
