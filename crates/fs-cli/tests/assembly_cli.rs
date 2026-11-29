@@ -24,6 +24,8 @@ const PINNED_HEATSINK_PACKAGE_ROOT: &str =
 
 const SLIDER_FSIM: &str = include_str!("../../../examples/assemblies/thermo_mech_slider.fsim");
 const TWO_BODY_FSIM: &str = include_str!("../../../examples/assemblies/two_body_conduction.fsim");
+const NONMATCHING_FSIM: &str =
+    include_str!("../../../examples/assemblies/nonmatching_thermal_pair.fsim");
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -527,4 +529,177 @@ fn binary_lowers_atkins_contact_resistance_and_refuses_missing_area() {
     ]);
     assert_eq!(r2.status.code(), Some(i32::from(exit::REFUSED)));
     assert!(s(&r2.stderr).contains("requires positive :area"));
+}
+
+fn robin_crossed_heat_j(
+    length_m: f64,
+    area_m2: f64,
+    rho_c: f64,
+    k: f64,
+    rpp: f64,
+    t_s: f64,
+) -> f64 {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let bi = 2.0 * length_m / (k * rpp);
+    let fo = k * t_s / (rho_c * length_m * length_m);
+    let mut held = 0.0;
+    for n in 0_u32..64 {
+        let (mut lo, mut hi) = (f64::from(n) * PI, f64::from(n) * PI + FRAC_PI_2);
+        for _ in 0..80 {
+            let mid = 0.5 * (lo + hi);
+            if mid * mid.tan() < bi {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let b = 0.5 * (lo + hi);
+        let term = 4.0 * b.sin() / (2.0 * b + (2.0 * b).sin()) * b.sin() / b * (-b * b * fo).exp();
+        held += term;
+        if term.abs() < 1.0e-17 {
+            break;
+        }
+    }
+    rho_c * length_m * area_m2 * 0.5 * (305.0 - 290.0) * (1.0 - held)
+}
+
+fn last_probe_value(explain_json: &str, probe_name: &str) -> f64 {
+    let tag = format!("\"name\":\"{probe_name}\"");
+    let after = explain_json
+        .split(&tag)
+        .nth(1)
+        .unwrap_or_else(|| panic!("missing probe {probe_name}"));
+    let vals = after
+        .split("\"values\":[")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .unwrap_or_else(|| panic!("missing values for {probe_name}"));
+    vals.rsplit(',')
+        .next()
+        .unwrap()
+        .trim()
+        .parse::<f64>()
+        .unwrap()
+}
+
+#[test]
+fn binary_runs_nonmatching_fe_conduction_and_converges() {
+    let dir = scratch_dir("nonmatching_fe_conv");
+    let alum = repo_path("examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let atk = repo_path("examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk");
+    let (m, ic) = (alum.to_str().unwrap(), atk.to_str().unwrap());
+
+    let run_pair = |tag: &str, src: &str| -> (f64, f64, String) {
+        let f = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&f, src).unwrap();
+        let out = bin_run(&[
+            "--json",
+            "run",
+            f.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--materials",
+            m,
+            "--interfaces",
+            ic,
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(i32::from(exit::SUCCESS)),
+            "{tag}: {}",
+            s(&out.stderr)
+        );
+        let id = jstr(&s(&out.stdout), "run").to_owned();
+        let ej = s(&bin_run(&["--json", "explain", &id, db.to_str().unwrap()]).stdout);
+        (
+            last_probe_value(&ej, "hot_mean_temp"),
+            last_probe_value(&ej, "cold_mean_temp"),
+            ej,
+        )
+    };
+
+    let (l, a, rho_c, k, rpp) = (0.048, 0.024 * 0.024, 2700.0 * 945.584, 218.0, 3.0946e-5);
+    let c_slab = rho_c * l * a;
+    let q_excess = c_slab * 0.5 * (305.0 - 290.0);
+    let q_exact = robin_crossed_heat_j(l, a, rho_c, k, rpp, 2.7);
+
+    // Coarse non-matching rung (2x1x1 vs 4x2x2, dt = 0.1 s) vs gallery rung (4x2x2 vs 6x3x3, dt = 0.05 s).
+    let coarse_src = NONMATCHING_FSIM
+        .replace(":dt 0.05s :sample-rate 20Hz", ":dt 0.1s :sample-rate 10Hz")
+        .replace(":h-target 0.012m", ":h-target 0.024m")
+        .replace(":h-target 0.008m", ":h-target 0.012m")
+        .replace(":sample-rate 20Hz)", ":sample-rate 10Hz)");
+    let (th_c, tc_c, _) = run_pair("coarse", &coarse_src);
+    let (th_f, tc_f, ej_f) = run_pair("gallery", NONMATCHING_FSIM);
+
+    let (qh_c, qc_c) = (c_slab * (305.0 - th_c), c_slab * (tc_c - 290.0));
+    let (qh_f, qc_f) = (c_slab * (305.0 - th_f), c_slab * (tc_f - 290.0));
+    let (err_c, err_f) = (
+        (qh_c - q_exact).abs() / q_excess,
+        (qh_f - q_exact).abs() / q_excess,
+    );
+    assert!((qh_c - qc_c).abs() <= 1.0e-9 && (qh_f - qc_f).abs() <= 1.0e-9);
+    assert!(
+        err_f <= 1.2e-2 && err_c > 2.5 * err_f,
+        "err_c={err_c} err_f={err_f}"
+    );
+    assert!(ej_f.contains("\"trace_a_vertices\"") && ej_f.contains("\"trace_b_vertices\""));
+}
+
+#[test]
+fn binary_refuses_invalid_nonmatching_fe_conduction_inputs() {
+    let dir = scratch_dir("nonmatching_fe_refuse");
+    let alum = repo_path("examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let atk = repo_path("examples/system/atkins1964/al6061t6-lathe-0p30um-vacuum.fsintpk");
+    let (m, ic) = (alum.to_str().unwrap(), atk.to_str().unwrap());
+
+    // Five explicit refusals: order!=1, rotated box, gap, wrong area, out-of-Atkins-window T.
+    let cases = [
+        (
+            "bad_order",
+            NONMATCHING_FSIM.replace(":order 1", ":order 2"),
+            "only P1",
+        ),
+        (
+            "rotated",
+            NONMATCHING_FSIM.replacen(":orientation (1 0 0 0)", ":orientation (0.6 0 0 0.8)", 1),
+            "axis-aligned",
+        ),
+        (
+            "gap",
+            NONMATCHING_FSIM.replace(
+                ":position (0.072m 0.012m 0.012m)",
+                ":position (0.075m 0.012m 0.012m)",
+            ),
+            "do not abut",
+        ),
+        (
+            "bad_area",
+            NONMATCHING_FSIM.replace(":area 0.000576m^2", ":area 0.001m^2"),
+            "does not match touching face area",
+        ),
+        (
+            "ood_temp",
+            NONMATCHING_FSIM.replace(":temperature 305K", ":temperature 350K"),
+            "outside the validity",
+        ),
+    ];
+    for (tag, src, needle) in cases {
+        let f = dir.join(format!("{tag}.fsim"));
+        let db = dir.join(format!("{tag}.db"));
+        std::fs::write(&f, src).unwrap();
+        let out = bin_run(&[
+            "--json",
+            "run",
+            f.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--materials",
+            m,
+            "--interfaces",
+            ic,
+        ]);
+        assert_eq!(out.status.code(), Some(i32::from(exit::REFUSED)), "{tag}");
+        let err = s(&out.stderr).to_lowercase();
+        assert!(err.contains(&needle.to_lowercase()), "{tag}: {err}");
+    }
 }

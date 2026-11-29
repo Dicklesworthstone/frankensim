@@ -65,7 +65,8 @@ FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
   "$ASM_DIR/rubber_mount_creep_288k.fsim" "$ASM_DIR/rubber_mount_creep_298k.fsim" "$RUBBER_PACK"
   "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim"
-  "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK")
+  "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK"
+  "$ASM_DIR/nonmatching_thermal_pair.fsim")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -150,6 +151,8 @@ run_case servo "$ASM_DIR/servo_mass.fsim" --materials "$STEEL_PACK"
 run_case thermostat "$ASM_DIR/thermostat_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
 # Two-head Mylar drum + N2 cavity + hickory strike + baffled-pressure microphones (.11.9 R4 / .11.10 item 4)
 run_case drum "$ASM_DIR/drum_strike.fsim" --materials "$MYLAR_PACK" --materials "$HICKORY_PACK" --materials "$N2_PACK"
+# Two abutting pure-Al FE slabs on non-matching cross grids through Atkins 1964 contact (.11.10 item 5, Slice E)
+run_case nonmatching "$ASM_DIR/nonmatching_thermal_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -532,6 +535,41 @@ dr_f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]
 assert abs(dmb[238] - (-18.529363842422068)) <= 1e-10 and abs(dmr[238] - (-12.80474246230435)) <= 1e-10, (dmb[238], dmr[238])
 assert dr_f32(dmb[115]) == 0x41de6933 and wres(e_dr) <= 1e-10, (hex(dr_f32(dmb[115])), wres(e_dr))
 
+# 14. Two pure-Al FE slabs on non-matching cross grids (4x2x2 vs 6x3x3) through Atkins 1964 contact (Bi=14.23, Slice E)
+e_nm = ld("nonmatching.explain.json"); pnm = probes(e_nm); rb_nm = e_nm["lowering_receipt"]["body"]
+nm_cm = {c["part_name"]: {q["parameter"]: q["value"] for q in c["parameter_sources"]} for c in rb_nm["components"]}
+nm_im = {q["parameter"]: q["value"] for q in rb_nm["interfaces"][0]["parameter_sources"]}
+assert nm_cm["slab_hot"]["cells_x"] == 4.0 and nm_cm["slab_hot"]["cells_y"] == 2.0 and nm_cm["slab_hot"]["cells_z"] == 2.0
+assert nm_cm["slab_cold"]["cells_x"] == 6.0 and nm_cm["slab_cold"]["cells_y"] == 3.0 and nm_cm["slab_cold"]["cells_z"] == 3.0
+assert nm_im["trace_a_vertices"] == 9.0 and nm_im["trace_b_vertices"] == 16.0 and nm_im["overlap_quadrature_points"] == 144.0
+nm_L, nm_A = 0.048, 0.024 * 0.024
+nm_rc, nm_k = nm_cm["slab_hot"]["volumetric_heat_capacity.held"], nm_cm["slab_hot"]["thermal_conductivity.held"]
+nm_rpp, nm_G = nm_im["area-specific-thermal-contact-resistance"], nm_im["contact_conductance"]
+assert abs(nm_G - nm_A / nm_rpp) <= 1e-9 * (nm_A / nm_rpp), (nm_G, nm_A / nm_rpp)
+nm_C, nm_t = nm_rc * nm_L * nm_A, 2.7
+nm_Fo, nm_Bi = nm_k * nm_t / (nm_rc * nm_L * nm_L), 2.0 * nm_L / (nm_k * nm_rpp)
+nm_held = 0.0
+for n in range(64):
+  lo, hi = n * math.pi, n * math.pi + 0.5 * math.pi
+  for _ in range(80):
+    mid = 0.5 * (lo + hi)
+    if mid * math.tan(mid) < nm_Bi: lo = mid
+    else: hi = mid
+  b = 0.5 * (lo + hi)
+  term = 4.0 * math.sin(b) / (2.0 * b + math.sin(2.0 * b)) * math.sin(b) / b * math.exp(-b * b * nm_Fo)
+  nm_held += term
+  if abs(term) < 1e-17: break
+nm_Qex = nm_C * 0.5 * (305.0 - 290.0); nm_Qexact = nm_Qex * (1.0 - nm_held)
+nm_Qlump = nm_Qex * (1.0 - math.exp(-2.0 * nm_G * nm_t / nm_C))
+nm_th, nm_tc = pnm["hot_mean_temp"], pnm["cold_mean_temp"]
+assert len(nm_th) == len(nm_tc) == 55 and 289.35 <= min(nm_tc) and max(nm_th) <= 305.85
+nm_Qh, nm_Qc = nm_C * (305.0 - nm_th[-1]), nm_C * (nm_tc[-1] - 290.0)
+nm_fe_rel, nm_lump_rel = abs(nm_Qh - nm_Qexact) / nm_Qex, abs(nm_Qlump - nm_Qexact) / nm_Qex
+nm_enth, nm_ent = abs(nm_Qh - nm_Qc), e_nm["window_ledger"]["totals"]["entropy_generated_j_per_k"]
+assert nm_fe_rel <= 1.2e-2 and nm_lump_rel >= 0.40, (nm_fe_rel, nm_lump_rel)
+assert nm_enth <= 1e-9 and wres(e_nm) <= 1e-12 and nm_ent > 0.01, (nm_enth, wres(e_nm), nm_ent)
+assert all(nd["entropy_generated_j_per_k"] > 0.0 for nd in e_nm["window_ledger"]["nodes"])
+
 receipt = {
   "schema": "frankensim.e2e.assemblies-summary.v1",
   "authority": "Estimate-only",
@@ -572,6 +610,10 @@ receipt = {
       "exterior_air": {"sound_speed_m_s": dr_c, "density_kg_m3": dr_rho},
       "arrival_samples": {"batter": dr_ib, "resonant": dr_ir, "expected_tof": dr_tof},
       "errors": {"batter_peak_pa": dr_pkb, "resonant_peak_pa": dr_pkr, "energy_residual_j": wres(e_dr)}},
+    "nonmatching_thermal_pair": {"run": ld("nonmatching.run.json")["run"],
+      "biot_number": nm_Bi, "trace_vertices": [9, 16], "overlap_quadrature_points": 144,
+      "errors": {"fe_crossed_heat_rel": nm_fe_rel, "lumped_crossed_heat_rel": nm_lump_rel,
+                 "enthalpy_j": nm_enth, "entropy_generated_j_per_k": nm_ent, "energy_residual_j": wres(e_nm)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }
