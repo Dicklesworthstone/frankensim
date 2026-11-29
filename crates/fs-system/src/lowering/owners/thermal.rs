@@ -33,7 +33,7 @@ use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::MaterialRef;
 use fs_scenario::assembly::draft::DraftInterfaceKind;
 use fs_scenario::assembly::draft::{
-    DraftAssembly, DraftGeometrySource, DraftPartDecl, DraftPartKind, PhysicsDomain,
+    DraftAssembly, DraftGeometrySource, DraftPartDecl, DraftPartKind, FidelityRung, PhysicsDomain,
     PrimitiveShape, SourceTarget, StepPolicy, TimeHistory, TimeScheme,
 };
 use fs_scenario::entity::EntityId;
@@ -328,6 +328,11 @@ fn is_cell(laws: &CaloricLaws, cards: &CardStore, part: &DraftPartDecl) -> bool 
         .and_then(|material| cards.material(&material.card));
     part.kind == DraftPartKind::Solid
         && part.physics.iter().eq([&PhysicsDomain::Thermal])
+        && !part
+            .fidelity
+            .rungs
+            .iter()
+            .any(|rung| matches!(rung, FidelityRung::FiniteElement { .. }))
         && card.is_some_and(|card| laws.model(card.models()).is_some())
 }
 

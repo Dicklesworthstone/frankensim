@@ -235,6 +235,21 @@ constructors:
   card's `thermal_conductivity`, read at the declared query point and held
   for the run (`thermal_conductivity.held`). A law without one is refused
   by name.
+- `owners::conduction` (feature `conduction-slices`): axis-aligned thermal-only
+  `Solid` box parts declaring `FidelityRung::FiniteElement` (`order: 1`,
+  `h_target`) lower onto owned `fs-conduction` `ConductionBody<'static>` nodes
+  with Kuhn-tetrahedron meshes sized by `round(side / h_target)` (`<= 64` per
+  axis, `<= 4096` cells total). `thermal-contact-resistance` interfaces joining
+  abutting box faces of matching rectangle and declared `:area` lower via
+  `ConductionBody::mapped_contact` onto `ConductanceMatrix` trace contacts,
+  supporting both matching and non-matching cross grids. Each body's observer
+  publishes its capacitance-weighted mean temperature `Observed::Cell`.
+  No claim: bulk `density`, `specific_heat_capacity.held`,
+  `thermal_conductivity.held`, and interface `R''` are queried once and held
+  constant (initial temperatures are checked against the interface card's `T`
+  domain and temperature-varying `R''(T)` is refused); order `!= 1`, non-box
+  or rotated geometry, non-abutting faces, third bodies, and external heat
+  sources on FE conduction bodies are refused.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named

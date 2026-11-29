@@ -629,6 +629,24 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
             "modal" => Err(err(format!(
                 "{scope}: :fidelity (modal <mode_count>) requires exactly one mode_count"
             ))),
+            "finite-element" => {
+                let kw = kwargs(&v[1..], &["order", "h-target"], scope)?;
+                let order = match req(&kw, "order", scope)?.kind {
+                    NodeKind::Int(n) if (1..=6).contains(&n) => u8::try_from(n)
+                        .map_err(|_| err(format!("{scope}: :order `{n}` out of range")))?,
+                    _ => {
+                        return Err(err(format!(
+                            "{scope}: :fidelity (finite-element ...) requires :order in 1..=6"
+                        )));
+                    }
+                };
+                let h_target = as_qty_d(
+                    req(&kw, "h-target", scope)?,
+                    LENGTH,
+                    "finite-element.h-target",
+                )?;
+                Ok(FidelityRung::FiniteElement { order, h_target })
+            }
             _ => Err(err(format!("{scope}: unsupported :fidelity"))),
         },
         NodeKind::Symbol(s) => Err(err(format!("{scope}: unsupported :fidelity `{s}`"))),
@@ -2549,9 +2567,31 @@ mod tests {
             (":query-at (T)", "lumped", "pairs keys"),
             (":query-at (T 300K)", "(one-d-field 2)", "(one-d-field 2)"),
             (":query-at (T 300K)", "modal", "`modal`"),
+            (
+                ":query-at (T 300K)",
+                "(finite-element :order 0 :h-target 0.01m)",
+                ":order in 1..=6",
+            ),
+            (
+                ":query-at (T 300K)",
+                "(finite-element :order 1 :h-target 1s)",
+                "dimensions",
+            ),
         ] {
             assert!(slab(e, f).err().unwrap().what.contains(n));
         }
+        let fe = slab(
+            ":query-at (mean-temperature 297.15K bulk-density 41kg/m^3 source-lot-srm1453 1)",
+            "(finite-element :order 1 :h-target 0.012m)",
+        )
+        .unwrap();
+        assert_eq!(
+            fe.draft.input().parts[1].fidelity.rungs,
+            [FidelityRung::FiniteElement {
+                order: 1,
+                h_target: QtyAny::new(0.012, LENGTH),
+            }]
+        );
         let reqs = admit(
             ") (requirement \"m\" :analysis modal :probe \"modal.frequency_hz\" :stat min :relation at-least :limit 1Hz) \
                (requirement \"h\" :analysis harmonic :probe \"harmonic.transfer_magnitude\" :stat max :relation at-most :limit 0.5s) \

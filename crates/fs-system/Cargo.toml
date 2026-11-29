@@ -23,10 +23,14 @@ phs = ["dep:fs-phs"]
 modal-slices = ["dep:fs-nlmodal"]
 # Owner slice for modal circular plates (TensionedDisk + slice_window -> ModalStructure).
 plate-slices = ["slices", "modal-slices", "dep:fs-plate", "dep:fs-modal"]
+# Owner slice for 3-D finite-element thermal conduction (ConductionBody + mapped_contact).
+conduction-slices = ["slices", "dep:fs-alloc", "dep:fs-conduction"]
 
 [dependencies]
 fs-adjoint = { path = "../fs-adjoint" }
+fs-alloc = { path = "../fs-alloc", optional = true }
 fs-blake3 = { path = "../fs-blake3" }
+fs-conduction = { path = "../fs-conduction", features = ["component"], optional = true }
 fs-dcontact = { path = "../fs-dcontact", features = ["component"], optional = true }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }

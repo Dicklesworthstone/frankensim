@@ -2358,7 +2358,7 @@ impl ProvenanceRecorder {
     }
 }
 
-fn build_query_point(
+pub(crate) fn build_query_point(
     item_scope: &str,
     declared: &[(fs_scenario::assembly::ParameterKey, fs_qty::QtyAny)],
     ambient_temp_k: f64,

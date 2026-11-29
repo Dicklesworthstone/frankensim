@@ -33,6 +33,8 @@ use super::{
 };
 use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 
+#[cfg(feature = "conduction-slices")]
+pub mod conduction;
 pub mod contact;
 pub mod gas;
 pub mod mbd;
@@ -69,6 +71,8 @@ pub fn register_owner_defaults(registry: &mut LoweringRegistry) {
 pub fn register_owners(registry: &mut LoweringRegistry, caloric: thermal::CaloricLaws) {
     registry.register_group(mbd::GROUP, mbd::select, mbd::lower);
     thermal::register(registry, caloric);
+    #[cfg(feature = "conduction-slices")]
+    conduction::register(registry);
     gas::register(registry);
     contact::register(registry);
     #[cfg(feature = "plate-slices")]
