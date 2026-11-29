@@ -26,9 +26,9 @@ impl Mesh1d {
     /// owns that quadrature/model accuracy. All arrays are retained unchanged.
     pub fn new(positions: Vec<f64>, areas: Vec<f64>, volumes: Vec<f64>) -> Result<Self, Error> {
         let n = volumes.len();
-        if !(2..=MAX_EULER_CELLS).contains(&n) || positions.len() != n + 1 || areas.len() != n + 1 {
+        if !(1..=MAX_EULER_CELLS).contains(&n) || positions.len() != n + 1 || areas.len() != n + 1 {
             return Err(Error::Invalid(
-                "mesh needs 2..=MAX_EULER_CELLS volumes and one more face",
+                "mesh needs 1..=MAX_EULER_CELLS volumes and one more face",
             ));
         }
         if positions.iter().any(|x| !x.is_finite())
@@ -60,7 +60,7 @@ impl Mesh1d {
     }
     /// Constant-area mesh with a declared uniform cell width, starting at zero.
     pub fn uniform(cells: usize, width: Length, area: f64) -> Result<Self, Error> {
-        if !(2..=MAX_EULER_CELLS).contains(&cells)
+        if !(1..=MAX_EULER_CELLS).contains(&cells)
             || !positive(width.value())
             || !positive(area)
             || !positive(width.value() * area)

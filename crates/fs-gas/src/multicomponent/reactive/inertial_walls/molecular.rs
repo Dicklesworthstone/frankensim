@@ -362,7 +362,7 @@ impl ReactingEuler1d {
                     let displacement = [0, right].map(|end| {
                         self.trial.mesh.positions()[end] - self.accepted.mesh.positions()[end]
                     });
-                    mechanical_report(gas, exchange, original, loads, speed, displacement, area)
+                    mechanical_report(*gas, exchange, original, loads, speed, displacement, area)
                         .map_err(ReactiveError::from)
                 },
                 |error| {

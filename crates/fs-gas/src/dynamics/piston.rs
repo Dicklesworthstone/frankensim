@@ -613,7 +613,15 @@ pub(crate) fn solve<R, E: From<PistonError>>(
     controls: PistonControl,
     mut trial: impl FnMut(f64) -> Result<PistonStep<R>, E>,
 ) -> Result<PistonStep<R>, E> {
-    let mut evaluate = |speed| -> Result<PistonStep<R>, E> {
+    solve_boxed(initial, controls, |speed| trial(speed).map(Box::new)).map(|step| *step)
+}
+
+pub(crate) fn solve_boxed<R, E: From<PistonError>>(
+    initial: f64,
+    controls: PistonControl,
+    mut trial: impl FnMut(f64) -> Result<Box<PistonStep<R>>, E>,
+) -> Result<Box<PistonStep<R>>, E> {
+    let mut evaluate = |speed| -> Result<Box<PistonStep<R>>, E> {
         let value = trial(speed)?;
         if value.momentum_residual_n_s == 0.0 && !value.admitted(controls) {
             return Err(PistonError::Balance {

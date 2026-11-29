@@ -175,6 +175,7 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
     let mut maximum_gradient_residual = 0.0_f64;
     let mut maximum_mass_frame_residual = 0.0_f64;
     owner.work.current.copy_from_slice(&flow.states);
+    owner.work.primitive.copy_from_slice(&flow.work.primitive);
     let DissipationOperator {
         gas,
         mesh,

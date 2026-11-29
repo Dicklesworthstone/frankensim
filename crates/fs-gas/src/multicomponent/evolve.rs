@@ -303,6 +303,7 @@ impl MixtureEuler1d {
             return Err(Error::Invalid("coupled scratch flow has a different owner"));
         }
         self.states.copy_from_slice(&other.states);
+        self.work.primitive.copy_from_slice(&other.work.primitive);
         self.time = other.time;
         Ok(())
     }
@@ -336,6 +337,7 @@ impl MixtureEuler1d {
             poll(cancelled)?;
             to.copy_from_slice(from);
         }
+        self.work.primitive.copy_from_slice(&other.work.primitive);
         self.time = other.time;
         Ok(())
     }

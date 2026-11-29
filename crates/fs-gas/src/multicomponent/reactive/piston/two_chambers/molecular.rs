@@ -4,7 +4,7 @@ use super::initial_duration;
 use crate::body_force::{BodyForce, ForceControl};
 use crate::dynamics::piston::{
     MechanicalExchange, Piston, PistonControl, PistonLoad, PistonStep, PistonSuspension,
-    SuspendedPistonStep, mechanical_report, solve, suspension, validate,
+    SuspendedPistonStep, mechanical_report, solve_boxed, suspension, validate,
 };
 use crate::multicomponent::Error as FlowError;
 use crate::multicomponent::dissipation::{DissipationControl, DissipationOperator, TransportLaw};
@@ -323,7 +323,7 @@ impl ReactingEuler1d {
                 ));
             }
             let mut shorter_duration = None;
-            let attempt = solve(original_piston.velocity_m_s(), piston_controls, |speed| {
+            let attempt = solve_boxed(original_piston.velocity_m_s(), piston_controls, |speed| {
                 poll(&mut cancelled)?;
                 gas_trials += 1;
                 let left = match self.moving_molecular_trial(
@@ -421,10 +421,12 @@ impl ReactingEuler1d {
                     displacement,
                     area,
                 )
+                .map(Box::new)
                 .map_err(ReactiveError::from)
             })
             .and_then(|report| {
-                suspension::finish(suspension, report, load, duration, piston_controls)
+                suspension::finish(suspension, *report, load, duration, piston_controls)
+                    .map(Box::new)
                     .map_err(ReactiveError::from)
             });
             match attempt {
@@ -437,7 +439,7 @@ impl ReactingEuler1d {
                     left_operator.publish_motion();
                     right_operator.publish_motion();
                     piston.accept(report);
-                    return Ok(step);
+                    return Ok(*step);
                 }
                 Err(ReactiveError::Cancelled) => return Err(ReactiveError::Cancelled),
                 Err(error) => {
