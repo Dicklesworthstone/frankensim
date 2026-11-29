@@ -5358,3 +5358,26 @@ pivot, slide axis, start pose and gap. Refused by name: `:gap`,
 tip beside it, a parent neither ground nor an in-plane slide, a start overlap.
 fs-runtime's `runtime_core` holds the pose, closure and rebound. No claim:
 another face or corner of either part, friction.
+
+## A rope (bead `frankensim-rc-1109-root-3gc12.13.1`, O4e)
+
+A `Rope` interface lowers to a lossless one-sided linear spring (a
+`ContactInterface` of exponent 1), `K = E f d^2 / L`: `E` (`rope_modulus`)
+and `f` (`metallic_area_factor`) from the rope's own card, read at its query
+point and at `rope_diameter = d`, so that the card's validity box holds the
+diameter; that card is the receipt's third body. The tie is `point` on side
+`a`, carried by a pin as above or by side `a`'s own root slide along the rope
+(the turn held at zero). The rope runs along `normal`, a world axis from the
+tie toward side `b`, and pulls only along it. The far end is side `b`'s place
+along `normal`: a ground part, or a root slide along the rope whose rate joins
+the contact's `b` at `axis . n`. A `PoseGap` from the tie to a face `length`
+before the far end gives minus the stretch; a slack start is admitted. A step
+whose pull passes the breaking `maximum_force` (or whose stretch passes it over
+`K`) is refused. The receipt records `K`, `d`, `L`, both ceilings, the far end,
+the face, tie, pivot, slide axis and start pose. Refused by name: side `a` or
+`b` on neither, a pin whose axis is the rope's, a `normal` off a world axis.
+fs-runtime's `runtime_core` holds `K` against the card's numbers, a hang at
+`m g / K`, a drop's peak stretch against its energy and its refusal past the
+breaking force, two falling slides on one rope (their centre of mass falls
+free), the card's refusal of a 2 mm rope, and the refusals by name. No claim:
+a break, the rope's damping, mass and waves, a sheave.

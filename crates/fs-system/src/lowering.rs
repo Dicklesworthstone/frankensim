@@ -76,6 +76,8 @@ pub const TEMPERATURE_SOURCE_FAMILY: &str = "temperature-source";
 pub const PISTON_FACE_FAMILY: &str = "piston-face";
 /// Dispatch family of a card-less [`DraftInterfaceKind::HertzContact`].
 pub const HERTZ_CONTACT_FAMILY: &str = "hertz-contact";
+/// Dispatch family of a [`DraftInterfaceKind::Rope`], whose one card is its own material.
+pub const ROPE_FAMILY: &str = "rope";
 /// Dispatch family of a card-less [`DraftInterfaceKind::NormalLoad`].
 pub const NORMAL_LOAD_FAMILY: &str = "normal-load";
 
@@ -272,6 +274,8 @@ pub enum InterfaceKindTag {
     PistonFace,
     /// Card-less normal Hertzian contact.
     HertzContact,
+    /// A rope: a one-sided linear spring from its own card.
+    Rope,
     /// Card-less normal-load signal link.
     NormalLoad,
 }
@@ -290,6 +294,7 @@ impl InterfaceKindTag {
             Self::TemperatureSource => "temperature_source",
             Self::PistonFace => "piston_face",
             Self::HertzContact => "hertz_contact",
+            Self::Rope => "rope",
             Self::NormalLoad => "normal_load",
         }
     }
@@ -309,6 +314,7 @@ impl From<&DraftInterfaceKind> for InterfaceKindTag {
             DraftInterfaceKind::TemperatureSource => Self::TemperatureSource,
             DraftInterfaceKind::PistonFace { .. } => Self::PistonFace,
             DraftInterfaceKind::HertzContact { .. } => Self::HertzContact,
+            DraftInterfaceKind::Rope { .. } => Self::Rope,
             DraftInterfaceKind::NormalLoad => Self::NormalLoad,
         }
     }
@@ -3316,6 +3322,13 @@ impl LoweringRegistry {
                         SHEAR_FILM_FAMILY.to_owned(),
                         ResolvedInterfaceCard::None,
                         Some(third_body.material_card),
+                    ),
+                    // A rope is the body between its sides: its card is the third body's.
+                    DraftInterfaceKind::Rope { rope, .. } => (
+                        None,
+                        ROPE_FAMILY.to_owned(),
+                        ResolvedInterfaceCard::None,
+                        Some(rope.card),
                     ),
                     DraftInterfaceKind::TemperatureSource => (
                         None,

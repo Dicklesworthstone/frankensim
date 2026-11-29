@@ -1683,6 +1683,10 @@ pub fn admit_assembly_source(
                         "point",
                         "normal",
                         "tip-radius",
+                        "diameter",
+                        "length",
+                        "material",
+                        "query-temp",
                     ],
                     &scope,
                 )?;
@@ -1765,9 +1769,15 @@ pub fn admit_assembly_source(
                     }
                 }
                 // A Hertz contact's ceilings, gap, initial closure and Hunt-Crossley loss; on
-                // every other kind these are refused by name, but `:gap` is a shear film's own.
+                // every other kind these are refused by name, but `:gap` is a shear film's own
+                // and `:maximum-force` a rope's breaking force.
                 let kind_sym = as_sym(req(&kw, "kind", &scope)?, "interface.kind")?;
-                let hertz = kind_sym == "hertz-contact";
+                let (hertz, rope) = (kind_sym == "hertz-contact", kind_sym == "rope");
+                for flag in ["diameter", "length", "material", "query-temp"] {
+                    if kw.contains_key(flag) && !rope {
+                        return Err(err(format!("{scope}: :{flag} needs a rope")));
+                    }
+                }
                 for (flag, key, dims) in [
                     ("maximum-force", "maximum_force", FORCE),
                     ("maximum-penetration", "maximum_penetration", LENGTH),
@@ -1782,10 +1792,11 @@ pub fn admit_assembly_source(
                     let Some(n) = kw.get(flag) else {
                         continue;
                     };
-                    if !hertz && flag != "gap" {
+                    let roped = rope && flag == "maximum-force";
+                    if !hertz && !roped && flag != "gap" {
                         return Err(err(format!("{scope}: :{flag} needs a hertz contact")));
                     }
-                    if hertz {
+                    if hertz || roped {
                         let q = if dims == Dims::NONE {
                             QtyAny::dimensionless(as_f64(n, flag)?)
                         } else {
@@ -1795,10 +1806,10 @@ pub fn admit_assembly_source(
                     }
                 }
                 // A Hertz contact on a turning part: its tip in the part's frame and the outward
-                // normal of the face it strikes, by component.
+                // normal of the face it strikes, by component; a rope's tie and its direction.
                 for (flag, dims) in [("point", LENGTH), ("normal", Dims::NONE)] {
                     let Some(n) = kw.get(flag) else { continue };
-                    if !hertz {
+                    if !hertz && !rope {
                         return Err(err(format!("{scope}: :{flag} needs a hertz contact")));
                     }
                     let v = if dims == Dims::NONE {
@@ -1842,6 +1853,36 @@ pub fn admit_assembly_source(
                         return Err(err(format!("{scope}: a Hertz contact takes no card")));
                     }
                     "hertz-contact" => DraftInterfaceKind::HertzContact { state },
+                    // A rope's one card is its :material, read at :query-temp (293.15 K unless
+                    // declared); every key it does not use is refused by name.
+                    "rope" => {
+                        let own = "kind a b material query-temp diameter length maximum-force \
+                                   point normal";
+                        let other = kw
+                            .keys()
+                            .find(|k| !own.split_whitespace().any(|o| o == **k));
+                        if let Some(k) = other {
+                            return Err(err(format!("{scope}: a rope takes no :{k}")));
+                        }
+                        for flag in ["diameter", "length"] {
+                            let q = as_qty_d(req(&kw, flag, &scope)?, LENGTH, flag)?;
+                            state.push((ParameterKey::new(flag, LENGTH), q));
+                        }
+                        let name = as_str(req(&kw, "material", &scope)?, "material")?;
+                        let temp = kw
+                            .get("query-temp")
+                            .map_or(Ok(QtyAny::new(293.15, TEMPERATURE)), |n| {
+                                as_qty_d(n, TEMPERATURE, "query-temp")
+                            })?;
+                        let rope = MaterialRef {
+                            card: resolve_card(packs, CardPackKind::Material, name, &scope)?,
+                            query_point: vec![(ParameterKey::new("T", TEMPERATURE), temp)],
+                            frame: FrameId(0),
+                            layer: None,
+                            unknown: Vec::new(),
+                        };
+                        DraftInterfaceKind::Rope { rope, state }
+                    }
                     "glue" => DraftInterfaceKind::Glue { law_card: card()? },
                     // Its bushing joins the body `:a`; it reads the cell `:b`.
                     "temperature-source" if kw.len() > 3 => {
@@ -2803,6 +2844,81 @@ mod tests {
                 format!("{f} {ex}")
             };
             assert!(run(k, &arg).err().unwrap().what.contains(w));
+        }
+    }
+
+    #[test]
+    fn rope_admits_its_card_and_state_roundtrips_and_refuses() {
+        let s: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
+        );
+        let r: &[u8] = include_bytes!(
+            "../../../examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk"
+        );
+        let packs = PackCatalog::from_raw_bytes(&[s, r]).unwrap();
+        let m =
+            ":material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K :physics (mechanics)";
+        let run = |ex: &str| {
+            let src = format!(
+                "(assembly \"r\" (version 1) (units \"SI\") (seed 0x1) \
+                 (versions (constellation \"2026-07\") (workspace \"t\")) \
+                 (budget (wall 60s) (mem 64MiB)) \
+                 (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*)) \
+                 (reference-state assembled) (environment earth-lab-air) \
+                 (time-plan :horizon 0.01s :dt 0.0001s :sample-rate 10000Hz) \
+                 (part \"st\" :kind rigid-body :geometry (sphere 0.005m) {m} :fidelity lumped) \
+                 (part \"hd\" :kind shell :geometry {VALID_TENSIONED_DISK} {m} \
+                 :fidelity (modal 3)) (interface \"rope\" :a \"st\" :b \"hd\" {ex}))"
+            );
+            admit_assembly_source(src.as_bytes(), &packs)
+        };
+        let keys = [
+            ":kind rope",
+            ":material \"wire-rope-6x19m-fc\"",
+            ":diameter 0.003m",
+            ":length 0.95m",
+            ":maximum-force 4890N",
+            ":point (0m 0m 0.025m)",
+            ":normal (0 0 1)",
+        ];
+        let all = keys.join(" ");
+        let ok = run(&all).unwrap();
+        let ast = crate::sexpr::parse(std::str::from_utf8(&ok.canonical_source).unwrap()).unwrap();
+        let js = crate::json::print_checked(&ast).unwrap();
+        for b in [ok.canonical_source.as_slice(), js.as_bytes()] {
+            let a = admit_assembly_source(b, &packs).unwrap();
+            let DraftInterfaceKind::Rope { rope, state } = &a.draft.input().interfaces[0].kind
+            else {
+                panic!()
+            };
+            // The card is read at 293.15 K when no :query-temp is declared.
+            let key = ParameterKey::new("T", TEMPERATURE);
+            let t = QtyAny::new(293.15, TEMPERATURE);
+            assert_eq!(rope.query_point, [(key, t)]);
+            let v = |k| state.iter().find(|(p, _)| p.name == k).unwrap().1;
+            assert_eq!(v("diameter"), QtyAny::new(0.003, LENGTH));
+            assert_eq!(v("length"), QtyAny::new(0.95, LENGTH));
+            assert_eq!(v("maximum_force"), QtyAny::new(4890.0, FORCE));
+            assert_eq!(v("point_z"), QtyAny::new(0.025, LENGTH));
+            assert_eq!(v("normal_z"), QtyAny::dimensionless(1.0));
+        }
+        let without = |i: usize| {
+            let rest = keys.iter().enumerate().filter(|&(j, _)| j != i);
+            rest.map(|(_, k)| *k).collect::<Vec<_>>().join(" ")
+        };
+        for (ex, w) in [
+            (without(1), "missing `:material`"),
+            (without(2), "missing `:diameter`"),
+            (without(4), "a rope needs 'maximum_force'"),
+            (without(6), "a rope needs 'normal_x'"),
+            (all.replace("wire", "hemp"), "card `hemp-rope-6x19m-fc`"),
+            (all.replace("0.95m", "-0.95m"), "strictly positive"),
+            (format!("{all} :card \"x\""), "a rope takes no :card"),
+            (format!("{all} :tip-radius 1mm"), "needs a hertz contact"),
+            (format!(":kind piston-face {}", keys[2]), "needs a rope"),
+        ] {
+            let got = run(&ex).err().unwrap().what;
+            assert!(got.contains(w), "got `{got}` expected `{w}`");
         }
     }
 

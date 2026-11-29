@@ -109,6 +109,11 @@ cargo run -p xtask -- matdb-pack \
   --out examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk
 
 cargo run -p xtask -- matdb-pack \
+  --manifest data/matdb/seed-v1/wire-rope-6x19m-fc-aisi-us4887422-pfeifer/manifest.tsv \
+  --material-state "wire-rope-6x19m-fc" "solid" "6x19M-FC wire rope, AISI 8x19G elevator modulus" 0 \
+  --out examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk
+
+cargo run -p xtask -- matdb-pack \
   --manifest data/matdb/seed-v1/katsivardi-2025-pla-metal-dry-air-interface/manifest.tsv \
   --out examples/assemblies/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk
 

@@ -627,6 +627,14 @@ pub enum DraftInterfaceKind {
         /// Contact ceilings and optional gap/closure/loss state.
         state: Vec<(ParameterKey, QtyAny)>,
     },
+    /// A rope from a point on `feature_a`'s part to `feature_b`'s part: a one-sided linear
+    /// spring whose modulus and metallic-area factor are on the rope's own card; no law card.
+    Rope {
+        /// The rope's card and the point it is read at.
+        rope: MaterialRef,
+        /// Its `diameter`, `length`, breaking `maximum_force`, tie `point_*` and `normal_*`.
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
     /// Card-less signal link from a normal contact (`feature_b`) to dry friction (`feature_a`).
     NormalLoad,
 }
@@ -1242,6 +1250,41 @@ fn check_hertz_state(
         return Err(DraftAssemblyError::new(scope, why));
     }
     Ok(())
+}
+
+/// A rope's state: a positive `diameter`, `length` and `maximum_force`, and its tie `point` and
+/// direction `normal` by component, all of them.
+fn check_rope_state(
+    state: &[(ParameterKey, QtyAny)],
+    scope: &str,
+) -> Result<(), DraftAssemblyError> {
+    for (k, q) in state {
+        let f = format!("{scope}.state.{}", k.name);
+        let (dims, positive) = match k.name.as_str() {
+            "diameter" | "length" => (LENGTH, true),
+            "maximum_force" => (FORCE, true),
+            "point_x" | "point_y" | "point_z" => (LENGTH, false),
+            "normal_x" | "normal_y" | "normal_z" => (Dims::NONE, false),
+            other => {
+                return Err(DraftAssemblyError::new(
+                    f,
+                    format!("unknown rope key '{other}'"),
+                ));
+            }
+        };
+        check_qty(*q, dims, &f, positive, false)?;
+    }
+    let keys = "diameter length maximum_force point_x point_y point_z normal_x normal_y normal_z";
+    match keys
+        .split(' ')
+        .find(|n| !state.iter().any(|(k, _)| k.name == *n))
+    {
+        Some(n) => Err(DraftAssemblyError::new(
+            scope,
+            format!("a rope needs '{n}'"),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn check_third_body(tb: &ThirdBodyDecl, item: &str) -> Result<(), DraftAssemblyError> {
@@ -2139,6 +2182,12 @@ impl DraftAssembly {
                 DraftInterfaceKind::HertzContact { state } => {
                     check_params(state, &format!("{scope}.state"))?;
                     check_hertz_state(state, &scope)?;
+                }
+                DraftInterfaceKind::Rope { rope, state } => {
+                    check_hash(rope.card, &format!("{scope}.rope"))?;
+                    check_params(&rope.query_point, &format!("{scope}.rope"))?;
+                    check_params(state, &format!("{scope}.state"))?;
+                    check_rope_state(state, &scope)?;
                 }
                 DraftInterfaceKind::ShearFilm { third_body, state } => {
                     check_third_body(third_body, &scope)?;

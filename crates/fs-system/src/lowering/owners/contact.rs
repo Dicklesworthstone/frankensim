@@ -5,7 +5,8 @@ use fs_dcontact::{Obstacle, hunt_crossley_loss_from_restitution};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::ParameterKey;
 use fs_scenario::assembly::draft::{
-    DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, JointKind, PrimitiveShape,
+    DraftAssemblyInput, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, JointDecl,
+    JointKind, PrimitiveShape,
 };
 use fs_scenario::entity::EntityId;
 
@@ -94,10 +95,86 @@ fn check_strike_station(
 /// `b`'s box, the start pose, the tip's radius, and the parts the pose follows.
 struct Turning {
     gap: PoseGap,
-    start: Pose,
+    pin: Pin,
     radius_m: f64,
-    child: EntityId,
-    parent: Option<EntityId>,
+}
+
+/// A part's declared start position [m], zero if it declares none.
+pub(super) fn place(p: &DraftPartDecl) -> [f64; 3] {
+    p.initial
+        .as_ref()
+        .map_or([0.0; 3], |i| i.position.map(|q| q.value))
+}
+
+/// The world axis a vector lies on and its sign; `None` off the axes.
+pub(super) fn axis_of(v: [f64; 3]) -> Option<(usize, f64)> {
+    let mut on = (0..3).filter(|&i| v[i] != 0.0);
+    let (k, more) = (on.next()?, on.next());
+    more.is_none().then(|| (k, v[k].signum()))
+}
+
+/// The plane normal to the world axis `sk e_k`, in the right-handed basis `e1 = e_(k+1)`,
+/// `e2 = n x e1` (indices mod 3), and a pose in it from `start`: a point carried from the pivot
+/// `p0` at `s = 0`, `s` along `u`, turned `theta`. `theta` follows the part `turns`, `s` the
+/// part `slides`, each a zero boundary when absent.
+pub(super) struct Pin {
+    pub(super) k: usize,
+    pub(super) sk: f64,
+    pub(super) p0: [f64; 2],
+    pub(super) u: [f64; 2],
+    pub(super) start: Pose,
+    pub(super) turns: Option<EntityId>,
+    pub(super) slides: Option<EntityId>,
+}
+
+impl Pin {
+    /// A world vector's components in the plane.
+    pub(super) fn plane(&self, v: [f64; 3]) -> [f64; 2] {
+        [v[(self.k + 1) % 3], self.sk * v[(self.k + 2) % 3]]
+    }
+}
+
+/// The pin of `pa`, the child of the revolute `joint`: its axis a world axis, its parent the
+/// ground or a slide in its plane, whose coordinate is the pose's `s`.
+pub(super) fn pin(
+    inp: &DraftAssemblyInput,
+    joint: &JointDecl,
+    pa: &DraftPartDecl,
+) -> Result<Pin, &'static str> {
+    let (k, sk) = axis_of(joint.axis).ok_or("the joint's axis is not a world axis")?;
+    let start = Pose {
+        s_m: 0.0,
+        theta_rad: 0.0,
+    };
+    let (turns, slides) = (Some(pa.entity), None);
+    let mut pin = Pin {
+        k,
+        sk,
+        p0: [0.0; 2],
+        u: [1.0, 0.0],
+        start,
+        turns,
+        slides,
+    };
+    if joint.parent != inp.root {
+        let slide = inp.joints.iter().find(|j| j.child == joint.parent);
+        let in_plane = |j: &&JointDecl| j.kind == JointKind::Prismatic && j.axis[k] == 0.0;
+        let j = slide.filter(in_plane);
+        let j = j.ok_or("the parent is neither ground nor an in-plane slide")?;
+        let length = j.axis.iter().map(|a| a * a).sum::<f64>().sqrt();
+        let body = inp.parts.iter().find(|p| p.entity == joint.parent);
+        pin.start.s_m = body.map_or(0.0, |p| place(p)[0]);
+        pin.u = pin.plane(j.axis.map(|c| c / length));
+        pin.slides = Some(joint.parent);
+    }
+    let q = pa
+        .initial
+        .as_ref()
+        .map_or([1.0, 0.0, 0.0, 0.0], |i| i.orientation);
+    pin.start.theta_rad = 2.0 * (sk * q[1 + k]).atan2(q[0]);
+    let (p, x0) = (pin.plane(place(pa)), pin.start.s_m);
+    pin.p0 = [p[0] - x0 * pin.u[0], p[1] - x0 * pin.u[1]];
+    Ok(pin)
 }
 
 /// The turning side of a Hertz contact, if side `a` is the child of a revolute joint, whose
@@ -133,19 +210,12 @@ fn turning(
     let DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz }) = &pb.geometry else {
         return no("side b is not a box, whose face the tip strikes");
     };
-    let start = |p: &DraftPartDecl| p.initial.as_ref().map(|i| (i.position, i.orientation));
-    if start(pb).is_some_and(|(_, q)| q[1..].iter().any(|c| *c != 0.0)) {
+    let turned = |q: &[f64; 4]| q[1..].iter().any(|c| *c != 0.0);
+    if pb.initial.as_ref().is_some_and(|i| turned(&i.orientation)) {
         return no("side b's box is turned; its faces must lie on the axes");
     }
-    let place = |p: &DraftPartDecl| start(p).map_or([0.0; 3], |(x, _)| x.map(|q| q.value));
-    let axis_of = |v: [f64; 3]| {
-        let mut on = (0..3).filter(|&i| v[i] != 0.0);
-        let (k, more) = (on.next()?, on.next());
-        more.is_none().then(|| (k, v[k].signum()))
-    };
-    let Some((k, sk)) = axis_of(joint.axis) else {
-        return no("the joint's axis is not an axis of side b's box");
-    };
+    let pin = pin(inp, joint, pa).map_err(|why| inv(scope, why))?;
+    let k = pin.k;
     let vec3 = |n: &str| ["x", "y", "z"].map(|a| get(&format!("{n}_{a}")).unwrap_or(0.0));
     let Some((m, sm)) = axis_of(vec3("normal")).filter(|&(m, _)| m != k) else {
         return no(":normal is not an in-plane axis of side b's box");
@@ -155,40 +225,22 @@ fn turning(
     if (pivot[k] + point[k] - face[k]).abs() > size[k] / 2.0 {
         return no("the tip passes beside side b's box along the axis");
     }
-    let plane = |v: [f64; 3]| [v[(k + 1) % 3], sk * v[(k + 2) % 3]];
-    let slide = inp.joints.iter().find(|j| j.child == joint.parent);
-    let (parent, u, x0) = match slide.filter(|j| j.kind == JointKind::Prismatic) {
-        _ if joint.parent == inp.root => (None, [1.0, 0.0], 0.0),
-        Some(j) if j.axis[k] == 0.0 => {
-            let length = j.axis.iter().map(|a| a * a).sum::<f64>().sqrt();
-            let body = inp.parts.iter().find(|p| p.entity == joint.parent);
-            let x0 = body.map_or(0.0, |p| place(p)[0]);
-            (Some(joint.parent), plane(j.axis.map(|c| c / length)), x0)
-        }
-        _ => return no("the parent is neither ground nor an in-plane slide"),
-    };
-    let q = start(pa).map_or([1.0, 0.0, 0.0, 0.0], |(_, q)| q);
-    let turn = 2.0 * (sk * q[1 + k]).atan2(q[0]);
     face[m] += sm * size[m] / 2.0;
     let normal: [f64; 3] = std::array::from_fn(|i| if i == m { sm } else { 0.0 });
-    let (span, depth, p) = (size[3 - k - m], size[m], plane(pivot));
-    let p0 = [p[0] - x0 * u[0], p[1] - x0 * u[1]];
-    let (a, n, d) = (plane(face), plane(normal), plane(point));
+    let (span, depth, p0, u, start) = (size[3 - k - m], size[m], pin.p0, pin.u, pin.start);
+    let (a, n, d) = (pin.plane(face), pin.plane(normal), pin.plane(point));
     let gap = PoseGap::new(p0, u, d, a, n)
         .and_then(|g| g.bounded([-span / 2.0, span / 2.0], depth))
         .map_err(|source| LoweringError::Element {
             item: scope.to_owned(),
             source,
         })?;
-    let pose = Pose {
-        s_m: x0,
-        theta_rad: turn,
-    };
-    let g0 = gap.gap_m(&pose);
+    let g0 = gap.gap_m(&start);
     if !(g0 > 0.0) {
         return no(&format!("the tip overlaps side b's face: gap {g0:e} m"));
     }
     record_face(rec, scope, pb, m, [a, n, d, p0, u], [sm, span, depth]);
+    let (x0, turn) = (start.s_m, start.theta_rad);
     for (name, x, dims, why) in [
         ("start_s", x0, LENGTH_DIMS, "the parent's coordinate"),
         ("start_turn", turn, Dims::NONE, "side a's orientation"),
@@ -196,13 +248,7 @@ fn turning(
     ] {
         rec.record_declared_field(name, x, dims, scope, why);
     }
-    Ok(Some(Turning {
-        gap,
-        start: pose,
-        radius_m,
-        child: pa.entity,
-        parent,
-    }))
+    Ok(Some(Turning { gap, pin, radius_m }))
 }
 
 /// Record a turning contact's face from side `b`'s box (centre `a`, normal axis `m` of sign
@@ -240,27 +286,26 @@ fn record_face(
     }
 }
 
-/// Join a turning contact's pose gap: its `gap` to the contact's `a`, its `theta` to the
-/// child's rotation and its `s` to the parent's mechanics (a zero boundary on the ground). A
+/// Join a contact's pose gap: its `gap` to the contact's `a`, its `theta` to the turning part's
+/// rotation and its `s` to the sliding part's mechanics (zero boundaries when absent). A
 /// junction hands a member minus its ratio times the body's rate, so ratio `-1` gives the pose
-/// the bodies' own rates: `s` is the parent's coordinate and `theta` the child's turn.
-fn wire_turning(
+/// the bodies' own rates: `s` is the slide's coordinate and `theta` the turn.
+pub(super) fn wire_pose(
     graph: &mut LoweringGraph,
     ctx: &InterfaceLoweringContext<'_>,
-    tip: Option<Turning>,
+    (gap, pin): (PoseGap, &Pin),
     contact: NodeId,
     scope: &str,
-) -> Result<Option<String>, LoweringError> {
-    let Some(t) = tip else { return Ok(None) };
+) -> Result<String, LoweringError> {
     let catalog = &ctx.draft.input().catalog;
     let name = format!("interface.{}.pose", ctx.interface.name);
-    let node = graph.add_with_tangent(&name, Some(ctx.interface.entity), t.gap, t.start)?;
+    let node = graph.add_with_tangent(&name, Some(ctx.interface.entity), gap, pin.start)?;
     let (a, gap) = (graph.port(contact, "a")?, graph.port(node, "gap")?);
     graph.builder_mut().bond(a, gap)?;
     let (turn, slide) = (graph.port(node, "theta")?, graph.port(node, "s")?);
     for (port, body, kind) in [
-        (turn, Some(t.child), "rotation"),
-        (slide, t.parent, "mechanics"),
+        (turn, pin.turns, "rotation"),
+        (slide, pin.slides, "mechanics"),
     ] {
         let Some(body) = body else {
             graph.bind_zero_boundary(port);
@@ -274,7 +319,7 @@ fn wire_turning(
         let setter = graph.resolve_entity_port(catalog, body, kind);
         graph.attach_common_flow(setter.ok_or_else(missing)?, port, -1.0);
     }
-    Ok(Some(name))
+    Ok(name)
 }
 
 fn elastic_pair(
@@ -430,18 +475,19 @@ fn lower_hertz_contact(
             "1/(1/Ra+1/Rb)",
         );
     }
-    let start = tip.as_ref().map(|t| -t.gap.gap_m(&t.start));
+    let start = tip.as_ref().map(|t| -t.gap.gap_m(&t.pin.start));
     let (contact, init_x, chi) = build_hertz(ctx, (e_star, r_star), start, &mut rec, &scope)?;
     let name = format!("interface.{}", ctx.interface.name);
     let st = ContactState::at(init_x);
     let node = graph.add_on_line(&name, Some(ctx.interface.entity), contact, st)?;
-    // A turning side `a` joins the contact through its pose gap instead (`wire_turning`).
+    // A turning side `a` joins the contact through its pose gap instead (`wire_pose`).
     let skip = usize::from(tip.is_some());
     for (feat, pname) in [(fa, "a"), (fb, "b")].into_iter().skip(skip) {
         let p = graph.port(node, pname)?;
         attach_mech_endpoint(graph, &inp.catalog, feat, inp.root, p, &scope)?;
     }
-    let pose = wire_turning(graph, ctx, tip, node, &scope)?;
+    let wire = |t: Turning| wire_pose(graph, ctx, (t.gap, &t.pin), node, &scope);
+    let pose = tip.map(wire).transpose()?;
     let rn = graph.port(node, "reaction_n")?;
     graph.expose_port(ctx.interface.entity, "reaction_n", rn);
     if chi > 0.0 {

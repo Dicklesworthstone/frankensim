@@ -2,7 +2,8 @@
 //! full 10-example `.fsim` sweep against the shared `fs-cli` lowering registry,
 //! live `set_input` work booking, `seed_override`, `render_f32` halt/silence,
 //! inline probe target guards, `from_system` per-step latch checks, the weight
-//! along a vertical prismatic joint, a revolute child's swing, and its corner's strike.
+//! along a vertical prismatic joint, a revolute child's swing, its corner's strike, and a car
+//! hung on a rope.
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_dcontact::component::ContactState;
@@ -13,7 +14,7 @@ use fs_scenario::assembly::draft::{PhysicsDomain, ProbeDecl, ProbeKind};
 use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::{Motion, Pose};
 use fs_system::lowering::Observed;
-use fs_system::{LoweredSystem, LoweringRegistry};
+use fs_system::{LoweredSystem, LoweringRegistry, ParameterProvenance};
 
 const FORCED_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/forced_oscillator.fsim");
 const TWO_MASS_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/two_mass_chain.fsim");
@@ -56,6 +57,9 @@ const HICKORY_PACK: &[u8] =
     include_bytes!("../../fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
 const MYLAR_PACK: &[u8] =
     include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
+const ROPE_PACK: &[u8] = include_bytes!(
+    "../../../examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk"
+);
 
 const INLINE_THERMAL_FSIM: &str = r#"(assembly "inline_thermal"
   (version 1) (units "SI") (seed 0x11)
@@ -76,6 +80,11 @@ fn cli_registry() -> LoweringRegistry {
     let mut reg = LoweringRegistry::with_kernel_defaults();
     fs_system::lowering::owners::register_owner_defaults(&mut reg);
     reg
+}
+
+/// The value a receipt's `sources` record for `name`.
+fn source(sources: &[ParameterProvenance], name: &str) -> f64 {
+    sources.iter().find(|p| p.parameter == name).unwrap().value
 }
 
 fn direct_probe_value(
@@ -841,6 +850,210 @@ fn a_turning_box_strikes_a_ground_plate_with_its_corner() {
     let (coarse, fine) = (rebound(1.0e-5), rebound(5.0e-6));
     let why = format!("rebound {coarse} at dt, {fine} at dt/2, declared {e}");
     assert!((fine - e).abs() <= (coarse - fine).abs() + 1.0e-6, "{why}");
+}
+
+/// The rope tests' hoist: a car on a vertical slide, started at `z0`, hangs from a ground beam
+/// 1 m up by a 3 mm rope of the wire-rope card, which breaks at `fmax` newtons.
+fn hoist(z0: f64, fmax: f64) -> String {
+    format!(
+        r#"(assembly "hoist"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.1s :dt 0.0001s :sample-rate 10000Hz)
+  (part "car" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m) {steel}
+    :initial (:position ({z0:?}m 0m 0m) :orientation (1 0 0 0) {still}))
+  (part "beam" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) {steel}
+    :initial (:position (0m 0m 1m) :orientation (1 0 0 0) {still}))
+  (joint "shaft" :kind prismatic :parent root :child "car" :axis (0 0 1))
+  (interface "rope" :kind rope :a "car" :b "beam" :point (0m 0m 0.025m) :normal (0 0 1)
+    :diameter 0.003m :length 0.95m :maximum-force {fmax:?}N :material "wire-rope-6x19m-fc")
+  (probe "car_pos" :kind field-quantity :target "car"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 10000Hz)
+)"#,
+        steel = r#":material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped"#,
+        still = ":linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)",
+    )
+}
+
+/// The hoist's car hangs by its rope, whose receipt holds `K = E f d^2 / L` from the card's
+/// numbers. Started at the stretch `m g / K`, it stays put. Dropped from a slack `delta`, it falls
+/// free until the rope is taut, then stretches to `x = (m g + sqrt((m g)^2 + 2 K m g delta)) / K`,
+/// where its weight's work is the rope's energy: to the step error, which falls as `dt^2`. Below
+/// its peak pull, a breaking force refuses a step.
+#[test]
+fn a_car_hangs_on_a_rope_and_a_drop_stretches_it_to_the_energy_bound() {
+    let packs = [STEEL_PACK, ROPE_PACK];
+    let catalog = PackCatalog::from_raw_bytes(&packs).unwrap();
+    let admitted = admit_assembly_source(hoist(0.0, 4890.0).as_bytes(), &catalog).unwrap();
+    let lowered = cli_registry().lower(&admitted.draft, &admitted.card_store);
+    let receipt = lowered.unwrap().receipt;
+    let m = source(&receipt.joints[0].parameter_sources, "mass");
+    let rope = &receipt.interfaces[0].parameter_sources;
+    let k = source(rope, "rope_stiffness");
+    // E = 8.1e6 psi on the metallic area 0.357 d^2.
+    let want = 8.1e6 * 6_894.757_293_168_361 * 0.357 * 0.003 * 0.003 / 0.95;
+    let tol = 4.0 * f64::EPSILON * want;
+    assert!((k - want).abs() <= tol, "K {k} N/m, from the card {want}");
+    let ceiling = source(rope, "maximum_penetration");
+    assert_eq!(ceiling.to_bits(), (4890.0 / k).to_bits());
+    // The far end is the beam's place, the face 0.95 m below it, the tie 25 mm above the car,
+    // which slides along +z, the plane's second axis.
+    let (gap, eps4) = (0.025 - (1.0 - 0.95), 4.0 * f64::EPSILON);
+    let names = "far_end start_s start_gap slide_axis[1]";
+    for (name, want) in names.split(' ').zip([1.0, 0.0, gap, 1.0]) {
+        let got = source(rope, name);
+        assert!((got - want).abs() <= eps4, "receipt {name}: {got}");
+    }
+    let (g, delta) = (9.806_65_f64, 1.0e-3_f64);
+    let weight = m * g;
+    let run = |z0: f64, dt: f64, steps: u32| {
+        let mut rt = AssemblyRuntime::load(hoist(z0, 4890.0).as_bytes(), &packs, None).unwrap();
+        let (mut buf, at) = (vec![0.0; rt.snapshot_len()], rt.probes().probes[0].offset);
+        let mut z = Vec::new();
+        for _ in 0..steps {
+            rt.step(dt).unwrap();
+            rt.read_probes(&mut buf).unwrap();
+            z.push(buf[at]);
+        }
+        assert!(rt.ledger().energy_residual_j().abs() < 1.0e-9, "{z0}");
+        z
+    };
+    let z0 = 0.025 - weight / k;
+    for (step, z) in run(z0, 1.0e-4, 1000).into_iter().enumerate() {
+        assert!((z - z0).abs() <= 1.0e-12, "hung, step {step}: {z} m");
+    }
+    // The stretch is `0.025 m - z`; its peak is the vertex of the parabola through the largest
+    // sample and the two beside it.
+    let taut = (2.0 * delta / g).sqrt();
+    let peak = |dt: f64, steps: u32| {
+        let z0 = 0.025 + delta;
+        let z = run(z0, dt, steps);
+        for (n, z) in (1..=steps).zip(&z) {
+            let t = f64::from(n) * dt;
+            let fall = z0 - g * t * t / 2.0;
+            if t < taut {
+                assert!((z - fall).abs() <= 1.0e-12, "slack at {t} s: {z} m");
+            }
+        }
+        let x: Vec<f64> = z.iter().map(|z| 0.025 - z).collect();
+        let i = (1..x.len() - 1)
+            .max_by(|&a, &b| x[a].total_cmp(&x[b]))
+            .unwrap();
+        let (a, b, c) = (x[i - 1], x[i], x[i + 1]);
+        b - (c - a) * (c - a) / (8.0 * (c - 2.0 * b + a))
+    };
+    let exact = (weight + (weight * weight + 2.0 * k * weight * delta).sqrt()) / k;
+    let (coarse, fine) = (peak(1.0e-4, 400), peak(5.0e-5, 800));
+    let why = format!("peak stretch {coarse} at dt, {fine} at dt/2, energy {exact} m");
+    let step_error = (coarse - fine).abs() + 1.0e-12;
+    assert!((fine - exact).abs() <= step_error, "{why}");
+    // The same drop on a rope that breaks at 50 N, under its peak pull: a step is refused.
+    assert!(k * exact > 50.0, "peak pull {} N", k * exact);
+    let text = hoist(0.025 + delta, 50.0);
+    let mut rt = AssemblyRuntime::load(text.as_bytes(), &packs, None).unwrap();
+    let refused = (0..400).find_map(|_| rt.step(1.0e-4).err());
+    let why = format!("{refused:?}");
+    let names = ["maximum_force_n", "maximum_penetration_m"];
+    assert!(names.iter().any(|c| why.contains(c)), "{why}");
+}
+
+/// The hoist's rope refuses to lower, by name: a 2 mm rope, under the card's 3-12 mm; a rope off
+/// a world axis; the car on a slide across the rope (sprung, so that the slide itself lowers);
+/// side `a` on the beam, which is on neither a pin nor a slide.
+#[test]
+fn a_rope_refuses_to_lower_by_name() {
+    let catalog = PackCatalog::from_raw_bytes(&[STEEL_PACK, ROPE_PACK]).unwrap();
+    let text = hoist(0.0, 4890.0);
+    let across = ":axis (0 1 0) :stiffness 1N/m";
+    let (ab, ba) = (r#":a "car" :b "beam""#, r#":a "beam" :b "car""#);
+    for (from, to, needle) in [
+        (":diameter 0.003m", ":diameter 0.002m", "NoClaimInDomain"),
+        (":normal (0 0 1)", ":normal (0 1 1)", ":normal is not a"),
+        (":axis (0 0 1)", across, "a's slide is not a root"),
+        (ab, ba, "side a is on neither"),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        let off = admit_assembly_source(text.replace(from, to).as_bytes(), &catalog).unwrap();
+        let refused = cli_registry().lower(&off.draft, &off.card_store).err();
+        let why = format!("{refused:?}");
+        assert!(why.contains(needle), "{from} -> {to}: {why}");
+    }
+}
+
+/// A rope from a car to a block, each on its own vertical slide, both falling from rest with the
+/// rope stretched `x0`: the pull on the two is equal and opposite, so their centre of mass falls
+/// free, and the stretch is `x0 cos(n phi)`, `tan(phi / 2) = omega dt / 2`, `omega^2 = K / mu`
+/// (`mu` the pair's reduced mass), until the rope goes slack. With the block on a slide across
+/// the rope (sprung, so that the slide itself lowers), the rope refuses to lower, by name.
+#[test]
+fn a_rope_between_two_falling_slides_pulls_them_equally_and_oppositely() {
+    let (x0, top, dt) = (1.0e-4, 0.975 + 1.0e-4, 1.0e-5);
+    let text = format!(
+        r#"(assembly "pair"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.01s :dt 0.00001s :sample-rate 100000Hz)
+  (part "car" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m) {steel}
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0) {still}))
+  (part "block" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) {steel}
+    :initial (:position ({top:?}m 0m 0m) :orientation (1 0 0 0) {still}))
+  (joint "shaft" :kind prismatic :parent root :child "car" :axis (0 0 1))
+  (joint "lift" :kind prismatic :parent root :child "block" :axis (0 0 1))
+  (interface "rope" :kind rope :a "car" :b "block" :point (0m 0m 0.025m) :normal (0 0 1)
+    :diameter 0.003m :length 0.95m :maximum-force 4890N :material "wire-rope-6x19m-fc")
+  (probe "car_pos" :kind field-quantity :target "car"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz)
+  (probe "block_pos" :kind field-quantity :target "block"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz)
+)"#,
+        steel = r#":material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped"#,
+        still = ":linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)",
+    );
+    let packs = [STEEL_PACK, ROPE_PACK];
+    let catalog = PackCatalog::from_raw_bytes(&packs).unwrap();
+    let admitted = admit_assembly_source(text.as_bytes(), &catalog).unwrap();
+    let lowered = cli_registry().lower(&admitted.draft, &admitted.card_store);
+    let receipt = lowered.unwrap().receipt;
+    let [m1, m2] = [0, 1].map(|j| source(&receipt.joints[j].parameter_sources, "mass"));
+    let k = source(&receipt.interfaces[0].parameter_sources, "rope_stiffness");
+    let omega = (k * (m1 + m2) / (m1 * m2)).sqrt();
+    let phi = 2.0 * (omega * dt / 2.0).atan();
+    let mut rt = AssemblyRuntime::load(text.as_bytes(), &packs, None).unwrap();
+    let mut buf = vec![0.0; rt.snapshot_len()];
+    let at: Vec<usize> = rt.probes().probes.iter().map(|p| p.offset).collect();
+    let com0 = m2 * top / (m1 + m2);
+    let mut n = 0_u32;
+    while f64::from(n + 1) * phi < std::f64::consts::FRAC_PI_2 {
+        n += 1;
+        rt.step(dt).unwrap();
+        rt.read_probes(&mut buf).unwrap();
+        let (s, z) = (buf[at[0]], buf[at[1]]);
+        let t = f64::from(n) * dt;
+        let com = (m1 * s + m2 * z) / (m1 + m2);
+        let fall = com0 - 9.806_65 * t * t / 2.0;
+        let tol = 16.0 * f64::EPSILON * f64::from(n);
+        assert!((com - fall).abs() <= tol, "centre of mass at {n}: {com}");
+        let (x, want) = (z - s - 0.975, x0 * (f64::from(n) * phi).cos());
+        let off = (x - want).abs() - tol;
+        assert!(off <= 1.0e-9 * x0, "stretch at step {n}: {x} m, {want} m");
+    }
+    assert!(n > 100, "{n} steps taut");
+    assert!(rt.ledger().energy_residual_j().abs() < 1.0e-9);
+    let lift = r#""block" :axis (0 0 1)"#;
+    assert_eq!(text.matches(lift).count(), 1);
+    let across = text.replace(lift, r#""block" :axis (0 1 0) :stiffness 1N/m"#);
+    let off = admit_assembly_source(across.as_bytes(), &catalog).unwrap();
+    let refused = cli_registry().lower(&off.draft, &off.card_store).err();
+    let why = format!("{refused:?}");
+    assert!(why.contains("side b is neither ground"), "{why}");
 }
 
 #[test]

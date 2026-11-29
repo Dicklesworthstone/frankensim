@@ -355,6 +355,8 @@ fn lower_corner(
                 DraftInterfaceKind::ThermalContact { third_body, .. }
                 | DraftInterfaceKind::MechanicalContact { third_body, .. }
                 | DraftInterfaceKind::ElectricalContact { third_body, .. } => third_body.as_mut(),
+                // A rope's one card is its own material: no third body.
+                DraftInterfaceKind::Rope { rope, .. } => remap_mat(&mut rope.card).and(Ok(None))?,
                 _ => None,
             };
             if let Some(tb) = tb {
@@ -374,6 +376,7 @@ fn lower_corner(
             | DraftInterfaceKind::TemperatureSource
             | DraftInterfaceKind::PistonFace { .. }
             | DraftInterfaceKind::HertzContact { .. }
+            | DraftInterfaceKind::Rope { .. }
             | DraftInterfaceKind::NormalLoad => continue,
         };
         let old = *lc;

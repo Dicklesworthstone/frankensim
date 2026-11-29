@@ -40,6 +40,7 @@ pub mod gas;
 pub mod mbd;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
+pub mod rope;
 pub mod thermal;
 
 /// Card family of a passive viscous bushing between two rigid bodies (a
@@ -75,6 +76,7 @@ pub fn register_owners(registry: &mut LoweringRegistry, caloric: thermal::Calori
     conduction::register(registry);
     gas::register(registry);
     contact::register(registry);
+    rope::register(registry);
     #[cfg(feature = "plate-slices")]
     plate::register(registry);
     registry.register_group(LOSS_ROUTES, select_loss_routes, lower_loss_routes);
