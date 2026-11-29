@@ -520,9 +520,12 @@ pub(crate) fn assemble_operator_with_material_tensors(
     }
     source.validate("volumetric source", n)?;
 
-    let mut coo = Coo::new(n, n);
-    let mut load = vec![0.0f64; n];
     let ne = mesh.element_count();
+    // Sixteen element entries per tet and at most nine per Robin face: the
+    // staging buffer is allocated once (coating and interface terms may grow
+    // it).
+    let mut coo = Coo::with_capacity(n, n, 16 * ne + 9 * mesh.boundary().len());
+    let mut load = vec![0.0f64; n];
     let mut start = 0usize;
     while start < ne {
         checkpoint(cx, "assemble-elements", start)?;
@@ -990,9 +993,11 @@ fn assemble_transport_jacobian(
             found: temperature.len(),
         });
     }
-    let mut coo = Coo::new(n, n);
-    let mut discard = vec![0.0f64; n];
     let ne = mesh.element_count();
+    // Sixteen conduction entries per tet and at most nine per Robin face; the
+    // optional phase, conductivity-derivative and coating terms may grow it.
+    let mut coo = Coo::with_capacity(n, n, 16 * ne + 9 * mesh.boundary().len());
+    let mut discard = vec![0.0f64; n];
     let mut start = 0usize;
     while start < ne {
         checkpoint(cx, "assemble-jacobian", start)?;
@@ -1139,7 +1144,8 @@ pub fn reduce(system: &AssembledSystem, dofs: &DofMap) -> (Csr, Vec<f64>) {
 #[must_use]
 pub fn reduce_matrix_and_lift(matrix: &Csr, dofs: &DofMap) -> (Csr, Vec<f64>) {
     let nf = dofs.n();
-    let mut coo = Coo::new(nf, nf);
+    // The free-free block holds at most every stored entry of `matrix`.
+    let mut coo = Coo::with_capacity(nf, nf, matrix.nnz());
     let mut lift = vec![0.0f64; nf];
     let prescribed = dofs.prescribed();
     for (i, &v) in dofs.free().iter().enumerate() {
