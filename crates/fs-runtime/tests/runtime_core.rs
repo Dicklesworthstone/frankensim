@@ -10,6 +10,7 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_fsim::{PackCatalog, admit_assembly_source};
 use fs_runtime::AssemblyRuntime;
 use fs_scenario::assembly::draft::{PhysicsDomain, ProbeDecl, ProbeKind};
+use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::{Motion, Pose};
 use fs_system::lowering::Observed;
 use fs_system::{LoweredSystem, LoweringRegistry};
@@ -27,6 +28,7 @@ const RUB288_FSIM: &[u8] =
 const RUB298_FSIM: &[u8] =
     include_bytes!("../../../examples/assemblies/rubber_mount_creep_298k.fsim");
 const SLIDER_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/thermo_mech_slider.fsim");
+const DRUM_FSIM: &[u8] = include_bytes!("../../../examples/assemblies/drum_strike.fsim");
 
 const STEEL_PACK: &[u8] = include_bytes!(
     "../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
@@ -839,4 +841,96 @@ fn a_turning_box_strikes_a_ground_plate_with_its_corner() {
     let (coarse, fine) = (rebound(1.0e-5), rebound(5.0e-6));
     let why = format!("rebound {coarse} at dt, {fine} at dt/2, declared {e}");
     assert!((fine - e).abs() <= (coarse - fine).abs() + 1.0e-6, "{why}");
+}
+
+#[test]
+fn drum_strike_matches_cli_registry_and_audio_block_parity() {
+    let packs: &[&[u8]] = &[MYLAR_PACK, HICKORY_PACK, N2_PACK];
+    let dt = 1.0 / 48_000.0;
+    let mut rt = AssemblyRuntime::load(DRUM_FSIM, packs, None).unwrap();
+    let ins: Vec<&str> = rt.inputs().iter().map(|i| i.name.as_str()).collect();
+    assert_eq!(ins, ["amb1", "amb2"]);
+    assert!(rt.inputs().iter().all(|i| i.unit == "N"));
+    let p_mb = rt.probes().probes.iter().find(|p| p.name == "mb").unwrap();
+    let p_mr = rt.probes().probes.iter().find(|p| p.name == "mr").unwrap();
+    for p in [p_mb, p_mr] {
+        assert_eq!((p.kind.as_str(), p.unit.as_str()), ("microphone", "Pa"));
+    }
+    let (mb_idx, mb_off, mr_off) = (p_mb.index, p_mb.offset, p_mr.offset);
+
+    let adm =
+        admit_assembly_source(DRUM_FSIM, &PackCatalog::from_raw_bytes(packs).unwrap()).unwrap();
+    let mut dir = cli_registry().lower(&adm.draft, &adm.card_store).unwrap();
+    assert_eq!(rt.block_modes(), dir.system.block_modes());
+    let mk = |i| {
+        let p = &adm.draft.input().probes[i];
+        AcousticMicrophone::from_draft_and_lowered(p, &adm.draft, &dir, dt).unwrap()
+    };
+    let (mut d_mb, mut d_mr) = (mk(0), mk(1));
+    let c = dir.receipt.acoustic_members[0]
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "exterior_air_sound_speed")
+        .unwrap()
+        .value;
+
+    let (pool, gate) = (
+        ArenaPool::new(ArenaConfig::default()),
+        CancelGate::new_clock_free(),
+    );
+    let key = StreamKey {
+        seed: adm.seed,
+        kernel_id: 119,
+        tile: 0,
+        iteration: 0,
+    };
+    let (mut buf, mut mb_s, mut mr_s) = (
+        vec![0.0; rt.snapshot_len()],
+        Vec::with_capacity(240),
+        Vec::with_capacity(240),
+    );
+    for k in 0..240 {
+        rt.step(dt).unwrap();
+        pool.scope(|a| {
+            let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
+            dir.system.step(dt, &cx).unwrap();
+        });
+        let (eb, er) = (
+            d_mb.advance(&dir.system).unwrap().unwrap(),
+            d_mr.advance(&dir.system).unwrap().unwrap(),
+        );
+        rt.read_probes(&mut buf).unwrap();
+        assert_eq!(buf[mb_off].to_bits(), eb.to_bits(), "mb step {k}");
+        assert_eq!(buf[mr_off].to_bits(), er.to_bits(), "mr step {k}");
+        mb_s.push(buf[mb_off]);
+        mr_s.push(buf[mr_off]);
+    }
+    let res = rt.ledger().energy_residual_j();
+    assert_eq!(
+        res.to_bits(),
+        dir.system.ledger().energy_residual_j().to_bits()
+    );
+    assert!(res.abs() < 1.0e-10);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let sil = ((0.35 / c) * 48_000.0).floor() as usize;
+    assert!(mb_s[..sil].iter().all(|v| v.to_bits() == 0));
+    assert!(mr_s[..sil].iter().all(|v| v.to_bits() == 0));
+    let first = |xs: &[f64]| {
+        let pk = xs.iter().map(|v| v.abs()).fold(0.0_f64, f64::max);
+        *xs.iter().find(|v| v.abs() > 1.0e-3 * pk).unwrap()
+    };
+    assert!(first(&mb_s) < 0.0 && first(&mr_s) > 0.0);
+
+    let mut rt2 = AssemblyRuntime::load(DRUM_FSIM, packs, None).unwrap();
+    for _ in 0..100 {
+        rt2.step(dt).unwrap();
+    }
+    let mut blk = [0.0_f32; 16];
+    assert_eq!(rt2.render_f32(mb_idx, dt, 1, &mut blk), 16);
+    for (i, s) in blk.iter().enumerate() {
+        assert_eq!(s.to_bits(), (mb_s[100 + i] as f32).to_bits());
+    }
+    assert!((mb_s[238] - (-18.529_363_842_422_068)).abs() <= 1.0e-10);
+    assert!((mr_s[238] - (-12.804_742_462_304_35)).abs() <= 1.0e-10);
+    assert_eq!(blk[15].to_bits(), 0x41de_6933);
 }

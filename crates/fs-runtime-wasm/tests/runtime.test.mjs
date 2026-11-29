@@ -90,3 +90,62 @@ test("bad pack framing refuses with canonical JSON", () => {
     (err) => JSON.parse(String(err)).code === "invalid-pack-framing",
   );
 });
+
+test("drum_strike.fsim wasm matches native Rust (f32 bit-for-bit, f64 <= 1e-10 Pa)", () => {
+  const rd = (rel) => fs.readFileSync(path.join(repoRoot, rel));
+  const fsim = rd("examples/assemblies/drum_strike.fsim");
+  const p1 = rd("crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
+  const p2 = rd("crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+  const p3 = rd("examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk");
+  const packs = Buffer.concat([p1, p2, p3]);
+  const lens = new Uint32Array([p1.length, p2.length, p3.length]);
+  const dt = 1.0 / 48000.0;
+  const rt = WasmRuntime.load(fsim, packs, lens, undefined);
+  const rt2 = WasmRuntime.load(fsim, packs, lens, undefined);
+  try {
+    const inputs = JSON.parse(rt.inputs());
+    assert.deepEqual(inputs.map((i) => i.name), ["amb1", "amb2"]);
+    assert.ok(inputs.every((i) => i.unit === "N"));
+    const desc = JSON.parse(rt.probes());
+    const mb = desc.probes.find((p) => p.name === "mb");
+    const mr = desc.probes.find((p) => p.name === "mr");
+    assert.ok(mb && mr && mb.offset !== mr.offset);
+    for (const p of [mb, mr]) {
+      assert.equal(p.kind, "microphone");
+      assert.equal(p.unit, "Pa");
+    }
+
+    const snap = new Float64Array(rt.snapshot_len());
+    const mbS = [];
+    const mrS = [];
+    let bits239 = null;
+    for (let k = 0; k < 240; k++) {
+      assert.equal(rt.step(dt), BigInt(k + 1));
+      assert.equal(rt.read_probes(snap), rt.snapshot_len());
+      mbS.push(snap[mb.offset]);
+      mrS.push(snap[mr.offset]);
+      if (k === 238) bits239 = [f64Bits(snap, mb.offset), f64Bits(snap, mr.offset)];
+    }
+    assert.ok(mbS.slice(0, 48).every((v) => v === 0));
+    assert.ok(mrS.slice(0, 48).every((v) => v === 0));
+    const first = (xs) => {
+      const pk = xs.reduce((a, v) => Math.max(a, Math.abs(v)), 0);
+      return xs.find((v) => Math.abs(v) > 1e-3 * pk);
+    };
+    assert.ok(first(mbS) < 0 && first(mrS) > 0);
+    assert.equal(bits239[0], 0xc03287846386e233n);
+    assert.equal(bits239[1], 0xc0299c07343a999en);
+    assert.ok(Math.abs(mbS[238] - -18.529363842422068) <= 1e-10);
+    assert.ok(Math.abs(mrS[238] - -12.80474246230435) <= 1e-10);
+    const ledger = JSON.parse(rt.ledger());
+    assert.ok(Math.abs(ledger.totals.energy_residual_j) < 1e-10);
+
+    for (let k = 0; k < 100; k++) rt2.step(dt);
+    const block = new Float32Array(16);
+    assert.equal(rt2.render_f32(mb.index, dt, 1, block), 16);
+    assert.equal(f32Bits(block, 15), 0x41de6933);
+  } finally {
+    rt.free();
+    rt2.free();
+  }
+});

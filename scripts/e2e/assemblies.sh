@@ -58,11 +58,14 @@ SRM_PACK="$ASM_DIR/packs/eps-nist-srm1453-2013.fsmcdpk"
 N2_PACK="$ASM_DIR/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk"
 KATS_PACK="$ASM_DIR/packs/katsivardi-2025-pla-metal-dry-air-interface.fsintpk"
 RUBBER_PACK="$ASM_DIR/packs/rouleau-2015-self-adhesive-rubber-shear.fsintpk"
+MYLAR_PACK="crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk"
+HICKORY_PACK="crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk"
 FILM_INPUTS=("$ASM_DIR/shear_film_pair.fsim" "$SENS_PACK" "$PG50_PACK" "$ASM_DIR/srm1453_slab.fsim" "$SRM_PACK"
   "$ASM_DIR/two_mass_chain.fsim" "$ASM_DIR/gas_piston.fsim" "$N2_PACK"
   "$ASM_DIR/block_on_belt.fsim" "$KATS_PACK"
   "$ASM_DIR/rubber_mount_creep_288k.fsim" "$ASM_DIR/rubber_mount_creep_298k.fsim" "$RUBBER_PACK"
-  "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim")
+  "$ASM_DIR/servo_mass.fsim" "$ASM_DIR/thermostat_pair.fsim"
+  "$ASM_DIR/drum_strike.fsim" "$MYLAR_PACK" "$HICKORY_PACK")
 for req in "$ASM_DIR/forced_oscillator.fsim" "$ASM_DIR/two_body_conduction.fsim" \
            "$ASM_DIR/thermo_mech_slider.fsim" "$STEEL_PACK" "$ALUM_PACK" "$ATKINS_PACK" "${FILM_INPUTS[@]}"; do
   [[ -f "$req" ]] || die "missing tracked input: $req"
@@ -145,6 +148,8 @@ done
 run_case servo "$ASM_DIR/servo_mass.fsim" --materials "$STEEL_PACK"
 # A PI thermostat on the two_body pair (.11.15): a heater behind a limiter at 0 W, against the loop written out
 run_case thermostat "$ASM_DIR/thermostat_pair.fsim" --materials "$ALUM_PACK" --interfaces "$ATKINS_PACK"
+# Two-head Mylar drum + N2 cavity + hickory strike + baffled-pressure microphones (.11.9 R4 / .11.10 item 4)
+run_case drum "$ASM_DIR/drum_strike.fsim" --materials "$MYLAR_PACK" --materials "$HICKORY_PACK" --materials "$N2_PACK"
 
 # Determinism repeat + replay-audit on slider across two fresh ledgers
 sleep 0.05
@@ -506,6 +511,27 @@ assert len(Th8) == len(th_hs) == 3841 and th_cut > 0 and th_eh <= 1e-9 and th_ec
 assert th_en <= 1e-6 and abs(Th8[-1] - th_r) <= 0.02 and wres(e_th) <= 1e-9, (th_en, Th8[-1], wres(e_th))
 assert 289.35 <= min(Tc8) and max(Th8) <= 305.85, (min(Tc8), max(Th8))
 
+# 13. Drum strike (2 Mylar heads + N2 cavity + hickory stick + baffled-pressure mics mb/mr at (0.08, 0.05, 0.35) m)
+import struct
+e_dr = ld("drum.explain.json"); pdr_map = {p["name"]: p for p in e_dr["probe_series"]["probes"]}
+dmb, dmr = pdr_map["mb"]["values"], pdr_map["mr"]["values"]
+assert len(dmb) == len(dmr) == 240 and all(pdr_map[k]["kind"] == "microphone" and pdr_map[k]["unit"] == "Pa" for k in ("mb", "mr"))
+dr_pr = {m["member_name"]: {q["parameter"]: q["value"] for q in m["parameter_sources"]}
+         for m in e_dr["lowering_receipt"]["body"]["acoustic_members"]}
+dr_c, dr_rho = dr_pr["probe:mb"]["exterior_air_sound_speed"], dr_pr["probe:mb"]["exterior_air_density"]
+assert dr_pr["probe:mr"]["exterior_air_sound_speed"] == dr_c and dr_pr["probe:mr"]["exterior_air_density"] == dr_rho
+assert abs(dr_c / math.sqrt(1.4 * 287.058 * 293.15) - 1.0) <= 2e-3 and abs(dr_rho / (90000.0 / (287.058 * 293.15)) - 1.0) <= 2e-3
+dr_sil = int((0.35 / dr_c) * 48000.0)
+assert all(v == 0.0 for v in dmb[:dr_sil]) and all(v == 0.0 for v in dmr[:dr_sil])
+dr_pkb, dr_pkr = max(abs(v) for v in dmb), max(abs(v) for v in dmr)
+dr_ib = next(i for i, v in enumerate(dmb) if abs(v) > 1e-3 * dr_pkb)
+dr_ir = next(i for i, v in enumerate(dmr) if abs(v) > 1e-3 * dr_pkr)
+dr_tof = (0.0002 / 2.0 + 0.35 / dr_c) * 48000.0 - 1.0
+assert abs(dr_ib - dr_tof) <= 2.0 and dr_ir > dr_ib and dmb[dr_ib] < 0.0 and dmr[dr_ir] > 0.0, (dr_ib, dr_ir, dr_tof, dmb[dr_ib], dmr[dr_ir])
+dr_f32 = lambda x: struct.unpack("<I", struct.pack("<f", x))[0]
+assert abs(dmb[238] - (-18.529363842422068)) <= 1e-10 and abs(dmr[238] - (-12.80474246230435)) <= 1e-10, (dmb[238], dmr[238])
+assert dr_f32(dmb[115]) == 0x41de6933 and wres(e_dr) <= 1e-10, (hex(dr_f32(dmb[115])), wres(e_dr))
+
 receipt = {
   "schema": "frankensim.e2e.assemblies-summary.v1",
   "authority": "Estimate-only",
@@ -542,6 +568,10 @@ receipt = {
     "thermostat_pair": {"run": ld("thermostat.run.json")["run"], "clamped_samples": th_cut,
       "errors": {"hot_temp_k": th_eh, "cold_temp_k": th_ec, "heat_j": th_en, "final_offset_k": abs(Th8[-1] - th_r),
                  "energy_residual_j": wres(e_th)}},
+    "drum_strike": {"run": ld("drum.run.json")["run"],
+      "exterior_air": {"sound_speed_m_s": dr_c, "density_kg_m3": dr_rho},
+      "arrival_samples": {"batter": dr_ib, "resonant": dr_ir, "expected_tof": dr_tof},
+      "errors": {"batter_peak_pa": dr_pkb, "resonant_peak_pa": dr_pkr, "energy_residual_j": wres(e_dr)}},
   },
   "drills": {"replay_audit_clean": True, "resume_idempotent": True, "refusals": ["missing_card", "bad_analysis", "missing_area", "srm_transient", "srm_bad_dt", "srm_bad_lx", "bob_ood_n"]},
 }
