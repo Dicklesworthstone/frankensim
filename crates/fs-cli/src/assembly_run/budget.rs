@@ -377,6 +377,7 @@ fn lower_corner(
             | DraftInterfaceKind::PistonFace { .. }
             | DraftInterfaceKind::HertzContact { .. }
             | DraftInterfaceKind::Rope { .. }
+            | DraftInterfaceKind::Latch
             | DraftInterfaceKind::NormalLoad => continue,
         };
         let old = *lc;

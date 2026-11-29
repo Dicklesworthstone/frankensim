@@ -78,6 +78,8 @@ pub const PISTON_FACE_FAMILY: &str = "piston-face";
 pub const HERTZ_CONTACT_FAMILY: &str = "hertz-contact";
 /// Dispatch family of a [`DraftInterfaceKind::Rope`], whose one card is its own material.
 pub const ROPE_FAMILY: &str = "rope";
+/// Dispatch family of a card-less [`DraftInterfaceKind::Latch`].
+pub const LATCH_FAMILY: &str = "latch";
 /// Dispatch family of a card-less [`DraftInterfaceKind::NormalLoad`].
 pub const NORMAL_LOAD_FAMILY: &str = "normal-load";
 
@@ -276,6 +278,8 @@ pub enum InterfaceKindTag {
     HertzContact,
     /// A rope: a one-sided linear spring from its own card.
     Rope,
+    /// Card-less latch: a slide held until a source cuts it.
+    Latch,
     /// Card-less normal-load signal link.
     NormalLoad,
 }
@@ -295,6 +299,7 @@ impl InterfaceKindTag {
             Self::PistonFace => "piston_face",
             Self::HertzContact => "hertz_contact",
             Self::Rope => "rope",
+            Self::Latch => "latch",
             Self::NormalLoad => "normal_load",
         }
     }
@@ -315,6 +320,7 @@ impl From<&DraftInterfaceKind> for InterfaceKindTag {
             DraftInterfaceKind::PistonFace { .. } => Self::PistonFace,
             DraftInterfaceKind::HertzContact { .. } => Self::HertzContact,
             DraftInterfaceKind::Rope { .. } => Self::Rope,
+            DraftInterfaceKind::Latch => Self::Latch,
             DraftInterfaceKind::NormalLoad => Self::NormalLoad,
         }
     }
@@ -3333,6 +3339,12 @@ impl LoweringRegistry {
                     DraftInterfaceKind::TemperatureSource => (
                         None,
                         TEMPERATURE_SOURCE_FAMILY.to_owned(),
+                        ResolvedInterfaceCard::None,
+                        None,
+                    ),
+                    DraftInterfaceKind::Latch => (
+                        None,
+                        LATCH_FAMILY.to_owned(),
                         ResolvedInterfaceCard::None,
                         None,
                     ),

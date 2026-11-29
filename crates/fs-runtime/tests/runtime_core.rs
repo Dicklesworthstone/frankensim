@@ -1056,6 +1056,129 @@ fn a_rope_between_two_falling_slides_pulls_them_equally_and_oppositely() {
     assert!(why.contains("side b is neither ground"), "{why}");
 }
 
+/// The latch tests' assembly: a car on a vertical slide hangs by the hoist's rope from a fitting
+/// on its own vertical slide `top` up, which a latch holds to a ground beam until the source
+/// `cut` steps the latch's `closed` from 0 to 1 (`0%` to `100%`: a bare number is not a
+/// quantity) at `cut_s` (no source with `None`).
+fn latched(top: f64, cut_s: Option<f64>) -> String {
+    let cut = cut_s.map_or(String::new(), |t| {
+        format!(r#"(source "cut" :interface "latch" :port "closed" :history (step :t {t:?}s"#)
+            + " :before 0% :after 100%))"
+    });
+    format!(
+        r#"(assembly "latched"
+  (version 1) (units "SI") (seed 0x23)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.01s :dt 0.00001s :sample-rate 100000Hz)
+  (part "car" :kind rigid-body :geometry (box 0.1m 0.05m 0.05m) {steel}
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0) {still}))
+  (part "fitting" :kind rigid-body :geometry (box 0.05m 0.05m 0.05m) {steel}
+    :initial (:position ({top:?}m 0m 0m) :orientation (1 0 0 0) {still}))
+  (part "beam" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) {steel}
+    :initial (:position (0m 0m 2m) :orientation (1 0 0 0) {still}))
+  (joint "shaft" :kind prismatic :parent root :child "car" :axis (0 0 1))
+  (joint "lift" :kind prismatic :parent root :child "fitting" :axis (0 0 1))
+  (interface "latch" :kind latch :a "fitting" :b "beam")
+  (interface "rope" :kind rope :a "car" :b "fitting" :point (0m 0m 0.025m) :normal (0 0 1)
+    :diameter 0.003m :length 0.95m :maximum-force 4890N :material "wire-rope-6x19m-fc")
+  {cut}
+  (probe "car_pos" :kind field-quantity :target "car"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz)
+  (probe "fitting_pos" :kind field-quantity :target "fitting"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz)
+)"#,
+        steel = r#":material "steel-music-wire-ligo-p1400229" :query-temp 293.15K
+    :physics (mechanics) :fidelity lumped"#,
+        still = ":linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)",
+    )
+}
+
+/// A car hangs at rest by a rope from a fitting that a latch holds, until a source steps the
+/// latch's `closed` to 1 at `held` steps: before it neither moves, past the solve's 1e-12 m.
+/// After it the pair's centre of mass falls free from rest, and the stretch is `x_c cos(n phi)`,
+/// the two slides' discrete oscillator, up to the step at which it would pass zero; a step later
+/// the rope is slack and the pair closes.
+#[test]
+fn a_latch_holds_a_hung_car_until_a_source_cuts_it_and_the_pair_falls_free() {
+    let (dt, held, free, g) = (1.0e-5, 200_u32, 400_u32, 9.806_65);
+    let cut_s = Some(f64::from(held) * dt);
+    let packs = [STEEL_PACK, ROPE_PACK];
+    let catalog = PackCatalog::from_raw_bytes(&packs).unwrap();
+    let probe = admit_assembly_source(latched(1.0, cut_s).as_bytes(), &catalog).unwrap();
+    let lowered = cli_registry().lower(&probe.draft, &probe.card_store);
+    let receipt = lowered.unwrap().receipt;
+    let [m1, m2] = [0, 1].map(|j| source(&receipt.joints[j].parameter_sources, "mass"));
+    let k = source(&receipt.interfaces[1].parameter_sources, "rope_stiffness");
+    let lift = source(&receipt.interfaces[0].parameter_sources, "slide_axis[2]");
+    assert_eq!(lift.to_bits(), 1.0_f64.to_bits(), "the latch holds `lift`");
+    let top = 0.975 + m1 * g / k;
+    let mut rt = AssemblyRuntime::load(latched(top, cut_s).as_bytes(), &packs, None).unwrap();
+    let mut buf = vec![0.0; rt.snapshot_len()];
+    let at: Vec<usize> = rt.probes().probes.iter().map(|p| p.offset).collect();
+    let mut stretch = Vec::new();
+    let (mut com_c, mut x_c) = (0.0, 0.0);
+    for n in 1..=held + free {
+        rt.step(dt).unwrap();
+        rt.read_probes(&mut buf).unwrap();
+        let (s, z) = (buf[at[0]], buf[at[1]]);
+        let (x, com) = (z - s - 0.975, (m1 * s + m2 * z) / (m1 + m2));
+        if n <= held {
+            let moved = s.abs().max((z - top).abs());
+            assert!(moved <= 1.0e-12, "held at {n}: {s} m, {z} m");
+            (com_c, x_c) = (com, x);
+            continue;
+        }
+        let (t, tol) = (f64::from(n - held) * dt, 16.0 * f64::EPSILON * f64::from(n));
+        let off = com - (com_c - g * t * t / 2.0);
+        assert!(off.abs() <= tol, "centre of mass at {n}: off by {off:e}");
+        stretch.push((x, tol));
+    }
+    assert!(rt.ledger().energy_residual_j().abs() < 1.0e-9);
+    let omega = (k * (m1 + m2) / (m1 * m2)).sqrt();
+    let phi = 2.0 * (omega * dt / 2.0).atan();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    let slack = (1..free).find(|&n| f64::from(n) * phi >= quarter).unwrap();
+    assert!(slack > 100 && slack + 2 < free, "{slack} steps taut");
+    for (n, &(x, tol)) in (1..slack).zip(&stretch) {
+        let want = x_c * (f64::from(n) * phi).cos();
+        let off = (x - want).abs() - tol;
+        assert!(off <= 1.0e-9 * x_c, "stretch {n} after the cut: {x} m");
+    }
+    let i = slack as usize;
+    let (a, b) = (stretch[i].0, stretch[i + 1].0);
+    assert!(a < 0.0 && b < a, "slack at {slack}: {a} m, {b} m");
+}
+
+/// The latch refuses to lower, by name: side `a` on no slide, side `b` not ground, and with no
+/// source on its `closed`, the port unconnected; the codec refuses a latch with a card.
+#[test]
+fn a_latch_refuses_by_name() {
+    let catalog = PackCatalog::from_raw_bytes(&[STEEL_PACK, ROPE_PACK]).unwrap();
+    let text = latched(1.0, Some(2.0e-3));
+    let latch = r#":kind latch :a "fitting" :b "beam""#;
+    let uncut = latched(1.0, None);
+    let beam = r#":kind latch :a "beam" :b "fitting""#;
+    let car = r#":kind latch :a "fitting" :b "car""#;
+    for (text, to, needle) in [
+        (&text, beam, "a is not on a root slide"),
+        (&text, car, "side b is not ground"),
+        (&uncut, latch, "closed"),
+    ] {
+        assert_eq!(text.matches(latch).count(), 1);
+        let off = admit_assembly_source(text.replace(latch, to).as_bytes(), &catalog).unwrap();
+        let refused = cli_registry().lower(&off.draft, &off.card_store).err();
+        let why = format!("{refused:?}");
+        assert!(why.contains(needle), "{to}: {why}");
+    }
+    let carded = text.replace(latch, &format!("{latch} :card \"x\""));
+    let refused = admit_assembly_source(carded.as_bytes(), &catalog).err();
+    let why = format!("{refused:?}");
+    assert!(why.contains("a latch takes no card or state"), "{why}");
+}
+
 #[test]
 fn drum_strike_matches_cli_registry_and_audio_block_parity() {
     let packs: &[&[u8]] = &[MYLAR_PACK, HICKORY_PACK, N2_PACK];

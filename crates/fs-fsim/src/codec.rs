@@ -1889,6 +1889,12 @@ pub fn admit_assembly_source(
                         return Err(err(format!("{scope}: {bare}")));
                     }
                     "temperature-source" => DraftInterfaceKind::TemperatureSource,
+                    // A latch holds `:a` to the ground part `:b`; a source on its port `closed`
+                    // cuts it.
+                    "latch" if kw.len() > 3 => {
+                        return Err(err(format!("{scope}: a latch takes no card or state")));
+                    }
+                    "latch" => DraftInterfaceKind::Latch,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
                 let contact = matches!(kind, DraftInterfaceKind::MechanicalContact { .. });

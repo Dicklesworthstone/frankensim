@@ -37,6 +37,7 @@ use crate::{HeatSink, PortRef, RouteTemperature, heat_sink};
 pub mod conduction;
 pub mod contact;
 pub mod gas;
+pub mod latch;
 pub mod mbd;
 #[cfg(feature = "plate-slices")]
 pub mod plate;
@@ -77,6 +78,7 @@ pub fn register_owners(registry: &mut LoweringRegistry, caloric: thermal::Calori
     gas::register(registry);
     contact::register(registry);
     rope::register(registry);
+    latch::register(registry);
     #[cfg(feature = "plate-slices")]
     plate::register(registry);
     registry.register_group(LOSS_ROUTES, select_loss_routes, lower_loss_routes);

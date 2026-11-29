@@ -5381,3 +5381,20 @@ fs-runtime's `runtime_core` holds `K` against the card's numbers, a hang at
 breaking force, two falling slides on one rope (their centre of mass falls
 free), the card's refusal of a 2 mm rope, and the refusals by name. No claim:
 a break, the rope's damping, mass and waves, a sheave.
+
+## A latch (bead `frankensim-rc-1109-root-3gc12.13.1`, O4e2)
+
+A card-less `Latch` interface lowers to a mechanical `IdealSwitch` on the flow
+of side `a`'s root slide: a `closed` command of 0 holds the slide still, 1
+frees it. The interface exposes the switch's `closed` port, which a `(source
+... :interface ... :port "closed")` drives with a dimensionless history (a cut
+is a step from `0%` to `100%`); a step history announces the cut as an event,
+so no step straddles it. With no source the port is unconnected and the
+assembly is refused. The receipt records the held slide's axis
+(`slide_axis[i]`, the joint's declared `axis`). Refused by name: side `a` on
+no root slide, side `b` not ground. fs-runtime's `runtime_core` holds a car
+hung by a rope from a latched fitting still (within the solve's 1e-12 m) until
+the cut, then the pair's centre of mass falling free and the stretch on the
+two slides' discrete oscillator until the rope goes slack. No claim: the
+latch's mass, compliance, release impulse or partial release; a latch on a pin
+(a brake).

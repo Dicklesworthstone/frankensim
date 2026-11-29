@@ -635,6 +635,9 @@ pub enum DraftInterfaceKind {
         /// Its `diameter`, `length`, breaking `maximum_force`, tie `point_*` and `normal_*`.
         state: Vec<(ParameterKey, QtyAny)>,
     },
+    /// A latch, so no card and no state: `feature_a`'s part held to the ground part at
+    /// `feature_b` until a source on the interface's `closed` port frees it.
+    Latch,
     /// Card-less signal link from a normal contact (`feature_b`) to dry friction (`feature_a`).
     NormalLoad,
 }
@@ -2193,7 +2196,9 @@ impl DraftAssembly {
                     check_third_body(third_body, &scope)?;
                     check_params(state, &format!("{scope}.state"))?;
                 }
-                DraftInterfaceKind::TemperatureSource | DraftInterfaceKind::NormalLoad => {}
+                DraftInterfaceKind::TemperatureSource
+                | DraftInterfaceKind::Latch
+                | DraftInterfaceKind::NormalLoad => {}
             }
         }
 
