@@ -183,7 +183,7 @@ fn original_viscothermal_and_maxwell_states_supply_the_absorbed_power() {
         &geometry(), &gas, DgMesh { elements: 1, order: 2 },
         DgBoundary::Port(INLET), DgBoundary::Port(OUTLET),
     ).unwrap()
-        .with_viscothermal(16, [50.0, 2000.0], 0.01).unwrap()
+        .with_viscothermal(24, [50.0, 2000.0], 0.01).unwrap()
         .with_compliant_wall_relaxation(
             WallPin { surface_density: 0.2, stiffness_per_area: 8e7, resistance: 30.0 },
             &GeneralizedMaxwell::new(2e9, vec![(8e8, 0.002)]).unwrap(),

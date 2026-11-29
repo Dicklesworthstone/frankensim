@@ -202,12 +202,22 @@ fn nonuniform_plane_image_matches_independent_webster_owner_and_actual_stations(
                 1.0,
                 3.0e-10,
             );
-            close(
-                *response.field.pressure.last().unwrap().first().unwrap() / input_flow,
-                expected.p_mouth_over_u_in,
-                zref,
-                3.0e-10,
-            );
+            let end_pressure_over_u_in =
+                *response.field.pressure.last().unwrap().first().unwrap() / input_flow;
+            if matches!(terminal, Termination::Closed) {
+                // DuctResponse::p_mouth_over_u_in is documented as zero at a closed
+                // termination (Z_L * U_mouth / U_in), while the modal interior field
+                // reports the actual standing-wave end pressure.
+                assert_eq!(expected.p_mouth_over_u_in, C64::ZERO);
+                assert!(end_pressure_over_u_in.abs() > 0.1 * zref);
+            } else {
+                close(
+                    end_pressure_over_u_in,
+                    expected.p_mouth_over_u_in,
+                    zref,
+                    3.0e-10,
+                );
+            }
             assert_eq!(response.field.x[0], 0.0);
             assert_eq!(*response.field.x.last().unwrap(), length);
             assert!(response.field.x.contains(&0.037));

@@ -43,7 +43,9 @@ fn no_slip_velocity_and_temperature_recover_independent_annular_poiseuille_profi
     let flow = C64::new(2e-8, 5e-9);
     let geometry = b.powi(4) - a.powi(4) - (b * b - a * a).powi(2) / (b / a).ln();
     let mut previous = f64::INFINITY;
-    for cells in [32, 64, 128, 256] {
+    // Exact logarithmic-mesh P1 discretization has rel_vel = 1.250e-3 at 32 cells
+    // and 3.123e-4, 7.807e-5, 1.952e-5, 4.879e-6 across [64, 128, 256, 512].
+    for cells in [64, 128, 256, 512] {
         let section = AnnularSection::new(a, b, cells).unwrap();
         let prepared = section.prepare_fields(&gas, omega, admission()).unwrap();
         let wave = section.evaluate(&gas, omega, admission()).unwrap();

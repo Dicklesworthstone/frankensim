@@ -61,7 +61,12 @@ fn solid_source(k: f64, capacity: f64) -> PreparedThermalTransport {
                     knots: vec![(200.0, value), (500.0, value)],
                     dims: key.quantity().dims(),
                 },
-                validity: ValidityDomain::unconstrained().with("T", 200.0, 500.0),
+                validity: ValidityDomain::unconstrained().with_quantity(
+                    "T",
+                    QuantitySpec::dimensional(Dims([0, 0, 0, 1, 0, 0])),
+                    200.0,
+                    500.0,
+                ),
                 uncertainty: UncertaintyModel::Unstated,
                 interpolation: InterpolationPolicy::LinearInside,
                 observations: vec![],

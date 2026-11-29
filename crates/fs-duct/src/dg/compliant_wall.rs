@@ -94,6 +94,14 @@ fn coordinate_error(error: CoordinateError) -> DuctError {
 }
 
 impl CompliantWall {
+    pub(super) fn is_lossless(&self) -> bool {
+        let zero_resistance = match &self.regional_pins {
+            Some(pins) => pins.iter().all(|pin| pin.resistance == 0.0),
+            None => self.pin.resistance == 0.0,
+        };
+        zero_resistance && self.relaxation.is_empty()
+    }
+
     /// Retain the physical interpretation of unchanged structural coordinates
     /// when the GAS mass ceases to be proportional to its old uniform value.
     /// Existing geometric maps already have this property. The uniform route
