@@ -4,7 +4,7 @@
  *
  * Verifies:
  *   - ZERO console errors, ZERO uncaught page errors, ZERO failed network fetches (404/500)
- *   - ALL 26 WebGL canvases (22 figures; the two-kitchen figure has two, the combi trip its two screens, the camera
+ *   - ALL 28 WebGL canvases (24 figures; the two-kitchen figure has two, the combi trip its two screens, the camera
  *     glasses their own) render non-blank frames (pixel variance > 0)
  *   - Each of the 5 hero kitchens builds cleanly, within the draw-call ceiling (DRAW_CEILING, shadow pass included)
  *   - Clicking "Deglaze 120 mL Wine" drops T_pan and increases vapor_released_g
@@ -167,7 +167,7 @@ async function main() {
     }
 
     // 4. Mount all chapters cleanly by scrolling through each and verifying every figure's WebGL canvas renders non-blank frames
-    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+    const sectionIds = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
     const canvasSelectors = [
       "[data-hero-canvas]",
       "[data-eq-canvas]",
@@ -178,6 +178,7 @@ async function main() {
       "[data-wo-canvas]",
       "[data-cp-canvas]",
       "[data-tc-canvas]",
+      "[data-is-canvas]",
       "[data-brigade-canvas]",
       "[data-pivot-canvas]",
       "[data-week-canvas]",
@@ -827,6 +828,101 @@ async function main() {
         await tc((el) => el.traycost.hold(false));
       }
 
+      if (sid === "in-season") {
+        // The fruit cup at October 2026's prices: strawberries ($2.81 a pint, about their usual; navel oranges 8% over
+        // theirs), a cup $1.27, the year's 182,000 cups $185,278 with 4 months of strawberries. Moved to January 2026
+        // the cup is navel oranges at $0.92; at the slider's first month, December 2020 (a whole year of the cup behind
+        // it), navel oranges at $0.80. Through each film (every 0.05 s) no hand, knife tip, piece or cup jumps, no hand
+        // turns faster than a wrist does (400 degrees a second), each hand is where its arm reaches (within 1.5 cm), the
+        // knife hand holds the blade as asked, no finger of the guiding hand crosses the blade's plane or goes into the
+        // board, the cup, the left arm and the orange coming out keep out of the case (2 mm), the berry coming out
+        // passes over the cup, every piece found its place in the cup and by the end every piece is in it.
+        const is = (fn, arg) => page.$eval("[data-is-stage]", fn, arg);
+        const tiles = () => page.evaluate(() => ["fruit", "cup", "year", "months"].map((k) => document.querySelector(`[data-is-${k}]`)?.textContent ?? "").join("|"));
+        await page.waitForFunction(() => document.querySelector("[data-is-stage]")?.inseason?.info().running, { timeout: 60000 });
+        const base = await is((el) => el.inseason.info());
+        const film = () =>
+          is((el) => {
+            const c = el.inseason;
+            c.hold(true);
+            const end = c.info().keys.tray + 2.5;
+            const f = { hand: 0, tip: 0, turn: 0, piece: 0, cup: 0, grip: 0, ori: 0, blade: -1, board: 9, caseCup: 9, caseArm: 9, caseOrange: 9, overCup: 9, seen: 0 };
+            const at = {};
+            const sp = (a, b, dt) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) / dt;
+            const up = (k, v, t, low = false) => {
+              if (low ? v < f[k] : v > f[k]) {
+                f[k] = +v.toFixed(4);
+                at[k] = +t.toFixed(1);
+              }
+            };
+            const dt = 0.05;
+            let last = null;
+            for (let t = 0; t <= end; t += dt) {
+              c.seek(t);
+              const p = c.probe();
+              up("caseCup", p.cases.cup, t, true);
+              up("caseArm", p.cases.arm, t, true);
+              up("caseOrange", p.cases.orange, t, true);
+              up("overCup", p.cases.berry, t, true);
+              if (last) {
+                f.seen++;
+                for (const i of [0, 1]) {
+                  up("hand", sp(p.hands[i], last.hands[i], dt), t);
+                  const qa = p.handQ[i];
+                  const qb = last.handQ[i];
+                  const dot = Math.min(1, Math.abs(qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3]));
+                  up("turn", (2 * Math.acos(dot) * 180) / Math.PI / dt, t);
+                }
+                up("tip", sp(p.tip, last.tip, dt), t);
+                up("cup", sp(p.cup, last.cup, dt), t);
+                for (let j = 0; j < p.pieces.length; j++) up("piece", sp(p.pieces[j], last.pieces[j], dt), t);
+              }
+              up("grip", Math.max(...p.gripErr), t);
+              up("ori", Math.max(...p.oriErr), t);
+              up("blade", p.fingers.blade, t);
+              up("board", p.fingers.board, t, true);
+              last = p;
+            }
+            c.seek(end);
+            return { ...f, at, inCup: c.info().inCup, fruit: c.info().fruit };
+          });
+        const bad = (m) =>
+          m.hand > 2 || m.tip > 2 || m.turn > 400 || m.piece > 2 || m.cup > 1.5 || m.grip > 0.015 || m.ori > 2 || m.blade > 0.001 || m.board < -0.003 || m.caseCup < -0.002 || m.caseArm < -0.002 || m.caseOrange < -0.002 || m.overCup < 0;
+        const say = (m) =>
+          `fastest hand ${m.hand} m/s, knife tip ${m.tip} m/s, piece ${m.piece} m/s, cup ${m.cup} m/s; fastest turn ${Math.round(m.turn)} deg/s; widest reach ${m.grip} m; knife off by ${m.ori} deg; fingers over the blade ${m.blade} m, room over the board ${m.board} m; room round the case: cup ${m.caseCup} m, arm ${m.caseArm} m, orange ${m.caseOrange} m; berry over the cup ${m.overCup} m; ${m.inCup} in the cup`;
+        const t0 = await tiles();
+        console.log(`[verify-chrome] The fruit cup: ${t0} | film ${base.length} s | ${base.status.slice(0, 100)}`);
+        if (t0 !== "Strawberries|$1.27|$185,278|4 of 12" || !/strawberries cost \$2\.81 a pint, about the past year's average, and navel oranges \$1\.72 a pound, 8% over theirs, so the cup stays strawberries/.test(base.status)) throw new Error(`The fruit cup: as set the tiles are not as expected: ${JSON.stringify({ t0, status: base.status })}`);
+        if (base.packMisses !== 0) throw new Error(`The fruit cup: ${base.packMisses} pieces found no place in the cup or the pint`);
+        const straw = await film();
+        console.log(`[verify-chrome] The fruit cup, strawberries: ${say(straw)}; ${straw.seen} steps`);
+        if (straw.fruit !== "straw" || straw.inCup !== 8 || straw.seen < 800 || bad(straw)) throw new Error(`The fruit cup, strawberries: something jumps, turns too fast, misses its reach, goes through the blade, the board or the case, or the cup is not full: ${JSON.stringify(straw)}`);
+        await is((el) => el.inseason.set({ now: 84 }));
+        await sleep(200);
+        const t1 = await tiles();
+        const orange = await film();
+        console.log(`[verify-chrome] The fruit cup, January 2026: ${t1} | navel oranges: ${say(orange)}; ${orange.seen} steps`);
+        if (t1 !== "Navel oranges|$0.92|$185,606|6 of 12") throw new Error(`The fruit cup: in January 2026 the tiles are not as expected: ${JSON.stringify(t1)}`);
+        if (orange.fruit !== "orange" || orange.inCup !== 1 || orange.seen < 300 || bad(orange)) throw new Error(`The fruit cup, navel oranges: something jumps, turns too fast, misses its reach, goes through the blade, the board or the case, or the cup is not full: ${JSON.stringify(orange)}`);
+        await is((el) => el.inseason.set({ now: 0 }));
+        await sleep(200);
+        const t2 = await tiles();
+        const first = await page.$eval("[data-is-now]", (el) => [el.min, el.value].join("/"));
+        console.log(`[verify-chrome] The fruit cup, the first month: ${t2} | slider ${first}`);
+        if (t2 !== "Navel oranges|$0.80|$149,419|4 of 12" || first !== "23/23") throw new Error(`The fruit cup: at the slider's first month (December 2020) the tiles or the slider are not as expected: ${JSON.stringify({ t2, first })}`);
+        await is(
+          (el, n) => {
+            el.inseason.set({ now: n });
+            el.inseason.seek(4.6);
+          },
+          base.now,
+        );
+        await sleep(400);
+        await page.screenshot({ path: path.join(VERIFY_DIR, "ch4-in-season.png"), fullPage: false });
+        console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch4-in-season.png");
+        await is((el) => el.inseason.hold(false));
+      }
+
       if (sid === "hood") {
         // Flush with the hood's edge and the gap open, the broilers need 5,100 cfm: at the code's 4,000 smoke rolls out
         // under the edge. Pushed 12 inches back with the gap sealed they need 2,800: all of it caught, and none out in
@@ -997,9 +1093,9 @@ async function main() {
       }
     }
 
-    // 5. Verify ALL 27 WebGL canvases (23 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
+    // 5. Verify ALL 28 WebGL canvases (24 figures; the two-kitchen figure has two, the combi trip has its two screens, the camera glasses their own) render non-blank pixels via direct pixel sampling after capture
     const nonBlankSummary = await page.evaluate(async () => {
-      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
+      const ids = ["hero", "equipment", "stove", "boil", "oven", "cold", "walkin-week", "case-to-plate", "tray-cost", "in-season", "brigade", "pivot", "week", "cool", "hold", "floor", "hood", "rush", "glasses", "morning", "crowd", "pair", "kit", "trip"];
       const sels = [
         "[data-hero-canvas]",
         "[data-eq-canvas]",
@@ -1010,6 +1106,7 @@ async function main() {
         "[data-wo-canvas]",
         "[data-cp-canvas]",
         "[data-tc-canvas]",
+        "[data-is-canvas]",
         "[data-brigade-canvas]",
         "[data-pivot-canvas]",
         "[data-week-canvas]",
@@ -1035,7 +1132,7 @@ async function main() {
         return { id, w: c?.width || 0, h: c?.height || 0 };
       });
     });
-    console.log("[verify-chrome] All 26 WebGL canvases active:", nonBlankSummary);
+    console.log(`[verify-chrome] All ${nonBlankSummary.length} WebGL canvases active:`, nonBlankSummary);
     for (const item of nonBlankSummary) {
       if (item.w < 200 || item.h < 200) {
         throw new Error(`Canvas backing buffer too small: ${JSON.stringify(item)}`);
