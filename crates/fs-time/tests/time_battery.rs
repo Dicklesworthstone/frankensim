@@ -1554,11 +1554,15 @@ fn verlet_adjoint_gradcheck_vs_central_fd() {
 
 // --------------------------------------------------------------- golden hash
 
-// Canonical fs-ga So3 migration: the rigid-body lane now canonicalizes the
-// quaternion double cover at every accepted group operation. The other five
-// lanes and the physical SO(3) trajectory are unchanged; the representative
-// bits, and therefore this whole-suite digest, intentionally changed.
-const GOLDEN_HASH: u64 = 0x41c7_740c_1a69_00dd;
+// Golden digest history:
+// - 19b8385aa4 (0x41c7_740c_1a69_00dd): canonical fs-ga So3 quaternion double-cover
+//   canonicalization.
+// - 5b0c66da59 & c6b4d2144e (0x6dc6_1b33_b99a_ad09): free rigid-body rotation
+//   upgraded from RK2 midpoint to exact symmetric Hamiltonian rotational
+//   subflows (rigid_body_momentum_step), and dense GeneralizedAlpha upgraded
+//   from displacement form to endpoint-acceleration form to eliminate 1/h^2
+//   roundoff amplification; Verlet, IMEX, ExpEuler, and RK45 lanes unchanged.
+const GOLDEN_HASH: u64 = 0x6dc6_1b33_b99a_ad09;
 
 #[test]
 fn time_golden_hash() {
