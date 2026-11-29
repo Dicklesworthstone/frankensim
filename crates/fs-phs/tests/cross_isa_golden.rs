@@ -86,7 +86,14 @@ fn modal_bank_ledger() -> u64 {
 ///   (`frankensim-mqudb`; verified on aarch64-apple debug; all ledger
 ///   arithmetic uses IEEE-754 primitives and `fs_math::det`, release and
 ///   x86_64 re-verification pending).
-const GOLDEN_HASH: u64 = 0x8f19_1ed6_1c70_1e40;
+/// - `0xe420_3961_c2ce_80b6`: after switching exact-quadratic storages with
+///   `midpoint_energy_remainder` in `discrete_gradient_from_midpoint_unchecked`
+///   from the global Gonzalez quotient `(remainder / ||dx||^2) * dx` to the
+///   componentwise quadratic mean-gradient correction so one coordinate's
+///   1-ULP midpoint rounding no longer bleeds across uncoupled coordinates
+///   (`frankensim-6ur30`; verified bit-identical in debug and release on
+///   aarch64-apple; x86_64 re-verification pending).
+const GOLDEN_HASH: u64 = 0xe420_3961_c2ce_80b6;
 
 #[test]
 fn phs_step_ledger_digest_is_cross_isa_golden() {

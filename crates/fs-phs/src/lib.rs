@@ -2004,6 +2004,20 @@ pub fn common_effort_star(
     })
 }
 
+fn exact_quadratic_dim(q: &[f64], n: usize, n_diff: usize) -> Option<usize> {
+    let q_dim = if q.len() == n.checked_mul(n)? {
+        n
+    } else if q.len() == n_diff.checked_mul(n_diff)? {
+        n_diff
+    } else {
+        return None;
+    };
+    if q_dim < n_diff || q_dim == 0 || q.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(q_dim)
+}
+
 // For exact quadratic storage the effort derivative is Q/2 on differential
 // coordinates and I/2 on algebraic multipliers. With A=J-R the residual
 // Jacobian is I-dt*A*[Q/2, I/2] on differential rows and A*[Q/2, I/2]
@@ -2016,16 +2030,14 @@ fn descriptor_quadratic_jacobian(sys: &DescriptorPortHamiltonian, dt: f64) -> Op
     let n = sys.n;
     let nd = sys.n_diff;
     let q = sys.storage.exact_quadratic_matrix()?;
-    if q.len() != n.checked_mul(n)? || q.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
+    let q_dim = exact_quadratic_dim(q, n, nd)?;
     // A tolerated asymmetric Q has a nonzero Gonzalez correction even in exact
     // arithmetic. Keep that law on the original probing path, as well as any
     // noncanonical exact declaration that assigns energy to multipliers.
-    for row in 0..n {
-        for col in 0..n {
-            if q[row * n + col] != q[col * n + row]
-                || ((row >= nd || col >= nd) && q[row * n + col] != 0.0)
+    for row in 0..q_dim {
+        for col in 0..q_dim {
+            if q[row * q_dim + col] != q[col * q_dim + row]
+                || ((row >= nd || col >= nd) && q[row * q_dim + col] != 0.0)
             {
                 return None;
             }
@@ -2040,8 +2052,8 @@ fn descriptor_quadratic_jacobian(sys: &DescriptorPortHamiltonian, dt: f64) -> Op
                 if col < nd {
                     for k in 0..nd {
                         let coefficient = sys.j[row * n + k] - sys.r[row * n + k];
-                        if coefficient != 0.0 && q[k * n + col] != 0.0 {
-                            value += (weight * coefficient) * q[k * n + col];
+                        if coefficient != 0.0 && q[k * q_dim + col] != 0.0 {
+                            value += (weight * coefficient) * q[k * q_dim + col];
                         }
                     }
                 } else {
@@ -2226,6 +2238,12 @@ pub fn step_descriptor(
     let mut storage_endpoint = x0.to_vec();
     let mut storage_midpoint = x0.to_vec();
     let constitutive_rule = sys.storage.discrete_gradient_rule().is_some();
+    let exact_quadratic = sys
+        .storage
+        .exact_quadratic_matrix()
+        .and_then(|q| exact_quadratic_dim(q, n, n_d).map(|q_dim| (q, q_dim)));
+    let mut cached_grad_x0: Option<Vec<f64>> = None;
+    let mut grad_x1_scratch = vec![0.0; n];
     let mut continuity = |x: &[f64], dg: &[f64], res: &[f64], iterations, stagnant_iterations|
         -> Option<(f64, f64, SolveCertificate)> {
         storage_endpoint[..n_d].copy_from_slice(&x[..n_d]);
@@ -2241,14 +2259,43 @@ pub fn step_descriptor(
         let analytic_remainder = sys.storage
             .midpoint_energy_remainder(x0, &storage_endpoint, &storage_midpoint)
             .filter(|value| value.is_finite());
+        let componentwise_rule =
+            constitutive_rule || (analytic_remainder.is_some() && exact_quadratic.is_some());
         let mut correction = 0.0;
+        let mut dynamic_endpoint_envelope = false;
         if let Some(remainder) = analytic_remainder {
+            // Opposite dynamic endpoints (e.g. a flow reversal) can cancel near
+            // zero at the midpoint while retaining their endpoint rounding scale.
+            // Exact quadratic storages derive that envelope from Q with zero
+            // extra gradient callbacks; nonlinear storages probe endpoints only
+            // when a dynamic coordinate actually cancels at the midpoint.
+            if exact_quadratic.is_none()
+                && (0..n_d).any(|i| {
+                    storage_midpoint[i].abs() < 0.25 * (0.5 * x0[i].abs() + 0.5 * x[i].abs())
+                })
+            {
+                let grad_x0 = cached_grad_x0.get_or_insert_with(|| {
+                    let mut out = vec![0.0; n];
+                    sys.storage.gradient(x0, &mut out);
+                    out
+                });
+                grad_x1_scratch.fill(0.0);
+                sys.storage.gradient(&storage_endpoint, &mut grad_x1_scratch);
+                if grad_x0
+                    .iter()
+                    .chain(&grad_x1_scratch)
+                    .any(|value| !value.is_finite())
+                {
+                    return None;
+                }
+                dynamic_endpoint_envelope = true;
+            }
             // The endpoint scratch is free after evaluating the remainder.
             // Keep both original DG operands in the arithmetic envelope: a
             // nearly cancelled final effort alone loses their roundoff scale.
             storage_endpoint.fill(0.0);
             sys.storage.gradient(&storage_midpoint, &mut storage_endpoint);
-            if !constitutive_rule {
+            if !componentwise_rule {
                 let mut length2 = 0.0;
                 for i in 0..n_d {
                     let change = x[i] - x0[i];
@@ -2277,13 +2324,29 @@ pub fn step_descriptor(
                     * (sys.j[row * n + col].abs() + sys.r[row * n + col].abs());
                 if coefficient == 0.0 { continue; }
                 magnitude += coefficient * dg[col].abs();
-                // Opposite multiplier endpoints can have an almost-zero
-                // midpoint. Its attainable resolution still depends on those
-                // SAME coupled endpoints, not on unrelated voltages/currents.
+                // Opposite endpoints can have an almost-zero midpoint. Its
+                // attainable resolution still depends on those SAME coupled
+                // endpoints, not on unrelated voltages/currents.
                 rounding_magnitude += coefficient * if col < n_d {
-                    storage_endpoint[col].abs() + if constitutive_rule {
-                        // Bound the operands of the actual source-owned effort,
-                        // not a global correction this storage never used.
+                    let endpoint_envelope = if let Some((q, q_dim)) = exact_quadratic {
+                        let mut env = 0.0;
+                        for j in 0..n_d {
+                            let q_entry = q[col * q_dim + j].abs();
+                            if q_entry != 0.0 {
+                                env += q_entry * (0.5 * x0[j].abs() + 0.5 * x[j].abs());
+                            }
+                        }
+                        env
+                    } else if dynamic_endpoint_envelope {
+                        let grad_x0 = cached_grad_x0.as_deref().expect("cached grad_x0");
+                        0.5 * grad_x0[col].abs() + 0.5 * grad_x1_scratch[col].abs()
+                    } else {
+                        0.0
+                    };
+                    storage_endpoint[col].abs().max(endpoint_envelope) + if componentwise_rule {
+                        // Bound the operands of the actual source-owned or
+                        // componentwise quadratic effort, not a global quotient
+                        // this storage never used.
                         (dg[col] - storage_endpoint[col]).abs()
                     } else { (correction * (x[col] - x0[col])).abs() }
                 } else {
@@ -2602,6 +2665,29 @@ fn discrete_gradient_from_midpoint_unchecked(
         return;
     }
     storage.gradient(mid, dg);
+    // For an exact quadratic storage H(x) = 1/2 x^T Q x, apply the componentwise
+    // quadratic mean-gradient correction instead of projecting one coordinate's
+    // 1-ULP midpoint rounding remainder across uncoupled small-amplitude
+    // coordinates via the global Gonzalez quotient (remainder / ||dx||^2) * dx.
+    if let Some(q) = storage.exact_quadratic_matrix()
+        && let Some(q_dim) = exact_quadratic_dim(q, a.len(), n_diff)
+        && storage.midpoint_energy_remainder(a, b, mid).is_some()
+    {
+        for (i, value) in dg.iter_mut().enumerate().take(n_diff) {
+            let mut correction = 0.0;
+            for j in 0..n_diff {
+                let qij = q[i * q_dim + j];
+                let qji = q[j * q_dim + i];
+                if qij != 0.0 || qji != 0.0 {
+                    let offset = (a[j] - mid[j]) + (b[j] - mid[j]);
+                    correction +=
+                        (0.25 * qij + 0.25 * qji) * offset + (0.5 * qji - 0.5 * qij) * mid[j];
+                }
+            }
+            *value += correction;
+        }
+        return;
+    }
     let mut dx_norm_sq = 0.0;
     let mut mid_dot = 0.0;
     for i in 0..n_diff {
@@ -6561,6 +6647,96 @@ mod refusal_labels {
             );
         }
         assert!(super::modal_bank(&[1.0], &[0.0], &[1.0]).is_ok());
+    }
+
+    #[test]
+    fn descriptor_exact_quadratic_componentwise_dg_does_not_bleed_roundoff_into_idle_branch() {
+        // Branch 0 carries a large steady impulse (x0[0] = 10.0) while branch 1 starts
+        // idle (x0[1] = 0.0) with a tiny perturbation (1e-10). A global Gonzalez quotient
+        // projects branch 0's 1-ULP midpoint rounding remainder onto branch 1 at O(1/||dx||),
+        // inflating branch 1's residual score by >1e5 and stalling Newton.
+        let n = 3;
+        let n_diff = 2;
+        let m = 2;
+        // 2 independent inertial branches + 1 algebraic node coupling branch 1 via J
+        let mut j = vec![0.0; n * n];
+        j[1 * n + 2] = 1.0;
+        j[2 * n + 1] = -1.0;
+        let mut r = vec![0.0; n * n];
+        r[0 * n + 0] = 1.0;
+        r[1 * n + 1] = 1.0;
+        r[2 * n + 2] = 1.0;
+        let mut g = vec![0.0; n * m];
+        g[0 * m + 0] = 1.0;
+        g[1 * m + 1] = 1.0;
+        let q = vec![1.0, 0.0, 0.0, 1.0];
+        let sys = super::DescriptorPortHamiltonian::new(
+            n,
+            n_diff,
+            m,
+            j,
+            r,
+            g,
+            Box::new(super::QuadraticStorage::new(q, n_diff).unwrap()),
+        )
+        .unwrap();
+        let x0 = [10.0, 0.0, 0.0];
+        // Tiny perturbation on both branches around steady branch 0 (u0 = 10.0 + 1e-10, u1 = 1e-10)
+        let u = [10.0 + 1.0e-10, 1.0e-10];
+        let record = super::step_descriptor(&sys, &x0, &u, 1.0).unwrap();
+        assert!(record.newton_iters <= 2, "expected direct linear convergence, got {}", record.newton_iters);
+        assert!(record.balance_residual().abs() < 1.0e-12);
+        // Exact solution for branch 1 with J[1,2]=1, R[2,2]=1 => lambda = -dg1, so
+        // x1 = 1 * (u1 - 2 * x1 / 2) => x1 = u1 / 2 = 5e-11 (decoupled from branch 0!).
+        assert!((record.x[1] - 0.5e-10).abs() < 1.0e-22, "branch 1 polluted: {}", record.x[1]);
+    }
+
+    #[test]
+    fn descriptor_exact_quadratic_flow_reversal_keeps_endpoint_rounding_envelope() {
+        // Two inertial branches connected in series across a free node (algebraic multiplier):
+        // initial flow +1e-4 reverses cleanly to -1e-4 so the midpoint effort cancels near 0
+        // while the endpoints retain their O(1e-4) scale.
+        let n = 3;
+        let n_diff = 2;
+        let m = 2;
+        let mut j = vec![0.0; n * n];
+        // Node 0: branch 0 enters (+1), branch 1 leaves (-1)
+        j[0 * n + 2] = 1.0;
+        j[2 * n + 0] = -1.0;
+        j[1 * n + 2] = -1.0;
+        j[2 * n + 1] = 1.0;
+        let mut r = vec![0.0; n * n];
+        r[0 * n + 0] = 10.0;
+        r[1 * n + 1] = 12.0;
+        let mut g = vec![0.0; n * m];
+        g[0 * m + 0] = 1.0;
+        g[1 * m + 1] = 1.0;
+        let l0 = 1.0e-2;
+        let l1 = 1.3e-2;
+        let q = vec![1.0 / l0, 0.0, 0.0, 1.0 / l1];
+        let sys = super::DescriptorPortHamiltonian::new(
+            n,
+            n_diff,
+            m,
+            j,
+            r,
+            g,
+            Box::new(super::QuadraticStorage::new(q, n_diff).unwrap()),
+        )
+        .unwrap();
+        // Start with both series branches at flow +1e-4; apply a negative pressure
+        // difference across the pair so flow reverses across 0 with ~12 digits of
+        // midpoint cancellation between unequal inertances l0 and l1.
+        let dt = 1.0e-3;
+        let flow0 = 1.0e-4;
+        let x0 = [l0 * flow0, l1 * flow0, 0.0];
+        let drive = -2.0 * (l0 + l1) * flow0 / dt + 1.0e-12;
+        let record = super::step_descriptor(&sys, &x0, &[drive, 0.0], dt).unwrap();
+        let final_flow0 = record.x[0] / l0;
+        let final_flow1 = record.x[1] / l1;
+        assert!((final_flow0 + flow0).abs() < 1.0e-12);
+        assert!((final_flow1 - final_flow0).abs() < 1.0e-16);
+        assert!(record.balance_residual().abs() < 1.0e-15);
     }
 }
 
