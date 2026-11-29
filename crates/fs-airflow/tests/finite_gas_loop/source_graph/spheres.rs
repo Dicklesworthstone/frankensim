@@ -23,9 +23,9 @@ fn variable_gas_law() -> GasEnthalpyLaw {
                 InterpolationPolicy::LinearInside,
             ),
             (
-                PropertyKey::with_quantity(
+                PropertyKey::new(
                     "thermal_conductivity",
-                    typed(QuantityKind::ThermalConductivity),
+                    fs_material::state_point::THERMAL_CONDUCTIVITY_DIMS,
                 ),
                 PropertyValue::Scalar {
                     value: conductivity,
@@ -228,7 +228,15 @@ fn g1_g4_gas_spheres_retain_wall_viscosity_without_a_second_storage_density() {
                 prescribed.evaluation.as_ref().unwrap(),
             ),
         ] {
-            assert_eq!(*bulk, law.model().evaluate(&point(350.0)).unwrap());
+            assert!(
+                (thermal.temperature_k() - 350.0).abs() <= 4.0 * f64::EPSILON * 350.0,
+                "h->T round-trip drift: {}",
+                thermal.temperature_k()
+            );
+            assert_eq!(
+                *bulk,
+                law.model().evaluate(&point(thermal.temperature_k())).unwrap()
+            );
             assert_eq!(
                 surface.material,
                 law.model().evaluate(&point(280.0)).unwrap()

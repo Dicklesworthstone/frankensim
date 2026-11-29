@@ -151,6 +151,9 @@ fn g1_natural_reservoir_closes_native_quasi_steady_storage_at_the_actual_endpoin
     context(|cx| {
         let card = buoyant_card();
         let (law, caloric) = source_pair(&card);
+        let law = law
+            .with_density_expansion(Temperature::new(250.0), Temperature::new(450.0))
+            .unwrap();
         let graph = graph();
         let laws = laws(2300.0);
         for wall_temperature in [280.0, 400.0] {

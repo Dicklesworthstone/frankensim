@@ -226,12 +226,16 @@ fn mixed_graph_stop_is_continuous_but_reversal_cannot_hide_opposing_flow() {
         }
         assert!(stopped_conductance[0] > 0.0);
         near(stopped_conductance[0], stopped_conductance[1]);
+        // Use an exact binary step (1/8 s) so the (1e-5 -> 0.0) stopping drive
+        // lands on exact zero instead of overshooting to -1.8e-21 m^3/s from
+        // 0.1_f64 > 1/10, which the strict aiding-flow law rightly refuses.
+        let dt = 0.125;
         for (old, new) in [(1e-5, 0.0), (0.0, 2e-5), (-1e-5, 3e-5)] {
             let average = 0.5 * (old + new);
             let resolved = owner
                 .resolve(cx, &initial, &[average, 0.0, average])
                 .unwrap();
-            let drive = 1e6 * (new - old) / 0.1 + 1e5 * average;
+            let drive = 1e6 * (new - old) / dt + 1e5 * average;
             let report = native_report(
                 cx,
                 &resolved.graph,
@@ -239,7 +243,7 @@ fn mixed_graph_stop_is_continuous_but_reversal_cannot_hide_opposing_flow() {
                 [old, 0.0, old],
                 [drive, 0.0, drive],
                 [average, 0.0, average],
-                0.1,
+                dt,
             );
             owner
                 .admit_actual(cx, &initial, &resolved.sources, &report)
