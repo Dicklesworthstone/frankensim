@@ -175,7 +175,7 @@ impl BackwardEuler<'_> {
         config: StepConfig, regions: &[&str], primal: StepSolution,
     ) -> Result<StepLinearization<'a>, ConductionError> {
         let dofs = DofMap::new(problem.boundary, self.mesh.vertex_count())?;
-        let jacobian = assemble_jacobian_with_optional_interfaces(cx, self.mesh,
+        let jacobian = assemble_jacobian_with_optional_interfaces(cx, &self.mesh,
             problem.boundary, problem.material, &primal.temperature, interfaces, problem.element_materials)?;
         let inverse_dt = finite(1.0 / dt_s)?;
         let full = axpy_csr(&self.capacity, inverse_dt, &jacobian, 1.0);
@@ -202,7 +202,7 @@ impl BackwardEuler<'_> {
         poll(cx, 0)?;
         Ok(StepLinearization { primal, response, capacity: &self.capacity,
             volume_capacity: self.volume_capacity.as_ref().unwrap_or(&self.capacity),
-            mesh: self.mesh, dofs, old: old.to_vec(), dt_s, source_load_w })
+            mesh: &self.mesh, dofs, old: old.to_vec(), dt_s, source_load_w })
     }
 }
 

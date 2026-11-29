@@ -57,6 +57,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use fs_blake3::DomainHasher;
 use fs_exec::Cx;
@@ -71,11 +72,15 @@ use crate::interface::InterfaceResistance;
 use crate::interface::nonmatching::{
     NonmatchingOptions, TraceFace, degree_two_weights, trace_overlaps,
 };
+use crate::transient::VolumetricHeatCapacity;
 use crate::transient::backward_euler::{
     BackwardEuler, NonlinearStepConfig, StepConfig, StepLinearization, StepSolution,
 };
 use crate::transient::enthalpy::entropy::body_generation_j_k;
-use crate::{ConductionError, ConductionProblem, ScalarField, ThermalBc, ThermalBoundary};
+use crate::{
+    ConductionError, ConductionMesh, ConductionProblem, ConductivityModel, ScalarField, ThermalBc,
+    ThermalBoundary,
+};
 
 pub mod enthalpy;
 pub use enthalpy::EnthalpyBody;
@@ -203,6 +208,37 @@ pub struct TraceContact {
     pub facing: Vec<[usize; 2]>,
 }
 
+#[derive(Debug)]
+enum ProblemStore<'m> {
+    Borrowed(ConductionProblem<'m>),
+    Owned {
+        mesh: Arc<ConductionMesh>,
+        boundary: ThermalBoundary,
+        material: ConductivityModel,
+        source: ScalarField,
+    },
+}
+
+impl ProblemStore<'_> {
+    fn as_problem(&self) -> ConductionProblem<'_> {
+        match self {
+            Self::Borrowed(problem) => *problem,
+            Self::Owned {
+                mesh,
+                boundary,
+                material,
+                source,
+            } => ConductionProblem {
+                mesh,
+                boundary,
+                material,
+                element_materials: None,
+                source,
+            },
+        }
+    }
+}
+
 /// A backward-Euler finite-element body whose ports are named boundary patches.
 ///
 /// Port `i` has the id of region `ports[i]` and [`PortRole::FlowIn`]. A mean
@@ -217,7 +253,7 @@ pub struct TraceContact {
 #[derive(Debug)]
 pub struct ConductionBody<'m> {
     solver: BackwardEuler<'m>,
-    problem: ConductionProblem<'m>,
+    problem: ProblemStore<'m>,
     config: StepConfig,
     /// The owner's Newton policy, present exactly when the conductivity
     /// depends on temperature: every step and tangent is then the owner's
@@ -229,6 +265,37 @@ pub struct ConductionBody<'m> {
     width: usize,
     /// `C 1`: the stored energy of a field `T` is `Σ_v weight_v T_v`.
     weights: Vec<f64>,
+}
+
+impl ConductionBody<'static> {
+    /// Construct an owned `'static` backward-Euler body without leaking memory.
+    ///
+    /// Admits the same constant-conductivity, uniform-capacity, zero-source,
+    /// insulated-region invariants as [`ConductionBody::new`], keeping the mesh,
+    /// boundary, conductivity model, and capacitance inside the returned body.
+    ///
+    /// # Errors
+    /// [`ConductionError::Config`] for an invalid port, boundary, or
+    /// temperature-dependent conductivity; capacitance assembly errors.
+    pub fn owned(
+        cx: &Cx<'_>,
+        mesh: ConductionMesh,
+        boundary: ThermalBoundary,
+        material: ConductivityModel,
+        capacity: VolumetricHeatCapacity,
+        ports: &[PatchPort<'_>],
+        config: StepConfig,
+    ) -> Result<Self, ConductionError> {
+        let mesh = Arc::new(mesh);
+        let solver = BackwardEuler::uniform_owned(cx, Arc::clone(&mesh), capacity)?;
+        let store = ProblemStore::Owned {
+            mesh,
+            boundary,
+            material,
+            source: ScalarField::Uniform(0.0),
+        };
+        Self::admit(solver, store, ports, config, None)
+    }
 }
 
 impl<'m> ConductionBody<'m> {
@@ -251,7 +318,7 @@ impl<'m> ConductionBody<'m> {
         ports: &[PatchPort<'_>],
         config: StepConfig,
     ) -> Result<Self, ConductionError> {
-        Self::admit(solver, problem, ports, config, None)
+        Self::admit(solver, ProblemStore::Borrowed(problem), ports, config, None)
     }
 
     /// Put a body whose conductivity depends on temperature behind heat
@@ -275,16 +342,23 @@ impl<'m> ConductionBody<'m> {
         nonlinear: NonlinearStepConfig,
     ) -> Result<Self, ConductionError> {
         nonlinear.validate()?;
-        Self::admit(solver, problem, ports, config, Some(nonlinear))
+        Self::admit(
+            solver,
+            ProblemStore::Borrowed(problem),
+            ports,
+            config,
+            Some(nonlinear),
+        )
     }
 
     fn admit(
         solver: BackwardEuler<'m>,
-        problem: ConductionProblem<'m>,
+        store: ProblemStore<'m>,
         ports: &[PatchPort<'_>],
         config: StepConfig,
         nonlinear: Option<NonlinearStepConfig>,
     ) -> Result<Self, ConductionError> {
+        let problem = store.as_problem();
         if !std::ptr::eq(solver.mesh(), problem.mesh) {
             return Err(invalid(
                 "the solver and the problem must use the same mesh".into(),
@@ -320,7 +394,7 @@ impl<'m> ConductionBody<'m> {
         solver.capacitance().spmv(&ones, &mut weights);
         Ok(Self {
             solver,
-            problem,
+            problem: store,
             config,
             nonlinear,
             ports: specs,
@@ -328,6 +402,55 @@ impl<'m> ConductionBody<'m> {
             width,
             weights,
         })
+    }
+
+    fn problem(&self) -> ConductionProblem<'_> {
+        self.problem.as_problem()
+    }
+
+    /// Number of mesh vertices in the body's nodal temperature state.
+    #[must_use]
+    pub fn vertex_count(&self) -> usize {
+        self.weights.len()
+    }
+
+    /// Total prepared heat capacity `1ᵀ C 1` [J/K] of the body.
+    #[must_use]
+    pub fn total_capacitance_j_per_k(&self) -> f64 {
+        self.weights.iter().sum()
+    }
+
+    /// Nodal capacitance weights `C 1` [J/K] in vertex order.
+    #[must_use]
+    pub fn capacitance_weights(&self) -> &[f64] {
+        &self.weights
+    }
+
+    /// Capacitance-weighted mean temperature `(1ᵀ C T) / (1ᵀ C 1)` [K].
+    ///
+    /// # Errors
+    /// Propagates [`Self::stored_energy_j`] field-length and finiteness checks.
+    pub fn mean_temperature_k(&self, state: &[f64]) -> Result<f64, ConductionError> {
+        Ok(self.energy_j(state)? / self.total_capacitance_j_per_k())
+    }
+
+    fn energy_j(&self, state: &[f64]) -> Result<f64, ConductionError> {
+        if state.len() != self.weights.len() {
+            return Err(ConductionError::FieldLength {
+                field: "body temperature",
+                expected: self.weights.len(),
+                found: state.len(),
+            });
+        }
+        let energy: f64 = self.weights.iter().zip(state).map(|(w, t)| w * t).sum();
+        if energy.is_finite() {
+            Ok(energy)
+        } else {
+            Err(ConductionError::NonFinite {
+                field: "body stored energy",
+                bits: energy.to_bits(),
+            })
+        }
     }
 
     /// Area [m²] of port `port`'s patch: the flux of a heat rate `Q` on it is
@@ -385,7 +508,7 @@ impl<'m> ConductionBody<'m> {
         let key = |point: [f64; 3]| point.map(f64::to_bits);
         let mut places = BTreeMap::new();
         for (index, &vertex) in b.vertices.iter().enumerate() {
-            let [x, y, z] = other.problem.mesh.positions()[vertex];
+            let [x, y, z] = other.problem().mesh.positions()[vertex];
             let placed = [x + offset_m[0], y + offset_m[1], z + offset_m[2]];
             if places.insert(key(placed), index).is_some() {
                 return Err(invalid(format!(
@@ -395,7 +518,7 @@ impl<'m> ConductionBody<'m> {
         }
         let mut partner = Vec::with_capacity(n_a);
         for &vertex in &a.vertices {
-            let point = self.problem.mesh.positions()[vertex];
+            let point = self.problem().mesh.positions()[vertex];
             let index = places.get(&key(point)).copied().ok_or_else(|| {
                 invalid(format!(
                     "the traces do not match: no point of the second trace lies at {point:?}; `mapped_contact` joins traces that do not match"
@@ -524,7 +647,7 @@ impl<'m> ConductionBody<'m> {
     /// The faces of trace port `port` over the trace's own points, placed
     /// `offset_m` from where the mesh has them.
     fn trace_faces(&self, port: usize, trace: &Trace, offset_m: [f64; 3]) -> Vec<TraceFace> {
-        let positions = self.problem.mesh.positions();
+        let positions = self.problem().mesh.positions();
         trace
             .faces
             .iter()
@@ -546,7 +669,7 @@ impl<'m> ConductionBody<'m> {
     /// mean port's heat rate as a uniform flux, a trace port's loads as the
     /// nodal flux whose consistent loads they are.
     fn boundary_for(&self, inputs: &[f64]) -> Result<ThermalBoundary, ConductionError> {
-        boundary_for(&self.patches, &self.problem, inputs)
+        boundary_for(&self.patches, &self.problem(), inputs)
     }
 
     /// The owner's tangent at `old` under the held port inputs.
@@ -561,7 +684,7 @@ impl<'m> ConductionBody<'m> {
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
-            ..self.problem
+            ..self.problem()
         };
         self.solver.linearize_step(
             cx,
@@ -595,7 +718,7 @@ impl<'m> ConductionBody<'m> {
     /// Whether the identity binds all of this body: its storage is the
     /// capacitance matrix alone and its boundary carries no sheet.
     fn has_codec(&self) -> bool {
-        self.solver.is_plain() && unsheeted(&self.problem)
+        self.solver.is_plain() && unsheeted(&self.problem())
     }
 }
 
@@ -1086,7 +1209,7 @@ impl Component for ConductionBody<'_> {
     /// uninterrupted run's state.
     fn identity_words(&self, words: &mut Vec<u64>) {
         let mut hasher = DomainHasher::new("fs-conduction/conduction-body/v1");
-        bind_problem(&mut hasher, &self.problem, &self.patches);
+        bind_problem(&mut hasher, &self.problem(), &self.patches);
         bind_capacitance(&mut hasher, &self.solver);
         bind_policy(&mut hasher, &self.config);
         bind_policy(&mut hasher, &self.nonlinear);
@@ -1104,22 +1227,7 @@ impl Component for ConductionBody<'_> {
     }
 
     fn stored_energy_j(&self, state: &Vec<f64>) -> Result<f64, ConductionError> {
-        if state.len() != self.weights.len() {
-            return Err(ConductionError::FieldLength {
-                field: "body temperature",
-                expected: self.weights.len(),
-                found: state.len(),
-            });
-        }
-        let energy: f64 = self.weights.iter().zip(state).map(|(w, t)| w * t).sum();
-        if energy.is_finite() {
-            Ok(energy)
-        } else {
-            Err(ConductionError::NonFinite {
-                field: "body stored energy",
-                bits: energy.to_bits(),
-            })
-        }
+        self.energy_j(state)
     }
 
     fn propose(
@@ -1136,7 +1244,7 @@ impl Component for ConductionBody<'_> {
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
-            ..self.problem
+            ..self.problem()
         };
         let step = match self.nonlinear {
             None => self
@@ -1243,7 +1351,7 @@ impl StageResidual for ConductionBody<'_> {
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
-            ..self.problem
+            ..self.problem()
         };
         let residual = self
             .solver
@@ -1270,7 +1378,7 @@ impl StageResidual for ConductionBody<'_> {
         self.check_width("tangent outputs", d_outputs.len())?;
         // The port loads enter `b` alone: the derivative holds no input.
         let solver = &self.solver;
-        solver.stage_jacobian_apply(cx, self.problem, z, dt_s, false, dz, dr)?;
+        solver.stage_jacobian_apply(cx, self.problem(), z, dt_s, false, dz, dr)?;
         self.port_readings(dz, d_outputs);
         Ok(())
     }
@@ -1288,7 +1396,7 @@ impl StageResidual for ConductionBody<'_> {
     ) -> Result<(), ConductionError> {
         self.check_width("adjoint outputs", bar_outputs.len())?;
         let solver = &self.solver;
-        solver.stage_jacobian_apply(cx, self.problem, z, dt_s, true, bar_r, bar_z)?;
+        solver.stage_jacobian_apply(cx, self.problem(), z, dt_s, true, bar_r, bar_z)?;
         reading_weights(&self.patches, bar_outputs, bar_z);
         Ok(())
     }
@@ -1306,7 +1414,7 @@ impl StageResidual for ConductionBody<'_> {
         let boundary = self.boundary_for(inputs)?;
         let problem = ConductionProblem {
             boundary: &boundary,
-            ..self.problem
+            ..self.problem()
         };
         let step = self
             .solver

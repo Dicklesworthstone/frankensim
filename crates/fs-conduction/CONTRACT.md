@@ -6708,3 +6708,16 @@ is not tested through ports, and the test card is synthetic. No contact
 between the traces of two enthalpy bodies is built. fs-cli's scene builds
 this body for a `conduction_body` that names a material and declares no
 heat capacity (fs-cli's contract).
+
+`ConductionBody::owned` builds a `'static` body holding its mesh, boundary,
+conductivity model and prepared capacitance without leaking heap memory,
+enforcing the same insulated-boundary, zero-source and constant-conductivity
+rules as `ConductionBody::new`. It exposes `vertex_count`,
+`total_capacitance_j_per_k` (`1^T C 1`) and `mean_temperature_k`
+(`stored_energy_j / total_capacitance_j_per_k`). Test in
+`tests/conduction_component.rs`: bit-identical step, tangent, stage residual,
+identity words and mapped trace contact against `ConductionBody::new`, plus
+refusal of temperature-dependent conductivity and non-insulated boundaries.
+No claim: `ConductionBody::owned` covers constant conductivity and uniform
+volumetric heat capacity only; temperature-dependent `k(T)` and
+`EnthalpyBody` remain on their borrowed constructors.

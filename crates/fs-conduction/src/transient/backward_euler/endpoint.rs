@@ -166,7 +166,7 @@ impl BackwardEuler<'_> {
         // The physical system supplies the reaction. Original boundary
         // integrals supply convection, without folding radiation into it.
         let (energy, convective_robin_fluxes) = energy_balance(
-            self.mesh, problem.boundary, problem.source, &physical.system, &dofs, candidate,
+            &self.mesh, problem.boundary, problem.source, &physical.system, &dofs, candidate,
         );
         poll(cx, n)?;
         let source_w = finite(energy.source_w)?;
@@ -195,7 +195,7 @@ impl BackwardEuler<'_> {
                 !convective_robin_fluxes.iter().any(|flux| flux.region == patch.region()))
             {
                 let (_, traces) = energy_balance(
-                    self.mesh, &combined_boundary, problem.source, &physical.system, &dofs, candidate,
+                    &self.mesh, &combined_boundary, problem.source, &physical.system, &dofs, candidate,
                 );
                 poll(cx, n)?;
                 Some(traces)
@@ -347,7 +347,7 @@ impl BackwardEuler<'_> {
         }
         let jacobian = assemble_jacobian_with_optional_interfaces(
             cx,
-            self.mesh,
+            &self.mesh,
             problem.boundary,
             problem.material,
             temperature,

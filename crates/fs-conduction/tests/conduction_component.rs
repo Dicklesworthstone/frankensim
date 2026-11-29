@@ -1239,3 +1239,251 @@ fn the_identity_follows_what_fixes_the_steps_and_reaches_the_kernel() {
         assert_ne!(problem_of(parts), problem_of(other_k));
     });
 }
+
+fn owned_box_mesh(
+    counts: [usize; 3],
+    extent: [f64; 3],
+    face_name: &str,
+    face_x: f64,
+) -> (ConductionMesh, ThermalBoundary) {
+    let (complex, positions) = box_grid(counts, extent);
+    let mesh = ConductionMesh::new(complex, positions).unwrap();
+    let boundary = ThermalBoundaryBuilder::new(&mesh)
+        .region(
+            face_name,
+            |f| on_box_face(f.centroid[0], face_x),
+            ThermalBc::adiabatic(),
+        )
+        .unwrap()
+        .adiabatic_remainder()
+        .finish()
+        .unwrap();
+    (mesh, boundary)
+}
+
+#[test]
+fn owned_conduction_body_matches_borrowed_step_tangent_and_identity() {
+    use fs_ports::component::{PortTangent, StageResidual};
+
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+
+        let (m_own, bc_own) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let owned = ConductionBody::owned(
+            cx,
+            m_own,
+            bc_own,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+
+        let (m_bor, bc_bor) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let src = ScalarField::Uniform(0.0);
+        let solver = BackwardEuler::uniform(cx, &m_bor, cap).unwrap();
+        let prob = ConductionProblem {
+            mesh: &m_bor,
+            boundary: &bc_bor,
+            material: &mat,
+            element_materials: None,
+            source: &src,
+        };
+        let borrowed =
+            ConductionBody::new(solver, prob, &[PatchPort::Trace("right")], config()).unwrap();
+
+        let n = owned.vertex_count();
+        assert_eq!(n, m_bor.vertex_count());
+        let expected_c = RHO_C_J_M3_K * extent[0] * extent[1] * extent[2];
+        assert!((owned.total_capacitance_j_per_k() - expected_c).abs() <= 1.0e-12 * expected_c);
+        let (mut id_own, mut id_bor) = (Vec::new(), Vec::new());
+        owned.identity_words(&mut id_own);
+        borrowed.identity_words(&mut id_bor);
+        assert_eq!(id_own, id_bor);
+
+        let old = vec![300.0; n];
+        let inputs: Vec<f64> = (0_u8..9).map(|i| 0.5 + 0.1 * f64::from(i)).collect();
+        let (mut new_o, mut out_o) = (vec![0.0; n], vec![0.0; 9]);
+        let (mut new_b, mut out_b) = (vec![0.0; n], vec![0.0; 9]);
+        let Proposal::Step(r_o) = owned
+            .propose(&old, 0.5, &inputs, &mut new_o, &mut out_o, cx)
+            .unwrap()
+        else {
+            panic!("owned step");
+        };
+        let Proposal::Step(r_b) = borrowed
+            .propose(&old, 0.5, &inputs, &mut new_b, &mut out_b, cx)
+            .unwrap()
+        else {
+            panic!("borrowed step");
+        };
+        assert_eq!(new_o, new_b);
+        assert_eq!(out_o, out_b);
+        assert_eq!(r_o.stored_change_j, r_b.stored_change_j);
+        let mean_t = owned.mean_temperature_k(&new_o).unwrap();
+        assert!(((mean_t - 300.0) * expected_c - r_o.stored_change_j).abs() <= 1.0e-10);
+
+        let d_in: Vec<f64> = (0_i8..9).map(|i| 0.25 * f64::from(i - 4)).collect();
+        let (mut d_out_o, mut d_out_b) = (vec![0.0; 9], vec![0.0; 9]);
+        owned
+            .jvp(&old, 0.5, &inputs, &d_in, &mut d_out_o, cx)
+            .unwrap();
+        borrowed
+            .jvp(&old, 0.5, &inputs, &d_in, &mut d_out_b, cx)
+            .unwrap();
+        assert_eq!(d_out_o, d_out_b);
+
+        let (mut res_o, mut res_b) = (vec![0.0; n], vec![0.0; n]);
+        owned
+            .residual(&old, 0.5, &inputs, &new_o, &mut res_o, &mut d_out_o, cx)
+            .unwrap();
+        borrowed
+            .residual(&old, 0.5, &inputs, &new_b, &mut res_b, &mut d_out_b, cx)
+            .unwrap();
+        assert_eq!(res_o, res_b);
+
+        let (mut w_o, mut w_b) = (Vec::new(), Vec::new());
+        assert!(owned.encode_state(&new_o, &mut w_o));
+        assert!(borrowed.encode_state(&new_b, &mut w_b));
+        assert_eq!(w_o, w_b);
+        assert_eq!(owned.decode_state(&w_o).unwrap(), new_o);
+    });
+}
+
+#[test]
+fn owned_conduction_body_mapped_contact_and_refusals() {
+    use fs_conduction::interface::NonmatchingOptions;
+
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+        let src = ScalarField::Uniform(0.0);
+
+        let (m_a_o, bc_a_o) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let owned_a = ConductionBody::owned(
+            cx,
+            m_a_o,
+            bc_a_o,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+        let (m_b_o, bc_b_o) = owned_box_mesh([3, 3, 3], extent, "left", 0.0);
+        let owned_b = ConductionBody::owned(
+            cx,
+            m_b_o,
+            bc_b_o,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("left")],
+            config(),
+        )
+        .unwrap();
+
+        let (m_a_b, bc_a_b) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let (m_b_b, bc_b_b) = owned_box_mesh([3, 3, 3], extent, "left", 0.0);
+        let bor_a = ConductionBody::new(
+            BackwardEuler::uniform(cx, &m_a_b, cap).unwrap(),
+            ConductionProblem {
+                mesh: &m_a_b,
+                boundary: &bc_a_b,
+                material: &mat,
+                element_materials: None,
+                source: &src,
+            },
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+        let bor_b = ConductionBody::new(
+            BackwardEuler::uniform(cx, &m_b_b, cap).unwrap(),
+            ConductionProblem {
+                mesh: &m_b_b,
+                boundary: &bc_b_b,
+                material: &mat,
+                element_materials: None,
+                source: &src,
+            },
+            &[PatchPort::Trace("left")],
+            config(),
+        )
+        .unwrap();
+
+        let card = contact_card();
+        let res = InterfaceResistance::from_card(
+            "joint",
+            &card,
+            &QueryPoint::new(),
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .unwrap();
+        let opts = NonmatchingOptions {
+            plane_tolerance_m: 1.0e-12,
+            coverage_relative_tolerance: 1.0e-10,
+            max_pair_tests: 100_000,
+            max_overlap_triangles: 10_000,
+        };
+        let j_own = owned_a
+            .mapped_contact(cx, 0, &owned_b, 0, [LENGTH_M, 0.0, 0.0], &res, opts)
+            .unwrap();
+        let j_bor = bor_a
+            .mapped_contact(cx, 0, &bor_b, 0, [LENGTH_M, 0.0, 0.0], &res, opts)
+            .unwrap();
+        assert_eq!(j_own, j_bor);
+    });
+}
+
+#[test]
+fn owned_conduction_body_refuses_temperature_dependent_and_dirichlet() {
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+        let (m_bad, bc_bad) = owned_box_mesh([2, 2, 2], extent, "right", LENGTH_M);
+        let k_dep = ConductivityModel::isotropic(
+            ConductivityTable::declared_curve(vec![(280.0, 15.0), (400.0, 20.0)]).unwrap(),
+        );
+        assert!(matches!(
+            ConductionBody::owned(
+                cx,
+                m_bad,
+                bc_bad,
+                k_dep,
+                cap,
+                &[PatchPort::Trace("right")],
+                config(),
+            ),
+            Err(ConductionError::Config { .. })
+        ));
+        let (c_dir, p_dir) = box_grid([2, 2, 2], extent);
+        let m_dir = ConductionMesh::new(c_dir, p_dir).unwrap();
+        let bc_dir = ThermalBoundaryBuilder::new(&m_dir)
+            .region(
+                "right",
+                |f| on_box_face(f.centroid[0], LENGTH_M),
+                ThermalBc::dirichlet(300.0).unwrap(),
+            )
+            .unwrap()
+            .adiabatic_remainder()
+            .finish()
+            .unwrap();
+        assert!(matches!(
+            ConductionBody::owned(
+                cx,
+                m_dir,
+                bc_dir,
+                mat,
+                cap,
+                &[PatchPort::Trace("right")],
+                config(),
+            ),
+            Err(ConductionError::Config { .. })
+        ));
+    });
+}
