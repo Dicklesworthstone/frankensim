@@ -117,6 +117,7 @@ mod gas_update;
 pub use gas_update::{DgGasMaterialUpdate, DgMaterialUpdate};
 mod molecular;
 pub use molecular::heat::DgMolecularHeat;
+pub mod nonlinear;
 
 /// Maximum admitted nodal polynomial order $p$ per element.
 pub const MAX_DG_ORDER: usize = 8;
