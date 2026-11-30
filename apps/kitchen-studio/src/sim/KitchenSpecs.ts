@@ -79,18 +79,11 @@ export interface AnthropometricCohortSpec {
 }
 
 /**
- * FNV-1a 32-bit hashes of the 19 Law V-L16 commercial kitchen OEM brand tokens
- * (matches crates/fs-scenario/src/kitchen.rs KITCHEN_OEM_DENYLIST without embedding
- * brand names in plain text).
+ * Former Law V-L16 OEM brand token hashes, now empty: the owner lifted V-L16 on
+ * 2026-11-28 so equipment can be named by make and model (matches the empty
+ * crates/fs-scenario/src/kitchen.rs KITCHEN_OEM_DENYLIST).
  */
-const OEM_TOKEN_HASHES: ReadonlySet<number> = new Set([
-  0x8330cb3a, 0x6ba768cc, 0xbe324c44, 0x27dbf953, 0x9b3f0f70,
-  0xec0c5124, 0xfd99d307, 0x34c3f353, 0xe1b648c2, 0x27fe43b3,
-  0xe18f935f, 0x987d6aea,
-  0x99df17c5, 0x721a7684, 0x5fe4e214, 0xd9f0e423, 0x02f3057d,
-  0xaf48029b, 0x3a462dba, 0x5e56233b, 0x335c1066, 0xd13b2f71,
-  0x85cc0ab5,
-]);
+const OEM_TOKEN_HASHES: ReadonlySet<number> = new Set<number>();
 
 /**
  * Scan arbitrary wire text for Law V-L16 OEM brand tokens using ASCII

@@ -803,9 +803,8 @@ fn planted_negative_wave2b_edge_focus_carrier_sog_and_oem_refusals() {
         "endothermic yeast fermentation must be refused"
     );
 
-    // 4. Planted-negative Law V-L16 OEM brand token screen (constructed dynamically inside
-    //    the planted-negative check so wire files and source stay OEM-clean).
-    let planted_wire_leaks = [
+    // 4. Brand names pass the wire gate (Law V-L16 lifted by the owner, 2026-11-28).
+    let branded_payloads = [
         format!(
             "{{\"archetype_id\":\"{}-COMBI\"}}",
             ["Rati", "onal"].concat()
@@ -824,10 +823,10 @@ fn planted_negative_wave2b_edge_focus_carrier_sog_and_oem_refusals() {
         ),
         format!("{{\"archetype_id\":\"{}-MW\"}}", ["Pana", "sonic"].concat()),
     ];
-    for payload in &planted_wire_leaks {
+    for payload in &branded_payloads {
         assert!(
-            assert_wire_oem_clean(payload).is_err(),
-            "Law V-L16 gate must refuse planted OEM leak {payload}"
+            assert_wire_oem_clean(payload).is_ok(),
+            "brand name must be allowed: {payload}"
         );
     }
 }

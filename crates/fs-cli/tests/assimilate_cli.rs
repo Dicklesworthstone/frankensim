@@ -139,25 +139,7 @@ fn cli_assimilate_refuses_derived_holdout_oem_and_runs_fouling_plus_stop_gate() 
     let combined_holdout = format!("{}{}", res_holdout.stdout, res_holdout.stderr);
     assert!(combined_holdout.contains("cli-assimilate-holdout-violated"));
 
-    // 3. Law V-L16 OEM brand refusal.
-    let oem_path = dir.join("oem.json");
-    fs::write(
-        &oem_path,
-        format!(
-            r#"{{"site_id":"SITE-1","archetype_id":"ARCH-RATIONAL-COMBI-V1","calibration_end_epoch_s":{cal_end},"observations":[{{"observation_id":"o1","timestamp_epoch_s":{},"trust_tier":"authoritative","sensor_kind":"walkin_temp_probe","parameter_target":"walkin_ua_w_per_k","measured_value":28.1,"predicted_baseline_value":28.0,"measurement_noise_std":0.5}}]}}"#,
-            cal_end - 3600
-        ),
-    )
-    .expect("write oem json");
-    let res_oem = fs_cli::run([
-        "--json".to_string(),
-        "assimilate".to_string(),
-        oem_path.to_string_lossy().into_owned(),
-        ledger_path.to_string_lossy().into_owned(),
-    ]);
-    assert_eq!(res_oem.exit_code, 4);
-    let combined_oem = format!("{}{}", res_oem.stdout, res_oem.stderr);
-    assert!(combined_oem.contains("cli-assimilate-law-v-l16-oem-leak"));
+    // 3. (Law V-L16 brand refusal removed: the owner lifted V-L16 on 2026-11-28.)
 
     // 4. Planted +25% condenser fouling ramp + EOL < $25/wk STOP gate end-to-end.
     let fault_path = dir.join("fault_and_stop.json");

@@ -18,7 +18,7 @@ mod scene3d;
 
 use kitchen::{
     CulinaryGesture, CulinaryGestureKind, GestureTrigger, HeatingSourceKind, KitchenAssembly,
-    KitchenIrError, VesselMaterial, assert_json_value_oem_clean, parse_canonical_json,
+    VesselMaterial, assert_json_value_oem_clean, parse_canonical_json,
 };
 use scene3d::{Aabb3d, Scene3dManifest, parse_archetypes_tsv, parse_equipment_dimensions_tsv};
 
@@ -281,13 +281,11 @@ fn planted_negative_copper_on_induction_ptfe_overheat_overlap_and_oem_refused() 
         "expected STATIC_FIXTURE_OVERLAP, got {overlap_errs:?}"
     );
 
-    // 5. Law V-L16 OEM brand token injection fails closed.
-    let clean_json = fd_ptfe_asm.to_canonical_json().expect("encode");
-    let polluted = clean_json.replace("fine_dining_950", "vulcan_brigade_950");
-    let oem_err =
-        KitchenAssembly::from_canonical_json(&polluted).expect_err("OEM token must be refused");
-    assert!(matches!(
-        oem_err,
-        KitchenIrError::OemBrandLeak { token: "vulcan" }
-    ));
+    // 5. Brand names are accepted (Law V-L16 lifted by the owner, 2026-11-28).
+    let (clean_asm, _, _) = load_exemplar("fine_dining_950");
+    let clean_json = clean_asm.to_canonical_json().expect("encode");
+    let branded = clean_json.replace("fine_dining_950", "vulcan_brigade_950");
+    assert_ne!(branded, clean_json);
+    let back = KitchenAssembly::from_canonical_json(&branded).expect("brand names are allowed");
+    assert_eq!(back.assembly_id, "vulcan_brigade_950");
 }

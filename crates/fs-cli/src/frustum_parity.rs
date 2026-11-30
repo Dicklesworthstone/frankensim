@@ -94,34 +94,9 @@ pub const MAX_UTILITY_MAPE_PCT: f64 = 10.0;
 
 const FRUSTUM_USAGE: &str = "frankensim [--json] frustum-parity <grade <request.json> <out_dir> | tuesday-surge-benchmark <out_dir>>";
 
-/// Whole-token OEM brand denylist (Law V-L16). Checked on ASCII alphanumeric word
-/// boundaries so technical terms like `"PreOperationalDesignScreen"` never collide.
-const FORBIDDEN_OEM_TOKENS: &[&str] = &[
-    "alto",
-    "bally",
-    "beverageair",
-    "blodgett",
-    "captiveaire",
-    concat!("fry", "mas", "ter"),
-    "garland",
-    "halton",
-    "henny",
-    "hobart",
-    "hoshizaki",
-    "hussmann",
-    "kolpak",
-    "manitowoc",
-    "middleby",
-    "montague",
-    "pitco",
-    "rational",
-    "scotsman",
-    "shaam",
-    "southbend",
-    "truemfg",
-    "unox",
-    "vulcan",
-];
+/// Former Law V-L16 OEM brand denylist, now empty: the owner lifted V-L16 on
+/// 2026-11-28 so equipment can be named by make and model.
+const FORBIDDEN_OEM_TOKENS: &[&str] = &[];
 
 /// Brown–Conrady radial (`k1, k2`) and tangential (`p1, p2`) lens distortion parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]

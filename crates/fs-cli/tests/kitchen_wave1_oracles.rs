@@ -44,9 +44,9 @@ use fs_math::det;
 use fs_ports::component::{Component, Proposal};
 use fs_qty::{Pressure, VolumetricFlowRate};
 use fs_scenario::kitchen::{
-    JsonValue, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly, KitchenIrError,
-    assert_wire_oem_clean, barometric_pressure_pa, find_oem_brand_leak,
-    is_valid_generic_archetype_id, parse_canonical_json,
+    JsonValue, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly, assert_wire_oem_clean,
+    barometric_pressure_pa, find_oem_brand_leak, is_valid_generic_archetype_id,
+    parse_canonical_json,
 };
 use fs_system::elements::kitchen::{
     BreakerPanelComponent, BreakerPanelState, GasFuel, GasManifoldComponent, GasManifoldState,
@@ -521,12 +521,10 @@ fn planted_negative_oem_leak_and_invalid_wave1_assembly_refused() {
     )
     .expect("read booster assembly");
 
-    // 1. Law V-L16 OEM brand token injection must be refused fail-closed.
-    let poisoned = boost_raw.replace("ARCH-BOOSTER-180F-36KW", "ARCH-HATCO-BOOSTER-36KW");
-    assert!(matches!(
-        assert_wire_oem_clean(&poisoned),
-        Err(KitchenIrError::OemBrandLeak { token: "hatco" })
-    ));
+    // 1. Brand names pass the wire gate (Law V-L16 lifted by the owner, 2026-11-28).
+    let branded = boost_raw.replace("ARCH-BOOSTER-180F-36KW", "ARCH-HATCO-BOOSTER-36KW");
+    assert_ne!(branded, boost_raw);
+    assert!(assert_wire_oem_clean(&branded).is_ok());
 
     // 2. Non-generic archetype ID outside ^(NSF|ARCH)-[A-Z0-9-]+$ refused on validate.
     let mut bad_arch = KitchenAssembly::from_canonical_json(&boost_raw).expect("parse");

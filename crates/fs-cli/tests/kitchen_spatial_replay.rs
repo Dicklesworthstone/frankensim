@@ -246,27 +246,8 @@ fn cli_kitchen_spatial_mrkt_replay_determinism_btu_coupling_and_planted_negative
     assert!(contour.contains(CONGESTION_CONTOUR_SCHEMA_ID));
     assert_eq!(find_raw_markup_leak(&contour), None);
 
-    // Planted negatives: Law V-L16 OEM leak and PII/video-bytes refusal.
-    let oem_req = dir.join("oem_leak.json");
-    fs::write(
-        &oem_req,
-        r#"{"scenario_id":"rational-combi-test","preset":"tight_aisle"}"#,
-    )
-    .expect("write oem req");
-    let oem_out = fs_cli::run([
-        "--json".to_string(),
-        "kitchen-spatial".to_string(),
-        "run".to_string(),
-        oem_req.to_string_lossy().into_owned(),
-        dir.join("out_oem").to_string_lossy().into_owned(),
-    ]);
-    assert_eq!(oem_out.exit_code, exit::REFUSED);
-    assert!(
-        oem_out
-            .stderr
-            .contains("cli-kitchen-spatial-law-v-l16-oem-leak")
-    );
-
+    // Planted negatives: PII/video-bytes refusal. (The Law V-L16 brand-name
+    // refusal was removed: the owner lifted V-L16 on 2026-11-28.)
     let pii_req = dir.join("pii_leak.json");
     fs::write(
         &pii_req,

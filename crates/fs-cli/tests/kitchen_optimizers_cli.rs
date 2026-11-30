@@ -81,21 +81,5 @@ fn cli_kitchen_opt_cook_yield_walkin_v2_and_qsr_whatif_end_to_end() {
     assert!(res_q.stdout.contains("\"checker\":\"pass\""));
     assert!(res_q.stdout.contains("\"is_commitment\":false"));
     assert!(qsr_out.join("arch-qsr-line-whatif-v1.fssurpk").is_file());
-
-    // 4. Planted negative: OEM brand in archetype_id refused cleanly under Law V-L16
-    let bad_req = dir.join("bad_oem_req.json");
-    fs::write(&bad_req, r#"{"archetype_id":"ARCH-RATIONAL-ICOMBI-10"}"#).expect("write bad req");
-    let res_bad = fs_cli::run([
-        "--json".to_string(),
-        "kitchen-opt".to_string(),
-        "qsr-whatif".to_string(),
-        bad_req.to_string_lossy().into_owned(),
-        qsr_out.to_string_lossy().into_owned(),
-    ]);
-    assert_ne!(res_bad.exit_code, 0);
-    assert!(
-        res_bad
-            .stderr
-            .contains("cli-kitchen-opt-law-v-l16-oem-leak")
-    );
+    // (Law V-L16 brand-name refusal removed: the owner lifted V-L16 on 2026-11-28.)
 }

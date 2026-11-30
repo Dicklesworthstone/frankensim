@@ -178,6 +178,7 @@ fn build_valid_manifest_and_assembly() -> (Scene3dManifest, KitchenAssembly) {
                 cavity_height_mm: None,
                 matdb_card_digests: BTreeMap::new(),
                 si_parameters: BTreeMap::new(),
+                front_facing: None,
             },
             FixtureInstance {
                 fixture_id: "reachin-freezer-1".to_string(),
@@ -199,6 +200,7 @@ fn build_valid_manifest_and_assembly() -> (Scene3dManifest, KitchenAssembly) {
                 cavity_height_mm: None,
                 matdb_card_digests: BTreeMap::new(),
                 si_parameters: BTreeMap::new(),
+                front_facing: None,
             },
         ],
         walk_ins: Vec::new(),
@@ -373,7 +375,7 @@ fn planted_negative_hinge_socket_swept_volume_and_matrix_refused() {
 }
 
 #[test]
-fn planted_negative_duplicate_key_and_oem_brand_leak_refused() {
+fn planted_negative_duplicate_key_refused_and_brand_names_accepted() {
     let (manifest, _) = build_valid_manifest_and_assembly();
     let valid_json = manifest.to_canonical_json().expect("encode");
 
@@ -387,14 +389,13 @@ fn planted_negative_duplicate_key_and_oem_brand_leak_refused() {
         .expect_err("duplicate JSON key must be refused");
     assert!(matches!(dup_err, KitchenIrError::DuplicateKey { .. }));
 
-    // Law V-L16 OEM brand token injection.
-    let oem_json = valid_json.replace("calibration-mall-qsr-v1", "vulcan-mall-qsr-v1");
-    let oem_err = Scene3dManifest::from_canonical_json(&oem_json)
-        .expect_err("OEM brand token must be refused");
-    assert!(matches!(
-        oem_err,
-        KitchenIrError::OemBrandLeak { token: "vulcan" }
-    ));
+    // Brand names are allowed (Law V-L16 lifted by the owner, 2026-11-28).
+    let brand_json = valid_json.replace("calibration-mall-qsr-v1", "vulcan-mall-qsr-v1");
+    assert_ne!(
+        brand_json, valid_json,
+        "the brand substitution must change the manifest"
+    );
+    Scene3dManifest::from_canonical_json(&brand_json).expect("brand names are allowed");
 
     // Fixture outside room shell refused.
     let (mut outside, _) = build_valid_manifest_and_assembly();

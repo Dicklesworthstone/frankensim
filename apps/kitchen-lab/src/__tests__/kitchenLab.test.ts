@@ -8,7 +8,6 @@ import {
   LabTickScheduler,
   resolveLabOrigin,
   resolveLiveWorkerUrl,
-  runNativeLoopbackFsim,
 } from "../sim/LabBridge.ts";
 
 test("LabTickScheduler enforces fixed dt, maxCatchup=3, and tab-switch re-anchor", () => {
@@ -79,7 +78,7 @@ test("resolveLabOrigin truthfully gates Core Solve [WASM] on live step_frame() e
   assert.equal(nativeOrigin.badge, "Native Loopback");
 });
 
-test("Law V-L16 findOemBrandLeak is clean on disclaimers/snippets and rejects denylisted tokens", async () => {
+test("findOemBrandLeak allows brand names (Law V-L16 lifted by the owner, 2026-11-28)", async () => {
   assert.equal(findOemBrandLeak(DEFAULT_FSIM_SNIPPET), null);
   assert.equal(
     findOemBrandLeak("(conduction :adiabatic-remainder true) (assign :allow-overlap true)"),
@@ -90,17 +89,8 @@ test("Law V-L16 findOemBrandLeak is clean on disclaimers/snippets and rejects de
     null,
   );
 
-  // Construct denylisted token dynamically from char codes so zero plain-text OEM names exist in source
-  const sampleOem = String.fromCharCode(99, 97, 109, 98, 114, 111);
-  assert.equal(hashString32(sampleOem), 0x99df17c5);
-  assert.equal(findOemBrandLeak(`carrier = "${sampleOem} pan box"`), sampleOem);
-
-  // runNativeLoopbackFsim refuses OEM leak locally before any network call
-  const refused = await runNativeLoopbackFsim(`carrier = "${sampleOem}"`);
-  assert.equal(refused.ok, false);
-  assert.equal(refused.status, 422);
-  assert.equal(refused.mode, "refused");
-  assert.match(refused.summary, /Law V-L16/);
+  assert.equal(hashString32("cambro"), 0x99df17c5);
+  assert.equal(findOemBrandLeak(`carrier = "Cambro pan box"`), null);
 });
 
 test("resolveLiveWorkerUrl resolves safely outside Vite build", () => {

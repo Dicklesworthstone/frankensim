@@ -386,8 +386,9 @@ fn law_v_l16_oem_denylist_and_archetype_regex_enforced_in_json_and_binary() {
         );
     }
 
-    // OEM brand names inside otherwise valid ARCH-/NSF- IDs MUST fail Law V-L16!
-    for oem_leak in [
+    // Brand names inside otherwise valid ARCH-/NSF- IDs are allowed (Law V-L16
+    // lifted by the owner, 2026-11-28); the id grammar above still applies.
+    for branded in [
         "ARCH-RATIONAL-COMBI-1",
         "NSF-CAMBRO-CARRIER-1",
         "ARCH-ALTO-SHAAM-HOLD",
@@ -399,16 +400,13 @@ fn law_v_l16_oem_denylist_and_archetype_regex_enforced_in_json_and_binary() {
         "NSF-HATCO-LAMP-1",
     ] {
         assert!(
-            matches!(
-                validate_archetype_id(oem_leak),
-                Err(QuantizedError::OemBrandLeak { .. })
-            ),
-            "expected Law V-L16 OemBrandLeak for `{oem_leak}`"
+            validate_archetype_id(branded).is_ok(),
+            "`{branded}` must be allowed"
         );
     }
 
-    // OEM brand leaked in an axis name MUST also be blocked by FldtSurrogatePackHeader::new!
-    let bad_header = FldtSurrogatePackHeader::new(
+    // A brand name in an axis name is allowed too.
+    let branded_header = FldtSurrogatePackHeader::new(
         "ARCH-OVEN-V1",
         MERKLE_ROOT_SAMPLE,
         WINDOW_UTC,
@@ -425,10 +423,7 @@ fn law_v_l16_oem_denylist_and_archetype_regex_enforced_in_json_and_binary() {
             unit: FldtUnit::DecidegF,
         }],
     );
-    assert!(matches!(
-        bad_header,
-        Err(QuantizedError::OemBrandLeak { .. })
-    ));
+    assert!(branded_header.is_ok(), "{branded_header:?}");
 
     // Scan FULL serialized JSON and binary output of the Wave-1 Walk-In pack
     // against every single token in LAW_V_L16_OEM_DENYLIST: zero leaks permitted!

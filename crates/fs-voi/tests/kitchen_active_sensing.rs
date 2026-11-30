@@ -342,13 +342,12 @@ unk-4\troasted_starch\toven-1\tcore_temp_probe_check\tVerify pan center temperat
         Err(KitchenSensingError::InvalidConfig(_))
     ));
 
-    // Planted negative 2: OEM brand token in unknowns.tsv must refuse under Law V-L16.
-    let oem_tsv = "\
+    // 2: A brand name in unknowns.tsv is allowed (Law V-L16 lifted by the
+    //    owner, 2026-11-28).
+    let branded_tsv = "\
 unknown_id\tdish_family\tstation_id\tprompt_kind\tprompt_text\tbaseline_cost_usd_wk\tbaseline_std_usd_wk\talt_cost_usd_wk\talt_std_usd_wk\tmeasurement_reduction\tlabor_cost_usd\tschedule_slack_min\trequired_measurement_min
-unk-oem\tbraised_proteins\tcombi-1\tcombi_humidity_verification\tCheck Rational combi humidity sensor\t1000\t200\t990\t40\t0.75\t8\t30\t4
+unk-brand\tbraised_proteins\tcombi-1\tcombi_humidity_verification\tCheck Rational combi humidity sensor\t1000\t200\t990\t40\t0.75\t8\t30\t4
 ";
-    assert!(matches!(
-        parse_unknowns_tsv(oem_tsv),
-        Err(KitchenSensingError::OemBrandTokenDetected { token, .. }) if token == "rational"
-    ));
+    let branded = parse_unknowns_tsv(branded_tsv).expect("brand names are allowed");
+    assert_eq!(branded.len(), 1);
 }

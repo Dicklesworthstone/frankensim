@@ -839,7 +839,7 @@ fn mrkt_1500_sqft_3hr_surge_deterministic_replay_btu_coupling_and_pass_p9_contou
 }
 
 #[test]
-fn planted_negatives_refuse_collisions_oem_leaks_pii_cycles_and_cancellation() {
+fn planted_negatives_refuse_collisions_pii_cycles_and_cancellation() {
     let cfg = SpatialSimConfig::default();
 
     // 1. Initial collision between cook and static fixture must refuse cleanly.
@@ -850,25 +850,29 @@ fn planted_negatives_refuse_collisions_oem_leaks_pii_cycles_and_cancellation() {
         Err(KitchenFlowError::InitialCollision { .. })
     ));
 
-    // 2. Law V-L16 OEM brand token leak in fixture/scenario ID must refuse cleanly.
-    let mut oem_leak = build_tight_aisle_layout("neg-vulcan-layout-v1", 1.22);
-    assert!(matches!(
-        run_kitchen_spatial_uncancelled(&oem_leak, cfg),
-        Err(KitchenFlowError::OemBrandLeak {
-            token: "vulcan",
-            ..
-        })
-    ));
-    oem_leak.scenario_id = "clean-scenario-v1".to_string();
-    oem_leak.fixtures[0].fixture_id = "rational-combi-1".to_string();
-    assert!(matches!(
-        run_kitchen_spatial_uncancelled(&oem_leak, cfg),
-        Err(KitchenFlowError::OemBrandLeak {
-            token: "rational",
-            ..
-        })
-    ));
-    assert_eq!(find_oem_brand_leak("NSF-COMBI-OVEN-DOUBLE-10PAN"), None);
+    // 2. Brand names in scenario and fixture ids are allowed (Law V-L16 lifted
+    //    by the owner, 2026-11-28).
+    let mut branded = build_tight_aisle_layout("vulcan-layout-v1", 1.22);
+    branded.fixtures[0].fixture_id = "rational-combi-1".to_string();
+    // Every reference to the fixture (its door and the tasks stationed at it)
+    // must follow the rename, or the reference checks refuse first.
+    for door in &mut branded.doors {
+        if door.fixture_id == "combi-1" {
+            door.fixture_id = "rational-combi-1".to_string();
+        }
+    }
+    for task in &mut branded.tasks {
+        if task.station_fixture_id == "combi-1" {
+            task.station_fixture_id = "rational-combi-1".to_string();
+        }
+    }
+    let branded_run = run_kitchen_spatial_uncancelled(&branded, cfg);
+    assert!(
+        branded_run.is_ok(),
+        "brand names must be allowed: {:?}",
+        branded_run.err()
+    );
+    assert_eq!(find_oem_brand_leak("Rational combi, Vulcan range"), None);
 
     // 3. PII / video bytes identifier must refuse cleanly (CA Labor Code 435).
     let mut pii_leak = build_tight_aisle_layout("neg-pii-v1", 1.22);

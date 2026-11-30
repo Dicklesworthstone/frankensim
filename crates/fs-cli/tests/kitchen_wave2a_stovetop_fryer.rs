@@ -55,9 +55,9 @@ use fs_ports::component::{
 };
 use fs_qty::{Pressure, Temperature};
 use fs_scenario::kitchen::{
-    JsonValue, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly, KitchenIrError,
-    PTFE_MAX_SETPOINT_K, assert_wire_oem_clean, barometric_pressure_pa,
-    is_valid_generic_archetype_id, parse_canonical_json,
+    JsonValue, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly, PTFE_MAX_SETPOINT_K,
+    assert_wire_oem_clean, barometric_pressure_pa, is_valid_generic_archetype_id,
+    parse_canonical_json,
 };
 use fs_system::elements::kitchen::{
     HighLimitState, HighLimitThermostat, PourValve, UL197_FRYER_HIGH_LIMIT_K,
@@ -619,16 +619,14 @@ fn planted_negative_wave2a_safety_and_domain_refusals() {
             | ContractViolation::ReactionMassImbalance { .. }
     ));
 
-    // 6. Law V-L16 OEM brand token injection refused fail-closed.
+    // 6. Brand names pass the wire gate (Law V-L16 lifted by the owner, 2026-11-28).
     let fryer_raw = fs::read_to_string(
         root.join("data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json"),
     )
     .expect("read kx_fryer_01");
-    let poisoned = fryer_raw.replace("ARCH-FRYER-GAS-50LB", "ARCH-PITCO-FRYER-50LB");
-    assert!(matches!(
-        assert_wire_oem_clean(&poisoned),
-        Err(KitchenIrError::OemBrandLeak { token: "pitco" })
-    ));
+    let branded = fryer_raw.replace("ARCH-FRYER-GAS-50LB", "ARCH-PITCO-FRYER-50LB");
+    assert_ne!(branded, fryer_raw);
+    assert!(assert_wire_oem_clean(&branded).is_ok());
 }
 
 // ===========================================================================

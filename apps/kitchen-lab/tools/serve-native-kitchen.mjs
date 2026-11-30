@@ -36,13 +36,9 @@ const MIME = {
   ".map": "application/json",
 };
 
-const OEM_HASHES = new Set([
-  0x8330cb3a, 0x6ba768cc, 0xbe324c44, 0x27dbf953, 0x9b3f0f70,
-  0xec0c5124, 0xfd99d307, 0x34c3f353, 0xe1b648c2, 0x27fe43b3,
-  0xe18f935f, 0x987d6aea, 0x99df17c5, 0x721a7684,
-  0x5fe4e214, 0xd9f0e423, 0x02f3057d, 0xaf48029b, 0x3a462dba,
-  0x5e56233b, 0x335c1066, 0xd13b2f71, 0x85cc0ab5,
-]);
+// Former Law V-L16 OEM token hashes, now empty: the owner lifted V-L16 on
+// 2026-11-28 so equipment can be named by make and model.
+const OEM_HASHES = new Set();
 
 function fnv1a32(str) {
   let h = 0x811c9dc5;

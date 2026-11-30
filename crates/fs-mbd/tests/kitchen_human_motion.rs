@@ -839,7 +839,7 @@ fn planted_negative_overlapping_trajectory_oem_leak_pii_and_cancellation_are_ref
         Err(KitchenHumanError::PenetrationInvariantViolated { .. })
     ));
 
-    // 4. Law V-L16 OEM brand leak in fixture/actor MUST be refused
+    // 4. A brand name in a fixture id is not refused.
     let oem_scene = HumanSimScene {
         archetype_id: "ARCH-KITCHEN-MALL-QSR-400".to_string(),
         room_width_m: 4.0,
@@ -863,13 +863,13 @@ fn planted_negative_overlapping_trajectory_oem_leak_pii_and_cancellation_are_ref
             actions: vec![],
         }],
     };
-    assert!(matches!(
-        simulate_kitchen_human(&oem_scene, &HumanSimConfig::default(), None),
-        Err(KitchenHumanError::OemBrandLeak {
-            token: "vulcan",
-            ..
-        })
-    ));
+    // (Law V-L16 lifted by the owner, 2026-11-28: a brand name is no longer a refusal.)
+    let branded = simulate_kitchen_human(&oem_scene, &HumanSimConfig::default(), None);
+    assert!(
+        !matches!(branded, Err(KitchenHumanError::OemBrandLeak { .. })),
+        "brand names must be allowed: {:?}",
+        branded.err()
+    );
 
     // 5. PII / biometric / video bytes token MUST be refused
     let pii_scene = HumanSimScene {

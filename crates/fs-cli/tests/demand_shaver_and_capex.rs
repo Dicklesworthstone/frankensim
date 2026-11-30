@@ -274,12 +274,8 @@ fn four_way_capex_auditor_is_deterministic_cvar_colored_and_law_v_l16_clean() {
     assert_eq!(find_oem_brand_leak(DESIGN_SCREEN_DISCLAIMER, false), None);
     assert_eq!(find_oem_brand_leak(&json, true), None);
 
-    // Planted negative: dynamically constructed OEM token must be refused fail-closed
-    let oem_tok: String = [104_u8, 111, 98, 97, 114, 116]
-        .into_iter()
-        .map(char::from)
-        .collect();
-    assert!(find_oem_brand_leak(&format!("Commercial {oem_tok} mixer"), false).is_some());
+    // Brand names are allowed (Law V-L16 lifted by the owner, 2026-11-28).
+    assert_eq!(find_oem_brand_leak("Commercial Hobart mixer", false), None);
 }
 
 #[test]
@@ -342,32 +338,5 @@ fn cli_kitchen_capex_subcommands_and_oem_refusal_end_to_end() {
     assert_eq!(res_c.exit_code, 0, "stderr={}", res_c.stderr);
     assert!(res_c.stdout.contains("\"ranking_flip_probability\""));
     assert!(capex_out.join("capex_audit_report.json").is_file());
-
-    // 4. Planted negative: OEM brand token refused at CLI boundary
-    let oem_tok: String = [114_u8, 97, 116, 105, 111, 110, 97, 108]
-        .into_iter()
-        .map(char::from)
-        .collect();
-    let bad_req = dir.join("bad_oem.json");
-    fs::write(
-        &bad_req,
-        format!(
-            "{{\"archetype_id\":\"ARCH-{}-COMBI-10\"}}",
-            oem_tok.to_ascii_uppercase()
-        ),
-    )
-    .expect("write bad oem req");
-    let res_bad = fs_cli::run([
-        "--json".to_string(),
-        "kitchen-capex".to_string(),
-        "capex-audit".to_string(),
-        bad_req.to_string_lossy().into_owned(),
-        capex_out.to_string_lossy().into_owned(),
-    ]);
-    assert_ne!(res_bad.exit_code, 0);
-    assert!(
-        res_bad
-            .stderr
-            .contains("cli-kitchen-capex-law-v-l16-oem-leak")
-    );
+    // (Law V-L16 brand-name refusal removed: the owner lifted V-L16 on 2026-11-28.)
 }

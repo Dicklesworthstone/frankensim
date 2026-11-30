@@ -25,6 +25,7 @@ pub mod kitchen_capex_demand;
 pub mod kitchen_exemplar_runner;
 pub mod kitchen_motion;
 mod kitchen_opt_command;
+pub mod kitchen_run;
 pub mod kitchen_spatial;
 pub mod kitchen_wave4_portability;
 mod ledger_audit;
@@ -149,6 +150,7 @@ enum Command {
     KitchenCapex(Vec<OsString>),
     KitchenExemplars(Vec<OsString>),
     KitchenMotion(Vec<OsString>),
+    KitchenRun(Vec<OsString>),
     KitchenOpt(Vec<OsString>),
     KitchenSpatial(Vec<OsString>),
     KitchenWave4(Vec<OsString>),
@@ -325,6 +327,7 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::KitchenCapex(arguments) => {
             kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
         }
+        Command::KitchenRun(arguments) => kitchen_run::run(&arguments, mode == OutputMode::Json),
         Command::KitchenExemplars(arguments) => {
             kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
         }
@@ -587,6 +590,7 @@ fn parse_args(
             Some(Command::FrustumParity(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-run" => Some(Command::KitchenRun(rest.to_vec())),
         [verb, rest @ ..] if verb == "kitchen-exemplars" => {
             Some(Command::KitchenExemplars(rest.to_vec()))
         }

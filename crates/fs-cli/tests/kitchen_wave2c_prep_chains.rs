@@ -45,7 +45,7 @@ use fs_package::{Claim, EvidencePackage, Provenance as PackageProvenance};
 use fs_qty::Dims;
 use fs_scenario::kitchen::{
     EpochTransitionKind, JsonValue, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly,
-    KitchenIrError, assert_wire_oem_clean, barometric_pressure_pa, is_valid_generic_archetype_id,
+    assert_wire_oem_clean, barometric_pressure_pa, is_valid_generic_archetype_id,
     parse_canonical_json,
 };
 use fs_session::epoch::{
@@ -692,19 +692,17 @@ fn wave2c_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
     assert_wire_oem_clean(&patch_raw).expect("claims patch must be Law V-L16 clean");
     parse_canonical_json(&patch_raw).expect("claims patch valid JSON");
 
-    // Planted-negative OEM brand leak checks (Law V-L16).
+    // Brand names pass the wire gate (Law V-L16 lifted by the owner, 2026-11-28).
     let knife_raw = fs::read_to_string(
         root.join("data/kitchens/wave2c/assemblies/kx_cut_01_knife_push_vs_slice.fsim.json"),
     )
     .expect("read knife assembly");
-    for forbidden in ["Hobart", "Robot Coupe", "Cambro"] {
-        let tainted = knife_raw.replace("ARCH-PREP-KNIFE-CHEF-20DEG", forbidden);
+    for brand in ["Hobart", "Robot Coupe", "Cambro"] {
+        let branded = knife_raw.replace("ARCH-PREP-KNIFE-CHEF-20DEG", brand);
+        assert_ne!(branded, knife_raw);
         assert!(
-            matches!(
-                KitchenAssembly::from_canonical_json(&tainted),
-                Err(KitchenIrError::OemBrandLeak { .. })
-            ),
-            "Law V-L16 must refuse OEM token {forbidden:?}"
+            assert_wire_oem_clean(&branded).is_ok(),
+            "brand {brand:?} must be allowed"
         );
     }
 }

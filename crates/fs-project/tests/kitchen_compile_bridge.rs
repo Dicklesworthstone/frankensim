@@ -4,7 +4,8 @@
 //! `fs_scenario::kitchen::KitchenAssembly` to `CompiledKitchenBundle`:
 //! 1. Valid compilation with live `kitchen-v1` food cards -> deterministic
 //!    BLAKE3 assembly hash, valid epoch plan, and intersected `ValidityDomain`.
-//! 2. Law V-L16 OEM brand leak refusals across assembly and inner identifiers.
+//! 2. Brand names in assembly and inner identifiers compile (Law V-L16 lifted
+//!    by the owner, 2026-11-28).
 //! 3. Missing matdb card (with ranked Decalogue P10 closest-card suggestions),
 //!    BLAKE3 digest mismatch, out-of-`ValidityDomain` batch temperature, and
 //!    disjoint multi-pack validity domain refusals.
@@ -29,10 +30,9 @@ use fs_qty::Dims;
 use fs_qty::parse::{ParseBudget, parse_qty_with_budget};
 use fs_scenario::kitchen::{
     AmbientClimate, CavityClass, CookwareVessel, CulinaryGesture, CulinaryGestureKind,
-    DiagnosticSeverity, ElectricalCircuitSpec, ElectricalPhase, EpochTransitionKind,
-    ExhaustHoodSpec, FixedShellLayer, FixtureInstance, GestureTrigger, HeatingSourceKind, HoodType,
-    HotelPanSize, InitialFoodBatch, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly,
-    VesselMaterial, assert_wire_oem_clean,
+    ElectricalCircuitSpec, ElectricalPhase, EpochTransitionKind, ExhaustHoodSpec, FixedShellLayer,
+    FixtureInstance, GestureTrigger, HeatingSourceKind, HoodType, HotelPanSize, InitialFoodBatch,
+    KITCHEN_ASSEMBLY_SCHEMA_VERSION, KitchenAssembly, VesselMaterial, assert_wire_oem_clean,
 };
 
 const SOURCE_ENVELOPE_DOMAIN: &str = "org.frankensim.fs-matdb.kitchen-v1.source-envelope.v1";
@@ -390,6 +390,7 @@ fn build_valid_assembly(ribeye_digest: &str, salmon_digest: &str) -> KitchenAsse
         cavity_height_mm: Some(720.0),
         matdb_card_digests: BTreeMap::from([("liner".to_string(), synthetic_hex_digest('1'))]),
         si_parameters: BTreeMap::from([("thermal_mass_j_per_k".to_string(), 42_000.0)]),
+        front_facing: None,
     };
     combi
         .si_parameters
@@ -415,6 +416,7 @@ fn build_valid_assembly(ribeye_digest: &str, salmon_digest: &str) -> KitchenAsse
         cavity_height_mm: None,
         matdb_card_digests: BTreeMap::from([("coil".to_string(), synthetic_hex_digest('2'))]),
         si_parameters: BTreeMap::from([("coil_efficiency".to_string(), 0.88)]),
+        front_facing: None,
     };
 
     KitchenAssembly {
@@ -650,37 +652,29 @@ fn compiles_valid_assembly_with_live_kitchen_v1_cards_and_intersects_validity() 
 }
 
 #[test]
-fn refuses_law_v_l16_oem_brand_leaks_across_identifiers() {
+fn compiles_with_brand_names_in_identifiers_law_v_l16_lifted() {
+    // The owner lifted Law V-L16 on 2026-11-28: brand and model names may
+    // appear in identifiers.
     let (catalog, ribeye_hex, salmon_hex) = live_catalog_and_digests();
 
-    // 1. OEM brand in assembly_id caught during validation with explicit OEM_BRAND_LEAK diagnostic.
-    let mut bad_assembly_id = build_valid_assembly(&ribeye_hex, &salmon_hex);
-    bad_assembly_id.assembly_id = "vulcan-line-screen-v1".to_string();
-    let diags = compile_kitchen_assembly(&bad_assembly_id, &catalog)
-        .expect_err("Law V-L16 must refuse OEM brand in assembly_id");
-    assert!(
-        diags
-            .iter()
-            .any(|d| d.code == "OEM_BRAND_LEAK" && d.severity == DiagnosticSeverity::Error),
-        "expected OEM_BRAND_LEAK diagnostic, got {diags:?}"
-    );
+    // 1. Brand name in assembly_id.
+    let mut branded_assembly = build_valid_assembly(&ribeye_hex, &salmon_hex);
+    branded_assembly.assembly_id = "vulcan-line-screen-v1".to_string();
+    let bundle = compile_kitchen_assembly(&branded_assembly, &catalog)
+        .unwrap_or_else(|d| panic!("brand name in assembly_id must compile: {d:?}"));
+    assert!(bundle.canonical_wire_json.contains("vulcan-line-screen-v1"));
 
-    // 2. OEM brand buried in an inner identifier (batch_id) caught fail-closed by canonical JSON gate.
-    let mut bad_batch_id = build_valid_assembly(&ribeye_hex, &salmon_hex);
-    bad_batch_id.batches[0].batch_id = "batch-pitco-steak".to_string();
-    bad_batch_id.gestures[1].kind = CulinaryGestureKind::LoadVessel {
+    // 2. Brand name in an inner identifier (batch_id).
+    let mut branded_batch = build_valid_assembly(&ribeye_hex, &salmon_hex);
+    branded_batch.batches[0].batch_id = "batch-pitco-steak".to_string();
+    branded_batch.gestures[1].kind = CulinaryGestureKind::LoadVessel {
         vessel_id: "pan-ribeye".to_string(),
         fixture_id: "combi-1".to_string(),
         batch_id: Some("batch-pitco-steak".to_string()),
     };
-    let inner_diags = compile_kitchen_assembly(&bad_batch_id, &catalog)
-        .expect_err("Law V-L16 must refuse OEM brand in nested batch_id");
-    assert!(
-        inner_diags
-            .iter()
-            .any(|d| d.code == "OEM_BRAND_LEAK" && d.severity == DiagnosticSeverity::Error),
-        "expected OEM_BRAND_LEAK diagnostic for inner identifier, got {inner_diags:?}"
-    );
+    let inner = compile_kitchen_assembly(&branded_batch, &catalog)
+        .unwrap_or_else(|d| panic!("brand name in batch_id must compile: {d:?}"));
+    assert!(inner.canonical_wire_json.contains("batch-pitco-steak"));
 }
 
 #[test]

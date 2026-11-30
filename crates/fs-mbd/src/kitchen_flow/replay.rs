@@ -25,33 +25,10 @@ pub const MAX_REPLAY_JSON_DEPTH: usize = 64;
 /// Maximum UTF-8 JSON payload size (`64 MiB`) admitted by the bounded replay codec.
 pub const MAX_REPLAY_JSON_BYTES: usize = 64 * 1024 * 1024;
 
-/// Law V-L16 commercial kitchen OEM brand denylist (case-insensitive word-boundary scan).
-pub const KITCHEN_OEM_DENYLIST: &[&str] = &[
-    "vulcan",
-    "garland",
-    "pitco",
-    "rational",
-    "blodgett",
-    "true",
-    "hoshizaki",
-    "manitowoc",
-    "cambro",
-    "alto-shaam",
-    "hatco",
-    "polyscience",
-    "robot coupe",
-    "hobart",
-    "captiveaire",
-    "turbochef",
-    "merrychef",
-    "star",
-    "panasonic",
-    "kolpak",
-    "bally",
-    "scotsman",
-    "cleveland",
-    "southbend",
-];
+/// Former Law V-L16 OEM brand denylist, now empty: the owner lifted V-L16 on
+/// 2026-11-28 so equipment can be named by make and model. Nothing is refused
+/// for naming a brand.
+pub const KITCHEN_OEM_DENYLIST: &[&str] = &[];
 
 /// Forbidden PII, biometric, or raw video/image byte tokens (CA Labor Code §435 /
 /// `golden_cliphandle_no_bytes`).

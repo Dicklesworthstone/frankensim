@@ -57,28 +57,14 @@ pub const NG_STANDARD_WC_PA: f64 = 996.35;
 /// Standard LPG/propane commercial manifold pressure (`10.0 in W.C.` in Pa).
 pub const LPG_STANDARD_WC_PA: f64 = 2_490.89;
 
-/// Law V-L16 commercial kitchen OEM brand denylist (case-insensitive word-boundary scan).
-pub const KITCHEN_OEM_DENYLIST: &[&str] = &[
-    "vulcan",
-    "garland",
-    "pitco",
-    "rational",
-    "blodgett",
-    "true",
-    "hoshizaki",
-    "manitowoc",
-    "cambro",
-    "alto-shaam",
-    "hatco",
-    "polyscience",
-    "robot coupe",
-    "hobart",
-    "captiveaire",
-    "turbochef",
-    "merrychef",
-    "star",
-    "panasonic",
-];
+/// Former Law V-L16 commercial kitchen OEM brand denylist, now empty.
+///
+/// The owner lifted V-L16 on 2026-11-28: equipment may be named by make and
+/// model so screens can use that model's own specs. Nothing is refused for
+/// naming a brand; [`find_oem_brand_leak`] and the `assert_*_oem_clean` gates
+/// therefore never match. (The old list also refused the plain words "true"
+/// and "star".)
+pub const KITCHEN_OEM_DENYLIST: &[&str] = &[];
 
 const DIMS_TEMP: Dims = Dims([0, 0, 0, 1, 0, 0]);
 
@@ -1062,6 +1048,48 @@ pub enum HeatingSourceKind {
     PassiveInsulated,
 }
 
+/// Room-frame direction a fixture's working front faces.
+///
+/// A fixture's `(x_mm, y_mm)` anchor is its front-left corner as seen by a
+/// person standing at the front and facing the unit; `width_mm` runs to that
+/// person's right and `depth_mm` runs away from them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureFacing {
+    /// Front faces `+x` (unit backs onto a wall at smaller `x`).
+    PosX,
+    /// Front faces `-x`.
+    NegX,
+    /// Front faces `+y`.
+    PosY,
+    /// Front faces `-y`.
+    NegY,
+}
+
+impl FixtureFacing {
+    /// Wire token (`"+x"`, `"-x"`, `"+y"`, `"-y"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::PosX => "+x",
+            Self::NegX => "-x",
+            Self::PosY => "+y",
+            Self::NegY => "-y",
+        }
+    }
+
+    /// Parse a wire token.
+    #[must_use]
+    pub fn parse(token: &str) -> Option<Self> {
+        match token {
+            "+x" => Some(Self::PosX),
+            "-x" => Some(Self::NegX),
+            "+y" => Some(Self::PosY),
+            "-y" => Some(Self::NegY),
+            _ => None,
+        }
+    }
+}
+
 /// Placed equipment fixture instance using generic `^(NSF|ARCH)-[A-Z0-9-]+$` archetype IDs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FixtureInstance {
@@ -1103,6 +1131,25 @@ pub struct FixtureInstance {
     pub matdb_card_digests: BTreeMap<String, String>,
     /// Additional explicit SI numeric parameters for downstream lowering.
     pub si_parameters: BTreeMap<String, f64>,
+    /// Direction the working front faces. `None` leaves the footprint
+    /// orientation unstated; consumers that need a footprint must refuse it.
+    /// Serialized only when set, so assemblies without it keep their bytes.
+    pub front_facing: Option<FixtureFacing>,
+}
+
+impl FixtureInstance {
+    /// Room-frame footprint `[x_min, y_min, x_max, y_max]` in mm, or `None`
+    /// when `front_facing` is unstated.
+    #[must_use]
+    pub fn footprint_mm(&self) -> Option<[f64; 4]> {
+        let (x, y, w, d) = (self.x_mm, self.y_mm, self.width_mm, self.depth_mm);
+        Some(match self.front_facing? {
+            FixtureFacing::PosX => [x - d, y, x, y + w],
+            FixtureFacing::NegX => [x, y - w, x + d, y],
+            FixtureFacing::PosY => [x - w, y - d, x, y],
+            FixtureFacing::NegY => [x, y, x + w, y + d],
+        })
+    }
 }
 
 /// Explicit physical enrichment for a walk-in cooler or freezer room.
@@ -3187,7 +3234,7 @@ fn encode_fixture(fx: &FixtureInstance) -> JsonValue {
         .iter()
         .map(|(k, &v)| (k.clone(), JsonValue::Number(v)))
         .collect();
-    obj(vec![
+    let mut pairs = vec![
         ("fixture_id", JsonValue::String(fx.fixture_id.clone())),
         ("archetype_id", JsonValue::String(fx.archetype_id.clone())),
         (
@@ -3213,7 +3260,14 @@ fn encode_fixture(fx: &FixtureInstance) -> JsonValue {
         ("cavity_height_mm", opt_f64(fx.cavity_height_mm)),
         ("matdb_card_digests", JsonValue::Object(digests)),
         ("si_parameters", JsonValue::Object(si)),
-    ])
+    ];
+    if let Some(facing) = fx.front_facing {
+        pairs.push((
+            "front_facing",
+            JsonValue::String(facing.as_str().to_string()),
+        ));
+    }
+    obj(pairs)
 }
 
 fn decode_fixture(v: &JsonValue, p: &str) -> Result<FixtureInstance, KitchenIrError> {
@@ -3246,6 +3300,17 @@ fn decode_fixture(v: &JsonValue, p: &str) -> Result<FixtureInstance, KitchenIrEr
         };
         si_parameters.insert(k.clone(), *n);
     }
+    let front_facing = match opt_str_field(m, "front_facing", p)? {
+        Some(token) => {
+            Some(
+                FixtureFacing::parse(&token).ok_or_else(|| KitchenIrError::SchemaField {
+                    path: format!("{p}.front_facing"),
+                    detail: format!("unknown front_facing {token:?} (expected +x, -x, +y or -y)"),
+                })?,
+            )
+        }
+        None => None,
+    };
     Ok(FixtureInstance {
         fixture_id: req_str(m, "fixture_id", p)?,
         archetype_id: req_str(m, "archetype_id", p)?,
@@ -3266,6 +3331,7 @@ fn decode_fixture(v: &JsonValue, p: &str) -> Result<FixtureInstance, KitchenIrEr
         cavity_height_mm: opt_f64_field(m, "cavity_height_mm", p)?,
         matdb_card_digests,
         si_parameters,
+        front_facing,
     })
 }
 

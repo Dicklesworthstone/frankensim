@@ -77,34 +77,9 @@ pub const DEFAULT_INNOVATION_ROLLING_WINDOW: usize = 6;
 
 const KITCHEN_POSTERIOR_HASH_DOMAIN: &str = "org.frankensim.fs-assimilate.kitchen-nightly.v1";
 
-/// Whole-token OEM brand denylist (Law V-L16). Checked on ASCII alphanumeric word
-/// boundaries so technical terms like `"PreOperationalDesignScreen"` never collide.
-const FORBIDDEN_OEM_TOKENS: &[&str] = &[
-    "alto",
-    "bally",
-    "beverageair",
-    "blodgett",
-    "captiveaire",
-    concat!("fry", "mas", "ter"),
-    "garland",
-    "halton",
-    "henny",
-    "hobart",
-    "hoshizaki",
-    "hussmann",
-    "kolpak",
-    "manitowoc",
-    "middleby",
-    "montague",
-    "pitco",
-    "rational",
-    "scotsman",
-    "shaam",
-    "southbend",
-    "truemfg",
-    "unox",
-    "vulcan",
-];
+/// Former Law V-L16 OEM brand denylist, now empty: the owner lifted V-L16 on
+/// 2026-11-28 so equipment can be named by make and model.
+const FORBIDDEN_OEM_TOKENS: &[&str] = &[];
 
 /// Provenance trust tier enforced at the assimilation quarantine boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

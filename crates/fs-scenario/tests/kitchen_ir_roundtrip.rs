@@ -8,12 +8,12 @@ use fs_math::det;
 use fs_scenario::kitchen::{
     AmbientClimate, CarrierTransitBatchInput, CavityClass, CookwareVessel, CulinaryGesture,
     CulinaryGestureKind, ElectricalCircuitSpec, ElectricalPhase, ExhaustHoodSpec, FixedShellLayer,
-    FixtureInstance, GasFuelKind, GasHeaderSpec, GestureTrigger, HeatingSourceKind, HoodType,
-    HotelPanSize, InitialFoodBatch, KITCHEN_ASSEMBLY_SCHEMA_VERSION, KITCHEN_OEM_DENYLIST,
-    KitchenAssembly, KitchenIrError, LPG_STANDARD_WC_PA, MAX_KITCHEN_JSON_DEPTH, NG_STANDARD_WC_PA,
-    PTFE_MAX_SETPOINT_K, SEA_LEVEL_PRESSURE_PA, VesselMaterial, WalkInPhysicalSpec,
-    assert_wire_oem_clean, barometric_pressure_pa, find_oem_brand_leak,
-    is_valid_generic_archetype_id, parse_canonical_json, write_canonical_json,
+    FixtureFacing, FixtureInstance, GasFuelKind, GasHeaderSpec, GestureTrigger, HeatingSourceKind,
+    HoodType, HotelPanSize, InitialFoodBatch, KITCHEN_ASSEMBLY_SCHEMA_VERSION,
+    KITCHEN_OEM_DENYLIST, KitchenAssembly, KitchenIrError, LPG_STANDARD_WC_PA,
+    MAX_KITCHEN_JSON_DEPTH, NG_STANDARD_WC_PA, PTFE_MAX_SETPOINT_K, SEA_LEVEL_PRESSURE_PA,
+    VesselMaterial, WalkInPhysicalSpec, assert_wire_oem_clean, barometric_pressure_pa,
+    find_oem_brand_leak, is_valid_generic_archetype_id, parse_canonical_json, write_canonical_json,
 };
 
 fn digest(tag: u8) -> String {
@@ -54,6 +54,7 @@ fn fixture(
         cavity_height_mm: None,
         matdb_card_digests: BTreeMap::from([("liner".to_string(), digest(1))]),
         si_parameters: BTreeMap::from([("thermal_mass_j_per_k".to_string(), 42_000.0)]),
+        front_facing: None,
     }
 }
 
@@ -668,33 +669,27 @@ fn planted_negative_json_codec_duplicate_key_depth_nonfinite_and_version() {
 }
 
 #[test]
-fn planted_negative_law_vl16_oem_brand_leak_refusals() {
-    for &oem in KITCHEN_OEM_DENYLIST {
-        let probe = format!("Commercial {oem} line unit");
-        assert_eq!(find_oem_brand_leak(&probe), Some(oem));
-    }
-    assert_eq!(find_oem_brand_leak("started starches rationalize"), None);
+fn brand_and_model_names_are_accepted_law_vl16_lifted() {
+    // The owner lifted Law V-L16 on 2026-11-28: equipment may be named by make
+    // and model. The old list also refused the plain words "true" and "star".
+    assert!(KITCHEN_OEM_DENYLIST.is_empty());
+    assert_eq!(
+        find_oem_brand_leak("Commercial Vulcan line unit, True reach-in, Star griddle"),
+        None
+    );
     assert!(is_valid_generic_archetype_id("NSF-FRYER-50LB"));
     assert!(is_valid_generic_archetype_id("ARCH-COMBI-10PAN"));
     assert!(!is_valid_generic_archetype_id("CUSTOM-OVEN-1"));
 
-    for leak in ["Rational", "Vulcan", "Cambro", "Alto-Shaam", "True"] {
+    for brand in ["Rational", "Vulcan", "Cambro", "Alto-Shaam", "True"] {
         let mut assembly = mrkt_five_dish_assembly();
-        assembly.assembly_id = format!("kitchen-with-{leak}-unit");
-        assert!(matches!(
-            assembly.to_canonical_json(),
-            Err(KitchenIrError::OemBrandLeak { .. })
-        ));
+        assembly.assembly_id = format!("kitchen-with-{brand}-unit");
+        let json = assembly
+            .to_canonical_json()
+            .expect("brand names are allowed");
+        let back = KitchenAssembly::from_canonical_json(&json).expect("and round-trip");
+        assert_eq!(back.assembly_id, format!("kitchen-with-{brand}-unit"));
     }
-
-    let clean = mrkt_five_dish_assembly()
-        .to_canonical_json()
-        .expect("clean json");
-    let tainted = clean.replace("mrkt-catering-kitchen-denver", "rational-combi-kitchen");
-    assert!(matches!(
-        KitchenAssembly::from_canonical_json(&tainted),
-        Err(KitchenIrError::OemBrandLeak { token: "rational" })
-    ));
 }
 
 #[test]
@@ -740,4 +735,57 @@ fn planted_negative_physical_compatibility_ptfe_induction_and_cavity_geometry() 
     big_pan.vessels[0].length_mm = 700.0;
     let diags = big_pan.validate().expect_err("oversize cavity pan refuses");
     assert!(diags.iter().any(|d| d.code == "VESSEL_EXCEEDS_CAVITY"));
+}
+
+#[test]
+fn fixture_front_facing_roundtrips_and_is_omitted_when_unset() {
+    let unset = mrkt_five_dish_assembly();
+    let unset_json = unset.to_canonical_json().expect("canonical json");
+    assert!(
+        !unset_json.contains("front_facing"),
+        "an unset facing must not change the canonical bytes"
+    );
+
+    let mut faced = unset.clone();
+    faced.fixtures[0].front_facing = Some(FixtureFacing::NegX);
+    let faced_json = faced.to_canonical_json().expect("canonical json");
+    assert!(faced_json.contains("\"front_facing\":\"-x\""));
+    let decoded = KitchenAssembly::from_canonical_json(&faced_json).expect("decode");
+    assert_eq!(decoded, faced);
+    assert_ne!(
+        unset.content_hash().expect("hash"),
+        faced.content_hash().expect("hash"),
+        "facing is part of the assembly identity"
+    );
+
+    let bad = faced_json.replace("\"front_facing\":\"-x\"", "\"front_facing\":\"north\"");
+    let err = KitchenAssembly::from_canonical_json(&bad).expect_err("unknown facing refuses");
+    assert!(format!("{err}").contains("front_facing"), "{err}");
+}
+
+#[test]
+fn fixture_footprint_follows_front_left_anchor_convention() {
+    let mut fx = fixture(
+        "fryer-1",
+        "NSF-FRYER-TWIN-50LB",
+        None,
+        HeatingSourceKind::GasBurner,
+        35_200.0,
+        None,
+        Some("gas-1"),
+    );
+    fx.x_mm = 762.0;
+    fx.y_mm = 1_180.0;
+    fx.width_mm = 394.0;
+    fx.depth_mm = 762.0;
+    assert_eq!(fx.footprint_mm(), None, "no facing, no footprint");
+    // West-wall fryer of the mall exemplar: front faces +x, backs onto x = 0.
+    fx.front_facing = Some(FixtureFacing::PosX);
+    assert_eq!(fx.footprint_mm(), Some([0.0, 1_180.0, 762.0, 1_574.0]));
+    fx.front_facing = Some(FixtureFacing::NegX);
+    assert_eq!(fx.footprint_mm(), Some([762.0, 786.0, 1_524.0, 1_180.0]));
+    fx.front_facing = Some(FixtureFacing::PosY);
+    assert_eq!(fx.footprint_mm(), Some([368.0, 418.0, 762.0, 1_180.0]));
+    fx.front_facing = Some(FixtureFacing::NegY);
+    assert_eq!(fx.footprint_mm(), Some([762.0, 1_180.0, 1_156.0, 1_942.0]));
 }

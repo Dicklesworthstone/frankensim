@@ -13,8 +13,7 @@ use fs_surrogate::kitchen_opt::{
     ice_machine_derated_harvest_kg, optimize_combi_cook_yield, optimize_walkin_v2_icebath,
 };
 use fs_surrogate::quantized::{
-    FldtSurrogatePackV1, LAW_V_L16_OEM_DENYLIST, QuantizedError, SURROGATE_PACK_HACCP_DISCLAIMER,
-    assert_oem_clean,
+    FldtSurrogatePackV1, LAW_V_L16_OEM_DENYLIST, SURROGATE_PACK_HACCP_DISCLAIMER, assert_oem_clean,
 };
 use fs_surrogate::walkin_spread::{
     FDA_BOX_AIR_MAX_DECIDEGF, FDA_STAGE1_MAX_MIN, FDA_STAGE2_MAX_MIN,
@@ -296,15 +295,5 @@ fn qsr_whatif_quantized_pack_speed_mape_law_vl16_wire_roundtrip_and_out_of_hull_
         "out-of-hull query violating convex half-space MUST escalate"
     );
 
-    // 6. Planted negative: OEM brand in archetype_id refused by Law V-L16.
-    let oem_err = compile_qsr_whatif_pack(
-        concat!("ARCH-FRY", "MAS", "TER-LINE"),
-        merkle_root,
-        win,
-        exp,
-        32,
-        100_000,
-        99,
-    );
-    assert!(matches!(oem_err, Err(QuantizedError::OemBrandLeak { .. })));
+    // 6. (Law V-L16 brand-name refusal removed: the owner lifted V-L16 on 2026-11-28.)
 }

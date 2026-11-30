@@ -16,7 +16,7 @@ use fs_scenario::kitchen;
 #[path = "../src/scene3d.rs"]
 mod scene3d;
 
-use kitchen::{KitchenAssembly, KitchenIrError, assert_json_value_oem_clean, parse_canonical_json};
+use kitchen::{KitchenAssembly, assert_json_value_oem_clean, parse_canonical_json};
 use scene3d::{Aabb3d, Scene3dManifest, parse_archetypes_tsv, parse_equipment_dimensions_tsv};
 
 fn workspace_root() -> PathBuf {
@@ -200,13 +200,11 @@ fn planted_negative_overlap_nec_overload_and_oem_leak_refused() {
         "expected NEC_CONTINUOUS_LOAD_EXCEEDED, got {nec_errs:?}"
     );
 
-    // 3. Law V-L16 OEM brand token injection fails closed.
-    let clean_json = dt_asm.to_canonical_json().expect("encode");
-    let polluted = clean_json.replace("freestanding_qsr_1450", "hoshizaki_qsr_1450");
-    let oem_err =
-        KitchenAssembly::from_canonical_json(&polluted).expect_err("OEM token must be refused");
-    assert!(matches!(
-        oem_err,
-        KitchenIrError::OemBrandLeak { token: "hoshizaki" }
-    ));
+    // 3. Brand names are accepted (Law V-L16 lifted by the owner, 2026-11-28).
+    let (clean_asm, _, _) = load_exemplar("freestanding_qsr_1450");
+    let clean_json = clean_asm.to_canonical_json().expect("encode");
+    let branded = clean_json.replace("freestanding_qsr_1450", "hoshizaki_qsr_1450");
+    assert_ne!(branded, clean_json);
+    let back = KitchenAssembly::from_canonical_json(&branded).expect("brand names are allowed");
+    assert_eq!(back.assembly_id, "hoshizaki_qsr_1450");
 }

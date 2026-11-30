@@ -148,26 +148,11 @@ fn surrogate_compile_walkin_e2e_checker_roundtrip_speed_and_spread() {
 }
 
 #[test]
-fn surrogate_compile_refuses_oem_brand_leak_and_rule_1_1_trajectory_cap() {
+fn surrogate_compile_refuses_rule_1_1_trajectory_cap() {
     let dir = unique_temp_dir("negatives");
     let ledger_path = dir.join("neg.ledger.db");
 
-    // 1. Law V-L16 OEM brand refusal.
-    let oem_req = dir.join("oem_leak.json");
-    fs::write(
-        &oem_req,
-        r#"{"archetype_id":"ARCH-KOLPAK-WALKIN-1","scenario":"walkin_stage1_btu_wall","n_calibration":30}"#,
-    )
-    .expect("write oem req");
-    let out_oem = fs_cli::run([
-        "--json".to_string(),
-        "surrogate".to_string(),
-        "compile".to_string(),
-        oem_req.to_string_lossy().into_owned(),
-        ledger_path.to_string_lossy().into_owned(),
-    ]);
-    assert_eq!(out_oem.exit_code, exit::REFUSED);
-    assert!(out_oem.stderr.contains("cli-surrogate-law-v-l16-oem-leak"));
+    // 1. (Law V-L16 brand refusal removed: the owner lifted V-L16 on 2026-11-28.)
 
     // 2. RULE 1.1 trajectory cap refusal (1,152 grid + 1,000 cal = 2,152 > 2,000).
     let huge_req = dir.join("huge_budget.json");

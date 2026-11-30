@@ -230,14 +230,9 @@ describe("ReplaySchema, Quaternion SLERP & Scene3D Contract", () => {
     assert.equal(mid.cooks.length, f0.cooks.length);
   });
 
-  it("rejects Law V-L16 OEM brand leaks fail-closed without embedding literal brand text", () => {
-    // Synthesize a forbidden token dynamically from ASCII codes so source stays 100% brand-free
-    const forbiddenToken = String.fromCharCode(104, 111, 98, 97, 114, 116);
-    assert.equal(findOemBrandLeak(`Fixture ${forbiddenToken} mixer`), forbiddenToken);
-    assert.throws(
-      () => parseAndValidateScene3dManifest(JSON.stringify({ scene_id: forbiddenToken })),
-      /Law V-L16/,
-    );
+  it("allows brand and model names (Law V-L16 lifted by the owner, 2026-11-28)", () => {
+    assert.equal(findOemBrandLeak("Fixture Hobart mixer, True reach-in"), null);
+    assert.ok(isValidGenericArchetypeId("NSF-MIXER-HOBART-60QT"));
   });
 });
 

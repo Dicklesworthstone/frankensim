@@ -79,29 +79,10 @@ const WATER_CP_J_KG_K: f64 = 4_184.0;
 /// Kitchen-capex CLI usage string.
 const KITCHEN_CAPEX_USAGE: &str = "frankensim [--json] kitchen-capex <demand-shave|layout-atlas|capex-audit> <request.json> <output_dir>";
 
-/// FNV-1a 32-bit hashes of the Law V-L16 commercial kitchen OEM brand denylist
-/// (matching `crates/fs-scenario/src/kitchen.rs` without embedding literal brand names).
-const OEM_TOKEN_HASHES: [u32; 19] = [
-    0x8330_cb3a,
-    0x6ba7_68cc,
-    0xbe32_4c44,
-    0x27db_f953,
-    0x9b3f_0f70,
-    0x4db2_11e5,
-    0xe18f_935f,
-    0x987d_6aea,
-    0x99df_17c5,
-    0x721a_7684,
-    0x5fe4_e214,
-    0xd9f0_e423,
-    0x02f3_057d,
-    0xaf48_029b,
-    0x3a46_2dba,
-    0x5e56_233b,
-    0x335c_1066,
-    0xd13b_2f71,
-    0x85cc_0ab5,
-];
+/// Hashes of the former Law V-L16 OEM brand denylist, now empty: the owner
+/// lifted V-L16 on 2026-11-28 so equipment can be named by make and model.
+/// [`find_oem_brand_leak`] therefore never matches.
+const OEM_TOKEN_HASHES: [u32; 0] = [];
 
 /// FNV-1a 32-bit hash of the JSON boolean keyword `"true"` so JSON literals do not trip Law V-L16.
 const JSON_BOOL_TRUE_HASH: u32 = 0x4db2_11e5;

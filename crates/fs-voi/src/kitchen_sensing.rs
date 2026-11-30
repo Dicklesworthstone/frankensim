@@ -38,33 +38,9 @@ pub const SENSING_AUTHORITY_TAG: &str = "PreOperationalDesignScreen";
 /// Explicit regulatory no-claim boundary notice for the active sensing planner.
 pub const SENSING_NO_CERTIFICATION_NOTICE: &str = "NoRegulatoryCertification: PreOperationalDesignScreen decision-directed sensing planner only; emits <= 3 crew prompts/week gated by full-menu EOL >= $25/wk.";
 
-/// Whole-token OEM brand denylist (Law V-L16).
-const FORBIDDEN_OEM_TOKENS: &[&str] = &[
-    "alto",
-    "bally",
-    "beverageair",
-    "blodgett",
-    "captiveaire",
-    concat!("fry", "mas", "ter"),
-    "garland",
-    "halton",
-    "henny",
-    "hobart",
-    "hoshizaki",
-    "hussmann",
-    "kolpak",
-    "manitowoc",
-    "middleby",
-    "montague",
-    "pitco",
-    "rational",
-    "scotsman",
-    "shaam",
-    "southbend",
-    "truemfg",
-    "unox",
-    "vulcan",
-];
+/// Former Law V-L16 OEM brand denylist, now empty: the owner lifted V-L16 on
+/// 2026-11-28 so equipment can be named by make and model.
+const FORBIDDEN_OEM_TOKENS: &[&str] = &[];
 
 /// Physical crew measurement prompt class for T-1 station packets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

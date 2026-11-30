@@ -201,7 +201,7 @@ test("Insulated Carrier kernel & certified surrogate: parity (< 1e-6), vented vs
   assert.ok(holdoutChecked > 400, `expected >400 in-domain holdout checks, got ${holdoutChecked}`);
 });
 
-test("Native loopback server: GET /api/status + POST /api/run-fsim honest 503 & Law V-L16 422 refusal", async () => {
+test("Native loopback server: GET /api/status + POST /api/run-fsim honest 503, brand names not refused", async () => {
   const server = createNativeKitchenServer();
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address();
@@ -215,16 +215,14 @@ test("Native loopback server: GET /api/status + POST /api/run-fsim honest 503 & 
     assert.equal(statusBody.service, "kitchen-lab-native-loopback");
     assert.equal(statusBody.disclaimer, "PreOperationalDesignScreen/NoRegulatoryCertification");
 
-    // Law V-L16 refusal (dynamically constructed OEM token)
-    const sampleOem = String.fromCharCode(99, 97, 109, 98, 114, 111);
-    const oemRes = await fetch(`${baseUrl}/api/run-fsim`, {
+    // A brand name is no longer a 422 refusal (Law V-L16 lifted by the owner, 2026-11-28).
+    const brandRes = await fetch(`${baseUrl}/api/run-fsim`, {
       method: "POST",
       headers: { "Content-Type": "text/plain" },
-      body: `carrier = "${sampleOem}"`,
+      body: `carrier = "Cambro"`,
     });
-    assert.equal(oemRes.status, 422);
-    const oemBody = await oemRes.json();
-    assert.equal(oemBody.code, "LAW_V_L16_OEM_LEAK");
+    assert.notEqual(brandRes.status, 422);
+    await brandRes.text();
 
     // Clean valid .fsim returns either 200 (when native binary is present) or honest 503 NATIVE_BINARY_NOT_BUILT
     const validFsim = `(fsim-project :version 9 (metadata :name "kitchen-loopback-smoke" :created "2026-11-23" :context-of-use "PreOperationalDesignScreen/NoRegulatoryCertification" :intended-decision "screen" :decision-gate "scoping-estimate" :consequence "advisory") (versions :schema 9 :constellation "0000000000000000000000000000000000000000000000000000000000000000" :workspace "1111111111111111111111111111111111111111") (seeds :root 0x7) (budgets :solve-time 30.0s :memory-bytes 67108864 :accuracy-rel 0.01) (capabilities "thermal.conduction-solve") (units :storage "si-base" :display "engineering") (geometry (artifact :role "skillet" :format "stl" :source-hash "a0cb3d5835b363b6" :parser "0.0.1")) (assignments (assign :artifact "skillet" :target "metal" :length-unit "m" :selector (half-space :normal (vec3 1.0 0.0 0.0) :offset 1.0 :side at-most :tolerance 0.0) :allow-overlap false)) (assembly (assembly-decl :name "asm" :display "Assembly") (part :parent "asm" :name "skillet" :display "Skillet") (region :parent "skillet" :name "metal" :display "Cast Iron")) (materials (binding :region "metal" :card "2117f2e3d70c07676e8776654aee88a45d4a36cc42852f17bdbb20672609b48e" :state "CastIron rev 0" :temp-lo 273.15K :temp-hi 623.15K :source "km8-3")) (interface-cards) (power (dissipation :region "metal" :watts 2457.0kg·m^2·s^-3 :duty 1.0)) (cooling (fans) (vents) (leakage :watts 0.0kg·m^2·s^-3) (conduction :adiabatic-remainder false :regions (regions (region :name "metal" :seed (vec3 0.01m 0.01m 0.002m))) :boundaries (boundaries (convection :target "metal" :coefficient 18.0kg·s^-3·K^-1 :reference-temperature 296.15K)))) (envelope :ambient-lo 293.15K :ambient-hi 313.15K :pressure 101325.0kg·m^-1·s^-2) (requirements (t-limit :qoi "temperature-max" :class "surface" :region "metal" :direction "at-most" :limit 523.15K :margin 10.0K :source-kind "user-declaration" :source-document "km8-3" :source-version "1" :source-locator "t" :safety-factor 1.0 :safety-source-kind "user-declaration" :safety-source-document "km8-3" :safety-source-version "1" :safety-source-locator "f" :severity "reliability-derating")) (solver :fidelity "auto" :tolerance-rel 1e-6) (outputs (qoi :name "temperature-max" :kind "scalar")))`;

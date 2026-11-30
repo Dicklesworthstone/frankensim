@@ -593,12 +593,9 @@ fn kitchen_assimilation_non_promotion_oem_gate_replay_and_cancellation() {
     assert!((det_sqrt(9.0) - 3.0).abs() < 1.0e-14);
     assert!((det_sqrt(2.0) * det_sqrt(2.0) - 2.0).abs() < 1.0e-14);
 
-    // Whole-token OEM check must admit PreOperationalDesignScreen and refuse real OEM brands.
+    // Brand names are allowed (Law V-L16 lifted by the owner, 2026-11-28).
     assert!(assert_oem_clean("authority", "PreOperationalDesignScreen").is_ok());
-    assert!(matches!(
-        assert_oem_clean("archetype_id", "ARCH-RATIONAL-ICOMBI-10"),
-        Err(AssimilationError::OemBrandTokenDetected { token, .. }) if token == "rational"
-    ));
+    assert!(assert_oem_clean("archetype_id", "ARCH-RATIONAL-ICOMBI-10").is_ok());
 
     let cfg = KitchenAssimilationConfig::standard_kitchen(
         "SITE-REPLAY-01",

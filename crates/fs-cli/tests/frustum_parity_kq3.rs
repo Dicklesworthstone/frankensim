@@ -188,12 +188,9 @@ fn pass_p9_oem_gates_cli_dispatch_and_committed_receipt_hygiene() {
         Err(FrustumParityError::PassP9WireViolation("data:video/"))
     ));
 
-    // 2. Law V-L16 whole-token check admits PreOperationalDesignScreen and refuses real OEM tokens.
+    // 2. Brand names are allowed (Law V-L16 lifted by the owner, 2026-11-28).
     assert!(assert_oem_clean("authority", "PreOperationalDesignScreen").is_ok());
-    assert!(matches!(
-        assert_oem_clean("site_id", "SITE-RATIONAL-HOBART-01"),
-        Err(FrustumParityError::OemBrandTokenDetected { token, .. }) if token == "rational"
-    ));
+    assert!(assert_oem_clean("site_id", "SITE-RATIONAL-HOBART-01").is_ok());
 
     // 3. CLI end-to-end tests via fs_cli::run.
     let help = fs_cli::run(["frustum-parity".to_string(), "--help".to_string()]);
