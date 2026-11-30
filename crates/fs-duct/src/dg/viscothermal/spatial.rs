@@ -13,7 +13,7 @@
 
 use super::*;
 use fs_material::fluid_acoustics::thermoviscous::ThermoviscousFluidState;
-use fs_phs::{MAX_ZK_DIFFUSIVE_POLES, ZkDiffusive, ZkDiffusiveTerm};
+use fs_phs::{MAX_ZK_DIFFUSIVE_POLES, ZkDiffusive, ZkDiffusiveBasis, ZkDiffusiveTerm};
 
 mod update;
 
@@ -262,7 +262,7 @@ impl DgDuct {
 /// up from `start` until `build` succeeds (the ceiling's own error if it never does), then down
 /// while one fewer still succeeds. Returns the count and the law `build` produced at it.
 fn smallest_resolving<T, R>(
-    build: impl Fn(usize) -> Result<T, R>,
+    mut build: impl FnMut(usize) -> Result<T, R>,
     start: usize,
     ceiling: usize,
 ) -> Result<(usize, T), R> {
@@ -342,6 +342,9 @@ impl<M: DgMedium> DgDuct<M> {
         let mut cursor = acoustic_dofs;
         // The walk starts at half the ceiling, then follows the previous point's count.
         let mut last_poles = (resolution.poles_per_field / 2).max(1);
+        // The dimensionless spectra depend only on the pole count. Each point
+        // still binds and checks its own radius, gas and full frequency band.
+        let mut bases = vec![None; resolution.poles_per_field + 1];
         let mut admission = DgWallAdmission {
             resolution,
             memory_dofs: 0,
@@ -360,7 +363,28 @@ impl<M: DgMedium> DgDuct<M> {
                 let area = core::f64::consts::PI * radius * radius;
                 let gas = gas_at(x)?;
                 gas.admit()?;
-                let build = |poles: usize| {
+                let mut build = |poles: usize| {
+                    let gamma = gas.heat_capacity_ratio();
+                    if gamma > 1.0
+                        && let Some(slot) = bases.get_mut(poles)
+                    {
+                        if slot.is_none() {
+                            *slot = ZkDiffusiveBasis::new(poles).ok();
+                        }
+                        if let Some(basis) = slot {
+                            return basis.bind(
+                                radius,
+                                gas.density_kg_m3(),
+                                gas.dynamic_viscosity_pa_s(),
+                                gamma,
+                                gas.prandtl(),
+                                resolution.band_rad_s,
+                                resolution.maximum_relative_error,
+                            );
+                        }
+                    }
+                    // Keep the original refusal order and the viscous-only
+                    // path when the paired basis is unavailable or unnecessary.
                     ZkDiffusive::new(
                         radius,
                         gas.density_kg_m3(),
