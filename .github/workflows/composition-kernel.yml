@@ -12,6 +12,9 @@ on:
       - crates/fs-cli/tests/system_command/**
       - examples/system/**
       - crates/fs-system/**
+      - crates/fs-conduction/**
+      - python/frankensim/**
+      - python/tests/test_assembly.py
       - crates/fs-ports/**
       - crates/fs-gas/Cargo.toml
       - crates/fs-gas/src/lib.rs
@@ -125,6 +128,12 @@ jobs:
           fi
           rustc +nightly-2026-07-06 --version
           git rev-parse HEAD
+      - name: Finite-element assembly conduction
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: cargo +nightly-2026-07-06 test --locked -p fs-system --features conduction-slices --test conduction_lowering
+      - name: Gas assembly lowering and controls
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: cargo +nightly-2026-07-06 test --locked -p fs-system --features slices --lib lowering::owners::gas::tests
       - name: Kernel and library elements
         id: kernel
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
@@ -155,6 +164,9 @@ jobs:
           path: ${{ runner.temp }}/composition-cli.log
           if-no-files-found: error
           retention-days: 7
+      - name: Read stationary assembly results through the Python client
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: PYTHONPATH=python python3 -m unittest python.tests.test_assembly python.tests.test_client.TestFrankenSimClientIntegration.test_stationary_assembly_exposes_slab_heat_rate_and_verdict
       - name: Native source-backed gas Component
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test -p fs-gas --features component --test component --locked
