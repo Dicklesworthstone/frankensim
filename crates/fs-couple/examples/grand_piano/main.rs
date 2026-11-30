@@ -228,7 +228,7 @@ Crowned structures retain 3-D motion, grain and eccentric ribs/bridges; their
 radiation is a projected flat-baffle approximation, not 3-D exterior BEM.
 Crown is reference geometry, not solved downbearing; see CROWNED_BOARD.md.
 The explicit frequency band ordinarily admits at most 128 board modes.
---board-reduction SPEC explicitly permits up to 512 source modes on a flat or crowned board.
+--board-reduction SPEC admits 512 source modes, or 1024 with octave-pod, on a flat or crowned board.
 SPEC is max_modes,keep_low_modes,Hz,... or
 adaptive,max_modes,keep_low_modes,tolerance,Hz,... (0 < tolerance < 1).
 It retains at most max_modes (1..128), including keep_low_modes exact low modes. Static and damped responses at 1..16 increasing target frequencies guide
@@ -245,6 +245,8 @@ SPEC pod,max_modes,keep_low_modes,count,top_hz instead keeps the leading proper
 orthogonal decomposition of every port's static and count (2..16) damped responses
 log-spaced from the first unprotected source mode to top_hz, which may exceed
 --board-band-hz: string partials drive the slice there too. See BOARD_REDUCTION.md.
+octave-pod,max_modes,keep_low_modes,count,top_hz reserves a direction per resolved
+source octave driven by the bridges, then fills the remaining rank by snapshot energy.
 Full projected wood damping, bridge motion and the
 radiating field stay in the same basis.
 For supplied downbearing, reduction uses the solved equilibrium tangent modes.

@@ -252,7 +252,7 @@ impl CrownedBoard {
         let (model,acoustic_mesh,equilibrium)=downbearing::prepare(self)?;
         let report=fs_plate::modes_shell(&model,(0.,(TAU*upper_hz).powi(2)),&fs_plate::SliceOptions::default())
             .map_err(|e|e.to_string())?;
-        let limit=if reduction_options.is_some() {ritz::MAX_SOURCE_MODES}else{MAX_BOARD_MODES};
+        let limit=reduction_options.map_or(MAX_BOARD_MODES, |options| options.source_limit());
         if report.below_low!=0 || report.modes.is_empty() || report.modes.len()>limit {
             return Err(format!("crowned shell has {} modes in band and {} below zero; admitted complete stable slice is 1..={limit}",report.modes.len(),report.below_low));
         }

@@ -12,8 +12,11 @@ use std::f64::consts::TAU;
 
 #[path = "board_ritz_adaptive.rs"]
 mod adaptive;
+#[path = "board_ritz_octaves.rs"]
+mod octaves;
 
 pub const MAX_SOURCE_MODES: usize = 512;
+pub const MAX_OCTAVE_SOURCE_MODES: usize = 1024;
 pub const MAX_RITZ_MODES: usize = 128;
 pub const MAX_SAMPLE_FREQUENCIES: usize = 16;
 /// Two transverse directions and one selected axial force for each of 88 keys.
@@ -38,6 +41,8 @@ pub enum Selection {
     /// unprotected source mode to `top_hz`, which may lie above the source band
     /// (string partials drive the board there too, against the slice's mass line).
     Pod { count: usize, top_hz: f64 },
+    /// Separable POD on physical source-frequency octaves, with coverage of each driven octave.
+    OctavePod { count: usize, top_hz: f64 },
 }
 
 #[derive(Clone, Debug)]
@@ -45,7 +50,7 @@ pub struct RitzOptions {
     pub max_modes: usize,
     pub keep_low_modes: usize,
     /// Positive, strictly increasing harmonic samples; statics are implicit.
-    /// Empty for `Selection::Pod`, which derives its own from the source slice.
+    /// Empty for POD selections, which derive their own from the source slice.
     pub sample_hz: Vec<f64>,
     pub selection: Selection,
     /// Optional complex bridge-transfer tolerance on the explicit source-pole,
@@ -56,23 +61,31 @@ pub struct RitzOptions {
 }
 
 impl RitzOptions {
+    pub(crate) fn source_limit(&self) -> usize {
+        match self.selection {
+            Selection::OctavePod { .. } => MAX_OCTAVE_SOURCE_MODES,
+            _ => MAX_SOURCE_MODES,
+        }
+    }
+
     /// `max_modes,keep_low_modes,frequency_hz,...`,
     /// `adaptive,max_modes,keep_low_modes,tolerance,seed_hz,...`, or
-    /// `pod,max_modes,keep_low_modes,count,top_hz`.
+    /// `pod,max_modes,keep_low_modes,count,top_hz` (also accepts `octave-pod`).
     pub fn parse(text: &str) -> Result<Self, String> {
         let fields: Vec<_> = text.split(',').take(MAX_SAMPLE_FREQUENCIES + 5).collect();
-        if fields.first().is_some_and(|s| s.trim() == "pod") {
+        if matches!(fields.first().map(|s| s.trim()), Some("pod" | "octave-pod")) {
             if fields.len() != 5 {
-                return Err("POD board reduction needs pod,max_modes,keep_low_modes,count,top_hz".into());
+                return Err("POD board reduction needs (pod or octave-pod),max_modes,keep_low_modes,count,top_hz".into());
             }
+            let count = fields[3].trim().parse().map_err(|_| "invalid POD response count")?;
+            let top_hz = fields[4].trim().parse().map_err(|_| "invalid POD response ceiling")?;
             let options = Self {
                 max_modes: fields[1].trim().parse().map_err(|_| "invalid Ritz mode budget")?,
                 keep_low_modes: fields[2].trim().parse().map_err(|_| "invalid protected low-mode count")?,
                 sample_hz: Vec::new(),
-                selection: Selection::Pod {
-                    count: fields[3].trim().parse().map_err(|_| "invalid POD response count")?,
-                    top_hz: fields[4].trim().parse().map_err(|_| "invalid POD response ceiling")?,
-                },
+                selection: if fields[0].trim() == "octave-pod" {
+                    Selection::OctavePod { count, top_hz }
+                } else { Selection::Pod { count, top_hz } },
                 transfer_tolerance: None,
             };
             options.validate()?;
@@ -98,7 +111,7 @@ impl RitzOptions {
     }
 
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if let Selection::Pod { count, top_hz } = self.selection {
+        if let Selection::Pod { count, top_hz } | Selection::OctavePod { count, top_hz } = self.selection {
             if !(1..=MAX_RITZ_MODES).contains(&self.max_modes) || self.keep_low_modes > self.max_modes
                 || !self.sample_hz.is_empty() || self.transfer_tolerance.is_some()
                 || !(2..=MAX_SAMPLE_FREQUENCIES).contains(&count) || !top_hz.is_finite() || top_hz <= 0.0 {
@@ -182,13 +195,14 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
     -> Result<RitzBasis, String> {
     options.validate()?;
     let n = lambda.len();
-    if !(1..=MAX_SOURCE_MODES).contains(&n) || damping.len() != n || options.keep_low_modes > n
+    let limit = options.source_limit();
+    if !(1..=limit).contains(&n) || damping.len() != n || options.keep_low_modes > n
         || lambda.iter().any(|x| !x.is_finite() || *x <= 0.0)
         || lambda.windows(2).any(|w| w[0] > w[1])
         || damping.iter().any(|x| !x.is_finite() || *x < 0.0)
         || !(1..=MAX_PORTS).contains(&ports.len())
         || ports.iter().any(|p| p.len() != n || p.iter().any(|x| !x.is_finite())) {
-        return Err("Ritz reduction needs 1..=512 ascending positive source modes, matching nonnegative damping, 1..=264 finite bridge vectors and an admitted low-mode count".into());
+        return Err(format!("Ritz reduction needs 1..={limit} ascending positive source modes, matching nonnegative damping, 1..=264 finite bridge vectors and an admitted low-mode count"));
     }
     if options.transfer_tolerance.is_some() {
         return adaptive::build(lambda, damping, ports, options);
@@ -200,7 +214,7 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
     // first unprotected source mode to its ceiling.
     let samples: Vec<f64> = match options.selection {
         Selection::Pivoted => options.sample_hz.clone(),
-        Selection::Pod { count, top_hz } => match lambda.get(keep) {
+        Selection::Pod { count, top_hz } | Selection::OctavePod { count, top_hz } => match lambda.get(keep) {
             None => Vec::new(),
             Some(&first) => {
                 let low = det::sqrt(first)/TAU;
@@ -212,11 +226,17 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
         },
     };
     let snapshot_bound = ports.len()*(1+2*samples.len());
-    if let Selection::Pod { .. } = options.selection {
+    let octave_blocks = match options.selection {
+        Selection::OctavePod { .. } => Some(octaves::octave_blocks(lambda, keep)),
+        _ => None,
+    };
+    if options.selection != Selection::Pivoted {
         let (s, t, m, r) = (snapshot_bound as f64, (n-keep) as f64, n as f64, target as f64);
         // Snapshots and their normalization, the Gram matrix's upper triangle, a
         // generous cyclic-Jacobi bound, the final residual report and both dense forms.
-        let work = 4.0*s*m + s*t*t + 40.0*t*t*t + 2.0*s*r*m + 6.0*r*r*m;
+        let covariance = octave_blocks.as_deref().map_or_else(
+            || s*t*t + 40.0*t*t*t, |blocks| octaves::covariance_work(blocks, s));
+        let work = 4.0*s*m + covariance + 2.0*s*r*m + 6.0*r*r*m;
         if !(work <= MAX_POD_WORK) {
             return Err(format!("POD work estimate {work:e} exceeds {MAX_POD_WORK:e}; use fewer explicit source modes, bridge ports or responses"));
         }
@@ -270,7 +290,7 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
             push(real)?;push(imaginary)?;
         }
     }
-    let mut residuals = snapshots.clone();
+    let mut residuals = if octave_blocks.is_some() { Vec::new() } else { snapshots.clone() };
     for v in &mut residuals { v[..keep].fill(0.0); }
     let mut columns = Vec::with_capacity(target);
     for i in 0..keep {
@@ -279,7 +299,9 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
     // Relative to each FULL normalized snapshot, before removing low modes.
     // The final measured residual includes every numerically dependent tail.
     let rank_tolerance = 64.0*f64::EPSILON*n as f64;
-    if let Selection::Pod { .. } = options.selection {
+    if let Some(blocks) = &octave_blocks {
+        columns.extend(octaves::columns(n, blocks, &snapshots, extra)?);
+    } else if let Selection::Pod { .. } = options.selection {
         if extra > 0 {
             // The leading eigenvectors of sum(s s^T) over the unprotected parts of
             // the normalized snapshots: the space that represents the whole response
@@ -464,6 +486,24 @@ mod tests {
         let (lambda,c,ports,options)=fixture(2,1);
         let compressed=bridge_basis(&lambda,&c,&ports,&options).unwrap();
         assert!(compressed.max_relative_snapshot_error>1e-3 && compressed.max_relative_snapshot_error<=1.+1e-14);
+    }
+
+    #[test]
+    fn octave_pod_projects_a_wide_slice_through_the_public_selection_path() {
+        let n = MAX_SOURCE_MODES + 1;
+        // The protected low mode and a driven high mode span exactly this input.
+        let lambda: Vec<_> = (1..=n).map(|i| (i as f64).powi(2)).collect();
+        let mut port = vec![0.0; n];
+        port[0] = 1.0;
+        port[n-1] = 2.0;
+        let damping = vec![0.25; n];
+        let options = RitzOptions::parse("octave-pod,2,1,2,8000").unwrap();
+        let basis = bridge_basis(&lambda, &damping, &[port], &options).unwrap();
+        assert_eq!(basis.columns.len(), 2);
+        assert_eq!(basis.columns[0][0], 1.0);
+        assert!((basis.columns[1][n-1].abs()-1.0).abs() < 1e-12);
+        assert!((basis.stiffness[3] / lambda[n-1] - 1.0).abs() < 1e-12);
+        assert!(basis.max_relative_snapshot_error < 1e-12);
     }
 
     #[test]

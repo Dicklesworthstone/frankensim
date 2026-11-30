@@ -514,8 +514,8 @@ impl BoardGeometry {
     ) -> Result<PreparedBoard, String> {
         self.prepare_inner(keys, upper_hz, true, mass_equilibrated, false, true)
     }
-    /// Explicit bridge-driven reduction of a complete source slice of at most
-    /// 512 modes to at most 128 runtime coordinates. Preserve the requested
+    /// Explicit bridge-driven reduction of a complete source slice to at most
+    /// 128 runtime coordinates within the selected preparation budget. Preserve the requested
     /// low eigenpairs exactly and share the reduced nodal fields with every
     /// mechanical/acoustic projection. Source certificates remain in the report.
     #[allow(clippy::too_many_arguments)]
@@ -550,7 +550,7 @@ impl BoardGeometry {
             consistent_mass, edge_cubic_mass, Some(options), frames, false)
     }
     /// The complete certified source slice that `prepare_reduced` projects
-    /// (at most 512 modes), unreduced, so a reduction can be measured against
+    /// (at most 1024 modes), unreduced, so a reduction can be measured against
     /// it (apps/instrument-lab/engine-piano/examples/board_admittance.rs).
     /// Playback still admits at most 128 coordinates.
     #[allow(dead_code)]
@@ -670,8 +670,9 @@ impl BoardGeometry {
             .map_err(|e| e.to_string())?;
         if report.below_low != 0 { return Err("unstable soundboard has negative stiffness eigenvalues".into()); }
         if reduction_options.is_some() || source_slice {
-            if report.modes.is_empty() || report.modes.len() > ritz::MAX_SOURCE_MODES {
-                return Err(format!("certified band contains {} modes; explicit reduction admits a complete source slice of 1..={}", report.modes.len(), ritz::MAX_SOURCE_MODES));
+            let limit = reduction_options.map_or(ritz::MAX_OCTAVE_SOURCE_MODES, |options| options.source_limit());
+            if report.modes.is_empty() || report.modes.len() > limit {
+                return Err(format!("certified band contains {} modes; explicit source limit is {limit}", report.modes.len()));
             }
         } else if report.modes.is_empty() || report.modes.len() > MAX_BOARD_MODES {
             return Err(format!("certified band contains {} modes; runtime admits 1..={MAX_BOARD_MODES}; choose a narrower explicit band", report.modes.len()));
@@ -868,6 +869,9 @@ impl BoardGeometry {
             } else if !self.axial_reduction_ports.is_empty() {
                 provenance.push_str(&format!("; Ritz targets include geometric axial forces for {} waves keys",
                     self.axial_reduction_ports.len()));
+            }
+            if let Some(ritz::Selection::OctavePod { count, top_hz }) = reduction_options.map(|o| o.selection) {
+                provenance.push_str(&format!("; octave-local POD, {count} harmonic samples requested through {top_hz} Hz"));
             }
             if let (Some(ritz::Selection::Pod { count, .. }), Some(first), Some(last)) = (reduction_options.map(|o| o.selection),
                 value.report.sample_hz.first(), value.report.sample_hz.last()) {

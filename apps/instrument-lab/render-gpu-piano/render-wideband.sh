@@ -9,7 +9,7 @@ set -eu
 exec "${PIANO_RENDERER:-render-gpu-piano}" \
     --preset steinway-d --wav-format float32 --sample-rate 48000 --substeps 4 \
     --rt0425-string-damping --modes auto \
-    --board-band-hz 8000 --board-reduction pod,128,64,16,8000 \
+    --board-band-hz 8000 --board-reduction octave-pod,128,64,16,8000 \
     --acoustic-refinement-levels 2 \
     --microphone 0.2,0.8,1.0 --microphone-right 1.2,0.8,1.0 \
     "$@"
