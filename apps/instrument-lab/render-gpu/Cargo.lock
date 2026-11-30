@@ -51,7 +51,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "asupersync"
-version = "0.6.0"
+version = "0.5.0"
 dependencies = [
  "aes-gcm",
  "asupersync-macros",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "asupersync-macros"
-version = "0.6.0"
+version = "0.5.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -495,7 +495,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "franken-decision"
-version = "0.6.0"
+version = "0.5.0"
 dependencies = [
  "franken-evidence",
  "franken-kernel",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "franken-evidence"
-version = "0.6.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "franken-kernel"
-version = "0.6.0"
+version = "0.5.0"
 dependencies = [
  "serde",
 ]
@@ -547,6 +547,7 @@ dependencies = [
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
+ "fs-fft",
  "fs-geom",
  "fs-ivl",
  "fs-la",
@@ -557,6 +558,7 @@ dependencies = [
  "fs-qty",
  "fs-query",
  "fs-solver",
+ "fs-sparse",
  "fs-tribo",
 ]
 
@@ -629,6 +631,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-iface"
+version = "0.0.1"
+
+[[package]]
 name = "fs-ivl"
 version = "0.0.1"
 dependencies = [
@@ -667,10 +673,13 @@ dependencies = [
  "fs-blake3",
  "fs-casebook",
  "fs-evidence",
+ "fs-fft",
  "fs-la",
  "fs-matdb",
  "fs-math",
+ "fs-modal",
  "fs-qty",
+ "fs-solver",
  "fs-thermal",
  "fs-thermochem",
 ]
@@ -689,6 +698,13 @@ dependencies = [
  "fs-math",
  "fs-obs",
  "fs-rep-mesh",
+]
+
+[[package]]
+name = "fs-mms"
+version = "0.0.1"
+dependencies = [
+ "fs-math",
 ]
 
 [[package]]
@@ -727,7 +743,23 @@ version = "0.0.1"
 dependencies = [
  "fs-la",
  "fs-math",
+ "fs-sparse",
 ]
+
+[[package]]
+name = "fs-ports"
+version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-iface",
+ "fs-mms",
+ "fs-propcheck",
+ "fs-qty",
+]
+
+[[package]]
+name = "fs-propcheck"
+version = "0.0.1"
 
 [[package]]
 name = "fs-qty"
@@ -865,9 +897,13 @@ dependencies = [
 name = "fs-thermal"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-la",
  "fs-math",
+ "fs-ports",
  "fs-solver",
+ "fs-sparse",
+ "fs-time",
 ]
 
 [[package]]
@@ -892,10 +928,27 @@ name = "fs-tilelang-macros"
 version = "0.0.1"
 
 [[package]]
+name = "fs-time"
+version = "0.0.1"
+dependencies = [
+ "fs-ad",
+ "fs-blake3",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-la",
+ "fs-math",
+ "fs-phs",
+ "fs-solver",
+]
+
+[[package]]
 name = "fs-tribo"
 version = "0.0.1"
 dependencies = [
+ "fs-material",
  "fs-math",
+ "fs-qty",
  "fs-rand",
 ]
 
@@ -904,6 +957,7 @@ name = "fs-vkplate"
 version = "0.0.1"
 dependencies = [
  "fs-contact",
+ "fs-la",
  "fs-matdb",
  "fs-material",
  "fs-math",

@@ -692,6 +692,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-mms"
+version = "0.0.1"
+dependencies = [
+ "fs-math",
+]
+
+[[package]]
 name = "fs-modal"
 version = "0.0.1"
 dependencies = [
@@ -700,6 +707,7 @@ dependencies = [
  "fs-fft",
  "fs-la",
  "fs-math",
+ "fs-simd",
  "fs-sparse",
 ]
 
@@ -726,6 +734,7 @@ version = "0.0.1"
 dependencies = [
  "fs-la",
  "fs-math",
+ "fs-sparse",
 ]
 
 [[package]]
@@ -734,8 +743,14 @@ version = "0.0.1"
 dependencies = [
  "fs-exec",
  "fs-iface",
+ "fs-mms",
+ "fs-propcheck",
  "fs-qty",
 ]
+
+[[package]]
+name = "fs-propcheck"
+version = "0.0.1"
 
 [[package]]
 name = "fs-qty"
@@ -867,6 +882,7 @@ dependencies = [
  "fs-ports",
  "fs-solver",
  "fs-sparse",
+ "fs-time",
 ]
 
 [[package]]
@@ -889,6 +905,21 @@ dependencies = [
 [[package]]
 name = "fs-tilelang-macros"
 version = "0.0.1"
+
+[[package]]
+name = "fs-time"
+version = "0.0.1"
+dependencies = [
+ "fs-ad",
+ "fs-blake3",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-la",
+ "fs-math",
+ "fs-phs",
+ "fs-solver",
+]
 
 [[package]]
 name = "fs-tribo"
@@ -1082,9 +1113,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "linux-raw-sys"

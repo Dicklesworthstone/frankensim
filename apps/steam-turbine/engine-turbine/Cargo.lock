@@ -866,6 +866,7 @@ dependencies = [
  "fs-fft",
  "fs-la",
  "fs-math",
+ "fs-simd",
  "fs-sparse",
 ]
 

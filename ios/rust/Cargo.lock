@@ -480,7 +480,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "fnx-classes"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "fnx-runtime",
  "indexmap",
@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "fnx-runtime"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -573,8 +573,11 @@ dependencies = [
 name = "fs-aeroac"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-fft",
+ "fs-ivl",
  "fs-lbm",
+ "fs-material",
  "fs-math",
 ]
 
@@ -617,14 +620,22 @@ dependencies = [
 name = "fs-bem"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-casebook",
+ "fs-exec",
+ "fs-fft",
  "fs-fmm",
+ "fs-ga",
  "fs-geom",
+ "fs-ivl",
  "fs-la",
  "fs-material",
  "fs-math",
+ "fs-phs",
  "fs-rep-mesh",
  "fs-solver",
+ "fs-vfit",
+ "fs-vpm",
 ]
 
 [[package]]
@@ -658,6 +669,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-conduction"
+version = "0.0.1"
+dependencies = [
+ "fs-adjoint",
+ "fs-blake3",
+ "fs-exec",
+ "fs-feec",
+ "fs-fft",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
+ "fs-qty",
+ "fs-rand",
+ "fs-rep-mesh",
+ "fs-scenario",
+ "fs-solver",
+ "fs-sparse",
+ "fs-thermal",
+ "fs-time",
+]
+
+[[package]]
 name = "fs-constraint"
 version = "0.0.1"
 dependencies = [
@@ -670,29 +703,86 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-couple"
+name = "fs-contact"
 version = "0.0.1"
 dependencies = [
- "fs-aeroac",
  "fs-blake3",
- "fs-dcontact",
- "fs-duct",
+ "fs-evidence",
  "fs-exec",
- "fs-feec",
  "fs-fft",
- "fs-iface",
+ "fs-geom",
+ "fs-ivl",
  "fs-la",
  "fs-matdb",
  "fs-material",
  "fs-math",
+ "fs-motion",
+ "fs-qty",
+ "fs-query",
+ "fs-solver",
+ "fs-sparse",
+ "fs-tribo",
+]
+
+[[package]]
+name = "fs-convection"
+version = "0.0.1"
+dependencies = [
+ "fs-conduction",
+ "fs-evidence",
+ "fs-math",
+ "fs-qty",
+]
+
+[[package]]
+name = "fs-couple"
+version = "0.0.1"
+dependencies = [
+ "fs-aeroac",
+ "fs-alloc",
+ "fs-bem",
+ "fs-blake3",
+ "fs-conduction",
+ "fs-contact",
+ "fs-convection",
+ "fs-cutfem",
+ "fs-dcontact",
+ "fs-duct",
+ "fs-em",
+ "fs-evidence",
+ "fs-exec",
+ "fs-feec",
+ "fs-fft",
+ "fs-ga",
+ "fs-geom",
+ "fs-iface",
+ "fs-la",
+ "fs-lbm",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
+ "fs-mbd",
+ "fs-mbd-material",
  "fs-modal",
  "fs-nlmodal",
+ "fs-orbit",
  "fs-phs",
  "fs-plate",
+ "fs-plate-transient",
+ "fs-ports",
  "fs-qty",
+ "fs-query",
  "fs-rand",
+ "fs-rep-frep",
  "fs-rep-mesh",
  "fs-scenario",
+ "fs-solid",
+ "fs-solver",
+ "fs-sparse",
+ "fs-spectral",
+ "fs-thermal",
+ "fs-thermochem",
+ "fs-time",
  "fs-tribo",
  "fs-vfit",
 ]
@@ -701,9 +791,11 @@ dependencies = [
 name = "fs-cutfem"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-ivl",
  "fs-la",
  "fs-material",
+ "fs-math",
  "fs-solver",
  "fs-sparse",
 ]
@@ -735,10 +827,32 @@ dependencies = [
 name = "fs-duct"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
+ "fs-fft",
+ "fs-la",
+ "fs-material",
+ "fs-math",
+ "fs-nlmodal",
+ "fs-phs",
+ "fs-ports",
+ "fs-sparse",
+]
+
+[[package]]
+name = "fs-em"
+version = "0.0.1"
+dependencies = [
+ "fs-feec",
+ "fs-ga",
  "fs-la",
  "fs-material",
  "fs-math",
  "fs-phs",
+ "fs-ports",
+ "fs-qty",
+ "fs-rep-mesh",
+ "fs-solver",
+ "fs-sparse",
 ]
 
 [[package]]
@@ -779,11 +893,14 @@ dependencies = [
 name = "fs-feec"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-ivl",
  "fs-la",
  "fs-math",
  "fs-modal",
+ "fs-phs",
  "fs-qty",
+ "fs-query",
  "fs-rep-mesh",
  "fs-soa",
  "fs-sparse",
@@ -796,6 +913,7 @@ dependencies = [
  "asupersync",
  "fs-alloc",
  "fs-exec",
+ "fs-la",
  "fs-math",
  "fs-simd",
 ]
@@ -824,15 +942,27 @@ dependencies = [
 name = "fs-flux"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-la",
+ "fs-material",
+ "fs-math",
+ "fs-mesh",
+ "fs-qty",
  "fs-solid",
  "fs-solver",
  "fs-sparse",
+ "fs-thermochem",
+ "fs-time",
+ "fs-tribo",
 ]
 
 [[package]]
 name = "fs-fmm"
 version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-math",
+]
 
 [[package]]
 name = "fs-frame"
@@ -904,6 +1034,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-ladder"
+version = "0.0.1"
+dependencies = [
+ "fs-blake3",
+ "fs-evidence",
+ "fs-math",
+]
+
+[[package]]
 name = "fs-lattice"
 version = "0.0.1"
 dependencies = [
@@ -922,9 +1061,16 @@ dependencies = [
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
+ "fs-ga",
+ "fs-la",
  "fs-matdb",
+ "fs-material",
  "fs-math",
+ "fs-mesh",
  "fs-qty",
+ "fs-sparse",
+ "fs-thermal",
+ "fs-time",
 ]
 
 [[package]]
@@ -933,6 +1079,7 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-evidence",
+ "fs-ivl",
  "fs-qty",
 ]
 
@@ -944,14 +1091,57 @@ dependencies = [
  "fs-blake3",
  "fs-casebook",
  "fs-evidence",
+ "fs-fft",
+ "fs-la",
  "fs-matdb",
  "fs-math",
+ "fs-modal",
  "fs-qty",
+ "fs-solver",
+ "fs-thermal",
+ "fs-thermochem",
 ]
 
 [[package]]
 name = "fs-math"
 version = "0.0.1"
+
+[[package]]
+name = "fs-mbd"
+version = "0.0.1"
+dependencies = [
+ "fs-contact",
+ "fs-exec",
+ "fs-ga",
+ "fs-la",
+ "fs-math",
+ "fs-modal",
+ "fs-phs",
+ "fs-ports",
+ "fs-solver",
+ "fs-time",
+ "fs-tribo",
+]
+
+[[package]]
+name = "fs-mbd-material"
+version = "0.0.1"
+dependencies = [
+ "fs-contact",
+ "fs-exec",
+ "fs-ga",
+ "fs-geom",
+ "fs-la",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
+ "fs-mbd",
+ "fs-qty",
+ "fs-query",
+ "fs-thermal",
+ "fs-time",
+ "fs-tribo",
+]
 
 [[package]]
 name = "fs-mesh"
@@ -975,9 +1165,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-mms"
+version = "0.0.1"
+dependencies = [
+ "fs-math",
+]
+
+[[package]]
 name = "fs-modal"
 version = "0.0.1"
 dependencies = [
+ "fs-alloc",
+ "fs-exec",
+ "fs-fft",
  "fs-la",
  "fs-math",
  "fs-simd",
@@ -1010,8 +1210,13 @@ dependencies = [
 name = "fs-nlmodal"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
+ "fs-la",
+ "fs-material",
  "fs-math",
+ "fs-modal",
  "fs-phs",
+ "fs-ports",
 ]
 
 [[package]]
@@ -1027,6 +1232,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-qty",
+ "fs-rand",
  "fs-toleralloc",
  "fs-voi",
 ]
@@ -1040,6 +1246,15 @@ dependencies = [
  "fs-math",
  "fs-obs",
  "fs-qty",
+]
+
+[[package]]
+name = "fs-orbit"
+version = "0.0.1"
+dependencies = [
+ "fs-fft",
+ "fs-la",
+ "fs-math",
 ]
 
 [[package]]
@@ -1063,17 +1278,52 @@ version = "0.0.1"
 dependencies = [
  "fs-la",
  "fs-math",
+ "fs-sparse",
 ]
 
 [[package]]
 name = "fs-plate"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
+ "fs-fft",
  "fs-material",
+ "fs-math",
  "fs-modal",
+ "fs-phs",
  "fs-qty",
+ "fs-rep-nurbs",
  "fs-sparse",
 ]
+
+[[package]]
+name = "fs-plate-transient"
+version = "0.0.1"
+dependencies = [
+ "fs-contact",
+ "fs-dcontact",
+ "fs-material",
+ "fs-phs",
+ "fs-plate",
+ "fs-solver",
+ "fs-sparse",
+ "fs-time",
+]
+
+[[package]]
+name = "fs-ports"
+version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-iface",
+ "fs-mms",
+ "fs-propcheck",
+ "fs-qty",
+]
+
+[[package]]
+name = "fs-propcheck"
+version = "0.0.1"
 
 [[package]]
 name = "fs-qty"
@@ -1089,6 +1339,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-geom",
+ "fs-ivl",
  "fs-mesh",
  "fs-obs",
  "fs-rep-frep",
@@ -1118,7 +1369,9 @@ dependencies = [
  "fs-blake3",
  "fs-evidence",
  "fs-exec",
+ "fs-fft",
  "fs-geom",
+ "fs-ivl",
  "fs-math",
  "fs-rand",
  "fs-rep-nurbs",
@@ -1207,10 +1460,12 @@ dependencies = [
  "fs-exec",
  "fs-ga",
  "fs-ivl",
+ "fs-la",
  "fs-math",
  "fs-motion",
  "fs-qty",
  "fs-rand",
+ "fs-rep-nurbs",
 ]
 
 [[package]]
@@ -1248,22 +1503,38 @@ version = "0.0.1"
 name = "fs-solid"
 version = "0.0.1"
 dependencies = [
+ "fs-ad",
  "fs-blake3",
+ "fs-contact",
  "fs-cutfem",
+ "fs-evidence",
  "fs-exec",
+ "fs-feec",
+ "fs-fft",
  "fs-ga",
  "fs-la",
+ "fs-ladder",
+ "fs-matdb",
  "fs-material",
+ "fs-math",
+ "fs-mesh",
  "fs-modal",
+ "fs-phs",
+ "fs-plate",
+ "fs-qty",
+ "fs-query",
  "fs-scenario",
  "fs-solver",
  "fs-sparse",
+ "fs-spectral",
+ "fs-time",
 ]
 
 [[package]]
 name = "fs-solver"
 version = "0.0.1"
 dependencies = [
+ "fs-exec",
  "fs-feec",
  "fs-la",
  "fs-math",
@@ -1292,6 +1563,7 @@ dependencies = [
  "fs-evidence",
  "fs-exec",
  "fs-la",
+ "fs-math",
  "fs-qty",
 ]
 
@@ -1311,6 +1583,28 @@ name = "fs-symmetry"
 version = "0.0.1"
 
 [[package]]
+name = "fs-thermal"
+version = "0.0.1"
+dependencies = [
+ "fs-exec",
+ "fs-la",
+ "fs-math",
+ "fs-ports",
+ "fs-solver",
+ "fs-sparse",
+ "fs-time",
+]
+
+[[package]]
+name = "fs-thermochem"
+version = "0.0.1"
+dependencies = [
+ "fs-matdb",
+ "fs-math",
+ "fs-qty",
+]
+
+[[package]]
 name = "fs-tilelang"
 version = "0.0.1"
 dependencies = [
@@ -1321,6 +1615,21 @@ dependencies = [
 [[package]]
 name = "fs-tilelang-macros"
 version = "0.0.1"
+
+[[package]]
+name = "fs-time"
+version = "0.0.1"
+dependencies = [
+ "fs-ad",
+ "fs-blake3",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-la",
+ "fs-math",
+ "fs-phs",
+ "fs-solver",
+]
 
 [[package]]
 name = "fs-toleralloc"
@@ -1335,7 +1644,9 @@ dependencies = [
 name = "fs-tribo"
 version = "0.0.1"
 dependencies = [
+ "fs-material",
  "fs-math",
+ "fs-qty",
  "fs-rand",
 ]
 
@@ -1353,7 +1664,12 @@ dependencies = [
  "fs-constraint",
  "fs-exec",
  "fs-ivl",
+ "fs-matdb",
+ "fs-material",
+ "fs-modal",
+ "fs-qty",
  "fs-solid",
+ "fs-solver",
  "fs-sparse",
 ]
 
@@ -1378,6 +1694,7 @@ dependencies = [
  "fs-evidence",
  "fs-la",
  "fs-math",
+ "fs-modal",
  "fs-rand",
  "fs-robust",
 ]
@@ -1389,6 +1706,7 @@ dependencies = [
  "fs-cheb",
  "fs-exec",
  "fs-lbm",
+ "fs-material",
  "fs-math",
  "fs-race",
  "fs-render",
@@ -1399,8 +1717,11 @@ dependencies = [
 name = "fs-vfit"
 version = "0.0.1"
 dependencies = [
+ "fs-ivl",
  "fs-la",
+ "fs-material",
  "fs-math",
+ "fs-modal",
 ]
 
 [[package]]
@@ -1425,6 +1746,10 @@ version = "0.0.1"
 dependencies = [
  "fs-blake3",
  "fs-exec",
+ "fs-ga",
+ "fs-la",
+ "fs-material",
+ "fs-math",
 ]
 
 [[package]]
