@@ -1693,15 +1693,16 @@ mod tests {
             "live capability-maturity.json must be clean: {:?}",
             report.violations
         );
-        // Live inventory after bead frankensim-rc-1109-root-3gc12.3.3:
-        // 27 capabilities (L1=10 L2=17 L3=0 L4=0 L5=0); thermal.conduction-solve
+        // Live inventory after bead frankensim-rc-1109-root-3gc12.3.3 and the L2
+        // electrical.acnet-linear-phasor registration (bound to frankensim-qqdpt):
+        // 28 capabilities (L1=10 L2=18 L3=0 L4=0 L5=0); thermal.conduction-solve
         // was demoted from L3 to L2 because spine-e2e-summary.json is stale.
         assert!(
             report
                 .decisions
                 .iter()
-                .any(|note| note.verdict == "inventory" && note.detail.contains("L1=10 L2=17 L3=0")),
-            "the live registry must report the L1=10 L2=17 L3=0 inventory: {:?}",
+                .any(|note| note.verdict == "inventory" && note.detail.contains("L1=10 L2=18 L3=0")),
+            "the live registry must report the L1=10 L2=18 L3=0 inventory: {:?}",
             report.decisions
         );
         assert!(

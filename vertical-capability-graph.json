@@ -17,6 +17,12 @@
       ]
     },
     {
+      "capability_id": "electrical.acnet-linear-phasor",
+      "implementing_beads": [
+        "frankensim-qqdpt"
+      ]
+    },
+    {
       "capability_id": "evidence.colour-algebra",
       "implementing_beads": [
         "frankensim-extreal-program-f85xj.2.5",
