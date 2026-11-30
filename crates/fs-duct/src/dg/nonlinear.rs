@@ -12,7 +12,7 @@ use fs_math::det;
 #[cfg(test)]
 mod tests;
 
-const ITERATIONS: usize = 40;
+const ITERATIONS: usize = 64;
 const ENTROPY_TOLERANCE: f64 = 1e-14;
 
 /// Isentropic boundary condition for one held time step.
@@ -62,7 +62,10 @@ pub enum IsentropicDgError {
         maximum_s: f64,
     },
     /// The nonlinear stage failed its bounded solve.
-    Stage,
+    Stage {
+        /// Largest last correction relative to the largest state coordinate.
+        relative_correction: f64,
+    },
     /// The local discrete entropy balance did not close.
     Entropy {
         /// First refused axial element.
@@ -154,12 +157,12 @@ fn log_near_one(delta: f64) -> f64 {
     }
 }
 
-fn sinhc(x: f64) -> f64 {
+fn sinhc_minus_one(x: f64) -> f64 {
     if x.abs() < 0.02 {
         let square = x * x;
-        1.0 + square * (1.0 / 6.0 + square * (1.0 / 120.0 + square / 5040.0))
+        square * (1.0 / 6.0 + square * (1.0 / 120.0 + square / 5040.0))
     } else {
-        (det::expm1(x) - det::expm1(-x)) / (2.0 * x)
+        (det::expm1(x) - det::expm1(-x)) / (2.0 * x) - 1.0
     }
 }
 
@@ -193,8 +196,12 @@ impl Gas {
     fn discrete_gradient(self, old: Primitive, new: Primitive) -> State {
         let half_span = 0.5 * (new.log_density - old.log_density);
         let centre = 0.5 * (new.log_density + old.log_density) * (self.gamma - 1.0);
-        let ratio = sinhc(self.gamma * half_span) / sinhc(half_span);
-        let secant = (det::expm1(centre) * ratio + (ratio - 1.0)) / (self.gamma - 1.0);
+        let denominator = sinhc_minus_one(half_span);
+        let ratio_minus_one =
+            (sinhc_minus_one(self.gamma * half_span) - denominator) / (1.0 + denominator);
+        let density_minus_one = det::expm1(centre);
+        let secant = (1.0 + density_minus_one).mul_add(ratio_minus_one, density_minus_one)
+            / (self.gamma - 1.0);
         State {
             density: secant - 0.5 * old.velocity * new.velocity,
             momentum: 0.5 * (old.velocity + new.velocity),
@@ -255,9 +262,9 @@ impl Gas {
         let half_span = 0.5 * (right.log_density - left.log_density);
         // [p]/[h] has the continuous equal-density limit rho. Its use in
         // the mass flux gives [v]·F = [p u] for the entropy pair.
-        let density =
-            (1.0 + left.state.density) * det::exp(half_span) * sinhc(self.gamma * half_span)
-                / sinhc((self.gamma - 1.0) * half_span);
+        let mean_log_density = 0.5 * (left.log_density + right.log_density);
+        let density = det::exp(mean_log_density) * (1.0 + sinhc_minus_one(self.gamma * half_span))
+            / (1.0 + sinhc_minus_one((self.gamma - 1.0) * half_span));
         let velocity = 0.5 * (left.velocity + right.velocity);
         let mass = density * velocity;
         State {
@@ -635,6 +642,7 @@ impl IsentropicDg {
         }
         let clock = dt_s * self.gas.sound;
         let mut entropy_error = None;
+        let mut relative_correction = f64::INFINITY;
         for _ in 0..ITERATIONS {
             for i in 0..self.state.len() {
                 let new = self
@@ -671,7 +679,8 @@ impl IsentropicDg {
                     .max(next.momentum.abs());
                 self.rhs[i] = next;
             }
-            if largest_difference <= 2.0 * f64::EPSILON * largest_state {
+            relative_correction = largest_difference / largest_state.max(f64::MIN_POSITIVE);
+            if relative_correction <= 16.0 * f64::EPSILON {
                 match self.accept(clock, largest_state) {
                     Ok(report) => {
                         core::mem::swap(&mut self.trial, &mut self.state);
@@ -682,7 +691,9 @@ impl IsentropicDg {
             }
             self.trial.copy_from_slice(&self.rhs);
         }
-        Err(entropy_error.unwrap_or(IsentropicDgError::Stage))
+        Err(entropy_error.unwrap_or(IsentropicDgError::Stage {
+            relative_correction,
+        }))
     }
 
     fn accept(

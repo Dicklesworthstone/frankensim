@@ -132,13 +132,16 @@ fn nl_dg_shock_distance() {
     let length = 1.2 * oracle;
     let capture = IsentropicShockCapture {
         minimum_signal_pa: 0.2,
-        start: 1e-5,
-        full: 1e-3,
+        // Degree-scaled highest-mode threshold. At p=4, a resolved smooth
+        // wave should remain below this sensor until its front steepens.
+        start: 0.5 / (ORDER as f64).powi(4),
+        full: 2.0 / (ORDER as f64).powi(4),
         maximum_blend: 1.0,
         maximum_saturated_fraction: 0.25,
     };
     let mut errors = Vec::new();
-    for elements in [48, 80, 128] {
+    let mut estimates = Vec::new();
+    for elements in [48, 80, 128, 192] {
         let started = Instant::now();
         let duct = mesh(
             Segment::Cylinder {
@@ -151,15 +154,18 @@ fn nl_dg_shock_distance() {
         );
         let mut dg = duct.nonlinear_isentropic(Some(capture)).unwrap();
         let dt = 0.28 * dg.minimum_subcell_length / gas.sound_speed;
-        let probes: Vec<_> = [0.22, 0.32, 0.42, 0.52, 0.62, 0.72]
+        // Match the existing nonlinear-bore control's 0.05 m and 1.30 m
+        // pre-shock interval. Late pre-shock peak slopes require high
+        // harmonics well beyond the coarse mesh's spatial resolution.
+        let probes: Vec<_> = [0.05, 0.25, 0.45, 0.65, 0.90, 1.30]
             .into_iter()
-            .map(|fraction| {
+            .map(|position| {
                 (0..elements)
                     .map(|i| i * (ORDER + 1) + ORDER / 2)
                     .min_by(|&i, &j| {
-                        (dg.position[i] - fraction * oracle)
+                        (dg.position[i] - position)
                             .abs()
-                            .total_cmp(&(dg.position[j] - fraction * oracle).abs())
+                            .total_cmp(&(dg.position[j] - position).abs())
                     })
                     .unwrap()
             })
@@ -173,6 +179,7 @@ fn nl_dg_shock_distance() {
         let mut subcell_loss = 0.0;
         let mut maximum_residual: f64 = 0.0;
         let mut downstream_blend: f64 = 0.0;
+        let mut probe_blend = vec![0.0_f64; probes.len()];
         let end = length / gas.sound_speed + 3.0 * period;
         let steps = (end / dt).ceil() as usize;
         for step in 0..steps {
@@ -203,6 +210,7 @@ fn nl_dg_shock_distance() {
                 let sample_time = (step + 1) as f64 * dt;
                 if sample_time >= start[k] && sample_time < start[k] + period {
                     traces[k].push(dg.sample(probes[k]).unwrap().0);
+                    probe_blend[k] = probe_blend[k].max(dg.blend[probes[k] / (ORDER + 1)]);
                 }
             }
         }
@@ -228,17 +236,32 @@ fn nl_dg_shock_distance() {
         let observed = x_mean - y_mean / slope;
         let error = (observed / oracle - 1.0).abs();
         println!(
+            "stations_m={xs:?} slopes_pa_s={:?} probe_blend={probe_blend:?}",
+            ys.iter().map(|slope| slope.recip()).collect::<Vec<_>>()
+        );
+        println!(
             "{{\"case\":\"nl_dg_shock_distance\",\"inputs\":\"analytic 2 kPa 1 kHz cylinder\",\"axis\":\"h\",\"rung\":{elements},\"order\":{ORDER},\"steps\":{steps},\"dt_s\":{dt:e},\"observed_m\":{observed:e},\"oracle_m\":{oracle:e},\"err\":{error:e},\"tol\":{TOLERANCE:e},\"maximum_blend\":{maximum_blend:e},\"downstream_blend\":{downstream_blend:e},\"entropy_residual\":{maximum_residual:e},\"subcell_loss_j\":{subcell_loss:e},\"elapsed_s\":{:.3},\"verdict\":\"{}\"}}",
             started.elapsed().as_secs_f64(),
             if error <= TOLERANCE { "pass" } else { "fail" },
         );
-        assert!(slope < 0.0 && observed.is_finite());
+        assert!(observed.is_finite());
+        if elements >= 128 {
+            assert!(
+                slope < 0.0,
+                "fine-grid reciprocal compression slope does not steepen"
+            );
+            assert!(probe_blend.iter().all(|&blend| blend == 0.0));
+        }
         assert!(downstream_blend > 0.0 && subcell_loss > 0.0);
         errors.push(error);
+        estimates.push(observed);
     }
-    assert!(errors[2] <= TOLERANCE, "shock-distance errors {errors:?}");
     assert!(
-        (errors[2] - errors[1]).abs() <= 0.5 * TOLERANCE,
-        "unresolved h ladder {errors:?}"
+        errors[2..].iter().all(|&error| error <= TOLERANCE),
+        "shock-distance errors {errors:?}"
+    );
+    assert!(
+        (estimates[3] - estimates[2]).abs() <= 0.5 * TOLERANCE * oracle,
+        "unresolved h ladder {estimates:?}"
     );
 }

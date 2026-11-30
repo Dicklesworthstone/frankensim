@@ -2792,6 +2792,31 @@ tolerance, assert, golden or line-ladder baseline is weakened. Native proof,
 wasm compilation, causality and reed rerender remain pending centrally.
 
 
+## Isentropic nonlinear duct DG
+
+`DgDuct<GasState>::nonlinear_isentropic` starts a quiescent, bidirectional
+Euler state on the existing axial elements and LGL rule. The isentropic law
+uses the bound uniform gas as its reference. Each step admits two held
+characteristic or rigid-end conditions. Incoming pressure is gauge pressure
+for the incoming simple wave. Returned node samples give gauge pressure and
+axial particle velocity in SI units.
+
+The volume flux uses the entropy-conservative pressure-to-enthalpy divided
+difference and a paired pressure-area source. Element faces use a common
+local Lax–Friedrichs flux. The optional elementwise highest-mode indicator
+blends a subcell flux using the same faces. The isentropic mechanical entropy
+is relative to the reference gas. The time stage inverts its discrete
+gradient, giving the exact temporal chain rule without changing the spatial
+entropy flux. A bounded solve checks every element's entropy residual against
+`1e-14` before it publishes the state. The step reports boundary entropy and
+interface and subcell dissipation in joules. Overdrive, a step beyond the
+subcell clock bound, or saturation above the declared limit refuses without
+changing the accepted state.
+
+This rung admits rigid, continuous-area, uniformly filled lossless ducts.
+Discontinuous junctions, linear circuit ports and wall memory require their
+nonlinear energy coupling before they enter this path.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate
