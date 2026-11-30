@@ -187,7 +187,14 @@ fn assert_registry_parity(
     };
     let mut buf = vec![0.0; rt.snapshot_len()];
     let decls = &admitted.draft.input().probes;
+    let mut expected: Vec<_> = decls
+        .iter()
+        .map(|decl| direct_probe_value(&direct, &admitted.draft, decl))
+        .collect();
+    rt.read_probes(&mut buf).unwrap();
+    assert_eq!(buf, expected, "{tag} initial probes");
     for k in 0..steps {
+        let before_s = direct.system.time_s();
         rt.step(dt).unwrap();
         pool.scope(|a| {
             let cx = Cx::new(&gate, a, key, Budget::INFINITE, ExecMode::Deterministic);
@@ -197,10 +204,20 @@ fn assert_registry_parity(
         for (pi, decl) in decls.iter().enumerate() {
             let off = rt.probes().probes[pi].offset;
             let got = buf[off];
-            let exp = direct_probe_value(&direct, &admitted.draft, decl);
+            let raw = direct_probe_value(&direct, &admitted.draft, decl);
+            expected[pi] = match &decl.kind {
+                ProbeKind::Thermocouple {
+                    time_constant: Some(tau),
+                    ..
+                } => {
+                    let elapsed_s = direct.system.time_s() - before_s;
+                    expected[pi] + (1.0 - (-elapsed_s / tau.value).exp()) * (raw - expected[pi])
+                }
+                _ => raw,
+            };
             assert_eq!(
                 got.to_bits(),
-                exp.to_bits(),
+                expected[pi].to_bits(),
                 "{tag} probe {} step {k}",
                 decl.name
             );
@@ -215,7 +232,7 @@ fn assert_registry_parity(
 }
 
 #[test]
-fn all_ten_example_assemblies_match_cli_registry_or_refuse_explicitly() {
+fn all_ten_example_assemblies_match_cli_registry() {
     type SweepCase<'a> = (&'a str, &'a [u8], &'a [&'a [u8]], f64, usize, &'a [&'a str]);
     let cases: &[SweepCase<'_>] = &[
         (
@@ -283,18 +300,19 @@ fn all_ten_example_assemblies_match_cli_registry_or_refuse_explicitly() {
             2,
             &[],
         ),
+        (
+            "thermo_mech_slider",
+            SLIDER_FSIM,
+            &[STEEL_PACK],
+            1.0e-3,
+            50,
+            &[],
+        ),
     ];
     for &(tag, fsim, packs, dt, steps, ins) in cases {
         assert_registry_parity(tag, fsim, packs, None, dt, steps, ins);
     }
-    // 10th example: lag-filtered thermocouple refuses explicitly; without lag it matches 0-ULP.
-    assert_eq!(
-        AssemblyRuntime::load(SLIDER_FSIM, &[STEEL_PACK], None)
-            .err()
-            .unwrap()
-            .code,
-        "probe-unsupported"
-    );
+    // Omitting the time constant keeps the original instantaneous observer.
     let no_lag = std::str::from_utf8(SLIDER_FSIM)
         .unwrap()
         .replace(" :time-constant 0.005s", "");
@@ -306,6 +324,80 @@ fn all_ten_example_assemblies_match_cli_registry_or_refuse_explicitly() {
         1.0e-3,
         15,
         &[],
+    );
+}
+
+/// G1: a first-order sensor observing the endpoints of a uniform temperature
+/// ramp has a closed-form geometric-series response; polling cannot change it.
+#[test]
+fn thermocouple_lag_matches_the_ramp_response_and_reads_are_idempotent() {
+    let fsim = INLINE_THERMAL_FSIM.replace(
+        "(probe \"hot_temp\" :kind thermocouple :target \"hot\" :sample-rate 20Hz)",
+        "(probe \"hot_temp\" :kind thermocouple :target \"hot\" :sample-rate 20Hz :time-constant 0.2s)\n\
+         (probe \"raw\" :kind thermocouple :target \"hot\" :sample-rate 20Hz)",
+    );
+    let mut rt = AssemblyRuntime::load(fsim.as_bytes(), &[AL_PACK], None).unwrap();
+    let mut values = [0.0; 2];
+    rt.read_probes(&mut values).unwrap();
+    let initial = values[0];
+    assert_eq!(values[0].to_bits(), values[1].to_bits());
+    let (dt, tau) = (0.05_f64, 0.2_f64);
+    let r = (-dt / tau).exp();
+    let mut increment = 0.0;
+    for n in 1..=20 {
+        rt.step(dt).unwrap();
+        rt.read_probes(&mut values).unwrap();
+        if n == 1 {
+            increment = values[1] - initial;
+            assert!(increment > 0.0);
+        }
+        let expected = initial + increment * (f64::from(n) - r * (1.0 - r.powi(n)) / (1.0 - r));
+        assert!(
+            (values[0] - expected).abs() < 2.0e-11,
+            "step {n}: {values:?}"
+        );
+        assert!(
+            values[0] < values[1],
+            "the sensor must lag the rising temperature"
+        );
+        let mut reread = [0.0; 2];
+        rt.read_probes(&mut reread).unwrap();
+        assert_eq!(values.map(f64::to_bits), reread.map(f64::to_bits));
+    }
+    let before = values.map(f64::to_bits);
+    assert!(rt.step(-dt).is_err());
+    rt.read_probes(&mut values).unwrap();
+    assert_eq!(values.map(f64::to_bits), before);
+    for tau in ["0s", "-0.2s"] {
+        let invalid = fsim.replace(":time-constant 0.2s", &format!(":time-constant {tau}"));
+        assert!(AssemblyRuntime::load(invalid.as_bytes(), &[AL_PACK], None).is_err());
+    }
+}
+
+/// A source knot splits a requested runtime interval. The sensor must observe
+/// both accepted temperatures, exactly as an explicitly stepped CLI trace does.
+#[test]
+fn thermocouple_lag_observes_each_accepted_event_substep() {
+    let fsim = INLINE_THERMAL_FSIM
+        .replace("(constant 500W)", "(table (0s 500W) (0.02s 500W) (0.05s 500W))")
+        .replace(
+            "(probe \"hot_temp\" :kind thermocouple :target \"hot\" :sample-rate 20Hz)",
+            "(probe \"hot_temp\" :kind thermocouple :target \"hot\" :sample-rate 20Hz :time-constant 0.2s)",
+        );
+    let mut whole = AssemblyRuntime::load(fsim.as_bytes(), &[AL_PACK], None).unwrap();
+    let mut split = AssemblyRuntime::load(fsim.as_bytes(), &[AL_PACK], None).unwrap();
+    whole.step(0.05).unwrap();
+    split.step(0.02).unwrap();
+    split.step(0.05 - split.time_s()).unwrap();
+    assert_eq!(whole.steps(), 2);
+    assert_eq!(whole.steps(), split.steps());
+    let (mut actual, mut expected) = ([0.0], [0.0]);
+    whole.read_probes(&mut actual).unwrap();
+    split.read_probes(&mut expected).unwrap();
+    assert_eq!(actual.map(f64::to_bits), expected.map(f64::to_bits));
+    assert_eq!(
+        whole.ledger().energy_residual_j().to_bits(),
+        split.ledger().energy_residual_j().to_bits(),
     );
 }
 

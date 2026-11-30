@@ -168,3 +168,37 @@ fn modal_head_microphone_hot_path_zero_alloc() {
     assert_eq!(ALLOCS.load(Ordering::SeqCst), 0);
     assert!(audio.iter().map(|v| v.abs()).fold(0.0_f32, f32::max) > 0.1);
 }
+
+#[test]
+fn thermocouple_lag_hot_path_zero_alloc() {
+    let pack =
+        include_bytes!("../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let source = r#"(assembly "lag_no_alloc"
+      (version 1) (units "SI") (seed 0x11)
+      (versions (constellation "2026-07") (workspace "gallery-v1"))
+      (budget (wall 60s) (mem 64MiB))
+      (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+      (reference-state assembled)
+      (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+      (time-plan :horizon 1s :dt 0.05s :sample-rate 20Hz)
+      (part "hot" :kind solid :geometry (box 0.06m 0.05m 0.05m)
+        :material "aluminum-pure-nbs-c447" :query-temp 293.15K
+        :physics (thermal) :fidelity lumped)
+      (source "heater" :part "hot" :port "thermal" :history (constant 500W))
+      (probe "sensor" :kind thermocouple :target "hot" :sample-rate 20Hz
+        :time-constant 0.2s))"#;
+    let mut rt = AssemblyRuntime::load(source.as_bytes(), &[pack], None).unwrap();
+    rt.step(0.05).unwrap();
+    let (mut values, mut rendered) = ([0.0], [0.0; 8]);
+    ALLOCS.store(0, Ordering::SeqCst);
+    TRACK.store(true, Ordering::SeqCst);
+    for _ in 0..8 {
+        rt.step(0.05).unwrap();
+        rt.read_probes(&mut values).unwrap();
+    }
+    let frames = rt.render_f32(0, 0.05, 1, &mut rendered);
+    TRACK.store(false, Ordering::SeqCst);
+    assert_eq!(ALLOCS.load(Ordering::SeqCst), 0);
+    assert_eq!(frames, rendered.len());
+    assert!(rendered[7] > rendered[0]);
+}

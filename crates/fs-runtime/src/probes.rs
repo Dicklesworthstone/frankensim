@@ -18,7 +18,7 @@ use fs_system::lowering::{Observed, Observer};
 use fs_system::{LoweredSystem, NodeId, System};
 
 use crate::descriptor::{InputDescriptor, ProbeDescriptor, RuntimeRefusal};
-use crate::runtime::{AssemblyRuntime, ProbeTarget, ResolvedProbe};
+use crate::runtime::{AssemblyRuntime, ProbeTarget, ResolvedProbe, ThermocoupleLag};
 
 const NONE_D: [i8; 6] = [0; 6];
 const LEN_D: [i8; 6] = [1, 0, 0, 0, 0, 0];
@@ -56,11 +56,30 @@ pub(crate) fn from_lowered(
         (Vec::new(), Vec::new(), Vec::new(), 0usize);
     for (i, decl) in draft.input().probes.iter().enumerate() {
         let (desc, target) = ctx.resolve_probe(i, offset, decl, &mut mics)?;
+        let lag = if let ProbeKind::Thermocouple {
+            time_constant: Some(tau),
+            ..
+        } = &decl.kind
+        {
+            let temperature_k = target
+                .temperature(&lowered.system, &obs)
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| {
+                    load_err("probe-unlowered", format!("`{}` temperature", decl.name))
+                })?;
+            Some(ThermocoupleLag {
+                time_constant_s: tau.value,
+                temperature_k,
+            })
+        } else {
+            None
+        };
         offset += desc.len;
         probes.push(ResolvedProbe {
             offset: desc.offset,
             len: desc.len,
             target,
+            lag,
         });
         descs.push(desc);
     }
@@ -217,18 +236,7 @@ impl ProbeCtx<'_> {
                     ProbeTarget::AcousticMic(slot),
                 ))
             }
-            ProbeKind::Thermocouple {
-                time_constant: Some(_),
-                ..
-            } => Err(load_err(
-                "probe-unsupported",
-                format!("`{}` lag", decl.name),
-            )),
-            ProbeKind::Thermocouple {
-                location,
-                time_constant: None,
-                ..
-            } => {
+            ProbeKind::Thermocouple { location, .. } => {
                 let t = self
                     .find_temp(*location, &decl.name)?
                     .ok_or_else(|| miss(format!("`{}`", decl.name)))?;
