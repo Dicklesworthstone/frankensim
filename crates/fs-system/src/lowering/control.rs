@@ -1,13 +1,13 @@
 //! Controllers from the description: PID and lookup laws, lowered onto the
-//! kernel's held [`SampledController`]. It reads a signal a lumped body
-//! publishes and commands an ideal effort source, or a heater, on the
+//! kernel's held [`SampledController`]. It reads a signal an owner
+//! publishes and commands an ideal effort source, flow source, or heater on the
 //! actuator's port.
 
 use fs_ports::PortKind;
 use fs_ports::component::{Carrier, PortRole};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{ControllerDecl, ControllerLaw};
-use fs_scenario::entity::{EntityCatalog, EntityId};
+use fs_scenario::entity::{Entity, EntityCatalog, EntityId};
 
 use super::{
     FREQUENCY_DIMS, LoweringError, LoweringGraph, POWER_DIMS, PartLoweringContext,
@@ -27,10 +27,18 @@ const BODY_SIGNALS: [&str; 2] = ["position", "velocity"];
 const THERMAL_SIGNAL: &str = "temperature";
 
 /// Whether a declared controller reads one of `signals` on the part.
-fn sensed(ctx: &PartLoweringContext<'_>, signals: &[&str]) -> bool {
+pub(super) fn sensed(ctx: &PartLoweringContext<'_>, signals: &[&str]) -> bool {
     let input = ctx.draft.input();
     let mut sensors = input.controllers.iter().flat_map(|c| &c.sensor_ports);
-    sensors.any(|(e, port)| *e == ctx.part.entity && signals.contains(&port.as_str()))
+    sensors.any(|(entity, port)| {
+        signals.contains(&port.as_str())
+            && ancestors(&input.catalog, *entity).any(|id| id == ctx.part.entity)
+    })
+}
+
+fn ancestors(catalog: &EntityCatalog, entity: EntityId) -> impl Iterator<Item = EntityId> + '_ {
+    std::iter::successors(Some(entity), |id| catalog.get(*id).and_then(Entity::parent))
+        .take(catalog.entities().len() + 1)
 }
 
 /// The part's mass, publishing its signals when a declared controller reads
@@ -105,8 +113,8 @@ fn pid(ctrl: &ControllerDecl, scope: &str) -> Result<[QtyAny; 4], LoweringError>
     ))
 }
 
-/// The one signal a controller reads, and its dimensions: a lumped body's
-/// position or velocity in its power port's coordinates, or its temperature.
+/// The scalar signal a controller reads and its SI dimensions. Owner-declared
+/// observations supplement the original lumped-body signals.
 fn sensor_signal(
     ctrl: &ControllerDecl,
     scope: &str,
@@ -120,12 +128,17 @@ fn sensor_signal(
             format!("a controller reads one sensor, not {n}"),
         ));
     };
+    for entity in ancestors(catalog, *sensed) {
+        if let Some(observation) = graph.sensors.get(&(entity, sensor.clone())) {
+            return Ok(*observation);
+        }
+    }
     if !BODY_SIGNALS.contains(&sensor.as_str()) && sensor != THERMAL_SIGNAL {
         return Err(refuse(
             scope,
             format!(
-                "sensor '{sensor}': a lumped body publishes position, velocity and \
-                 temperature, and no other sensor signal lowers yet"
+                "sensor '{sensor}' has no registered observation on {}",
+                sensed.token()
             ),
         ));
     }
@@ -150,12 +163,23 @@ fn sensor_signal(
     Ok((port, dims))
 }
 
-/// What a controller drives: an ideal effort source in a power domain, or a
+/// What a controller drives: an ideal effort or flow source in a power domain, or a
 /// heater on a thermal node.
 #[derive(Clone, Copy)]
 enum Drive {
     Effort(PortKind),
+    Flow(PortKind),
     Heat { routed: bool },
+}
+
+impl Drive {
+    fn command_dims(self) -> Dims {
+        match self {
+            Self::Effort(kind) => kind.canonical_effort_dimensions(),
+            Self::Flow(kind) => kind.canonical_flow_dimensions(),
+            Self::Heat { .. } => POWER_DIMS,
+        }
+    }
 }
 
 /// The actuator's port, one a commanded source can drive, and the drive.
@@ -171,6 +195,7 @@ fn actuator(
         .ok_or_else(|| missing(scope, entity, port))?;
     match graph.port_meta.get(&target) {
         Some(&(Carrier::Power(kind), PortRole::EffortIn, 1)) => Ok((target, Drive::Effort(kind))),
+        Some(&(Carrier::Power(kind), PortRole::FlowIn, 1)) => Ok((target, Drive::Flow(kind))),
         Some(&(Carrier::Heat, PortRole::FlowIn, _)) => Ok((
             target,
             Drive::Heat {
@@ -180,7 +205,7 @@ fn actuator(
         _ => Err(refuse(
             scope,
             format!(
-                "actuator '{port}' takes no commanded effort or heat; name a lumped body's \
+                "actuator '{port}' takes no commanded effort, flow or heat; name a lumped body's \
                  power or thermal port"
             ),
         )),
@@ -189,7 +214,7 @@ fn actuator(
 
 /// Lower one declared controller: a PID or lookup law on one published sensor signal,
 /// sampled at its declared rate and held between samples, commanding an
-/// ideal effort source on the actuator's power port, or a heater behind a
+/// ideal effort or flow source on the actuator's power port, or a heater behind a
 /// limiter at 0 on its thermal port. Its receipt row joins the sources as
 /// `controller:<name>`.
 ///
@@ -208,16 +233,13 @@ pub(super) fn lower_controller(
     let [kp, ki, kd, setpoint] = pid(ctrl, &scope)?;
     let (sensor_port, sensor) = sensor_signal(ctrl, &scope, catalog, graph)?;
     let (target, drive) = actuator(ctrl, &scope, catalog, graph)?;
-    let effort = match drive {
-        Drive::Effort(kind) => kind.canonical_effort_dimensions(),
-        Drive::Heat { .. } => POWER_DIMS,
-    };
+    let command = drive.command_dims();
 
     let mut recorder = ProvenanceRecorder::default();
     for (label, q, want) in [
-        ("kp", kp, ratio(effort, sensor, 0)),
-        ("ki", ki, ratio(effort, sensor, -1)),
-        ("kd", kd, ratio(effort, sensor, 1)),
+        ("kp", kp, ratio(command, sensor, 0)),
+        ("ki", ki, ratio(command, sensor, -1)),
+        ("kd", kd, ratio(command, sensor, 1)),
         ("setpoint", setpoint, sensor),
     ] {
         if q.dims != want {
@@ -282,10 +304,7 @@ fn lower_lookup(
     let scope = format!("controller:{}", ctrl.name);
     let (sensor_port, sensor_dims) = sensor_signal(ctrl, &scope, catalog, graph)?;
     let (target, drive) = actuator(ctrl, &scope, catalog, graph)?;
-    let output_dims = match drive {
-        Drive::Effort(kind) => kind.canonical_effort_dimensions(),
-        Drive::Heat { .. } => POWER_DIMS,
-    };
+    let output_dims = drive.command_dims();
     let mut recorder = ProvenanceRecorder::default();
     for (index, &(input, output)) in breakpoints.iter().enumerate() {
         for (side, quantity, wanted) in [
@@ -365,11 +384,23 @@ fn wire(
     let account = SourceAccount::default();
     let mut created = vec![law_name];
     match drive {
-        Drive::Effort(kind) => {
-            let source = ControlledSource::effort(kind);
+        Drive::Effort(kind) | Drive::Flow(kind) => {
+            let flow = matches!(drive, Drive::Flow(_));
+            let source = if flow {
+                ControlledSource::flow(kind)
+            } else {
+                ControlledSource::effort(kind)
+            };
             let node = graph.add_with_tangent_and_residual(&drive_name, None, source, account)?;
             graph.connect_signal(output, graph.port(node, "command")?)?;
-            graph.attach_common_flow(target, graph.port(node, "p")?, 1.0);
+            let port = graph.port(node, "p")?;
+            if flow {
+                // The authored command is flow INTO the target. The dual junction
+                // delivers -ratio * source flow and the source accounts for its work.
+                graph.attach_common_effort(target, port, -1.0);
+            } else {
+                graph.attach_common_flow(target, port, 1.0);
+            }
         }
         Drive::Heat { routed } => {
             let limit_name = format!("{}.limit", created[0]);

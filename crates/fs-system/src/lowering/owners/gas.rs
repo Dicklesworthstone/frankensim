@@ -128,6 +128,9 @@ fn lower_cavity(
     let cavity = GasCavity::new(parcel.clone(), controls)
         .and_then(|c| if insulated { c.insulated() } else { Ok(c) })
         .map_err(|e| it.invalid(format!("GasCavity refused: {e}")))?;
+    let signals = ["pressure", "temperature", "mass", "volume"];
+    let publish = crate::lowering::control::sensed(ctx, &signals);
+    let cavity = if publish { cavity.publishing() } else { cavity };
     let node = graph.add_with_tangent_and_residual(
         &ctx.part.name,
         Some(ctx.part.entity),
@@ -141,6 +144,17 @@ fn lower_cavity(
                 .map(|g| Observed::Cell(g.state().state().temperature))
         }),
     );
+    if publish {
+        let dimensions = [
+            P_DIMS,
+            TEMPERATURE_DIMS,
+            crate::lowering::MASS_DIMS,
+            VOLUME_DIMS,
+        ];
+        for (name, dims) in signals.into_iter().zip(dimensions) {
+            graph.expose_sensor(ctx.part.entity, name, graph.port(node, name)?, dims)?;
+        }
+    }
     graph.expose_port(ctx.part.entity, "pressure", graph.port(node, "p")?);
     if !insulated {
         graph.expose_port(ctx.part.entity, "thermal", graph.port(node, "heat")?);
@@ -352,91 +366,104 @@ mod tests {
     use crate::lowering::owners::register_owner_defaults;
     use crate::lowering::{CardStore, LENGTH_DIMS};
 
-    #[test]
-    fn cavity_lowers_insulated_and_thermal_and_refuses_bad_geometry_or_band() {
+    fn cavity_draft(
+        geom: PrimitiveShape,
+        thermal: bool,
+        t0: f64,
+    ) -> (CardStore, DraftAssemblyInput, Scenario, fs_scenario::EntityId) {
         let p = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk");
         let pack = NormalizedMaterialCardPack::from_bytes(&std::fs::read(p).unwrap()).unwrap();
         let card = pack.card().clone();
-        let lower_one = |geom, thermal, t0| {
-            let mut cards = CardStore::new();
-            let n2 = cards.insert_material(card.clone());
-            let mut cat = EntityCatalog::new();
-            let root = cat.declare(EntityDeclaration::assembly("cav")).unwrap();
-            let eg = cat.declare(EntityDeclaration::part(root, "gas")).unwrap();
-            let physics = if thermal {
-                BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Thermal])
-            } else {
-                BTreeSet::from([PhysicsDomain::Fluid])
-            };
-            let mut env = DraftEnvironment::earth_lab_air();
-            env.base.ambient_temperature = QtyAny::new(t0, TEMPERATURE_DIMS);
-            env.base.ambient_pressure = QtyAny::new(90_000.0, P_DIMS);
-            let sc = Scenario::new("cav", 1, env.base.clone());
-            let mat = MaterialRef {
-                card: n2,
-                query_point: vec![],
-                frame: FrameId(0),
-                layer: None,
-                unknown: vec![],
-            };
-            let part = DraftPartDecl {
-                name: "gas".into(),
+        let mut cards = CardStore::new();
+        let n2 = cards.insert_material(card.clone());
+        let mut cat = EntityCatalog::new();
+        let root = cat.declare(EntityDeclaration::assembly("cav")).unwrap();
+        let eg = cat.declare(EntityDeclaration::part(root, "gas")).unwrap();
+        let physics = if thermal {
+            BTreeSet::from([PhysicsDomain::Fluid, PhysicsDomain::Thermal])
+        } else {
+            BTreeSet::from([PhysicsDomain::Fluid])
+        };
+        let mut env = DraftEnvironment::earth_lab_air();
+        env.base.ambient_temperature = QtyAny::new(t0, TEMPERATURE_DIMS);
+        env.base.ambient_pressure = QtyAny::new(90_000.0, P_DIMS);
+        let sc = Scenario::new("cav", 1, env.base.clone());
+        let mat = MaterialRef {
+            card: n2,
+            query_point: vec![],
+            frame: FrameId(0),
+            layer: None,
+            unknown: vec![],
+        };
+        let part = DraftPartDecl {
+            name: "gas".into(),
+            entity: eg,
+            kind: DraftPartKind::Cavity,
+            geometry: DraftGeometrySource::Primitive(geom),
+            materials: vec![mat],
+            physics,
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::Lumped],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1e-6,
+                    absolute_tol: QtyAny::dimensionless(1e-12),
+                    max_work_units: Some(128),
+                },
+            },
+            uncertainty: vec![],
+            initial: None,
+        };
+        let s = Dims([0, 0, 1, 0, 0, 0]);
+        let time_plan = TimePlan {
+            horizon: QtyAny::new(1e-3, s),
+            step_policy: StepPolicy::Fixed {
+                dt: QtyAny::new(1e-4, s),
+            },
+            default_sample_rate: QtyAny::new(1e3, Dims([0, 0, -1, 0, 0, 0])),
+            scheme: TimeScheme::Explicit,
+        };
+        let mk_src = |n: &str, p: &str, d| SourceDecl {
+            name: n.into(),
+            target: SourceTarget::Port {
                 entity: eg,
-                kind: DraftPartKind::Cavity,
-                geometry: DraftGeometrySource::Primitive(geom),
-                materials: vec![mat],
-                physics,
-                fidelity: FidelityPolicy {
-                    rungs: vec![FidelityRung::Lumped],
-                    error_budget: FidelityErrorBudget {
-                        relative_tol: 1e-6,
-                        absolute_tol: QtyAny::dimensionless(1e-12),
-                        max_work_units: Some(128),
-                    },
-                },
-                uncertainty: vec![],
-                initial: None,
-            };
-            let s = Dims([0, 0, 1, 0, 0, 0]);
-            let time_plan = TimePlan {
-                horizon: QtyAny::new(1e-3, s),
-                step_policy: StepPolicy::Fixed {
-                    dt: QtyAny::new(1e-4, s),
-                },
-                default_sample_rate: QtyAny::new(1e3, Dims([0, 0, -1, 0, 0, 0])),
-                scheme: TimeScheme::Explicit,
-            };
-            let mk_src = |n: &str, p: &str, d| SourceDecl {
-                name: n.into(),
-                target: SourceTarget::Port {
-                    entity: eg,
-                    port: p.into(),
-                },
-                history: TimeHistory::Constant(QtyAny::new(0.0, d)),
-            };
-            let mut sources = vec![mk_src("flow", "pressure", Dims([3, 0, -1, 0, 0, 0]))];
-            if thermal {
-                sources.push(mk_src("heat", "thermal", Dims([2, 1, -3, 0, 0, 0])));
-            }
-            let inp = DraftAssemblyInput {
-                name: "cav".into(),
-                root,
-                catalog: cat,
-                reference_state: Some(ReferenceState::Assembled),
-                environment: env,
-                time_plan,
-                parts: vec![part],
-                joints: vec![],
-                gear_meshes: vec![],
-                interfaces: vec![],
-                sources,
-                controllers: vec![],
-                probes: vec![],
-            };
-            let mut reg = LoweringRegistry::with_kernel_defaults();
-            register_owner_defaults(&mut reg);
-            reg.lower(&DraftAssembly::admit(inp, &sc).unwrap(), &cards)
+                port: p.into(),
+            },
+            history: TimeHistory::Constant(QtyAny::new(0.0, d)),
+        };
+        let mut sources = vec![mk_src("flow", "pressure", Dims([3, 0, -1, 0, 0, 0]))];
+        if thermal {
+            sources.push(mk_src("heat", "thermal", Dims([2, 1, -3, 0, 0, 0])));
+        }
+        let inp = DraftAssemblyInput {
+            name: "cav".into(),
+            root,
+            catalog: cat,
+            reference_state: Some(ReferenceState::Assembled),
+            environment: env,
+            time_plan,
+            parts: vec![part],
+            joints: vec![],
+            gear_meshes: vec![],
+            interfaces: vec![],
+            sources,
+            controllers: vec![],
+            probes: vec![],
+        };
+        (cards, inp, sc, eg)
+    }
+
+    fn registry() -> LoweringRegistry {
+        let mut reg = LoweringRegistry::with_kernel_defaults();
+        register_owner_defaults(&mut reg);
+        reg
+    }
+
+    #[test]
+    fn cavity_lowers_insulated_and_thermal_and_refuses_bad_geometry_or_band() {
+        let lower_one = |geom, thermal, t0| {
+            let (cards, inp, sc, _) = cavity_draft(geom, thermal, t0);
+            registry().lower(&DraftAssembly::admit(inp, &sc).unwrap(), &cards)
         };
         let r = QtyAny::new(0.15, LENGTH_DIMS);
         let cyl = PrimitiveShape::Cylinder {
@@ -465,5 +492,72 @@ mod tests {
             .unwrap();
         let bad = |g, t| matches!(lower_one(g, false, t), Err(LoweringError::Invalid { .. }));
         assert!(bad(PrimitiveShape::Sphere { radius: r }, 300.0) && bad(cyl, 1500.0));
+    }
+
+    #[test]
+    fn pressure_feedback_compresses_a_sealed_gas_at_the_sampled_volume_rate() {
+        use crate::elements::SourceAccount;
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+
+        let geom = PrimitiveShape::Cylinder {
+            radius: QtyAny::new(0.15, LENGTH_DIMS),
+            height: QtyAny::new(0.20, LENGTH_DIMS),
+        };
+        let (cards, mut input, scenario, gas) = cavity_draft(geom, false, 300.0);
+        // Replace the fixed-volume boundary with a pressure-driven volume actuator.
+        input.sources.clear();
+        let dt = 1.0 / 4096.0;
+        let target_pa = 93_000.0;
+        let gain = 1.0e-5; // (m^3/s)/Pa
+        input.controllers.push(ControllerDecl {
+            name: "regulator".into(),
+            sensor_ports: vec![(gas, "pressure".into())],
+            actuator_port: (gas, "pressure".into()),
+            sample_rate: QtyAny::new(1.0 / (2.0 * dt), crate::lowering::FREQUENCY_DIMS),
+            law: ControllerLaw::Pid {
+                kp: QtyAny::new(gain, Dims([4, -1, 1, 0, 0, 0])),
+                ki: QtyAny::new(0.0, Dims([4, -1, 0, 0, 0, 0])),
+                kd: QtyAny::new(0.0, Dims([4, -1, 2, 0, 0, 0])),
+                setpoint: QtyAny::new(target_pa, P_DIMS),
+            },
+        });
+        let draft = DraftAssembly::admit(input, &scenario).unwrap();
+        let mut lowered = registry().lower(&draft, &cards).unwrap();
+        lowered.receipt.verify_completeness().unwrap();
+        let node = lowered.node_map["gas"];
+        let drive = lowered.node_map["controller.regulator.drive"];
+        let system = &mut lowered.system;
+        let initial = system.state::<ClosedGasParcel>(node).unwrap().clone();
+        let mut volume = initial.volume_m3();
+        let mut last_rate = f64::INFINITY;
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        pool.scope(|arena| {
+            let key = StreamKey {
+                seed: 1,
+                kernel_id: 1,
+                tile: 0,
+                iteration: 0,
+            };
+            let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+            for _ in 0..4 {
+                let gas = system.state::<ClosedGasParcel>(node).unwrap();
+                let rate = gain * (target_pa - gas.state().state().pressure);
+                assert!(rate > 0.0 && rate < last_rate);
+                last_rate = rate;
+                for _ in 0..2 {
+                    volume -= dt * rate;
+                    system.step(dt, &cx).unwrap();
+                    let gas = system.state::<ClosedGasParcel>(node).unwrap();
+                    assert!((gas.volume_m3() - volume).abs() < 2.0e-13);
+                    assert_eq!(gas.mass_kg().to_bits(), initial.mass_kg().to_bits());
+                }
+            }
+        });
+        let gas = system.state::<ClosedGasParcel>(node).unwrap();
+        let delta_u = initial.stored_energy_change_to(gas, || false).unwrap();
+        let actuator_work = system.state::<SourceAccount>(drive).unwrap().energy_in_j;
+        assert!(delta_u > 0.0 && (actuator_work + delta_u).abs() < 1.0e-8);
     }
 }

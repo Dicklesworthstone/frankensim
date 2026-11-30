@@ -196,12 +196,13 @@ currently declare no physical dimensions, so only dimensionless scalar source
 histories are supported there. A source refusal names its declaration and target
 port. A declared PID controller lowers onto a held `SampledController`. It
 reads the `position` or `velocity` that a lumped rigid body publishes once a
-controller names it, and commands a `ControlledSource` effort on the
-actuator's power port. At sample k of period t = 1 / sample_rate, with
+controller names it. A power actuator commands the receiving port's effort or
+flow in its native SI units. Positive flow enters the target, and the
+`ControlledSource` accounts for the conjugate signed work. At sample k of period t = 1 / sample_rate, with
 e[-1] = S[-1] = 0, e[k] = setpoint - y[k], S[k] = S[k-1] + e[k] and
 u[k] = kp e[k] + ki t S[k] + kd (e[k] - e[k-1]) / t. The first sample's
 derivative therefore sees the error rise from zero. The gains' dimensions
-must be the actuator's effort over the sensor's quantity, times s^-1 for ki
+must be the actuator's command units over the sensor's quantity, times s^-1 for ki
 and s for kd. Its receipt row joins the sources as `controller:<name>`. A
 lumped thermal body publishes its `temperature` the same way, and a law whose
 actuator is a thermal port commands a `Heater::commanded()` through a
@@ -210,11 +211,19 @@ samples and holds the sensor before piecewise-linear interpolation of its
 dimensioned breakpoints. Its closed input interval refuses extrapolation at a
 sample; physical substeps keep the held command even if the unsampled sensor
 leaves that interval. Input units must match the sensor and output units the
-actuator's effort or thermal power. Every breakpoint and the sample rate are
+actuator's effort, flow or thermal power. Every breakpoint and the sample rate are
 receipted. A card-backed law, more than one sensor, another sensor signal and wrong gain
 units refuse by name; a feedback law is never silently dropped. Parts no
 controller reads lower as before.
-Regression coverage uses the lowering source tests and the real mechanical,
+An owner can register a dimensioned scalar signal with `expose_sensor`. The
+closed, material-backed gas cavity publishes its start-of-step pressure [Pa],
+temperature [K], mass [kg] and volume [m³] when a controller reads one. A
+sensor named `pressure` reads the accepted thermodynamic pressure. An actuator
+named `pressure` commands compression volume rate [m³/s] on the work port.
+The owner computes gas heating and work from the same material law used in
+open-loop runs. Tests advance an insulated nitrogen cavity under pressure
+feedback and check held volume rate, conserved mass and actuator work.
+Regression coverage also uses the lowering source tests and the real mechanical,
 thermal and electrical graphs in `tests/lowering_registry.rs`.
 
 A declared query-point key takes the axis spec that every claim bounding that

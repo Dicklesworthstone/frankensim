@@ -1679,6 +1679,7 @@ pub struct LoweringGraph {
     entity_nodes: BTreeMap<EntityId, Vec<NodeId>>,
     entity_ports: BTreeMap<(EntityId, String), PortRef>,
     port_meta: BTreeMap<PortRef, (Carrier, PortRole, usize)>,
+    sensors: BTreeMap<(EntityId, String), (PortRef, Dims)>,
     common_flow_hubs: BTreeMap<PortRef, Vec<(PortRef, f64)>>,
     common_effort_hubs: BTreeMap<PortRef, Vec<(PortRef, f64)>>,
     heat_routes: Vec<HeatRouteSpec>,
@@ -1705,6 +1706,7 @@ impl LoweringGraph {
             entity_nodes: BTreeMap::new(),
             entity_ports: BTreeMap::new(),
             port_meta: BTreeMap::new(),
+            sensors: BTreeMap::new(),
             common_flow_hubs: BTreeMap::new(),
             common_effort_hubs: BTreeMap::new(),
             heat_routes: Vec::new(),
@@ -1900,6 +1902,29 @@ impl LoweringGraph {
     /// meshes, and sources can look it up by `(entity, logical_port_name)`.
     pub fn expose_port(&mut self, entity: EntityId, port_name: impl Into<String>, port: PortRef) {
         self.entity_ports.insert((entity, port_name.into()), port);
+    }
+
+    /// Register an owner's scalar observation and its SI dimensions for sampled
+    /// controllers. Sensor and actuator names are independent: e.g. a cavity's
+    /// accepted pressure and its pressure-work port can both be called `pressure`.
+    ///
+    /// # Errors
+    /// Refuses ports that are not scalar signal outputs.
+    pub fn expose_sensor(
+        &mut self,
+        entity: EntityId,
+        name: &str,
+        port: PortRef,
+        dims: Dims,
+    ) -> Result<(), LoweringError> {
+        if self.port_meta.get(&port) != Some(&(Carrier::Signal, PortRole::SignalOut, 1)) {
+            return Err(LoweringError::Invalid {
+                item: format!("sensor:{}.{}", entity.token(), name),
+                detail: "a controller sensor must be a scalar signal output".to_owned(),
+            });
+        }
+        self.sensors.insert((entity, name.to_owned()), (port, dims));
+        Ok(())
     }
 
     /// Look up an exposed port on `entity`.
