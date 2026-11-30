@@ -2897,10 +2897,9 @@ pub struct LoweredSystem {
     pub entity_nodes: BTreeMap<EntityId, Vec<NodeId>>,
     /// Mapping from `(EntityId, logical_port_name)` to [`PortRef`].
     pub part_ports: BTreeMap<(EntityId, String), PortRef>,
-    /// Readers of each part's slot in an owner node's state (a body in a
-    /// network, a cell in a timeline), registered by the owner constructors:
-    /// `observers.get(&part).and_then(|read| read(system))`. A part with a node
-    /// of its own has none.
+    /// Readers of each part's physical state (a body in a network, a cell in a
+    /// timeline, or a gas parcel), registered by the owner constructors:
+    /// `observers.get(&part).and_then(|read| read(system))`.
     pub observers: BTreeMap<EntityId, Observer>,
     /// Lowered radiating modal head metadata keyed by part [`EntityId`], for
     /// baffled-pressure microphone observers.
@@ -2908,7 +2907,7 @@ pub struct LoweredSystem {
     pub radiating_surfaces: BTreeMap<EntityId, crate::acoustic::RadiatingModalSurface>,
 }
 
-/// One part's motion or temperature, read from its slot in its owner node.
+/// One part's physical observables, read from its accepted owner state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Observed {
     /// A rigid body's centre-of-mass velocity (m/s) and angular velocity
@@ -2921,6 +2920,18 @@ pub enum Observed {
     },
     /// A cell's temperature, K, computed from its stored enthalpy.
     Cell(f64),
+    /// A closed gas parcel's accepted thermodynamic state. Internal energy
+    /// uses the material caloric law's datum, not a fixed-heat-capacity fit.
+    Gas {
+        /// Absolute temperature, K.
+        temperature_k: f64,
+        /// Absolute pressure, Pa.
+        pressure_pa: f64,
+        /// Current volume, m^3.
+        volume_m3: f64,
+        /// Total internal energy in the species' caloric datum, J.
+        internal_energy_j: f64,
+    },
     /// A 1-D thermal conductance's steady heat rate [W] entering port `"a"`.
     HeatRate(f64),
 }

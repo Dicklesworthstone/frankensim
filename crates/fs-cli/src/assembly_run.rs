@@ -472,6 +472,17 @@ impl AssemblyPipeline<'_> {
                         angular_velocity_rad_s: [wx, wy, wz],
                     }) => s.motion = Some([vx, vy, vz, wx, wy, wz]),
                     Some(Observed::Cell(t)) => s.temperature_k = Some(t),
+                    Some(Observed::Gas {
+                        temperature_k,
+                        pressure_pa,
+                        volume_m3,
+                        internal_energy_j,
+                    }) => {
+                        s.temperature_k = Some(temperature_k);
+                        s.pressure_pa = Some(pressure_pa);
+                        s.volume_m3 = Some(volume_m3);
+                        s.internal_energy_j = Some(internal_energy_j);
+                    }
                     Some(Observed::HeatRate(q)) => s.heat_rate_w = Some(q),
                     None => {}
                 }
@@ -479,6 +490,7 @@ impl AssemblyPipeline<'_> {
                     if let Some(m) = sys.state::<Motion>(node) {
                         if turns(sys, node) {
                             s.turn_rad = Some(m.position_m);
+                            s.angular_velocity_rad_s = Some(m.velocity_m_s);
                         } else {
                             s.position_m = Some(m.position_m);
                             s.velocity_m_s = Some(m.velocity_m_s);

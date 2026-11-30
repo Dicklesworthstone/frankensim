@@ -27,6 +27,8 @@ const OMG_D: [i8; 6] = [0, 0, -1, 0, 0, 0];
 const TMP_D: [i8; 6] = [0, 0, 0, 1, 0, 0];
 const PWR_D: [i8; 6] = [2, 1, -3, 0, 0, 0];
 const PRS_D: [i8; 6] = [-1, 1, -2, 0, 0, 0];
+const VOL_D: [i8; 6] = [3, 0, 0, 0, 0, 0];
+const ENG_D: [i8; 6] = [2, 1, -2, 0, 0, 0];
 
 pub(crate) fn load_err(code: &'static str, msg: impl Into<String>) -> RuntimeRefusal {
     RuntimeRefusal::new(code, "load", msg)
@@ -183,7 +185,12 @@ impl ProbeCtx<'_> {
         let p = self.draft.input().parts.iter().find(|p| p.entity == m.1);
         let (target, unit) = (
             p.map_or_else(|| m.1.token(), |p| p.name.clone()),
-            dims_to_unit(m.3).unwrap_or("SI").to_owned(),
+            if m.2 == "internal-energy" && m.3 == Dims(ENG_D) {
+                "J"
+            } else {
+                dims_to_unit(m.3).unwrap_or("SI")
+            }
+            .to_owned(),
         );
         ProbeDescriptor {
             index,
@@ -291,7 +298,20 @@ impl ProbeCtx<'_> {
                 let node = self.unique_motion(eid, decl)?.filter(|&n| self.turns(n));
                 Ok(node.map(ProbeTarget::MotionPos))
             }
+            ("angular-velocity", OMG_D) => {
+                let node = self.unique_motion(eid, decl)?.filter(|&n| self.turns(n));
+                Ok(node.map(ProbeTarget::MotionVel))
+            }
             ("temperature", TMP_D) => self.find_temp(eid, decl),
+            ("pressure", PRS_D) | ("volume", VOL_D) | ("internal-energy", ENG_D) => {
+                let field = match name {
+                    "pressure" => 0,
+                    "volume" => 1,
+                    _ => 2,
+                };
+                Ok(obs(|o| matches!(o, Observed::Gas { .. }))
+                    .map(|i| ProbeTarget::ObserverGas(i, field)))
+            }
             ("heat_rate", PWR_D) => {
                 Ok(obs(|o| matches!(o, Observed::HeatRate(_))).map(ProbeTarget::ObserverHeatRate))
             }
@@ -303,7 +323,10 @@ impl ProbeCtx<'_> {
 
     fn find_temp(&self, eid: EntityId, decl: &str) -> Result<Option<ProbeTarget>, RuntimeRefusal> {
         if let Some(&i) = self.obs_idx.get(&eid)
-            && matches!((self.obs[i])(self.sys), Some(Observed::Cell(_)))
+            && matches!(
+                (self.obs[i])(self.sys),
+                Some(Observed::Cell(_) | Observed::Gas { .. })
+            )
         {
             return Ok(Some(ProbeTarget::ObserverCell(i)));
         }

@@ -38,6 +38,7 @@ pub const UNIT_DIMS: &[(&str, Dims)] = &[
     ("kg", Dims([0, 1, 0, 0, 0, 0])),
     ("N", Dims([1, 1, -2, 0, 0, 0])),
     ("N*m", Dims([2, 1, -2, 0, 0, 0])),
+    ("J", Dims([2, 1, -2, 0, 0, 0])),
     ("Pa", Dims([-1, 1, -2, 0, 0, 0])),
     ("V", Dims([2, 1, -3, 0, -1, 0])),
     ("A", Dims([0, 0, 0, 0, 1, 0])),
@@ -162,6 +163,10 @@ mod tests {
         );
         assert_eq!(dims_to_unit(Dims([1, 1, -2, 0, 0, 0])), Some("N"));
         assert_eq!(dims_to_unit(Dims([0, 0, -1, 0, 0, 0])), Some("rad/s"));
+        // Joules are recognized without changing the existing dimension-only
+        // display of a torque. A physical energy probe chooses J explicitly.
+        assert_eq!(dims_to_unit(Dims([2, 1, -2, 0, 0, 0])), Some("N*m"));
+        assert!(UNIT_DIMS.contains(&("J", Dims([2, 1, -2, 0, 0, 0]))));
         assert_eq!(dims_to_unit(Dims([1, 2, 3, 0, 0, 0])), None);
         let bad = PackCatalog::from_raw_bytes(&[b"BADMAGIC"]).unwrap_err();
         assert_eq!(bad.code, "cli-solve-card-pack-decode");

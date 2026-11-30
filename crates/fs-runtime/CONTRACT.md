@@ -40,6 +40,16 @@
 - An `angle` probe (`:dims (0 0 0 0 0 0)`) reads a `Motion` node whose port
   `p` is rotational, its turn [rad]; `position` and `velocity` read only one
   that is not. Any other pairing is `probe-unlowered` (`tests/runtime_core.rs`).
+- A rotational `Motion` also exposes `angular-velocity` (`:dims (0 0 -1 0 0 0)`)
+  in rad/s along its declared axis. It does not reinterpret a translational
+  velocity or choose an axis of a 3-D body.
+- A lowered gas cavity exposes `temperature` [K], `pressure` [Pa], `volume`
+  [m^3], and `internal-energy` [J] through the shared `Observed::Gas` reader.
+  Pressure is absolute; energy is total `mass * specific_internal_energy` in
+  the original material caloric datum, which need not be positive. These are
+  accepted-state reads, with no reconstructed equation of state or fixed-Cv
+  fit. Gas thermocouples retain the same optional lag. Wrong dimensions or a
+  non-gas target refuse; each probe still has one pre-resolved scalar slot.
 - On refusal or non-finite/overflowing probe output during `render_f32`, the runtime halts, writes exact `0.0` silence for remaining frames, and returns the refusal once from `take_refusal()`.
 - Canonical JSON encoders escape strings deterministically and emit `null` for non-finite `default_value`.
 
@@ -74,6 +84,11 @@ None. `fs-system` is built with `features = ["plate-slices"]`; all dependencies 
 - Thermocouple regressions check a closed-form ramp response, event-substep
   parity, idempotent reads, unchanged state on invalid steps, and refusal of
   nonpositive time constants.
+- `gas_state_probes_obey_the_gas_law_and_first_law` checks native registry parity,
+  `pV/T`, piston-volume geometry and independent external-work balance during
+  compression, gas thermocouple lag, display units and target/dimension refusals.
+  The revolute-child oracle checks both turn and angular speed against the
+  torsional oscillator's midpoint recurrence on three axes.
 - Cross-target `wasm32-unknown-unknown` vs native `0-ULP` IEEE-754 parity on `forced_oscillator.fsim`: `crates/fs-runtime-wasm/tests/runtime.test.mjs`.
 
 ## No-claim boundaries

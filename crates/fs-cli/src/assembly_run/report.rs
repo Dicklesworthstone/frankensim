@@ -34,6 +34,9 @@ const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const ANGULAR_VELOCITY: Dims = Dims([0, 0, -1, 0, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
+const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
+const VOLUME: Dims = Dims([3, 0, 0, 0, 0, 0]);
+const ENERGY: Dims = Dims([2, 1, -2, 0, 0, 0]);
 
 pub(crate) use fs_fsim::{UNIT_DIMS, dims_to_unit};
 
@@ -44,7 +47,11 @@ pub(crate) struct EntitySample {
     /// A turning body's turn about its joint's axis [rad]: its `Motion` node's port
     /// `p` is rotational, and it has no `position_m` or `velocity_m_s`.
     pub(crate) turn_rad: Option<f64>,
+    pub(crate) angular_velocity_rad_s: Option<f64>,
     pub(crate) temperature_k: Option<f64>,
+    pub(crate) pressure_pa: Option<f64>,
+    pub(crate) volume_m3: Option<f64>,
+    pub(crate) internal_energy_j: Option<f64>,
     /// A body moving in 3-D: velocity (m/s), then angular velocity (rad/s).
     pub(crate) motion: Option<[f64; 6]>,
     pub(crate) heat_rate_w: Option<f64>,
@@ -110,6 +117,16 @@ impl RunTrace {
                 }
                 if let Some(v) = s.temperature_k {
                     parts.push(format!("\"temperature_k\":{v:.17e}"));
+                }
+                for (key, value) in [
+                    ("angular_velocity_rad_s", s.angular_velocity_rad_s),
+                    ("pressure_pa", s.pressure_pa),
+                    ("volume_m3", s.volume_m3),
+                    ("internal_energy_j", s.internal_energy_j),
+                ] {
+                    if let Some(v) = value {
+                        parts.push(format!("\"{key}\":{v:.17e}"));
+                    }
                 }
                 if let Some(motion) = s.motion {
                     let mut list = String::new();
@@ -208,7 +225,11 @@ impl RunTrace {
                                 position_m: o.f64_field("position_m"),
                                 velocity_m_s: o.f64_field("velocity_m_s"),
                                 turn_rad: o.f64_field("turn_rad"),
+                                angular_velocity_rad_s: o.f64_field("angular_velocity_rad_s"),
                                 temperature_k: o.f64_field("temperature_k"),
+                                pressure_pa: o.f64_field("pressure_pa"),
+                                volume_m3: o.f64_field("volume_m3"),
+                                internal_energy_j: o.f64_field("internal_energy_j"),
                                 motion: motion_field(o),
                                 heat_rate_w: o.f64_field("heat_rate_w"),
                             })
@@ -586,6 +607,18 @@ pub(crate) fn evaluate_probes(
                         "rad",
                         entity_series(trace, names, *target, &p.name, |s| s.turn_rad, "turn_rad")?,
                     ),
+                    ("angular-velocity", d) if d == ANGULAR_VELOCITY => (
+                        "field-quantity",
+                        "rad/s",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.angular_velocity_rad_s,
+                            "angular_velocity_rad_s",
+                        )?,
+                    ),
                     ("temperature", d) if d == TEMPERATURE => (
                         "field-quantity",
                         "K",
@@ -599,6 +632,42 @@ pub(crate) fn evaluate_probes(
                         )?,
                     ),
                     ("heat_rate", d) => ("field-quantity", "W", heat_rate(*target, &p.name, d)?),
+                    ("pressure", d) if d == PRESSURE => (
+                        "field-quantity",
+                        "Pa",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.pressure_pa,
+                            "pressure_pa",
+                        )?,
+                    ),
+                    ("volume", d) if d == VOLUME => (
+                        "field-quantity",
+                        "m^3",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.volume_m3,
+                            "volume_m3",
+                        )?,
+                    ),
+                    ("internal-energy", d) if d == ENERGY => (
+                        "field-quantity",
+                        "J",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.internal_energy_j,
+                            "internal_energy_j",
+                        )?,
+                    ),
                     (name, dims) => {
                         let Some((k, unit)) = motion_component(name, dims) else {
                             return Err(probe_refusal(

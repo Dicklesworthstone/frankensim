@@ -50,6 +50,8 @@ pub(crate) enum ProbeTarget {
     MotionVel(NodeId),
     ScalarState(NodeId),
     ObserverCell(usize),
+    /// Gas pressure, volume or internal energy, in that order.
+    ObserverGas(usize, usize),
     ObserverHeatRate(usize),
     ObserverBody(usize, usize),
     AcousticMic(usize),
@@ -62,6 +64,7 @@ impl ProbeTarget {
             Self::ScalarState(node) => system.state::<f64>(*node).copied(),
             Self::ObserverCell(index) => match (observers[*index])(system) {
                 Some(Observed::Cell(value)) => Some(value),
+                Some(Observed::Gas { temperature_k, .. }) => Some(temperature_k),
                 _ => None,
             },
             _ => None,
@@ -531,6 +534,18 @@ impl AssemblyRuntime {
             ProbeTarget::ObserverCell(i) => {
                 dst[0] = match (self.observers[*i])(&self.system) {
                     Some(Observed::Cell(t)) => t,
+                    Some(Observed::Gas { temperature_k, .. }) => temperature_k,
+                    _ => f64::NAN,
+                };
+            }
+            ProbeTarget::ObserverGas(i, field) => {
+                dst[0] = match (self.observers[*i])(&self.system) {
+                    Some(Observed::Gas {
+                        pressure_pa,
+                        volume_m3,
+                        internal_energy_j,
+                        ..
+                    }) => [pressure_pa, volume_m3, internal_energy_j][*field],
                     _ => f64::NAN,
                 };
             }

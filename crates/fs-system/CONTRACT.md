@@ -57,6 +57,16 @@ a speed improvement. `fs-gas`'s `component` tests compare conservative gas/solid
 heat exchange with an independent logarithmic-mean energy oracle and check
 nonlinear heat-capacity equilibrium, original receipts and atomic refusals.
 
+The cavity's lowering observer returns `Observed::Gas` with the accepted
+temperature [K], absolute pressure [Pa], volume [m^3], and total internal
+energy [J]. Energy is the parcel's mass times its original species-caloric
+specific internal energy, in that law's datum; it is not constrained to be
+positive. The shared observer serves CLI and runtime probes without exposing
+the gas owner's concrete state type or introducing a second equation of state.
+Reads do not step or mutate the parcel, and gas thermocouples continue to read
+the same temperature. The CLI/runtime gas-piston tests check the ideal-gas,
+volume-displacement and external-work identities during compression.
+
 ## StageResidual on default lumped elements (bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2b)
 
 Fifteen lumped elements implement `fs_ports::component::StageResidual`:
@@ -5498,8 +5508,9 @@ Under `slices`, `fs-system` depends optionally on `fs-gas` (`component`) to lowe
 (`{Fluid}` insulated or `{Fluid, Thermal}`) to `GasCavity` and `DraftInterfaceKind::PistonFace`
 interfaces to `common_flow_ratios`. `fs-gas` retains a `[dev-dependencies]` edge on `fs-system`
 (L3 dev-only cycle; non-dev deps acyclic). No hidden ambient force is attached; exterior pressure
-is declared explicitly as a `SourceDecl`. `lower_cavity` registers an `Observed::Cell`
-observer reading the parcel's temperature [K].
+is declared explicitly as a `SourceDecl`. `lower_cavity` registers an `Observed::Gas`
+observer reading the parcel's temperature [K], absolute pressure [Pa], volume [m^3],
+and total internal energy [J] in its original species-caloric datum.
 
 ## Modal circular plate owner lowering (`owners::plate`, bead `frankensim-rc-1109-root-3gc12.11.9.2`)
 
