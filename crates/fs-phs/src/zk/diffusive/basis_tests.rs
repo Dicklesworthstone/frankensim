@@ -1,6 +1,36 @@
 use super::*;
 
 #[test]
+fn jacobi_only_admission_accepts_cached_and_direct_spectra_without_the_wide_fit() {
+    let narrow = [1.0, 900.0];
+    let wide = [1.0, 1e8];
+    let gamma = 1.4;
+    let prandtl = 0.71;
+    let basis = ZkDiffusiveBasis::new(19).unwrap();
+    let bind = |poles, band, basis| {
+        ZkDiffusive::new_jacobi(1.0, 1.0, 1.0, gamma, prandtl, poles, band, 1e-4, basis)
+    };
+    let original = basis
+        .bind(1.0, 1.0, 1.0, gamma, prandtl, narrow, 1e-4)
+        .unwrap();
+    assert_eq!(bind(19, narrow, Some(&basis)).unwrap(), original);
+    assert_eq!(bind(19, narrow, None).unwrap(), original);
+    assert_eq!(
+        bind(19, wide, Some(&basis)).unwrap_err(),
+        invalid(UNRESOLVED_BAND)
+    );
+    assert!(
+        basis
+            .bind(1.0, 1.0, 1.0, gamma, prandtl, wide, 1e-4)
+            .is_ok()
+    );
+    assert!(bind(16, narrow, Some(&basis)).is_err());
+    let viscous =
+        ZkDiffusive::new_jacobi(1.0, 1.0, 1.0, 1.0, f64::MAX, 19, narrow, 1e-4, None).unwrap();
+    assert!(viscous.shunt_terms().is_empty());
+}
+
+#[test]
 fn reusable_basis_preserves_original_coefficients_and_errors_bitwise() {
     for poles in [2, 8, 16] {
         let basis = ZkDiffusiveBasis::new(poles).unwrap();

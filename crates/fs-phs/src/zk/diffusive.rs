@@ -120,6 +120,7 @@ impl ZkDiffusiveBasis {
             band_rad_s,
             maximum_relative_error,
             Some(self),
+            true,
         )
     }
 }
@@ -231,6 +232,40 @@ impl ZkDiffusive {
             band_rad_s,
             maximum_relative_error,
             None,
+            true,
+        )
+    }
+
+    /// Admit only the original Jacobi spectrum, optionally using a prepared
+    /// basis for the requested pole count. An adaptive search can therefore
+    /// preserve the Jacobi stiffness hierarchy and try the fitted spectrum
+    /// separately if the hierarchy cannot admit the band.
+    ///
+    /// # Errors
+    /// As in [`Self::new`], including a prepared basis of the wrong order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_jacobi(
+        radius_m: f64,
+        density_kg_m3: f64,
+        viscosity_pa_s: f64,
+        gamma: f64,
+        prandtl: f64,
+        poles: usize,
+        band_rad_s: [f64; 2],
+        maximum_relative_error: f64,
+        basis: Option<&ZkDiffusiveBasis>,
+    ) -> Result<Self, PhsError> {
+        Self::build(
+            radius_m,
+            density_kg_m3,
+            viscosity_pa_s,
+            gamma,
+            prandtl,
+            poles,
+            band_rad_s,
+            maximum_relative_error,
+            basis,
+            false,
         )
     }
 
@@ -245,8 +280,10 @@ impl ZkDiffusive {
         band_rad_s: [f64; 2],
         maximum_relative_error: f64,
         basis: Option<&ZkDiffusiveBasis>,
+        allow_wide_band_fit: bool,
     ) -> Result<Self, PhsError> {
         if !(1..=MAX_ZK_DIFFUSIVE_POLES).contains(&poles)
+            || basis.is_some_and(|basis| basis.poles_per_field() != poles)
             || ![
                 radius_m,
                 density_kg_m3,
@@ -312,7 +349,7 @@ impl ZkDiffusive {
         match admit(series_measure, thermal_measure) {
             Err(PhsError::Unadmitted {
                 what: UNRESOLVED_BAND,
-            }) if poles == ZkDiffusiveBasis::FITTED_WIDE_BAND_POLES => {
+            }) if allow_wide_band_fit && poles == ZkDiffusiveBasis::FITTED_WIDE_BAND_POLES => {
                 admit(&wide_band::SERIES, &wide_band::THERMAL)
             }
             result => result,

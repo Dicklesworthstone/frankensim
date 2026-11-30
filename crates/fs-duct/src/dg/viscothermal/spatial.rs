@@ -212,8 +212,8 @@ impl DgDuct {
     }
 
     /// As [`Self::with_spatial_viscothermal`], but `resolution.poles_per_field` is a CEILING:
-    /// every wall quadrature point takes the smallest pole count, at most the ceiling, at which
-    /// its own local radius and gas resolve the declared band to the declared error.
+    /// every wall quadrature point searches for the smallest Jacobi pole count, at most the
+    /// ceiling, at which its own radius and gas resolve the declared band to the declared error.
     ///
     /// A fixed count must be the widest section's need at every point, and a pole's decay rate
     /// grows as the square of its index over the radius squared, so the thin sections then carry
@@ -222,8 +222,9 @@ impl DgDuct {
     /// second at its 0.87 mm reed end; 10 poles resolve that radius). The count is found by
     /// walking from the previous point's count, down while one fewer still resolves and up while
     /// it does not, which is the smallest count when resolution is monotone in the count; every
-    /// law kept is one the exact Bessel owner accepted at its own count. The fitted 19-pole order
-    /// is checked even if the walk starts above it. The admission still
+    /// law kept is one the exact Bessel owner accepted at its own count. If the Jacobi search
+    /// cannot admit the band, also try the fitted 19-pole spectrum when the ceiling permits it.
+    /// This keeps its fast decay rates out of otherwise resolved Jacobi points. The admission
     /// reports the supplied ceiling as `resolution` and the actual state as `memory_dofs`.
     ///
     /// The live gas refresh rebuilds with a fixed count and refuses a duct attached this way.
@@ -259,28 +260,18 @@ impl DgDuct {
     }
 }
 
-/// Find the lowest count reachable by walking down from an accepted count until the first
-/// failure. Start with the fitted wide-band order when it is below the initial count and admits
-/// the band. Otherwise walk up from the initial count until a law admits or the ceiling refuses.
+/// Walk up to an admitted Jacobi count, then down to the last contiguous count that admits.
 fn smallest_resolving<T, R>(
     mut build: impl FnMut(usize) -> Result<T, R>,
     start: usize,
     ceiling: usize,
 ) -> Result<(usize, T), R> {
     let mut count = start.clamp(1, ceiling);
-    let fitted_count = ZkDiffusiveBasis::FITTED_WIDE_BAND_POLES;
-    let mut law = if count > fitted_count
-        && let Ok(fitted) = build(fitted_count)
-    {
-        count = fitted_count;
-        fitted
-    } else {
-        loop {
-            match build(count) {
-                Ok(law) => break law,
-                Err(reason) if count >= ceiling => return Err(reason),
-                Err(_) => count += 1,
-            }
+    let mut law = loop {
+        match build(count) {
+            Ok(law) => break law,
+            Err(reason) if count >= ceiling => return Err(reason),
+            Err(_) => count += 1,
         }
     };
     while count > 1 {
@@ -324,7 +315,10 @@ impl<M: DgMedium> DgDuct<M> {
             );
         }
         if self.viscothermal.is_some() || self.gas.porous_diffusive_model().is_some() {
-            return Err(invalid("DG circular-wall or intrinsic porous diffusion is already attached").into());
+            return Err(invalid(
+                "DG circular-wall or intrinsic porous diffusion is already attached",
+            )
+            .into());
         }
         let local = self.mesh.order + 1;
         if !(1..=MAX_ZK_DIFFUSIVE_POLES).contains(&resolution.poles_per_field)
@@ -372,25 +366,41 @@ impl<M: DgMedium> DgDuct<M> {
                 let area = core::f64::consts::PI * radius * radius;
                 let gas = gas_at(x)?;
                 gas.admit()?;
-                let mut build = |poles: usize| {
-                    let gamma = gas.heat_capacity_ratio();
-                    if gamma > 1.0
+                let gamma = gas.heat_capacity_ratio();
+                let mut build = |poles: usize, allow_fitted: bool| {
+                    let basis = if gamma > 1.0
                         && let Some(slot) = bases.get_mut(poles)
                     {
                         if slot.is_none() {
                             *slot = ZkDiffusiveBasis::new(poles).ok();
                         }
-                        if let Some(basis) = slot {
-                            return basis.bind(
-                                radius,
-                                gas.density_kg_m3(),
-                                gas.dynamic_viscosity_pa_s(),
-                                gamma,
-                                gas.prandtl(),
-                                resolution.band_rad_s,
-                                resolution.maximum_relative_error,
-                            );
-                        }
+                        slot.as_ref()
+                    } else {
+                        None
+                    };
+                    if !allow_fitted {
+                        return ZkDiffusive::new_jacobi(
+                            radius,
+                            gas.density_kg_m3(),
+                            gas.dynamic_viscosity_pa_s(),
+                            gamma,
+                            gas.prandtl(),
+                            poles,
+                            resolution.band_rad_s,
+                            resolution.maximum_relative_error,
+                            basis,
+                        );
+                    }
+                    if let Some(basis) = basis {
+                        return basis.bind(
+                            radius,
+                            gas.density_kg_m3(),
+                            gas.dynamic_viscosity_pa_s(),
+                            gamma,
+                            gas.prandtl(),
+                            resolution.band_rad_s,
+                            resolution.maximum_relative_error,
+                        );
                     }
                     // Keep the original refusal order and the viscous-only
                     // path when the paired basis is unavailable or unnecessary.
@@ -398,7 +408,7 @@ impl<M: DgMedium> DgDuct<M> {
                         radius,
                         gas.density_kg_m3(),
                         gas.dynamic_viscosity_pa_s(),
-                        gas.heat_capacity_ratio(),
+                        gamma,
                         gas.prandtl(),
                         poles,
                         resolution.band_rad_s,
@@ -406,14 +416,21 @@ impl<M: DgMedium> DgDuct<M> {
                     )
                 };
                 let law = if min_poles {
-                    smallest_resolving(build, last_poles, resolution.poles_per_field).map(
-                        |(poles, law)| {
+                    let ceiling = resolution.poles_per_field;
+                    let fitted = ZkDiffusiveBasis::FITTED_WIDE_BAND_POLES;
+                    smallest_resolving(|poles| build(poles, false), last_poles, ceiling)
+                        .or_else(|reason| {
+                            if fitted > ceiling {
+                                return Err(reason);
+                            }
+                            build(fitted, true).map(|law| (fitted, law)).or(Err(reason))
+                        })
+                        .map(|(poles, law)| {
                             last_poles = poles;
                             law
-                        },
-                    )
+                        })
                 } else {
-                    build(resolution.poles_per_field)
+                    build(resolution.poles_per_field, true)
                 }
                 .map_err(|reason| DuctError::WallDiffusionUnresolved {
                     reason,
@@ -704,4 +721,3 @@ impl DgState {
 
 #[cfg(test)]
 mod tests;
-

@@ -2892,6 +2892,10 @@ same Bessel wall laws under the original error budget. This preserves the
 Poiseuille limit, both static storage moments, and the gamma=1 thermal limit.
 The original Jacobi coefficients are used whenever they pass. The fitted
 quantities are dimensionless rates and weights from analytic Bessel values.
+`ZkDiffusive::new_jacobi` uses the same physical admission and can take a
+prepared basis of the requested order. The adaptive DG search uses this
+Jacobi-only entry point, then tries the fitted 19-pole spectrum when the
+whole Jacobi search refuses. Accepted Jacobi points keep their decay rates.
 The full-range regression compares both wall errors with the exact
 Bessel owner at 4,098 frequencies including the endpoints and checks the
 unchanged `1e-4` threshold for shear 1 through 10,000 in air.
