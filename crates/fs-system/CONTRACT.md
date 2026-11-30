@@ -300,14 +300,26 @@ constructors:
   and insulated by default. A contact face remains a field trace and refuses
   a scalar source. Source histories retain the generic source path's units,
   event boundaries, and provenance.
-  No claim: bulk `density`, `specific_heat_capacity.held`,
-  `thermal_conductivity.held`, and interface `R''` are queried once and held
-  constant (initial temperatures are checked against the interface card's `T`
-  domain and temperature-varying `R''(T)` is refused); order `!= 1`, non-box
-  or rotated geometry, non-abutting faces, third bodies, and volumetric heat
-  sources on FE conduction bodies are refused. Regression cases in
-  `tests/conduction_lowering.rs` and `tests/lowering_registry.rs` cover surface
-  heating, diffusion, pulse events, nonmatching contact, and solver parity.
+  Contact resistance follows the local mean of both interpolated trace
+  temperatures at every overlap quadrature point through the owner's
+  `TraceResistanceLaw` and `ConductanceMatrix::following`, including its
+  analytic Newton tangent. The interface's declared `state.T` (ambient
+  temperature when omitted) selects the reference claim; that claim remains
+  pinned, and other query coordinates stay fixed. Initial admission checks
+  the actual initial trace temperatures even when a reference `T` is given.
+  Scalar laws also retain live validity checks, so a step that leaves the
+  pinned claim's support is refused rather than extrapolated. The resistance
+  and total conductance in the receipt are labelled `*.reference`.
+  No claim: these validity checks cover contact quadrature points, not every
+  point of either trace. The owner's constant scalar and supported linear
+  curves are admitted; surfaces over temperature coordinates and unsupported
+  interpolation are refused. Bulk `density`, `specific_heat_capacity.held`,
+  and `thermal_conductivity.held` are queried once and held constant; order
+  `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
+  volumetric heat sources on FE conduction bodies are refused. Regression
+  cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
+  cover surface heating, diffusion, pulse events, nonmatching contact,
+  live contact resistance, validity refusals, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named

@@ -3261,7 +3261,12 @@ fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
         ("thermal_conductivity", 10.0, THERMAL_COND),
     ] {
         claims
-            .insert_claim(scalar_claim(name, value, dims, "synthetic FE thermal fixture"))
+            .insert_claim(scalar_claim(
+                name,
+                value,
+                dims,
+                "synthetic FE thermal fixture",
+            ))
             .unwrap();
     }
     let material = cards.insert_material(
@@ -3300,11 +3305,12 @@ fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
     let mut parts = Vec::new();
     let mut entities = Vec::new();
     let mut faces = Vec::new();
-    for (name, center_x, temperature_k, h_m) in [
-        ("hot", 0.01, 360.0, 0.02),
-        ("cold", 0.03, 300.0, 0.01),
-    ] {
-        let entity = catalog.declare(EntityDeclaration::part(root, name)).unwrap();
+    for (name, center_x, temperature_k, h_m) in
+        [("hot", 0.01, 360.0, 0.02), ("cold", 0.03, 300.0, 0.01)]
+    {
+        let entity = catalog
+            .declare(EntityDeclaration::part(root, name))
+            .unwrap();
         let face = catalog
             .declare(EntityDeclaration::surface(entity, "contact_face"))
             .unwrap();
@@ -3393,7 +3399,11 @@ fn nonmatching_fe_assembly_solves_monolithically_and_conserves_heat() {
     let names = ["fe_conduction.hot", "fe_conduction.cold"];
     for (name, vertices) in names.into_iter().zip([8, 27]) {
         assert_eq!(
-            monolithic.system.state::<Vec<f64>>(monolithic.node_map[name]).unwrap().len(),
+            monolithic
+                .system
+                .state::<Vec<f64>>(monolithic.node_map[name])
+                .unwrap()
+                .len(),
             vertices
         );
     }
@@ -3417,9 +3427,12 @@ fn nonmatching_fe_assembly_solves_monolithically_and_conserves_heat() {
                         "step {step}, {name} vertex {vertex}: {actual} vs {expected} K"
                     );
                 }
-                heat[side] = monolithic.system.ledger().nodes[node.index()].port_energy_in_j.value();
+                heat[side] = monolithic.system.ledger().nodes[node.index()]
+                    .port_energy_in_j
+                    .value();
                 let reference_heat = interface.system.ledger().nodes[reference_node.index()]
-                    .port_energy_in_j.value();
+                    .port_energy_in_j
+                    .value();
                 assert!((heat[side] - reference_heat).abs() <= 1.0e-7);
                 let Some(fs_system::lowering::Observed::Cell(mean_k)) =
                     monolithic.observers[&entities[side]](&monolithic.system)
