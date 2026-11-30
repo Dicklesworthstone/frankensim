@@ -3,6 +3,9 @@
 //! lowering with zero Rust changes, named refusals, receipt completeness, and
 //! `AcousticAssembly` family registry entries.
 
+#[path = "lowering_registry/thermal_contact.rs"]
+mod thermal_contact;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use fs_alloc::{ArenaConfig, ArenaPool};

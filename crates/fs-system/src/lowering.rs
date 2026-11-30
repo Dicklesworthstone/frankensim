@@ -64,6 +64,7 @@ mod control;
 
 /// Card-bound diffuse-gray surface exchange on the shared thermal ports.
 mod radiation;
+mod thermal_contact;
 
 /// Schema identifier for serialized [`LoweringReceipt`] payloads stored in
 /// `fs-ledger`.
@@ -5297,7 +5298,7 @@ pub(crate) fn query_thermal_conductance(
     state: &[(fs_scenario::assembly::ParameterKey, fs_qty::QtyAny)],
     resistance_law: bool,
     env: MatDbQueryEnv,
-) -> Result<f64, LoweringError> {
+) -> Result<(f64, PropertyUsageReceipt), LoweringError> {
     let inv = |d: &str| LoweringError::Invalid {
         item: scope.to_owned(),
         detail: d.to_owned(),
@@ -5312,14 +5313,12 @@ pub(crate) fn query_thermal_conductance(
     } else {
         (None, "thermal_conductance")
     };
-    let s = rec
-        .query_interface_property(scope, entry, state, prop, prop, env)?
-        .0;
+    let (s, receipt) = rec.query_interface_property(scope, entry, state, prop, prop, env)?;
     let Some(a) = area else {
         if s.dims != CONDUCTANCE_DIMS {
             return Err(inv("thermal_conductance must have dimensions [W/K]"));
         }
-        return Ok(s.value);
+        return Ok((s.value, receipt));
     };
     let g = a / s.value;
     if s.dims != CONTACT_RESISTANCE_DIMS || s.value <= 0.0 || !g.is_finite() {
@@ -5327,7 +5326,7 @@ pub(crate) fn query_thermal_conductance(
     }
     rec.record_declared_field("area", a, AREA_DIMS, scope, "state.area");
     rec.record_declared_field("thermal_conductance", g, CONDUCTANCE_DIMS, scope, "A/R''");
-    Ok(g)
+    Ok((g, receipt))
 }
 
 fn wire_thermal_ends(
@@ -5420,8 +5419,10 @@ fn lower_thermal_interface(
         _ => (&[][..], None),
     };
     let (mut recorder, env) = (ProvenanceRecorder::default(), ctx.query_env());
-    let mut g_eff =
+    let (mut g_eff, reference) =
         query_thermal_conductance(&scope, &mut recorder, entry, state, resistance_law, env)?;
+    let live = thermal_contact::bind(ctx, entry, &reference, resistance_law, &mut recorder)?;
+    let mut series_conductance = None;
     if let Some(tb) = third_body {
         // Optional third-body TIM contributes series thermal resistance when
         // thermal_conductivity is present on the third-body card.
@@ -5440,23 +5441,64 @@ fn lower_thermal_interface(
             &scope,
             "third_body.film_thickness",
         );
-        // Combine per-unit-area film conductance k_tim / thickness in series
-        // using contact_area from interface state if provided, else 1 m^2 nominal.
-        let area = state
+        // A live film uses the explicitly declared contact_area, or the
+        // contact's area when no separate film area is authored. Only the
+        // legacy constant path retains its nominal 1 m^2 fallback.
+        let area_decl = state
             .iter()
             .find(|(k, _)| k.name == "contact_area")
-            .map_or(1.0, |(_, q)| {
-                recorder.record_declared_field(
-                    "contact_area",
-                    q.value,
-                    q.dims,
-                    &scope,
-                    "state.contact_area",
-                );
-                q.value
+            .or_else(|| {
+                if live.is_some() {
+                    state.iter().find(|(k, _)| k.name == "area")
+                } else {
+                    None
+                }
             });
+        let invalid_area = || LoweringError::Invalid {
+            item: scope.clone(),
+            detail: "live thermal contact requires an explicit positive contact_area or area [m^2] for the third-body film".into(),
+        };
+        let area = if let Some((key, q)) = area_decl {
+            if live.is_some()
+                && !(key.dims == AREA_DIMS
+                    && q.dims == AREA_DIMS
+                    && q.value.is_finite()
+                    && q.value > 0.0)
+            {
+                return Err(invalid_area());
+            }
+            let field = if key.name == "contact_area" {
+                "state.contact_area"
+            } else {
+                "state.area"
+            };
+            recorder.record_declared_field("contact_area", q.value, q.dims, &scope, field);
+            q.value
+        } else if live.is_some() {
+            return Err(invalid_area());
+        } else {
+            1.0
+        };
         let g_tim = k_tim.value * area / tb.film_thickness.value;
-        g_eff = (g_eff * g_tim) / (g_eff + g_tim);
+        series_conductance = Some(g_tim);
+        if live.is_some() {
+            if k_tim.dims != THERMAL_CONDUCTIVITY_DIMS
+                || tb.film_thickness.dims != LENGTH_DIMS
+                || !(area.is_finite()
+                    && area > 0.0
+                    && k_tim.value > 0.0
+                    && tb.film_thickness.value > 0.0)
+            {
+                return Err(LoweringError::Invalid {
+                    item: scope,
+                    detail: "live thermal contact requires positive dimensioned third-body conductivity, thickness and contact area".into(),
+                });
+            }
+            let (small, large) = (g_eff.min(g_tim), g_eff.max(g_tim));
+            g_eff = small / (1.0 + small / large);
+        } else {
+            g_eff = (g_eff * g_tim) / (g_eff + g_tim);
+        }
         recorder.record_declared_field(
             "effective_thermal_conductance",
             g_eff,
@@ -5466,13 +5508,18 @@ fn lower_thermal_interface(
         );
     }
 
-    let cond = Conductance::new(g_eff).map_err(|source| LoweringError::Element {
+    let node_name = format!("interface.{}", ctx.interface.name);
+    let element_error = |source| LoweringError::Element {
         item: scope.clone(),
         source,
-    })?;
-    let node_name = format!("interface.{}", ctx.interface.name);
-    let node =
-        graph.add_with_tangent_and_residual(&node_name, Some(ctx.interface.entity), cond, ())?;
+    };
+    let node = if let Some(law) = live {
+        let cond = law.element(series_conductance).map_err(element_error)?;
+        graph.add_with_tangent_and_residual(&node_name, Some(ctx.interface.entity), cond, ())?
+    } else {
+        let cond = Conductance::new(g_eff).map_err(element_error)?;
+        graph.add_with_tangent_and_residual(&node_name, Some(ctx.interface.entity), cond, ())?
+    };
     let ports = [graph.port(node, "a")?, graph.port(node, "b")?];
     wire_thermal_ends(ctx, graph, &mut recorder, ports, &scope)?;
 

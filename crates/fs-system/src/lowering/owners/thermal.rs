@@ -660,7 +660,7 @@ fn contacts(
             return Err(it.invalid("a thermal contact needs a positive :area [m^2]"));
         };
         let (env, item, area) = (query_env(ctx), it.item.clone(), area.value);
-        let g = query_thermal_conductance(&item, &mut it.r, entry, state, resistance, env)?;
+        let (g, _) = query_thermal_conductance(&item, &mut it.r, entry, state, resistance, env)?;
         if !resistance {
             it.r.record_declared_field("area", area, AREA, &item, "state.area");
         }

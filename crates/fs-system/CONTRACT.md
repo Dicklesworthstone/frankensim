@@ -503,6 +503,33 @@ The hook adds no material dependency to fs-system: a physics/material
 owner supplies its source law, while the shared component owns the heat,
 entropy, tangent and composition behavior.
 
+## Live card-bound lumped thermal contact
+
+The kernel lowering of `thermal-conductance` and
+`thermal-contact-resistance` admits positive `LinearInside` curves over
+`T` [K]. The interface card's `T` is the arithmetic mean of its two live
+heat-port temperatures; other query coordinates remain at their declared
+reference values. Every proposal and tangent queries the originally selected
+claim, refusing both validity-domain and knot-span exits even at equilibrium.
+Scalars keep the original constant element and its identity.
+
+The existing `ConductanceMatrix` supplies the conservative heat and entropy
+accounts and both tangent and stage-residual tiers. For conductance cards,
+`G = G(T)`; for area-specific resistance cards, `G = A/R''(T)` with the
+declared area. A third-body film retains its held conductivity and adds its
+conductance in series. A live film requires positive dimensioned
+`state.contact_area`, or `state.area` when no separate film area is authored;
+its receipt names the declaration actually used. Analytic partials include the
+curve slope, the inverse resistance and the series reduction. At an interior
+knot they use the right segment; at either endpoint they use the inward segment.
+
+Receipts label live property samples `.reference`; durable identity binds the
+card, selected reference receipt, area and optional series conductance. This
+does not add finite-body conduction, dynamic third-body properties or a new
+material authority. Owner-group thermal timelines retain their own caloric
+and contact laws. The lowering-registry tests compare both solver tiers with
+an independent midpoint energy solve and check atomic domain-exit refusal.
+
 ## Diffuse-gray radiative exchange
 
 `ConductanceMatrix::gray_radiation(area_m2, [emissivity_a, emissivity_b])`
