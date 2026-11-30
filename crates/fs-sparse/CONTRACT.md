@@ -158,15 +158,16 @@ cycle; this retained capacity is included in numeric-payload admission. Each
 call applies the permutation in place, visits the original block-then-panel
 fused reductions and original 1x1/2x2 diagonal arithmetic, then restores the
 original variable order. Independent callers own separate output slices.
-The original allocating `solve` remains available and unchanged.
+The allocating `solve` keeps its gathered arithmetic and reuses one front
+buffer across the forward and backward sweeps of each call.
 
 These entries are synchronous, like the original owner. They do not add
 mid-solve cancellation, a throughput target, or a cross-ISA qualification.
 The existing residual and RHS-scale fixtures now compare allocating, portable
 in-place, dispatched in-place and caller-output results bitwise, including
 indefinite/delayed pivots. Empty and disconnected factors are covered.
-Native execution of the added paths remains pending; earlier green runs do
-not qualify these new entries.
+The native x86-64 unit suite passed on FMA and portable dispatch hosts,
+including these solve paths.
 
 ## Invariants
 IRP M1.5-W1 extends the direct owner with `DirectOrdering::NestedDissection`

@@ -407,19 +407,49 @@ fn check_shapes(k: &Csr, m: &Csr) -> Result<usize, ModalError> {
 /// K − σ·M with the UNION pattern of K and M regardless of σ (stored zeros
 /// are kept), so one symbolic analysis serves every shift.
 fn shifted_pencil(k: &Csr, m: &Csr, sigma: f64) -> Csr {
+    use std::cmp::Ordering;
+
     let n = k.nrows();
-    let mut coo = Coo::new(n, n);
-    for r in 0..n {
-        let (cols, vals) = k.row(r);
-        for (&c, &v) in cols.iter().zip(vals) {
-            coo.push(r, c, v);
+    let mut offsets = Vec::with_capacity(n + 1);
+    let mut columns = Vec::with_capacity(k.nnz().max(m.nnz()));
+    let mut values = Vec::with_capacity(columns.capacity());
+    offsets.push(0);
+    for row in 0..n {
+        let (kc, kv) = k.row(row);
+        let (mc, mv) = m.row(row);
+        if kc == mc {
+            columns.extend_from_slice(kc);
+            values.extend(kv.iter().zip(mv).map(|(&a, &b)| a + (-sigma * b)));
+        } else {
+            let (mut i, mut j) = (0, 0);
+            while i < kc.len() && j < mc.len() {
+                match kc[i].cmp(&mc[j]) {
+                    Ordering::Less => {
+                        columns.push(kc[i]);
+                        values.push(kv[i]);
+                        i += 1;
+                    }
+                    Ordering::Greater => {
+                        columns.push(mc[j]);
+                        values.push(-sigma * mv[j]);
+                        j += 1;
+                    }
+                    Ordering::Equal => {
+                        columns.push(kc[i]);
+                        values.push(kv[i] + (-sigma * mv[j]));
+                        i += 1;
+                        j += 1;
+                    }
+                }
+            }
+            columns.extend_from_slice(&kc[i..]);
+            values.extend_from_slice(&kv[i..]);
+            columns.extend_from_slice(&mc[j..]);
+            values.extend(mv[j..].iter().map(|&v| -sigma * v));
         }
-        let (mc, mv) = m.row(r);
-        for (&c, &v) in mc.iter().zip(mv) {
-            coo.push(r, c, -sigma * v);
-        }
+        offsets.push(columns.len());
     }
-    coo.assemble()
+    Csr::from_parts(n, n, offsets, columns, values)
 }
 
 fn mass_coordinate_scales(m: &Csr) -> Result<Vec<f64>, ModalError> {
@@ -496,7 +526,8 @@ fn lanczos_sweep(
     apply_m: &mut dyn FnMut(&[f64], &mut [f64]),
     solve_shifted: &mut dyn FnMut(&[f64], &mut [f64]),
     converged: &[(f64, Vec<f64>)],
-) -> SweepOutcome {
+    checkpoint: &mut dyn FnMut() -> Result<(), ModalError>,
+) -> Result<SweepOutcome, ModalError> {
     let mut basis: Vec<Vec<f64>> = Vec::new(); // M-orthonormal v_j
     let mut mbasis: Vec<Vec<f64>> = Vec::new(); // M·v_j (cached)
     let mut alphas: Vec<f64> = Vec::new();
@@ -532,10 +563,10 @@ fn lanczos_sweep(
         .max(0.0)
         .sqrt();
     if nrm <= 0.0 {
-        return SweepOutcome {
+        return Ok(SweepOutcome {
             accepted: Vec::new(),
             iters: 0,
-        };
+        });
     }
     for slot in &mut v {
         *slot /= nrm;
@@ -544,6 +575,7 @@ fn lanczos_sweep(
     let mut iters = 0usize;
     let mut accepted: Vec<(f64, Vec<f64>)> = Vec::new();
     while iters < budget && basis.len() < n {
+        checkpoint()?;
         // Cache M·v_j.
         let mut mv = vec![0.0f64; n];
         apply_m(&v, &mut mv);
@@ -605,6 +637,7 @@ fn lanczos_sweep(
             continue;
         }
         // Ritz extraction on the tridiagonal T_j (small dense; j ≤ budget).
+        checkpoint()?;
         let mut t = vec![0.0f64; jn * jn];
         for (i, &a) in alphas.iter().enumerate() {
             t[i * jn + i] = a;
@@ -640,13 +673,12 @@ fn lanczos_sweep(
         let stop = breakdown || basis.len() == n || iters == budget || ready.len() >= need;
         if stop {
             // Harvest all ready Ritz pairs into problem space.
+            let axpy = fs_simd::ops().axpy;
             for &(_th, ri) in &ready {
                 let mut phi = vec![0.0f64; n];
                 for (bi, b) in basis.iter().enumerate() {
                     let c = y[bi * jn + ri];
-                    for (slot, bv) in phi.iter_mut().zip(b) {
-                        *slot = c.mul_add(*bv, *slot);
-                    }
+                    axpy(c, b, &mut phi);
                 }
                 let th = theta[ri];
                 accepted.push((sigma + 1.0 / th, phi));
@@ -659,7 +691,7 @@ fn lanczos_sweep(
             *slot = *wv / beta;
         }
     }
-    SweepOutcome { accepted, iters }
+    Ok(SweepOutcome { accepted, iters })
 }
 
 /// Looseness of [`ritz_screen_may_stop`] against the exact Ritz test.
@@ -854,6 +886,7 @@ struct PreparedPencil<'a> {
     scales: Option<Vec<f64>>,
     scaled: Option<(Csr, Csr)>,
     p_sym: SymbolicLdlt,
+    separate_mass_symbolic_analysis: bool,
 }
 impl<'a> PreparedPencil<'a> {
     fn new(
@@ -898,11 +931,20 @@ impl<'a> PreparedPencil<'a> {
             .transpose()?;
         let (work_k, work_m) = scaled.as_ref().map_or((k, m), |(ks, ms)| (ks, ms));
 
-        // One symbolic analysis serves every shift (union pattern).
-        let a_lo = shifted_pencil(work_k, work_m, lo);
-        checkpoint()?;
-        let p_sym = SymbolicLdlt::analyze_with_coordinates(&a_lo, opts.ordering, coordinates)
-            .map_err(|source| ModalError::Factor { shift: lo, source })?;
+        // Scaling and shifts preserve stored zeros. When the structures match,
+        // the shifted union has exactly the mass factor's symbolic pattern.
+        let shared_pattern =
+            k.nnz() == m.nnz() && (0..k.nrows()).all(|row| k.row(row).0 == m.row(row).0);
+        let p_sym = if shared_pattern {
+            checkpoint()?;
+            m_sym
+        } else {
+            drop(m_sym);
+            let a_lo = shifted_pencil(work_k, work_m, lo);
+            checkpoint()?;
+            SymbolicLdlt::analyze_with_coordinates(&a_lo, opts.ordering, coordinates)
+                .map_err(|source| ModalError::Factor { shift: lo, source })?
+        };
         Ok(Self {
             k,
             m,
@@ -910,6 +952,7 @@ impl<'a> PreparedPencil<'a> {
             scales,
             scaled,
             p_sym,
+            separate_mass_symbolic_analysis: !shared_pattern,
         })
     }
 
@@ -947,15 +990,14 @@ impl<'a> PreparedPencil<'a> {
         let (below_low, below_high) = if let Some(counts) = counts {
             counts
         } else {
-            let a_lo = shifted_pencil(work_k, work_m, lo);
-            let f_lo = factor_at(lo, &a_lo, &mut factorizations)?;
-            let a_hi = shifted_pencil(work_k, work_m, hi);
-            let f_hi = factor_at(hi, &a_hi, &mut factorizations)?;
-            let below_low = f_lo.inertia().negative;
-            let below_high = f_hi.inertia().negative;
-            drop(f_lo);
-            drop(f_hi);
-            (below_low, below_high)
+            let mut count_below = |shift| -> Result<usize, ModalError> {
+                // Keep only the count so the matrix and factor are released
+                // before preparing the next endpoint.
+                let shifted = shifted_pencil(work_k, work_m, shift);
+                let factor = factor_at(shift, &shifted, &mut factorizations)?;
+                Ok(factor.inertia().negative)
+            };
+            (count_below(lo)?, count_below(hi)?)
         };
         let expected = below_high - below_low;
 
@@ -1052,7 +1094,8 @@ impl<'a> PreparedPencil<'a> {
                 &mut apply_m,
                 &mut solve_shifted,
                 &converged,
-            );
+                checkpoint,
+            )?;
             iters_used += sweep.iters;
             let found_any = !sweep.accepted.is_empty();
             for (lambda, phi) in sweep.accepted {
@@ -1184,7 +1227,8 @@ pub fn shift_invert_modes_mfree(
             &mut apply_m,
             &mut solve_shifted,
             &converged,
-        );
+            &mut || Ok(()),
+        )?;
         iters += sweep.iters;
         // Keep pairs nearest the pole first (largest |θ| ⇔ nearest σ).
         let mut got = sweep.accepted;
@@ -1850,6 +1894,41 @@ pub fn recentred_dense_radii(
 mod tests {
     use super::*;
 
+    #[test]
+    fn lanczos_cancels_after_the_first_shifted_solve() {
+        let n = 8;
+        let solve_calls = std::cell::Cell::new(0);
+        let mut apply_m = |input: &[f64], output: &mut [f64]| output.copy_from_slice(input);
+        let mut solve_shifted = |input: &[f64], output: &mut [f64]| {
+            solve_calls.set(solve_calls.get() + 1);
+            for (index, (rhs, result)) in input.iter().zip(output).enumerate() {
+                *result = rhs / (index + 1) as f64;
+            }
+        };
+        let outcome = lanczos_sweep(
+            n,
+            0.0,
+            None,
+            n,
+            n,
+            1e-10,
+            0xF5_0DA1,
+            &mut apply_m,
+            &mut solve_shifted,
+            &[],
+            &mut || {
+                if solve_calls.get() == 0 {
+                    Ok(())
+                } else {
+                    Err(ModalError::Cancelled)
+                }
+            },
+        );
+
+        assert!(matches!(outcome, Err(ModalError::Cancelled)));
+        assert_eq!(solve_calls.get(), 1);
+    }
+
     /// tridiag(-1, 2, -1): eigenvalues 2 − 2cos(iπ/(n+1)).
     fn tridiag_k(n: usize) -> Csr {
         let mut coo = Coo::new(n, n);
@@ -2220,6 +2299,45 @@ mod tests {
         let rep = slice_window(&k, &m, (-1.0, -0.5), &SliceOptions::default()).expect("empty");
         assert_eq!(rep.expected, 0);
         assert!(rep.modes.is_empty());
+    }
+
+    #[test]
+    fn shifted_pencil_matches_triplet_union_bits() {
+        let k = Csr::from_parts(
+            5,
+            5,
+            vec![0, 2, 4, 6, 6, 8],
+            vec![0, 2, 1, 2, 0, 3, 2, 4],
+            vec![-0.0, 1.0, 2.0, 4.0, 2.0, 3.0, -0.0, 4.0],
+        );
+        let m = Csr::from_parts(
+            5,
+            5,
+            vec![0, 2, 4, 5, 6, 8],
+            vec![1, 2, 0, 3, 0, 2, 2, 4],
+            vec![0.0, 0.5, 1.0, 2.0, -3.0, 2.0, 0.0, 2.0],
+        );
+        for sigma in [-2.0, -0.0, 0.0, 2.0] {
+            let mut coo = Coo::new(5, 5);
+            for row in 0..5 {
+                let (cols, vals) = k.row(row);
+                for (&col, &val) in cols.iter().zip(vals) {
+                    coo.push(row, col, val);
+                }
+                let (cols, vals) = m.row(row);
+                for (&col, &val) in cols.iter().zip(vals) {
+                    coo.push(row, col, -sigma * val);
+                }
+            }
+            let reference = coo.assemble();
+            let shifted = shifted_pencil(&k, &m, sigma);
+            for row in 0..5 {
+                let (rc, rv) = reference.row(row);
+                let (sc, sv) = shifted.row(row);
+                assert_eq!(rc, sc);
+                assert!(rv.iter().zip(sv).all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
     }
 
     #[test]

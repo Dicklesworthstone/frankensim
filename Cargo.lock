@@ -2308,6 +2308,7 @@ dependencies = [
  "fs-math",
  "fs-mms",
  "fs-rand",
+ "fs-simd",
  "fs-solid",
  "fs-sparse",
  "fsci-linalg",

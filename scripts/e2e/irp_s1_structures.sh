@@ -3,6 +3,15 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 readonly REPO_ROOT
+readonly BUILD_JOBS=2
+readonly -a EIGEN_BINARIES=(nested_dissection direct_casebook parallel_windows cross_isa_golden modal_casebook)
+readonly -a STRUCTURAL_BINARIES=(
+  tet10 fs_solid_lib shell_obstacle_course planar_outline arched_outline_shell
+  hex visco_elements nested_dissection parallel_windows solid_parts tet_improve
+  gmsh_high_order step_import shell_solid_crosscheck
+  nonlinear_eigen fs_la_lib fs_bem_lib bem_loaded_plate_modes
+)
+readonly EIGEN_ALLOCATOR='glibc.malloc.hugetlb=1:glibc.malloc.arena_max=1'
 readonly -a EXPECTED_TESTS=(
   g1_mms_orders_isotropic_and_rotated_orthotropic
   g1_curved_boundary_projection_reduces_geometry_error
@@ -89,6 +98,16 @@ readonly -a SHELL_TESTS=(
   g0_drilling_alpha_insensitivity
   report_dkt_rung_on_obstacle_course
 )
+readonly QUADRATIC_TEST=g1_beyn_matches_quadratic_dense_truth
+readonly LAMBERT_TEST=g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder
+readonly -a COMPLEX_BEM_TESTS=(
+  g0_positive_real_axis_is_original_operator_bitwise
+  g1_complex_pulsating_sphere_converges_to_outgoing_analytic_impedance
+)
+readonly -a LOADED_PLATE_TESTS=(
+  g2_source_owned_plate_pole_and_contour_agree_in_original_equations
+  g1_panel_and_source_modal_axes_are_independent_and_live
+)
 
 list() {
   local test
@@ -106,6 +125,10 @@ list() {
   for test in "${ARCHING_TESTS[@]}"; do printf 'fs-plate:arched_outline_shell::%s\n' "$test"; done
   for test in "${ND_TESTS[@]}" g1_nd_fill_beats_amd_on_3d_grids; do printf 'fs-sparse:nested_dissection::%s\n' "$test"; done
   for test in "${WINDOW_TESTS[@]}" g2_million_dof_window_timing_receipt report_elastic_p1_tet10_fill; do printf 'fs-modal:parallel_windows::%s\n' "$test"; done
+  printf 'fs-modal:nonlinear_eigen::%s\n' "$QUADRATIC_TEST"
+  printf 'fs-la:lib::nonlinear_eig::beyn::tests::%s\n' "$LAMBERT_TEST"
+  for test in "${COMPLEX_BEM_TESTS[@]}"; do printf 'fs-bem:lib::helmholtz::laplace::complex::tests::%s\n' "$test"; done
+  for test in "${LOADED_PLATE_TESTS[@]}"; do printf 'fs-couple:bem_loaded_plate_modes::%s\n' "$test"; done
   printf 'fs-modal:lib::time::tests::%s\n' "$MODAL_TIME_TEST"
   printf 'fs-couple:bakeoff_string::string_bakeoff_receipt_is_reproduced_and_golden_pinned\n'
   printf 'fs-couple:bakeoff_dispersion::committed_dispersion_receipt_decides_and_modal_rows_are_untouched\n'
@@ -159,6 +182,14 @@ check() {
   for test in "${CROSSCHECK_TESTS[@]}"; do
     grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-couple/tests/shell_solid_crosscheck.rs" || { printf 'missing test: %s\n' "$test" >&2; return 1; }
   done
+  grep -Fq "fn ${QUADRATIC_TEST}(" "${REPO_ROOT}/crates/fs-modal/tests/nonlinear_eigen.rs" || return 1
+  grep -Fq "fn ${LAMBERT_TEST}(" "${REPO_ROOT}/crates/fs-la/src/nonlinear_eig/beyn_tests.rs" || return 1
+  for test in "${COMPLEX_BEM_TESTS[@]}"; do
+    grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-bem/src/helmholtz_complex/tests.rs" || { printf 'missing test: %s\n' "$test" >&2; return 1; }
+  done
+  for test in "${LOADED_PLATE_TESTS[@]}"; do
+    grep -Fq "fn ${test}(" "${REPO_ROOT}/crates/fs-couple/tests/bem_loaded_plate_modes.rs" || { printf 'missing test: %s\n' "$test" >&2; return 1; }
+  done
   grep -Fq "fn ${MODAL_TIME_TEST}(" "${REPO_ROOT}/crates/fs-modal/src/time.rs" || { printf 'missing test: %s\n' "$MODAL_TIME_TEST" >&2; return 1; }
   grep -Fq 'fn string_bakeoff_receipt_is_reproduced_and_golden_pinned(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_string.rs" || return 1
   grep -Fq 'fn committed_dispersion_receipt_decides_and_modal_rows_are_untouched(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_dispersion.rs" || return 1
@@ -175,103 +206,76 @@ run() {
     printf 'IRP S1 --run belongs to the central Linux verification host\n' >&2
     return 2
   fi
-  local output_dir started git_head host producer_exit=0 status=0 test missing=0
+  local bin_dir="${1:-}" output_dir started git_head host producer_exit=0 test missing=0
   output_dir="$(mktemp -d "${IRP_S1_RECEIPT_BASE:-${TMPDIR:-/tmp}}/frankensim-irp-s1.XXXXXX")"
+  output_dir="$(cd "$output_dir" && pwd -P)"
   started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  git_head="$(git -C "$REPO_ROOT" rev-parse HEAD)"
+  git_head="$(source_head)" || return $?
   host="$(uname -n)"
   printf 'IRP S1 live receipt: %s\n' "$output_dir"
-  local -a tet_command lib_command shell_command outline_command arching_command hex_command
-  local -a visco_command
-  if [[ -n "${IRP_S1_TET10_BIN:-}" && -n "${IRP_S1_LIB_BIN:-}" && -n "${IRP_S1_SHELL_BIN:-}" ]]; then
-    tet_command=("$IRP_S1_TET10_BIN" --exact --test-threads=1 --show-output "${EXPECTED_TESTS[@]}")
-    lib_command=("$IRP_S1_LIB_BIN" --exact --test-threads=1 --show-output "$REDUCE_TEST")
-    shell_command=("$IRP_S1_SHELL_BIN" --exact --test-threads=1 --show-output "${SHELL_TESTS[@]}")
-  else
-    tet_command=(cargo test --locked -j 12 -p fs-solid --test tet10 -- --exact --test-threads=1 --show-output "${EXPECTED_TESTS[@]}")
-    lib_command=(cargo test --locked -j 12 -p fs-solid --lib -- --exact --test-threads=1 --show-output "$REDUCE_TEST")
-    shell_command=(cargo test --locked -j 12 -p fs-plate --test shell_obstacle_course -- --exact --test-threads=1 --show-output "${SHELL_TESTS[@]}")
+  if [[ -n "$bin_dir" ]]; then
+    bin_dir="$(cd "$bin_dir" && pwd -P)"
+    for test in "${STRUCTURAL_BINARIES[@]}"; do
+      if [[ ! -x "$bin_dir/$test" ]] || ! awk -v name="$test" '$2 == name { found=1 } END { exit !found }' "$bin_dir/SHA256SUMS"; then
+        printf 'Missing checked structural executable %s\n' "$test" >&2
+        return 2
+      fi
+    done
+    (cd "$bin_dir" && sha256sum --strict -c SHA256SUMS)
+    cp "$bin_dir/SHA256SUMS" "$output_dir/"
   fi
-  if [[ -n "${IRP_S1_OUTLINE_BIN:-}" ]]; then
-    outline_command=("$IRP_S1_OUTLINE_BIN" --exact --test-threads=1 --show-output "${OUTLINE_TESTS[@]}")
-  else
-    outline_command=(cargo test --locked -j 12 -p fs-mesh --test planar_outline -- --exact --test-threads=1 --show-output "${OUTLINE_TESTS[@]}")
-  fi
-  if [[ -n "${IRP_S1_ARCHING_BIN:-}" ]]; then
-    arching_command=("$IRP_S1_ARCHING_BIN" --exact --test-threads=1 --show-output "${ARCHING_TESTS[@]}")
-  else
-    arching_command=(cargo test --locked -j 12 -p fs-plate --test arched_outline_shell -- --exact --test-threads=1 --show-output "${ARCHING_TESTS[@]}")
-  fi
-  if [[ -n "${IRP_S1_HEX_BIN:-}" ]]; then
-    hex_command=("$IRP_S1_HEX_BIN" --exact --test-threads=1 --show-output "${HEX_TESTS[@]}")
-  else
-    hex_command=(cargo test --locked -j 12 -p fs-solid --test hex -- --exact --test-threads=1 --show-output "${HEX_TESTS[@]}")
-  fi
-  if [[ -n "${IRP_S1_VISCO_BIN:-}" ]]; then
-    visco_command=("$IRP_S1_VISCO_BIN" --exact --test-threads=1 --show-output "${VISCO_TESTS[@]}")
-  else
-    visco_command=(cargo test --release --locked -j 12 -p fs-solid --test visco_elements -- --exact --test-threads=1 --show-output "${VISCO_TESTS[@]}")
-  fi
-  {
-    printf 'host=%s\ngit_head=%s\nstarted_utc=%s\n' "$host" "$git_head" "$started"
-    printf '%q ' "${tet_command[@]}"; printf '\n'
-    printf '%q ' "${lib_command[@]}"; printf '\n'
-    printf '%q ' "${shell_command[@]}"; printf '\n'
-    printf '%q ' "${outline_command[@]}"; printf '\n'
-    printf '%q ' "${arching_command[@]}"; printf '\n'
-    printf '%q ' "${hex_command[@]}"; printf '\n'
-    printf '%q ' "${visco_command[@]}"; printf '\n'
-    printf '%q ' cargo test --locked -j 12 -p fs-sparse --test nested_dissection -- --exact --test-threads=1 --show-output "${ND_TESTS[@]}"; printf '\n'
-    printf '%q ' cargo test --locked -j 12 -p fs-modal --test parallel_windows -- --exact --test-threads=1 --show-output "${WINDOW_TESTS[@]}"; printf '\n'
-    printf '%q ' cargo test --release --locked -j 12 -p fs-mesh --test solid_parts --test tet_improve -- --exact --test-threads=1 --show-output "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}"; printf '\n'
-    printf '%q ' cargo test --locked -j 12 -p fs-io --test gmsh_high_order --test step_import -- --exact --test-threads=1 --show-output "${GMSH_TESTS[@]}" "$STEP_TEST"; printf '\n'
-    printf '%q ' cargo test --release --locked -j 12 -p fs-couple --test shell_solid_crosscheck -- --exact --test-threads=1 --show-output "${CROSSCHECK_TESTS[@]}"; printf '\n'
-  } >"${output_dir}/command.txt"
-  export CARGO_BUILD_JOBS=12
-  export CARGO_TARGET_DIR="${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_test"
-  set +e
-  (cd "$REPO_ROOT" && "${tet_command[@]}") >"${output_dir}/stdout.log" 2>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${lib_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${shell_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${outline_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${arching_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${hex_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && "${visco_command[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  set -e
-  set +e
-  (cd "$REPO_ROOT" && cargo test --locked -j 12 -p fs-sparse --test nested_dissection -- --exact --test-threads=1 --show-output "${ND_TESTS[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && cargo test --locked -j 12 -p fs-modal --test parallel_windows -- --exact --test-threads=1 --show-output "${WINDOW_TESTS[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  # The undercut-bar ladder reaches 1.7 M tets on its third rung: release only.
-  (cd "$REPO_ROOT" && cargo test --release --locked -j 12 -p fs-mesh --test solid_parts --test tet_improve -- --exact --test-threads=1 --show-output "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  (cd "$REPO_ROOT" && cargo test --locked -j 12 -p fs-io --test gmsh_high_order --test step_import -- --exact --test-threads=1 --show-output "${GMSH_TESTS[@]}" "$STEP_TEST") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  # The spruce TET10 ladder reaches ~7.9e4 DOF per mirror class: release only.
-  (cd "$REPO_ROOT" && cargo test --release --locked -j 12 -p fs-couple --test shell_solid_crosscheck -- --exact --test-threads=1 --show-output "${CROSSCHECK_TESTS[@]}") >>"${output_dir}/stdout.log" 2>>"${output_dir}/stderr.log"
-  status=$?
-  if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
-  set -e
-  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}"; do
+  printf 'host=%s\ngit_head=%s\nstarted_utc=%s\n' "$host" "$git_head" "$started" >"$output_dir/command.txt"
+  export CARGO_BUILD_JOBS="$BUILD_JOBS"
+  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_test}"
+  cd "$REPO_ROOT"
+
+  structural_stage() {
+    local name="$1" binary="$2" profile="$3" package="$4" kind="$5" target="$6" status=0
+    shift 6
+    local -a command
+    if [[ -n "$bin_dir" ]]; then binary="$bin_dir/$name"; fi
+    if [[ -n "$binary" ]]; then
+      command=("$binary")
+    else
+      command=("${CARGO:-cargo}" test --locked -j "$BUILD_JOBS" -p "$package")
+      if [[ "$profile" == release ]]; then command+=(--release); fi
+      command+=("$kind")
+      if [[ -n "$target" ]]; then command+=("$target"); fi
+      command+=(--)
+    fi
+    command+=(--exact --test-threads=1 --show-output "$@")
+    # AGENTS.md RULE 1.1: every stage runs under a wall limit of one hour or less.
+    local -a limit=()
+    if command -v timeout >/dev/null 2>&1; then limit=(timeout "${IRP_S1_STAGE_TIMEOUT_S:-3500}"); fi
+    { printf '%q ' ${limit[@]+"${limit[@]}"} "${command[@]}"; printf '\n'; } >>"$output_dir/command.txt"
+    ${limit[@]+"${limit[@]}"} "${command[@]}" >>"$output_dir/stdout.log" 2>>"$output_dir/stderr.log" || status=$?
+    printf 'IRP S1 stage %s exit=%s\n' "$name" "$status"
+    if [[ "$status" -ne 0 ]]; then producer_exit="$status"; fi
+  }
+
+  structural_stage tet10 "${IRP_S1_TET10_BIN:-}" debug fs-solid --test tet10 "${EXPECTED_TESTS[@]}"
+  structural_stage fs_solid_lib "${IRP_S1_LIB_BIN:-}" debug fs-solid --lib '' "$REDUCE_TEST"
+  structural_stage shell_obstacle_course "${IRP_S1_SHELL_BIN:-}" debug fs-plate --test shell_obstacle_course "${SHELL_TESTS[@]}"
+  structural_stage planar_outline "${IRP_S1_OUTLINE_BIN:-}" debug fs-mesh --test planar_outline "${OUTLINE_TESTS[@]}"
+  structural_stage arched_outline_shell "${IRP_S1_ARCHING_BIN:-}" debug fs-plate --test arched_outline_shell "${ARCHING_TESTS[@]}"
+  structural_stage hex "${IRP_S1_HEX_BIN:-}" debug fs-solid --test hex "${HEX_TESTS[@]}"
+  structural_stage visco_elements "${IRP_S1_VISCO_BIN:-}" release fs-solid --test visco_elements "${VISCO_TESTS[@]}"
+  structural_stage nested_dissection '' debug fs-sparse --test nested_dissection "${ND_TESTS[@]}"
+  structural_stage parallel_windows '' debug fs-modal --test parallel_windows "${WINDOW_TESTS[@]}"
+  # These ladders require release optimization even with no staged executable.
+  structural_stage solid_parts '' release fs-mesh --test solid_parts "${SOLID_PARTS_TESTS[@]}"
+  structural_stage tet_improve '' release fs-mesh --test tet_improve "${TET_IMPROVE_TESTS[@]}"
+  structural_stage gmsh_high_order '' debug fs-io --test gmsh_high_order "${GMSH_TESTS[@]}"
+  structural_stage step_import '' debug fs-io --test step_import "$STEP_TEST"
+  structural_stage shell_solid_crosscheck '' release fs-couple --test shell_solid_crosscheck "${CROSSCHECK_TESTS[@]}"
+  structural_stage nonlinear_eigen '' release fs-modal --test nonlinear_eigen "$QUADRATIC_TEST"
+  local lambert="nonlinear_eig::beyn::tests::$LAMBERT_TEST"
+  local -a complex_bem=("${COMPLEX_BEM_TESTS[@]/#/helmholtz::laplace::complex::tests::}")
+  structural_stage fs_la_lib '' release fs-la --lib '' "$lambert"
+  structural_stage fs_bem_lib '' release fs-bem --lib '' "${complex_bem[@]}"
+  structural_stage bem_loaded_plate_modes '' release fs-couple --test bem_loaded_plate_modes "${LOADED_PLATE_TESTS[@]}"
+
+  for test in "${ND_TESTS[@]}" "${WINDOW_TESTS[@]}" "${SOLID_PARTS_TESTS[@]}" "${TET_IMPROVE_TESTS[@]}" "${GMSH_TESTS[@]}" "$STEP_TEST" "${CROSSCHECK_TESTS[@]}" "$QUADRATIC_TEST" "$lambert" "${complex_bem[@]}" "${LOADED_PLATE_TESTS[@]}"; do
     if ! grep -Fqx "test ${test} ... ok" "${output_dir}/stdout.log" "${output_dir}/stderr.log"; then missing=1; fi
   done
   for test in "${EXPECTED_TESTS[@]}" "${VISCO_TESTS[@]}" "$REDUCE_TEST" "${SHELL_TESTS[@]}" "${OUTLINE_TESTS[@]}" "${ARCHING_TESTS[@]}" "${HEX_TESTS[@]}"; do
@@ -280,7 +284,8 @@ run() {
     fi
   done
   if ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "${output_dir}/stdout.log" "${output_dir}/stderr.log"; then missing=1; fi
-  python3 -I - "$output_dir" "$host" "$git_head" "$started" "$producer_exit" "$missing" <<'PY'
+  python3 -I - "$output_dir" "$host" "$git_head" "$started" "$producer_exit" "$missing" \
+    "$QUADRATIC_TEST" "$LAMBERT_TEST" "${COMPLEX_BEM_TESTS[@]}" "${LOADED_PLATE_TESTS[@]}" <<'PY'
 import datetime
 import json
 import pathlib
@@ -288,6 +293,7 @@ import sys
 directory = pathlib.Path(sys.argv[1])
 host, head, started = sys.argv[2:5]
 producer_exit, missing = map(int, sys.argv[5:7])
+nonlinear_expected = set(sys.argv[7:])
 command = (directory / "command.txt").read_text()
 events = []
 for name in ("stdout.log", "stderr.log"):
@@ -304,6 +310,13 @@ for name in ("stdout.log", "stderr.log"):
 with (directory / "events.jsonl").open("w") as output:
     for event in events:
         output.write(json.dumps(event, allow_nan=False) + "\n")
+nonlinear_tests = [
+    row.get("test") for row in events
+    if row.get("bead") == "M1.5-W2" and row.get("verdict") == "pass"
+]
+if len(nonlinear_tests) != len(nonlinear_expected) or set(nonlinear_tests) != nonlinear_expected:
+    print("missing or duplicate nonlinear evidence", file=sys.stderr)
+    missing = 1
 passed = producer_exit == 0 and missing == 0 and bool(events)
 summary = dict(schema="frankensim.irp-s1-structures.e2e.v1", host=host,
                git_head=head, started_utc=started, producer_exit=producer_exit,
@@ -373,39 +386,172 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-run_eigen_scale() {
-  [[ "$(uname -s)" != Darwin ]] || { echo 'IRP .67 scale belongs to ts1, no Mac builds' >&2; return 2; }
+source_head() {
+  local head
+  head="$(git -C "$REPO_ROOT" rev-parse --verify HEAD 2>/dev/null || printf '%s' "${IRP_S1_SOURCE_HEAD:-}")"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || { printf 'Record the source base HEAD with IRP_S1_SOURCE_HEAD for a Linux source export\n' >&2; return 2; }
+  printf '%s\n' "$head"
+}
+
+capped_eigen_command() {
+  local cpu_quota="$1"
+  shift
+  # Expansions inside bash -c belong to the process in the scope.
+  # shellcheck disable=SC2016
+  systemd-run --user --scope --quiet -p MemoryMax=16G -p MemorySwapMax=0 \
+    -p "CPUQuota=$cpu_quota" -p OOMPolicy=continue bash -c '
+      set -euo pipefail
+      group="$(awk -F: '\''$1 == "0" { print $3 }'\'' /proc/self/cgroup)"
+      test -n "$group"
+      ledger="/sys/fs/cgroup$group"
+      memory="$(cat "$ledger/memory.max")"
+      swap="$(cat "$ledger/memory.swap.max")"
+      printf "memory.max=%s memory.swap.max=%s\n" "$memory" "$swap"
+      test "$memory" = 17179869184
+      test "$swap" = 0
+      printf "command="
+      printf "%q " "$@"
+      printf "\n"
+      status=0
+      /usr/bin/time -f "wall_s=%e user_s=%U sys_s=%S max_rss_kib=%M" \
+        timeout -k 5 3500 "$@" || status=$?
+      printf "runner_exit=%s memory.peak=%s\n" "$status" "$(cat "$ledger/memory.peak")"
+      cat "$ledger/memory.events"
+      test "$status" -eq 0 || exit "$status"
+      awk '\''($1 == "oom" || $1 == "oom_kill") && $2 != 0 { failed=1 } END { exit failed }'\'' "$ledger/memory.events"
+    ' irp-s1 "$@"
+}
+
+build_eigen_scale() {
+  local bin_dir="${1:?pass a new output directory}" head name
+  [[ "$(uname -s)" == Linux ]] || { printf 'Build IRP .67 on a Linux verification worker\n' >&2; return 2; }
+  head="$(source_head)" || return $?
+  mkdir "$bin_dir"
+  bin_dir="$(cd "$bin_dir" && pwd -P)"
   cd "$REPO_ROOT"
-  local output_dir
+  {
+    printf 'source_base_head=%s\n' "$head"
+    sha256sum Cargo.lock .cargo/config.toml crates/fs-sparse/src/direct.rs \
+      crates/fs-sparse/src/fma/mod.rs crates/fs-modal/src/lib.rs \
+      crates/fs-modal/src/windows.rs crates/fs-modal/tests/parallel_windows.rs
+    "${RUSTC:-rustc}" -vV
+  } >"$bin_dir/build-info.txt"
+  local -a targets=()
+  for name in "${EIGEN_BINARIES[@]}"; do targets+=(--test "$name"); done
+  # This profile matches the release optimization level used for the capped
+  # scale run and bounds compiler parallelism and link memory.
+  capped_eigen_command 400% env CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_LTO=false \
+    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=4 RUSTFLAGS='-Z threads=2 -Z no-parallel-backend' \
+    "${CARGO:-cargo}" test --release --locked -j "$BUILD_JOBS" -p fs-sparse -p fs-modal \
+    "${targets[@]}" --no-run --message-format=json 2>&1 | tee "$bin_dir/build.log"
+  python3 -I - "$bin_dir" "${EIGEN_BINARIES[@]}" <<'PY'
+import json
+import pathlib
+import shutil
+import sys
+
+directory = pathlib.Path(sys.argv[1])
+expected = set(sys.argv[2:])
+found = {}
+for line in (directory / "build.log").read_text().splitlines():
+    if not line.startswith("{"):
+        continue
+    row = json.loads(line)
+    target = row.get("target", {})
+    name = target.get("name")
+    if row.get("reason") == "compiler-artifact" and row.get("executable") and name in expected and "test" in target.get("kind", []):
+        if name in found:
+            sys.exit(f"multiple executables for {name}")
+        found[name] = row["executable"]
+if set(found) != expected:
+    sys.exit(f"missing release executables: {sorted(expected - set(found))}")
+for name, path in found.items():
+    shutil.copy2(path, directory / name)
+PY
+  (cd "$bin_dir" && sha256sum "${EIGEN_BINARIES[@]}" build-info.txt > SHA256SUMS)
+}
+
+run_eigen_scale() {
+  local bin_dir="${1:-}" output_dir name host cpu="${IRP_S1_EIGEN_CPU:-20}"
+  host="$(hostname -s)"
+  if [[ "$(uname -s)" != Linux || "$host" != thinkstation1 ]]; then
+    printf 'Run the IRP .67 scale fixtures on ts1 (thinkstation1)\n' >&2
+    return 2
+  fi
+  [[ "$cpu" =~ ^[0-9]+$ ]] || { printf 'IRP_S1_EIGEN_CPU must select one CPU\n' >&2; return 2; }
   output_dir="$(mktemp -d "${IRP_S1_RECEIPT_BASE:-${TMPDIR:-/tmp}}/frankensim-irp-s1-eigen.XXXXXX")"
   printf 'IRP .67 release receipts: %s\n' "$output_dir"
-  # No ignored tests. Scale functions exist only in release builds.
-  env CARGO_BUILD_JOBS=12 cargo test --release --locked -p fs-sparse --test nested_dissection g1_nd_fill_beats_amd_on_3d_grids -- --exact --nocapture --test-threads=1 2>&1 | tee "$output_dir/nd.log"
-  env CARGO_BUILD_JOBS=12 cargo test --release --locked -p fs-modal --test parallel_windows -- --exact --nocapture --test-threads=1 g2_million_dof_window_timing_receipt report_elastic_p1_tet10_fill 2>&1 | tee "$output_dir/windows.log"
-  python3 -I - "$output_dir" "$REPO_ROOT" <<'PY'
-import json,pathlib,platform,subprocess,sys
-out,root=map(pathlib.Path,sys.argv[1:])
-sha=subprocess.check_output(['git','-C',str(root),'rev-parse','HEAD'],text=True).strip()
-rows=[]
-for name in ('nd.log','windows.log'):
-    for line in (out/name).read_text().splitlines():
-        at=line.find('{"suite":"irp-s1"')
-        if at<0:continue
-        row=json.loads(line[at:]);row.update(git_sha=sha,host=platform.node(),command='scripts/e2e/irp_s1_structures.sh --run-eigen-scale',profile='release',native_exit_code=0)
+  if [[ -z "$bin_dir" ]]; then
+    bin_dir="$output_dir/binaries"
+    build_eigen_scale "$bin_dir"
+  fi
+  bin_dir="$(cd "$bin_dir" && pwd -P)"
+  (cd "$bin_dir" && sha256sum -c SHA256SUMS)
+  cp "$bin_dir/build-info.txt" "$bin_dir/SHA256SUMS" "$output_dir/"
+  local -a tests
+  for name in "${EIGEN_BINARIES[@]}"; do
+    tests=(--nocapture --test-threads 1)
+    if [[ "$name" == parallel_windows ]]; then tests+=(--skip g2_million_dof_window_timing_receipt); fi
+    capped_eigen_command 800% env "HOSTNAME=$host" "$bin_dir/$name" "${tests[@]}" 2>&1 | tee "$output_dir/$name.log"
+  done
+  capped_eigen_command 100% taskset -c "$cpu" env "HOSTNAME=$host" "GLIBC_TUNABLES=$EIGEN_ALLOCATOR" \
+    "$bin_dir/parallel_windows" --exact g2_million_dof_window_timing_receipt \
+    --test-threads 1 --nocapture 2>&1 | tee "$output_dir/windows-scale.log"
+  python3 -I - "$output_dir" "${EIGEN_BINARIES[@]}" <<'PY'
+import json
+import math
+import pathlib
+import platform
+import re
+import sys
+
+out = pathlib.Path(sys.argv[1])
+base_head = (out / "build-info.txt").read_text().splitlines()[0].split("=", 1)[1]
+rows = []
+for name in [*sys.argv[2:], "windows-scale"]:
+    text = (out / (name + ".log")).read_text()
+    assert re.search(r"^test result: ok\. [1-9][0-9]* passed", text, re.M), name
+    run = re.search(r"^runner_exit=0 memory\.peak=(\d+)$", text, re.M)
+    elapsed = re.search(r"^wall_s=(\d+(?:\.\d+)?) ", text, re.M)
+    assert run and elapsed and 0 < int(run[1]) <= 16 * 1024**3 and float(elapsed[1]) <= 3600, name
+    assert "memory.max=17179869184 memory.swap.max=0" in text, name
+    assert all(re.search(rf"^{event} 0$", text, re.M) for event in ("oom", "oom_kill")), name
+    for line in text.splitlines():
+        at = line.find('{"suite":"irp-s1"')
+        if at < 0:
+            continue
+        row = json.loads(line[at:])
+        row.update(source_base_head=base_head, host=platform.node(), profile="release",
+                   native_exit_code=0, peak_charged_bytes=int(run[1]), process_wall_s=float(elapsed[1]))
         rows.append(row)
-assert len([r for r in rows if r.get('test')=='g1_nd_fill_beats_amd_on_3d_grids'])==3
-assert len([r for r in rows if r.get('test')=='g2_million_dof_window_timing_receipt'])==2
-with (out/'events.jsonl').open('x') as f:
-    for row in rows:f.write(json.dumps(row,allow_nan=False)+'\n')
+nd = [row for row in rows if row.get("test") == "g1_nd_fill_beats_amd_on_3d_grids"]
+assert sorted(row["inputs"]["n"] for row in nd) == [27000, 91125, 216000]
+assert all(row["verdict"] == "pass" for row in nd)
+assert len([row for row in rows if row.get("test") == "report_elastic_p1_tet10_fill"]) == 4
+scale = [row for row in rows if row.get("test") == "g2_million_dof_window_timing_receipt"]
+assert sorted(row["inputs"]["fixture"] for row in scale) == ["elastic-block-1e5", "grid3d-1e6"]
+for row in scale:
+    fixture, n = row["inputs"]["fixture"], row["inputs"]["n"]
+    assert n == (1000000 if fixture == "grid3d-1e6" else 104544), fixture
+    counts = row["observed"]["counts"]
+    assert sum(counts) > 0 and (fixture != "grid3d-1e6" or counts == [1]), fixture
+    assert row["observed"]["peak_bytes"] <= row["inputs"]["memory_budget_bytes"], fixture
+    halfwidth = row["observed"]["max_rel_halfwidth"]
+    assert row["verdict"] == "pass" and math.isfinite(halfwidth) and 0 <= halfwidth <= 1e-8, fixture
+    assert row["receipt"]["endpoint_factorizations"] == 2 and row["receipt"]["pencil_symbolic_analyses"] == 1, fixture
+with (out / "events.jsonl").open("x") as f:
+    for row in rows:
+        f.write(json.dumps(row, allow_nan=False) + "\n")
 PY
 }
 
 case "${1:---check}" in
   --list) list ;;
   --check) check ;;
-  --run) run ;;
-  --run-eigen-scale) run_eigen_scale ;;
+  --run) run "${2:-}" ;;
+  --build-eigen-scale) build_eigen_scale "${2:-}" ;;
+  --run-eigen-scale) run_eigen_scale "${2:-}" ;;
   --renders) renders "${2:-}" ;;
   --compare) compare "${2:-}" "${3:-}" ;;
-  *) printf 'usage: %s [--list|--check|--run|--run-eigen-scale|--renders OUT.jsonl|--compare BEFORE.jsonl AFTER.jsonl]\n' "$0" >&2; exit 2 ;;
+  *) printf 'usage: %s [--list|--check|--run [BIN_DIR]|--build-eigen-scale BIN_DIR|--run-eigen-scale [BIN_DIR]|--renders OUT.jsonl|--compare BEFORE.jsonl AFTER.jsonl]\n' "$0" >&2; exit 2 ;;
 esac

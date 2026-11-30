@@ -341,7 +341,10 @@ fn amd_order_controlled(a: &Csr, work: &mut DirectWork<'_>) -> Result<Vec<usize>
     let mut var_alive = vec![true; n];
     let mut degree: Vec<usize> = adj.iter().map(Vec::len).collect();
 
-    // Lazy min-heap of (degree, index).
+    // Explicit work budgets retain the lazy queue's existing accounting.
+    // Otherwise bound stale entries without changing the (degree, index) order.
+    let compact_queue = !work.bounded();
+    let heap_limit = n.saturating_mul(4);
     let mut heap: std::collections::BinaryHeap<core::cmp::Reverse<(usize, usize)>> =
         (0..n).map(|i| core::cmp::Reverse((degree[i], i))).collect();
 
@@ -448,8 +451,18 @@ fn amd_order_controlled(a: &Csr, work: &mut DirectWork<'_>) -> Result<Vec<usize>
                 }
             }
             let d = d.min(remaining);
-            degree[i] = d;
-            heap.push(core::cmp::Reverse((d, i)));
+            // Every live variable already has a current record unless its degree changes.
+            if !compact_queue || degree[i] != d {
+                degree[i] = d;
+                heap.push(core::cmp::Reverse((d, i)));
+            }
+        }
+        if compact_queue && heap.len() > heap_limit {
+            work.charge(n.saturating_mul(4))?;
+            heap = (0..n)
+                .filter(|&i| var_alive[i])
+                .map(|i| core::cmp::Reverse((degree[i], i)))
+                .collect();
         }
         quotient_entries = quotient_entries.saturating_add(lp.len());
         work.symbolic(quotient_entries)?;
@@ -759,17 +772,13 @@ impl SymbolicLdlt {
                 .saturating_mul(8)
                 .saturating_add(m.saturating_mul(core::mem::size_of::<usize>()))
                 .saturating_add(s.width.saturating_mul(core::mem::size_of::<DBlock>()));
-            let update = s
-                .panel
-                .len()
-                .saturating_mul(s.panel.len())
+            let update = packed_update_entries(s.panel.len())
                 .saturating_mul(8)
                 .saturating_add(s.panel.len().saturating_mul(core::mem::size_of::<usize>()));
             peak = peak.max(
                 stored
                     .saturating_add(live)
-                    .saturating_add(m.saturating_mul(m).saturating_mul(16))
-                    .saturating_add(m.saturating_mul(s.width).saturating_mul(8))
+                    .saturating_add(front_bytes(m, s.width))
                     .saturating_add(s.width.saturating_mul(core::mem::size_of::<DBlock>()))
                     .saturating_add(m.saturating_mul(80)),
             );
@@ -930,15 +939,15 @@ impl SymbolicLdlt {
                     .saturating_mul(width_work.saturating_add(1))
                     .saturating_mul(32),
             )?;
-            // Delays may exceed the symbolic prediction. Bound all numeric
-            // payloads that coexist while this front is harvested, BEFORE
-            // allocating any of them. Saturation refuses finite caps.
-            let required = retained_factor_bytes
-                .saturating_add(live_update_payload_bytes)
-                .saturating_add(m.saturating_mul(m).saturating_mul(16))
-                .saturating_add(m.saturating_mul(wf).saturating_mul(8))
-                .saturating_add(wf.saturating_mul(core::mem::size_of::<DBlock>()))
+            // Actual dimensions include any pivots delayed by the children.
+            let frontal_bytes = front_bytes(m, wf);
+            let front_scratch_bytes = wf
+                .saturating_mul(core::mem::size_of::<DBlock>())
                 .saturating_add(m.saturating_mul(80));
+            let numeric_base = retained_factor_bytes
+                .saturating_add(frontal_bytes)
+                .saturating_add(front_scratch_bytes);
+            let required = numeric_base.saturating_add(live_update_payload_bytes);
             admit_factor_bytes(required, opts.max_factor_bytes)?;
             stats.peak_factor_bytes = stats.peak_factor_bytes.max(required);
             stats.max_front_dim = stats.max_front_dim.max(m);
@@ -948,9 +957,10 @@ impl SymbolicLdlt {
             for (idx, &v) in front_local.iter().enumerate() {
                 pos[v] = idx;
             }
-            let mut f = vec![0.0f64; m * m];
-            let front_bytes = m * m * 8;
-            stats.peak_front_bytes = stats.peak_front_bytes.max(front_bytes + live_update_bytes);
+            let mut f = NumericFront::new(m, wf);
+            stats.peak_front_bytes = stats
+                .peak_front_bytes
+                .max(frontal_bytes.saturating_add(live_update_bytes));
 
             // Scatter original entries of the OWN block columns (values read
             // from the row of the eliminated column; the input contract is a
@@ -970,10 +980,7 @@ impl SymbolicLdlt {
                             li != usize::MAX,
                             "symbolic invariant: neighbor outside front"
                         );
-                        f[li + c * m] += v;
-                        if li != c {
-                            f[c + li * m] += v;
-                        }
+                        *f.entry_mut(li, c) += v;
                     }
                 }
             }
@@ -981,9 +988,9 @@ impl SymbolicLdlt {
             // included — their labels are in this front by construction).
             for &ch in &sym.children {
                 let up = updates[ch].take().expect("child update consumed twice");
-                live_update_bytes -= up.data.len() * 8;
-                live_update_payload_bytes -=
-                    up.data.len() * 8 + up.vars.len() * core::mem::size_of::<usize>();
+                let bytes = up.coefficient_bytes();
+                live_update_bytes -= bytes;
+                live_update_payload_bytes -= bytes + up.vars.len() * core::mem::size_of::<usize>();
                 let map: Vec<usize> = up
                     .vars
                     .iter()
@@ -996,13 +1003,7 @@ impl SymbolicLdlt {
                         li
                     })
                     .collect();
-                let q = up.vars.len();
-                for cj in 0..q {
-                    let dst_c = map[cj];
-                    for ri in 0..q {
-                        f[map[ri] + dst_c * m] += up.data[ri + cj * q];
-                    }
-                }
+                up.add_to_front(&map, &mut f);
             }
             for &v in &front_local {
                 pos[v] = usize::MAX;
@@ -1012,53 +1013,84 @@ impl SymbolicLdlt {
             let mut local2var = front_local;
             let mut dblocks: Vec<DBlock> = Vec::new();
             let mut k = 0usize;
+            const PIVOT_BLOCK: usize = 32;
             while k < wf {
+                // Only fully-summed columns in this block are examined for
+                // pivots. Keep them current and apply the same rank-one
+                // updates to the rest of the front in cache-sized tiles.
+                if m >= 512 && wf - k >= 2 {
+                    let start = k;
+                    let end = (k + PIVOT_BLOCK).min(wf);
+                    while k < end {
+                        work.poll()?;
+                        let d = f.pivots[k + k * m].abs();
+                        if !(d > zero_tol
+                            && d >= opts.pivot_threshold * gamma_of(&f.pivots, m, k, k))
+                        {
+                            break;
+                        }
+                        let d = f.single_pivot(k, end);
+                        record_single_pivot(d, m - k, &mut inertia, &mut stats, &mut dblocks);
+                        k += 1;
+                    }
+                    if k > start {
+                        let (head, tail) = f.pivots.split_at_mut(end * m);
+                        let pivots = &head[start * m..k * m];
+                        for (group, columns) in tail.chunks_mut(PIVOT_BLOCK * m).enumerate() {
+                            work.poll()?;
+                            let count = columns.len() / m;
+                            crate::fma::front_rank_block_dispatch::<false>(
+                                columns,
+                                pivots,
+                                m,
+                                start,
+                                end + group * PIVOT_BLOCK,
+                                count,
+                            );
+                        }
+                        let mut panel = f.panel.as_mut_slice();
+                        for first in (wf..m).step_by(PIVOT_BLOCK) {
+                            work.poll()?;
+                            let count = (m - first).min(PIVOT_BLOCK);
+                            let (columns, rest) =
+                                panel.split_at_mut(packed_run_entries(m - first, count));
+                            panel = rest;
+                            crate::fma::front_rank_block_dispatch::<true>(
+                                columns, pivots, m, start, first, count,
+                            );
+                        }
+                    }
+                    if k == end {
+                        continue;
+                    }
+                }
+
                 work.poll()?;
-                let choice = choose_pivot(&f, m, wf, k, opts, zero_tol);
+                let choice = choose_pivot(&f.pivots, m, wf, k, opts, zero_tol);
                 match choice {
                     PivotChoice::One(q) => {
                         if q != k {
-                            swap_sym(&mut f, m, k, q);
+                            swap_sym(&mut f.pivots, m, k, q);
                             local2var.swap(k, q);
                         }
-                        let d = f[k + k * m];
-                        if d > 0.0 {
-                            inertia.positive += 1;
-                        } else {
-                            inertia.negative += 1;
-                        }
-                        stats.pivots_1x1 += 1;
-                        dblocks.push(DBlock::Single(d));
-                        for i in k + 1..m {
-                            f[i + k * m] /= d;
-                        }
-                        for jc in k + 1..m {
-                            let cj = d * f[jc + k * m];
-                            for i in jc..m {
-                                let t = f[i + k * m] * cj;
-                                f[i + jc * m] -= t;
-                                if i != jc {
-                                    f[jc + i * m] = f[i + jc * m];
-                                }
-                            }
-                        }
-                        stats.flops += ((m - k) as u64) * ((m - k) as u64);
+                        let d = f.single_pivot(k, m);
+                        record_single_pivot(d, m - k, &mut inertia, &mut stats, &mut dblocks);
                         k += 1;
                     }
                     PivotChoice::Two(pq, qq) => {
                         if pq != k {
-                            swap_sym(&mut f, m, k, pq);
+                            swap_sym(&mut f.pivots, m, k, pq);
                             local2var.swap(k, pq);
                         }
                         // After the first swap, the partner may have moved.
                         let qq = if qq == k { pq } else { qq };
                         if qq != k + 1 {
-                            swap_sym(&mut f, m, k + 1, qq);
+                            swap_sym(&mut f.pivots, m, k + 1, qq);
                             local2var.swap(k + 1, qq);
                         }
-                        let e11 = f[k + k * m];
-                        let e21 = f[(k + 1) + k * m];
-                        let e22 = f[(k + 1) + (k + 1) * m];
+                        let e11 = f.pivots[k + k * m];
+                        let e21 = f.pivots[(k + 1) + k * m];
+                        let e22 = f.pivots[(k + 1) + (k + 1) * m];
                         let det = e11 * e22 - e21 * e21;
                         if det < 0.0 {
                             inertia.positive += 1;
@@ -1073,31 +1105,37 @@ impl SymbolicLdlt {
                         let inv11 = e22 / det;
                         let inv21 = -e21 / det;
                         let inv22 = e11 / det;
-                        let acol: Vec<f64> = (k + 2..m).map(|i| f[i + k * m]).collect();
-                        let bcol: Vec<f64> = (k + 2..m).map(|i| f[i + (k + 1) * m]).collect();
-                        for (idx, i) in (k + 2..m).enumerate() {
-                            let l1 = acol[idx].mul_add(inv11, bcol[idx] * inv21);
-                            let l2 = acol[idx].mul_add(inv21, bcol[idx] * inv22);
-                            f[i + k * m] = l1;
-                            f[i + (k + 1) * m] = l2;
+                        let (head, trailing) = f.pivots.split_at_mut((k + 2) * m);
+                        let (a, b) = head[k * m..].split_at_mut(m);
+                        let acol = a[k + 2..].to_vec();
+                        let bcol = b[k + 2..].to_vec();
+                        for ((a, b), (&original_a, &original_b)) in a[k + 2..]
+                            .iter_mut()
+                            .zip(&mut b[k + 2..])
+                            .zip(acol.iter().zip(&bcol))
+                        {
+                            *a = original_a.mul_add(inv11, original_b * inv21);
+                            *b = original_a.mul_add(inv21, original_b * inv22);
                         }
-                        for (jdx, jc) in (k + 2..m).enumerate() {
-                            let aj = acol[jdx];
-                            let bj = bcol[jdx];
-                            for i in jc..m {
-                                let t = f[i + k * m].mul_add(aj, f[i + (k + 1) * m] * bj);
-                                f[i + jc * m] -= t;
-                                if i != jc {
-                                    f[jc + i * m] = f[i + jc * m];
-                                }
+                        let mut panel = f.panel.as_mut_slice();
+                        for (jc, (&aj, &bj)) in (k + 2..m).zip(acol.iter().zip(&bcol)) {
+                            let column = if jc < wf {
+                                let offset = (jc - k - 2) * m;
+                                &mut trailing[offset + jc..offset + m]
+                            } else {
+                                let (column, rest) = panel.split_at_mut(m - jc);
+                                panel = rest;
+                                column
+                            };
+                            for ((value, &a), &b) in column.iter_mut().zip(&a[jc..]).zip(&b[jc..]) {
+                                *value -= a.mul_add(aj, b * bj);
                             }
                         }
                         stats.flops += 2 * ((m - k) as u64) * ((m - k) as u64);
                         // The intra-pair coupling lives in D, not L: the
                         // 2×2 block is eliminated jointly, so L's strict
                         // lower entry inside the pair is exactly zero.
-                        f[(k + 1) + k * m] = 0.0;
-                        f[k + (k + 1) * m] = 0.0;
+                        a[k + 1] = 0.0;
                         k += 2;
                     }
                     PivotChoice::Fail { best_abs, required } => {
@@ -1124,44 +1162,56 @@ impl SymbolicLdlt {
             let delayed_here = wf - k_elim;
             stats.pivots_delayed += delayed_here;
 
-            // Harvest L: unit-diagonal dense trapezoid, col-major m×k_elim.
-            let mut l = vec![0.0f64; m * k_elim];
-            for c in 0..k_elim {
-                l[c + c * m] = 1.0;
-                for i in c + 1..m {
-                    l[i + c * m] = f[i + c * m];
+            // Move the packed panel directly to the parent. Only delayed
+            // pivot columns need a new packed prefix. Charge that prefix and
+            // the compacted L separately while the original slab is live.
+            let remaining = m - k_elim;
+            let mut delayed = Vec::new();
+            if delayed_here > 0 {
+                let delayed_words = packed_run_entries(remaining, delayed_here);
+                let compact_l_words = m.saturating_mul(k_elim);
+                let required = numeric_base
+                    .saturating_add(live_update_payload_bytes)
+                    .saturating_add(
+                        delayed_words
+                            .saturating_add(compact_l_words)
+                            .saturating_mul(8),
+                    );
+                admit_factor_bytes(required, opts.max_factor_bytes)?;
+                stats.peak_factor_bytes = stats.peak_factor_bytes.max(required);
+                stats.peak_front_bytes = stats.peak_front_bytes.max(
+                    frontal_bytes
+                        .saturating_add(live_update_bytes)
+                        .saturating_add(delayed_words.saturating_mul(8)),
+                );
+                delayed = Vec::with_capacity(delayed_words);
+                for c in k_elim..wf {
+                    delayed.extend_from_slice(&f.pivots[c * m + c..(c + 1) * m]);
                 }
+                f.pivots = f.pivots[..compact_l_words].to_vec();
+            }
+            // The rectangular slab already stores the L multipliers.
+            for c in 0..k_elim {
+                f.pivots[c + c * m] = 1.0;
                 nnz_l_actual += m - c;
             }
-            // Remaining rows: delayed columns (if any) then panel.
-            let remaining = m - k_elim;
-            // Schur complement (plus any delayed rows/columns) → parent
-            // update. A root supernode provably has an empty panel, and its
-            // delay path returned above, so remaining == 0 there.
-            debug_assert!(
-                sym.parent != NONE || remaining == 0,
-                "root left residual rows"
-            );
-            if sym.parent != NONE && remaining > 0 {
-                let mut data = vec![0.0f64; remaining * remaining];
-                for cj in 0..remaining {
-                    for ri in 0..remaining {
-                        data[ri + cj * remaining] = f[(k_elim + ri) + (k_elim + cj) * m];
-                    }
-                }
-                live_update_bytes += data.len() * 8;
-                live_update_payload_bytes +=
-                    data.len() * 8 + remaining * core::mem::size_of::<usize>();
-                stats.peak_front_bytes = stats.peak_front_bytes.max(live_update_bytes);
-                updates[sid] = Some(Update {
+            debug_assert!(sym.parent != NONE || remaining == 0);
+            if remaining > 0 {
+                let update = Update {
                     vars: local2var[k_elim..].to_vec(),
-                    data,
-                });
+                    delayed,
+                    panel: f.panel,
+                };
+                let bytes = update.coefficient_bytes();
+                live_update_bytes += bytes;
+                live_update_payload_bytes += bytes + remaining * core::mem::size_of::<usize>();
+                stats.peak_front_bytes = stats.peak_front_bytes.max(live_update_bytes);
+                updates[sid] = Some(update);
             }
             snodes_num.push(SnodeNum {
                 block_vars: local2var[..k_elim].to_vec(),
                 panel_vars: local2var[k_elim..].to_vec(),
-                l,
+                l: f.pivots,
                 d: dblocks,
             });
             retained_factor_bytes = retained_factor_bytes
@@ -1360,12 +1410,29 @@ enum PivotChoice {
     Fail { best_abs: f64, required: f64 },
 }
 
+fn record_single_pivot(
+    diagonal: f64,
+    rows: usize,
+    inertia: &mut Inertia,
+    stats: &mut FactorStats,
+    dblocks: &mut Vec<DBlock>,
+) {
+    if diagonal > 0.0 {
+        inertia.positive += 1;
+    } else {
+        inertia.negative += 1;
+    }
+    stats.pivots_1x1 += 1;
+    dblocks.push(DBlock::Single(diagonal));
+    stats.flops += (rows as u64) * (rows as u64);
+}
+
 /// Largest off-diagonal magnitude of local column `c` among rows `k..m`.
 fn gamma_of(f: &[f64], m: usize, k: usize, c: usize) -> f64 {
     let mut g = 0.0f64;
     for i in k..m {
         if i != c {
-            g = g.max(f[i + c * m].abs());
+            g = g.max(front_entry(f, m, i, c).abs());
         }
     }
     g
@@ -1425,29 +1492,151 @@ fn gamma_pair(f: &[f64], m: usize, k: usize, c: usize, other: usize) -> f64 {
     let mut g = 0.0f64;
     for i in k..m {
         if i != c && i != other {
-            g = g.max(f[i + c * m].abs());
+            g = g.max(front_entry(f, m, i, c).abs());
         }
     }
     g
 }
 
-/// Symmetric row+column swap of a full col-major m×m matrix.
+/// Read the stored lower-triangular entry for either orientation of a front coordinate.
+#[inline]
+fn front_entry(f: &[f64], stride: usize, row: usize, col: usize) -> f64 {
+    f[row.max(col) + row.min(col) * stride]
+}
+
+/// Symmetrically swap two variables in the front's lower triangle.
 fn swap_sym(f: &mut [f64], m: usize, a: usize, b: usize) {
+    let (a, b) = (a.min(b), a.max(b));
     if a == b {
         return;
     }
-    for r in 0..m {
+    for r in 0..a {
+        f.swap(a + r * m, b + r * m);
+    }
+    for r in a + 1..b {
+        f.swap(r + a * m, b + r * m);
+    }
+    for r in b + 1..m {
         f.swap(r + a * m, r + b * m);
     }
-    for c in 0..m {
-        f.swap(a + c * m, b + c * m);
+    f.swap(a + a * m, b + b * m);
+}
+
+fn packed_update_entries(width: usize) -> usize {
+    if width % 2 == 0 {
+        (width / 2).saturating_mul(width.saturating_add(1))
+    } else {
+        width.saturating_mul(width / 2 + 1)
+    }
+}
+
+fn packed_run_entries(rows: usize, columns: usize) -> usize {
+    columns
+        .saturating_mul(rows - columns)
+        .saturating_add(packed_update_entries(columns))
+}
+
+fn front_bytes(width: usize, fully_summed: usize) -> usize {
+    width
+        .saturating_mul(fully_summed)
+        .saturating_add(packed_update_entries(width - fully_summed))
+        .saturating_mul(8)
+}
+
+struct NumericFront {
+    width: usize,
+    fully_summed: usize,
+    // Fully-summed columns are rectangular to keep pivot operations and
+    // the retained L layout unchanged.
+    pivots: Vec<f64>,
+    // The remaining lower triangle is built in its final child-update layout.
+    panel: Vec<f64>,
+}
+
+impl NumericFront {
+    fn new(width: usize, fully_summed: usize) -> Self {
+        Self {
+            width,
+            fully_summed,
+            pivots: vec![0.0; width * fully_summed],
+            panel: vec![0.0; packed_update_entries(width - fully_summed)],
+        }
+    }
+
+    #[inline]
+    fn lower_column_mut(&mut self, col: usize) -> &mut [f64] {
+        if col < self.fully_summed {
+            &mut self.pivots[col * self.width + col..(col + 1) * self.width]
+        } else {
+            let rows = self.width - col;
+            let start = self.panel.len() - packed_update_entries(rows);
+            &mut self.panel[start..start + rows]
+        }
+    }
+
+    #[inline]
+    fn entry_mut(&mut self, row: usize, col: usize) -> &mut f64 {
+        &mut self.lower_column_mut(row.min(col))[row.abs_diff(col)]
+    }
+
+    fn single_pivot(&mut self, pivot: usize, end: usize) -> f64 {
+        let width = self.width;
+        let end_pivot = end.min(self.fully_summed);
+        let (head, tail) = self.pivots[..end_pivot * width].split_at_mut((pivot + 1) * width);
+        let multipliers = &mut head[pivot * width..];
+        let diagonal = multipliers[pivot];
+        for value in &mut multipliers[pivot + 1..] {
+            *value /= diagonal;
+        }
+        crate::fma::front_rank_one_dispatch::<false>(tail, multipliers, pivot + 1, diagonal);
+        if end > self.fully_summed {
+            crate::fma::front_rank_one_dispatch::<true>(
+                &mut self.panel,
+                multipliers,
+                self.fully_summed,
+                diagonal,
+            );
+        }
+        diagonal
     }
 }
 
 #[derive(Debug, Clone)]
 struct Update {
     vars: Vec<usize>,
-    data: Vec<f64>,
+    // Delayed fully-summed columns precede the original packed panel.
+    delayed: Vec<f64>,
+    panel: Vec<f64>,
+}
+
+impl Update {
+    fn coefficient_bytes(&self) -> usize {
+        (self.delayed.len() + self.panel.len()) * size_of::<f64>()
+    }
+
+    fn add_to_front(&self, map: &[usize], front: &mut NumericFront) {
+        let ordered = map.is_sorted();
+        let mut data = self.delayed.as_slice();
+        for (child_col, &col) in map.iter().enumerate() {
+            if data.is_empty() {
+                data = &self.panel;
+            }
+            let (coefficients, rest) = data.split_at(map.len() - child_col);
+            data = rest;
+            let rows = &map[child_col..];
+            if ordered {
+                let target = front.lower_column_mut(col);
+                for (&row, &value) in rows.iter().zip(coefficients) {
+                    target[row - col] += value;
+                }
+            } else {
+                for (&row, &value) in rows.iter().zip(coefficients) {
+                    // Delayed variables can change order in the parent.
+                    *front.entry_mut(row, col) += value;
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1634,17 +1823,20 @@ impl LdltFactor {
         for (k, &o) in self.perm.iter().enumerate() {
             y[k] = b[o];
         }
+        let mut v: Vec<f64> = Vec::with_capacity(self.stats.max_front_dim);
         // Forward: L z = P b.
         for s in &self.snodes {
             let w = s.block_vars.len();
             let m = w + s.panel_vars.len();
-            let mut v: Vec<f64> = Vec::with_capacity(m);
+            v.clear();
             v.extend(s.block_vars.iter().map(|&i| y[i]));
             v.extend(s.panel_vars.iter().map(|&i| y[i]));
             for k in 0..w {
                 let vk = v[k];
-                for (i, vi) in v.iter_mut().enumerate().skip(k + 1) {
-                    *vi = s.l[i + k * m].mul_add(-vk, *vi);
+                let tail = k + 1;
+                let coefficients = &s.l[k * m + tail..(k + 1) * m];
+                for (vi, &coefficient) in v[tail..].iter_mut().zip(coefficients) {
+                    *vi = coefficient.mul_add(-vk, *vi);
                 }
             }
             for (k, &i) in s.block_vars.iter().enumerate() {
@@ -1678,13 +1870,15 @@ impl LdltFactor {
         for s in self.snodes.iter().rev() {
             let w = s.block_vars.len();
             let m = w + s.panel_vars.len();
-            let mut v: Vec<f64> = Vec::with_capacity(m);
+            v.clear();
             v.extend(s.block_vars.iter().map(|&i| y[i]));
             v.extend(s.panel_vars.iter().map(|&i| y[i]));
             for k in (0..w).rev() {
                 let mut acc = v[k];
-                for (i, &vi) in v.iter().enumerate().skip(k + 1) {
-                    acc = s.l[i + k * m].mul_add(-vi, acc);
+                let tail = k + 1;
+                let coefficients = &s.l[k * m + tail..(k + 1) * m];
+                for (&vi, &coefficient) in v[tail..].iter().zip(coefficients) {
+                    acc = coefficient.mul_add(-vi, acc);
                 }
                 v[k] = acc;
             }
@@ -1704,6 +1898,70 @@ impl LdltFactor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blocked_pivots_flush_before_a_two_by_two_pivot() {
+        const N: usize = 513;
+        let coupling = 1.0 / 8.0;
+        let correction = coupling * coupling / 4.0;
+        let mut entries = vec![correction; N * N];
+        entries[0] = 4.0;
+        for row in 1..N {
+            entries[row] = coupling;
+            entries[row * N] = coupling;
+        }
+        for row in (1..N).step_by(2) {
+            entries[row * N + row + 1] += 1.0;
+            entries[(row + 1) * N + row] += 1.0;
+        }
+        let rhs: Vec<_> = entries
+            .chunks_exact(N)
+            .map(|row| row.iter().sum())
+            .collect();
+        let matrix = Csr::from_parts(
+            N,
+            N,
+            (0..=N).map(|row| row * N).collect(),
+            (0..N).cycle().take(N * N).collect(),
+            entries,
+        );
+        let symbolic = SymbolicLdlt::analyze(&matrix, DirectOrdering::Natural).unwrap();
+        let factor = symbolic.factor(&matrix, &LdltOptions::default()).unwrap();
+        assert_eq!(factor.stats().max_front_dim, N);
+        assert_eq!(factor.stats().pivots_1x1, 1);
+        assert_eq!(factor.stats().pivots_2x2, (N - 1) / 2);
+        assert_eq!(factor.inertia().negative, (N - 1) / 2);
+        assert!(factor.solve(&rhs).iter().all(|&value| value == 1.0));
+    }
+
+    #[test]
+    fn packed_update_extends_into_a_reordered_lower_triangle() {
+        let update = Update {
+            vars: vec![0, 1, 2],
+            delayed: vec![11.0, 12.0, 13.0],
+            panel: vec![22.0, 23.0, 33.0],
+        };
+        let width = 5;
+        let mut front = NumericFront::new(width, 2);
+        front.pivots.fill(8.0);
+        front.panel.fill(8.0);
+        update.add_to_front(&[4, 1, 3], &mut front);
+        let mut expected = NumericFront::new(width, 2);
+        expected.pivots.fill(8.0);
+        expected.panel.fill(8.0);
+        for (row, col, value) in [
+            (4, 4, 11.0),
+            (4, 1, 12.0),
+            (4, 3, 13.0),
+            (1, 1, 22.0),
+            (3, 1, 23.0),
+            (3, 3, 33.0),
+        ] {
+            *expected.entry_mut(row, col) += value;
+        }
+        assert_eq!(front.pivots, expected.pivots);
+        assert_eq!(front.panel, expected.panel);
+    }
     use crate::Coo;
 
     fn lcg(seed: &mut u64) -> f64 {
@@ -1917,6 +2175,18 @@ mod tests {
     }
 
     #[test]
+    fn amd_compaction_preserves_the_bounded_order() {
+        let matrix = crate::tests::laplacian_2d(16);
+        let bounded = DirectLimits {
+            max_analysis_work: usize::MAX - 1,
+            ..DirectLimits::UNLIMITED
+        };
+        let mut work = DirectWork::new(bounded, &|| false, false);
+        let bounded_order = amd_order_controlled(&matrix, &mut work).unwrap();
+        assert_eq!(amd_order(&matrix), bounded_order);
+    }
+
+    #[test]
     fn amd_beats_natural_ordering_on_the_arrow_matrix() {
         // Arrow pointing the WRONG way: dense first row/column. Natural
         // ordering eliminates column 0 first and fills completely; any
@@ -1999,6 +2269,34 @@ mod tests {
             "expected pivot breakdown, got {err}"
         );
         assert!(err.to_string().contains("FS-SPARSE-DIRECT-PIVOT-BREAKDOWN"));
+    }
+
+    #[test]
+    fn embedded_2x2_pivot_updates_the_trailing_front() {
+        let rows = [
+            [0.0, 4.0, 0.5, 0.25],
+            [4.0, 0.0, 0.125, -0.5],
+            [0.5, 0.125, 0.0, 2.0],
+            [0.25, -0.5, 2.0, 0.0],
+        ];
+        let mut coo = Coo::new(4, 4);
+        for (row, entries) in rows.iter().enumerate() {
+            for (col, &entry) in entries.iter().enumerate() {
+                coo.push(row, col, entry);
+            }
+        }
+        let a = coo.assemble();
+        let f = factor(&a, DirectOrdering::Natural, &LdltOptions::default());
+        assert_eq!(f.stats().pivots_2x2, 1);
+        assert_eq!(f.stats().pivots_1x1, 2);
+        assert_eq!(
+            f.inertia(),
+            Inertia {
+                positive: 2,
+                negative: 2,
+            }
+        );
+        check_solve(&a, &f, 11, 16.0);
     }
 
     #[test]

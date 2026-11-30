@@ -114,6 +114,7 @@ fn assert_physical(pole: &BemModePole) {
 
 #[test]
 fn g2_source_owned_plate_pole_and_contour_agree_in_original_equations() {
+    let started = std::time::Instant::now();
     let plate = source::plate(3, 3, 3);
     let omega = plate.reduction.omegas()[0];
     let model = loaded(&plate, source::air(1.0), 0);
@@ -124,19 +125,45 @@ fn g2_source_owned_plate_pole_and_contour_agree_in_original_equations() {
         real_radius: 0.08 * omega,
         imaginary_radius: 0.06 * omega,
     };
+    let options = spectrum_options(omega);
     let spectrum = model
-        .resonance_spectrum(contour, &spectrum_options(omega), || false)
+        .resonance_spectrum(contour, &options, || false)
         .expect("original boundary/structure contour");
     assert_eq!(spectrum.argument_count, 1);
     assert_eq!(spectrum.rank, 1);
     assert_eq!(spectrum.poles.len(), 1);
     let discovered = &spectrum.poles[0];
     assert_physical(discovered);
-    assert!(
-        (discovered.angular_frequency_rad_s - seeded.angular_frequency_rad_s).abs() / omega < 1e-10
-    );
+    let relative_error =
+        (discovered.angular_frequency_rad_s - seeded.angular_frequency_rad_s).abs() / omega;
+    assert!(relative_error < 1e-10);
     assert_eq!(seeded.modal_displacement.len(), 3);
     assert_eq!(seeded.surface_pressure_pa.len(), model.panel_count());
+    println!(
+        concat!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.5-W2\",\"test\":\"g2_source_owned_plate_pole_and_contour_agree_in_original_equations\",",
+            "\"inputs\":{{\"problem\":\"plate-air\",\"material\":\"aluminum-2024-t3-nasa-tn-d6448\",\"air_temperature_k\":293.15,",
+            "\"air_pressure_pa\":101325,\"center_rad_s\":[{},{}],\"radii_rad_s\":[{},{}],\"nodes\":{},\"probes\":{},\"panels\":{},\"modes\":{}}},",
+            "\"observed\":{{\"count\":{},\"rank\":{},\"omega_rad_s\":[{},{}],\"mechanical_residual\":{:e},\"boundary_residual\":{:e},\"relative_pole_difference\":{:e}}},",
+            "\"tolerance\":{{\"backward_error\":1e-10,\"relative_pole_difference\":1e-10,\"im_omega_lt\":0}},\"verdict\":\"pass\",\"elapsed_s\":{}}}"
+        ),
+        contour.center.re,
+        contour.center.im,
+        contour.real_radius,
+        contour.imaginary_radius,
+        options.nodes,
+        options.probe_columns,
+        model.panel_count(),
+        model.mode_count(),
+        spectrum.argument_count,
+        spectrum.rank,
+        discovered.angular_frequency_rad_s.re,
+        discovered.angular_frequency_rad_s.im,
+        discovered.mechanical_residual,
+        discovered.boundary_residual,
+        relative_error,
+        started.elapsed().as_secs_f64()
+    );
 }
 
 #[test]
@@ -233,6 +260,7 @@ fn g1_reversed_pressure_work_is_detected_as_radiation_growth() {
 
 #[test]
 fn g1_panel_and_source_modal_axes_are_independent_and_live() {
+    let started = std::time::Instant::now();
     let plate = source::plate(3, 3, 3);
     let omega = plate.reduction.omegas()[0];
     let mut panel_values = Vec::new();
@@ -274,6 +302,18 @@ fn g1_panel_and_source_modal_axes_are_independent_and_live() {
         .collect();
     assert!(modal_steps[0] > 1e-8 && modal_steps[1] > 1e-8);
     assert!(modal_steps[1] < 0.5 * modal_steps[0], "{modal_values:?}");
+    println!(
+        concat!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.5-W2\",\"test\":\"g1_panel_and_source_modal_axes_are_independent_and_live\",",
+            "\"inputs\":{{\"problem\":\"plate-air\",\"fixed_modes_for_panel_axis\":3,\"fixed_panels_for_modal_axis\":60}},",
+            "\"rungs\":{{\"panels\":[60,120,240],\"modes\":[1,2,3]}},",
+            "\"observed\":{{\"panel_step_rad_s\":{:?},\"modal_step_rad_s\":{:?}}},",
+            "\"tolerance\":{{\"panel_max_step_ratio\":0.8,\"modal_max_step_ratio\":0.5}},\"verdict\":\"pass\",\"elapsed_s\":{}}}"
+        ),
+        panel_steps,
+        modal_steps,
+        started.elapsed().as_secs_f64()
+    );
     // These observed ladders expose both axes. Three rungs do not establish
     // continuum convergence of the structural mesh or the source velocity map.
 }

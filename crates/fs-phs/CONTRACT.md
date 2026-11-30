@@ -2205,7 +2205,10 @@ solve. No `Cx` integration (workspace `frankensim-ccmn` effort).
 
 ## Unsafe boundary
 
-`#![deny(unsafe_code)]` via workspace lints; no capsules.
+`#![deny(unsafe_code)]` via workspace lints, except one capsule registered in
+unsafe-capsules.json: `src/linear_exact/gramian/avx/mod.rs`, the AVX packed
+Gramian tile, which the selector returns only after runtime AVX detection
+(SAFETY.md beside it).
 
 ## Feature flags
 

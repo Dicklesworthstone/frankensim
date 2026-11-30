@@ -34,9 +34,11 @@ pub struct SliceTimingReceipt {
     pub wall_s: f64,
     /// Effective workers (one on wasm).
     pub threads: usize,
-    /// Shared shifted-pencil analyses, always one on success.
+    /// One symbolic analysis for the shifted pencil, also used by the mass
+    /// factor when the canonical patterns match.
     pub pencil_symbolic_analyses: usize,
-    /// Separate mass analyses for the SPD gate/certificate norm.
+    /// Additional mass-only analyses for the SPD gate and certificate norm.
+    /// Zero when the shifted pencil and mass share the same analysis.
     pub mass_symbolic_analyses: usize,
     /// Actual unique endpoint factorization calls.
     pub endpoint_factorizations: usize,
@@ -284,7 +286,7 @@ pub fn slice_windows(
             wall_s: start.elapsed().as_secs_f64(),
             threads,
             pencil_symbolic_analyses: 1,
-            mass_symbolic_analyses: 1,
+            mass_symbolic_analyses: usize::from(prepared.separate_mass_symbolic_analysis),
             endpoint_factorizations: endpoints.len(),
             interior_factorizations: interior,
             admitted_peak_bytes: peak,

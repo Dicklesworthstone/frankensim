@@ -514,8 +514,11 @@ trusted leaf with no `Cx`; callers requiring bounded cancellation latency must
 route it through an admitted higher-level tile/service boundary.
 
 ## Unsafe boundary
-None. `unsafe_code` is denied workspace-wide; any future capsule must be
-registered per docs/CONVENTIONS.md and ship a SAFETY.md.
+`unsafe_code` is denied workspace-wide except in the capsules registered in
+unsafe-capsules.json per docs/CONVENTIONS.md, each with its SAFETY.md:
+`src/eigen/jacobi_fma.rs` (the Jacobi eigensolver's FMA target-feature body,
+called only after runtime `fma` detection) and
+`src/eigen_complex/cancellable/fma/mod.rs`.
 
 ## Feature flags
 None. Frontier features use `frontier-*`, moonshots `moonshot-*`, default off.
@@ -845,13 +848,14 @@ Cancellation reaches the callback and numerical owners. Callback caches,
 assembly work, source storage and process overhead are outside the numerical
 payload/work bounds. Refusal publishes no partial spectrum.
 
-The seven native regressions in `nonlinear_eig/beyn_tests.rs` cover nonnormal
+The native regressions in `nonlinear_eig/beyn_tests.rs` cover nonnormal
 complex modes, quadratic companion truth, a Lambert-W spectrum and live
 16/32/64 quadrature ladder, a singular descriptor, extreme uniform coefficient
-scales, contour/probe/empty-region refusal, cancellation and exact replay.
-The same source passes all thirteen isolated-pole regressions and eight SVD
-regressions. Nested quadrature and residuals are numerical evidence, not
-interval enclosures or a rigorous completeness certificate. Two moments cannot
+scales, contour/probe/empty-region refusal, exact node and probe caps,
+cancellation and exact replay.
+The same source passes isolated-pole and complex SVD regressions, including
+comparison against the real embedding. Nested quadrature and residuals are
+numerical evidence, not interval enclosures or a rigorous completeness certificate. Two moments cannot
 resolve more modes than the available probe rank, dependent eigendirections,
 or unresolved repeated/defective poles; such cases refuse.
 

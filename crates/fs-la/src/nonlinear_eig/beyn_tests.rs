@@ -171,6 +171,7 @@ fn lambert(s: C64, _: &mut dyn FnMut() -> bool) -> Result<PoleEvaluation, Nonlin
 
 #[test]
 fn g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder() {
+    let started = std::time::Instant::now();
     // Independent scalar Lambert-W principal branch: w*exp(w)=b*exp(-a).
     let mut exact = Vec::new();
     for (a, b) in [(-0.45_f64, 0.08_f64), (0.05, 0.05), (0.42, 0.06)] {
@@ -184,6 +185,8 @@ fn g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder() {
         exact.push(C64::from_re(a + w));
     }
     let mut errors = Vec::new();
+    let mut max_pole_error = 0.0_f64;
+    let mut max_backward_error = 0.0_f64;
     for nodes in [16, 32, 64] {
         // A broad contour brings the nonprincipal Lambert branches near
         // enough to make the analytic-background quadrature error measurable.
@@ -209,13 +212,19 @@ fn g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder() {
             .fold(0.0, f64::max);
         errors.push(error);
         for target in &exact {
-            assert!(
-                result
-                    .poles
-                    .iter()
-                    .any(|p| (p.value - *target).abs() < 1e-11 && p.residual < 1e-12),
-                "{result:?}"
-            );
+            let pole = result
+                .poles
+                .iter()
+                .min_by(|a, b| {
+                    (a.value - *target)
+                        .abs()
+                        .total_cmp(&(b.value - *target).abs())
+                })
+                .expect("each reference has a contour pole");
+            let pole_error = (pole.value - *target).abs();
+            assert!(pole_error < 1e-11 && pole.residual < 1e-12, "{result:?}");
+            max_pole_error = max_pole_error.max(pole_error);
+            max_backward_error = max_backward_error.max(pole.residual);
         }
         println!(
             "nodes={nodes}, raw_eigenvalue_error={error:e}, moment_change={:e}, count={:?}",
@@ -229,6 +238,18 @@ fn g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder() {
     assert!(
         errors[1] < errors[0] * 0.05 && errors[2] < errors[1] * 0.05,
         "{errors:?}"
+    );
+    println!(
+        concat!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.5-W2\",\"test\":\"g1_lambert_w_spectrum_has_a_live_exponential_quadrature_ladder\",",
+            "\"inputs\":{{\"problem\":\"lambert\",\"contour_radius\":3.2,\"probes\":3}},\"rungs\":{{\"axis\":\"nodes\",\"values\":[16,32,64]}},",
+            "\"observed\":{{\"count\":3,\"rank\":3,\"unrefined_errors\":{:?},\"max_pole_error\":{:e},\"max_backward_error\":{:e}}},",
+            "\"tolerance\":{{\"pole_error\":1e-11,\"backward_error\":1e-12,\"max_step_ratio\":0.05}},\"verdict\":\"pass\",\"elapsed_s\":{}}}"
+        ),
+        errors,
+        max_pole_error,
+        max_backward_error,
+        started.elapsed().as_secs_f64()
     );
 }
 
@@ -323,6 +344,43 @@ fn g0_contour_and_probe_refusals_do_not_silently_drop_modes() {
     .unwrap();
     assert_eq!(empty.argument_count, 0);
     assert!(empty.poles.is_empty());
+}
+
+#[test]
+fn g0_nodes_and_probe_caps_refuse_before_operator_evaluation() {
+    let contour = circle(C64::ZERO, 1.0);
+    let mut opts = options(1, MAX_BEYN_NODES);
+    let calls = Cell::new(0);
+    let scalar = |z: C64, _: &mut dyn FnMut() -> bool| {
+        calls.set(calls.get() + 1);
+        Ok(PoleEvaluation {
+            matrix: vec![z - C64::from_re(0.25)],
+            derivative: vec![C64::ONE],
+            residual_scale: 0.25 + z.abs(),
+        })
+    };
+    let admitted = beyn_with_cancel(1, contour, &opts, scalar, || false).unwrap();
+    assert_eq!(admitted.nodes, MAX_BEYN_NODES);
+    assert_eq!(admitted.argument_count, 1);
+    assert!((admitted.poles[0].value - C64::from_re(0.25)).abs() <= 1e-12);
+
+    for nodes in [MAX_BEYN_NODES + 1, MAX_BEYN_NODES + 2] {
+        calls.set(0);
+        opts.nodes = nodes;
+        assert!(matches!(
+            beyn_with_cancel(1, contour, &opts, scalar, || false),
+            Err(BeynError::Invalid { .. })
+        ));
+        assert_eq!(calls.get(), 0);
+    }
+    calls.set(0);
+    opts.nodes = MAX_BEYN_NODES;
+    opts.probe_columns = 2;
+    assert!(matches!(
+        beyn_with_cancel(1, contour, &opts, scalar, || false),
+        Err(BeynError::Invalid { .. })
+    ));
+    assert_eq!(calls.get(), 0);
 }
 
 #[test]

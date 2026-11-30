@@ -18,7 +18,10 @@ mass-normalized damped modes (`time`, moved from fs-couple under owner decision 
   Lanczos in the M-inner product (full reorthogonalization, deterministic
   integer-LCG start vectors, RESTART-WITH-DEFLATION so degenerate clusters
   are recovered), and certifies each value with the M⁻¹-norm residual
-  bound. One symbolic analysis serves every shift (union pattern).
+  bound. One symbolic analysis serves every shift (union pattern). When
+  the input CSR patterns match exactly, this also serves the mass factor.
+  The parallel-window receipt counts only separate mass-only analyses in
+  `mass_symbolic_analyses`.
   `SliceOptions.mass_diagonal_equilibration` is opt-in (default `false`):
   the sparse solve uses congruent coordinates `x = D y`, where
   `D_ii = 1/sqrt(M_ii)`. It preserves the pencil eigenvalues and inertia;

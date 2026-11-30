@@ -264,22 +264,40 @@ pub fn jacobi_eigh(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
         admit_jacobi_eigh(n).expect("Jacobi aggregate workspace must fit the practical work cap");
     let square = admission.matrix_entries();
     assert_eq!(a.len(), square, "a must be n*n = {square}");
+    #[cfg(all(target_arch = "x86_64", not(miri)))]
+    if let Some(result) = jacobi_fma::try_solve(a, n, square) {
+        return result;
+    }
+    jacobi_eigh_body(a, n, square)
+}
+
+#[cfg(all(target_arch = "x86_64", not(miri)))]
+mod jacobi_fma;
+
+#[inline(always)]
+fn jacobi_eigh_body(a: &[f64], n: usize, square: usize) -> (Vec<f64>, Vec<f64>) {
     let mut m = a.to_vec();
+    // Store eigenvectors contiguously for rotations and emit them as columns.
     let mut v = vec![0.0f64; square];
+    let mut pivot_column = vec![0.0f64; n];
     for i in 0..n {
         v[i * n + i] = 1.0;
     }
     for _sweep in 0..60 {
         let mut rotated = false;
-        for p in 0..n {
+        // Keep column p contiguous across every rotation with this pivot.
+        for p in 0..n.saturating_sub(1) {
+            for (entry, row) in pivot_column.iter_mut().zip(m.chunks_exact(n)) {
+                *entry = row[p];
+            }
             for q in p + 1..n {
                 let apq = m[p * n + q];
-                let scale = (m[p * n + p].abs() + m[q * n + q].abs()).max(f64::MIN_POSITIVE);
+                let scale = (pivot_column[p].abs() + m[q * n + q].abs()).max(f64::MIN_POSITIVE);
                 if apq.abs() <= 1e-16 * scale {
                     continue;
                 }
                 rotated = true;
-                let theta = (m[q * n + q] - m[p * n + p]) / (2.0 * apq);
+                let theta = (m[q * n + q] - pivot_column[p]) / (2.0 * apq);
                 let t = if theta >= 0.0 {
                     1.0 / (theta + (1.0 + theta * theta).sqrt())
                 } else {
@@ -287,22 +305,36 @@ pub fn jacobi_eigh(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
                 };
                 let c = 1.0 / (1.0 + t * t).sqrt();
                 let s = c * t;
-                // Update rows/cols p and q of the symmetric matrix.
-                for k in 0..n {
-                    let (mkp, mkq) = (m[k * n + p], m[k * n + q]);
-                    m[k * n + p] = c.mul_add(mkp, -(s * mkq));
-                    m[k * n + q] = s.mul_add(mkp, c * mkq);
+                // Apply the column rotation before the row rotation.
+                for (entry, row) in pivot_column.iter_mut().zip(m.chunks_exact_mut(n)) {
+                    let (mkp, mkq) = (*entry, row[q]);
+                    *entry = c.mul_add(mkp, -(s * mkq));
+                    row[q] = s.mul_add(mkp, c * mkq);
                 }
-                for k in 0..n {
-                    let (mpk, mqk) = (m[p * n + k], m[q * n + k]);
-                    m[p * n + k] = c.mul_add(mpk, -(s * mqk));
-                    m[q * n + k] = s.mul_add(mpk, c * mqk);
+                let (before_q, from_q) = m.split_at_mut(q * n);
+                let mp = &mut before_q[p * n..(p + 1) * n];
+                let mq = &mut from_q[..n];
+                // Only these two row entries intersect the buffered column.
+                mp[p] = pivot_column[p];
+                mq[p] = pivot_column[q];
+                for (old_p, old_q) in mp.iter_mut().zip(&mut *mq) {
+                    let (mpk, mqk) = (*old_p, *old_q);
+                    *old_p = c.mul_add(mpk, -(s * mqk));
+                    *old_q = s.mul_add(mpk, c * mqk);
                 }
-                for k in 0..n {
-                    let (vkp, vkq) = (v[k * n + p], v[k * n + q]);
-                    v[k * n + p] = c.mul_add(vkp, -(s * vkq));
-                    v[k * n + q] = s.mul_add(vkp, c * vkq);
+                pivot_column[p] = mp[p];
+                pivot_column[q] = mq[p];
+                let (before_q, from_q) = v.split_at_mut(q * n);
+                let vp = &mut before_q[p * n..(p + 1) * n];
+                let vq = &mut from_q[..n];
+                for (old_p, old_q) in vp.iter_mut().zip(vq) {
+                    let (vkp, vkq) = (*old_p, *old_q);
+                    *old_p = c.mul_add(vkp, -(s * vkq));
+                    *old_q = s.mul_add(vkp, c * vkq);
                 }
+            }
+            for (entry, row) in pivot_column.iter().zip(m.chunks_exact_mut(n)) {
+                row[p] = *entry;
             }
         }
         if !rotated {
@@ -311,14 +343,17 @@ pub fn jacobi_eigh(a: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
     }
     // Sort ascending, lowest original index first on ties.
     let mut order: Vec<usize> = (0..n).collect();
-    let vals: Vec<f64> = (0..n).map(|i| m[i * n + i]).collect();
+    let mut vals = pivot_column;
+    for (i, value) in vals.iter_mut().enumerate() {
+        *value = m[i * n + i];
+    }
     order.sort_by(|&x, &y| vals[x].total_cmp(&vals[y]).then(x.cmp(&y)));
     let mut evals = vec![0.0f64; n];
     let mut evecs = vec![0.0f64; square];
     for (slot, &src) in order.iter().enumerate() {
         evals[slot] = vals[src];
         for i in 0..n {
-            evecs[i * n + slot] = v[i * n + src];
+            evecs[i * n + slot] = v[src * n + i];
         }
     }
     (evals, evecs)
