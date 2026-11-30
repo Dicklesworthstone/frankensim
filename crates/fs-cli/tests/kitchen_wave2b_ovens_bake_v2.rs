@@ -538,7 +538,6 @@ fn wave2b_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
     let holdout_path = root.join("data/kitchens/wave2b/recipes/wave2b_holdout_manifest.json");
     let holdout_raw = fs::read_to_string(&holdout_path).expect("read holdout manifest");
     assert_wire_oem_clean(&holdout_raw).expect("holdout manifest must be Law V-L16 clean");
-    let holdout_sha = sha256_hex(holdout_raw.as_bytes());
     let holdout_val = parse_canonical_json(&holdout_raw).expect("parse holdout manifest");
     let JsonValue::Object(hmap) = &holdout_val else {
         panic!("holdout manifest must be object");

@@ -5,14 +5,17 @@
 //! each replicate run's time, energy and efficiency. The brand-free references under
 //! `data/kitchens/references/astm-f1521/` carry those measurements. For each one, this test runs
 //! the matching component model through the same test and builds the `kitchengrade` grade request:
-//! measured and predicted heat-up time, energy and end temperature, the null-baseline inputs, the
-//! repeatability rulers from the report's own replicates, and the model's energy audit.
+//! the measured and predicted water temperature at the measured mean heat-up time, the measured
+//! and predicted energy, the null-baseline inputs, the repeatability rulers from the report's own
+//! replicates, and the model's energy audit.
 //!
 //! A reference with a committed request (`requests/<id>.request.json`) must match what the model
 //! computes now, number for number (relative 1e-9). The committed receipts in
 //! `data/kitchens/grades/<family>/receipt.jsonl` are `kitchengrade grade` runs over those request
 //! files, so a model change that moves a prediction fails here until the request and its receipt
-//! are made again. A reference without a request prints the request it would write
+//! are made again. For every reference whose request is missing or stale the test prints the
+//! request it would write, between `--- BEGIN` and `--- END` lines, and a stale one fails the test
+//! once every reference has been rendered
 //! (`cargo test -p fs-cli --test kitchen_f1521_grade -- --nocapture`).
 
 use std::collections::BTreeMap;
@@ -173,16 +176,34 @@ fn load_reference(path: &Path) -> Reference {
         })
         .collect::<Vec<_>>();
     assert!(
-        runs.len() >= 3,
-        "F1521 requires at least three replicate runs"
+        (3..=T95.len() + 1).contains(&runs.len()),
+        "F1521 requires at least three replicate runs (the t table here covers up to {})",
+        T95.len() + 1
     );
+    let water_kg = num(&raw, "load.water_lb") * LB_KG;
+    let vessel_cp = num(&raw, "vessel.cp_btu_lb_f") * BTU_PER_LB_F_J_PER_KG_K;
+    // Each run's F1521 efficiency, recomputed from its own numbers, must match the one the report
+    // prints (to 0.1 percentage point): a check on the transcription and on the unit handling.
+    for (i, (run, item)) in runs.iter().zip(items).enumerate() {
+        let eff = (water_kg * BTU_PER_LB_F_J_PER_KG_K + run.vessel_kg * vessel_cp)
+            * (run.t1_k - run.t0_k)
+            / run.energy_j;
+        let printed = num(item, "efficiency_pct");
+        assert!(
+            (100.0 * eff - printed).abs() <= 0.1,
+            "{} run {}: recomputed F1521 efficiency {:.3}% against the report's {printed}%",
+            path.display(),
+            i + 1,
+            100.0 * eff
+        );
+    }
     Reference {
         id: text(&raw, "id").to_string(),
         family: text(&raw, "family").to_string(),
         file: path.file_name().unwrap().to_string_lossy().into_owned(),
         appliance,
-        water_kg: num(&raw, "load.water_lb") * LB_KG,
-        vessel_cp: num(&raw, "vessel.cp_btu_lb_f") * BTU_PER_LB_F_J_PER_KG_K,
+        water_kg,
+        vessel_cp,
         vessel_d_m: num(&raw, "vessel.diameter_in") * INCH_M,
         vessel_h_m: num(&raw, "vessel.height_in") * INCH_M,
         elevation_m: num(&raw, "site.elevation_m"),
@@ -585,23 +606,33 @@ fn predict_gas(
             "The fuel is pure methane (the model's natural-gas slot); HHV/LHV from methane \
              stoichiometry and the IF97 latent heat of water at 25 C."
                 .into(),
-            "Burner geometry is the commercial open-top preset (38 mm grate gap, 60 mm burner \
-             radius, 48 ports of 3.2 mm, equivalence ratio 0.72, 50% primary air, pot-bottom \
-             emissivity 0.78); the report does not measure it."
-                .into(),
-            "The burner fires at the report's measured input rate, and the predicted energy is that \
-             rate times the predicted heat-up time; the standing pilot's 576 Btu/h is neither \
-             fired nor added."
-                .into(),
+            format!(
+                "Burner geometry is the commercial open-top preset ({:.0} mm grate gap, {:.0} mm \
+                 burner radius, {:.0} mm^2 of port area, equivalence ratio {}, {:.0}% primary air, \
+                 pot-bottom emissivity {}); the report does not measure it.",
+                cfg.standoff_gap_m * 1.0e3,
+                cfg.burner_radius_m * 1.0e3,
+                cfg.port_total_area_m2 * 1.0e6,
+                cfg.design_equivalence_ratio,
+                cfg.primary_air_fraction * 100.0,
+                cfg.pan_emissivity
+            ),
+            format!(
+                "The burner fires at the report's measured input rate, and the predicted energy is \
+                 that rate times the predicted heat-up time; the standing pilot's {} Btu/h is \
+                 neither fired nor added.",
+                num(&r.raw, "appliance.standing_pilot_btu_h")
+            ),
             "Water and pot share one temperature, and the pot bottom is at that temperature \
              (the lumped pot of the F1521 efficiency formula)."
                 .into(),
             "The burner exhaust leaves the pot bottom and rises past the pot's side wall; the \
              component does not carry it further, so the side wall exchanges no heat here."
                 .into(),
-            "The lid loses heat to room air by natural convection (ASHRAE horizontal-plate cards) \
-             and radiation (bright aluminium, emissivity 0.07)."
-                .into(),
+            format!(
+                "The lid loses heat to room air by natural convection (ASHRAE horizontal-plate \
+                 cards) and radiation (bright aluminium, emissivity {EMISSIVITY_ALUMINIUM_BRIGHT})."
+            ),
         ],
         computed: vec![
             ("hhv_over_lhv", hhv_over_lhv),
@@ -657,11 +688,41 @@ fn predict_induction(
     let p = load.p_pa;
     let input_w = num(&r.raw, "appliance.measured_input_kw") * 1_000.0;
     let supply_v = num(&r.raw, "appliance.supply_v");
-    let coil = InductionCoilComponent::new(InductionCoilConfig::commercial_3500w(
+    let config = InductionCoilConfig::commercial_3500w(
         CookwareBaseSpec::tri_ply_stainless(r.vessel_d_m),
         INDUCTION_RINGS,
-    ))
-    .expect("induction coil preset");
+    );
+    let coil_preset = format!(
+        "The hob is the coil component's {:.1} kW commercial preset ({:.0} mm outer and {:.0} mm \
+         inner winding diameter, {} turns, {} ohm AC resistance at 20 C, inverter efficiency {}), \
+         commanded at the report's measured {} kW input; the report does not describe the coil. \
+         The component's own tests keep its coupling efficiency inside 84-90%, the typical band \
+         for induction ranges in the FSTC application guide, so this grade tests the heat-up \
+         around that coupling rather than the coupling itself.",
+        config.rated_power_w / 1.0e3,
+        config.coil_outer_diameter_m * 1.0e3,
+        config.coil_inner_diameter_m * 1.0e3,
+        config.coil_turns,
+        config.coil_ac_resistance_ref_ohm,
+        config.inverter_efficiency,
+        input_w / 1.0e3
+    );
+    let cookware_preset = format!(
+        "The pot base is the component's tri-ply induction stainless preset, layers from the coil \
+         side up {}; the report says only stainless steel.",
+        config
+            .cookware
+            .layers
+            .iter()
+            .map(|l| format!(
+                "{:.1} mm (mu_r {})",
+                l.thickness_m * 1.0e3,
+                l.mu_r_zero_field
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let coil = InductionCoilComponent::new(config).expect("induction coil preset");
     let mut state = InductionCoilState::new(room_k);
     let mut outputs = vec![0.0; INDUCTION_RINGS + 3];
     // Per committed step: electrical input [W], heat into the pot [W], coupling efficiency.
@@ -723,26 +784,23 @@ fn predict_induction(
                     skin-depth surface impedance, temperature-dependent conductivity and \
                     permeability, and the coil's own thermal state",
         assumptions: vec![
-            "The hob is the coil component's 3.5 kW commercial preset (220 mm outer and 60 mm \
-             inner winding diameter, 24 turns, 0.125 ohm AC resistance at 20 C, inverter \
-             efficiency 0.955), commanded at the report's measured 2.71 kW input; the report \
-             does not describe the coil. The component's own tests keep its coupling efficiency \
-             inside the 84-90% band F1521 reports for induction hobs, so this grade tests the \
-             heat-up around that coupling rather than the coupling itself."
-                .into(),
-            "The pot base is the component's tri-ply induction stainless preset (0.6 mm ferritic \
-             430, 1.8 mm aluminium, 0.5 mm 304); the report says only stainless steel."
-                .into(),
-            "The inverter drives at 25 kHz across a 4 mm glass-and-air gap; the report states \
-             neither."
-                .into(),
+            coil_preset,
+            cookware_preset,
+            format!(
+                "The inverter drives at {} kHz across a {} mm glass-and-air gap; the report states \
+                 neither.",
+                INDUCTION_FREQUENCY_HZ / 1.0e3,
+                INDUCTION_GAP_M * 1.0e3
+            ),
             "Water and pot share one temperature, which is also the pot base temperature the coil \
              sees (the lumped pot of the F1521 efficiency formula)."
                 .into(),
-            "The side wall and lid lose heat to room air by natural convection (Churchill-Chu \
-             vertical plate; ASHRAE horizontal-plate cards) and radiation (polished stainless, \
-             emissivity 0.17); the pot base outside the coil rests on glass treated as adiabatic."
-                .into(),
+            format!(
+                "The side wall and lid lose heat to room air by natural convection (Churchill-Chu \
+                 vertical plate; ASHRAE horizontal-plate cards) and radiation (polished stainless, \
+                 emissivity {EMISSIVITY_STAINLESS_POLISHED}); the pot base outside the coil rests \
+                 on glass treated as adiabatic."
+            ),
             "The coil starts at room temperature and warms by its own losses through the \
              component's forced-cooling conductance."
                 .into(),
@@ -868,38 +926,45 @@ impl J {
 }
 
 /// Rule for the three null baselines: each is the spreadsheet one would build from the nameplate
-/// input and the efficiency band the family already declares (midpoint), never from this report.
-fn family_band_midpoint(family: &str) -> (f64, String) {
-    let parameter = match family {
-        "gas-ranges-and-woks" => "astm_f1521_open_top_band",
-        "electric-and-induction-ranges" => "astm_f1521_elec_radiant_band",
-        other => panic!("no declared F1521 band for {other}"),
+/// input and the published typical F1521 efficiency of the appliance type (the band's midpoint),
+/// never from this report. The bands are the kitchen V&V registry's F1521 rows. (The electric
+/// family's status file declares only the radiant-element band, which is not an induction hob's.)
+fn null_efficiency(appliance: Appliance) -> (f64, String) {
+    let case = match appliance {
+        Appliance::GasOpenTop => "kitchen-astm-f1521-gas-open-top-eff",
+        Appliance::Induction => "kitchen-astm-f1521-induction-eff",
     };
-    let rel = format!("data/kitchens/descriptions/{family}/status.json");
-    let status =
-        parse_canonical_json(&fs::read_to_string(repo_root().join(&rel)).expect("status.json"))
-            .expect("status.json is JSON");
-    let JsonValue::Array(rows) = at(&status, "provenance") else {
-        panic!("provenance array")
+    let rel = "data/vv-corpus/kitchen/kitchen-v1.tsv";
+    let tsv = fs::read_to_string(repo_root().join(rel)).expect("kitchen V&V registry");
+    let mut lines = tsv.lines();
+    let header: Vec<&str> = lines.next().expect("registry header").split('\t').collect();
+    let col = |name: &str| {
+        header
+            .iter()
+            .position(|h| *h == name)
+            .unwrap_or_else(|| panic!("{rel} has no {name} column"))
     };
-    let row = rows
-        .iter()
-        .find(|row| text(row, "parameter") == parameter)
-        .unwrap_or_else(|| panic!("{rel} declares no {parameter}"));
-    let value = text(row, "value");
-    let bounds: Vec<f64> = value
-        .split(|c: char| c == '-' || c == '(')
-        .take(2)
-        .map(|x| {
-            x.trim()
-                .parse()
-                .unwrap_or_else(|_| panic!("{rel} {parameter} = {value:?}"))
-        })
-        .collect();
-    (
-        0.5 * (bounds[0] + bounds[1]),
-        format!("{rel} provenance {parameter} = {value:?}"),
-    )
+    let (c_id, c_value, c_acceptance) =
+        (col("case_id"), col("reference_value_si"), col("acceptance"));
+    let row: Vec<&str> = lines
+        .map(|l| l.split('\t').collect::<Vec<_>>())
+        .find(|row| row.get(c_id) == Some(&case))
+        .unwrap_or_else(|| panic!("{rel} has no {case} row"));
+    let value: f64 = row[c_value]
+        .parse()
+        .unwrap_or_else(|_| panic!("{rel} {case}: value {:?}", row[c_value]));
+    let band = row[c_acceptance]
+        .strip_prefix("interval=")
+        .unwrap_or_else(|| panic!("{rel} {case}: acceptance {:?}", row[c_acceptance]));
+    let (lo, hi) = band
+        .split_once('-')
+        .and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?)))
+        .unwrap_or_else(|| panic!("{rel} {case}: band {band:?}"));
+    assert!(
+        (value - 0.5 * (lo + hi)).abs() < 1.0e-12,
+        "{rel} {case}: value {value} is not the midpoint of {band}"
+    );
+    (value, format!("{rel} {case}, band {band}"))
 }
 
 fn build_request(r: &Reference) -> (String, J) {
@@ -941,14 +1006,10 @@ fn build_request(r: &Reference) -> (String, J) {
             "energy_kwh",
             ruler(u95(&energies), F1521_UNCERTAINTY_CEILING * e_mean / 3.6e6),
         ),
-        (
-            "recovery_time_s",
-            ruler(u95(&times), F1521_UNCERTAINTY_CEILING * t_mean),
-        ),
     ]);
 
-    // Null-baseline inputs (see family_band_midpoint). F1521's own specific heats.
-    let (eta, eta_source) = family_band_midpoint(&r.family);
+    // Null-baseline inputs (see null_efficiency). F1521's own specific heats.
+    let (eta, eta_source) = null_efficiency(r.appliance);
     let rated_w = match r.appliance {
         Appliance::GasOpenTop => num(&r.raw, "appliance.rated_input_btu_h") * BTU_J / 3_600.0,
         Appliance::Induction => num(&r.raw, "appliance.rated_input_kw") * 1_000.0,
@@ -1029,13 +1090,7 @@ fn build_request(r: &Reference) -> (String, J) {
             "reference",
             o(vec![
                 ("core_temp_k", trace("measured mean water temperature", t1)),
-                (
-                    "scalars",
-                    o(vec![
-                        ("recovery_time_s", J::N(t_mean)),
-                        ("energy_j", J::N(e_mean)),
-                    ]),
-                ),
+                ("scalars", o(vec![("energy_j", J::N(e_mean))])),
             ]),
         ),
         (
@@ -1045,13 +1100,7 @@ fn build_request(r: &Reference) -> (String, J) {
                     "core_temp_k",
                     trace("model water temperature", pred.heat_up.temp_at_sample_k),
                 ),
-                (
-                    "scalars",
-                    o(vec![
-                        ("recovery_time_s", J::N(pred.heat_up.time_to_target_s)),
-                        ("energy_j", J::N(pred.energy_j)),
-                    ]),
-                ),
+                ("scalars", o(vec![("energy_j", J::N(pred.energy_j))])),
             ]),
         ),
         (
@@ -1090,18 +1139,25 @@ fn build_request(r: &Reference) -> (String, J) {
             J::A(vec![
                 J::S(format!(
                     "Reference: means of the report's {n} replicate runs. The trace is the measured \
-                     start and end water temperature at the mean heat-up time; recovery_time_s \
-                     carries the heat-up time and energy_j the measured equipment energy."
+                     start and end water temperature at the mean heat-up time, and energy_j is the \
+                     measured equipment energy. The heat-up time is graded through the trace (the \
+                     model's water temperature at the measured mean time), not as a scalar: no \
+                     null baseline predicts a heat-up time (the nameplate spreadsheet's recovery \
+                     time is 0 s), so a time scalar would be a free win for the model. \
+                     model.computed.predicted_time_s gives the model's time."
                 )),
                 s(
                     "Rulers: strict = the report's replicate U95 (t-distribution); loose = the \
                    F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the \
-                   time ruler times the mean heating rate, over sqrt(2) for the two-point RMSE.",
+                   same bound on the heat-up time times the mean heating rate, over sqrt(2) for \
+                   the two-point RMSE.",
                 ),
                 J::S(format!(
                     "Nulls: nameplate input x {eta} ({eta_source}); constant h sized so the \
                      nameplate net heat flows at the start toward boiling; the FLDT stub ramps \
-                     linearly to boiling at the same nameplate rate. F1521 specific heats."
+                     linearly to boiling at the same nameplate rate. F1521 specific heats. The \
+                     nulls run on the reference's timestamps, so their energy uses the measured \
+                     heat-up time."
                 )),
                 s(
                     "mass_residual_rel is 0: the lidded load's mass is constant in this model, \
@@ -1172,33 +1228,40 @@ fn f1521_grade_requests_match_the_component_models() {
         "no F1521 references under {}",
         dir.display()
     );
+    // Request id -> whether the committed request matches the model.
     let mut graded: BTreeMap<String, bool> = BTreeMap::new();
+    let mut stale = Vec::new();
     for path in refs {
         let r = load_reference(&path);
         let (id, request) = build_request(&r);
         let rendered = json_text(&request);
         assert_wire_oem_clean(&rendered).expect("grade request must stay brand-free");
         let committed_path = dir.join("requests").join(format!("{id}.request.json"));
-        match fs::read_to_string(&committed_path) {
+        let fresh = match fs::read_to_string(&committed_path) {
             Ok(raw) => {
                 let committed = parse_canonical_json(&raw).expect("committed request is JSON");
                 let mut diffs = Vec::new();
                 same(&request, &committed, "", &mut diffs);
-                assert!(
-                    diffs.is_empty(),
-                    "{} no longer matches the model; make the request and its receipt again:\n{}\n--- model request ---\n{rendered}",
-                    committed_path.display(),
-                    diffs.join("\n")
-                );
-                graded.insert(id, true);
+                if !diffs.is_empty() {
+                    stale.push(format!(
+                        "{} no longer matches the model:\n{}",
+                        committed_path.display(),
+                        diffs.join("\n")
+                    ));
+                }
+                diffs.is_empty()
             }
-            Err(_) => {
-                println!(
-                    "--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---"
-                );
-                graded.insert(id, false);
-            }
+            Err(_) => false,
+        };
+        if !fresh {
+            println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
         }
+        graded.insert(id, fresh);
     }
     println!("F1521 requests: {graded:?}");
+    assert!(
+        stale.is_empty(),
+        "make these requests and their receipts again (the model's requests are printed above):\n{}",
+        stale.join("\n\n")
+    );
 }
