@@ -11,7 +11,8 @@ use core::cell::RefCell;
 
 use fs_exec::Cx;
 use fs_solver::{
-    FallibleNewtonError, FallibleNonlinearProblem, NewtonKrylovConfig, solve_fallible_newton_krylov,
+    FallibleNewtonError, FallibleNewtonWorkspace, FallibleNonlinearProblem, NewtonKrylovConfig,
+    solve_fallible_newton_krylov_reuse,
 };
 
 use super::{BlockWork, ROUNDING_UNITS, System, SystemError};
@@ -19,6 +20,41 @@ use crate::accelerator::{AitkenConfig, IqnIlsConfig};
 use crate::diagnostics::{
     BlockSolveMode, BlockSolverPolicy, BlockStepDiagnostic, FixedPointMethod, MonolithicConfig,
 };
+
+/// Per-block buffers retained across accepted steps and refused trials.
+#[derive(Default)]
+pub(super) struct MonolithicWork {
+    z_offsets: Vec<usize>,
+    x0: Vec<f64>,
+    row_scale: Vec<f64>,
+    one_slope: Vec<Option<f64>>,
+    one_outputs: Vec<f64>,
+    ones: Vec<f64>,
+    dr_probe: Vec<f64>,
+    r_tmp: Vec<f64>,
+    u_rounding: Vec<f64>,
+    grad: Vec<(usize, f64)>,
+    d_in: Vec<f64>,
+    d_out: Vec<f64>,
+    scratch: MonolithicScratch,
+    solver: FallibleNewtonWorkspace,
+}
+
+#[derive(Default)]
+struct MonolithicScratch {
+    inputs: Vec<f64>,
+    outputs: Vec<f64>,
+    d_inputs: Vec<f64>,
+    d_outputs: Vec<f64>,
+    plus_r: Vec<f64>,
+    minus_r: Vec<f64>,
+    plus_o: Vec<f64>,
+    minus_o: Vec<f64>,
+    grad: Vec<(usize, f64)>,
+    evals: u64,
+    work_units: u64,
+    last_linf: f64,
+}
 
 impl System {
     /// Choose the solve mode for `block` from the component tiers present and
@@ -32,10 +68,8 @@ impl System {
             return BlockSolveMode::LoadLineNewton;
         }
         let nodes = &self.blocks[block].nodes;
-        let all_stage = !nodes.is_empty()
-            && nodes
-                .iter()
-                .all(|&n| self.nodes[n].has_stage_residual());
+        let all_stage =
+            !nodes.is_empty() && nodes.iter().all(|&n| self.nodes[n].has_stage_residual());
         let any_tangent = nodes.iter().any(|&n| self.nodes[n].has_tangent());
         match self.solver_policy {
             BlockSolverPolicy::Auto => {
@@ -314,6 +348,44 @@ impl System {
         dt_s: f64,
         cx: &Cx<'_>,
     ) -> Result<Result<u32, f64>, SystemError> {
+        let mut mono = core::mem::take(&mut work.monolithic);
+        let result =
+            self.solve_monolithic_block_reuse(block, unknowns, nodes, work, &mut mono, dt_s, cx);
+        work.monolithic = mono;
+        result
+    }
+
+    #[allow(
+        clippy::too_many_lines,
+        clippy::too_many_arguments,
+        clippy::items_after_statements
+    )]
+    fn solve_monolithic_block_reuse(
+        &mut self,
+        block: usize,
+        unknowns: &[usize],
+        nodes: &[usize],
+        work: &mut BlockWork,
+        mono: &mut MonolithicWork,
+        dt_s: f64,
+        cx: &Cx<'_>,
+    ) -> Result<Result<u32, f64>, SystemError> {
+        let MonolithicWork {
+            z_offsets,
+            x0,
+            row_scale,
+            one_slope: one_probe,
+            one_outputs,
+            ones,
+            dr_probe,
+            r_tmp,
+            u_rounding,
+            grad,
+            d_in,
+            d_out,
+            scratch,
+            solver,
+        } = mono;
         let mode = BlockSolveMode::MonolithicNewtonKrylov;
         for &node in nodes {
             if !self.nodes[node].has_stage_residual() {
@@ -338,7 +410,7 @@ impl System {
         // Algebraic owners have empty z/r slices, but their outputs still enter
         // the interface equations and their accepted receipts still enter the
         // ordinary audit. Even when n_z is zero, a loop has interface unknowns.
-        let mut z_offsets = Vec::with_capacity(nodes.len() + 1);
+        z_offsets.clear();
         z_offsets.push(0_usize);
         for &node in nodes {
             let last = *z_offsets.last().unwrap();
@@ -346,14 +418,46 @@ impl System {
         }
         let n_z = *z_offsets.last().unwrap();
         let total_dim = n_z + m;
+        let max_in = nodes
+            .iter()
+            .map(|&n| self.node_inputs(n).len())
+            .max()
+            .unwrap_or(0);
+        let max_out = nodes
+            .iter()
+            .map(|&n| self.node_outputs(n).len())
+            .max()
+            .unwrap_or(0);
+        // Reserve even work not exercised by an initially converged stage, so
+        // a later nonzero correction or scalar polish needs no new storage.
+        for (buffer, capacity) in [
+            (&mut *d_in, max_in),
+            (&mut *d_out, max_out),
+            (&mut scratch.d_inputs, max_in),
+            (&mut scratch.plus_r, n_z),
+            (&mut scratch.minus_r, n_z),
+            (&mut scratch.plus_o, max_out),
+            (&mut scratch.minus_o, max_out),
+        ] {
+            buffer.clear();
+            buffer.reserve(capacity);
+        }
+        grad.clear();
+        grad.reserve(self.outputs.len());
+        scratch.grad.clear();
+        scratch.grad.reserve(self.outputs.len());
 
-        let mut x0 = vec![0.0_f64; total_dim];
+        x0.resize(total_dim, 0.0);
+        x0.fill(0.0);
         for (row, &index) in unknowns.iter().enumerate() {
             x0[n_z + row] = self.inputs[index];
         }
-        let mut row_scale = vec![1.0_f64; total_dim];
-        let mut one_probe = Vec::with_capacity(nodes.len());
-        let mut r_tmp = Vec::new();
+        row_scale.resize(total_dim, 1.0);
+        row_scale.fill(1.0);
+        one_probe.clear();
+        one_outputs.resize(self.outputs.len(), 0.0);
+        one_outputs.fill(0.0);
+        r_tmp.clear();
         let mut base_ok = true;
         for (pos, &node) in nodes.iter().enumerate() {
             let zr = z_offsets[pos]..z_offsets[pos + 1];
@@ -379,17 +483,18 @@ impl System {
             // slopes are kept for the interface bound below.
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let mut one_slope = None;
-            let ones = vec![1.0_f64; nz_node];
-            let mut dr_probe = vec![0.0_f64; nz_node];
-            let mut do_probe = vec![0.0_f64; out_r.len()];
+            ones.resize(nz_node, 1.0);
+            dr_probe.resize(nz_node, 0.0);
+            dr_probe.fill(0.0);
+            let do_probe = &mut one_outputs[out_r.clone()];
             match self.nodes[node].stage_jvp_z(
                 self.accepted[node].as_ref(),
                 dt_s,
                 &self.inputs[inp_r.clone()],
                 &x0[zr.clone()],
-                &ones,
-                &mut dr_probe,
-                &mut do_probe,
+                ones,
+                dr_probe,
+                do_probe,
                 cx,
             ) {
                 Ok(()) => {
@@ -412,22 +517,23 @@ impl System {
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                 Err(_) => {}
             }
-            one_probe.push(one_slope.map(|slope| (slope, do_probe)));
+            one_probe.push(one_slope);
             if base_ok {
                 r_tmp.resize(nz_node, 0.0);
                 let (old, inp) = (self.accepted[node].as_ref(), &self.inputs[inp_r]);
                 let out = &mut self.outputs[out_r];
-                match self.nodes[node].stage_residual(old, dt_s, inp, &x0[zr], &mut r_tmp, out, cx)
-                {
+                match self.nodes[node].stage_residual(old, dt_s, inp, &x0[zr], r_tmp, out, cx) {
                     Ok(()) => {}
                     Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                     Err(_) => base_ok = false,
                 }
             }
         }
-        let mut u_rounding = vec![0.0_f64; m];
+        u_rounding.resize(m, 0.0);
         let power_scale = if base_ok {
-            self.monolithic_interface_scales(nodes, unknowns, dt_s, work, &mut u_rounding, cx)?
+            self.monolithic_interface_scales(
+                nodes, unknowns, dt_s, work, u_rounding, grad, d_in, d_out, cx,
+            )?
         } else {
             0.0
         };
@@ -452,14 +558,14 @@ impl System {
         // k / 2 of that, 2.4e-12 N m, and the row of the wheel, which takes twice that
         // torque, by 4.8e-12 against an allowed 2.0e-12.
         if base_ok {
-            let mut grad = Vec::new();
             for (row, &index) in unknowns.iter().enumerate() {
-                self.drivers[index].gradient(&self.outputs, &mut grad);
+                self.drivers[index].gradient(&self.outputs, grad);
                 for (pos, probe) in one_probe.iter().enumerate() {
-                    let Some((slope, d_out)) = probe else {
+                    let Some(slope) = probe else {
                         continue;
                     };
                     let out_r = self.node_outputs(nodes[pos]);
+                    let d_out = &one_outputs[out_r.clone()];
                     let reach = grad
                         .iter()
                         .filter(|(src, _)| out_r.contains(src))
@@ -475,21 +581,6 @@ impl System {
             }
         }
 
-        struct MonolithicScratch {
-            inputs: Vec<f64>,
-            outputs: Vec<f64>,
-            d_inputs: Vec<f64>,
-            d_outputs: Vec<f64>,
-            plus_r: Vec<f64>,
-            minus_r: Vec<f64>,
-            plus_o: Vec<f64>,
-            minus_o: Vec<f64>,
-            grad: Vec<(usize, f64)>,
-            evals: u64,
-            work_units: u64,
-            last_linf: f64,
-        }
-
         struct MonolithicProblem<'a> {
             system: &'a System,
             block: usize,
@@ -501,7 +592,7 @@ impl System {
             dt_s: f64,
             base_evals: u64,
             base_work: u64,
-            scratch: RefCell<MonolithicScratch>,
+            scratch: RefCell<&'a mut MonolithicScratch>,
         }
 
         impl MonolithicProblem<'_> {
@@ -557,7 +648,7 @@ impl System {
                     let mut sc = self.scratch.borrow_mut();
                     let MonolithicScratch {
                         inputs, outputs, ..
-                    } = &mut *sc;
+                    } = &mut **sc;
                     self.system.nodes[node]
                         .stage_residual(
                             self.system.accepted[node].as_ref(),
@@ -620,7 +711,7 @@ impl System {
                             d_outputs,
                             plus_r,
                             ..
-                        } = &mut *sc;
+                        } = &mut **sc;
                         // Base outputs needed for Driver::gradient on nonlinear drivers.
                         plus_r.resize(nz_node, 0.0);
                         self.system.nodes[node]
@@ -676,7 +767,7 @@ impl System {
                                 plus_o,
                                 d_outputs,
                                 ..
-                            } = &mut *sc;
+                            } = &mut **sc;
                             let old = self.system.accepted[node].as_ref();
                             let out_s = &mut plus_o[..n_out];
                             self.system.nodes[node]
@@ -718,7 +809,7 @@ impl System {
                                     plus_r,
                                     plus_o,
                                     ..
-                                } = &mut *sc;
+                                } = &mut **sc;
                                 self.system.nodes[node]
                                     .stage_residual(
                                         self.system.accepted[node].as_ref(),
@@ -744,7 +835,7 @@ impl System {
                                     minus_r,
                                     minus_o,
                                     ..
-                                } = &mut *sc;
+                                } = &mut **sc;
                                 self.system.nodes[node]
                                     .stage_residual(
                                         self.system.accepted[node].as_ref(),
@@ -783,7 +874,7 @@ impl System {
                     d_outputs,
                     grad,
                     ..
-                } = &mut *sc;
+                } = &mut **sc;
                 for (row, &index) in self.unknowns.iter().enumerate() {
                     self.system.drivers[index].gradient(outputs, grad);
                     let mut d_target = 0.0_f64;
@@ -815,40 +906,35 @@ impl System {
         let eval_start = self.step_tracker.evaluations;
         let base_evals = self.step_tracker.evaluations;
         let base_work = self.step_tracker.work_units;
+        scratch.inputs.clone_from(&self.inputs);
+        scratch.outputs.clone_from(&self.outputs);
+        scratch.d_outputs.resize(self.outputs.len(), 0.0);
+        scratch.d_outputs.fill(0.0);
+        scratch.evals = 0;
+        scratch.work_units = 0;
+        scratch.last_linf = f64::NAN;
         let problem = MonolithicProblem {
             system: self,
             block,
             nodes,
             unknowns,
-            z_offsets: &z_offsets,
-            row_scale: &row_scale,
+            z_offsets,
+            row_scale,
             n_z,
             dt_s,
             base_evals,
             base_work,
-            scratch: RefCell::new(MonolithicScratch {
-                inputs: self.inputs.clone(),
-                outputs: self.outputs.clone(),
-                d_inputs: Vec::new(),
-                d_outputs: vec![0.0; self.outputs.len()],
-                plus_r: Vec::new(),
-                minus_r: Vec::new(),
-                plus_o: Vec::new(),
-                minus_o: Vec::new(),
-                grad: Vec::new(),
-                evals: 0,
-                work_units: 0,
-                last_linf: f64::NAN,
-            }),
+            scratch: RefCell::new(&mut *scratch),
         };
 
-        let solved = solve_fallible_newton_krylov(
+        let solved = solve_fallible_newton_krylov_reuse(
             &problem,
             x0,
             nk_cfg,
             mono_cfg
                 .max_iterations
                 .min(self.config.max_iterations as usize),
+            solver,
             cx,
         );
         let (spent_evals, spent_work) = {
@@ -859,7 +945,7 @@ impl System {
         self.step_tracker.evaluations = self.step_tracker.evaluations.saturating_add(spent_evals);
         self.step_tracker.work_units = self.step_tracker.work_units.saturating_add(spent_work);
 
-        let mut sol = match solved {
+        let sol = match solved {
             Ok(sol) => sol,
             Err(FallibleNewtonError::Cancelled) => return Err(SystemError::Cancelled),
             Err(FallibleNewtonError::Problem(err)) => return Err(err),
@@ -885,7 +971,7 @@ impl System {
             let l2 = sol
                 .residual
                 .iter()
-                .zip(&row_scale)
+                .zip(row_scale.iter())
                 .map(|(&v, &s)| {
                     let u = v * s;
                     u * u
@@ -895,7 +981,7 @@ impl System {
             let linf = sol
                 .residual
                 .iter()
-                .zip(&row_scale)
+                .zip(row_scale.iter())
                 .fold(0.0_f64, |a, (&v, &s)| a.max((v * s).abs()));
             self.record_block_diag(BlockStepDiagnostic {
                 block,
@@ -923,19 +1009,32 @@ impl System {
             r_tmp.resize(zr.len(), 0.0);
             let (inp, out) = (&self.inputs[inp_r], &mut self.outputs[out_r.clone()]);
             self.nodes[node]
-                .stage_residual(old, dt_s, inp, &sol.x[zr.clone()], &mut r_tmp, out, cx)
+                .stage_residual(old, dt_s, inp, &sol.x[zr.clone()], r_tmp, out, cx)
                 .map_err(|error| self.refused(node, error, cx))?;
             if zr.len() == 1 && r_tmp[0] != 0.0 {
                 let mut z_val = sol.x[zr.start];
-                let mut out_buf = self.outputs[out_r.clone()].to_vec();
-                self.polish_scalar_stage(node, dt_s, &mut z_val, &mut r_tmp[0], &mut out_buf, cx)?;
+                let out_buf = &mut one_outputs[out_r.clone()];
+                out_buf.copy_from_slice(&self.outputs[out_r.clone()]);
+                scratch.plus_o.resize(out_buf.len(), 0.0);
+                scratch.minus_o.resize(out_buf.len(), 0.0);
+                self.polish_scalar_stage(
+                    node,
+                    dt_s,
+                    &mut z_val,
+                    &mut r_tmp[0],
+                    out_buf,
+                    &mut scratch.plus_o,
+                    &mut scratch.minus_o,
+                    cx,
+                )?;
                 sol.x[zr.start] = z_val;
-                self.outputs[out_r].copy_from_slice(&out_buf);
+                self.outputs[out_r].copy_from_slice(out_buf);
             }
         }
 
-        let power_scale =
-            self.monolithic_interface_scales(nodes, unknowns, dt_s, work, &mut u_rounding, cx)?;
+        let power_scale = self.monolithic_interface_scales(
+            nodes, unknowns, dt_s, work, u_rounding, grad, d_in, d_out, cx,
+        )?;
         let (mut l2_sq, mut linf, mut worst, mut post_ok) = (0.0, 0.0_f64, (0_usize, 0.0), true);
         for (row, &index) in unknowns.iter().enumerate() {
             let target = self.drivers[index].value(&self.outputs, &self.boundary_values);
@@ -982,6 +1081,7 @@ impl System {
         Ok(Ok(iters_u32))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn monolithic_interface_scales(
         &self,
         nodes: &[usize],
@@ -989,10 +1089,12 @@ impl System {
         dt_s: f64,
         work: &mut BlockWork,
         u_rounding: &mut [f64],
+        grad: &mut Vec<(usize, f64)>,
+        d_in: &mut Vec<f64>,
+        d_out: &mut Vec<f64>,
         cx: &Cx<'_>,
     ) -> Result<f64, SystemError> {
         u_rounding.fill(0.0);
-        let (mut grad, mut d_in, mut d_out) = (Vec::new(), Vec::new(), Vec::new());
         for &col_index in unknowns {
             let (u_val, node) = (self.inputs[col_index], self.input_owner[col_index]);
             if u_val == 0.0 || !u_val.is_finite() || !self.nodes[node].has_tangent() {
@@ -1006,14 +1108,14 @@ impl System {
             d_out.clear();
             d_out.resize(out_r.len(), 0.0);
             let old = self.accepted[node].as_ref();
-            match self.nodes[node].jvp(old, dt_s, &self.inputs[inp_r], &d_in, &mut d_out, cx) {
+            match self.nodes[node].jvp(old, dt_s, &self.inputs[inp_r], d_in, d_out, cx) {
                 Ok(()) => {}
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                 Err(_) => continue,
             }
             for (row, &row_index) in unknowns.iter().enumerate() {
-                self.drivers[row_index].gradient(&self.outputs, &mut grad);
-                for &(src, slope) in &grad {
+                self.drivers[row_index].gradient(&self.outputs, grad);
+                for &(src, slope) in grad.iter() {
                     if out_r.contains(&src) {
                         let c = (slope * d_out[src - out_r.start] * u_val).abs();
                         u_rounding[row] += if c.is_finite() { c } else { 0.0 };
@@ -1031,6 +1133,7 @@ impl System {
         Ok(self.block_power_scale(nodes))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn polish_scalar_stage(
         &self,
         node: usize,
@@ -1038,6 +1141,8 @@ impl System {
         z_val: &mut f64,
         r_val: &mut f64,
         out_buf: &mut [f64],
+        dout: &mut [f64],
+        cout: &mut [f64],
         cx: &Cx<'_>,
     ) -> Result<(), SystemError> {
         let (inp, old) = (
@@ -1045,7 +1150,8 @@ impl System {
             self.accepted[node].as_ref(),
         );
         let (mut dr, mut cr) = ([0.0_f64; 1], [0.0_f64; 1]);
-        let (mut dout, mut cout) = (vec![0.0; out_buf.len()], vec![0.0; out_buf.len()]);
+        dout.fill(0.0);
+        cout.fill(0.0);
         for _ in 0..3 {
             let best_r = r_val.abs();
             if best_r == 0.0 {
@@ -1053,7 +1159,7 @@ impl System {
             }
             cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
             let z = [*z_val];
-            match self.nodes[node].stage_jvp_z(old, dt_s, inp, &z, &[1.0], &mut dr, &mut dout, cx) {
+            match self.nodes[node].stage_jvp_z(old, dt_s, inp, &z, &[1.0], &mut dr, dout, cx) {
                 Ok(()) => {}
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                 Err(_) => break,
@@ -1064,12 +1170,11 @@ impl System {
             if !(ok && cand_z.is_finite()) {
                 break;
             }
-            let res =
-                self.nodes[node].stage_residual(old, dt_s, inp, &[cand_z], &mut cr, &mut cout, cx);
+            let res = self.nodes[node].stage_residual(old, dt_s, inp, &[cand_z], &mut cr, cout, cx);
             match res {
                 Ok(()) if cr[0].is_finite() && cr[0].abs() < best_r => {
                     (*z_val, *r_val) = (cand_z, cr[0]);
-                    out_buf.copy_from_slice(&cout);
+                    out_buf.copy_from_slice(cout);
                 }
                 Err(_) if cx.checkpoint().is_err() => return Err(SystemError::Cancelled),
                 _ => break,

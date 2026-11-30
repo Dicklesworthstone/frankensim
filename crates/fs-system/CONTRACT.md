@@ -45,6 +45,16 @@ shared residual conformance check also covers zero-unknown owners: output
 derivatives, cancellation, acceptance and conservation remain checked.
 Regression coverage is in `tests/driver_modes_and_store.rs`.
 
+Each monolithic block retains its stage, row-scaling, scalar-polish and
+Newton--Krylov buffers between steps. Warm-up sizes the complete FGMRES restart
+basis and Newton history even when the initial stage is already converged;
+later corrections reuse that storage. Refusals restore ownership of the same
+workspace before returning through the normal atomic-step path. This changes
+storage ownership, while keeping solver selection, arithmetic order, convergence
+tests and accepted receipts. Component callbacks retain their own allocation
+contract. The runtime's `thermocouple_lag_hot_path_zero_alloc` test exercises a
+monolithic heat-capacity/heater loop after warm-up (bead `frankensim-7rca3`).
+
 ## Closed gas in the residual solver (bead `frankensim-rc-1109-root-3gc12.6.2`)
 
 Owner gas cavities register both analytic `PortTangent` and a condensed

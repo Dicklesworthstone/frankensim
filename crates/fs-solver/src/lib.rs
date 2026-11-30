@@ -48,8 +48,8 @@ pub use block::{
 };
 pub use checked_cg::{CheckedCgConfig, CheckedCgError, CheckedCgSolution, checked_cg};
 pub use fallible_nonlinear::{
-    FallibleNewtonError, FallibleNewtonSolution, FallibleNonlinearProblem,
-    solve_fallible_newton_krylov,
+    FallibleNewtonError, FallibleNewtonSolution, FallibleNewtonWorkspace, FallibleNonlinearProblem,
+    solve_fallible_newton_krylov, solve_fallible_newton_krylov_reuse,
 };
 pub use krylov::{
     CgState, GmresState, MinresState, PminresState, ResidualClaim, SolveReport, StallDiagnosis,

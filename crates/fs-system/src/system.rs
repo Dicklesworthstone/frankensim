@@ -2503,6 +2503,8 @@ struct BlockWork {
     fp_image: Vec<f64>,
     fp_next: Vec<f64>,
     iqn_scratch: IqnIlsScratch,
+    /// Retained Newton--Krylov and stage buffers for allocation-free warm steps.
+    monolithic: modes::MonolithicWork,
 }
 
 impl BlockWork {
@@ -2748,6 +2750,7 @@ impl BlockWork {
             } else {
                 IqnIlsScratch::default()
             },
+            monolithic: modes::MonolithicWork::default(),
         }
     }
 }
