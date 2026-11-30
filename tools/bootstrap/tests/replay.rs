@@ -31,11 +31,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[allow(dead_code)] // the replay crate includes the shared module but exercises only publication seams
-#[path = "../../../xtask/src/bootstrap_provenance.rs"]
-mod bootstrap_provenance;
-
-use bootstrap_provenance::{
+use frankensim_constellation_writers::bootstrap_provenance::{
     BOOTSTRAP_PROVENANCE_IDENTITY_DOMAIN, BOOTSTRAP_PROVENANCE_IDENTITY_VERSION,
 };
 

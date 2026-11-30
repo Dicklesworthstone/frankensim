@@ -3,7 +3,7 @@ name = "frankensim-bootstrap"
 version = "0.0.1"
 edition = "2021"
 license = "MIT"
-description = "Zero-dependency clean-machine bootstrap: materialize and verify the pinned Franken constellation siblings from constellation.lock."
+description = "Clean-machine bootstrap: materialize and verify the pinned Franken constellation siblings from constellation.lock."
 
 # Deliberately NOT a frankensim workspace member: a clean clone cannot
 # resolve the workspace (its path dependencies point at the siblings this
@@ -11,6 +11,7 @@ description = "Zero-dependency clean-machine bootstrap: materialize and verify t
 [workspace]
 
 [dependencies]
+frankensim-constellation-writers = { path = "../constellation-writers" }
 
 [[bin]]
 name = "frankensim-bootstrap"

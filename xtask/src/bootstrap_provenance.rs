@@ -1,5 +1,5 @@
 //! Canonical constellation-bootstrap provenance shared by the workspace xtask
-//! and the zero-dependency standalone bootstrap binary.
+//! and the standalone bootstrap binary (through tools/constellation-writers).
 
 use std::fmt::Write as _;
 #[cfg(unix)]
@@ -11,10 +11,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_TEMP_SUFFIX: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) const BOOTSTRAP_PROVENANCE_SCHEMA: &str = "frankensim-constellation-bootstrap-v2";
-pub(crate) const BOOTSTRAP_PROVENANCE_IDENTITY_VERSION: u32 = 3;
-pub(crate) const BOOTSTRAP_PROVENANCE_IDENTITY_DOMAIN: &str =
+pub const BOOTSTRAP_PROVENANCE_SCHEMA: &str = "frankensim-constellation-bootstrap-v2";
+pub const BOOTSTRAP_PROVENANCE_IDENTITY_VERSION: u32 = 3;
+pub const BOOTSTRAP_PROVENANCE_IDENTITY_DOMAIN: &str =
     "org.frankensim.xtask.constellation-bootstrap-provenance.v3";
+pub const BOOTSTRAP_PROVENANCE_WRITER_IDENTITY_VERSION: u32 = 4;
+pub const BOOTSTRAP_PROVENANCE_WRITER_IDENTITY_DOMAIN: &str =
+    "org.frankensim.xtask.constellation-bootstrap-provenance-writer.v4";
 
 /// The ordinary, single-link file object written and fsynced before the final
 /// publication barrier. Portable `Metadata` has no cross-platform object ID,
@@ -208,7 +211,7 @@ fn unsupported_staging_identity_error() -> std::io::Error {
     )
 }
 
-pub(crate) fn bootstrap_provenance_support_preflight() -> std::io::Result<()> {
+pub fn bootstrap_provenance_support_preflight() -> std::io::Result<()> {
     #[cfg(any(unix, windows))]
     {
         Ok(())
@@ -219,7 +222,7 @@ pub(crate) fn bootstrap_provenance_support_preflight() -> std::io::Result<()> {
     }
 }
 
-pub(crate) fn provenance_path_text(path: &Path) -> std::io::Result<&str> {
+pub fn provenance_path_text(path: &Path) -> std::io::Result<&str> {
     path.to_str().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -232,7 +235,7 @@ pub(crate) fn provenance_path_text(path: &Path) -> std::io::Result<&str> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BootstrapProvenanceRow {
+pub struct BootstrapProvenanceRow {
     pub(crate) lib: String,
     pub(crate) git_head: String,
     pub(crate) remote: String,
@@ -242,7 +245,7 @@ pub(crate) struct BootstrapProvenanceRow {
 }
 
 impl BootstrapProvenanceRow {
-    pub(crate) fn new(
+    pub fn new(
         lib: &str,
         git_head: &str,
         remote: &str,
@@ -279,7 +282,7 @@ fn json_escape(value: &str) -> String {
     out
 }
 
-pub(crate) fn render_bootstrap_provenance_row(row: &BootstrapProvenanceRow) -> String {
+pub fn render_bootstrap_provenance_row(row: &BootstrapProvenanceRow) -> String {
     format!(
         "{{\"lib\": \"{}\", \"git_head\": \"{}\", \"remote\": \"{}\", \"selected_transport\": \"{}\", \"transport_used\": {}, \"state\": \"{}\"}}",
         json_escape(&row.lib),
@@ -291,7 +294,7 @@ pub(crate) fn render_bootstrap_provenance_row(row: &BootstrapProvenanceRow) -> S
     )
 }
 
-pub(crate) fn render_bootstrap_provenance(
+pub fn render_bootstrap_provenance(
     lock_hash: &str,
     dest: &str,
     rows: &[BootstrapProvenanceRow],
@@ -308,7 +311,7 @@ pub(crate) fn render_bootstrap_provenance(
     )
 }
 
-pub(crate) fn write_bootstrap_provenance<Validate>(
+pub fn write_bootstrap_provenance<Validate>(
     path: &std::path::Path,
     lock_hash: &str,
     dest: &str,

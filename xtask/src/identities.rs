@@ -316,6 +316,7 @@ struct ExternalOwner {
     /// name) whose paths the producer closure may reference. The closure
     /// analysis refuses any undeclared extern-prelude or imported authority.
     authorities: BTreeSet<String>,
+    rust_source_unit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1293,7 +1294,6 @@ fn source_const_str<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     source_const_str_with_scopes(text, name, &module_scopes)
 }
 
-#[cfg(test)]
 fn source_const_str_with_scopes<'a>(
     text: &'a str,
     name: &str,
@@ -12466,7 +12466,29 @@ fn load_authority_manifest(root: &Path) -> Result<AuthorityManifest, Vec<Violati
         let context = format!("{AUTHORITY_FILE} external_owners row {}", index + 1);
         let parsed = (|| -> Result<ExternalOwner, String> {
             let row = strict_json_object(value, &context)?;
-            if row.contains_key("authorities") {
+            let rust_source_unit = match row.get("rust_source_unit") {
+                None => false,
+                Some(JsonValue::Bool(true)) => true,
+                _ => {
+                    return Err(format!(
+                        "{context} rust_source_unit must be true or omitted"
+                    ));
+                }
+            };
+            if rust_source_unit {
+                strict_json_keys(
+                    row,
+                    &[
+                        "id",
+                        "path",
+                        "symbol",
+                        "version",
+                        "domain",
+                        "rust_source_unit",
+                    ],
+                    &context,
+                )?;
+            } else if row.contains_key("authorities") {
                 strict_json_keys(
                     row,
                     &["id", "path", "symbol", "version", "domain", "authorities"],
@@ -12485,8 +12507,9 @@ fn load_authority_manifest(root: &Path) -> Result<AuthorityManifest, Vec<Violati
             };
             let mut authorities = BTreeSet::new();
             if row.contains_key("authorities") {
-                let rows = strict_json_field(row, "authorities", &context)
-                    .and_then(|value| strict_json_array(value, &format!("{context} authorities")))?;
+                let rows = strict_json_field(row, "authorities", &context).and_then(|value| {
+                    strict_json_array(value, &format!("{context} authorities"))
+                })?;
                 let mut previous: Option<&str> = None;
                 for value in rows {
                     let name = strict_json_string(value, &format!("{context} authorities"))?;
@@ -12502,7 +12525,9 @@ fn load_authority_manifest(root: &Path) -> Result<AuthorityManifest, Vec<Violati
                     authorities.insert(name.to_string());
                 }
                 if authorities.is_empty() {
-                    return Err(format!("{context} declares an empty authorities list; omit it instead"));
+                    return Err(format!(
+                        "{context} declares an empty authorities list; omit it instead"
+                    ));
                 }
             }
             let id = string("id")?;
@@ -12531,6 +12556,7 @@ fn load_authority_manifest(root: &Path) -> Result<AuthorityManifest, Vec<Violati
                 version,
                 domain: domain.to_string(),
                 authorities,
+                rust_source_unit,
             })
         })();
         match parsed {
@@ -13547,6 +13573,201 @@ fn exemption_schema_fingerprint(
     ))
 }
 
+/// A writer may use platform branches, standard formatting and process-local
+/// state when its complete, dependency-free Rust source unit is the authority.
+/// This admission is limited to the two known constellation writers.
+fn constellation_writer_source_unit(
+    root: &Path,
+    owner: &ExternalOwner,
+    text: &str,
+) -> Result<Vec<u8>, String> {
+    let (path, symbol, domain_const, version_const) = match owner.id.as_str() {
+        "xtask:constellation-bootstrap-provenance" => (
+            "xtask/src/bootstrap_provenance.rs",
+            "write_bootstrap_provenance",
+            "BOOTSTRAP_PROVENANCE_WRITER_IDENTITY_DOMAIN",
+            "BOOTSTRAP_PROVENANCE_WRITER_IDENTITY_VERSION",
+        ),
+        "xtask:constellation-lock" => (
+            "xtask/src/constellation_lock_writer.rs",
+            "write_constellation_lock",
+            "CONSTELLATION_LOCK_WRITER_IDENTITY_DOMAIN",
+            "CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION",
+        ),
+        _ => return Err("rust_source_unit is reserved for the constellation writer owners".into()),
+    };
+    if owner.path != path || owner.symbol != symbol {
+        return Err(format!("the isolated writer must be {path}#{symbol}"));
+    }
+
+    let manifest = read_repo_utf8(
+        root,
+        "tools/constellation-writers/Cargo.toml",
+        "writer manifest",
+    )?;
+    let manifest_lines = manifest
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>();
+    if manifest_lines
+        != [
+            "[package]",
+            "name = \"frankensim-constellation-writers\"",
+            "version = \"0.0.1\"",
+            "edition = \"2021\"",
+            "publish = false",
+            "build = false",
+            "[workspace]",
+        ]
+    {
+        return Err(
+            "the writer package must be a dependency-free Rust 2021 library without a build script"
+                .into(),
+        );
+    }
+    let library = read_repo_utf8(
+        root,
+        "tools/constellation-writers/src/lib.rs",
+        "writer library root",
+    )?;
+    let canonical_library = r#"
+        #![forbid(unsafe_code)]
+        #![cfg_attr(windows, feature(windows_by_handle))]
+        #[path = "../../../xtask/src/bootstrap_provenance.rs"]
+        pub mod bootstrap_provenance;
+        #[path = "../../../xtask/src/constellation_lock_writer.rs"]
+        pub mod constellation_lock_writer;
+    "#;
+    if rust_authority_tokens(&library)?
+        .iter()
+        .map(|token| token.text)
+        .ne(rust_authority_tokens(canonical_library)?
+            .iter()
+            .map(|token| token.text))
+    {
+        return Err(
+            "the writer library root must contain only its two declared source modules".into(),
+        );
+    }
+
+    validate_constellation_writer_module(text)?;
+    let index = RustSourceIndex::new(text);
+    if !index
+        .functions
+        .get(symbol)
+        .is_some_and(|matches| matches.len() == 1)
+    {
+        return Err(format!(
+            "the source unit must declare exactly one writer function {symbol:?}"
+        ));
+    }
+    let scopes = rust_owner_scopes(text, "mod", rust_module_owner);
+    if source_const_str_with_scopes(text, domain_const, &scopes) != Some(owner.domain.as_str())
+        || source_const_u32_with_scopes(text, version_const, &scopes) != Some(owner.version)
+    {
+        return Err(format!(
+            "the writer must declare the exact domain and version in {domain_const}/{version_const}"
+        ));
+    }
+
+    let toolchain = read_repo_utf8(
+        root,
+        "rust-toolchain.toml",
+        "writer standard library toolchain",
+    )?;
+    let mut producer = Vec::new();
+    for (label, bytes) in [
+        ("constellation-rust-source-unit.v1", text.as_bytes()),
+        ("writer-manifest", manifest.as_bytes()),
+        ("writer-library", library.as_bytes()),
+        ("writer-toolchain", toolchain.as_bytes()),
+    ] {
+        fingerprint_part(&mut producer, label.as_bytes());
+        fingerprint_part(&mut producer, bytes);
+    }
+    Ok(producer)
+}
+
+fn validate_constellation_writer_module(text: &str) -> Result<(), String> {
+    if rust_authority_contains_raw_identifier(text)? {
+        return Err("raw identifiers are outside isolated writer source authority".into());
+    }
+    let tokens = rust_authority_tokens(text)?;
+    let (pairs, depth) = rust_authority_delimiters(&tokens)?;
+    let token = |index: usize| tokens.get(index).map(|value| value.text).unwrap_or("");
+    let test_modules = tokens
+        .windows(10)
+        .enumerate()
+        .filter_map(|(start, group)| {
+            let shapes = ["#", "[", "cfg", "(", "test", ")", "]", "mod", "tests", "{"];
+            (depth[start] == 0 && group.iter().map(|value| value.text).eq(shapes))
+                .then(|| pairs[start + 9].map(|end| start + 10..end))
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    for (index, current) in tokens.iter().enumerate() {
+        if token(index + 1) == "!"
+            && matches!(token(index + 2), "(" | "[" | "{")
+            && canonical_symbol(current.text)
+            && !matches!(
+                current.text,
+                "assert" | "assert_eq" | "debug_assert" | "format" | "vec" | "write" | "writeln"
+            )
+        {
+            return Err(format!("unsupported writer macro {:?}", current.text));
+        }
+        match current.text {
+            "#" if token(index + 1) == "["
+                && !matches!(token(index + 2), "cfg" | "derive" | "test") =>
+            {
+                return Err(format!(
+                    "unsupported writer attribute {:?}",
+                    token(index + 2)
+                ));
+            }
+            "#" if token(index + 1) == "!" => {
+                return Err("inner writer attributes are unsupported".into());
+            }
+            "mod" if token(index + 2) == ";" => {
+                return Err("an isolated writer cannot declare an out-of-line module".into());
+            }
+            "crate" | "super" if token(index + 1) == ":" && token(index + 2) == ":" => {
+                let imports_tests_parent = current.text == "super"
+                    && index
+                        .checked_sub(1)
+                        .is_some_and(|previous| token(previous) == "use")
+                    && token(index + 3) == "*"
+                    && token(index + 4) == ";"
+                    && test_modules.iter().any(|range| range.contains(&index));
+                if !imports_tests_parent {
+                    return Err("an isolated writer cannot reference another crate module".into());
+                }
+            }
+            "extern" | "macro_rules" | "include" | "include_str" | "include_bytes"
+            | "option_env" => {
+                return Err(format!(
+                    "unsupported external writer authority {:?}",
+                    current.text
+                ));
+            }
+            "use" => {
+                for (offset, imported) in tokens[index + 1..]
+                    .iter()
+                    .take_while(|value| value.text != ";")
+                    .enumerate()
+                {
+                    if imported.text == "as" && token(index + offset + 2) != "_" {
+                        return Err("an isolated writer cannot alias imports".into());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 fn external_owner_schema_fingerprint(
     root: &Path,
     owner: &ExternalOwner,
@@ -13555,7 +13776,17 @@ fn external_owner_schema_fingerprint(
     let path = checked_repo_file(root, &owner.path, "external owner source")?;
     let text = read_repo_utf8(root, &owner.path, "external owner source")?;
     let is_rust = path.extension().is_some_and(|extension| extension == "rs");
-    let (producer, producer_block) = if owner.symbol == "<script>" && !is_rust {
+    let (producer, producer_block) = if owner.rust_source_unit {
+        (
+            constellation_writer_source_unit(root, owner, &text).map_err(|detail| {
+                format!(
+                    "external owner {} has an invalid source unit: {detail}",
+                    owner.id
+                )
+            })?,
+            None,
+        )
+    } else if owner.symbol == "<script>" && !is_rust {
         (text.as_bytes().to_vec(), None)
     } else if is_rust {
         (
@@ -18156,6 +18387,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.top-level-proof.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         let candidates = discover_identity_candidates(&root);
         let manifest = AuthorityManifest {
@@ -18376,6 +18608,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.decorated.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         let blocks = super::primary_script_blocks(&owner.path, baseline_source, &owner.symbol)
             .expect("decorated producer resolves");
@@ -18468,6 +18701,7 @@ impl Verifier for DenyAll {
                 version: 1,
                 domain: "org.frankensim.ci.decoy.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             },
             ExternalOwner {
                 id: "rust:decoy".to_string(),
@@ -18476,6 +18710,7 @@ impl Verifier for DenyAll {
                 version: 1,
                 domain: "org.frankensim.rust.decoy.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             },
         ] {
             let manifest = AuthorityManifest {
@@ -18657,6 +18892,7 @@ impl Verifier for DenyAll {
                 version: 1,
                 domain: "org.frankensim.ci.hidden.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             }],
             exemptions: Vec::new(),
         };
@@ -18760,6 +18996,7 @@ impl Verifier for DenyAll {
                 version: 1,
                 domain: "org.frankensim.ci.explicit-rch-source.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             }],
             exemptions: Vec::new(),
         };
@@ -19167,8 +19404,10 @@ impl Verifier for DenyAll {
         assert_eq!(bootstrap[0].identity_signal, "identity_domain");
         assert_eq!(bootstrap[0].sink_signal, ".write_all(");
 
-        let lock_candidates =
-            discover_rust_candidates("xtask/src/main.rs", include_str!("main.rs"));
+        let lock_candidates = discover_rust_candidates(
+            "xtask/src/constellation_lock_writer.rs",
+            include_str!("constellation_lock_writer.rs"),
+        );
         let lock_writer = lock_candidates
             .iter()
             .filter(|candidate| candidate.symbol == "write_constellation_lock")
@@ -19177,11 +19416,35 @@ impl Verifier for DenyAll {
         assert_eq!(lock_writer[0].identity_signal, "identity_domain");
         assert_eq!(lock_writer[0].sink_signal, ".write_all(");
         assert!(
-            lock_candidates
+            discover_rust_candidates("xtask/src/main.rs", include_str!("main.rs"))
                 .iter()
                 .all(|candidate| candidate.symbol != "cmd_constellation"),
             "the command orchestrator must not remain a second durable lock producer: {lock_candidates:?}"
         );
+    }
+
+    #[test]
+    fn isolated_writer_rejects_external_code_and_import_aliases() {
+        for source in [
+            "mod outside;",
+            "use crate::other;",
+            "mod nested { use super::*; }",
+            "fn f() { let _ = include_str!(\"other\"); }",
+            "use std::file as format;",
+            "#[cfg_attr(unix, path = \"other.rs\")] mod internal {}",
+        ] {
+            assert!(
+                validate_constellation_writer_module(source).is_err(),
+                "{source}"
+            );
+        }
+        for source in [
+            include_str!("bootstrap_provenance.rs"),
+            include_str!("constellation_lock_writer.rs"),
+        ] {
+            validate_constellation_writer_module(source)
+                .expect("live source unit must be isolated");
+        }
     }
 
     #[test]
@@ -19207,6 +19470,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.proof.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         let candidates = discover_identity_candidates(&root);
         let manifest = AuthorityManifest {
@@ -19235,6 +19499,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.proof.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         std::fs::write(
             &path,
@@ -19273,6 +19538,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.proof.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         let mut manifest = AuthorityManifest {
             required_ids: BTreeSet::from([owner.id.clone()]),
@@ -19437,6 +19703,7 @@ impl Verifier for DenyAll {
             version: 1,
             domain: "org.frankensim.ci.proof.v1".to_string(),
             authorities: BTreeSet::new(),
+            rust_source_unit: false,
         };
         let exemption = IdentityExemption {
             path: owner.path.clone(),
@@ -24779,6 +25046,7 @@ def write_unrelated(payload):
                 version: 1,
                 domain: "org.frankensim.demo.producer.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             }],
             exemptions: Vec::new(),
         };
@@ -24819,6 +25087,7 @@ fn child(payload: &[u8]) -> Digest {
                 version: 1,
                 domain: "org.frankensim.demo.parent.v1".to_string(),
                 authorities: BTreeSet::new(),
+                rust_source_unit: false,
             }],
             exemptions: vec![IdentityExemption {
                 path: "crates/demo/src/lib.rs".to_string(),

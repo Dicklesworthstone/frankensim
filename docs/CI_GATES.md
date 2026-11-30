@@ -443,8 +443,9 @@ number is from a real run on that box (41 sessions, load average 160–860):
 
 The workspace path-depends on sibling repos. The canonical fresh-checkout
 path is `cargo run --manifest-path tools/bootstrap/Cargo.toml` (beads
-huq.17 and 1t8i; docs/BOOTSTRAP.md). This standalone, zero-dependency package
-builds before the root workspace resolves, fetches every repo from
+huq.17 and 1t8i; docs/BOOTSTRAP.md). This standalone package and its
+repository-local writer library build before the root workspace resolves.
+The tool fetches every repo from
 `constellation.lock`'s recorded remotes at the pinned revisions, applies the
 same pinned-head and clean-tree verification to existing and newly cloned
 siblings, and refuses a noncanonical/oversized lock, duplicate or unknown
@@ -454,7 +455,7 @@ or accessing any destination. The canonical v2 lock identity is
 `org.frankensim.xtask.constellation-lock.v1` at integer version `1`; its existing
 row-only hash still covers `(lib, version, git_head)`. The Rust writer's
 retained implementation coupling advances independently under
-`org.frankensim.xtask.constellation-lock-writer.v2` at authority version `2`;
+`org.frankensim.xtask.constellation-lock-writer.v3` at authority version `3`;
 that writer epoch is not serialized into the lock and does not expand its
 portable identity. The writer fsyncs a uniquely staged same-directory document
 before atomic replacement, so a failed write or rename retains the prior valid
@@ -634,7 +635,7 @@ artifact also retains:
   unsafe-capsule counts;
 - the pinned toolchain channel/components and exact configuration digest;
 - the complete unsafe-capsule registry summary; and
-- explicit isolation rows for the zero-dependency bootstrap, the independent
+- explicit isolation rows for the standalone bootstrap, the independent
   certified-arithmetic N-version kernel, the Rug/MPFR development oracle, and
   the standalone browser/WASM distribution cone.
 

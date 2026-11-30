@@ -52,7 +52,6 @@
 //! It fails loudly on shapes it does not understand rather than guessing — these are
 //! our files, and the conventions are enforced, not inferred.
 
-mod bootstrap_provenance;
 mod claim_integrity_gate;
 mod claims;
 mod closures;
@@ -85,13 +84,25 @@ mod suite_receipt;
 mod tropical_path;
 mod vv_scorecard;
 
-use bootstrap_provenance::{
-    BootstrapProvenanceRow, bootstrap_provenance_support_preflight, provenance_path_text,
-    write_bootstrap_provenance,
-};
 use constellation_cleanliness::{
     is_redirecting_entry, pinned_repository_worktree_status, repository_worktree_status,
     sanitized_git_command, verify_two_complete_passes,
+};
+#[cfg(test)]
+use frankensim_constellation_writers::bootstrap_provenance;
+use frankensim_constellation_writers::bootstrap_provenance::{
+    BootstrapProvenanceRow, bootstrap_provenance_support_preflight, provenance_path_text,
+    write_bootstrap_provenance,
+};
+use frankensim_constellation_writers::constellation_lock_writer::{
+    CONSTELLATION_LOCK_IDENTITY_DOMAIN, CONSTELLATION_LOCK_IDENTITY_VERSION,
+    CONSTELLATION_LOCK_NOTE, CONSTELLATION_LOCK_SCHEMA, ConstellationEntry, LockRow,
+    render_lock_rows, write_constellation_lock,
+};
+#[cfg(test)]
+use frankensim_constellation_writers::constellation_lock_writer::{
+    CONSTELLATION_LOCK_WRITER_IDENTITY_DOMAIN, CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION,
+    render_lockfile,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,9 +110,6 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static NEXT_CONSTELLATION_LOCK_TEMP_SUFFIX: AtomicU64 = AtomicU64::new(0);
 
 /// Layers, in the plan's order. `Util` crates (fs-qty, fs-obs) are usable by every
 /// layer; `Tool` crates (xtask) are outside the shipped dependency graph entirely.
@@ -492,15 +500,6 @@ fn dev_dep_notes(manifests: &[Manifest]) -> Vec<(String, String)> {
 // every ledger op's Five Explicits once fs-ledger lands (plan §12).
 // ---------------------------------------------------------------------------
 
-#[derive(Debug)]
-struct ConstellationEntry {
-    lib: String,
-    dir: PathBuf,
-    version: String,
-    git_head: String,
-    remote: String,
-}
-
 /// FNV-1a 64 (mirrors fs-obs::fnv1a64; duplicated here because TOOL crates
 /// keep zero workspace deps so policy tooling never blocks on library builds).
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -558,134 +557,6 @@ fn lock_identity(entries: &[ConstellationEntry]) -> String {
         let _ = writeln!(s, "{}={}@{}", e.lib, e.version, e.git_head);
     }
     s
-}
-
-fn render_lock_rows(rows: &[LockRow], lock_hash: &str) -> String {
-    let mut s = String::new();
-    s.push_str("{\n  \"schema\": \"");
-    s.push_str(CONSTELLATION_LOCK_SCHEMA);
-    s.push_str("\",\n  \"identity_domain\": \"");
-    s.push_str(CONSTELLATION_LOCK_IDENTITY_DOMAIN);
-    let _ = write!(
-        s,
-        "\",\n  \"identity_version\": {CONSTELLATION_LOCK_IDENTITY_VERSION}"
-    );
-    s.push_str(",\n  \"lock_hash\": \"");
-    s.push_str(lock_hash);
-    s.push_str("\",\n  \"note\": \"");
-    s.push_str(&json_escape(CONSTELLATION_LOCK_NOTE));
-    s.push_str("\",\n");
-    s.push_str("  \"libraries\": [\n");
-    for (index, row) in rows.iter().enumerate() {
-        let comma = if index + 1 == rows.len() { "" } else { "," };
-        let _ = writeln!(
-            s,
-            "    {{\"lib\": \"{}\", \"version\": \"{}\", \"git_head\": \"{}\", \"remote\": \"{}\", \"path\": \"{}\"}}{comma}",
-            json_escape(&row.lib),
-            json_escape(&row.version),
-            json_escape(&row.git_head),
-            json_escape(&row.remote),
-            json_escape(&row.path),
-        );
-    }
-    s.push_str("  ]\n}\n");
-    s
-}
-
-fn render_lockfile(entries: &[ConstellationEntry], hash: u64) -> String {
-    let rows = entries
-        .iter()
-        .map(|entry| LockRow {
-            lib: entry.lib.clone(),
-            version: entry.version.clone(),
-            git_head: entry.git_head.clone(),
-            remote: entry.remote.clone(),
-            path: entry.dir.display().to_string(),
-        })
-        .collect::<Vec<_>>();
-    render_lock_rows(&rows, &format!("{hash:016x}"))
-}
-
-fn write_constellation_lock(
-    path: &Path,
-    entries: &[ConstellationEntry],
-    hash: u64,
-) -> std::io::Result<()> {
-    let identity_domain = CONSTELLATION_LOCK_WRITER_IDENTITY_DOMAIN;
-    let identity_version = CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION;
-    let document = render_lockfile(entries, hash);
-    debug_assert!(!document.contains(&format!("\"identity_domain\": \"{identity_domain}\"")));
-    let file_name = path.file_name().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "constellation lock path has no file name",
-        )
-    })?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let (temporary, mut staging) = (0..128)
-        .find_map(|_| {
-            let suffix = NEXT_CONSTELLATION_LOCK_TEMP_SUFFIX.fetch_add(1, Ordering::Relaxed);
-            let mut temporary_name = file_name.to_os_string();
-            temporary_name.push(format!(".tmp.{}.{suffix}", std::process::id()));
-            let temporary = parent.join(temporary_name);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-            {
-                Ok(file) => Some(Ok((temporary, file))),
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                Err(error) => Some(Err(error)),
-            }
-        })
-        .transpose()?
-        .ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::AlreadyExists,
-                format!(
-                    "constellation lock writer {identity_domain}@{identity_version} could not reserve a staging file beside {}",
-                    path.display()
-                ),
-            )
-        })?;
-    staging.write_all(document.as_bytes()).map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!(
-                "constellation lock writer {identity_domain}@{identity_version} could not stage {} in retained file {}: {error}",
-                path.display(),
-                temporary.display()
-            ),
-        )
-    })?;
-    staging.sync_all().map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!(
-                "constellation lock writer {identity_domain}@{identity_version} could not make retained staging file {} durable for {}: {error}",
-                temporary.display(),
-                path.display()
-            ),
-        )
-    })?;
-    drop(staging);
-    std::fs::rename(&temporary, path).map_err(|error| {
-        std::io::Error::new(
-            error.kind(),
-            format!(
-                "constellation lock writer {identity_domain}@{identity_version} could not atomically replace {} from retained staging file {}: {error}",
-                path.display(),
-                temporary.display()
-            ),
-        )
-    })?;
-    if let Ok(directory) = std::fs::File::open(parent) {
-        let _ = directory.sync_all();
-    }
-    Ok(())
 }
 
 /// `lock-constellation` writes the lockfile; `check-constellation` verifies
@@ -7498,22 +7369,6 @@ fn check_goldens(root: &Path) -> Vec<Violation> {
 // diagnostics.
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct LockRow {
-    lib: String,
-    version: String,
-    git_head: String,
-    remote: String,
-    path: String,
-}
-
-const CONSTELLATION_LOCK_SCHEMA: &str = "frankensim-constellation-lock-v2";
-const CONSTELLATION_LOCK_IDENTITY_VERSION: u32 = 1;
-const CONSTELLATION_LOCK_IDENTITY_DOMAIN: &str = "org.frankensim.xtask.constellation-lock.v1";
-const CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION: u32 = 2;
-const CONSTELLATION_LOCK_WRITER_IDENTITY_DOMAIN: &str =
-    "org.frankensim.xtask.constellation-lock-writer.v2";
-const CONSTELLATION_LOCK_NOTE: &str = "lock_hash covers (lib, version, git_head) only — paths are per-machine; remote is transport for bootstrap-constellation (content identity is the git head)";
 const MAX_CONSTELLATION_LOCK_BYTES: usize = 1_048_576;
 
 fn decode_constellation_lock(bytes: Vec<u8>) -> Result<String, String> {
@@ -12452,7 +12307,7 @@ path = "src/h\u0069dden.rs"
     fn tracked_constellation_lock_is_self_consistent_and_schema_bound() {
         let tracked = include_str!("../../constellation.lock");
         assert_eq!(CONSTELLATION_LOCK_IDENTITY_VERSION, 1);
-        assert_eq!(CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION, 2);
+        assert_eq!(CONSTELLATION_LOCK_WRITER_IDENTITY_VERSION, 3);
         assert_ne!(
             CONSTELLATION_LOCK_IDENTITY_DOMAIN,
             CONSTELLATION_LOCK_WRITER_IDENTITY_DOMAIN

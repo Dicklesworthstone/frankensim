@@ -1,10 +1,12 @@
 [workspace]
 resolver = "3"
-# tools/bootstrap is DELIBERATELY excluded: it is the pre-Cargo clean-machine
-# entry point (bead 1t8i) and must build without resolving this workspace's
-# sibling path dependencies.
+# The clean-machine bootstrap and its repository-local writer library build
+# without resolving this workspace's sibling path dependencies (bead 1t8i).
 exclude = [
-    "crates/fs-g1-train","tools/bootstrap"]
+    "crates/fs-g1-train",
+    "tools/bootstrap",
+    "tools/constellation-writers",
+]
 members = [
     "crates/fs-dd",
     "crates/fs-flywheel-e2e",

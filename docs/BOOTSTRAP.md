@@ -11,10 +11,10 @@ silently enter that existing identity. A host whose sibling dependencies
 already exist can verify or refresh the pinned sources from the lock:
 
 The durable Rust writer is tracked separately under implementation-authority
-domain `org.frankensim.xtask.constellation-lock-writer.v2` at authority version
-`2`. That coupling epoch binds the live encoder and sink without changing or
-serializing a new lock identity: the canonical lock envelope remains at the v1
-domain/version above and its row-only hash is unchanged.
+domain `org.frankensim.xtask.constellation-lock-writer.v3` at authority version
+`3`. The canonical lock envelope still uses the v1 domain, version and
+row-only hash above. The authority binds the writer, its process-local staging
+sequence and the pinned standard-library toolchain.
 
     cargo run -p xtask -- bootstrap-constellation            # workspace parent only
     cargo run -p xtask -- bootstrap-constellation --offline  # verify-only, no network
@@ -22,9 +22,10 @@ domain/version above and its row-only hash is unchanged.
 
 The xtask form requires a workspace that already resolves. A CLEAN CLONE
 cannot build xtask (Cargo resolves the fixed relative sibling path
-dependencies first), so the clean-machine entry point is the standalone,
-zero-dependency tool at `tools/bootstrap` (bead 1t8i) — deliberately NOT a
-workspace member, so it builds alone:
+dependencies first), so the clean-machine entry point is the standalone
+`tools/bootstrap` package (bead 1t8i). Its only Cargo dependency is the
+repository-local, standard-library-only writer library. It builds before the
+constellation siblings exist:
 
     cargo run --manifest-path tools/bootstrap/Cargo.toml            # fetch + verify
     cargo run --manifest-path tools/bootstrap/Cargo.toml -- --offline
@@ -211,6 +212,12 @@ structured admission failure. The xtask command remains the in-workspace
 verifier once the workspace builds and applies the same post-clone clean-tree
 check; its bare, empty, or option-followed `--dest` and `--from` operands also
 refuse before any repository operation.
+
+The implementation has a separate authority epoch
+`org.frankensim.xtask.constellation-bootstrap-provenance-writer.v4`.
+The authority covers the complete standard-library-only source module,
+including its platform seals and process-local staging sequence. The published
+provenance identity remains version 3.
 
 Standalone bootstrap behavior, per library:
 

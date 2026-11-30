@@ -1150,7 +1150,7 @@ fn build_model_scoped(root: &Path, scope: &BTreeSet<String>) -> Result<ManifestM
             "tools/bootstrap/Cargo.toml",
             Some("tools/bootstrap/Cargo.lock"),
             &[],
-            "standalone zero-dependency pre-workspace bootstrap; not a runtime library",
+            "standalone pre-workspace bootstrap with a repository-local standard-library-only writer",
         )?,
         external_surface(
             root,

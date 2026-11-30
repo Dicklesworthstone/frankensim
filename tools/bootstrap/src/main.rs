@@ -38,8 +38,6 @@
 //! remains the in-workspace verifier once the workspace can build; this
 //! binary is the pre-Cargo entry point for machines that cannot.
 
-#[path = "../../../xtask/src/bootstrap_provenance.rs"]
-mod bootstrap_provenance;
 #[path = "../../../xtask/src/constellation_admission.rs"]
 pub mod constellation_admission;
 #[path = "../../../xtask/src/constellation_cleanliness.rs"]
@@ -51,13 +49,13 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use bootstrap_provenance::BootstrapProvenanceRow;
-use bootstrap_provenance::{
-    bootstrap_provenance_support_preflight, provenance_path_text, write_bootstrap_provenance,
-};
 use constellation_cleanliness::{
     is_redirecting_entry, pinned_repository_worktree_status, repository_worktree_status,
     sanitized_git_command, verify_two_complete_passes,
+};
+use frankensim_constellation_writers::bootstrap_provenance::{
+    BootstrapProvenanceRow, bootstrap_provenance_support_preflight, provenance_path_text,
+    write_bootstrap_provenance,
 };
 
 const BOOTSTRAP_INCOMPLETE_KEY: &str = "frankensim.bootstrapIncomplete";

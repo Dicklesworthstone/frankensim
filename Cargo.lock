@@ -854,6 +854,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "frankensim-constellation-writers"
+version = "0.0.1"
+
+[[package]]
 name = "frankentorch-autograd"
 version = "0.1.0"
 dependencies = [
@@ -5469,6 +5473,7 @@ dependencies = [
 name = "xtask"
 version = "0.0.1"
 dependencies = [
+ "frankensim-constellation-writers",
  "fs-alloc",
  "fs-bem",
  "fs-blake3",
