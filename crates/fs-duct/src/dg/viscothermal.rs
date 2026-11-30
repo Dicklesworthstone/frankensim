@@ -21,6 +21,8 @@ pub(super) enum ViscothermalMemory {
     Spatial(spatial::SpatialViscothermal),
 }
 
+pub(super) use spatial::WallChannel;
+
 pub(super) fn uniform_radius(duct: &Duct) -> Option<f64> {
     let Some(Segment::Cylinder { radius, .. }) = duct.segments.first() else {
         return None;

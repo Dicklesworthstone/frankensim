@@ -2808,14 +2808,32 @@ blends a subcell flux using the same faces. The isentropic mechanical entropy
 is relative to the reference gas. The time stage inverts its discrete
 gradient, giving the exact temporal chain rule without changing the spatial
 entropy flux. A bounded solve checks every element's entropy residual against
-`1e-14` before it publishes the state. The step reports boundary entropy and
-interface and subcell dissipation in joules. Overdrive, a step beyond the
-subcell clock bound, or saturation above the declared limit refuses without
-changing the accepted state.
+`1e-14` before it publishes the state. The step reports boundary entropy,
+interface and subcell dissipation, and viscothermal wall loss in joules.
+Overdrive, a step beyond the subcell clock bound, or saturation above the
+declared limit refuses without changing the accepted fields or wall history.
 
-This rung admits rigid, continuous-area, uniformly filled lossless ducts.
-Discontinuous junctions, linear circuit ports and wall memory require their
-nonlinear energy coupling before they enter this path.
+This rung admits rigid, continuous-area ducts with uniform reference gas.
+It carries uniform or spatial circular viscothermal channels previously
+admitted by the Bessel wall owner. The entropy variables are the wall
+efforts. Spatial channels use the original quadrature projection composed
+with the pressure and volume-flow coordinate maps. Uniform channels use
+the nonlinear LGL nodal mass. The adjoint projection applies the integrated
+wall force to the conservative variables. The wall coefficients retain the
+original reference material and geometry.
+
+Each held entropy stage gives an exponential pole slip `s(t) = s(0) exp(-r t)`.
+The update integrates this slip for field and memory exchange and integrates
+its square separately for physical loss. The static series drag is
+integrated over the same step. Accepted storage includes the relative
+fluid entropy and quadratic wall memory. Discontinuous junctions, linear
+circuit ports, compliant walls and molecular relaxation require further
+nonlinear coupling.
+
+The 1 Pa limit compares both fields against the original augmented linear
+propagator. It uses gauge pressure divided by `rho c²` and particle velocity
+divided by `c` and also reports the maximum pressure difference in pascals.
+The clock refinement compares adjacent nonlinear clocks on the same mesh.
 
 ## Continuous DG response and retained-state composition
 

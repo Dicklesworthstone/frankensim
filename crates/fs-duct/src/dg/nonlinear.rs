@@ -11,6 +11,7 @@ use fs_math::det;
 
 #[cfg(test)]
 mod tests;
+mod wall;
 
 const ITERATIONS: usize = 64;
 const ENTROPY_TOLERANCE: f64 = 1e-14;
@@ -97,6 +98,8 @@ pub struct IsentropicDgStep {
     pub interface_dissipation_j: f64,
     /// Numerical entropy dissipation from activated subcell faces [J].
     pub subcell_dissipation_j: f64,
+    /// Physical dissipation integrated from the admitted wall slip and drag [J].
+    pub wall_dissipation_j: f64,
     /// Largest absolute scaled entropy balance residual over all elements.
     pub maximum_relative_residual: f64,
     /// Largest subcell blend used on this step.
@@ -194,18 +197,21 @@ impl Gas {
     // Exact chain rule for relative internal energy plus m^2/(2 rho).
     // Evaluate the density divided difference symmetrically in log density.
     fn discrete_gradient(self, old: Primitive, new: Primitive) -> State {
-        let half_span = 0.5 * (new.log_density - old.log_density);
-        let centre = 0.5 * (new.log_density + old.log_density) * (self.gamma - 1.0);
-        let denominator = sinhc_minus_one(half_span);
-        let ratio_minus_one =
-            (sinhc_minus_one(self.gamma * half_span) - denominator) / (1.0 + denominator);
-        let density_minus_one = det::expm1(centre);
-        let secant = (1.0 + density_minus_one).mul_add(ratio_minus_one, density_minus_one)
-            / (self.gamma - 1.0);
+        let secant = self.mean_enthalpy(old.log_density, new.log_density);
         State {
             density: secant - 0.5 * old.velocity * new.velocity,
             momentum: 0.5 * (old.velocity + new.velocity),
         }
+    }
+
+    fn mean_enthalpy(self, left_log: f64, right_log: f64) -> f64 {
+        let half_span = 0.5 * (right_log - left_log);
+        let centre = 0.5 * (right_log + left_log) * (self.gamma - 1.0);
+        let denominator = sinhc_minus_one(half_span);
+        let ratio_minus_one =
+            (sinhc_minus_one(self.gamma * half_span) - denominator) / (1.0 + denominator);
+        let density_minus_one = det::expm1(centre);
+        (1.0 + density_minus_one).mul_add(ratio_minus_one, density_minus_one) / (self.gamma - 1.0)
     }
 
     fn entropy_stage(self, gradient: State) -> Option<Primitive> {
@@ -314,7 +320,7 @@ struct ElementBalance {
     subcell: f64,
 }
 
-/// Lossless isentropic Euler DG state and reusable step workspace.
+/// Isentropic Euler DG with optional viscothermal history and reusable step workspace.
 pub struct IsentropicDg {
     gas: Gas,
     rule: LglRule,
@@ -331,6 +337,7 @@ pub struct IsentropicDg {
     rhs: Vec<State>,
     faces: Vec<Face>,
     balance: Vec<ElementBalance>,
+    wall: Option<wall::Wall>,
     blend: Vec<f64>,
     saturated: Vec<usize>,
     minimum_subcell_length: f64,
@@ -339,16 +346,17 @@ pub struct IsentropicDg {
 impl DgDuct<GasState> {
     /// Start a quiescent nonlinear state on the same admitted axial mesh.
     ///
-    /// This rung accepts a uniform ideal gas in continuous-area, rigid,
-    /// lossless ducts. Wall memory and discontinuous junctions require their
-    /// own nonlinear energy coupling and refuse explicitly.
+    /// Retains an admitted uniform or spatial circular wall realization.
+    /// Discontinuous junctions and coupled linear ports require their own
+    /// nonlinear exchange laws.
     pub fn nonlinear_isentropic(
         &self,
         capture: Option<IsentropicShockCapture>,
     ) -> Result<IsentropicDg, IsentropicDgError> {
         if self.gas_field.is_some()
-            || self.memory_dofs != 0
+            || (self.memory_dofs != 0 && self.viscothermal.is_none())
             || self.compliant_wall.is_some()
+            || self.molecular.is_some()
             || self.gas.porous_diffusive_model().is_some()
             || !self.side_ports.is_empty()
             || matches!(
@@ -361,7 +369,7 @@ impl DgDuct<GasState> {
             )
         {
             return Err(IsentropicDgError::Unsupported(
-                "uniform gas and rigid lossless duct required",
+                "uniform gas, rigid walls and circular wall diffusion required",
             ));
         }
         IsentropicDg::new(self, capture)
@@ -425,6 +433,7 @@ impl IsentropicDg {
             .iter()
             .map(|&xi| super::legendre_p_and_derivs(duct.mesh.order, xi).0)
             .collect();
+        let wall = wall::Wall::from_duct(duct, &volume, pressure_scale)?;
         Ok(Self {
             gas: Gas {
                 gamma,
@@ -445,6 +454,7 @@ impl IsentropicDg {
             rhs: vec![State::default(); nodes],
             faces: vec![Face::default(); elements + 1],
             balance: vec![ElementBalance::default(); elements],
+            wall,
             blend: vec![0.0; elements],
             saturated: Vec::with_capacity(elements),
             minimum_subcell_length,
@@ -455,6 +465,35 @@ impl IsentropicDg {
     #[must_use]
     pub fn positions_m(&self) -> &[f64] {
         &self.position
+    }
+
+    /// Number of retained physical wall-memory coordinates.
+    #[must_use]
+    pub fn wall_memory_dofs(&self) -> usize {
+        self.wall.as_ref().map_or(0, wall::Wall::memory_dofs)
+    }
+
+    /// Current physical energy in the retained wall-memory coordinates [J].
+    #[must_use]
+    pub fn wall_stored_energy_j(&self) -> f64 {
+        self.gas.pressure_scale * self.wall.as_ref().map_or(0.0, wall::Wall::stored)
+    }
+
+    /// Total relative mechanical entropy and the retained wall storage [J].
+    #[must_use]
+    pub fn stored_energy_j(&self) -> f64 {
+        let fluid: f64 = self
+            .state
+            .iter()
+            .zip(&self.volume)
+            .map(|(state, volume)| {
+                let internal =
+                    state.density * self.gas.mean_enthalpy(0.0, log_near_one(state.density));
+                let kinetic = 0.5 * state.momentum * state.momentum / (1.0 + state.density);
+                volume * (internal + kinetic)
+            })
+            .sum();
+        self.gas.pressure_scale * fluid + self.wall_stored_energy_j()
     }
 
     /// Gauge pressure [Pa] and axial particle velocity [m/s] at an accepted node.
@@ -641,6 +680,9 @@ impl IsentropicDg {
                 .ok_or_else(|| self.node_error(i))?;
         }
         let clock = dt_s * self.gas.sound;
+        if let Some(wall) = &mut self.wall {
+            wall.prepare(dt_s);
+        }
         let mut entropy_error = None;
         let mut relative_correction = f64::INFINITY;
         for _ in 0..ITERATIONS {
@@ -663,13 +705,20 @@ impl IsentropicDg {
                     maximum_s,
                 });
             }
+            if let Some(wall) = &mut self.wall {
+                wall.evaluate(&self.gradient, &self.volume);
+            }
             let mut largest_difference: f64 = 0.0;
             let mut largest_state: f64 = 0.0;
             for i in 0..self.state.len() {
-                let next = State {
+                let mut next = State {
                     density: clock.mul_add(self.rhs[i].density, self.state[i].density),
                     momentum: clock.mul_add(self.rhs[i].momentum, self.state[i].momentum),
                 };
+                if let Some(wall) = &self.wall {
+                    next.density += wall.increment[i].density;
+                    next.momentum += wall.increment[i].momentum;
+                }
                 let delta = next.difference(self.trial[i]);
                 largest_difference = largest_difference
                     .max(delta.density.abs())
@@ -684,6 +733,9 @@ impl IsentropicDg {
                 match self.accept(clock, largest_state) {
                     Ok(report) => {
                         core::mem::swap(&mut self.trial, &mut self.state);
+                        if let Some(wall) = &mut self.wall {
+                            wall.commit();
+                        }
                         return Ok(report);
                     }
                     Err(error) => entropy_error = Some(error),
@@ -710,12 +762,19 @@ impl IsentropicDg {
             boundary_energy_j: 0.0,
             interface_dissipation_j: 0.0,
             subcell_dissipation_j: 0.0,
+            wall_dissipation_j: 0.0,
             maximum_relative_residual: 0.0,
             maximum_blend: 0.0,
         };
         for (element, balance) in self.balance.iter().enumerate() {
-            let mut change = 0.0;
-            let mut scale = clock * (balance.boundary.abs() + balance.interface + balance.subcell);
+            let wall = self
+                .wall
+                .as_ref()
+                .map_or(wall::Balance::default(), |wall| wall.balance[element]);
+            let mut change = wall.stored_change;
+            let mut scale = clock * (balance.boundary.abs() + balance.interface + balance.subcell)
+                + wall.stored_scale
+                + wall.loss;
             for i in element * n..(element + 1) * n {
                 change +=
                     self.volume[i] * self.gradient[i].dot(self.trial[i].difference(self.state[i]));
@@ -724,13 +783,15 @@ impl IsentropicDg {
                         + self.trial[i].dot(self.trial[i])
                         + roundoff_energy_density);
             }
-            let supplied = clock * (balance.boundary - balance.interface - balance.subcell);
+            let supplied =
+                clock * (balance.boundary - balance.interface - balance.subcell) - wall.loss;
             let residual = (change - supplied) / scale.max(f64::MIN_POSITIVE);
             if !residual.is_finite() || residual.abs() > ENTROPY_TOLERANCE {
                 return Err(IsentropicDgError::Entropy { element, residual });
             }
             result.interface_dissipation_j += balance.interface;
             result.subcell_dissipation_j += balance.subcell;
+            result.wall_dissipation_j += wall.loss;
             result.maximum_relative_residual = result.maximum_relative_residual.max(residual.abs());
             result.maximum_blend = result.maximum_blend.max(self.blend[element]);
         }
@@ -739,6 +800,7 @@ impl IsentropicDg {
             (self.faces[0].entropy - self.faces[self.balance.len()].entropy) * scale_j;
         result.interface_dissipation_j *= scale_j;
         result.subcell_dissipation_j *= scale_j;
+        result.wall_dissipation_j *= self.gas.pressure_scale;
         Ok(result)
     }
 }

@@ -79,8 +79,8 @@ pub struct DgWallAdmission {
 }
 
 #[derive(Debug, Clone)]
-struct WallChannel {
-    field_start: usize,
+pub(in crate::dg) struct WallChannel {
+    pub(in crate::dg) field_start: usize,
     /// Original physical quadrature point and radius identify a fixed section.
     point_m: f64,
     radius_m: f64,
@@ -88,9 +88,9 @@ struct WallChannel {
     /// compliance. The retained dimensionless Jacobi weight is gas-independent.
     storage_root: f64,
     /// sqrt(w*m) M^(-1/2) phi; m is C0 or L0, not a damping fit.
-    projection: Vec<f64>,
-    drag_per_s: f64,
-    terms: Vec<ZkDiffusiveTerm>,
+    pub(in crate::dg) projection: Vec<f64>,
+    pub(in crate::dg) drag_per_s: f64,
+    pub(in crate::dg) terms: Vec<ZkDiffusiveTerm>,
     memory_start: usize,
 }
 
@@ -112,6 +112,10 @@ pub(in crate::dg) struct SpatialViscothermal {
 }
 
 impl SpatialViscothermal {
+    pub(in crate::dg) fn channels(&self) -> &[WallChannel] {
+        &self.channels
+    }
+
     /// Original velocity projections with the first flow coordinate of their
     /// element, drag, series arms and memory offsets: every element's points.
     /// Thermal channels remain separate, including after molecular replacement.
