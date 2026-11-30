@@ -555,7 +555,7 @@
       "version_kind": "integer-const",
       "version_constant": "SCHEMA_VERSION",
       "version_location": "crates/fs-ledger/src/schema.rs",
-      "current_version": "20",
+      "current_version": "21",
       "lockstep": [],
       "surface": [
         "the PRAGMA user_version integer of a FrankenSQLite ledger file",

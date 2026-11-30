@@ -7012,6 +7012,7 @@ mod tests {
         assert_eq!(schema::MIGRATIONS.get(16), Some(&schema::V17));
         assert_eq!(schema::MIGRATIONS.get(17), Some(&schema::V18));
         assert_eq!(schema::MIGRATIONS.get(18), Some(&schema::V19));
-        assert_eq!(schema::MIGRATIONS.last(), Some(&schema::V20));
+        assert_eq!(schema::MIGRATIONS.get(19), Some(&schema::V20));
+        assert_eq!(schema::MIGRATIONS.last(), Some(&schema::V21));
     }
 }

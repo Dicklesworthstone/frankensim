@@ -51,7 +51,7 @@
 //! triggers; sidecar-only reconciliation does not.
 
 /// The schema version this crate writes and reads.
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 
 /// Storage chunk length for large artifacts (bytes). Artifacts strictly
 /// larger than this are stored as `artifact_chunks` rows of at most this
@@ -61,7 +61,7 @@ pub const STORAGE_CHUNK_LEN: usize = 4 * 1024 * 1024;
 /// Migration ladder: `MIGRATIONS[i]` migrates a database at `user_version`
 /// `i` to `i + 1`. Append-only; never edit a shipped batch.
 pub(crate) const MIGRATIONS: &[&[&str]] = &[
-    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+    V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
 ];
 
 /// v1: the six core tables (Appendix D), chunk storage, and the Rev S
@@ -1452,7 +1452,31 @@ pub const V20: &[&str] = &[
      END",
 ];
 
-/// Every table the CURRENT schema owns (v1 set + v2 through v20 additions); the
+/// v21: content-addressed operator cache index referencing `artifacts(hash)`.
+///
+/// Maps canonical domain-separated BLAKE3 cache keys (covering operator kind,
+/// version, geometry, material, medium, discretization/frequency grid,
+/// precision, and producing kernel code identity) to immutable content-addressed
+/// artifact payloads plus receipts and deterministic LRU eviction metadata.
+pub const V21: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS operator_cache(
+        cache_key BLOB PRIMARY KEY CHECK(length(cache_key) = 32),
+        operator_kind TEXT NOT NULL CHECK(length(operator_kind) > 0),
+        operator_version INTEGER NOT NULL CHECK(operator_version >= 0),
+        artifact_hash BLOB NOT NULL REFERENCES artifacts(hash),
+        artifact_len INTEGER NOT NULL CHECK(artifact_len >= 0),
+        receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json)),
+        created_at INTEGER NOT NULL,
+        last_accessed_at INTEGER NOT NULL,
+        hit_count INTEGER NOT NULL DEFAULT 0 CHECK(hit_count >= 0)
+    ) STRICT",
+    "CREATE INDEX IF NOT EXISTS idx_operator_cache_lru
+     ON operator_cache(last_accessed_at, cache_key)",
+    "CREATE INDEX IF NOT EXISTS idx_operator_cache_kind
+     ON operator_cache(operator_kind, operator_version)",
+];
+
+/// Every table the CURRENT schema owns (v1 set + v2 through v21 additions); the
 /// `table_count`/lint whitelist.
 pub const ALL_TABLES: &[&str] = &[
     "artifacts",
@@ -1492,4 +1516,5 @@ pub const ALL_TABLES: &[&str] = &[
     "op_content_identities",
     "tune_content_identities",
     "identity_reconcile_source_generation",
+    "operator_cache",
 ];

@@ -65,10 +65,10 @@ pub use operator_cache::{
     DEFAULT_OPERATOR_CACHE_MAX_ENTRIES, DEFAULT_OPERATOR_CACHE_MAX_ENTRY_BYTES,
     DEFAULT_OPERATOR_CACHE_MAX_TOTAL_BYTES, OPERATOR_CACHE_ARTIFACT_KIND,
     OPERATOR_CACHE_KEY_DOMAIN, OPERATOR_KIND_BEM_RECEIVER_TRANSFER, OPERATOR_KIND_BEM_SKIN_LOAD,
-    OPERATOR_KIND_COMPONENT_MODE_BASIS, OPERATOR_KIND_EXACT_LINEAR_EXPONENTIAL,
-    OperatorCacheHit, OperatorCacheKey, OperatorCacheLookup, OperatorCacheOutcome,
-    OperatorCachePolicy, OperatorCachePutReport, OperatorCacheReceipt, OperatorCacheResolution,
-    OperatorCacheStats, OperatorPrecision, decode_f64_slice_le, encode_f64_slice_le,
+    OPERATOR_KIND_COMPONENT_MODE_BASIS, OPERATOR_KIND_EXACT_LINEAR_EXPONENTIAL, OperatorCacheHit,
+    OperatorCacheKey, OperatorCacheLookup, OperatorCacheOutcome, OperatorCachePolicy,
+    OperatorCachePutReport, OperatorCacheReceipt, OperatorCacheResolution, OperatorCacheStats,
+    OperatorPrecision, decode_f64_slice_le, encode_f64_slice_le,
 };
 pub use regime_output::{
     MAX_REGIME_DEMOTION_RECEIPT_BYTES, REGIME_DEMOTION_RECEIPT_ARTIFACT_KIND,
