@@ -9,6 +9,12 @@ fn options(text: &str) -> Result<Options, String> {
 fn reduction_requires_a_played_geometric_model_and_a_representable_export() {
     assert!(options("").unwrap().board_reduction.is_none());
     let accepted = options("--preset steinway-d --render ritz-piano.wav --board-band-hz 2600 --board-reduction 96,24,800,1600,2400").unwrap();
+    let wide = options("--preset steinway-d --render wide.wav --board-band-hz 8000 \
+        --board-reduction octave-pod,128,64,16,8000 --acoustic-refinement-levels 2 \
+        --sample-rate 48000 --substeps 4 --wav-format float32 --rt0425-string-damping \
+        --microphone 0.2,0.8,1.0 --microphone-right 1.2,0.8,1.0").unwrap();
+    let candidate = wide.board_reduction.unwrap();
+    assert_eq!((candidate.max_modes, candidate.keep_low_modes, candidate.source_limit()), (128,64,1024));
     let reduction = accepted.board_reduction.unwrap();
     assert_eq!((reduction.max_modes,reduction.keep_low_modes),(96,24));
     assert_eq!(reduction.sample_hz,vec![800.,1600.,2400.]);
@@ -100,7 +106,7 @@ fn unframed_wave_force_recovers_the_boards_axial_static_compliance() {
     let source = geometry.prepare_with_motion(&keys, 1000.).unwrap();
     let expected = compliance(&source);
     assert!(expected > 0.);
-    for selection in ["3,0,10,30", "pod,3,0,4,30"] {
+    for selection in ["3,0,10,30", "pod,3,0,4,30", "octave-pod,3,0,4,30"] {
         let reduction = board_geometry::ritz::RitzOptions::parse(selection).unwrap();
         let prepare = |wave_keys: &[u8]| prepare_geometric_board_with_source_ports(&text,
             &keys, 1000., false, false, false, 0, true, Some(&reduction), None, wave_keys);

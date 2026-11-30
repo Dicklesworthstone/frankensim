@@ -492,7 +492,7 @@ mod tests {
     fn octave_pod_projects_a_wide_slice_through_the_public_selection_path() {
         let n = MAX_SOURCE_MODES + 1;
         // The protected low mode and a driven high mode span exactly this input.
-        let lambda: Vec<_> = (1..=n).map(|i| (i as f64).powi(2)).collect();
+        let lambda: Vec<_> = (1..=n).map(|i| (TAU * 15.0 * i as f64).powi(2)).collect();
         let mut port = vec![0.0; n];
         port[0] = 1.0;
         port[n-1] = 2.0;
