@@ -29,20 +29,49 @@ fn library_and_binary_execute_the_same_coupled_thermal_model() {
 }
 
 #[cfg(unix)]
+fn is_non_utf8_filename_refusal(err: &std::io::Error) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    const EILSEQ: i32 = 92;
+    #[cfg(target_os = "linux")]
+    const EILSEQ: i32 = 84;
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    const EILSEQ: i32 = 86;
+    err.raw_os_error() == Some(EILSEQ)
+}
+
+#[cfg(unix)]
 #[test]
 fn native_cooling_paths_survive_shared_dispatch_without_utf8_conversion() {
     use std::os::unix::ffi::OsStringExt;
     let directory = std::env::temp_dir().join(format!("fs-cli-native-path-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join(std::ffi::OsString::from_vec(b"model-\xff.json".to_vec()));
-    std::fs::write(&path, include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/cooling-network/mixed-slab.json"))).unwrap();
+    let write_result = std::fs::write(&path, include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/cooling-network/mixed-slab.json")));
     let arguments = ["--json".into(), "cooling-network".into(), path.into_os_string()];
     let library = fs_cli::run_os(arguments.clone());
-    assert_eq!(library.exit_code, fs_cli::exit::SUCCESS, "{}", library.stderr);
     let binary = Command::new(env!("CARGO_BIN_EXE_frankensim"))
         .args(arguments).output().unwrap();
-    assert!(binary.status.success(), "{}", String::from_utf8_lossy(&binary.stderr));
+    match write_result {
+        Ok(()) => {
+            assert_eq!(library.exit_code, fs_cli::exit::SUCCESS, "{}", library.stderr);
+            assert!(binary.status.success(), "{}", String::from_utf8_lossy(&binary.stderr));
+        }
+        Err(err) if is_non_utf8_filename_refusal(&err) => {
+            // Filesystems such as macOS APFS reject non-UTF-8 byte filenames with EILSEQ.
+            // Dispatch must still pass the raw OsString through to File::open (exit::INPUT)
+            // rather than failing UTF-8 argument decoding, with library/binary parity.
+            assert_eq!(library.exit_code, fs_cli::exit::INPUT, "{}", library.stderr);
+            assert_eq!(binary.status.code(), Some(i32::from(fs_cli::exit::INPUT)));
+            assert!(library.stdout.is_empty());
+            assert!(
+                library.stderr.contains("\"code\":\"cooling-network-input\""),
+                "{}",
+                library.stderr
+            );
+        }
+        Err(err) => panic!("unexpected error creating non-UTF-8 test fixture: {err}"),
+    }
     assert_eq!(binary.stdout, library.stdout.as_bytes());
     assert_eq!(binary.stderr, library.stderr.as_bytes());
 }

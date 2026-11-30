@@ -217,7 +217,7 @@ fn invalid_wire_frequency_is_refused_at_the_original_signal_form() {
     assert_ne!(wire, invalid);
     let error = parse_ir(&invalid).unwrap_err();
     assert!(matches!(error, ScenarioError::Parse { .. }), "{error}");
-    assert!(error.to_string().contains("frequency"), "{error}");
+    assert!(error.to_string().contains("chirp frequencies"), "{error}");
 }
 
 #[test]
