@@ -1,0 +1,31 @@
+# Standalone Rust -> WASM + Native Parity Workspace for apps/kitchen-lab (KM8.3).
+# Strictly decoupled from the repository root Cargo.toml / Cargo.lock.
+
+[workspace]
+resolver = "2"
+members = [
+  "engine-stove",
+  "engine-oven",
+  "engine-walkin",
+  "engine-carrier",
+]
+
+[package]
+name = "fs-kitchen-lab-parity"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Cross-engine native-vs-WASM kernel parity suite for apps/kitchen-lab (KM8.3)."
+
+[dependencies]
+fs-kitchen-stove = { path = "engine-stove" }
+fs-kitchen-oven = { path = "engine-oven" }
+fs-kitchen-walkin = { path = "engine-walkin" }
+fs-kitchen-carrier = { path = "engine-carrier" }
+
+[[test]]
+name = "kernel_parity"
+path = "tests/kernel_parity.rs"
+
+[lints.rust]
+unsafe_code = "forbid"

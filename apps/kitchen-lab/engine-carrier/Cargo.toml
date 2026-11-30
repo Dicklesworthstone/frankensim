@@ -1,0 +1,27 @@
+[package]
+name = "fs-kitchen-carrier"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "WASM & native insulated carrier crispness kernel (vented vs sealed headspace RH, Gordon-Taylor T_g(w_w) sog-out vs 135 F hold floor, table fast estimate with measured error & cliff-edge refusal)."
+
+[lib]
+name = "fs_kitchen_carrier"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = []
+wasm-bindgen-api = ["dep:wasm-bindgen"]
+
+[dependencies]
+wasm-bindgen = { version = "=0.2.128", optional = true }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"
