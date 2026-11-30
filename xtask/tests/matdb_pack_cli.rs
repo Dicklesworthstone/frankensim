@@ -1482,6 +1482,173 @@ mod common_material_acquisition {
         }
     }
 
+    /// G1/G3 (FE B-W0-MP-04): the seed-v1 dry-air pack's own k, mu and Cp
+    /// reach an fs-convection correlation: Churchill-Chu natural convection
+    /// off a long isothermal horizontal cylinder in quiescent air, through
+    /// fs-couple's re-export of `NaturalConvectionGeometry`. Film state
+    /// 300 K at 101325 Pa, beta = 1/T_film for the ideal gas. The expected
+    /// coefficient is rebuilt from the USSA-1976 equations (51 Sutherland
+    /// viscosity, 53 conductivity, calorically perfect Cp with the p. 3 gas
+    /// constant), not read back from the resolved state. An Eucken resolution
+    /// of the same card must give another h, so the selected k is the one
+    /// used. States below the pack's window are refused at resolution, so no
+    /// coefficient exists for them; the acoustic test refuses the upper edges.
+    #[test]
+    #[allow(clippy::too_many_lines)] // one ordered pack-to-coefficient path and its controls
+    fn g1_g3_sourced_dry_air_reaches_natural_convection() {
+        use fs_couple::air_path::input::convection::NaturalConvectionGeometry;
+        use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack};
+        use fs_material::gas::{ConductivityModel, GasState, resolve_sutherland_gas_state};
+        use fs_material::state_point::MaterialPropertySelection;
+        use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+        use fs_qty::{Length, Qty, QuantitySpec};
+
+        let (pack, _) = compile("air-dry-ussa1976");
+        let card = NormalizedMaterialCardPack::new(
+            MaterialStateId {
+                chemistry: "dry air; USSA-1976 reference composition".into(),
+                phase: "gas".into(),
+                process: "USSA-1976 dry-air constants and transport fits".into(),
+                revision: 0,
+            },
+            pack,
+        )
+        .unwrap();
+        let typed = |kind| QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static));
+        let dimensionless = QuantitySpec::dimensional(Dims::NONE);
+        let point = |temperature_k: f64, pressure_pa: f64, relative_humidity: f64| {
+            QueryPoint::new()
+                .with_quantity(
+                    "temperature",
+                    typed(QuantityKind::AbsoluteTemperature),
+                    temperature_k,
+                )
+                .unwrap()
+                .with_quantity("pressure", typed(QuantityKind::Pressure), pressure_pa)
+                .unwrap()
+                .with_quantity("relative-humidity", dimensionless, relative_humidity)
+                .unwrap()
+                .with_quantity("source-composition-ussa1976", dimensionless, 1.0)
+                .unwrap()
+        };
+        let resolve = |at: &QueryPoint, conductivity| {
+            resolve_sutherland_gas_state(
+                card.card(),
+                at,
+                conductivity,
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+        };
+        let relative_close = |what: &str, actual: f64, expected: f64| {
+            assert!(
+                (actual - expected).abs() <= 1.0e-10 * expected.abs(),
+                "{what}: actual {actual}, source-derived {expected}, relative tolerance 1e-10"
+            );
+        };
+
+        // Wall 310 K in 290 K air: film 300 K. D = 0.05 m, standard gravity.
+        let (wall_k, ambient_k, pressure_pa) = (310.0_f64, 290.0_f64, 101_325.0_f64);
+        let film_k = 0.5 * (wall_k + ambient_k);
+        let (diameter_m, gravity_m_s2) = (0.05_f64, 9.806_65_f64);
+        let buoyancy = gravity_m_s2 * (wall_k - ambient_k) * diameter_m.powi(3) / film_k;
+        // The consumer: Ra = g beta dT D^3 / (nu alpha) from one resolved
+        // state, Nu from fs-convection, h = Nu k / D with the same k.
+        let convect = |state: &GasState| {
+            let kinematic_viscosity = state.dynamic_viscosity / state.density;
+            let diffusivity = state.thermal_conductivity / (state.density * state.specific_heat_cp);
+            let rayleigh = buoyancy / (kinematic_viscosity * diffusivity);
+            let evaluation = NaturalConvectionGeometry::HorizontalCylinder
+                .evaluate(rayleigh, state.prandtl)
+                .unwrap();
+            let coefficient = evaluation
+                .heat_transfer_coefficient(
+                    Qty::new(state.thermal_conductivity),
+                    Length::new(diameter_m),
+                )
+                .unwrap()
+                .value
+                .value();
+            (rayleigh, evaluation, coefficient)
+        };
+
+        // The same chain from the source equations alone.
+        let r_specific = 8.314_32 / 0.028_964_4;
+        let t32 = film_k * film_k.sqrt();
+        let viscosity = 1.458e-6 * t32 / (film_k + 110.4);
+        let conductivity = 2.646_38e-3 * t32 / (film_k + 245.4 * 10f64.powf(-12.0 / film_k));
+        let specific_heat = 1.4 * r_specific / 0.4;
+        let density = pressure_pa / (r_specific * film_k);
+        let prandtl = viscosity * specific_heat / conductivity;
+        let rayleigh = buoyancy * density * density * specific_heat / (viscosity * conductivity);
+        let term = 0.60
+            + 0.387 * rayleigh.powf(1.0 / 6.0)
+                / (1.0 + (0.559 / prandtl).powf(9.0 / 16.0)).powf(8.0 / 27.0);
+        let expected_h = term * term * conductivity / diameter_m;
+
+        let resolved = resolve(
+            &point(film_k, pressure_pa, 0.0),
+            ConductivityModel::Ussa1976AirFit,
+        )
+        .unwrap();
+        let state = resolved.state();
+        relative_close("mu", state.dynamic_viscosity, viscosity);
+        relative_close("k", state.thermal_conductivity, conductivity);
+        relative_close("Cp", state.specific_heat_cp, specific_heat);
+        let (actual_rayleigh, evaluation, actual_h) = convect(state);
+        assert_eq!(
+            evaluation.card().id.name(),
+            "convection.churchill-chu-horizontal-cylinder"
+        );
+        let group = |name: &str| evaluation.groups().get(name).copied().map(f64::to_bits);
+        assert_eq!(group("Ra"), Some(actual_rayleigh.to_bits()));
+        assert_eq!(group("Pr"), Some(state.prandtl.to_bits()));
+        relative_close("Ra", actual_rayleigh, rayleigh);
+        relative_close("h", actual_h, expected_h);
+        println!(
+            "dry-air natural convection: cylinder D={diameter_m} m T_wall={wall_k} K \
+             T_ambient={ambient_k} K film={film_k} K p={pressure_pa} Pa \
+             Ra_expected={rayleigh:.9e} Ra_actual={actual_rayleigh:.9e} Pr={:.9} Nu={:.9} \
+             h_expected={expected_h:.12e} h_actual={actual_h:.12e} W/m2/K \
+             relative_tolerance=1e-10 source_receipts={:?}",
+            state.prandtl,
+            evaluation.evidence().value,
+            resolved
+                .parameters()
+                .properties()
+                .iter()
+                .map(|property| property.answer().receipt.selected)
+                .collect::<Vec<_>>()
+        );
+
+        // Control: the Eucken conductivity of the same card moves h.
+        let eucken = resolve(&point(film_k, pressure_pa, 0.0), ConductivityModel::Eucken).unwrap();
+        assert_eq!(
+            eucken.state().dynamic_viscosity.to_bits(),
+            state.dynamic_viscosity.to_bits()
+        );
+        let (_, _, eucken_h) = convect(eucken.state());
+        assert!(
+            (eucken_h - actual_h).abs() > 1.0e-3 * actual_h,
+            "the selected conductivity must reach h: Eucken {eucken_h}, USSA {actual_h}"
+        );
+
+        // Below the pack's window, and humid air: refused at resolution.
+        for (temperature_k, pressure_pa, relative_humidity) in [
+            (273.149, 101_325.0, 0.0),
+            (300.0, 79_999.9, 0.0),
+            (300.0, 101_325.0, 0.5),
+        ] {
+            assert!(
+                resolve(
+                    &point(temperature_k, pressure_pa, relative_humidity),
+                    ConductivityModel::Ussa1976AirFit
+                )
+                .is_err(),
+                "T={temperature_k} K p={pressure_pa} Pa RH={relative_humidity} is out of window"
+            );
+        }
+    }
+
     /// G1/G3: two explicitly different frozen source states drive the actual
     /// thermoelastic plate/radiator path. Their reference temperatures differ,
     /// so this is not a controlled same-temperature grade substitution.
