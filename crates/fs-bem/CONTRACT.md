@@ -1018,21 +1018,45 @@ fs-duct `CoupledTermination` takes.
   pistons are refused.
 
 The tests check the following:
-- **G2, two pistons:** the mutual term matches the exact King
-  (Hankel-transform) representation, with its tail bound, within 1e-4 for
-  kd in [0.5, 20] and ka <= 2. Measured agreement is 1e-12 to 1e-10.
-  Pritchard's series itself is not evaluated.
+- **G2, two pistons:** both mutual entries match Pritchard's series for
+  identical pistons (DOI 10.1121/1.1908199) within 1e-4 for the sampled
+  kd in [0.5, 20] and ka <= 2. The test evaluates total-order cutoffs
+  16, 32 and 64 and checks the final step against 1e-8 relative. The
+  independent King (Hankel-transform) integral with its tail bound also
+  checks equal and unequal radii. Both self terms match the closed-form
+  face impedance times area within 1e-10 relative.
 - **G0, reciprocity and passivity:** pistons and Galerkin meet both at
   roundoff. The partitioned-sphere sum is compared to the pulsating sphere
   for both routes.
-- **G1, ladder:** a closed equal-area-faceted tube (two wall holes plus the
-  mouth) runs on a 4-rung ladder of 360 / 1488 / 5856 / 23232 panels. The
+- **Declaration, cap and repeatability:** the same input repeats the
+  declaration and matrix bits. A reference-plane change updates the
+  declaration and preserves the original velocity-field matrix. Changes
+  to shape, geometry, band or medium update both. At the field cap a
+  cancelled request reaches the cancellation check. Cap plus one refuses
+  at admission.
+- **G1, uniform baseline:** a closed equal-area-faceted tube (two wall holes
+  plus the mouth) runs on a 4-rung ladder of 360 / 1488 / 5856 / 23232 panels. The
   fourth rung routes past the dense cap.
   - It converges monotonically at a consistent observed order of about
     h^1.25: successive Frobenius steps 2.1e-2 / 8.6e-3 / 3.6e-3, ratios 2.4
     (trj b187). The piston velocity jumps at every aperture edge.
-  - The bead's 1e-3 G1 target is NOT met at these rungs.
+  - The estimated finest errors are 2.65e-3 at 500 Hz and 2.50e-3 at 2 kHz.
   - Collocation and Galerkin also converge together on a partitioned sphere.
+- **G1, local aperture refinement:** `refine_aperture_supports` bisects
+  edges that separate zero and nonzero values in caller-selected aperture
+  fields and an explicit number of adjacent face rings. Neighboring
+  triangles sharing a split edge are subdivided conformingly. Children stay
+  on their original facets and retain their parent's piecewise-constant
+  velocity values in every aperture field. The reference planes and normals
+  carry through. Missing, open, and inconsistent triangle topology, invalid
+  field selections, panel budget exhaustion, and cancellation refuse.
+  `locally_refined_aperture_body_panel_ladder` (ignored by default; release) uses this mesh path for the tube's two
+  wall ports at 500 Hz and 2 kHz. The 5,856 / 6,480 / 7,808 / 10,544 /
+  16,096-panel ladder and the independently refined 20,256-panel mesh retain
+  positive passivity margins on every row. The local error estimates are
+  8.24e-5 and 8.20e-5, and the independent mesh differences are 5.50e-4 and
+  6.81e-4 at 500 Hz and 2 kHz, respectively. Both checks use the same
+  `1e-3` relative Frobenius target for this fixture.
 - **Duct-network wiring:** `aperture_matrix_terminates_a_duct_network`
   terminates the coarse tube's plane-wave bore at its two holes and mouth
   through one coupled load. It checks `Re Z_in >= 0` on a 121-point

@@ -4,8 +4,10 @@
 //! sphere. G1 of M2.5-W3b realizes the same matrix as a delay-extracted,
 //! shared-pole rational model. Large: run release, --test-threads=1, on
 //! ts1/trj.
-use fs_bem::helmholtz::aperture::{Aperture, ApertureRoute, aperture_impedance};
-use fs_bem::helmholtz::{IterativeOptions, Medium};
+use fs_bem::helmholtz::aperture::{
+    Aperture, ApertureRefinement, ApertureRoute, aperture_impedance, refine_aperture_supports,
+};
+use fs_bem::helmholtz::{HelmholtzError, IterativeOptions, Medium};
 use fs_bem::panel3d::SpherePanels;
 use fs_bem::radiation_bake::lathe_profile;
 use fs_bem::reciprocal_radiation::Budget;
@@ -124,8 +126,12 @@ const HOLES: [((f64, f64), (f64, f64)); 2] = [
 ];
 
 fn tube(rung: usize) -> (SpherePanels, Vec<Aperture>) {
-    let stations = 12 << rung;
-    let around = 12 << rung;
+    tube_grid(12 << rung)
+}
+
+fn tube_grid(grid: usize) -> (SpherePanels, Vec<Aperture>) {
+    let stations = grid;
+    let around = grid;
     // Equal-area faceting: each ring polygon encloses pi R^2. Inscribed rings
     // (radius R) were measured first: the mouth area ran 6.75e-4 / 6.99e-4 /
     // 7.05e-4 m^2 against pi R^2 = 7.07e-4 over 12 / 24 / 48 sides, and that
@@ -193,8 +199,9 @@ fn multi_aperture_body_panel_ladder_converges() {
         .collect();
     let gate = CancelGate::new_clock_free();
     // Workers and the M2L row cache are scheduling budgets only: every dense
-    // and iterative solve is bit-identical at any worker count.
-    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(16));
+    // and iterative solve is bit-identical at any worker count. At most 8
+    // workers: the owner's run limit is 8 cores (AGENTS.md RULE 1.1).
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
     // 360 / 1488 / 5856 panels solve dense; the 23232-panel rung is above the
     // dense cap and routes to the FMM/GMRES owner. Its order-5 interpolation
     // error is far below the finest ladder step.
@@ -290,6 +297,190 @@ fn multi_aperture_body_panel_ladder_converges() {
             "inconsistent observed order at {omega}: {ratios:?}"
         );
     }
+}
+
+#[test]
+fn aperture_support_refinement_retains_geometry_and_field_work() {
+    let (surface, mut ports) = tube(0);
+    for value in &mut ports[0].shape {
+        *value *= -0.75;
+    }
+    let gate = CancelGate::new_clock_free();
+    let options = ApertureRefinement {
+        levels: 2,
+        neighbor_layers: 2,
+        maximum_panels: 2048,
+    };
+    let (refined, fields) =
+        refine_aperture_supports(&surface, &ports, &[0, 1], options, &gate).unwrap();
+    let panel_count = refined.areas().len();
+    assert!(panel_count > surface.areas().len());
+    let at_cap = ApertureRefinement {
+        maximum_panels: panel_count,
+        ..options
+    };
+    let (repeated, repeat_fields) =
+        refine_aperture_supports(&surface, &ports, &[1, 0, 0], at_cap, &gate).unwrap();
+    assert_eq!(repeated.triangles(), refined.triangles());
+    let integral = |surface: &SpherePanels, field: &Aperture, power: i32| {
+        surface
+            .areas()
+            .iter()
+            .zip(&field.shape)
+            .map(|(&area, &value)| area * value.powi(power))
+            .sum::<f64>()
+    };
+    for ((original, child), repeated) in ports.iter().zip(&fields).zip(&repeat_fields) {
+        assert_eq!(child.reference_point, original.reference_point);
+        assert_eq!(child.normal, original.normal);
+        assert_eq!(child.shape, repeated.shape);
+        for power in [0, 1, 2] {
+            let before = integral(&surface, original, power);
+            let after = integral(&refined, child, power);
+            assert!((after / before - 1.0).abs() <= 1e-13);
+        }
+    }
+    assert!(matches!(
+        refine_aperture_supports(
+            &surface, &ports, &[0, 1],
+            ApertureRefinement { maximum_panels: panel_count - 1, ..options },
+            &gate,
+        ),
+        Err(HelmholtzError::WorkCap { panels }) if panels == panel_count,
+    ));
+    assert!(refine_aperture_supports(&surface, &ports, &[ports.len()], options, &gate).is_err());
+    let triangles = surface.triangles().unwrap();
+    let open = SpherePanels::from_triangles(triangles[..triangles.len() - 1].to_vec()).unwrap();
+    for port in &mut ports {
+        port.shape.pop();
+    }
+    assert!(matches!(
+        refine_aperture_supports(&open, &ports, &[0, 1], options, &gate),
+        Err(HelmholtzError::BadParameter {
+            what: "aperture refinement requires a closed mesh"
+        }),
+    ));
+    gate.request();
+    assert!(matches!(
+        refine_aperture_supports(&open, &ports, &[0, 1], options, &gate),
+        Err(HelmholtzError::Cancelled),
+    ));
+}
+
+#[test]
+#[ignore = "locally refined aperture ladder to 20,256 panels: release only, 6 + 7 GiB solver caches, up to 8 workers"]
+fn locally_refined_aperture_body_panel_ladder() {
+    let medium = Medium::air();
+    let omegas = [500.0, 2000.0].map(|hz| hz * core::f64::consts::TAU);
+    let gate = CancelGate::new_clock_free();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let route = ApertureRoute::Collocation {
+        iterative: Some(IterativeOptions {
+            tol: 1e-8,
+            fmm_order: 5,
+            leaf_capacity: 64,
+            workers,
+            near_field_cache_bytes: 6 << 30,
+            m2l_cache_bytes: 7 << 30,
+            ..IterativeOptions::default()
+        }),
+    };
+    let (base, ports) = tube_grid(48);
+    let solve = |surface: &SpherePanels, ports: &[Aperture], base_grid, levels| {
+        let started = std::time::Instant::now();
+        let matrix = fs_bem::helmholtz::with_dense_workers(workers, || {
+            aperture_impedance(surface, ports, &omegas, medium, &route, &gate)
+        })
+        .unwrap();
+        for row in &matrix.rows {
+            println!(
+                "{{\"suite\":\"fs-bem-aperture\",\"case\":\"local-tube-row\",\"base_grid\":{base_grid},\"levels\":{levels},\"panels\":{},\"hz\":{},\"passivity_margin\":{:.12e},\"reciprocity_defect\":{:.12e},\"route\":\"{}\",\"elapsed_s\":{:.6}}}",
+                surface.areas().len(),
+                row.omega / core::f64::consts::TAU,
+                row.passivity_margin,
+                row.reciprocity_defect,
+                row.route,
+                started.elapsed().as_secs_f64()
+            );
+        }
+        assert!(
+            matrix
+                .rows
+                .iter()
+                .all(|row| row.passivity_margin.is_finite() && row.passivity_margin >= 0.0)
+        );
+        let route = if surface.areas().len() > fs_bem::helmholtz::MAX_DENSE_PANELS {
+            "iterative"
+        } else {
+            "dense"
+        };
+        assert!(matrix.rows.iter().all(|row| row.route == route));
+        matrix
+    };
+    let options = |levels| ApertureRefinement {
+        levels,
+        neighbor_layers: 2,
+        maximum_panels: 32768,
+    };
+    let baseline = solve(&base, &ports, 48, 0);
+    let mut ladder = vec![baseline];
+    for levels in 1..=4 {
+        let (surface, ports) =
+            refine_aperture_supports(&base, &ports, &[0, 1], options(levels), &gate).unwrap();
+        let result = solve(&surface, &ports, 48, levels);
+        assert!(
+            result
+                .volume_gains
+                .iter()
+                .zip(&ladder[0].volume_gains)
+                .all(|(&refined, &base)| (refined / base - 1.0).abs() < 1e-12)
+        );
+        ladder.push(result);
+    }
+    // A separate base grid challenges errors that local refinement cannot
+    // remove, including the original faceting and the fixed mouth mesh.
+    let (reference_base, reference_ports) = tube_grid(72);
+    let (reference_surface, reference_ports) = refine_aperture_supports(
+        &reference_base,
+        &reference_ports,
+        &[0, 1],
+        options(3),
+        &gate,
+    )
+    .unwrap();
+    let independent = solve(&reference_surface, &reference_ports, 72, 3);
+    let relative_gap = |a: &[C64], b: &[C64]| {
+        let delta: Vec<_> = a.iter().zip(b).map(|(&a, &b)| a - b).collect();
+        frobenius(&delta) / frobenius(b)
+    };
+    let mut accepted = true;
+    for (i, omega) in omegas.into_iter().enumerate() {
+        let steps: Vec<_> = ladder
+            .windows(2)
+            .map(|w| relative_gap(&w[0].rows[i].impedance, &w[1].rows[i].impedance))
+            .collect();
+        let last = steps[steps.len() - 1];
+        let ratio = steps[steps.len() - 2] / last;
+        let estimate = last / (ratio - 1.0);
+        let holdout = relative_gap(
+            &ladder.last().unwrap().rows[i].impedance,
+            &independent.rows[i].impedance,
+        );
+        let pass = steps.windows(2).all(|step| step[0] > step[1])
+            && estimate.is_finite()
+            && estimate > 0.0
+            && estimate <= 1e-3
+            && holdout <= 1e-3;
+        println!(
+            "{{\"suite\":\"fs-bem-aperture\",\"case\":\"local-tube-accuracy\",\"hz\":{},\"steps\":{steps:?},\"finest_error_estimate\":{estimate:.12e},\"independent_mesh_gap\":{holdout:.12e},\"tolerance\":0.001,\"pass\":{pass}}}",
+            omega / core::f64::consts::TAU,
+        );
+        accepted &= pass;
+    }
+    assert!(
+        accepted,
+        "tube discretization must meet the 1e-3 Frobenius gate at both frequencies"
+    );
 }
 
 /// W3b G1: the coarse tube's aperture matrix (200 Hz to 4 kHz) as a
@@ -489,13 +680,19 @@ fn aperture_matrix_terminates_a_duct_network() {
     let refine = |lo: f64, hi: f64, mutual: bool| -> f64 {
         let ratio = 0.5 * (det::sqrt(5.0) - 1.0);
         let (mut a, mut b) = (lo, hi);
+        let (mut c, mut d) = (b - ratio * (b - a), a + ratio * (b - a));
+        let (mut fc, mut fd) = (z_in(c, mutual).abs(), z_in(d, mutual).abs());
         for _ in 0..28 {
-            let c = b - ratio * (b - a);
-            let d = a + ratio * (b - a);
-            if z_in(c, mutual).abs() > z_in(d, mutual).abs() {
-                b = d;
+            // The surviving interior point stays in the next bracket.
+            // Reuse its original impedance solve.
+            if fc > fd {
+                (b, d, fd) = (d, c, fc);
+                c = b - ratio * (b - a);
+                fc = z_in(c, mutual).abs();
             } else {
-                a = c;
+                (a, c, fc) = (c, d, fd);
+                d = a + ratio * (b - a);
+                fd = z_in(d, mutual).abs();
             }
         }
         0.5 * (a + b)

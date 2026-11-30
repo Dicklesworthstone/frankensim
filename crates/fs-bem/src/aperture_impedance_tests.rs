@@ -107,12 +107,52 @@ fn king_mutual_resolved(alpha: f64, beta: f64, delta: f64) -> (C64, f64) {
     }
 }
 
+/// Pritchard (1960), DOI 10.1121/1.1908199, equal circular pistons, in
+/// units of rho*c*pi*a². Group the double series by total order l = m+n.
+/// The outgoing spherical Hankel function is h^(1) for our exp(-i wt).
+/// Equation (2.15.2) in Benthien's *Modeling of Sonar Transducers and
+/// Arrays* reproduces the series using the opposite time convention.
+fn pritchard_equal_pistons(ka: f64, kd: f64, orders: usize) -> C64 {
+    // Bessel factors J_(m+1)(ka)/m!, evaluated by a power series (ka <= 2).
+    let half_ka = 0.5 * ka;
+    let argument = -half_ka * half_ka;
+    let mut leading = half_ka;
+    let bessel_factors: Vec<_> = (0..orders)
+        .map(|m| {
+            let order = (m + 1) as f64;
+            let mut term = leading;
+            let mut value = term;
+            for k in 1..=24 {
+                let k = f64::from(k);
+                term *= argument / (k * (order + k));
+                value += term;
+            }
+            leading *= half_ka / (order * (order + 1.0));
+            value
+        })
+        .collect();
+
+    let (sine, cosine) = det::sin_cos(kd);
+    let mut previous_hankel = C64::new(cosine / kd, sine / kd);
+    let mut hankel = C64::new(sine / kd, -cosine / kd);
+    let mut coefficient = 2.0;
+    let mut result = C64::ZERO;
+    for l in 0..orders {
+        let convolution: f64 = (0..=l)
+            .map(|m| bessel_factors[m] * bessel_factors[l - m])
+            .sum();
+        result = result + hankel.scale(coefficient * convolution);
+        let l = l as f64;
+        (previous_hankel, hankel) = (hankel, hankel.scale((2.0 * l + 1.0) / kd) - previous_hankel);
+        coefficient *= (l + 0.5) * (ka / kd);
+    }
+    result
+}
+
 #[test]
 fn two_piston_mutual_vs_pritchard() {
-    // The oracle is the exact King (Hankel-transform) representation that
-    // Pritchard (1960) expands into his series. The series coefficients were
-    // not available here, so the same exact integral is evaluated directly,
-    // with an explicit tail bound, independently of the product's quadrature.
+    // The King integral independently covers both equal and unequal radii.
+    // Pritchard's double series supplies a second oracle for identical discs.
     let medium = air();
     let rho_c = medium.density * medium.sound_speed;
     // Branch and normalization: at zero separation the representation is the
@@ -163,6 +203,33 @@ fn two_piston_mutual_vs_pritchard() {
             "oracle tail bound {bound:.2e} vs {:.2e}",
             king.abs()
         );
+        if ka == kb {
+            let started = std::time::Instant::now();
+            let [low, mid, high] = [16, 32, 64].map(|orders| {
+                pritchard_equal_pistons(ka, kd, orders).scale(rho_c * core::f64::consts::PI * a * a)
+            });
+            let coarse_step = (mid - low).abs() / high.abs();
+            let fine_step = (high - mid).abs() / high.abs();
+            let king_rel = (high - oracle).abs() / high.abs();
+            let forward_rel = (z[1] - high).abs() / high.abs();
+            let reverse_rel = (z[2] - high).abs() / high.abs();
+            let within_tolerance =
+                fine_step <= 1e-8 && king_rel <= 1e-6 && forward_rel <= 1e-4 && reverse_rel <= 1e-4;
+            let verdict = if within_tolerance { "pass" } else { "fail" };
+            println!(
+                "{{\"suite\":\"fs-bem-aperture\",\"case\":\"pritchard-series\",\"inputs\":\"equal baffled circular pistons, DOI 10.1121/1.1908199\",\"ka\":{ka},\"kd\":{kd},\"axis\":\"series-order\",\"order_rungs\":[16,32,64],\"successive_rel\":[{coarse_step:.3e},{fine_step:.3e}],\"king_rel\":{king_rel:.3e},\"forward_rel\":{forward_rel:.3e},\"reverse_rel\":{reverse_rel:.3e},\"relative_tolerances\":{{\"series_step\":1e-8,\"king\":1e-6,\"mutual\":1e-4}},\"verdict\":\"{verdict}\",\"elapsed_s\":{:.9}}}",
+                started.elapsed().as_secs_f64()
+            );
+            assert!(fine_step <= 1e-8, "unresolved series at ka={ka} kd={kd}");
+            assert!(
+                king_rel <= 1e-6,
+                "series and King disagree at ka={ka} kd={kd}"
+            );
+            assert!(
+                forward_rel <= 1e-4 && reverse_rel <= 1e-4,
+                "series mutual impedance mismatch at ka={ka} kd={kd}"
+            );
+        }
         for (index, value) in [(1, z[1]), (2, z[2])] {
             let rel = (value - oracle).abs() / oracle.abs();
             assert!(
@@ -410,8 +477,88 @@ fn aperture_inputs_refuse_before_solving() {
     assert!(run(&[good.clone()], &[0.5]).is_ok());
     let stopped = CancelGate::new_clock_free();
     stopped.request();
+    let mut many = vec![good.clone(); MAX_RADIATION_FIELDS_PER_BATCH];
+    let run_stopped = |apertures: &[Aperture]| {
+        aperture_impedance(&surface, apertures, &[0.5], medium, &route, &stopped)
+    };
     assert!(matches!(
-        aperture_impedance(&surface, &[good], &[0.5], medium, &route, &stopped),
+        run_stopped(&many),
         Err(ApertureError::Helmholtz(HelmholtzError::Cancelled))
     ));
+    many.push(good);
+    assert!(matches!(
+        run_stopped(&many),
+        Err(ApertureError::Helmholtz(
+            HelmholtzError::BadParameter { .. }
+        ))
+    ));
+}
+
+#[test]
+fn aperture_matrix_declaration_binding_and_bitwise_repeat() {
+    let surface = SpherePanels::icosphere(1.0, 0).unwrap();
+    let apertures = partition(&surface);
+    let medium = Medium {
+        density: 1.0,
+        sound_speed: 1.0,
+    };
+    let band = [0.3, 0.6];
+    let route = ApertureRoute::Collocation { iterative: None };
+    let gate = CancelGate::new_clock_free();
+    let solve = |surface: &SpherePanels, apertures: &[Aperture], band: &[f64], medium| {
+        aperture_impedance(surface, apertures, band, medium, &route, &gate).unwrap()
+    };
+    let baseline = solve(&surface, &apertures, &band, medium);
+    let repeated = solve(&surface, &apertures, &band, medium);
+    assert_eq!(baseline.declaration, repeated.declaration);
+    let matrix_bits = |image: &ApertureImpedance| {
+        image
+            .rows
+            .iter()
+            .flat_map(|row| {
+                row.impedance
+                    .iter()
+                    .map(|z| [z.re.to_bits(), z.im.to_bits()])
+            })
+            .collect::<Vec<_>>()
+    };
+    let baseline_bits = matrix_bits(&baseline);
+    assert_eq!(baseline_bits, matrix_bits(&repeated));
+
+    let mut moved = apertures.clone();
+    moved[0].reference_point[2] += 0.125;
+    let moved = solve(&surface, &moved, &band, medium);
+    assert_ne!(baseline.declaration, moved.declaration);
+    assert_eq!(baseline_bits, matrix_bits(&moved));
+
+    let mut rotated = apertures.clone();
+    rotated[0].normal = [0.0, 1.0, 0.0];
+    let rotated = solve(&surface, &rotated, &band, medium);
+    assert_ne!(baseline.declaration, rotated.declaration);
+    assert_eq!(baseline_bits, matrix_bits(&rotated));
+
+    let mut changed_shape = apertures.clone();
+    for value in &mut changed_shape[0].shape {
+        *value *= 0.75;
+    }
+    let changed_shape = solve(&surface, &changed_shape, &band, medium);
+    assert_ne!(baseline.declaration, changed_shape.declaration);
+    assert_ne!(baseline_bits, matrix_bits(&changed_shape));
+
+    let resized_surface = SpherePanels::icosphere(1.125, 0).unwrap();
+    let resized = solve(&resized_surface, &apertures, &band, medium);
+    let rebanded = solve(&surface, &apertures, &[0.3, 0.65], medium);
+    let denser = solve(
+        &surface,
+        &apertures,
+        &band,
+        Medium {
+            density: 1.125,
+            ..medium
+        },
+    );
+    for changed in [resized, rebanded, denser] {
+        assert_ne!(baseline.declaration, changed.declaration);
+        assert_ne!(baseline_bits, matrix_bits(&changed));
+    }
 }
