@@ -34,7 +34,6 @@
       "unit": "K"
     },
     "scalars": {
-      "recovery_time_s": 766.6,
       "energy_j": 6632081.08956932
     }
   },
@@ -46,7 +45,6 @@
       "unit": "K"
     },
     "scalars": {
-      "recovery_time_s": 873.2238982276559,
       "energy_j": 7497334.540309272
     }
   },
@@ -64,18 +62,14 @@
     "energy_kwh": {
       "strict_bound": 0.008008964231212671,
       "loose_bound": 0.1842244747102589
-    },
-    "recovery_time_s": {
-      "strict_bound": 13.76959999999987,
-      "loose_bound": 76.66000000000001
     }
   },
-  "render_git_sha": "9102e39519740a0899b2d03f86d45e5fd21efefe",
+  "render_git_sha": "95c2995ed575a303cc052f66578d4c469c50ea93",
   "model": {
     "component": "fs-gas burner: GRI-Mech 3.0 equilibrium flame, Martin (1977) impinging-jet convection and Smith-Shen-Friedman WSGGM gas radiation into the pot bottom",
     "assumptions": [
       "The fuel is pure methane (the model's natural-gas slot); HHV/LHV from methane stoichiometry and the IF97 latent heat of water at 25 C.",
-      "Burner geometry is the commercial open-top preset (38 mm grate gap, 60 mm burner radius, 48 ports of 3.2 mm, equivalence ratio 0.72, 50% primary air, pot-bottom emissivity 0.78); the report does not measure it.",
+      "Burner geometry is the commercial open-top preset (38 mm grate gap, 60 mm burner radius, 386 mm^2 of port area, equivalence ratio 0.72, 50% primary air, pot-bottom emissivity 0.78); the report does not measure it.",
       "The burner fires at the report's measured input rate, and the predicted energy is that rate times the predicted heat-up time; the standing pilot's 576 Btu/h is neither fired nor added.",
       "Water and pot share one temperature, and the pot bottom is at that temperature (the lumped pot of the F1521 efficiency formula).",
       "The burner exhaust leaves the pot bottom and rises past the pot's side wall; the component does not carry it further, so the side wall exchanges no heat here.",
@@ -99,9 +93,9 @@
     }
   },
   "notes": [
-    "Reference: means of the report's 3 replicate runs. The trace is the measured start and end water temperature at the mean heat-up time; recovery_time_s carries the heat-up time and energy_j the measured equipment energy.",
-    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the time ruler times the mean heating rate, over sqrt(2) for the two-point RMSE.",
-    "Nulls: nameplate input x 0.385 (data/kitchens/descriptions/gas-ranges-and-woks/status.json provenance astm_f1521_open_top_band = \"0.35 - 0.42 (38.5% midpoint)\"); constant h sized so the nameplate net heat flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same nameplate rate. F1521 specific heats.",
+    "Reference: means of the report's 3 replicate runs. The trace is the measured start and end water temperature at the mean heat-up time, and energy_j is the measured equipment energy. The heat-up time is graded through the trace (the model's water temperature at the measured mean time), not as a scalar: no null baseline predicts a heat-up time (the nameplate spreadsheet's recovery time is 0 s), so a time scalar would be a free win for the model. model.computed.predicted_time_s gives the model's time.",
+    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the same bound on the heat-up time times the mean heating rate, over sqrt(2) for the two-point RMSE.",
+    "Nulls: nameplate input x 0.385 (data/vv-corpus/kitchen/kitchen-v1.tsv kitchen-astm-f1521-gas-open-top-eff, band 0.35-0.42); constant h sized so the nameplate net heat flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same nameplate rate. F1521 specific heats. The nulls run on the reference's timestamps, so their energy uses the measured heat-up time.",
     "mass_residual_rel is 0: the lidded load's mass is constant in this model, which does not evaporate water."
   ]
 }

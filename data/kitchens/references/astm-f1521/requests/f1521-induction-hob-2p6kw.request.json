@@ -12,15 +12,15 @@
     "initial_temp_k": 294.46944444444443,
     "ambient_or_setpoint_k": 372.7688313421513,
     "rated_power_w": 2600.0,
-    "static_efficiency": 0.72,
+    "static_efficiency": 0.87,
     "mass_kg": 12.909238850200001,
     "specific_heat_j_per_kg_k": 3079.1368966971195,
-    "const_h_w_per_m2_k": 295.78998628216135,
+    "const_h_w_per_m2_k": 357.41290009094496,
     "surface_area_m2": 0.08082840627244765,
     "fldt_carrier_phi": 1.0,
     "fldt_decay_k_per_s": 0.0,
     "fldt_base_duration_s": 0.0,
-    "fldt_slope_s_per_kg": 128.78981366746382,
+    "fldt_slope_s_per_kg": 106.58467337997006,
     "fldt_static_yield_loss_pct": 0.0,
     "crew_count": 0,
     "turns": 0,
@@ -34,7 +34,6 @@
       "unit": "K"
     },
     "scalars": {
-      "recovery_time_s": 1220.1,
       "energy_j": 3288600.0
     }
   },
@@ -46,7 +45,6 @@
       "unit": "K"
     },
     "scalars": {
-      "recovery_time_s": 1262.546810527172,
       "energy_j": 3421501.856528636
     }
   },
@@ -64,18 +62,14 @@
     "energy_kwh": {
       "strict_bound": 0.018209827319335035,
       "loose_bound": 0.09135
-    },
-    "recovery_time_s": {
-      "strict_bound": 22.50238767864424,
-      "loose_bound": 122.00999999999999
     }
   },
-  "render_git_sha": "9102e39519740a0899b2d03f86d45e5fd21efefe",
+  "render_git_sha": "95c2995ed575a303cc052f66578d4c469c50ea93",
   "model": {
     "component": "fs-em induction coil: 2-D planar eddy-current solve with multilayer skin-depth surface impedance, temperature-dependent conductivity and permeability, and the coil's own thermal state",
     "assumptions": [
-      "The hob is the coil component's 3.5 kW commercial preset (220 mm outer and 60 mm inner winding diameter, 24 turns, 0.125 ohm AC resistance at 20 C, inverter efficiency 0.955), commanded at the report's measured 2.71 kW input; the report does not describe the coil. The component's own tests keep its coupling efficiency inside the 84-90% band F1521 reports for induction hobs, so this grade tests the heat-up around that coupling rather than the coupling itself.",
-      "The pot base is the component's tri-ply induction stainless preset (0.6 mm ferritic 430, 1.8 mm aluminium, 0.5 mm 304); the report says only stainless steel.",
+      "The hob is the coil component's 3.5 kW commercial preset (220 mm outer and 60 mm inner winding diameter, 24 turns, 0.125 ohm AC resistance at 20 C, inverter efficiency 0.955), commanded at the report's measured 2.71 kW input; the report does not describe the coil. The component's own tests keep its coupling efficiency inside 84-90%, the typical band for induction ranges in the FSTC application guide, so this grade tests the heat-up around that coupling rather than the coupling itself.",
+      "The pot base is the component's tri-ply induction stainless preset, layers from the coil side up 0.6 mm (mu_r 95), 1.8 mm (mu_r 1), 0.5 mm (mu_r 1); the report says only stainless steel.",
       "The inverter drives at 25 kHz across a 4 mm glass-and-air gap; the report states neither.",
       "Water and pot share one temperature, which is also the pot base temperature the coil sees (the lumped pot of the F1521 efficiency formula).",
       "The side wall and lid lose heat to room air by natural convection (Churchill-Chu vertical plate; ASHRAE horizontal-plate cards) and radiation (polished stainless, emissivity 0.17); the pot base outside the coil rests on glass treated as adiabatic.",
@@ -101,9 +95,9 @@
     }
   },
   "notes": [
-    "Reference: means of the report's 4 replicate runs. The trace is the measured start and end water temperature at the mean heat-up time; recovery_time_s carries the heat-up time and energy_j the measured equipment energy.",
-    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the time ruler times the mean heating rate, over sqrt(2) for the two-point RMSE.",
-    "Nulls: nameplate input x 0.72 (data/kitchens/descriptions/electric-and-induction-ranges/status.json provenance astm_f1521_elec_radiant_band = \"0.70 - 0.74\"); constant h sized so the nameplate net heat flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same nameplate rate. F1521 specific heats.",
+    "Reference: means of the report's 4 replicate runs. The trace is the measured start and end water temperature at the mean heat-up time, and energy_j is the measured equipment energy. The heat-up time is graded through the trace (the model's water temperature at the measured mean time), not as a scalar: no null baseline predicts a heat-up time (the nameplate spreadsheet's recovery time is 0 s), so a time scalar would be a free win for the model. model.computed.predicted_time_s gives the model's time.",
+    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the same bound on the heat-up time times the mean heating rate, over sqrt(2) for the two-point RMSE.",
+    "Nulls: nameplate input x 0.87 (data/vv-corpus/kitchen/kitchen-v1.tsv kitchen-astm-f1521-induction-eff, band 0.84-0.90); constant h sized so the nameplate net heat flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same nameplate rate. F1521 specific heats. The nulls run on the reference's timestamps, so their energy uses the measured heat-up time.",
     "mass_residual_rel is 0: the lidded load's mass is constant in this model, which does not evaporate water."
   ]
 }
