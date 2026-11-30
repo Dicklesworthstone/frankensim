@@ -15,7 +15,7 @@ four-stroke gas engine in two surfaces:
    source-bounded US 194,047 mechanism composition owned by `fs-mbd::otto`
    unchanged for backward compatibility pending owner deletion ruling.
 
-## Public boundary
+## Public types and semantics
 
 - `OttoDynamicEngine` (`new`, `with_compression_and_load`, `set_fuel_scale`,
   `step(duration_s)`, `snapshot_json`) advances the sealed `fs_system::System`
@@ -32,7 +32,7 @@ four-stroke gas engine in two surfaces:
 Success returns `{"ok":{...}}`. Refusal returns
 `{"refusal":{"code", "message", "repairs"}}` and never a partial success.
 
-## Invariants and refusal
+## Invariants
 
 - All inputs must be finite; geometry must be positive and the rod must be
   longer than the crank radius.
@@ -46,18 +46,39 @@ Success returns `{"ok":{...}}`. Refusal returns
   and named thermal sinks (`combustion_flame`, `exhaust_and_wall`,
   `brake_and_bearings`).
 
-## Cancellation and resources
+## Error model
+
+Input or step errors return the `refusal` envelope. The dynamic handle
+commits an accepted step through the system kernel.
+
+## Determinism class
+
+Topology poses depend on the admitted arguments. Dynamic replay depends on
+the initial state and an explicit history of fuel commands and durations.
+
+## Cancellation behavior
 
 The calls are synchronous, deterministic, perform no I/O, start no threads or
 tasks, and commit atomically through `fs_system::System` under a clock-free
 `CancelGate` and `ArenaPool`.
 
-## Unsafe boundary and dependencies
+## Unsafe boundary
 
 `#![forbid(unsafe_code)]`. Dependencies are Franken-only (`fs-alloc`,
 `fs-exec`, `fs-ga`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
 `wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
 on `wasm32`.
+
+## Feature flags
+
+The crate has zero Cargo feature flags. The browser dependencies are
+target-selected on `wasm32`.
+
+## Conformance tests
+
+Native tests check rod closure, exhaust lift against side-shaft phase,
+geometry refusal, and thermodynamic cycles and bad durations on the dynamic
+handle.
 
 ## No-claim boundaries
 

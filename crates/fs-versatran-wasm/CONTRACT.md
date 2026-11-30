@@ -14,7 +14,7 @@ a work-manipulating member. The first five are member-motion joints. The sixth
 is represented only as the disclosed reciprocating work-member rack/sleeve
 operating coordinate, not as a sixth rigid-pose degree of freedom.
 
-## Public surface
+## Public types and semantics
 
 `versatran_topology_step(column_rotation_rad, arm_vertical_normalized,
 arm_horizontal_normalized, wrist_rotation_rad, wrist_swing_rad,
@@ -71,14 +71,14 @@ None. This crate forbids unsafe Rust.
 None. `wasm-bindgen` is target-selected for `wasm32`; native tests exercise the
 same pure boundary function.
 
-## Conformance
+## Conformance tests
 
 Native tests cover the three-revolute/three-prismatic composition, the
 five-geometric-plus-one-work-operation distinction, automatic-mode reporting,
 and typed refusal. `fs-mbd` separately checks generic-joint construction and
 input admission.
 
-## No-claim boundary
+## No-claim boundaries
 
 This package does not provide machine dimensions, transforms, forward or
 inverse kinematics, collision geometry, link mass/inertia, cylinder stroke,

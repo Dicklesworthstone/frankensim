@@ -13,7 +13,7 @@ source-bounded physical screen for the flexible-strand embodiment of US
 
 This crate owns only scalar admission and stable JSON serialization.
 
-## Public surface
+## Public types and semantics
 
 `crump_fdm_step(...)` returns a JSON string containing either:
 
@@ -21,21 +21,38 @@ This crate owns only scalar admission and stable JSON serialization.
   names and their applicability boundaries; or
 - `refusal`: a stable code, diagnostic, and repair.
 
-## Invariants and determinism
+## Error model
+
+The refusal envelope identifies rejected geometry, flow or temperature
+inputs and carries a repair. Success and refusal are mutually exclusive.
+
+## Invariants
 
 - Geometry and material quantities are finite and strictly positive.
 - Volumetric flow is finite and non-negative.
 - Temperatures describe monotone cooling through the declared threshold.
 - No partial or non-finite result is serialized.
-- Successful output is a deterministic function of admitted inputs on the
-  same Rust/WASM toolchain.
 
-## Cancellation and unsafe boundary
+## Determinism class
+
+Successful output is a deterministic function of admitted inputs on the
+same Rust/WASM toolchain.
+
+## Cancellation behavior
 
 The computation is bounded and synchronous. It starts no tasks, performs no
-I/O, and has no cancellation seam. Unsafe Rust is forbidden.
+I/O, and has no cancellation seam.
 
-## No-claim boundary
+## Unsafe boundary
+
+Unsafe Rust is forbidden.
+
+## Feature flags
+
+The crate has zero Cargo feature flags. The browser binding is target-selected
+on `wasm32`.
+
+## No-claim boundaries
 
 The capillary result assumes incompressible, Newtonian, fully developed,
 laminar, no-slip flow in a straight rigid circular land. It does not model
@@ -46,7 +63,7 @@ contact resistance, phase change, crystallization, bonding, strength, or
 historic machine performance. A glass-transition crossing is not labeled
 solidification.
 
-## Conformance
+## Conformance tests
 
 Unit tests cover generic-owner serialization, zero-flow admission, exact
 thermal threshold crossing, and typed refusal for invalid capillary and

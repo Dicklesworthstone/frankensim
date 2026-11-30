@@ -14,7 +14,11 @@ Layer: **L6 WASM boundary**. This crate exposes two surfaces for US 6,594,844:
 2. **Legacy optical redirect packet boundary (`roomba_step`)**: exposes the
    source-bounded US 6,594,844 composition owned by `fs-mbd::roomba` unchanged.
 
-## Public boundary
+## Public types and semantics
+
+`RoombaDynamicCleaner` advances the composed wheel-drive, chassis and
+bumper system using explicit commands and step durations. Its snapshot
+reports the current state of that handle.
 
 `roomba_step(&[f64]) -> String` accepts packet version 1:
 
@@ -41,28 +45,49 @@ the zero-based collider index). Refusal returns
 `{"refusal":{"code", "message", "repairs"}}` and never a partial `ok`
 payload.
 
-## Invariants and refusal
+## Invariants
 
 - Packet length, version, enum/boolean encodings, integer seed, collider stride,
   finite values, room geometry, and fixed-step bounds are admitted before a
   result is serialized.
 - At most 64 colliders are forwarded to the bounded owner.
 - A successful output contains only finite numeric JSON values.
-- The boundary is stateless. Deterministic replay is owned by the caller's
-  explicit previous-state packet and the deterministic `fs-mbd` owner.
 
-## Cancellation and resources
+## Error model
+
+An invalid or oversized topology packet returns a typed refusal before
+dispatch to the bounded owner. The dynamic handle refuses invalid durations
+and reports refused system steps.
+
+## Determinism class
+
+The legacy kernel is stateless. The caller supplies the previous-state packet
+and exact seed, and repeated inputs produce byte-identical tape output on the
+same build. The dynamic handle's replay uses its explicit command history.
+
+## Cancellation behavior
 
 The call is synchronous, bounded by 64 colliders, performs no I/O, starts no
 threads or tasks, and has no partial commit. Cancellation is therefore the
 call boundary: callers may decline to start the next fixed step.
 
-## Unsafe boundary and dependencies
+## Unsafe boundary
 
 No unsafe code (`#![forbid(unsafe_code)]`). Dependencies are Franken-only
 (`fs-alloc`, `fs-exec`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
 `wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
 on `wasm32`.
+
+## Feature flags
+
+The crate has zero Cargo feature flags. The browser dependencies are
+target-selected on `wasm32`.
+
+## Conformance tests
+
+Native tests cover packet admission and replay, optical and collider
+decisions, the wheel-drive arc oracle, and stepping and refusal on the
+dynamic handle.
 
 ## No-claim boundaries
 

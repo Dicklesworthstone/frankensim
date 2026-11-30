@@ -19,7 +19,7 @@ hoisting apparatus in two surfaces:
    source-bounded US 31,128 topology predicates owned by `fs-mbd::otis`
    unchanged for backward compatibility pending owner deletion ruling.
 
-## Public boundary
+## Public types and semantics
 
 - `OtisDynamicElevator` (`new`, `with_assembly`, `set_drive`, `set_stop_rope`,
   `cut_rope`, `step(duration_s)`, `snapshot_json`) advances the sealed
@@ -30,7 +30,7 @@ hoisting apparatus in two surfaces:
 - `otis_topology_step(...) -> String` evaluates one normalized source-order
   topology state and returns `{"ok":{...}}` or `{"refusal":{...}}`.
 
-## Invariants and refusal
+## Invariants
 
 - On `OtisDynamicElevator`, `duration_s` must be finite and in `(0, 2.0]` s.
   Cutting the rope removes only the hoist rope connection; pawl swing, rack
@@ -41,18 +41,40 @@ hoisting apparatus in two surfaces:
 - On `otis_topology_step`, invalid travel coordinates or drive commands return
   a typed refusal envelope.
 
-## Cancellation and resources
+## Error model
+
+The topology entry refuses invalid travel or drive commands. The dynamic
+handle returns a typed refusal for a disallowed duration or failed system
+step.
+
+## Determinism class
+
+Topology reads depend on the admitted arguments. Dynamic replay depends on
+the initial assembly and explicit command and duration sequence.
+
+## Cancellation behavior
 
 Calls are synchronous, deterministic, perform no I/O, start no threads or
 tasks, and commit atomically through `fs_system::System` under a clock-free
 `CancelGate` and `ArenaPool`.
 
-## Unsafe boundary and dependencies
+## Unsafe boundary
 
 `#![forbid(unsafe_code)]`. Dependencies are Franken-only (`fs-alloc`,
 `fs-exec`, `fs-ga`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
 `wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
 on `wasm32`.
+
+## Feature flags
+
+The crate has zero Cargo feature flags. The browser dependencies are
+target-selected on `wasm32`.
+
+## Conformance tests
+
+Native tests check the emitted joints, hook-lock and rope-failure
+counterfactual, arrest after cutting the dynamic rope, and refusal of invalid
+commands and step durations.
 
 ## No-claim boundaries
 

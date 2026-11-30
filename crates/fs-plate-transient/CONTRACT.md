@@ -1,6 +1,8 @@
 # fs-plate-transient CONTRACT
 
-Spatial DKT plate trajectories and physical-parameter adjoints through the
+## Purpose and layer
+
+L3 spatial DKT plate trajectories and physical-parameter adjoints through the
 shared generalized-alpha integrator in `fs-time`.
 
 ## Why a separate crate
@@ -11,14 +13,45 @@ lockfile with every workspace feature, so an optional edge still counts. Every
 workspace cargo command failed. Here the dependency points one way only
 (`fs-plate-transient -> fs-plate`), and nothing under `fs-couple` depends back.
 
-## Surface
+## Public types and semantics
 `PlateDynamics`, its budgets, parameters and load traits (`src/transient.rs`,
 moved here from `fs-plate` on 2026-09-28). The mathematical contract (M/K/C parameterization, VJP ordering,
 cancellation and refusal behaviour) is stated in `fs-plate/CONTRACT.md` under
 the transient bullet and is unchanged by the move. The file reaches `fs-plate`
 only through its public assembled-model and material-viscosity owners.
 
-## Tests
+## Invariants
+
+Mass, stiffness, damping, and their transpose actions retain the admitted
+plate model and its physical parameter order. Budgeted workflows verify
+model identity before attaching original material and load owners.
+
+## Error model
+
+The owner refuses invalid operators and model mismatches, nonphysical mass
+or damping, factor/work budget exhaustion, and cancelled candidates.
+
+## Determinism class
+
+Trajectories and adjoints replay with fixed model, load history,
+integrator controls and solver ordering on the same build.
+
+## Cancellation behavior
+
+The original checkpoints apply during assembly and integration work.
+Sparse admission checks cancellation around synchronous factorization.
+
+## Feature flags
+
+The crate has zero Cargo feature flags.
+
+## No-claim boundaries
+
+The contract covers the supplied discretization and supported material,
+load and contact models. Continuum accuracy and calibration require their
+own convergence and validation evidence.
+
+## Conformance tests
 `tests/plate_transient.rs`, `tests/plate_preconditioning.rs` and the
 `moving_plate` / `preconditioned_plate` examples live in this crate.
 `fs-ascent`'s `plate_calibration` example includes `examples/moving_plate.rs`.

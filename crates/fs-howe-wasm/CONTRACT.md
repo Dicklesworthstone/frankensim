@@ -41,26 +41,40 @@ Howe's US 4,750 sewing machine:
 `multibody-refusal` preserves an unexpected generic joint-owner refusal. Each
 refusal includes a concise repair.
 
-## Determinism and cancellation
+## Determinism class
 
-The bounded query is pure, synchronous, and byte-identical for identical input
-on the same build. It has no clock, randomness, host identity, hidden state, or
-cancellation scope.
+The topology query is pure and byte-identical for identical inputs on the
+same build. The dynamic handle advances its owned state from explicit
+commands and step durations.
 
-## Unsafe boundary and features
+## Cancellation behavior
+
+The topology query is bounded and synchronous. The dynamic handle uses
+the composition kernel's clock-free gate during a synchronous step.
+
+## Unsafe boundary
 
 None (`#![forbid(unsafe_code)]`). Dependencies are Franken-only (`fs-alloc`,
 `fs-exec`, `fs-ga`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
 `wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom` (`wasm_js`)
-on `wasm32`. No optional features.
+on `wasm32`.
 
-## Conformance and no-claim boundaries
+## Feature flags
+
+The crate has zero Cargo feature flags. The browser dependencies are
+target-selected on `wasm32`.
+
+## Conformance tests
 
 Native tests cover `fs-ports` `check_component` + `check_port_tangent` on all
 three dynamic components, emergent lockstitch formation vs. Claim 1 removal,
 unpowered coast-down energy-to-heat conversion and `< 1e-8 J` ledger closure,
 plus legacy topology axes, loop passage, printed dimensions, and invalid-input
-refusal. US 4,750 prints only the `1/8 in` needle-eye offset and `3/4 in`
+refusal.
+
+## No-claim boundaries
+
+US 4,750 prints only the `1/8 in` needle-eye offset and `3/4 in`
 baster-point pitch; `HoweMachineCard::nominal_1846_lockstitch` is an explicit,
 user-overridable engineering reference card, not a calibrated surviving-machine
 or thread-breakage model.

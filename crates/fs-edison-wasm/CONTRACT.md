@@ -31,14 +31,27 @@ Refusals distinguish non-finite input, negative voltage, non-positive
 resistance/area/ambient temperature, and emissivity outside `(0,1]`. Each
 refusal carries a repair.
 
-## Determinism and cancellation
+## Determinism class
 
-The bounded synchronous query is pure and deterministic and has no useful
-cancellation boundary.
+The query is pure and deterministic for identical inputs on the same build.
 
-## Unsafe boundary and features
+## Cancellation behavior
 
-No unsafe code. The wasm binding is selected only by target architecture.
+The synchronous, closed-form query runs to completion at the call boundary.
+
+## Unsafe boundary
+
+Unsafe Rust is forbidden.
+
+## Feature flags
+
+The crate has zero Cargo feature flags. The wasm binding is selected by target
+architecture.
+
+## Conformance tests
+
+The native unit tests check radiative balance closure, the response to changed
+voltage, and refusal for invalid emissivity and unrepresentable JSON numbers.
 
 ## No-claim boundaries
 
