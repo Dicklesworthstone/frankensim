@@ -30,13 +30,20 @@ use fs_la::eigen_complex::{EigFailure, eig, lu_complex};
 use fs_la::factor::{Qr, lu, qr};
 use fs_math::{c64::C64, det};
 
+mod band_passivity;
 /// Exact held-input realization of entrywise propagation delays.
 pub mod delayed;
 mod derivatives;
+mod limits;
 /// Shared bounded admission and original exact ZOH runtime for causal loads.
 pub mod load;
+pub use band_passivity::{MimoBandPassivity, MimoBandVerdict, certify_delayed_mimo_band_passivity};
 pub use derivatives::{
     MimoDerivativeError, MimoLaplaceJet, MimoLaplaceParameterJet, MimoParameterDirection,
+};
+pub use limits::{
+    MAX_MIMO_REPAIR_ROUNDS, MimoLimitError, MimoRepairLimits, fit_delayed_mimo_with_limit,
+    repair_delayed_mimo_with_limits,
 };
 
 mod relocation;
@@ -1383,7 +1390,7 @@ pub fn repair_mimo_passivity(
     model: &MimoModel,
     band: (f64, f64),
 ) -> Result<(MimoModel, MimoRepairReport), PassivityError> {
-    repair_with(model, None, band, None)
+    repair_with(model, None, band, None, MAX_MIMO_REPAIR_ROUNDS)
 }
 
 /// The original residue repair with an explicit working-payload byte budget.
@@ -1403,7 +1410,7 @@ pub fn repair_mimo_passivity_with_budget(
     band: (f64, f64),
     max_working_bytes: usize,
 ) -> Result<(MimoModel, MimoRepairReport), PassivityError> {
-    repair_with(model, None, band, Some(max_working_bytes))
+    repair_with(model, None, band, Some(max_working_bytes), MAX_MIMO_REPAIR_ROUNDS)
 }
 
 /// [`repair_mimo_passivity`] for a delayed model: the same residue QP with
@@ -1416,7 +1423,13 @@ pub fn repair_delayed_mimo_passivity(
     delayed: &DelayedMimoModel,
     band: (f64, f64),
 ) -> Result<(DelayedMimoModel, MimoRepairReport), PassivityError> {
-    let (model, report) = repair_with(&delayed.model, Some(&delayed.delays), band, None)?;
+    let (model, report) = repair_with(
+        &delayed.model,
+        Some(&delayed.delays),
+        band,
+        None,
+        MAX_MIMO_REPAIR_ROUNDS,
+    )?;
     Ok((
         DelayedMimoModel {
             delays: delayed.delays.clone(),
@@ -1431,8 +1444,8 @@ fn repair_with(
     delays: Option<&[f64]>,
     band: (f64, f64),
     max_working_bytes: Option<usize>,
+    max_rounds: usize,
 ) -> Result<(MimoModel, MimoRepairReport), PassivityError> {
-    const MAX_ROUNDS: usize = 12;
     let budget = RepairBudget::new(model, max_working_bytes);
     budget.check(0, 0, 0)?;
     let restore = |m: &MimoModel| DelayedMimoModel {
@@ -1451,7 +1464,7 @@ fn repair_with(
     let base_norm = det::sqrt(base.iter().map(|v| v * v).sum());
     let mut current = model.clone();
     let (mut rows, mut values): (Vec<Vec<f64>>, Vec<f64>) = (Vec::new(), Vec::new());
-    for round in 0..MAX_ROUNDS {
+    for round in 0..=max_rounds {
         let report = check(&current)?;
         if report.passive {
             let x = coords(&current);
@@ -1462,7 +1475,15 @@ fn repair_with(
                     let w = band.0 * det::exp(span * f64::from(i) / 199.0);
                     let (z0, z1) = (eval(model, w), eval(&current, w));
                     let gap: Vec<C64> = z1.iter().zip(&z0).map(|(&a, &b)| a - b).collect();
-                    frobenius(&gap) / frobenius(&z0)
+                    let difference = frobenius(&gap);
+                    let reference = frobenius(&z0);
+                    if difference == 0.0 && reference == 0.0 {
+                        0.0
+                    } else if difference.is_finite() && reference.is_finite() && reference > 0.0 {
+                        difference / reference
+                    } else {
+                        f64::INFINITY
+                    }
                 })
                 .fold(0.0, f64::max);
             return Ok((
@@ -1474,6 +1495,9 @@ fn repair_with(
                     certificate: report,
                 },
             ));
+        }
+        if round == max_rounds {
+            break;
         }
         let mut freqs = report.violation_freqs.clone();
         freqs.extend(&report.crossings);
@@ -1510,7 +1534,7 @@ fn repair_with(
         let x: Vec<f64> = base.iter().zip(&delta).map(|(a, d)| a + d).collect();
         current = with_coords(model, &x);
     }
-    Err(PassivityError::RepairFailed { rounds: MAX_ROUNDS })
+    Err(PassivityError::RepairFailed { rounds: max_rounds })
 }
 
 /// A shared-pole model of the delay-extracted entries:

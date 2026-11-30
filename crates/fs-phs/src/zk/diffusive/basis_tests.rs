@@ -57,3 +57,92 @@ fn each_basis_binding_keeps_its_own_physical_band_admission() {
         );
     }
 }
+
+#[test]
+fn nineteen_poles_resolve_full_band_complex_wall_and_real_loss() {
+    const LIMIT: f64 = 1e-4;
+    const POLES: usize = 19;
+    const BAND: [f64; 2] = [1.0, 1e8];
+    const GAMMA: f64 = 1.4;
+
+    let basis = ZkDiffusiveBasis::new(POLES).unwrap();
+    for prandtl in [0.71, 0.708_416_410_255_627_1] {
+        let bind = |limit| basis.bind(1.0, 1.0, 1.0, GAMMA, prandtl, BAND, limit);
+        let model = bind(LIMIT).unwrap();
+        assert_eq!(
+            model,
+            ZkDiffusive::new(1.0, 1.0, 1.0, GAMMA, prandtl, POLES, BAND, LIMIT).unwrap()
+        );
+        assert_eq!(model.series_drag_per_s(), 8.0);
+        for (terms, exact_storage) in [
+            (model.series_terms(), 1.0 / 3.0),
+            (model.shunt_terms(), GAMMA - 1.0),
+        ] {
+            assert_eq!(terms.len(), POLES);
+            let storage: f64 = terms
+                .iter()
+                .map(|t| {
+                    assert!(t.gain_per_s > 0.0 && t.rate_per_s > 0.0);
+                    t.gain_per_s / t.rate_per_s
+                })
+                .sum();
+            assert!((storage - exact_storage).abs() < 2e-14);
+        }
+
+        let mut max_complex = 0.0_f64;
+        let mut max_real_loss = 0.0_f64;
+        let holdout = (0..4096).map(|i| det::pow(1e8, (f64::from(i) + 0.5) / 4096.0));
+        for omega in BAND.into_iter().chain(holdout) {
+            let (z, y) = model.response_at(omega).unwrap();
+            let s = C64::new(0.0, omega);
+            let rv = det::sqrt(omega);
+            let exact_z = s / zk_one_minus_f(rv).unwrap() - s;
+            let exact_y = s * zwikker_kosten_f(rv * det::sqrt(prandtl))
+                .unwrap()
+                .scale(GAMMA - 1.0);
+            for (wall, exact) in [(z - s, exact_z), (y - s, exact_y)] {
+                let relative_complex = (wall - exact).abs() / exact.abs();
+                let relative_loss = (wall.re - exact.re).abs() / exact.re;
+                assert!(wall.re > 0.0 && relative_complex <= LIMIT && relative_loss <= LIMIT);
+                max_complex = max_complex.max(relative_complex);
+                max_real_loss = max_real_loss.max(relative_loss);
+            }
+        }
+        println!(
+            "poles={POLES} Pr={prandtl} samples=4098 complex={max_complex:e} real_loss={max_real_loss:e}"
+        );
+        assert_eq!(bind(1e-5).unwrap_err(), invalid(UNRESOLVED_BAND));
+        assert!(model.response_at(BAND[1] * 1.01).is_err());
+    }
+    assert_eq!(
+        ZkDiffusive::new(1.0, 1.0, 1.0, GAMMA, 0.71, 16, BAND, LIMIT).unwrap_err(),
+        invalid(UNRESOLVED_BAND)
+    );
+}
+
+#[test]
+fn nineteen_poles_keep_admitted_jacobi_and_the_zero_thermal_limit() {
+    let basis = ZkDiffusiveBasis::new(19).unwrap();
+    let band = [1.0, 900.0];
+    let original = ZkDiffusive::admit_spectra(
+        &basis.series,
+        &basis.thermal,
+        [1.0, 0.71],
+        1.4,
+        0.71,
+        band,
+        1e-4,
+    )
+    .unwrap();
+    assert_eq!(
+        basis.bind(1.0, 1.0, 1.0, 1.4, 0.71, band, 1e-4).unwrap(),
+        original
+    );
+    let band = [1.0, 1e8];
+    let viscous = basis.bind(1.0, 1.0, 1.0, 1.0, 0.71, band, 1e-4).unwrap();
+    assert_eq!(
+        ZkDiffusive::new(1.0, 1.0, 1.0, 1.0, f64::MAX, 19, band, 1e-4).unwrap(),
+        viscous
+    );
+    assert!(viscous.shunt_terms().is_empty());
+}

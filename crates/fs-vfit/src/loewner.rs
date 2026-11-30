@@ -18,6 +18,9 @@ use fs_la::eigen_complex::{eig, lu_complex};
 use fs_la::factor::svd_jacobi;
 use fs_math::c64::C64;
 
+/// Full-matrix Loewner descriptor identification.
+pub mod mimo;
+
 /// Typed Loewner failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoewnerError {
@@ -29,6 +32,8 @@ pub enum LoewnerError {
     /// The projected `E` pencil factor was singular (rank decision
     /// admitted too many states for the data).
     SingularPencil,
+    /// Malformed, nonfinite, or over-budget matrix samples or fit options.
+    InvalidMatrixData,
     /// Eigensolve failure inside the pencil reduction.
     Eig(fs_la::eigen_complex::EigFailure),
     /// The residue pass rejected the identified poles.
@@ -42,6 +47,9 @@ impl core::fmt::Display for LoewnerError {
                 write!(f, "loewner needs >= 4 samples, got {samples}")
             }
             LoewnerError::SingularPencil => write!(f, "projected loewner pencil is singular"),
+            LoewnerError::InvalidMatrixData => {
+                write!(f, "invalid or over-budget Loewner matrix data")
+            }
             LoewnerError::Eig(e) => write!(f, "pencil eigensolve failed: {e}"),
             LoewnerError::Vf(e) => write!(f, "residue pass failed: {e}"),
         }
@@ -170,31 +178,12 @@ fn pencil_round(
     // construction.
     let lw_r = realify(&lw, nl, nr);
     let ls_r = realify(&ls, nl, nr);
-    // Rank decision on stacked [L; Ls] (2*nl x nr).
-    let mut stacked = vec![0.0f64; 2 * nl * nr];
-    stacked[..nl * nr].copy_from_slice(&lw_r);
-    stacked[nl * nr..].copy_from_slice(&ls_r);
-    let svd = svd_jacobi(&stacked, 2 * nl, nr);
-    let s0 = svd.sigma[0].max(f64::MIN_POSITIVE);
-    let ratios: Vec<f64> = svd.sigma.iter().map(|&s| s / s0).collect();
-    let mut r = ratios.iter().filter(|&&t| t > rank_tol).count();
-    r = r.min(max_order).min(nl).min(nr);
-    if r == 0 {
-        return Err(LoewnerError::SingularPencil);
-    }
-    // Left projector Y: nl x r from the leading left singular
-    // directions of [L, Ls] side-by-side (nl x 2nr), obtained as right
-    // singular vectors of its transpose.
-    let mut side = vec![0.0f64; nl * 2 * nr];
-    for j in 0..nl {
-        side[j * 2 * nr..j * 2 * nr + nr].copy_from_slice(&lw_r[j * nr..(j + 1) * nr]);
-        side[j * 2 * nr + nr..(j + 1) * 2 * nr].copy_from_slice(&ls_r[j * nr..(j + 1) * nr]);
-    }
-    let svd_side = svd_jacobi(&transpose(&side, nl, 2 * nr), 2 * nr, nl);
-    // Columns of svd_side.v are right singular vectors of side^T, i.e.
-    // LEFT singular vectors of side (nl-dimensional).
-    let y = leading_cols(&svd_side.v, nl, r);
-    let x = leading_cols(&svd.v, nr, r);
+    let PencilProjection {
+        rank: r,
+        y,
+        x,
+        ratios,
+    } = projectors(&lw_r, &ls_r, nl, nr, max_order, rank_tol)?;
     // Projected pencil: E = -Y^T L X, A = -Y^T Ls X (signs cancel in
     // the generalized eigenproblem; poles = eig(E^{-1} A)).
     let e_p = project(&lw_r, nl, nr, &y, &x, r);
@@ -225,6 +214,54 @@ fn pencil_round(
     let outcome =
         crate::vf::residue_fit_at_poles(omega, h, &terms, opts).map_err(LoewnerError::Vf)?;
     Ok((outcome, ratios))
+}
+
+struct PencilProjection {
+    rank: usize,
+    y: Vec<f64>,
+    x: Vec<f64>,
+    ratios: Vec<f64>,
+}
+
+fn projectors(
+    lw_r: &[f64],
+    ls_r: &[f64],
+    nl: usize,
+    nr: usize,
+    max_order: usize,
+    rank_tol: f64,
+) -> Result<PencilProjection, LoewnerError> {
+    // Rank decision on stacked [L; Ls] (2*nl x nr).
+    let mut stacked = vec![0.0f64; 2 * nl * nr];
+    stacked[..nl * nr].copy_from_slice(lw_r);
+    stacked[nl * nr..].copy_from_slice(ls_r);
+    let svd = svd_jacobi(&stacked, 2 * nl, nr);
+    let s0 = svd.sigma[0].max(f64::MIN_POSITIVE);
+    let ratios: Vec<f64> = svd.sigma.iter().map(|&s| s / s0).collect();
+    let mut r = ratios.iter().filter(|&&t| t > rank_tol).count();
+    r = r.min(max_order).min(nl).min(nr);
+    if r == 0 {
+        return Err(LoewnerError::SingularPencil);
+    }
+    // Left projector Y: nl x r from the leading left singular
+    // directions of [L, Ls] side-by-side (nl x 2nr), obtained as right
+    // singular vectors of its transpose.
+    let mut side = vec![0.0f64; nl * 2 * nr];
+    for j in 0..nl {
+        side[j * 2 * nr..j * 2 * nr + nr].copy_from_slice(&lw_r[j * nr..(j + 1) * nr]);
+        side[j * 2 * nr + nr..(j + 1) * 2 * nr].copy_from_slice(&ls_r[j * nr..(j + 1) * nr]);
+    }
+    let svd_side = svd_jacobi(&transpose(&side, nl, 2 * nr), 2 * nr, nl);
+    // Columns of svd_side.v are right singular vectors of side^T, i.e.
+    // LEFT singular vectors of side (nl-dimensional).
+    let y = leading_cols(&svd_side.v, nl, r);
+    let x = leading_cols(&svd.v, nr, r);
+    Ok(PencilProjection {
+        rank: r,
+        y,
+        x,
+        ratios,
+    })
 }
 
 fn realify(m: &[C64], nl: usize, nr: usize) -> Vec<f64> {

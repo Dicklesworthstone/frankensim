@@ -16,7 +16,10 @@
 //! change is gated over the fit band. The realizer's near-DC point
 //! (1e-3 rad/s) falls back to R = -1 for both sources on a refusal.
 //! The bake passes fs-vfit's dispersion-relation causality test, with its
-//! gap delays removed, before it is fitted.
+//! gap delays removed, before it is fitted. The restored continuous load
+//! must pass the interval passivity test from the near-DC probe through
+//! the line's Nyquist frequency. Adjacent sub-bands keep the low-frequency
+//! proof within an explicit interval budget.
 //! "Loaded modes" are the radiation-loaded resonances of the
 //! realized line below the realizer's 0.5-Nyquist taper; the valve enters
 //! through the oscillation threshold and the rendered sound.
@@ -43,7 +46,10 @@ use fs_scenario::BeatingReed;
 use fs_vfit::FitOptions;
 use fs_vfit::causality::{CausalityOptions, check_mimo_causality};
 use fs_vfit::discretize::DelayedFilter;
-use fs_vfit::mimo::{DelayedMimoModel, delayed_mimo_vector_fit, repair_delayed_mimo_passivity};
+use fs_vfit::mimo::{
+    DelayedMimoModel, MimoBandVerdict, certify_delayed_mimo_band_passivity, delayed_mimo_vector_fit,
+    repair_delayed_mimo_passivity,
+};
 
 const RATE_HZ: u32 = 16_000;
 const BORE_RADIUS: f64 = 0.0075;
@@ -250,6 +256,22 @@ fn fitted_model(medium: Medium) -> DelayedMimoModel {
                 change <= 1.0e-4,
                 "repair change {change:.3e} in the fit band"
             );
+            let mut lo = 1e-3;
+            let low_band_edges_hz = [
+                0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0,
+            ];
+            let edges = low_band_edges_hz.map(|hz| TAU * hz);
+            for hi in edges.into_iter().chain([band.0, band.1]) {
+                let proof = certify_delayed_mimo_band_passivity(&repaired, [lo, hi], 65_536)
+                    .unwrap();
+                let passed = proof.verdict == MimoBandVerdict::Certified;
+                println!(
+                    "{{\"suite\":\"fs-couple-w3b-g3\",\"case\":\"mimo-band-passivity\",\"omega_min\":{lo},\"omega_max\":{hi},\"checked_intervals\":{},\"pass\":{passed}}}",
+                    proof.checked_intervals
+                );
+                assert!(passed, "band [{lo}, {hi}]: {proof:?}");
+                lo = hi;
+            }
             return repaired;
         }
     }

@@ -2886,9 +2886,15 @@ thermal Jacobi measures once at an explicit pole count. `bind` scales them for
 one radius, density, viscosity, gamma and Prandtl number and returns the same
 `ZkDiffusive` coefficients and sampled errors as direct construction. Each bind
 retains the original 129-frequency complex and dissipative Bessel admission;
-a successful material state or band never admits another by implication. The
-basis adds no time integrator, fitted law or changed storage. The existing
-constructor retains its arithmetic, including the gamma=1 thermal limit.
+a successful material state or band never admits another by implication.
+At 19 poles, a sampled resolution refusal tries a positive Foster fit to the
+same Bessel wall laws under the original error budget. This preserves the
+Poiseuille limit, both static storage moments, and the gamma=1 thermal limit.
+The original Jacobi coefficients are used whenever they pass. The fitted
+quantities are dimensionless rates and weights from analytic Bessel values.
+The full-range regression compares both wall errors with the exact
+Bessel owner at 4,098 frequencies including the endpoints and checks the
+unchanged `1e-4` threshold for shear 1 through 10,000 in air.
 Focused tests check bitwise direct/basis equality across material scales, exact
 diffusion-time scaling and refusal of an unresolved band after an admitted
 binding. Nonuniform molecular ducts reuse this basis across local samples.

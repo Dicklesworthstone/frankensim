@@ -148,6 +148,13 @@ pole refusal and transactional refusal.
   estimates is shared.
 - `loewner::cross_check` — pole and response agreement diagnostics
   between the two front ends.
+- `loewner::mimo::fit` — independent block Loewner and shifted Loewner
+  pencils with every input and output coordinate direction. It conjugate
+  augments and projects the samples into a real descriptor, with direct
+  and linear terms retained through the descriptor pencil. Evaluation
+  solves the projected pencil directly. Vector fitting contributes no
+  poles, residues or affine terms. The input bound is 256 conjugate
+  directions per partition.
 - `passivity::check_passivity` and `repair_passivity` retain the
   existing grid/Hamiltonian numerical diagnostic and residue-repair APIs.
   The historical `HamiltonianExact` class name denotes the floating-point
@@ -644,6 +651,26 @@ The tests check the following:
 
 fs-bem `mimo_rational_order_ladder` realizes a real aperture matrix.
 
+`certify_delayed_mimo_band_passivity` bounds the continuous restored
+impedance over the declared finite frequency band. It intersects direct
+outward-rounded entry bounds with centered derivative bounds, then encloses
+the Hermitian Schur pivots. Strictly positive pivots certify an interval.
+A proved negative pivot at a frequency reports a violation witness.
+Subdivision or floating-point frequency-resolution exhaustion reports
+`Unresolved`. The caller declares the interval budget. Delay phases use the
+`fs-ivl` trigonometric enclosures. The proof applies to the stored
+continuous coefficients. Sampled holds, coupled energy and frequencies
+outside the band require their own checks.
+
+`fit_delayed_mimo_with_limit` treats `FitOptions::order` as a ceiling.
+It tries ascending exact orders and returns the first stable fit within the
+inclusive matrix-relative sample tolerance. Exhaustion returns a typed
+order-cap refusal with the best finite tested error when one exists.
+`repair_delayed_mimo_with_limits` bounds working-payload bytes, residue
+updates and sampled operator change. The last permitted update is checked
+before the round cap refuses. The perturbation limit is inclusive, and
+every refusal returns without a model.
+
 ## Causality of sampled data (IRP M2.5-W3b)
 
 `causality::check_causality(omega, data, opts)` tests one response sampled on
@@ -674,16 +701,22 @@ time scale, about `1/f_max`. On the 5 kHz test band a 50 us advance passes
 (yto c1, worst ratio 0.17). A delay over-extracted by less than that, such as
 the centre distance instead of the gap for finite pistons, is not caught.
 
+The multiport threshold regression calibrates an over-extracted delay using
+the scalar rational fixture and the same grid. The threshold is about
+94.18 us. Half that advance passes in one mutual entry with ratio 0.170.
+Twice that advance refuses the same entry with ratio 15.68. These values
+apply to that grid, data and declared tail bound.
+
 ## No-claim boundaries
 
 - MIMO covers vector fitting, realization, passivity and the causality test
-  of its data. MIMO Loewner pencil identification is a follow-up. The
-  closed-loop audit of an in-loop MIMO load is fs-couple
+  of its data. The block Loewner descriptor checks frequency response.
+  The closed-loop audit of an in-loop MIMO load is fs-couple
   `closed_loop_audit_reed_bore_radiation`.
 - Scattering-form fitting (`|S| <= 1` enforcement for waveguide
   reflection filters) is a recorded follow-up; the impedance form is
   the v1 passivity law.
-- The Loewner front end assumes proper-dominant data; the iterated
+- The scalar Loewner front end assumes proper-dominant data; the iterated
   stripping handles polynomial parts d and s*e, but heavier improper
   behavior is out of scope.
 - Passivity certification is exact only through the Hamiltonian arm
