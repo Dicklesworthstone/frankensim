@@ -17,6 +17,22 @@ render-gpu-piano --preset steinway-d --performance score.csv --duration 17.4 --f
 render-gpu-piano --precompile sm_89   # fill the CUDA kernel cache (NVRTC only, no GPU needed)
 ```
 
+For the wider-band candidate, build the same binary and run the score from this directory:
+
+```sh
+PIANO_RENDERER=./target/release/render-gpu-piano FS_PIANO_GPU=cuda \
+  sh render-wideband.sh --performance score.csv --duration 8.28 --render piano-wide.wav
+```
+
+The candidate requests an 8 kHz structural source slice, protects 64 low modes, and
+uses octave-local reduction within 128 total playback coordinates. The physical
+microphones are at (0.2, 0.8, 1.0) and (1.2, 0.8, 1.0) metres, with level-2
+acoustic quadrature, 48 kHz float output and four mechanics substeps. Preparation
+refuses incomplete source slices or an excessive work estimate. Reproduce the
+2.4 kHz control with the same stroke, microphones, output format and string
+damping before interpreting a spectral change. The hero recording comparison
+and CUDA cost of the 8 kHz candidate still require measurement on target hardware.
+
 The tool is its own cargo workspace. Nothing in the main workspace builds it or links its GPU bindings (the render-gpu and engine-piano pattern).
 
 **Environment.**

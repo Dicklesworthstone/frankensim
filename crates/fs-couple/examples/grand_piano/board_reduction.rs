@@ -17,12 +17,12 @@ pub(crate) struct ReducedBoard {
     pub report: ReductionReport,
 }
 
-fn validate_source(free: usize, source: &SliceReport,
+fn validate_source(free: usize, source: &SliceReport, limit: usize,
     apply_mass: &impl Fn(&[f64], &mut [f64])) -> Result<(), String> {
     if free == 0 || source.below_low != 0 || source.expected != source.modes.len()
         || source.below_high.checked_sub(source.below_low) != Some(source.expected)
-        || source.modes.is_empty() || source.modes.len() > ritz::MAX_SOURCE_MODES {
-        return Err("board reduction requires a complete certified source slice of 1..=512 modes".into());
+        || source.modes.is_empty() || source.modes.len() > limit {
+        return Err(format!("board reduction requires a complete certified source slice of 1..={limit} modes"));
     }
     let mut m_phi = vec![0.0; free];
     for (i, pair) in source.modes.iter().enumerate() {
@@ -83,7 +83,7 @@ pub(super) fn project(
     }
     if frames.is_some() || !geometry.axial_reduction_ports.is_empty() {
         // Only source force projection needs this small geometry carrier;
-        // never allocate a runtime MotionSurface for the 512-mode source.
+        // never allocate a runtime MotionSurface for the unreduced source.
         let shell=ShellMesh::new(mesh.nodes.iter().map(|&(x,y)|[x,y,0.]).collect(),
             mesh.tris.clone()).map_err(|e|e.to_string())?;
         let nodal = |phi: &[f64], node: usize| {
@@ -208,7 +208,7 @@ pub(crate) fn project_modal_with_damping(
     options: &ritz::RitzOptions,
     apply_mass: impl Fn(&[f64], &mut [f64]),
 ) -> Result<ReducedBoard, String> {
-    validate_source(free, source, &apply_mass)?;
+    validate_source(free, source, options.source_limit(), &apply_mass)?;
     if damping.len() != source.modes.len() || damping.iter().any(|c| !c.is_finite() || *c < 0.0) {
         return Err("invalid source soundboard damping: one finite nonnegative value per source mode".into());
     }

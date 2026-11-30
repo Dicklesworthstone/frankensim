@@ -1,0 +1,92 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f1521-induction-hob-2p6kw",
+  "family": "electric-and-induction-ranges",
+  "standard": "ASTM F1521-22, water heat-up energy efficiency test: 20.0 lb of water at 70 F heated at full input to 200 F in a lidded pot",
+  "source": {
+    "lab": "Frontier Energy (Food Service Technology Center)",
+    "report": "501325013.12-R0",
+    "issued": "2025-08",
+    "library": "https://www.caenergywise.com/report-library/cooktops/",
+    "pdf_sha256": "d64601d00e50a5de80f1c13586e9f1c614ecc2add2ace31d7b812567f8146a51",
+    "pdf_bytes": 1836459,
+    "pages": "3-6"
+  },
+  "appliance": {
+    "kind": "countertop induction hob, glass top, 9.75 x 9.75 in cook surface",
+    "rated_input_kw": 2.6,
+    "measured_input_kw": 2.71,
+    "supply_v": 240
+  },
+  "site": {
+    "place": "FSTC laboratory, Pleasanton, CA (report p.4)",
+    "elevation_m": 107,
+    "elevation_source": "Pleasanton city elevation, about 350 ft; the lab's own altitude is not stated"
+  },
+  "vessel": {
+    "material": "stainless steel",
+    "diameter_in": 12.63,
+    "height_in": 7.5,
+    "capacity_qt": 20,
+    "lid": true,
+    "cp_btu_lb_f": 0.11
+  },
+  "load": {
+    "water_lb": 20.0,
+    "cp_btu_lb_f": 1.0
+  },
+  "runs": [
+    {
+      "test": 1,
+      "date": "2025-07-24",
+      "ambient_f": 78.5,
+      "time_min": 20.17,
+      "vessel_lb": 8.46,
+      "t_initial_f": 70.8,
+      "t_final_f": 200.8,
+      "equipment_energy_wh": 908,
+      "efficiency_pct": 87.9
+    },
+    {
+      "test": 2,
+      "date": "2025-07-24",
+      "ambient_f": 76.5,
+      "time_min": 20.33,
+      "vessel_lb": 8.46,
+      "t_initial_f": 70.5,
+      "t_final_f": 201.4,
+      "equipment_energy_wh": 923,
+      "efficiency_pct": 87.0
+    },
+    {
+      "test": 3,
+      "date": "2025-07-24",
+      "ambient_f": 78.9,
+      "time_min": 20.67,
+      "vessel_lb": 8.46,
+      "t_initial_f": 69.1,
+      "t_final_f": 200.1,
+      "equipment_energy_wh": 923,
+      "efficiency_pct": 87.1
+    },
+    {
+      "test": 4,
+      "date": "2025-07-24",
+      "ambient_f": 73.6,
+      "time_min": 20.17,
+      "vessel_lb": 8.46,
+      "t_initial_f": 71.1,
+      "t_final_f": 200.5,
+      "equipment_energy_wh": 900,
+      "efficiency_pct": 88.2
+    }
+  ],
+  "reported": {
+    "efficiency_pct": 87.5,
+    "efficiency_u95_abs_pct": 0.9,
+    "production_capacity_lb_h": 59.0,
+    "production_capacity_u95_lb_h": 1.1,
+    "simmer_kw": 1.05
+  },
+  "uncertainty_rule": "F1521: at least three replicates; U95 = t(0.975, n-1) s / sqrt(n); the test is valid when U95 <= 10% of the mean"
+}

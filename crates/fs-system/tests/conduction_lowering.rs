@@ -1,0 +1,723 @@
+//! Named face heating and scalar exchange reach the FE owner through an assembly.
+//! Material values below are declared analytic fixtures, not measurements.
+
+#![cfg(feature = "conduction-slices")]
+
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_blake3::hash_bytes;
+use fs_evidence::ValidityDomain;
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_matdb::{
+    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialCard, MaterialStateId,
+    PropertyClaim, PropertyKey, PropertyValue, Provenance, SurfaceSpec, SystemContext,
+    UncertaintyModel,
+};
+use fs_qty::{Dims, QtyAny};
+use fs_scenario::assembly::draft::{
+    DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftInitialState,
+    DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind, FidelityErrorBudget,
+    FidelityPolicy, FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget,
+    StepPolicy, TimeHistory, TimePlan, TimeScheme,
+};
+use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
+use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
+use fs_system::lowering::Observed;
+use fs_system::lowering::owners::register_owner_defaults;
+use fs_system::{CardStore, LoweredSystem, LoweringError, LoweringRegistry};
+
+const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
+const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
+const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
+const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
+const CAPACITANCE: f64 = 100.0; // rho * c_p * V = 2 * 50 * 1 J/K.
+
+fn claims(values: &[(&str, f64, Dims)]) -> ClaimSet {
+    let mut result = ClaimSet::new();
+    for &(name, value, dims) in values {
+        result
+            .insert_claim(PropertyClaim {
+                key: PropertyKey::new(name, dims),
+                value: PropertyValue::Scalar { value, dims },
+                validity: ValidityDomain::unconstrained(),
+                uncertainty: UncertaintyModel::Unstated,
+                interpolation: InterpolationPolicy::ConstantWithinValidity,
+                observations: Vec::new(),
+                provenance: Provenance {
+                    source: "declared finite-element face-heating fixture, not measured".into(),
+                    license: "CC0-1.0".into(),
+                    artifact: Some(hash_bytes(b"finite-element face-heating fixture v1")),
+                },
+            })
+            .unwrap();
+    }
+    result
+}
+
+fn fixture(contact: bool) -> (DraftAssemblyInput, CardStore) {
+    fixture_contact(contact, None)
+}
+
+fn fixture_contact(
+    contact: bool,
+    resistance_claim: Option<PropertyClaim>,
+) -> (DraftAssemblyInput, CardStore) {
+    let state = MaterialStateId {
+        chemistry: "synthetic-conductor".into(),
+        phase: "solid".into(),
+        process: "analytic-fixture".into(),
+        revision: 0,
+    };
+    let material = MaterialCard::assemble(
+        state.clone(),
+        claims(&[
+            ("density", 2.0, Dims([-3, 1, 0, 0, 0, 0])),
+            ("specific_heat_capacity", 50.0, Dims([2, 0, -2, -1, 0, 0])),
+            ("thermal_conductivity", 10.0, Dims([1, 1, -3, -1, 0, 0])),
+        ]),
+        Vec::new(),
+    )
+    .unwrap();
+    let mut cards = CardStore::new();
+    let card = cards.insert_material(material);
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("heated-box"))
+        .unwrap();
+    let mut parts = Vec::new();
+    for index in 0..if contact { 2 } else { 1 } {
+        let name = if index == 0 { "sample" } else { "neighbour" };
+        let entity = catalog
+            .declare(EntityDeclaration::part(root, name))
+            .unwrap();
+        parts.push(DraftPartDecl {
+            name: name.into(),
+            entity,
+            kind: DraftPartKind::Solid,
+            geometry: DraftGeometrySource::Primitive(PrimitiveShape::Box {
+                lx: QtyAny::new(1.0, LENGTH),
+                ly: QtyAny::new(1.0, LENGTH),
+                lz: QtyAny::new(1.0, LENGTH),
+            }),
+            materials: vec![MaterialRef {
+                card,
+                query_point: Vec::new(),
+                frame: FrameId(0),
+                layer: None,
+                unknown: Vec::new(),
+            }],
+            physics: [PhysicsDomain::Thermal].into(),
+            fidelity: FidelityPolicy {
+                rungs: vec![FidelityRung::FiniteElement {
+                    order: 1,
+                    h_target: QtyAny::new(if index == 0 { 0.5 } else { 1.0 }, LENGTH),
+                }],
+                error_budget: FidelityErrorBudget {
+                    relative_tol: 1e-8,
+                    absolute_tol: QtyAny::dimensionless(1e-10),
+                    max_work_units: Some(10_000),
+                },
+            },
+            uncertainty: Vec::new(),
+            initial: Some(DraftInitialState {
+                position: [0.5 + f64::from(index), 0.5, 0.5].map(|v| QtyAny::new(v, LENGTH)),
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+                angular_velocity: [QtyAny::new(0.0, Dims([0, 0, -1, 0, 0, 0])); 3],
+                temperature: Some(QtyAny::new(300.0, TEMPERATURE)),
+            }),
+        });
+    }
+    let mut interfaces = Vec::new();
+    if contact {
+        let surface = SurfaceSpec {
+            material: state,
+            texture_frame: "analytic".into(),
+        };
+        let resistance_dims = Dims([0, -1, 3, 1, 0, 0]);
+        let interface_claims = if let Some(claim) = resistance_claim {
+            let mut selected = ClaimSet::new();
+            selected.insert_claim(claim).unwrap();
+            selected
+        } else {
+            claims(&[(
+                "area-specific-thermal-contact-resistance",
+                0.5,
+                resistance_dims,
+            )])
+        };
+        let interface = InterfaceSystemCard::assemble(
+            surface.clone(),
+            surface,
+            SystemContext {
+                medium: "declared contact".into(),
+                third_body: None,
+                environment: "analytic fixture".into(),
+                history: "constant".into(),
+            },
+            interface_claims,
+            Vec::new(),
+        )
+        .unwrap();
+        let law_card = cards
+            .insert_interface("thermal-contact-resistance", interface)
+            .unwrap();
+        let a = catalog
+            .declare(EntityDeclaration::surface(parts[0].entity, "contact"))
+            .unwrap();
+        let b = catalog
+            .declare(EntityDeclaration::surface(parts[1].entity, "contact"))
+            .unwrap();
+        let entity = catalog
+            .declare(EntityDeclaration::interface(
+                root,
+                "contact",
+                InterfacePair::ordered(a, b),
+            ))
+            .unwrap();
+        let area = Dims([2, 0, 0, 0, 0, 0]);
+        interfaces.push(DraftInterfaceDecl {
+            name: "contact".into(),
+            entity,
+            feature_a: a,
+            feature_b: b,
+            kind: DraftInterfaceKind::ThermalContact {
+                law_card,
+                third_body: None,
+                state: vec![(ParameterKey::new("area", area), QtyAny::new(1.0, area))],
+            },
+        });
+    }
+    let mut environment = DraftEnvironment::earth_lab_air();
+    environment.base.ambient_temperature = QtyAny::new(300.0, TEMPERATURE);
+    (
+        DraftAssemblyInput {
+            name: "heated-box".into(),
+            root,
+            catalog,
+            reference_state: Some(ReferenceState::Assembled),
+            environment,
+            time_plan: TimePlan {
+                horizon: QtyAny::new(2.0, TIME),
+                step_policy: StepPolicy::Fixed {
+                    dt: QtyAny::new(0.2, TIME),
+                },
+                default_sample_rate: QtyAny::new(5.0, Dims([0, 0, -1, 0, 0, 0])),
+                scheme: TimeScheme::BackwardEuler,
+            },
+            parts,
+            interfaces,
+            sources: Vec::new(),
+            joints: Vec::new(),
+            gear_meshes: Vec::new(),
+            controllers: Vec::new(),
+            probes: Vec::new(),
+        },
+        cards,
+    )
+}
+
+fn source(input: &mut DraftAssemblyInput, face: &str, history: TimeHistory) {
+    input.sources.push(SourceDecl {
+        name: format!("heater_{}", input.sources.len()),
+        target: SourceTarget::Port {
+            entity: input.parts[0].entity,
+            port: face.into(),
+        },
+        history,
+    });
+}
+
+fn constant(power_w: f64) -> TimeHistory {
+    TimeHistory::Constant(QtyAny::new(power_w, POWER))
+}
+
+fn lower(input: DraftAssemblyInput, cards: &CardStore) -> Result<LoweredSystem, LoweringError> {
+    let scenario = Scenario::new(&input.name, 113, input.environment.base.clone());
+    let draft = DraftAssembly::admit(input, &scenario).unwrap();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    register_owner_defaults(&mut registry);
+    registry.lower(&draft, cards)
+}
+
+fn advance(run: &mut LoweredSystem, end: f64) -> Vec<f64> {
+    let gate = CancelGate::new_clock_free();
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 113,
+            kernel_id: 1,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        let mut times = Vec::new();
+        while run.system.time_s() < end {
+            assert!(times.len() < 100, "unexpected repeated step shortening");
+            run.system.step_toward(end, 0.2, &cx).unwrap();
+            times.push(run.system.time_s());
+        }
+        times
+    })
+}
+
+fn mean(run: &LoweredSystem, part: usize) -> f64 {
+    let entity = run.receipt.components[part].entity;
+    match run.observers[&entity](&run.system).unwrap() {
+        Observed::Cell(kelvin) => kelvin,
+        other => panic!("expected capacitance-weighted temperature, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_isolated_fe_body_stays_insulated_until_a_named_face_is_heated() {
+    let (mut input, cards) = fixture(false);
+    let mut insulated = lower(input.clone(), &cards).unwrap();
+    advance(&mut insulated, 1.0);
+    assert!((mean(&insulated, 0) - 300.0).abs() < 1e-10);
+    source(&mut input, "x_min", constant(10.0));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 1.0);
+    assert!((mean(&run, 0) - (300.0 + 10.0 / CAPACITANCE)).abs() < 1e-9);
+    let field = run
+        .system
+        .state::<Vec<f64>>(run.node_map["fe_conduction.sample"])
+        .unwrap();
+    let (_, positions) = fs_conduction::fixtures::box_grid([2; 3], [1.0; 3]);
+    let face_mean = |x: f64| {
+        let values: Vec<_> = positions
+            .iter()
+            .zip(field)
+            .filter(|(p, _)| p[0] == x)
+            .map(|(_, t)| *t)
+            .collect();
+        values.iter().sum::<f64>() / values.len() as f64
+    };
+    assert!(
+        face_mean(0.0) > face_mean(1.0) + 0.01,
+        "heating must produce a spatial gradient"
+    );
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+    assert_eq!(run.receipt.sources.len(), 1);
+}
+
+#[test]
+fn face_sources_sum_and_step_events_deliver_only_the_integrated_power() {
+    let (mut input, cards) = fixture(false);
+    for (face, power) in [("x_min", 4.0), ("x_min", 6.0), ("y_max", 3.0)] {
+        source(&mut input, face, constant(power));
+    }
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 1.0);
+    assert!((mean(&run, 0) - (300.0 + 13.0 / CAPACITANCE)).abs() < 1e-9);
+    assert_eq!(run.receipt.sources.len(), 3);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+
+    let (mut input, cards) = fixture(false);
+    source(
+        &mut input,
+        "z_max",
+        TimeHistory::Step {
+            t_switch: QtyAny::new(0.35, TIME),
+            before: QtyAny::new(10.0, POWER),
+            after: QtyAny::new(0.0, POWER),
+        },
+    );
+    let mut pulse = lower(input, &cards).unwrap();
+    let times = advance(&mut pulse, 1.0);
+    assert!(
+        times.contains(&0.35),
+        "the heater event must split a nominal step"
+    );
+    assert!((mean(&pulse, 0) - (300.0 + 3.5 / CAPACITANCE)).abs() < 1e-9);
+    assert!(pulse.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn an_external_heater_composes_with_a_nonmatching_trace_contact() {
+    let (mut input, cards) = fixture(true);
+    source(&mut input, "x_min", constant(10.0));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 2.0);
+    let (hot, cold) = (mean(&run, 0), mean(&run, 1));
+    assert!(hot > cold && cold > 300.0 + 1e-6, "hot={hot}, cold={cold}");
+    assert!((CAPACITANCE * (hot + cold - 600.0) - 20.0).abs() < 1e-6);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn face_sources_refuse_wrong_units_unknown_faces_and_occupied_traces() {
+    for (contact, face, history, message) in [
+        (
+            false,
+            "x_min",
+            TimeHistory::Constant(QtyAny::new(300.0, TEMPERATURE)),
+            "dimensions",
+        ),
+        (false, "missing_face", constant(10.0), "missing_face"),
+        (true, "x_max", constant(10.0), "scalar source"),
+    ] {
+        let (mut input, cards) = fixture(contact);
+        source(&mut input, face, history);
+        let error = lower(input, &cards)
+            .err()
+            .expect("invalid face source admitted")
+            .to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(
+            error.contains("heater_0"),
+            "refusal must name the source: {error}"
+        );
+    }
+}
+
+fn resistance_claim(
+    value: PropertyValue,
+    interpolation: InterpolationPolicy,
+    validity: ValidityDomain,
+) -> PropertyClaim {
+    PropertyClaim {
+        key: PropertyKey::new(
+            "area-specific-thermal-contact-resistance",
+            Dims([0, -1, 3, 1, 0, 0]),
+        ),
+        value,
+        validity,
+        uncertainty: UncertaintyModel::Unstated,
+        interpolation,
+        observations: Vec::new(),
+        provenance: Provenance {
+            source: "declared temperature-dependent contact fixture, not measured".into(),
+            license: "CC0-1.0".into(),
+            artifact: None,
+        },
+    }
+}
+
+fn contact_reference(input: &mut DraftAssemblyInput, temperature: QtyAny) {
+    let DraftInterfaceKind::ThermalContact { state, .. } = &mut input.interfaces[0].kind else {
+        panic!("expected thermal contact fixture");
+    };
+    state.push((ParameterKey::new("T", temperature.dims), temperature));
+}
+
+fn scalar_face_exchange(
+    input: &mut DraftAssemblyInput,
+    cards: &mut CardStore,
+    face: &str,
+    bath: bool,
+    conductance_dims: Dims,
+) {
+    let name = if bath { "bath" } else { "lumped" };
+    let mut other = input.parts[0].clone();
+    other.name = name.into();
+    other.entity = input
+        .catalog
+        .declare(EntityDeclaration::part(input.root, name))
+        .unwrap();
+    other.fidelity.rungs = vec![FidelityRung::Lumped];
+    if bath {
+        other.kind = DraftPartKind::DrivenBody;
+        other.physics = [PhysicsDomain::Mechanics].into();
+        other.initial = None;
+    } else {
+        let initial = other.initial.as_mut().unwrap();
+        initial.position[0] = QtyAny::new(1.5, LENGTH);
+        initial.temperature = Some(QtyAny::new(300.0, TEMPERATURE));
+    }
+    let a = input
+        .catalog
+        .declare(EntityDeclaration::surface(input.parts[0].entity, face))
+        .unwrap();
+    let b = input
+        .catalog
+        .declare(EntityDeclaration::surface(other.entity, "face"))
+        .unwrap();
+    let entity = input
+        .catalog
+        .declare(EntityDeclaration::interface(
+            input.root,
+            "face_exchange",
+            InterfacePair::ordered(a, b),
+        ))
+        .unwrap();
+    let surface = SurfaceSpec {
+        material: MaterialStateId {
+            chemistry: "synthetic-conductor".into(),
+            phase: "solid".into(),
+            process: "analytic-fixture".into(),
+            revision: 0,
+        },
+        texture_frame: "declared face-mean exchange".into(),
+    };
+    let interface = InterfaceSystemCard::assemble(
+        surface.clone(),
+        surface,
+        SystemContext {
+            medium: "declared scalar thermal link".into(),
+            third_body: None,
+            environment: "analytic fixture".into(),
+            history: "constant".into(),
+        },
+        claims(&[("thermal_conductance", 5.0, conductance_dims)]),
+        Vec::new(),
+    )
+    .unwrap();
+    let law_card = cards
+        .insert_interface("thermal-conductance", interface)
+        .unwrap();
+    input.parts.push(other);
+    input.interfaces.push(DraftInterfaceDecl {
+        name: "face_exchange".into(),
+        entity,
+        feature_a: a,
+        feature_b: b,
+        kind: DraftInterfaceKind::ThermalContact {
+            law_card,
+            third_body: None,
+            state: Vec::new(),
+        },
+    });
+}
+
+#[test]
+fn a_named_fe_surface_cools_to_ambient_while_sharing_its_face_with_a_heater() {
+    let (mut input, mut cards) = fixture(false);
+    scalar_face_exchange(
+        &mut input,
+        &mut cards,
+        "x_min",
+        true,
+        Dims([2, 1, -3, -1, 0, 0]),
+    );
+    input.parts[0].initial.as_mut().unwrap().temperature = Some(QtyAny::new(340.0, TEMPERATURE));
+    source(&mut input, "x_min", constant(10.0));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 2.0);
+    let temperature = mean(&run, 0);
+    assert!(
+        temperature > 300.0 && temperature < 340.0,
+        "{temperature} K"
+    );
+    let rejected_j = run.system.ledger().sink_heat_j();
+    let lost_j = CAPACITANCE * (340.0 - temperature);
+    assert!((rejected_j - lost_j - 20.0).abs() < 1e-6);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn a_named_fe_surface_exchanges_heat_with_a_lumped_body() {
+    let (mut input, mut cards) = fixture(false);
+    scalar_face_exchange(
+        &mut input,
+        &mut cards,
+        "x_max",
+        false,
+        Dims([2, 1, -3, -1, 0, 0]),
+    );
+    input.parts[0].initial.as_mut().unwrap().temperature = Some(QtyAny::new(340.0, TEMPERATURE));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 2.0);
+    let hot = mean(&run, 0);
+    let cold = *run.system.state::<f64>(run.node_map["lumped"]).unwrap();
+    assert!(
+        300.0 < cold && cold < hot && hot < 340.0,
+        "hot={hot}, cold={cold}"
+    );
+    assert!((CAPACITANCE * (hot + cold - 640.0)).abs() < 1e-6);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn scalar_face_interfaces_refuse_wrong_conductance_units_and_occupied_traces() {
+    for (contact, face, dims, reason) in [
+        (false, "x_min", TEMPERATURE, "W/K"),
+        (true, "x_max", Dims([2, 1, -3, -1, 0, 0]), "thermal"),
+    ] {
+        let (mut input, mut cards) = fixture(contact);
+        scalar_face_exchange(&mut input, &mut cards, face, true, dims);
+        let error = lower(input, &cards)
+            .err()
+            .expect("invalid scalar face interface admitted")
+            .to_string();
+        assert!(
+            error.contains("face_exchange") && error.contains(reason),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn contact_resistance_follows_the_heated_traces_independently_of_its_reference() {
+    let resistance_dims = Dims([0, -1, 3, 1, 0, 0]);
+    let validity = ValidityDomain::unconstrained().with("T", 280.0, 580.0);
+    let varying = resistance_claim(
+        PropertyValue::Curve {
+            abscissa: "T".into(),
+            abscissa_dims: TEMPERATURE,
+            knots: vec![(280.0, 0.5), (580.0, 3.5)],
+            dims: resistance_dims,
+        },
+        InterpolationPolicy::LinearInside,
+        validity.clone(),
+    );
+    // At the initial local mean of 330 K the curve gives R'' = 1 m^2 K/W.
+    let frozen = resistance_claim(
+        PropertyValue::Scalar {
+            value: 1.0,
+            dims: resistance_dims,
+        },
+        InterpolationPolicy::ConstantWithinValidity,
+        validity,
+    );
+    let initial_step_s = 1e-4;
+    let mut runs = Vec::new();
+    for (claim, reference_k) in [(varying.clone(), 300.0), (varying, 360.0), (frozen, 300.0)] {
+        let (mut input, cards) = fixture_contact(true, Some(claim));
+        input.parts[0].initial.as_mut().unwrap().temperature =
+            Some(QtyAny::new(360.0, TEMPERATURE));
+        contact_reference(&mut input, QtyAny::new(reference_k, TEMPERATURE));
+        source(
+            &mut input,
+            "y_max",
+            TimeHistory::Step {
+                t_switch: QtyAny::new(initial_step_s, TIME),
+                before: QtyAny::new(0.0, POWER),
+                after: QtyAny::new(500.0, POWER),
+            },
+        );
+        let mut run = lower(input, &cards).unwrap();
+        advance(&mut run, initial_step_s);
+        let wall_a = run
+            .system
+            .port(run.node_map["fe_contact.contact"], "a")
+            .unwrap();
+        let rate_w: f64 = run.system.last_output(wall_a).iter().sum();
+        // Uniform initial traces: Q0 = A (360 - 300) / R''(330) = 60 W.
+        // This short implicit step approximates the initial rate to 0.05 W.
+        assert!((rate_w - 60.0).abs() < 0.05, "initial heat rate {rate_w} W");
+        advance(&mut run, 1.0);
+        let supplied_j = 500.0 * (1.0 - initial_step_s);
+        let stored_j = CAPACITANCE * (mean(&run, 0) + mean(&run, 1) - 660.0);
+        assert!((stored_j - supplied_j).abs() < 1e-6);
+        assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+        runs.push(run);
+    }
+    for name in ["fe_conduction.sample", "fe_conduction.neighbour"] {
+        let a = runs[0]
+            .system
+            .state::<Vec<f64>>(runs[0].node_map[name])
+            .unwrap();
+        let b = runs[1]
+            .system
+            .state::<Vec<f64>>(runs[1].node_map[name])
+            .unwrap();
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b) {
+            assert!((a - b).abs() < 1e-7, "reference changed {name}: {a} vs {b}");
+        }
+    }
+    let cold_difference = mean(&runs[2], 1) - mean(&runs[0], 1);
+    assert!(
+        cold_difference > 1e-4,
+        "rising resistance must change heat transfer from its initial frozen value: {cold_difference} K"
+    );
+}
+
+#[test]
+fn a_scalar_contact_checks_its_runtime_domain_and_rolls_back_a_refused_step() {
+    let claim = resistance_claim(
+        PropertyValue::Scalar {
+            value: 0.5,
+            dims: Dims([0, -1, 3, 1, 0, 0]),
+        },
+        InterpolationPolicy::ConstantWithinValidity,
+        ValidityDomain::unconstrained().with("T", 299.0, 300.001),
+    );
+    let (mut input, cards) = fixture_contact(true, Some(claim));
+    contact_reference(&mut input, QtyAny::new(300.0, TEMPERATURE));
+    source(
+        &mut input,
+        "y_max",
+        TimeHistory::Step {
+            t_switch: QtyAny::new(0.2, TIME),
+            before: QtyAny::new(0.01, POWER),
+            after: QtyAny::new(100.0, POWER),
+        },
+    );
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 0.2);
+    let before = run.system.checkpoint().unwrap();
+    let gate = CancelGate::new_clock_free();
+    let error = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 113,
+            kernel_id: 1,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        run.system
+            .step_toward(0.4, 0.2, &cx)
+            .expect_err("heating must leave the scalar card's supported temperature range")
+    });
+    let text = error.to_string();
+    assert!(
+        text.contains("contact") && text.contains("fs-matdb"),
+        "{text}"
+    );
+    assert_eq!(run.system.time_s().to_bits(), before.time_s().to_bits());
+    assert_eq!(run.system.steps(), before.steps());
+    assert_eq!(run.system.ledger(), before.ledger());
+    for name in ["fe_conduction.sample", "fe_conduction.neighbour"] {
+        let node = run.node_map[name];
+        assert_eq!(
+            run.system.state::<Vec<f64>>(node).unwrap(),
+            before.state::<Vec<f64>>(node).unwrap(),
+        );
+    }
+    let heater = run.node_map["source.heater_0"];
+    assert_eq!(
+        run.system
+            .state::<fs_system::elements::SourceAccount>(heater)
+            .unwrap(),
+        before
+            .state::<fs_system::elements::SourceAccount>(heater)
+            .unwrap(),
+    );
+}
+
+#[test]
+fn contact_reference_units_and_actual_initial_temperatures_are_checked() {
+    // An unconstrained scalar card must not let state.T discard authored units.
+    let (mut input, cards) = fixture(true);
+    contact_reference(&mut input, QtyAny::new(300.0, POWER));
+    let error = lower(input, &cards)
+        .err()
+        .expect("non-temperature T admitted")
+        .to_string();
+    assert!(
+        error.contains("contact") && error.contains("temperature"),
+        "{error}"
+    );
+
+    let claim = resistance_claim(
+        PropertyValue::Scalar {
+            value: 0.5,
+            dims: Dims([0, -1, 3, 1, 0, 0]),
+        },
+        InterpolationPolicy::ConstantWithinValidity,
+        ValidityDomain::unconstrained().with("T", 290.0, 310.0),
+    );
+    let (mut input, cards) = fixture_contact(true, Some(claim));
+    contact_reference(&mut input, QtyAny::new(300.0, TEMPERATURE));
+    input.parts[0].initial.as_mut().unwrap().temperature = Some(QtyAny::new(350.0, TEMPERATURE));
+    // The reference is supported, but the actual initial mean is 325 K.
+    let error = lower(input, &cards)
+        .err()
+        .expect("unsupported initial mean admitted")
+        .to_string();
+    assert!(
+        error.contains("contact") && error.contains("initial"),
+        "{error}"
+    );
+    assert!(error.contains("fs-matdb"), "{error}");
+}

@@ -3245,3 +3245,209 @@ fn slow_meshes_of_every_stiffness_step_with_a_balanced_ledger() {
         );
     }
 }
+
+#[cfg(feature = "conduction-slices")]
+fn nonmatching_fe_thermal_pair() -> (DraftAssembly, CardStore, [EntityId; 2]) {
+    use fs_conduction::{
+        AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+    };
+
+    let mut cards = CardStore::new();
+    let mut claims = ClaimSet::new();
+    // Synthetic constant properties: each 20 mm cube has exactly 8 J/K.
+    for (name, value, dims) in [
+        ("density", 1000.0, DENSITY),
+        ("specific_heat_capacity", 1000.0, SPECIFIC_HEAT),
+        ("thermal_conductivity", 10.0, THERMAL_COND),
+    ] {
+        claims
+            .insert_claim(scalar_claim(
+                name,
+                value,
+                dims,
+                "synthetic FE thermal fixture",
+            ))
+            .unwrap();
+    }
+    let material = cards.insert_material(
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: "synthetic-thermal-solid".into(),
+                phase: "solid".into(),
+                process: "declared".into(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .unwrap(),
+    );
+    let mut claims = ClaimSet::new();
+    claims
+        .insert_claim(scalar_claim(
+            AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+            1.0e-3,
+            AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            "synthetic area-specific resistance",
+        ))
+        .unwrap();
+    let contact = cards
+        .insert_interface(
+            "thermal-contact-resistance",
+            interface_card(claims, "synthetic thermal contact"),
+        )
+        .unwrap();
+
+    let mut catalog = EntityCatalog::new();
+    let root = catalog
+        .declare(EntityDeclaration::assembly("fe_thermal_pair"))
+        .unwrap();
+    let mut parts = Vec::new();
+    let mut entities = Vec::new();
+    let mut faces = Vec::new();
+    for (name, center_x, temperature_k, h_m) in
+        [("hot", 0.01, 360.0, 0.02), ("cold", 0.03, 300.0, 0.01)]
+    {
+        let entity = catalog
+            .declare(EntityDeclaration::part(root, name))
+            .unwrap();
+        let face = catalog
+            .declare(EntityDeclaration::surface(entity, "contact_face"))
+            .unwrap();
+        let mut part = box_part(
+            name,
+            entity,
+            DraftPartKind::Solid,
+            material,
+            &[PhysicsDomain::Thermal],
+        );
+        let side = QtyAny::new(0.02, LENGTH);
+        part.geometry = DraftGeometrySource::Primitive(PrimitiveShape::Box {
+            lx: side,
+            ly: side,
+            lz: side,
+        });
+        part.fidelity = policy_rungs(vec![FidelityRung::FiniteElement {
+            order: 1,
+            h_target: QtyAny::new(h_m, LENGTH),
+        }]);
+        part.initial = Some(DraftInitialState {
+            position: [center_x, 0.01, 0.01].map(|value| QtyAny::new(value, LENGTH)),
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            linear_velocity: [QtyAny::new(0.0, Dims([1, 0, -1, 0, 0, 0])); 3],
+            angular_velocity: [QtyAny::new(0.0, FREQUENCY); 3],
+            temperature: Some(QtyAny::new(temperature_k, TEMPERATURE)),
+        });
+        parts.push(part);
+        entities.push(entity);
+        faces.push(face);
+    }
+    let interface = catalog
+        .declare(EntityDeclaration::interface(
+            root,
+            "joint",
+            InterfacePair::ordered(faces[0], faces[1]),
+        ))
+        .unwrap();
+    let mut input = empty_draft("fe_thermal_pair", root, catalog, parts, Vec::new());
+    input.time_plan = fixed_time_plan(32.0, 2.0);
+    input.interfaces.push(DraftInterfaceDecl {
+        name: "joint".into(),
+        entity: interface,
+        feature_a: faces[0],
+        feature_b: faces[1],
+        kind: DraftInterfaceKind::ThermalContact {
+            law_card: contact,
+            third_body: None,
+            state: vec![(
+                ParameterKey::new("area", AREA),
+                QtyAny::new(0.02 * 0.02, AREA),
+            )],
+        },
+    });
+    (
+        DraftAssembly::admit(input, &base_scenario("fe_thermal_pair")).unwrap(),
+        cards,
+        [entities[0], entities[1]],
+    )
+}
+
+/// A described pair of FE solids keeps both owners' residual tiers. The
+/// common face has four vertices on the hot side and nine on the cold side;
+/// the monolithic solve must retain that mapped coupling and close its heat
+/// account while reproducing the partitioned owner's nodal temperature field.
+#[cfg(feature = "conduction-slices")]
+#[test]
+fn nonmatching_fe_assembly_solves_monolithically_and_conserves_heat() {
+    let (draft, cards, entities) = nonmatching_fe_thermal_pair();
+    let mut registry = LoweringRegistry::with_kernel_defaults();
+    fs_system::lowering::owners::register_owner_defaults(&mut registry);
+    let mut monolithic = registry.lower(&draft, &cards).unwrap();
+    let mut interface = registry.lower(&draft, &cards).unwrap();
+    assert_eq!(
+        monolithic.system.block_modes(),
+        [BlockSolveMode::MonolithicNewtonKrylov]
+    );
+    monolithic
+        .system
+        .set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(
+            MonolithicConfig::default(),
+        ));
+    interface
+        .system
+        .set_solver_policy(BlockSolverPolicy::InterfaceNewton);
+    let names = ["fe_conduction.hot", "fe_conduction.cold"];
+    for (name, vertices) in names.into_iter().zip([8, 27]) {
+        assert_eq!(
+            monolithic
+                .system
+                .state::<Vec<f64>>(monolithic.node_map[name])
+                .unwrap()
+                .len(),
+            vertices
+        );
+    }
+
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        for step in 1..=16 {
+            let report = monolithic.system.step(2.0, cx).unwrap();
+            let reference = interface.system.step(2.0, cx).unwrap();
+            assert_eq!(report.dt_s, 2.0);
+            assert_eq!(reference.dt_s, 2.0);
+            let mut heat = [0.0; 2];
+            for (side, name) in names.iter().enumerate() {
+                let node = monolithic.node_map[*name];
+                let reference_node = interface.node_map[*name];
+                let field = monolithic.system.state::<Vec<f64>>(node).unwrap();
+                let reference_field = interface.system.state::<Vec<f64>>(reference_node).unwrap();
+                for (vertex, (actual, expected)) in field.iter().zip(reference_field).enumerate() {
+                    assert!(
+                        (actual - expected).abs() <= 1.0e-8,
+                        "step {step}, {name} vertex {vertex}: {actual} vs {expected} K"
+                    );
+                }
+                heat[side] = monolithic.system.ledger().nodes[node.index()]
+                    .port_energy_in_j
+                    .value();
+                let reference_heat = interface.system.ledger().nodes[reference_node.index()]
+                    .port_energy_in_j
+                    .value();
+                assert!((heat[side] - reference_heat).abs() <= 1.0e-7);
+                let Some(fs_system::lowering::Observed::Cell(mean_k)) =
+                    monolithic.observers[&entities[side]](&monolithic.system)
+                else {
+                    panic!("missing mean temperature of {name}");
+                };
+                let initial_k = [360.0, 300.0][side];
+                // Independent capacity from rho * cp * geometry, not the
+                // mesh's assembled matrix or the solver's energy receipt.
+                let gained_j = 1000.0 * 1000.0 * 0.02_f64.powi(3) * (mean_k - initial_k);
+                assert!((gained_j - heat[side]).abs() <= 1.0e-7);
+            }
+            assert!(heat[0] < 0.0 && heat[1] > 0.0, "{heat:?}");
+            assert!((heat[0] + heat[1]).abs() <= 1.0e-7);
+            assert!(monolithic.system.ledger().energy_residual_j().abs() <= 1.0e-7);
+        }
+    });
+}

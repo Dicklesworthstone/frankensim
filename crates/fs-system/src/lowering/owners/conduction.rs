@@ -5,27 +5,40 @@
 //! `fs_conduction::component::ConductionBody<'static>` components, and lowers
 //! `thermal-contact-resistance` interfaces between touching faces onto
 //! `ConductanceMatrix` via `ConductionBody::mapped_contact`.
+//! Unmatched box faces expose scalar heat ports named `x_min` through `z_max`.
+//! Sources prescribe total heat rate [W], distributed uniformly over that face;
+//! unused faces remain insulated.
+//! A directly owned surface with the same declared name as a free face exposes
+//! that face as `thermal` to scalar conductance and gray-radiation interfaces.
+//! These use the face's area-mean temperature and return uniform heat flux;
+//! they do not impose pointwise convection or radiation on the FE trace.
 //!
 //! No claim: bulk `density`, `specific_heat_capacity`, and
 //! `thermal_conductivity` are queried once at the part's declared query point
 //! (or `environment.ambient_temperature`) and held constant across the run
-//! (marked `*.held` in the lowering receipt); each body's initial temperature
-//! is checked against the interface card's temperature domain and
-//! temperature-varying interface `R''(T)`, volumetric sources, external
-//! heaters, non-box geometry, rotated boxes, and polynomial orders other than 1
-//! are refused.
+//! (marked `*.held` in the lowering receipt). Contact resistance follows the
+//! local mean of both interpolated trace temperatures at every mapped
+//! quadrature point. Its claim is pinned at the declared reference state
+//! (ambient T when omitted), and non-temperature coordinates stay fixed.
+//! Scalar laws and the owner's admitted linear curves retain live validity
+//! checks; a temperature surface or unsupported interpolation is refused.
+//! These checks cover the contact quadrature, not every point of the traces.
+//! Volumetric sources, non-box geometry, rotated boxes, and polynomial orders
+//! other than 1 are refused.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_conduction::component::{ConductionBody, PatchPort};
+use fs_conduction::component::{ConductionBody, PatchPort, TraceResistanceLaw};
 use fs_conduction::fixtures::box_grid;
 use fs_conduction::interface::NonmatchingOptions;
+use fs_conduction::interface::temperature::TemperatureContactCoordinates;
 use fs_conduction::transient::VolumetricHeatCapacity;
 use fs_conduction::transient::backward_euler::StepConfig;
 use fs_conduction::{
-    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel,
-    InterfaceResistance, LinearConfig, ThermalBc, ThermalBoundaryBuilder,
+    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel, LinearConfig,
+    ThermalBc, ThermalBoundaryBuilder,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_qty::{Dims, QtyAny};
@@ -33,13 +46,13 @@ use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
     FidelityRung, PhysicsDomain, PrimitiveShape,
 };
-use fs_scenario::entity::EntityId;
+use fs_scenario::entity::{EntityId, EntityKind};
 
 use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
-use crate::elements::{ConductanceMatrix, InterfacePoint};
+use crate::elements::{ConductanceLaw, ConductanceMatrix, InterfacePoint};
 use crate::lowering::{
-    AREA_DIMS, CONDUCTANCE_DIMS, CONTACT_RESISTANCE_DIMS, CardStore, GroupLoweringContext,
-    GroupSelection, LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed,
+    AREA_DIMS, CONDUCTANCE_DIMS, CardStore, GroupLoweringContext, GroupSelection,
+    LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed, TEMPERATURE_DIMS,
     build_query_point,
 };
 use crate::{NodeId, System};
@@ -119,7 +132,22 @@ struct ContactSpec {
     face_a: &'static str,
     face_b: &'static str,
     offset_m: [f64; 3],
-    resistance: InterfaceResistance,
+    law: TraceResistanceLaw,
+}
+
+/// Use the physics owner's pinned card evaluation and its analytic derivative
+/// at each mapped contact quadrature point.
+#[derive(Debug)]
+struct ContactResistanceLaw(TraceResistanceLaw);
+
+impl ConductanceLaw for ContactResistanceLaw {
+    fn factor(&self, a: f64, b: f64) -> Result<(f64, [f64; 2]), String> {
+        self.0.factor(a, b).map_err(|error| error.to_string())
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        self.0.identity_words(words);
+    }
 }
 
 fn step_config() -> StepConfig {
@@ -410,8 +438,20 @@ fn parse_contacts(
             specs[b].faces.push(fb);
         }
         let prop = AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY;
-        let (r_val, _) =
-            it.interface_receipt(ctx, (entry, state), prop, CONTACT_RESISTANCE_DIMS)?;
+        if state
+            .iter()
+            .any(|(key, value)| key.name == "T" && value.dims != TEMPERATURE_DIMS)
+        {
+            return Err(it.invalid("contact reference T must be an absolute temperature [K]"));
+        }
+        it.r.query_interface_property(
+            &it.item,
+            entry,
+            state,
+            prop,
+            &format!("{prop}.reference"),
+            env,
+        )?;
         let point = build_query_point(
             &it.item,
             state,
@@ -419,33 +459,18 @@ fn parse_contacts(
             env.ambient_pressure_pa,
             (entry.card.claims(), prop),
         )?;
-        // Verify both bodies' initial temperatures lie inside the card's T domain
-        // and that R'' does not vary with temperature over [t0_a, t0_b].
-        for t0 in [specs[a].t0_k, specs[b].t0_k] {
-            let t_pt = build_query_point(
-                &it.item,
-                state,
-                t0,
-                env.ambient_pressure_pa,
-                (entry.card.claims(), prop),
-            )?;
-            let ans = entry
-                .card
-                .claims()
-                .query(prop, &t_pt, env.policy)
-                .map_err(|source| LoweringError::MatDb {
-                    item: it.item.clone(),
-                    source: Box::new(source),
-                })?;
-            if (ans.evidence.value.value - r_val).abs() > 1.0e-12 * r_val.abs().max(1.0) {
-                return Err(
-                    it.invalid("temperature-dependent contact resistance R''(T) is unsupported")
-                );
-            }
-        }
-        let resistance =
-            InterfaceResistance::from_card(&iface.name, &entry.card, &point, env.policy)
-                .map_err(|err| it.invalid(format!("contact resistance: {err}")))?;
+        let law = TraceResistanceLaw::bind(
+            &iface.name,
+            &entry.card,
+            &point,
+            TemperatureContactCoordinates::Mean("T".into()),
+            env.policy,
+        )
+        .map_err(|err| it.invalid(format!("contact resistance: {err}")))?;
+        // The declared T selects the reference claim; it must not replace the
+        // live interface temperature even on the first step.
+        law.factor(specs[a].t0_k, specs[b].t0_k)
+            .map_err(|err| it.invalid(format!("initial contact temperatures: {err}")))?;
         contacts.push(ContactSpec {
             iface_idx: idx,
             a,
@@ -453,7 +478,7 @@ fn parse_contacts(
             face_a: fa.0,
             face_b: fb.0,
             offset_m,
-            resistance,
+            law,
         });
         scopes.push(it);
     }
@@ -465,14 +490,11 @@ fn build_body(
     spec: &BoxSpec,
     it: &Scoped,
 ) -> Result<ConductionBody<'static>, LoweringError> {
-    if spec.faces.is_empty() {
-        return Err(it.invalid("finite-element conduction body needs at least one contact face"));
-    }
     let (complex, positions) = box_grid(spec.cells, spec.extent);
     let mesh = ConductionMesh::new(complex, positions)
         .map_err(|err| it.invalid(format!("mesh construction: {err}")))?;
     let mut b_builder = ThermalBoundaryBuilder::new(&mesh);
-    for &(name, axis, high) in &spec.faces {
+    for (name, axis, high) in spec.faces.iter().copied().chain(mean_faces(spec)) {
         let target = if high { spec.extent[axis] } else { 0.0 };
         let h_axis = spec.extent[axis] / spec.cells[axis] as f64;
         let tol = (1.0e-9 * spec.extent[axis]).min(0.25 * h_axis);
@@ -496,9 +518,25 @@ fn build_body(
         .faces
         .iter()
         .map(|&(n, _, _)| PatchPort::Trace(n))
+        .chain(mean_faces(spec).map(|(n, _, _)| PatchPort::Mean(n)))
         .collect();
     ConductionBody::owned(cx, mesh, boundary, mat, cap, &ports, step_config())
         .map_err(|err| it.invalid(format!("conduction body: {err}")))
+}
+
+/// Contact traces keep their original port order. Every other geometric face
+/// is a scalar port whose heat load is integrated over the whole face.
+fn mean_faces(spec: &BoxSpec) -> impl Iterator<Item = FaceTag> + '_ {
+    FACE_NAMES
+        .iter()
+        .enumerate()
+        .flat_map(|(axis, names)| {
+            names
+                .iter()
+                .enumerate()
+                .map(move |(side, &name)| (name, axis, side == 1))
+        })
+        .filter(move |face| !spec.faces.contains(face))
 }
 
 fn observe_body(
@@ -559,17 +597,17 @@ fn lower(
                     &bodies[c.b],
                     port_b,
                     c.offset_m,
-                    &c.resistance,
+                    c.law.reference_resistance(),
                     refinement_options(),
                 )
                 .map_err(|err| scope.invalid(format!("mapped contact: {err}")))?;
             let total_g: f64 = joint.points.iter().map(|p| p.conductance_w_k).sum();
             scope.r.record_declared_field(
-                "contact_conductance",
+                "contact_conductance.reference",
                 total_g,
                 CONDUCTANCE_DIMS,
                 &scope.item,
-                "sum of mapped quadrature conductances (A / R'')",
+                "sum of mapped reference quadrature conductances (A / R''_ref)",
             );
             scope.declare(
                 "trace_a_vertices",
@@ -593,7 +631,8 @@ fn lower(
                 })
                 .collect();
             let wall = ConductanceMatrix::new(joint.width_a, joint.width_b, pts)
-                .map_err(|err| scope.invalid(format!("conductance matrix: {err}")))?;
+                .map_err(|err| scope.invalid(format!("conductance matrix: {err}")))?
+                .following(Arc::new(ContactResistanceLaw(c.law.clone())));
             walls.push((wall, joint.width_a, joint.width_b));
         }
         Ok::<_, LoweringError>((bodies, walls))
@@ -606,7 +645,22 @@ fn lower(
         let weights = body.capacitance_weights().to_vec();
         let total_c = body.total_capacitance_j_per_k();
         let node_name = format!("fe_conduction.{}", spec.name);
-        let node = graph.add_with_tangent(&node_name, Some(spec.entity), body, start)?;
+        let node =
+            graph.add_with_tangent_and_residual(&node_name, Some(spec.entity), body, start)?;
+        for (name, _, _) in spec.faces.iter().copied().chain(mean_faces(spec)) {
+            graph.expose_port(spec.entity, name, graph.port(node, name)?);
+        }
+        for (name, _, _) in mean_faces(spec) {
+            let port = graph.port(node, name)?;
+            for surface in input.catalog.entities().iter().filter(|entity| {
+                entity.kind() == EntityKind::Surface
+                    && entity.parent() == Some(spec.entity)
+                    && entity.declared_name() == name
+            }) {
+                graph.expose_port(surface.id(), "thermal", port);
+            }
+            graph.bind_zero_boundary_if_unconnected(port);
+        }
         observe_body(graph, node, spec.entity, weights, total_c);
         body_nodes.push(node);
         out.parts.push(scope.part(&node_name));
@@ -614,7 +668,8 @@ fn lower(
     for ((c, (wall, width_a, width_b)), scope) in contacts.iter().zip(walls).zip(contact_scopes) {
         let iface = &input.interfaces[c.iface_idx];
         let wall_name = format!("fe_contact.{}", iface.name);
-        let wall_node = graph.add_with_tangent(&wall_name, Some(iface.entity), wall, ())?;
+        let wall_node =
+            graph.add_with_tangent_and_residual(&wall_name, Some(iface.entity), wall, ())?;
         let port_a = graph.port(body_nodes[c.a], c.face_a)?;
         let port_b = graph.port(body_nodes[c.b], c.face_b)?;
         let wall_a = graph.port(wall_node, "a")?;

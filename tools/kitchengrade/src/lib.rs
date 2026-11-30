@@ -13,12 +13,14 @@
 //!   `ScaleTareDrift`, `HoldoutLeakageDetected`, `PeakNormalizedTraceDetected`);
 //! - Zero peak-normalization enforcement (raw SI units only);
 //! - Holdout manifest validation (`>= 25%` permanently locked held-out scenarios);
-//! - Deterministic SHA-256 tamper-evident JSONL grade ledger emission & verification.
+//! - Deterministic SHA-256 tamper-evident JSONL grade ledger emission & verification;
+//! - Grade-request files ([`request`]) that a model run writes and `kitchengrade grade` seals.
 
 pub mod holdout;
 pub mod json;
 pub mod ledger;
 pub mod nulls;
+pub mod request;
 pub mod ruler;
 pub mod sha256;
 

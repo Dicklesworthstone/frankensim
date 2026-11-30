@@ -58,7 +58,7 @@ headroom checks still apply. `response` remains pressure per supplied modal
 acceleration; it is not a bridge-force response. Use `admittance` for the
 force-driven string/board/radiation system.
 
-The source solve admits at most 512 modes on this explicit path. The ordinary
+The source solve admits 512 modes with pivoted, adaptive or full POD selection and 1024 with octave-local POD. The ordinary
 unreduced path still admits a complete slice of at most 128. The string partial
 budget controlled by `--modes` is independent. No path silently discards the
 highest source eigenpairs to fit a budget.
@@ -125,6 +125,31 @@ alone: POD on the pivoted form's five seeds, and pivots over POD's sixteen, both
 most of the error above 2 kHz. These figures compare the reduction with its source
 slice only. They say nothing about the slice's own band limit, about the mesh, or
 about a real board.
+
+## Wider physical bands with octave-local POD
+
+`--board-band-hz 8000 --board-reduction octave-pod,128,64,16,8000` requests
+a complete source slice through 8 kHz and at most 128 playback coordinates.
+The opt-in stereo candidate in `apps/instrument-lab/render-gpu-piano/render-wideband.sh`
+uses this path. It forwards ordinary performance or MIDI arguments to the same renderer.
+
+The protected low eigenpairs are exact. Partition the remaining eigenpairs
+in octaves descending from the highest source frequency, and form each
+octave's snapshot covariance from the same globally normalized responses.
+Keep the leading direction of each numerically driven octave, then spend
+the remaining rank on the highest remaining covariance eigenvalues across
+octaves. Silent blocks cost no playback rank. Insufficient rank for coverage
+refuses preparation. Stiffness, physical damping, bridge loads and surface
+motion are projected using these same columns. This permits a direction in
+a weak but driven upper octave to reach the existing pressure observer.
+
+For block sizes `t_b`, covariance/eigensolve work scales with
+`s Σ t_b² + 40 Σ t_b³` in the existing admission estimate for `s` snapshots.
+The eight-billion work bound, source certification and 128-coordinate playback
+limit still apply. The 1024-mode ceiling is for cold preparation and the
+complete-source diagnostic. The actual admitted band depends on the mesh.
+Compare each microphone's transfer and isolated-note decay before using an
+8 kHz render as an acoustic reference.
 
 ## Adaptive bridge-response accuracy
 

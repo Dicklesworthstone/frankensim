@@ -444,7 +444,7 @@ fn wave1_catalog_assemblies_truth_surfaces_and_law_v_l16_clean() {
         }
     }
 
-    // 3. Validate all 9 Wave-1 truth surfaces (status.json + unknowns.tsv + sealed receipt.jsonl).
+    // 3. Validate all 9 Wave-1 truth surfaces (status.json + unknowns.tsv; receipts only from grade runs).
     for fid in WAVE1_FAMILIES {
         let status_path = root.join(format!("data/kitchens/descriptions/{fid}/status.json"));
         let unknowns_path = root.join(format!("data/kitchens/descriptions/{fid}/unknowns.tsv"));
@@ -480,35 +480,26 @@ fn wave1_catalog_assemblies_truth_surfaces_and_law_v_l16_clean() {
             "{fid} unknowns.tsv must list >= 2 explicit unknowns"
         );
 
-        let receipt_raw = fs::read_to_string(&receipt_path).expect("read receipt.jsonl");
-        let first_line = receipt_raw
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .expect("non-empty receipt line");
-        assert_wire_oem_clean(first_line)
-            .unwrap_or_else(|e| panic!("OEM leak in {fid} receipt.jsonl: {e}"));
-        let rdom = parse_canonical_json(first_line).expect("parse receipt JSON");
-        let JsonValue::Object(rmap) = &rdom else {
-            panic!("receipt line must be JSON object");
-        };
-        assert_eq!(
-            rmap.get("schema"),
-            Some(&JsonValue::String(
-                "frankensim-kitchen-grade-receipt-v1".to_string()
-            ))
-        );
-        assert_eq!(
-            rmap.get("qualification_tier"),
-            Some(&JsonValue::String("KQ1".to_string()))
-        );
-        assert_eq!(
-            rmap.get("verdict"),
-            Some(&JsonValue::String("verified-inside".to_string()))
-        );
-        let Some(JsonValue::String(sha)) = rmap.get("receipt_sha256") else {
-            panic!("{fid} receipt missing trailing receipt_sha256");
-        };
-        assert_eq!(sha.len(), 64, "{fid} receipt_sha256 must be 64 hex chars");
+        // Hand-written receipts were withdrawn (data/kitchens/withdrawn/README.md). A family is
+        // ungraded until `kitchengrade` grades its model against a measured reference; any receipt
+        // committed here must name the run that wrote it.
+        if receipt_path.exists() {
+            let receipt_raw = fs::read_to_string(&receipt_path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", receipt_path.display()));
+            for line in receipt_raw.lines().filter(|l| !l.trim().is_empty()) {
+                assert_wire_oem_clean(line)
+                    .unwrap_or_else(|e| panic!("{fid} receipt.jsonl OEM leak: {e}"));
+                assert!(
+                    !line.contains("oracle-verification-host")
+                        && !line.contains("PENDING_CENTRAL_RCH_HOST"),
+                    "{fid}: a receipt must name the host that ran the grade"
+                );
+                assert!(
+                    line.contains("\"command\":[\"kitchengrade\""),
+                    "{fid}: a receipt must be written by a kitchengrade grade run"
+                );
+            }
+        }
     }
 
     // 4. Verify proposed claims promotion patch is well-formed and Law V-L16 clean.

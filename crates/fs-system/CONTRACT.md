@@ -288,14 +288,57 @@ constructors:
   axis, `<= 4096` cells total). `thermal-contact-resistance` interfaces joining
   abutting box faces of matching rectangle and declared `:area` lower via
   `ConductionBody::mapped_contact` onto `ConductanceMatrix` trace contacts,
-  supporting both matching and non-matching cross grids. Each body's observer
-  publishes its capacitance-weighted mean temperature `Observed::Cell`.
-  No claim: bulk `density`, `specific_heat_capacity.held`,
-  `thermal_conductivity.held`, and interface `R''` are queried once and held
-  constant (initial temperatures are checked against the interface card's `T`
-  domain and temperature-varying `R''(T)` is refused); order `!= 1`, non-box
-  or rotated geometry, non-abutting faces, third bodies, and external heat
-  sources on FE conduction bodies are refused.
+  supporting both matching and non-matching cross grids. Both bodies and
+  contacts register their existing `StageResidual` tier, admitting monolithic
+  Newton-Krylov as well as interface Newton. Each body's observer publishes
+  its capacitance-weighted mean temperature `Observed::Cell`.
+  Free box faces expose scalar heat ports `x_min`, `x_max`, `y_min`, `y_max`,
+  `z_min`, and `z_max`. A declared source supplies total power [W], spread as
+  uniform flux over its named face by `PatchPort::Mean`; multiple sources on
+  one face sum through the shared thermal junction. Unconnected faces receive
+  zero heat after all declared connections, so an isolated body is admitted
+  and insulated by default. A contact face remains a field trace and refuses
+  a scalar source. Source histories retain the generic source path's units,
+  event boundaries, and provenance.
+  A directly owned `Surface` whose declared name is one of those free faces
+  also exposes that same port as `thermal`. Existing `thermal-conductance`
+  and `thermal-radiation` interfaces can therefore join it to an ambient
+  frame, a lumped thermal body, or a caloric timeline cell. Sources and
+  scalar interfaces on one face share its heat junction. A direct conductance
+  card must declare `thermal_conductance` in W/K; `G = h A` can represent
+  convection with a declared total conductance. There is no part-level
+  `thermal` alias, and an occupied contact trace has no scalar surface alias.
+  This is a face-mean model: the interface reads the area-mean temperature
+  and its total heat is spread uniformly over the face. It does not impose a
+  pointwise Robin condition: gray radiation uses `(area-mean T)^4`, not
+  the area mean of `T^4`.
+  Gray radiation retains its declared exchange area and full-view model;
+  this alias introduces no view factors or geometry-derived exchange area.
+  Scalar contact-resistance interfaces to other kinds of body retain the
+  generic lowerer's reference-state resistance; the live law below concerns
+  FE-to-FE trace contacts. The timeline-specific `thermal-boundary` family
+  remains separate.
+  Contact resistance follows the local mean of both interpolated trace
+  temperatures at every overlap quadrature point through the owner's
+  `TraceResistanceLaw` and `ConductanceMatrix::following`, including its
+  analytic Newton tangent. The interface's declared `state.T` (ambient
+  temperature when omitted) selects the reference claim; that claim remains
+  pinned, and other query coordinates stay fixed. Initial admission checks
+  the actual initial trace temperatures even when a reference `T` is given.
+  Scalar laws also retain live validity checks, so a step that leaves the
+  pinned claim's support is refused rather than extrapolated. The resistance
+  and total conductance in the receipt are labelled `*.reference`.
+  No claim: these validity checks cover contact quadrature points, not every
+  point of either trace. The owner's constant scalar and supported linear
+  curves are admitted; surfaces over temperature coordinates and unsupported
+  interpolation are refused. Bulk `density`, `specific_heat_capacity.held`,
+  and `thermal_conductivity.held` are queried once and held constant; order
+  `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
+  volumetric heat sources on FE conduction bodies are refused. Regression
+  cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
+  cover surface heating, ambient cooling, FE-to-lumped exchange, diffusion,
+  pulse events, nonmatching contact, live contact resistance, validity
+  refusals, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named

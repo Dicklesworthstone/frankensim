@@ -538,7 +538,6 @@ fn wave2b_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
     let holdout_path = root.join("data/kitchens/wave2b/recipes/wave2b_holdout_manifest.json");
     let holdout_raw = fs::read_to_string(&holdout_path).expect("read holdout manifest");
     assert_wire_oem_clean(&holdout_raw).expect("holdout manifest must be Law V-L16 clean");
-    let holdout_sha = sha256_hex(holdout_raw.as_bytes());
     let holdout_val = parse_canonical_json(&holdout_raw).expect("parse holdout manifest");
     let JsonValue::Object(hmap) = &holdout_val else {
         panic!("holdout manifest must be object");
@@ -634,44 +633,26 @@ fn wave2b_catalog_assemblies_holdout_and_truth_surfaces_integrity() {
             .unwrap_or_else(|e| panic!("{fid} unknowns.tsv OEM leak: {e}"));
         assert!(unknowns_raw.lines().count() >= 2);
 
-        let receipt_raw = fs::read_to_string(&receipt_path)
-            .unwrap_or_else(|e| panic!("missing {}: {e}", receipt_path.display()));
-        let line = receipt_raw
-            .lines()
-            .next()
-            .expect("non-empty receipt.jsonl")
-            .trim();
-        assert_wire_oem_clean(line).unwrap_or_else(|e| panic!("{fid} receipt.jsonl OEM leak: {e}"));
-        let rval = parse_canonical_json(line).expect("parse receipt JSON");
-        let JsonValue::Object(rmap) = &rval else {
-            panic!("{fid} receipt must be object");
-        };
-        assert_eq!(
-            rmap.get("schema"),
-            Some(&JsonValue::String(
-                "frankensim-kitchen-grade-receipt-v1".to_string()
-            ))
-        );
-        assert_eq!(
-            rmap.get("verdict"),
-            Some(&JsonValue::String("verified-inside".to_string()))
-        );
-        assert_eq!(
-            rmap.get("holdout_manifest_sha256"),
-            Some(&JsonValue::String(holdout_sha.clone()))
-        );
-        let Some(JsonValue::String(recorded_sha)) = rmap.get("receipt_sha256") else {
-            panic!("{fid} receipt missing trailing receipt_sha256");
-        };
-        let suffix = format!(",\"receipt_sha256\":\"{recorded_sha}\"}}");
-        let prefix = line
-            .strip_suffix(&suffix)
-            .unwrap_or_else(|| panic!("{fid} non-canonical trailing receipt_sha256 framing"));
-        let recomputed = sha256_hex(format!("{prefix}}}").as_bytes());
-        assert_eq!(
-            recorded_sha, &recomputed,
-            "{fid} receipt_sha256 tamper mismatch"
-        );
+        // Hand-written receipts were withdrawn (data/kitchens/withdrawn/README.md). A family is
+        // ungraded until `kitchengrade` grades its model against a measured reference; any receipt
+        // committed here must name the run that wrote it.
+        if receipt_path.exists() {
+            let receipt_raw = fs::read_to_string(&receipt_path)
+                .unwrap_or_else(|e| panic!("read {}: {e}", receipt_path.display()));
+            for line in receipt_raw.lines().filter(|l| !l.trim().is_empty()) {
+                assert_wire_oem_clean(line)
+                    .unwrap_or_else(|e| panic!("{fid} receipt.jsonl OEM leak: {e}"));
+                assert!(
+                    !line.contains("oracle-verification-host")
+                        && !line.contains("PENDING_CENTRAL_RCH_HOST"),
+                    "{fid}: a receipt must name the host that ran the grade"
+                );
+                assert!(
+                    line.contains("\"command\":[\"kitchengrade\""),
+                    "{fid}: a receipt must be written by a kitchengrade grade run"
+                );
+            }
+        }
     }
 
     // 5. Verify Wave-2b proposed claims promotion patch.
