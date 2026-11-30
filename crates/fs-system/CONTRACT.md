@@ -140,31 +140,50 @@ heated-body temperature against its fourth-power equilibrium law.
 
 The default registry accepts a `ThermalContact` on an `InterfaceSystemCard`
 in the `thermal-radiation` family. Its state supplies positive `area` [m²];
-the card supplies dimensionless scalar `emissivity_a` and `emissivity_b`
-in `(0, 1]`, ordered by the interface's two features. Their selected claims
-and query points are retained as `emissivity_a.held` and `emissivity_b.held`
-in the lowering receipt. They are fixed model parameters for this run;
-temperature-dependent emissivity curves refuse rather than being sampled
-and silently treated as constants.
+the card supplies dimensionless `emissivity_a` and `emissivity_b` in
+`(0, 1]`, ordered by the interface's two features. Each may be a scalar
+or a `LinearInside` curve over `T` [K]. Scalars remain fixed model
+parameters recorded as `emissivity_a.held` or `emissivity_b.held`.
 
-The interface lowers to the existing `ConductanceMatrix::gray_radiation`
-with both tangent and stage-residual tiers. Heat transfer uses the live
-surface temperatures through `sigma A epsilon_eff (T_a^4 - T_b^4)`, where
-`epsilon_eff = 1 / (1/epsilon_a + 1/epsilon_b - 1)`. The same thermal hubs
-allow several heat paths and sources on each body; a ground feature instead
-connects that end to the declared ambient bath. Finite-body exchange closes
-energy and entropy through the existing kernel ledger, and stationary solves
-retain the nonlinear fourth-power law.
+A curve's selected claim and reference query are recorded as
+`emissivity_a.reference` or `emissivity_b.reference`. At each proposal
+and tangent evaluation, its `T` coordinate follows its own surface's
+heat-port temperature. Pressure and every other query coordinate stay
+at the reference value. The claim remains pinned: both its validity
+domain and its knot span are enforced by the material database, including
+at zero net heat flow. A later state cannot select a different claim.
+Curve knots require positive absolute temperatures, emissivities in
+`(0, 1]`, and finite segment slopes. Other curve axes, interpolation
+policies, and response surfaces are not admitted.
 
-This family explicitly describes opaque diffuse-gray surfaces of equal
-participating area with full mutual view, using their lumped temperatures as
-surface temperatures. It adds no geometry-derived view factor, enclosure
-radiosity, surface resistance, variable emissivity or participating medium.
-A third body on either the declaration or card refuses. Missing area, wrong
-emissivity units and out-of-range emissivities refuse by name. Coverage in
-`tests/radiation/lowering.rs` checks an independently solved midpoint heat
-exchange, conservation, a heated body's analytic stationary temperature,
-provenance, and admission failures.
+The interface uses the existing `ConductanceMatrix` with both tangent
+and stage-residual tiers. The all-scalar path retains its existing
+constructor and identity. A live curve uses `ConductanceLaw` on a
+black-surface reference conductance, with the card and both reference
+receipts bound into identity. Heat transfer is
+`sigma A epsilon_eff (T_a^4 - T_b^4)`, where
+`epsilon_eff = 1 / (1/epsilon_a + 1/epsilon_b - 1)`.
+Its analytic tangent includes each curve's contribution
+`d epsilon_eff / d T_i = (epsilon_eff / epsilon_i)^2 d epsilon_i / d T_i`.
+At an interior knot Newton uses the right segment; at the endpoints it
+uses the inward segment. Direct heat-rate partials preserve the small
+cold-side derivative at large temperature contrasts.
+
+The same thermal hubs allow several heat paths and sources on each body;
+a ground feature connects that end to the declared ambient bath.
+Finite-body exchange closes energy and entropy through the existing
+kernel ledger, and stationary solves retain the nonlinear fourth-power
+law and its live material values.
+
+This family describes opaque diffuse-gray surfaces of equal participating
+area with full mutual view, using their lumped or declared face-mean
+temperatures as surface temperatures. It supplies no geometry-derived
+view factor, enclosure radiosity, surface resistance or participating
+medium. A third body on either the declaration or card refuses.
+Missing area, wrong emissivity units and out-of-range emissivities
+refuse by name. Coverage in `tests/radiation/lowering.rs` exercises
+independent midpoint heat balances, energy and entropy, stationary
+heating, mixed scalar/curve provenance, and pinned-domain refusals.
 
 ## Assembly source admission
 
