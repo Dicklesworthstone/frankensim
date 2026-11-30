@@ -328,7 +328,9 @@ pub(super) fn prepare(
     let prior = source.state.spent;
     let started = Instant::now();
     let poll = || {
-        if gate.is_requested() || prior.wall_s + started.elapsed().as_secs_f64() >= spec.wall_s {
+        if gate.is_requested()
+            || super::super::wall_budget_exhausted(prior.wall_s, started.elapsed(), spec.wall_s)
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -467,7 +469,9 @@ pub(super) fn assess(spec: &Spec, gate: &CancelGate, run: &mut Computation) -> R
     prior.require_remaining(spec)?;
     let started = Instant::now();
     let poll = || {
-        if gate.is_requested() || prior.wall_s + started.elapsed().as_secs_f64() >= spec.wall_s {
+        if gate.is_requested()
+            || super::super::wall_budget_exhausted(prior.wall_s, started.elapsed(), spec.wall_s)
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

@@ -138,6 +138,21 @@ fn refinement_budget(error: &AdaptiveContinuationError3) -> bool {
     }
 }
 
+fn wall_budget_exhausted(
+    prior_wall_s: f64,
+    elapsed: std::time::Duration,
+    wall_limit_s: f64,
+) -> bool {
+    let remaining_s = wall_limit_s - prior_wall_s;
+    if remaining_s.is_nan()
+        || remaining_s <= 0.0
+        || std::time::Duration::try_from_secs_f64(remaining_s).is_ok_and(|d| d.is_zero())
+    {
+        return true;
+    }
+    prior_wall_s + elapsed.as_secs_f64() >= wall_limit_s
+}
+
 #[cfg(test)]
 fn compute(spec: &Spec, gate: &CancelGate) -> Result<Computation> {
     compute_observed(spec, gate, Spent::default(), spec.schedule.len(), |_| Ok(()))
@@ -155,8 +170,9 @@ fn compute_observed(
     }
     prior.validate(spec)?;
     let start = Instant::now();
+    let wall_exhausted = || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s);
     let poll = || {
-        if gate.is_requested() || prior.wall_s + start.elapsed().as_secs_f64() >= spec.wall_s {
+        if gate.is_requested() || wall_exhausted() {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -220,13 +236,21 @@ fn compute_observed(
         });
         result.map_err(GoalRefinementError3::from)
     };
-    let setup_failure = |e: GoalRefinementError3| Failure {
-        code: "cli-study-sdf3-geometry",
-        exit: if gate.is_requested() { exit::CANCELLED }
-            else if geometry_budget(&e) || solver::setup_budget(&e)
-                || prior.wall_s + start.elapsed().as_secs_f64() >= spec.wall_s { exit::BUDGET }
-            else { exit::REFUSED },
-        message: format!("initial 3-D geometry/solver preparation could not complete: {e}; no displacement or optimized design is available"),
+    let setup_failure = |e: GoalRefinementError3| {
+        let (code, exit) = if gate.is_requested() {
+            ("cli-study-sdf3-cancelled", exit::CANCELLED)
+        } else if geometry_budget(&e) || solver::setup_budget(&e) {
+            ("cli-study-sdf3-geometry", exit::BUDGET)
+        } else if wall_exhausted() {
+            ("cli-study-sdf3-wall-budget", exit::BUDGET)
+        } else {
+            ("cli-study-sdf3-geometry", exit::REFUSED)
+        };
+        Failure {
+            code,
+            exit,
+            message: format!("initial 3-D geometry/solver preparation could not complete: {e}; no displacement or optimized design is available"),
+        }
     };
     let corrections = solver::correction_spaces(spec, &mut build_raw, &mut || poll())
         .map_err(&setup_failure)?;
@@ -299,7 +323,7 @@ fn compute_observed(
         if completed_stages == spec.schedule.len() { "completed" } else { "budget-exhausted" }
     } else if gate.is_requested() {
         "cancelled"
-    } else if prior.wall_s + start.elapsed().as_secs_f64() >= spec.wall_s
+    } else if wall_exhausted()
         || matches!(
             result.evaluation_stop,
             Some(EvaluationStop::LinearBudget { .. } | EvaluationStop::TotalBudget { .. })

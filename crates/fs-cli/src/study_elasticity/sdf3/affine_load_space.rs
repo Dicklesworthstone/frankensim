@@ -293,7 +293,7 @@ fn compute_on_grid(
     prior.require_remaining(spec)?;
     let start = Instant::now();
     let poll = || {
-        if gate.is_requested() || prior.wall_s + start.elapsed().as_secs_f64() >= spec.wall_s {
+        if gate.is_requested() || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s) {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())

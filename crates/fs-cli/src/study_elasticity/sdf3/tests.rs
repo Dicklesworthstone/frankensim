@@ -53,8 +53,17 @@ fn g4_sdf3_precancellation_performs_no_geometry_or_equilibrium() {
 
     // Exhausted prior wall allowance must also refuse before geometry work without relying on clock tick jitter
     spec.wall_s = 10.0;
-    let spent = Spent { wall_s: 10.0, ..Spent::default() };
-    let error = match compute_observed(&spec, &CancelGate::new(), spent, spec.schedule.len(), |_| Ok(())) {
+    let spent = Spent {
+        wall_s: 10.0,
+        ..Spent::default()
+    };
+    let error = match compute_observed(
+        &spec,
+        &CancelGate::new(),
+        spent,
+        spec.schedule.len(),
+        |_| Ok(()),
+    ) {
         Ok(_) => panic!("exhausted prior wall allowance must refuse"),
         Err(error) => error,
     };
