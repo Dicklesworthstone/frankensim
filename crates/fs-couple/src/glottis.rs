@@ -595,7 +595,7 @@ impl FoldStrips {
         for j in 0..FOLD_STRIPS {
             contact += spring.contact_energy(self.gap(j, q));
         }
-        0.0625 * spring.stiffness * ETA_K_PER_M2 * self.quartic * q * q * q * q
+        0.0625 * spring.stiffness * glottis_preset().eta_k_per_m2 * self.quartic * q * q * q * q
             + contact / FOLD_STRIPS as f64
     }
 
@@ -603,7 +603,7 @@ impl FoldStrips {
     /// divided out strip by strip as [`FoldSpring::gradient`] does.
     fn spring_gradient(&self, stiffness: f64, from: f64, to: f64) -> (f64, f64) {
         let spring = self.strip_spring(stiffness);
-        let cubic = 0.0625 * spring.stiffness * ETA_K_PER_M2 * self.quartic;
+        let cubic = 0.0625 * spring.stiffness * glottis_preset().eta_k_per_m2 * self.quartic;
         let mut quotient = cubic * (from + to) * (from * from + to * to);
         let mut slope = cubic * (from * from + 2.0 * from * to + 3.0 * to * to);
         let n = FOLD_STRIPS as f64;
@@ -758,16 +758,59 @@ pub struct GlottalIsland {
     constriction_spans_taken: bool,
 }
 
-/// `eta_k`, the nonlinear coefficient of eq 1 (p. 1237), printed as 100 for both masses (p. 1250) [m^-2]. The print
-/// states no unit; its cgs quantities make it cm^-2.
-const ETA_K_PER_M2: f64 = 100.0e4;
+const GLOTTIS_PRESET_CARD: &str =
+    include_str!("../../../data/instruments/descriptions/voice/ishizaka-flanagan-1972.preset.tsv");
 
-/// `eta_h`, the nonlinear coefficient of eq 2 (p. 1237), printed as 500 for both masses (p. 1250) [m^-2]; unit as
-/// for [`ETA_K_PER_M2`].
-const ETA_H_PER_M2: f64 = 500.0e4;
+struct GlottisPresetCard {
+    eta_k_per_m2: f64,
+    eta_h_per_m2: f64,
+    contact_stiffness_ratio: f64,
+    shadle_k3_circle_lc_1cm: [(f64, f64); 3],
+}
 
-/// `h_i / k_i` (p. 1250).
-const CONTACT_STIFFNESS_RATIO: f64 = 3.0;
+fn glottis_preset() -> &'static GlottisPresetCard {
+    static CARD: std::sync::OnceLock<GlottisPresetCard> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| {
+        let mut eta_k = None;
+        let mut eta_h = None;
+        let mut ratio = None;
+        let mut k3 = [(0.0, 0.0); 3];
+        let mut k3_seen = [false; 3];
+        for line in GLOTTIS_PRESET_CARD.lines().skip(2) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() != 7 {
+                continue;
+            }
+            match cols[0] {
+                "scalar" => {
+                    let v: f64 = cols[2].parse().expect("valid glottis preset scalar");
+                    match cols[1] {
+                        "eta_k_per_m2" => eta_k = Some(v),
+                        "eta_h_per_m2" => eta_h = Some(v),
+                        "contact_stiffness_ratio" => ratio = Some(v),
+                        _ => {}
+                    }
+                }
+                "shadle_k3" => {
+                    let idx: usize = cols[1].parse().expect("valid shadle_k3 index");
+                    let mut parts = cols[2].split(',');
+                    let a: f64 = parts.next().unwrap().parse().expect("valid shadle_k3 area");
+                    let val: f64 = parts.next().unwrap().parse().expect("valid shadle_k3 K3");
+                    k3[idx] = (a, val);
+                    k3_seen[idx] = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(k3_seen.iter().all(|&b| b), "incomplete shadle_k3 table");
+        GlottisPresetCard {
+            eta_k_per_m2: eta_k.expect("missing eta_k_per_m2"),
+            eta_h_per_m2: eta_h.expect("missing eta_h_per_m2"),
+            contact_stiffness_ratio: ratio.expect("missing contact_stiffness_ratio"),
+            shadle_k3_circle_lc_1cm: k3,
+        }
+    })
+}
 
 /// What Ishizaka and Flanagan's eq 1 and 2 (p. 1237) add to one mass's linear spring, in the island's gap coordinate.
 /// Eq 1 is `f_s = k x (1 + eta_k x^2)`, eq 2 `f_h = h (x + a)(1 + eta_h (x + a)^2)` for `x + a <= 0`, with `a = A_g0
@@ -790,8 +833,9 @@ impl FoldSpring {
     /// The collision part of `V` at the gap `gap` [J], zero while the section is open.
     fn contact_energy(&self, gap: f64) -> f64 {
         if gap < 0.0 {
-            let h = CONTACT_STIFFNESS_RATIO * self.stiffness;
-            h * gap * gap * (0.5 + 0.0625 * ETA_H_PER_M2 * gap * gap)
+            let preset = glottis_preset();
+            let h = preset.contact_stiffness_ratio * self.stiffness;
+            h * gap * gap * (0.5 + 0.0625 * preset.eta_h_per_m2 * gap * gap)
         } else {
             0.0
         }
@@ -800,7 +844,7 @@ impl FoldSpring {
     /// `V` at the gap `gap` [J].
     fn energy(&self, gap: f64) -> f64 {
         let q = gap - self.rest_gap;
-        0.0625 * self.stiffness * ETA_K_PER_M2 * q * q * q * q + self.contact_energy(gap)
+        0.0625 * self.stiffness * glottis_preset().eta_k_per_m2 * q * q * q * q + self.contact_energy(gap)
     }
 
     /// The force `-(V(to) - V(from)) / (to - from)` [N] over a move of this section's gap, and its derivative in
@@ -809,7 +853,7 @@ impl FoldSpring {
     /// (see [`gamma_quotient`]). `V` has no slope at closure, so the force is continuous across it.
     fn gradient(&self, from: f64, to: f64) -> (f64, f64) {
         let (a, b) = (from - self.rest_gap, to - self.rest_gap);
-        let cubic = 0.0625 * self.stiffness * ETA_K_PER_M2;
+        let cubic = 0.0625 * self.stiffness * glottis_preset().eta_k_per_m2;
         let mut quotient = cubic * (a + b) * (a * a + b * b);
         let mut slope = cubic * (a * a + 2.0 * a * b + 3.0 * b * b);
         let (contact, contact_slope) = self.contact_quotient(from, to);
@@ -821,8 +865,9 @@ impl FoldSpring {
     /// The divided difference `(V_h(to) - V_h(from)) / (to - from)` of the collision part of `V` over a move of the gap,
     /// and its derivative in `to`.
     fn contact_quotient(&self, from: f64, to: f64) -> (f64, f64) {
-        let h = CONTACT_STIFFNESS_RATIO * self.stiffness;
-        let eta = 0.0625 * ETA_H_PER_M2;
+        let preset = glottis_preset();
+        let h = preset.contact_stiffness_ratio * self.stiffness;
+        let eta = 0.0625 * preset.eta_h_per_m2;
         let span = to - from;
         match (from <= 0.0, to <= 0.0) {
             (true, true) => (
@@ -939,7 +984,8 @@ fn body_cover_phs(card: &FoldCard, body: &FoldBody, shut: [bool; 2]) -> Result<P
 /// coordinate `k' (eta_k/16) r^4` on each cover's displacement from the body and on the body's own (as [`FoldSpring`]
 /// writes eq 1), and [`FoldSpring`]'s collision on each cover section. `body_stiffness` is the body's `k'`.
 fn body_cover_spring_energy(springs: &[FoldSpring; 2], body_stiffness: f64, x: &[f64]) -> f64 {
-    let quartic = |k: f64, r: f64| 0.0625 * k * ETA_K_PER_M2 * r * r * r * r;
+    let eta_k = glottis_preset().eta_k_per_m2;
+    let quartic = |k: f64, r: f64| 0.0625 * k * eta_k * r * r * r * r;
     quartic(springs[0].stiffness, x[0] - x[4])
         + quartic(springs[1].stiffness, x[2] - x[4])
         + quartic(body_stiffness, x[4])
@@ -966,8 +1012,9 @@ fn body_cover_gradient(
             }
         }
     };
+    let eta_k = glottis_preset().eta_k_per_m2;
     let quartic = |k: f64, a: f64, b: f64| {
-        let cubic = 0.0625 * k * ETA_K_PER_M2;
+        let cubic = 0.0625 * k * eta_k;
         (cubic * (a + b) * (a * a + b * b), cubic * (a * a + 2.0 * a * b + 3.0 * b * b))
     };
     let (kl, ku) = (springs[0].stiffness, springs[1].stiffness);
@@ -1085,10 +1132,9 @@ fn junction_flow(a_coef: f64, z_series: f64, p_drive: f64) -> f64 {
 }
 
 /// Shadle's printed viscous coefficients `K3` of the circular plugs 1.0 cm long, `(A_c [m^2], K3 [Pa s/m^3])` in rising
-/// area: 175.7, 8.7 and 0.88 g/s-cm^4 at 0.020, 0.079 and 0.318 cm^2 (C. H. Shadle, The acoustics of fricative consonants,
-/// MIT RLE TR 506, 1985, Table 2.2, p. 38; 1 g/s-cm^4 = 1e5 Pa s/m^3), each fitted to eq. 2.2, `Delta p = K2 rho U^2 /
-/// (2 A_c^2) + K3 U`, over 50-690 cm^3/s (p. 37). Length 1.0 cm is the only one printed at all three areas.
-pub const SHADLE_K3_CIRCLE_LC_1CM: [(f64, f64); 3] = [(0.020e-4, 175.7e5), (0.079e-4, 8.7e5), (0.318e-4, 0.88e5)];
+/// area loaded from `data/instruments/descriptions/voice/ishizaka-flanagan-1972.preset.tsv` (C. H. Shadle, MIT RLE TR 506, 1985, Table 2.2, p. 38).
+pub static SHADLE_K3_CIRCLE_LC_1CM: std::sync::LazyLock<[(f64, f64); 3]> =
+    std::sync::LazyLock::new(|| glottis_preset().shadle_k3_circle_lc_1cm);
 
 /// A supraglottal constriction's viscous term `K3` [Pa s/m^3] at its section `A_k` (MB 18431, rule R1): log-log between
 /// the two rows of [`SHADLE_K3_CIRCLE_LC_1CM`] that bracket `A_k`, and exactly the printed value at a row. Circular rows
@@ -1102,7 +1148,7 @@ pub fn shadle_constriction_k3(area_k_m2: f64) -> Option<f64> {
     if !(area_k_m2.is_finite() && area_k_m2 > 0.0) {
         return None;
     }
-    let rows = &SHADLE_K3_CIRCLE_LC_1CM;
+    let rows = &*SHADLE_K3_CIRCLE_LC_1CM;
     let (a_first, k_first) = rows[0];
     let (a_last, k_last) = rows[rows.len() - 1];
     if area_k_m2 < a_first {
@@ -5736,7 +5782,7 @@ mod glottis_tests {
         for (cm2, printed) in [(0.020, 175.7), (0.079, 8.7), (0.318, 0.88)] {
             near(k3(cm2), printed * cgs, 1.0e-12, "a printed row");
         }
-        for &(area, value) in &SHADLE_K3_CIRCLE_LC_1CM {
+        for &(area, value) in &*SHADLE_K3_CIRCLE_LC_1CM {
             assert_eq!(shadle_constriction_k3(area), Some(value), "a row's own area takes its printed value bit for bit");
         }
         near(k3(0.134), 3.647 * cgs, 1.0e-3, "the /s/ constriction");
@@ -6021,9 +6067,10 @@ mod glottis_tests {
             x[2] = q2;
             x[3] = -1.0e-6;
         }
+        let preset = glottis_preset();
         let contact = |g: f64| {
             if g < 0.0 {
-                CONTACT_STIFFNESS_RATIO * k1 * g * g * (0.5 + 0.0625 * ETA_H_PER_M2 * g * g)
+                preset.contact_stiffness_ratio * k1 * g * g * (0.5 + 0.0625 * preset.eta_h_per_m2 * g * g)
             } else {
                 0.0
             }

@@ -1199,7 +1199,7 @@ impl VoiceDescription {
                     let re_crit = if rest.len() == 3 {
                         field(&rest, 2, "aspiration re_crit")?
                     } else {
-                        RE_CRIT_SONDHI_SCHROETER
+                        *RE_CRIT_SONDHI_SCHROETER
                     };
                     let card = AspirationCard { seed, xi, re_crit };
                     card.validate().map_err(str::to_string)?;

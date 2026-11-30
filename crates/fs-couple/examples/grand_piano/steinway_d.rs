@@ -831,7 +831,20 @@ fn build_inner_with_loss(divisions: usize, published_contacts: bool, maximum_sta
         packs("bridges",&materials.bridges.pack),packs("cut-off bar",&materials.cutoff_bar.pack)].join("; ");
     let mut geometry=format!("frankensim-board-geometry-si-v1\nsource,mixed,Approximate Model D reconstruction: Boutillon Ege Paulello 2012 Fig 2/Table 1; Steinway Model D specifications; {contacts}; see steinway_d.rs for estimates; material packs: {packs}; environment {environment}\nsupport,clamped\npretension,0\n");
     match loss {
-        None => geometry.push_str("damping,0.015\n"),
+        None => {
+            let damping = include_str!(
+                "../../../../data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv"
+            )
+            .lines()
+            .find_map(|line| {
+                let mut cols = line.split('\t');
+                (cols.next() == Some("scalar") && cols.next() == Some("board_modal_damping_ratio"))
+                    .then(|| cols.next())
+                    .flatten()
+            })
+            .expect("board_modal_damping_ratio row in steinway-d-rt0425.preset.tsv");
+            writeln!(geometry, "damping,{damping}").unwrap();
+        }
         Some(rows) => { geometry.push_str("damping,material\n"); geometry.push_str(rows); }
     }
     let mut obj=String::from("# Source-derived Model D SOUND BOARD assembly, SI metres, z up; not full piano CAD\n# Same flat structural image as the FSB. No invented crown or measured-data claim.\no sitka_spruce_panel\n");

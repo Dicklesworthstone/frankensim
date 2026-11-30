@@ -64,8 +64,86 @@
 use fs_math::det;
 use fs_rand::{Stream, StreamKey};
 
-/// `Re_c` of Elie and Laprie, citing Sondhi and Schroeter (1987), who call it arbitrary [-].
-pub const RE_CRIT_SONDHI_SCHROETER: f64 = 1700.0;
+const TURBULENCE_PRESET_CARD: &str =
+    include_str!("../../../data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv");
+
+struct TurbulencePresetCard {
+    re_crit_sondhi_schroeter: f64,
+    stevens_shadle_anchor_db: f64,
+    stevens_shadle_band_hz: f64,
+    dyne_per_cm2_pa: f64,
+    shadle_tube_area_m2: f64,
+    oldham_ukpoho_trend: [(f64, f64); 4],
+    stevens_shadle_upper: [(f64, f64); 16],
+}
+
+fn turbulence_preset() -> &'static TurbulencePresetCard {
+    static CARD: std::sync::OnceLock<TurbulencePresetCard> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| {
+        let mut re_crit = None;
+        let mut anchor_db = None;
+        let mut band_hz = None;
+        let mut dyne_pa = None;
+        let mut tube_r = None;
+        let mut oldham = [(0.0, 0.0); 4];
+        let mut oldham_seen = [false; 4];
+        let mut stevens = [(0.0, 0.0); 16];
+        let mut stevens_seen = [false; 16];
+        for line in TURBULENCE_PRESET_CARD.lines().skip(2) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() != 7 {
+                continue;
+            }
+            match cols[0] {
+                "scalar" => {
+                    let v: f64 = cols[2].parse().expect("valid turbulence scalar");
+                    match cols[1] {
+                        "re_crit_sondhi_schroeter" => re_crit = Some(v),
+                        "stevens_shadle_anchor_db" => anchor_db = Some(v),
+                        "stevens_shadle_band_hz" => band_hz = Some(v),
+                        "dyne_per_cm2_pa" => dyne_pa = Some(v),
+                        "shadle_tube_radius_m" => tube_r = Some(v),
+                        _ => {}
+                    }
+                }
+                "oldham_ukpoho" => {
+                    let idx: usize = cols[1].parse().expect("valid oldham index");
+                    let mut p = cols[2].split(',');
+                    let x: f64 = p.next().unwrap().parse().expect("valid St");
+                    let y: f64 = p.next().unwrap().parse().expect("valid dB");
+                    oldham[idx] = (x, y);
+                    oldham_seen[idx] = true;
+                }
+                "stevens_shadle_upper" => {
+                    let idx: usize = cols[1].parse().expect("valid stevens index");
+                    let mut p = cols[2].split(',');
+                    let x: f64 = p.next().unwrap().parse().expect("valid Hz");
+                    let y: f64 = p.next().unwrap().parse().expect("valid dB");
+                    stevens[idx] = (x, y);
+                    stevens_seen[idx] = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(oldham_seen.iter().all(|&b| b), "incomplete oldham_ukpoho table");
+        assert!(stevens_seen.iter().all(|&b| b), "incomplete stevens_shadle_upper table");
+        let r = tube_r.expect("missing shadle_tube_radius_m");
+        TurbulencePresetCard {
+            re_crit_sondhi_schroeter: re_crit.expect("missing re_crit_sondhi_schroeter"),
+            stevens_shadle_anchor_db: anchor_db.expect("missing stevens_shadle_anchor_db"),
+            stevens_shadle_band_hz: band_hz.expect("missing stevens_shadle_band_hz"),
+            dyne_per_cm2_pa: dyne_pa.expect("missing dyne_per_cm2_pa"),
+            shadle_tube_area_m2: core::f64::consts::PI * r * r,
+            oldham_ukpoho_trend: oldham,
+            stevens_shadle_upper: stevens,
+        }
+    })
+}
+
+/// `Re_c` of Elie and Laprie, citing Sondhi and Schroeter (1987), loaded from
+/// `data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv` [-].
+pub static RE_CRIT_SONDHI_SCHROETER: std::sync::LazyLock<f64> =
+    std::sync::LazyLock::new(|| turbulence_preset().re_crit_sondhi_schroeter);
 
 /// Kernel id of this module's noise stream in `fs_rand`'s `(seed, kernel, tile)` key: "glot". Another driver of the
 /// same core takes its own kernel id, so no two consumers share a stream.
@@ -963,24 +1041,18 @@ pub const CONSTRICTION_NOISE_KERNEL: u32 = 0x636f_6e73;
 /// `constriction_noise` row and a `fricative_noise` row on one seed draws two independent noises.
 pub const FRICATIVE_NOISE_KERNEL: u32 = 0x6672_6963;
 
-/// The trend line of Oldham and Ukpoho's Fig. 9 (K^2 against Strouhal number for dampers and orifice plates; reprinted as
-/// Fig. 10 in Guedel, AIVC Contributed Report 02, 2005): `(St, 20 log10 K + 120)`, i.e. K^2 in dB re 1e-12. The four
-/// vertices are READ FROM THE PRINTED FIGURE (about +-1.5 dB; the measured points scatter about +-6 dB around the line):
-/// flat at 62 dB from the line's start at St 0.1 to its peak 62.5 at St 0.4, 57.5 at St 3, then a straight line (on the
-/// log-log axes) to 14 dB where the printed line ends, at St 73.
-const OLDHAM_UKPOHO_TREND: [(f64, f64); 4] = [(0.1, 62.0), (0.4, 62.5), (3.0, 57.5), (73.0, 14.0)];
-
 /// `K(St)` [-] of Oldham and Ukpoho's trend line: the ratio of the rms fluctuating force to the mean force the flow exerts on
-/// the obstruction, from [`OLDHAM_UKPOHO_TREND`] interpolated linearly in `(ln St, dB)`. `None` outside the printed line
-/// (`St < 0.1` or `St > 73`): there is no data there, and nothing is supplied.
+/// the obstruction, loaded from `data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv` and interpolated linearly
+/// in `(ln St, dB)`. `None` outside the printed line (`St < 0.1` or `St > 73`): there is no data there, and nothing is supplied.
 #[must_use]
 pub fn constriction_k(strouhal: f64) -> Option<f64> {
-    let (first, last) = (OLDHAM_UKPOHO_TREND[0], OLDHAM_UKPOHO_TREND[OLDHAM_UKPOHO_TREND.len() - 1]);
+    let trend = &turbulence_preset().oldham_ukpoho_trend;
+    let (first, last) = (trend[0], trend[trend.len() - 1]);
     if !(strouhal >= first.0 && strouhal <= last.0) {
         return None;
     }
     let x = det::ln(strouhal);
-    for pair in OLDHAM_UKPOHO_TREND.windows(2) {
+    for pair in trend.windows(2) {
         if strouhal <= pair[1].0 {
             let (x0, x1) = (det::ln(pair[0].0), det::ln(pair[1].0));
             let db = pair[0].1 + (pair[1].1 - pair[0].1) * (x - x0) / (x1 - x0);
@@ -990,79 +1062,36 @@ pub fn constriction_k(strouhal: f64) -> Option<f64> {
     None
 }
 
-/// Stevens' fricative source at an obstacle: the upper curve of Fig. 2.33(a) of Stevens, *Acoustic Phonetics* (MIT Press),
-/// "Spectrum of sound pressure source p_s for a configuration similar to that in figure 2.30b" (an obstacle in the airstream
-/// downstream of the constriction), "Curves are based on experimental data of Shadle (1985a)"; read on MIT OpenCourseWare
-/// 6.541J, handout 03/02/04, p. 6. The caption: the constriction is circular, 0.32 cm across; the obstacle 3 cm downstream;
-/// the tube 5.0 cm^2; "the spectra are in 300-Hz bands"; the ordinate "the absolute level of the sound pressure source, in
-/// decibels re 1 dyne/cm^2"; for the upper curve (420 cm^3/s) "20 log U^3 A^-2.5 = 212 dB", U in cm^3/s and A in cm^2, and
-/// "when 20 log U^3 A^-2.5 is different from 212 dB, the upper curve should be scaled up by 20 log U^3 A^-2.5 - 212 dB".
-/// The pairs are `(f [Hz], dB re 1 dyn/cm^2 in a 300-Hz band)` READ FROM THE PRINTED UPPER CURVE by OliveDove's digitize.py:
-/// calibrated on the frame's own tick marks (0.5 to 10 kHz on the log axis, -10 to 40 dB), the worst tick residual is 0.60 %
-/// of a decade across and 0.18 dB up; an independent reading of the same figure agrees within 0.2 dB. The printed curve
-/// spans 0.55 to 10 kHz; outside it there is no data and no source.
-const STEVENS_SHADLE_UPPER: [(f64, f64); 16] = [
-    (550.0, 32.98),
-    (600.0, 33.30),
-    (800.0, 33.41),
-    (1000.0, 33.19),
-    (1250.0, 32.53),
-    (1500.0, 31.88),
-    (2000.0, 29.99),
-    (2500.0, 27.92),
-    (3000.0, 26.11),
-    (4000.0, 22.66),
-    (5000.0, 19.38),
-    (6000.0, 16.54),
-    (7000.0, 14.18),
-    (8000.0, 11.89),
-    (9000.0, 9.84),
-    (10_000.0, 7.96),
-];
+/// The cross-section [m^2] of Shadle's 2.54 cm Tygon tube loaded from
+/// `data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv` (MIT RLE TR 506, 1985, p. 27).
+pub static SHADLE_TUBE_AREA_M2: std::sync::LazyLock<f64> =
+    std::sync::LazyLock::new(|| turbulence_preset().shadle_tube_area_m2);
 
-/// The caption's anchor of the upper curve, `20 log10(U^3 A^-2.5)` in its cgs units, as printed (the curve's own 420 cm^3/s
-/// through a 0.32 cm circle gives 212.13 dB; the printed 212 is used).
-const STEVENS_SHADLE_ANCHOR_DB: f64 = 212.0;
-
-/// The caption's analysis band: the printed levels are in 300-Hz bands.
-const STEVENS_SHADLE_BAND_HZ: f64 = 300.0;
-
-/// One dyne per square centimetre [Pa], the reference of the printed ordinate.
-const DYNE_PER_CM2_PA: f64 = 0.1;
-
-/// The cross-section [m^2] of the tube the printed source was measured in: Shadle's Tygon tube of 2.54 cm inside diameter
-/// (C. H. Shadle, *The acoustics of fricative consonants*, MIT RLE Technical Report 506, 1985, p. 27), printed in Stevens'
-/// Fig. 2.33 caption as "the tube 5.0 cm^2" (MB 18252: the tube's own area, 5.067 cm^2, is the one used).
-pub const SHADLE_TUBE_AREA_M2: f64 = core::f64::consts::PI * 0.0127 * 0.0127;
-
-/// Shadle's duct-area factor in pressure for a source in a duct of cross-section `area_m_m2` [m^2] (MB 18252). Shadle's eq. 3.3
-/// (RLE TR 506, p. 67) makes the obstacle's flow dipole `S = U d` the plane-wave pressure source `p_s = j omega rho S / A` of a
-/// duct of area `A`, and the printed source spectra are that conversion in the tube (p. 109: the measured spectra inverse
-/// filtered by Eqn. 3.3 and multiplied by omega rho / A are the predicted pressure source spectra). The same dipole
-/// in a duct of area `A_m` is the printed source times `A_tube / A_m` ([`SHADLE_TUBE_AREA_M2`]): exactly 1 in the tube itself.
-/// `None` unless the area is positive and finite.
+/// Shadle's duct-area factor in pressure for a source in a duct of cross-section `area_m_m2` [m^2] (MB 18252).
 #[must_use]
 pub fn shadle_duct_area_factor(area_m_m2: f64) -> Option<f64> {
-    (area_m_m2 > 0.0 && area_m_m2.is_finite()).then(|| SHADLE_TUBE_AREA_M2 / area_m_m2)
+    (area_m_m2 > 0.0 && area_m_m2.is_finite()).then(|| *SHADLE_TUBE_AREA_M2 / area_m_m2)
 }
 
 /// Stevens' source level `L(f)` [dB re 1 dyn/cm^2 in a 300-Hz band] at the flow `u_m3_s` [m^3/s] through a constriction of area
-/// `area_m2` [m^2]: the printed upper curve at `f` ([`STEVENS_SHADLE_UPPER`] interpolated linearly in `(ln f, dB)`) scaled by
-/// the caption's rule, `+ 20 log10(U^3 A^-2.5) - 212` with `U` in cm^3/s and `A` in cm^2. `None` off the printed curve
+/// `area_m2` [m^2]: the printed upper curve loaded from `stevens-shadle-1985.preset.tsv` interpolated linearly in `(ln f, dB)`
+/// scaled by `+ 20 log10(U^3 A^-2.5) - anchor_db` with `U` in cm^3/s and `A` in cm^2. `None` off the printed curve
 /// (`f < 550` or `f > 10 000` Hz) and unless the flow and area are positive and finite.
 #[must_use]
 pub fn stevens_shadle_level_db(f_hz: f64, u_m3_s: f64, area_m2: f64) -> Option<f64> {
     if !(u_m3_s > 0.0 && u_m3_s.is_finite() && area_m2 > 0.0 && area_m2.is_finite()) {
         return None;
     }
-    let (first, last) = (STEVENS_SHADLE_UPPER[0], STEVENS_SHADLE_UPPER[STEVENS_SHADLE_UPPER.len() - 1]);
+    let preset = turbulence_preset();
+    let curve = &preset.stevens_shadle_upper;
+    let (first, last) = (curve[0], curve[curve.len() - 1]);
     if !(f_hz >= first.0 && f_hz <= last.0) {
         return None;
     }
     let x = det::ln(f_hz);
     let (u_cgs, a_cgs) = (u_m3_s * 1.0e6, area_m2 * 1.0e4);
-    let scale = 20.0 * (3.0 * det::ln(u_cgs) - 2.5 * det::ln(a_cgs)) / core::f64::consts::LN_10 - STEVENS_SHADLE_ANCHOR_DB;
-    for pair in STEVENS_SHADLE_UPPER.windows(2) {
+    let scale = 20.0 * (3.0 * det::ln(u_cgs) - 2.5 * det::ln(a_cgs)) / core::f64::consts::LN_10 - preset.stevens_shadle_anchor_db;
+    for pair in curve.windows(2) {
         if f_hz <= pair[1].0 {
             let (x0, x1) = (det::ln(pair[0].0), det::ln(pair[1].0));
             return Some(pair[0].1 + (pair[1].1 - pair[0].1) * (x - x0) / (x1 - x0) + scale);
@@ -1078,7 +1107,9 @@ pub fn stevens_shadle_level_db(f_hz: f64, u_m3_s: f64, area_m2: f64) -> Option<f
 /// unless the flow and area are usable.
 #[must_use]
 pub fn stevens_shadle_band_power_pa2(lo_hz: f64, hi_hz: f64, u_m3_s: f64, area_m2: f64) -> f64 {
-    let (first, last) = (STEVENS_SHADLE_UPPER[0].0, STEVENS_SHADLE_UPPER[STEVENS_SHADLE_UPPER.len() - 1].0);
+    let preset = turbulence_preset();
+    let curve = &preset.stevens_shadle_upper;
+    let (first, last) = (curve[0].0, curve[curve.len() - 1].0);
     if !(lo_hz.is_finite() && hi_hz.is_finite()) || stevens_shadle_level_db(first, u_m3_s, area_m2).is_none() {
         return 0.0;
     }
@@ -1087,7 +1118,7 @@ pub fn stevens_shadle_band_power_pa2(lo_hz: f64, hi_hz: f64, u_m3_s: f64, area_m
         return 0.0;
     }
     let mut cuts = vec![lo];
-    cuts.extend(STEVENS_SHADLE_UPPER.iter().map(|p| p.0).filter(|&f| f > lo && f < hi));
+    cuts.extend(curve.iter().map(|p| p.0).filter(|&f| f > lo && f < hi));
     cuts.push(hi);
     let mut total = 0.0;
     for piece in cuts.windows(2) {
@@ -1098,8 +1129,10 @@ pub fn stevens_shadle_band_power_pa2(lo_hz: f64, hi_hz: f64, u_m3_s: f64, area_m
             for x in [-node, node] {
                 let f = det::exp(mid + half * x);
                 if let Some(level) = stevens_shadle_level_db(f, u_m3_s, area_m2) {
-                    let density = DYNE_PER_CM2_PA * DYNE_PER_CM2_PA * det::exp(level * (core::f64::consts::LN_10 / 10.0))
-                        / STEVENS_SHADLE_BAND_HZ;
+                    let density = preset.dyne_per_cm2_pa
+                        * preset.dyne_per_cm2_pa
+                        * det::exp(level * (core::f64::consts::LN_10 / 10.0))
+                        / preset.stevens_shadle_band_hz;
                     sum += weight * density * f;
                 }
             }
@@ -1714,7 +1747,7 @@ mod tests {
     #[test]
     fn the_gate_is_exactly_shut_at_and_below_the_onset_flow_and_open_above_it() {
         let (area, rho, mu) = (5.0e-6, 1.14, 1.9e-5);
-        let onset = onset_flow_m3_s(area, rho, mu, RE_CRIT_SONDHI_SCHROETER);
+        let onset = onset_flow_m3_s(area, rho, mu, *RE_CRIT_SONDHI_SCHROETER);
         assert!((reynolds_number(onset, area, rho, mu) - 1700.0).abs() < 1.0e-9 * 1700.0);
         for u in [0.0, 0.5 * onset, onset * (1.0 - 1.0e-9)] {
             let re = reynolds_number(u, area, rho, mu);
@@ -2787,11 +2820,12 @@ mod tests {
         let (u, a) = (420.0e-6, core::f64::consts::PI * 0.16e-2 * 0.16e-2);
         let excess = 20.0 * (3.0 * 420.0f64.log10() - 2.5 * (a * 1.0e4).log10()) - 212.0;
         assert!((excess - 0.13).abs() < 0.01, "the anchor's own excess over the printed 212 dB: {excess}");
-        for &(f, db) in &STEVENS_SHADLE_UPPER {
+        let curve = &turbulence_preset().stevens_shadle_upper;
+        for &(f, db) in curve {
             let level = stevens_shadle_level_db(f, u, a).expect("on the printed curve");
             assert!((level - db - excess).abs() < 1.0e-9, "{f} Hz: {level} against {db} + {excess}");
         }
-        let (p0, p1) = (STEVENS_SHADLE_UPPER[6], STEVENS_SHADLE_UPPER[7]);
+        let (p0, p1) = (curve[6], curve[7]);
         let mid = (p0.0 * p1.0).sqrt();
         let level = stevens_shadle_level_db(mid, u, a).expect("on the printed curve");
         assert!((level - (0.5 * (p0.1 + p1.1) + excess)).abs() < 1.0e-9, "the (ln f, dB) line between two table points");
@@ -2837,7 +2871,7 @@ mod tests {
         assert!(part > 0.0 && (part - on_curve).abs() <= 1.0e-12 * part, "only the part on the curve: {part} vs {on_curve}");
         let card = ConstrictionNoiseCard { seed: 5, duct_radius_m: (3.0602e-4 / core::f64::consts::PI).sqrt() };
         let source = ConstrictionNoise::new_fricative(card, 1.0 / 40_000.0).unwrap();
-        let tube = SHADLE_TUBE_AREA_M2; // the source in the printed tube: the duct-area factor is 1 (MB 18252)
+        let tube = *SHADLE_TUBE_AREA_M2; // the source in the printed tube: the duct-area factor is 1 (MB 18252)
         let driven = source.driven_bands_stevens(u, a, tube);
         assert!(!driven.is_empty(), "the rig's flow drives the printed span");
         assert!(driven.iter().all(|d| d.1 > 400.0 && d.1 < 12_000.0 && d.2 == 0.0 && d.3 > 0.0), "{driven:?}");
@@ -2866,8 +2900,9 @@ mod tests {
     /// Stevens' rounded 5.0 cm^2 would give 14.30 dB), twice the pressure at half the tube's area; none for an unusable area.
     #[test]
     fn stevens_form_carries_shadles_duct_area_factor() {
-        assert_eq!(shadle_duct_area_factor(SHADLE_TUBE_AREA_M2), Some(1.0));
-        let tube_cm2 = SHADLE_TUBE_AREA_M2 * 1.0e4;
+        let tube = *SHADLE_TUBE_AREA_M2;
+        assert_eq!(shadle_duct_area_factor(tube), Some(1.0));
+        let tube_cm2 = tube * 1.0e4;
         assert!((tube_cm2 - 5.067).abs() < 1.0e-3, "the 2.54 cm tube: {tube_cm2} cm^2");
         let at_teeth = 20.0 * shadle_duct_area_factor(9.633_136_027e-5).expect("a usable area").log10();
         assert!((at_teeth - 14.420).abs() < 5.0e-4, "s1-11's obstacle section m = 90: {at_teeth} dB");
@@ -2877,14 +2912,14 @@ mod tests {
         let (u, a) = (5.622e-4, 1.340_011e-5);
         let card = ConstrictionNoiseCard { seed: 5, duct_radius_m: (3.0602e-4 / core::f64::consts::PI).sqrt() };
         let source = ConstrictionNoise::new_fricative(card, 1.0 / 40_000.0).unwrap();
-        let in_tube = source.driven_bands_stevens(u, a, SHADLE_TUBE_AREA_M2);
+        let in_tube = source.driven_bands_stevens(u, a, tube);
         let edge = det::pow(10.0, 0.05);
         assert!(!in_tube.is_empty());
         for d in &in_tube {
             let printed = det::sqrt(stevens_shadle_band_power_pa2(d.1 / edge, d.1 * edge, u, a));
             assert_eq!(d.3.to_bits(), printed.to_bits(), "in the tube, the printed source bit for bit at {} Hz", d.1);
         }
-        let half = source.driven_bands_stevens(u, a, 0.5 * SHADLE_TUBE_AREA_M2);
+        let half = source.driven_bands_stevens(u, a, 0.5 * tube);
         assert_eq!(half.len(), in_tube.len());
         for (t, h) in in_tube.iter().zip(&half) {
             assert_eq!((t.0, t.1.to_bits()), (h.0, h.1.to_bits()));
@@ -2895,8 +2930,8 @@ mod tests {
         wide.record(u);
         narrow.record(u);
         unusable.record(u);
-        let _ = wide.pressure_pa_stevens(u, a, SHADLE_TUBE_AREA_M2);
-        let _ = narrow.pressure_pa_stevens(u, a, 0.5 * SHADLE_TUBE_AREA_M2);
+        let _ = wide.pressure_pa_stevens(u, a, tube);
+        let _ = narrow.pressure_pa_stevens(u, a, 0.5 * tube);
         assert!(wide.amplitude_pa.iter().any(|&x| x > 0.0));
         for (w, n) in wide.amplitude_pa.iter().zip(&narrow.amplitude_pa) {
             assert!((n - 2.0 * w).abs() <= 1.0e-12 * n.abs(), "the series pressure's band amplitudes: {n} against twice {w}");

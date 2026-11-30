@@ -78,13 +78,48 @@ impl From<fs_duct::DuctError> for TractError {
     }
 }
 
-/// The 10-tube diameters [cm] from the CC-BY table, glottis -> lips.
-const ASSANEO_A_DIAMETERS_CM: [f64; 10] =
-    [1.00, 0.72, 0.62, 1.58, 2.03, 2.48, 2.46, 2.49, 2.84, 2.89];
-const ASSANEO_A_LENGTH_CM: f64 = 16.4;
-const ASSANEO_U_DIAMETERS_CM: [f64; 10] =
-    [1.23, 2.74, 0.40, 1.64, 1.70, 2.09, 1.79, 1.70, 1.85, 2.04];
-const ASSANEO_U_LENGTH_CM: f64 = 17.4;
+const ASSANEO_VOWELS_CARD: &str =
+    include_str!("../../../data/instruments/descriptions/voice/assaneo-2011-vowels.preset.tsv");
+
+struct AssaneoPreset {
+    a_length_cm: f64,
+    a_diameters_cm: [f64; 10],
+    u_length_cm: f64,
+    u_diameters_cm: [f64; 10],
+}
+
+fn assaneo_preset() -> &'static AssaneoPreset {
+    static CARD: std::sync::OnceLock<AssaneoPreset> = std::sync::OnceLock::new();
+    CARD.get_or_init(|| {
+        let mut a = None;
+        let mut u = None;
+        for line in ASSANEO_VOWELS_CARD.lines().skip(2) {
+            let cols: Vec<&str> = line.split('\t').collect();
+            if cols.len() == 7 && cols[0] == "vowel" {
+                let nums: Vec<f64> = cols[2]
+                    .split(',')
+                    .map(|s| s.parse::<f64>().expect("valid Assaneo vowel number"))
+                    .collect();
+                assert_eq!(nums.len(), 11, "vowel row needs length + 10 diameters");
+                let mut d = [0.0; 10];
+                d.copy_from_slice(&nums[1..11]);
+                match cols[1] {
+                    "a" => a = Some((nums[0], d)),
+                    "u" => u = Some((nums[0], d)),
+                    _ => {}
+                }
+            }
+        }
+        let (a_length_cm, a_diameters_cm) = a.expect("missing vowel /a/ in assaneo-2011-vowels.preset.tsv");
+        let (u_length_cm, u_diameters_cm) = u.expect("missing vowel /u/ in assaneo-2011-vowels.preset.tsv");
+        AssaneoPreset {
+            a_length_cm,
+            a_diameters_cm,
+            u_length_cm,
+            u_diameters_cm,
+        }
+    })
+}
 
 fn assaneo_chart(diameters_cm: &[f64; 10], total_cm: f64, vowel: &str) -> TractChart {
     let dx = total_cm / 100.0 / 10.0;
@@ -156,13 +191,15 @@ impl TractChart {
     /// The licensed /a/ chart.
     #[must_use]
     pub fn assaneo_a() -> TractChart {
-        assaneo_chart(&ASSANEO_A_DIAMETERS_CM, ASSANEO_A_LENGTH_CM, "a")
+        let card = assaneo_preset();
+        assaneo_chart(&card.a_diameters_cm, card.a_length_cm, "a")
     }
 
     /// The licensed /u/ chart.
     #[must_use]
     pub fn assaneo_u() -> TractChart {
-        assaneo_chart(&ASSANEO_U_DIAMETERS_CM, ASSANEO_U_LENGTH_CM, "u")
+        let card = assaneo_preset();
+        assaneo_chart(&card.u_diameters_cm, card.u_length_cm, "u")
     }
 
     /// The sections.

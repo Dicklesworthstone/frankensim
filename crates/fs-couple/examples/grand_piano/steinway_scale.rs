@@ -17,106 +17,91 @@
 use super::geometry::Course;
 use fs_material::{WoolFelt, visco::GeneralizedMaxwell};
 use fs_math::det;
+use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
+use std::sync::OnceLock;
 
-const E: f64 = 2.02e11;
-// MIDI 24..107: length [m], effective d [mm], density [kg/m3], T [N], strike x [m].
-const WRAPPED: [[f64; 5]; 84] = [
-    [2.007, 1.480, 57787.0, 1722.0, 0.241], // 24
-    [1.997, 1.505, 52229.0, 1788.0, 0.240], // 25
-    [1.981, 1.506, 47494.0, 1798.0, 0.238], // 26
-    [1.965, 1.492, 43195.0, 1773.0, 0.236], // 27
-    [1.938, 1.460, 39737.0, 1703.0, 0.233], // 28
-    [1.911, 1.419, 36571.0, 1618.0, 0.229], // 29
-    [1.879, 1.370, 33851.0, 1515.0, 0.225], // 30
-    [1.842, 1.316, 31521.0, 1404.0, 0.221], // 31
-    [1.805, 1.262, 29376.0, 1297.0, 0.217], // 32
-    [1.762, 1.207, 27588.0, 1190.0, 0.211], // 33
-    [1.709, 1.148, 26243.0, 1083.0, 0.205], // 34
-    [1.655, 1.096, 25043.0, 991.0, 0.199], // 35
-    [1.602, 1.051, 23919.0, 915.0, 0.192], // 36
-    [1.548, 1.012, 22925.0, 853.0, 0.186], // 37
-    [1.495, 0.982, 21997.0, 807.0, 0.179], // 38
-    [1.442, 0.960, 21160.0, 774.0, 0.173], // 39
-    [1.378, 0.937, 20738.0, 741.0, 0.165], // 40
-    [1.837, 1.117, 7887.0, 799.0, 0.220], // 41
-    [1.757, 1.108, 7734.0, 791.0, 0.211], // 42
-    [1.660, 1.091, 7772.0, 773.0, 0.199], // 43
-    [1.591, 1.095, 7589.0, 783.0, 0.191], // 44
-    [1.482, 1.071, 7850.0, 754.0, 0.178], // 45
-    [1.403, 1.067, 7850.0, 754.0, 0.168], // 46
-    [1.329, 1.065, 7850.0, 756.0, 0.160], // 47
-    [1.259, 1.063, 7850.0, 759.0, 0.151], // 48
-    [1.192, 1.061, 7850.0, 762.0, 0.143], // 49
-    [1.129, 1.059, 7850.0, 764.0, 0.136], // 50
-    [1.070, 1.057, 7850.0, 766.0, 0.128], // 51
-    [1.013, 1.053, 7850.0, 767.0, 0.122], // 52
-    [0.960, 1.049, 7850.0, 766.0, 0.115], // 53
-    [0.909, 1.045, 7850.0, 765.0, 0.109], // 54
-    [0.861, 1.039, 7850.0, 763.0, 0.103], // 55
-    [0.816, 1.033, 7850.0, 759.0, 0.098], // 56
-    [0.773, 1.027, 7850.0, 755.0, 0.093], // 57
-    [0.732, 1.020, 7850.0, 751.0, 0.088], // 58
-    [0.694, 1.013, 7850.0, 746.0, 0.083], // 59
-    [0.657, 1.006, 7850.0, 741.0, 0.079], // 60
-    [0.622, 0.999, 7850.0, 735.0, 0.075], // 61
-    [0.590, 0.991, 7850.0, 730.0, 0.071], // 62
-    [0.559, 0.984, 7850.0, 725.0, 0.067], // 63
-    [0.529, 0.977, 7850.0, 720.0, 0.064], // 64
-    [0.501, 0.970, 7850.0, 715.0, 0.060], // 65
-    [0.475, 0.964, 7850.0, 711.0, 0.057], // 66
-    [0.450, 0.958, 7850.0, 707.0, 0.054], // 67
-    [0.426, 0.952, 7850.0, 704.0, 0.051], // 68
-    [0.404, 0.947, 7850.0, 701.0, 0.048], // 69
-    [0.383, 0.941, 7850.0, 699.0, 0.046], // 70
-    [0.363, 0.937, 7850.0, 697.0, 0.044], // 71
-    [0.344, 0.932, 7850.0, 696.0, 0.041], // 72
-    [0.326, 0.928, 7850.0, 695.0, 0.039], // 73
-    [0.308, 0.924, 7850.0, 694.0, 0.037], // 74
-    [0.292, 0.921, 7850.0, 694.0, 0.035], // 75
-    [0.277, 0.917, 7850.0, 694.0, 0.033], // 76
-    [0.262, 0.914, 7850.0, 694.0, 0.031], // 77
-    [0.249, 0.910, 7850.0, 695.0, 0.030], // 78
-    [0.236, 0.907, 7850.0, 695.0, 0.028], // 79
-    [0.223, 0.904, 7850.0, 696.0, 0.027], // 80
-    [0.211, 0.901, 7850.0, 697.0, 0.025], // 81
-    [0.200, 0.898, 7850.0, 697.0, 0.024], // 82
-    [0.190, 0.894, 7850.0, 697.0, 0.023], // 83
-    [0.180, 0.891, 7850.0, 697.0, 0.022], // 84
-    [0.171, 0.887, 7850.0, 697.0, 0.020], // 85
-    [0.162, 0.883, 7850.0, 697.0, 0.019], // 86
-    [0.153, 0.879, 7850.0, 696.0, 0.018], // 87
-    [0.145, 0.875, 7850.0, 695.0, 0.017], // 88
-    [0.138, 0.870, 7850.0, 693.0, 0.017], // 89
-    [0.130, 0.866, 7850.0, 691.0, 0.016], // 90
-    [0.124, 0.860, 7850.0, 689.0, 0.015], // 91
-    [0.117, 0.855, 7850.0, 686.0, 0.014], // 92
-    [0.111, 0.850, 7850.0, 683.0, 0.013], // 93
-    [0.105, 0.844, 7850.0, 679.0, 0.013], // 94
-    [0.100, 0.837, 7850.0, 674.0, 0.012], // 95
-    [0.095, 0.831, 7850.0, 670.0, 0.011], // 96
-    [0.090, 0.824, 7850.0, 664.0, 0.011], // 97
-    [0.085, 0.817, 7850.0, 659.0, 0.010], // 98
-    [0.081, 0.810, 7850.0, 652.0, 0.010], // 99
-    [0.076, 0.802, 7850.0, 646.0, 0.009], // 100
-    [0.072, 0.795, 7850.0, 639.0, 0.009], // 101
-    [0.069, 0.787, 7850.0, 631.0, 0.008], // 102
-    [0.065, 0.778, 7850.0, 623.0, 0.008], // 103
-    [0.062, 0.770, 7850.0, 615.0, 0.007], // 104
-    [0.058, 0.761, 7850.0, 606.0, 0.007], // 105
-    [0.055, 0.752, 7850.0, 598.0, 0.007], // 106
-    [0.052, 0.743, 7850.0, 588.0, 0.006], // 107
- ];
+const PIANO_PRESET_CARD: &str =
+    include_str!("../../../../data/instruments/descriptions/piano/steinway-d-rt0425.preset.tsv");
+
+struct PianoPresetCard {
+    scalars: BTreeMap<String, f64>,
+    wrapped: [[f64; 5]; 84],
+}
+
+impl PianoPresetCard {
+    fn scalar(&self, key: &str) -> f64 {
+        *self
+            .scalars
+            .get(key)
+            .unwrap_or_else(|| panic!("missing piano preset scalar `{key}`"))
+    }
+}
+
+fn piano_preset() -> &'static PianoPresetCard {
+    static CARD: OnceLock<PianoPresetCard> = OnceLock::new();
+    CARD.get_or_init(|| {
+        let mut lines = PIANO_PRESET_CARD.lines();
+        assert_eq!(
+            lines.next(),
+            Some("frankensim.instrument-preset.v1"),
+            "invalid piano preset card header"
+        );
+        let _cols = lines.next();
+        let mut scalars = BTreeMap::new();
+        let mut wrapped = [[0.0_f64; 5]; 84];
+        let mut seen = [false; 84];
+        for line in lines {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 7, "piano preset card row must have 7 columns");
+            match cols[0] {
+                "scalar" => {
+                    let v: f64 = cols[2].parse().expect("valid piano scalar f64");
+                    scalars.insert(cols[1].to_owned(), v);
+                }
+                "wrapped_string" => {
+                    let midi: usize = cols[1].parse().expect("valid MIDI key");
+                    let idx = midi.checked_sub(24).expect("wrapped MIDI >= 24");
+                    let vals: Vec<f64> = cols[2]
+                        .split(',')
+                        .map(|s| s.parse::<f64>().expect("valid wrapped string f64"))
+                        .collect();
+                    assert_eq!(vals.len(), 5, "wrapped_string row needs 5 values");
+                    wrapped[idx] = [vals[0], vals[1], vals[2], vals[3], vals[4]];
+                    seen[idx] = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(seen.iter().all(|&s| s), "incomplete wrapped_string table");
+        PianoPresetCard { scalars, wrapped }
+    })
+}
+
+/// Authored uniform soundboard modal damping ratio loaded from the piano preset card.
+pub fn board_modal_damping_ratio() -> f64 {
+    piano_preset().scalar("board_modal_damping_ratio")
+}
 
 /// Section 3.1, equations (2)-(4), with piano key number i = MIDI - 20.
 /// K is the force coefficient [N/m^p] applied to EACH string in the source
 /// model's unison contact equation (M2AN 48 (2014), equation 3.8).
 pub fn hammer_parameters(midi: u8) -> Result<(f64, f64, f64), String> {
     if !(21..=108).contains(&midi) { return Err("hammer key outside A0..C8".into()); }
+    let card = piano_preset();
     let i = f64::from(midi - 20);
-    Ok((0.0112 - 6.2348e-5 * i,
-        2.4295e-4 * i * i - 0.007703 * i + 2.337,
-        det::pow(10.0, 5.3097e-2 * i + 7.6425)))
+    Ok((card.scalar("hammer_mass_intercept_kg") + card.scalar("hammer_mass_slope_kg") * i,
+        card.scalar("hammer_exponent_c2") * i * i
+            + card.scalar("hammer_exponent_c1") * i
+            + card.scalar("hammer_exponent_c0"),
+        det::pow(
+            10.0,
+            card.scalar("hammer_stiffness_log10_c1") * i
+                + card.scalar("hammer_stiffness_log10_c0"),
+        )))
 }
 
 /// Legacy conversion of the published force envelope to the EXISTING WoolFelt
@@ -137,10 +122,12 @@ pub fn hammer_material_rt0425(c: &Course) -> Result<(WoolFelt, GeneralizedMaxwel
 /// Pair it with `hammer_relaxation_rt0425` in the coupled contact solver.
 pub fn hammer_material_rt0425_damped(c: &Course) -> Result<(WoolFelt, GeneralizedMaxwell), String> {
     c.validate()?;
+    let card = piano_preset();
     let (_, p, k) = hammer_parameters(c.midi)?;
-    let reference = 0.2;
+    let reference = card.scalar("felt_reference_strain");
+    let max_strain = card.scalar("felt_max_strain");
     let stress = k * c.unison as f64 * det::pow(reference * c.felt_thickness_m, p) / c.felt_area_m2;
-    let law = WoolFelt::new(stress, reference, p, p, 0.0, 0.8).map_err(|e| e.to_string())?;
+    let law = WoolFelt::new(stress, reference, p, p, 0.0, max_strain).map_err(|e| e.to_string())?;
     let elastic = GeneralizedMaxwell::new(p * stress / reference, vec![])
         .map_err(|e| e.to_string())?;
     Ok((law, elastic))
@@ -149,9 +136,13 @@ pub fn hammer_material_rt0425_damped(c: &Course) -> Result<(WoolFelt, Generalize
 /// RT-0425 §3.1 equation (5), N s / m^p per string. The negative exponent
 /// agrees with Appendix A: C1 2.434e5 and A4 6.470e5 in the printed table.
 pub fn hammer_relaxation_rt0425(midi: u8) -> Result<f64, String> {
+    let card = piano_preset();
     let (_, _, k) = hammer_parameters(midi)?;
     let i = f64::from(midi - 20);
-    Ok(k * det::pow(10.0, -0.04366 * i - 2.294))
+    Ok(k * det::pow(
+        10.0,
+        card.scalar("hammer_relaxation_log10_c1") * i + card.scalar("hammer_relaxation_log10_c0"),
+    ))
 }
 
 /// RT-0425 section 3.2 equation (6): transverse string loss rate [1/s] and
@@ -159,61 +150,95 @@ pub fn hammer_relaxation_rt0425(midi: u8) -> Result<f64, String> {
 /// formula as an explicit extrapolation, just as the scale does.
 pub fn string_damping_rt0425(midi: u8) -> Result<(f64, f64), String> {
     if !(21..=108).contains(&midi) { return Err("string damping key outside A0..C8".into()); }
+    let card = piano_preset();
     let i = f64::from(midi - 20);
-    Ok(((5.0e-3 * i - 0.015).max(0.0), 2.78e-11 * i + 1.5274e-9))
+    Ok((
+        (card.scalar("string_loss_slope_per_s") * i + card.scalar("string_loss_offset_per_s")).max(0.0),
+        card.scalar("string_loss_strain_slope_s") * i + card.scalar("string_loss_strain_intercept_s"),
+    ))
 }
 
 fn hammer_material_with_allocation(c: &Course, per_string: bool)
     -> Result<(WoolFelt, GeneralizedMaxwell), String> {
     c.validate()?;
+    let card = piano_preset();
     let (_, p, k) = hammer_parameters(c.midi)?;
-    let reference = 0.2;
+    let reference = card.scalar("felt_reference_strain");
     let force_coefficient = if per_string { k * c.unison as f64 } else { k };
     let stress = force_coefficient * det::pow(reference * c.felt_thickness_m, p) / c.felt_area_m2;
-    let law = WoolFelt::new(stress, reference, p, p + 0.7, 0.25, 0.8)
-        .map_err(|e| e.to_string())?;
+    let law = WoolFelt::new(
+        stress,
+        reference,
+        p,
+        p + card.scalar("felt_unload_delta_p"),
+        card.scalar("felt_crush_fraction"),
+        card.scalar("felt_max_strain"),
+    )
+    .map_err(|e| e.to_string())?;
     let tangent = p * stress / reference;
-    let prony = GeneralizedMaxwell::new(0.5 * tangent,
-        vec![(0.4 * tangent, 0.0002), (0.1 * tangent, 0.004)])
-        .map_err(|e| e.to_string())?;
+    let prony = GeneralizedMaxwell::new(
+        card.scalar("prony_e_inf_share") * tangent,
+        vec![
+            (card.scalar("prony_term0_share") * tangent, card.scalar("prony_term0_tau_s")),
+            (card.scalar("prony_term1_share") * tangent, card.scalar("prony_term1_tau_s")),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
     Ok((law, prony))
 }
 
 pub fn courses() -> Result<Vec<Course>, String> {
+    let card = piano_preset();
+    let e_pa = card.scalar("wire_young_modulus_pa");
+    let a4_hz = card.scalar("a4_reference_hz");
+    let a0_len = card.scalar("a0_length_m");
+    let a0_step = card.scalar("a0_length_step_m");
+    let bass_d = card.scalar("bass_ext_diameter_m");
+    let bass_t = card.scalar("bass_ext_tension_n");
+    let c8_base_len = card.scalar("c8_base_length_m");
+    let c8_d = card.scalar("c8_diameter_m");
+    let steel_rho = card.scalar("steel_density_kg_m3");
+    let end_strike_frac = card.scalar("end_strike_fraction");
+    let felt_a0 = card.scalar("felt_thickness_a0_m");
+    let felt_span = card.scalar("felt_thickness_span_m");
+    let felt_area = card.scalar("felt_area_m2");
+    let duplex_div = card.scalar("duplex_length_divisor");
+    let detune_cents = card.scalar("detune_cents");
+
     let mut result = Vec::with_capacity(88);
     for midi in 21..=108 {
         let (length, d_mm, rho, tension, strike) = if (24..=107).contains(&midi) {
-            let [l, d, rho, t, x] = WRAPPED[usize::from(midi - 24)];
+            let [l, d, rho, t, x] = card.wrapped[usize::from(midi - 24)];
             (l, d, rho, t, x)
         } else {
             // Four explicitly ESTIMATED end extensions. Bass: preserve C1's
             // effective core and tension, solve wrapping mass at the desired f1.
             // Treble: continue diameter/length, solve tension with EI held fixed.
-            let f = 441.0 * det::pow(2.0, (f64::from(midi) - 69.0) / 12.0);
+            let f = a4_hz * det::pow(2.0, (f64::from(midi) - 69.0) / 12.0);
             let (l, d): (f64, f64) = if midi < 24 {
-                (2.010 - 0.001 * f64::from(midi - 21), 1.480e-3)
-            } else { (0.052 / det::pow(2.0, 1.0 / 12.0), 0.734e-3) };
+                (a0_len - a0_step * f64::from(midi - 21), bass_d)
+            } else { (c8_base_len / det::pow(2.0, 1.0 / 12.0), c8_d) };
             let a = PI * d * d / 4.0;
-            let ei = E * PI * d.powi(4) / 64.0;
+            let ei = e_pa * PI * d.powi(4) / 64.0;
             let wave = PI / l;
             let (rho, tension) = if midi < 24 {
-                ((1722.0 * wave * wave + ei * wave.powi(4)) / (TAU * f).powi(2) / a, 1722.0)
+                ((bass_t * wave * wave + ei * wave.powi(4)) / (TAU * f).powi(2) / a, bass_t)
             } else {
-                (7850.0, (TAU * f).powi(2) * 7850.0 * a / (wave * wave) - ei * wave * wave)
+                (steel_rho, (TAU * f).powi(2) * steel_rho * a / (wave * wave) - ei * wave * wave)
             };
-            (l, d * 1000.0, rho, tension, 0.12 * l)
+            (l, d * 1000.0, rho, tension, end_strike_frac * l)
         };
         let d = 0.001 * d_mm;
         let fraction = f64::from(midi - 21) / 87.0;
         let c = Course {
             midi, unison: if midi < 31 { 1 } else if midi <= 40 { 2 } else { 3 },
             length_m: length, linear_density_kg_m: rho * PI * d * d / 4.0,
-            tension_n: tension, flexural_rigidity_nm2: E * PI * d.powi(4) / 64.0,
+            tension_n: tension, flexural_rigidity_nm2: e_pa * PI * d.powi(4) / 64.0,
             bonded_section: None,
             strike_fraction: strike / length, hammer_mass_kg: hammer_parameters(midi)?.0,
-            felt_thickness_m: 0.009 - 0.003 * fraction, felt_area_m2: 1.0e-4,
-            duplex_length_m: if midi <= 40 { 0.0 } else { length / 3.03 },
-            detune_cents: 0.8,
+            felt_thickness_m: felt_a0 - felt_span * fraction, felt_area_m2: felt_area,
+            duplex_length_m: if midi <= 40 { 0.0 } else { length / duplex_div },
+            detune_cents,
         };
         c.validate()?;
         result.push(c);
