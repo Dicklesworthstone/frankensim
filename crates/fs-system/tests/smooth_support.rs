@@ -502,6 +502,111 @@ fn nonlinear_coupling_can_open_a_wire_with_no_preceding_scale() {
     }
 }
 
+/// A stiff coordinate and a curved follower sharing one signal unit. The
+/// follower has a large offset; its scale must not conceal the stiff wire's
+/// propagated residual, or make a converged Newton trial require zero error.
+struct CurvedFollower {
+    ports: [PortSpec; 2],
+}
+
+impl Component for CurvedFollower {
+    type State = [f64; 2];
+    type Error = OutsideSupport;
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn stored_energy_j(&self, _: &Self::State) -> Result<f64, Self::Error> {
+        Ok(0.0)
+    }
+
+    fn propose(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        new: &mut Self::State,
+        outputs: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<Proposal, Self::Error> {
+        new.copy_from_slice(inputs);
+        outputs[0] = 1.0e6 * inputs[0] + 1.0e-9;
+        outputs[1] = 1.0e6 + 1.0e23 * inputs[0] * inputs[0];
+        Ok(Proposal::Step(Receipt::lossless(0.0, 0.0)))
+    }
+}
+
+impl PortTangent for CurvedFollower {
+    fn jvp(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        direction: &[f64],
+        outputs: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        outputs[0] = 1.0e6 * direction[0];
+        outputs[1] = 2.0e23 * inputs[0] * direction[0];
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        _: &Self::State,
+        _: f64,
+        inputs: &[f64],
+        output_bar: &[f64],
+        input_bar: &mut [f64],
+        _: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        input_bar[0] = 1.0e6 * output_bar[0] + 2.0e23 * inputs[0] * output_bar[1];
+        input_bar[1] = 0.0;
+        Ok(())
+    }
+}
+
+#[test]
+fn a_converged_trial_can_finish_when_the_frozen_merit_starts_at_roundoff() {
+    let mut builder = SystemBuilder::new();
+    let width = NonZeroUsize::new(2).unwrap();
+    let law = CurvedFollower {
+        ports: [
+            PortSpec::signal_in(StableId::new("input").unwrap(), width),
+            PortSpec::signal_out(StableId::new("output").unwrap(), width),
+        ],
+    };
+    let node = builder.add_with_tangent("law", law, [0.0, 1.0e6]).unwrap();
+    let input = builder.port(node, "input").unwrap();
+    let output = builder.port(node, "output").unwrap();
+    builder.signal(output, input).unwrap();
+    let mut system = builder.seal().unwrap();
+    assert!(system.guess(input, &[0.0, 1.0e6]));
+    system.set_config(SolveConfig {
+        max_iterations: 1,
+        ..SolveConfig::default()
+    });
+
+    // The initial x residual is only 1e-9, but its propagated image is 1e-3,
+    // so the ordinary convergence test correctly requires an update. The
+    // full Newton step closes x; y's curvature leaves about 1e-7, inside
+    // the unchanged 1e-12 relative tolerance. A frozen merit of zero must
+    // not backtrack that valid solution until its budget is exhausted.
+    let report = with_cx(|cx| system.step(0.125, cx)).expect("converged Newton trial");
+    let actual = system.last_input(input);
+    let x = 1.0e-9 / (1.0 - 1.0e6);
+    assert!((actual[0] - x).abs() < 1.0e-27, "{actual:?}");
+    assert!((actual[1] - (1.0e6 + 1.0e23 * x * x)).abs() < 1.0e-6);
+    assert_eq!(report.iterations, 1);
+    assert_eq!(system.state::<[f64; 2]>(node).unwrap(), actual);
+    assert_eq!((system.steps(), system.time_s()), (1, 0.125));
+}
+
 #[test]
 fn an_exact_smooth_fixed_point_needs_no_iteration_budget() {
     let (mut system, node, input, output) = exponential_feedback(true, false, 1.0);

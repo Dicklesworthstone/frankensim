@@ -548,7 +548,11 @@ The search merit is the maximum residual above a frozen absolute/roundoff
 allowance, normalized by scales from the preceding valid iterate and the
 full Newton correction. These remain fixed on that correction's search,
 so a growing trial cannot disguise its error with its own large outputs.
-The accepted trial satisfies merit <= (1 - 1e-4 * fraction) * prior_merit.
+An unconverged trial must satisfy
+merit <= (1 - 1e-4 * fraction) * prior_merit before the next Newton correction.
+A trial satisfying both the ordinary residual and propagated-residual checks
+finishes without this search test: roundoff can increase a frozen merit even
+when the solution meets every unchanged convergence tolerance.
 A coordinate with zero prior scale and zero correction is omitted only
 from this merit: curvature can open it, and the ordinary residual checks
 still judge it immediately.
@@ -565,12 +569,15 @@ bracket plans retain their policies. Residual propagation, conservation,
 admission and atomic publication still govern physical-step acceptance.
 Sufficient decrease does not establish global convergence or uniqueness.
 
-Numeric workspace is allocated at sealing; the merit reuses existing
-scale/floor scratch. A recovered typed error still uses the existing boxed
-error representation, so that failure path is not claimed allocation-free.
+Numeric workspace is allocated at sealing; the search borrows the existing
+fixed-point vectors for its frozen scale, floor and correction, leaving
+residual scratch free for each trial's convergence checks. A recovered typed
+error still uses the existing boxed error representation, so that failure
+path is not claimed allocation-free.
 `tests/smooth_support.rs` compares logarithmic and exponential feedback
 with independent analytic/bracketed references, with declared/differenced
-tangents, finite overshoot, initially zero nonlinear coordinates, budget
+tangents, finite overshoot, initially zero nonlinear coordinates, a converged
+curved follower whose search merit starts at roundoff, budget
 exhaustion, rollback/replay, cancellation and shortening.
 
 ## State-triggered thresholds

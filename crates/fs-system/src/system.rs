@@ -2497,6 +2497,8 @@ struct BlockWork {
     found: Found,
     /// Pre-allocated fixed-point iterate vectors (current `x`, image `G(x)`,
     /// next `x_next`) and IQN-ILS scratch so warm fixed-point steps allocate nothing.
+    /// The interface Newton solver borrows the vectors for the frozen search
+    /// scale, floor and correction while judging each trial for convergence.
     fp_current: Vec<f64>,
     fp_image: Vec<f64>,
     fp_next: Vec<f64>,
@@ -4243,6 +4245,9 @@ impl System {
             scale,
             kind_rounding,
             found,
+            fp_current: search_scale,
+            fp_image: search_floor,
+            fp_next: correction,
             ..
         } = work;
         let affine = *affine;
@@ -4265,9 +4270,11 @@ impl System {
         // `slopes` are this step's own.
         let mut assembled = false;
         // Zero until the block has a valid iterate and a Newton correction.
-        // `residual` holds that correction until the next proposals succeed.
         let mut update_fraction = 0.0;
         let mut preceding_merit = 0.0;
+        // Keep the first owner refusal for the whole correction's search,
+        // including successful trials that still need a shorter update.
+        let mut first_refusal = None;
         // A trial starts from the values the last step ended with. For the
         // component on a load line those are the flows of the last step, not
         // the released flows of this one, and whatever it answers there is
@@ -4285,8 +4292,6 @@ impl System {
             self.release(block, unknowns, residual, condensed)?;
         }
         loop {
-            let mut first_refusal = None;
-            let mut merit_exhausted = false;
             loop {
                 cx.checkpoint().map_err(|_| SystemError::Cancelled)?;
                 let mut refused = None;
@@ -4359,33 +4364,29 @@ impl System {
                     // An owner's first typed refusal stays authoritative if
                     // this ray exhausts its budget, even if a later proposal
                     // succeeds but fails the residual-decrease test.
-                    if first_refusal.is_none() {
-                        first_refusal = Some(error);
+                    let first = first_refusal.take().unwrap_or(error);
+                    if !self.backtrack_update(
+                        unknowns,
+                        update_start,
+                        correction,
+                        &mut update_fraction,
+                        &mut iterations,
+                    ) {
+                        return Err(first);
                     }
-                } else if !can_backtrack
-                    || update_fraction == 0.0
-                    || self.update_merit(unknowns, scale, floor)
-                        <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit
-                {
-                    break;
-                }
-                if !self.backtrack_update(
-                    unknowns,
-                    update_start,
-                    residual,
-                    &mut update_fraction,
-                    &mut iterations,
-                ) {
-                    if let Some(error) = first_refusal {
-                        return Err(error);
-                    }
-                    // Every proposal succeeded. Measure its actual residual
-                    // below before reporting exhaustion, not the correction
-                    // still held in `residual` here.
-                    merit_exhausted = true;
+                    first_refusal = Some(first);
+                } else {
                     break;
                 }
             }
+            // Convergence is authoritative. Near a fixed point, rounding can
+            // increase a frozen search merit while both ordinary residual
+            // tests are satisfied. Judge those tests before retracting the
+            // trial; the frozen metric and correction live in separate scratch.
+            let decreases = !can_backtrack
+                || update_fraction == 0.0
+                || self.update_merit(unknowns, search_scale, search_floor)
+                    <= (1.0 - 1.0e-4 * update_fraction) * preceding_merit;
             // The scale of an unknown is the size of the terms its driver
             // sums, not of their total: a force balance near rest is a small
             // difference of large efforts, and its residual cannot be driven
@@ -4499,9 +4500,6 @@ impl System {
                     }
                 }
             }
-            if merit_exhausted {
-                return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
-            }
             // A residual that passes its own test can still be large for
             // what reads it. An effort is a gauge quantity: a temperature
             // open by 1e-12 of 300 K is 3e-10 K, and a conductance that
@@ -4575,6 +4573,21 @@ impl System {
                     residual_linf: linf,
                 });
                 return Ok(Ok(iterations));
+            }
+            if !decreases {
+                if self.backtrack_update(
+                    unknowns,
+                    update_start,
+                    correction,
+                    &mut update_fraction,
+                    &mut iterations,
+                ) {
+                    continue;
+                }
+                if let Some(error) = first_refusal {
+                    return Err(error);
+                }
+                return Err(self.not_converged(nodes, unknowns, residual, iterations, worst.0));
             }
             if iterations >= self.config.max_iterations && !judged_below {
                 let l2 = residual.iter().map(|r| r * r).sum::<f64>().sqrt();
@@ -4839,21 +4852,23 @@ impl System {
                 // its linearization moves it; no arbitrary unit floor is
                 // introduced. Rounding floors are frozen on the same ray.
                 for (row, &index) in unknowns.iter().enumerate() {
-                    scale[row] = scale[row].max(residual[row].abs());
-                    floor[row] = self.config.absolute_tolerance
-                        + ROUNDING_UNITS * f64::EPSILON * scale[row]
+                    search_scale[row] = scale[row].max(residual[row].abs());
+                    search_floor[row] = self.config.absolute_tolerance
+                        + ROUNDING_UNITS * f64::EPSILON * search_scale[row]
                         + ROUNDING_UNITS * f64::EPSILON * rounding[row];
                     if self.input_is_energy_rate[index] {
-                        floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
+                        search_floor[row] += ROUNDING_UNITS * f64::EPSILON * power_scale;
                     }
                     update_start[row] = self.inputs[index];
                 }
-                preceding_merit = self.update_merit(unknowns, scale, floor);
+                preceding_merit = self.update_merit(unknowns, search_scale, search_floor);
+                correction.copy_from_slice(residual);
             }
             for (row, &index) in unknowns.iter().enumerate() {
                 self.inputs[index] += residual[row];
             }
             update_fraction = 1.0;
+            first_refusal = None;
         }
     }
 
