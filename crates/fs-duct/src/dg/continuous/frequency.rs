@@ -88,18 +88,16 @@ impl<M: DgMedium> DgDuct<M> {
         view.admit_frequency(omega_rad_s)?;
         admit_tolerance(relative_tolerance)?;
         admit_work(view, maximum_work, true)?;
-        let flows = view.resolve_flows(inflows)?;
         let slopes = inflow_derivatives.unwrap_or(&[]);
         let derivative_flows = view.resolve_flows(slopes)?;
-        let (state, factor, scale) = view.solve_harmonic_state(omega_rad_s, &flows, cancelled)?;
-        let response = view.observe_harmonic(
+        let (response, factor, scale) = view.solve_harmonic_response(
             omega_rad_s,
-            &state,
             inflows,
             maximum_work,
             relative_tolerance,
             cancelled,
         )?;
+        let state = &response.energy_coordinates;
         let mut derivative = Vec::with_capacity(state.len());
         for (i, &x) in state.iter().enumerate() {
             poll(cancelled)?;
@@ -114,9 +112,7 @@ impl<M: DgMedium> DgDuct<M> {
             }
             derivative.push(scaled);
         }
-        factor
-            .solve_with_cancel(&mut derivative, &mut *cancelled)
-            .map_err(lu_error)?;
+        factor.solve(&mut derivative, cancelled)?;
         let derivative = view.observe_harmonic_frequency_derivative(
             &response,
             &derivative,

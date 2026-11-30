@@ -4,13 +4,15 @@
 //! Peak phasors use exp(-i omega t). This is the frozen linear spatial model;
 //! its spatial and constitutive-band errors remain separate from solve residuals.
 use super::*;
+mod diagonal_memory;
+use diagonal_memory::DiagonalMemoryFactor;
 mod frequency;
 mod scattering;
 pub use scattering::{DgScatteringFactor, DgScatteringPort, DgScatteringResponse};
-/// Driven pressure peaks across an explicitly sampled physical frequency band.
-pub mod resonance;
 /// Free resonance and decay of the complete original material-memory operator.
 pub mod poles;
+/// Driven pressure peaks across an explicitly sampled physical frequency band.
+pub mod resonance;
 /// Transactional source-bound adoption after a complete coupled trajectory.
 pub mod state;
 pub use frequency::{DgHarmonicDerivative, DgHarmonicFrequencyResponse, DgHarmonicPortDerivative};
@@ -105,7 +107,9 @@ impl<M: DgMedium> DgDuct<M> {
 
     /// Solve continuous peak-phasor flow forcing with exp(-i omega t).
     /// Missing ports receive zero flow; unknown or repeated IDs refuse.
-    /// All memories remain explicit, using the existing cancellable complex LU.
+    /// Diagonal viscothermal memories are eliminated exactly and reconstructed
+    /// before observing the original complete system. Other factorizations use
+    /// the existing cancellable complex LU on the entire operator.
     /// A singular isolated lossless response refuses; coupled consumers retain
     /// these coordinates through continuous_operator instead of inverting it.
     ///
@@ -127,58 +131,96 @@ impl<M: DgMedium> DgDuct<M> {
         view.admit_frequency(omega_rad_s)?;
         view.admit_work(maximum_work, true)?;
         admit_tolerance(relative_tolerance)?;
-        let flows = view.resolve_flows(inflows)?;
-        let (state, _, _) = view.solve_harmonic_state(omega_rad_s, &flows, cancelled)?;
-        view.observe_harmonic(
+        view.solve_harmonic_response(
             omega_rad_s,
-            &state,
             inflows,
             maximum_work,
             relative_tolerance,
             cancelled,
         )
+        .map(|(response, _, _)| response)
+    }
+}
+
+enum HarmonicFactor<'a> {
+    Full(LuComplex),
+    DiagonalMemory(DiagonalMemoryFactor<'a>),
+}
+
+impl HarmonicFactor<'_> {
+    fn solve(
+        &self,
+        rhs: &mut [C64],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<(), DuctError> {
+        match self {
+            Self::Full(factor) => factor.solve_with_cancel(rhs, cancelled).map_err(lu_error),
+            Self::DiagonalMemory(factor) => factor.solve(rhs, cancelled),
+        }
     }
 }
 
 impl<M: DgMedium> DgContinuous<'_, M> {
-    // Share the original assembly and LU with analytic frequency tangents.
-    // The caller admits dimension/work, frequency, tolerance and source flows.
-    fn solve_harmonic_state(
+    // Both entry points observe the same checked state and reuse its accepted
+    // factor. The caller admits dimension/work, frequency and tolerance.
+    fn solve_harmonic_response(
         &self,
         omega_rad_s: f64,
-        flows: &[C64],
+        inflows: &[(PortId, C64)],
+        maximum_work: usize,
+        relative_tolerance: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(Vec<C64>, LuComplex, f64), DuctError> {
+    ) -> Result<(DgHarmonicResponse, HarmonicFactor<'_>, f64), DuctError> {
         let n = self.dimension();
-        let scale = self
-            .duct
-            .l_tilde
-            .iter()
-            .fold(omega_rad_s, |a, b| a.max(b.abs()));
+        let generator = self.generator_per_s();
+        let scale = generator.iter().fold(omega_rad_s, |a, b| a.max(b.abs()));
         if !scale.is_finite() {
             return Err(invalid("DG harmonic operator is not finite"));
         }
+        let flows = self.resolve_flows(inflows)?;
+        let mut rhs = Vec::with_capacity(n);
+        for i in 0..n {
+            poll(cancelled)?;
+            let source = self.forcing(i, &flows);
+            rhs.push(C64::new(source.re / scale, source.im / scale));
+        }
+        if rhs.iter().any(|&x| !finite(x)) {
+            return Err(invalid("DG harmonic forcing overflow"));
+        }
+        let observe = |factor: &HarmonicFactor<'_>, mut state: Vec<C64>, cancelled: &mut _| {
+            factor.solve(&mut state, cancelled)?;
+            self.observe_harmonic(
+                omega_rad_s,
+                &state,
+                inflows,
+                maximum_work,
+                relative_tolerance,
+                cancelled,
+            )
+        };
+        if let Some(reduced) = self.factor_diagonal_memory(omega_rad_s, scale, cancelled)? {
+            let factor = HarmonicFactor::DiagonalMemory(reduced);
+            match observe(&factor, rhs.clone(), cancelled) {
+                Ok(response) => return Ok((response, factor, scale)),
+                Err(error @ DuctError::Cancelled { .. }) => return Err(error),
+                Err(_) => {}
+            }
+        }
         let mut matrix = vec![C64::ZERO; n * n];
-        let mut state = vec![C64::ZERO; n];
         for i in 0..n {
             poll(cancelled)?;
             for j in 0..n {
                 matrix[i * n + j] = C64::new(
-                    -self.duct.l_tilde[i * n + j] / scale,
+                    -generator[i * n + j] / scale,
                     if i == j { -omega_rad_s / scale } else { 0.0 },
                 );
             }
-            let rhs = self.forcing(i, flows);
-            state[i] = C64::new(rhs.re / scale, rhs.im / scale);
         }
-        if state.iter().any(|&x| !finite(x)) {
-            return Err(invalid("DG harmonic forcing overflow"));
-        }
-        let factor = lu_complex_with_cancel(&matrix, n, &mut *cancelled).map_err(lu_error)?;
-        factor
-            .solve_with_cancel(&mut state, &mut *cancelled)
-            .map_err(lu_error)?;
-        Ok((state, factor, scale))
+        let factor = HarmonicFactor::Full(
+            lu_complex_with_cancel(&matrix, n, &mut *cancelled).map_err(lu_error)?,
+        );
+        let response = observe(&factor, rhs, cancelled)?;
+        Ok((response, factor, scale))
     }
 }
 
