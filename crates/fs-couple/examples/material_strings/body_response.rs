@@ -8,7 +8,7 @@ use fs_couple::shear_shell::coating::harmonic::{
 };
 use fs_couple::shear_shell::{MaterialShellImage, assembly::MaterialShellAssemblyImage};
 use fs_math::c64::C64;
-use std::{ffi::OsString, fmt::Write as _, fs::OpenOptions, io::Write as _, path::PathBuf};
+use std::{ffi::OsString, fmt::Write as _, fs::OpenOptions, io::Write as _, path::{Path, PathBuf}};
 
 #[path = "body_response/loaded.rs"]
 mod loaded;
@@ -155,6 +155,9 @@ impl Options {
 
     pub(super) const fn analysis_only(&self) -> bool {
         self.analysis_only
+    }
+    pub(super) fn output_path(&self) -> &Path {
+        &self.output
     }
     pub(super) const fn loaded(&self) -> bool {
         self.loaded

@@ -54,7 +54,7 @@ mod native_input;
 #[path = "../src/bin/music_render/json.rs"]
 mod json;
 use json::json_string;
-use std::{collections::BTreeMap, error::Error, fs::{File,OpenOptions}, io::{Read,Seek,Write}, path::Path};
+use std::{collections::BTreeMap, error::Error, fs::{File,OpenOptions}, io::{ErrorKind,Read,Seek,Write}, path::{Path,PathBuf}};
 use fs_couple::bowed_string::runtime::reciprocal::bank::{
     MaterialStringSource,ReciprocalStringBank,StringBankOptions,StringBowLocation,residual};
 use fs_couple::bowed_string::runtime::reciprocal::bank::plate::{SharedMaterialPlateBody,SharedPlateBridge};
@@ -80,7 +80,7 @@ use fs_couple::air_path::cylinder::CylinderFlowResolution;
 use fs_couple::render::schedule::force::coupled::contact::friction::ModalFrictionConfig;
 use fs_couple::render::schedule::force::coupled::contact::friction::interface::DryFrictionBinding;
 use fs_couple::render::schedule::force::coupled::contact::friction::nonlinear::NonlinearModalConfig;
-use fs_couple::render::schedule::force::coupled::contact::friction::multiple::MultiFrictionConfig;
+use fs_couple::render::schedule::force::coupled::contact::friction::multiple::{MultiFrictionConfig,MultiFrictionModalSystem};
 use fs_couple::string_specimen::{with_uniform_circular_material_state,
     with_uniform_circular_material_and_constraints, StringGeometryConstraint, StringPrestress,
     KELVIN_VOIGT_BENDING_VISCOSITY_PROPERTY as ETA};
@@ -782,23 +782,21 @@ impl Ready {
     }
     fn write_observed<W:Write+Seek>(&mut self,output:W,trace:Option<&mut dyn Write>,
         decimate:bool,gate:&CancelGate)->Result<(W,WavStreamSummary)> {
+        self.write_diagnostics(output,trace,None,decimate,gate)
+    }
+    fn write_diagnostics<W:Write+Seek>(&mut self,output:W,bow:Option<&mut dyn Write>,
+        energy:Option<&mut dyn Write>,decimate:bool,gate:&CancelGate)->Result<(W,WavStreamSummary)> {
         // Thermal rosin binds to this performance for the render only; the
         // receipt is kept even when the render refuses part way through.
         if let Some((_,params))=&self.rosin {
             let mut rosin=self.performance.with_rosin_thermal(*params)?;
-            let result=match trace {
-                Some(trace)=>write_traced_pressure(&mut rosin,output,trace,&self.spec,
-                    decimate,gate,|rosin|rosin.performance().bank().system().last_frame()),
-                None=>write_pressure(&mut rosin,output,&self.spec,decimate,gate),
-            };
+            let result=write_diagnostic_pressure(&mut rosin,output,(bow,energy),&self.spec,
+                decimate,gate,|rosin|rosin.performance().bank().system());
             self.rosin_receipt=Some(rosin.into_rosin());
             return result;
         }
-        match trace {
-            Some(trace)=>write_traced_pressure(&mut self.performance,output,trace,&self.spec,
-                decimate,gate,|performance|performance.bank().system().last_frame()),
-            None=>write_pressure(&mut self.performance,output,&self.spec,decimate,gate),
-        }
+        write_diagnostic_pressure(&mut self.performance,output,(bow,energy),&self.spec,
+            decimate,gate,|performance|performance.bank().system())
     }
     /// `write` one sample per callback, with each accepted sample's connection reactions in `forces` (see
     /// `write_bridge_force_pressure`). The WAV bytes are `write`'s, as for `write_traced`.
@@ -865,23 +863,58 @@ fn write_pressure<S:PressureRenderer,W:Write+Seek>(source:&mut S,output:W,spec:&
     Ok(result)
 }
 
+const BOW_TRACE_HEADER:&str="sample\tport\tregime\tslip_velocity_m_s\ttraction_n\tnormal_force_n";
+
+fn write_bow_sample(trace:&mut dyn Write,
+    frame:&fs_couple::render::schedule::force::coupled::contact::friction::multiple::MultiFrictionFrame,rate:u32)->Result<()> {
+    for (port,p) in frame.ports.iter().enumerate() {
+        writeln!(trace,"{}\t{port}\t{:?}\t{:e}\t{:e}\t{:e}",frame.sample,p.regime,
+            p.slip_distance_m*f64::from(rate),p.traction_n,p.normal_force_n)?;
+    }
+    Ok(())
+}
+
 fn write_traced_pressure<S:PressureRenderer,W:Write+Seek>(source:&mut S,output:W,
     trace:&mut dyn Write,spec:&input::Spec,decimate:bool,gate:&CancelGate,
     frame:impl for<'s> Fn(&'s S)->Option<&'s fs_couple::render::schedule::force::coupled::contact::friction::multiple::MultiFrictionFrame>)
     ->Result<(W,WavStreamSummary)> {
-    writeln!(trace,"sample\tport\tregime\tslip_velocity_m_s\ttraction_n\tnormal_force_n")?;
+    writeln!(trace,"{BOW_TRACE_HEADER}")?;
     let mut observed=ObservedPressure { source,failure:None,observe:|source:&S|->Result<()> {
         let frame=frame(source).ok_or("a rendered sample left no accepted bow frame")?;
-        for (port,p) in frame.ports.iter().enumerate() {
-            writeln!(trace,"{}\t{port}\t{:?}\t{:e}\t{:e}\t{:e}",frame.sample,p.regime,
-                p.slip_distance_m*f64::from(spec.rate),p.traction_n,p.normal_force_n)?;
-        }
+        write_bow_sample(trace,frame,spec.rate)
+    } };
+    let result=write_pressure(&mut observed,output,spec,decimate,gate);
+    if let Some(error)=observed.failure { return Err(error); }
+    result
+}
+fn write_diagnostic_pressure<S:PressureRenderer,W:Write+Seek>(source:&mut S,output:W,
+    (mut bow,energy):(Option<&mut dyn Write>,Option<&mut dyn Write>),spec:&input::Spec,decimate:bool,gate:&CancelGate,
+    system:impl for<'s> Fn(&'s S)->&'s MultiFrictionModalSystem)->Result<(W,WavStreamSummary)> {
+    let Some(energy)=energy else {
+        return match bow {
+            Some(trace)=>write_traced_pressure(source,output,trace,spec,decimate,gate,|source|system(source).last_frame()),
+            None=>write_pressure(source,output,spec,decimate,gate),
+        };
+    };
+    if let Some(trace)=bow.as_deref_mut() { writeln!(trace,"{BOW_TRACE_HEADER}")?; }
+    writeln!(energy,"sample\tmodal_energy_j\tconnection_energy_j\tmaterial_energy_j\tradiation_energy_j\texternal_work_j\tcomponent_loss_j\tconnection_loss_j\tmaterial_loss_j\tradiation_loss_j\tnumerical_loss_j\tenergy_residual_j\tenergy_tolerance_j")?;
+    let mut observed=ObservedPressure { source,failure:None,observe:|source:&S|->Result<()> {
+        let system=system(source);
+        let bow_frame=system.last_frame().ok_or("a rendered sample left no accepted bow frame")?;
+        let frame=system.coupled_frame().ok_or("a rendered sample left no accepted network energy frame")?;
+        if frame.sample!=bow_frame.sample { return Err("accepted bow and network energy clocks differ".into()); }
+        if let Some(trace)=bow.as_deref_mut() { write_bow_sample(trace,bow_frame,spec.rate)?; }
+        writeln!(energy,"{}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}\t{:e}",
+            frame.sample,frame.modal_energy_j,frame.connection_energy_j,frame.material_energy_j,frame.radiation_energy_j,
+            frame.external_work_j,frame.component_dissipation_j,frame.connection_dissipation_j,frame.material_dissipation_j,
+            frame.radiation_dissipation_j,frame.numerical_dissipation_j,frame.energy_residual_j,frame.energy_tolerance_j)?;
         Ok(())
     } };
     let result=write_pressure(&mut observed,output,spec,decimate,gate);
     if let Some(error)=observed.failure { return Err(error); }
     result
 }
+
 /// `--bridge-force`: every accepted mechanical sample's connection reactions [N] beside the WAV. One row per sample: the
 /// physical sample, then one column per connection of the coupled network, in the network's order (each string's own
 /// connections first, in string order, then receiver links). For a pair connection the value is the force on its left
@@ -932,7 +965,7 @@ fn assemble_shell(args:&[std::ffi::OsString])->Result<()> {
     }
     Ok(())
 }
-/// Take `NAME PATH` (`--observer-store DIR`, `--bow-trace FILE`, `--bridge-force FILE`) out of the option pairs; the rest pass on.
+/// Take `NAME PATH` (such as `--energy-trace FILE`) out of the option pairs and keep the other pairs.
 fn path_option<'a>(args:&'a [std::ffi::OsString],name:&str)->Result<(Option<&'a Path>,Vec<std::ffi::OsString>)> {
     let (mut path,mut rest)=(None,Vec::new());
     for pair in args.chunks(2) {
@@ -942,6 +975,33 @@ fn path_option<'a>(args:&'a [std::ffi::OsString],name:&str)->Result<(Option<&'a 
     }
     Ok((path,rest))
 }
+
+fn validate_energy_trace_destination<'a>(energy: &Path, other_outputs: impl Iterator<Item = &'a Path>) -> Result<()> {
+    fn destination(path: &Path) -> Result<PathBuf> {
+        let name = path.file_name().ok_or_else(|| format!("output needs a file name: {}", path.display()))?;
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        Ok(std::fs::canonicalize(parent)?.join(name))
+    }
+
+    let energy = destination(energy)?;
+    match std::fs::symlink_metadata(&energy) {
+        Ok(_) => return Err(format!("--energy-trace path already exists: {}", energy.display()).into()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {},
+        Err(error) => return Err(error.into()),
+    }
+    for path in other_outputs {
+        let other = destination(path)?;
+        // An absent basename can still alias a new file on a case-folding volume.
+        if other.parent() == energy.parent()
+            && other.file_name().zip(energy.file_name())
+                .is_some_and(|(output, trace)| output.eq_ignore_ascii_case(trace))
+        {
+            return Err("--energy-trace must have a path distinct from the WAV, bow trace and body response".into());
+        }
+    }
+    Ok(())
+}
+
 fn main()->Result<()> {
     let raw=std::env::args_os().collect::<Vec<_>>();
     let (workers,raw)=workers_option(&raw)?;
@@ -1035,14 +1095,23 @@ fn run(raw:&[std::ffi::OsString])->Result<()> {
         return Err("--self-contained refuses --skin-load-store; the skin load must be computed from attached physical sources".into());
     }
     let (trace_path,options)=path_option(&options,"--bow-trace")?;
+    let (energy_path,options)=path_option(&options,"--energy-trace")?;
     let (thermal_path,options)=path_option(&options,"--contact-thermal")?;
     let (force_path,options)=path_option(&options,"--bridge-force")?;
-    if response_only && (store_dir.is_some() || trace_path.is_some() || thermal_path.is_some() || force_path.is_some()
+    if response_only && (store_dir.is_some() || trace_path.is_some() || energy_path.is_some() || thermal_path.is_some() || force_path.is_some()
         || source_options.decimate) {
         return Err("response-only commands accept body/source options; playback observer stores, traces, contact heat and decimation need a WAV render".into());
     }
     if force_path.is_some() && (trace_path.is_some() || thermal_path.is_some()) {
         return Err("--bridge-force writes its own per-sample file; run it without --bow-trace or --contact-thermal".into());
+    }
+    if energy_path.is_some() && (force_path.is_some() || thermal_path.is_some()) {
+        return Err("--energy-trace accepts --bow-trace; --bridge-force and --contact-thermal use separate render writers".into());
+    }
+    if let Some(energy) = energy_path {
+        let outputs = [Some(Path::new(&args[2])), trace_path,
+            response_options.as_ref().map(body_response::Options::output_path)];
+        validate_energy_trace_destination(energy, outputs.into_iter().flatten())?;
     }
     let thermal_profile=thermal_path.map(|p|contact_thermal::Profile::parse(
         &sources.read_option(p,contact_thermal::MAX_BYTES)?)).transpose()?;
@@ -1381,15 +1450,19 @@ fn run(raw:&[std::ffi::OsString])->Result<()> {
     let mut trace=trace_path.map(|path|OpenOptions::new().write(true).create_new(true).open(path)
         .map(std::io::BufWriter::new)).transpose()?;
     let trace_writer=trace.as_mut().map(|writer|writer as &mut dyn Write);
+    let mut energy=energy_path.map(|path|OpenOptions::new().write(true).create_new(true).open(path)
+        .map(std::io::BufWriter::new)).transpose()?;
+    let energy_writer=energy.as_mut().map(|writer|writer as &mut dyn Write);
     let mut bridge_forces=force_path.map(|path|OpenOptions::new().write(true).create_new(true).open(path)
         .map(std::io::BufWriter::new)).transpose()?;
     let written=match (&contact_heat,bridge_forces.as_mut()) {
         (Some(heat),_)=>heat.write_observed(&mut ready,output,trace_writer,source_options.decimate,&gate),
         (None,Some(forces))=>ready.write_bridge_forces(output,forces,source_options.decimate,&gate),
-        (None,None)=>ready.write_observed(output,trace_writer,source_options.decimate,&gate),
+        (None,None)=>ready.write_diagnostics(output,trace_writer,energy_writer,source_options.decimate,&gate),
     };
     coating_strain::describe(&ready.performance,&mut std::io::stderr().lock())?;
     if let Some(trace)=trace.as_mut() { trace.flush()?; }
+    if let Some(energy)=energy.as_mut() { energy.flush()?; }
     if let Some(forces)=bridge_forces.as_mut() { forces.flush()?; }
     if let Some(ports)=&ready.rosin_receipt { rosin_thermal::receipt(ports); }
     let (_,summary)=written.map_err(|e|format!("WAV not completed; keep/discard its partial prefix explicitly: {e}"))?;
