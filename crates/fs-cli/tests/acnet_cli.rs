@@ -94,9 +94,36 @@ fn solves_lost_neutral_and_matches_millman() {
     );
 }
 
+/// A negative-zero component is written as `0.0`; strict canonical-JSON
+/// readers refuse `-0.0`. The ideal source fixes `l2` to its emf exactly, so
+/// the `-0.0` imaginary part reaches the report writer.
+#[test]
+fn reports_write_no_negative_zero() {
+    let body =
+        lost_neutral("plus_j_omega_t", "rms").replace("\"emf\":[-120,0]", "\"emf\":[-120,-0.0]");
+    let out = run(&write("negative_zero", &body));
+    let negative_zero = out.stdout.match_indices("-0.0").any(|(i, m)| {
+        !out.stdout[i + m.len()..].starts_with(|c: char| c.is_ascii_digit() || c == 'e')
+    });
+    verdict(
+        "negative-zero",
+        out.exit_code == 0 && out.stdout.contains("\"v\":[-120.0,0.0]") && !negative_zero,
+        &format!("exit {} {}", out.exit_code, out.stdout.trim()),
+    );
+}
+
 #[test]
 fn refusals_carry_stable_codes() {
-    let cases: [(&str, String, u8, &str); 7] = [
+    let cases: [(&str, String, u8, &str); 8] = [
+        (
+            // Finite inputs and voltages, but the 1e300 V source's absorbed
+            // power (about 1e300 V x 2.7e298 A) overflows: the run refuses
+            // instead of writing `null` where a number belongs.
+            "non-finite-report",
+            lost_neutral("plus_j_omega_t", "rms").replace("\"emf\":[120,0]", "\"emf\":[1e300,0]"),
+            4,
+            "acnet.non_finite_report",
+        ),
         (
             "time-sign",
             lost_neutral("minus_i_omega_t", "rms"),

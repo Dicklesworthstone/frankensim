@@ -70,17 +70,54 @@ fn quote(s: &str) -> String {
     out
 }
 
-/// Shortest round-trip JSON number; non-finite values become `null`.
-fn num(v: f64) -> String {
-    if v.is_finite() {
-        format!("{v:?}")
-    } else {
-        "null".into()
+/// Shortest round-trip JSON number for the report field at `path`.
+///
+/// JSON has no non-finite numbers, and `null` in a number's place would be a
+/// silent coercion, so a non-finite value refuses the whole run
+/// (`acnet.non_finite_report`, exit 4) and nothing is written to stdout.
+/// Negative zero is written as `0.0`: its sign carries nothing here, and
+/// strict canonical-JSON readers refuse `-0.0`.
+fn num(v: f64, path: &str) -> Result<String, Failure> {
+    if !v.is_finite() {
+        return Err(Failure {
+            code: "acnet.non_finite_report".into(),
+            message: format!(
+                "report field {path} is {v}, which JSON cannot carry; the run is refused"
+            ),
+        });
     }
+    let v = if v == 0.0 { 0.0 } else { v };
+    Ok(format!("{v:?}"))
 }
 
-fn complex(z: C64) -> String {
-    format!("[{},{}]", num(z.re), num(z.im))
+fn complex(z: C64, path: &str) -> Result<String, Failure> {
+    Ok(format!(
+        "[{},{}]",
+        num(z.re, &format!("{path}[0]"))?,
+        num(z.im, &format!("{path}[1]"))?
+    ))
+}
+
+fn complex_array(values: &[C64], path: &str) -> Result<String, Failure> {
+    let items = values
+        .iter()
+        .enumerate()
+        .map(|(t, &z)| complex(z, &format!("{path}[{t}]")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(format!("[{}]", items.join(",")))
+}
+
+/// `null` when the solve could not attribute the power (indeterminate
+/// currents), otherwise `{p_w, q_var}`.
+fn absorbed_power(s: Option<C64>, path: &str) -> Result<String, Failure> {
+    match s {
+        None => Ok("null".into()),
+        Some(s) => Ok(format!(
+            "{{\"p_w\":{},\"q_var\":{}}}",
+            num(s.re, &format!("{path}.p_w"))?,
+            num(s.im, &format!("{path}.q_var"))?
+        )),
+    }
 }
 
 fn object<'a>(value: &'a J, allowed: &[&str], path: &str) -> Result<&'a [(String, J)], Failure> {
@@ -333,36 +370,42 @@ fn error_code(e: &AcNetError) -> &'static str {
     }
 }
 
-fn uncertainty(u: UncertaintyState) -> String {
-    match u {
+fn uncertainty(u: UncertaintyState, path: &str) -> Result<String, Failure> {
+    Ok(match u {
         UncertaintyState::Unknown => "{\"state\":\"unknown\"}".into(),
         UncertaintyState::NotApplicable => "{\"state\":\"not_applicable\"}".into(),
         UncertaintyState::NotStated => "{\"state\":\"not_stated\"}".into(),
-        UncertaintyState::RelativeEstimate(v) => {
-            format!("{{\"state\":\"relative_estimate\",\"value\":{}}}", num(v))
-        }
-    }
+        UncertaintyState::RelativeEstimate(v) => format!(
+            "{{\"state\":\"relative_estimate\",\"value\":{}}}",
+            num(v, &format!("{path}.value"))?
+        ),
+    })
 }
 
-fn opt(v: Option<f64>) -> String {
-    v.map_or_else(|| "null".into(), num)
+/// `null` only for a quantity the solve did not compute (`None`).
+fn opt(v: Option<f64>, path: &str) -> Result<String, Failure> {
+    v.map_or_else(|| Ok("null".into()), |x| num(x, path))
 }
 
-fn render(spec: &NetworkSpec, r: &NetworkReport) -> String {
+fn render(spec: &NetworkSpec, r: &NetworkReport) -> Result<String, Failure> {
     let mut out = format!(
         "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":[",
         quote(RESULT_SCHEMA),
-        num(spec.frequency_hz)
+        num(spec.frequency_hz, "frequency_hz")?
     );
     for (i, n) in r.node_voltages.iter().enumerate() {
         let sep = if i == 0 { "" } else { "," };
+        let path = format!("node_voltages[{i}]");
         let _ = write!(
             out,
             "{sep}{{\"node\":{},\"v\":{},\"magnitude\":{},\"angle_deg\":{}}}",
             quote(&n.node),
-            complex(n.voltage),
-            num(n.voltage.abs()),
-            num(n.voltage.im.atan2(n.voltage.re).to_degrees())
+            complex(n.voltage, &format!("{path}.v"))?,
+            num(n.voltage.abs(), &format!("{path}.magnitude"))?,
+            num(
+                n.voltage.im.atan2(n.voltage.re).to_degrees(),
+                &format!("{path}.angle_deg")
+            )?
         );
     }
     out.push_str("],\"elements\":[");
@@ -370,10 +413,7 @@ fn render(spec: &NetworkSpec, r: &NetworkReport) -> String {
         let sep = if i == 0 { "" } else { "," };
         let (currents, indeterminate) = match &e.currents {
             ElementCurrents::Computed(c) => (
-                format!(
-                    "[{}]",
-                    c.iter().map(|&z| complex(z)).collect::<Vec<_>>().join(",")
-                ),
+                complex_array(c, &format!("elements[{i}].currents_into_terminals"))?,
                 "null".to_string(),
             ),
             ElementCurrents::Indeterminate(reason) => (
@@ -384,10 +424,7 @@ fn render(spec: &NetworkSpec, r: &NetworkReport) -> String {
                 }),
             ),
         };
-        let power = e.power_absorbed.map_or_else(
-            || "null".to_string(),
-            |s| format!("{{\"p_w\":{},\"q_var\":{}}}", num(s.re), num(s.im)),
-        );
+        let power = absorbed_power(e.power_absorbed, &format!("elements[{i}].power_absorbed"))?;
         let _ = write!(
             out,
             "{sep}{{\"id\":{},\"currents_into_terminals\":{currents},\"indeterminate\":{indeterminate},\"power_absorbed\":{power}}}",
@@ -424,21 +461,30 @@ fn render(spec: &NetworkSpec, r: &NetworkReport) -> String {
     let _ = write!(
         out,
         "],\"residuals\":{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":[{predicates}],\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},\"no_claim\":{}}}\n",
-        num(r.residuals.kcl_max_abs),
-        num(r.residuals.kcl_relative),
-        opt(r.residuals.power_balance_abs),
-        opt(r.residuals.power_balance_relative),
-        num(sym_rel),
+        num(r.residuals.kcl_max_abs, "residuals.kcl_max_abs_a")?,
+        num(r.residuals.kcl_relative, "residuals.kcl_relative")?,
+        opt(
+            r.residuals.power_balance_abs,
+            "residuals.power_balance_abs_va"
+        )?,
+        opt(
+            r.residuals.power_balance_relative,
+            "residuals.power_balance_relative"
+        )?,
+        num(sym_rel, "symmetry.max_asym_rel")?,
         r.unknowns,
         quote(estimator),
         quote(r.domain.model),
-        uncertainty(u.numerical),
-        uncertainty(u.parameter_variability),
-        uncertainty(u.measurement),
-        uncertainty(u.model_discrepancy),
+        uncertainty(u.numerical, "domain.uncertainty.numerical")?,
+        uncertainty(
+            u.parameter_variability,
+            "domain.uncertainty.parameter_variability"
+        )?,
+        uncertainty(u.measurement, "domain.uncertainty.measurement")?,
+        uncertainty(u.model_discrepancy, "domain.uncertainty.model_discrepancy")?,
         quote(NO_CLAIM),
     );
-    out
+    Ok(out)
 }
 
 fn diagnostic(exit_code: u8, failure: &Failure, json_mode: bool) -> CommandOutput {
@@ -516,10 +562,13 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         fs_acnet::solve(&spec, &cx)
     });
     match solved {
-        Ok(report) => CommandOutput {
-            exit_code: exit::SUCCESS,
-            stdout: render(&spec, &report),
-            stderr: String::new(),
+        Ok(report) => match render(&spec, &report) {
+            Ok(stdout) => CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout,
+                stderr: String::new(),
+            },
+            Err(failure) => diagnostic(exit::REFUSED, &failure, json_mode),
         },
         Err(e) => {
             let code = if matches!(e, AcNetError::Cancelled) {
