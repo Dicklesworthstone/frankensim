@@ -189,7 +189,11 @@ if [[ -f "$BASELINES" ]]; then
     if [[ "$RECORDED" == "$HASH_A" ]]; then BASELINE_VERDICT="matched"; else BASELINE_VERDICT="drifted"; fi
   fi
 fi
-receipt "{\"stage\":\"baseline\",\"lane\":\"$FIXTURE\",\"verdict\":\"$BASELINE_VERDICT\",\"recorded\":\"${RECORDED:-}\",\"observed\":\"$HASH_A\",\"determinism_class\":\"one-host\",\"change_cause\":\"M4.1-W1: physical contact measures and explicit friction parameters; string lane is a contact-free control\"}"
+CHANGE_CAUSE=null
+if [[ "$BASELINE_VERDICT" == "matched" ]]; then
+  CHANGE_CAUSE="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("baseline_change_causes", {}).get(sys.argv[2])))' "$BASELINES" "$FIXTURE")"
+fi
+receipt "{\"stage\":\"baseline\",\"lane\":\"$FIXTURE\",\"verdict\":\"$BASELINE_VERDICT\",\"recorded\":\"${RECORDED:-}\",\"observed\":\"$HASH_A\",\"determinism_class\":\"one-host\",\"change_cause\":$CHANGE_CAUSE}"
 if [[ $ENFORCE_BASELINE -eq 1 && "$BASELINE_VERDICT" == "drifted" ]]; then
   die "baseline drift under enforcement: recorded ${RECORDED:-} vs observed $HASH_A (golden event: explain and update in the same commit)"
 fi

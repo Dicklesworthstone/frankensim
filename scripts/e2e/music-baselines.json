@@ -7,5 +7,8 @@
   "reed-flanged-baffled": "ccc33cdaa609c375a1fec913854bb3d54ed5428ce0de1fcbe55277a866ef93be",
   "reed": "d7e5665e44913898c57b0bf3614e2bff07a05b4012b206b228deb4a917e64a12",
   "midi-reed": "ea806c8c4ebe9728ece529b973f412416eadb692b8fccc4f8794f965bdac442a",
-  "string": "21df49fba4a3c2a8cf1663b30b023ff416b973082c58236b64f4f982175bc487"
+  "string": "21df49fba4a3c2a8cf1663b30b023ff416b973082c58236b64f4f982175bc487",
+  "baseline_change_causes": {
+    "reed": "f0f53b52d5: use the current sample at the reed-bore junction"
+  }
 }
