@@ -235,6 +235,39 @@ class RunOutcome:
     diagnostics: List[Diagnostic] = field(default_factory=list)
     verdict: str = ""
     stage: Optional[str] = None
+    kind: Optional[str] = None
+    analysis: Optional[str] = None
+    stages_completed: Optional[int] = None
+    plan_hash: Optional[str] = None
+    report_content_hash: Optional[str] = None
+    package_root: Optional[str] = None
+    checker: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class AssemblyStage:
+    """One retained assembly stage and its content-addressed receipt."""
+    stage: str
+    op_id: int
+    receipt: str
+
+
+@dataclass(frozen=True)
+class AssemblyExplanation:
+    """Retained assembly outputs. A stage that produced no artifact leaves it absent."""
+    status: str
+    run_id: Optional[str]
+    stages_completed: Optional[int]
+    plan_hash: Optional[str]
+    lowering_receipt: Optional[Dict[str, Any]]
+    execution_plan: Optional[Dict[str, Any]]
+    causalization_audit: Optional[Dict[str, Any]]
+    window_ledger: Optional[Dict[str, Any]]
+    probe_series: Optional[Dict[str, Any]]
+    qoi_budget: Optional[Dict[str, Any]]
+    stages: List[AssemblyStage]
+    exit_code: int
+    diagnostics: List[Diagnostic]
 
 
 @dataclass(frozen=True)

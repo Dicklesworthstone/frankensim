@@ -25,6 +25,8 @@ from .exceptions import (
     CancellationError,
 )
 from .models import (
+    AssemblyExplanation,
+    AssemblyStage,
     Diagnostic,
     EngineeringReport,
     EvidenceColor,
@@ -470,8 +472,10 @@ class FrankenSimClient:
         interfaces: Optional[List[Union[str, Path]]] = None,
         strict: bool = True,
         timeout_s: Optional[float] = None,
+        *,
+        analysis: Optional[str] = None,
     ) -> RunOutcome:
-        """Execute the one-command convenience run workflow."""
+        """Run a project or assembly. Assemblies accept transient, stationary, modal or harmonic analysis."""
         args = ["run", str(project_path), str(ledger_path)]
         if materials:
             for mat in materials:
@@ -480,11 +484,31 @@ class FrankenSimClient:
             for iface in interfaces:
                 args.extend(["--interfaces", str(iface)])
 
+        if analysis is not None:
+            args.extend(["--analysis", analysis])
+        return self._execute_run(args, str(project_path), strict, timeout_s)
+
+    def resume_assembly(
+        self,
+        run_id: str,
+        ledger_path: Union[str, Path],
+        *,
+        strict: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> RunOutcome:
+        """Resume a retained assembly run with its original source, packs and analysis."""
+        return self._execute_run(
+            ["run", "--resume", run_id, str(ledger_path)], run_id, strict, timeout_s
+        )
+
+    def _execute_run(
+        self, args: List[str], subject: str, strict: bool, timeout_s: Optional[float]
+    ) -> RunOutcome:
         exit_code, data, diagnostics, _, stderr_raw = self._execute(args, timeout_s=timeout_s)
         result = RunOutcome(
             status=data.get("status", "unknown"),
             command=data.get("command", "run"),
-            subject=data.get("subject", str(project_path)),
+            subject=data.get("subject", subject),
             run_id=data.get("run", ""),
             # Empty means the engine minted no artifact (e.g. an unavailable
             # stage under strict=False): never fabricate success-shaped paths.
@@ -492,14 +516,58 @@ class FrankenSimClient:
             package_file=data.get("package", ""),
             verdict=data.get("verdict", ""),
             stage=data.get("stage"),
+            kind=data.get("kind"),
+            analysis=data.get("analysis"),
+            stages_completed=data.get("stages_completed"),
+            plan_hash=data.get("plan_hash"),
+            report_content_hash=data.get("report_content_hash"),
+            package_root=data.get("package_root"),
+            checker=data.get("checker"),
             exit_code=exit_code,
             diagnostics=diagnostics,
         )
 
         if strict and exit_code != ExitCode.SUCCESS:
-            self._raise_for_exit_code(exit_code, diagnostics, stderr_raw)
+            try:
+                self._raise_for_exit_code(exit_code, diagnostics, stderr_raw or result.status)
+            except FrankenSimError as exc:
+                exc.run_outcome = result
+                raise
 
         return result
+
+    def explain_assembly(
+        self,
+        run_id: str,
+        ledger_path: Union[str, Path],
+        *,
+        strict: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> AssemblyExplanation:
+        """Read the retained probe series, conservation ledger, QoI budget and stage receipts."""
+        exit_code, data, diagnostics, _, stderr = self._execute(
+            ["explain", run_id, str(ledger_path)], timeout_s=timeout_s
+        )
+        if strict and exit_code != ExitCode.SUCCESS:
+            self._raise_for_exit_code(exit_code, diagnostics, stderr)
+        return AssemblyExplanation(
+            status=data.get("status", "unknown"),
+            run_id=data.get("run"),
+            stages_completed=data.get("stages_completed"),
+            plan_hash=data.get("plan_hash"),
+            lowering_receipt=data.get("lowering_receipt"),
+            execution_plan=data.get("execution_plan"),
+            causalization_audit=data.get("causalization_audit"),
+            window_ledger=data.get("window_ledger"),
+            probe_series=data.get("probe_series"),
+            qoi_budget=data.get("qoi_budget"),
+            stages=[
+                AssemblyStage(stage=row["stage"], op_id=row["op_id"], receipt=row["receipt"])
+                for row in data.get("stages", [])
+            ],
+            exit_code=exit_code,
+            diagnostics=diagnostics,
+        )
 
     def compare(
         self,

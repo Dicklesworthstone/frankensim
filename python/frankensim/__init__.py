@@ -17,6 +17,8 @@ from .exceptions import (
     CancellationError,
 )
 from .models import (
+    AssemblyExplanation,
+    AssemblyStage,
     CompareResult,
     Diagnostic,
     EngineeringReport,
@@ -44,6 +46,8 @@ __all__ = [
     "UnavailableError",
     "BudgetExceededError",
     "CancellationError",
+    "AssemblyExplanation",
+    "AssemblyStage",
     "CompareResult",
     "Diagnostic",
     "EngineeringReport",
