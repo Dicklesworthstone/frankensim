@@ -1,0 +1,23 @@
+(assembly "gas_pressure_regulator"
+  (version 1) (units "SI") (seed 0x42)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 90000Pa)
+  (time-plan :horizon 0.0234375s :dt 0.000244140625s :sample-rate 4096Hz)
+
+  ; An insulated cylinder contains a fixed mass of nitrogen.
+  (part "gas" :kind cavity :geometry (cylinder 0.15m 0.20m)
+    :material "N2" :query-at (pressure 90000Pa)
+    :physics (fluid) :fidelity lumped)
+
+  ; Read the accepted pressure [Pa] every 16 physics steps. The actuator
+  ; prescribes a volume rate [m^3/s], positive for compression. Its work
+  ; raises the temperature; no heat or gas crosses the boundary.
+  (controller "regulator" :sensor ("gas" "pressure") :actuator ("gas" "pressure")
+    :sample-rate 256Hz
+    :law (pid :kp 0.00001m^3/s/Pa :ki 0m^3/s^2/Pa :kd 0m^3/Pa :setpoint 93000Pa))
+  (probe "gas_temp" :kind field-quantity :target "gas"
+    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 4096Hz)
+)
