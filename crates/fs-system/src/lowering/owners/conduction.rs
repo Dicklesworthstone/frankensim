@@ -8,6 +8,10 @@
 //! Unmatched box faces expose scalar heat ports named `x_min` through `z_max`.
 //! Sources prescribe total heat rate [W], distributed uniformly over that face;
 //! unused faces remain insulated.
+//! A directly owned surface with the same declared name as a free face exposes
+//! that face as `thermal` to scalar conductance and gray-radiation interfaces.
+//! These use the face's area-mean temperature and return uniform heat flux;
+//! they do not impose pointwise convection or radiation on the FE trace.
 //!
 //! No claim: bulk `density`, `specific_heat_capacity`, and
 //! `thermal_conductivity` are queried once at the part's declared query point
@@ -42,7 +46,7 @@ use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
     FidelityRung, PhysicsDomain, PrimitiveShape,
 };
-use fs_scenario::entity::EntityId;
+use fs_scenario::entity::{EntityId, EntityKind};
 
 use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
 use crate::elements::{ConductanceLaw, ConductanceMatrix, InterfacePoint};
@@ -648,6 +652,13 @@ fn lower(
         }
         for (name, _, _) in mean_faces(spec) {
             let port = graph.port(node, name)?;
+            for surface in input.catalog.entities().iter().filter(|entity| {
+                entity.kind() == EntityKind::Surface
+                    && entity.parent() == Some(spec.entity)
+                    && entity.declared_name() == name
+            }) {
+                graph.expose_port(surface.id(), "thermal", port);
+            }
             graph.bind_zero_boundary_if_unconnected(port);
         }
         observe_body(graph, node, spec.entity, weights, total_c);

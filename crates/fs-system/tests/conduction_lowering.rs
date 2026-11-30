@@ -1,4 +1,4 @@
-//! Named face heating reaches the finite-element owner through an assembly.
+//! Named face heating and scalar exchange reach the FE owner through an assembly.
 //! Material values below are declared analytic fixtures, not measurements.
 
 #![cfg(feature = "conduction-slices")]
@@ -397,6 +397,152 @@ fn contact_reference(input: &mut DraftAssemblyInput, temperature: QtyAny) {
         panic!("expected thermal contact fixture");
     };
     state.push((ParameterKey::new("T", temperature.dims), temperature));
+}
+
+fn scalar_face_exchange(
+    input: &mut DraftAssemblyInput,
+    cards: &mut CardStore,
+    face: &str,
+    bath: bool,
+    conductance_dims: Dims,
+) {
+    let name = if bath { "bath" } else { "lumped" };
+    let mut other = input.parts[0].clone();
+    other.name = name.into();
+    other.entity = input
+        .catalog
+        .declare(EntityDeclaration::part(input.root, name))
+        .unwrap();
+    other.fidelity.rungs = vec![FidelityRung::Lumped];
+    if bath {
+        other.kind = DraftPartKind::DrivenBody;
+        other.physics = [PhysicsDomain::Mechanics].into();
+        other.initial = None;
+    } else {
+        let initial = other.initial.as_mut().unwrap();
+        initial.position[0] = QtyAny::new(1.5, LENGTH);
+        initial.temperature = Some(QtyAny::new(300.0, TEMPERATURE));
+    }
+    let a = input
+        .catalog
+        .declare(EntityDeclaration::surface(input.parts[0].entity, face))
+        .unwrap();
+    let b = input
+        .catalog
+        .declare(EntityDeclaration::surface(other.entity, "face"))
+        .unwrap();
+    let entity = input
+        .catalog
+        .declare(EntityDeclaration::interface(
+            input.root,
+            "face_exchange",
+            InterfacePair::ordered(a, b),
+        ))
+        .unwrap();
+    let surface = SurfaceSpec {
+        material: MaterialStateId {
+            chemistry: "synthetic-conductor".into(),
+            phase: "solid".into(),
+            process: "analytic-fixture".into(),
+            revision: 0,
+        },
+        texture_frame: "declared face-mean exchange".into(),
+    };
+    let interface = InterfaceSystemCard::assemble(
+        surface.clone(),
+        surface,
+        SystemContext {
+            medium: "declared scalar thermal link".into(),
+            third_body: None,
+            environment: "analytic fixture".into(),
+            history: "constant".into(),
+        },
+        claims(&[("thermal_conductance", 5.0, conductance_dims)]),
+        Vec::new(),
+    )
+    .unwrap();
+    let law_card = cards
+        .insert_interface("thermal-conductance", interface)
+        .unwrap();
+    input.parts.push(other);
+    input.interfaces.push(DraftInterfaceDecl {
+        name: "face_exchange".into(),
+        entity,
+        feature_a: a,
+        feature_b: b,
+        kind: DraftInterfaceKind::ThermalContact {
+            law_card,
+            third_body: None,
+            state: Vec::new(),
+        },
+    });
+}
+
+#[test]
+fn a_named_fe_surface_cools_to_ambient_while_sharing_its_face_with_a_heater() {
+    let (mut input, mut cards) = fixture(false);
+    scalar_face_exchange(
+        &mut input,
+        &mut cards,
+        "x_min",
+        true,
+        Dims([2, 1, -3, -1, 0, 0]),
+    );
+    input.parts[0].initial.as_mut().unwrap().temperature = Some(QtyAny::new(340.0, TEMPERATURE));
+    source(&mut input, "x_min", constant(10.0));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 2.0);
+    let temperature = mean(&run, 0);
+    assert!(
+        temperature > 300.0 && temperature < 340.0,
+        "{temperature} K"
+    );
+    let rejected_j = run.system.ledger().sink_heat_j();
+    let lost_j = CAPACITANCE * (340.0 - temperature);
+    assert!((rejected_j - lost_j - 20.0).abs() < 1e-6);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn a_named_fe_surface_exchanges_heat_with_a_lumped_body() {
+    let (mut input, mut cards) = fixture(false);
+    scalar_face_exchange(
+        &mut input,
+        &mut cards,
+        "x_max",
+        false,
+        Dims([2, 1, -3, -1, 0, 0]),
+    );
+    input.parts[0].initial.as_mut().unwrap().temperature = Some(QtyAny::new(340.0, TEMPERATURE));
+    let mut run = lower(input, &cards).unwrap();
+    advance(&mut run, 2.0);
+    let hot = mean(&run, 0);
+    let cold = *run.system.state::<f64>(run.node_map["lumped"]).unwrap();
+    assert!(
+        300.0 < cold && cold < hot && hot < 340.0,
+        "hot={hot}, cold={cold}"
+    );
+    assert!((CAPACITANCE * (hot + cold - 640.0)).abs() < 1e-6);
+    assert!(run.system.ledger().energy_residual_j().abs() < 1e-7);
+}
+
+#[test]
+fn scalar_face_interfaces_refuse_wrong_conductance_units_and_occupied_traces() {
+    for (contact, face, dims, reason) in [
+        (false, "x_min", TEMPERATURE, "W/K"),
+        (true, "x_max", Dims([2, 1, -3, -1, 0, 0]), "thermal"),
+    ] {
+        let (mut input, mut cards) = fixture(contact);
+        scalar_face_exchange(&mut input, &mut cards, face, true, dims);
+        let error = lower(input, &cards)
+            .err()
+            .expect("invalid scalar face interface admitted")
+            .to_string();
+        assert!(
+            error.contains("face_exchange") && error.contains(reason),
+            "{error}"
+        );
+    }
 }
 
 #[test]

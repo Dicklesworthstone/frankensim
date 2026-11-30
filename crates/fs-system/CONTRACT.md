@@ -300,6 +300,24 @@ constructors:
   and insulated by default. A contact face remains a field trace and refuses
   a scalar source. Source histories retain the generic source path's units,
   event boundaries, and provenance.
+  A directly owned `Surface` whose declared name is one of those free faces
+  also exposes that same port as `thermal`. Existing `thermal-conductance`
+  and `thermal-radiation` interfaces can therefore join it to an ambient
+  frame, a lumped thermal body, or a caloric timeline cell. Sources and
+  scalar interfaces on one face share its heat junction. A direct conductance
+  card must declare `thermal_conductance` in W/K; `G = h A` can represent
+  convection with a declared total conductance. There is no part-level
+  `thermal` alias, and an occupied contact trace has no scalar surface alias.
+  This is a face-mean model: the interface reads the area-mean temperature
+  and its total heat is spread uniformly over the face. It does not impose a
+  pointwise Robin condition: gray radiation uses `(area-mean T)^4`, not
+  the area mean of `T^4`.
+  Gray radiation retains its declared exchange area and full-view model;
+  this alias introduces no view factors or geometry-derived exchange area.
+  Scalar contact-resistance interfaces to other kinds of body retain the
+  generic lowerer's reference-state resistance; the live law below concerns
+  FE-to-FE trace contacts. The timeline-specific `thermal-boundary` family
+  remains separate.
   Contact resistance follows the local mean of both interpolated trace
   temperatures at every overlap quadrature point through the owner's
   `TraceResistanceLaw` and `ConductanceMatrix::following`, including its
@@ -318,8 +336,9 @@ constructors:
   `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
   volumetric heat sources on FE conduction bodies are refused. Regression
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
-  cover surface heating, diffusion, pulse events, nonmatching contact,
-  live contact resistance, validity refusals, and solver parity.
+  cover surface heating, ambient cooling, FE-to-lumped exchange, diffusion,
+  pulse events, nonmatching contact, live contact resistance, validity
+  refusals, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named

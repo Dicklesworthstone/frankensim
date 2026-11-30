@@ -5291,6 +5291,9 @@ pub(crate) fn query_thermal_conductance(
         .query_interface_property(scope, entry, state, prop, prop, env)?
         .0;
     let Some(a) = area else {
+        if s.dims != CONDUCTANCE_DIMS {
+            return Err(inv("thermal_conductance must have dimensions [W/K]"));
+        }
         return Ok(s.value);
     };
     let g = a / s.value;
