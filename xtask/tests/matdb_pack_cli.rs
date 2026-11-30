@@ -648,9 +648,13 @@ mod common_material_acquisition {
                     !density_missing && !rose
                 };
                 // FPL-GTR-282 ch5 tables specify 12 percent MC. The source
-                // compiler normalizes '%' by 0.01, so QueryPoint takes 0.12.
+                // compiler normalizes '%' by 0.01, so QueryPoint takes 0.12
+                // on the manifest's typed dimensional moisture_content axis.
                 // Keep the exact 12/18 resolve partition and all physics gates.
-                let at = QueryPoint::new().with("moisture_content", 0.12).unwrap();
+                let mc_spec = fs_qty::QuantitySpec::dimensional(Dims::NONE);
+                let at = QueryPoint::new()
+                    .with_quantity("moisture_content", mc_spec, 0.12)
+                    .unwrap();
                 let result = resolve_orthotropic_elastic_state_point_from_reference_ratios(
                     card.card(),
                     &at,
@@ -664,7 +668,7 @@ mod common_material_acquisition {
                         assert!(wanted, "unexpected {set_name} success for {slug}");
                         for moisture in [0.11, 0.13, 12.0] {
                             let outside = QueryPoint::new()
-                                .with("moisture_content", moisture)
+                                .with_quantity("moisture_content", mc_spec, moisture)
                                 .unwrap();
                             assert!(
                                 resolve_orthotropic_elastic_state_point_from_reference_ratios(
@@ -1679,7 +1683,80 @@ mod common_material_acquisition {
             let tau =
                 thickness_m.powi(2) * rho * cp / (core::f64::consts::PI.powi(2) * conductivity);
             let delta = e * alpha.powi(2) * temperature_k / (rho * cp);
-            let expected_zeta = 0.5 * delta * body.omega * tau / (1.0 + (body.omega * tau).powi(2));
+            // Independent Lifshitz-Roukes insulated-slab diffusion spectrum
+            // times the exact DKT rank-one plane-stress mean-curvature energy
+            // participation (matching fs-couple d54f31d86e without using the
+            // adapter's sum-of-squares projection).
+            let wt = body.omega * tau;
+            let slab_shape: f64 = (0..4096)
+                .map(|n| {
+                    let odd = (2 * n + 1) as f64;
+                    let x = wt / (odd * odd);
+                    96.0 / (core::f64::consts::PI.powi(4) * odd.powi(4)) * x / (1.0 + x * x)
+                })
+                .sum();
+            let thermal_participation = {
+                use fs_plate::{AssemblyOptions, EdgeSupport, PlateMesh, PlateSection, assemble, modes};
+                let mesh = PlateMesh::rectangle(plate.length_m, plate.width_m, 5, 4);
+                let section = PlateSection::isotropic(
+                    plate.e1_pa,
+                    plate.nu12,
+                    plate.thickness_m,
+                    plate.density_kg_m3,
+                )
+                .unwrap();
+                let model = assemble(
+                    &mesh,
+                    &section,
+                    &PlateMesh::rectangle_boundary(5, 4),
+                    &[],
+                    &AssemblyOptions {
+                        pretension: plate.pretension_n_m,
+                        support: if plate.clamped {
+                            EdgeSupport::Clamped
+                        } else {
+                            EdgeSupport::SimplySupported
+                        },
+                    },
+                )
+                .unwrap();
+                let k2 = core::f64::consts::PI.powi(2)
+                    * (plate.length_m.recip().powi(2) + plate.width_m.recip().powi(2));
+                let omega11 = k2 * (section.d[0] / (plate.density_kg_m3 * plate.thickness_m)).sqrt();
+                let report = modes(
+                    &model,
+                    ((0.25 * omega11).powi(2), (12.0 * omega11).powi(2)),
+                    &fs_modal::SliceOptions::default(),
+                )
+                .unwrap();
+                let phi = &report.modes[0].phi;
+                let mut kp = vec![0.0; phi.len()];
+                model.k.spmv(phi, &mut kp);
+                let total: f64 = phi.iter().zip(kp).map(|(p, k)| p * k).sum();
+                let d_th = plate.e1_pa * plate.thickness_m.powi(3)
+                    / (12.0 * (1.0 - plate.nu12).powi(2));
+                let tensor = [d_th, d_th, 0.0, d_th, d_th, 0.0, 0.0, 0.0, 0.0];
+                let mut thermal_energy = 0.0;
+                for (element, tri) in mesh.tris.iter().enumerate() {
+                    let (ke, _) = fs_plate::dkt_stiffness(
+                        &tri.map(|i| mesh.nodes[i].0),
+                        &tri.map(|i| mesh.nodes[i].1),
+                        &tensor,
+                        element,
+                    )
+                    .unwrap();
+                    let q: [f64; 9] = std::array::from_fn(|j| {
+                        model.dof_map[3 * tri[j / 3] + j % 3].map_or(0.0, |i| phi[i])
+                    });
+                    for i in 0..9 {
+                        for j in 0..9 {
+                            thermal_energy += q[i] * ke[9 * i + j] * q[j];
+                        }
+                    }
+                }
+                thermal_energy / total
+            };
+            let expected_zeta = 0.5 * delta * slab_shape * thermal_participation;
             relative_close(body.zeta, expected_zeta);
             let replay = certified_radiators(plate).unwrap().remove(0);
             assert_eq!(body.omega.to_bits(), replay.omega.to_bits());
@@ -14387,14 +14464,45 @@ fn g2_cli_compiles_fpl_gtr282_tonewood_seeds_with_derived_quantity_gates() {
             "{slug}: E_L = {el:.3e} Pa outside the clear-wood window (unit slip?)"
         );
         if let Some(rho) = tonewood_scalar(&pack, "density") {
-            assert!(
-                (300.0..1200.0).contains(&rho),
-                "{slug}: density {rho} kg/m^3 implausible"
-            );
-            assert!(
-                ((rho / (1000.0 * sg * 1.12)) - 1.0).abs() < 1e-9,
-                "{slug}: density must equal the declared 1000*SG*1.12 derivation"
-            );
+            let density_claim = pack.claims().claims_for("density")[0].1;
+            let is_green_volume_model = density_claim
+                .validity
+                .bound("engineering_reference_model")
+                .is_some();
+            if is_green_volume_model {
+                // Imported species (balsa, mahoganies, rosewoods) tabulate
+                // green-volume SG in Table 5-5a; FPL-GTR-282 ch4 Eq. (4-9),
+                // (4-11), (4-14) derive rho_12 via volumetric shrinkage Sv
+                // and fiber-saturation moisture MC_fs. Balsa sits near 192 kg/m^3.
+                let min_rho = if slug == "balsa-fpl-gtr282" {
+                    150.0
+                } else {
+                    300.0
+                };
+                assert!(
+                    (min_rho..1200.0).contains(&rho),
+                    "{slug}: density {rho} kg/m^3 implausible"
+                );
+                let sv = tonewood_scalar(&pack, "volumetric_shrinkage_green_to_ovendry")
+                    .expect("green-volume density model requires volumetric shrinkage");
+                let mc_fs = tonewood_scalar(&pack, "fiber_saturation_moisture_content")
+                    .expect("green-volume density model requires fiber saturation moisture");
+                let v12_over_vgreen = 1.0 - sv * (1.0 - 0.12 / mc_fs);
+                let expected_rho = 1000.0 * sg * 1.12 / v12_over_vgreen;
+                assert!(
+                    ((rho / expected_rho) - 1.0).abs() < 1e-9,
+                    "{slug}: density {rho} must equal green-volume derivation {expected_rho}"
+                );
+            } else {
+                assert!(
+                    (300.0..1200.0).contains(&rho),
+                    "{slug}: density {rho} kg/m^3 implausible"
+                );
+                assert!(
+                    ((rho / (1000.0 * sg * 1.12)) - 1.0).abs() < 1e-9,
+                    "{slug}: density must equal the declared 1000*SG*1.12 derivation"
+                );
+            }
             assert!(
                 tonewood_sound_speed_in_range(el, rho),
                 "{slug}: c_L = {:.0} m/s outside 3000-6500 (unit slip?)",

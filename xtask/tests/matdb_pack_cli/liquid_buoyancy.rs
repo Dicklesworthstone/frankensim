@@ -182,8 +182,31 @@ fn g1_g3_iapws_liquid_expansion_reaches_native_thermal_flow() {
                 .is_err()
         );
     }
+    // A temperature refresh records pinned-claim selection while the initial
+    // resolution recorded SingleClaimOnly. Compare whole-struct equality on
+    // the pinned path plus exact query, receipt-selection, and physical-tuple
+    // equality against the initial reference state (same rule as 0556fab527).
+    let refreshed = law.at_temperature(Temperature::new(293.15)).unwrap();
     assert_eq!(
-        &law.at_temperature(Temperature::new(293.15)).unwrap(),
+        refreshed,
         law.reference_state()
+            .at_query_point(card, &reference)
+            .unwrap()
     );
+    assert_eq!(
+        refreshed.material().query(),
+        law.reference_state().material().query()
+    );
+    assert_eq!(
+        refreshed.thermal_transport_state().unwrap(),
+        law.reference_state().thermal_transport_state().unwrap()
+    );
+    for (a, b) in refreshed
+        .material()
+        .properties()
+        .iter()
+        .zip(law.reference_state().material().properties())
+    {
+        assert_eq!(a.answer().receipt.selected, b.answer().receipt.selected);
+    }
 }
