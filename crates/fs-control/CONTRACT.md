@@ -1,5 +1,60 @@
 # CONTRACT: fs-control
 
+## Purpose and layer
+
+`fs-control` owns sampled control policy at L3. Plant dynamics, material
+laws and scheduling remain in their respective owners.
+
+## Public types and semantics
+
+`SynchronousCurrentController` proposes three inverter duties and a new
+integrator state. `SpeedController` proposes signed torque, and
+`ThermalDeratingPolicy` proposes a bounded capability and trip-latch state.
+The caller accepts the proposal with the corresponding plant interval.
+
+## Invariants
+
+The d/q transform is power invariant. Applied duties lie in `[0,1]`.
+The speed and thermal policies preserve authored directional limits.
+
+## Error model
+
+`ControlError` reports invalid authored parameters, invalid samples,
+unrepresentable arithmetic or cancellation. A refused sample leaves the
+accepted controller state available for retry.
+
+## Determinism class
+
+Retry from identical accepted state and inputs is bit-identical on the same
+ISA. Plant scheduling and input histories are caller owned.
+
+## Cancellation behavior
+
+The policy polls before the sample arithmetic and proposal publication.
+The caller publishes a proposal only with a successful plant interval.
+
+## Unsafe boundary
+
+Unsafe Rust is denied. The sampled policies use fixed-size state.
+
+## Feature flags
+
+The optional `component` feature exposes the composition-kernel adapter
+described under "Sampled speed policy on the composition kernel"; it is off
+by default.
+
+## Conformance tests
+
+`tests/synchronous_current.rs`, `tests/speed.rs` and
+`tests/thermal_derating.rs` exercise the policies. `tests/synchronous_drive.rs`
+and `tests/battery_synchronous_speed.rs` compose them with the native plant.
+
+## No-claim boundaries
+
+The contract covers sampled commands and admitted proposals. Hardware
+protection, gain synthesis, physical transient limits and stability
+certification remain separate obligations.
+
 ## Sampled speed policy on the composition kernel
 
 The optional `component` feature exposes `SampledSpeedController`, an adapter

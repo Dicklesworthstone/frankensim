@@ -5,6 +5,13 @@ version = 4
 [[package]]
 name = "frankensim-bootstrap"
 version = "0.0.1"
+dependencies = [
+ "frankensim-constellation-writers",
+]
+
+[[package]]
+name = "frankensim-constellation-writers"
+version = "0.0.1"
 
 [[patch.unused]]
 name = "fsqlite"

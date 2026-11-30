@@ -54,6 +54,15 @@
       "why": "Naming what is missing upfront prevents aspirational green badges and anchors every Wave 1–4 milestone to an executable oracle.",
       "effect": "Ungraded families render honestly with ungraded badges and explicit unknowns.tsv blockers until committed receipt.jsonl runs land on origin/main.",
       "refs": ["KM8.1", "kitchen-claims.json", "data/vv-corpus/kitchen/kitchen-v1.tsv"]
+    },
+    {
+      "date": "2026-11-28",
+      "kind": "ruling",
+      "title": "Law V-L16 lifted: equipment may be named by make and model",
+      "decided": "The owner lifted Law V-L16 for engine inputs and outputs. Brand and model names are no longer refused by any FrankenSim crate or by the kitchen-lab and kitchen-studio input checks; the OEM denylists are empty. Archetype ids keep their generic ^(NSF|ARCH)-[A-Z0-9-]+$ grammar because they key the physics catalogs. The public verification-page publish gate (tools/publish.py) is unchanged.",
+      "why": "Accuracy: naming a make and model is quick for the user and lets a screen use that model's own dimensions and power instead of a generic stand-in. The old list also refused the plain words 'true' and 'star'.",
+      "effect": "Kitchen assemblies, scene manifests, surrogate packs, assimilation, sensing and CLI requests accept brand names. Tests that planted brand names expecting refusal now assert acceptance.",
+      "refs": ["frankensim-2scha", "fldt-2i1cm"]
     }
   ]
 }

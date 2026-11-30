@@ -9,6 +9,7 @@ description = "FrankenSim repository policy checks: layer discipline, dependency
 layer = "TOOL"
 
 [dependencies]
+frankensim-constellation-writers = { path = "../tools/constellation-writers" }
 fs-blake3 = { path = "../crates/fs-blake3" }
 fs-evidence = { path = "../crates/fs-evidence" }
 fs-govern = { path = "../crates/fs-govern" }
@@ -31,7 +32,9 @@ fs-lbm = { path = "../crates/fs-lbm" }
 fs-matdb-store = { path = "../crates/fs-matdb-store" }
 fs-material = { path = "../crates/fs-material" }
 fs-math = { path = "../crates/fs-math" }
+fs-modal = { path = "../crates/fs-modal" }
 fs-phs = { path = "../crates/fs-phs" }
+fs-plate = { path = "../crates/fs-plate" }
 fs-scenario = { path = "../crates/fs-scenario" }
 fs-solid = { path = "../crates/fs-solid" }
 fs-thermal = { path = "../crates/fs-thermal" }

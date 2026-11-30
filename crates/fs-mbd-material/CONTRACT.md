@@ -1,8 +1,62 @@
 # fs-mbd-material
 
+## Purpose and layer
+
 L3 composition boundary from immutable material data and volume geometry to
 `fs-mbd::articulated::SpatialInertia`. The numerical `fs-mbd` owner remains
 independent of material databases; no replacement dynamics solver is introduced.
+
+## Public types and semantics
+
+The `resolve_body` function resolves one or more material regions into the
+original rigid-body inertia representation.
+`VolumeMoments` carries the geometry integrals used in that construction.
+The source-bound bindings below reuse those owners in native dynamics.
+
+## Invariants
+
+Regions partition the represented mass. Sources remain attached to resolved
+state, and tensor combination preserves the specified frame and centroid.
+Physical store changes and spatial motion remain separate ledger terms.
+
+## Error model
+
+`MaterialInertiaError` covers invalid geometry/material admission and
+inertia assembly. Coupled surfaces add their own source, solve and budget
+refusals and retain accepted state when a candidate fails.
+
+## Determinism class
+
+Unique region keys fix the inertia reduction order. Trajectory replay also
+depends on the chosen solver, source histories and numerical controls.
+
+## Cancellation behavior
+
+Checkpointed geometry and dynamics paths poll the supplied gate. The
+spacing of checkpoints depends on the operation.
+
+## Unsafe boundary
+
+Unsafe Rust is denied by the crate root.
+
+## Feature flags
+
+`hydrostatic-equilibrium`, `dissipative-coupling`,
+`electrothermal-coupling` and `thermoelastic-coupling` enable their
+respective solver-backed composition surfaces.
+
+## Conformance tests
+
+`tests/body.rs` checks independent volume and inertia references.
+`tests/heated_mechanism.rs` and `tests/rotor_kinetics.rs` exercise
+source-bound trajectories, original histories and thermal coupling.
+
+## No-claim boundaries
+
+Rigidity, geometry coverage and the applicability and uncertainty of
+material sources remain model and caller obligations.
+
+## Rigid body resolution
 
 `resolve_body` requires a unique key, volume moments, material card, complete
 state point and source selection for every region. Only density is required.

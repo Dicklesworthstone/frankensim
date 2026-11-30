@@ -21,6 +21,7 @@ pub mod colors;
 pub mod crosswalk;
 pub mod hash;
 pub mod identity_migration;
+pub mod operator_cache;
 pub mod regime_output;
 pub mod schema;
 pub mod session_registry;
@@ -59,6 +60,15 @@ pub use identity_migration::{
     MAX_IDENTITY_MIGRATION_RULE_BYTES, MAX_IDENTITY_MIGRATION_SCHEMA_NAME_BYTES,
     MAX_IDENTITY_RECONCILE_PAGE_ROWS, OP_CONTENT_IDENTITY_ROW_VERSION, OpContentIdentity,
     TUNE_CONTENT_IDENTITY_ROW_VERSION, TuneContentIdentity,
+};
+pub use operator_cache::{
+    DEFAULT_OPERATOR_CACHE_MAX_ENTRIES, DEFAULT_OPERATOR_CACHE_MAX_ENTRY_BYTES,
+    DEFAULT_OPERATOR_CACHE_MAX_TOTAL_BYTES, OPERATOR_CACHE_ARTIFACT_KIND,
+    OPERATOR_CACHE_KEY_DOMAIN, OPERATOR_KIND_BEM_RECEIVER_TRANSFER, OPERATOR_KIND_BEM_SKIN_LOAD,
+    OPERATOR_KIND_COMPONENT_MODE_BASIS, OPERATOR_KIND_EXACT_LINEAR_EXPONENTIAL,
+    OperatorCacheHit, OperatorCacheKey, OperatorCacheLookup, OperatorCacheOutcome,
+    OperatorCachePolicy, OperatorCachePutReport, OperatorCacheReceipt, OperatorCacheResolution,
+    OperatorCacheStats, OperatorPrecision, decode_f64_slice_le, encode_f64_slice_le,
 };
 pub use regime_output::{
     MAX_REGIME_DEMOTION_RECEIPT_BYTES, REGIME_DEMOTION_RECEIPT_ARTIFACT_KIND,
@@ -3990,6 +4000,9 @@ impl Ledger {
                     // same-named trigger under a current version marker.
                     let _ = self.identity_reconcile_source_generation()?;
                     self.attest_schema(20)?;
+                }
+                if target == 21 {
+                    self.attest_schema(21)?;
                 }
                 self.conn
                     .execute(&format!("PRAGMA user_version = {target}"))

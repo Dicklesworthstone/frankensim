@@ -643,6 +643,41 @@
         }
       ],
       "notes": "L1 (origin class: browser WebAudio and geometry playback of pre-rendered offline music_render instrument outputs, explicitly disclosed in its README and About origin table). Performs no live physics integration in the browser."
+    },
+    {
+      "id": "electrical.acnet-linear-phasor",
+      "title": "Linear AC phasor network solve with exact ideal-connection merging (fs-acnet, FS-K1)",
+      "level": "L2",
+      "owner": "jemanuel",
+      "last_review": "2026-11-29",
+      "crates": ["fs-acnet", "fs-qty"],
+      "evidence": [
+        {
+          "kind": "contract",
+          "ref": "crates/fs-acnet/CONTRACT.md"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-acnet/tests/conformance.rs::o1_lost_neutral_shift_millman"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-acnet/tests/conformance.rs::o1_three_phase_unbalanced_wye"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-acnet/tests/conformance.rs::o1_mutual_coupling_induced_voltage"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-acnet/tests/conformance.rs::o0_permutation_invariance"
+        },
+        {
+          "kind": "test",
+          "ref": "crates/fs-qty/tests/electrical_kinds.rs::ek_006_complex_power"
+        }
+      ],
+      "notes": "L2: closed-form oracles independent of the nodal solve (divider, radial path sum, mutual coupling, split-phase, Millman lost neutral, unbalanced wye, Thevenin) plus O0 laws (symmetry, passivity, KCL and power closure, permutation invariance). Oracles are author-written and not yet independently reviewed. Not L3: no e2e lane yet; the `frankensim acnet` verb exists but no retained workflow receipt. Linear single-frequency only; fault, transformer, nonlinear and islanded studies are refused."
     }
   ]
 }

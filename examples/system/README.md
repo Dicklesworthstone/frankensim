@@ -12,6 +12,15 @@ connections. Nothing in the CLI integrates anything: the scene is lowered to
 a `fs_system::System` and stepped by the composition kernel, and the report
 is the kernel's state and its energy and entropy ledger.
 
+Run the reduced string, bridge and body example with
+
+    frankensim --json system examples/system/string_bridge_contact.json
+
+An accelerating belt drives one string coordinate through a dry slider. The
+bridge has its own inertia and couples the string to one body coordinate.
+The slider sticks and then slips near 23.4 ms. The slider and body damper
+report separate dissipated energies and both feed the same heat capacity.
+
 ## Pause and resume a run
 
 Save an accepted prefix, including sampled history and adaptive step memory:

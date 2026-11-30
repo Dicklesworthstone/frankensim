@@ -487,6 +487,65 @@ mod tests {
         assert!(check_mimo_causality(&omega, &data, 2, &[0.0, -tau, tau, 0.0], &opts()).is_err());
     }
 
+    #[test]
+    fn mimo_overextraction_straddles_the_calibrated_delay_threshold() {
+        let omega = grid(false);
+        let options = opts();
+        let detects = |advance: f64| {
+            let data: Vec<_> = omega.iter().map(|&w| delayed(w, -advance)).collect();
+            match check_causality(&omega, &data, &options) {
+                Ok(_) => false,
+                Err(CausalityError::NonCausal { entry: 0, .. }) => true,
+                other => panic!("unexpected scalar threshold result: {other:?}"),
+            }
+        };
+        let (mut lo, mut hi) = (5e-5_f64, 2e-4_f64);
+        assert!(!detects(lo) && detects(hi));
+        for _ in 0..12 {
+            let mid = lo.midpoint(hi);
+            if detects(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        let threshold = lo.midpoint(hi);
+        let delay = 2e-4;
+        let data: Vec<_> = omega
+            .iter()
+            .map(|&w| {
+                let mutual = delayed(w, delay).scale(0.3);
+                vec![rational(w), mutual, mutual, rational(w).scale(2.0)]
+            })
+            .collect();
+        let tested = |advance: f64| {
+            check_mimo_causality(
+                &omega,
+                &data,
+                2,
+                &[0.0, delay + advance, delay, 0.0],
+                &options,
+            )
+        };
+        let half = tested(0.5 * threshold).unwrap();
+        let double = tested(2.0 * threshold).unwrap_err();
+        let CausalityError::NonCausal {
+            entry: 1,
+            error,
+            bound,
+            ..
+        } = double
+        else {
+            panic!("wrong entry refused: {double:?}");
+        };
+        assert!(half[1].worst_ratio < 1.0 && error > bound);
+        println!(
+            "{{\"suite\":\"fs-vfit-causality\",\"case\":\"mimo-causality-threshold\",\"threshold_s\":{threshold:.12e},\"half_ratio\":{:.12e},\"double_ratio\":{:.12e},\"refused_entry\":1}}",
+            half[1].worst_ratio,
+            error / bound
+        );
+    }
+
     /// G0: grids, data and options outside the documented ranges refuse.
     #[test]
     fn untestable_inputs_refuse() {

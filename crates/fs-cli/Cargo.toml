@@ -16,6 +16,7 @@ name = "frankensim"
 path = "src/main.rs"
 
 [dependencies]
+fs-acnet = { path = "../fs-acnet" }
 fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
 fs-airflow = { path = "../fs-airflow" }

@@ -2,6 +2,7 @@
 
 Scope: `crates/fs-sparse/src/fma/mod.rs` (`spmv_x86`, `spmm_x86` and
 the format/product dispatchers, the direct LDLT solve dispatchers,
+the lower-triangular frontal rank-one and batched updates,
 and the positive-factor whitening dispatchers),
 compiled only on `target_arch = "x86_64"`.
 
@@ -56,6 +57,27 @@ updates follow the original block-then-panel fused reduction order. The
 existing residual fixtures compare both solve entries bitwise, including
 indefinite and delayed-pivot factors. The factor stays immutable; each caller
 owns its output slice, and no mutable shared workspace is introduced.
+
+## Sparse frontal rank-one update
+
+The dispatcher checks AVX2 availability before calling the private
+AVX-targeted function. The wider loop was slower on the AVX-only reference
+host. That host, other architectures, Miri and tails shorter than 16 entries
+use the portable body. The factor supplies disjoint checked slices for the
+stored trailing columns and the pivot multipliers. The AVX and portable routes use the same
+loop, with separately rounded multiplication and subtraction, including for
+signed zeros. Column order and write extents are unchanged.
+
+The batched path dispatches with the same AVX2 guard and checked, disjoint
+pivot and trailing-column slices. It applies each entry's update chain in
+ascending pivot order, with separate multiplication and subtraction. The
+factorizer completes a pending batch before inspecting any column that the
+batch would change.
+
+Both kernels also accept packed panel columns. Each checked slice covers
+exactly the stored lower entries of its column. The dense pivot columns and
+packed panel share the same update arithmetic and row order. A bitwise test
+compares packed batched updates with sequential dense updates.
 
 ## Positive-factor whitening
 

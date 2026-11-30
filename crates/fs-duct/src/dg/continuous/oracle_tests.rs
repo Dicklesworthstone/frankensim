@@ -188,3 +188,45 @@ fn harmonic_narrow_cylinder_complex_fields_converge_to_exact_bessel() {
         "resolved Bessel complex field error: {errors:?}"
     );
 }
+
+#[test]
+fn harmonic_diagonal_wall_factor_preserves_complete_state_and_tangent() {
+    let mut duct = cylinder(1, 2, 0.001, 0.05)
+        .with_viscothermal(8, [80.0, 1200.0], 0.2)
+        .unwrap();
+    let omega = core::f64::consts::TAU * 500.0;
+    let input = [(PortId(7), C64::new(1e-7, 4e-8))];
+    let view = duct.continuous_operator();
+    let (response, factor, _) = view
+        .solve_harmonic_response(omega, &input, WORK, 1e-11, &mut || false)
+        .unwrap();
+    assert!(matches!(factor, HarmonicFactor::DiagonalMemory(_)));
+    assert_eq!(response.energy_coordinates.len(), duct.total_dofs());
+    assert!(response.wall_dissipation_w > 0.0);
+    let tangent = duct
+        .harmonic_response_with_frequency_derivative(omega, &input, None, WORK, 1e-11, &mut || {
+            false
+        })
+        .unwrap();
+    assert_eq!(tangent.response, response);
+    assert_eq!(
+        tangent.derivative.energy_coordinates.len(),
+        duct.total_dofs()
+    );
+    drop(factor);
+
+    // An off-diagonal memory coupling must retain the complete factor.
+    let n = duct.total_dofs();
+    duct.l_tilde[(n - 1) * n + n - 2] = 1.0;
+    let fallback = duct.continuous_operator();
+    let scale = fallback
+        .generator_per_s()
+        .iter()
+        .fold(omega, |a, b| a.max(b.abs()));
+    assert!(
+        fallback
+            .factor_diagonal_memory(omega, scale, &mut || false)
+            .unwrap()
+            .is_none()
+    );
+}

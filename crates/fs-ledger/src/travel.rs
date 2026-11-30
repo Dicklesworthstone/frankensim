@@ -1466,12 +1466,15 @@ impl Ledger {
                     ON a.hash = s.runtime_state_artifact \
                  LEFT JOIN artifact_semantic_bindings identity_binding \
                     ON a.hash = identity_binding.artifact_hash \
+                 LEFT JOIN operator_cache oc \
+                    ON a.hash = oc.artifact_hash \
                  WHERE e.artifact IS NULL \
                    AND c.solver_state_artifact IS NULL \
                    AND q_old.old_hash IS NULL \
                    AND q_new.new_hash IS NULL \
                    AND s.runtime_state_artifact IS NULL \
                    AND identity_binding.artifact_hash IS NULL \
+                   AND oc.artifact_hash IS NULL \
                  ORDER BY a.hash",
             )
             .map_err(|e| sql_err("gc scan", &e))?;

@@ -1,5 +1,58 @@
 # fs-thermal contract
 
+## Purpose and layer
+
+L3 conservative thermal transport and enthalpy histories shared by
+material, mechanical, electrical and spatial solver owners.
+
+## Public types and semantics
+
+`enthalpy::DepositionSimulation` advances finite cells and their thermal
+laws. `component::ThermalTimeline` exposes that owner to the composition
+kernel. `diffusion` owns a conservative finite-cell scalar operator.
+
+## Invariants
+
+Authored sources, boundary exchange and internal transfers retain their
+declared signs and energy accounts. Phase and reservoir histories remain
+part of accepted state.
+
+## Error model
+
+`DepositionError` and the other owner errors report invalid state or
+laws, unsupported temperature domains, unmet convergence or budget
+requirements, and cancellation.
+
+## Determinism class
+
+For replay, use the same initial cell histories, laws, event order,
+schedule, solver and controls on the same build.
+
+## Cancellation behavior
+
+Checkpointed advances call the supplied cancellation check during bounded
+work. Transactional candidates publish only after all end checks pass.
+
+## Unsafe boundary
+
+The workspace denies unsafe Rust for this crate.
+
+## Feature flags
+
+The crate has zero Cargo feature flags.
+
+## Conformance tests
+
+`tests/component_temporal_order.rs`, `tests/batched_exposure.rs` and
+`tests/crystallization_implicit.rs` cover component timing, batched energy
+exchange and phase-kinetic coupling.
+
+## No-claim boundaries
+
+The enthalpy timeline is a control-volume model with supplied conductances
+and cell-uniform states. Continuum geometry, melt flow, and material
+calibration remain separate model obligations.
+
 ## The enthalpy timeline as a composition-kernel Component
 
 `component::ThermalTimeline` puts `DepositionSimulation` behind

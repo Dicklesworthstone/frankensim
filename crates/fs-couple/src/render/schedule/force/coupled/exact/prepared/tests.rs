@@ -54,6 +54,159 @@ fn close(a: f64, b: f64) {
 }
 
 #[test]
+fn factored_forward_and_transpose_match_the_prepared_generator() {
+    const MODES: usize = 4;
+    const MEMORY: usize = 2 * MODES;
+    const INPUT: usize = MEMORY + 2;
+    const DIMENSION: usize = INPUT + MODES;
+
+    let rate = 48_000;
+    let dt = 1.0 / f64::from(rate);
+    let gate = CancelGate::new_clock_free();
+    let modes = [
+        (0.0, 0.0),
+        (500.0, 0.01),
+        (500.0000001, 0.03),
+        (18_000.0, 0.0),
+    ];
+    let model = ModalAcousticTimeModel::try_new_with_free_coordinates(
+        rate,
+        modes
+            .map(
+                |(angular_frequency_rad_s, damping_ratio)| ModalAcousticMode {
+                    angular_frequency_rad_s,
+                    damping_ratio,
+                    pressure_per_modal_velocity: C64::ZERO,
+                },
+            )
+            .to_vec(),
+        ModalAcousticTimeBudget::audible_reference(),
+    )
+    .unwrap();
+    let columns = [vec![0.0, 1.0, -0.7, 0.2], vec![0.0, -0.2, 0.5, 1.0]];
+    let arms = [
+        fs_phs::RelaxationBranch {
+            projection: vec![0.0, 0.0, 0.6, 0.0, -0.3, 0.0, 0.1, 0.0],
+            stiffness: 900.0,
+            relaxation_time_s: 0.002,
+        },
+        fs_phs::RelaxationBranch {
+            projection: vec![0.0, 0.0, -0.2, 0.0, 0.4, 0.0, 0.7, 0.0],
+            stiffness: 640.0,
+            relaxation_time_s: 0.0004,
+        },
+    ];
+    let dot = |left: &[f64], right: &[f64]| left.iter().zip(right).map(|(a, b)| a * b).sum::<f64>();
+    for anchor in [None, Some(850.0)] {
+        let links = [
+            ConnectionLaw {
+                stiffness_n_m: 2e4,
+                damping_n_s_m: 40.0,
+                rest_extension_m: 1e-5,
+                constant_loss_reference_omega_rad_s: None,
+            },
+            ConnectionLaw {
+                stiffness_n_m: 1e4,
+                damping_n_s_m: 25.0,
+                rest_extension_m: -1e-5,
+                constant_loss_reference_omega_rad_s: anchor,
+            },
+        ];
+        let prepared = PreparedNetwork::new(
+            std::slice::from_ref(&model),
+            &columns,
+            &links,
+            MODES,
+            dt,
+            budget(MODES),
+            &arms,
+            None,
+            &gate,
+        )
+        .unwrap();
+        let generator = &prepared.ledger.integral.as_ref().unwrap().generator;
+        let damping_columns = &prepared.ledger.damping_columns;
+        assert_eq!(damping_columns[1].is_some(), anchor.is_some());
+        assert_eq!(prepared.weights[0], 1.0);
+        for i in 0..MODES {
+            let rest: f64 = columns
+                .iter()
+                .zip(&links)
+                .map(|(column, link)| link.stiffness_n_m * link.rest_extension_m * column[i])
+                .sum();
+            close(rest, prepared.rest_force[i]);
+        }
+
+        let apply_factored = |state: &[f64; DIMENSION], dual: &[f64; DIMENSION]| {
+            let q: [f64; MODES] = std::array::from_fn(|i| state[2 * i] / prepared.weights[i]);
+            let v: [f64; MODES] = std::array::from_fn(|i| state[2 * i + 1]);
+            let velocity_dual: [f64; MODES] = std::array::from_fn(|i| dual[2 * i + 1]);
+            let mut forward = [0.0; DIMENSION];
+            let mut transpose = [0.0; DIMENSION];
+            for (i, mode) in model.modes().iter().enumerate() {
+                let weight = prepared.weights[i];
+                let stiffness = mode.angular_frequency_rad_s.powi(2);
+                let damping = model.damping_rates_per_s()[i];
+                forward[2 * i] = weight * v[i];
+                forward[2 * i + 1] = state[INPUT + i] - stiffness * q[i] - damping * v[i];
+                transpose[2 * i] = -stiffness * velocity_dual[i] / weight;
+                transpose[2 * i + 1] = weight * dual[2 * i] - damping * velocity_dual[i];
+                transpose[INPUT + i] = velocity_dual[i];
+            }
+            for ((spring, link), damping) in columns.iter().zip(&links).zip(damping_columns) {
+                let damping = damping.as_deref().unwrap_or(spring);
+                let spring_load = link.stiffness_n_m * dot(spring, &q);
+                let damping_load = link.damping_n_s_m * dot(damping, &v);
+                let spring_dual = link.stiffness_n_m * dot(spring, &velocity_dual);
+                let damping_dual = link.damping_n_s_m * dot(damping, &velocity_dual);
+                for i in 0..MODES {
+                    forward[2 * i + 1] -= spring[i] * spring_load + damping[i] * damping_load;
+                    transpose[2 * i] -= spring[i] * spring_dual / prepared.weights[i];
+                    transpose[2 * i + 1] -= damping[i] * damping_dual;
+                }
+            }
+            for (index, (column, arm)) in prepared.material_couplings.iter().zip(&arms).enumerate()
+            {
+                let memory = MEMORY + index;
+                let rate = 1.0 / arm.relaxation_time_s;
+                let mismatch = dot(column, &q) - state[memory];
+                let mismatch_dual = rate * dual[memory] - dot(column, &velocity_dual);
+                for i in 0..MODES {
+                    forward[2 * i + 1] -= column[i] * mismatch;
+                    transpose[2 * i] += column[i] * mismatch_dual / prepared.weights[i];
+                }
+                forward[memory] = rate * mismatch;
+                transpose[memory] = -mismatch_dual;
+            }
+            (forward, transpose)
+        };
+
+        let radius = dt * matrix_norm(generator, DIMENSION).unwrap();
+        let tolerance = 128.0 * f64::EPSILON * (radius / dt);
+        for column in 0..DIMENSION {
+            let mut probe = [0.0; DIMENSION];
+            probe[column] = 1.0;
+            let (forward, transpose) = apply_factored(&probe, &probe);
+            for row in 0..DIMENSION {
+                assert!(
+                    (forward[row] - generator[row * DIMENSION + column]).abs() <= tolerance,
+                    "forward ({row}, {column})"
+                );
+                assert!(
+                    (transpose[row] - generator[column * DIMENSION + row]).abs() <= tolerance,
+                    "transpose ({row}, {column})"
+                );
+            }
+        }
+        let state = std::array::from_fn(|i| (i as f64 - 4.5) * 0.1);
+        let dual = std::array::from_fn(|i| (i as f64 * 0.4).cos());
+        let (forward, transpose) = apply_factored(&state, &dual);
+        close(dot(&forward, &dual), dot(&state, &transpose));
+        eprintln!("constant_loss={anchor:?} dimension={DIMENSION} radius={radius:e}");
+    }
+}
+
+#[test]
 fn prepared_keeps_full_noncommuting_operator_rest_load_and_each_port() {
     let mut original = fixture(48_000, false);
     let mut prepared = fixture(48_000, true);

@@ -389,6 +389,65 @@ fn dg_viscothermal_memory_uses_one_passive_exponential_and_bound_state() {
 }
 
 #[test]
+fn dg_lossy_energy_ledger() {
+    let duct = duct(1, DgBoundary::Port(PortId(7)), DgBoundary::IdealOpen)
+        .with_viscothermal(16, [50.0, 8000.0], 1e-4)
+        .unwrap();
+    let (points, weights) = gauss_legendre_rule(8);
+    let tolerance = 1e-12;
+    let steps = 16;
+    for dt in [0.5e-6, 1e-6, 2e-6] {
+        let step = duct.propagator(dt, 1e-13).unwrap();
+        for intervals in [1, 2, 4] {
+            // Integrate the original drag and relaxation squares on separately
+            // propagated held-input trajectories. The step's energy deficit
+            // plays no role in computing this reference loss.
+            let half_width = 0.5 * dt / f64::from(intervals);
+            let mut quadrature = Vec::new();
+            for interval in 0..intervals {
+                let center = f64::from(2 * interval + 1) * half_width;
+                for (&point, &weight) in points.iter().zip(&weights) {
+                    let substep = duct.propagator(center + half_width * point, 1e-13).unwrap();
+                    quadrature.push((substep, half_width * weight));
+                }
+            }
+            let mut state =
+                duct.project_initial_state(|x| 4.0 + 20.0 * x, |x| 1e-6 * (1.0 + x / 0.05));
+            let (mut worst, mut without_wall) = (0.0_f64, 0.0_f64);
+            let mut min_loss = f64::INFINITY;
+            for index in 0..steps {
+                let inputs = [PortInput {
+                    id: PortId(7),
+                    effort: if index % 2 == 0 { 2e-6 } else { -1e-6 },
+                }];
+                let mut loss = 0.0;
+                for (substep, weight) in &quadrature {
+                    let mut sample = state.clone();
+                    substep.step(&mut sample, &inputs).unwrap();
+                    loss += weight * duct.wall_dissipated_power_w(&sample).unwrap();
+                }
+                let before = state.stored_energy_j();
+                let output = step.step(&mut state, &inputs).unwrap();
+                let change = state.stored_energy_j() - before;
+                let work = output.ledger.port_work_step_j;
+                let scale = change.abs() + work.abs() + loss;
+                assert!(loss.is_finite() && loss >= 0.0 && scale.is_finite() && scale > 0.0);
+                worst = worst.max((change - work + loss).abs() / scale);
+                without_wall = without_wall.max((change - work).abs() / scale);
+                min_loss = min_loss.min(loss);
+            }
+            println!(
+                "{{\"suite\":\"fs-duct\",\"case\":\"dg_lossy_energy_ledger\",\"dt_s\":{dt},\"steps\":{steps},\"quadrature_intervals\":{intervals},\"energy_residual\":{worst:.12e},\"tol\":{tolerance:.1e},\"min_loss_j\":{min_loss:.12e},\"residual_without_wall\":{without_wall:.12e}}}"
+            );
+            if intervals >= 2 {
+                assert!(worst <= tolerance, "unclosed wall-work balance: {worst:e}");
+                assert!(without_wall > 1e-2, "withholding loss must fail the gate");
+            }
+        }
+    }
+}
+
+#[test]
 fn material_pressure_changes_bessel_drag_and_the_complete_duct_response() {
     let a = duct(2, DgBoundary::Port(PortId(0)), DgBoundary::IdealOpen)
         .with_viscothermal(16, [50.0, 8000.0], 1e-4)

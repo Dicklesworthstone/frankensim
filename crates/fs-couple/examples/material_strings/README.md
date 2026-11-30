@@ -174,6 +174,22 @@ With the flag, the render runs one sample per callback, and the WAV bytes are
 unchanged. Like the WAV, the file must not exist already, and it is created
 only after admission.
 
+`--energy-trace NEW_FILE` writes one TSV row per accepted mechanical sample.
+It reports the retained modal, connection, material-memory and exterior-load
+storage in joules, plus supplied work at the modal network inputs and
+independently integrated component, connection, material and radiation losses.
+Numerical loss, the energy residual and its acceptance tolerance have their own
+columns. The separate `--bow-trace` records bow traction and slip.
+The radiation fields describe an attached exterior load. An observer that
+only reads pressure contributes no exterior-load storage or dissipation.
+
+Use this option with `--bow-trace` to align both records at the mechanical
+clock, including when `--decimate` changes the WAV rate. The trace reads the
+accepted network frame and leaves the per-link work ledger deferred. Run
+`--bridge-force` and `--contact-thermal` separately. Choose a new trace path
+distinct from the WAV, bow trace and body response destinations. Within the
+same resolved directory, two output names must differ by more than ASCII case.
+
 `--bridge-force NEW_FILE` writes the force the strings exert through their
 bridge connections, so a measured bridge-force record can be compared with the
 solver directly instead of through the body's pressure. The file has one

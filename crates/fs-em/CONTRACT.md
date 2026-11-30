@@ -1,5 +1,59 @@
 # fs-em contract
 
+## Purpose and layer
+
+L3 material-resolved electromagnetic models compose the shared mesh,
+cochain, sparse and circuit owners.
+
+## Public types and semantics
+
+`planar::PlanarMagnetostatics` and `spatial::SpatialMagnetostatics` admit
+fixed material field problems. The crate also exposes electrostatic,
+inductive, transport and wave surfaces with the domain stated by each model.
+
+## Invariants
+
+Material responses retain their source state and validity domain.
+Field coupling preserves the frame and the work or energy accounts
+declared by the specific binding.
+
+## Error model
+
+Each owner returns its typed refusal for invalid input, unsupported material
+or topology, exhausted budget or failed numerical certificates.
+
+## Determinism class
+
+Assembly and solver ordering is deterministic where specified by the model.
+Floating-point solver tolerances and the backend are part of replay.
+
+## Cancellation behavior
+
+Checkpointed solves poll their supplied gate during assembly and solver
+work. A cancelled candidate does not publish a partial field or work ledger.
+
+## Unsafe boundary
+
+The workspace denies unsafe Rust for this crate.
+
+## Feature flags
+
+`magnetic-hysteresis`, `dielectric-hysteresis`,
+`resolved-leaky-dielectric`, `plane-wave`, `harmonic-exposure`,
+`component` and `cavity-3d` select distinct model capabilities.
+
+## Conformance tests
+
+`tests/spatial_magnetostatics.rs`, `tests/material_planar.rs` and
+`tests/planar_eddy.rs` cover field assembly, material admission and induction.
+Wave and cavity tests use their respective feature gates.
+
+## No-claim boundaries
+
+Each result is confined to its declared geometry, constitutive law,
+frequency range and coupling assumptions. Experimental qualification belongs
+to the particular model and evidence cited below.
+
 ## Original SCHOTT temperature response in Maxwell transport
 
 `ThermoOpticOpticalResponse::try_lossless` composes the shared material-owned

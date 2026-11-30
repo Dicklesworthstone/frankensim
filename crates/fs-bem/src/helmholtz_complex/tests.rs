@@ -96,6 +96,7 @@ fn relative_error(actual: &[C64], expected: &[C64]) -> f64 {
 
 #[test]
 fn g0_positive_real_axis_is_original_operator_bitwise() {
+    let started = std::time::Instant::now();
     let surface = box_surface();
     let options = limits(12);
     for formulation in [
@@ -116,6 +117,14 @@ fn g0_positive_real_axis_is_original_operator_bitwise() {
             }
         }
     }
+    println!(
+        concat!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.5-W2\",\"test\":\"g0_positive_real_axis_is_original_operator_bitwise\",",
+            "\"inputs\":{{\"problem\":\"real-axis-continuation\",\"wavenumbers_per_m\":[0.03,0.7,2.0],\"formulations\":3}},",
+            "\"observed\":{{\"bitwise_matches\":9}},\"tolerance\":{{\"different_words\":0}},\"verdict\":\"pass\",\"elapsed_s\":{}}}"
+        ),
+        started.elapsed().as_secs_f64()
+    );
 }
 
 #[test]
@@ -184,6 +193,7 @@ fn g1_complex_derivative_matches_two_independent_frequency_directions() {
 
 #[test]
 fn g1_complex_pulsating_sphere_converges_to_outgoing_analytic_impedance() {
+    let started = std::time::Instant::now();
     let radius = 0.2;
     let k = C64::new(2.0, -0.35);
     let medium = Medium {
@@ -193,9 +203,11 @@ fn g1_complex_pulsating_sphere_converges_to_outgoing_analytic_impedance() {
     let ka = k.scale(radius);
     let exact = (ka * (ka + C64::new(0., 1.)).recip()).scale(medium.density * medium.sound_speed);
     let mut errors = Vec::new();
+    let mut panels = Vec::new();
     for level in 0..3 {
         let surface = sphere(level, radius);
         let n = surface.areas().len();
+        panels.push(n);
         let op = assemble_with_cancel(&surface, k, Formulation::BurtonMiller, &limits(n), || false)
             .unwrap();
         let mut pressure = vec![C64::ZERO; n];
@@ -220,6 +232,22 @@ fn g1_complex_pulsating_sphere_converges_to_outgoing_analytic_impedance() {
         "{errors:?}"
     );
     assert!(errors[2] < 0.06, "{errors:?}");
+    println!(
+        concat!(
+            "{{\"suite\":\"irp-s1\",\"bead\":\"M1.5-W2\",\"test\":\"g1_complex_pulsating_sphere_converges_to_outgoing_analytic_impedance\",",
+            "\"inputs\":{{\"problem\":\"complex-impedance-sphere\",\"radius_m\":{},\"k_per_m\":[{},{}],\"density_kg_m3\":{},\"sound_speed_m_s\":{}}},",
+            "\"rungs\":{{\"axis\":\"panels\",\"values\":{:?}}},\"observed\":{{\"relative_errors\":{:?}}},",
+            "\"tolerance\":{{\"fine_relative_error\":0.06,\"max_step_ratio\":0.7}},\"verdict\":\"pass\",\"elapsed_s\":{}}}"
+        ),
+        radius,
+        k.re,
+        k.im,
+        medium.density,
+        medium.sound_speed,
+        panels,
+        errors,
+        started.elapsed().as_secs_f64()
+    );
 }
 
 #[test]

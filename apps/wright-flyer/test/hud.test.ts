@@ -208,6 +208,29 @@ test("a refused step is reported as the engine stopping, not as a landing", () =
   assert.equal(described.lines[1], "fs-system step error: NotConverged { iterations: 32 }");
 });
 
+test("a refusal on the launch rail does not count the rail run as air time", () => {
+  let f = emptyFacts();
+  f = accumulate(f, snapshot({ [K.timeS]: 3.2, [K.posX]: 10, [K.airspeed]: 9, [K.onRail]: 1, [K.lift]: 2000, [K.outcome]: 0 }));
+  f = { ...f, ended: { refusal: "after 0 steps: fs-system step error: NotConverged { iterations: 32 }", timeS: 3.2 } };
+  const described = describeRun(f, CARD, "kittyHawkDec17");
+  assert.equal(described.title, "The engine stopped");
+  assert.deepEqual(described.stats[2], ["Air time", "0.0 s"], "the aircraft has not left the rail");
+});
+
+test("a launch that starts in the air and comes to nothing does not speak of a rail", () => {
+  let f = emptyFacts();
+  f = accumulate(f, snapshot({ [K.timeS]: 1, [K.posZ]: -15, [K.velZ]: 1.1, [K.onRail]: 0, [K.railReleased]: 1, [K.outcome]: 1, [K.lift]: 1000 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.35, [K.velZ]: 1.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 5.2, [K.posX]: 9.4, [K.skidInContact]: 1, [K.outcome]: 3 }));
+  const described = describeRun(f, CARD, "airborneTrim");
+  assert.equal(described.title, "No launch");
+  const text = described.lines.join("\n");
+  assert.match(text, /In the air, its lift reached at most 1000 N\./);
+  assert.match(text, /Its skids came down 30 ft out, sinking at 1\.1 m\/s/);
+  assert.equal(text.includes("rail"), false, "it never had one");
+  assert.deepEqual(described.stats[2], ["Air time", "4.3 s"], "from the start, since there was no rail to leave");
+});
+
 test("a launch can be shared through the address", () => {
   assert.deepEqual(launchFromParams(new URLSearchParams("")), {
     scenario: "kittyHawkDec17",

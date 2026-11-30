@@ -189,6 +189,30 @@ fn g1_one_symbolic_analysis_serves_all_shifts() {
     assert!(r.receipt.interior_factorizations >= 8);
     assert!(r.symbolic_nnz_l >= n);
 }
+
+#[test]
+fn g1_shared_mass_pattern_reuses_the_symbolic_analysis() {
+    let n = 80;
+    let k = chain(n);
+    let mut m = k.clone();
+    for row in 0..n {
+        let diagonal = m.row(row).0.binary_search(&row).unwrap();
+        let values = m.row_values_mut(row);
+        values.fill(0.0);
+        values[diagonal] = 1.0;
+    }
+    let opts = SliceOptions {
+        mass_diagonal_equilibration: true,
+        ..options()
+    };
+    let gate = CancelGate::new_clock_free();
+    let report = with_cx(&gate, |cx| slice_windows(&k, &m, &plan(n, 2), &opts, cx)).unwrap();
+    assert_eq!(report.receipt.pencil_symbolic_analyses, 1);
+    assert_eq!(report.receipt.mass_symbolic_analyses, 0);
+    assert_eq!(report.receipt.endpoint_factorizations, 9);
+    assert_eq!(report.reports.iter().map(|r| r.expected).sum::<usize>(), 16);
+}
+
 #[test]
 fn g0_window_count_cap_and_cap_plus_one() {
     let n = 80;

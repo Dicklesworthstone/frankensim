@@ -100,6 +100,49 @@ fn rectangular_complex_reconstruction_and_known_singular_values() {
 }
 
 #[test]
+fn complex_svd_matches_real_embedding_and_reconstructs() {
+    let a = known_rectangular();
+    let (m, n) = (4, 3);
+    let mut embedding = vec![0.0; 4 * m * n];
+    for i in 0..m {
+        for j in 0..n {
+            let value = a[i * n + j];
+            embedding[i * 2 * n + j] = value.re;
+            embedding[i * 2 * n + j + n] = -value.im;
+            embedding[(i + m) * 2 * n + j] = value.im;
+            embedding[(i + m) * 2 * n + j + n] = value.re;
+        }
+    }
+    let real = crate::factor::svd_jacobi(&embedding, 2 * m, 2 * n);
+    let complex = svd_complex_with_cancel(&a, m, n, 1e-13, 64, || false).unwrap();
+    assert_eq!(real.sigma.len(), 2 * n);
+    for (pair, &sigma) in real.sigma.chunks_exact(2).zip(&complex.singular_values) {
+        assert!(
+            pair.iter()
+                .all(|&reference| (sigma / reference - 1.0).abs() <= 1e-13)
+        );
+    }
+    let mut residual_sq = 0.0;
+    let mut matrix_norm_sq = 0.0;
+    for i in 0..m {
+        for j in 0..n {
+            let value = a[i * n + j];
+            let reconstructed = (0..n).fold(C64::ZERO, |sum, k| {
+                sum + (complex.u[i * n + k] * complex.v[j * n + k].conj())
+                    .scale(complex.singular_values[k])
+            });
+            residual_sq += (value - reconstructed).norm_sq();
+            matrix_norm_sq += value.norm_sq();
+        }
+    }
+    let relative_error = det::sqrt(residual_sq / matrix_norm_sq);
+    assert!(
+        relative_error <= 1e-13,
+        "relative reconstruction error={relative_error:e}"
+    );
+}
+
+#[test]
 fn complex_phase_and_exact_nullspace_receive_unitary_vectors() {
     let a = [
         C64::ONE,

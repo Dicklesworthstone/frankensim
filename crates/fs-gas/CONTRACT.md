@@ -1,3 +1,60 @@
+# fs-gas contract
+
+## Purpose and layer
+
+L3 gas evolution over thermochemical source owners, from source-backed
+parcels to discrete transport and coupled finite-volume networks.
+
+## Public types and semantics
+
+The `dynamics`, `multicomponent`, `body_force` and `equilibrium_flow`
+modules own gas states and their corresponding transport or work advances.
+The `component` feature exposes source-backed storage to the composition
+kernel.
+
+## Invariants
+
+Native updates carry the declared mass, species and energy accounts.
+Pressure work, mechanical forcing, referenced chemical energy and wall
+exchange are accounted for on their own terms.
+
+## Error model
+
+Unsupported or inconsistent source states, disallowed geometry, failed
+solves and exhausted work limits return owner-specific errors. Failed
+transactions retain the accepted fields and inventories.
+
+## Determinism class
+
+Replay takes its initial fields, source laws, boundary histories, controls
+and reduction order from the selected solver and build.
+
+## Cancellation behavior
+
+Checkpointed transport, source and coupling work polls cancellation. A
+cancelled enclosing interval discards its private candidate state.
+
+## Unsafe boundary
+
+Unsafe Rust is forbidden by the crate root.
+
+## Feature flags
+
+Defaults are empty. `experimental-euler` selects the experimental Euler
+lane, `material` enables material-backed state, and `component` adds the
+port-kernel adapter.
+
+## Conformance tests
+
+`tests/body_force.rs`, `tests/material_nonideal_flow.rs` and
+`tests/phase_equilibrium_separator.rs` exercise forcing, original gas
+properties and conservative phase separation on the relevant feature sets.
+
+## No-claim boundaries
+
+Claims attach to the stated gas and discretization domain. The
+experimental Euler lane provides bounded engineering estimates.
+
 ## Acceleration through reacting and molecular network compositions
 
 The native `ReactingNetwork1d` and `DissipatingNetwork1d` owners now

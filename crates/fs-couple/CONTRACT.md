@@ -17,6 +17,12 @@
 
 ## New sections (newest first)
 
+### Instrument preset cards and provenance classification (`glottis`, `turbulence_noise`, `tract`, `examples/grand_piano`)
+
+- Hardcoded numeric physical preset tables and scalar constants for the Steinway Model D piano scale/hammer/damping/board-damping (`examples/grand_piano/steinway_scale.rs`, `steinway_d.rs`) and voice vocal-fold, turbulence-curve, and 10-tube vowel models (`src/glottis.rs`, `src/turbulence_noise.rs`, `src/tract.rs`) are loaded via `OnceLock` / `LazyLock` from `frankensim.instrument-preset.v1` TSV cards under `data/instruments/descriptions/` (`piano/steinway-d-rt0425.preset.tsv`, `voice/ishizaka-flanagan-1972.preset.tsv`, `voice/stevens-shadle-1985.preset.tsv`, `voice/assaneo-2011-vowels.preset.tsv`).
+- Every row carries one of the six canonical provenance classes (`measured-with-source`, `derived-from-physics`, `empirical-whole-instrument-law`, `borrowed-from-specimen`, `hand-set`, `fitted-to-recording`), indexed in `data/instruments/provenance-table.json` with explicit specimen-mismatch disclosures and replacement beads, and registered in `data/instruments/ledger.tsv`.
+- Verified in `crates/fs-couple/tests/preset_cards.rs` (bit-for-bit IEEE-754 reproduction via `to_bits()`, schema and canonical provenance audit over all five cards, specimen-mismatch & replacement-bead linkage checks, ledger registration checks, and automated engine-source audits).
+
 ### Unified exterior-observer Component adapter (`exterior_observer`)
 
 - `exterior_observer::ExteriorRadiationComponent` lowers any KYP-certified passive

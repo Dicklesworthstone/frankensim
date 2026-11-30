@@ -35,6 +35,10 @@ use crate::reciprocal_radiation::{Budget, Prepared};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 
+#[path = "aperture_refinement.rs"]
+mod refinement;
+pub use refinement::{ApertureRefinement, refine_aperture_supports};
+
 /// One declared aperture on a closed radiating body.
 #[derive(Clone, Debug)]
 pub struct Aperture {

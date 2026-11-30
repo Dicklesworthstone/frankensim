@@ -1,5 +1,57 @@
 # fs-nuclear contract
 
+## Purpose and layer
+
+L3 source-bound nuclear energy and inventory accounting for prescribed,
+bounded simulation models and their thermal interfaces.
+
+## Public types and semantics
+
+The root source model advances admitted finite inventories.
+`decay` and `irradiation` expose typed population and energy-state models,
+and `thermal` binds supported sources to the shared thermal timeline.
+
+## Invariants
+
+The accepted event history determines inventory changes and energy
+accounting. Local deposition and outbound energy have distinct accounts.
+The source identity and admissible domain travel with the state.
+
+## Error model
+
+Typed refusals cover invalid or missing source data, unsupported states,
+inconsistent topology, failed numerical solves and exhausted budgets.
+
+## Determinism class
+
+Replay uses the same authored source tables, initial state, schedule and
+solver controls on the same build.
+
+## Cancellation behavior
+
+Checkpointed source and coupled solves poll cancellation. A failed or
+cancelled transactional advance leaves accepted populations and thermal
+state available for retry.
+
+## Unsafe boundary
+
+Unsafe Rust is denied by the crate root.
+
+## Feature flags
+
+Defaults are empty. `thermal` enables the shared thermal-timeline binding.
+
+## Conformance tests
+
+Native unit tests cover finite inventory accounting, decay and refusal.
+`tests/doppler_adaptive.rs` exercises bounded adaptive numerical evaluation.
+
+## No-claim boundaries
+
+The supported source models cover their stated inputs and ranges. System
+operation, radiation safety and reactor validation require independent
+evidence for the actual system.
+
 ## Tritium production with an outgoing neutron
 
 Two explicit processed reaction identities enter the original finite-target

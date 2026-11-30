@@ -5,6 +5,23 @@ use fs_evidence::ValidityDomain;
 use fs_matdb::{ClaimSet,ObservationDataset,PropertyClaim,PropertyKey,PropertyValue,Provenance,InterpolationPolicy,UncertaintyModel};
 use fs_scenario::gesture::{GestureTrack,GestureEvent};
 
+#[test]
+fn energy_trace_preflight_refuses_aliases_and_existing_destinations() {
+    let trace = Path::new("material-strings-energy-preflight.tsv");
+    let distinct = Path::new("material-strings-energy-preflight.wav");
+    validate_energy_trace_destination(trace, std::iter::once(distinct)).unwrap();
+    for alias in [
+        "./material-strings-energy-preflight.tsv",
+        "MATERIAL-STRINGS-ENERGY-PREFLIGHT.TSV",
+    ] {
+        let collision = validate_energy_trace_destination(trace, std::iter::once(Path::new(alias))).unwrap_err();
+        assert!(collision.to_string().contains("must have a path distinct"));
+    }
+    let existing = std::env::current_exe().unwrap();
+    let collision = validate_energy_trace_destination(&existing, std::iter::empty()).unwrap_err();
+    assert!(collision.to_string().contains("path already exists"));
+}
+
 #[path = "tests/normal_sources.rs"]
 mod normal_sources;
 

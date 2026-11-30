@@ -184,6 +184,39 @@ pub(super) fn projected_strains(
     Ok(())
 }
 
+// Small projections fit the contiguous mode-major layout without a transpose.
+const PACKED_VISCOSITY_MIN_MODES: usize = 128;
+
+// Keep each modal pair's channel additions in the same order as f64::sum.
+fn accumulate_viscosity_row(
+    row: &mut [f64],
+    components: &[f64],
+    active: &[usize],
+    n: usize,
+    i: usize,
+) -> Result<(), PlateError> {
+    const TILE: usize = 16;
+    for (tile_index, out) in row.chunks_mut(TILE).enumerate() {
+        let first = i + tile_index * TILE;
+        let mut sums = [-0.0; TILE];
+        for &k in active {
+            let component = &components[k * n..][..n];
+            let left = component[i];
+            let right = &component[first..][..out.len()];
+            for (sum, &value) in sums.iter_mut().zip(right) {
+                *sum += left * value;
+            }
+        }
+        for (value, sum) in out.iter_mut().zip(sums) {
+            *value += sum;
+            if !value.is_finite() {
+                return Err(bad("shell modal viscosity overflow"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Project complete physical material dissipation on already expanded global
 /// displacement/rotation vectors. For M-orthonormal modes the result is C [1/s].
 /// Work-conjugate support frames must be expanded by MitcShellModel::expand,
@@ -219,6 +252,7 @@ pub fn project_viscosity(
     }
     for section in sections { section.validate()?; }
     let mut out = vec![0.0; n*n];
+    let mut components = (n >= PACKED_VISCOSITY_MIN_MODES).then(|| vec![0.0; 12 * n]);
     for (e, tri) in mesh.tris.iter().enumerate() {
         if cancelled() { return Err(PlateError::Cancelled); }
         if viscosity[e].is_zero() { continue; }
@@ -253,6 +287,18 @@ pub fn project_viscosity(
                     return Err(bad("shell viscosity strain channel overflow"));
                 }
             }
+            if let Some(components) = components.as_mut() {
+                for &k in &active {
+                    for (value, mode) in components[k * n..][..n].iter_mut().zip(&channels) {
+                        *value = mode[k];
+                    }
+                }
+                for (i, row) in out.chunks_exact_mut(n).enumerate() {
+                    if cancelled() { return Err(PlateError::Cancelled); }
+                    accumulate_viscosity_row(&mut row[i..], components, &active, n, i)?;
+                }
+                continue;
+            }
             for i in 0..n {
                 if cancelled() { return Err(PlateError::Cancelled); }
                 for j in i..n {
@@ -261,6 +307,15 @@ pub fn project_viscosity(
                     if !out[n*i+j].is_finite() { return Err(bad("shell modal viscosity overflow")); }
                     out[n*j+i] = out[n*i+j];
                 }
+            }
+        }
+    }
+    if components.is_some() {
+        // All upper entries have their final value before copying the transpose.
+        for i in 1..n {
+            let (previous_rows, rest) = out.split_at_mut(i * n);
+            for (j, row) in previous_rows.chunks_exact(n).enumerate() {
+                rest[j] = row[i];
             }
         }
     }
@@ -306,6 +361,19 @@ mod tests {
             let projected = project_viscosity(&mesh, &directors, &[section()], &[law],
                 &modes, MitcBudget { max_nodes: 3, max_triangles: 1 },
                 2_000_000, || false).unwrap();
+            let large_modes: Vec<_> = modes.iter().cycle()
+                .take(PACKED_VISCOSITY_MIN_MODES + 1).cloned().collect();
+            let packed = project_viscosity(&mesh, &directors, &[section()], &[law],
+                &large_modes, MitcBudget { max_nodes: 3, max_triangles: 1 },
+                4_000_000, || false).unwrap();
+            for (i, row) in packed.chunks_exact(large_modes.len()).enumerate() {
+                for (j, &value) in row.iter().enumerate() {
+                    let a = i % amplitudes.len();
+                    let b = j % amplitudes.len();
+                    assert_eq!(value.to_bits(), projected[a * amplitudes.len() + b].to_bits(),
+                        "packed projection differs at ({i}, {j})");
+                }
+            }
             for (i, a) in amplitudes.iter().enumerate() {
                 for (j, b) in amplitudes.iter().enumerate() {
                     // Constant physical strain [-a,a,0]: the original tensor

@@ -67,6 +67,7 @@ fn paired_single_fixture_assembly(manifest: &Scene3dManifest) -> KitchenAssembly
             cavity_height_mm: None,
             matdb_card_digests: BTreeMap::new(),
             si_parameters: BTreeMap::new(),
+            front_facing: None,
         }],
         walk_ins: Vec::new(),
         carriers: Vec::new(),
