@@ -452,14 +452,12 @@ export class PronePilot {
     return out.set(x, y * this.cos + z * this.sin, -y * this.sin + z * this.cos).normalize();
   }
 
-  /** The canard the engine applied [rad]: the lever tilts with it and the left hand follows. */
-  setLever(leverRad: number): void {
+  /**
+   * What the engine applied: the canard deflection [rad] tilts the lever and carries the left hand; the warp's
+   * shift of the hips in the cradle [rad of warp] moves the hips. The body is posed once per call.
+   */
+  setControls(leverRad: number, warpRad: number): void {
     this.leverRad = leverRad;
-    this.apply();
-  }
-
-  /** The warp's shift of the hips in the cradle [rad of warp]: the hips move with it. */
-  setWarp(warpRad: number): void {
     this.warpRad = warpRad;
     this.apply();
   }

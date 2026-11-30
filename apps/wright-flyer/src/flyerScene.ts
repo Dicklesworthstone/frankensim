@@ -27,7 +27,7 @@ import {
   sandTileMaterial,
 } from "./dressing3d.ts";
 import { PronePilot, WILBUR } from "./people.ts";
-import type { FlightView } from "./flightView.ts";
+import { PARKED_ORIGIN_HEIGHT_M, type FlightView } from "./flightView.ts";
 import { type HeroModel, loadHeroAirframe } from "./heroModel.ts";
 import { type PresentationProfile } from "./qos.ts";
 import { createPostChain } from "./postfx.ts";
@@ -126,7 +126,10 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   tGeo.setAttribute("uv", new THREE.BufferAttribute(terrain.uvs, 2));
   tGeo.setIndex(new THREE.BufferAttribute(terrain.indices, 1));
   tGeo.computeVertexNormals();
-  scene.add(new THREE.Mesh(tGeo, sandTileMaterial()));
+  // The sand takes the shadows: the aircraft, its truck, the camp and the men cast them.
+  const sand = new THREE.Mesh(tGeo, sandTileMaterial());
+  sand.receiveShadow = true;
+  scene.add(sand);
   const launch: [number, number, number] = [terrain.launch[0], terrain.launch[1], terrain.launch[2]];
   // The camera starts behind the rail head, where the chase view sits, so a scene
   // built for a new launch never opens on empty ground far from the aircraft.
@@ -157,7 +160,8 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   scene.add(sun, new THREE.HemisphereLight(0xbcd0e8, 0x8a7d64, 0.85));
 
   const airframe = buildWrightFlyerAirframe();
-  airframe.group.position.set(launch[0], launch[1] + 1.2, launch[2]);
+  // Where the engine's card parks it on the launch rail, so the engine's first frame does not lift it.
+  airframe.group.position.set(launch[0], launch[1] + PARKED_ORIGIN_HEIGHT_M, launch[2]);
   scene.add(airframe.group);
   // Optional Smithsonian scan skin (?hero=1). The dossier-sourced parametric rig
   // stays authoritative; the scan replaces ONLY the two wing surfaces.
@@ -222,6 +226,16 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   let reducedMotion = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   /** The ended shot's angle about the machine [rad]. */
   let orbitRad = 0;
+  /**
+   * Two clocks for the dressing. The story is the aircraft's own timeline: the engine's time while a flight runs,
+   * and wall time after it ends, so Orville finishes his run to the machine while the camera looks round it. The
+   * world is everything else, the sea, the clouds, the birds and the fire: wall time whenever no flight runs.
+   * Neither jumps when a flight begins, and both stand still while the engine is paused.
+   */
+  let storyT = 0;
+  let worldT = 0;
+  /** The engine's time at the last frame while a flight runs; null otherwise. */
+  let lastEngineT: number | null = null;
 
   // Daniels' bulb: a white punch on the pilot view (the in-scene lamp flashes for the others).
   const flashcard = document.createElement("div");
@@ -321,6 +335,21 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     },
     render(dtS: number, view: FlightView | null): void {
       elapsedS += dtS;
+      if (view !== null && !ended && lastEngineT !== null && view.timeS >= lastEngineT) {
+        // In flight: both clocks follow the engine.
+        storyT += view.timeS - lastEngineT;
+        worldT += view.timeS - lastEngineT;
+      } else if (view !== null && !ended) {
+        // A flight begins: the world keeps wall time, and the story starts over from the engine's first frame, so
+        // the dressing sees the clock rewind and starts Orville at the rail head again.
+        worldT += dtS;
+        storyT = view.timeS;
+      } else {
+        // Before a flight and after one: both keep wall time.
+        worldT += dtS;
+        storyT += dtS;
+      }
+      lastEngineT = view !== null && !ended ? view.timeS : null;
       let aircraftX = 0;
       let cam: CameraShot;
       if (view !== null) {
@@ -415,22 +444,22 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         // From his own seat a pilot does not see his head: the camera is inside it, and a hat's
         // lining is no view. He is drawn for every other camera, and again once the flight is over.
         wilburFig.group.visible = preset !== "pilot" || ended;
-        wilburFig.setLever(view.canardRad);
-        wilburFig.setWarp(view.warpRad);
+        wilburFig.setControls(view.canardRad, view.warpRad);
         // Orville holds the wingtip along the rail and lets go at the first off-rail frame.
         if (!view.onRail && orvilleReleaseX === null) {
           orvilleReleaseX = orvilleReachableX(view.timeS, aircraftX);
-          orvilleReleaseT = view.timeS;
+          orvilleReleaseT = storyT;
           AUDIO.twang();
         }
         if (view.skidInContact && landedX === null) {
           landedX = aircraftX;
-          landedT = view.timeS;
+          landedT = storyT;
           AUDIO.sandCrunch();
         }
-        dressing.animate(view.timeS, {
+        dressing.animate(storyT, worldT, {
           onRail: view.onRail,
           aircraftX,
+          aircraftY: view.position[1] - launch[1],
           releaseX: orvilleReleaseX,
           releaseT: orvilleReleaseT,
           landedX,
@@ -461,14 +490,14 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         cam = {
           pos: [
             launch[0] + radius * Math.cos(angle),
-            launch[1] + (portrait ? 7 : 3.4),
+            launch[1] + (portrait ? 8 : 4.4),
             launch[2] + radius * Math.sin(angle),
           ],
           // The welcome card sits on the right of a wide screen and at the foot of a tall one: the parked Flyer is
           // framed left of centre there, and in the upper part of the view here.
           look: [
             launch[0] + 1.5 + (portrait ? 0 : 3.2 * Math.sin(angle)),
-            launch[1] + (portrait ? -2.6 : 1.6),
+            launch[1] + (portrait ? -1.6 : 2.6),
             launch[2] - (portrait ? 0 : 3.2 * Math.cos(angle)),
           ],
         };
@@ -480,11 +509,15 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           camera.fov = fovIdle;
           camera.updateProjectionMatrix();
         }
+        // Where it waits between flights, on its truck at the rail head, whatever the last flight's last frame drew.
+        airframe.group.position.set(launch[0], launch[1] + PARKED_ORIGIN_HEIGHT_M, launch[2]);
+        airframe.group.quaternion.identity();
+        airframe.setLeverTilt(0);
         applyPose(
           airframe,
           computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
         );
-        dressing.animate(elapsedS, { onRail: true, aircraftX: 0, releaseX: null, releaseT: null });
+        dressing.animate(storyT, worldT, { onRail: true, aircraftX: 0, releaseX: null, releaseT: null });
         AUDIO.update({
           propOmegaRadS: 0,
           airspeedMps: 0,

@@ -62,7 +62,7 @@ export const K = {
 export const SCENARIO = {
   /** Sourced 1903-12-17 Kitty Hawk: the 60 ft rail. */
   kittyHawkDec17: 0,
-  /** 1904 Huffman Prairie: the derrick catapult and a 24 m rail. */
+  /** 1904 Huffman Prairie: the derrick catapult, a 30 m rail and a near-calm wind. */
   huffman1904Catapult: 1,
   /** Level flight at the design's trim point, 15 m up. */
   airborneTrim: 2,

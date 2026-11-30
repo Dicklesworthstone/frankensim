@@ -29,6 +29,7 @@ import {
   streamerPoint,
 } from "./dressing.ts";
 import { DANIELS, DANIELS_HANDS, DOUGH, ETHERIDGE, GroundMan, ORVILLE, Stander } from "./people.ts";
+import { PARKED_ORIGIN_HEIGHT_M, TRUCK_SKID_HEIGHT_M } from "./flightView.ts";
 import {
   groundHazeColor,
   horizonColor,
@@ -47,6 +48,10 @@ import {
 export const SUN_DIRECTION: readonly [number, number, number] = [0.438, 0.468, 0.767];
 /** Warm low-winter-sun tint for lights and glints. */
 export const SUN_COLOR = 0xffe3bd;
+/** The lower wing's rear spar above the airframe model's origin [m]: 1.33 m above the sand with the machine standing on its skids, whose feet are 1.2 m under the origin. */
+const SPAR_ABOVE_ORIGIN_M = 0.13;
+/** As high as Orville's left hand reaches a spar as he runs beside the machine [m]. */
+const ORVILLE_REACH_M = 2.0;
 
 /* ---------- procedural textures (canvas, deterministic) ---------- */
 
@@ -1058,9 +1063,14 @@ function buildGullMesh(): GullMesh {
 
 /** The 1903 takeoff dolly (T2.1): two wheeled axles with a plank
  * platform the skids rested on. The machine rides it on the rail and
- * it STAYS BEHIND at liftoff (the scene latches the drop). */
+ * it STAYS BEHIND at liftoff (the scene latches the drop). Its planks
+ * reach the skids where the engine's card carries them
+ * (`TRUCK_SKID_HEIGHT_M`): drawn lower, it left the machine hanging in
+ * the air above it. */
 export function buildTakeoffDolly(): THREE.Group {
   const group = new THREE.Group();
+  const plankT = 0.04;
+  const plankUnderside = TRUCK_SKID_HEIGHT_M - plankT;
   for (const ax of [-0.95, 0.95]) {
     const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.86, 8), IRON);
     axle.rotation.x = Math.PI / 2;
@@ -1084,15 +1094,16 @@ export function buildTakeoffDolly(): THREE.Group {
         group.add(spoke);
       }
     }
-    // Strut rising to the skid plate.
-    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.34, 1.8), WOOD);
-    strut.position.set(ax, 0.56, 0);
+    // Strut rising from the axle to the skid plate.
+    const strutBottom = 0.36;
+    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.07, plankUnderside - strutBottom, 1.8), WOOD);
+    strut.position.set(ax, (plankUnderside + strutBottom) / 2, 0);
     group.add(strut);
   }
   // Cross planks the skid runners rest on.
   for (const px of [-0.95, 0, 0.95]) {
     const plank = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 1.9), WOOD);
-    plank.position.set(px, 0.75, 0);
+    plank.position.set(px, TRUCK_SKID_HEIGHT_M - plankT / 2, 0);
     group.add(plank);
   }
   group.traverse((o) => {
@@ -1425,14 +1436,21 @@ function buildDaniels(): { group: THREE.Group; flash: THREE.Sprite; lamp: THREE.
 
 export interface Dressing {
   group: THREE.Group;
-  /** Advance every animated element to scene time t. `machine` is
-   * supplied while a real/simulated aircraft state exists (attract
-   * mode omits it → no plumes); rpm01/gust01 are clamped [0,1]. */
+  /**
+   * Advance every animated element. `flightT` is the story's clock, the aircraft's own timeline: the engine's
+   * time while a flight runs, and wall time after it ends, so Orville finishes his run to the machine. It clocks
+   * Orville's run and Daniels' flash. `worldT` is the world's clock, wall time whenever no flight runs: the sea,
+   * the clouds, the birds, the fire and the smoke. `machine` is supplied while an aircraft state exists (without
+   * it there are no plumes); rpm01/gust01 are clamped [0,1].
+   */
   animate(
-    t: number,
+    flightT: number,
+    worldT: number,
     orville: {
       onRail: boolean;
       aircraftX: number;
+      /** The airframe model's origin above the launch ground [m]; where the aircraft waits when omitted. */
+      aircraftY?: number;
       releaseX: number | null;
       releaseT: number | null;
       /** Set once the machine is DOWN (ground contact): he runs to it. */
@@ -1711,11 +1729,19 @@ export function buildDressing(
   // Orville's last place and time, for how far and how fast the choreography has moved him.
   let lastAt: [number, number] | null = null;
   let lastT = 0;
+  // The landing dust: which touchdown it plays, on the story's clock, and when that began on the world's.
+  let dustStartT: number | null = null;
+  let dustWorldT = 0;
   // QoS particle tier witness (set by setParticleLevel, read by animate):
   let plumesHidden = false;
   return {
     group,
-    animate(t, orville): void {
+    animate(flightT, worldT, orville): void {
+      // Two clocks. The story (`flightT`) is the aircraft's own timeline: Orville's run and Daniels' flash read it.
+      // Everything else reads the world's (`t`), which ran before the flight and runs on after it: the sea, the
+      // clouds, the birds, the fire and the smoke neither freeze when the engine is paused nor jump when a flight
+      // begins.
+      const t = worldT;
       // The sea hangs off ONE wall-clock t (frame rate never changes
       // the ocean): swell phase, shoreward normal scroll, and the
       // breathing surf-foam line below.
@@ -1755,13 +1781,13 @@ export function buildDressing(
       fire.light.intensity = 14 * flick;
       fire.flame.scale.setScalar(0.9 + 0.2 * flick);
       // A new run rewinds the clock: he is where that run says, and has travelled nothing to get there.
-      if (t < lastT) {
+      if (flightT < lastT) {
         lastAt = null;
       }
       // Orville: the tested choreography says where he is and how he faces; people.ts makes it a stride, with his
       // LEFT arm on the right wingtip while the machine is within reach, as in Daniels' photograph.
       const pose = orvillePose(
-        t,
+        flightT,
         orville.onRail,
         orville.aircraftX,
         orville.releaseX,
@@ -1784,18 +1810,22 @@ export function buildDressing(
       const chaseGap = orville.aircraftX - pose.x;
       orvilleFig.drive({
         t,
-        dtS: t - lastT,
+        dtS: flightT - lastT,
         headingRad,
         gaitRad: pose.gaitRad,
         cadenceHz: orville.landedX ? 1.45 : 1.3,
         travelledM: lastAt === null ? 0 : Math.hypot(pose.x - lastAt[0], pose.z - lastAt[1]),
-        // The lower wing's rear spar, 1.33 m above the sand and 0.6 m to his left: within his arm's reach.
-        aim: orville.onRail && chaseGap < 2.2 ? [chaseGap, 1.33, 6.15 - pose.z] : null,
+        // His left hand on the lower wing's rear spar, 0.6 m to his left. The spar rides up with the machine on its
+        // launch truck; as high as a man's hand reaches is `ORVILLE_REACH_M`, and a spar beyond it is his to run under.
+        aim:
+          orville.onRail && chaseGap < 2.2
+            ? [chaseGap, Math.min((orville.aircraftY ?? PARKED_ORIGIN_HEIGHT_M) + SPAR_ABOVE_ORIGIN_M, ORVILLE_REACH_M), 6.15 - pose.z]
+            : null,
         glassesUp: pose.glassesUp,
         gaze: pose.glassesUp ? [orville.aircraftX - pose.x, 5, -pose.z] : null,
       });
       lastAt = [pose.x, pose.z];
-      lastT = t;
+      lastT = flightT;
       daniels.man.update(t);
       for (const { man } of watchers) man.update(t);
       for (const rig of gulls) {
@@ -1900,18 +1930,26 @@ export function buildDressing(
         propwash.hideAll();
         exhaust.hideAll();
       }
-      // Landing dust burst (T3.5): outward ring from the touchdown spot.
+      // Landing dust burst (T3.5): an outward ring from the spot the skids touched, not from where the machine
+      // ended its slide. It began on the story's clock and plays out on the world's, so it does not hang in the
+      // air if the flight ends inside its window.
       const dustT = orville.machine?.dustT;
+      if (dustT === undefined) {
+        dustStartT = null;
+      } else if (dustStartT !== dustT) {
+        dustStartT = dustT;
+        dustWorldT = t;
+      }
       if (dustT !== undefined && withLife) {
         for (let i = 0; i < 14; i += 1) {
-          const d = landingDust(i, dustT, t);
+          const d = landingDust(i, dustWorldT, t);
           if (d === null) {
             dust.hideAll(); // past the burst window: no frozen sprites
             continue;
           }
           dust.set(
             i,
-            launch[0] + orville.aircraftX + d.dx,
+            launch[0] + (orville.landedX ?? orville.aircraftX) + d.dx,
             launch[1] + d.dy,
             launch[2] + d.dz,
             d.scale,
@@ -1944,12 +1982,12 @@ export function buildDressing(
       }
       if (orville.releaseT !== null && armedRelease !== orville.releaseT) {
         armedRelease = orville.releaseT;
-        flashAtT = t;
+        flashAtT = flightT;
         // Shutter sound seam: fire EXACTLY at the latch — an edge keyed
         // on the fop window could be stepped over by one slow frame.
         window.dispatchEvent(new CustomEvent("wf-flash"));
       }
-      const fsince = flashAtT === null ? Number.POSITIVE_INFINITY : t - flashAtT;
+      const fsince = flashAtT === null ? Number.POSITIVE_INFINITY : flightT - flashAtT;
       const fop = fsince >= 0 && fsince <= 0.26 ? Math.sin((fsince / 0.26) * Math.PI) : 0;
       (daniels.flash.material as THREE.SpriteMaterial).opacity = fop;
       daniels.lamp.intensity = 30 * fop;

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   MODEL_ORIGIN_BELOW_CG_M,
+  PARKED_ORIGIN_HEIGHT_M,
+  TRUCK_SKID_HEIGHT_M,
   bodyToWorldRad,
   bodyVectorToScene,
   quaternionFromMatrix,
@@ -118,6 +120,15 @@ test("the view places the model origin under the CG along the body's down axis",
   near(vertical.position[1], LAUNCH[1] + 5, 1e-9);
 });
 
+test("the parked Flyer stands where the engine's first frame puts it on the rail", () => {
+  // The engine's card settles the CG into the launch truck before the first step: 2.4 m up, less its static sag.
+  const sag = (340.2 * 9.80665) / (4 * 60_000);
+  const first = viewFromSnapshot(snapshot({ [K.onRail]: 1, [K.posZ]: -(2.4 - sag) }), LAUNCH);
+  near(first.position[1] - LAUNCH[1], PARKED_ORIGIN_HEIGHT_M, 1e-9);
+  // The skids stand 1.2 m under the model's origin: that is where the truck's planks must reach.
+  near(first.position[1] - LAUNCH[1] - 1.2, TRUCK_SKID_HEIGHT_M, 1e-9);
+});
+
 test("the view copies the engine's control and state readings", () => {
   const v = viewFromSnapshot(
     snapshot({ [K.timeS]: 7.5, [K.canardApplied]: 0.21, [K.warpCommanded]: -0.05, [K.omegaProp]: 38, [K.airspeed]: 14, [K.velX]: 13, [K.velZ]: -1, [K.onRail]: 1, [K.skidInContact]: 0 }),
@@ -139,7 +150,7 @@ test("smoothing moves the view toward the engine without overshooting and takes 
   assert.ok(mid.position[0] > from.position[0] && mid.position[0] < to.position[0]);
   near(Math.hypot(...mid.orientation), 1);
   assert.equal(mid.timeS, 1, "time never runs backwards");
-  assert.equal(mid.skidInContact, false, "mid-way the flag is still the old one");
+  assert.deepEqual([mid.onRail, mid.skidInContact], [false, true], "the flags are the engine's at once while the pose eases: a release or a touch is not a pose");
   const done = smoothView(from, to, 10, 0.05);
   near(done.position[0], to.position[0], 1e-6);
   near(done.canardRad, 0.3, 1e-6);

@@ -191,8 +191,10 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
     return { title: "Nothing to report", tone: "info", lines: ["The engine accepted no step."], stats: [] };
   }
   const ft = (m: number): string => `${feet(m).toFixed(0)} ft`;
-  // From leaving the rail to touching the sand, or to now. For a launch that starts in the air, from the start.
-  const airS = (facts.touchdown?.timeS ?? last.timeS) - (facts.railExitTimeS ?? 0);
+  // From leaving the rail to touching the sand, or to now. For a launch that starts in the air, from the start;
+  // for an aircraft still on the rail it was launched from, nothing yet.
+  const airS =
+    last.onRail && facts.railExitTimeS === null ? 0 : (facts.touchdown?.timeS ?? last.timeS) - (facts.railExitTimeS ?? 0);
   const stats: [string, string][] = [
     ["Distance", ft(facts.farthestM)],
     ["Highest", ft(facts.peakAltitudeM)],
@@ -238,11 +240,15 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
           ? `The Flyer ran the full ${ft(card.railLengthM)} of rail and left its end at ${mph(facts.railExitAirspeedMps).toFixed(0)} mph through the air, ${shortfallN.toFixed(0)} N short of its ${last.weight.toFixed(0)} N weight.`
           : `Its lift never carried its ${last.weight.toFixed(0)} N weight, and it came back down.`,
         facts.peakLiftAirborneN > 0
-          ? `Once off the rail, its nose dropping, its lift reached at most ${facts.peakLiftAirborneN.toFixed(0)} N.`
+          ? onRail
+            ? `Once off the rail, its nose dropping, its lift reached at most ${facts.peakLiftAirborneN.toFixed(0)} N.`
+            : `In the air, its lift reached at most ${facts.peakLiftAirborneN.toFixed(0)} N.`
           : "",
         touchdown === null
           ? "It has not reached the sand."
-          : `Its skids came down ${ft(Math.max(0, touchdown.xM - card.railLengthM))} past the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`,
+          : onRail
+            ? `Its skids came down ${ft(Math.max(0, touchdown.xM - card.railLengthM))} past the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`
+            : `Its skids came down ${ft(touchdown.xM)} out, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`,
         "The real machine had two lift aids this model lacks: ground effect, flying 2.4 m over the sand, and a gusting wind. Change the wind or the launch under Conditions to see what it takes.",
         context,
       ].filter((line) => line !== ""),
@@ -920,7 +926,10 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     setWind(headwindMps) {
       const mphText = (headwindMps * MPS_TO_MPH).toFixed(1).replace(/\.0$/, "");
       windInput.value = mphText;
-      windValue.textContent = `${mphText} mph`;
+      // The slider steps by half a mile an hour and rounds what it is given, as a link's wind may not be: the
+      // label says where the slider stands, which is also what Apply and fly will build.
+      const shown = windInput.value;
+      windValue.textContent = `${shown} mph`;
     },
     update(s, stepMs) {
       const v = valueTexts(s);
@@ -1038,6 +1047,8 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       resultAgain.focus({ preventScroll: true });
     },
     showFatal(message) {
+      // The engine's last words are what the pilot reads now: no panel stays over them.
+      dismissPanels();
       fatalText.textContent = `${message} Reload the page to try again.`;
       fatal.hidden = false;
       phase = "over";

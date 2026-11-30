@@ -25,7 +25,24 @@ function main(): void {
   });
   // A pilot whose system asks for less motion gets a camera that keeps still.
   const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
-  let scene: FlyerScene = createFlyerScene(app, siteFor(launch.scenario));
+  /** In place of a blank page when the browser cannot draw the diorama: no WebGL, or a context it refused. */
+  const sayUndrawable = (err: unknown): void => {
+    const box = document.createElement("div");
+    box.className = "fatal";
+    box.setAttribute("role", "alert");
+    const lead = document.createElement("b");
+    lead.textContent = "This browser cannot draw the flight. ";
+    const detail = document.createElement("span");
+    detail.textContent = `${err instanceof Error ? err.message : String(err)} Try another browser, or turn on hardware acceleration, and reload the page.`;
+    ui.replaceChildren(box);
+  };
+  let scene: FlyerScene;
+  try {
+    scene = createFlyerScene(app, siteFor(launch.scenario));
+  } catch (err) {
+    sayUndrawable(err);
+    return;
+  }
   scene.setReducedMotion(motionQuery.matches);
   motionQuery.addEventListener("change", (e: MediaQueryListEvent) => scene.setReducedMotion(e.matches));
   /** The presentation profile last chosen by the quality governor, to give a rebuilt scene at once. */
@@ -51,6 +68,10 @@ function main(): void {
     ended = false;
     running = true;
     userPaused = false;
+    // The last run's pose belongs to it: until the new engine's first state lands, the scene shows the Flyer
+    // where it waits, not where the last flight left it.
+    target = null;
+    view = null;
     hud.setPaused(false);
     hud.resetControls();
     hud.showRun(launch.scenario);
@@ -104,9 +125,17 @@ function main(): void {
     onConditions: (change) => {
       const nextSite = siteFor(change.scenario);
       if (nextSite.huffman !== (SCENARIO_INFO[launch.scenario].site === "huffman")) {
-        // The other site is other ground: the whole diorama is built again.
+        // The other site is other ground: the whole diorama is built again, and the old one is let go only
+        // once the new one stands.
+        let next: FlyerScene;
+        try {
+          next = createFlyerScene(app, nextSite);
+        } catch (err) {
+          hud.showFatal(`The other site's ground could not be drawn: ${err instanceof Error ? err.message : String(err)} `);
+          return;
+        }
         scene.dispose();
-        adoptScene(createFlyerScene(app, nextSite));
+        adoptScene(next);
       }
       launch = { scenario: change.scenario, headwindMps: change.headwindMps, assist: launch.assist };
       target = null;

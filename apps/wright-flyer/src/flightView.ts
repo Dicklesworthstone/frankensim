@@ -51,6 +51,22 @@ const MODEL_TO_BODY: Mat3 = [
  */
 export const MODEL_ORIGIN_BELOW_CG_M = 0.15;
 
+/**
+ * Where the engine's card parks the aircraft on its launch rail, restated for the scene as `SCENARIO_INFO`
+ * restates the launches (`FlyerDynamicCard`): the CG 2.4 m above the sand (`rail_cg_height_m`), the skids 1.35 m
+ * below it (`skid_drop_m`), and the launch truck's static sag under the aircraft's weight, `m g / 4k` for 340.2 kg
+ * on four 60 kN/m supports.
+ */
+const RAIL_CG_HEIGHT_M = 2.4;
+const SKID_DROP_M = 1.35;
+const TRUCK_SAG_M = (340.2 * 9.80665) / (4 * 60_000);
+
+/** Height of the airframe model's origin above the sand while the aircraft waits on its launch rail [m]: where the engine's first frame puts it, so that frame does not lift it. */
+export const PARKED_ORIGIN_HEIGHT_M = RAIL_CG_HEIGHT_M - MODEL_ORIGIN_BELOW_CG_M - TRUCK_SAG_M;
+
+/** Height of the skids above the sand on the launch truck [m]: the truck is drawn up to them. */
+export const TRUCK_SKID_HEIGHT_M = RAIL_CG_HEIGHT_M - SKID_DROP_M - TRUCK_SAG_M;
+
 function mul3(a: Mat3, b: Mat3): Mat3 {
   const row = (r: Vec3): Vec3 => [
     r[0] * b[0][0] + r[1] * b[1][0] + r[2] * b[2][0],
@@ -139,9 +155,9 @@ export function viewFromSnapshot(s: FlightSnapshot, launch: Vec3): FlightView {
 
 /**
  * Move `prev` toward `target` by a frame-rate independent share `1 - exp(-dt / tau)`.
- * Position, angles and readouts blend linearly; the orientation blends along the
- * shortest arc; the flags take the target's once the share is complete. A non-finite
- * or huge `dt` snaps.
+ * Position, angles and readouts blend linearly and the orientation blends along the
+ * shortest arc. The flags are the target's at once: they are facts about the engine's
+ * last accepted step, not a pose to ease. A non-finite or huge `dt` snaps.
  */
 export function smoothView(prev: FlightView, target: FlightView, dtS: number, tauS: number): FlightView {
   const dt = Number.isFinite(dtS) ? Math.min(Math.max(dtS, 0), 1) : 1;
@@ -155,7 +171,7 @@ export function smoothView(prev: FlightView, target: FlightView, dtS: number, ta
   const oz = p[2] + (sign * q[2] - p[2]) * t;
   const ow = p[3] + (sign * q[3] - p[3]) * t;
   const norm = Math.hypot(ox, oy, oz, ow) || 1;
-  const complete = 1 - t < 1.0e-6;
+
   return {
     position: [
       prev.position[0] + (target.position[0] - prev.position[0]) * t,
@@ -169,8 +185,11 @@ export function smoothView(prev: FlightView, target: FlightView, dtS: number, ta
     airspeedMps: prev.airspeedMps + (target.airspeedMps - prev.airspeedMps) * t,
     groundSpeedMps: prev.groundSpeedMps + (target.groundSpeedMps - prev.groundSpeedMps) * t,
     timeS: Math.max(prev.timeS, target.timeS),
-    onRail: complete ? target.onRail : prev.onRail,
-    railReleased: prev.railReleased || target.railReleased,
-    skidInContact: complete ? target.skidInContact : prev.skidInContact,
+    // A release, a touch or a rest changes the scene in the frame the engine reports it. Eased with the
+    // pose they never changed: frame by frame the share is never complete, so the pose stays about one
+    // step behind, and the scene read "on the rail" for the whole flight.
+    onRail: target.onRail,
+    railReleased: target.railReleased,
+    skidInContact: target.skidInContact,
   };
 }
