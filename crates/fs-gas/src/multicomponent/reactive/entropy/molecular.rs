@@ -54,24 +54,32 @@ impl ReactingEuler1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveExteriorEntropyStepReport, ReactiveError> {
         if exterior_states.iter().all(Option::is_none) {
-            let closed = self.step_entropy_consistent_with_dissipation(
-                operator, maximum_duration, controls, dissipation_controls,
-                entropy, cancelled,
-            )?;
-            return Ok(ReactiveExteriorEntropyStepReport::from_closed(closed));
+            return self.step_entropy_consistent_with_dissipation_closed_as_exterior(
+                operator,
+                maximum_duration,
+                controls,
+                dissipation_controls,
+                entropy,
+                cancelled,
+            );
         }
         poll(&mut cancelled)?;
         controls.validate()?;
         dissipation_controls.validate()?;
-        let mut account = CoupledEntropy::new_with_exterior_states(
-            &self.accepted, controls.transport, entropy, exterior_states, &mut cancelled,
-        )?;
-        let (coupled, _) = self.step_inner(
+        let mut account = Box::new(CoupledEntropy::new_with_exterior_states(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            exterior_states,
+            &mut cancelled,
+        )?);
+        let (coupled, _) = *self.step_inner(
             maximum_duration,
             controls,
             Some(operator),
             stabilized::MolecularMethod::EntropyExplicit {
-                controls: dissipation_controls, entropy,
+                controls: dissipation_controls,
+                entropy,
             },
             exterior_states,
             None,
@@ -79,6 +87,27 @@ impl ReactingEuler1d {
             &mut cancelled,
         )?;
         Ok(account.complete_exterior(coupled))
+    }
+
+    #[inline(never)]
+    fn step_entropy_consistent_with_dissipation_closed_as_exterior<L: TransportLaw>(
+        &mut self,
+        operator: &mut DissipationOperator<L>,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
+        dissipation_controls: DissipationControl,
+        entropy: MixtureEntropyControl,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<ReactiveExteriorEntropyStepReport, ReactiveError> {
+        let closed = self.step_entropy_consistent_with_dissipation(
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            entropy,
+            cancelled,
+        )?;
+        Ok(ReactiveExteriorEntropyStepReport::from_closed(closed))
     }
 
     /// Use the original source-conjugate RKL2 molecular solver for both halves
@@ -96,7 +125,9 @@ impl ReactingEuler1d {
     /// physical entropy-producing substeps. Macrostep, half-interval and complete
     /// composition entropy checks remain distinct and keep their own allowances.
     #[allow(clippy::too_many_arguments)]
-    pub fn step_entropy_consistent_with_stabilized_dissipation_and_exterior_states<L: TransportLaw>(
+    pub fn step_entropy_consistent_with_stabilized_dissipation_and_exterior_states<
+        L: TransportLaw,
+    >(
         &mut self,
         operator: &mut DissipationOperator<L>,
         maximum_duration: Time,
@@ -107,31 +138,66 @@ impl ReactingEuler1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<StabilizedReactiveExteriorEntropyStepReport, ReactiveError> {
         if exterior_states.iter().all(Option::is_none) {
-            let closed = self.step_entropy_consistent_with_stabilized_dissipation(
-                operator, maximum_duration, controls, dissipation_controls,
-                entropy, cancelled,
-            )?;
-            return Ok(StabilizedReactiveExteriorEntropyStepReport {
-                coupled: ReactiveExteriorEntropyStepReport::from_closed(closed.coupled),
-                dissipation: closed.dissipation,
-                operator_evaluations: closed.operator_evaluations,
-            });
+            return self.step_entropy_consistent_with_stabilized_dissipation_closed_as_exterior(
+                operator,
+                maximum_duration,
+                controls,
+                dissipation_controls,
+                entropy,
+                cancelled,
+            );
         }
         poll(&mut cancelled)?;
         controls.validate()?;
         dissipation_controls.validate()?;
-        let mut account = CoupledEntropy::new_with_exterior_states(
-            &self.accepted, controls.transport, entropy, exterior_states, &mut cancelled,
-        )?;
+        let mut account = Box::new(CoupledEntropy::new_with_exterior_states(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            exterior_states,
+            &mut cancelled,
+        )?);
         let mut evaluations = 0;
         let step = self.stabilized_step_inner(
-            operator, maximum_duration, controls, dissipation_controls,
-            exterior_states, &mut evaluations, None, Some(&mut account), &mut cancelled,
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            exterior_states,
+            &mut evaluations,
+            None,
+            Some(&mut account),
+            &mut cancelled,
         )?;
         Ok(StabilizedReactiveExteriorEntropyStepReport {
             coupled: account.complete_exterior(step.coupled),
             dissipation: step.dissipation,
             operator_evaluations: step.operator_evaluations,
+        })
+    }
+
+    #[inline(never)]
+    fn step_entropy_consistent_with_stabilized_dissipation_closed_as_exterior<L: TransportLaw>(
+        &mut self,
+        operator: &mut DissipationOperator<L>,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
+        dissipation_controls: StabilizedDissipationControl,
+        entropy: MixtureEntropyControl,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<StabilizedReactiveExteriorEntropyStepReport, ReactiveError> {
+        let closed = self.step_entropy_consistent_with_stabilized_dissipation(
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            entropy,
+            cancelled,
+        )?;
+        Ok(StabilizedReactiveExteriorEntropyStepReport {
+            coupled: ReactiveExteriorEntropyStepReport::from_closed(closed.coupled),
+            dissipation: closed.dissipation,
+            operator_evaluations: closed.operator_evaluations,
         })
     }
 }

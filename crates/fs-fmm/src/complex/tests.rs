@@ -745,3 +745,122 @@ fn avx2_dot_capsule_is_bitwise_the_portable_body() {
         );
     }
 }
+
+#[test]
+fn parked_pool_potentials_match_serial_bitwise_across_workers_g0() {
+    let points: Vec<[f64; 3]> = (0..200)
+        .map(|i| {
+            let j = 0.06 * det::sin(i as f64);
+            [
+                (i % 8) as f64 + j,
+                ((i / 8) % 5) as f64 - j,
+                (i / 40) as f64 + 0.4 * j,
+            ]
+        })
+        .collect();
+    let normals: Vec<[f64; 3]> = points
+        .iter()
+        .map(|p| {
+            let v = [p[0] + 1.1, p[1] + 2.2, p[2] + 3.3];
+            let n = det::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+            [v[0] / n, v[1] / n, v[2] / n]
+        })
+        .collect();
+    let q: Vec<C64> = (0..200)
+        .map(|i| C64::new(det::cos(0.3 * i as f64), 0.15 - i as f64 / 200.0))
+        .collect();
+    let bits = |v: Vec<C64>| -> Vec<(u64, u64)> {
+        v.into_iter()
+            .map(|z| (z.re.to_bits(), z.im.to_bits()))
+            .collect()
+    };
+
+    // Non-directional double-layer: uncached and cached M2L + near, full and far-only.
+    let mut engine =
+        FmmC64::new_double(HelmholtzDouble { k: 0.5 }, points.clone(), normals.clone(), 4, 4)
+            .unwrap();
+    let serial_full = bits(engine.potentials(&q).unwrap());
+    let serial_far = bits(engine.far_potentials(&q).unwrap());
+    for workers in [1usize, 2, 4, 8] {
+        engine.set_workers(workers).unwrap();
+        let pool = host_pool(workers);
+        pool.with_parked_crew_local(|parked| {
+            assert_eq!(
+                bits(engine.potentials_pooled(&q, parked).unwrap()),
+                serial_full,
+                "uncached full workers={workers}"
+            );
+            assert_eq!(
+                bits(engine.far_potentials_pooled(&q, parked).unwrap()),
+                serial_far,
+                "uncached far workers={workers}"
+            );
+        });
+    }
+    engine.set_workers(4).unwrap();
+    engine.cache_m2l_rows(usize::MAX).unwrap();
+    engine.cache_near_field(usize::MAX).unwrap();
+    for workers in [1usize, 2, 4, 8] {
+        let pool = host_pool(workers);
+        pool.with_parked_crew_local(|parked| {
+            assert_eq!(
+                bits(engine.potentials_pooled(&q, parked).unwrap()),
+                serial_full,
+                "cached full workers={workers}"
+            );
+            assert_eq!(
+                bits(engine.far_potentials_pooled(&q, parked).unwrap()),
+                serial_far,
+                "cached far workers={workers}"
+            );
+        });
+    }
+
+    // Far-field-only refusal holds on potentials_pooled too.
+    let far_only = FmmC64::new_double_far_field_within(
+        HelmholtzDouble { k: 0.5 },
+        points.clone(),
+        normals.clone(),
+        4,
+        4,
+        ComplexBudget::V1,
+    )
+    .unwrap();
+    let pool = host_pool(4);
+    pool.with_parked_crew_local(|parked| {
+        assert!(matches!(
+            far_only.potentials_pooled(&q, parked),
+            Err(FmmError::ComplexRequest { .. })
+        ));
+        assert_eq!(
+            bits(far_only.far_potentials_pooled(&q, parked).unwrap()),
+            serial_far
+        );
+    });
+
+    // Directional route on caller-owned parked crew.
+    let mut dir_opts = directional::DirectionalOptions::for_tolerance(1e-2).unwrap();
+    dir_opts.leaf_capacity = 8;
+    dir_opts.low_freq_threshold = 4.0;
+    let dir =
+        FmmC64::new_double_directional(HelmholtzDouble { k: 2.5 }, points, normals, dir_opts)
+            .unwrap();
+    assert!(dir.directional_stats().is_some());
+    let dir_serial = bits(dir.potentials(&q).unwrap());
+    let dir_far_serial = bits(dir.far_potentials(&q).unwrap());
+    for workers in [1usize, 2, 4, 8] {
+        let pool = host_pool(workers);
+        pool.with_parked_crew_local(|parked| {
+            assert_eq!(
+                bits(dir.potentials_pooled(&q, parked).unwrap()),
+                dir_serial,
+                "directional full workers={workers}"
+            );
+            assert_eq!(
+                bits(dir.far_potentials_pooled(&q, parked).unwrap()),
+                dir_far_serial,
+                "directional far workers={workers}"
+            );
+        });
+    }
+}

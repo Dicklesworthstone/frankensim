@@ -108,18 +108,19 @@ export interface OrvillePose {
 
 /** Top running speed [m/s] — he cannot outrun the machine for long. */
 export const ORVILLE_MAX_MPS = 5.2;
-/** Lateral offset: just beyond the right wingtip (z north = negative;
- * the right wingtip of an east-flying machine points SOUTH = +z). */
-export const ORVILLE_SIDE_OFFSET_M = 7.4;
+/** Lateral offset: 0.6 m beyond the right wingtip, where his left hand reaches the tip's rear spar and his head
+ * clears the wing (z north = negative; the right wingtip of an east-flying machine points SOUTH = +z). */
+export const ORVILLE_SIDE_OFFSET_M = 6.75;
 /** Seconds from letting go to raising the glasses. */
 export const GLASSES_DELAY_S = 1.6;
 
 /** How far along the rail Orville can be at time t while chasing a
- * machine at aircraftX: a hand's reach behind the wingtip fitting,
- * bounded by his legs from a standing start. The scene uses this to
- * LATCH his release point the first off-rail frame. */
+ * machine at aircraftX: a short step behind the wingtip's rear spar,
+ * so his hand rests on it, bounded by his legs from a standing start.
+ * The scene uses this to LATCH his release point the first off-rail
+ * frame. */
 export function orvilleReachableX(t: number, aircraftX: number): number {
-  return Math.min(Math.max(aircraftX - 1.5, 0), ORVILLE_MAX_MPS * t);
+  return Math.min(Math.max(aircraftX - 0.4, 0), ORVILLE_MAX_MPS * t);
 }
 
 export function orvillePose(
@@ -128,10 +129,12 @@ export function orvillePose(
   aircraftX: number,
   releaseX: number | null,
   releaseT: number | null,
-  /** When set (machine down, ground contact), he RUNS to the machine
-   * after watching — starting GLASSES_DELAY_S after release, clamped
-   * to his top speed and a hand's reach short of the wingtip. */
+  /** When set (machine down, ground contact), he RUNS to the machine after watching it land, clamped to his top
+   * speed and a hand's reach short of the wingtip. */
   landedX: number | null = null,
+  /** When the machine touched the sand [s]: the run starts there. Without it the run starts GLASSES_DELAY_S after
+   * the release, wherever a long flight has by then left the machine. */
+  landedT: number | null = null,
 ): OrvillePose {
   // Chasing: clamp his x to what his legs allow from a standing start.
   const reachable = orvilleReachableX(t, aircraftX);
@@ -149,12 +152,14 @@ export function orvillePose(
   const rt = releaseT ?? t;
   const since = Math.max(0, t - rt);
   const coast = Math.min(0.5 * since, 0.6);
-  if (landedX !== null && since >= GLASSES_DELAY_S) {
-    // …then sprint to the machine (the famous run to the landed Flyer).
+  // He watches the machine down, then runs to it: the run is clocked from the landing, never from the release.
+  const runStart = landedT ?? rt + GLASSES_DELAY_S;
+  if (landedX !== null && t >= runStart) {
+    // …then sprint to the machine (the famous run to the landed Flyer), from wherever his coast had stopped.
     const target = landedX - 2.2;
-    const runStart = rt + GLASSES_DELAY_S;
-    const runT = Math.max(0, t - runStart);
-    const x = Math.min(rx + ORVILLE_MAX_MPS * runT, target);
+    const runT = t - runStart;
+    const start = rx + Math.min(0.5 * Math.max(0, runStart - rt), 0.6);
+    const x = Math.min(start + ORVILLE_MAX_MPS * runT, target);
     const moving = x < target - 0.05;
     return {
       x,

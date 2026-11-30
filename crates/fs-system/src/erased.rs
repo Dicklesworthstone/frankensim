@@ -14,6 +14,7 @@ use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_ports::component::{
     Class, Component, EndOfStep, LoadLine, PortSpec, PortTangent, Proposal, Receipt, StageResidual,
 };
+use fs_qty::Dims;
 
 /// A value that is both printable and recoverable by its concrete type.
 trait DebugAny: Any + fmt::Debug {
@@ -90,6 +91,7 @@ impl fmt::Debug for OwnerError {
 /// Object-safe view of a component.
 pub(crate) trait Node {
     fn ports(&self) -> &[PortSpec];
+    fn state_dimensions(&self) -> Option<Dims>;
     fn class(&self) -> Class;
     fn end_of_step(&self, port: usize) -> EndOfStep;
     fn has_tangent(&self) -> bool;
@@ -151,6 +153,11 @@ pub(crate) trait Node {
     /// one that names any.
     fn line_ends(&self) -> &[Option<usize>] {
         &[]
+    }
+    /// Whether its load line reads its ports' flows only through their
+    /// means, for a component added on one.
+    fn reads_mean_flows_only(&self) -> bool {
+        false
     }
     /// Only called when [`Node::line_ports`] is `Some`.
     #[allow(clippy::too_many_arguments)]
@@ -221,6 +228,7 @@ pub(crate) trait Node {
         _inputs: &[f64],
         _z: &[f64],
         _new: &mut dyn Any,
+        _cx: &Cx<'_>,
     ) -> Result<Receipt, OwnerError> {
         Err(OwnerError::stage_residual_not_offered())
     }
@@ -249,6 +257,10 @@ macro_rules! mandatory_tier {
     () => {
         fn ports(&self) -> &[PortSpec] {
             self.0.ports()
+        }
+
+        fn state_dimensions(&self) -> Option<Dims> {
+            self.0.state_dimensions()
         }
 
         fn class(&self) -> Class {
@@ -299,8 +311,13 @@ macro_rules! mandatory_tier {
                 .map_err(OwnerError::new)
         }
 
-        fn stored_carried_quantity(&self, state: &dyn Any, carried: usize) -> Result<Option<f64>, OwnerError> {
-            self.0.stored_carried_quantity(state_of::<C::State>(state)?, carried)
+        fn stored_carried_quantity(
+            &self,
+            state: &dyn Any,
+            carried: usize,
+        ) -> Result<Option<f64>, OwnerError> {
+            self.0
+                .stored_carried_quantity(state_of::<C::State>(state)?, carried)
                 .map_err(OwnerError::new)
         }
 
@@ -399,6 +416,10 @@ where
 
     fn line_ends(&self) -> &[Option<usize>] {
         self.0.line_ends()
+    }
+
+    fn reads_mean_flows_only(&self) -> bool {
+        self.0.reads_mean_flows_only()
     }
 
     fn propose_on_line(
@@ -544,13 +565,14 @@ macro_rules! stage_residual_tier {
             inputs: &[f64],
             z: &[f64],
             new: &mut dyn Any,
+            cx: &Cx<'_>,
         ) -> Result<Receipt, OwnerError> {
             let old = state_of::<C::State>(old)?;
             let new = new
                 .downcast_mut::<C::State>()
                 .ok_or_else(OwnerError::state_type)?;
             self.0
-                .accept(old, dt_s, inputs, z, new)
+                .accept(old, dt_s, inputs, z, new, cx)
                 .map_err(OwnerError::new)
         }
     };
@@ -613,7 +635,6 @@ where
             )
             .map_err(OwnerError::new)
     }
-
 
     fn vjp(
         &self,

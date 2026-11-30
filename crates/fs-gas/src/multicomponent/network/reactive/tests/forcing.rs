@@ -1,18 +1,26 @@
 //! Physical reaction/acceleration and molecular-source composition checks.
 
-use super::*;
 use super::molecular::operator;
+use super::*;
 use crate::body_force::{BodyForce, ForceControl};
-use crate::multicomponent::dissipation::{DissipationControl, DissipationError, StabilizedDissipationControl};
+use crate::multicomponent::dissipation::{
+    DissipationControl, DissipationError, StabilizedDissipationControl,
+};
 use crate::multicomponent::network::{NetworkBodyForces, reactive::NetworkSources};
 
-const FORCE: ForceControl = ForceControl { maximum_mach: 100.0 };
+const FORCE: ForceControl = ForceControl {
+    maximum_mach: 100.0,
+};
 
 fn energy(flow: &ReactingNetwork1d) -> f64 {
     let mut result = 0.0;
     for branch in flow.branches() {
         for (i, volume) in branch.mesh().volumes().iter().enumerate() {
-            result += volume * flow.gas().absolute_energy_density(branch.cell(i).unwrap()).unwrap();
+            result += volume
+                * flow
+                    .gas()
+                    .absolute_energy_density(branch.cell(i).unwrap())
+                    .unwrap();
         }
     }
     for plenum in flow.plenums() {
@@ -27,26 +35,44 @@ fn physical_force_history_and_chemistry_replay_the_shortened_common_duration() {
     let mechanism = mechanism(0.0, rate, 0.0);
     let gas = MixtureGas::new(
         mechanism.thermodynamics().clone(),
-        CaloricDomain::new(Temperature::new(0.001), Temperature::new(50.0)), || false,
-    ).unwrap();
+        CaloricDomain::new(Temperature::new(0.001), Temperature::new(50.0)),
+        || false,
+    )
+    .unwrap();
     let initial = gas.conserved(&[1.0, 0.0], 0.0, 1.0).unwrap();
     let branch = MixtureEuler1d::new(
-        gas, Length::new(0.125), 0.1, vec![initial; 8],
-        Boundaries::Periodic, || false,
-    ).unwrap();
+        gas,
+        Length::new(0.125),
+        0.1,
+        vec![initial; 8],
+        Boundaries::Periodic,
+        || false,
+    )
+    .unwrap();
     let network = MixtureNetwork1d::new(vec![branch], vec![], vec![], || false).unwrap();
     let mut flow = ReactingNetwork1d::new(network, mechanism, chemistry(), || false).unwrap();
     let forces = [BodyForce::UniformAccelerationRamp {
-        reference_time: 0.0, acceleration: 1000.0, jerk: -10_000.0,
+        reference_time: 0.0,
+        acceleration: 1000.0,
+        jerk: -10_000.0,
     }];
     let initial_energy = energy(&flow);
     let mut work = 0.0;
     for call in 0..2 {
-        let report = flow.step_with_body_forces(
-            Time::new(0.02), ReactiveStepControl::default(),
-            NetworkBodyForces { branches: &forces, controls: FORCE }, || false,
-        ).unwrap();
-        if call == 0 { assert!(report.coupling_retries > 0); }
+        let report = flow
+            .step_with_body_forces(
+                Time::new(0.02),
+                ReactiveStepControl::default(),
+                NetworkBodyForces {
+                    branches: &forces,
+                    controls: FORCE,
+                },
+                || false,
+            )
+            .unwrap();
+        if call == 0 {
+            assert!(report.coupling_retries > 0);
+        }
         assert_eq!(report.elapsed, report.transport.elapsed);
         assert_eq!(report.chemistry.cell_solves, 16);
         let t = flow.time().value();
@@ -79,27 +105,52 @@ fn accelerated_reacting_molecular_ports_baths_and_compression_share_one_physical
         let mut diffusion = operator(&raw, 0.02, 0.015, 0.01);
         let mut flow = ReactingNetwork1d::new(raw, mechanism, chemistry(), || false).unwrap();
         let before = energy(&flow);
-        let forces = [BodyForce::UniformAcceleration(1.2), BodyForce::UniformForceDensity(-0.7)];
-        let forcing = NetworkBodyForces { branches: &forces, controls: FORCE };
+        let forces = [
+            BodyForce::UniformAcceleration(1.2),
+            BodyForce::UniformForceDensity(-0.7),
+        ];
+        let forcing = NetworkBodyForces {
+            branches: &forces,
+            controls: FORCE,
+        };
         let report = if stabilized {
-            let accepted = flow.step_with_stabilized_dissipation_and_body_forces(
-                &mut diffusion, Time::new(0.001), ReactiveStepControl::default(),
-                StabilizedDissipationControl::default(), forcing, NetworkSources::default(),
-                Some(&reservoirs), Some(&[-0.001]), || false,
-            ).unwrap();
-            assert!(accepted.operator_evaluations >= accepted.dissipation.first.operator_evaluations
-                + accepted.dissipation.second.operator_evaluations);
+            let accepted = flow
+                .step_with_stabilized_dissipation_and_body_forces(
+                    &mut diffusion,
+                    Time::new(0.001),
+                    ReactiveStepControl::default(),
+                    StabilizedDissipationControl::default(),
+                    forcing,
+                    NetworkSources::default(),
+                    Some(&reservoirs),
+                    Some(&[-0.001]),
+                    || false,
+                )
+                .unwrap();
+            assert!(
+                accepted.operator_evaluations
+                    >= accepted.dissipation.first.operator_evaluations
+                        + accepted.dissipation.second.operator_evaluations
+            );
             accepted.coupled
         } else {
             flow.step_with_dissipation_and_body_forces(
-                &mut diffusion, Time::new(0.001), ReactiveStepControl::default(),
-                DissipationControl::default(), forcing, NetworkSources::default(),
-                Some(&reservoirs), Some(&[-0.001]), || false,
-            ).unwrap()
+                &mut diffusion,
+                Time::new(0.001),
+                ReactiveStepControl::default(),
+                DissipationControl::default(),
+                forcing,
+                NetworkSources::default(),
+                Some(&reservoirs),
+                Some(&[-0.001]),
+                || false,
+            )
+            .unwrap()
         };
         let actual = energy(&flow) - before;
         let expected = report.boundary_change.absolute_energy(flow.gas()).unwrap()
-            + report.transport.boundary_work_on_gas_j + report.transport.body_force_work_j;
+            + report.transport.boundary_work_on_gas_j
+            + report.transport.body_force_work_j;
         close(actual, expected, 3e-9);
         close(report.absolute_energy_residual_j, 0.0, 3e-9);
         close(report.mass_residual_kg, 0.0, 3e-12);
@@ -120,37 +171,75 @@ fn forced_reacting_rkl_budget_and_late_cancellation_preserve_every_accepted_owne
     let make = || {
         let raw = network(&mechanism, 4, true, 1.4);
         let op = operator(&raw, 0.02, 0.015, 0.01);
-        (ReactingNetwork1d::new(raw, mechanism.clone(), chemistry(), || false).unwrap(), op)
+        (
+            ReactingNetwork1d::new(raw, mechanism.clone(), chemistry(), || false).unwrap(),
+            op,
+        )
     };
     let forces = [BodyForce::UniformAcceleration(1.2); 2];
-    let forcing = NetworkBodyForces { branches: &forces, controls: FORCE };
+    let forcing = NetworkBodyForces {
+        branches: &forces,
+        controls: FORCE,
+    };
     let (mut probe, mut op) = make();
     let mut count = 0;
-    let expected = probe.step_with_stabilized_dissipation_and_body_forces(
-        &mut op, Time::new(0.001), ReactiveStepControl::default(),
-        StabilizedDissipationControl::default(), forcing, NetworkSources::default(),
-        None, None, || { count += 1; false },
-    ).unwrap();
+    let expected = probe
+        .step_with_stabilized_dissipation_and_body_forces(
+            &mut op,
+            Time::new(0.001),
+            ReactiveStepControl::default(),
+            StabilizedDissipationControl::default(),
+            forcing,
+            NetworkSources::default(),
+            None,
+            None,
+            || {
+                count += 1;
+                false
+            },
+        )
+        .unwrap();
     let (mut refused, mut op) = make();
     let before = snapshot(&refused);
     let operator_before = op.last_report();
-    let error = refused.step_with_stabilized_dissipation_and_body_forces(
-        &mut op, Time::new(0.001), ReactiveStepControl::default(),
-        StabilizedDissipationControl {
-            maximum_operator_evaluations: expected.dissipation.first.operator_evaluations,
-            ..StabilizedDissipationControl::default()
-        }, forcing, NetworkSources::default(), None, None, || false,
-    ).unwrap_err();
-    assert!(matches!(error, ReactiveNetworkError::Dissipation(DissipationError::OperatorWorkLimit { .. })));
+    let error = refused
+        .step_with_stabilized_dissipation_and_body_forces(
+            &mut op,
+            Time::new(0.001),
+            ReactiveStepControl::default(),
+            StabilizedDissipationControl {
+                maximum_operator_evaluations: expected.dissipation.first.operator_evaluations,
+                ..StabilizedDissipationControl::default()
+            },
+            forcing,
+            NetworkSources::default(),
+            None,
+            None,
+            || false,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ReactiveNetworkError::Dissipation(DissipationError::OperatorWorkLimit { .. })
+    ));
     assert_eq!(snapshot(&refused), before);
     assert_eq!(op.last_report(), operator_before);
     let (mut cancelled, mut op) = make();
     let before = snapshot(&cancelled);
     let mut visits = 0;
     let result = cancelled.step_with_stabilized_dissipation_and_body_forces(
-        &mut op, Time::new(0.001), ReactiveStepControl::default(),
-        StabilizedDissipationControl::default(), forcing, NetworkSources::default(),
-        None, None, || { visits += 1; visits == count },
+        &mut op,
+        Time::new(0.001),
+        ReactiveStepControl::default(),
+        StabilizedDissipationControl::default(),
+        forcing,
+        NetworkSources::default(),
+        None,
+        None,
+        || {
+            visits += 1;
+            visits == count
+        },
     );
     assert_eq!(result, Err(ReactiveNetworkError::Cancelled));
     assert_eq!(snapshot(&cancelled), before);

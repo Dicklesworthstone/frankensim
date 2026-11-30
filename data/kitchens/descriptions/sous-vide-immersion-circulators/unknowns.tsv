@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-SV-01	collagen_gelatin_tenderness_and_purge	medium	Long-hold (12-48 h) chuck/short-rib texture and drip loss require coupled denaturation kinetics.	Add KM0.4 collagen/myosin kinetics coupling in Wave 2 KM9.2b.
+UNK-SV-02	vacuum_bag_stacking_htc_penalty	medium	Touching pouches cut local water-bath HTC by 40-70%.	Add multi-pouch spacing factor or geometry check in Wave 2.

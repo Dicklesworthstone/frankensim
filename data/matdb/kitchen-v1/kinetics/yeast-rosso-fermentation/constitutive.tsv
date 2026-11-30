@@ -1,0 +1,19 @@
+frankensim.constitutive-source.v1
+model	s_cerevisiae	kitchen-rosso-yeast-fermentation	1	1	declared	bounded
+parameter	s_cerevisiae	t_min_k	274.15	K
+parameter	s_cerevisiae	t_opt_k	309.15	K
+parameter	s_cerevisiae	t_max_k	328.15	K
+parameter	s_cerevisiae	t_division_halt_k	316.15	K
+parameter	s_cerevisiae	co2_rate_opt	2.6e-5	mol/kg/s
+parameter	s_cerevisiae	delta_h_ferm_co2	-50000	J/mol
+parameter	s_cerevisiae	stoich_co2_per_glucose	2	1
+parameter	s_cerevisiae	stoich_etoh_per_glucose	2	1
+parameter	s_cerevisiae	salt_inhibition_ic50	0.032	1
+parameter	s_cerevisiae	sugar_osmotic_ic50	0.18	1
+parameter	s_cerevisiae	thermal_kill_ea	310000	J/mol
+parameter	s_cerevisiae	thermal_kill_a	1.2e47	s^-1
+parameter	s_cerevisiae	ph_opt	5.2	1
+validity	s_cerevisiae	T	273.15	353.15	K
+validity	s_cerevisiae	X_salt	0	0.06	1
+validity	s_cerevisiae	X_sugar	0	0.35	1
+validity	s_cerevisiae	pH	3.5	7	1

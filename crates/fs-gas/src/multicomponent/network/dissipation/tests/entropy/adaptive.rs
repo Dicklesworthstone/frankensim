@@ -64,8 +64,11 @@ fn tolerance_refinement_retains_exact_fourier_storage_and_source_entropy() {
                 .temperature,
         ];
         errors.push(
-            values.into_iter().zip(expected)
-                .map(|(a, b)| (a - b).abs()).fold(0.0, f64::max),
+            values
+                .into_iter()
+                .zip(expected)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max),
         );
         work.push(report.stabilized.operator_evaluations);
         assert!(report.maximum_estimated_local_error <= 1.0);
@@ -80,7 +83,11 @@ fn tolerance_refinement_retains_exact_fourier_storage_and_source_entropy() {
             source_entropy(&network, &[(1.0, 2.5, 0.0)]) - initial_entropy,
             4e-12,
         );
-        close(report.stabilized.transport.absolute_energy_residual_j, 0.0, 4e-12);
+        close(
+            report.stabilized.transport.absolute_energy_residual_j,
+            0.0,
+            4e-12,
+        );
         for port in op.accepted_port_exchanges().unwrap() {
             close(port.energy_to_plenum, 0.5 * cp * (values[1] - 4.0), 4e-12);
             assert_eq!(port.mass_to_plenum(), 0.0);
@@ -134,13 +141,20 @@ fn accurate_conjugate_mixing_repairs_engineering_entropy_and_retains_source_gaug
             assert_eq!(&fields(&network), state);
             assert_eq!(&entropy, measured);
         } else {
-            close(report.stabilized.transport.absolute_energy_residual_j, 0.0, 4e-12);
+            close(
+                report.stabilized.transport.absolute_energy_residual_j,
+                0.0,
+                4e-12,
+            );
             reference = Some((fields(&network), entropy));
         }
     }
 }
 
-fn variable_mixture() -> (MixtureNetwork1d, NetworkDissipationOperator<ConstantTransport>) {
+fn variable_mixture() -> (
+    MixtureNetwork1d,
+    NetworkDissipationOperator<ConstantTransport>,
+) {
     let gas = gas(2, true, 0.0);
     let network = one_port(&gas, false);
     let op = NetworkDissipationOperator::new(
@@ -178,9 +192,17 @@ fn unequal_masses_variable_calorics_and_port_impulse_keep_complete_balances() {
         4e-12,
     );
     for k in 0..2 {
-        close(report.stabilized.transport.after.species_masses[k], before.species_masses[k], 4e-14);
+        close(
+            report.stabilized.transport.after.species_masses[k],
+            before.species_masses[k],
+            4e-14,
+        );
     }
-    close(report.stabilized.transport.after.energy, before.energy, 4e-12);
+    close(
+        report.stabilized.transport.after.energy,
+        before.energy,
+        4e-12,
+    );
     let port = op.accepted_port_exchanges().unwrap()[0];
     assert_ne!(port.momentum_to_plenum, 0.0);
     assert_eq!(network.plenums()[0].state().momentum, 0.0);
@@ -201,19 +223,29 @@ fn entropy_path_preserves_accepted_state_and_receipts_on_late_refusal_and_replay
     let make = || {
         let (mut network, mut op) = variable_mixture();
         op.advance_adaptive_entropy_consistent_for(
-            &mut network, Time::new(0.001), controls,
-            MolecularEntropyControl::default(), || false,
-        ).unwrap();
+            &mut network,
+            Time::new(0.001),
+            controls,
+            MolecularEntropyControl::default(),
+            || false,
+        )
+        .unwrap();
         (network, op)
     };
     let (mut reference, mut reference_op) = make();
     let mut polls = 0;
-    let expected = reference_op.advance_adaptive_entropy_consistent_for(
-        &mut reference, Time::new(0.2), controls, MolecularEntropyControl::default(), || {
-            polls += 1;
-            false
-        },
-    ).unwrap();
+    let expected = reference_op
+        .advance_adaptive_entropy_consistent_for(
+            &mut reference,
+            Time::new(0.2),
+            controls,
+            MolecularEntropyControl::default(),
+            || {
+                polls += 1;
+                false
+            },
+        )
+        .unwrap();
     for work_limit in [false, true] {
         let (mut network, mut op) = make();
         let before = fields(&network);
@@ -222,15 +254,22 @@ fn entropy_path_preserves_accepted_state_and_receipts_on_late_refusal_and_replay
         let branches = op.accepted_branch_reports().unwrap().to_vec();
         let mut limited = controls;
         if work_limit {
-            limited.stabilized.maximum_operator_evaluations = expected.0.stabilized.operator_evaluations - 1;
+            limited.stabilized.maximum_operator_evaluations =
+                expected.0.stabilized.operator_evaluations - 1;
         }
         let mut visits = 0;
-        let error = op.advance_adaptive_entropy_consistent_for(
-            &mut network, Time::new(0.2), limited, MolecularEntropyControl::default(), || {
-                visits += 1;
-                !work_limit && visits >= polls
-            },
-        ).unwrap_err();
+        let error = op
+            .advance_adaptive_entropy_consistent_for(
+                &mut network,
+                Time::new(0.2),
+                limited,
+                MolecularEntropyControl::default(),
+                || {
+                    visits += 1;
+                    !work_limit && visits >= polls
+                },
+            )
+            .unwrap_err();
         if work_limit {
             assert!(matches!(error, DissipationError::OperatorWorkLimit { .. }));
         } else {
@@ -241,13 +280,26 @@ fn entropy_path_preserves_accepted_state_and_receipts_on_late_refusal_and_replay
         assert_eq!(op.accepted_port_exchanges().unwrap(), ports);
         assert_eq!(op.accepted_branch_reports().unwrap(), branches);
         assert_eq!(network.time().value(), 0.0);
-        let replay = op.advance_adaptive_entropy_consistent_for(
-            &mut network, Time::new(0.2), controls, MolecularEntropyControl::default(), || false,
-        ).unwrap();
-        assert_eq!(replay.0.stabilized.operator_evaluations, expected.0.stabilized.operator_evaluations);
+        let replay = op
+            .advance_adaptive_entropy_consistent_for(
+                &mut network,
+                Time::new(0.2),
+                controls,
+                MolecularEntropyControl::default(),
+                || false,
+            )
+            .unwrap();
+        assert_eq!(
+            replay.0.stabilized.operator_evaluations,
+            expected.0.stabilized.operator_evaluations
+        );
         let actual = fields(&network);
         let wanted = fields(&reference);
-        for (a, b) in actual.0.iter().flatten().chain(&actual.1)
+        for (a, b) in actual
+            .0
+            .iter()
+            .flatten()
+            .chain(&actual.1)
             .zip(wanted.0.iter().flatten().chain(&wanted.1))
         {
             for (&a, &b) in a.partial_densities.iter().zip(&b.partial_densities) {
@@ -256,6 +308,10 @@ fn entropy_path_preserves_accepted_state_and_receipts_on_late_refusal_and_replay
             close(a.momentum, b.momentum, 3e-12);
             close(a.energy, b.energy, 3e-12);
         }
-        close(replay.1.entropy_change_j_k, expected.1.entropy_change_j_k, 4e-12);
+        close(
+            replay.1.entropy_change_j_k,
+            expected.1.entropy_change_j_k,
+            4e-12,
+        );
     }
 }

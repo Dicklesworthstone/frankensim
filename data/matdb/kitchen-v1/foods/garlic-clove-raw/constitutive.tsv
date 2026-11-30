@@ -1,0 +1,29 @@
+frankensim.constitutive-source.v1
+model	proximate	kitchen-food-proximate-porous	1	0	zero	bounded
+parameter	proximate	water	0.586	1
+parameter	proximate	protein	0.064	1
+parameter	proximate	fat	0.005	1
+parameter	proximate	carbohydrate	0.309	1
+parameter	proximate	fiber	0.021	1
+parameter	proximate	ash	0.015	1
+parameter	proximate	x_b	0.0256	1
+parameter	proximate	t_f_k	271.15	K
+parameter	proximate	porosity_gas	0.03	1
+parameter	proximate	rho_ref_20c	1129.58	kg/m^3
+parameter	proximate	rho_solid	1531.94	kg/m^3
+parameter	proximate	permeability_k	8e-16	m^2
+parameter	proximate	s_wr	0.08	1
+parameter	proximate	pc_entry	22000	Pa
+parameter	proximate	vg_n	1.8	1
+parameter	proximate	vg_m	0.444444	1
+parameter	proximate	tortuosity_factor	2	1
+parameter	proximate	krischer_anisotropy	0.5	1
+validity	proximate	T	233.15	423.15	K
+validity	proximate	P	50000	200000	Pa
+model	sorption	gab-sorption-isotherm	1	0	zero	bounded
+parameter	sorption	x_m	0.075	1
+parameter	sorption	c0	0.46	1
+parameter	sorption	delta_h_c	8900	J/mol
+parameter	sorption	k0	0.95	1
+parameter	sorption	delta_h_k	-520	J/mol
+validity	sorption	T	273.15	423.15	K

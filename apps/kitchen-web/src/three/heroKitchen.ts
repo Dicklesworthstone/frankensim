@@ -22,7 +22,7 @@ import { EXEMPLARS, FLAGSHIP_EQUIPMENT, computeKitchenTelemetry, type CameraPres
 import { ASSET_BASE, createScrollSafeOrbit, createStudioRenderer, fitClipPlanes, getSoftParticleTexture, observeInView, shaderGate, thermalColor, type Scene3dFixture } from "./kit";
 import { buildFixture, type Model } from "./models/all";
 import { palette, perforation } from "./models/materials";
-import { placeFixture } from "./models/shop";
+import { boundSphere, placeFixture, transformGeometry } from "./models/shop";
 import { studioEnvironment, studioLights } from "./models/stage";
 import { Crowd, NavGrid, PAIR_MARGIN, STATIC_MARGIN, rectDistance, type Footprint, type LegCandidate, type LegVerdict, type Motion, type Rect, type XZ } from "./models/crowd";
 import { HOTEL_PAN, PICK_S, PLACE_S, Routine, TOOLS, copyPose, makeStaff, newPose, panHoldZ, panSeconds, pickShortfall, standPose, type BodyPose, type Cohort, type RoutineStep, type Staff, type WorkKind, type WorkOpts } from "./models/people";
@@ -31,6 +31,8 @@ import { combiCavity } from "./models/ovens";
 type OverlayMode = "pbr" | "thermal" | "plumes" | "aisles";
 
 export interface HeroController {
+  /** Settles once the first kitchen is built (or could not be). */
+  ready: Promise<void>;
   setExemplar(id: ExemplarId): Promise<void>;
   getLoadedExemplarId(): ExemplarId;
   getDrawCalls(): number;
@@ -592,7 +594,7 @@ async function buildKitchen(spec: ExemplarSpec, manifest: Manifest, meta: SiteMe
       const own = new Map<THREE.Material, THREE.BufferGeometry[]>();
       for (const m of ownMerge) {
         const mat = m.material as THREE.Material;
-        const g = (m.geometry as THREE.BufferGeometry).clone().applyMatrix4(new THREE.Matrix4().copy(fxInv).multiply(m.matrixWorld));
+        const g = transformGeometry((m.geometry as THREE.BufferGeometry).clone(), new THREE.Matrix4().copy(fxInv).multiply(m.matrixWorld));
         for (const name of Object.keys(g.attributes)) if (!["position", "normal", "uv", "aFix", "aHeat"].includes(name)) g.deleteAttribute(name);
         g.morphAttributes = {};
         if (!g.getAttribute("normal")) g.computeVertexNormals();
@@ -616,7 +618,7 @@ async function buildKitchen(spec: ExemplarSpec, manifest: Manifest, meta: SiteMe
     }
     for (const m of toMerge) {
       const mat = m.material as THREE.Material;
-      const g = (m.geometry as THREE.BufferGeometry).clone().applyMatrix4(m.matrixWorld);
+      const g = transformGeometry((m.geometry as THREE.BufferGeometry).clone(), m.matrixWorld);
       for (const name of Object.keys(g.attributes)) if (!["position", "normal", "uv", "aFix", "aHeat", ...(mat as THREE.MeshStandardMaterial).vertexColors ? ["color"] : []].includes(name)) g.deleteAttribute(name);
       g.morphAttributes = {};
       if (!g.getAttribute("normal")) g.computeVertexNormals();
@@ -644,7 +646,7 @@ async function buildKitchen(spec: ExemplarSpec, manifest: Manifest, meta: SiteMe
     const g = bin.geos.length === 1 ? bin.geos[0]! : mergeGeometries(bin.geos, false);
     if (!g) continue;
     if (bin.geos.length > 1) for (const x of bin.geos) x.dispose();
-    g.computeBoundingSphere();
+    boundSphere(g);
     const mesh = new THREE.Mesh(g, bin.mat);
     mesh.castShadow = bin.cast;
     mesh.receiveShadow = bin.recv;
@@ -1014,7 +1016,7 @@ const LOOKAHEAD = 2.5;
 /** Planning time allowed each frame, ms. */
 const PLAN_BUDGET_MS = 4;
 
-type ToolKind = "skillet" | "knife" | "ladle" | "brush" | "spoon";
+export type ToolKind = "skillet" | "knife" | "ladle" | "brush" | "spoon";
 /** Work at a station; `flip`: steaks turned on a charbroiler with tongs; `sala`: a salamander's grid pulled out to look. */
 type TaskKind = "saute" | "stir" | "chop" | "plate" | "scrub" | "fry" | "flip" | "sala";
 const WORK_OF: Record<TaskKind, WorkKind> = { saute: "saute", stir: "stir", chop: "chop", plate: "plate", scrub: "stir", fry: "stand", flip: "stand", sala: "stand" };
@@ -1141,7 +1143,7 @@ function knifeHolder(ext: { w: number; d: number; h: number }): THREE.Matrix4 {
 }
 
 /** The tools people hold, built in their grip frame (handle along +z towards the working end, +y its top). */
-function makeTool(kind: ToolKind, knife?: THREE.Object3D, knifeExt?: { w: number; d: number; h: number }): THREE.Object3D {
+export function makeTool(kind: ToolKind, knife?: THREE.Object3D, knifeExt?: { w: number; d: number; h: number }): THREE.Object3D {
   const p = palette();
   const grip = new THREE.Group();
   grip.name = `tool-${kind}`;
@@ -1209,7 +1211,7 @@ function makeTool(kind: ToolKind, knife?: THREE.Object3D, knifeExt?: { w: number
 }
 
 /** A white plate with food on it, for the pass and the makeline. */
-function makePlate(): THREE.Object3D {
+export function makePlate(): THREE.Object3D {
   const g = new THREE.Group();
   const china = new THREE.MeshPhysicalMaterial({ color: 0xf4f1ea, roughness: 0.25, clearcoat: 0.6 });
   const prof = [[0, 0], [0.075, 0], [0.085, 0.004], [0.125, 0.016], [0.13, 0.019], [0.128, 0.021], [0.08, 0.009], [0, 0.009]].map(([x, y]) => new THREE.Vector2(x, y));
@@ -4462,7 +4464,7 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
   if (!maybeRenderer) {
     // The poster stays as a still of the kitchen.
     if (statusEl) statusEl.textContent = "A still: the live kitchen needs WebGL";
-    return { setExemplar: async () => {}, getLoadedExemplarId: () => "mall_qsr_400", getDrawCalls: () => 0 };
+    return { ready: Promise.resolve(), setExemplar: async () => {}, getLoadedExemplarId: () => "mall_qsr_400", getDrawCalls: () => 0 };
   }
   const renderer = maybeRenderer;
   renderer.toneMappingExposure = 1.0;
@@ -4599,6 +4601,19 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     for (const L of K.hoodLights) L.intensity = 2.2;
   }
 
+  /** The panel's fixtures · staff · draws line, and the status line over the room: written only when they change. */
+  function syncMeta(): void {
+    if (outMeta) {
+      const draws = kitchen ? `${lastDraws} draws` : "loading";
+      const t = `${kitchen ? kitchen.fixtures.length : currentSpec.fixtures} fixtures · ${crew ? crew.agents.length : currentSpec.staffCount} staff · ${draws}`;
+      if (outMeta.textContent !== t) outMeta.textContent = t;
+    }
+    if (statusBase && statusEl) {
+      const t = `${statusBase} · ${lastDraws} draw calls`;
+      if (statusEl.textContent !== t) statusEl.textContent = t;
+    }
+  }
+
   function syncTelemetryUI(): void {
     metrics = computeKitchenTelemetry(currentSpec, ordersPerHr, electrificationPct, ambientC);
     const m = metrics;
@@ -4608,10 +4623,7 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     if (outKw) outKw.textContent = `${m.thermalKw.toFixed(1)} kW`;
     if (outCapture) outCapture.textContent = `${m.hoodCapturePct.toFixed(1)}%`;
     if (outAisle) outAisle.textContent = `${m.minAisleIn.toFixed(0)}" · ${m.minAisleM.toFixed(2)}m`;
-    if (outMeta) {
-      const draws = kitchen ? `${lastDraws} draws` : "loading";
-      outMeta.textContent = `${kitchen ? kitchen.fixtures.length : currentSpec.fixtures} fixtures · ${crew ? crew.agents.length : currentSpec.staffCount} staff · ${draws}`;
-    }
+    syncMeta();
     if (barGas) barGas.style.flexGrow = String(Math.max(1, m.gasSharePct));
     if (barElec) barElec.style.flexGrow = String(Math.max(1, m.elecSharePct));
     if (barHvac) barHvac.style.flexGrow = String(Math.max(1, m.hvacSharePct));
@@ -4628,7 +4640,8 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     currentSpec = spec;
     for (const b of archetypeBtns) b.setAttribute("aria-pressed", String(b.dataset.archetype === id));
     if (rushInput) {
-      rushInput.min = String(Math.round(spec.nominalOrdersPerHr * 0.35));
+      // On the slider's step of 5, as the nominal and top rates are, so the slider can sit on the nominal rate.
+      rushInput.min = String(Math.round((spec.nominalOrdersPerHr * 0.35) / 5) * 5);
       rushInput.max = String(spec.maxOrdersPerHr);
       ordersPerHr = spec.nominalOrdersPerHr;
       rushInput.value = String(ordersPerHr);
@@ -4686,11 +4699,14 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     scene.add(crew.group, crew.lines);
     presets = framePresets(K, crew, spec);
     simT = 0;
-    // A detailed body swapped in brings its own shaders: compile them before the next draw.
+    // The room's and its cooks' triangles, for the status line.
+    const trisLine = () => `${spec.shortName} · ${Math.round(K.tris + (crew?.tris() ?? 0)).toLocaleString()} tris`;
+    // A detailed body swapped in brings its own shaders, compiled before the next draw, and its own triangle count.
     for (const a of crew.agents)
       void a.st.ready.then(() => {
         applyOverlays();
         void gate.refresh(scene);
+        if (seq === loadSeq && statusBase) statusBase = trisLine();
       });
     // Light the room: the key over its middle, its shadow covering it.
     const span = Math.max(K.W, K.D) * 0.62;
@@ -4718,10 +4734,9 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     if (seq !== loadSeq) return;
     renderer.render(scene, camera);
     lastDraws = renderer.info.render.calls;
-    // The draw-call count is refreshed every 60 frames from then on (it changes with the view, and counts the shadow
-    // pass), so the line shows the frame on screen rather than this first one.
-    statusBase = `${spec.shortName} · ${Math.round(K.tris + (crew?.tris() ?? 0)).toLocaleString()} tris`;
-    if (statusEl) statusEl.textContent = `${statusBase} · ${lastDraws} draw calls`;
+    // Both lines' draw-call counts are refreshed every 60 frames from then on (it changes with the view, and counts the
+    // shadow pass), so they show the frame on screen rather than this first one.
+    statusBase = trisLine();
     syncTelemetryUI();
     stageEl.dataset.live = "1";
   }
@@ -4879,7 +4894,7 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     cpuSum += cpu;
     cpuMax = Math.max(cpuMax, cpu);
     if (++frames >= 60) {
-      if (statusBase && statusEl) statusEl.textContent = `${statusBase} · ${lastDraws} draw calls`;
+      syncMeta();
       perf.cpu = cpuSum / frames;
       perf.cpuMax = cpuMax;
       cpuSum = 0;
@@ -4890,11 +4905,13 @@ export function mountHeroKitchen(root: HTMLElement): HeroController {
     }
   }
   requestAnimationFrame(animate);
-  void loadExemplar(initialSpec.id);
+  // Settles either way, for what waits on it; a failure is still reported, as it was before anything waited.
+  const ready = loadExemplar(initialSpec.id).catch((e: unknown) => console.error(e));
   void activeCameraPreset;
   void wide;
 
   return {
+    ready,
     setExemplar: loadExemplar,
     getLoadedExemplarId: () => currentSpec.id,
     getDrawCalls: () => lastDraws,

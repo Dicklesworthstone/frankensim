@@ -2,3 +2,5 @@ node_modules/
 dist/
 src/wasm-pkg/
 .vercel
+dist-cf/
+.wrangler/

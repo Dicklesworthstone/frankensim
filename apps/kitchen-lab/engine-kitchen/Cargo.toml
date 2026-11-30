@@ -1,0 +1,67 @@
+[package]
+name = "fs-kitchen-engine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "FrankenSim Commercial Kitchen Digital Twin Engine (native + wasm32): convergence-kernel fs-system composition, 1D ALE deformable reactive fs-porous cooking/baking, fs-em induction & 2.45 GHz microwave, fs-gas GRI-Mech 3.0 burner, fs-multiphase Nukiyama/Colburn-Hougen/Peng-Robinson refrigeration, fs-airflow Gosney-Olama/Heskestad/WBGT, fs-solid Atkins cutting & topological split, fs-mbd zero-penetration kitchen flow, fs-surrogate Q32 conformal bounds, fs-eproc anytime monitoring, fs-render Planck chromaticity, and 48 kHz modal/aeroacoustic/ISO-532-1 sound."
+
+[workspace]
+
+[lib]
+name = "fs_kitchen_engine"
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.frankensim]
+layer = "L6"
+
+[dependencies]
+# Core substrate, math, units, hashing, execution, evidence
+fs-alloc = { path = "../../../crates/fs-alloc" }
+fs-blake3 = { path = "../../../crates/fs-blake3" }
+fs-evidence = { path = "../../../crates/fs-evidence" }
+fs-exec = { path = "../../../crates/fs-exec" }
+fs-math = { path = "../../../crates/fs-math" }
+fs-qty = { path = "../../../crates/fs-qty" }
+
+# Convergence composition kernel
+fs-ports = { path = "../../../crates/fs-ports" }
+fs-system = { path = "../../../crates/fs-system", features = ["constitutive"] }
+
+# Materials & thermochemistry
+fs-matdb = { path = "../../../crates/fs-matdb" }
+fs-material = { path = "../../../crates/fs-material" }
+fs-thermochem = { path = "../../../crates/fs-thermochem" }
+
+# L3 FLUX physics owners
+fs-porous = { path = "../../../crates/fs-porous" }
+fs-multiphase = { path = "../../../crates/fs-multiphase" }
+fs-conduction = { path = "../../../crates/fs-conduction", features = ["component"] }
+fs-convection = { path = "../../../crates/fs-convection", features = ["component"] }
+fs-airflow = { path = "../../../crates/fs-airflow", default-features = false }
+fs-em = { path = "../../../crates/fs-em", features = ["component", "plane-wave"] }
+fs-gas = { path = "../../../crates/fs-gas", features = ["component"] }
+fs-solid = { path = "../../../crates/fs-solid", features = ["cutting-split"] }
+fs-mbd = { path = "../../../crates/fs-mbd" }
+
+# L4-L5 surrogates, anytime inference, spectral rendering, 48 kHz acoustics & psychoacoustics
+fs-surrogate = { path = "../../../crates/fs-surrogate", features = ["quantized-pack"] }
+fs-eproc = { path = "../../../crates/fs-eproc" }
+fs-render = { path = "../../../crates/fs-render", features = ["tracer", "photometry"] }
+fs-modal = { path = "../../../crates/fs-modal" }
+fs-aeroac = { path = "../../../crates/fs-aeroac" }
+fs-psycho = { path = "../../../crates/fs-psycho" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.128"
+asupersync = { path = "../../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"

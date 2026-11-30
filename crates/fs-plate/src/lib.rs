@@ -45,12 +45,15 @@
 //! downstream through fs-modal).
 
 pub mod loading;
+/// Tiled parallel shell assembly over `fs_exec::TilePool`.
+pub mod parallel;
 /// Source-bound signed surface stress and streaming fatigue on native DKT plates.
 pub mod fatigue;
 /// Retained plane-stress plastic histories on the original DKT bending field.
 pub mod plastic;
 pub mod viscosity;
 pub mod shell;
+pub use parallel::{SHELL_TILE, assembly_workers, with_assembly_workers};
 mod edge_cubic;
 mod dkt_kinetic;
 mod stiffener_mass;

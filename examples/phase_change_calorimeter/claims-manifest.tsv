@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v3
+pack_id	synthetic-phase-change-calorimeter-claims
+redistribution	permitted	Authored synthetic example values, released under CC0; retain their synthetic classification
+citation	FrankenSim phase-change calorimeter example: declared density and conductivity for an analytic fixture; no experimental or real-material authority
+license	CC0-1.0
+source	primary	properties.tsv	material-tsv-v1
+axis	T	T	absolute-temperature

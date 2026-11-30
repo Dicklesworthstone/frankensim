@@ -1,7 +1,7 @@
 //! Source enthalpy through real hydraulic splits, merges and solid coupling.
 
-mod recirculation;
 mod circulation;
+mod recirculation;
 mod recovery;
 
 use super::*;

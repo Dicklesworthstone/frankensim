@@ -32,6 +32,10 @@
 
 /// Kernel id baked into envelopes so the page can prove which build is live.
 pub const KERNEL_VERSION: &str = "fs-demo-physics-wasm 0.1.0";
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// standalone closed-form teaching surrogates with zero `fs-*` crate calls and
+/// disclosed model floors (no time integration or core physics solve).
+pub const DEMO_CLASSIFICATION: &str = "closed-form illustration";
 
 // ---------------------------------------------------------------------------
 // Refusal envelope
@@ -739,5 +743,13 @@ mod tests {
         let a = wing_eval_json(10.5, 25.0, 0.12, 0.035, 0.4, 0.55, 2, 22.0, 0.78);
         let b = wing_eval_json(10.5, 25.0, 0.12, 0.035, 0.4, 0.55, 2, 22.0, 0.78);
         assert_eq!(a, b);
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_closed_form_illustration_and_model_floors() {
+        assert_eq!(DEMO_CLASSIFICATION, "closed-form illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("closed-form illustration"));
+        assert!(contract.contains("Model floors"));
     }
 }

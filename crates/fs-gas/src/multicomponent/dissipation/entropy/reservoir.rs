@@ -2,9 +2,9 @@
 //! The state account uses the same fixed species reference as the bath account.
 //! Chemical/enthalpy terms are combined before source reference offsets return.
 
-use super::{Dd, FlowError, MAX_SPECIES, MixtureGas, R, log_ratio, poll, scalar};
 use super::super::evolve::Stage;
 use super::super::reservoir::ReservoirEnds;
+use super::{Dd, FlowError, MAX_SPECIES, MixtureGas, R, log_ratio, poll, scalar};
 use fs_qty::Temperature;
 
 #[derive(Clone, Copy)]
@@ -70,23 +70,30 @@ impl ReservoirEntropyAccount {
             for (k, model) in gas.source().models().iter().enumerate() {
                 poll(cancelled)?;
                 let density = trace.cell.partial_densities[k];
-                if density == 0.0 { continue; }
+                if density == 0.0 {
+                    continue;
+                }
                 bath.positive_species[k] = true;
-                let sensible = model.molar_internal_energy_change(
-                    Temperature::new(gas.domain().minimum_temperature),
-                    Temperature::new(t),
-                ).map_err(super::super::FlowError::from)?.value();
-                let ds = model.molar_entropy_change(
-                    Temperature::new(reference_temperature),
-                    Temperature::new(t),
-                ).map_err(super::super::FlowError::from)?.value();
+                let sensible = model
+                    .molar_internal_energy_change(
+                        Temperature::new(gas.domain().minimum_temperature),
+                        Temperature::new(t),
+                    )
+                    .map_err(super::super::FlowError::from)?
+                    .value();
+                let ds = model
+                    .molar_entropy_change(
+                        Temperature::new(reference_temperature),
+                        Temperature::new(t),
+                    )
+                    .map_err(super::super::FlowError::from)?
+                    .value();
                 // s_b-alpha = ds - R ln(Tb/T*) - R ln(rho_b/rho*) + R.
                 // href/Tb = sensible/Tb + R; those two R terms cancel exactly.
                 bath.normalized_mu_over_t[k] = scalar(
                     Dd::from_f64(sensible) / Dd::from_f64(t) - Dd::from_f64(ds)
                         + Dd::from_f64(R) * Dd::from_f64(log_t)
-                        + Dd::from_f64(R)
-                            * Dd::from_f64(log_ratio(density, reference_density[k])),
+                        + Dd::from_f64(R) * Dd::from_f64(log_ratio(density, reference_density[k])),
                 )?;
             }
             baths[end] = Some(bath);
@@ -146,11 +153,12 @@ impl ReservoirEntropyAccount {
                         }
                         let moles = mass / Dd::from_f64(self.molar_mass[k]);
                         input = input - moles * Dd::from_f64(bath.normalized_mu_over_t[k]);
-                        reference = reference
-                            + moles * Dd::from_f64(self.reference_entropy[k]);
+                        reference = reference + moles * Dd::from_f64(self.reference_entropy[k]);
                     }
                     None if first[k] != 0.0 || second[k] != 0.0 => {
-                        return Err(FlowError::EntropyDomain("unowned molecular boundary species"));
+                        return Err(FlowError::EntropyDomain(
+                            "unowned molecular boundary species",
+                        ));
                     }
                     None => {}
                 }
@@ -184,7 +192,9 @@ impl ReservoirEntropyAccount {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), FlowError> {
         if !weighted_dt.is_finite() {
-            return Err(FlowError::EntropyDomain("non-finite molecular quadrature weight"));
+            return Err(FlowError::EntropyDomain(
+                "non-finite molecular quadrature weight",
+            ));
         }
         if weighted_dt == 0.0 {
             return Ok(());
@@ -204,12 +214,14 @@ impl ReservoirEntropyAccount {
                         ));
                     }
                     None if flux[k] != 0.0 => {
-                        return Err(FlowError::EntropyDomain("unowned molecular boundary species"));
+                        return Err(FlowError::EntropyDomain(
+                            "unowned molecular boundary species",
+                        ));
                     }
                     _ => {}
                 }
-                self.trial.throughput[k] = self.trial.throughput[k]
-                    + measure * Dd::from_f64(flux[k].abs());
+                self.trial.throughput[k] =
+                    self.trial.throughput[k] + measure * Dd::from_f64(flux[k].abs());
                 scalar(self.trial.throughput[k])?;
             }
         }
@@ -256,7 +268,9 @@ impl ReservoirEntropyAccount {
                         reference = reference + moles * Dd::from_f64(self.reference_entropy[k]);
                     }
                     None if transfer != 0.0 => {
-                        return Err(FlowError::EntropyDomain("unowned molecular boundary species"));
+                        return Err(FlowError::EntropyDomain(
+                            "unowned molecular boundary species",
+                        ));
                     }
                     None => {}
                 }

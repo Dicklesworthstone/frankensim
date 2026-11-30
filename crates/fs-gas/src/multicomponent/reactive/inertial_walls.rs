@@ -4,11 +4,11 @@ use super::{
     ChemistryReport, FlowError, ReactingEuler1d, ReactiveError, ReactiveStepControl,
     ReactiveStepReport, TransportStepReport, coupled_report, poll, positive, react_cells, sum,
 };
+use crate::body_force::{BodyForce, ForceControl};
 use crate::dynamics::inertial_walls::{
     InertialWallLoad, InertialWallsControl, InertialWallsStep, validate_controls,
 };
 use crate::dynamics::piston::{Piston, PistonError};
-use crate::body_force::{BodyForce, ForceControl};
 use crate::multicomponent::{Boundaries, Boundary};
 use fs_qty::Time;
 
@@ -75,7 +75,13 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveInertialWallsStep, ReactiveError> {
         self.step_with_inertial_walls_inner(
-            walls, maximum_duration, controls, loads, wall_controls, None, cancelled,
+            walls,
+            maximum_duration,
+            controls,
+            loads,
+            wall_controls,
+            None,
+            cancelled,
         )
     }
 
@@ -106,8 +112,13 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveInertialWallsStep, ReactiveError> {
         self.step_with_inertial_walls_inner(
-            walls, maximum_duration, controls, loads, wall_controls,
-            Some((force, force_controls)), cancelled,
+            walls,
+            maximum_duration,
+            controls,
+            loads,
+            wall_controls,
+            Some((force, force_controls)),
+            cancelled,
         )
     }
 
@@ -211,13 +222,23 @@ impl ReactingEuler1d {
                 let mechanical = match forcing {
                     Some((force, force_controls)) => {
                         self.trial.step_with_inertial_walls_and_body_force(
-                            &mut trial_walls, Time::new(duration), controls.transport,
-                            loads, wall_controls, force, force_controls, &mut cancelled,
+                            &mut trial_walls,
+                            Time::new(duration),
+                            controls.transport,
+                            loads,
+                            wall_controls,
+                            force,
+                            force_controls,
+                            &mut cancelled,
                         )?
                     }
                     None => self.trial.step_with_inertial_walls(
-                        &mut trial_walls, Time::new(duration), controls.transport,
-                        loads, wall_controls, &mut cancelled,
+                        &mut trial_walls,
+                        Time::new(duration),
+                        controls.transport,
+                        loads,
+                        wall_controls,
+                        &mut cancelled,
                     )?,
                 };
                 if mechanical.gas.elapsed.value() != duration {
@@ -235,10 +256,12 @@ impl ReactingEuler1d {
                     for i in 0..self.trial.cell_count() {
                         poll(&mut cancelled)?;
                         let primitive = self.trial.gas.primitive(
-                            self.trial.cell(i).expect("admitted cell"), &mut cancelled,
+                            self.trial.cell(i).expect("admitted cell"),
+                            &mut cancelled,
                         )?;
                         force_controls.admit_velocity::<FlowError>(
-                            primitive.velocity, primitive.sound_speed,
+                            primitive.velocity,
+                            primitive.sound_speed,
                         )?;
                     }
                 }
@@ -259,16 +282,21 @@ impl ReactingEuler1d {
                 let gas_energy_change_j = if flow.transport.source_change.work == 0.0 {
                     gas_change_without_body_work
                 } else {
-                    sum([gas_change_without_body_work, flow.transport.source_change.work])
+                    sum([
+                        gas_change_without_body_work,
+                        flow.transport.source_change.work,
+                    ])
                 };
-                let total_energy_residual_j =
-                    sum(core::iter::once(gas_change_without_body_work).chain((0..2).map(|i| {
+                let total_energy_residual_j = sum(core::iter::once(gas_change_without_body_work)
+                    .chain((0..2).map(|i| {
                         mechanical.kinetic_energy_change_j[i]
                             + mechanical.exterior_pressure_work_j[i]
                             - mechanical.external_force_work_j[i]
                     })));
                 let combined_momentum_residual_n_s = sum(core::iter::once(
-                    flow.after.momentum - flow.before.momentum - flow.transport.source_change.impulse,
+                    flow.after.momentum
+                        - flow.before.momentum
+                        - flow.transport.source_change.impulse,
                 )
                 .chain((0..2).map(|i| {
                     let external_impulse = duration

@@ -21,9 +21,10 @@
 //! refusal (`influence-operator-stale`) — the reuse rule is enforced, not
 //! advisory.
 
+use crate::images::GroundPlane;
 use crate::{
     MAX_PANELS, Panel, PanelIncidentFlow, Refusal, SolveReport, solve_weissinger_linear,
-    solve_weissinger_linear_with_incident,
+    solve_weissinger_linear_with_ground, solve_weissinger_linear_with_incident,
 };
 use fs_blake3::hash_domain;
 use fs_math::det;
@@ -121,6 +122,7 @@ pub type SectionClosure<'a> = &'a dyn Fn(usize, f64) -> (f64, StripRegime);
 pub struct InfluenceOperator {
     geometry_hash: String,
     panel_incident_hash: Option<String>,
+    ground: Option<GroundPlane>,
     /// The linear solution (cold-start Γ and row-split ratios).
     linear: SolveReport,
 }
@@ -164,6 +166,32 @@ impl InfluenceOperator {
         Ok(InfluenceOperator {
             geometry_hash: geometry_hash(panels, freestream),
             panel_incident_hash: None,
+            ground: None,
+            linear,
+        })
+    }
+
+    /// Build (and linear-solve) the operator with exact vortex images across a
+    /// certified flat [`GroundPlane`] in the panel/body coordinate frame.
+    ///
+    /// Both the linear chordwise row-split solution and any subsequent
+    /// nonlinear lifting-line solve consuming this operator include the exact
+    /// mirror horseshoe system.
+    ///
+    /// # Errors
+    /// Linear-solve refusals plus `ground-plane-invalid`, `ground-uncertified`,
+    /// and `aircraft-below-ground`.
+    pub fn build_with_ground(
+        panels: &[Panel],
+        freestream: [f64; 3],
+        rho: f64,
+        ground: GroundPlane,
+    ) -> Result<Self, Refusal> {
+        let linear = solve_weissinger_linear_with_ground(panels, freestream, rho, None, &ground)?;
+        Ok(InfluenceOperator {
+            geometry_hash: geometry_hash(panels, freestream),
+            panel_incident_hash: None,
+            ground: Some(ground),
             linear,
         })
     }
@@ -187,8 +215,15 @@ impl InfluenceOperator {
         Ok(Self {
             geometry_hash: geometry_hash(panels, wake_reference_mps),
             panel_incident_hash: Some(panel_incident_hash(incident)),
+            ground: None,
             linear,
         })
+    }
+
+    /// The certified ground plane bound to this operator, if any.
+    #[must_use]
+    pub const fn ground(&self) -> Option<GroundPlane> {
+        self.ground
     }
 
     /// The linear (cold-start) solution.
@@ -541,7 +576,15 @@ fn solve_nonlinear_impl(
             panels
                 .iter()
                 .map(|p| {
-                    let velocity = crate::trailing_velocity_pub(mid, p.a, p.b, stream);
+                    let mut velocity = crate::trailing_velocity_pub(mid, p.a, p.b, stream);
+                    if let Some(ground) = op.ground {
+                        let image = ground.image_horseshoe_velocity(mid, p.a, p.b, stream);
+                        velocity = [
+                            velocity[0] + image[0],
+                            velocity[1] + image[1],
+                            velocity[2] + image[2],
+                        ];
+                    }
                     framed_flow.map_or(velocity[2], |flow| flow.induction_velocity(velocity))
                 })
                 .collect::<Vec<_>>(),
@@ -623,6 +666,7 @@ fn solve_nonlinear_impl(
         let mut next = vec![0.0; strips.len()];
         let mut previous_mismatch = vec![0.0f64; strips.len()];
         let mut oscillation_streak = 0u32;
+        let mut newton_attempted = false;
         while iterations < MAX_ITERATIONS {
             iterations += 1;
             let mut worst = 0.0f64;
@@ -774,6 +818,187 @@ fn solve_nonlinear_impl(
             residual = worst;
             if residual < GAMMA_TOL {
                 break;
+            }
+            // Ground-effect multisurface layouts (biplane + canard + twin rudders +
+            // mirror images) can contract slowly under fixed-omega Jacobi Picard after
+            // an oscillation cut even when deep inside the local basin of a smooth root.
+            // Polish locally with safeguarded damped Newton on the IDENTICAL fixed-point
+            // equation while keeping free-air (`op.ground.is_none()`) bit-identical.
+            if op.ground.is_some()
+                && !newton_attempted
+                && iterations >= 200
+                && residual < 1.0e-2
+                && iterations + 16 < MAX_ITERATIONS
+            {
+                newton_attempted = true;
+                let ns = strips.len();
+                let mut strip_dw = vec![0.0_f64; ns * ns];
+                for s in 0..ns {
+                    for t in 0..ns {
+                        let mut acc = 0.0_f64;
+                        for (row_k, &j) in strips[t].panel_indices.iter().enumerate() {
+                            let term = downwash[s][j] * ratios[t][row_k];
+                            acc += term;
+                        }
+                        strip_dw[s * ns + t] = acc;
+                    }
+                }
+                let eval_eq = |sg: &[f64], f_out: &mut [f64], reg_out: &mut [StripRegime]| -> Option<(f64, f64)> {
+                    let mut norm2 = 0.0_f64;
+                    let mut max_rel = 0.0_f64;
+                    for (s, spec) in strips.iter().enumerate() {
+                        let mut w = 0.0_f64;
+                        for t in 0..ns {
+                            let term = sg[t] * strip_dw[s * ns + t];
+                            w += term;
+                        }
+                        let (alpha_inc, speed_ind, speed_circ) = section_flow[s];
+                        let alpha_eff = alpha_inc + spec.twist_rad + w / speed_ind;
+                        let (cl, reg) = closure(s, alpha_eff);
+                        if !cl.is_finite() {
+                            return None;
+                        }
+                        reg_out[s] = reg;
+                        let target = -0.5 * speed_circ * spec.chord_m * cl;
+                        let fs = sg[s] - target;
+                        if !fs.is_finite() {
+                            return None;
+                        }
+                        f_out[s] = fs;
+                        let sq = fs * fs;
+                        norm2 += sq;
+                        max_rel = max_rel.max(fs.abs() / (sg[s].abs() + 1.0e-9));
+                    }
+                    Some((norm2, max_rel))
+                };
+                let mut f_cur = vec![0.0_f64; ns];
+                let mut reg_cur = regimes.clone();
+                if let Some((mut norm2_cur, mut rel_cur)) = eval_eq(&strip_gamma, &mut f_cur, &mut reg_cur) {
+                    let mut jac = vec![0.0_f64; ns * ns];
+                    let mut perm: Vec<usize> = (0..ns).collect();
+                    let mut delta = vec![0.0_f64; ns];
+                    let mut cand = vec![0.0_f64; ns];
+                    let mut f_cand = vec![0.0_f64; ns];
+                    let mut reg_cand = reg_cur.clone();
+                    for _ in 0..16 {
+                        if rel_cur < GAMMA_TOL || iterations >= MAX_ITERATIONS {
+                            break;
+                        }
+                        iterations += 1;
+                        // Assemble exact strip Jacobian with central-difference section slope.
+                        let mut singular = false;
+                        for (s, spec) in strips.iter().enumerate() {
+                            let mut w = 0.0_f64;
+                            for t in 0..ns {
+                                let term = strip_gamma[t] * strip_dw[s * ns + t];
+                                w += term;
+                            }
+                            let (alpha_inc, speed_ind, speed_circ) = section_flow[s];
+                            let alpha_eff = alpha_inc + spec.twist_rad + w / speed_ind;
+                            let h_a = 1.0e-6;
+                            let (cl_p, _) = closure(s, alpha_eff + h_a);
+                            let (cl_m, _) = closure(s, alpha_eff - h_a);
+                            let cl_prime = (cl_p - cl_m) / (2.0 * h_a);
+                            if !cl_prime.is_finite() {
+                                singular = true;
+                                break;
+                            }
+                            let scale = 0.5 * (speed_circ / speed_ind) * spec.chord_m * cl_prime;
+                            for t in 0..ns {
+                                let diag = if s == t { 1.0 } else { 0.0 };
+                                let off = scale * strip_dw[s * ns + t];
+                                jac[s * ns + t] = diag + off;
+                            }
+                        }
+                        if singular {
+                            break;
+                        }
+                        // Deterministic partial-pivoting LU solve of jac * delta = -f_cur.
+                        for (idx, slot) in perm.iter_mut().enumerate() {
+                            *slot = idx;
+                        }
+                        for k in 0..ns {
+                            let mut piv = k;
+                            let mut best = jac[perm[k] * ns + k].abs();
+                            for r in (k + 1)..ns {
+                                let mag = jac[perm[r] * ns + k].abs();
+                                if mag > best {
+                                    best = mag;
+                                    piv = r;
+                                }
+                            }
+                            if !best.is_finite() || best <= 1.0e-14 {
+                                singular = true;
+                                break;
+                            }
+                            perm.swap(k, piv);
+                            let pk = perm[k];
+                            let diag = jac[pk * ns + k];
+                            for r in (k + 1)..ns {
+                                let pr = perm[r];
+                                let factor = jac[pr * ns + k] / diag;
+                                jac[pr * ns + k] = factor;
+                                for c in (k + 1)..ns {
+                                    let upd = factor * jac[pk * ns + c];
+                                    jac[pr * ns + c] -= upd;
+                                }
+                            }
+                        }
+                        if singular {
+                            break;
+                        }
+                        for r in 0..ns {
+                            let pr = perm[r];
+                            let mut s = -f_cur[pr];
+                            for c in 0..r {
+                                let upd = jac[pr * ns + c] * delta[c];
+                                s -= upd;
+                            }
+                            delta[r] = s;
+                        }
+                        for r in (0..ns).rev() {
+                            let pr = perm[r];
+                            let mut s = delta[r];
+                            for c in (r + 1)..ns {
+                                let upd = jac[pr * ns + c] * delta[c];
+                                s -= upd;
+                            }
+                            delta[r] = s / jac[pr * ns + r];
+                        }
+                        if !delta.iter().all(|v| v.is_finite()) {
+                            break;
+                        }
+                        let mut step = 1.0_f64;
+                        let mut accepted = false;
+                        for _ in 0..8 {
+                            for s in 0..ns {
+                                let move_s = step * delta[s];
+                                cand[s] = strip_gamma[s] + move_s;
+                            }
+                            if let Some((n2, rel)) = eval_eq(&cand, &mut f_cand, &mut reg_cand)
+                                && (n2 < norm2_cur || rel < GAMMA_TOL)
+                            {
+                                strip_gamma.copy_from_slice(&cand);
+                                f_cur.copy_from_slice(&f_cand);
+                                reg_cur.copy_from_slice(&reg_cand);
+                                norm2_cur = n2;
+                                rel_cur = rel;
+                                accepted = true;
+                                break;
+                            }
+                            step *= 0.5;
+                        }
+                        if !accepted {
+                            break;
+                        }
+                    }
+                    scatter(&strip_gamma, &mut gamma);
+                    regimes.copy_from_slice(&reg_cur);
+                    residual = rel_cur;
+                    if residual < GAMMA_TOL {
+                        break;
+                    }
+                }
             }
         }
     }

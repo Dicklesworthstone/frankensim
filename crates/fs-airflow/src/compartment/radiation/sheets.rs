@@ -223,7 +223,13 @@ impl ParticipatingEnclosure {
     ) -> Result<(), RadiationError> {
         let n = self.geometry.len();
         let m = n + 2;
-        let BoundaryCoefficients { reflection, transmission, partner, diagonal, thermal_anchor } = coefficients;
+        let BoundaryCoefficients {
+            reflection,
+            transmission,
+            partner,
+            diagonal,
+            thermal_anchor,
+        } = coefficients;
         work.matrix.fill(0.0);
         let mut anchored = [false; MAX_RADIATION_SURFACES];
         for i in 0..n {
@@ -286,7 +292,12 @@ impl ParticipatingEnclosure {
     ) -> Result<[f64; MAX_RADIATION_SURFACES], RadiationError> {
         let n = self.geometry.len();
         let m = n + 2;
-        let BoundaryCoefficients { reflection, transmission, partner, .. } = coefficients;
+        let BoundaryCoefficients {
+            reflection,
+            transmission,
+            partner,
+            ..
+        } = coefficients;
         for i in 0..n {
             checkpoint(cancelled)?;
             let mut rhs = finite(source[i])?;
@@ -331,10 +342,14 @@ impl ParticipatingEnclosure {
         for i in 0..n {
             source[i] = finite(emissivities[i] * work.emission[i])?;
         }
-        let irradiation = self.solve_boundary_field(
-            &coefficients, &source[..n], work, cancelled,
-        )?;
-        let BoundaryCoefficients { reflection, transmission, partner, .. } = coefficients;
+        let irradiation =
+            self.solve_boundary_field(&coefficients, &source[..n], work, cancelled)?;
+        let BoundaryCoefficients {
+            reflection,
+            transmission,
+            partner,
+            ..
+        } = coefficients;
         let mut maximum = 0.0_f64;
         for i in 0..n {
             let residual = finite(
@@ -379,10 +394,7 @@ pub(super) struct BoundaryCoefficients {
     pub thermal_anchor: [bool; MAX_RADIATION_SURFACES],
 }
 
-pub(super) fn coefficients(
-    emissivities: &[f64],
-    sheets: &[SheetPair],
-) -> BoundaryCoefficients {
+pub(super) fn coefficients(emissivities: &[f64], sheets: &[SheetPair]) -> BoundaryCoefficients {
     let mut result = BoundaryCoefficients {
         reflection: [0.0; MAX_RADIATION_SURFACES],
         transmission: [0.0; MAX_RADIATION_SURFACES],

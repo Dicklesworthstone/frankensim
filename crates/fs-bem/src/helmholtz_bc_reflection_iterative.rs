@@ -307,24 +307,40 @@ impl<'a> PreparedIterativeReflectionBoundary<'a> {
         }
         let rhs = self.image(operator, &pressure, &flow, gate)?;
         let mut state = operator.start_from_rhs(&rhs, &[], started, gate)?;
+        struct ReflectionApply<'a, 's> {
+            boundary: &'a PreparedIterativeReflectionBoundary<'s>,
+            operator: &'a IterativeRadiation<'s>,
+        }
+        impl super::PooledApply for ReflectionApply<'_, '_> {
+            fn apply_pooled<Caps: Send + Sync + 'static>(
+                &self,
+                x: &[C64],
+                gate: &CancelGate,
+                parked: Option<&fs_exec::ParkedTilePool<'_, Caps>>,
+            ) -> Result<Vec<C64>, IterativeError> {
+                let p: Vec<_> = x
+                    .iter()
+                    .zip(&self.boundary.pressure_coefficient)
+                    .map(|(&x, &a)| a * x)
+                    .collect();
+                let w: Vec<_> = x
+                    .iter()
+                    .zip(&self.boundary.flow_coefficient)
+                    .map(|(&x, &b)| b * x)
+                    .collect();
+                self.boundary.image_pooled(self.operator, &p, &w, gate, parked)
+            }
+        }
+        let apply = ReflectionApply {
+            boundary: self,
+            operator,
+        };
         operator.advance_with_operator(
             &mut state,
             operator.options.max_iters.saturating_add(1),
             gate,
             &mut |_| false,
-            &|x, gate| {
-                let p: Vec<_> = x
-                    .iter()
-                    .zip(&self.pressure_coefficient)
-                    .map(|(&x, &a)| a * x)
-                    .collect();
-                let w: Vec<_> = x
-                    .iter()
-                    .zip(&self.flow_coefficient)
-                    .map(|(&x, &b)| b * x)
-                    .collect();
-                self.image(operator, &p, &w, gate)
-            },
+            &apply,
         )?;
         let (x, report, receipt) = match operator.finish_coordinates(&state) {
             Ok(result) => result,
@@ -402,18 +418,33 @@ impl<'a> PreparedIterativeReflectionBoundary<'a> {
         flow: &[C64],
         gate: &CancelGate,
     ) -> Result<Vec<C64>, IterativeError> {
+        self.image_pooled::<()>(operator, pressure, flow, gate, None)
+    }
+
+    fn image_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        operator: &IterativeRadiation<'_>,
+        pressure: &[C64],
+        flow: &[C64],
+        gate: &CancelGate,
+        parked: Option<&fs_exec::ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, IterativeError> {
         poll(gate)?;
         let mut out = if pressure.iter().all(|&p| p == C64::ZERO) {
             vec![C64::ZERO; pressure.len()]
+        } else if parked.is_some() {
+            operator.apply_with_pool(pressure, gate, parked)?
         } else {
             operator.apply(pressure, gate)?
         };
         if flow.iter().any(|&w| w != C64::ZERO) {
             let q: Vec<_> = flow.iter().map(|&w| w * C64::new(0.0, self.k)).collect();
-            for (value, b) in out
-                .iter_mut()
-                .zip(operator.boundary_rhs_from_flux(&q, gate)?)
-            {
+            let rhs = if parked.is_some() {
+                operator.boundary_rhs_from_flux_pooled(&q, gate, parked)?
+            } else {
+                operator.boundary_rhs_from_flux(&q, gate)?
+            };
+            for (value, b) in out.iter_mut().zip(rhs) {
                 *value = *value + b;
             }
         }

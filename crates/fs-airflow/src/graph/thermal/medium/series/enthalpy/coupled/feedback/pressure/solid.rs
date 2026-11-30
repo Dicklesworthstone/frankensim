@@ -12,13 +12,15 @@ use fs_couple::iqn_ils::IqnIlsConfig;
 use fs_exec::Cx;
 use fs_qty::Pressure;
 
+use super::super::super::LiquidSolidResponse;
+use super::super::solid::CoupledLiquidFeedbackSolution;
+use super::{
+    LiquidFeedbackBudget, LiquidHeatPath, LiquidResistanceModel, LiquidResistanceSection,
+    PressureDrivenBudget, PressureDrivenError, PressureDrivenSolution, checkpoint,
+    solve_pressure_root,
+};
 use crate::AirflowError;
 use crate::conjugate::ConjugateConfig;
-use super::{LiquidFeedbackBudget, LiquidHeatPath, LiquidResistanceSection, LiquidResistanceModel,
-    PressureDrivenBudget, PressureDrivenError, PressureDrivenSolution,
-    checkpoint, solve_pressure_root};
-use super::super::solid::CoupledLiquidFeedbackSolution;
-use super::super::super::LiquidSolidResponse;
 
 /// Explicit local, thermal, pressure and total solid-work limits.
 #[derive(Debug)]
@@ -60,13 +62,28 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// All existing source, thermal, pressure and cancellation refusals; a
     /// malformed assignment/configuration; or exhausted shared solid work.
     pub fn solve_pressure_coupled_iqn<R, F>(
-        &self, cx: &Cx<'_>, initial_walls_k: &[f64], resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        drive: Pressure, controls: &PressureSolidControls, solid: F,
+        &self,
+        cx: &Cx<'_>,
+        initial_walls_k: &[f64],
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        drive: Pressure,
+        controls: &PressureSolidControls,
+        solid: F,
     ) -> Result<CoupledPressureSolution<'a, R>, PressureDrivenError>
-    where F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<LiquidSolidResponse<R>, AirflowError>,
+    where
+        F: FnMut(
+            &Cx<'_>,
+            &[CorrelationRobinBoundary],
+        ) -> Result<LiquidSolidResponse<R>, AirflowError>,
     {
         self.solve_pressure_coupled_iqn_inner(
-            cx, initial_walls_k, resistances, drive, controls, false, solid,
+            cx,
+            initial_walls_k,
+            resistances,
+            drive,
+            controls,
+            false,
+            solid,
         )
     }
 
@@ -90,21 +107,46 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// Preserves all original source, geometry, thermal, pressure, cancellation
     /// and work refusals; a nonzero omitted-power allowance is invalid.
     pub fn solve_pressure_coupled_iqn_with_dissipation<R, F>(
-        &self, cx: &Cx<'_>, initial_walls_k: &[f64], resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        drive: Pressure, controls: &PressureSolidControls, solid: F,
+        &self,
+        cx: &Cx<'_>,
+        initial_walls_k: &[f64],
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        drive: Pressure,
+        controls: &PressureSolidControls,
+        solid: F,
     ) -> Result<CoupledPressureSolution<'a, R>, PressureDrivenError>
-    where F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<LiquidSolidResponse<R>, AirflowError>,
+    where
+        F: FnMut(
+            &Cx<'_>,
+            &[CorrelationRobinBoundary],
+        ) -> Result<LiquidSolidResponse<R>, AirflowError>,
     {
         self.solve_pressure_coupled_iqn_inner(
-            cx, initial_walls_k, resistances, drive, controls, true, solid,
+            cx,
+            initial_walls_k,
+            resistances,
+            drive,
+            controls,
+            true,
+            solid,
         )
     }
 
     fn solve_pressure_coupled_iqn_inner<R, F>(
-        &self, cx: &Cx<'_>, initial_walls_k: &[f64], resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        drive: Pressure, controls: &PressureSolidControls, deposit_hydraulic_heat: bool, mut solid: F,
+        &self,
+        cx: &Cx<'_>,
+        initial_walls_k: &[f64],
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        drive: Pressure,
+        controls: &PressureSolidControls,
+        deposit_hydraulic_heat: bool,
+        mut solid: F,
     ) -> Result<CoupledPressureSolution<'a, R>, PressureDrivenError>
-    where F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<LiquidSolidResponse<R>, AirflowError>,
+    where
+        F: FnMut(
+            &Cx<'_>,
+            &[CorrelationRobinBoundary],
+        ) -> Result<LiquidSolidResponse<R>, AirflowError>,
     {
         checkpoint(cx)?;
         controls.pressure.admit(drive)?;
@@ -116,33 +158,45 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
             ));
         }
         if controls.max_total_solid_solves == 0 {
-            return Err(PressureDrivenError::Invalid("total solid-solve budget must be positive"));
+            return Err(PressureDrivenError::Invalid(
+                "total solid-solve budget must be positive",
+            ));
         }
         let mut total_solid_solves = 0;
         let operating_point = solve_pressure_root(cx, drive, controls.pressure, |mass| {
             let path = self.at_pressure_trial_mass(cx, mass)?;
             let mut exhausted = false;
-            let thermal = path.solve_coupled_iqn_march(cx, initial_walls_k, &controls.coupling,
-                controls.local, controls.acceleration, |cx, rows| {
+            let thermal = path.solve_coupled_iqn_march(
+                cx,
+                initial_walls_k,
+                &controls.coupling,
+                controls.local,
+                controls.acceleration,
+                |cx, rows| {
                     if total_solid_solves == controls.max_total_solid_solves {
                         exhausted = true;
                         return Err(AirflowError::InvalidConjugateInput {
-                            field: "shared pressure/thermal solid-solve budget", value_bits: total_solid_solves as u64,
+                            field: "shared pressure/thermal solid-solve budget",
+                            value_bits: total_solid_solves as u64,
                         });
                     }
                     total_solid_solves += 1;
                     solid(cx, rows)
-                }, |cx, walls| {
+                },
+                |cx, walls| {
                     if deposit_hydraulic_heat {
-                        let march = path.march_with_dissipation(cx, walls, resistances, controls.local)?;
+                        let march =
+                            path.march_with_dissipation(cx, walls, resistances, controls.local)?;
                         Ok::<_, PressureDrivenError>((march.thermal, Some(march.hydraulics)))
                     } else {
                         Ok((path.march(cx, walls, controls.local)?, None))
                     }
-                });
+                },
+            );
             if exhausted {
                 return Err(PressureDrivenError::SolidSolveBudget {
-                    performed: total_solid_solves, maximum: controls.max_total_solid_solves,
+                    performed: total_solid_solves,
+                    maximum: controls.max_total_solid_solves,
                 });
             }
             let (thermal, _, hydraulics) = thermal?;
@@ -153,6 +207,9 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
             Ok((thermal, pressure))
         })?;
         checkpoint(cx)?;
-        Ok(CoupledPressureSolution { operating_point, total_solid_solves })
+        Ok(CoupledPressureSolution {
+            operating_point,
+            total_solid_solves,
+        })
     }
 }

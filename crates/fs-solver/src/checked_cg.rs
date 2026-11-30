@@ -9,7 +9,8 @@
 //! "Checked" means an explicit floating-point operator application. It is not
 //! an interval enclosure, a condition-number bound, or a forward-error claim.
 
-use crate::{CgState, LinearOp, ResidualClaim, SolveReport, StallDiagnosis, norm2};
+use crate::op::parallel::norm2;
+use crate::{CgState, LinearOp, ResidualClaim, SolveReport, StallDiagnosis};
 use fs_sparse::precond::Precond;
 
 /// Explicit accuracy and work limits for [`checked_cg`].

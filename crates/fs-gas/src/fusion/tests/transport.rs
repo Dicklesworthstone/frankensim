@@ -457,9 +457,8 @@ fn g1_stiff_driven_coulomb_exchange_matches_independent_variable_conductance_ode
     // Independent scalar continuum integration, sharing only the original
     // constitutive G(Th,Te). Equal/opposite powers fix the weighted mean T.
     // RK4 does not use the production exponential maps or timestep controller.
-    let derivative = |difference: f64| {
-        inverse_capacity * (power - conductance(difference) * difference)
-    };
+    let derivative =
+        |difference: f64| inverse_capacity * (power - conductance(difference) * difference);
     let reference = |intervals: u32| {
         let dt = duration / f64::from(intervals);
         let mut difference = 0.0;

@@ -12,10 +12,10 @@
 //! The arithmetic endpoint mean here is a declared regional closure, not an
 //! exact spatial mean or a new correlation-accuracy claim.
 
-pub mod solid;
 pub mod pressure;
 /// Finite, source-bound coolant storage and recirculating pump feedback.
 pub mod recirculation;
+pub mod solid;
 /// Joint source-enthalpy storage in the solid and recirculating coolant.
 pub mod stored_solid;
 /// Finite pipe enthalpy and native inertial circulation through rest/reversal.
@@ -29,9 +29,9 @@ use fs_material::phase::{EquilibriumPhaseState, ResolvedHeatCapacityCurve};
 use fs_material::state_point::MaterialStatePointError;
 use fs_qty::{MassFlowRate, Temperature, VolumetricFlowRate};
 
-use crate::graph::thermal::medium::{FlowHeatGeometry, FrozenFlowMedium, MediumFlowError};
-use crate::graph::thermal::medium::series::{FlowHeatSection, MAX_MATERIAL_FLOW_SECTIONS};
 use super::super::{LiquidEnthalpyError, checkpoint, march_region, positive, state_at_temperature};
+use crate::graph::thermal::medium::series::{FlowHeatSection, MAX_MATERIAL_FLOW_SECTIONS};
+use crate::graph::thermal::medium::{FlowHeatGeometry, FrozenFlowMedium, MediumFlowError};
 
 /// Explicit regional property-evaluation approximation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,7 +44,10 @@ pub enum LiquidPropertyTemperature {
 impl LiquidPropertyTemperature {
     fn evaluate(self, inlet: f64, outlet: f64, wall: f64) -> f64 {
         let bulk = 0.5 * inlet + 0.5 * outlet;
-        match self { Self::BulkMean => bulk, Self::FilmMean => 0.5 * wall + 0.5 * bulk }
+        match self {
+            Self::BulkMean => bulk,
+            Self::FilmMean => 0.5 * wall + 0.5 * bulk,
+        }
     }
 }
 
@@ -77,7 +80,9 @@ impl LiquidFeedbackBudget {
             || self.coefficient_relative_tolerance >= 1.0
             || !(1..=128).contains(&self.max_region_iterations)
         {
-            return Err(LiquidFeedbackError::Invalid("invalid local liquid feedback budget"));
+            return Err(LiquidFeedbackError::Invalid(
+                "invalid local liquid feedback budget",
+            ));
         }
         Ok(())
     }
@@ -117,13 +122,19 @@ impl core::fmt::Display for LiquidFeedbackError {
 }
 impl std::error::Error for LiquidFeedbackError {}
 impl From<MaterialStatePointError> for LiquidFeedbackError {
-    fn from(e: MaterialStatePointError) -> Self { Self::Material(e) }
+    fn from(e: MaterialStatePointError) -> Self {
+        Self::Material(e)
+    }
 }
 impl From<MediumFlowError> for LiquidFeedbackError {
-    fn from(e: MediumFlowError) -> Self { Self::Flow(e) }
+    fn from(e: MediumFlowError) -> Self {
+        Self::Flow(e)
+    }
 }
 impl From<LiquidEnthalpyError> for LiquidFeedbackError {
-    fn from(e: LiquidEnthalpyError) -> Self { Self::Enthalpy(e) }
+    fn from(e: LiquidEnthalpyError) -> Self {
+        Self::Enthalpy(e)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -156,38 +167,70 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// # Errors
     /// Refuses source mismatches, invalid sections, unsupported correlations or inlet.
     pub fn try_new(
-        cx: &Cx<'_>, law: &'a LiquidTemperatureLaw<'card>, source: &'a ResolvedHeatCapacityCurve,
-        mass_flow: MassFlowRate, inlet: Temperature, sections: &[LiquidHeatSection<'_>],
+        cx: &Cx<'_>,
+        law: &'a LiquidTemperatureLaw<'card>,
+        source: &'a ResolvedHeatCapacityCurve,
+        mass_flow: MassFlowRate,
+        inlet: Temperature,
+        sections: &[LiquidHeatSection<'_>],
         property_temperature: LiquidPropertyTemperature,
     ) -> Result<Self, LiquidFeedbackError> {
         checkpoint(cx)?;
-        if !positive(mass_flow.value()) || sections.is_empty() || sections.len() > MAX_MATERIAL_FLOW_SECTIONS {
-            return Err(LiquidFeedbackError::Invalid("positive mass flow and bounded nonempty sections are required"));
+        if !positive(mass_flow.value())
+            || sections.is_empty()
+            || sections.len() > MAX_MATERIAL_FLOW_SECTIONS
+        {
+            return Err(LiquidFeedbackError::Invalid(
+                "positive mass flow and bounded nonempty sections are required",
+            ));
         }
-        let descriptions: Vec<_> = sections.iter().map(|s| FlowHeatSection {
-            region: s.region, geometry: s.geometry, correlation: s.correlation,
-            direction: ThermalDirection::HeatingFluid,
-        }).collect();
+        let descriptions: Vec<_> = sections
+            .iter()
+            .map(|s| FlowHeatSection {
+                region: s.region,
+                geometry: s.geometry,
+                correlation: s.correlation,
+                direction: ThermalDirection::HeatingFluid,
+            })
+            .collect();
         let reference = law.reference_state();
         let frozen = FrozenFlowMedium::Liquid(reference).channel_series(
-            VolumetricFlowRate::new(mass_flow.value() / reference.density_kg_m3()), inlet, &descriptions,
+            VolumetricFlowRate::new(mass_flow.value() / reference.density_kg_m3()),
+            inlet,
+            &descriptions,
         )?;
         frozen.admit_caloric_source(cx, source, law.temperature_axis())?;
         let inlet = state_at_temperature(source.curve(), inlet.value())?;
         law.at_temperature(Temperature::new(inlet.temperature_k()))?;
-        let sections = sections.iter().map(|s| Section {
-            name: s.region.to_owned(), geometry: s.geometry, correlation: s.correlation,
-        }).collect();
+        let sections = sections
+            .iter()
+            .map(|s| Section {
+                name: s.region.to_owned(),
+                geometry: s.geometry,
+                correlation: s.correlation,
+            })
+            .collect();
         checkpoint(cx)?;
-        Ok(Self { law, source, inlet, mass_flow: mass_flow.value(), sections, property_temperature })
+        Ok(Self {
+            law,
+            source,
+            inlet,
+            mass_flow: mass_flow.value(),
+            sections,
+            property_temperature,
+        })
     }
 
     /// One conserved mass-flow rate [kg/s].
     #[must_use]
-    pub const fn mass_flow_kg_per_s(&self) -> f64 { self.mass_flow }
+    pub const fn mass_flow_kg_per_s(&self) -> f64 {
+        self.mass_flow
+    }
     /// Entering source-caloric state.
     #[must_use]
-    pub const fn inlet(&self) -> EquilibriumPhaseState { self.inlet }
+    pub const fn inlet(&self) -> EquilibriumPhaseState {
+        self.inlet
+    }
 
     /// Recompute local density, viscosity, conductivity, Cp, Re, Pr and h from
     /// temperature, then transport the same material's enthalpy downstream.
@@ -197,38 +240,60 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// # Errors
     /// Refuses unsupported trial states, local nonconvergence, or cancellation.
     pub fn march(
-        &self, cx: &Cx<'_>, walls: &[f64], budget: LiquidFeedbackBudget,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        budget: LiquidFeedbackBudget,
     ) -> Result<LiquidHeatMarch<'a>, LiquidFeedbackError> {
         checkpoint(cx)?;
         budget.admit()?;
         if walls.len() != self.sections.len() {
-            return Err(LiquidFeedbackError::Invalid("one wall temperature is required per section"));
+            return Err(LiquidFeedbackError::Invalid(
+                "one wall temperature is required per section",
+            ));
         }
         // Validate all walls before doing trial work on the first region.
-        for &wall in walls { state_at_temperature(self.source.curve(), wall)?; }
+        for &wall in walls {
+            state_at_temperature(self.source.curve(), wall)?;
+        }
         let mut inlet = self.inlet;
         let mut regions = Vec::with_capacity(walls.len());
         let mut total = 0.0;
         for (section, &wall) in self.sections.iter().zip(walls) {
             let region = self.solve_region(cx, section, inlet, wall, budget)?;
             total += region.heat_rate_w;
-            if !total.is_finite() { return Err(LiquidFeedbackError::Invalid("total liquid heat is unrepresentable")); }
+            if !total.is_finite() {
+                return Err(LiquidFeedbackError::Invalid(
+                    "total liquid heat is unrepresentable",
+                ));
+            }
             inlet = region.outlet;
             regions.push(region);
         }
         checkpoint(cx)?;
-        Ok(LiquidHeatMarch { source: self.source, regions, mass_flow_kg_per_s: self.mass_flow, total_heat_rate_w: total })
+        Ok(LiquidHeatMarch {
+            source: self.source,
+            regions,
+            mass_flow_kg_per_s: self.mass_flow,
+            total_heat_rate_w: total,
+        })
     }
 
     fn solve_region(
-        &self, cx: &Cx<'_>, section: &Section, inlet: EquilibriumPhaseState,
-        wall: f64, budget: LiquidFeedbackBudget,
+        &self,
+        cx: &Cx<'_>,
+        section: &Section,
+        inlet: EquilibriumPhaseState,
+        wall: f64,
+        budget: LiquidFeedbackBudget,
     ) -> Result<LiquidHeatRegion, LiquidFeedbackError> {
         let mut low = inlet.temperature_k().min(wall);
         let mut high = inlet.temperature_k().max(wall);
         for guess in [low, high] {
             let candidate = self.evaluate_region(cx, section, inlet, wall, guess)?;
-            if let Some(accepted) = self.verify_region(cx, section, inlet, wall, candidate, budget)? {
+            if let Some(accepted) =
+                self.verify_region(cx, section, inlet, wall, candidate, budget)?
+            {
                 return Ok(accepted);
             }
         }
@@ -237,60 +302,110 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
             let guess = 0.5 * low + 0.5 * high;
             let candidate = self.evaluate_region(cx, section, inlet, wall, guess)?;
             let residual = candidate.temperature_residual_k;
-            if let Some(accepted) = self.verify_region(cx, section, inlet, wall, candidate, budget)? {
+            if let Some(accepted) =
+                self.verify_region(cx, section, inlet, wall, candidate, budget)?
+            {
                 return Ok(accepted);
             }
-            if guess == low || guess == high { break; }
+            if guess == low || guess == high {
+                break;
+            }
             // At the physical lower endpoint prediction >= guess, at the upper
             // endpoint prediction <= guess. Keep this bracket, not a monotonicity
             // claim for the material law. Multiple nonlinear roots are not excluded.
-            if residual > 0.0 { low = guess; } else { high = guess; }
+            if residual > 0.0 {
+                low = guess;
+            } else {
+                high = guess;
+            }
         }
-        Err(LiquidFeedbackError::NotConverged { region: section.name.clone() })
+        Err(LiquidFeedbackError::NotConverged {
+            region: section.name.clone(),
+        })
     }
 
     fn verify_region(
-        &self, cx: &Cx<'_>, section: &Section, inlet: EquilibriumPhaseState, wall: f64,
-        candidate: LiquidHeatRegion, budget: LiquidFeedbackBudget,
+        &self,
+        cx: &Cx<'_>,
+        section: &Section,
+        inlet: EquilibriumPhaseState,
+        wall: f64,
+        candidate: LiquidHeatRegion,
+        budget: LiquidFeedbackBudget,
     ) -> Result<Option<LiquidHeatRegion>, LiquidFeedbackError> {
-        if candidate.temperature_residual_k.abs() > budget.temperature_tolerance_k { return Ok(None); }
-        let mut checked = self.evaluate_region(cx, section, inlet, wall, candidate.outlet.temperature_k())?;
+        if candidate.temperature_residual_k.abs() > budget.temperature_tolerance_k {
+            return Ok(None);
+        }
+        let mut checked =
+            self.evaluate_region(cx, section, inlet, wall, candidate.outlet.temperature_k())?;
         let before = candidate.boundary.coefficient().value.value();
         let after = checked.boundary.coefficient().value.value();
         checked.coefficient_residual_relative = (after - before).abs() / before.max(after);
         if checked.temperature_residual_k.abs() <= budget.temperature_tolerance_k
             && checked.coefficient_residual_relative <= budget.coefficient_relative_tolerance
-        { Ok(Some(checked)) } else { Ok(None) }
+        {
+            Ok(Some(checked))
+        } else {
+            Ok(None)
+        }
     }
 
     fn evaluate_region(
-        &self, cx: &Cx<'_>, section: &Section, inlet: EquilibriumPhaseState, wall: f64, guess: f64,
+        &self,
+        cx: &Cx<'_>,
+        section: &Section,
+        inlet: EquilibriumPhaseState,
+        wall: f64,
+        guess: f64,
     ) -> Result<LiquidHeatRegion, LiquidFeedbackError> {
         checkpoint(cx)?;
-        let property_temperature_k = self.property_temperature.evaluate(inlet.temperature_k(), guess, wall);
-        let material = self.law.at_temperature(Temperature::new(property_temperature_k))?;
+        let property_temperature_k =
+            self.property_temperature
+                .evaluate(inlet.temperature_k(), guess, wall);
+        let material = self
+            .law
+            .at_temperature(Temperature::new(property_temperature_k))?;
         let volume_flow = self.mass_flow / material.density_kg_m3();
         let channel = FrozenFlowMedium::Liquid(&material).channel(
-            &section.name, VolumetricFlowRate::new(volume_flow), Temperature::new(inlet.temperature_k()),
-            section.geometry, section.correlation,
-            if wall >= inlet.temperature_k() { ThermalDirection::HeatingFluid } else { ThermalDirection::CoolingFluid },
+            &section.name,
+            VolumetricFlowRate::new(volume_flow),
+            Temperature::new(inlet.temperature_k()),
+            section.geometry,
+            section.correlation,
+            if wall >= inlet.temperature_k() {
+                ThermalDirection::HeatingFluid
+            } else {
+                ThermalDirection::CoolingFluid
+            },
         )?;
         let segment = &channel.path().segments()[0];
         let outlet = march_region(cx, self.source, inlet, self.mass_flow, segment, wall)?;
-        let heat_rate_w = self.mass_flow * (outlet.specific_enthalpy_j_kg() - inlet.specific_enthalpy_j_kg());
+        let heat_rate_w =
+            self.mass_flow * (outlet.specific_enthalpy_j_kg() - inlet.specific_enthalpy_j_kg());
         let reference = wall - heat_rate_w / (segment.htc_w_per_m2_k() * segment.area_m2());
         let velocity_m_s = volume_flow / section.geometry.flow_area.value();
         if !heat_rate_w.is_finite() || !positive(reference) || !positive(velocity_m_s) {
-            return Err(LiquidFeedbackError::Invalid("regional heat, reference or velocity is unrepresentable"));
+            return Err(LiquidFeedbackError::Invalid(
+                "regional heat, reference or velocity is unrepresentable",
+            ));
         }
         let boundary = channel.robin_boundary(Temperature::new(reference))?;
         let correlation = channel.correlation().clone();
         let temperature_residual_k = outlet.temperature_k() - guess;
         checkpoint(cx)?;
         Ok(LiquidHeatRegion {
-            region: section.name.clone(), material, property_temperature_k,
-            volume_flow_m3_s: volume_flow, velocity_m_s, inlet, outlet, heat_rate_w,
-            boundary, correlation, temperature_residual_k, coefficient_residual_relative: 0.0,
+            region: section.name.clone(),
+            material,
+            property_temperature_k,
+            volume_flow_m3_s: volume_flow,
+            velocity_m_s,
+            inlet,
+            outlet,
+            heat_rate_w,
+            boundary,
+            correlation,
+            temperature_residual_k,
+            coefficient_residual_relative: 0.0,
         })
     }
 }

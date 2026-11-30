@@ -29,7 +29,11 @@ pub struct WorldVector3 {
 pub use crate::sample::PayloadEvaluationError as VectorEvaluationError;
 
 fn poll(checkpoint: &mut impl FnMut() -> ControlFlow<()>) -> Result<(), VectorEvaluationError> {
-    if checkpoint().is_break() { Err(VectorEvaluationError::Cancelled) } else { Ok(()) }
+    if checkpoint().is_break() {
+        Err(VectorEvaluationError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 fn components(sample: &[QtyAny]) -> [f64; 3] {
     [sample[0].value, sample[1].value, sample[2].value]
@@ -52,25 +56,45 @@ impl VectorPayload {
     /// existing frame/signal evaluations are indivisible, not newly certified
     /// cancellation-latency bounds. Frame trees above 256 rows refuse this lane.
     pub fn world_vector_at(
-        &self, frames: &FrameTree, time_s: f64,
+        &self,
+        frames: &FrameTree,
+        time_s: f64,
         checkpoint: &mut impl FnMut() -> ControlFlow<()>,
     ) -> Result<WorldVector3, VectorEvaluationError> {
         use VectorEvaluationError as E;
         poll(checkpoint)?;
-        if !time_s.is_finite() { return Err(E::InvalidTime); }
-        if self.components() != 3 { return Err(E::Unsupported("exactly three Cartesian components required")); }
+        if !time_s.is_finite() {
+            return Err(E::InvalidTime);
+        }
+        if self.components() != 3 {
+            return Err(E::Unsupported(
+                "exactly three Cartesian components required",
+            ));
+        }
         if !matches!(self.meta().reference(), ReferenceSemantics::Continuous) {
-            return Err(E::Unsupported("reference-reset payloads require an event-aware owner"));
+            return Err(E::Unsupported(
+                "reference-reset payloads require an event-aware owner",
+            ));
         }
         match self.meta().basis_key().as_str() {
             "basis/world-cartesian" if self.meta().frame() == WORLD => {}
             "basis/frame-cartesian" => {}
-            _ => return Err(E::Unsupported("declare world-cartesian in WORLD or frame-cartesian in its named frame")),
+            _ => {
+                return Err(E::Unsupported(
+                    "declare world-cartesian in WORLD or frame-cartesian in its named frame",
+                ));
+            }
         }
-        if frames.frames.len() > 256 { return Err(E::Unsupported("Cartesian evaluation admits at most 256 frame rows")); }
+        if frames.frames.len() > 256 {
+            return Err(E::Unsupported(
+                "Cartesian evaluation admits at most 256 frame rows",
+            ));
+        }
         let local = crate::sample::value(self.source(), time_s, |v| components(v))?;
         poll(checkpoint)?;
-        let pose = frames.world_pose(self.meta().frame(), time_s).map_err(E::Frame)?;
+        let pose = frames
+            .world_pose(self.meta().frame(), time_s)
+            .map_err(E::Frame)?;
         poll(checkpoint)?;
         let q = Quat::from_rotor(&pose);
         let rotated = q.rotate(Vec3::new(local[0], local[1], local[2]));
@@ -79,7 +103,11 @@ impl VectorPayload {
             return Err(E::Arithmetic("nonfinite rotated vector"));
         }
         poll(checkpoint)?;
-        Ok(WorldVector3 { values, contract: self.meta().contract(), orientation: self.meta().orientation() })
+        Ok(WorldVector3 {
+            values,
+            contract: self.meta().contract(),
+            orientation: self.meta().orientation(),
+        })
     }
 }
 
@@ -102,21 +130,31 @@ impl BoundaryCondition {
             return Err(E::Unsupported("heat-flux vector requires Thermal/Neumann"));
         }
         if self.region.is_empty() || self.compatibility.is_some() {
-            return Err(E::Unsupported("heat flux requires a named patch and no mass-flow compatibility tag"));
+            return Err(E::Unsupported(
+                "heat flux requires a named patch and no mass-flow compatibility tag",
+            ));
         }
         let Some(BcValue::Typed(Payload::Vector(value))) = &self.value else {
             return Err(E::Unsupported("physical heat flux requires a typed vector"));
         };
         if value.meta().frame().0 != self.frame {
-            return Err(E::Unsupported("heat-flux payload and boundary must declare the same component frame"));
+            return Err(E::Unsupported(
+                "heat-flux payload and boundary must declare the same component frame",
+            ));
         }
         if value.meta().contract() != QuantityContract::Dimensions(Dims([0, 1, -3, 0, 0, 0])) {
-            return Err(E::Unsupported("heat flux requires a dimensions-only W/m² vector"));
+            return Err(E::Unsupported(
+                "heat flux requires a dimensions-only W/m² vector",
+            ));
         }
         if value.meta().orientation() != OrientationParity::Even {
-            return Err(E::Unsupported("heat flux requires ordinary even-parity vector components"));
+            return Err(E::Unsupported(
+                "heat flux requires ordinary even-parity vector components",
+            ));
         }
-        value.world_vector_at(frames, time_s, checkpoint).map(|sample| sample.values)
+        value
+            .world_vector_at(frames, time_s, checkpoint)
+            .map(|sample| sample.values)
     }
 
     /// Evaluate prescribed fluid velocity in WORLD Cartesian components [m/s].
@@ -154,10 +192,14 @@ impl BoundaryCondition {
             ));
         }
         if self.region.is_empty() || self.compatibility.is_some() {
-            return Err(E::Unsupported("prescribed velocity requires a named patch and no total-mass-flow compatibility tag"));
+            return Err(E::Unsupported(
+                "prescribed velocity requires a named patch and no total-mass-flow compatibility tag",
+            ));
         }
         let Some(BcValue::Typed(Payload::Vector(value))) = &self.value else {
-            return Err(E::Unsupported("prescribed velocity requires a typed vector; scalar values have no implied direction"));
+            return Err(E::Unsupported(
+                "prescribed velocity requires a typed vector; scalar values have no implied direction",
+            ));
         };
         if value.meta().frame().0 != self.frame {
             return Err(E::Unsupported(

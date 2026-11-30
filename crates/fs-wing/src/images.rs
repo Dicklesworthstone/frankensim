@@ -269,3 +269,454 @@ pub fn induced_velocity_with_images(
     }
     out
 }
+
+/// Certified flat ground plane in the panel/body frame: `dot(normal, p) = offset_m`,
+/// where `normal` is a unit vector pointing INTO the ground (matching
+/// [`CertifiedGround`], where level flight has `normal = [0, 0, 1]` and aircraft
+/// points above the plane satisfy `dot(normal, p) < offset_m`).
+///
+/// Supports arbitrary 3-D aircraft pitch/roll attitude over a flat certified
+/// world ground plane without rotating panels out of body coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundPlane {
+    /// Unit normal pointing into the ground in the panel frame.
+    pub normal: [f64; 3],
+    /// Plane offset `d` in `dot(normal, p) = d` [m].
+    pub offset_m: f64,
+    /// The FlatnessCertificate's fitted slope magnitude.
+    pub certificate_slope: f64,
+    /// The certificate's RMS residual [m].
+    pub certificate_rms_m: f64,
+}
+
+impl GroundPlane {
+    /// Construct a horizontal plane `z = z_m` (`normal = [0, 0, 1]`).
+    #[must_use]
+    pub const fn horizontal(z_m: f64, certificate_slope: f64, certificate_rms_m: f64) -> Self {
+        Self {
+            normal: [0.0, 0.0, 1.0],
+            offset_m: z_m,
+            certificate_slope,
+            certificate_rms_m,
+        }
+    }
+
+    /// Lift an existing horizontal [`CertifiedGround`] into [`GroundPlane`].
+    #[must_use]
+    pub const fn from_certified(ground: CertifiedGround) -> Self {
+        Self::horizontal(
+            ground.z_m,
+            ground.certificate_slope,
+            ground.certificate_rms_m,
+        )
+    }
+
+    /// Admit the plane: finite unit normal, finite offset, and certificate
+    /// numbers inside the declared bands.
+    ///
+    /// # Errors
+    /// `ground-plane-invalid` for non-finite geometry or non-unit normal;
+    /// `ground-uncertified` for out-of-band certificate numbers.
+    pub fn admit(&self) -> Result<(), Refusal> {
+        if !self.normal.iter().all(|v| v.is_finite()) || !self.offset_m.is_finite() {
+            return Err(refuse(
+                "ground-plane-invalid",
+                format!("non-finite normal {:?} or offset {}", self.normal, self.offset_m),
+                "supply a finite unit ground-plane normal and offset",
+            ));
+        }
+        let n2 = crate::dot(self.normal, self.normal);
+        if !n2.is_finite() || (n2 - 1.0).abs() > 1.0e-9 {
+            return Err(refuse(
+                "ground-plane-invalid",
+                format!("ground plane normal {:?} is not unit (norm^2 = {n2})", self.normal),
+                "supply a unit ground-plane normal in the panel frame",
+            ));
+        }
+        if !self.certificate_slope.is_finite() || !self.certificate_rms_m.is_finite() {
+            return Err(refuse(
+                "ground-uncertified",
+                "non-finite".into(),
+                "real certificate",
+            ));
+        }
+        if self.certificate_slope < 0.0 || self.certificate_slope > CERT_MAX_SLOPE {
+            return Err(refuse(
+                "ground-uncertified",
+                format!("slope {} outside [0, {CERT_MAX_SLOPE}]", self.certificate_slope),
+                "the flat-plane image model may not be used over uncertified terrain",
+            ));
+        }
+        if self.certificate_rms_m < 0.0 || self.certificate_rms_m > CERT_MAX_RMS_M {
+            return Err(refuse(
+                "ground-uncertified",
+                format!("RMS {} m outside [0, {CERT_MAX_RMS_M}]", self.certificate_rms_m),
+                "dune texture too strong for the certified plane",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Signed clearance of point `p` above the ground plane [m]
+    /// (`> 0` above ground, `0` on ground, `< 0` below ground).
+    #[must_use]
+    pub fn clearance_m(&self, p: [f64; 3]) -> f64 {
+        let proj = crate::dot(self.normal, p);
+        self.offset_m - proj
+    }
+
+    /// Admit the plane and verify that every panel endpoint and control point
+    /// lies strictly above it (`clearance_m > 0`).
+    ///
+    /// # Errors
+    /// [`Self::admit`] refusals plus `aircraft-below-ground`.
+    pub fn admit_panels(&self, panels: &[Panel]) -> Result<(), Refusal> {
+        self.admit()?;
+        for p in panels {
+            if self.clearance_m(p.ctrl) <= 0.0
+                || self.clearance_m(p.a) <= 0.0
+                || self.clearance_m(p.b) <= 0.0
+            {
+                return Err(refuse(
+                    "aircraft-below-ground",
+                    format!("{:?} panel at/below the certified ground plane", p.surface),
+                    "contact and crash regimes belong to fs-flyer, not the image model",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact reflection of point `p` across `dot(normal, x) = offset_m`
+    /// (statement-split for cross-lane FMA determinism).
+    #[must_use]
+    pub fn mirror_point(&self, p: [f64; 3]) -> [f64; 3] {
+        let signed = crate::dot(self.normal, p) - self.offset_m;
+        let two_s = 2.0 * signed;
+        let dx = two_s * self.normal[0];
+        let dy = two_s * self.normal[1];
+        let dz = two_s * self.normal[2];
+        [p[0] - dx, p[1] - dy, p[2] - dz]
+    }
+
+    /// Exact reflection of free vector `v` across the plane's normal
+    /// (`v - 2 (n · v) n`, statement-split for cross-lane FMA determinism).
+    #[must_use]
+    pub fn mirror_vector(&self, v: [f64; 3]) -> [f64; 3] {
+        let proj = crate::dot(self.normal, v);
+        let two_p = 2.0 * proj;
+        let dx = two_p * self.normal[0];
+        let dy = two_p * self.normal[1];
+        let dz = two_p * self.normal[2];
+        [v[0] - dx, v[1] - dy, v[2] - dz]
+    }
+
+    /// Induced velocity at `p` of the unit-strength IMAGE horseshoe alone
+    /// (mirrored corners with `a`/`b` swapped for opposite circulation and
+    /// trailing legs along the mirrored stream).
+    #[must_use]
+    pub(crate) fn image_horseshoe_velocity(
+        &self,
+        p: [f64; 3],
+        a: [f64; 3],
+        b: [f64; 3],
+        stream: [f64; 3],
+    ) -> [f64; 3] {
+        let ms = self.mirror_vector(stream);
+        crate::horseshoe_velocity_pub(p, self.mirror_point(b), self.mirror_point(a), ms)
+    }
+
+    /// Combined induced velocity at `p` of the unit-strength real horseshoe
+    /// and its exact mirror image across `self`.
+    #[must_use]
+    pub(crate) fn horseshoe_with_image(
+        &self,
+        p: [f64; 3],
+        a: [f64; 3],
+        b: [f64; 3],
+        stream: [f64; 3],
+    ) -> [f64; 3] {
+        let v = crate::horseshoe_velocity_pub(p, a, b, stream);
+        let vi = self.image_horseshoe_velocity(p, a, b, stream);
+        [v[0] + vi[0], v[1] + vi[1], v[2] + vi[2]]
+    }
+}
+
+/// Total induced velocity of a solved system (real + exact image horseshoes
+/// across an arbitrarily oriented certified [`GroundPlane`]) at point `p`.
+#[must_use]
+pub fn induced_velocity_with_ground_plane(
+    p: [f64; 3],
+    panels: &[Panel],
+    gamma: &[f64],
+    freestream_mps: [f64; 3],
+    ground: &GroundPlane,
+) -> [f64; 3] {
+    let vmag = crate::norm(freestream_mps);
+    let stream = [
+        freestream_mps[0] / vmag,
+        freestream_mps[1] / vmag,
+        freestream_mps[2] / vmag,
+    ];
+    let mut out = [0.0f64; 3];
+    for (j, panel) in panels.iter().enumerate() {
+        let v = ground.horseshoe_with_image(p, panel.a, panel.b, stream);
+        for k in 0..3 {
+            let term = gamma[j] * v[k];
+            out[k] += term;
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod ground_plane_tests {
+    use super::*;
+    use crate::nonlinear::{InfluenceOperator, StripRegime, StripSpec, solve_nonlinear};
+    use crate::{SurfaceId, flat_surface};
+
+    #[test]
+    fn tilted_ground_plane_enforces_exact_zero_normal_flow() {
+        let panels = flat_surface(SurfaceId::WingLower, 12.0, 2.0, 0.0, 0.0, 6, 2).unwrap();
+        // Pitched +8 deg, rolled +12 deg over a flat world ground plane.
+        let n_raw = [-0.14_f64, 0.21, 0.9675];
+        let n_len = crate::norm(n_raw);
+        let normal = [n_raw[0] / n_len, n_raw[1] / n_len, n_raw[2] / n_len];
+        let ground = GroundPlane {
+            normal,
+            offset_m: 3.0,
+            certificate_slope: 0.001,
+            certificate_rms_m: 0.1,
+        };
+        let freestream = [15.0, 0.5, 1.2];
+        let op = InfluenceOperator::build_with_ground(&panels, freestream, 1.294, ground).unwrap();
+        // Sample points directly ON the tilted ground plane (dot(normal, p) == offset_m).
+        for (px, py) in [(0.0, 0.0), (-2.0, 3.0), (1.5, -4.0), (-5.0, 0.0)] {
+            let pz = (ground.offset_m - normal[0] * px - normal[1] * py) / normal[2];
+            let p_on_plane = [px, py, pz];
+            assert!(ground.clearance_m(p_on_plane).abs() < 1.0e-14);
+            let v_ind = induced_velocity_with_ground_plane(
+                p_on_plane,
+                &panels,
+                &op.linear().gamma,
+                freestream,
+                &ground,
+            );
+            let v_normal = crate::dot(v_ind, normal);
+            assert!(
+                v_normal.abs() < 1.0e-12,
+                "tilted GroundPlane must cancel normal induced velocity to machine precision, got {v_normal:e}"
+            );
+        }
+    }
+
+    #[test]
+    fn horizontal_ground_plane_matches_certified_ground_solve() {
+        let panels = flat_surface(SurfaceId::WingLower, 12.29, 1.981, 0.0, 0.0, 8, 2).unwrap();
+        let freestream = [15.0, 0.0, 1.2];
+        let cg = CertifiedGround {
+            z_m: 2.4,
+            certificate_slope: 0.002,
+            certificate_rms_m: 0.3,
+        };
+        let legacy = solve_weissinger_ground(&panels, freestream, 1.294, &cg).unwrap();
+        let gp = GroundPlane::from_certified(cg);
+        let op = InfluenceOperator::build_with_ground(&panels, freestream, 1.294, gp).unwrap();
+        assert_eq!(legacy.gamma.len(), op.linear().gamma.len());
+        for (a, b) in legacy.gamma.iter().zip(&op.linear().gamma) {
+            assert!((a - b).abs() < 1.0e-12, "mismatch: {a} vs {b}");
+        }
+        assert!((legacy.total_lift_n - op.linear().total_lift_n).abs() < 1.0e-10);
+    }
+
+    #[test]
+    fn ground_plane_admission_refuses_uncertified_nonunit_and_below_ground() {
+        let panels = flat_surface(SurfaceId::WingLower, 12.0, 2.0, 0.0, 0.0, 4, 1).unwrap();
+        let bad_norm = GroundPlane {
+            normal: [0.0, 0.0, 2.0],
+            offset_m: 3.0,
+            certificate_slope: 0.0,
+            certificate_rms_m: 0.0,
+        };
+        assert_eq!(bad_norm.admit().unwrap_err().code, "ground-plane-invalid");
+
+        let bad_slope = GroundPlane::horizontal(3.0, CERT_MAX_SLOPE + 1.0e-6, 0.0);
+        assert_eq!(bad_slope.admit().unwrap_err().code, "ground-uncertified");
+
+        let bad_rms = GroundPlane::horizontal(3.0, 0.0, CERT_MAX_RMS_M + 1.0e-6);
+        assert_eq!(bad_rms.admit().unwrap_err().code, "ground-uncertified");
+
+        let below = GroundPlane::horizontal(0.0, 0.0, 0.0);
+        assert_eq!(
+            InfluenceOperator::build_with_ground(&panels, [15.0, 0.0, 1.0], 1.294, below)
+                .unwrap_err()
+                .code,
+            "aircraft-below-ground"
+        );
+    }
+
+    #[test]
+    fn nonlinear_wing_gains_lift_in_ground_effect_and_converges_to_free_air_at_altitude() {
+        let panels = flat_surface(SurfaceId::WingLower, 12.29, 1.981, 0.0, 0.0, 8, 2).unwrap();
+        let strips: Vec<StripSpec> = (0..8)
+            .map(|s| StripSpec {
+                panel_indices: vec![s, s + 8],
+                chord_m: 1.981,
+                twist_rad: 0.0,
+            })
+            .collect();
+        let freestream = [15.0, 0.0, 0.9];
+        let rho = 1.294;
+        let closure = |_s: usize, alpha: f64| {
+            (
+                2.0 * core::f64::consts::PI * (alpha + 0.05),
+                StripRegime::Attached,
+            )
+        };
+        let op_free = InfluenceOperator::build(&panels, freestream, rho).unwrap();
+        let rep_free =
+            solve_nonlinear(&op_free, &panels, &strips, freestream, rho, &closure, None, None)
+                .unwrap();
+
+        let op_low = InfluenceOperator::build_with_ground(
+            &panels,
+            freestream,
+            rho,
+            GroundPlane::horizontal(2.4, 0.0, 0.0),
+        )
+        .unwrap();
+        let rep_low =
+            solve_nonlinear(&op_low, &panels, &strips, freestream, rho, &closure, None, None)
+                .unwrap();
+
+        let op_high = InfluenceOperator::build_with_ground(
+            &panels,
+            freestream,
+            rho,
+            GroundPlane::horizontal(1000.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let rep_high =
+            solve_nonlinear(&op_high, &panels, &strips, freestream, rho, &closure, None, None)
+                .unwrap();
+
+        assert!(
+            rep_low.total_lift_n > rep_free.total_lift_n * 1.05,
+            "ground effect at h=2.4 m must meaningfully raise lift: low={:.1} N vs free={:.1} N",
+            rep_low.total_lift_n,
+            rep_free.total_lift_n
+        );
+        assert!(
+            (rep_high.total_lift_n - rep_free.total_lift_n).abs() < 1.0e-3 * rep_free.total_lift_n,
+            "ground effect must vanish as h->1000 m: high={:.3} N vs free={:.3} N",
+            rep_high.total_lift_n,
+            rep_free.total_lift_n
+        );
+    }
+
+    #[test]
+    fn biplane_canard_ground_effect_linear_vs_nonlinear_check() {
+        // Exact wright_openloop_v1 geometry at rail height h_cg = 2.4 m (cg_z = -0.6 -> ground z_m = +1.8 m).
+        let mut panels = flat_surface(SurfaceId::WingLower, 12.29, 1.981, 0.0, 0.0, 8, 2).unwrap();
+        let w_u = flat_surface(SurfaceId::WingUpper, 12.29, 1.981, 0.0, -1.89, 8, 2).unwrap();
+        let c_l = flat_surface(SurfaceId::CanardLower, 3.66, 0.61, 2.9, 1.05, 4, 1).unwrap();
+        let c_u = flat_surface(SurfaceId::CanardUpper, 3.66, 0.61, 2.9, 0.35, 4, 1).unwrap();
+        panels.extend(w_u);
+        panels.extend(c_l);
+        panels.extend(c_u);
+        let mut strips = Vec::new();
+        for s in 0..8 {
+            strips.push(StripSpec { panel_indices: vec![s, s + 8], chord_m: 1.981, twist_rad: 0.0 });
+        }
+        for s in 0..8 {
+            strips.push(StripSpec { panel_indices: vec![16 + s, 16 + s + 8], chord_m: 1.981, twist_rad: 0.0 });
+        }
+        for s in 0..4 {
+            strips.push(StripSpec { panel_indices: vec![32 + s], chord_m: 0.61, twist_rad: 0.135 });
+        }
+        for s in 0..4 {
+            strips.push(StripSpec { panel_indices: vec![36 + s], chord_m: 0.61, twist_rad: 0.135 });
+        }
+        let freestream = [15.0 * 0.055_f64.cos(), 0.0, 15.0 * 0.055_f64.sin()];
+        let rho = 1.294;
+        let ground = GroundPlane::horizontal(1.8, 0.0, 0.0);
+        let lin_free = crate::solve_weissinger_linear(&panels, freestream, rho).unwrap();
+        let lin_gnd = solve_weissinger_ground(
+            &panels,
+            freestream,
+            rho,
+            &CertifiedGround { z_m: 1.8, certificate_slope: 0.0, certificate_rms_m: 0.0 },
+        )
+        .unwrap();
+        let closure = |_s: usize, alpha: f64| {
+            (2.0 * core::f64::consts::PI * (alpha + 0.10), StripRegime::Attached)
+        };
+        let op_free = InfluenceOperator::build(&panels, freestream, rho).unwrap();
+        let nl_free = solve_nonlinear(&op_free, &panels, &strips, freestream, rho, &closure, None, None).unwrap();
+        let op_gnd = InfluenceOperator::build_with_ground(&panels, freestream, rho, ground).unwrap();
+        let nl_gnd = solve_nonlinear(&op_gnd, &panels, &strips, freestream, rho, &closure, None, None).unwrap();
+        eprintln!(
+            "BIPLANE+CANARD h_cg=2.4m (z_gnd=1.8m): LINEAR L_free={:.1} L_gnd={:.1} ({:+.2}%), \
+             NONLINEAR(full img) L_free={:.1} ({} it) L_gnd={:.1} ({} it) ({:+.2}%)",
+            lin_free.total_lift_n,
+            lin_gnd.total_lift_n,
+            100.0 * (lin_gnd.total_lift_n / lin_free.total_lift_n - 1.0),
+            nl_free.total_lift_n,
+            nl_free.iterations,
+            nl_gnd.total_lift_n,
+            nl_gnd.iterations,
+            100.0 * (nl_gnd.total_lift_n / nl_free.total_lift_n - 1.0),
+        );
+        assert!(nl_gnd.total_lift_n > nl_free.total_lift_n);
+        assert!(lin_gnd.total_lift_n > lin_free.total_lift_n);
+
+        // Also test with the twin vertical rudders at sideslip beta = -0.1082 rad.
+        let rudder_chord = 0.4572;
+        let rudder_span = (0.5 * 1.86) / rudder_chord;
+        let x_le = -3.35 + 0.5 * rudder_chord;
+        let x_qc = x_le - 0.25 * rudder_chord;
+        let x_cp = x_le - 0.75 * rudder_chord;
+        let dz = rudder_span / 2.0;
+        let z_bottom = -0.945 + 0.5 * rudder_span;
+        for y_vane in [-0.20, 0.20] {
+            for s in 0..2 {
+                let z_a = z_bottom - (s as f64) * dz;
+                let z_b = z_bottom - ((s + 1) as f64) * dz;
+                let idx = panels.len();
+                panels.push(Panel {
+                    surface: SurfaceId::Vertical,
+                    a: [x_qc, y_vane, z_a],
+                    b: [x_qc, y_vane, z_b],
+                    ctrl: [x_cp, y_vane, 0.5 * (z_a + z_b)],
+                    normal: [0.0, -1.0, 0.0],
+                    width_m: dz,
+                });
+                strips.push(StripSpec { panel_indices: vec![idx], chord_m: rudder_chord, twist_rad: 0.0 });
+            }
+        }
+        let frames: Vec<crate::nonlinear::SectionFrame> = strips
+            .iter()
+            .map(|st| crate::nonlinear::SectionFrame::from_panel(&panels[st.panel_indices[0]]).unwrap())
+            .collect();
+        let fs_gust = [11.435, -1.243, 0.377];
+        let inc = vec![fs_gust; strips.len()];
+        let cl_rud = |s: usize, alpha: f64| {
+            let camber = if s < 24 { 0.05 } else { 0.0 };
+            (2.0 * core::f64::consts::PI * (alpha + 2.0 * camber), StripRegime::Attached)
+        };
+        let op_f = InfluenceOperator::build(&panels, fs_gust, rho).unwrap();
+        let r_f = crate::nonlinear::solve_nonlinear_with_section_frames(
+            &op_f, &panels, &strips, fs_gust, rho, &cl_rud, &frames, &inc, None,
+        );
+        let g_386 = GroundPlane::horizontal(3.856 - 0.6, 0.0, 0.0);
+        let op_g = InfluenceOperator::build_with_ground(&panels, fs_gust, rho, g_386).unwrap();
+        let r_g = crate::nonlinear::solve_nonlinear_with_section_frames(
+            &op_g, &panels, &strips, fs_gust, rho, &cl_rud, &frames, &inc, None,
+        );
+        eprintln!(
+            "RUDDER+SIDESLIP (beta=-0.108, h=3.86m): free={:?}, gnd={:?}",
+            r_f.as_ref().map(|r| (r.iterations, r.residual, r.total_lift_n)),
+            r_g.as_ref().map(|r| (r.iterations, r.residual, r.total_lift_n)),
+        );
+    }
+}

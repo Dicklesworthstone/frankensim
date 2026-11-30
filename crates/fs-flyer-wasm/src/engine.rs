@@ -161,8 +161,14 @@ fn state_envelope(s: &SimStateOut, envelope_code: Option<&str>) -> String {
 /// Golden bump 2026-11-03: accepted local flow and transverse circulatory
 /// lift change the equilibrated initial state. Measured with the native
 /// canonical 120-tick scenario; the same golden remains required on wasm.
+/// Golden bump 2026-11-29 (frankensim-zjdcm): reconciles post-Nov-3 fs-flyer
+/// physics updates (3804f92c1e parasite-drag load point, routed through
+/// det::hypot for cross-ISA/wasm identity; 9e376ece4e separated lift pressure
+/// moments; a5bac2bf32 per-plane induced drag; 53e582cc45 shaft drivetrain;
+/// e4f83eb61b live heave acceleration). Verified bit-identical across native
+/// aarch64 debug/release and wasm32-in-node.
 pub const SELFTEST_GOLDEN: &str =
-    "8d87ebbb12fda31f9c3616064c4123e01d565d3d6044f73d9c2d8c44e7702762";
+    "a2a55cd6758167659dd68dae2e08bb3a7286951e08b8d6d0a8d0f8c66489e9d2";
 
 /// Run the canonical 1-second scenario and compare against a golden
 /// (the startup self-test core; the shipped entry uses

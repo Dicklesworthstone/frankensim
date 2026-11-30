@@ -482,3 +482,22 @@ verify bit-identical W5a low-frequency results and partitions for all three
 layers. This adds no new performance benchmark or global relative-error
 certificate; the existing FMM approximation and resource qualifications
 continue to apply.
+
+### Reusable `fs-exec::TilePool` execution and parked-crew passes
+
+`FmmC64` now builds an immutable integer-indexed octree layout once at
+construction (non-directional) and precomputed target-expansion/near-leaf
+groups once at construction (directional), avoiding per-matvec `BTreeMap`
+lookups and scratch allocations in P2M/M2M/L2L/L2P. Multi-worker passes
+(`set_workers(w)` for `w > 1`, `cache_m2l_rows`, `cache_near_field`, and
+directional coupling compression) execute on deterministic `fs-exec::TilePool`
+parked crews instead of ad-hoc `std::thread::scope` spawns. Non-directional
+M2L tiles over target Chebyshev nodes `0..p^3`, so every translation-group
+kernel row is evaluated or read once across all workers while preserving the
+exact serial accumulation order and `NonFiniteOutput` tie-breaking bit-for-bit.
+
+`FmmC64::potentials_pooled` and `FmmC64::far_potentials_pooled` accept a
+caller-owned `&fs_exec::ParkedTilePool<'_, Caps>` so iterative solvers such as
+`fs-bem` GMRES reuse one parked worker crew across all layer passes and
+iterations with zero per-iteration OS thread spawns and bit-identical outputs
+across worker counts.

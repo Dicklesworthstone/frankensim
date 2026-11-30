@@ -664,7 +664,7 @@ where
             })?;
             // Match the original tableau: the first physical stage record
             // spans a=gamma*dt and its contribution is weighted by (1-gamma)/gamma.
-            let carry_weight = (1.0 - TENSOR_SDIRK2_GAMMA) / TENSOR_SDIRK2_GAMMA;
+            let carry_weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
             for heat_j in [
                 carry_weight * (a * reports[0].radiated_w),
                 a * reports[1].radiated_w,

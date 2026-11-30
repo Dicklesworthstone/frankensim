@@ -37,9 +37,12 @@ use crate::{Environment, FrameId, Scenario};
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const FREQUENCY: Dims = Dims([0, 0, -1, 0, 0, 0]);
+const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
 const ACCEL: Dims = Dims([1, 0, -2, 0, 0, 0]);
 const TEMPERATURE: Dims = Dims([0, 0, 0, 1, 0, 0]);
 const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
+const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
+const SURFACE_TENSION: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const MAGNETIC_FIELD_TESLA: Dims = Dims([0, 1, -2, 0, -1, 0]);
 
 /// Extended physical part kinds covering mechanical, acoustic, thermal, fluid,
@@ -350,6 +353,44 @@ impl PrimitiveShape {
     }
 }
 
+/// Parametric circular tensioned disk descriptor (drumhead / membrane shell).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TensionedDiskGenerator {
+    /// Vibrating disk radius [m] (positive finite).
+    pub radius: QtyAny,
+    /// Uniform film thickness [m] (positive finite).
+    pub thickness: QtyAny,
+    /// Installed isotropic membrane tension [N/m] (`[0, 1, -2, 0, 0, 0]`, positive finite).
+    pub tension: QtyAny,
+    /// Number of radial intervals, including the center fan (`>= 1`).
+    pub radial_intervals: u32,
+    /// Number of circumferential vertices per ring (`>= 3`).
+    pub azimuths: u32,
+}
+
+impl TensionedDiskGenerator {
+    /// Convert to the v1 `GeometrySource::Parametric` parameter table.
+    #[must_use]
+    pub fn to_geometry_source(&self) -> GeometrySource {
+        GeometrySource::Parametric {
+            generator: "TensionedDisk.draft.v1".to_owned(),
+            params: vec![
+                (ParameterKey::new("radius", LENGTH), self.radius),
+                (ParameterKey::new("thickness", LENGTH), self.thickness),
+                (ParameterKey::new("tension", SURFACE_TENSION), self.tension),
+                (
+                    ParameterKey::new("radial_intervals", Dims::NONE),
+                    QtyAny::dimensionless(f64::from(self.radial_intervals)),
+                ),
+                (
+                    ParameterKey::new("azimuths", Dims::NONE),
+                    QtyAny::dimensionless(f64::from(self.azimuths)),
+                ),
+            ],
+        }
+    }
+}
+
 /// Geometry source for a draft part: either any v1 `GeometrySource` (imported
 /// chart or bore/outline/arching parametric table) or one of the mechanical /
 /// primitive parametric generators.
@@ -361,6 +402,8 @@ pub enum DraftGeometrySource {
     Gear(GearGenerator),
     /// Parametric Archimedean spiral spring.
     SpiralSpring(SpiralSpringGenerator),
+    /// Parametric circular tensioned disk.
+    TensionedDisk(TensionedDiskGenerator),
     /// Parametric geometric primitive.
     Primitive(PrimitiveShape),
 }
@@ -384,6 +427,26 @@ pub struct DraftPartDecl {
     pub fidelity: FidelityPolicy,
     /// Coordinate/dimensional uncertainty bounds.
     pub uncertainty: Vec<DimensionBound>,
+    /// Declared initial state. A constructor that needs one refuses a part
+    /// without it; none is assumed.
+    pub initial: Option<DraftInitialState>,
+}
+
+/// Where a part starts, how it moves and how warm it is at the start of the
+/// time plan, in the assembly frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftInitialState {
+    /// Position of the part's body origin [m].
+    pub position: [QtyAny; 3],
+    /// Orientation of the part's body frame, a unit quaternion `[w, x, y, z]`.
+    pub orientation: [f64; 4],
+    /// Linear velocity of the body origin [m/s].
+    pub linear_velocity: [QtyAny; 3],
+    /// Angular velocity [rad/s].
+    pub angular_velocity: [QtyAny; 3],
+    /// Uniform initial temperature [K]; `None` means the environment's ambient
+    /// temperature.
+    pub temperature: Option<QtyAny>,
 }
 
 /// Kinematic joint classes matching `fs-mbd::articulated::JointKind`.
@@ -409,7 +472,7 @@ pub struct JointLimits {
 }
 
 /// Kinematic joint joining two parts (or a part to ground when `parent` is the root assembly).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct JointDecl {
     /// Unique joint name.
     pub name: String,
@@ -431,6 +494,33 @@ pub struct JointDecl {
     pub damping: Option<QtyAny>,
     /// Optional elastic joint stiffness parameter (any finite nonnegative quantity).
     pub stiffness: Option<QtyAny>,
+    /// Optional `SpringBeam` part whose lowered spring is this joint's elastic element:
+    /// its end `a` on the child, its end `b` on the parent or the ground. A revolute
+    /// joint mounts a `SpiralSpring`, a prismatic joint an axial spring; a spring part is
+    /// mounted by one joint at most.
+    pub spring: Option<EntityId>,
+}
+
+/// The derived text, `spring` printed only when a spring is mounted: the draft's content
+/// hash is its input's `Debug` text, so a joint without a spring keeps its hash.
+impl fmt::Debug for JointDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut d = f.debug_struct("JointDecl");
+        d.field("name", &self.name)
+            .field("parent", &self.parent)
+            .field("child", &self.child)
+            .field("frame", &self.frame)
+            .field("kind", &self.kind)
+            .field("axis", &self.axis)
+            .field("pitch", &self.pitch)
+            .field("limits", &self.limits)
+            .field("damping", &self.damping)
+            .field("stiffness", &self.stiffness);
+        if let Some(spring) = &self.spring {
+            d.field("spring", spring);
+        }
+        d.finish()
+    }
 }
 
 /// Gear-mesh kinematic and compliance relation between two gears.
@@ -467,7 +557,8 @@ pub struct ThirdBodyDecl {
     pub query_point: Vec<(ParameterKey, QtyAny)>,
 }
 
-/// Card-bound interface laws across mechanical, thermal, electrical, and power-port boundaries.
+/// Card-bound interface laws across mechanical, thermal, electrical, and power-port boundaries,
+/// and card-less heat routes, shear films and temperature sources.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DraftInterfaceKind {
     /// Typed power-conjugate port schema.
@@ -507,6 +598,48 @@ pub enum DraftInterfaceKind {
         /// Explicit interface state variables (e.g. film thickness, contact force).
         state: Vec<(ParameterKey, QtyAny)>,
     },
+    /// Heat bookkeeping, not a material interface, so no card: a declared
+    /// share of the heat dissipated at `feature_a` delivered to `feature_b`.
+    HeatRoute {
+        /// Explicit route state (e.g. the dimensionless `fraction`).
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
+    /// A Newtonian shear film; no card, since its one measured property is
+    /// the viscosity on its third body's card.
+    ShearFilm {
+        /// The fluid, its film thickness and its query point.
+        third_body: ThirdBodyDecl,
+        /// Explicit film state (the wetted `area`).
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
+    /// A signal, not a material interface, so no card: the temperature of the
+    /// cell at `feature_b` sets the temperature-dependent law of the interface
+    /// that the part owning `feature_a` carries.
+    TemperatureSource,
+    /// Mechanical-to-fluid piston face coupling a translating body's velocity
+    /// to a gas cavity's compression flow through the bore area; no card.
+    PistonFace {
+        /// Optional face `area` [m^2] and dimensionless `sign` (`+1` or `-1`).
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
+    /// Card-less normal Hertzian contact lowered from elastic cards and curvatures.
+    HertzContact {
+        /// Contact ceilings and optional gap/closure/loss state.
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
+    /// A rope from a point on `feature_a`'s part to `feature_b`'s part: a one-sided linear
+    /// spring whose modulus and metallic-area factor are on the rope's own card; no law card.
+    Rope {
+        /// The rope's card and the point it is read at.
+        rope: MaterialRef,
+        /// Its `diameter`, `length`, breaking `maximum_force`, tie `point_*` and `normal_*`.
+        state: Vec<(ParameterKey, QtyAny)>,
+    },
+    /// A latch, so no card and no state: `feature_a`'s part held to the ground part at
+    /// `feature_b` until a source on the interface's `closed` port frees it.
+    Latch,
+    /// Card-less signal link from a normal contact (`feature_b`) to dry friction (`feature_a`).
+    NormalLoad,
 }
 
 /// Interface binding two surface/region features through a card-backed law.
@@ -647,6 +780,19 @@ pub enum StepPolicy {
     },
 }
 
+/// How the thermal timeline integrates in time. The mechanical networks
+/// have one step each and run beside any scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeScheme {
+    /// The timeline's explicit step.
+    #[default]
+    Explicit,
+    /// Backward Euler, on the owner's implicit conduction graph.
+    BackwardEuler,
+    /// Two-stage singly diagonally implicit Runge-Kutta, on the same graph.
+    Sdirk2,
+}
+
 /// Simulation time horizon, stepping policy, and default output sample rate.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimePlan {
@@ -656,6 +802,8 @@ pub struct TimePlan {
     pub step_policy: StepPolicy,
     /// Default output sampling frequency [Hz] (`FREQUENCY`, positive finite).
     pub default_sample_rate: QtyAny,
+    /// The thermal timeline's integration scheme.
+    pub scheme: TimeScheme,
 }
 
 /// One species mole fraction in the ambient gas mixture.
@@ -738,9 +886,11 @@ pub enum TimingEdge {
 /// Receiver / transducer model for a physical probe.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ProbeKind {
-    /// Acoustic microphone receiver with position, aim vector, and polar pattern.
+    /// Acoustic microphone receiver with target, position, aim vector, and polar pattern.
     Microphone {
-        /// Receiver position [m].
+        /// Target radiating part or surface entity.
+        target: EntityId,
+        /// Receiver position [m] in target outward-normal frame (`+z` away from cavity).
         position: [QtyAny; 3],
         /// Aim unit/direction vector (must be finite and nonzero).
         aim_direction: [f64; 3],
@@ -876,6 +1026,33 @@ fn check_name(name: &str, scope: &str) -> Result<(), DraftAssemblyError> {
     Ok(())
 }
 
+fn check_initial_state(initial: &DraftInitialState, scope: &str) -> Result<(), DraftAssemblyError> {
+    let scope = format!("{scope}.initial");
+    for (field, values, dims) in [
+        ("position", &initial.position, LENGTH),
+        ("linear_velocity", &initial.linear_velocity, VELOCITY),
+        ("angular_velocity", &initial.angular_velocity, FREQUENCY),
+    ] {
+        for (axis, value) in values.iter().enumerate() {
+            let item = format!("{scope}.{field}[{axis}]");
+            check_qty(*value, dims, &item, false, false)?;
+        }
+    }
+    let q = initial.orientation;
+    let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+    if !q.iter().all(|c| c.is_finite()) || (norm_sq - 1.0).abs() > 1.0e-12 {
+        return Err(DraftAssemblyError::new(
+            format!("{scope}.orientation"),
+            "orientation must be a finite unit quaternion [w, x, y, z]",
+        ));
+    }
+    if let Some(temperature) = initial.temperature {
+        let item = format!("{scope}.temperature");
+        check_qty(temperature, TEMPERATURE, &item, true, false)?;
+    }
+    Ok(())
+}
+
 fn check_qty(
     q: QtyAny,
     expected_dims: Dims,
@@ -1002,6 +1179,115 @@ fn check_params(params: &[(ParameterKey, QtyAny)], item: &str) -> Result<(), Dra
         check_qty(*q, k.dims, &format!("{item}.{}", k.name), false, false)?;
     }
     Ok(())
+}
+
+fn check_hertz_state(
+    state: &[(ParameterKey, QtyAny)],
+    scope: &str,
+) -> Result<(), DraftAssemblyError> {
+    let (mut has_f, mut has_p, mut has_e, mut has_v, mut has_sx, mut has_sy) =
+        (false, false, false, false, false, false);
+    for (k, q) in state {
+        let f = format!("{scope}.state.{}", k.name);
+        match k.name.as_str() {
+            "maximum_force" => {
+                check_qty(*q, FORCE, &f, true, false)?;
+                has_f = true;
+            }
+            "maximum_penetration" => {
+                check_qty(*q, LENGTH, &f, true, false)?;
+                has_p = true;
+            }
+            "gap" | "initial_closure" => check_qty(*q, LENGTH, &f, false, false)?,
+            "station_x" => {
+                check_qty(*q, LENGTH, &f, false, false)?;
+                has_sx = true;
+            }
+            "station_y" => {
+                check_qty(*q, LENGTH, &f, false, false)?;
+                has_sy = true;
+            }
+            "restitution" => {
+                check_qty(*q, Dims::NONE, &f, true, false)?;
+                if q.value > 1.0 {
+                    return Err(DraftAssemblyError::new(f, "restitution must be in (0, 1]"));
+                }
+                has_e = true;
+            }
+            "approach_speed" => {
+                check_qty(*q, VELOCITY, &f, true, false)?;
+                has_v = true;
+            }
+            "tip_radius" => check_qty(*q, LENGTH, &f, true, false)?,
+            "point_x" | "point_y" | "point_z" => check_qty(*q, LENGTH, &f, false, false)?,
+            "normal_x" | "normal_y" | "normal_z" => check_qty(*q, Dims::NONE, &f, false, false)?,
+            other => {
+                return Err(DraftAssemblyError::new(
+                    f,
+                    format!("unknown hertz key '{other}'"),
+                ));
+            }
+        }
+    }
+    if !(has_f && has_p) {
+        return Err(DraftAssemblyError::new(
+            scope,
+            "missing maximum_force or maximum_penetration",
+        ));
+    }
+    if has_e != has_v {
+        return Err(DraftAssemblyError::new(
+            scope,
+            "restitution and approach_speed pair required",
+        ));
+    }
+    if has_sx != has_sy {
+        return Err(DraftAssemblyError::new(
+            scope,
+            "station_x and station_y pair required",
+        ));
+    }
+    let pose = |k: &str| k.starts_with("point_") || k.starts_with("normal_") || k == "tip_radius";
+    if !matches!(state.iter().filter(|(k, _)| pose(&k.name)).count(), 0 | 7) {
+        let why = "a contact on a turning part needs all of point, normal and tip_radius";
+        return Err(DraftAssemblyError::new(scope, why));
+    }
+    Ok(())
+}
+
+/// A rope's state: a positive `diameter`, `length` and `maximum_force`, and its tie `point` and
+/// direction `normal` by component, all of them.
+fn check_rope_state(
+    state: &[(ParameterKey, QtyAny)],
+    scope: &str,
+) -> Result<(), DraftAssemblyError> {
+    for (k, q) in state {
+        let f = format!("{scope}.state.{}", k.name);
+        let (dims, positive) = match k.name.as_str() {
+            "diameter" | "length" => (LENGTH, true),
+            "maximum_force" => (FORCE, true),
+            "point_x" | "point_y" | "point_z" => (LENGTH, false),
+            "normal_x" | "normal_y" | "normal_z" => (Dims::NONE, false),
+            other => {
+                return Err(DraftAssemblyError::new(
+                    f,
+                    format!("unknown rope key '{other}'"),
+                ));
+            }
+        };
+        check_qty(*q, dims, &f, positive, false)?;
+    }
+    let keys = "diameter length maximum_force point_x point_y point_z normal_x normal_y normal_z";
+    match keys
+        .split(' ')
+        .find(|n| !state.iter().any(|(k, _)| k.name == *n))
+    {
+        Some(n) => Err(DraftAssemblyError::new(
+            scope,
+            format!("a rope needs '{n}'"),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn check_third_body(tb: &ThirdBodyDecl, item: &str) -> Result<(), DraftAssemblyError> {
@@ -1157,6 +1443,41 @@ fn check_geometry(
                     format!(
                         "coils overlap: turns * blade_thickness ({stacked} m) >= radial span ({radial_span} m)"
                     ),
+                ));
+            }
+        }
+        DraftGeometrySource::TensionedDisk(d) => {
+            check_qty(
+                d.radius,
+                LENGTH,
+                &format!("{item}.tensioned_disk.radius"),
+                true,
+                false,
+            )?;
+            check_qty(
+                d.thickness,
+                LENGTH,
+                &format!("{item}.tensioned_disk.thickness"),
+                true,
+                false,
+            )?;
+            check_qty(
+                d.tension,
+                SURFACE_TENSION,
+                &format!("{item}.tensioned_disk.tension"),
+                true,
+                false,
+            )?;
+            if d.radial_intervals == 0 {
+                return Err(DraftAssemblyError::new(
+                    format!("{item}.tensioned_disk.radial_intervals"),
+                    "radial_intervals must be at least 1",
+                ));
+            }
+            if d.azimuths < 3 {
+                return Err(DraftAssemblyError::new(
+                    format!("{item}.tensioned_disk.azimuths"),
+                    format!("azimuths must be at least 3, got {}", d.azimuths),
                 ));
             }
         }
@@ -1444,6 +1765,9 @@ impl DraftAssembly {
                 ));
             }
             check_geometry(&part.geometry, part.entity, &input.catalog, &scope)?;
+            if let Some(initial) = &part.initial {
+                check_initial_state(initial, &scope)?;
+            }
             if part.fidelity.rungs.is_empty() {
                 return Err(DraftAssemblyError::new(
                     &scope,
@@ -1574,7 +1898,7 @@ impl DraftAssembly {
         }
 
         // 4. Joints validation.
-        let mut joint_names = BTreeSet::new();
+        let (mut joint_names, mut mounted_springs) = (BTreeSet::new(), BTreeSet::new());
         for joint in &input.joints {
             let scope = format!("joint:{}", joint.name);
             check_name(&joint.name, &scope)?;
@@ -1689,6 +2013,34 @@ impl DraftAssembly {
                     format!("{scope}.stiffness"),
                     "joint stiffness must be finite and nonnegative",
                 ));
+            }
+            if let Some(spring) = joint.spring {
+                let scope = format!("{scope}.spring");
+                let part = input.parts.iter().find(|p| p.entity == spring);
+                let Some(part) = part.filter(|p| p.kind == DraftPartKind::SpringBeam) else {
+                    return Err(DraftAssemblyError::new(
+                        &scope,
+                        "joint spring must be a declared spring-beam part",
+                    ));
+                };
+                let spiral = matches!(part.geometry, DraftGeometrySource::SpiralSpring(_));
+                let refusal = match (joint.kind, spiral) {
+                    (JointKind::Revolute, true) | (JointKind::Prismatic, false) => None,
+                    (JointKind::Revolute, false) => Some("a revolute joint mounts a spiral spring"),
+                    (JointKind::Prismatic, true) => {
+                        Some("a prismatic joint mounts an axial spring, not a spiral one")
+                    }
+                    _ => Some("only a revolute or prismatic joint mounts a spring"),
+                };
+                if let Some(why) = refusal {
+                    return Err(DraftAssemblyError::new(&scope, why));
+                }
+                if !mounted_springs.insert(spring) {
+                    return Err(DraftAssemblyError::new(
+                        &scope,
+                        "spring part is already mounted by another joint",
+                    ));
+                }
             }
         }
 
@@ -1826,6 +2178,27 @@ impl DraftAssembly {
                     }
                     check_params(state, &format!("{scope}.state"))?;
                 }
+                DraftInterfaceKind::HeatRoute { state }
+                | DraftInterfaceKind::PistonFace { state } => {
+                    check_params(state, &format!("{scope}.state"))?;
+                }
+                DraftInterfaceKind::HertzContact { state } => {
+                    check_params(state, &format!("{scope}.state"))?;
+                    check_hertz_state(state, &scope)?;
+                }
+                DraftInterfaceKind::Rope { rope, state } => {
+                    check_hash(rope.card, &format!("{scope}.rope"))?;
+                    check_params(&rope.query_point, &format!("{scope}.rope"))?;
+                    check_params(state, &format!("{scope}.state"))?;
+                    check_rope_state(state, &scope)?;
+                }
+                DraftInterfaceKind::ShearFilm { third_body, state } => {
+                    check_third_body(third_body, &scope)?;
+                    check_params(state, &format!("{scope}.state"))?;
+                }
+                DraftInterfaceKind::TemperatureSource
+                | DraftInterfaceKind::Latch
+                | DraftInterfaceKind::NormalLoad => {}
             }
         }
 
@@ -2046,10 +2419,12 @@ impl DraftAssembly {
             )?;
             match &probe.kind {
                 ProbeKind::Microphone {
+                    target,
                     position,
                     aim_direction,
                     ..
                 } => {
+                    check_entity(&input.catalog, *target, None, input.root, &scope)?;
                     for (i, p) in position.iter().enumerate() {
                         check_qty(*p, LENGTH, &format!("{scope}.position[{i}]"), false, false)?;
                     }

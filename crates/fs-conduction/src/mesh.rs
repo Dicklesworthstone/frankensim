@@ -11,11 +11,12 @@
 //! (correct, but panicking) degeneracy assertion into a typed refusal.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use fs_feec::{ElementGeometry, element_geometry};
 use fs_rep_mesh::TetComplex;
 
-use crate::ConductionError;
+use crate::{ConductionError, InterfaceFacePair};
 
 /// One face of the mesh boundary: incident to exactly one tetrahedron.
 #[derive(Debug, Clone, PartialEq)]
@@ -45,6 +46,11 @@ pub struct ConductionMesh {
     geometry: ElementGeometry,
     boundary: Vec<BoundaryFace>,
     total_volume: f64,
+    /// The exactly coincident boundary-face pairs, found on first use by
+    /// `interface::matching` and kept: they depend only on `boundary` and
+    /// `positions`, which nothing changes after construction. A scan that
+    /// refuses the geometry is not kept.
+    coincident_faces: OnceLock<Vec<InterfaceFacePair>>,
 }
 
 impl core::fmt::Debug for ConductionMesh {
@@ -173,6 +179,7 @@ impl ConductionMesh {
             geometry,
             boundary,
             total_volume: total,
+            coincident_faces: OnceLock::new(),
         })
     }
 
@@ -279,6 +286,12 @@ impl ConductionMesh {
     #[must_use]
     pub fn boundary(&self) -> &[BoundaryFace] {
         &self.boundary
+    }
+
+    /// The kept coincident boundary-face pairs (`interface::matching` fills
+    /// it on first use).
+    pub(crate) fn coincident_faces(&self) -> &OnceLock<Vec<InterfaceFacePair>> {
+        &self.coincident_faces
     }
 
     /// Vertex count (the P₁ degree-of-freedom count before Dirichlet

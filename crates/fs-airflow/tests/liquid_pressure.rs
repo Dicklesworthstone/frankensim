@@ -28,8 +28,18 @@ fn geometry() -> FlowHeatGeometry {
     FlowHeatGeometry { flow_area: area(), characteristic_length: Length::new(0.01),
         heated_length: Length::new(2.0), wetted_area: Area::new(0.003), aspect_ratio: None }
 }
+fn absolute_temperature() -> QuantitySpec {
+    QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ))
+}
 fn point(t: f64) -> QueryPoint {
-    QueryPoint::new().with("T",t).unwrap().with("pressure",100000.0).unwrap()
+    QueryPoint::new()
+        .with_quantity("T", absolute_temperature(), t)
+        .unwrap()
+        .with("pressure", 100000.0)
+        .unwrap()
 }
 fn card(variable: bool, viscosity_scale: f64) -> MaterialCard {
     card_with_transport_ceiling(variable,viscosity_scale,450.0)
@@ -50,7 +60,7 @@ fn card_with_transport_ceiling(variable: bool, viscosity_scale: f64, ceiling: f6
             value: if varying { PropertyValue::Curve { abscissa: "T".into(), abscissa_dims: Temperature::DIMS,
                 knots: vec![(250.0,0.0025*viscosity_scale),(450.0,0.0005*viscosity_scale)],dims }
             } else { PropertyValue::Scalar { value,dims } },
-            validity: ValidityDomain::unconstrained().with("T",250.0,
+            validity: ValidityDomain::unconstrained().with_quantity("T",absolute_temperature(),250.0,
                 if name == "dynamic_viscosity" || name == "thermal_conductivity" { ceiling } else { 450.0 })
                 .with("pressure",100000.0,100000.0),
             uncertainty: UncertaintyModel::Unstated,

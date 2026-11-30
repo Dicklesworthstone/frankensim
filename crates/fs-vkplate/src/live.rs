@@ -223,11 +223,11 @@ impl Live {
             };
             Ok((piece, c.radius, 0.0))
         };
-        let rim = kit::HIHAT_RIM_LAW;
+        let rim = *kit::HIHAT_RIM_LAW;
         let hat = kit::hihat_spec().0.radius;
         let hihat = |gap, pedal| match materials {
-            Some(m) => kit::hihat_grid_mu_with_materials(gap, pedal, &[], rim, 0.8, scale, kit::BRONZE_RIM_FRICTION, gas, m),
-            None => kit::hihat_grid_mu_with_gas(gap, pedal, &[], rim, 0.8, scale, kit::BRONZE_RIM_FRICTION, gas),
+            Some(m) => kit::hihat_grid_mu_with_materials(gap, pedal, &[], rim, 0.8, scale, *kit::BRONZE_RIM_FRICTION, gas, m),
+            None => kit::hihat_grid_mu_with_gas(gap, pedal, &[], rim, 0.8, scale, *kit::BRONZE_RIM_FRICTION, gas),
         };
         let (mut p, radius, foot) = match piece {
             "kick" => drum(kit::kick())?,
@@ -254,7 +254,7 @@ impl Live {
         } else {
             // hi-hats and cymbals: one stick contact, moved to wherever the next stroke lands
             let tip = if matches!(piece, "hihat" | "hihat-open" | "hihat-closed") {
-                kit::HIHAT_STICK_TIP_RADIUS_M
+                *kit::HIHAT_STICK_TIP_RADIUS_M
             } else if piece == "ride" { 0.004 } else if piece == "crash" { 0.008 } else { 0.005 };
             let law = materials.map_or_else(|| kit::hertz_stick(tip, BRONZE.0, BRONZE.1), KitMaterials::impact_law);
             let mut c = Contact::new(vec![(target, 0, 1.0)], vec![(stick, 0, 1.0)], 0.0, law);
@@ -529,7 +529,7 @@ mod tests {
             let Law::Power { k, alpha, mu } = law;
             (k, alpha, mu)
         };
-        assert_eq!(coefficients(kit::HIHAT_RIM_LAW), (2.0e9, 1.5, 0.08));
+        assert_eq!(coefficients(*kit::HIHAT_RIM_LAW), (2.0e9, 1.5, 0.08));
         for scale in [4.0, 7.0] {
             let offline = kit::hihat_scaled(0.002, 0.0, &[(0.0, 2.5)], scale).unwrap();
             let expected = (2.0e9 * scale * scale, 1.5, 0.08);

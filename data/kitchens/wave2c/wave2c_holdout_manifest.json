@@ -1,0 +1,63 @@
+{
+  "calibration_window_end_utc_s": 1763600000,
+  "family": "knives-slicers-graters-and-food-processors",
+  "scenarios": [
+    {
+      "dataset_sha256": "aa7c7dbf0bd9641d4b3603a8cb24e565419bef787aae05f6caffd3cd74862b5b",
+      "id": "KX-CUT-01-CAL-KNIFE-ATKINS",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763100000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "aa7c7dbf0bd9641d4b3603a8cb24e565419bef787aae05f6caffd3cd74862b5b",
+      "id": "KX-CUT-01-CAL-KNIFE-WEAR",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763180000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "19752ba348021a1c2ebd471b6100ca662810fd292f9ea15860a3c501da493f1b",
+      "id": "KX-CUT-01-CAL-ROTARY-SLICER",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763260000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "19752ba348021a1c2ebd471b6100ca662810fd292f9ea15860a3c501da493f1b",
+      "id": "KX-CUT-01-CAL-BOX-GRATER",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763340000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "6d1e38cbffa7329c35da6bff92c432770ba292fae98f311d2d08e8e21a5e7f1c",
+      "id": "KX-CUT-01-CAL-SBLADE-PULSED",
+      "partition": "calibration",
+      "timestamp_utc_s": 1763420000,
+      "unseen_menu": false
+    },
+    {
+      "dataset_sha256": "19752ba348021a1c2ebd471b6100ca662810fd292f9ea15860a3c501da493f1b",
+      "id": "KX-CUT-01-HOLD-WARM-CHEESE-SMEAR",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763700000,
+      "unseen_menu": true
+    },
+    {
+      "dataset_sha256": "6d1e38cbffa7329c35da6bff92c432770ba292fae98f311d2d08e8e21a5e7f1c",
+      "id": "KX-CUT-01-HOLD-SBLADE-EMULSION-60S",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763760000,
+      "unseen_menu": true
+    },
+    {
+      "dataset_sha256": "6ec054a856e626700fcb0478fbecd6674ee1b2cef7fb4dc0f5190afa19c688fb",
+      "id": "KX-CUT-01-HOLD-CHAIN-25MM-VS-5MM",
+      "partition": "holdout",
+      "timestamp_utc_s": 1763820000,
+      "unseen_menu": true
+    }
+  ],
+  "schema": "frankensim-kitchen-holdout-manifest-v1"
+}

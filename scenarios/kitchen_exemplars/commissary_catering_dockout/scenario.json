@@ -1,0 +1,67 @@
+{
+  "archetype_id": "ARCH-KITCHEN-COMMISSARY-3200",
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifiers": [
+    "commissary_walkin_btu_wall_mitigation"
+  ],
+  "duration_sec": 2700.0,
+  "epochs": [
+    {
+      "coupled_owners": [
+        "fs-solid",
+        "fs-session",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_1_bulk_slicer_processor_prep",
+      "t_end_s": 675.0,
+      "t_start_s": 0.0,
+      "transfer_op": "Split"
+    },
+    {
+      "coupled_owners": [
+        "fs-conduction",
+        "fs-multiphase",
+        "fs-porous",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_2_rollin_combi_and_tilt_skillet",
+      "t_end_s": 1350.0,
+      "t_start_s": 675.0,
+      "transfer_op": "AdmitBatch"
+    },
+    {
+      "coupled_owners": [
+        "fs-airflow",
+        "fs-porous",
+        "fs-system",
+        "fs-mbd",
+        "fs-session"
+      ],
+      "epoch_id": "epoch_3_speedrack_walkin_btu_wall_and_dockout",
+      "t_end_s": 2700.0,
+      "t_start_s": 1350.0,
+      "transfer_op": "Relocate"
+    }
+  ],
+  "exemplar_scene_path": "assets/kitchens/exemplars/commissary_catering_3200/commissary_catering_3200.scene3d.v1.json",
+  "exemplar_slug": "catering-commissary-v1",
+  "replay_artifacts": {
+    "binary_path": "scenarios/kitchen_exemplars/commissary_catering_dockout/studio_replay.v2.fskr2",
+    "diagnostics_path": "scenarios/kitchen_exemplars/commissary_catering_dockout/diagnostics.json",
+    "fskr2_blake3_hex": "773e003ff8865137f99ec368f74eeecb2e4cf373da75437e699139447893117a",
+    "json_path": "scenarios/kitchen_exemplars/commissary_catering_dockout/studio_replay.v2.json",
+    "replay_blake3_hex": "6d623f5fc945ccfcc729d9840186b6d244ab402f21b956a5d7c8cf8b6f37668b"
+  },
+  "rule_1_1_budget": {
+    "max_cores": 4,
+    "max_ram_gib": 4.0,
+    "max_wall_time_sec": 120.0
+  },
+  "scenario_blake3_hex": "40953c8fec6ab4e93ca137597fabf3eaf428cf92baeaf02e72900d6d635d7e59",
+  "scenario_id": "commissary_catering_dockout",
+  "schema_id": "fs.kitchen.exemplar_scenario.v1",
+  "schema_version": 1,
+  "speed_rack_count": 3,
+  "staff_count": 6,
+  "title": "Scenario 5: Large Catering Commissary Production & Dock-Out (3200 sq ft)"
+}

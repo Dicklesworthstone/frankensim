@@ -7,7 +7,7 @@ import { SMAAPass } from "three/examples/jsm/postprocessing/SMAAPass.js";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import type { WatchSnapshot } from "./snapshotLayout";
 
-export type ActiveToolMode = "inspect" | "torch" | "ln2" | "oil" | "magnet" | "air" | "mic";
+export type ActiveToolMode = "inspect" | "torch" | "ln2" | "oil" | "magnet" | "air" | "mic" | "arc";
 export type VectorFieldLayer = "heat" | "convection" | "magnetic" | "acoustic" | "stress";
 export type CameraPreset =
   | "overview"
@@ -48,6 +48,8 @@ export interface ToolRenderParams {
   magnetPosMm: [number, number, number];
   airPower?: number;
   airPosMm?: [number, number, number];
+  hvArcKv?: number;
+  hvArcPosMm?: [number, number, number];
   ambientPressureAtm?: number;
   gravityGVec?: [number, number, number];
   micPosMm: [number, number, number];
@@ -55,6 +57,8 @@ export interface ToolRenderParams {
   micVisible?: boolean;
   caseShellData?: Float32Array;
   spatialGridData?: Float32Array;
+  spatialEffectsData?: Float32Array;
+  damageArcState?: Float64Array;
   mainspringCoilsMm?: Float32Array;
   clickLeverAngleRad?: number;
   crownWheelAngleRad?: number;
@@ -918,6 +922,8 @@ export class PocketWatchScene {
   private moltenGoldMesh!: THREE.Mesh;
   private solidGoldGeometry!: THREE.BufferGeometry;
   private solidGoldMesh!: THREE.Mesh;
+  private oilPoolGeometry!: THREE.BufferGeometry;
+  private oilPoolMesh!: THREE.Mesh;
   private mainspringRibbonGeometry!: THREE.BufferGeometry;
   private hairspringRibbonGeometry!: THREE.BufferGeometry;
 
@@ -935,6 +941,11 @@ export class PocketWatchScene {
   private readonly airGroup = new THREE.Group();
   private readonly airStreamMesh!: THREE.Mesh;
   private readonly micGroup = new THREE.Group();
+  private readonly arcProbeGroup = new THREE.Group();
+  private readonly arcBoltLines!: THREE.LineSegments;
+  private readonly arcCoronaCore!: THREE.Mesh;
+  private readonly arcStrikeGlow!: THREE.Mesh;
+  private readonly arcPointLight!: THREE.PointLight;
 
   // Superimposed 3D Physics Vector Fields (Heat, Convection, Magnetic, Acoustic, Stress/Gravity)
   private readonly vectorFieldsGroup = new THREE.Group();
@@ -963,6 +974,7 @@ export class PocketWatchScene {
   private readonly matSolidGoldStatic: THREE.MeshPhysicalMaterial;
   private readonly matMoltenGold: THREE.MeshPhysicalMaterial;
   private readonly matSolidifiedGold: THREE.MeshPhysicalMaterial;
+  private readonly matOilPool: THREE.MeshPhysicalMaterial;
   private readonly matRhodiumPlate: THREE.MeshStandardMaterial;
   private readonly matGenevaBridge: THREE.MeshStandardMaterial;
   private readonly matBrassWheel: THREE.MeshStandardMaterial;
@@ -975,10 +987,15 @@ export class PocketWatchScene {
   private readonly matRubyJewel: THREE.MeshPhysicalMaterial;
   private readonly matSapphireCrystal: THREE.MeshPhysicalMaterial;
   private readonly matScrewSlot: THREE.MeshBasicMaterial;
-  private readonly matFrostOverlay: THREE.MeshStandardMaterial;
-  private readonly frostOverlayMesh!: THREE.Mesh;
+  /** Additional movement bevel/dial materials registered to share the live continuum shader. */
+  private readonly extraContinuumMaterials: Array<{
+    mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial;
+    tag: string;
+    creepGain: number;
+    alphaVis: number;
+  }> = [];
 
-  // GPU continuum fields: blackbody LUT, case-shell node textures, spatial PDE grid texture
+  // GPU continuum fields: blackbody LUT, case-shell node textures, spatial PDE grid textures
   private readonly glowUniforms: {
     uBlackbody: { value: THREE.DataTexture };
     uGlowScale: { value: number };
@@ -991,16 +1008,27 @@ export class PocketWatchScene {
     uShellB: { value: THREE.DataTexture };
   };
   private shellChecksum = Number.NaN;
+  private gridChecksum = Number.NaN;
+  private effectsChecksum = Number.NaN;
   private gridTexBuf = new Float32Array(GRID_N * GRID_N * 4);
+  private effectsTexBuf = new Float32Array(GRID_N * GRID_N * 4);
   private readonly gridUniforms: {
     uGrid: { value: THREE.DataTexture };
+    uGridB: { value: THREE.DataTexture };
     uGridN: { value: number };
     uHalfSpan: { value: number };
+  };
+  private readonly continuumUniforms: {
+    uGravityDir: { value: THREE.Vector3 };
+    uOilCoke: { value: number };
+    uCrystalCrack: { value: number };
+    uTimeS: { value: number };
   };
   private lastGridData: Float32Array | null = null;
   private lastCaseShellData: Float32Array | null = null;
   private maxShellTempK = 293.15;
   private maxGridTempK = 293.15;
+  private maxJouleGlow = 0.0;
 
   // Quality, framing, camera animation, and escapement contact highlights
   private tier: QualityTier;
@@ -1081,8 +1109,15 @@ export class PocketWatchScene {
     for (let i = 0; i < GRID_N * GRID_N; i++) this.gridTexBuf[i * 4 + 2] = 293.15;
     this.gridUniforms = {
       uGrid: { value: makeFloatTex(this.gridTexBuf, GRID_N, GRID_N) },
+      uGridB: { value: makeFloatTex(this.effectsTexBuf, GRID_N, GRID_N) },
       uGridN: { value: GRID_N },
       uHalfSpan: { value: GRID_HALF_SPAN_MM },
+    };
+    this.continuumUniforms = {
+      uGravityDir: { value: new THREE.Vector3(0, -1, 0) },
+      uOilCoke: { value: 0 },
+      uCrystalCrack: { value: 0 },
+      uTimeS: { value: 0 },
     };
 
     this.camera = new THREE.PerspectiveCamera(34, 1.0, 0.5, 1200);
@@ -1213,6 +1248,19 @@ export class PocketWatchScene {
       depthWrite: true,
     });
 
+    this.matOilPool = new THREE.MeshPhysicalMaterial({
+      color: linear(0.86, 0.52, 0.08),
+      metalness: 0.02,
+      roughness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.04,
+      ior: 1.47,
+      specularIntensity: 1.0,
+      transparent: true,
+      alphaTest: 0.02,
+      depthWrite: false,
+    });
+
     this.matRhodiumPlate = new THREE.MeshStandardMaterial({
       color: linear(0.66, 0.67, 0.68),
       metalness: 1.0,
@@ -1316,15 +1364,6 @@ export class PocketWatchScene {
 
     this.matScrewSlot = new THREE.MeshBasicMaterial({ color: 0x0b101b });
 
-    this.matFrostOverlay = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0xdff4ff),
-      roughness: 0.85,
-      metalness: 0.05,
-      transparent: true,
-      opacity: 0.0,
-      depthWrite: false,
-    });
-
     // Assemble the complete ~380-part Patek Philippe Grand Complication Pocket Watch
     this.watchRoot.add(
       this.layerCase,
@@ -1349,17 +1388,7 @@ export class PocketWatchScene {
     this.buildExhibitionGuillocheDialAndHands(finishes.guillocheNormal);
     this.buildContinuumMoltenAndSolidGoldHeightfields();
 
-    // Frost rime overlay disc
-    this.frostOverlayMesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(23.5, 23.5, 0.2, 48),
-      this.matFrostOverlay,
-    );
-    this.frostOverlayMesh.rotation.x = Math.PI * 0.5;
-    this.frostOverlayMesh.position.z = 2.65;
-    this.frostOverlayMesh.visible = false;
-    this.watchRoot.add(this.frostOverlayMesh);
-
-    // Build Interactive Perturbation Tools (Blowtorch, LN2, Oil, Magnet, Air Jet, Studio Microphone)
+    // Build Interactive Perturbation Tools (Blowtorch, LN2, Oil, Magnet, Air Jet, HV Arc, Studio Microphone)
     const tools = this.buildPerturbationApparatus(finishes.softParticleTex);
     this.torchFlameCore = tools.torchFlameCore;
     this.torchFlamePlume = tools.torchFlamePlume;
@@ -1368,6 +1397,10 @@ export class PocketWatchScene {
     this.ln2FrostCloud = tools.ln2FrostCloud;
     this.oilStreamMesh = tools.oilStreamMesh;
     this.airStreamMesh = tools.airStreamMesh;
+    this.arcBoltLines = tools.arcBoltLines;
+    this.arcCoronaCore = tools.arcCoronaCore;
+    this.arcStrikeGlow = tools.arcStrikeGlow;
+    this.arcPointLight = tools.arcPointLight;
 
     // Build Superimposed 3D Physics Vector Fields (Heat, Convection, Magnetic, Acoustic, Stress/Gravity)
     this.buildVectorFieldOverlays();
@@ -1469,7 +1502,7 @@ export class PocketWatchScene {
     }
   }
 
-  /** Resize the GPU grid texture when the engine's spatial grid resolution changes. */
+  /** Resize the GPU grid textures when the engine's spatial grid resolution changes. */
   private ensureGridGeometry(cells: number): boolean {
     const n = Math.round(Math.sqrt(cells));
     if (n < 4 || n * n !== cells) return false;
@@ -1477,15 +1510,24 @@ export class PocketWatchScene {
     GRID_N = n;
     GRID_DX_MM = (2.0 * GRID_HALF_SPAN_MM) / GRID_N;
     this.gridTexBuf = new Float32Array(n * n * 4);
-    const old = this.gridUniforms.uGrid.value;
-    const tex = new THREE.DataTexture(this.gridTexBuf, n, n, THREE.RGBAFormat, THREE.FloatType);
-    tex.minFilter = THREE.NearestFilter;
-    tex.magFilter = THREE.NearestFilter;
-    tex.generateMipmaps = false;
-    tex.needsUpdate = true;
-    this.gridUniforms.uGrid.value = tex;
+    this.effectsTexBuf = new Float32Array(n * n * 4);
+    const makeTex = (buf: Float32Array): THREE.DataTexture => {
+      const tex = new THREE.DataTexture(buf, n, n, THREE.RGBAFormat, THREE.FloatType);
+      tex.minFilter = THREE.NearestFilter;
+      tex.magFilter = THREE.NearestFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    };
+    const oldA = this.gridUniforms.uGrid.value;
+    const oldB = this.gridUniforms.uGridB.value;
+    this.gridUniforms.uGrid.value = makeTex(this.gridTexBuf);
+    this.gridUniforms.uGridB.value = makeTex(this.effectsTexBuf);
     this.gridUniforms.uGridN.value = n;
-    old.dispose();
+    this.gridChecksum = Number.NaN;
+    this.effectsChecksum = Number.NaN;
+    oldA.dispose();
+    oldB.dispose();
     return true;
   }
 
@@ -1506,6 +1548,7 @@ export class PocketWatchScene {
     const glow = this.glowUniforms;
     const shell = this.shellUniforms;
     const grid = this.gridUniforms;
+    const cont = this.continuumUniforms;
 
     const shellVertexPrefix = /* glsl */ `
 uniform sampler2D uShellA;
@@ -1514,6 +1557,7 @@ attribute vec3 aShell;
 varying float vShellTempK;
 varying float vShellMelt;
 varying float vShellSide;
+varying vec2 vShellXY;
 ${GLSL_CUBIC}
 const int SHELL_NT = ${CASE_SHELL_N_THETA};
 const int SHELL_NZ = ${CASE_SHELL_N_Z};
@@ -1587,11 +1631,12 @@ void evalShell() {
   }
   vShellTempK = max(50.0, TB.x);
   vShellMelt = clamp(TB.y, 0.0, 1.0);
+  vShellXY = gShellP.xy;
 }
 `;
 
     this.matGoldCase.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, glow, shell);
+      Object.assign(shader.uniforms, glow, shell, grid, cont);
       shader.vertexShader = shader.vertexShader
         .replace("#include <common>", `#include <common>\n${shellVertexPrefix}`)
         .replace("#include <beginnormal_vertex>", "evalShell();\nvec3 objectNormal = gShellN;")
@@ -1599,30 +1644,67 @@ void evalShell() {
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          `#include <common>\n${GLSL_BLACKBODY}\nvarying float vShellTempK;\nvarying float vShellMelt;\nvarying float vShellSide;`,
+          `#include <common>
+${GLSL_BLACKBODY}
+uniform sampler2D uGridB;
+uniform float uGridN;
+uniform float uHalfSpan;
+uniform float uOilCoke;
+varying float vShellTempK;
+varying float vShellMelt;
+varying float vShellSide;
+varying vec2 vShellXY;
+vec4 shellFxSample(vec2 xy) {
+  float dx = 2.0 * uHalfSpan / uGridN;
+  vec2 g = clamp((xy + uHalfSpan) / dx - 0.5, vec2(0.0), vec2(uGridN - 1.001));
+  ivec2 i0 = ivec2(floor(g));
+  ivec2 i1 = min(i0 + ivec2(1), ivec2(int(uGridN) - 1));
+  vec2 f = fract(g);
+  vec4 a = mix(texelFetch(uGridB, i0, 0), texelFetch(uGridB, ivec2(i1.x, i0.y), 0), f.x);
+  vec4 b = mix(texelFetch(uGridB, ivec2(i0.x, i1.y), 0), texelFetch(uGridB, i1, 0), f.x);
+  return mix(a, b, f.y);
+}`,
         )
         .replace(
           "#include <color_fragment>",
           /* glsl */ `#include <color_fragment>
+vec4 shFx = shellFxSample(vShellXY);
+float shFrost = clamp((shFx.b - 1.2) / 28.0, 0.0, 1.0);
+float shGlow = clamp(shFx.a, 0.0, 1.5);
 if (uThermalOverlay > 0.5) {
   diffuseColor.rgb = thermalFalseColor(vShellTempK);
-} else if (vShellTempK > 720.0) {
-  float hot = min(1.0, (vShellTempK - 720.0) / 680.0);
-  diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.03, 0.97, 1.18), hot * vShellMelt);
-} else if (vShellTempK < 220.0) {
-  float cryo = min(1.0, (220.0 - vShellTempK) / 145.0);
-  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.84, 0.93), cryo * 0.45);
+} else {
+  if (vShellTempK > 720.0) {
+    float hot = min(1.0, (vShellTempK - 720.0) / 680.0);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.03, 0.97, 1.18), hot * vShellMelt);
+  } else if (vShellTempK < 220.0) {
+    float cryo = min(1.0, (220.0 - vShellTempK) / 145.0);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.84, 0.93), cryo * 0.45);
+  }
+  if (shFrost > 0.01) {
+    float grain = fract(sin(dot(floor(vShellXY * 16.0), vec2(12.9898, 78.233))) * 43758.5453);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.84, 0.94, 1.0) * (0.9 + 0.2 * grain), shFrost * 0.82);
+  }
+  if (uOilCoke > 0.02) {
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.05, 0.03), uOilCoke * 0.25);
+  }
 }
 diffuseColor.rgb *= mix(0.9, 1.0, clamp(vShellSide * 0.5 + 0.5, 0.0, 1.0));`,
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          /* glsl */ `#include <roughnessmap_fragment>
+roughnessFactor = mix(roughnessFactor, 0.86, shFrost * 0.8);`,
         )
         .replace(
           "#include <emissivemap_fragment>",
           /* glsl */ `#include <emissivemap_fragment>
 totalEmissiveRadiance += blackbodyRadiance(vShellTempK) * (0.45 + 0.25 * vShellMelt);
+totalEmissiveRadiance += vec3(0.45, 0.88, 1.0) * shGlow * 2.4;
 if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vShellTempK) * 0.3;`,
         );
     };
-    this.matGoldCase.customProgramCacheKey = () => "fs-case-shell-v3";
+    this.matGoldCase.customProgramCacheKey = () => "fs-case-shell-v4";
 
     const depthMat = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
     depthMat.onBeforeCompile = (shader) => {
@@ -1739,6 +1821,318 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     };
     installHeightfield(this.matMoltenGold, 0);
     installHeightfield(this.matSolidifiedGold, 1);
+
+    // 2b. Translucent amber Pennzane oil pool heightfield driven directly by uGridB.g (oil_um)
+    const oilVertexPrefix = /* glsl */ `
+uniform sampler2D uGrid;
+uniform sampler2D uGridB;
+uniform float uGridN;
+uniform float uHalfSpan;
+varying float vOilAlpha;
+varying float vOilTempK;
+varying float vOilUm;
+${GLSL_CUBIC}
+vec4 oilFetch(sampler2D tex, ivec2 c) {
+  int n = int(uGridN) - 1;
+  return texelFetch(tex, clamp(c, ivec2(0), ivec2(n)), 0);
+}
+vec4 oilSample(sampler2D tex, vec2 xy) {
+  float dx = 2.0 * uHalfSpan / uGridN;
+  vec2 g = (xy + uHalfSpan) / dx - 0.5;
+  vec2 i0 = floor(g);
+  vec2 f = g - i0;
+  vec4 wx; vec4 wy;
+  mitchellWeights(f.x, wx);
+  mitchellWeights(f.y, wy);
+  ivec2 b = ivec2(i0);
+  vec4 acc = vec4(0.0);
+  for (int m = 0; m < 4; m++) {
+    vec4 row = wx.x * oilFetch(tex, b + ivec2(-1, m - 1)) + wx.y * oilFetch(tex, b + ivec2(0, m - 1))
+             + wx.z * oilFetch(tex, b + ivec2(1, m - 1)) + wx.w * oilFetch(tex, b + ivec2(2, m - 1));
+    acc += wy[m] * row;
+  }
+  return max(acc, vec4(0.0));
+}
+float oilHeight(vec2 xy, out float alpha, out float tempK, out float oilUm) {
+  vec4 sA = oilSample(uGrid, xy);
+  vec4 sB = oilSample(uGridB, xy);
+  float rC = length(xy);
+  float radialT = clamp((22.8 - rC) / 2.2, 0.0, 1.0);
+  float mask = radialT * radialT * (3.0 - 2.0 * radialT);
+  oilUm = sB.g * mask;
+  tempK = max(70.0, sA.b);
+  float aT = clamp((oilUm - 3.5) / 22.0, 0.0, 1.0);
+  alpha = aT * aT * (3.0 - 2.0 * aT);
+  float distT = length(xy - vec2(0.0, -11.0));
+  float wb = clamp((distT - 5.4) / 2.6, 0.0, 1.0);
+  float sw = wb * wb * (3.0 - 2.0 * wb);
+  float baseZ = -0.35 * (1.0 - sw) + 0.65 * sw + (sA.r + sA.g) * 0.9;
+  return baseZ + min(2.2, oilUm * 0.0018) * pow(alpha, 0.6);
+}
+float gOilZ;
+vec2 gOilXY;
+`;
+    const oilNormalSnippet = /* glsl */ `
+gOilXY = position.xy * uHalfSpan;
+float oA; float oT; float oU; float dA; float dT; float dU;
+gOilZ = oilHeight(gOilXY, oA, oT, oU);
+const float oE = 0.35;
+float ozx1 = oilHeight(gOilXY + vec2(oE, 0.0), dA, dT, dU);
+float ozx0 = oilHeight(gOilXY - vec2(oE, 0.0), dA, dT, dU);
+float ozy1 = oilHeight(gOilXY + vec2(0.0, oE), dA, dT, dU);
+float ozy0 = oilHeight(gOilXY - vec2(0.0, oE), dA, dT, dU);
+vec3 objectNormal = normalize(vec3(-(ozx1 - ozx0) / (2.0 * oE), -(ozy1 - ozy0) / (2.0 * oE), 1.0));
+vOilAlpha = oA;
+vOilTempK = oT;
+vOilUm = oU;
+`;
+    this.matOilPool.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, glow, grid, cont);
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", `#include <common>\n${oilVertexPrefix}`)
+        .replace("#include <beginnormal_vertex>", oilNormalSnippet)
+        .replace("#include <begin_vertex>", "vec3 transformed = vec3(gOilXY, gOilZ);");
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          `#include <common>\n${GLSL_BLACKBODY}\nuniform float uOilCoke;\nvarying float vOilAlpha;\nvarying float vOilTempK;\nvarying float vOilUm;`,
+        )
+        .replace(
+          "#include <color_fragment>",
+          /* glsl */ `#include <color_fragment>
+float thick = clamp(vOilUm / 420.0, 0.0, 1.0);
+diffuseColor.rgb = mix(vec3(0.95, 0.68, 0.16), vec3(0.46, 0.22, 0.03), thick);
+if (uOilCoke > 0.02) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.03, 0.015), uOilCoke * 0.85);
+}
+if (uThermalOverlay > 0.5) diffuseColor.rgb = thermalFalseColor(vOilTempK);
+diffuseColor.a = vOilAlpha * (0.38 + 0.44 * thick);`,
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          /* glsl */ `#include <emissivemap_fragment>
+if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vOilTempK) * 0.28;`,
+        );
+    };
+    this.matOilPool.customProgramCacheKey = () => "fs-oil-heightfield-v1";
+
+    // 3. Full-movement continuum shader applied to EVERY internal metal/dial material:
+    //    thermal expansion, brass/alloy creep & gravity sag deformation, per-pixel blackbody
+    //    incandescence, full-watch IR false-color, spatial crystalline frost rime, wet/coked oil
+    //    sheen, and electric-arc plasma strike glow.
+    const movVertexHelper = /* glsl */ `
+uniform sampler2D uGrid;
+uniform sampler2D uGridB;
+uniform float uGridN;
+uniform float uHalfSpan;
+uniform vec3 uGravityDir;
+uniform float uMovCreepGain;
+uniform float uMovAlphaVis;
+varying vec2 vWatchXY;
+varying float vMovTempK;
+varying vec4 vMovFx;
+vec4 movSampleTex(sampler2D tex, vec2 xy) {
+  float dx = 2.0 * uHalfSpan / uGridN;
+  vec2 g = clamp((xy + uHalfSpan) / dx - 0.5, vec2(0.0), vec2(uGridN - 1.001));
+  ivec2 i0 = ivec2(floor(g));
+  ivec2 i1 = min(i0 + ivec2(1), ivec2(int(uGridN) - 1));
+  vec2 f = fract(g);
+  vec4 a = mix(texelFetch(tex, i0, 0), texelFetch(tex, ivec2(i1.x, i0.y), 0), f.x);
+  vec4 b = mix(texelFetch(tex, ivec2(i0.x, i1.y), 0), texelFetch(tex, i1, 0), f.x);
+  return mix(a, b, f.y);
+}
+`;
+    const movProjectSnippet = /* glsl */ `
+vec4 gMovLocal = vec4(transformed, 1.0);
+#ifdef USE_BATCHING
+gMovLocal = batchingMatrix * gMovLocal;
+#endif
+#ifdef USE_INSTANCING
+gMovLocal = instanceMatrix * gMovLocal;
+#endif
+vec4 gMovW0 = modelMatrix * gMovLocal;
+vec4 gMovA = movSampleTex(uGrid, gMovW0.xy);
+vec4 gMovB = movSampleTex(uGridB, gMovW0.xy);
+float gMovT = max(70.0, gMovA.b);
+vWatchXY = gMovW0.xy;
+vMovTempK = gMovT;
+vMovFx = gMovB;
+vec3 gMovW = gMovW0.xyz;
+float gMovDT = gMovT - 293.15;
+gMovW.xy += gMovW.xy * clamp(gMovDT * uMovAlphaVis, -0.015, 0.048);
+float gHotSoft = clamp((gMovT - 740.0) / 460.0, 0.0, 1.0);
+float gSlump = clamp(gMovB.r * uMovCreepGain + gHotSoft * gHotSoft * 0.24 * uMovCreepGain, 0.0, 1.45);
+if (gSlump > 0.002) {
+  float warpZ = sin(gMovW.x * 0.42 + gMovW.y * 0.27) * cos(gMovW.y * 0.34 - gMovW.x * 0.19);
+  gMovW += uGravityDir * (gSlump * 2.15);
+  gMovW.z += warpZ * gSlump * 0.78 - gSlump * 0.32;
+}
+vec4 mvPosition = viewMatrix * vec4(gMovW, 1.0);
+gl_Position = projectionMatrix * mvPosition;
+`;
+    const installMovementContinuum = (
+      mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial,
+      tag: string,
+      creepGain: number,
+      alphaVis: number,
+    ): void => {
+      const localUniforms = {
+        uMovCreepGain: { value: creepGain },
+        uMovAlphaVis: { value: alphaVis },
+      };
+      mat.onBeforeCompile = (shader) => {
+        Object.assign(shader.uniforms, glow, grid, cont, localUniforms);
+        shader.vertexShader = shader.vertexShader
+          .replace("#include <common>", `#include <common>\n${movVertexHelper}`)
+          .replace("#include <project_vertex>", movProjectSnippet)
+          .replace(
+            "#include <worldpos_vertex>",
+            `#if defined( USE_ENVMAP ) || defined( DISTANCE ) || defined ( USE_SHADOWMAP ) || defined ( USE_TRANSMISSION ) || NUM_SPOT_LIGHT_COORDS > 0
+vec4 worldPosition = vec4(gMovW, 1.0);
+#endif`,
+          );
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            "#include <common>",
+            `#include <common>\n${GLSL_BLACKBODY}\nuniform float uOilCoke;\nvarying vec2 vWatchXY;\nvarying float vMovTempK;\nvarying vec4 vMovFx;`,
+          )
+          .replace(
+            "#include <color_fragment>",
+            /* glsl */ `#include <color_fragment>
+float mFrost = clamp((vMovFx.b - 1.2) / 26.0, 0.0, 1.0);
+float mOil = clamp((vMovFx.g - 2.5) / 65.0, 0.0, 1.0);
+float mSlump = clamp(vMovFx.r, 0.0, 1.0);
+if (uThermalOverlay > 0.5) {
+  diffuseColor.rgb = thermalFalseColor(vMovTempK);
+} else {
+  if (vMovTempK > 540.0) {
+    float temper = clamp((vMovTempK - 540.0) / 560.0, 0.0, 1.0);
+    vec3 oxTint = mix(vec3(0.95, 0.78, 0.56), vec3(0.56, 0.42, 0.36), temper);
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * oxTint, temper * 0.55 + mSlump * 0.25);
+  } else if (vMovTempK < 225.0) {
+    float cryo = clamp((225.0 - vMovTempK) / 145.0, 0.0, 1.0);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.86, 0.96), cryo * 0.35);
+  }
+  if (mOil > 0.01) {
+    diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(0.84, 0.72, 0.44), mOil * 0.45);
+  }
+  if (uOilCoke > 0.02) {
+    float cokeNoise = 0.65 + 0.35 * sin(vWatchXY.x * 1.9 + vWatchXY.y * 2.3);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.06, 0.035, 0.02), clamp(uOilCoke * cokeNoise * 0.82, 0.0, 0.85));
+  }
+  if (mFrost > 0.01) {
+    float grain = fract(sin(dot(floor(vWatchXY * 18.0), vec2(12.9898, 78.233))) * 43758.5453);
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.85, 0.94, 1.0) * (0.88 + 0.22 * grain), mFrost * 0.86);
+  }
+}`,
+          )
+          .replace(
+            "#include <roughnessmap_fragment>",
+            /* glsl */ `#include <roughnessmap_fragment>
+float rFrost = clamp((vMovFx.b - 1.2) / 26.0, 0.0, 1.0);
+float rOil = clamp((vMovFx.g - 2.5) / 65.0, 0.0, 1.0);
+roughnessFactor = mix(roughnessFactor, 0.06, rOil * 0.75);
+roughnessFactor = mix(roughnessFactor, 0.70, clamp(uOilCoke * 0.75, 0.0, 0.75));
+roughnessFactor = mix(roughnessFactor, 0.88, rFrost * 0.85);`,
+          )
+          .replace(
+            "#include <emissivemap_fragment>",
+            /* glsl */ `#include <emissivemap_fragment>
+totalEmissiveRadiance += blackbodyRadiance(vMovTempK) * 0.62;
+totalEmissiveRadiance += vec3(0.45, 0.88, 1.0) * clamp(vMovFx.a, 0.0, 1.5) * 2.6;
+if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vMovTempK) * 0.32;`,
+          );
+      };
+      mat.customProgramCacheKey = () => `fs-mov-cont-v2-${tag}`;
+    };
+
+    installMovementContinuum(this.matRhodiumPlate, "rhodium-plate", 0.75, 2.0e-5);
+    installMovementContinuum(this.matGenevaBridge, "geneva-bridge", 0.85, 2.0e-5);
+    installMovementContinuum(this.matBrassWheel, "brass-wheel", 1.05, 2.2e-5);
+    installMovementContinuum(this.matPolishedSteel, "polished-steel", 0.42, 1.2e-5);
+    installMovementContinuum(this.matSunburstSteel, "sunburst-steel", 0.42, 1.2e-5);
+    installMovementContinuum(this.matBluedSteel, "blued-steel", 0.45, 1.2e-5);
+    installMovementContinuum(this.matHairspring, "hairspring", 0.32, 1.2e-5);
+    installMovementContinuum(this.matTitaniumCage, "ti-cage", 0.30, 9.0e-6);
+    installMovementContinuum(this.matGlucydurBalance, "glucydur-bal", 0.78, 1.8e-5);
+    installMovementContinuum(this.matSolidGoldStatic, "gold-static", 0.90, 1.6e-5);
+    for (const extra of this.extraContinuumMaterials) {
+      installMovementContinuum(extra.mat, extra.tag, extra.creepGain, extra.alphaVis);
+    }
+
+    // 4. Procedural 2D Voronoi Hasselman thermal-shock fracture shader on the sapphire crystals
+    this.matSapphireCrystal.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, cont);
+      shader.vertexShader = shader.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec2 vCrystalXY;")
+        .replace(
+          "#include <project_vertex>",
+          "#include <project_vertex>\nvCrystalXY = (modelMatrix * vec4(transformed, 1.0)).xy;",
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          "#include <common>",
+          /* glsl */ `#include <common>
+uniform float uCrystalCrack;
+varying vec2 vCrystalXY;
+vec2 crHash2(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453);
+}
+float crystalCrackMask(vec2 xy, float dmg) {
+  if (dmg <= 0.01) return 0.0;
+  vec2 p = xy * 0.32;
+  vec2 ip = floor(p);
+  vec2 fp = fract(p);
+  float f1 = 8.0;
+  float f2 = 8.0;
+  for (int y = -1; y <= 1; y++) {
+    for (int x = -1; x <= 1; x++) {
+      vec2 g = vec2(float(x), float(y));
+      vec2 o = 0.14 + 0.72 * crHash2(ip + g);
+      vec2 d = g + o - fp;
+      float dist = dot(d, d);
+      if (dist < f1) { f2 = f1; f1 = dist; }
+      else if (dist < f2) { f2 = dist; }
+    }
+  }
+  float edge = sqrt(f2) - sqrt(f1);
+  // Radial fracture lines from the hottest lower-dial shock focus (0, -8)
+  vec2 q = xy - vec2(0.0, -8.0);
+  float rq = length(q);
+  float ang = atan(q.y, q.x);
+  float spoke = abs(sin(ang * 7.0 + sin(rq * 0.25) * 0.55));
+  float radialLine = smoothstep(0.045, 0.004, spoke * (0.35 + 0.025 * rq));
+  float cellLine = smoothstep(0.055 + 0.055 * dmg, 0.008, edge);
+  float reach = smoothstep(26.0 * dmg + 3.0, 26.0 * dmg - 4.0, rq);
+  return clamp((cellLine + 0.85 * radialLine) * reach * smoothstep(0.02, 0.22, dmg), 0.0, 1.0);
+}`,
+        )
+        .replace(
+          "#include <color_fragment>",
+          /* glsl */ `#include <color_fragment>
+float cMask = crystalCrackMask(vCrystalXY, uCrystalCrack);
+if (cMask > 0.005) {
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.97, 1.0), cMask * 0.92);
+  diffuseColor.a = max(diffuseColor.a, cMask * 0.88);
+}`,
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          /* glsl */ `#include <roughnessmap_fragment>
+if (cMask > 0.005) {
+  roughnessFactor = mix(roughnessFactor, 0.78, cMask);
+}`,
+        )
+        .replace(
+          "#include <emissivemap_fragment>",
+          /* glsl */ `#include <emissivemap_fragment>
+if (cMask > 0.005) {
+  totalEmissiveRadiance += vec3(0.45, 0.58, 0.72) * cMask;
+}`,
+        );
+    };
+    this.matSapphireCrystal.customProgramCacheKey = () => "fs-sapphire-crack-v2";
   }
 
   /**
@@ -1984,6 +2378,12 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       color: this.matRhodiumPlate.color.clone(),
       metalness: 1.0,
       roughness: 0.28,
+    });
+    this.extraContinuumMaterials.push({
+      mat: matRhodiumBevel,
+      tag: "rhodium-bevel",
+      creepGain: 0.75,
+      alphaVis: 2.0e-5,
     });
     const mainplate = new THREE.Mesh(plateGeom, [this.matRhodiumPlate, matRhodiumBevel]);
     mainplate.receiveShadow = true;
@@ -2311,6 +2711,12 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       color: this.matGenevaBridge.color.clone(),
       metalness: 1.0,
       roughness: 0.34,
+    });
+    this.extraContinuumMaterials.push({
+      mat: matGenevaBevel,
+      tag: "geneva-bevel",
+      creepGain: 0.85,
+      alphaVis: 2.0e-5,
     });
     const smoothBevelNormals = (geom: THREE.BufferGeometry): void => {
       const pos = geom.getAttribute("position");
@@ -2799,8 +3205,16 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.layerTourbillon.add(this.tourbillonCageGroup);
   }
 
-  private updateHairspringRibbon(balanceAngleRad: number, oilBridgeFraction: number): void {
+  private updateHairspringRibbon(
+    balanceAngleRad: number,
+    oilBridgeFraction: number,
+    hairspringWarp = 0.0,
+    gravityGVec: [number, number, number] = [0, -1, 0],
+  ): void {
     const breathAmp = Math.sin(balanceAngleRad * 0.5) * 0.16;
+    const gMag = Math.max(0.15, Math.hypot(gravityGVec[0], gravityGVec[1], gravityGVec[2]));
+    const gx = gravityGVec[0] / gMag;
+    const gy = gravityGVec[1] / gMag;
     updateSpiralRibbonVertices(this.hairspringRibbonGeometry, (i, samples) => {
       const u = i / (samples - 1);
       // First 90% of samples: 13 planar Archimedes turns from collet (r=0.58 mm) to outer coil (r=3.45 mm)
@@ -2808,14 +3222,21 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       if (u <= 0.90) {
         const v = u / 0.90;
         const theta = v * 13.0 * Math.PI * 2.0 + balanceAngleRad * (1.0 - v);
-        // Breathing deformation + capillary oil meniscus coil-bridging pinch
+        // Breathing deformation + capillary oil meniscus coil-bridging pinch + thermal/Joule plastic warp
         const pinch =
           oilBridgeFraction > 0.01 && v > 0.62 ? Math.sin(v * 38.0) * 0.14 * oilBridgeFraction : 0.0;
-        const r = 0.58 + v * 2.85 + breathAmp * Math.sin(v * Math.PI) * Math.cos(theta) + pinch;
+        const warpOval = hairspringWarp > 0.005 ? hairspringWarp * 0.42 * v * Math.cos(2.0 * theta - 0.6) : 0.0;
+        const r = Math.max(
+          0.42,
+          0.58 + v * 2.85 + breathAmp * Math.sin(v * Math.PI) * Math.cos(theta) + pinch + warpOval,
+        );
+        const sagX = hairspringWarp * 0.65 * v * v * gx;
+        const sagY = hairspringWarp * 0.65 * v * v * gy;
+        const sagZ = -hairspringWarp * 0.58 * v * v + hairspringWarp * 0.24 * Math.sin(theta * 3.0) * v;
         return {
-          x: r * Math.cos(theta),
-          y: r * Math.sin(theta),
-          z: 0.0,
+          x: r * Math.cos(theta) + sagX,
+          y: r * Math.sin(theta) + sagY,
+          z: sagZ,
           nx: Math.cos(theta),
           ny: Math.sin(theta),
         };
@@ -2825,10 +3246,10 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
         const thetaStart = 13.0 * Math.PI * 2.0;
         const theta = thetaStart + w * Math.PI * 1.35;
         const r = 3.43 * (1.0 - 0.24 * smoothW);
-        const z = 0.34 * Math.sin(Math.min(1.0, w * 1.8) * Math.PI * 0.5);
+        const z = 0.34 * Math.sin(Math.min(1.0, w * 1.8) * Math.PI * 0.5) - hairspringWarp * 0.38;
         return {
-          x: r * Math.cos(theta),
-          y: r * Math.sin(theta),
+          x: r * Math.cos(theta) + hairspringWarp * 0.55 * gx,
+          y: r * Math.sin(theta) + hairspringWarp * 0.55 * gy,
           z,
           nx: Math.cos(theta),
           ny: Math.sin(theta),
@@ -2855,6 +3276,10 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       metalness: 0.25,
       roughness: 0.32,
     });
+    this.extraContinuumMaterials.push(
+      { mat: dialMat, tag: "dial-face", creepGain: 0.62, alphaVis: 1.8e-5 },
+      { mat: dialRimMat, tag: "dial-rim", creepGain: 0.62, alphaVis: 1.8e-5 },
+    );
 
     // Peripheral skeletonized chapter ring (R = 18.6..22.8 mm, seated under the bezel rebate) leaving the entire movement & bridges visible!
     const ringShape = new THREE.Shape();
@@ -3046,7 +3471,13 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.solidGoldMesh.visible = false;
     this.solidGoldMesh.frustumCulled = false;
 
-    this.watchRoot.add(this.moltenGoldMesh, this.solidGoldMesh);
+    this.oilPoolGeometry = new THREE.PlaneGeometry(2, 2, 127, 127);
+    this.oilPoolMesh = new THREE.Mesh(this.oilPoolGeometry, this.matOilPool);
+    this.oilPoolMesh.visible = false;
+    this.oilPoolMesh.frustumCulled = false;
+    this.oilPoolMesh.renderOrder = 2;
+
+    this.watchRoot.add(this.moltenGoldMesh, this.solidGoldMesh, this.oilPoolMesh);
   }
 
   /**
@@ -3065,17 +3496,44 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     ln2FrostCloud: THREE.Points;
     oilStreamMesh: THREE.Mesh;
     airStreamMesh: THREE.Mesh;
+    arcBoltLines: THREE.LineSegments;
+    arcCoronaCore: THREE.Mesh;
+    arcStrikeGlow: THREE.Mesh;
+    arcPointLight: THREE.PointLight;
   } {
+    // Dedicated unpatched materials for external bench tools so watch continuum
+    // heat/creep/IR/frost shaders never deform or recolor the nozzles or probes.
+    const matToolBrass = new THREE.MeshStandardMaterial({
+      color: 0xd9b15c,
+      metalness: 0.94,
+      roughness: 0.24,
+    });
+    const matToolSteel = new THREE.MeshStandardMaterial({
+      color: 0xd4dae2,
+      metalness: 0.96,
+      roughness: 0.16,
+    });
+    const matToolGold = new THREE.MeshStandardMaterial({
+      color: 0xf0c259,
+      metalness: 0.96,
+      roughness: 0.2,
+    });
+    const matToolTitanium = new THREE.MeshStandardMaterial({
+      color: 0x9aa4b2,
+      metalness: 0.85,
+      roughness: 0.28,
+    });
+
     // 1. Blowtorch with multi-layered soft additive plasma cones & surface hotspot halo
     const nozzle = new THREE.Mesh(
       new THREE.CylinderGeometry(1.1, 1.65, 11.5, 28),
-      this.matBrassWheel,
+      matToolBrass,
     );
     nozzle.position.set(0, -14.2, 8.2);
     nozzle.rotation.x = -0.55;
     const nozzleTip = new THREE.Mesh(
       new THREE.CylinderGeometry(0.88, 1.12, 2.2, 28),
-      this.matPolishedSteel,
+      matToolSteel,
     );
     nozzleTip.position.set(0, -9.2, 5.1);
     nozzleTip.rotation.x = -0.55;
@@ -3145,7 +3603,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     // 2. Liquid Nitrogen (LN2) Cryogenic Nozzle & Soft Billowing Vapor Plume
     const ln2Spout = new THREE.Mesh(
       new THREE.CylinderGeometry(1.3, 1.75, 10, 28),
-      this.matPolishedSteel,
+      matToolSteel,
     );
     ln2Spout.position.set(0, 0, 14);
     ln2Spout.rotation.x = Math.PI * 0.5;
@@ -3193,7 +3651,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     // 3. Watch Oil Dropper
     const oilNeedle = new THREE.Mesh(
       new THREE.CylinderGeometry(0.25, 0.85, 11, 20),
-      this.matSolidGoldStatic,
+      matToolGold,
     );
     oilNeedle.position.set(0, 0, 12);
     oilNeedle.rotation.x = Math.PI * 0.5;
@@ -3231,7 +3689,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     // 4b. High-Velocity Compressed Air / Argon Shear Nozzle
     const airNozzleBarrel = new THREE.Mesh(
       new THREE.CylinderGeometry(0.95, 1.5, 10.5, 24),
-      this.matPolishedSteel,
+      matToolSteel,
     );
     airNozzleBarrel.position.set(0, -10.5, 9.5);
     airNozzleBarrel.rotation.x = 0.88;
@@ -3261,7 +3719,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     // 5. Studio Condenser Microphone Capsule
     const micBody = new THREE.Mesh(
       new THREE.CylinderGeometry(1.6, 1.6, 8.5, 24),
-      this.matTitaniumCage,
+      matToolTitanium,
     );
     micBody.position.set(0, 5.5, 5.5);
     micBody.rotation.x = -0.65;
@@ -3273,6 +3731,91 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.micGroup.add(micBody, micGrille);
     this.scene.add(this.micGroup);
 
+    // 6. High-Voltage Electrode Probe + Flickering Branching Plasma Lightning Arc
+    //    Coaxial along u_back = (0, -sin a, +cos a) so the tungsten needle apex sits
+    //    strictly at local (0, 0, 0) == hvPos where the branching plasma bolt originates.
+    const hvInsulatorMat = new THREE.MeshStandardMaterial({
+      color: 0x222938,
+      metalness: 0.15,
+      roughness: 0.42,
+    });
+    const hvRibMat = new THREE.MeshStandardMaterial({
+      color: 0x3b475e,
+      metalness: 0.25,
+      roughness: 0.32,
+    });
+    const hvAlpha = 0.72;
+    const hvBy = -Math.sin(hvAlpha);
+    const hvBz = Math.cos(hvAlpha);
+    const hvCylRotX = hvAlpha - Math.PI * 0.5;
+    const hvNeedle = new THREE.Mesh(new THREE.ConeGeometry(0.42, 6.2, 16), matToolSteel);
+    hvNeedle.position.set(0, 3.1 * hvBy, 3.1 * hvBz);
+    hvNeedle.rotation.x = hvCylRotX;
+    const hvCollar = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.35, 2.2, 20), matToolBrass);
+    hvCollar.position.set(0, 7.3 * hvBy, 7.3 * hvBz);
+    hvCollar.rotation.x = hvCylRotX;
+    const hvHandle = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.85, 11.2, 24), hvInsulatorMat);
+    hvHandle.position.set(0, 14.0 * hvBy, 14.0 * hvBz);
+    hvHandle.rotation.x = hvCylRotX;
+    this.arcProbeGroup.add(hvNeedle, hvCollar, hvHandle);
+    for (let r = 0; r < 3; r++) {
+      const rib = new THREE.Mesh(new THREE.TorusGeometry(1.78, 0.28, 12, 24), hvRibMat);
+      const s = 10.2 + r * 2.5;
+      rib.position.set(0, s * hvBy, s * hvBz);
+      rib.rotation.x = hvAlpha;
+      this.arcProbeGroup.add(rib);
+    }
+    this.arcProbeGroup.visible = false;
+    this.scene.add(this.arcProbeGroup);
+
+    // Branching plasma lightning bolt geometry (48 line segments = 96 vertices)
+    const arcPositions = new Float32Array(96 * 3);
+    const arcGeom = new THREE.BufferGeometry();
+    arcGeom.setAttribute("position", new THREE.BufferAttribute(arcPositions, 3));
+    const arcBoltLines = new THREE.LineSegments(
+      arcGeom,
+      new THREE.LineBasicMaterial({
+        color: 0xbef2ff,
+        transparent: true,
+        opacity: 0.96,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    arcBoltLines.frustumCulled = false;
+    arcBoltLines.visible = false;
+    this.scene.add(arcBoltLines);
+
+    const arcCoronaCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.95, 1.35, 1.0, 18, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0x70c8ff,
+        transparent: true,
+        opacity: 0.42,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      }),
+    );
+    arcCoronaCore.visible = false;
+    this.scene.add(arcCoronaCore);
+
+    const arcStrikeGlow = new THREE.Mesh(
+      new THREE.SphereGeometry(1.75, 20, 14),
+      new THREE.MeshBasicMaterial({
+        color: 0xaef4ff,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    arcStrikeGlow.visible = false;
+    this.scene.add(arcStrikeGlow);
+
+    const arcPointLight = new THREE.PointLight(0x74d4ff, 0.0, 60, 1.25);
+    this.scene.add(arcPointLight);
+
     return {
       torchFlameCore,
       torchFlamePlume,
@@ -3281,6 +3824,10 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       ln2FrostCloud,
       oilStreamMesh,
       airStreamMesh,
+      arcBoltLines,
+      arcCoronaCore,
+      arcStrikeGlow,
+      arcPointLight,
     };
   }
 
@@ -3401,9 +3948,9 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
   }
 
   /**
-   * Upload the spatial PDE grid (`[T, f_L, slump, H_liq, H_frozen, frost, oil]` per cell) into a
-   * float texture (liquid, frozen, temperature); the GPU reconstructs both free surfaces with
-   * Mitchell-Netravali filtering, finite-difference normals and meniscus alpha.
+   * Upload the spatial PDE grid (`[T, f_L, slump, H_liq, H_frozen, frost, oil]` per cell) into
+   * `uGrid` (`[H_liq, H_frozen, T, f_L]`). Always uploads whenever temperatures or melt depths
+   * change so every internal bridge, gear, plate, and dial glows and deforms continuously.
    */
   private updateGoldHeightfieldsFromSpatialGrid(gridData: Float32Array): void {
     const cells = Math.floor(gridData.length / 7);
@@ -3411,14 +3958,18 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     let maxLiq = 0;
     let maxFrz = 0;
     let maxT = 0;
+    let checksum = 0;
     const buf = this.gridTexBuf;
     for (let i = 0; i < cells; i++) {
       const t = gridData[i * 7]!;
+      const melt = gridData[i * 7 + 1]!;
       const liq = gridData[i * 7 + 3]!;
       const frz = gridData[i * 7 + 4]!;
       buf[i * 4] = liq;
       buf[i * 4 + 1] = frz;
       buf[i * 4 + 2] = t;
+      buf[i * 4 + 3] = melt;
+      checksum += t * (1.0 + (i & 31) * 0.0001) + liq * 7.3 + frz * 11.7 + melt * 3.1;
       if (liq > maxLiq) maxLiq = liq;
       if (frz > maxFrz) maxFrz = frz;
       if (t > maxT) maxT = t;
@@ -3428,9 +3979,148 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     const anySolid = maxFrz > 0.008;
     this.moltenGoldMesh.visible = anyMolten;
     this.solidGoldMesh.visible = anySolid;
-    if (anyMolten || anySolid) {
+    if (checksum !== this.gridChecksum) {
+      this.gridChecksum = checksum;
       this.gridUniforms.uGrid.value.needsUpdate = true;
     }
+  }
+
+  /**
+   * Upload the secondary 64×64 continuum effects buffer (`[brass_slump, oil_um, frost_um, joule_glow]`)
+   * into `uGridB` for GPU movement deformation, spatial frost crystals, amber oil pooling, and arc glow.
+   */
+  private updateSpatialEffectsTexture(effectsData: Float32Array): void {
+    const cells = Math.floor(effectsData.length / 4);
+    if (!this.ensureGridGeometry(cells)) return;
+    let maxOil = 0;
+    let maxGlow = 0;
+    let checksum = 0;
+    const buf = this.effectsTexBuf;
+    for (let i = 0; i < cells; i++) {
+      const b = i * 4;
+      const slump = effectsData[b]!;
+      const oil = effectsData[b + 1]!;
+      const frost = effectsData[b + 2]!;
+      const glow = effectsData[b + 3]!;
+      buf[b] = slump;
+      buf[b + 1] = oil;
+      buf[b + 2] = frost;
+      buf[b + 3] = glow;
+      checksum += slump * 5.3 + oil * 0.017 + frost * 0.031 + glow * 13.1 * (1 + (i & 15) * 0.01);
+      if (oil > maxOil) maxOil = oil;
+      if (glow > maxGlow) maxGlow = glow;
+    }
+    this.maxJouleGlow = maxGlow;
+    this.oilPoolMesh.visible = maxOil > 4.0;
+    if (checksum !== this.effectsChecksum) {
+      this.effectsChecksum = checksum;
+      this.gridUniforms.uGridB.value.needsUpdate = true;
+    }
+  }
+
+  /** Update jagged branching lightning bolt geometry between the HV probe tip and live strike point. */
+  private updateArcBoltGeometry(
+    from: [number, number, number],
+    to: [number, number, number],
+    nowMs: number,
+    pAtm: number,
+  ): void {
+    const pos = this.arcBoltLines.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const arr = pos.array as Float32Array;
+    const dx = to[0] - from[0];
+    const dy = to[1] - from[1];
+    const dz = to[2] - from[2];
+    const dist = Math.max(0.5, Math.hypot(dx, dy, dz));
+    const seed = Math.floor(nowMs * 0.045);
+    const rand = (n: number): number => {
+      const x = Math.sin(seed * 12.9898 + n * 78.233) * 43758.5453;
+      return (x - Math.floor(x)) * 2.0 - 1.0;
+    };
+    const spread = Math.min(2.6, 0.35 + 0.16 * dist) * (pAtm < 0.3 ? 1.55 : 1.0);
+    // Main plasma channel: 16 segments (verts 0..31)
+    const mainPts: Array<[number, number, number]> = [];
+    const mainSegs = 16;
+    for (let k = 0; k <= mainSegs; k++) {
+      const t = k / mainSegs;
+      const env = Math.sin(t * Math.PI);
+      mainPts.push([
+        from[0] + dx * t + rand(k * 3 + 1) * spread * env,
+        from[1] + dy * t + rand(k * 3 + 2) * spread * env,
+        from[2] + dz * t + rand(k * 3 + 3) * spread * 0.65 * env,
+      ]);
+    }
+    let cursor = 0;
+    const pushSeg = (a: [number, number, number], b: [number, number, number]): void => {
+      arr[cursor++] = a[0];
+      arr[cursor++] = a[1];
+      arr[cursor++] = a[2];
+      arr[cursor++] = b[0];
+      arr[cursor++] = b[1];
+      arr[cursor++] = b[2];
+    };
+    for (let k = 0; k < mainSegs; k++) pushSeg(mainPts[k]!, mainPts[k + 1]!);
+    // Secondary hot filament parallel to main channel (16 segments)
+    let prev2: [number, number, number] = mainPts[0]!;
+    for (let k = 1; k <= mainSegs; k++) {
+      const t = k / mainSegs;
+      const env = Math.sin(t * Math.PI);
+      const next2: [number, number, number] =
+        k === mainSegs
+          ? mainPts[mainSegs]!
+          : [
+              from[0] + dx * t + rand(k * 7 + 51) * spread * 1.35 * env,
+              from[1] + dy * t + rand(k * 7 + 52) * spread * 1.35 * env,
+              from[2] + dz * t + rand(k * 7 + 53) * spread * 0.85 * env,
+            ];
+      pushSeg(prev2, next2);
+      prev2 = next2;
+    }
+    // 4 forked lightning leaders branching off mid-channel (4 × 4 = 16 segments)
+    const branchStarts = [4, 7, 10, 12];
+    for (let bi = 0; bi < branchStarts.length; bi++) {
+      let cur = mainPts[branchStarts[bi]!]!;
+      let bx = rand(bi * 19 + 101) * spread * 0.9;
+      let by = rand(bi * 19 + 102) * spread * 0.9;
+      let bz = -0.35 * spread;
+      for (let s = 0; s < 4; s++) {
+        const nxt: [number, number, number] = [
+          cur[0] + bx * 0.55 + rand(bi * 31 + s * 5 + 201) * 0.45,
+          cur[1] + by * 0.55 + rand(bi * 31 + s * 5 + 202) * 0.45,
+          Math.max(0.4, cur[2] + bz * 0.45),
+        ];
+        pushSeg(cur, nxt);
+        cur = nxt;
+        bx *= 0.8;
+        by *= 0.8;
+      }
+    }
+    pos.needsUpdate = true;
+
+    // Position plasma corona sheath cylinder & strike spot flare
+    const midX = 0.5 * (from[0] + to[0]);
+    const midY = 0.5 * (from[1] + to[1]);
+    const midZ = 0.5 * (from[2] + to[2]);
+    this.arcCoronaCore.position.set(midX, midY, midZ);
+    this.tmpDir.set(dx / dist, dy / dist, dz / dist);
+    this.arcCoronaCore.quaternion.setFromUnitVectors(VEC_UP, this.tmpDir);
+    const vacGlow = pAtm < 0.35 ? 1.0 + (0.35 - pAtm) * 7.5 : 1.0;
+    this.arcCoronaCore.scale.set(0.55 * vacGlow, dist, 0.55 * vacGlow);
+    const boltMat = this.arcBoltLines.material as THREE.LineBasicMaterial;
+    const corMat = this.arcCoronaCore.material as THREE.MeshBasicMaterial;
+    if (pAtm < 0.3) {
+      boltMat.color.setHex(0xe0a8ff);
+      corMat.color.setHex(0x9b5cff);
+      corMat.opacity = 0.32;
+    } else {
+      boltMat.color.setHex(0xd6f6ff);
+      corMat.color.setHex(0x55c4ff);
+      corMat.opacity = 0.36;
+    }
+    this.arcStrikeGlow.position.set(to[0], to[1], to[2] + 0.4);
+    const pulse = 0.85 + 0.35 * Math.abs(Math.sin(nowMs * 0.08));
+    this.arcStrikeGlow.scale.setScalar(pulse * (pAtm < 0.3 ? 1.45 : 1.0));
+    this.arcPointLight.position.set(to[0], to[1], to[2] + 5.5);
+    this.arcPointLight.color.setHex(pAtm < 0.3 ? 0xb47cff : 0x70d8ff);
   }
 
   public renderFrame(snap: WatchSnapshot, tools: ToolRenderParams): void {
@@ -3444,6 +4134,31 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       this.lastGridData = tools.spatialGridData;
       this.updateGoldHeightfieldsFromSpatialGrid(tools.spatialGridData);
     }
+    if (tools.spatialEffectsData) {
+      this.updateSpatialEffectsTexture(tools.spatialEffectsData);
+    }
+    const gVec = tools.gravityGVec ?? [0.0, -1.0, 0.0];
+    const gLen = Math.hypot(gVec[0], gVec[1], gVec[2]);
+    if (gLen > 0.05) {
+      this.continuumUniforms.uGravityDir.value.set(gVec[0] / gLen, gVec[1] / gLen, gVec[2] / gLen);
+    } else {
+      this.continuumUniforms.uGravityDir.value.set(0, 0, -0.35);
+    }
+    const dmg = tools.damageArcState;
+    const crystalCrack = dmg?.[0] ?? 0.0;
+    const balanceWarp = dmg?.[1] ?? 0.0;
+    const hairspringWarp = dmg?.[2] ?? 0.0;
+    const oilCoke = dmg?.[3] ?? 0.0;
+    const arcActive = (dmg?.[6] ?? 0.0) > 0.5;
+    const arcCurrentA = dmg?.[7] ?? 0.0;
+    const arcStrikeMm: [number, number, number] = [
+      dmg?.[9] ?? tools.hvArcPosMm?.[0] ?? 0.0,
+      dmg?.[10] ?? tools.hvArcPosMm?.[1] ?? -11.0,
+      dmg?.[11] ?? 1.5,
+    ];
+    this.continuumUniforms.uCrystalCrack.value = crystalCrack;
+    this.continuumUniforms.uOilCoke.value = oilCoke;
+    this.continuumUniforms.uTimeS.value = nowMs * 0.001;
     this.stepCameraTween(nowMs);
 
     // Escapement contact highlights: ruby faces glow while in contact, decaying ~80 ms.
@@ -3457,7 +4172,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       this.updateMainspringRibbonFromCoils(tools.mainspringCoilsMm);
     }
 
-    // 2. Update Horological Multi-Body Rotations
+    // 2. Update Horological Multi-Body Rotations & True Mechanical Thermal/Creep Deformation
     this.crownGroup.rotation.y = snap.barrelArborAngleRad * 2.5;
     this.crownWheelGroup.rotation.z = -(tools.crownWheelAngleRad ?? snap.barrelArborAngleRad * 1.85);
     this.ratchetWheelGroup.rotation.z = snap.barrelArborAngleRad;
@@ -3470,9 +4185,13 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.escapeWheelGroup.rotation.z = -snap.escapeWheelVisualRad;
     this.palletForkGroup.rotation.z = snap.palletForkAngleRad;
     this.balanceWheelGroup.rotation.z = snap.balanceAngleRad;
+    // Warped balance wheel tilts out of plane and ovalizes as Glucydur creeps above 760 K
+    this.balanceWheelGroup.rotation.x = balanceWarp * 0.32 * Math.sin(snap.balanceAngleRad * 0.5 + 0.4);
+    this.balanceWheelGroup.rotation.y = balanceWarp * 0.26 * Math.cos(snap.balanceAngleRad * 0.5);
+    this.balanceWheelGroup.scale.set(1.0 + 0.08 * balanceWarp, 1.0 - 0.06 * balanceWarp, 1.0);
 
     const oilBridgeFrac = Math.min(0.38, Math.max(0, (snap.nodes[11]!.oilFilmUm - 2.5) / 38.0));
-    this.updateHairspringRibbon(snap.balanceAngleRad, oilBridgeFrac);
+    this.updateHairspringRibbon(snap.balanceAngleRad, oilBridgeFrac, hairspringWarp, gVec);
 
     // 3. Update Blued-Steel Thin-Film Interference Color on Hairspring & Hands
     this.matHairspring.color.setRGB(
@@ -3493,26 +4212,18 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.powerReserveHandGroup.rotation.z = (0.5 - snap.mainspringWind) * 2.1;
     this.moonDiscGroup.rotation.z = snap.moonphaseAngleRad;
 
-    // 5. Update Frost Rime Overlay when cooled below 270 K
-    let maxFrostUm = 0;
-    for (const n of snap.nodes) if (n.frostThicknessUm > maxFrostUm) maxFrostUm = n.frostThicknessUm;
-    if (maxFrostUm > 1.5) {
-      this.frostOverlayMesh.visible = true;
-      this.matFrostOverlay.opacity = Math.min(0.62, maxFrostUm / 135.0);
-    } else {
-      this.frostOverlayMesh.visible = false;
-    }
-
-    // 6. Update Perturbation Tool Apparatus Positions, Dynamic Bloom & Intensities
+    // 5. Update Perturbation Tool Apparatus Positions, Dynamic Bloom & Intensities
     let maxNodeTempK = Math.max(this.maxShellTempK, this.maxGridTempK);
     for (const n of snap.nodes) if (n.temperatureK > maxNodeTempK) maxNodeTempK = n.temperatureK;
     const incandescenceFactor = Math.max(0, Math.min(1, (maxNodeTempK - 900.0) / 550.0));
-    this.bloomPass.strength = 0.06 + Math.max(incandescenceFactor * 0.14, tools.torchPower * 0.08);
-    this.bloomPass.radius = 0.22;
-    // Bloom only runs when something actually emits (flame or >900 K metal); phones on the low
-    // tier keep it for the flame only.
+    const arcVisualActive = arcActive || this.maxJouleGlow > 0.08;
+    this.bloomPass.strength =
+      0.06 + Math.max(incandescenceFactor * 0.16, tools.torchPower * 0.08, arcVisualActive ? 0.24 : 0);
+    this.bloomPass.radius = arcVisualActive ? 0.34 : 0.22;
     this.bloomPass.enabled =
-      tools.torchPower > 0.01 || (incandescenceFactor > 0.0 && this.tier !== "low");
+      tools.torchPower > 0.01 ||
+      arcVisualActive ||
+      (incandescenceFactor > 0.0 && this.tier !== "low");
     this.glowUniforms.uThermalOverlay.value = this.thermalOverlayMode ? 1 : 0;
 
     this.torchGroup.visible = tools.torchPower > 0.01 || this.activeTool === "torch";
@@ -3523,8 +4234,8 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     const flameScale = Math.max(0.08, tools.torchPower);
     this.torchFlameCore.scale.set(flameScale, flameScale, flameScale);
     this.torchFlamePlume.scale.set(
-      flameScale * (0.96 + Math.sin(performance.now() * 0.045) * 0.05),
-      flameScale * (0.94 + Math.cos(performance.now() * 0.062) * 0.07),
+      flameScale * (0.96 + Math.sin(nowMs * 0.045) * 0.05),
+      flameScale * (0.94 + Math.cos(nowMs * 0.062) * 0.07),
       flameScale,
     );
     this.torchPointLight.intensity = tools.torchPower * 2.2 + incandescenceFactor * 0.45;
@@ -3549,10 +4260,27 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
     this.airStreamMesh.visible = airPower > 0.01;
     const airScale = Math.max(0.1, airPower);
     this.airStreamMesh.scale.set(
-      airScale * (0.94 + Math.sin(performance.now() * 0.06) * 0.06),
+      airScale * (0.94 + Math.sin(nowMs * 0.06) * 0.06),
       airScale,
-      airScale * (0.94 + Math.cos(performance.now() * 0.05) * 0.06),
+      airScale * (0.94 + Math.cos(nowMs * 0.05) * 0.06),
     );
+
+    // 5b. High-Voltage Electrode Probe & Branching Plasma Arc
+    const hvKv = tools.hvArcKv ?? 0.0;
+    const hvPos = tools.hvArcPosMm ?? [0.0, -11.0, 5.0];
+    this.arcProbeGroup.visible = hvKv > 0.1 || this.activeTool === "arc" || arcActive;
+    this.arcProbeGroup.position.set(hvPos[0], hvPos[1], hvPos[2]);
+    this.arcBoltLines.visible = arcActive;
+    this.arcCoronaCore.visible = arcActive;
+    this.arcStrikeGlow.visible = arcActive;
+    if (arcActive) {
+      this.updateArcBoltGeometry(hvPos, arcStrikeMm, nowMs, tools.ambientPressureAtm ?? 1.0);
+      this.arcPointLight.intensity =
+        (2.4 + Math.min(4.0, arcCurrentA * 0.6)) * (0.78 + 0.32 * Math.sin(nowMs * 0.17));
+    } else {
+      this.arcPointLight.intensity = this.maxJouleGlow * 1.4;
+      this.arcPointLight.position.set(arcStrikeMm[0], arcStrikeMm[1], arcStrikeMm[2] + 4.5);
+    }
 
     this.micGroup.visible = tools.micVisible ?? true;
     this.micGroup.position.set(tools.micPosMm[0], tools.micPosMm[1], tools.micPosMm[2]);
@@ -4111,7 +4839,7 @@ if (uThermalOverlay > 0.5) totalEmissiveRadiance += thermalFalseColor(vHfTempK) 
       if (this.raycaster.ray.intersectPlane(this.interactionPlane, hit)) {
         const x = Math.max(-29, Math.min(29, hit.x));
         const y = Math.max(-29, Math.min(29, hit.y));
-        const z = this.activeTool === "mic" ? 11.0 : 2.0;
+        const z = this.activeTool === "mic" ? 11.0 : this.activeTool === "arc" ? 3.5 : 2.0;
         return [x, y, z];
       }
       return null;

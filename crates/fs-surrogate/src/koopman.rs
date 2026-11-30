@@ -66,6 +66,9 @@ fn validate(snapshots: &[Vec<f64>]) -> Result<usize, SurrogateError> {
                 found: s.len(),
             });
         }
+        if !s.iter().all(|v| v.is_finite()) {
+            return Err(SurrogateError::NonFinite);
+        }
     }
     Ok(n)
 }
@@ -206,9 +209,17 @@ impl Dmd {
     /// Largest eigenvalue modulus (`< 1` ⇔ the FITTED operator is stable).
     #[must_use]
     pub fn spectral_radius(&self) -> f64 {
-        self.eigenvalues
-            .iter()
-            .fold(0.0f64, |m, (re, im)| m.max(re.hypot(*im)))
+        let mut radius = 0.0f64;
+        for &(re, im) in &self.eigenvalues {
+            let m = re.hypot(im);
+            if m.is_nan() {
+                return f64::NAN;
+            }
+            if m > radius {
+                radius = m;
+            }
+        }
+        radius
     }
 
     /// Relative one-step residual on the training pairs.
@@ -311,9 +322,16 @@ pub fn edmd(
                     found: v.len(),
                 });
             }
+            if !v.iter().all(|x| x.is_finite()) {
+                return Err(SurrogateError::NonFinite);
+            }
         }
     }
-    if degree == 0 || nvars == 0 || !(dt.is_finite() && dt > 0.0) || !(ridge >= 0.0) {
+    if degree == 0
+        || nvars == 0
+        || !(dt.is_finite() && dt > 0.0)
+        || !(ridge.is_finite() && ridge >= 0.0)
+    {
         return Err(SurrogateError::BadThreshold);
     }
     let dict = dictionary(nvars, degree);
@@ -443,26 +461,50 @@ pub struct ForecastBands {
 
 impl ForecastBands {
     /// Does a forecast trajectory lie inside the bands around the truth?
+    ///
+    /// Returns `false` if `forecast` or `truth` does not cover every calibrated
+    /// horizon, if any state vector dimensions disagree, if any prediction or
+    /// truth entry is non-finite, or if any band half-width is negative or NaN.
     #[must_use]
     pub fn covers(&self, forecast: &[Vec<f64>], truth: &[Vec<f64>]) -> bool {
+        if forecast.len() != self.bands.len() || truth.len() != self.bands.len() {
+            return false;
+        }
         self.bands
             .iter()
             .zip(forecast.iter().zip(truth))
             .all(|(b, (f, t))| {
+                if f.len() != t.len()
+                    || b.half_width.is_nan()
+                    || b.half_width < 0.0
+                    || !f.iter().chain(t).all(|v| v.is_finite())
+                {
+                    return false;
+                }
                 let e = f
                     .iter()
                     .zip(t)
                     .map(|(a, c)| (a - c) * (a - c))
                     .sum::<f64>()
                     .sqrt();
-                e <= b.half_width
+                e.is_finite() && e <= b.half_width
             })
     }
 
     /// The widest band (the decision-relevant one for whole-horizon use).
+    /// Propagates `NaN` if any per-horizon half-width is `NaN`.
     #[must_use]
     pub fn max_half_width(&self) -> f64 {
-        self.bands.iter().fold(0.0f64, |m, b| m.max(b.half_width))
+        let mut widest = 0.0f64;
+        for b in &self.bands {
+            if b.half_width.is_nan() {
+                return f64::NAN;
+            }
+            if b.half_width > widest {
+                widest = b.half_width;
+            }
+        }
+        widest
     }
 }
 

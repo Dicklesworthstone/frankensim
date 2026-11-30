@@ -15,6 +15,30 @@
 >   check that `git diff --stat` shows no large deletion here before you commit.
 > - The ten required sections are in the parts named under their headings at the end of this file.
 
+## Canonical scalar diffusion operator on voxel hybrid finite volumes (`conjugate::diffusion`)
+
+Under feature `enthalpy-coupling`, `fs_lbm::conjugate::diffusion` implements
+the rectilinear lattice/voxel hybrid finite-volume discretisation of
+`fs_thermal::diffusion::ScalarDiffusionOperator` across heat, moisture, species
+and charge (bead `frankensim-rc-1109-root-3gc12.7.3`). Boundary, source and
+unit semantics are defined once in `crates/fs-thermal/CONTRACT.md` ("Canonical
+scalar diffusion operator and finite-cell discretisation"):
+
+- Canonical **outward** flux `BoundaryTerm::Flux { outward_flux }` is explicitly
+  negated to `fs-lbm`'s native inward `ThermalFace::HeatFlux(-outward_flux)`.
+- `BoundaryTerm::Robin` and `BoundaryTerm::Contact` lower to
+  `ThermalFace::Convective`, `FaceContact` lowers to `FaceContactResistance`,
+  and passive `VolumetricSource::LinearFeedback` lowers to `CellSink`.
+- Because `solve_tensor_conduction` / `advance_tensor_conduction` /
+  `advance_tensor_conduction_sdirk2` require strictly positive Kelvin fields,
+  linear operators with potentials near or below zero (e.g. `Moisture`,
+  `Species`, `Charge`) are solved under an exact uniform affine potential shift
+  that preserves gradients, differences, fluxes and conservation ledgers, then
+  shifted back before publication.
+- Cross-discretisation agreement across finite-cell (`fs-thermal`), P1 FEM
+  (`fs-conduction`) and voxel hybrid-FV (`fs-lbm`) is verified in
+  `crates/fs-lbm/tests/cross_discretisation_diffusion.rs`.
+
 ## Native full rigid-frame evolution
 
 `ForcedGrid3::try_new_with_rigid_frame_preserving_velocity` attaches the full
@@ -4908,6 +4932,37 @@ refusal with deterministic retry. Pinned nightly rustfmt parsed the modified
 production and new tests, and focused whitespace checks passed. These new Rust
 tests have not been compiled or executed in this session; no full-crate or
 runtime validation is claimed.
+
+## Frontier `[F]` 3D Boussinesq Exhaust-Hood Plume Capture Benchmark (`feature = "hood-lbm"`, KM4.4)
+
+Feature `hood-lbm` (`hood-lbm = []`, zero additional dependencies) exposes
+`fs_lbm::hood_plume` providing a deterministic, fast (`< 10 s` on `12 x 8 x 10`
+voxels) 3D steady eddy-viscous Boussinesq buoyant plume capture benchmark built
+directly on `crate::conjugate::fv_natural_convection`:
+
+- `run_hood_capture_3d(HoodLbmConfig, &CancelGate) -> Result<HoodLbmBenchmarkReport, HoodLbmError>`:
+  constructs a physical conducting stainless-steel canopy ceiling with central
+  exhaust throat suction (`-exhaust_suction_pa` on `ZMax`), front/rear overhang
+  valence skirts, optional solid side panels, volumetric appliance convective
+  heat source `Q_c`, and lateral cross-draft inlet on `XMin` (or open ambient
+  outlet at `v_cd == 0`).
+- Extracts direct 3D throat capture efficiency `eta_capture_3d = Q_exhaust_3d / Q_c`,
+  lateral spillover, exact global finite-volume energy balance relative residual,
+  and discrete divergence, and compares quantitatively against the `[S]`
+  Heskestad (1984) + ASHRAE 154 capture-and-containment reference
+  (`s_model_capture_reference`) evaluated at the exact 3D-solved exhaust volume
+  flow `V_exh_3d`.
+- `run_crossdraft_sweep_3d` sweeps lateral cross-draft velocities to map the 3D
+  plume spillage cliff against the `[S]` reference curve.
+
+### KM4.4 `hood-lbm` No-Claim & Fidelity Boundaries
+- Explicitly tagged `[F]` (`HOOD_LBM_FIDELITY_RUNG`) and
+  `PreOperationalDesignScreen` (`HOOD_LBM_AUTHORITY_TAG`) with explicit
+  `NoRegulatoryCertification` notice: does NOT certify UL 710, UL 1046, NFPA 96,
+  UL 300, or OSHA/ASHRAE regulatory compliance.
+- Uses a steady constant eddy-viscosity Boussinesq closure (`nu_eff`, `Pr_t`)
+  on staircase voxels (`O(dx)`); makes no transient LES/DNS vortex-shedding or
+  mesh-independent certification claim from a single coarse grid.
 
 ## Parts
 

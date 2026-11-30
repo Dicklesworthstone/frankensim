@@ -106,8 +106,16 @@ fn g1_equal_pressure_different_gases_remain_at_rest_without_species_exchange() {
         assert_eq!(report.exterior_pressure_work_j, 0.0);
         let dt = report.gas.left.elapsed.value();
         // Independent p*A*dt on opposite faces of the impermeable piston.
-        close(report.gas.left.right_boundary_change.momentum, -AREA * dt, 2e-15);
-        close(report.gas.right.left_boundary_change.momentum, AREA * dt, 2e-15);
+        close(
+            report.gas.left.right_boundary_change.momentum,
+            -AREA * dt,
+            2e-15,
+        );
+        close(
+            report.gas.right.left_boundary_change.momentum,
+            AREA * dt,
+            2e-15,
+        );
         assert_eq!(report.gas.left.elapsed, report.gas.right.elapsed);
         assert_eq!(left.time(), right.time());
         for (side, original) in [(&left, before[0]), (&right, before[1])] {
@@ -140,17 +148,30 @@ fn g1_both_resolved_pressures_feed_back_into_motion_work_and_support_balance() {
     for _ in 0..40 {
         let report = left
             .step_with_shared_piston(
-                &mut right, &mut piston, Time::new(0.001), StepControl::default(),
-                external, controls(), || false,
+                &mut right,
+                &mut piston,
+                Time::new(0.001),
+                StepControl::default(),
+                external,
+                controls(),
+                || false,
             )
             .unwrap();
         let shifted = shifted_left
             .step_with_shared_piston(
-                &mut shifted_right, &mut shifted_piston, Time::new(0.001),
-                StepControl::default(), external, controls(), || false,
+                &mut shifted_right,
+                &mut shifted_piston,
+                Time::new(0.001),
+                StepControl::default(),
+                external,
+                controls(),
+                || false,
             )
             .unwrap();
-        assert_eq!(report, shifted, "separate source energy datums must not drive the piston");
+        assert_eq!(
+            report, shifted,
+            "separate source energy datums must not drive the piston"
+        );
         assert_eq!(left.states, shifted_left.states);
         assert_eq!(right.states, shifted_right.states);
         assert_eq!(piston, shifted_piston);
@@ -172,10 +193,12 @@ fn g1_both_resolved_pressures_feed_back_into_motion_work_and_support_balance() {
             -report.midpoint_velocity_m_s * report.gas_impulse_n_s,
             2e-14,
         );
-        assert_eq!(left.mesh().positions()[left.cell_count()], right.mesh().positions()[0]);
+        assert_eq!(
+            left.mesh().positions()[left.cell_count()],
+            right.mesh().positions()[0]
+        );
         close(
-            left.mesh().volumes().iter().sum::<f64>()
-                + right.mesh().volumes().iter().sum::<f64>(),
+            left.mesh().volumes().iter().sum::<f64>() + right.mesh().volumes().iter().sum::<f64>(),
             2.0 * AREA,
             3e-14,
         );
@@ -184,24 +207,28 @@ fn g1_both_resolved_pressures_feed_back_into_motion_work_and_support_balance() {
         imposed_impulse += external * gas.left.elapsed.value();
     }
     let after = [left.totals(), right.totals()];
-    for (side, initial, final_state) in [
-        (&left, before[0], after[0]),
-        (&right, before[1], after[1]),
-    ] {
+    for (side, initial, final_state) in
+        [(&left, before[0], after[0]), (&right, before[1], after[1])]
+    {
         for k in 0..side.gas().species_count() {
-            close(final_state.species_masses[k], initial.species_masses[k], 3e-13);
+            close(
+                final_state.species_masses[k],
+                initial.species_masses[k],
+                3e-13,
+            );
         }
     }
     let kinetic = 0.5 * piston.mass_kg() * piston.velocity_m_s().powi(2);
     close(
-        after[0].energy - before[0].energy + after[1].energy - before[1].energy
-            + kinetic - work,
+        after[0].energy - before[0].energy + after[1].energy - before[1].energy + kinetic - work,
         0.0,
         8e-10,
     );
     close(
         after[0].momentum - before[0].momentum + after[1].momentum - before[1].momentum
-            + piston.mass_kg() * piston.velocity_m_s() + supports - imposed_impulse,
+            + piston.mass_kg() * piston.velocity_m_s()
+            + supports
+            - imposed_impulse,
         0.0,
         8e-11,
     );
@@ -226,17 +253,24 @@ fn g1_both_resolved_pressures_feed_back_into_motion_work_and_support_balance() {
 
 #[test]
 fn g1_common_right_chamber_cfl_shortening_replays_both_original_moving_fields() {
-    let make = || (
-        chamber(left_gas(0.0), 0.0, 1.0, 8, AREA, 2.0),
-        chamber(right_gas(0.0), 1.0, 0.1, 40, AREA, 1.6),
-    );
+    let make = || {
+        (
+            chamber(left_gas(0.0), 0.0, 1.0, 8, AREA, 2.0),
+            chamber(right_gas(0.0), 1.0, 0.1, 40, AREA, 1.6),
+        )
+    };
     let (mut left, mut right) = make();
     let (mut replay_left, mut replay_right) = make();
     let mut piston = Piston::new(0.4, 0.0).unwrap();
     let report = left
         .step_with_shared_piston(
-            &mut right, &mut piston, Time::new(0.1), StepControl::default(), 0.0,
-            controls(), || false,
+            &mut right,
+            &mut piston,
+            Time::new(0.1),
+            StepControl::default(),
+            0.0,
+            controls(),
+            || false,
         )
         .unwrap();
     assert!(report.gas.left.elapsed.value() < 0.001);
@@ -245,8 +279,18 @@ fn g1_common_right_chamber_cfl_shortening_replays_both_original_moving_fields() 
     assert!(report.gas.left.maximum_cfl <= 0.40000000000001);
     assert!(report.gas.right.maximum_cfl <= 0.40000000000001);
     for (reference, accepted, side, speeds) in [
-        (&mut replay_left, &left, report.gas.left, [0.0, report.midpoint_velocity_m_s]),
-        (&mut replay_right, &right, report.gas.right, [report.midpoint_velocity_m_s, 0.0]),
+        (
+            &mut replay_left,
+            &left,
+            report.gas.left,
+            [0.0, report.midpoint_velocity_m_s],
+        ),
+        (
+            &mut replay_right,
+            &right,
+            report.gas.right,
+            [report.midpoint_velocity_m_s, 0.0],
+        ),
     ] {
         let replay = reference
             .step_with_moving_walls(
@@ -270,8 +314,16 @@ fn g1_common_right_chamber_cfl_shortening_replays_both_original_moving_fields() 
         for (a, b) in reference.states.iter().zip(&accepted.states) {
             close(*a, *b, 4e-14);
         }
-        close(replay.left_boundary_change.energy, side.left_boundary_change.energy, 2e-14);
-        close(replay.right_boundary_change.energy, side.right_boundary_change.energy, 2e-14);
+        close(
+            replay.left_boundary_change.energy,
+            side.left_boundary_change.energy,
+            2e-14,
+        );
+        close(
+            replay.right_boundary_change.energy,
+            side.right_boundary_change.energy,
+            2e-14,
+        );
     }
     assert_eq!(left.time(), right.time());
 }
@@ -283,7 +335,13 @@ fn g4_late_cancel_and_coupling_refusals_preserve_both_chambers_and_replay() {
     let mut piston = Piston::new(0.4, 0.0).unwrap();
     let mut reference_piston = piston;
     step(&mut left, &mut right, &mut piston, || false).unwrap();
-    step(&mut reference_left, &mut reference_right, &mut reference_piston, || false).unwrap();
+    step(
+        &mut reference_left,
+        &mut reference_right,
+        &mut reference_piston,
+        || false,
+    )
+    .unwrap();
     let left_state = left.states.clone();
     let right_state = right.states.clone();
     let left_mesh = left.mesh().clone();
@@ -291,10 +349,15 @@ fn g4_late_cancel_and_coupling_refusals_preserve_both_chambers_and_replay() {
     let time = left.time();
     let original_piston = piston;
     let mut polls = 0;
-    let expected = step(&mut reference_left, &mut reference_right, &mut reference_piston, || {
-        polls += 1;
-        false
-    })
+    let expected = step(
+        &mut reference_left,
+        &mut reference_right,
+        &mut reference_piston,
+        || {
+            polls += 1;
+            false
+        },
+    )
     .unwrap();
     assert!(polls > 100);
     let mut count = 0;
@@ -325,10 +388,12 @@ fn g4_late_cancel_and_coupling_refusals_preserve_both_chambers_and_replay() {
             0 => right = chamber(right_gas(0.0), 1.01, 1.0, 20, AREA, 2.0),
             1 => right = chamber(right_gas(0.0), 1.0, 1.0, 20, 2.0 * AREA, 2.0),
             2 => right.time = 0.01,
-            _ => right.boundaries = Boundaries::Ends {
-                left: Boundary::Reflecting,
-                right: Boundary::Transmissive,
-            },
+            _ => {
+                right.boundaries = Boundaries::Ends {
+                    left: Boundary::Reflecting,
+                    right: Boundary::Transmissive,
+                }
+            }
         }
         let left_state = left.states.clone();
         let right_state = right.states.clone();

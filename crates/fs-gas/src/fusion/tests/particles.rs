@@ -382,10 +382,23 @@ fn g1_particles_stiff_replenishment_retains_the_forced_steady_inventory() {
     );
     close(p.injected_ions_mol[1], supply * duration, 1e-12, 1e-18);
     close(p.exhausted_ions_mol[1], supply * duration, 3e-6, 1e-18);
-    close(p.injected_electrons_mol, p.injected_ions_mol[1], 1e-13, 1e-18);
-    close(p.exhausted_electrons_mol, p.exhausted_ions_mol[1], 1e-13, 1e-18);
+    close(
+        p.injected_electrons_mol,
+        p.injected_ions_mol[1],
+        1e-13,
+        1e-18,
+    );
+    close(
+        p.exhausted_electrons_mol,
+        p.exhausted_ions_mol[1],
+        1e-13,
+        1e-18,
+    );
     for (pool, (actual, expected)) in [
-        (result.state().heavy_temperature(), initial.heavy_temperature()),
+        (
+            result.state().heavy_temperature(),
+            initial.heavy_temperature(),
+        ),
         (
             result.state().electron_temperature(),
             initial.electron_temperature(),

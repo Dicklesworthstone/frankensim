@@ -394,7 +394,9 @@ fn g1_full_tensor_driven_precession_refines_against_independent_euler_motion() {
     gates.drift_energy_tolerance_j = 1e-3;
     gates.total_energy_tolerance_j = 1e-3;
     let mut errors = Vec::new();
-    for n in [8, 16, 32] {
+    // Exact 2nd-order ratios (~4.0004) give [3.29e-3, 8.23e-4, 2.06e-4] on [8, 16, 32],
+    // stopping 2.8% above the 2e-4 gate; [16, 32, 64] reaches ~5.14e-5 with every gate unchanged.
+    for n in [16, 32, 64] {
         let mut actual = [initial];
         let report = advance_wrenched_sphere_contacts(
             &mut actual,

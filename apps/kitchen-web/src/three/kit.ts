@@ -29,11 +29,18 @@ let bufW = 0;
 let bufH = 0;
 const ownGl = new WeakMap<object, THREE.WebGLRenderer>();
 const EACH = typeof location !== "undefined" && new URLSearchParams(location.search).get("gl") === "each";
+/**
+ * three reads each shader program's logs and link status back the first time it draws with it, to report a failed
+ * compile: four calls per program, each waiting on the GPU process. The built page skips them (as three advises for
+ * production); development, and `?shaders=check` (scripts/verify-chrome.mjs), keep them.
+ */
+const CHECK_SHADERS = import.meta.env.DEV || (typeof location !== "undefined" && new URLSearchParams(location.search).get("shaders") === "check");
 
 function sharedRenderer(): THREE.WebGLRenderer | null {
   if (shared !== undefined) return shared;
   try {
     shared = new THREE.WebGLRenderer({ canvas: document.createElement("canvas"), antialias: true, alpha: true, powerPreference: "high-performance" });
+    shared.debug.checkShaderErrors = CHECK_SHADERS;
     shared.setPixelRatio(1);
   } catch {
     shared = null;
@@ -181,6 +188,7 @@ export function viewGl(canvas: HTMLCanvasElement, opts: { alpha?: boolean; expos
   else
     try {
       r = new THREE.WebGLRenderer({ canvas, antialias: true, alpha, powerPreference: "high-performance" });
+      r.debug.checkShaderErrors = CHECK_SHADERS;
       r.outputColorSpace = THREE.SRGBColorSpace;
       r.toneMapping = THREE.ACESFilmicToneMapping;
       r.toneMappingExposure = exposure;
@@ -232,6 +240,35 @@ export interface ShaderGate {
    */
   defer(key: string, fn: () => void): void;
 }
+/**
+ * three's compileAsync, except that a material disposed while it compiles stops being waited for. three's own polls
+ * each material's program and throws once the material has been disposed (a piece swapped out before its shaders were
+ * ready, as picking pieces quickly in the equipment chapter does): its promise then never settled, so the gate counted
+ * it pending until its 4 s timeout, and the error went uncaught. After `giveUpMs` it stops asking: a lost context
+ * never reports a program ready, and three's would poll it every 10 ms for good.
+ */
+function compileSettled(renderer: THREE.WebGLRenderer, scene: THREE.Object3D, camera: THREE.Camera, giveUpMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const materials = renderer.compile(scene, camera);
+    const t0 = performance.now();
+    const check = () => {
+      for (const m of materials) {
+        const program = (renderer.properties.get(m) as { currentProgram?: { isReady(): boolean } }).currentProgram;
+        if (!program || program.isReady()) materials.delete(m);
+      }
+      if (materials.size === 0 || performance.now() - t0 > giveUpMs) resolve();
+      else setTimeout(check, 10);
+    };
+    // Without the extension three counts every program ready at once, and its first draw waits for the link: give the
+    // driver a moment's start first, as three's compileAsync does.
+    if (renderer.extensions.has("KHR_parallel_shader_compile")) check();
+    else setTimeout(check, 10);
+  });
+}
+
+/** How long a compile may hold a view's draw (ShaderGate). */
+const GATE_MS = 4000;
+
 export function shaderGate(renderer: THREE.WebGLRenderer, camera: THREE.Camera): ShaderGate {
   let pending = 0;
   const queued = new Map<string, () => void>();
@@ -239,8 +276,8 @@ export function shaderGate(renderer: THREE.WebGLRenderer, camera: THREE.Camera):
     ready: () => pending === 0,
     refresh(scene) {
       pending++;
-      const compiled = renderer.compileAsync(scene, camera).catch(() => undefined);
-      const timeout = new Promise((r) => setTimeout(r, 4000));
+      const compiled = compileSettled(renderer, scene, camera, GATE_MS).catch(() => undefined);
+      const timeout = new Promise((r) => setTimeout(r, GATE_MS));
       return Promise.race([compiled, timeout]).then(() => {
         if (--pending > 0) return;
         const fns = [...queued.values()];

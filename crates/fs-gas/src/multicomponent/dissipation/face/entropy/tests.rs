@@ -60,7 +60,9 @@ fn trace<'a>(gas: &MixtureGas, rho: &'a [f64; 2], u: f64, t: f64) -> Trace<'a> {
             .map(|(r, m)| r / m.molar_mass().value())
             .sum::<f64>();
     let q = gas.conserved(rho, u, p).unwrap();
-    let primitive = gas.decode_cell(q.as_cell(), Some(t), &mut || false).unwrap();
+    let primitive = gas
+        .decode_cell(q.as_cell(), Some(t), &mut || false)
+        .unwrap();
     Trace {
         densities: rho,
         primitive,

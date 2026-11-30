@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	mi-2023-ss316l-toray-tgp-h-060-electrical-contact-interface
+redistribution	permitted	Molecules 2023, 28(6), 2821 (DOI 10.3390/molecules28062821, PMC10057137) is open access under CC BY 4.0; attributed factual rows only, no figures or text reproduced
+citation	Mi, B., Wang, Q., Xu, Y., Qin, Z., Chen, Z., and Wang, H., Improvement in Corrosion Resistance and Interfacial Contact Resistance Properties of 316L Stainless Steel by Coating with Cr, Ti Co-Doped Amorphous Carbon Films in the Environment of the PEMFCs, Molecules 28(6), 2821 (2023), DOI 10.3390/molecules28062821, PMC10057137
+license	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+source	primary	interface.tsv	interface-tsv-v1

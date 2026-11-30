@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-TOASTER-CONVEYOR-2800W",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_toast_01a_toaster.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "conveyor-and-popup-toasters",
+  "known_limits": [
+    "Surface moisture depletion uses a fixed 1.0 mm outer evaporation zone in [S-W1]; full porous crust thickness growth lands in Wave 2.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-1 [S-W1] 2-band spectral quartz-IR radiosity + 1D bread-slice conduction with mass-conserved outer-layer moisture depletion + Arrhenius-a_w Maillard probe resolves pale/golden/dark browning vs belt dwell speed and steep surface-to-crumb gradients. Lacks internal porous crumb-to-crust vapor transport and bread shrinkage/warping until Wave 2 (KM1.1 / KM9.2b).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Internal porous evaporation-condensation front and vapor diffusion inside crumb (Wave 2 fs-porous)",
+    "Bread slice curling, sugar-content caramelization variation (brioche vs sourdough), and pyrolysis smoke onset"
+  ],
+  "physics_present": [
+    "Two-band spectral diffuse radiosity (fs-conduction::component::EnclosureRadiosityComponent::two_band_kitchen_ir)",
+    "1D implicit finite-volume bread-slice conduction with explicit mass-conserved surface moisture inventory depletion",
+    "KM0.4 Arrhenius-a_w Maillard CIELAB Delta_E* kinetics probe (fs-conduction::component::ThermalLethalityAndSurfaceKineticsProbe)"
+  ],
+  "provenance": [
+    {
+      "parameter": "maillard_ea_j_mol",
+      "source": "data/matdb/kitchen-v1/kinetics/maillard-browning",
+      "source_tier": "published-experiment",
+      "value": "118000 J/mol"
+    },
+    {
+      "parameter": "bread_crumb_plateau",
+      "source": "vvreg:kitchen-zhang-datta-bread-core-plateau",
+      "source_tier": "published-experiment",
+      "value": "372.15 K (~99 C)"
+    }
+  ],
+  "reference_protocol": "Zhang & Datta (2006) bread thermal transport plateau (vvreg:kitchen-zhang-datta-bread-core-plateau) + KM0.4 Maillard Delta_E* onset across 35 s / 60 s / 90 s belt dwell.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

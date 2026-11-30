@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-atkins-blade-food-cutting
+redistribution	permitted	Published peer-reviewed Atkins blade-food fracture toughness, shear yield, flank friction, and Archard wear parameters; attribution retained
+citation	Atkins blade-food cutting mechanics (fracture toughness G_c, shear yield k, Young modulus E, flank friction mu, Archard blade wear) [provenance:measured/empirical]: Atkins (2009) The Science and Engineering of Cutting; Goh et al. (2005) J Mater Sci 40:1095-1102; Alvarez et al. (2000) J Texture Stud 31:457-473
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

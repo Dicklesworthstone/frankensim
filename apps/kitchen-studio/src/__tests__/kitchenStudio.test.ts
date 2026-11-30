@@ -1,0 +1,452 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  EQUIPMENT_CATALOG,
+  KITCHEN_ARCHETYPES,
+  findOemBrandLeak,
+  getBlueprint,
+  isValidGenericArchetypeId,
+} from "../sim/KitchenSpecs.ts";
+import { ParamBus } from "../sim/ParamBus.ts";
+import {
+  KitchenPhysicsEngine,
+  buildManifestForExemplar,
+  computeGosneyOlamaInfiltrationW,
+  computeHeskestadEntrainmentKgS,
+  computeHoodCaptureEfficiency,
+  computeMaillardProgress,
+} from "../sim/PhysicsModel.ts";
+import {
+  blenderZUpToWebglYUp,
+  decodeReplayBinaryV2,
+  encodeReplayBinaryV2,
+  interpolateReplayFrames,
+  parseAndValidateScene3dManifest,
+  quatFromAxisAngle,
+  resolveOriginCapability,
+  slerpQuat,
+  webglYUpToBlenderZUp,
+  type SimReplayArchiveV2,
+} from "../sim/ReplaySchema.ts";
+import { TickScheduler, createLcg } from "../sim/TickScheduler.ts";
+import {
+  CLIMATE_PRESETS,
+  computeComparisonDiff,
+  getClimateSpec,
+} from "../controls/ComparisonEngine.ts";
+import { buildCanonicalWhatIfFsim } from "../controls/NativeLoopbackClient.ts";
+import {
+  evaluateWalkInSurrogatePack,
+  FDA_BOX_AIR_MAX_DECIDEGF,
+} from "../controls/SurrogatePackEvaluator.ts";
+import {
+  THERMAL_MAX_C,
+  THERMAL_MIN_C,
+  relativeLuminance,
+  thermalColorFromCelsius,
+} from "../three/ProceduralMaterials.ts";
+
+describe("TickScheduler & Seeded LCG Determinism", () => {
+  it("produces bit-identical seeded LCG streams for identical seeds", () => {
+    const a = createLcg(0x51a7f3);
+    const b = createLcg(0x51a7f3);
+    for (let i = 0; i < 64; i += 1) {
+      assert.equal(a.nextU32(), b.nextU32());
+    }
+  });
+
+  it("caps fixed-dt substeps at maxCatchup = 3 and re-anchors on tab-switch gap", () => {
+    const sched = new TickScheduler({ fixedDtSec: 1 / 60, maxCatchup: 3, reanchorGapSec: 0.25 });
+    let steps = 0;
+
+    // First host frame establishes baseline anchor
+    const r0 = sched.advanceHostFrame(1000, () => {
+      steps += 1;
+    });
+    assert.equal(r0.reanchored, true);
+    assert.equal(r0.stepsExecuted, 0);
+
+    // 100 ms delta (~6 fixed frames) must cap at maxCatchup = 3
+    const r1 = sched.advanceHostFrame(1100, () => {
+      steps += 1;
+    });
+    assert.equal(r1.reanchored, false);
+    assert.equal(r1.stepsExecuted, 3);
+    assert.equal(steps, 3);
+
+    // Tab switch jump of 2.5 s (> 0.25 s) must re-anchor cleanly with 0 catchup ticks
+    const r2 = sched.advanceHostFrame(3600, () => {
+      steps += 1;
+    });
+    assert.equal(r2.reanchored, true);
+    assert.equal(r2.stepsExecuted, 0);
+    assert.equal(steps, 3);
+
+    // Pause prevents advancing and re-anchors on resume
+    sched.setPaused(true);
+    const r3 = sched.advanceHostFrame(3650, () => {
+      steps += 1;
+    });
+    assert.equal(r3.stepsExecuted, 0);
+    sched.setPaused(false);
+    const r4 = sched.advanceHostFrame(3700, () => {
+      steps += 1;
+    });
+    assert.equal(r4.reanchored, true);
+    assert.equal(r4.stepsExecuted, 0);
+
+    // Playback speed honors the full 0.25x..16x HUD/ParamBus range
+    sched.setSpeed(16);
+    assert.equal(sched.speed, 16);
+    sched.setSpeed(99);
+    assert.equal(sched.speed, 16);
+    sched.setSpeed(0.25);
+    assert.equal(sched.speed, 0.25);
+  });
+});
+
+describe("ParamBus Canonical Aliases & Bounds", () => {
+  it("resolves aliases, clamps out-of-range values, and notifies subscribers once per change", () => {
+    const bus = new ParamBus();
+    const events: [string, number][] = [];
+    const unsub = bus.subscribe((k, v) => events.push([k, v]));
+
+    assert.equal(bus.resolveKey("exhaust_cfm"), "hood_cfm");
+    assert.equal(bus.resolveKey("t_ambient_c"), "ambient_temp_c");
+    assert.equal(bus.resolveKey("firing_rate"), "burner_firing_pct");
+
+    // Set via alias & verify upper clamping
+    const clamped = bus.set("exhaust_cfm", 99999);
+    assert.equal(clamped, 14000);
+    assert.equal(bus.get("hood_cfm"), 14000);
+    assert.equal(events.length, 1);
+
+    // Redundant identical write produces no duplicate notification
+    bus.set("hood_cfm", 14000);
+    assert.equal(events.length, 1);
+
+    // Non-finite values recover safely to default
+    const safeVal = bus.set("ambient_temp_c", Number.NaN);
+    assert.equal(safeVal, 25.0);
+
+    unsub();
+  });
+});
+
+describe("ReplaySchema, Quaternion SLERP & Scene3D Contract", () => {
+  it("performs shortest-arc unit quaternion SLERP even with antipodal sign flip", () => {
+    const qa = quatFromAxisAngle([0, 0, 1], 0.2);
+    const qb = quatFromAxisAngle([0, 0, 1], 0.8);
+    // Negate qb (same 3D orientation, negative dot product)
+    const qbNeg = [-qb[0], -qb[1], -qb[2], -qb[3]] as const;
+    const mid = slerpQuat(qa, qbNeg, 0.5);
+    const expected = quatFromAxisAngle([0, 0, 1], 0.5);
+
+    const norm = Math.hypot(mid[0], mid[1], mid[2], mid[3]);
+    assert.ok(Math.abs(norm - 1) < 1e-12, `SLERP output must be unit length, got ${norm}`);
+    const dot = Math.abs(
+      mid[0] * expected[0] + mid[1] * expected[1] + mid[2] * expected[2] + mid[3] * expected[3],
+    );
+    assert.ok(dot > 0.999999, `Antipodal SLERP must take shortest arc (dot=${dot})`);
+  });
+
+  it("round-trips Blender Z-up <-> WebGL Y-up coordinates losslessly", () => {
+    const orig = [3.45, 7.12, 1.88] as const;
+    const gl = blenderZUpToWebglYUp(orig);
+    assert.deepEqual(gl, [3.45, 1.88, -7.12]);
+    const back = webglYUpToBlenderZUp(gl);
+    assert.deepEqual(back, orig);
+  });
+
+  it("validates all 5 canonical kitchen archetypes for SI room bounds, triangle budgets, and Law V-L16", () => {
+    assert.equal(KITCHEN_ARCHETYPES.length, 5);
+    for (const arch of KITCHEN_ARCHETYPES) {
+      assert.ok(isValidGenericArchetypeId(arch.archetype_id));
+      const manifest = buildManifestForExemplar(arch.slug);
+      const raw = JSON.stringify(manifest);
+      const parsed = parseAndValidateScene3dManifest(raw);
+
+      assert.equal(parsed.archetype_id, arch.archetype_id);
+      assert.ok(parsed.triangle_count <= parsed.max_triangle_budget);
+      assert.ok(parsed.max_triangle_budget <= 150000);
+      assert.equal(findOemBrandLeak(raw), null);
+
+      // Verify every fixture fits inside room shell
+      for (const fx of parsed.fixtures) {
+        assert.ok(fx.world_aabb_m.min_m[0] >= -1e-4, `${arch.slug}:${fx.fixture_id} minX`);
+        assert.ok(fx.world_aabb_m.min_m[1] >= -1e-4, `${arch.slug}:${fx.fixture_id} minY`);
+        assert.ok(fx.world_aabb_m.min_m[2] >= -1e-4, `${arch.slug}:${fx.fixture_id} minZ`);
+        assert.ok(fx.world_aabb_m.max_m[0] <= parsed.room_shell.width_m + 1e-4, `${arch.slug}:${fx.fixture_id} maxX`);
+        assert.ok(fx.world_aabb_m.max_m[1] <= parsed.room_shell.depth_m + 1e-4, `${arch.slug}:${fx.fixture_id} maxY`);
+        assert.ok(fx.world_aabb_m.max_m[2] <= parsed.room_shell.ceiling_height_m + 1e-4, `${arch.slug}:${fx.fixture_id} maxZ`);
+      }
+
+      // Verify zero static floor-level fixture overlaps
+      const bp = getBlueprint(arch.slug);
+      const floorFixtures = bp.fixtures.filter((f) => {
+        const s = EQUIPMENT_CATALOG[f.archetype_id];
+        return s && s.category !== "ventilation" && f.z_m < 0.5;
+      });
+      for (let i = 0; i < floorFixtures.length; i += 1) {
+        const a = floorFixtures[i]!;
+        const sa = EQUIPMENT_CATALOG[a.archetype_id]!;
+        for (let j = i + 1; j < floorFixtures.length; j += 1) {
+          const b = floorFixtures[j]!;
+          const sb = EQUIPMENT_CATALOG[b.archetype_id]!;
+          const overlapX = a.x_m < b.x_m + sb.width_m - 1e-3 && a.x_m + sa.width_m > b.x_m + 1e-3;
+          const overlapY = a.y_m < b.y_m + sb.depth_m - 1e-3 && a.y_m + sa.depth_m > b.y_m + 1e-3;
+          assert.equal(
+            overlapX && overlapY,
+            false,
+            `${arch.slug}: static overlap between ${a.fixture_id} and ${b.fixture_id}`,
+          );
+        }
+      }
+    }
+  });
+
+  it("round-trips fldt.catering.sim_replay.v2 binary frames and interpolates consistently", () => {
+    const bus = new ParamBus();
+    const engine = new KitchenPhysicsEngine("fast-casual-v1", null, "surrogate");
+    const f0 = engine.evaluateAt(0, 0, bus.snapshot());
+    const f1 = engine.evaluateAt(1.0, 60, bus.snapshot());
+
+    const archive: SimReplayArchiveV2 = {
+      schema_id: "fldt.catering.sim_replay.v2",
+      exemplar_slug: "fast-casual-v1",
+      duration_sec: 1.0,
+      frames: [f0, f1],
+    };
+
+    const bytes = encodeReplayBinaryV2(archive);
+    const decoded = decodeReplayBinaryV2(bytes);
+    assert.equal(decoded.frames.length, 2);
+    assert.equal(decoded.exemplar_slug, "fast-casual-v1");
+    assert.equal(decoded.frames[1]!.tick_index, 60);
+
+    const mid = interpolateReplayFrames(decoded.frames[0]!, decoded.frames[1]!, 0.5);
+    assert.ok(Math.abs(mid.sim_time_sec - 0.5) < 1e-9);
+    assert.equal(mid.equipment.length, f0.equipment.length);
+    assert.equal(mid.cooks.length, f0.cooks.length);
+  });
+
+  it("rejects Law V-L16 OEM brand leaks fail-closed without embedding literal brand text", () => {
+    // Synthesize a forbidden token dynamically from ASCII codes so source stays 100% brand-free
+    const forbiddenToken = String.fromCharCode(104, 111, 98, 97, 114, 116);
+    assert.equal(findOemBrandLeak(`Fixture ${forbiddenToken} mixer`), forbiddenToken);
+    assert.throws(
+      () => parseAndValidateScene3dManifest(JSON.stringify({ scene_id: forbiddenToken })),
+      /Law V-L16/,
+    );
+  });
+});
+
+describe("Thermal IR Colormap Calibration & Origin Badge Honesty", () => {
+  it("calibrates 20°C -> 350°C Inferno ramp with strictly monotonic luminance", () => {
+    const cold = thermalColorFromCelsius(THERMAL_MIN_C);
+    const hot = thermalColorFromCelsius(THERMAL_MAX_C);
+    assert.ok(cold.b > cold.r, "20°C endpoint must be cool deep indigo");
+    assert.ok(hot.r > 0.95 && hot.g > 0.95, "350°C endpoint must be bright pale yellow");
+
+    let prevLum = -1;
+    for (let temp = THERMAL_MIN_C; temp <= THERMAL_MAX_C; temp += 10) {
+      const rgb = thermalColorFromCelsius(temp);
+      const lum = relativeLuminance(rgb);
+      assert.ok(lum > prevLum, `Luminance must increase monotonically at ${temp}°C (${lum} <= ${prevLum})`);
+      prevLum = lum;
+    }
+
+    // Out-of-bounds clamping stays finite and within [0, 1]
+    const subzero = thermalColorFromCelsius(-18);
+    const extreme = thermalColorFromCelsius(600);
+    assert.deepEqual(subzero, cold);
+    assert.deepEqual(extreme, hot);
+  });
+
+  it("never claims Core Solve [WASM] unless a live callable step() export is probed", () => {
+    const noMod = resolveOriginCapability(null, "wasm");
+    assert.equal(noMod.badge, "Certified Surrogate [Reduced Rung]");
+    assert.equal(noMod.wasmExportVerified, false);
+
+    const emptyMod = resolveOriginCapability({}, "wasm");
+    assert.equal(emptyMod.badge, "Certified Surrogate [Reduced Rung]");
+    assert.equal(emptyMod.wasmExportVerified, false);
+
+    const liveWasm = resolveOriginCapability({ step: () => 0 }, "wasm");
+    assert.equal(liveWasm.badge, "Core Solve [WASM]");
+    assert.equal(liveWasm.wasmExportVerified, true);
+
+    const nativeReplay = resolveOriginCapability(null, "native_replay");
+    assert.equal(nativeReplay.badge, "Core Solve [Native Replay]");
+
+    const kinematic = resolveOriginCapability(null, "kinematic");
+    assert.equal(kinematic.badge, "Kinematic Replay");
+  });
+});
+
+describe("Coupled Commercial Kitchen Physics Equations", () => {
+  it("responds physically to hood CFM, walk-in door duty, and burner firing changes", () => {
+    const bus = new ParamBus();
+    const engine = new KitchenPhysicsEngine("fast-casual-v1", null, "surrogate");
+
+    // 1. Hood capture responds sharply to exhaust CFM reduction (Heskestad plume spillage)
+    bus.set("hood_cfm", 5200);
+    const highFlow = engine.evaluateAt(24, 1440, bus.snapshot());
+    bus.set("hood_cfm", 900);
+    const lowFlow = engine.evaluateAt(24, 1440, bus.snapshot());
+    assert.ok(
+      highFlow.plume.capture_efficiency > lowFlow.plume.capture_efficiency + 0.2,
+      `Expected capture efficiency drop: high=${highFlow.plume.capture_efficiency} low=${lowFlow.plume.capture_efficiency}`,
+    );
+    assert.ok(
+      lowFlow.plume.upper_zone_wbgt_c > highFlow.plume.upper_zone_wbgt_c + 1.0,
+      "Under-exhausted hood must elevate upper-zone WBGT heat stress",
+    );
+
+    // 2. Walk-in infiltration responds strictly to Gosney-Olama door open duty
+    bus.set("hood_cfm", 4800);
+    bus.set("walkin_door_duty_pct", 0);
+    const closedDoor = engine.evaluateAt(24, 1440, bus.snapshot());
+    bus.set("walkin_door_duty_pct", 35);
+    const openDoor = engine.evaluateAt(24, 1440, bus.snapshot());
+    assert.ok(openDoor.plume.walkin_infiltration_w > closedDoor.plume.walkin_infiltration_w + 500);
+    assert.ok(openDoor.plume.walkin_air_temp_c > closedDoor.plume.walkin_air_temp_c + 0.5);
+
+    // 3. Analytical leaf formulas sanity checks
+    assert.ok(computeHeskestadEntrainmentKgS(40, 1.1) > computeHeskestadEntrainmentKgS(10, 1.1));
+    assert.ok(computeHoodCaptureEfficiency(4800, 1.2) > computeHoodCaptureEfficiency(1200, 1.2));
+    assert.ok(computeGosneyOlamaInfiltrationW(28, 3, 0.5) > 1000);
+    assert.ok(computeMaillardProgress(210, 120) > computeMaillardProgress(130, 120));
+    assert.equal(computeMaillardProgress(85, 300), 0);
+  });
+
+  it("maintains positive aisle clearance (min_clearance_mm > 0) across all 5 exemplars over full 180s rush", () => {
+    const bus = new ParamBus();
+    for (const arch of KITCHEN_ARCHETYPES) {
+      const engine = new KitchenPhysicsEngine(arch.slug, null, "surrogate");
+      bus.set("hood_cfm", arch.design_exhaust_cfm);
+      for (let t = 0; t <= 180; t += 2) {
+        const snap = engine.evaluateAt(t, t * 60, bus.snapshot());
+        assert.ok(
+          snap.clearance.min_clearance_mm > 0,
+          `${arch.slug} @ t=${t}s had collision (${snap.clearance.min_clearance_mm} mm between ${snap.clearance.bottleneck_pair.join(" & ")})`,
+        );
+      }
+    }
+  });
+});
+
+describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engine", () => {
+  it("Fuel Swap (Gas <-> Induction) cuts convective hood load & RTU cooling kW", () => {
+    const bus = new ParamBus();
+    const engine = new KitchenPhysicsEngine("michelin-brigade-v1", null, "surrogate");
+    bus.set("hood_cfm", 5200);
+    bus.set("burner_firing_pct", 85);
+
+    bus.set("fuel_mode", 0); // Gas
+    const gasSnap = engine.evaluateAt(30, 1800, bus.snapshot());
+    bus.set("fuel_mode", 1); // Induction
+    const indSnap = engine.evaluateAt(30, 1800, bus.snapshot());
+
+    assert.equal(gasSnap.plume.fuel_mode, "gas");
+    assert.equal(indSnap.plume.fuel_mode, "induction");
+    assert.ok(
+      indSnap.plume.convective_heat_kw < gasSnap.plume.convective_heat_kw * 0.72,
+      `Expected induction convective heat (${indSnap.plume.convective_heat_kw}) << gas (${gasSnap.plume.convective_heat_kw})`,
+    );
+    assert.ok(
+      (indSnap.plume.rtu_cooling_kw ?? 0) < (gasSnap.plume.rtu_cooling_kw ?? 0),
+      "Induction must lower RTU cooling kW vs open gas",
+    );
+  });
+
+  it("Climate & Altitude presets model Denver 5,280 ft boiling/density and Phoenix 115 F derating", () => {
+    assert.equal(CLIMATE_PRESETS.length, 3);
+    const sea = getClimateSpec(0);
+    const denver = getClimateSpec(1);
+    const phoenix = getClimateSpec(2);
+
+    assert.equal(sea.boilingPointC, 100.0);
+    assert.equal(denver.pressureKpa, 83.5);
+    assert.equal(denver.boilingPointC, 94.6);
+    assert.ok(denver.airDensityKgM3 < sea.airDensityKgM3 * 0.85);
+    assert.ok(phoenix.iceHarvestDerate < 0.7);
+    assert.ok(phoenix.r744Cop < 2.0);
+
+    const bus = new ParamBus();
+    const engine = new KitchenPhysicsEngine("catering-commissary-v1", null, "surrogate");
+    bus.set("climate_preset", 1);
+    const denSnap = engine.evaluateAt(20, 1200, bus.snapshot());
+    assert.equal(denSnap.plume.boiling_point_c, 94.6);
+
+    bus.set("climate_preset", 2);
+    bus.set("ambient_temp_c", 46.1);
+    const phxSnap = engine.evaluateAt(20, 1200, bus.snapshot());
+    assert.equal(phxSnap.plume.r744_cop, 1.72);
+    assert.ok(phxSnap.plume.upper_zone_wbgt_c > denSnap.plume.upper_zone_wbgt_c + 10.0);
+  });
+
+  it("Exact-integer Walk-In surrogate flags 25-pan 4-in FAIL > 41 F, certifies T-1/T-0 2-in PASS, and escalates OOD fail-closed", () => {
+    const dump25 = evaluateWalkInSurrogatePack({
+      hot_pans_count: 25,
+      pan_depth_tenths_in: 40,
+      prechill_temp_decidegf: 1600,
+      door_open_min_per_hr: 10,
+      evap_capacity_btu_hr: 12000,
+      staggered_t1_t0: false,
+    });
+    assert.equal(dump25.decision, "use_surrogate");
+    assert.equal(dump25.in_validity_domain, true);
+    assert.ok(
+      dump25.peak_box_air_decidegf > FDA_BOX_AIR_MAX_DECIDEGF,
+      `25-pan 4in dump must breach 41.0 F, got ${dump25.peak_box_air_decidegf / 10} F`,
+    );
+    assert.equal(dump25.fda_box_air_pass, false);
+
+    const t1t0 = evaluateWalkInSurrogatePack({
+      hot_pans_count: 25,
+      pan_depth_tenths_in: 20,
+      prechill_temp_decidegf: 1600,
+      door_open_min_per_hr: 6,
+      evap_capacity_btu_hr: 12000,
+      staggered_t1_t0: true,
+    });
+    assert.equal(t1t0.decision, "use_surrogate");
+    assert.equal(t1t0.in_validity_domain, true);
+    assert.ok(
+      t1t0.peak_box_air_decidegf + t1t0.half_width_box_air_decidegf <= FDA_BOX_AIR_MAX_DECIDEGF,
+      `Certified T-1/T-0 2in schedule upper conformal bound must pass <= 41.0 F, got ${t1t0.peak_box_air_decidegf / 10} +/- ${t1t0.half_width_box_air_decidegf / 10} F`,
+    );
+    assert.equal(t1t0.fda_box_air_pass, true);
+    assert.equal(t1t0.fda_stage1_pass, true);
+
+    // Fail-closed out-of-domain escalation (35 hot pans > 30 certified hull limit)
+    const ood = evaluateWalkInSurrogatePack({
+      hot_pans_count: 35,
+      pan_depth_tenths_in: 40,
+      prechill_temp_decidegf: 1600,
+      door_open_min_per_hr: 10,
+      evap_capacity_btu_hr: 12000,
+      staggered_t1_t0: false,
+    });
+    assert.equal(ood.decision, "escalate");
+    assert.equal(ood.in_validity_domain, false);
+    assert.ok(ood.escalate_reason !== null);
+  });
+
+  it("Split-screen comparison computes quantitative deltas and generates Law V-L16 clean canonical .fsim", () => {
+    const bus = new ParamBus();
+    const walkinDiff = computeComparisonDiff("catering-commissary-v1", "walkin_btu_wall", bus.snapshot(), 45, 2700);
+    assert.equal(walkinDiff.baseline.walkinPass41F, false);
+    assert.equal(walkinDiff.candidate.walkinPass41F, true);
+    assert.ok(walkinDiff.deltaPeakWalkinF < -4.0);
+
+    const fuelDiff = computeComparisonDiff("michelin-brigade-v1", "gas_vs_induction", bus.snapshot(), 45, 2700);
+    assert.ok(fuelDiff.deltaRtuCoolingKw < -1.0);
+    assert.ok(fuelDiff.deltaUpperWbgtC < -0.5);
+
+    const fsim = buildCanonicalWhatIfFsim("fast-casual-v1", bus.snapshot());
+    assert.equal(findOemBrandLeak(fsim), null);
+    assert.ok(fsim.includes("PreOperationalDesignScreen/NoRegulatoryCertification"));
+  });
+});

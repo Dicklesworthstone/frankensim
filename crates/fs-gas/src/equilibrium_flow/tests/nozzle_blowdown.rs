@@ -352,15 +352,20 @@ fn g4_replacing_the_prepared_path_cannot_rebase_birth_entropy_or_loosen_policy()
     let mut changed = controls().isentropic;
     changed.entropy_tolerance_j_k *= 2.0;
     for (temperature, policy) in [(0.9 * T0, controls().isentropic), (T0, changed)] {
-        let mut prepared = reservoir.prepare_depletion(
-            blowdown_controls().reservoir, || false,
-        ).unwrap();
+        let mut prepared = reservoir
+            .prepare_depletion(blowdown_controls().reservoir, || false)
+            .unwrap();
         // A mutable native path can be safely replaced in Rust. It must not
         // become the physical reservoir's new entropy reference or work policy.
         *prepared.isentrope() = EquilibriumIsentropeV1::new(
-            &chemistry, Temperature::new(temperature), Pressure::new(P0),
-            &feed(&chemistry), policy, || false,
-        ).unwrap();
+            &chemistry,
+            Temperature::new(temperature),
+            Pressure::new(P0),
+            &feed(&chemistry),
+            policy,
+            || false,
+        )
+        .unwrap();
         assert!(matches!(
             prepared.sample_remaining_mass(0.9 * reservoir.mass_kg(), || false),
             Err(EquilibriumBlowdownError::Invalid(_))

@@ -192,7 +192,7 @@ fn g3_regional_kelvin_and_maxwell_heat_excludes_gas_losses_on_the_same_driven_st
     ];
     let arms = [(0, 2e6, 0.001), (1, 5e6, 0.002), (1, 9e6, 0.0004)];
     let dg = duct(DgBoundary::Port(PortId(7)), DgBoundary::Closed)
-        .with_viscothermal(8, [50.0, 2000.0], 0.01)
+        .with_viscothermal(12, [20.0, 200.0], 0.01)
         .unwrap()
         .with_compliant_wall_relaxation_regions(&pins, &[Some(&spectra[0]), Some(&spectra[1])])
         .unwrap();
@@ -241,7 +241,7 @@ fn g3_regional_kelvin_and_maxwell_heat_excludes_gas_losses_on_the_same_driven_st
 #[test]
 fn g4_zero_solid_loss_and_source_budget_cancellation_refusals_preserve_native_state() {
     let gas = duct(DgBoundary::Port(PortId(7)), DgBoundary::Closed)
-        .with_viscothermal(8, [50.0, 2000.0], 0.01)
+        .with_viscothermal(12, [20.0, 200.0], 0.01)
         .unwrap();
     let gas_step = gas.propagator(DT, 1e-13).unwrap();
     assert!(

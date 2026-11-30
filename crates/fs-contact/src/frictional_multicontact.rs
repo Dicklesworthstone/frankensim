@@ -571,7 +571,7 @@ pub fn solve_frictional_contacts(
         }
         Ok((state.x, report.report))
     };
-    let (point, report) = if d == 0 {
+    let (mut point, report) = if d == 0 {
         (vec![], None)
     } else {
         let (point, report) = solve(vec![0.0; d])?;
@@ -587,6 +587,38 @@ pub fn solve_frictional_contacts(
         config,
         &mut **cancel.borrow_mut(),
     )?;
+    // Newton can converge on an inactive/separating contact with tiny negative
+    // normal roundoff (inside impulse_tolerance). Zeroing all three components
+    // of such a detached contact (since Coulomb capacity mu*max(p_n, 0) = 0)
+    // and re-auditing eliminates unphysical negative normal roundoff before
+    // global determinacy certification.
+    if (0..active.len()).any(|k| point[3 * k] < 0.0) {
+        let mut snapped = point.clone();
+        for k in 0..active.len() {
+            if snapped[3 * k] < 0.0 {
+                snapped[3 * k] = 0.0;
+                snapped[3 * k + 1] = 0.0;
+                snapped[3 * k + 2] = 0.0;
+            }
+        }
+        match audit(
+            contacts,
+            delassus,
+            &order,
+            &active,
+            &targets,
+            &snapped,
+            config,
+            &mut **cancel.borrow_mut(),
+        ) {
+            Ok(snapped_result) => {
+                point = snapped;
+                result = snapped_result;
+            }
+            Err(E::Cancelled) => return Err(E::Cancelled),
+            Err(_) => {}
+        }
+    }
     if range_witness.is_none() {
         if let Some(admission) = &range_admission {
             let velocity: Vec<_> = active
@@ -602,6 +634,57 @@ pub fn solve_frictional_contacts(
                 config,
                 &mut **cancel.borrow_mut(),
             )?;
+            if range_witness.is_none() {
+                let projected = normal_gauge::range_representative(
+                    admission,
+                    &point,
+                    config,
+                    &mut **cancel.borrow_mut(),
+                )?;
+                if let Some(mut candidate) = projected {
+                    if has_locked_tangent_pairs {
+                        locked_tangents::complete_tractions(
+                            &matrix,
+                            &free,
+                            &mu,
+                            &mut candidate,
+                            &mut **cancel.borrow_mut(),
+                        )?;
+                    }
+                    let checked = audit(
+                        contacts,
+                        delassus,
+                        &order,
+                        &active,
+                        &targets,
+                        &candidate,
+                        config,
+                        &mut **cancel.borrow_mut(),
+                    );
+                    match checked {
+                        Ok(representative) => {
+                            let velocity: Vec<_> = active
+                                .iter()
+                                .flat_map(|&i| representative.relative_velocities_after[i])
+                                .collect();
+                            range_witness = normal_gauge::direction_witness(
+                                admission,
+                                &mu,
+                                &candidate,
+                                &velocity,
+                                None,
+                                config,
+                                &mut **cancel.borrow_mut(),
+                            )?;
+                            if range_witness.is_some() {
+                                result = representative;
+                            }
+                        }
+                        Err(E::Cancelled) => return Err(E::Cancelled),
+                        _ => {}
+                    }
+                }
+            }
             if range_witness.is_none() {
                 let proposed = normal_gauge::coherent_representative(
                     admission,

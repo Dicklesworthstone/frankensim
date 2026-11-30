@@ -39,9 +39,7 @@ impl<M: FluidTransport> LaminarNetwork<M> {
             .iter()
             .fold(0.0, |total, value| det::hypot(total, value.abs()));
         if !state_norm.is_finite() {
-            return Err(invalid(
-                "harmonic network state norm is not representable",
-            ));
+            return Err(invalid("harmonic network state norm is not representable"));
         }
         let branch_flows = &response.output[boundary..];
         let mut node_flow = vec![C64::ZERO; self.topology.node_count];
@@ -54,9 +52,7 @@ impl<M: FluidTransport> LaminarNetwork<M> {
             let mapped = complex_dot(&self.flow_rows[edge], &response.state)?;
             let uncancelled = self.flow_norms[edge] * state_norm;
             if !uncancelled.is_finite() {
-                return Err(invalid(
-                    "harmonic branch-flow scale is not representable",
-                ));
+                return Err(invalid("harmonic branch-flow scale is not representable"));
             }
             close(
                 branch_flows[edge] - mapped,
@@ -76,8 +72,7 @@ impl<M: FluidTransport> LaminarNetwork<M> {
             }
 
             let mean = complex_dot(
-                &self.basis.energy_rows
-                    [edge * mean_count..(edge + 1) * mean_count],
+                &self.basis.energy_rows[edge * mean_count..(edge + 1) * mean_count],
                 &response.state[..mean_count],
             )?;
             let memory_start = self.offsets[edge];
@@ -188,10 +183,7 @@ fn close(
     tolerance: f64,
     what: &'static str,
 ) -> Result<(), HarmonicError> {
-    if !finite(residual)
-        || !scale.is_finite()
-        || residual.abs() > tolerance * scale.max(1.0e-300)
-    {
+    if !finite(residual) || !scale.is_finite() || residual.abs() > tolerance * scale.max(1.0e-300) {
         return Err(invalid(what));
     }
     Ok(())

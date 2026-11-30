@@ -18,6 +18,7 @@
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_mbd::component::network::ViscousNetwork;
+use std::cell::Cell;
 use std::rc::Rc;
 
 use fs_mbd::component::relaxation::{
@@ -383,6 +384,64 @@ fn held_wrenches() -> [Wrench; 3] {
     [force(0.3, 0.0, -0.1), force(0.0, 0.0, 0.0), force(-0.2, 0.4, 0.0)]
 }
 
+/// Each quantity within 1e-12 of its largest golden value; all bits on failure.
+fn golden(quantities: &[(&[f64], &[u64])]) {
+    let mut close = true;
+    for &(actual, bits) in quantities {
+        let golden: Vec<f64> = bits.iter().map(|&b| f64::from_bits(b)).collect();
+        let scale = golden.iter().fold(0.0, |s: f64, g| s.max(g.abs()));
+        close &= actual.len() == bits.len();
+        for (a, g) in actual.iter().zip(&golden) {
+            close &= (a - g).abs() <= 1e-12 * scale;
+        }
+    }
+    let found: Vec<Vec<u64>> = quantities
+        .iter()
+        .map(|(actual, _)| actual.iter().map(|x| x.to_bits()).collect())
+        .collect();
+    assert!(close, "{found:#x?}");
+}
+
+/// Zero factor rows (the x-only branch's five, and the unstated axes of the
+/// other branches, one of them preloaded with 0.15) leave the owner's dense
+/// system. The step stays near the full dense evolution's f64 bits, taken
+/// before that change (bead ks7e6).
+#[test]
+fn zero_factor_rows_keep_the_step_within_1e12_of_the_full_dense_one() {
+    let gravity = Gravity::new(Vec3::new(0.0, -1.0, -9.81)).expect("gravity");
+    let start = RelaxationState {
+        bodies: moving(),
+        memory: preloaded(),
+    };
+    let step = owner_step(&start, &held_wrenches(), gravity, 0.1);
+    let momenta: Vec<f64> = step
+        .states_after()
+        .iter()
+        .flat_map(|s| {
+            let (p, h) = (s.linear_momentum_world(), s.angular_momentum_body());
+            [p.x, p.y, p.z, h.x, h.y, h.z]
+        })
+        .collect();
+    let memory = step.memory_after().iter().flatten().flatten();
+    let memory: Vec<f64> = memory.copied().collect();
+    let energy = [step.dissipated_energy_j, step.memory_energy_change_j];
+    #[rustfmt::skip]
+    let (momenta_bits, memory_bits) = ([
+        0x4002a4070ce25a51, 0xbf868a704f376360, 0xbfff6aa61a3a061d, 0x3f44bd0eb51a997a,
+        0x3fd36bffda76ec29, 0xbfc8cda6de0a5362, 0xbff0c529fc0ca97f, 0xbfc1bcf1eb6c2e2c,
+        0xbff2e1265869d562, 0x3fb9389018645a79, 0x3f83e90cd73fff30, 0x3fd9e4c80aab437d,
+        0x3fe0e5bce3483ba2, 0xbff2910f71503469, 0xc0078b40b026e740, 0, 0, 0,
+    ], [
+        0xbf90857a92747989, 0, 0, 0, 0, 0, 0, 0xbf9f8240866ac4bc, 0, 0, 0x3f733238106cedf6,
+        0x3f94c999914c3546, 0xbfd044ebc4816af8, 0, 0, 0, 0, 0,
+    ]);
+    golden(&[
+        (&momenta, &momenta_bits),
+        (&memory, &memory_bits),
+        (&energy, &[0x3fd78e5deb4e2f4e, 0xbfbfd6a40428d0fc]),
+    ]);
+}
+
 #[test]
 fn the_relaxation_network_conforms_and_books_the_owners_work_heat_and_memory() {
     let gate = CancelGate::new_clock_free();
@@ -548,6 +607,216 @@ fn preloaded_three_body_network_can_leave_rest() {
         assert!(next.bodies.iter().any(|body| body.linear_momentum_world() != Vec3::ZERO));
         assert!((component.stored_energy_j(&next).expect("energy") + heat_j - PRELOAD_J).abs() < 1e-9);
         assert!(receipt.numerical_loss_j.abs() < 1e-9);
+    }
+}
+
+/// The three-body network's own equations, integrated independently of the
+/// owner (fs-mbd's CONTRACT; its `tests/internal_viscous_network_motion`
+/// states the same ones): full-inertia Newton-Euler bodies, and on each
+/// connector, in its first body's material axes, the Kelvin load `-C s` and
+/// per branch `-L^T a` with `a' = L s - a / tau`, for the connector's twist
+/// `s`. Heat is `s^T C s + |a|^2 / tau`.
+#[derive(Clone, Copy)]
+struct NetworkOde {
+    x: [Vec3; 3],
+    p: [Vec3; 3],
+    h: [Vec3; 3],
+    q: [[f64; 4]; 3],
+    memory: [[f64; 6]; 3],
+    heat_j: f64,
+}
+
+impl NetworkOde {
+    fn at(state: &RelaxationState) -> Self {
+        let bodies = &state.bodies;
+        Self {
+            x: core::array::from_fn(|i| bodies[i].pose().position_world()),
+            p: core::array::from_fn(|i| bodies[i].linear_momentum_world()),
+            h: core::array::from_fn(|i| bodies[i].angular_momentum_body()),
+            q: core::array::from_fn(|i| bodies[i].pose().orientation().components()),
+            memory: [state.memory[0][0], state.memory[0][1], state.memory[1][0]],
+            heat_j: 0.0,
+        }
+    }
+
+    fn shifted(self, rate: Self, h: f64) -> Self {
+        let step = |a: Vec3, b: Vec3| a.add(b.scale(h));
+        Self {
+            x: core::array::from_fn(|i| step(self.x[i], rate.x[i])),
+            p: core::array::from_fn(|i| step(self.p[i], rate.p[i])),
+            h: core::array::from_fn(|i| step(self.h[i], rate.h[i])),
+            q: core::array::from_fn(|i| core::array::from_fn(|j| self.q[i][j] + h * rate.q[i][j])),
+            memory: core::array::from_fn(|k| {
+                core::array::from_fn(|c| self.memory[k][c] + h * rate.memory[k][c])
+            }),
+            heat_j: self.heat_j + h * rate.heat_j,
+        }
+    }
+
+    fn rate(self) -> Self {
+        let p = properties();
+        let q = self
+            .q
+            .map(|q| UnitQuaternion::new(q[0], q[1], q[2], q[3]).expect("rotation"));
+        let w: [Vec3; 3] =
+            core::array::from_fn(|i| p[i].angular_velocity_body_checked(self.h[i]).expect("spin"));
+        let spin: [Vec3; 3] = core::array::from_fn(|i| q[i].rotate_body_to_world(w[i]));
+        let v: [Vec3; 3] = core::array::from_fn(|i| self.p[i].scale(1.0 / p[i].mass()));
+        let mut out = Self {
+            x: v,
+            p: [Vec3::ZERO; 3],
+            h: core::array::from_fn(|i| w[i].cross(self.h[i]).scale(-1.0)),
+            q: core::array::from_fn(|i| {
+                let ([a, b, c, d], o) = (self.q[i], w[i]);
+                [
+                    -0.5 * (b * o.x + c * o.y + d * o.z),
+                    0.5 * (a * o.x + c * o.z - d * o.y),
+                    0.5 * (a * o.y + d * o.x - b * o.z),
+                    0.5 * (a * o.z + b * o.y - c * o.x),
+                ]
+            }),
+            memory: [[0.0; 6]; 3],
+            heat_j: 0.0,
+        };
+        let mut k = 0;
+        for link in links() {
+            let [a, b] = link.viscous.bodies;
+            let arms = link.viscous.arms_body_m;
+            let arms = [
+                q[a].rotate_body_to_world(arms[0]),
+                q[b].rotate_body_to_world(arms[1]),
+            ];
+            let lever = self.x[b].add(arms[1]).sub(self.x[a]);
+            let slip = v[b]
+                .add(spin[b].cross(arms[1]))
+                .sub(v[a].add(spin[a].cross(lever)));
+            let slip = q[a].rotate_world_to_body(slip);
+            let turn = q[a].rotate_world_to_body(spin[b].sub(spin[a]));
+            let twist = [slip.x, slip.y, slip.z, turn.x, turn.y, turn.z];
+            let c = link.viscous.damping.native_coefficients();
+            let mut load: [f64; 6] =
+                core::array::from_fn(|i| -(0..6).map(|j| c[i][j] * twist[j]).sum::<f64>());
+            out.heat_j -= (0..6).map(|i| twist[i] * load[i]).sum::<f64>();
+            for branch in &link.branches {
+                let (l, tau) = (branch.gram_rows(), branch.relaxation_time_s().expect("tau"));
+                let amplitude = self.memory[k];
+                for r in 0..6 {
+                    load[r] -= (0..6).map(|i| l[i][r] * amplitude[i]).sum::<f64>();
+                    let observed = (0..6).map(|j| l[r][j] * twist[j]).sum::<f64>();
+                    out.memory[k][r] = observed - amplitude[r] / tau;
+                    out.heat_j += amplitude[r] * amplitude[r] / tau;
+                }
+                k += 1;
+            }
+            let force = q[a].rotate_body_to_world(Vec3::new(load[0], load[1], load[2]));
+            let couple = q[a].rotate_body_to_world(Vec3::new(load[3], load[4], load[5]));
+            out.p[a] = out.p[a].sub(force);
+            out.p[b] = out.p[b].add(force);
+            let first = lever.cross(force).add(couple).scale(-1.0);
+            out.h[a] = out.h[a].add(q[a].rotate_world_to_body(first));
+            let second = arms[1].cross(force).add(couple);
+            out.h[b] = out.h[b].add(q[b].rotate_world_to_body(second));
+        }
+        out
+    }
+
+    /// Classical RK4 from `self` over `t_s` in `steps` steps.
+    fn integrated(self, t_s: f64, steps: u32) -> Self {
+        let h = t_s / f64::from(steps);
+        let mut s = self;
+        for _ in 0..steps {
+            let k1 = s.rate();
+            let k2 = s.shifted(k1, 0.5 * h).rate();
+            let k3 = s.shifted(k2, 0.5 * h).rate();
+            let k4 = s.shifted(k3, h).rate();
+            s = s.shifted(k1, h / 6.0).shifted(k2, h / 3.0);
+            s = s.shifted(k3, h / 3.0).shifted(k4, h / 6.0);
+        }
+        s
+    }
+
+    /// The sum of the absolute differences of every coordinate and the heat.
+    fn distance(&self, other: &Self) -> f64 {
+        let vec = |a: Vec3, b: Vec3| (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs();
+        let mut sum = (self.heat_j - other.heat_j).abs();
+        for i in 0..3 {
+            sum += vec(self.x[i], other.x[i]) + vec(self.p[i], other.p[i]);
+            sum += vec(self.h[i], other.h[i]);
+            sum += (0..4)
+                .map(|j| (self.q[i][j] - other.q[i][j]).abs())
+                .sum::<f64>();
+        }
+        for (a, b) in self
+            .memory
+            .iter()
+            .flatten()
+            .zip(other.memory.iter().flatten())
+        {
+            sum += (a - b).abs();
+        }
+        sum
+    }
+}
+
+/// The network at rest with its preloaded memory (bead .6.1.1), stepped by the
+/// component over 0.2 s in 4, 8 and 16 steps, against [`NetworkOde`]
+/// integrated in 4096 RK4 steps.
+///
+/// Claims: the owner solves each fixed-geometry half of a step exactly and
+/// composes two halves around the bodies' drift, a second-order splitting, so
+/// its error against the equations is `c dt^2` and each halving of `dt` divides
+/// it by 4 (asserted within 3.8 to 4.2). A step solving other equations would
+/// stop at their difference instead, and the ratio would fall towards 1. RK4's
+/// own error is `O(h^4)`: its 2048- and 4096-step results must agree within
+/// 1e-6 of the finest rung's error.
+#[test]
+fn a_preloaded_network_leaving_rest_converges_to_its_own_equations() {
+    let component = network(Gravity::ZERO);
+    let p = properties();
+    let start = RelaxationState {
+        bodies: moving()
+            .iter()
+            .zip(&p)
+            .map(|(moving, &properties)| {
+                body(
+                    properties,
+                    moving.pose().position_world(),
+                    Vec3::ZERO,
+                    Vec3::ZERO,
+                )
+            })
+            .collect(),
+        memory: preloaded(),
+    };
+    let duration_s = 0.2;
+    let expected = NetworkOde::at(&start).integrated(duration_s, 4096);
+    // RK4 at half the steps errs 16 times as much, so this difference bounds
+    // the reference's own error by 1/15 of it.
+    let rk4 = NetworkOde::at(&start)
+        .integrated(duration_s, 2048)
+        .distance(&expected);
+    let gate = CancelGate::new_clock_free();
+    let inputs = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 300.0, 300.0];
+    let mut errors = [0.0; 3];
+    for (rung, steps) in [4_u32, 8, 16].into_iter().enumerate() {
+        let dt_s = duration_s / f64::from(steps);
+        let (mut state, mut heat_j) = (start.clone(), 0.0);
+        for _ in 0..steps {
+            let (next, _, outputs) = propose(&component, &state, dt_s, &inputs, &gate)
+                .expect("the preloaded network leaves rest");
+            heat_j -= dt_s * (outputs[9] + outputs[10]);
+            state = next;
+        }
+        let reached = NetworkOde {
+            heat_j,
+            ..NetworkOde::at(&state)
+        };
+        errors[rung] = reached.distance(&expected);
+    }
+    println!("against the network's own equations over 0.2 s: errors {errors:?}, RK4 {rk4:e}");
+    assert!(rk4 < 1e-6 * errors[2], "{rk4} against {errors:?}");
+    for pair in errors.windows(2) {
+        assert!((3.8..4.2).contains(&(pair[0] / pair[1])), "{errors:?}");
     }
 }
 
@@ -724,6 +993,71 @@ fn the_relaxation_network_refuses_what_it_cannot_represent() {
         step(&start, &inputs, &cancelled).unwrap_err(),
         RelaxationNetworkRefusal::Cancelled
     );
+}
+
+/// A law that keeps every built form and factor and, once armed, requests
+/// cancellation on its gate whenever it is asked for one. Not a material.
+#[derive(Debug)]
+struct Tripwire {
+    gate: Cell<Option<&'static CancelGate>>,
+}
+
+impl Tripwire {
+    fn trip(&self) {
+        if let Some(gate) = self.gate.get() {
+            gate.request();
+        }
+    }
+}
+
+impl DampingLaw for Tripwire {
+    fn at_temperature(
+        &self,
+        _connector: usize,
+        reference: &PassiveBushingMatrix,
+        _temperature_k: f64,
+    ) -> Result<PassiveBushingMatrix, String> {
+        self.trip();
+        Ok(reference.clone())
+    }
+}
+
+impl ShiftLaw for Tripwire {
+    fn factor(&self, _connector: usize, _temperature_k: f64) -> Result<f64, String> {
+        self.trip();
+        Ok(1.0)
+    }
+}
+
+#[test]
+fn cancellation_after_the_entry_poll_is_seen_by_the_owners_poll() {
+    let start = RelaxationState {
+        bodies: moving(),
+        memory: preloaded(),
+    };
+    let mut inputs = HELD.to_vec();
+    inputs.extend([300.0; 4]);
+    let tripwire = || {
+        Rc::new(Tripwire {
+            gate: Cell::new(None),
+        })
+    };
+    let (by_form, by_factor) = (tripwire(), tripwire());
+    let following_forms = network(Gravity::ZERO).temperature_dependent(by_form.clone());
+    let shifted = network(Gravity::ZERO).shifted(by_factor.clone());
+    for (component, law) in [(following_forms, by_form), (shifted, by_factor)] {
+        let component = component.expect("law");
+        let gate: &'static CancelGate = Box::leak(Box::new(CancelGate::new_clock_free()));
+        propose(&component, &start, 2.0e-2, &inputs, gate).expect("step");
+        // Armed, the request arrives when the network asks the law, after
+        // the network's own entry poll and before the owner's first: only
+        // the owner's poll can see it.
+        law.gate.set(Some(gate));
+        assert_eq!(
+            propose(&component, &start, 2.0e-2, &inputs, gate).unwrap_err(),
+            RelaxationNetworkRefusal::Cancelled
+        );
+    }
 }
 
 #[test]

@@ -1,0 +1,47 @@
+{
+  "archetype_id": "ARCH-FRYER-GAS-50LB",
+  "assembly_path": "data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "commercial-deep-fryers",
+  "known_limits": [
+    "Raw FSTC vat traces and micro-CT oil profiles remain absent-hunt; KQ1/KQ2 holdout validates published ASTM efficiency bands, Datta crust & post-lift vacuum uptake, and UL 197 cutoff.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification: never certifies UL 197 appliance safety."
+  ],
+  "limits_summary": "Wave-2 [S] MultiphaseVesselComponent::deep_fryer_default (fs-multiphase) + PorousSolver1d::potato_fry (fs-porous) + HighLimitThermostat::ul197_fryer_latching (fs-system) recovers ASTM F1361 gas (>=50%) & F2144 electric (>=80%) heavy-load efficiency, frozen-fry vat slump (350->315 F) & recovery, Datta/Farkas crust & post-lift vacuum-condensation oil uptake, sub-tube cold-zone stratification, 12 psig pressure-fryer boiling elevation (~117.7 C), UL 197 450 F latching cutoff, and 40 h FFA/TPM oil smoke-point decay. Raw FSTC/Datta time-series remain absent-hunt.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Raw per-second FSTC ASTM F1361/F2144 vat thermocouple traces (vvreg:kitchen-absent-astm-f1361-f2144-raw-vat)",
+    "Raw Datta/Farkas spatially resolved micro-CT oil saturation profiles (vvreg:kitchen-absent-datta-farkas-raw-profiles)"
+  ],
+  "physics_present": [
+    "Two-zone vat thermal balance (active fry zone + stably stratified sub-tube cold zone) with exact C/H/O triglyceride hydrolysis closure",
+    "Datta-Farkas 1D porous potato frying: moving evaporation front, >=0.5 mm crust growth, and post-lift sub-atmospheric vacuum-condensation oil imbibition",
+    "12 psig (184 kPa) pressure-fryer IAPWS boiling elevation (~117.7 C), UL 197 450 F latching high-limit cutout, 315 C/360 C flash/autoignition flags, and 40 h FFA/TPM smoke-point decay"
+  ],
+  "provenance": [
+    {
+      "parameter": "astm_f1361_gas_eff",
+      "source": "vvreg:kitchen-astm-f1361-gas-fryer-eff",
+      "source_tier": "published-standard",
+      "value": ">= 0.50"
+    },
+    {
+      "parameter": "astm_f2144_elec_eff",
+      "source": "vvreg:kitchen-astm-f2144-elec-fryer-eff",
+      "source_tier": "published-standard",
+      "value": ">= 0.80"
+    },
+    {
+      "parameter": "datta_farkas_crust",
+      "source": "vvreg:kitchen-datta-farkas-fry-crust-180c",
+      "source_tier": "published-experiment",
+      "value": ">= 0.5 mm + post-lift vacuum imbibition"
+    }
+  ],
+  "reference_protocol": "ASTM F1361 gas fryer (>=50%, vvreg:kitchen-astm-f1361-gas-fryer-eff), ASTM F2144 electric fryer (>=80%, vvreg:kitchen-astm-f2144-elec-fryer-eff), Datta/Farkas 180 C frying crust & cooling imbibition (vvreg:kitchen-datta-farkas-fry-crust-180c), UL 197 450 F.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

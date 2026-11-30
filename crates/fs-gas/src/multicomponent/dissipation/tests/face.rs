@@ -480,12 +480,8 @@ fn planar_no_slip_wall_carries_shear_heat_and_prescribed_wall_work() {
 #[test]
 fn planar_dormant_pairs_preserve_flux_and_reactivate_at_any_positive_trace() {
     let flow = dormant_pair_field();
-    let mut baseline = PlanarTransport::new(
-        flow.gas().clone(),
-        dormant_pair_law(&flow, 0.03),
-        || false,
-    )
-    .unwrap();
+    let mut baseline =
+        PlanarTransport::new(flow.gas().clone(), dormant_pair_law(&flow, 0.03), || false).unwrap();
     let mut fast_pair = PlanarTransport::new(
         flow.gas().clone(),
         dormant_pair_law(&flow, 30_000.0),

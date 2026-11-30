@@ -19,12 +19,18 @@ dielectric-hysteresis = ["fs-material/experimental-dielectric-hysteresis", "dep:
 resolved-leaky-dielectric = []
 plane-wave = ["dep:fs-fft", "dep:fs-matdb"]
 harmonic-exposure = ["dep:fs-fft"]
-# The planar nonlinear winding owner as a Component of the composition
-# contract (fs-ports): `winding::component`. Off by default; the default
-# build has no dependency on fs-exec.
-component = ["dep:fs-exec"]
+# Components of the composition contract (fs-ports), off by default; the
+# default build has no dependency on fs-exec. The planar nonlinear winding
+# owner (`winding::component`), and the executable adapters for induction
+# heating and 1D microwave/RF dielectric heating (KM3.1).
+component = ["plane-wave", "dep:fs-exec", "dep:fs-evidence"]
+# Frontier [F] 3D time-harmonic vector curl-curl Maxwell cavity solver on
+# H(curl) 1-forms (KM3.2).
+cavity-3d = ["dep:fs-exec"]
 
 [dependencies]
+fs-evidence = { path = "../fs-evidence", optional = true }
+fs-exec = { path = "../fs-exec", optional = true }
 fs-math = { path = "../fs-math" }
 fs-feec = { path = "../fs-feec" }
 fs-fft = { path = "../fs-fft", optional = true }
@@ -34,7 +40,6 @@ fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb", optional = true }
 fs-phs = { path = "../fs-phs" }
 fs-ports = { path = "../fs-ports" }
-fs-exec = { path = "../fs-exec", optional = true }
 fs-qty = { path = "../fs-qty" }
 fs-rep-mesh = { path = "../fs-rep-mesh" }
 fs-solver = { path = "../fs-solver" }
@@ -53,3 +58,11 @@ fs-mbd = { path = "../fs-mbd" }
 
 [lints]
 workspace = true
+
+[[test]]
+name = "kitchen_induction_and_microwave"
+required-features = ["component"]
+
+[[test]]
+name = "cavity_3d_maxwell"
+required-features = ["cavity-3d"]

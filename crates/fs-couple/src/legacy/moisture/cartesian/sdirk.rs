@@ -106,7 +106,7 @@ impl MoistureCartesian {
             None
         };
         let system = self.system(
-            (1.0 - GAMMA) * dt_s,
+            fs_time::SDIRK2_A21 * dt_s,
             boundaries,
             &first_stage.transport_end,
             profiles.as_ref(),

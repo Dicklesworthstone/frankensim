@@ -17,6 +17,9 @@ koiter-asymptotics = []
 # SDF-native IPC barrier contact: plan-flagged [F]; off by default per
 # the Ambition-Tag gating rule.
 contact = []
+# Topological multi-piece cutting splits across epoch boundaries: plan-flagged [F];
+# off by default per the Ambition-Tag gating rule.
+cutting-split = []
 
 [dependencies]
 fs-ad = { path = "../fs-ad" }
@@ -29,6 +32,7 @@ fs-feec = { path = "../fs-feec" }
 fs-fft = { path = "../fs-fft" }
 fs-ga = { path = "../fs-ga" }
 fs-la = { path = "../fs-la" }
+fs-ladder = { path = "../fs-ladder" }
 fs-modal = { path = "../fs-modal" }
 fs-material = { path = "../fs-material" }
 fs-matdb = { path = "../fs-matdb" }
@@ -60,6 +64,10 @@ required-features = ["koiter-asymptotics"]
 [[test]]
 name = "contact"
 required-features = ["contact"]
+
+[[test]]
+name = "epoch_topological_split"
+required-features = ["cutting-split"]
 
 [lints]
 workspace = true

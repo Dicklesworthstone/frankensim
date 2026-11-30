@@ -1,0 +1,200 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 295.15
+  },
+  "assembly_id": "kx-cut-01-rotary-slicer-vs-box-grater",
+  "batches": [
+    {
+      "batch_id": "roast-beef-deli-log",
+      "food_pack_id": "kitchen-food-beef-chuck-roast",
+      "initial_aw": 0.97,
+      "initial_temp_k": 278.15,
+      "mass_kg": 1.8,
+      "matdb_card_digest": "c7f610b71e63333fde9e56886a0235656c961723ebc829242527056955782967",
+      "thickness_mm": 80.0,
+      "vessel_id": "slicer-catch-pan"
+    },
+    {
+      "batch_id": "cheddar-warm-smear-log",
+      "food_pack_id": "kitchen-food-cheese-cheddar-aged",
+      "initial_aw": 0.95,
+      "initial_temp_k": 295.15,
+      "mass_kg": 0.9,
+      "matdb_card_digest": "df7725f0fe84f19799116a3aa4aa0a360135d4ddc0747e4b749c875b03fbcd9f",
+      "thickness_mm": 80.0,
+      "vessel_id": "slicer-cheese-pan"
+    },
+    {
+      "batch_id": "mozzarella-shred-block",
+      "food_pack_id": "kitchen-food-cheese-mozzarella-low-moisture",
+      "initial_aw": 0.96,
+      "initial_temp_k": 297.15,
+      "mass_kg": 0.5,
+      "matdb_card_digest": "e0347943f90433320186d5d2a1551e844bbbaa7124a19ac9b62eee9af3a7f4f8",
+      "thickness_mm": 60.0,
+      "vessel_id": "grater-catch-pan"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 15.0,
+      "circuit_id": "ckt-slicer-120v-15a",
+      "phases": 1,
+      "voltage_v": 120.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-SLICER-ROTARY-12IN",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-slicer-120v-15a",
+      "depth_mm": 620.0,
+      "fixture_id": "rotary-slicer-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 540.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 373.0,
+      "si_parameters": {
+        "blade_radius_m": 0.15,
+        "blade_rpm": 420.0,
+        "carriage_velocity_m_s": 0.06,
+        "dial_coarse_m": 0.008,
+        "dial_fine_m": 0.002
+      },
+      "width_mm": 510.0,
+      "x_mm": 1000.0,
+      "y_mm": 900.0
+    },
+    {
+      "archetype_id": "ARCH-GRATER-BOX-SS",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 400.0,
+      "fixture_id": "box-grater-1",
+      "gas_header_id": null,
+      "heating_source": "PassiveInsulated",
+      "height_mm": 240.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "active_tooth_count": 24.0,
+        "hole_radius_m": 0.002,
+        "shred_length_m": 0.04,
+        "tooth_half_wedge_angle_deg": 15.0
+      },
+      "width_mm": 300.0,
+      "x_mm": 2000.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "roast-beef-deli-log",
+        "op": "CutOrComminute",
+        "piece_count": 20,
+        "piece_thickness_mm": 2.0
+      },
+      "gesture_id": "g01-slice-roast-2mm",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "cheddar-warm-smear-log",
+        "op": "CutOrComminute",
+        "piece_count": 10,
+        "piece_thickness_mm": 2.0
+      },
+      "gesture_id": "g02-slice-warm-cheddar",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 25.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "mozzarella-shred-block",
+        "op": "CutOrComminute",
+        "piece_count": 120,
+        "piece_thickness_mm": 2.0
+      },
+      "gesture_id": "g03-grate-mozzarella",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 50.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6000.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 8000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.15,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "slicer-catch-pan",
+      "wall_thickness_mm": 1.0
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "slicer-cheese-pan",
+      "wall_thickness_mm": 1.0
+    },
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.65,
+      "form": "Half2In",
+      "height_mm": 65.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "grater-catch-pan",
+      "wall_thickness_mm": 1.0
+    }
+  ],
+  "walk_ins": []
+}

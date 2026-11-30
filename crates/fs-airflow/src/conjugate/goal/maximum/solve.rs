@@ -1,11 +1,13 @@
 //! One-shot coupled maximum correction with air states rebuilt from its field.
 
+use super::{
+    AirPath, ConductionProblem, Cx, LinearConfig, LinearGoalAnalysisConfig, Result,
+    RobinFeedbackAnalysisConfig, ThermalInterfaces, bad, poll, prepare_linear_maximum,
+};
+use crate::conjugate::AirMarch;
 use fs_conduction::adjoint::{
     LinearGoalSolve, LinearGoalSolveConfig, LinearRobinFeedbackAnalyzer, LinearRobinMaximumAnalysis,
 };
-use crate::conjugate::AirMarch;
-use super::{AirPath, ConductionProblem, Cx, LinearConfig, LinearGoalAnalysisConfig,
-    Result, RobinFeedbackAnalysisConfig, ThermalInterfaces, bad, poll, prepare_linear_maximum};
 
 /// Coupled temperature candidate and air marches belonging to that exact field.
 /// This is not a whole-model `ConductionSolution`, an energy audit, or a
@@ -56,10 +58,23 @@ pub fn solve_linear_maximum(
 ) -> Result<LinearAirMaximumSolve> {
     admit_control(cx, control)?;
     let analyzer = prepare_linear_maximum(
-        cx, problem, interfaces, paths, linear, initial_temperature,
-        solid_config, feedback_config,
+        cx,
+        problem,
+        interfaces,
+        paths,
+        linear,
+        initial_temperature,
+        solid_config,
+        feedback_config,
     )?;
-    finish(cx, &analyzer, paths, initial_temperature, region_vertices, control)
+    finish(
+        cx,
+        &analyzer,
+        paths,
+        initial_temperature,
+        region_vertices,
+        control,
+    )
 }
 
 pub(super) fn admit_control(cx: &Cx<'_>, control: LinearGoalSolveConfig) -> Result<()> {
@@ -68,7 +83,9 @@ pub(super) fn admit_control(cx: &Cx<'_>, control: LinearGoalSolveConfig) -> Resu
     if !(control.absolute_tolerance.is_finite() && control.absolute_tolerance > 0.0)
         || !(1..=32).contains(&control.check_every)
     {
-        return Err(bad("air maximum solve needs a positive finite tolerance and check_every in 1..=32"));
+        return Err(bad(
+            "air maximum solve needs a positive finite tolerance and check_every in 1..=32",
+        ));
     }
     Ok(())
 }
@@ -76,22 +93,34 @@ pub(super) fn admit_control(cx: &Cx<'_>, control: LinearGoalSolveConfig) -> Resu
 // Both entry points rebuild air states through exactly the same producer.
 // Visibility is limited to this module family, after AirPath/port admission.
 pub(super) fn finish(
-    cx: &Cx<'_>, analyzer: &LinearRobinFeedbackAnalyzer<'_>, paths: &[AirPath],
-    initial_temperature: &[f64], region_vertices: &[usize], control: LinearGoalSolveConfig,
+    cx: &Cx<'_>,
+    analyzer: &LinearRobinFeedbackAnalyzer<'_>,
+    paths: &[AirPath],
+    initial_temperature: &[f64],
+    region_vertices: &[usize],
+    control: LinearGoalSolveConfig,
 ) -> Result<LinearAirMaximumSolve> {
-    let solid = analyzer.solve_maximum_to_goal(cx, initial_temperature, region_vertices, control)?;
+    let solid =
+        analyzer.solve_maximum_to_goal(cx, initial_temperature, region_vertices, control)?;
     let (wall_temperatures_k, air) = air_from_temperature(cx, analyzer, paths, &solid.temperature)?;
     poll(cx)?;
-    Ok(LinearAirMaximumSolve { solid, wall_temperatures_k, air })
+    Ok(LinearAirMaximumSolve {
+        solid,
+        wall_temperatures_k,
+        air,
+    })
 }
 
 pub(super) fn air_from_temperature(
-    cx: &Cx<'_>, analyzer: &LinearRobinFeedbackAnalyzer<'_>, paths: &[AirPath],
+    cx: &Cx<'_>,
+    analyzer: &LinearRobinFeedbackAnalyzer<'_>,
+    paths: &[AirPath],
     temperature: &[f64],
 ) -> Result<(Vec<f64>, Vec<AirMarch>)> {
     let wall_temperatures_k = analyzer.wall_mean_temperatures(cx, temperature)?;
     let mut air = Vec::new();
-    air.try_reserve_exact(paths.len()).map_err(|_| bad("air maximum result allocation refused"))?;
+    air.try_reserve_exact(paths.len())
+        .map_err(|_| bad("air maximum result allocation refused"))?;
     let mut start = 0;
     for path in paths {
         poll(cx)?;

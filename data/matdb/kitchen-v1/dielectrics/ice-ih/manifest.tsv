@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-ice-ih
+redistribution	permitted	Published peer-reviewed microwave complex permittivity of hexagonal ice Ih at 2.45 GHz and 915 MHz showing >1000x loss contrast against liquid water; attribution retained
+citation	Hexagonal ice Ih low-loss microwave permittivity at 2.45 GHz and 915 MHz (thaw runaway contrast vs liquid water) [provenance:measured/derived]: Matzler & Wegmuller (1987) J Phys D 20:1623-1630; Warren & Brandt (2008) J Geophys Res 113:D14220
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

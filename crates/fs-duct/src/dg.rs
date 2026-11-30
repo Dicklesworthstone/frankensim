@@ -1788,6 +1788,19 @@ impl<M: DgMedium> DgDuct<M> {
         })
     }
 
+    pub(super) fn is_lossless_operator(&self) -> bool {
+        let lossless_bcs = !matches!(self.inlet, DgBoundary::Matched | DgBoundary::Resistive(_))
+            && !matches!(self.outlet, DgBoundary::Matched | DgBoundary::Resistive(_));
+        lossless_bcs
+            && self.viscothermal.is_none()
+            && self.molecular.is_none()
+            && self.gas.porous_diffusive_model().is_none()
+            && self
+                .compliant_wall
+                .as_ref()
+                .is_none_or(compliant_wall::CompliantWall::is_lossless)
+    }
+
     fn build_series_propagator(&self, dt: f64, tol: f64) -> Result<DgPropagator, DuctError> {
         let m = self.field_dofs;
         let n = self.total_dofs();
@@ -1876,6 +1889,7 @@ impl<M: DgMedium> DgDuct<M> {
                 port_cols_phi2,
                 ports: self.ports.clone(),
                 impedance,
+                lossless: self.is_lossless_operator(),
                 stats: Arc::new(port_response::DenseStats::default()),
             },
         })
@@ -2112,6 +2126,9 @@ enum PropagatorKernel {
         /// The state-independent mean-pressure impedance of every port pair, row-major,
         /// `sum_i b_row[i] port_cols_phi2[col][i] / dt`, formed once at build.
         impedance: Vec<f64>,
+        /// True when the full operator is purely skew-symmetric (lossless boundaries, no
+        /// viscothermal/molecular/porous loss, and elastic zero-resistance compliant wall if any).
+        lossless: bool,
         /// Calls and matrix products of the state-keyed `dt_phi1 x` cache; shared by clones.
         stats: Arc<port_response::DenseStats>,
     },
@@ -2317,6 +2334,7 @@ impl DgPropagator {
                 port_cols_phi1,
                 port_cols_phi2,
                 ports,
+                lossless,
                 stats,
                 ..
             } => self.step_series(
@@ -2327,6 +2345,7 @@ impl DgPropagator {
                 port_cols_phi1,
                 port_cols_phi2,
                 ports,
+                *lossless,
                 stats,
             ),
             PropagatorKernel::Krylov(kernel) => self.step_krylov(state, port_inputs, kernel),
@@ -2465,6 +2484,7 @@ impl DgPropagator {
         port_cols_phi1: &[Vec<f64>],
         port_cols_phi2: &[Vec<f64>],
         ports: &[(PortId, Vec<f64>)],
+        lossless: bool,
         stats: &port_response::DenseStats,
     ) -> Result<DgStepOutput, DuctError> {
         let n = self.total_dofs;
@@ -2489,12 +2509,21 @@ impl DgPropagator {
             next_tilde[i] = acc_next;
             int_tilde[i] = acc_int;
         }
-        self.finish_series_step(state, ports, &efforts, e_prev, next_tilde, &int_tilde)
+        self.finish_series_step(
+            state,
+            ports,
+            &efforts,
+            e_prev,
+            next_tilde,
+            &int_tilde,
+            lossless,
+        )
     }
 
     /// The port outputs and the energy ledger of one accepted step, from the end-of-step state
     /// `next_tilde` and the step integral `int_tilde` of the energy coordinates. Shared by the
     /// dense and the Krylov kernels; the arithmetic below is the dense kernel's, unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn finish_series_step(
         &self,
         state: &mut DgState,
@@ -2503,6 +2532,7 @@ impl DgPropagator {
         e_prev: f64,
         next_tilde: Vec<f64>,
         int_tilde: &[f64],
+        lossless: bool,
     ) -> Result<DgStepOutput, DuctError> {
         let n = self.total_dofs;
         let mut port_outputs = Vec::with_capacity(ports.len());
@@ -2527,9 +2557,18 @@ impl DgPropagator {
         state.step_count += 1;
         state.cumulative_port_work_j += step_work;
         let e_now = state.stored_energy_j();
-        // Absorbed energy in boundaries and wall memory is inferred as the deficit, unclamped: a
-        // negative value would expose a non-passive step.
-        state.cumulative_dissipated_j += e_prev + step_work - e_now;
+        // A purely skew-symmetric series operator (e.g. lossless elastic compliant wall with
+        // lossless boundaries and no viscothermal/molecular/porous loss) has zero physical
+        // dissipation, so the balance is a genuine conservation check unless earlier rebound
+        // history already accumulated unchecked inferred loss.
+        let balance_checked = if lossless {
+            state.cumulative_dissipated_j == 0.0
+        } else {
+            // Absorbed energy in boundaries and wall memory is inferred as the deficit, unclamped:
+            // a negative value would expose a non-passive step.
+            state.cumulative_dissipated_j += e_prev + step_work - e_now;
+            false
+        };
         let residual = e_now
             - state.initial_energy_j
             - state.cumulative_port_work_j
@@ -2550,7 +2589,7 @@ impl DgPropagator {
                 cumulative_dissipated_j: state.cumulative_dissipated_j,
                 energy_balance_residual_j: residual,
                 relative_energy_drift: residual.abs() / scale,
-                balance_checked: false,
+                balance_checked,
             },
         })
     }

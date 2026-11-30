@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-food-bread-white-crumb
+redistribution	permitted	Public-domain USDA FoodData Central proximate composition and peer-reviewed empirical transport correlations; attribution retained
+citation	Baked commercial white pan bread crumb; proximate fractions [provenance:measured]: USDA FDC 172687 (USDA Agricultural Research Service FoodData Central, https://fdc.nal.usda.gov); freezing point & bound water [provenance:empirical]: ASHRAE Handbook Refrigeration Ch. 19; porous permeability, van Genuchten capillary & GAB sorption [provenance:borrowed/empirical]: Zhang & Datta (2006) JFE 75(1):78-89; Lomauro, Bakshi & Labuza (1985) LWT 18:118
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

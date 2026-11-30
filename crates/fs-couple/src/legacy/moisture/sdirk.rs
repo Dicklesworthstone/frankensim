@@ -15,7 +15,7 @@
 
 use super::*;
 
-pub(super) const GAMMA: f64 = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+pub(super) const GAMMA: f64 = fs_time::SDIRK2_GAMMA;
 
 /// One second-order physical interval with both original implicit stage receipts.
 #[derive(Clone, Debug)]
@@ -199,7 +199,7 @@ impl MoistureSlab {
             .map(|_| self.kirchhoff_profile(surface, None, cx))
             .transpose()?;
         let (operator, _, coupling) = self.transport_system(
-            (1.0 - GAMMA) * dt_s,
+            fs_time::SDIRK2_A21 * dt_s,
             boundaries,
             &first_stage.transport_end,
             profile.as_ref(),

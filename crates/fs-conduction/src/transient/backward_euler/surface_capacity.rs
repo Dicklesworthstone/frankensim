@@ -211,7 +211,7 @@ impl<'m> BackwardEuler<'m> {
             if slot % 512 == 0 {
                 poll(cx, slot)?;
             }
-            let (vertices, moments) = surface.nodal_moments(self.mesh)?;
+            let (vertices, moments) = surface.nodal_moments(&self.mesh)?;
             if !seen.insert(surface.boundary_face) {
                 return Err(invalid("surface capacity face is declared more than once"));
             }

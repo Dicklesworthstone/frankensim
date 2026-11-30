@@ -52,7 +52,10 @@ pub(super) fn frozen_at(g: &MixtureGas, temperature: f64) -> GasNetwork1d {
     .unwrap();
     GasNetwork1d::new(vec![branch], vec![], vec![], || false).unwrap()
 }
-pub(super) fn frozen_walls(n: &GasNetwork1d, walls: Vec<SharedWall<'static>>) -> FrozenWalls<'static> {
+pub(super) fn frozen_walls(
+    n: &GasNetwork1d,
+    walls: Vec<SharedWall<'static>>,
+) -> FrozenWalls<'static> {
     FrozenWalls::new(n, vec![], || false)
         .unwrap()
         .with_branch_contacts(

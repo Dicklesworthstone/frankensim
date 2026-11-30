@@ -1,0 +1,26 @@
+{
+  "name": "kitchen-studio",
+  "private": true,
+  "version": "0.1.0",
+  "description": "FrankenSim Commercial Kitchen Digital Twin — Interactive Browser Three.js Studio (KM10.7)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "lint": "tsc --noEmit",
+    "test": "node --test src/__tests__/kitchenStudio.test.ts",
+    "test:wasm": "node --test tests/wasm_studio.test.mjs",
+    "test:e2e": "node tests/studio_e2e.mjs",
+    "test:whatif": "node tests/whatif_and_comparison.mjs"
+  },
+  "dependencies": {
+    "three": "^0.186.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.186.0",
+    "puppeteer-core": "^25.10.0",
+    "typescript": "~7.0.2",
+    "vite": "^8.3.0"
+  }
+}

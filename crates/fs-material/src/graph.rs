@@ -26,7 +26,7 @@ use fs_matdb::{ConstitutiveModelCard, LawId};
 use fs_qty::Dims;
 
 mod linearized;
-pub use linearized::GraphLinearization;
+pub use linearized::{GraphAdjoint, GraphLinearization};
 
 /// The seven constitutive roles. The first two are structural anchors
 /// owned by other crates; nodes claiming them are declarable (so a

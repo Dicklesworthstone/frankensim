@@ -176,3 +176,44 @@ fn invalid_start_and_dense_caps_refuse_before_solving() {
     let error = SqpState::try_new(&[0.0, 0.0], 3, &mut constrained, None).unwrap_err();
     assert!(matches!(error, SqpError::Invalid(_)));
 }
+
+#[test]
+fn small_multiplier_curved_inequality_converges_without_maratos_stalling() {
+    // Active curved inequality `exp(x0) + exp(x1) <= 5` with a scaled objective
+    // whose optimal Lagrange multiplier is ~0.02 << 10. A hardcoded initial
+    // penalty of 10.0 triggers Maratos backtracking stalls past 128 evals.
+    let mut curved = |x: &[f64]| -> SampleResult {
+        let p0 = x[0].exp();
+        let p1 = x[1].exp();
+        let r0 = (p0 - 2.0) / 10.0;
+        let r1 = (p0 + p1 - 7.0) / 10.0;
+        let f = 0.5 * (r0 * r0 + r1 * r1);
+        let g = vec![(r0 + r1) * p0 / 10.0, r1 * p1 / 10.0];
+        let ci = vec![
+            0.01 - p0,
+            p0 - 3.5,
+            0.01 - p1,
+            p1 - 3.5,
+            p0 + p1 - 5.0,
+        ];
+        let ji = vec![
+            -p0, 0.0,
+            p0, 0.0,
+            0.0, -p1,
+            0.0, p1,
+            p0, p1,
+        ];
+        Ok(Some(SqpSample { f, gradient: g, ce: vec![], ci, je: vec![], ji }))
+    };
+    let mut state = SqpState::try_new(&[0.0, 0.0], 16, &mut curved, None).unwrap();
+    let report = state.try_run(&mut curved, 1e-8, 120, 64, None).unwrap();
+    assert_eq!(report.stop, SqpStop::Converged);
+    assert!(report.solution.converged);
+    assert!(report.solution.kkt.within_tolerance(1e-8));
+    assert!(state.evaluations() < 40, "expected fast convergence, got {} evals", state.evaluations());
+    let p0 = state.point()[0].exp();
+    let p1 = state.point()[1].exp();
+    assert!((p0 - 2.0).abs() < 1e-6, "p0={p0}");
+    assert!((p1 - 3.0).abs() < 1e-6, "p1={p1}");
+    assert!((report.solution.nu[4] - 0.02).abs() < 1e-6, "nu={:?}", report.solution.nu);
+}

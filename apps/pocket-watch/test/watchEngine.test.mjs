@@ -57,6 +57,8 @@ test("the buffers the page decodes have the documented layout", () =>
     assert.equal(sim.grid_n(), 64);
     assert.equal(sim.grid_half_span_mm(), 28.8);
     assert.equal(sim.spatial_grid_snapshot().length, 64 * 64 * 7);
+    assert.equal(sim.spatial_grid_effects_snapshot().length, 64 * 64 * 4);
+    assert.equal(sim.damage_and_arc_state().length, 14);
     assert.equal(sim.case_shell_snapshot().length, 64 * 8 * 6);
     assert.equal(sim.mainspring_coils_mm().length, 18);
     const esc = sim.escapement_state();
@@ -80,6 +82,23 @@ test("readouts follow the inputs at once, even while paused", () =>
     assert.equal(sim.balance_aero_drag_s_inv(), 0.0, "no aerodynamic drag in a vacuum");
     sim.set_ambient_pressure_atm(1.0);
     assert.ok(sim.balance_aero_drag_s_inv() > 0.0);
+    // Magnet readout while paused must survive subsequent pressure/gravity/air updates (syncToolsToSim order).
+    sim.set_magnet(true, 1.0, 13, -11, 2.5);
+    sim.set_air_jet(0.0, 0, -20, 3);
+    sim.set_ambient_pressure_atm(0.5);
+    sim.set_gravity_vector(0, 0, -1);
+    assert.ok(sim.snapshot()[24] > 30, `paused magnet |B| survived setter chain: ${sim.snapshot()[24]} mT`);
+    sim.set_magnet(false, 1.0, 28, -11, 2.5);
+    assert.equal(sim.snapshot()[24], 0, "magnet turned off while paused clears |B|");
+    // Winding the crown while paused updates wind fraction and power reserve immediately.
+    const windBefore = sim.snapshot()[2];
+    const reserveBefore = sim.escapement_state()[13];
+    sim.wind_crown(1.5);
+    assert.ok(sim.snapshot()[2] > windBefore, `wind fraction rose immediately: ${windBefore} -> ${sim.snapshot()[2]}`);
+    assert.ok(
+      sim.escapement_state()[13] > reserveBefore,
+      `power reserve rose immediately: ${reserveBefore} -> ${sim.escapement_state()[13]} h`,
+    );
     assert.ok(sim.rate_interval_lo_s_day() <= sim.rate_interval_hi_s_day());
     assert.ok(sim.cosc_e_value() > 0.0);
   }));
@@ -201,4 +220,69 @@ test("a full flame melts the 6h band; LN₂ then quenches through its vapour fil
     assert.ok(s[27] > 100, `film-boiling power ${s[27]} W`);
     assert.ok(node(s, N_CASE_6H, T) < 800, `6h case after 20 s of LN₂ at ${node(s, N_CASE_6H, T)} K`);
     assert.equal(maxShellMelt(sim), 0, "the case has refrozen");
+  }));
+
+test("convergence ledger closes First & Second Laws and routes mechanical heat in WASM", () =>
+  withSim((sim) => {
+    run(sim, 3.0);
+    assert.equal(sim.ledger_component_count(), 7, "seven fs-ports Components sealed in fs-system");
+    assert.ok(sim.ledger_steps() >= 300, `expected >= 300 system steps, got ${sim.ledger_steps()}`);
+    assert.ok(
+      Math.abs(sim.ledger_energy_residual_j()) < 1e-8,
+      `First-Law residual ${sim.ledger_energy_residual_j()} J`,
+    );
+    assert.ok(
+      sim.ledger_entropy_generated_j_per_k() > 0,
+      `Second-Law entropy ${sim.ledger_entropy_generated_j_per_k()} J/K`,
+    );
+    assert.ok(sim.ledger_dissipated_j() > 1e-6, `dissipated ${sim.ledger_dissipated_j()} J`);
+    assert.ok(sim.mechanical_heat_w() >= 0, `mechanical heat ${sim.mechanical_heat_w()} W`);
+    assert.equal(sim.case_shell_fem_certified(), true, "Bassine shell eigenmodes must be FEM-certified on wasm32");
+    const f1 = sim.case_shell_fundamental_hz();
+    assert.ok(f1 > 4000 && f1 < 5000, `Bassine FEM shell f1 ${f1} Hz (expected ~4347 Hz)`);
+  }));
+
+test("15 kV HV arc zap breaks down via Paschen law, heats, magnetizes, welds and closes Ledger", () =>
+  withSim((sim) => {
+    sim.set_compensated_hairspring(false);
+    sim.set_hv_arc(0, 0, -11, 3.2);
+    const vBd1Atm = sim.damage_and_arc_state()[12];
+    sim.set_ambient_pressure_atm(0.1);
+    const vBdLow = sim.damage_and_arc_state()[12];
+    sim.set_ambient_pressure_atm(1.0);
+    assert.ok(vBdLow < vBd1Atm * 0.45, `Paschen V_bd should drop at 0.1 atm: ${vBdLow} vs ${vBd1Atm} kV`);
+
+    sim.trigger_hv_zap(15.0, 0, -11, 3.2);
+    const s = run(sim, 0.5, 0.05);
+    const dmg = sim.damage_and_arc_state();
+    assert.ok(node(s, N_BALANCE, T) > 315, `tourbillon warmed by arc: ${node(s, N_BALANCE, T)} K`);
+    assert.ok(s[25] > 50, `Ampere surge magnetized steel hairspring: ${s[25]} mT`);
+    assert.ok(dmg[13] > 3.0, `Holm contact micro-spot-weld torque: ${dmg[13]} µN·m`);
+    assert.ok(
+      Math.abs(sim.ledger_energy_residual_j()) < 1e-6,
+      `First-Law residual after HV zap: ${sim.ledger_energy_residual_j()} J`,
+    );
+  }));
+
+test("direct torch melts brass movement, cokes oil, and LN₂ thermal shock cracks sapphire", () =>
+  withSim((sim) => {
+    sim.set_gravity_vector(0, 0, -1);
+    sim.set_oil_pour(1.0, 0, -11, 2);
+    run(sim, 1.5);
+    sim.set_oil_pour(0, 0, -11, 2);
+    sim.set_blowtorch(1.0, 0, -11, 1.5);
+    run(sim, 85.0);
+    let dmg = sim.damage_and_arc_state();
+    assert.ok(dmg[3] > 0.05, `Pennzane oil coked above 573 K: ${dmg[3]}`);
+    assert.ok(dmg[4] > 0.25, `C36000 brass melted above 1158 K: ${dmg[4]}`);
+    assert.ok(dmg[5] > 0.05, `brass mainplate/train slumped: ${dmg[5]}`);
+    sim.set_blowtorch(0, 0, -11, 1.5);
+    sim.set_liquid_nitrogen(1.0, 0, -11, 2.5);
+    run(sim, 6.0);
+    dmg = sim.damage_and_arc_state();
+    assert.ok(dmg[0] > 0.25, `Hasselman thermal shock cracked sapphire: ${dmg[0]}`);
+    assert.ok(
+      Math.abs(sim.ledger_energy_residual_j()) < 1e-5,
+      `First-Law residual under brass melt + oil flash + LN₂ shock: ${sim.ledger_energy_residual_j()} J`,
+    );
   }));

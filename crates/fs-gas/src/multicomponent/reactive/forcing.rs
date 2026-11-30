@@ -39,6 +39,7 @@ impl ReactingEuler1d {
             Some((force, force_controls)),
             &mut cancelled,
         )
+        .map(|step| *step)
     }
 
     /// Integrate a complete held-source duration with atomic whole-window rollback.

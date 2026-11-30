@@ -30,7 +30,9 @@ pub(super) fn advance<L: TransportLaw>(
     reservoirs: ReservoirEnds<'_>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<DissipationReport, DissipationError> {
-    advance_inner::<false, L>(owner, flow, duration, controls, reservoirs, None, None, cancelled)
+    advance_inner::<false, L>(
+        owner, flow, duration, controls, reservoirs, None, None, cancelled,
+    )
 }
 
 pub(super) fn advance_with_entropy<L: TransportLaw>(
@@ -41,10 +43,17 @@ pub(super) fn advance_with_entropy<L: TransportLaw>(
     entropy: &mut super::entropy::EntropyTracker,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<DissipationReport, DissipationError> {
-    advance_inner::<false, L>(owner, flow, duration, controls, [None; 2], None, Some(entropy), cancelled)
+    advance_inner::<false, L>(
+        owner,
+        flow,
+        duration,
+        controls,
+        [None; 2],
+        None,
+        Some(entropy),
+        cancelled,
+    )
 }
-
-
 
 pub(super) fn advance_entropy_consistent<L: TransportLaw>(
     owner: &mut DissipationOperator<L>,
@@ -55,7 +64,14 @@ pub(super) fn advance_entropy_consistent<L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<DissipationReport, DissipationError> {
     advance_inner::<true, L>(
-        owner, flow, duration, controls, [None; 2], None, Some(entropy), cancelled,
+        owner,
+        flow,
+        duration,
+        controls,
+        [None; 2],
+        None,
+        Some(entropy),
+        cancelled,
     )
 }
 
@@ -68,7 +84,16 @@ pub(super) fn advance_with_reservoirs_and_entropy<const ENTROPY_FACES: bool, L: 
     entropy: &mut super::entropy::EntropyTracker,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<DissipationReport, DissipationError> {
-    advance_inner::<ENTROPY_FACES, L>(owner, flow, duration, controls, reservoirs, None, Some(entropy), cancelled)
+    advance_inner::<ENTROPY_FACES, L>(
+        owner,
+        flow,
+        duration,
+        controls,
+        reservoirs,
+        None,
+        Some(entropy),
+        cancelled,
+    )
 }
 
 pub(super) fn advance_moving<L: TransportLaw>(
@@ -150,6 +175,7 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
     let mut maximum_gradient_residual = 0.0_f64;
     let mut maximum_mass_frame_residual = 0.0_f64;
     owner.work.current.copy_from_slice(&flow.states);
+    owner.work.primitive.copy_from_slice(&flow.work.primitive);
     let DissipationOperator {
         gas,
         mesh,
@@ -295,8 +321,13 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                     let state = gas.decode(q, Some(work.primitive[i].temperature), cancelled)?;
                     if let Some(account) = &mut entropy {
                         account.candidate_cell(
-                            gas, i, &work.current[i * m..(i + 1) * m], q,
-                            state.temperature, mesh.volumes()[i], cancelled,
+                            gas,
+                            i,
+                            &work.current[i * m..(i + 1) * m],
+                            q,
+                            state.temperature,
+                            mesh.volumes()[i],
+                            cancelled,
                         )?;
                     }
                 }
@@ -492,7 +523,10 @@ pub(in crate::multicomponent) fn spatial<L: TransportLaw>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::multicomponent) fn spatial_with_wall_motion<const ENTROPY_FACES: bool, L: TransportLaw>(
+pub(in crate::multicomponent) fn spatial_with_wall_motion<
+    const ENTROPY_FACES: bool,
+    L: TransportLaw,
+>(
     gas: &MixtureGas,
     mesh: &Mesh1d,
     boundaries: Boundaries,
@@ -712,13 +746,35 @@ fn reservoir_face<const ENTROPY_FACES: bool, L: TransportLaw>(
     };
     let evaluated = if ENTROPY_FACES {
         super::face::entropy::reservoir(
-            gas, law, diffusion, workspace, left, right, distance,
-            boundary_on_left, mass_ratio, binary, out, controls, cancelled,
+            gas,
+            law,
+            diffusion,
+            workspace,
+            left,
+            right,
+            distance,
+            boundary_on_left,
+            mass_ratio,
+            binary,
+            out,
+            controls,
+            cancelled,
         )
     } else {
         super::face::reservoir(
-            gas, law, diffusion, workspace, left, right, distance,
-            boundary_on_left, mass_ratio, binary, out, controls, cancelled,
+            gas,
+            law,
+            diffusion,
+            workspace,
+            left,
+            right,
+            distance,
+            boundary_on_left,
+            mass_ratio,
+            binary,
+            out,
+            controls,
+            cancelled,
         )
     }?;
     stage.gradient_residual = stage
@@ -758,13 +814,16 @@ pub(in crate::multicomponent) fn interior_face<L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<f64, DissipationError> {
     interior_face_with_scheme::<false, L>(
-        gas, law, diffusion, workspace, left, right, pl, pr, cvl, cvr,
-        wl, wr, mass_ratio, binary, out, controls, stage, cancelled,
+        gas, law, diffusion, workspace, left, right, pl, pr, cvl, cvr, wl, wr, mass_ratio, binary,
+        out, controls, stage, cancelled,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::multicomponent) fn interior_face_with_scheme<const ENTROPY_FACES: bool, L: TransportLaw>(
+pub(in crate::multicomponent) fn interior_face_with_scheme<
+    const ENTROPY_FACES: bool,
+    L: TransportLaw,
+>(
     gas: &MixtureGas,
     law: &mut L,
     diffusion: &MaxwellStefanV1,
@@ -786,20 +845,26 @@ pub(in crate::multicomponent) fn interior_face_with_scheme<const ENTROPY_FACES: 
 ) -> Result<f64, DissipationError> {
     let n = gas.species_count();
     let left = super::face::Trace {
-        densities: &left[..n], primitive: pl, transverse_velocity: 0.0, cv_density: cvl,
+        densities: &left[..n],
+        primitive: pl,
+        transverse_velocity: 0.0,
+        cv_density: cvl,
     };
     let right = super::face::Trace {
-        densities: &right[..n], primitive: pr, transverse_velocity: 0.0, cv_density: cvr,
+        densities: &right[..n],
+        primitive: pr,
+        transverse_velocity: 0.0,
+        cv_density: cvr,
     };
     let evaluated = if ENTROPY_FACES {
         super::face::entropy::interior(
-            gas, law, diffusion, workspace, left, right, wl, wr,
-            mass_ratio, binary, out, controls, cancelled,
+            gas, law, diffusion, workspace, left, right, wl, wr, mass_ratio, binary, out, controls,
+            cancelled,
         )
     } else {
         super::face::interior::<false, L>(
-            gas, law, diffusion, workspace, left, right, wl, wr, [0.0; 2],
-            mass_ratio, binary, out, controls, cancelled,
+            gas, law, diffusion, workspace, left, right, wl, wr, [0.0; 2], mass_ratio, binary, out,
+            controls, cancelled,
         )
     }?;
     stage.gradient_residual = stage

@@ -221,9 +221,12 @@ fn masked_boundary(mesh: &ConductionMesh, axis: usize, temperature: f64) -> Ther
 fn fixed_pointwise_controls_use_the_actual_changing_prescribed_rows() {
     with_cx(|cx| {
         let mesh = mesh();
+        // Stage 0 pins axis 0 (including vertex 2) at 360 K (h=-40, delta=-10 from old[2]=-30) so
+        // Alexander's SDIRK2 carry ((1-gamma)/gamma = 1+sqrt(2)) keeps free vertex 2 in Stage 1
+        // inside the solid curve domain [-100, 0] (~-54.1 J/kg). Stage 1 pins axis 1 at 370 K.
         let boundaries = [
-            masked_boundary(&mesh, 0, 340.0),
-            masked_boundary(&mesh, 1, 360.0),
+            masked_boundary(&mesh, 0, 360.0),
+            masked_boundary(&mesh, 1, 370.0),
         ];
         let card = source_card(None, &[0.5]);
         let curve = curve(&card, 0.0);

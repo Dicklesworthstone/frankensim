@@ -375,7 +375,7 @@ impl InertialGraph {
             g,
             storage: QuadraticStorage::new(q, edges)?,
         };
-        continuity(cx, &compiled, initial_flows_m3_s)?;
+        continuity(cx, &compiled, initial_flows_m3_s, None)?;
         let owner = Self {
             compiled: Arc::new(compiled),
             impulses_pa_s: impulses,
@@ -595,8 +595,14 @@ impl InertialGraph {
             .zip(&c.inertances)
             .map(|(p, l)| p / l)
             .collect();
-        let (balances, maximum_imbalance, boundary_imbalance) = continuity(cx, c, average)?;
-        continuity(cx, c, &final_flows)?;
+        let step_scale: Vec<_> = initial
+            .iter()
+            .zip(&final_flows)
+            .map(|(old, new)| 0.5 * old.abs() + 0.5 * new.abs())
+            .collect();
+        let (balances, maximum_imbalance, boundary_imbalance) =
+            continuity(cx, c, average, Some(&step_scale))?;
+        continuity(cx, c, &final_flows, Some(&step_scale))?;
         for (node, index) in c.free.iter().enumerate() {
             if let Some(index) = index {
                 reduced_pressures[node] = 0.5 * momentum.x[*index];
@@ -895,15 +901,22 @@ fn continuity(
     cx: &Cx<'_>,
     c: &Compiled,
     flows: &[f64],
+    endpoint_scales: Option<&[f64]>,
 ) -> Result<(Vec<f64>, f64, f64), InertialGraphError> {
     let mut balances = vec![Sum::default(); c.free.len()];
     let mut magnitudes = vec![Sum::default(); c.free.len()];
     for (edge, branch) in c.topology.branches().iter().enumerate() {
         checkpoint(cx)?;
         let flow = finite(flows[edge], "branch continuity flow")?;
+        let scale = match endpoint_scales {
+            Some(scales) => flow
+                .abs()
+                .max(finite(scales[edge], "branch continuity endpoint scale")?.abs()),
+            None => flow.abs(),
+        };
         for (node, sign) in [(branch.from, 1.0), (branch.to, -1.0)] {
             balances[node].add(sign * flow)?;
-            magnitudes[node].add(flow.abs())?;
+            magnitudes[node].add(scale)?;
         }
     }
     let mut values = Vec::with_capacity(balances.len());

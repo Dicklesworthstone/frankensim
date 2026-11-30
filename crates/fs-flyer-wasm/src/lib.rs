@@ -24,12 +24,14 @@
 
 use fs_blake3::hash_domain;
 use fs_ga::{Quat, So3, Vec3};
-use fs_time::lie::{rigid_body_step, rigid_body_torque_step};
+use fs_math::dd::Dd;
+use fs_time::lie::{compensated::rigid_body_momentum_step, rigid_body_torque_step};
 
 pub mod archive;
 pub mod engine;
 pub mod fieldlease;
 pub mod ring;
+pub mod system;
 
 /// A SPREAD of pinned build-ups, bit-dumped (E6.2 lane bisection —
 /// the Newton walks these input classes).
@@ -165,6 +167,96 @@ pub fn det_probe_json() -> String {
     )
 }
 
+/// Sea-level density [kg/m³] of the canonical trim in [`modes_json`]
+/// (the E8.2-i battery's density).
+pub const MODES_RHO_KG_M3: f64 = 1.294;
+
+/// The augmented engine's labeled poles at the canonical trim (bead
+/// frankensim-byipt): `wright_openloop_v1` trimmed at
+/// [`MODES_RHO_KG_M3`] from the trim battery's start, then the 7-state
+/// linearization without a pilot (rigid u, w, q, θ; canard angle and
+/// rate; common prop speed) through `fs_flyer::augmented`. `family` is
+/// the engine's structural attribution and `shift` its strength. A
+/// refusal anywhere in the chain (a trim refusal wrapped to name its
+/// subsystem) returns the refusal envelope, as does a non-finite pole.
+#[must_use]
+pub fn modes_json() -> String {
+    use fs_flyer::aircraft::wright_openloop_v1;
+    use fs_flyer::augmented::{
+        ModeFamily, attribute_modes, build_engine, canard_control_column, wrap_trim_refusal,
+    };
+    use fs_flyer::canardmech::CANARD_MECH_V1;
+    use fs_flyer::longitudinal::linearize;
+    let design = wright_openloop_v1();
+    let chain = design
+        .trim(MODES_RHO_KG_M3, [13.0, 0.06, 0.1, 45.0])
+        .map_err(wrap_trim_refusal)
+        .and_then(|trim| {
+            let rigid = linearize(&design, &trim, MODES_RHO_KG_M3)?;
+            let column = canard_control_column(&design, &trim, MODES_RHO_KG_M3)?;
+            let engine = build_engine(
+                &design,
+                &CANARD_MECH_V1,
+                None,
+                &rigid,
+                &column,
+                MODES_RHO_KG_M3,
+            )?;
+            let poles = attribute_modes(&engine)?;
+            Ok((trim, engine, poles))
+        });
+    let (trim, engine, poles) = match chain {
+        Ok(parts) => parts,
+        Err(e) => return refusal_envelope(&Refusal::from(e)),
+    };
+    if poles.iter().any(|p| {
+        !(p.pole.re.is_finite() && p.pole.im.is_finite() && p.attribution_shift.is_finite())
+    }) {
+        return refusal_envelope(&Refusal {
+            code: "modes-nonfinite",
+            message: "the augmented engine returned a non-finite pole or shift".into(),
+            ranked_repairs: vec!["report the trim and engine build that produced it".into()],
+        });
+    }
+    let family = |f: ModeFamily| match f {
+        ModeFamily::Rigid => "rigid",
+        ModeFamily::Actuator => "actuator",
+        ModeFamily::Rotor => "rotor",
+        ModeFamily::Pilot => "pilot",
+    };
+    let quoted = |items: &[&'static str]| {
+        items
+            .iter()
+            .map(|s| format!("\"{}\"", json_escape(s)))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let poles = poles
+        .iter()
+        .map(|p| {
+            format!(
+                "{{\"re\":{},\"im\":{},\"family\":\"{}\",\"shift\":{}}}",
+                p.pole.re,
+                p.pole.im,
+                family(p.family),
+                p.attribution_shift
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"trim\":{{\"v_mps\":{},\"alpha_rad\":{},\"delta_canard_rad\":{},\"omega_prop_rad_s\":{},\"rho_kg_m3\":{}}},\"states\":[{}],\"declared\":[{}],\"poles\":[{}]}}",
+        trim.v_mps,
+        trim.alpha_rad,
+        trim.delta_canard_rad,
+        trim.omega_prop_rad_s,
+        MODES_RHO_KG_M3,
+        quoted(&engine.labels),
+        quoted(&engine.declared_approximations),
+        poles
+    )
+}
+
 /// Versioned identity domain for hello-kernel trajectory digests.
 pub const HELLO_DIGEST_DOMAIN: &str = "org.frankensim.fs-flyer-wasm.hello-trajectory.v1";
 
@@ -223,15 +315,50 @@ fn rotation_to_boundary(rotation: So3) -> [f64; 4] {
 
 fn canonical_rigid_body_step(
     rotation: So3,
-    omega_body: Vec3,
+    momentum: [Dd; 3],
     inertia: Vec3,
     dt_s: f64,
-) -> Result<(So3, Vec3), Refusal> {
-    rigid_body_step(rotation, omega_body, inertia, dt_s).map_err(|error| Refusal {
+) -> Result<(So3, [Dd; 3]), Refusal> {
+    rigid_body_momentum_step(rotation, momentum, inertia, dt_s).map_err(|error| Refusal {
         code: "lie-step-refused",
         message: format!("canonical fs-time rigid-body step refused: {error}"),
         ranked_repairs: vec!["reduce the timestep or inspect the upstream state".into()],
     })
+}
+
+fn initial_body_momentum(inertia: Vec3, omega_body: Vec3) -> Result<[Dd; 3], Refusal> {
+    let momentum = [
+        Dd::from_f64(inertia.x) * Dd::from_f64(omega_body.x),
+        Dd::from_f64(inertia.y) * Dd::from_f64(omega_body.y),
+        Dd::from_f64(inertia.z) * Dd::from_f64(omega_body.z),
+    ];
+    if !momentum
+        .iter()
+        .all(|component| component.hi.is_finite() && component.lo.is_finite())
+    {
+        return Err(Refusal {
+            code: "lie-step-refused",
+            message: "canonical fs-time rigid-body angular momentum is not finite".into(),
+            ranked_repairs: vec!["reduce angular velocity or principal inertia".into()],
+        });
+    }
+    Ok(momentum)
+}
+
+fn body_velocity_from_momentum(momentum: [Dd; 3], inertia: Vec3) -> Result<[f64; 3], Refusal> {
+    let omega = [
+        momentum[0].hi / inertia.x,
+        momentum[1].hi / inertia.y,
+        momentum[2].hi / inertia.z,
+    ];
+    if !omega.iter().all(|value| value.is_finite()) {
+        return Err(Refusal {
+            code: "lie-step-refused",
+            message: "canonical fs-time rigid-body angular velocity is not finite".into(),
+            ranked_repairs: vec!["reduce the timestep or inspect the upstream state".into()],
+        });
+    }
+    Ok(omega)
 }
 
 fn admit_hello(
@@ -302,13 +429,21 @@ pub fn hello_spin(
     dt_s: f64,
     steps: u32,
 ) -> Result<HelloState, Refusal> {
-    let (mut rotation, mut angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let (mut rotation, angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    if steps == 0 {
+        return Ok(HelloState {
+            quaternion: rotation_to_boundary(rotation),
+            omega_body: [angular.x, angular.y, angular.z],
+            steps: 0,
+        });
+    }
+    let mut momentum = initial_body_momentum(inertia, angular)?;
     for _ in 0..steps {
-        (rotation, angular) = canonical_rigid_body_step(rotation, angular, inertia, dt_s)?;
+        (rotation, momentum) = canonical_rigid_body_step(rotation, momentum, inertia, dt_s)?;
     }
     Ok(HelloState {
         quaternion: rotation_to_boundary(rotation),
-        omega_body: [angular.x, angular.y, angular.z],
+        omega_body: body_velocity_from_momentum(momentum, inertia)?,
         steps,
     })
 }
@@ -327,7 +462,8 @@ pub fn hello_digest(
     dt_s: f64,
     steps: u32,
 ) -> Result<String, Refusal> {
-    let (mut rotation, mut angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let (mut rotation, angular, inertia) = admit_hello(inertia_kg_m2, q0, omega0, dt_s, steps)?;
+    let mut momentum = initial_body_momentum(inertia, angular)?;
     let canonical_q0 = rotation_to_boundary(rotation);
     let mut payload = Vec::with_capacity(8 * (7 * steps as usize + 11));
     for value in inertia_kg_m2
@@ -340,9 +476,9 @@ pub fn hello_digest(
     }
     payload.extend_from_slice(&steps.to_le_bytes());
     for _ in 0..steps {
-        (rotation, angular) = canonical_rigid_body_step(rotation, angular, inertia, dt_s)?;
+        (rotation, momentum) = canonical_rigid_body_step(rotation, momentum, inertia, dt_s)?;
         let quaternion = rotation_to_boundary(rotation);
-        let omega = [angular.x, angular.y, angular.z];
+        let omega = body_velocity_from_momentum(momentum, inertia)?;
         for value in quaternion.iter().chain(omega.iter()) {
             payload.extend_from_slice(&value.to_bits().to_le_bytes());
         }
@@ -483,6 +619,7 @@ pub fn hello_spin_json(
 #[cfg(target_arch = "wasm32")]
 mod js {
     use core::cell::RefCell;
+    use wasm_bindgen::JsValue;
     use wasm_bindgen::prelude::wasm_bindgen;
 
     thread_local! {
@@ -681,6 +818,14 @@ mod js {
         crate::trim_trace_json()
     }
 
+    /// The augmented engine's labeled poles at the canonical trim
+    /// (bead frankensim-byipt; see `modes_json`).
+    #[wasm_bindgen]
+    #[must_use]
+    pub fn flyer_modes_json() -> String {
+        crate::modes_json()
+    }
+
     /// Pinned-input BEMT bit probe (guzez.7.2.1 lane bisection).
     #[wasm_bindgen]
     #[must_use]
@@ -775,6 +920,204 @@ mod js {
             Err(refusal) => super::refusal_envelope(&refusal),
         }
     }
+
+    /// Launch scenarios the page starts from (`super::system::FlyerDynamicCard`).
+    #[wasm_bindgen]
+    pub enum FlyerScenario {
+        /// Sourced 1903-12-17 Kitty Hawk: the 60 ft rail, cold sea-level air, full throttle.
+        KittyHawkDec17 = 0,
+        /// 1904 Huffman Prairie: the derrick catapult, a 30 m rail and a near-calm wind, in the registered scenario's air.
+        Huffman1904Catapult = 1,
+        /// Level flight at the design's trim point, 15 m up, at the trim airspeed in whatever wind is given.
+        AirborneTrim = 2,
+    }
+
+    /// Stateful browser handle for the 6-DOF convergence-architecture Wright Flyer
+    /// (`fs_mbd::component::RigidBody` + real Weissinger VLM/BEMT + 6-DOF rail/skid contact
+    /// on `fs_system::System`, Bead `frankensim-rc-1109-root-3gc12.13.3`).
+    ///
+    /// The page sets inputs, steps the sealed system and reads probes. Every number it
+    /// shows comes from `snapshot_into` or `snapshot_json`; none is worked out on the page.
+    #[wasm_bindgen]
+    pub struct FlyerDynamicAircraft {
+        inner: super::system::FlyerFlightSystem,
+    }
+
+    #[wasm_bindgen]
+    impl FlyerDynamicAircraft {
+        /// Build the aircraft for `scenario` in a steady headwind of `headwind_mps`
+        /// along the flight line (negative for a tailwind). The first build solves the
+        /// design's trim once per page load. The wind is the aircraft's own before its
+        /// first step, so its first snapshot already carries it.
+        #[wasm_bindgen(constructor)]
+        pub fn new(scenario: FlyerScenario, headwind_mps: f64) -> Result<Self, JsValue> {
+            let (card, starts_in_air) = match scenario {
+                FlyerScenario::KittyHawkDec17 => (super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(), false),
+                FlyerScenario::Huffman1904Catapult => (super::system::FlyerDynamicCard::huffman_1904_catapult(), false),
+                FlyerScenario::AirborneTrim => (super::system::FlyerDynamicCard::airborne_trim_cruise(true), true),
+            };
+            let inner = super::system::FlyerFlightSystem::launched(card, headwind_mps, starts_in_air)
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        /// The canard deflection the aircraft trims at [rad]; player input is relative to it.
+        #[wasm_bindgen(getter)]
+        pub fn trim_canard_rad(&self) -> f64 {
+            self.inner.card().initial_canard_rad
+        }
+
+        /// The declared card as JSON (`rail_length_m`, `mass_kg`, `canard_stop_rad`, ...).
+        #[must_use]
+        pub fn card_json(&self) -> String {
+            let c = self.inner.card();
+            format!(
+                "{{\"mass_kg\":{:.3},\"ixx_kg_m2\":{:.3},\"iyy_kg_m2\":{:.3},\"izz_kg_m2\":{:.3},\
+                 \"rho_kg_m3\":{:.4},\"rail_length_m\":{:.4},\"rail_cg_height_m\":{:.3},\
+                 \"canard_stop_rad\":{:.6},\"catapult\":{},\"ground_effect\":{}}}",
+                c.mass_kg,
+                c.ixx_kg_m2,
+                c.iyy_kg_m2,
+                c.izz_kg_m2,
+                c.rho_kg_m3,
+                c.rail_length_m,
+                c.rail_cg_height_m,
+                c.canard_stop_rad,
+                c.catapult.is_some(),
+                c.ground_effect,
+            )
+        }
+
+        /// Set the player's input for the following steps: the canard lever as an
+        /// offset from the trim deflection [rad] (+nose-up), the wing-warp command
+        /// [rad] (+right wing down), the throttle in `[0, 1]`, and the world NED wind
+        /// [m/s]. Both surface commands are held at their travel stops.
+        pub fn set_controls(
+            &mut self,
+            canard_offset_rad: f64,
+            warp_cmd_rad: f64,
+            throttle: f64,
+            wind_x_mps: f64,
+            wind_y_mps: f64,
+            wind_z_mps: f64,
+        ) -> Result<(), JsValue> {
+            let vals = [canard_offset_rad, warp_cmd_rad, throttle, wind_x_mps, wind_y_mps, wind_z_mps];
+            if !vals.iter().all(|v| v.is_finite()) {
+                return Err(JsValue::from_str("all control and wind inputs must be finite"));
+            }
+            Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
+            let stop = self.inner.card().canard_stop_rad;
+            let trim = self.inner.card().initial_canard_rad;
+            self.inner.set_controls(super::system::FlyerControls {
+                delta_canard_rad: (trim + canard_offset_rad).clamp(-stop, stop),
+                warp_cmd_rad: warp_cmd_rad.clamp(-0.148, 0.148),
+                throttle: throttle.clamp(0.0, 1.0),
+                wind_world_mps: [wind_x_mps, wind_y_mps, wind_z_mps],
+                assist: self.inner.controls().assist,
+            });
+            Ok(())
+        }
+
+        /// Replace the mean wind, keeping the other inputs.
+        pub fn set_wind(&mut self, wind_x_mps: f64, wind_y_mps: f64, wind_z_mps: f64) -> Result<(), JsValue> {
+            Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
+            let mut ctrl = self.inner.controls();
+            ctrl.wind_world_mps = [wind_x_mps, wind_y_mps, wind_z_mps];
+            self.inner.set_controls(ctrl);
+            Ok(())
+        }
+
+        /// Enable a seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence added on
+        /// top of the mean wind. Replays bit-for-bit for a given seed and parameters.
+        #[allow(clippy::too_many_arguments)]
+        pub fn set_gusts(
+            &mut self,
+            seed: u64,
+            sigma_x_mps: f64,
+            sigma_y_mps: f64,
+            sigma_z_mps: f64,
+            tau_x_s: f64,
+            tau_y_s: f64,
+            tau_z_s: f64,
+        ) -> Result<(), JsValue> {
+            let spec = super::system::FlyerGustSpec {
+                seed,
+                sigma_mps: [sigma_x_mps, sigma_y_mps, sigma_z_mps],
+                tau_s: [tau_x_s, tau_y_s, tau_z_s],
+            };
+            self.inner
+                .set_gusts(Some(spec))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
+        /// Disable gusts and return to steady mean wind.
+        pub fn clear_gusts(&mut self) {
+            let _ = self.inner.set_gusts(None);
+        }
+
+        /// The wind an entry point takes: finite, and no faster than [`super::system::MAX_WIND_MPS`]. A NaN in
+        /// one component makes the speed NaN, which fails the same test.
+        fn check_wind(x: f64, y: f64, z: f64) -> Result<(), JsValue> {
+            let speed = (x * x + y * y + z * z).sqrt();
+            if !speed.is_finite() || speed > super::system::MAX_WIND_MPS {
+                return Err(JsValue::from_str(&format!(
+                    "the wind must be finite and no faster than {} m/s",
+                    super::system::MAX_WIND_MPS
+                )));
+            }
+            Ok(())
+        }
+
+        /// Turn the pitch damper on or off. Its gains are the kernel emergence tests'
+        /// (`super::system::PitchDamper::emergence_test`): hand-tuned for this model,
+        /// not a historical pilot.
+        pub fn set_assist(&mut self, on: bool) {
+            self.inner
+                .set_assist(on.then(|| super::system::PitchDamper::emergence_test(self.inner.card())));
+        }
+
+        /// Whether the pitch damper is on.
+        #[wasm_bindgen(getter)]
+        pub fn assist_on(&self) -> bool {
+            self.inner.controls().assist.is_some()
+        }
+
+        /// Advance `steps` coupled `fs_system::System` ticks of duration `dt_s`. A tick the
+        /// kernel cuts at an event (a first touch, the rail's end) is shorter, so the call
+        /// advances no more than `steps * dt_s`. Returns the number of steps the system
+        /// accepted. A step the kernel refuses ends the call with its typed message, and the
+        /// state stays at the last accepted step.
+        pub fn advance(&mut self, dt_s: f64, steps: u32) -> Result<u32, JsValue> {
+            if !dt_s.is_finite() || dt_s <= 0.0 || dt_s > 0.05 {
+                return Err(JsValue::from_str("dt_s must lie in (0, 0.05]"));
+            }
+            // A negative count from the page reaches here wrapped to a huge positive one.
+            if steps > 10_000 {
+                return Err(JsValue::from_str("steps must be between 0 and 10000"));
+            }
+            let mut done = 0_u32;
+            for _ in 0..steps {
+                self.inner
+                    .step(dt_s)
+                    .map_err(|e| JsValue::from_str(&format!("after {done} steps: {e}")))?;
+                done += 1;
+            }
+            Ok(done)
+        }
+
+        /// Read the live 6-DOF state & `fs_system::Ledger` JSON snapshot.
+        #[must_use]
+        pub fn snapshot_json(&self) -> String {
+            self.inner.snapshot_json()
+        }
+
+        /// Write the live snapshot into `out` (`SNAPSHOT_F64S` words; the layout is
+        /// documented on `FlyerFlightSystem::snapshot_into`). The page transfers the
+        /// same array back for the next frame, so no snapshot allocates.
+        pub fn snapshot_into(&mut self, out: &mut [f64]) -> Result<(), JsValue> {
+            self.inner.snapshot_into(out).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -843,6 +1186,12 @@ mod tests {
         for i in 0..3 {
             assert_eq!(a.omega_body[i].to_bits(), b.omega_body[i].to_bits());
         }
+        // Zero-step identity preserves exact omega bits even for non-exact I * omega / I pairs.
+        let exact_zero = hello_spin([49.0, 1.3, 1.7], IDENTITY_Q, [1.0 / 49.0, 0.7, -0.3], DT, 0)
+            .expect("zero-step spin succeeds");
+        assert_eq!(exact_zero.omega_body[0].to_bits(), (1.0_f64 / 49.0).to_bits());
+        assert_eq!(exact_zero.omega_body[1].to_bits(), 0.7_f64.to_bits());
+        assert_eq!(exact_zero.omega_body[2].to_bits(), (-0.3_f64).to_bits());
         // Lie-group update preserves the unit norm by construction.
         let norm2: f64 = a.quaternion.iter().map(|v| v * v).sum();
         assert!((norm2 - 1.0).abs() < 1.0e-12, "norm² drift {norm2:e}");
@@ -857,8 +1206,13 @@ mod tests {
         // Native aarch64/x86 and wasm-in-node must all reproduce this exact
         // value (the E6.2 six-lane program consumes it). Golden-bump protocol
         // applies to any change.
+        // Golden bump 2026-11-29 (frankensim-zjdcm): hello_spin/hello_digest
+        // upgraded from the old RK2 step (replaced by 5b0c66da59) to
+        // fs_time::lie::compensated::rigid_body_momentum_step (9c36e0919d),
+        // eliminating scalar det::cos/sin norm drift so MAX_HELLO_STEPS
+        // (1,000,000 steps) completes without renormalization.
         assert_eq!(
-            base, "03bb383e716e64c7315e29639bc8d49f418396e1f929802f55ed9e500dfc063f",
+            base, "6869d7493dce7ba3da50a8495187c1d09a6bf0abfe341c7f3bde669d983277b7",
             "canonical hello digest moved — determinism regression or an \
              intentional kernel change requiring the golden-bump protocol"
         );
@@ -884,9 +1238,10 @@ mod tests {
     #[test]
     fn refusals_are_typed_ranked_and_cap_exact() {
         // Cap AND cap+1 (workspace law).
-        assert!(hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS - 1).is_ok());
+        hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS - 1)
+            .expect("cap - 1 is admitted");
         let at_cap = hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS);
-        assert!(at_cap.is_ok(), "the cap itself is admitted");
+        assert!(at_cap.is_ok(), "the cap itself is admitted: {at_cap:?}");
         let over = hello_spin(INERTIA, IDENTITY_Q, OMEGA, DT, MAX_HELLO_STEPS + 1).unwrap_err();
         assert_eq!(over.code, "step-budget-exceeded");
         assert!(!over.ranked_repairs.is_empty());

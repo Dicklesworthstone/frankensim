@@ -1,0 +1,36 @@
+Read `.mor/run-20261126T063328Z/prompts/SHARED_INTEGRITY.md` first and obey it in full.
+
+RUN ID
+20261126T063328Z
+
+ASSIGNMENT ID
+P03-A8-H2-honesty-and-breakage
+
+RAW OUTPUT PATH
+`.mor/run-20261126T063328Z/raw/P03-A8-H2-honesty-and-breakage.md` (the lead saves your reply there)
+
+PRIMARY QUESTION
+What is the best approach for overhauling `apps/wright-flyer` (real physics on the convergence kernel, a page a visitor can fly at once, deployed at frankensim.org/wright-flyer)? (Full contract: `MOR_CASE.md`.)
+
+PIVOTAL SUBQUESTION
+Where does the planned design break at its actual boundaries? The scoped claims to attack are:
+ (S1) "The rebuilt page can show only engine-derived quantities: every number and every drawn vector comes from `FlyerFlightSystem` probes or is labelled display-only."
+ (S2) "The page can be stepped by `fs_system::System` in a browser Worker in real time."
+ (S3) "Deploying at `/wright-flyer` with the chronometer's recipe works for this app's assets."
+ (S4) "Putting the page on the kernel path removes the scripted and terminate-on-contact behaviour the bead `.13.3` names."
+
+REASONING OPERATOR
+Name: Counterexample-Guided Boundary Analysis with Adversarial Review (A8 + H2)
+Input: `MOR_CASE.md`; `crates/fs-flyer-wasm/src/system.rs`, `lib.rs`, `engine.rs`, `ring.rs`, `fieldlease.rs`; `crates/fs-flyer/src/aircraft.rs`, `simloop.rs`, `simloop/*`, `lateral.rs`, `aerowarp.rs`; `crates/fs-wing/src/{lib.rs,nonlinear.rs}`; `apps/wright-flyer/src/**` (sim bridge, input, instruments, scene, heroModel.ts), `vite.config.ts`, `vercel.json`, `package.json`; `apps/pocket-watch/{package.json,vite.config.ts,cloudflare/*}`; the two audit reports in `.mor/run-20261126T063328Z/evidence/`.
+Operation: for each scoped claim, derive its preconditions from the code and generate boundary cases from the real deployment: the aircraft at rest on the rail with airspeed equal to the headwind; the first instants of motion; speeds below the lattice domain and after a stall; large sideslip; control inputs at their clamps; the one-way `rail_released` switch; a step that `System` shortens or refuses; a tab throttled in the background; a browser without `SharedArrayBuffer`; the Vite base path `/wright-flyer/` against every absolute URL in `src/`; the wasm MIME type and caching rules of the assets-only Worker; a stale `wasm-pkg`; the kernel crates being edited by other agents during the build. Static derivation only (you cannot execute); for each case state the exact dynamic check that would confirm or refute it.
+Valid output: atomic `observation`, `deductive` and `causal` claims with the failing path and the confirming check; `recommendation` claims only where a concrete control prevents a credible break.
+Characteristic overreach: hypothetical malformed input without reachability; severity rated against a threat or scale model the project does not have; attacking a documented limitation (for example the Estimated induced-drag closure) as if it were hidden.
+Competent null: boundaries that hold after analysis are reported as checked, with the reasoning.
+Downstream consumer: the lead agent's test plan and the independent audit.
+
+Specific things to settle with citations:
+- Every place the kernel path still clamps, switches or blends by a fixed threshold (control clamps, `w_weiss` smoothsteps, `rail_released`, `max(0.0)` on torque and speed), and for each whether it is a physical travel limit, a numerical policy that must be named, or behaviour put in.
+- What `advance(dt, steps)` does when a `System::step` returns a shortened step or an error, and what the page would show.
+- Every absolute URL or root-relative path in `apps/wright-flyer/src` and `index.html` that breaks under `--base /wright-flyer/`.
+- Which headers the flyer needs in production that the chronometer's `_headers` does not set (COOP/COEP for `SharedArrayBuffer`, wasm MIME), and whether the page works without them.
+- Whether any tile, banner or result text in the current page could still show a value that no engine produced after the page moves to `FlyerDynamicSnapshot`.

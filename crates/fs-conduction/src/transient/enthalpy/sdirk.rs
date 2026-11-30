@@ -18,9 +18,9 @@ use fs_math::dd::Dd;
 
 mod entropy;
 
-/// Diagonal coefficient and first physical stage time, matching the existing
-/// SDIRK2 gas-chemistry tableau without a dependency on that peer domain.
-pub const SDIRK2_GAMMA: f64 = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+/// Diagonal coefficient and first physical stage time, delegated to the single
+/// workspace SDIRK2 definition in `fs-time`.
+pub const SDIRK2_GAMMA: f64 = fs_time::SDIRK2_GAMMA;
 
 /// Physical laws sampled at one tableau time, t+gamma*dt or t+dt.
 /// Each prepared radiation owner must retain this exact mesh and boundary.
@@ -120,7 +120,7 @@ impl EnthalpyBackwardEuler<'_, '_> {
         self.masses.len().checked_mul(256).filter(|&bytes| isize::try_from(bytes).is_ok())
             .ok_or(EnthalpyError::InvalidInput("SDIRK2 stage storage overflow"))?;
         let diagonal_dt = finite(SDIRK2_GAMMA * dt_s)?;
-        let first_weight = finite((1.0 - SDIRK2_GAMMA) * dt_s)?;
+        let first_weight = finite(fs_time::SDIRK2_A21 * dt_s)?;
         if diagonal_dt <= 0.0 || first_weight <= 0.0 {
             return Err(EnthalpyError::InvalidInput("positive SDIRK2 weights must be representable"));
         }

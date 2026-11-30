@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-ss304
+redistribution	permitted	Published heat-transfer and boiling surface parameters for 304 austenitic stainless steel cookware; attribution retained
+citation	304 stainless steel cookware boiling (Rohsenow C_sf), wettability, infrared emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976; Incropera & DeWitt Table A.11; Pan et al. (2000) J Food Eng 46:139-145
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

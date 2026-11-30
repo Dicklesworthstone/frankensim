@@ -33,13 +33,164 @@ export function alongAxis(g: THREE.BufferGeometry, axis: Axis): THREE.BufferGeom
   return g;
 }
 
+/** A float attribute stored one value per component, `size` to an item: the loops below read and write its array. */
+function plain(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined, size: number): a is THREE.BufferAttribute {
+  return a !== undefined && !(a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute && !a.normalized && a.itemSize === size && a.array instanceof Float32Array;
+}
+
+const normalM = new THREE.Matrix3();
+
+/**
+ * An attribute's first `size` components, item after item, as three.js's getX/getY/getZ/getW give them. A plain
+ * array is returned as it is, the attribute's own, so read it and do not write to it; anything else (interleaved,
+ * normalised integers) is copied out with three.js's arithmetic: a normalised integer over its type's largest value,
+ * no lower than -1 when signed. Half floats go through three.js's accessors.
+ */
+export function attributeValues(a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute, size: number): ArrayLike<number> {
+  const inter = (a as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute === true;
+  // three.js sets this flag on Float16BufferAttribute; its type declarations omit it.
+  const half = (a as { isFloat16BufferAttribute?: boolean }).isFloat16BufferAttribute === true;
+  if (!inter && !half && !a.normalized && a.itemSize === size) return a.array;
+  const n = a.count;
+  const out = new Float64Array(n * size);
+  if (half) {
+    const get = [a.getX, a.getY, a.getZ, a.getW];
+    for (let i = 0; i < n; i++) for (let c = 0; c < size; c++) out[i * size + c] = get[c]!.call(a, i);
+    return out;
+  }
+  const arr = a.array;
+  const stride = inter ? (a as THREE.InterleavedBufferAttribute).data.stride : a.itemSize;
+  const off = inter ? (a as THREE.InterleavedBufferAttribute).offset : 0;
+  // three.js's denormalize, by the array's type: 0 leaves the value as it is.
+  let div = 0;
+  let signed = false;
+  if (a.normalized) {
+    const C = arr.constructor;
+    if (C === Uint32Array) div = 4294967295.0;
+    else if (C === Uint16Array) div = 65535.0;
+    else if (C === Uint8Array) div = 255.0;
+    else if (C === Int32Array) [div, signed] = [2147483647.0, true];
+    else if (C === Int16Array) [div, signed] = [32767.0, true];
+    else if (C === Int8Array) [div, signed] = [127.0, true];
+    else if (C !== Float32Array) throw new Error("Invalid component type.");
+  }
+  for (let i = 0, o = 0; i < n; i++) {
+    const b = i * stride + off;
+    for (let c = 0; c < size; c++, o++) {
+      const x = arr[b + c]!;
+      out[o] = div === 0 ? x : signed ? Math.max(x / div, -1.0) : x / div;
+    }
+  }
+  return out;
+}
+
+/** Points `src` (x, y, z after each other) moved by `m` into `dst`, as Vector3.applyMatrix4 does; `dst` may be `src`. */
+export function applyMatrixInto(src: ArrayLike<number>, dst: Float32Array, m: THREE.Matrix4): void {
+  const e = m.elements;
+  for (let i = 0, l = dst.length; i < l; i += 3) {
+    const x = src[i]!;
+    const y = src[i + 1]!;
+    const z = src[i + 2]!;
+    const w = 1 / (e[3]! * x + e[7]! * y + e[11]! * z + e[15]!);
+    dst[i] = (e[0]! * x + e[4]! * y + e[8]! * z + e[12]!) * w;
+    dst[i + 1] = (e[1]! * x + e[5]! * y + e[9]! * z + e[13]!) * w;
+    dst[i + 2] = (e[2]! * x + e[6]! * y + e[10]! * z + e[14]!) * w;
+  }
+}
+
+/**
+ * Normals `src` turned by `k3` (a move's normal matrix, from Matrix3.getNormalMatrix) and made unit length into `dst`,
+ * as Vector3.applyMatrix3 then normalize do; `dst` may be `src`.
+ */
+export function applyNormalInto(src: ArrayLike<number>, dst: Float32Array, k3: THREE.Matrix3): void {
+  const k = k3.elements;
+  for (let i = 0, l = dst.length; i < l; i += 3) {
+    const x = src[i]!;
+    const y = src[i + 1]!;
+    const z = src[i + 2]!;
+    const nx = k[0]! * x + k[3]! * y + k[6]! * z;
+    const ny = k[1]! * x + k[4]! * y + k[7]! * z;
+    const nz = k[2]! * x + k[5]! * y + k[8]! * z;
+    const s = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+    dst[i] = nx * s;
+    dst[i + 1] = ny * s;
+    dst[i + 2] = nz * s;
+  }
+}
+
+/**
+ * `g.applyMatrix4(m)` with three.js's per-vertex loops written out over the arrays: Vector3.applyMatrix4 for
+ * positions, and applyMatrix3 then normalize for normals, in the same order, so the floats are the same. three.js
+ * reads and writes every vertex through getX/getY/getZ and setXYZ instead. Tangents, and data that is not plain
+ * floats, go through three.js.
+ */
+export function transformGeometry(g: THREE.BufferGeometry, m: THREE.Matrix4): THREE.BufferGeometry {
+  const p = g.attributes.position;
+  const n = g.attributes.normal;
+  if (!plain(p, 3) || (n !== undefined && !plain(n, 3)) || g.attributes.tangent !== undefined) return g.applyMatrix4(m);
+  const a = p.array as Float32Array;
+  applyMatrixInto(a, a, m);
+  p.needsUpdate = true;
+  if (n !== undefined) {
+    const b = n.array as Float32Array;
+    applyNormalInto(b, b, normalM.getNormalMatrix(m));
+    n.needsUpdate = true;
+  }
+  if (g.boundingBox !== null) g.computeBoundingBox();
+  if (g.boundingSphere !== null) boundSphere(g);
+  return g;
+}
+
+/**
+ * `g.computeBoundingSphere()` over a plain float position array: the centre of the bounding box, then the farthest
+ * vertex from it, with three.js's arithmetic, so the sphere is the same. Morphed or other data goes through three.js.
+ */
+export function boundSphere(g: THREE.BufferGeometry): void {
+  const p = g.attributes.position;
+  if (!plain(p, 3) || g.morphAttributes.position !== undefined) {
+    g.computeBoundingSphere();
+    return;
+  }
+  const a = p.array as Float32Array;
+  const l = p.count * 3;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let z0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  let z1 = -Infinity;
+  for (let i = 0; i < l; i += 3) {
+    x0 = Math.min(x0, a[i]!);
+    y0 = Math.min(y0, a[i + 1]!);
+    z0 = Math.min(z0, a[i + 2]!);
+    x1 = Math.max(x1, a[i]!);
+    y1 = Math.max(y1, a[i + 1]!);
+    z1 = Math.max(z1, a[i + 2]!);
+  }
+  const s = (g.boundingSphere ??= new THREE.Sphere());
+  const empty = x1 < x0 || y1 < y0 || z1 < z0;
+  const cx = empty ? 0 : (x0 + x1) * 0.5;
+  const cy = empty ? 0 : (y0 + y1) * 0.5;
+  const cz = empty ? 0 : (z0 + z1) * 0.5;
+  s.center.set(cx, cy, cz);
+  let r2 = 0;
+  for (let i = 0; i < l; i += 3) {
+    const dx = cx - a[i]!;
+    const dy = cy - a[i + 1]!;
+    const dz = cz - a[i + 2]!;
+    r2 = Math.max(r2, dx * dx + dy * dy + dz * dz);
+  }
+  s.radius = Math.sqrt(r2);
+  if (isNaN(s.radius)) console.error('THREE.BufferGeometry.computeBoundingSphere(): Computed radius is NaN. The "position" attribute is likely to have NaN values.', g);
+}
+
 /** Every geometry merged must carry the same attributes and an index. */
 function normalise(g: THREE.BufferGeometry): THREE.BufferGeometry {
   for (const name of Object.keys(g.attributes)) if (name !== "position" && name !== "normal" && name !== "uv") g.deleteAttribute(name);
   if (!g.attributes.normal) g.computeVertexNormals();
-  if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+  if (!g.attributes.uv) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(g.attributes.position!.count * 2), 2));
   if (!g.index) {
-    const n = g.attributes.position.count;
+    const n = g.attributes.position!.count;
     const idx = n > 65535 ? new Uint32Array(n) : new Uint16Array(n);
     for (let i = 0; i < n; i++) idx[i] = i;
     g.setIndex(new THREE.BufferAttribute(idx, 1));
@@ -53,9 +204,34 @@ function normalise(g: THREE.BufferGeometry): THREE.BufferGeometry {
  * so brushed grain runs level on every vertical face and front to back on every top.
  */
 export function boxUVs(g: THREE.BufferGeometry, scale = 1): void {
-  const p = g.attributes.position;
-  const n = g.attributes.normal;
+  const p = g.attributes.position!;
+  const n = g.attributes.normal!;
   const uv = g.attributes.uv as THREE.BufferAttribute;
+  if (plain(p, 3) && plain(n, 3) && plain(uv, 2)) {
+    // The accessor loop below, reading and writing the arrays directly: the same branches and products.
+    const P = p.array as Float32Array;
+    const N = n.array as Float32Array;
+    const U = uv.array as Float32Array;
+    for (let i = 0, c = p.count; i < c; i++) {
+      const j = i * 3;
+      const ax = Math.abs(N[j]!);
+      const ay = Math.abs(N[j + 1]!);
+      const az = Math.abs(N[j + 2]!);
+      const k = i * 2;
+      if (ay >= ax && ay >= az) {
+        U[k] = P[j]! * scale;
+        U[k + 1] = P[j + 2]! * scale;
+      } else if (ax >= az) {
+        U[k] = P[j + 2]! * scale;
+        U[k + 1] = P[j + 1]! * scale;
+      } else {
+        U[k] = P[j]! * scale;
+        U[k + 1] = P[j + 1]! * scale;
+      }
+    }
+    uv.needsUpdate = true;
+    return;
+  }
   for (let i = 0; i < p.count; i++) {
     const [ax, ay, az] = [Math.abs(n.getX(i)), Math.abs(n.getY(i)), Math.abs(n.getZ(i))];
     if (ay >= ax && ay >= az) uv.setXY(i, p.getX(i) * scale, p.getZ(i) * scale);
@@ -90,7 +266,7 @@ class Bins {
       const merged = geos.length === 1 ? geos[0]! : mergeGeometries(geos, false);
       if (!merged) continue;
       if (geos.length > 1) for (const g of geos) g.dispose();
-      merged.computeBoundingSphere();
+      boundSphere(merged);
       const mesh = new THREE.Mesh(merged, mat);
       const lit = !(mat as THREE.MeshBasicMaterial).isMeshBasicMaterial && !mat.transparent;
       mesh.castShadow = shadows && lit && mat.userData.castShadow !== false;
@@ -169,10 +345,10 @@ export class Shop {
   add(mat: THREE.Material, g: THREE.BufferGeometry, at: V3 = [0, 0, 0], rot?: V3, scale?: V3): this {
     tmpQ.setFromEuler(tmpE.set(rot?.[0] ?? 0, rot?.[1] ?? 0, rot?.[2] ?? 0));
     tmpM.compose(tmpV.set(at[0], at[1], at[2]), tmpQ, scale ? new THREE.Vector3(scale[0], scale[1], scale[2]) : ONE);
-    g.applyMatrix4(tmpM.premultiply(this.stack[this.stack.length - 1]!));
+    transformGeometry(g, tmpM.premultiply(this.stack[this.stack.length - 1]!));
     normalise(g);
     if (uvMode(mat) === "box") boxUVs(g, (mat.userData.uvScale as number | undefined) ?? 1);
-    this.tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+    this.tris += (g.index ? g.index.count : g.attributes.position!.count) / 3;
     this.bins.add(mat, g);
     return this;
   }
@@ -249,6 +425,7 @@ export function slideJoint(j: THREE.Object3D | undefined, axis: Axis, dist: numb
 /* Solids. Each is built about its own origin; boxes and cylinders are centred, unless the name says otherwise.   */
 /* ------------------------------------------------------------------------------------------------------------ */
 
+const rboxMade = new Map<string, THREE.BufferGeometry>();
 /**
  * A box, its edges rounded by `r` when there is detail to show it. One segment (108 triangles) rounds a small part
  * convincingly with smooth normals; only big panels seen close up get two (300).
@@ -257,7 +434,13 @@ export function rbox(shop: Shop, w: number, h: number, d: number, r = 0.0015): T
   const rr = Math.min(r, w / 2 - 1e-5, h / 2 - 1e-5, d / 2 - 1e-5);
   if (shop.detail === 0 || rr <= 1e-4) return new THREE.BoxGeometry(w, h, d);
   const big = rr >= 0.004 && Math.max(w, h, d) > 0.2;
-  return new RoundedBoxGeometry(w, h, d, shop.detail === 2 && big ? 2 : 1, rr);
+  const segs = shop.detail === 2 && big ? 2 : 1;
+  // Most rounded boxes on the page repeat one already made (1,190 made of 332 sizes): each size is made once, and a
+  // copy handed out, as the shop moves and merges what it is given.
+  const key = `${w}|${h}|${d}|${segs}|${rr}`;
+  let g = rboxMade.get(key);
+  if (!g) rboxMade.set(key, (g = new RoundedBoxGeometry(w, h, d, segs, rr)));
+  return new THREE.BufferGeometry().copy(g);
 }
 
 /**

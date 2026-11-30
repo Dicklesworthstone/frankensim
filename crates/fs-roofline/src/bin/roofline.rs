@@ -1027,10 +1027,115 @@ impl CliProductionRun {
     }
 }
 
+fn run_check_coupled(raw_args: &[String]) -> Result<(), String> {
+    let mut bands_path: Option<String> = None;
+    let mut receipts_path: Option<String> = None;
+    let mut repeat_path: Option<String> = None;
+    let mut i = 2;
+    while i < raw_args.len() {
+        match raw_args[i].as_str() {
+            "--bands" => {
+                i += 1;
+                bands_path = Some(
+                    raw_args
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--bands requires a file path".to_string())?,
+                );
+                i += 1;
+            }
+            "--receipts" => {
+                i += 1;
+                receipts_path = Some(
+                    raw_args
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--receipts requires a file path".to_string())?,
+                );
+                i += 1;
+            }
+            "--repeat" => {
+                i += 1;
+                repeat_path = Some(
+                    raw_args
+                        .get(i)
+                        .cloned()
+                        .ok_or_else(|| "--repeat requires a file path".to_string())?,
+                );
+                i += 1;
+            }
+            other => return Err(format!("unknown check-coupled argument: {other}")),
+        }
+    }
+    let bands_file =
+        bands_path.ok_or_else(|| "check-coupled requires --bands <path>".to_string())?;
+    let receipts_file =
+        receipts_path.ok_or_else(|| "check-coupled requires --receipts <path>".to_string())?;
+    let bands_src = std::fs::read_to_string(&bands_file)
+        .map_err(|e| format!("cannot read {bands_file:?}: {e}"))?;
+    let receipts_src = std::fs::read_to_string(&receipts_file)
+        .map_err(|e| format!("cannot read {receipts_file:?}: {e}"))?;
+    let bands = fs_roofline::coupled_bench::parse_regression_bands(&bands_src)?;
+    let receipts = fs_roofline::coupled_bench::parse_coupled_receipt_jsonl(&receipts_src)?;
+    let mut all_pass = true;
+    for verdict in fs_roofline::coupled_bench::evaluate_suite(&receipts, &bands) {
+        println!("{}", verdict.to_json());
+        if !verdict.is_pass() {
+            all_pass = false;
+        }
+    }
+    if let Some(rep_file) = repeat_path {
+        let rep_src = std::fs::read_to_string(&rep_file)
+            .map_err(|e| format!("cannot read {rep_file:?}: {e}"))?;
+        let repeats = fs_roofline::coupled_bench::parse_coupled_receipt_jsonl(&rep_src)?;
+        let by_band: std::collections::BTreeMap<&str, _> =
+            bands.iter().map(|b| (b.workload.as_str(), b)).collect();
+        let by_first: std::collections::BTreeMap<&str, _> =
+            receipts.iter().map(|r| (r.workload.as_str(), r)).collect();
+        let by_rep: std::collections::BTreeMap<&str, _> =
+            repeats.iter().map(|r| (r.workload.as_str(), r)).collect();
+        for req in fs_roofline::coupled_bench::REQUIRED_WORKLOADS {
+            let verdict = match (by_first.get(req), by_rep.get(req), by_band.get(req)) {
+                (Some(first), Some(second), Some(band)) => {
+                    fs_roofline::coupled_bench::evaluate_repeatability(first, second, band)
+                }
+                _ => fs_roofline::coupled_bench::CoupledBenchVerdict::Invalid {
+                    workload: req.to_string(),
+                    reason: "missing primary receipt, repeat receipt, or regression band"
+                        .to_string(),
+                },
+            };
+            println!(
+                "{{\"check\":\"repeatability\",\"result\":{}}}",
+                verdict.to_json()
+            );
+            if !verdict.is_pass() {
+                all_pass = false;
+            }
+        }
+    }
+    if all_pass {
+        Ok(())
+    } else {
+        Err("one or more coupled workloads regressed or failed validation".to_string())
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).is_some_and(|arg| arg == "promote") {
         return match parse_promote_args(&raw_args).and_then(|args| run_promote(&args)) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => fail(&error),
+        };
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "axes") {
+        let axes = MachineAxes::probe();
+        println!("{}", axes.to_jsonl());
+        return std::process::ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "check-coupled") {
+        return match run_check_coupled(&raw_args) {
             Ok(()) => std::process::ExitCode::SUCCESS,
             Err(error) => fail(&error),
         };

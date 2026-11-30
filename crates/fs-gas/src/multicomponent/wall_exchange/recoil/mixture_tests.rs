@@ -159,7 +159,9 @@ fn material_recoil(
             quadratic_per_m: 0.7,
             gas_heat_fraction: fraction,
         },
-        wall.initial_contact(conductance, WallDrag::None).unwrap().thermal,
+        wall.initial_contact(conductance, WallDrag::None)
+            .unwrap()
+            .thermal,
         wall,
         RecoilControl {
             wall: WallControl {
@@ -183,7 +185,10 @@ fn analytic_slip_loss() -> f64 {
 }
 
 fn close(actual: f64, expected: f64) {
-    assert!((actual - expected).abs() < 3e-10, "{actual:e} != {expected:e}");
+    assert!(
+        (actual - expected).abs() < 3e-10,
+        "{actual:e} != {expected:e}"
+    );
 }
 
 #[test]
@@ -219,8 +224,7 @@ fn nonlinear_mixture_and_wall_close_original_storage_after_recoil_and_heat_excha
     };
     let gas_temperature = g.primitive(actual, || false).unwrap().temperature;
     let wall_temperature = wall.temperature_k(result.gas.contact.thermal).unwrap();
-    let wall_change =
-        0.6 * (0.7 + 0.15 * (wall_temperature + 3.0)) * (wall_temperature - 3.0);
+    let wall_change = 0.6 * (0.7 + 0.15 * (wall_temperature + 3.0)) * (wall_temperature - 3.0);
     let gas_heat = 0.4 * (2.16 + 0.035 * (gas_temperature + 2.0)) * (gas_temperature - 2.0);
     let transferred = 0.2 * 0.3 * (wall_temperature - gas_temperature);
     let loss = analytic_slip_loss();
@@ -228,17 +232,14 @@ fn nonlinear_mixture_and_wall_close_original_storage_after_recoil_and_heat_excha
     close(gas_heat, 0.25 * loss + transferred);
     close(result.gas.report.wall_energy_change_j, wall_change);
     close(result.gas.report.heat_to_gas_j, transferred - 0.75 * loss);
-    let support_kinetic_change = 0.5
-        * 0.6
-        * (result.support.velocity_m_s + 0.2)
-        * (result.support.velocity_m_s - 0.2);
+    let support_kinetic_change =
+        0.5 * 0.6 * (result.support.velocity_m_s + 0.2) * (result.support.velocity_m_s - 0.2);
     close(
         0.4 * (actual.energy - state.energy) + support_kinetic_change + wall_change,
         0.0,
     );
     close(
-        0.4 * (actual.momentum - state.momentum)
-            + 0.6 * (result.support.velocity_m_s + 0.2),
+        0.4 * (actual.momentum - state.momentum) + 0.6 * (result.support.velocity_m_s + 0.2),
         0.0,
     );
     close(result.energy_residual_j, 0.0);
@@ -290,7 +291,12 @@ fn original_internal_energy_plateau_retains_frictional_heat_without_temperature_
 #[test]
 fn constant_capacity_source_recovers_existing_recoil_and_thermal_limit() {
     let (g, state) = mixture();
-    let wall = material_wall(0.8 / 0.6, 0.0, [0.1, 10.0], ThermalStorageBasis::InternalEnergy);
+    let wall = material_wall(
+        0.8 / 0.6,
+        0.0,
+        [0.1, 10.0],
+        ThermalStorageBasis::InternalEnergy,
+    );
     let bound = material_recoil(&g, &state, &wall, 0.3, 0.5, || false).unwrap();
     let legacy = exchange_cell_with_recoil(
         &g,
@@ -321,10 +327,19 @@ fn constant_capacity_source_recovers_existing_recoil_and_thermal_limit() {
     let WallThermal::Lumped { temperature_k, .. } = legacy.gas.contact.thermal else {
         panic!()
     };
-    close(wall.temperature_k(bound.gas.contact.thermal).unwrap(), temperature_k);
+    close(
+        wall.temperature_k(bound.gas.contact.thermal).unwrap(),
+        temperature_k,
+    );
     close(bound.gas.energy, legacy.gas.energy);
-    close(bound.gas.report.wall_energy_change_j, legacy.gas.report.wall_energy_change_j);
-    close(bound.gas.report.heat_to_gas_j, legacy.gas.report.heat_to_gas_j);
+    close(
+        bound.gas.report.wall_energy_change_j,
+        legacy.gas.report.wall_energy_change_j,
+    );
+    close(
+        bound.gas.report.heat_to_gas_j,
+        legacy.gas.report.heat_to_gas_j,
+    );
     assert_eq!(bound.gas.momentum, legacy.gas.momentum);
     assert_eq!(bound.support, legacy.support);
 }
@@ -334,10 +349,17 @@ fn original_wall_domain_work_constraint_and_late_cancellation_refuse_atomically(
     let (g, state) = mixture();
     let original = state.clone();
     let wall = material_wall(0.7, 0.3, [0.1, 10.0], ThermalStorageBasis::InternalEnergy);
-    let narrow =
-        material_wall(0.7, 0.3, [2.9, 3.000001], ThermalStorageBasis::InternalEnergy);
+    let narrow = material_wall(
+        0.7,
+        0.3,
+        [2.9, 3.000001],
+        ThermalStorageBasis::InternalEnergy,
+    );
     assert!(material_recoil(&g, &state, &narrow, 0.3, 0.5, || false).is_err());
-    for basis in [ThermalStorageBasis::Enthalpy, ThermalStorageBasis::DeclaredSensibleStorage] {
+    for basis in [
+        ThermalStorageBasis::Enthalpy,
+        ThermalStorageBasis::DeclaredSensibleStorage,
+    ] {
         let unspecified = material_wall(0.7, 0.3, [0.1, 10.0], basis);
         assert_eq!(unspecified.storage_basis(), basis);
         assert!(material_recoil(&g, &state, &unspecified, 0.3, 0.5, || false).is_err());

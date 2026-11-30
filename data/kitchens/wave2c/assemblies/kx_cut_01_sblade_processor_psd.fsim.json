@@ -1,0 +1,137 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 295.15
+  },
+  "assembly_id": "kx-cut-01-sblade-processor-psd-and-shear-heating",
+  "batches": [
+    {
+      "batch_id": "mirepoix-emulsion-pulsed",
+      "food_pack_id": "kitchen-food-carrot-raw",
+      "initial_aw": 0.98,
+      "initial_temp_k": 295.15,
+      "mass_kg": 1.5,
+      "matdb_card_digest": "24a9574d810532422407f62d4e75729ef8db24f3b4ff14a2b2ba3c35dfd50ad6",
+      "thickness_mm": 32.0,
+      "vessel_id": "processor-bowl-pulsed"
+    },
+    {
+      "batch_id": "mirepoix-emulsion-continuous",
+      "food_pack_id": "kitchen-food-carrot-raw",
+      "initial_aw": 0.98,
+      "initial_temp_k": 295.15,
+      "mass_kg": 0.9,
+      "matdb_card_digest": "24a9574d810532422407f62d4e75729ef8db24f3b4ff14a2b2ba3c35dfd50ad6",
+      "thickness_mm": 32.0,
+      "vessel_id": "processor-bowl-continuous"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-proc-120v-20a",
+      "phases": 1,
+      "voltage_v": 120.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-PROCESSOR-SBLADE-2HP",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-proc-120v-20a",
+      "depth_mm": 380.0,
+      "fixture_id": "sblade-processor-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 430.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cutting": "850d29f4abd3d9324d5898d2665e4e500f10d5bf726e056bde215e0dd35a8b32"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 1500.0,
+      "si_parameters": {
+        "continuous_duration_s": 60.0,
+        "mechanical_efficiency": 0.78,
+        "pulsed_duration_s": 10.0,
+        "shaft_rpm": 1725.0,
+        "thermal_degradation_limit_k": 313.15
+      },
+      "width_mm": 280.0,
+      "x_mm": 1400.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "mirepoix-emulsion-pulsed",
+        "op": "CutOrComminute",
+        "piece_count": 32,
+        "piece_thickness_mm": 6.0
+      },
+      "gesture_id": "g01-sblade-pulsed-10s",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "mirepoix-emulsion-continuous",
+        "op": "CutOrComminute",
+        "piece_count": 256,
+        "piece_thickness_mm": 1.0
+      },
+      "gesture_id": "g02-sblade-continuous-60s",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 20.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6000.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 8000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 210.0,
+      "empty_mass_kg": 1.1,
+      "form": "StockPot",
+      "height_mm": 180.0,
+      "length_mm": 210.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "processor-bowl-pulsed",
+      "wall_thickness_mm": 1.8
+    },
+    {
+      "diameter_or_width_mm": 210.0,
+      "empty_mass_kg": 1.1,
+      "form": "StockPot",
+      "height_mm": 180.0,
+      "length_mm": 210.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "processor-bowl-continuous",
+      "wall_thickness_mm": 1.8
+    }
+  ],
+  "walk_ins": []
+}

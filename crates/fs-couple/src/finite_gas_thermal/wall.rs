@@ -186,7 +186,7 @@ pub(super) fn resolve_wall_convection<S, E, F: ThermalFluidTransport + ?Sized>(
                 ));
             }
             Ok((
-                ConvectionCoefficient {
+                Box::new(ConvectionCoefficient {
                     coefficient_w_per_m2_k: coefficient.coefficient_w_per_m2_k,
                     source: WallConvectionSample {
                         source: coefficient.source,
@@ -197,12 +197,13 @@ pub(super) fn resolve_wall_convection<S, E, F: ThermalFluidTransport + ?Sized>(
                         wall_trials,
                         total_wall_trials: *total_wall_trials,
                     },
-                },
+                }),
                 scaled.copysign(temperature_residual_k),
             ))
         },
         &mut || cx.checkpoint().is_err(),
     )
+    .map(|boxed| *boxed)
     .map_err(|error| match error {
         feedback::ScalarError::Evaluation(error) => error,
         feedback::ScalarError::Invalid(message) => WallConvectionError::Invalid(message),

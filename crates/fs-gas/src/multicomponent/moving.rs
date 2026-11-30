@@ -667,7 +667,8 @@ pub(super) fn attempt_with_body_force(
             cancelled,
         )?;
         if let Some(peak) = interior {
-            let rate = moving.relative_signal_rate(&moving.mesh, i, peak.velocity, peak.sound_speed);
+            let rate =
+                moving.relative_signal_rate(&moving.mesh, i, peak.velocity, peak.sound_speed);
             check_cfl(rate * dt, cfl)?;
             signal_rate = signal_rate.max(rate);
         }

@@ -7,7 +7,9 @@
 //! from a contact interface card meets the step condensed from the owner's
 //! own responses and reaches the two bodies' shared equilibrium. A body whose
 //! conductivity depends on temperature passes the same kit and heater on the
-//! owner's Newton endpoint. The state codec reads what it wrote, and the
+//! owner's Newton endpoint. Every body passes the stage-residual laws too,
+//! and a loop of a lump and a body solved monolithically through them meets
+//! the same loop by interface Newton. The state codec reads what it wrote, and the
 //! identity a durable snapshot is bound to follows what fixes the body's
 //! steps. Run with
 //! `cargo test -p fs-conduction --features component --test conduction_component`.
@@ -35,10 +37,12 @@ use fs_matdb::{
     PropertyKey, PropertyValue, Provenance, QueryPoint, SelectionPolicy, SurfaceSpec,
     SystemContext, UncertaintyModel,
 };
-use fs_ports::component::conformance::{Case, Observed, check_component, check_port_tangent};
+use fs_ports::component::conformance::{
+    Case, Observed, check_component, check_port_tangent, check_stage_residual,
+};
 use fs_ports::component::{Component, Proposal};
-use fs_system::SystemBuilder;
 use fs_system::elements::{Conductance, HeatCapacity, Heater, SourceAccount, Waveform};
+use fs_system::{BlockSolveMode, BlockSolverPolicy, SystemBuilder};
 
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new_clock_free();
@@ -191,6 +195,10 @@ fn largest_gap(a: &[f64], b: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Claim, declared before its first run, of the stage residual in this test
+/// and in the trace and k(T) tests: at the step's own end field it passes
+/// the kit's `StageResidual` laws, vanishing within 1e-8 J and differentiated
+/// within 1e-6 relative.
 #[test]
 fn the_body_conforms_and_its_tangent_is_the_derivative_of_its_step() {
     with_cx(|cx| {
@@ -245,6 +253,9 @@ fn the_body_conforms_and_its_tangent_is_the_derivative_of_its_step() {
             let floor_k_w = 8.0 * f64::EPSILON * 400.0 / difference_step_w;
             check_port_tangent(&body, &case, 1.0e-6, floor_k_w, cx)
                 .unwrap_or_else(|failure| panic!("tangent at {dt_s} s, {heat_w:?} W: {failure}"));
+            let (end, _) = step(&body, &old, dt_s, &heat_w, cx);
+            check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx)
+                .unwrap_or_else(|failure| panic!("stage at {dt_s} s, {heat_w:?} W: {failure}"));
         }
         // Equal heat in and out stores nothing: the field only relaxes.
         let (end, _) = step(&body, &old, 4.0, &[30.0, -30.0], cx);
@@ -328,6 +339,9 @@ fn a_trace_port_conforms_and_steps_the_body_as_the_mean_port_under_a_uniform_flu
             let floor_k_w = 8.0 * f64::EPSILON * 400.0 / difference_step_w;
             check_port_tangent(&traced, &case, 1.0e-6, floor_k_w, cx)
                 .unwrap_or_else(|failure| panic!("tangent at {dt_s} s: {failure}"));
+            let (end, _) = step(&traced, &old, dt_s, &inputs, cx);
+            check_stage_residual(&traced, &case, &end, 1.0e-6, 1.0e-8, cx)
+                .unwrap_or_else(|failure| panic!("stage at {dt_s} s: {failure}"));
         }
     });
 }
@@ -578,6 +592,161 @@ fn a_lump_through_a_card_contact_meets_the_condensed_step_and_the_shared_equilib
     });
 }
 
+/// Claims, declared before the first run: with every node offering its
+/// stage residual, the kernel's default policy solves the loop of the lump,
+/// the card wall and the body monolithically. Over 100 steps of 2 s the
+/// body's field and the lump stay within 1e-9 K of the same loop solved by
+/// interface Newton, and on every step the body's monolithic receipt books
+/// the entropy its own `propose` books at the converged port heat within
+/// 1e-9 relative.
+#[test]
+fn a_monolithic_solve_of_the_lump_loop_meets_interface_newton_and_the_owner_receipt() {
+    const DT_S: f64 = 2.0;
+    with_cx(|cx| {
+        let parts = parts();
+        let probe = body(cx, parts, &["left"]);
+        let wall_w_k = card_wall_w_k(probe.patch_area_m2(0));
+        let build = || {
+            let mut builder = SystemBuilder::new();
+            let body = body(cx, parts, &["left"]);
+            let node = builder
+                .add_with_tangent_and_stage_residual("body", body, initial(parts))
+                .unwrap();
+            let capacity = HeatCapacity::new(20.0).unwrap();
+            let lump = builder
+                .add_with_tangent_and_stage_residual("lump", capacity, 420.0)
+                .unwrap();
+            let conductance = Conductance::new(wall_w_k).unwrap();
+            let wall = builder
+                .add_with_tangent_and_stage_residual("wall", conductance, ())
+                .unwrap();
+            let (a, b) = (
+                builder.port(wall, "a").unwrap(),
+                builder.port(wall, "b").unwrap(),
+            );
+            builder
+                .bond(builder.port(lump, "heat").unwrap(), a)
+                .unwrap();
+            let left = builder.port(node, "left").unwrap();
+            builder.bond(b, left).unwrap();
+            let mut system = builder.seal().unwrap();
+            assert!(system.guess(a, &[420.0]) && system.guess(b, &[300.0]));
+            (system, node, lump, left)
+        };
+        let (mut monolithic, node, lump, left) = build();
+        let (mut interface, ..) = build();
+        interface.set_solver_policy(BlockSolverPolicy::InterfaceNewton);
+        assert_eq!(
+            monolithic.block_modes(),
+            [BlockSolveMode::MonolithicNewtonKrylov]
+        );
+        assert_eq!(interface.block_modes(), [BlockSolveMode::InterfaceNewton]);
+        let (mut worst_k, mut worst_entropy) = (0.0_f64, 0.0_f64);
+        for index in 0..100 {
+            let old = monolithic.state::<Vec<f64>>(node).unwrap().clone();
+            monolithic.step(DT_S, cx).unwrap();
+            interface.step(DT_S, cx).unwrap();
+            let lumps = [&monolithic, &interface].map(|system| *system.state::<f64>(lump).unwrap());
+            let gap_k = largest_gap(
+                monolithic.state::<Vec<f64>>(node).unwrap(),
+                interface.state::<Vec<f64>>(node).unwrap(),
+            )
+            .max((lumps[0] - lumps[1]).abs());
+            let heat_w = monolithic.last_input(left).to_vec();
+            let (mut new, mut reading) = (Vec::new(), [0.0]);
+            let proposal = probe.propose(&old, DT_S, &heat_w, &mut new, &mut reading, cx);
+            let Ok(Proposal::Step(owner)) = proposal else {
+                panic!("step {index}: {proposal:?}");
+            };
+            let booked = monolithic.last_receipts()[node.index()].entropy_generated_j_per_k;
+            let owner_j_k = owner.entropy_generated_j_per_k;
+            let entropy = (booked - owner_j_k).abs() / owner_j_k;
+            worst_k = worst_k.max(gap_k);
+            worst_entropy = worst_entropy.max(entropy);
+            assert!(
+                gap_k <= 1.0e-9 && entropy <= 1.0e-9,
+                "step {index}: {gap_k} K; {booked} against {owner_j_k} J/K"
+            );
+        }
+        eprintln!(
+            "monolithic against interface Newton over 100 steps: largest gap {worst_k:e} K, entropy {worst_entropy:e} relative"
+        );
+    });
+}
+
+/// Claims, declared before the first run: 10 W from a heater into the left
+/// end leaves the right end through a 0.5 W/K wall into a 1e11 J/K lump. The
+/// run is steady at the first 500 s step that changes the body's stored
+/// energy by at most 1e-9 of the `Q dt` crossing it, within 100 steps. From
+/// there the body's own step with `Q` in at the left and out at the right
+/// generates `dt Q (1/T_right - 1/T_left)` of its two port temperatures
+/// within 1e-9 relative, and the ledger's last step books that within 1e-8.
+#[test]
+fn a_steady_slab_generates_its_heat_times_the_difference_of_its_end_reciprocals() {
+    const POWER_W: f64 = 10.0;
+    const DT_S: f64 = 500.0;
+    with_cx(|cx| {
+        let parts = parts();
+        let probe = body(cx, parts, &["left", "right"]);
+        let mut builder = SystemBuilder::new();
+        let ends = body(cx, parts, &["left", "right"]);
+        let node = builder
+            .add_with_tangent("body", ends, initial(parts))
+            .unwrap();
+        let heater = Heater::new(Waveform::constant(POWER_W).unwrap()).unwrap();
+        let heater = builder
+            .add_with_tangent("heater", heater, SourceAccount::default())
+            .unwrap();
+        let wall = builder
+            .add_with_tangent("wall", Conductance::new(0.5).unwrap(), ())
+            .unwrap();
+        let lump = builder
+            .add_with_tangent("lump", HeatCapacity::new(1.0e11).unwrap(), 300.0)
+            .unwrap();
+        let heat = builder.port(heater, "heat").unwrap();
+        let a = builder.port(wall, "a").unwrap();
+        let b = builder.port(wall, "b").unwrap();
+        for (one, other) in [
+            (builder.port(node, "left").unwrap(), heat),
+            (builder.port(node, "right").unwrap(), a),
+            (b, builder.port(lump, "heat").unwrap()),
+        ] {
+            builder.bond(one, other).unwrap();
+        }
+        let mut system = builder.seal().unwrap();
+        assert!(system.guess(heat, &[370.0]) && system.guess(a, &[320.0]));
+        assert!(system.guess(b, &[300.0]));
+        let booked =
+            |system: &fs_system::System| system.ledger().nodes[0].entropy_generated_j_per_k.value();
+        let (mut steps, mut stored_j, mut last_j_per_k) = (0, f64::INFINITY, 0.0);
+        while stored_j.abs() > 1.0e-9 * POWER_W * DT_S {
+            assert!(steps < 100, "not steady after {steps} steps: {stored_j} J");
+            let old = system.state::<Vec<f64>>(node).unwrap().clone();
+            let before = booked(&system);
+            system.step(DT_S, cx).unwrap();
+            let field = system.state::<Vec<f64>>(node).unwrap();
+            stored_j = probe.stored_energy_j(field).unwrap() - probe.stored_energy_j(&old).unwrap();
+            (steps, last_j_per_k) = (steps + 1, booked(&system) - before);
+        }
+        assert_eq!(system.ledger().nodes[0].name, "body");
+        let field = system.state::<Vec<f64>>(node).unwrap();
+        let (mut end, mut ends_k) = (Vec::new(), [0.0; 2]);
+        let heat_w = [POWER_W, -POWER_W];
+        let proposal = probe.propose(field, DT_S, &heat_w, &mut end, &mut ends_k, cx);
+        let Ok(Proposal::Step(receipt)) = proposal else {
+            panic!("the body did not step");
+        };
+        let generated = receipt.entropy_generated_j_per_k;
+        let expected = DT_S * POWER_W * (1.0 / ends_k[1] - 1.0 / ends_k[0]);
+        let gap = (generated - expected).abs() / expected;
+        let booked_gap = (last_j_per_k - generated).abs() / expected;
+        eprintln!(
+            "steady after {steps} steps: {generated} J/K a step, dt Q (1/Tc - 1/Th) {expected} J/K, {gap:e} relative; the ledger's last step {booked_gap:e} from it"
+        );
+        assert!(gap <= 1.0e-9 && booked_gap <= 1.0e-8);
+    });
+}
+
 #[test]
 fn the_body_refuses_what_it_cannot_carry_through_its_ports() {
     with_cx(|cx| {
@@ -748,6 +917,9 @@ fn a_temperature_dependent_body_conforms_and_its_tangent_differentiates_its_newt
             let floor_k_w = (8.0 * f64::EPSILON * 400.0 + 1.0e-9) / difference_step_w;
             check_port_tangent(&body, &case, 1.0e-6, floor_k_w, cx)
                 .unwrap_or_else(|failure| panic!("tangent at {dt_s} s, {heat_w:?} W: {failure}"));
+            let (end, _) = step(&body, &old, dt_s, &heat_w, cx);
+            check_stage_residual(&body, &case, &end, 1.0e-6, 1.0e-8, cx)
+                .unwrap_or_else(|failure| panic!("stage at {dt_s} s, {heat_w:?} W: {failure}"));
         }
     });
 }
@@ -1065,5 +1237,253 @@ fn the_identity_follows_what_fixes_the_steps_and_reaches_the_kernel() {
         };
         assert_eq!(problem_of(parts), problem_of(parts));
         assert_ne!(problem_of(parts), problem_of(other_k));
+    });
+}
+
+fn owned_box_mesh(
+    counts: [usize; 3],
+    extent: [f64; 3],
+    face_name: &str,
+    face_x: f64,
+) -> (ConductionMesh, ThermalBoundary) {
+    let (complex, positions) = box_grid(counts, extent);
+    let mesh = ConductionMesh::new(complex, positions).unwrap();
+    let boundary = ThermalBoundaryBuilder::new(&mesh)
+        .region(
+            face_name,
+            |f| on_box_face(f.centroid[0], face_x),
+            ThermalBc::adiabatic(),
+        )
+        .unwrap()
+        .adiabatic_remainder()
+        .finish()
+        .unwrap();
+    (mesh, boundary)
+}
+
+#[test]
+fn owned_conduction_body_matches_borrowed_step_tangent_and_identity() {
+    use fs_ports::component::{PortTangent, StageResidual};
+
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+
+        let (m_own, bc_own) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let owned = ConductionBody::owned(
+            cx,
+            m_own,
+            bc_own,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+
+        let (m_bor, bc_bor) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let src = ScalarField::Uniform(0.0);
+        let solver = BackwardEuler::uniform(cx, &m_bor, cap).unwrap();
+        let prob = ConductionProblem {
+            mesh: &m_bor,
+            boundary: &bc_bor,
+            material: &mat,
+            element_materials: None,
+            source: &src,
+        };
+        let borrowed =
+            ConductionBody::new(solver, prob, &[PatchPort::Trace("right")], config()).unwrap();
+
+        let n = owned.vertex_count();
+        assert_eq!(n, m_bor.vertex_count());
+        let expected_c = RHO_C_J_M3_K * extent[0] * extent[1] * extent[2];
+        assert!((owned.total_capacitance_j_per_k() - expected_c).abs() <= 1.0e-12 * expected_c);
+        let (mut id_own, mut id_bor) = (Vec::new(), Vec::new());
+        owned.identity_words(&mut id_own);
+        borrowed.identity_words(&mut id_bor);
+        assert_eq!(id_own, id_bor);
+
+        let old = vec![300.0; n];
+        let inputs: Vec<f64> = (0_u8..9).map(|i| 0.5 + 0.1 * f64::from(i)).collect();
+        let (mut new_o, mut out_o) = (vec![0.0; n], vec![0.0; 9]);
+        let (mut new_b, mut out_b) = (vec![0.0; n], vec![0.0; 9]);
+        let Proposal::Step(r_o) = owned
+            .propose(&old, 0.5, &inputs, &mut new_o, &mut out_o, cx)
+            .unwrap()
+        else {
+            panic!("owned step");
+        };
+        let Proposal::Step(r_b) = borrowed
+            .propose(&old, 0.5, &inputs, &mut new_b, &mut out_b, cx)
+            .unwrap()
+        else {
+            panic!("borrowed step");
+        };
+        assert_eq!(new_o, new_b);
+        assert_eq!(out_o, out_b);
+        assert_eq!(r_o.stored_change_j, r_b.stored_change_j);
+        let mean_t = owned.mean_temperature_k(&new_o).unwrap();
+        assert!(((mean_t - 300.0) * expected_c - r_o.stored_change_j).abs() <= 1.0e-10);
+
+        let d_in: Vec<f64> = (0_i8..9).map(|i| 0.25 * f64::from(i - 4)).collect();
+        let (mut d_out_o, mut d_out_b) = (vec![0.0; 9], vec![0.0; 9]);
+        owned
+            .jvp(&old, 0.5, &inputs, &d_in, &mut d_out_o, cx)
+            .unwrap();
+        borrowed
+            .jvp(&old, 0.5, &inputs, &d_in, &mut d_out_b, cx)
+            .unwrap();
+        assert_eq!(d_out_o, d_out_b);
+
+        let (mut res_o, mut res_b) = (vec![0.0; n], vec![0.0; n]);
+        owned
+            .residual(&old, 0.5, &inputs, &new_o, &mut res_o, &mut d_out_o, cx)
+            .unwrap();
+        borrowed
+            .residual(&old, 0.5, &inputs, &new_b, &mut res_b, &mut d_out_b, cx)
+            .unwrap();
+        assert_eq!(res_o, res_b);
+
+        let (mut w_o, mut w_b) = (Vec::new(), Vec::new());
+        assert!(owned.encode_state(&new_o, &mut w_o));
+        assert!(borrowed.encode_state(&new_b, &mut w_b));
+        assert_eq!(w_o, w_b);
+        assert_eq!(owned.decode_state(&w_o).unwrap(), new_o);
+    });
+}
+
+#[test]
+fn owned_conduction_body_mapped_contact_and_refusals() {
+    use fs_conduction::interface::NonmatchingOptions;
+
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+        let src = ScalarField::Uniform(0.0);
+
+        let (m_a_o, bc_a_o) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let owned_a = ConductionBody::owned(
+            cx,
+            m_a_o,
+            bc_a_o,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+        let (m_b_o, bc_b_o) = owned_box_mesh([3, 3, 3], extent, "left", 0.0);
+        let owned_b = ConductionBody::owned(
+            cx,
+            m_b_o,
+            bc_b_o,
+            mat.clone(),
+            cap,
+            &[PatchPort::Trace("left")],
+            config(),
+        )
+        .unwrap();
+
+        let (m_a_b, bc_a_b) = owned_box_mesh([3, 2, 2], extent, "right", LENGTH_M);
+        let (m_b_b, bc_b_b) = owned_box_mesh([3, 3, 3], extent, "left", 0.0);
+        let bor_a = ConductionBody::new(
+            BackwardEuler::uniform(cx, &m_a_b, cap).unwrap(),
+            ConductionProblem {
+                mesh: &m_a_b,
+                boundary: &bc_a_b,
+                material: &mat,
+                element_materials: None,
+                source: &src,
+            },
+            &[PatchPort::Trace("right")],
+            config(),
+        )
+        .unwrap();
+        let bor_b = ConductionBody::new(
+            BackwardEuler::uniform(cx, &m_b_b, cap).unwrap(),
+            ConductionProblem {
+                mesh: &m_b_b,
+                boundary: &bc_b_b,
+                material: &mat,
+                element_materials: None,
+                source: &src,
+            },
+            &[PatchPort::Trace("left")],
+            config(),
+        )
+        .unwrap();
+
+        let card = contact_card();
+        let res = InterfaceResistance::from_card(
+            "joint",
+            &card,
+            &QueryPoint::new(),
+            SelectionPolicy::SingleClaimOnly,
+        )
+        .unwrap();
+        let opts = NonmatchingOptions {
+            plane_tolerance_m: 1.0e-12,
+            coverage_relative_tolerance: 1.0e-10,
+            max_pair_tests: 100_000,
+            max_overlap_triangles: 10_000,
+        };
+        let j_own = owned_a
+            .mapped_contact(cx, 0, &owned_b, 0, [LENGTH_M, 0.0, 0.0], &res, opts)
+            .unwrap();
+        let j_bor = bor_a
+            .mapped_contact(cx, 0, &bor_b, 0, [LENGTH_M, 0.0, 0.0], &res, opts)
+            .unwrap();
+        assert_eq!(j_own, j_bor);
+    });
+}
+
+#[test]
+fn owned_conduction_body_refuses_temperature_dependent_and_dirichlet() {
+    with_cx(|cx| {
+        let extent = [LENGTH_M, 0.02, 0.02];
+        let cap = VolumetricHeatCapacity::declared(RHO_C_J_M3_K).unwrap();
+        let mat = ConductivityModel::isotropic_declared(CONDUCTIVITY_W_M_K).unwrap();
+        let (m_bad, bc_bad) = owned_box_mesh([2, 2, 2], extent, "right", LENGTH_M);
+        let k_dep = ConductivityModel::isotropic(
+            ConductivityTable::declared_curve(vec![(280.0, 15.0), (400.0, 20.0)]).unwrap(),
+        );
+        assert!(matches!(
+            ConductionBody::owned(
+                cx,
+                m_bad,
+                bc_bad,
+                k_dep,
+                cap,
+                &[PatchPort::Trace("right")],
+                config(),
+            ),
+            Err(ConductionError::Config { .. })
+        ));
+        let (c_dir, p_dir) = box_grid([2, 2, 2], extent);
+        let m_dir = ConductionMesh::new(c_dir, p_dir).unwrap();
+        let bc_dir = ThermalBoundaryBuilder::new(&m_dir)
+            .region(
+                "right",
+                |f| on_box_face(f.centroid[0], LENGTH_M),
+                ThermalBc::dirichlet(300.0).unwrap(),
+            )
+            .unwrap()
+            .adiabatic_remainder()
+            .finish()
+            .unwrap();
+        assert!(matches!(
+            ConductionBody::owned(
+                cx,
+                m_dir,
+                bc_dir,
+                mat,
+                cap,
+                &[PatchPort::Trace("right")],
+                config(),
+            ),
+            Err(ConductionError::Config { .. })
+        ));
     });
 }

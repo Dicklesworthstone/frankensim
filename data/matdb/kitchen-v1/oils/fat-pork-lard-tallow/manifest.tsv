@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-oil-fat-pork-lard-tallow
+redistribution	permitted	Public-domain USDA composition and published food-oil thermophysical & frying-degradation literature correlations; attribution retained
+citation	Rendered animal frying fat (pork lard / beef tallow culinary frying matrix); thermophysical & safety bounds [provenance:measured/empirical]: USDA FDC 171401 (lard) & 171400 (beef tallow); ASHRAE Ch. 19; Fasina et al. (2008) JFE 88:124; Choe & Min (2007) JFS 72:R77; hydrolysis/oxidation/polymerization aging kinetics [provenance:empirical/borrowed]: Choe & Min (2007) J Food Sci 72(5):R77-R86
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

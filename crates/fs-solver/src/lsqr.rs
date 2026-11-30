@@ -13,7 +13,8 @@
 //! operator applies. The initial iterate is zero, retaining the minimum-norm
 //! Krylov construction for underdetermined systems in exact arithmetic.
 
-use crate::{RectLinearOp, dot};
+use crate::RectLinearOp;
+use crate::op::parallel::dot;
 use std::fmt;
 
 /// Explicit stopping tolerances for the two differently dimensioned residuals.

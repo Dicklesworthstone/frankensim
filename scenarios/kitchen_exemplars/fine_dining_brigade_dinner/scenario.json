@@ -1,0 +1,68 @@
+{
+  "archetype_id": "ARCH-KITCHEN-FINE-DINING-BRIGADE-950",
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifiers": [
+    "fine_dining_gas_to_induction_swap"
+  ],
+  "duration_sec": 1800.0,
+  "epochs": [
+    {
+      "coupled_owners": [
+        "fs-gas",
+        "fs-conduction",
+        "fs-porous",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_1_ribeye_sear_and_combi_finish",
+      "t_end_s": 660.0,
+      "t_start_s": 0.0,
+      "transfer_op": "Relocate"
+    },
+    {
+      "coupled_owners": [
+        "fs-multiphase",
+        "fs-em",
+        "fs-porous",
+        "fs-system",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_2_wine_deglaze_butter_mount_sourdough",
+      "t_end_s": 1320.0,
+      "t_start_s": 660.0,
+      "transfer_op": "Merge"
+    },
+    {
+      "coupled_owners": [
+        "fs-conduction",
+        "fs-airflow",
+        "fs-mbd",
+        "fs-session"
+      ],
+      "epoch_id": "epoch_3_expediter_pass_plating",
+      "t_end_s": 1800.0,
+      "t_start_s": 1320.0,
+      "transfer_op": "RetireServed"
+    }
+  ],
+  "exemplar_scene_path": "assets/kitchens/exemplars/fine_dining_950/fine_dining_950.scene3d.v1.json",
+  "exemplar_slug": "michelin-brigade-v1",
+  "replay_artifacts": {
+    "binary_path": "scenarios/kitchen_exemplars/fine_dining_brigade_dinner/studio_replay.v2.fskr2",
+    "diagnostics_path": "scenarios/kitchen_exemplars/fine_dining_brigade_dinner/diagnostics.json",
+    "fskr2_blake3_hex": "2f50cc2496ac4a151bd188342ab9f940c4115da1c85bba2da2cfd34dd903d318",
+    "json_path": "scenarios/kitchen_exemplars/fine_dining_brigade_dinner/studio_replay.v2.json",
+    "replay_blake3_hex": "5f8e0df32d9a66223cbd13243684b29d5c65de608a93abe20ef93b957a8b1662"
+  },
+  "rule_1_1_budget": {
+    "max_cores": 4,
+    "max_ram_gib": 4.0,
+    "max_wall_time_sec": 120.0
+  },
+  "scenario_blake3_hex": "4ff908e8765d1b9a5ae25d2583530c15e6215c7aabab905a9f6e0a5dbce1f9bb",
+  "scenario_id": "fine_dining_brigade_dinner",
+  "schema_id": "fs.kitchen.exemplar_scenario.v1",
+  "schema_version": 1,
+  "speed_rack_count": 0,
+  "staff_count": 5,
+  "title": "Scenario 4: Fine-Dining Brigade Dinner Service (950 sq ft)"
+}

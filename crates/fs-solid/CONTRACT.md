@@ -1,5 +1,26 @@
 # fs-solid CONTRACT
 
+## Multi-rung Craig--Bampton component-mode synthesis and fidelity policy (`craig_bampton`)
+
+`craig_bampton::SolidPartModel` owns a single symmetric `(K, M, C)` finite-element solid description
+with declared port DOFs and optional `SolidThermalDilation`, lowering cleanly onto three rungs
+(`SolidRung::Rigid`, `SolidRung::Reduced { fixed_modes, residual_flexibility }`, `SolidRung::FullFe`)
+as `ReducedSolidBlock`. Static constraint modes (`Psi_c = -K_ii^{-1} K_ib` via sparse `SymbolicLdlt`)
+preserve exact static port compliance across all rungs; fixed-interface normal modes (`fs_modal::eigh_gen_dense`)
+and optional M-orthonormal Rubin inertia-relief residual-flexibility modes reduce dynamic mobility error
+monotonically. Every rung maps via an exact diagonal symplectic scaling onto a structurally passive
+`fs_phs::sparse::SparsePortHamiltonian` with identical physical port variables and energy.
+
+`handover_state` transfers canonical PHS states between any two rungs of the same part using exact
+`K`-orthogonal displacement and `M`-orthogonal velocity projection: nested prolongation (`Rigid -> Reduced -> FullFe`)
+conserves mechanical energy to roundoff (`omitted_energy_j == 0`), while restriction reports the exact
+nonnegative omitted-subspace energy (`E_after + E_omitted == E_before`). `SolidFidelityLadder` measures
+adjacent and reference port-mobility discrepancies over a declared `ProbeBand`, populates a real
+`fs_ladder::FidelityGraph` with `EdgeEvidenceResolver` support (`query_cheapest_adequate`), and executes
+a certify-or-escalate policy (`select_rung`) that returns `FidelityVerdict::LiveBudgetCapped` with
+explicitly disclosed discrepancy whenever a live DOF cap binds. Verified by 5 tests in
+`crates/fs-solid/tests/craig_bampton.rs` (cantilever beam and `ShellPlate` assembly).
+
 ## Native directional material tangents and local diagonals
 
 Prepared finite-strain tetrahedral tangent actions call each original law's
@@ -14341,3 +14362,52 @@ zero-dimensional motion, signed actuator work, gauge-preserving rigid
 translation, incompatible volume, support-map admission and cancellation.
 These are discrete implementation
 checks, not continuum convergence or physical calibration.
+
+## Culinary blade cutting, rotary slicing, grating, PSD comminution, and topological splits (KM5.1)
+
+`cutting` adds `[S]` deterministic food-cutting and mechanical size-reduction operators
+plus `[F]` feature-gated (`cutting-split`) planar topological splits without adding
+runtime dependencies to `fs-solid`:
+
+- `cutting::blade::BladeCuttingComponent` implements Atkins (2004, 2006) slice-push
+  fracture mechanics with `xi = v_slice / v_push`, Archard edge-radius dulling
+  `Delta_rho = K_a * sigma_y * Delta_s_slide`, cellular-bruising free-moisture release,
+  exact Round-2 Physics #8 work/heat splitting
+  (`W_mech = G_c * Delta_A + Q_fric + W_plast`, `Q_thermal = Q_fric + beta * W_plast`,
+  `E_nonthermal = G_c * Delta_A + (1 - beta) * W_plast`, blunt crushing flag when
+  `rho > G_c / sigma_y`), and high-`xi` commercial rotary-slicer mode emitting
+  monodisperse slabs (`delta_dial in [0.5, 15] mm`) with Jaeger moving-heat-source
+  flank heating and fat-smearing detection.
+- `cutting::grater::GraterShredderComponent` models multi-tooth box graters and
+  shredding discs emitting monodisperse ribbons (`L_c = r_hole / 2`, `A/V ~ 2 / r_hole`)
+  with flank friction heating distinguishing chilled hard-cheese clean shredding from
+  warm soft-cheese melting/clumping.
+- `cutting::comminution::ComminutionBatchComponent` integrates the binned
+  population-balance breakage/selection ODE `dm_i/dt = sum_{j>i} b_ij S_j m_j - S_i m_i`
+  with exact column-stochastic `b_ij`, `< 1e-12` mass closure, Sauter/median PSD
+  metrics (`d_50`, `d_32`, `A/V`, `L_c`), and shaft-power viscous/impeller shear heating.
+  Explicit no-claim boundary: this is a population-balance model and makes no claim of
+  DEM individual-particle collision or trajectory tracking.
+- `cutting::split::EpochTopologicalSplit` (`#[cfg(feature = "cutting-split")]`, `[F]`)
+  executes deterministic `1 -> 2 -> 4 -> 8` planar bisections conserving exact mass,
+  moisture, elemental moles, kinetic energy, and Round-2 #8 enthalpy while emitting
+  BLAKE3-digested `CuttingWorkTransferRecord`s aligned 1-to-1 with `fs-session` KM6.2.
+- All stateful cutting components declare literal `StateIdentityCharterV2` values with
+  deterministic `u64` word codecs, `#![deny(unsafe_code)]`, `#![warn(missing_docs)]`,
+  `fs_math::det` transcendentals only, and zero OEM brand identifiers (Law V-L16).
+
+## Tiled parallel tetrahedral assembly and SoA matrix-free action (`linear3::parallel`)
+
+`linear3::parallel` adds thread-scoped parallel assembly
+(`with_assembly_workers`, `with_parallel_workers`,
+`TetLinearElasticProblem::assemble_with_workers`) and an opt-in
+Structure-of-Arrays matrix-free stiffness operator (`TetElasticSoaOperator`
+implementing `fs_solver::LinearOp` and `apply_controlled`). Fixed
+`ASSEMBLY_TILE = 512` element tiles (and `32`-element tiles in shared
+isoparametric `hex8`, `tet10`, `hex20`, and `hex27` assembly) execute on a
+once-probed `fs_exec::TilePool` sharing the caller's `CancelGate`; tiles emit
+pre-banded `TripletBand` buffers finalized in parallel through
+`fs_sparse::assemble_banded_tiles`, keeping every CSR entry, volume, mass
+total, quality minimum, refusal order, and fixed-shard matrix-free action
+bit-identical across worker counts on the same ISA. Default execution remains
+single-worker.

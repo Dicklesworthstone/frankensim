@@ -14,7 +14,9 @@ use std::array::from_fn;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_ports::component::conformance::{Case, Observed, check_component, check_load_line};
+use fs_ports::component::conformance::{
+    Case, LadderSide, Observed, OrderGate, RefinementLadder, check_component, check_load_line,
+};
 use fs_ports::component::{Component, LoadLine, Proposal, Receipt};
 use fs_tribo::TriboError;
 use fs_tribo::sliding_patch::component::{HertzPatchInterface, HertzPatchLoad, HertzPatchState};
@@ -701,5 +703,110 @@ fn the_identity_of_a_patch_follows_the_callers_words_and_every_field_of_its_load
         for earlier in &identities[..at] {
             assert_ne!(later, earlier, "identity {at} is an earlier one");
         }
+    }
+}
+
+/// Closed-form Johnson (1985) Hertz circular-patch pure-spin twisting moment
+/// `M_z = (3 pi / 16) mu N a`, pure-slip limit `|F| = mu N`, and temporal
+/// order convergence of `HertzPatchInterface::propose_on_line` decelerating a
+/// spinning rotor under smooth temperature-varying friction `mu(T(t))`, gated
+/// through `fs_mms::OrderGate` with JSONL output (bead `rc-1109 .14.1`).
+#[test]
+fn hertz_patch_pure_spin_and_load_line_pass_closed_form_and_order_oracles() {
+    let patch = HertzPatchInterface::new(weakening, load()).expect("hertz patch");
+
+    // 1. Closed-form pure-spin twisting moment M_z = (3 pi / 16) mu N a
+    //    => port effort outputs[2] = -M_z / a = -(3 pi / 16) mu N.
+    let spin_v = RADIUS_M * 40.0;
+    for kelvin in [300.0, 315.0, 330.0] {
+        let state = patch.start([0.0, 0.0, spin_v]).expect("spin state");
+        let mut next = state;
+        let mut outputs = [f64::NAN; 4];
+        let Proposal::Step(receipt) = with_cx(|cx| {
+            patch
+                .propose(
+                    &state,
+                    DT_S,
+                    &[0.0, 0.0, spin_v, kelvin],
+                    &mut next,
+                    &mut outputs,
+                    cx,
+                )
+                .expect("pure-spin step")
+        }) else {
+            panic!("expected step");
+        };
+        let expected_spin_effort = (3.0 * core::f64::consts::PI / 16.0) * mu(kelvin) * NORMAL_N;
+        close(outputs[0], 0.0, 1.0e-12);
+        close(outputs[1], 0.0, 1.0e-12);
+        close(
+            outputs[2],
+            expected_spin_effort,
+            1.0e-10 * expected_spin_effort,
+        );
+        let expected_heat = expected_spin_effort * spin_v * DT_S;
+        close(receipt.dissipated_j, expected_heat, 1.0e-10 * expected_heat);
+    }
+
+    // 2. Load-line rotor deceleration under pure-spin Hertz friction with
+    //    temperature-varying mu(T(t)) = 0.30 + 0.10 cos(w t) (T(t) = 300 + 10(1 - cos wt)):
+    //    For unit generalized spin inertia (c_22 = 0.5 * dt in the midpoint load line),
+    //    d(v_spin)/dt = -(3 pi / 16) N mu(T(t)) =>
+    //    v_spin(T) = v_0 - (3 pi / 16) N (0.30 T + 0.10 sin(w T) / w),
+    //    staying strictly positive throughout [0, horizon_s].
+    let w = 6.0;
+    let v_spin0 = 15.0;
+    let horizon_s = 0.4;
+    let coeff = (3.0 * core::f64::consts::PI / 16.0) * NORMAL_N;
+    let temp_at = |t: f64| 300.0 + 10.0 * (1.0 - (w * t).cos());
+    let exact_v_spin = |t: f64| v_spin0 - coeff * (0.30 * t + 0.10 * (w * t).sin() / w);
+    assert!(exact_v_spin(horizon_s) > 1.0, "rotor stays sliding");
+
+    let step_counts = [20_usize, 40, 80, 160];
+    for (case_name, midpoint, expected_order) in [
+        ("fs_tribo::HertzPatchInterface::spin_deceleration_midpoint", true, 2.0),
+        ("fs_tribo::HertzPatchInterface::spin_deceleration_zoh", false, 1.0),
+    ] {
+        let mut dts = Vec::with_capacity(step_counts.len());
+        let mut errors = Vec::with_capacity(step_counts.len());
+        for &steps in &step_counts {
+            let dt = horizon_s / (steps as f64);
+            let mut state = patch.start([0.0, 0.0, v_spin0]).expect("start");
+            let mut next = state;
+            let mut outputs = [0.0; 4];
+            let half_dt = 0.5 * dt;
+            let line = [
+                half_dt, 0.0, 0.0, 0.0, half_dt, 0.0, 0.0, 0.0, half_dt,
+            ];
+            for step in 0..steps {
+                let t = (step as f64) * dt;
+                let t_sample = if midpoint { t + 0.5 * dt } else { t };
+                let v_curr = state.motion_m_s()[2];
+                let inputs = [0.0, 0.0, v_curr, temp_at(t_sample)];
+                let Proposal::Step(_) = with_cx(|cx| {
+                    patch
+                        .propose_on_line(&state, dt, &inputs, &line, &mut next, &mut outputs, cx)
+                        .expect("load-line spin step")
+                }) else {
+                    panic!("expected step");
+                };
+                state = next;
+            }
+            dts.push(dt);
+            errors.push((state.motion_m_s()[2] - exact_v_spin(horizon_s)).abs());
+        }
+        let ladder = RefinementLadder::new(dts, errors).expect("valid ladder");
+        let verdict = OrderGate {
+            theoretical: expected_order,
+        }
+        .check(case_name, LadderSide::Primal, &ladder)
+        .expect("HertzPatchInterface passes temporal order gate");
+        assert!(
+            (verdict.fit.observed - expected_order).abs() <= 0.05,
+            "{verdict:?}"
+        );
+        let jsonl = verdict.json_line(true);
+        assert!(jsonl.contains("\"pass\":true"));
+        println!("{jsonl}");
     }
 }

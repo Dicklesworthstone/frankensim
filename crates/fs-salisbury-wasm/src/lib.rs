@@ -13,6 +13,10 @@ use fs_mbd::salisbury::{SalisburyHandError, SalisburyHandParams, step_salisbury_
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// closed-form static four-tension/three-torque tendon law only; no time-integrated dynamics.
+pub const DEMO_CLASSIFICATION: &str = "closed-form illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -123,6 +127,18 @@ pub fn salisbury_hand_step(
 mod tests {
     use super::*;
 
+    fn parse_joint_torques_nm(json: &str) -> [f64; 3] {
+        let marker = "\"joint_torques_nm\":[";
+        let start = json.find(marker).expect("joint_torques_nm field") + marker.len();
+        let end = start + json[start..].find(']').expect("closing bracket");
+        let vals: Vec<f64> = json[start..end]
+            .split(',')
+            .map(|s| s.parse::<f64>().expect("finite torque float"))
+            .collect();
+        assert_eq!(vals.len(), 3, "expected 3 joint torques, got {vals:?}");
+        [vals[0], vals[1], vals[2]]
+    }
+
     #[test]
     fn emits_the_generic_topology_and_source_torques() {
         let output = salisbury_hand_step(20.0, 15.0, 5.0, 10.0, 0.01, true);
@@ -131,9 +147,10 @@ mod tests {
         assert!(output.contains("\"palm_root_present\":true"));
         assert!(output.contains("\"joint_parent_coordinates\":[-1,0,1,-1,3,4,-1,6,7]"));
         assert!(output.contains("\"cable_end_count\":12"));
-        assert!(
-            output.contains("\"joint_torques_nm\":[-0.15999999999999998,0.24,0.09999999999999999]")
-        );
+        let torques = parse_joint_torques_nm(&output);
+        assert!((torques[0] - -0.16).abs() < 1.0e-14, "got {torques:?}");
+        assert!((torques[1] - 0.24).abs() < 1.0e-14, "got {torques:?}");
+        assert!((torques[2] - 0.10).abs() < 1.0e-14, "got {torques:?}");
         assert!(output.contains("\"historical_dynamics_available\":false"));
     }
 
@@ -143,9 +160,12 @@ mod tests {
         let free = salisbury_hand_step(20.0, 15.0, 5.0, 10.0, 0.01, false);
         assert!(fixed.contains("\"claim_2_first_idler_fixed\":true"));
         assert!(free.contains("\"claim_2_first_idler_fixed\":false"));
-        assert!(
-            free.contains("\"joint_torques_nm\":[-0.15999999999999998,0.24,0.09999999999999999]")
-        );
+        let fixed_t = parse_joint_torques_nm(&fixed);
+        let free_t = parse_joint_torques_nm(&free);
+        assert_eq!(fixed_t, free_t);
+        assert!((free_t[0] - -0.16).abs() < 1.0e-14, "got {free_t:?}");
+        assert!((free_t[1] - 0.24).abs() < 1.0e-14, "got {free_t:?}");
+        assert!((free_t[2] - 0.10).abs() < 1.0e-14, "got {free_t:?}");
     }
 
     #[test]
@@ -156,5 +176,12 @@ mod tests {
 
         let zero_radius = salisbury_hand_step(20.0, 15.0, 5.0, 10.0, 0.0, true);
         assert!(zero_radius.contains("\"code\":\"input-outside-domain\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_closed_form_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "closed-form illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("closed-form illustration"));
     }
 }

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-ptfe-nonstick
+redistribution	permitted	Published fluoropolymer nonstick surface parameters with hard 260 C (533.15 K) thermal decomposition safety ceiling; attribution retained
+citation	Polytetrafluoroethylene (PTFE) fluoropolymer nonstick cookware surface boiling, hydrophobic contact angle (~110 deg), low protein adhesion, and hard 260 C (533.15 K) decomposition safety ceiling [provenance:measured/empirical]: Saito et al. (2002) Environ Sci Technol 36:2527-2532; Ellis et al. (2001) Nature 412:321-324; Incropera & DeWitt Table A.11
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

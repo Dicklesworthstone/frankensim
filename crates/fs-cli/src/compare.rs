@@ -568,6 +568,9 @@ fn render_text(c: &Comparison, subject: &str) -> String {
 /// Execute the `compare` verb. Both exports are verified before diffing.
 #[must_use]
 pub fn compare_path(left_run: &str, right_run: &str, ledger_path: Option<&Path>, mode: OutputMode) -> CommandOutput {
+    if left_run.starts_with("system-") || right_run.starts_with("system-") {
+        return crate::system_ledger::compare(left_run, right_run, ledger_path, mode);
+    }
     let subject = format!("{left_run}..{right_run}");
     let (ledger, dir) = match open_export_ledger(COMMAND, &subject, ledger_path, mode) { Ok(v) => v, Err(output) => return output };
     let left = match load_export_from(COMMAND, left_run, &ledger, dir.clone(), mode) { Ok(v) => v, Err(output) => return output };

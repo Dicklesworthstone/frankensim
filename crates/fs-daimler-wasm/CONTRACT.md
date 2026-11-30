@@ -67,3 +67,6 @@ This renderer seam is not a calibrated clutch, propeller, cooling, or vessel
 model. It returns no force, torque, coefficient, travel distance, rate, energy,
 or performance quantity because US 361,931 supplies none of the required
 inputs. Normalized visual distances remain presentation-owned.
+
+Classification: **kinematic illustration** — discrete shaft-selector topology
+with zero time-integrated dynamics.

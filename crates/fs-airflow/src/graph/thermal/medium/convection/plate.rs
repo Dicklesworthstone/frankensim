@@ -94,7 +94,9 @@ impl<F: FluidTransport + ?Sized> MaterialFlatPlateSection<'_, F> {
         self.coefficient
     }
 
-    pub(super) fn into_parts(self) -> (
+    pub(super) fn into_parts(
+        self,
+    ) -> (
         FluidTransportState,
         NusseltEvaluation,
         Evidence<HeatTransferCoefficient>,
@@ -105,7 +107,12 @@ impl<F: FluidTransport + ?Sized> MaterialFlatPlateSection<'_, F> {
             self.transport,
             downstream,
             self.coefficient,
-            PlateSectionDetails { start: self.start, end: self.end, upstream, nusselt },
+            PlateSectionDetails {
+                start: self.start,
+                end: self.end,
+                upstream,
+                nusselt,
+            },
         )
     }
 }

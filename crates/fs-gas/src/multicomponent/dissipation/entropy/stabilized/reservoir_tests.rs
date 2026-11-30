@@ -217,7 +217,7 @@ fn g0_signed_two_stage_baths_preserve_source_entropy_and_absolute_species_throug
         .unwrap();
         let mut tracker =
             EntropyTracker::new(&flow, MolecularEntropyControl::default(), &mut || false).unwrap();
-        tracker.boundary = Some(
+        tracker.boundary = Some(Box::new(
             ReservoirEntropyAccount::new(
                 flow.gas(),
                 tracker.reference_temperature,
@@ -227,7 +227,7 @@ fn g0_signed_two_stage_baths_preserve_source_entropy_and_absolute_species_throug
                 &mut || false,
             )
             .unwrap(),
-        );
+        ));
         let report = crate::multicomponent::dissipation::stabilized::advance_entropy_consistent(
             &mut op,
             &mut flow,

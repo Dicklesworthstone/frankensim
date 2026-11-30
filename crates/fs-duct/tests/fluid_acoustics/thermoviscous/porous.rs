@@ -290,15 +290,35 @@ fn porous_boundary_uses_one_snapshot_and_refuses_before_partial_results() {
         state,
         reads: Cell::new(0),
     };
-    assert!(
-        solve(
-            &medium,
-            &NetworkLoad::Radiation {
-                radius: RADIUS,
-                termination: fs_duct::Termination::FlangedOpen,
-            },
-            omega
-        )
-        .is_err()
-    );
+    let radiated = solve(
+        &medium,
+        &NetworkLoad::Radiation {
+            radius: RADIUS,
+            termination: fs_duct::Termination::FlangedOpen,
+        },
+        omega,
+    )
+    .expect("compact flanged radiation is admitted for thermoviscous fluids");
+    assert_eq!(medium.reads.get(), 1);
+    assert!(radiated.z_in.re > 0.0);
+    for unsupported in [
+        fs_duct::Termination::Closed,
+        fs_duct::Termination::IdealOpen,
+    ] {
+        let medium = SingleRead {
+            state,
+            reads: Cell::new(0),
+        };
+        assert!(
+            solve(
+                &medium,
+                &NetworkLoad::Radiation {
+                    radius: RADIUS,
+                    termination: unsupported,
+                },
+                omega
+            )
+            .is_err()
+        );
+    }
 }

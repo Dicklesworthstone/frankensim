@@ -1,0 +1,48 @@
+{
+  "archetype_id": "ARCH-WALKIN-PREOS-R448A-18K",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_btuwall_01b_walkin_preos_ice.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "walkin-v2-preos-ice",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] upgrade of KX-BTUWALL-01a resolving all Wave-1 [S-W1] lumped-coil omissions: Peneloux-translated PR-EOS R-448A vapor-compression cycle with zeotropic glide, Gosney-Olama doorway humidity driving dynamic evaporator frosting UA decay, electric defrost meltwater drain restoring clean UA with temporary box-warming spike, condenser fouling/room-heat feedback, and air-cooled R-404A ice harvester reproducing 25-40% (nominal ~31%) harvest derating from 70 F to 95 F plus Stage-1 ice-bath cooling balance (<1e-11 KQ0).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "3D walk-in racking airflow stratification and evaporator jet short-circuiting",
+    "Live commissary reed-switch, evaporator-coil, and compressor CT-clamp KQ3 traces (tracked absent in kitchen-v1.tsv)"
+  ],
+  "physics_present": [
+    "Peneloux-translated Peng-Robinson EOS vapor-compression cycle across R-448A (zeotropic glide) and R-404A with First-Law and positive entropy-generation audits (fs-multiphase::cycle)",
+    "Gosney-Olama (C_d=0.663) humid doorway infiltration coupled to CondenserEvaporatorHXComponent dynamic frost-layer growth, airflow fin blockage, electric defrost meltwater drain, and box warming spike",
+    "Air-cooled IceHarvesterComponent predicting 70 F/50 F vs 95 F/70 F harvest derating (25-40%) and 1.5-3.5 kW continuous kitchen sensible heat rejection",
+    "Conservative Stage-1 (135 F -> 70 F in <=2 h) ice-bath mass/enthalpy balance using 333.6 kJ/kg Ice Ih fusion"
+  ],
+  "provenance": [
+    {
+      "parameter": "gosney_olama_cd",
+      "source": "vvreg:kitchen-ashrae-ch9-gosney-olama-cd",
+      "source_tier": "published-experiment",
+      "value": "0.663"
+    },
+    {
+      "parameter": "water_latent_fusion",
+      "source": "vvreg:kitchen-ashrae-ch9-water-latent-fusion",
+      "source_tier": "analytic-definition",
+      "value": "333.6 kJ/kg"
+    },
+    {
+      "parameter": "stage1_cooling_limit",
+      "source": "vvreg:kitchen-fda-3501-14-stage1-cooling-s",
+      "source_tier": "published-standard",
+      "value": "7200 s (PreOperationalDesignScreen)"
+    }
+  ],
+  "reference_protocol": "ASHRAE Ch. 24 Gosney-Olama doorway infiltration, PR-EOS R-448A frosting/defrost UA cycle, AHRI 810 air-cooled ice-harvester 70 F vs 95 F derating, and FDA 3-501.14 Stage-1 ice-bath design screen.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

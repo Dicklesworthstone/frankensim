@@ -19,7 +19,11 @@ use std::sync::Arc;
 // Manufactured chart: cp=1, Tm=5, latent heat=10, rho=20. On its
 // isothermal plateau phi=(h-4)/10, and the independently authored source is
 // k=scale*(0.1+1.9*phi). These numbers are not measured material data.
-pub(super) fn source(scale: f64, maximum_fraction: f64, anchor: f64) -> Arc<PhaseWallConductionSource> {
+pub(super) fn source(
+    scale: f64,
+    maximum_fraction: f64,
+    anchor: f64,
+) -> Arc<PhaseWallConductionSource> {
     let key = PropertyKey::new("thermal_conductivity", THERMAL_CONDUCTIVITY_DIMS);
     let mut claims = ClaimSet::new();
     let claim = |end: f64, multiplier: f64| PropertyClaim {
@@ -33,7 +37,12 @@ pub(super) fn source(scale: f64, maximum_fraction: f64, anchor: f64) -> Arc<Phas
             ],
             dims: key.dims(),
         },
-        validity: ValidityDomain::unconstrained().with_quantity("phi", QuantitySpec::dimensional(Dims::NONE), 0.0, end),
+        validity: ValidityDomain::unconstrained().with_quantity(
+            "phi",
+            QuantitySpec::dimensional(Dims::NONE),
+            0.0,
+            end,
+        ),
         interpolation: InterpolationPolicy::LinearInside,
         uncertainty: UncertaintyModel::Unstated,
         observations: vec![],
@@ -212,7 +221,10 @@ fn implicit_phase_conductivity_matches_independent_heat_roots_in_both_directions
             };
             let count = if initial_tg == 2.0 { 3.0 } else { 2.0 };
             let mut wall = wall_with_evaluation(
-                &n, &source, initial_h, WallConductionEvaluation::ImplicitEndpoint,
+                &n,
+                &source,
+                initial_h,
+                WallConductionEvaluation::ImplicitEndpoint,
             );
             let initial = n.totals().absolute_energy(&g).unwrap() + count * initial_h;
             let (mut h, mut tg) = (initial_h, initial_tg);
@@ -230,31 +242,53 @@ fn implicit_phase_conductivity_matches_independent_heat_roots_in_both_directions
                 let heat = 2.0 * qc / (qb + (qb * qb - 4.0 * qa * qc).sqrt());
                 if scale == 1.0 && initial_tg == 8.0 && step == 0 {
                     let held_flux = dt * combined(0.1) * difference;
-                    assert!(heat.abs() > held_flux.abs(),
-                        "a frozen-flux bracket would exclude this physical root");
+                    assert!(
+                        heat.abs() > held_flux.abs(),
+                        "a frozen-flux bracket would exclude this physical root"
+                    );
                 }
                 h -= heat;
                 tg += heat / 0.5;
                 assert!((4.0..14.0).contains(&h));
-                let report = wall.advance_for(&mut n, Time::new(dt), controls(), || false)
+                let report = wall
+                    .advance_for(&mut n, Time::new(dt), controls(), || false)
                     .unwrap();
                 let endpoint_g = combined(scale * (0.1 + 0.19 * (h - 4.0)));
-                for &contact in wall.branch_contacts(0).unwrap().iter()
+                for &contact in wall
+                    .branch_contacts(0)
+                    .unwrap()
+                    .iter()
                     .chain(wall.plenum_contacts())
                 {
                     close(energy(contact), h, 5e-10);
-                    let WallThermal::Caloric { conductance_w_per_k, .. } = contact.thermal
-                    else { panic!("original latent inventory required") };
+                    let WallThermal::Caloric {
+                        conductance_w_per_k,
+                        ..
+                    } = contact.thermal
+                    else {
+                        panic!("original latent inventory required")
+                    };
                     close(conductance_w_per_k, endpoint_g, 5e-11);
                 }
-                close(g.primitive(n.branches()[0].cell(0).unwrap(), || false)
-                    .unwrap().temperature, tg, 1e-9);
+                close(
+                    g.primitive(n.branches()[0].cell(0).unwrap(), || false)
+                        .unwrap()
+                        .temperature,
+                    tg,
+                    1e-9,
+                );
                 close(report.heat_to_gas_j, count * heat, 1e-9);
                 close(report.wall_energy_change_j, -count * heat, 1e-9);
                 close(report.maximum_thermal_residual_j, 0.0, 1e-9);
-                close(n.totals().absolute_energy(&g).unwrap() + count * h, initial, 1e-9);
-                assert_eq!(wall.branch_conduction(0, 0).unwrap().evaluation(),
-                    WallConductionEvaluation::ImplicitEndpoint);
+                close(
+                    n.totals().absolute_energy(&g).unwrap() + count * h,
+                    initial,
+                    1e-9,
+                );
+                assert_eq!(
+                    wall.branch_conduction(0, 0).unwrap().evaluation(),
+                    WallConductionEvaluation::ImplicitEndpoint
+                );
             }
         }
     }
@@ -266,36 +300,46 @@ fn implicit_phase_source_work_and_late_cancellation_refuse_atomically() {
     let source = source(1.0, 1.0, 4.0);
     let make = || {
         let n = hot_network(&g, false);
-        let wall = wall_with_evaluation(
-            &n, &source, 4.0, WallConductionEvaluation::ImplicitEndpoint,
-        );
+        let wall =
+            wall_with_evaluation(&n, &source, 4.0, WallConductionEvaluation::ImplicitEndpoint);
         (n, wall)
     };
     let (mut reference, mut reference_wall) = make();
     let mut polls = 0;
-    let expected = reference_wall.advance_for(&mut reference, Time::new(0.2), controls(), || {
-        polls += 1;
-        false
-    }).unwrap();
+    let expected = reference_wall
+        .advance_for(&mut reference, Time::new(0.2), controls(), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
     let (mut n, mut wall) = make();
     let before = fields(&n);
     let contacts = wall.branch_contacts(0).unwrap().to_vec();
     let mut one_iteration = controls();
     one_iteration.maximum_iterations = 1;
-    assert_eq!(wall.advance_for(&mut n, Time::new(0.2), one_iteration, || false),
-        Err(WallExchangeError::TemperatureIterations));
+    assert_eq!(
+        wall.advance_for(&mut n, Time::new(0.2), one_iteration, || false),
+        Err(WallExchangeError::TemperatureIterations)
+    );
     assert_eq!(fields(&n), before);
     assert_eq!(wall.branch_contacts(0).unwrap(), contacts);
     assert_eq!(wall.last_report(), None);
     let mut count = 0;
-    assert_eq!(wall.advance_for(&mut n, Time::new(0.2), controls(), || {
-        count += 1;
-        count == polls
-    }), Err(WallExchangeError::Cancelled));
+    assert_eq!(
+        wall.advance_for(&mut n, Time::new(0.2), controls(), || {
+            count += 1;
+            count == polls
+        }),
+        Err(WallExchangeError::Cancelled)
+    );
     assert_eq!(fields(&n), before);
     assert_eq!(wall.branch_contacts(0).unwrap(), contacts);
     assert_eq!(wall.last_report(), None);
-    assert_eq!(wall.advance_for(&mut n, Time::new(0.2), controls(), || false).unwrap(), expected);
+    assert_eq!(
+        wall.advance_for(&mut n, Time::new(0.2), controls(), || false)
+            .unwrap(),
+        expected
+    );
     assert_eq!(fields(&n), fields(&reference));
     assert_eq!(wall.branch_contacts(0), reference_wall.branch_contacts(0));
 
@@ -303,13 +347,14 @@ fn implicit_phase_source_work_and_late_cancellation_refuse_atomically() {
     // still refuse when the originally pinned phase source cannot support it.
     let narrow = self::source(1.0, 0.001, 4.0);
     let mut n = hot_network(&g, false);
-    let mut wall = wall_with_evaluation(
-        &n, &narrow, 4.0, WallConductionEvaluation::ImplicitEndpoint,
-    );
+    let mut wall =
+        wall_with_evaluation(&n, &narrow, 4.0, WallConductionEvaluation::ImplicitEndpoint);
     let before = fields(&n);
     let contacts = wall.branch_contacts(0).unwrap().to_vec();
-    assert!(matches!(wall.advance_for(&mut n, Time::new(0.2), controls(), || false),
-        Err(WallExchangeError::PhaseConduction(_))));
+    assert!(matches!(
+        wall.advance_for(&mut n, Time::new(0.2), controls(), || false),
+        Err(WallExchangeError::PhaseConduction(_))
+    ));
     assert_eq!(fields(&n), before);
     assert_eq!(wall.branch_contacts(0).unwrap(), contacts);
     assert_eq!(wall.last_report(), None);

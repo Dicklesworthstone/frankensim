@@ -25,16 +25,16 @@
 use super::coupled::{checked_totals, duplicate, initial_duration, reset};
 use super::{MixtureNetwork1d, NetworkStepReport, NetworkTotals, Plenum, PortExchange};
 use crate::multicomponent::{
-    Cell, Error as FlowError, MAX_COMPONENTS, MAX_SPECIES, MixtureEuler1d, MixtureGas,
-    Primitive, StepControl, StepReport, allocated, cell, positive, sum,
+    Cell, Error as FlowError, MAX_COMPONENTS, MAX_SPECIES, MixtureEuler1d, MixtureGas, Primitive,
+    StepControl, StepReport, allocated, cell, positive, sum,
 };
 use fs_qty::{Area, Pressure, Time};
 
 mod flow;
-mod pair;
 mod network;
 /// Reusable clock-preserving valve source with transactional accepted receipts.
 pub mod operator;
+mod pair;
 pub use network::{ValvedNetwork1d, ValvedNetworkReport};
 pub use operator::{NetworkValveOperator, SplitNetworkValveReport, ValveSolve, ValveSourceReport};
 
@@ -66,27 +66,48 @@ pub struct PressureOpening {
 }
 impl PressureOpening {
     /// Require finite 0 <= cracking < full-open pressures, in Pa.
-    pub fn new(cracking_pressure: Pressure, full_open_pressure: Pressure) -> Result<Self, ValveError> {
-        if !cracking_pressure.value().is_finite() || cracking_pressure.value() < 0.0
+    pub fn new(
+        cracking_pressure: Pressure,
+        full_open_pressure: Pressure,
+    ) -> Result<Self, ValveError> {
+        if !cracking_pressure.value().is_finite()
+            || cracking_pressure.value() < 0.0
             || !full_open_pressure.value().is_finite()
             || full_open_pressure.value() <= cracking_pressure.value()
-        { return Err(ValveError::Invalid("pressure opening requires finite 0 <= cracking < full-open differentials")); }
-        Ok(Self { cracking_pressure, full_open_pressure })
+        {
+            return Err(ValveError::Invalid(
+                "pressure opening requires finite 0 <= cracking < full-open differentials",
+            ));
+        }
+        Ok(Self {
+            cracking_pressure,
+            full_open_pressure,
+        })
     }
     /// Differential pressure at which the aperture first opens.
-    pub const fn cracking_pressure(self) -> Pressure { self.cracking_pressure }
+    pub const fn cracking_pressure(self) -> Pressure {
+        self.cracking_pressure
+    }
     /// Differential pressure at which the aperture reaches its declared maximum.
-    pub const fn full_open_pressure(self) -> Pressure { self.full_open_pressure }
+    pub const fn full_open_pressure(self) -> Pressure {
+        self.full_open_pressure
+    }
     /// Fraction of the maximum aperture at a signed forward pressure difference.
     /// Negative differences are closed. An orifice first selects the allowed
     /// donor, then evaluates this law on donor pressure minus receiver pressure.
     pub fn fraction(self, pressure_difference: Pressure) -> Result<f64, ValveError> {
         let difference = pressure_difference.value();
         if !difference.is_finite() {
-            return Err(ValveError::Invalid("pressure opening differential must be finite"));
+            return Err(ValveError::Invalid(
+                "pressure opening differential must be finite",
+            ));
         }
-        if difference <= self.cracking_pressure.value() { return Ok(0.0); }
-        if difference >= self.full_open_pressure.value() { return Ok(1.0); }
+        if difference <= self.cracking_pressure.value() {
+            return Ok(0.0);
+        }
+        if difference >= self.full_open_pressure.value() {
+            return Ok(1.0);
+        }
         let fraction = (difference - self.cracking_pressure.value())
             / (self.full_open_pressure.value() - self.cracking_pressure.value());
         if fraction == 0.0 {
@@ -115,27 +136,48 @@ impl Orifice {
         opening: f64,
         direction: ValveDirection,
     ) -> Result<Self, ValveError> {
-        if !area.value().is_finite() || area.value() < 0.0
-            || !discharge_coefficient.is_finite() || !(0.0..=1.0).contains(&discharge_coefficient)
-            || !opening.is_finite() || !(0.0..=1.0).contains(&opening)
+        if !area.value().is_finite()
+            || area.value() < 0.0
+            || !discharge_coefficient.is_finite()
+            || !(0.0..=1.0).contains(&discharge_coefficient)
+            || !opening.is_finite()
+            || !(0.0..=1.0).contains(&opening)
         {
-            return Err(ValveError::Invalid("orifice area, discharge coefficient or opening"));
+            return Err(ValveError::Invalid(
+                "orifice area, discharge coefficient or opening",
+            ));
         }
-        let out = Self { area, discharge_coefficient, opening, direction, pressure_opening: None };
+        let out = Self {
+            area,
+            discharge_coefficient,
+            opening,
+            direction,
+            pressure_opening: None,
+        };
         let effective = out.effective_area().value();
         if area.value() > 0.0 && discharge_coefficient > 0.0 && opening > 0.0 && effective == 0.0 {
-            return Err(ValveError::Invalid("nonzero effective orifice area underflowed"));
+            return Err(ValveError::Invalid(
+                "nonzero effective orifice area underflowed",
+            ));
         }
         Ok(out)
     }
     /// Geometric throat area before discharge and opening factors.
-    pub const fn area(self) -> Area { self.area }
+    pub const fn area(self) -> Area {
+        self.area
+    }
     /// Explicit discharge coefficient, with no hidden loss or area multiplier.
-    pub const fn discharge_coefficient(self) -> f64 { self.discharge_coefficient }
+    pub const fn discharge_coefficient(self) -> f64 {
+        self.discharge_coefficient
+    }
     /// Retained fractional opening, an upper bound when pressure-actuated.
-    pub const fn opening(self) -> f64 { self.opening }
+    pub const fn opening(self) -> f64 {
+        self.opening
+    }
     /// Retained ideal check-valve direction.
-    pub const fn direction(self) -> ValveDirection { self.direction }
+    pub const fn direction(self) -> ValveDirection {
+        self.direction
+    }
     /// Add a reversible differential-pressure aperture law. The caller's opening
     /// remains an independent maximum fraction, and the retained direction still
     /// forbids reverse leakage. Evaluated at every implicit transfer endpoint.
@@ -144,7 +186,9 @@ impl Orifice {
         self
     }
     /// Optional pressure aperture law; None retains the fixed original opening.
-    pub const fn pressure_opening(self) -> Option<PressureOpening> { self.pressure_opening }
+    pub const fn pressure_opening(self) -> Option<PressureOpening> {
+        self.pressure_opening
+    }
     /// Maximum effective area: Cd times opening times geometric area, once.
     /// A pressure-actuated valve multiplies this by its current aperture fraction.
     pub fn effective_area(self) -> Area {
@@ -194,8 +238,15 @@ pub struct ValveFlow {
 }
 impl ValveFlow {
     fn zero(n: usize) -> Self {
-        Self { species_kg_s: [0.0; MAX_SPECIES], species_count: n,
-            mass_kg_s: 0.0, energy_w: 0.0, donor: None, exit: None, choked: false }
+        Self {
+            species_kg_s: [0.0; MAX_SPECIES],
+            species_count: n,
+            mass_kg_s: 0.0,
+            energy_w: 0.0,
+            donor: None,
+            exit: None,
+            choked: false,
+        }
     }
 }
 
@@ -217,13 +268,20 @@ pub struct ValveExchange {
 }
 impl ValveExchange {
     fn zero(n: usize) -> Self {
-        Self { species_to_second_kg: [0.0; MAX_SPECIES], species_count: n,
-            energy_to_second_j: 0.0, iterations: 0, choked_endpoints: 0,
-            maximum_mass_residual_kg: 0.0 }
+        Self {
+            species_to_second_kg: [0.0; MAX_SPECIES],
+            species_count: n,
+            energy_to_second_j: 0.0,
+            iterations: 0,
+            choked_endpoints: 0,
+            maximum_mass_residual_kg: 0.0,
+        }
     }
     /// Total signed mass obtained from the actually transferred species.
     pub fn mass_to_second_kg(&self) -> f64 {
-        sum(self.species_to_second_kg[..self.species_count].iter().copied())
+        sum(self.species_to_second_kg[..self.species_count]
+            .iter()
+            .copied())
     }
     fn add(&mut self, other: Self) -> Result<(), ValveError> {
         for k in 0..self.species_count {
@@ -232,10 +290,16 @@ impl ValveExchange {
         self.energy_to_second_j += other.energy_to_second_j;
         self.iterations += other.iterations;
         self.choked_endpoints += other.choked_endpoints;
-        self.maximum_mass_residual_kg = self.maximum_mass_residual_kg.max(other.maximum_mass_residual_kg);
+        self.maximum_mass_residual_kg = self
+            .maximum_mass_residual_kg
+            .max(other.maximum_mass_residual_kg);
         if !self.energy_to_second_j.is_finite()
-            || !self.species_to_second_kg[..self.species_count].iter().all(|x| x.is_finite())
-        { return Err(ValveError::Invalid("composed valve exchange overflow")); }
+            || !self.species_to_second_kg[..self.species_count]
+                .iter()
+                .all(|x| x.is_finite())
+        {
+            return Err(ValveError::Invalid("composed valve exchange overflow"));
+        }
         Ok(())
     }
 }
@@ -256,16 +320,25 @@ pub struct ValveControl {
 }
 impl Default for ValveControl {
     fn default() -> Self {
-        Self { transport: StepControl::default(), absolute_mass_tolerance_kg: 1e-12,
-            relative_mass_tolerance: 1e-9, maximum_iterations: 96, maximum_coupling_retries: 20 }
+        Self {
+            transport: StepControl::default(),
+            absolute_mass_tolerance_kg: 1e-12,
+            relative_mass_tolerance: 1e-9,
+            maximum_iterations: 96,
+            maximum_coupling_retries: 20,
+        }
     }
 }
 impl ValveControl {
     fn validate(self) -> Result<(), ValveError> {
         ValveSolve::from(self).validate()?;
-        if self.maximum_coupling_retries > 32 || !positive(self.transport.cfl)
-            || self.transport.cfl > 0.45 || self.transport.maximum_halvings > 32
-        { return Err(ValveError::Invalid("valve transport or retry controls")); }
+        if self.maximum_coupling_retries > 32
+            || !positive(self.transport.cfl)
+            || self.transport.cfl > 0.45
+            || self.transport.maximum_halvings > 32
+        {
+            return Err(ValveError::Invalid("valve transport or retry controls"));
+        }
         Ok(())
     }
 }
@@ -282,13 +355,19 @@ pub enum ValveError {
     /// The bounded implicit mass relation did not converge.
     IterationLimit,
     /// All complete valve/wave compositions refused.
-    RetryLimit { attempts: usize, last: Box<ValveError> },
+    RetryLimit {
+        attempts: usize,
+        last: Box<ValveError>,
+    },
     /// Cancellation occurred before publication.
     Cancelled,
 }
 impl From<FlowError> for ValveError {
     fn from(value: FlowError) -> Self {
-        match value { FlowError::Cancelled => Self::Cancelled, other => Self::Flow(other) }
+        match value {
+            FlowError::Cancelled => Self::Cancelled,
+            other => Self::Flow(other),
+        }
     }
 }
 impl core::fmt::Display for ValveError {
@@ -298,7 +377,11 @@ impl core::fmt::Display for ValveError {
 }
 impl std::error::Error for ValveError {}
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), ValveError> {
-    if cancelled() { Err(ValveError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(ValveError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

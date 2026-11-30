@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-SKILLET-12IN-CI",
+  "assembly_path": "data/kitchens/appliances/wave2a/kx_sear_01_pan_searing_fats_eggs.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "frying-pans-and-searing",
+  "known_limits": [
+    "1D through-thickness porous slab with lumped lateral skillet conduction; edge-browning ring gradients require 2D/3D mesh.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] PorousSolver1d (fs-porous) + MultiphaseVesselComponent (fs-multiphase) + EnclosureRadiosityComponent (fs-conduction) predicts pan-crowding thermal crash (200 g vs 600 g wet meat), unsalted/salted butter 17% water flash & beurre noisette vs canola/EVOO/lard smoke margins, 2-stage egg ovotransferrin vs ovalbumin coagulation + shear curd-mixing HTC, steak carryover rest (+4-8 C), seasoned cast-iron vs bare SS emissivity contrast, and hard PTFE >260 C refusal. Lacks 3D pan-floor film meniscus CFD.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "2D/3D capillary fat-film contact area variation beneath uneven warped cuts",
+    "Acrylamide and heterocyclic amine trace kinetics beyond Maillard color index"
+  ],
+  "physics_present": [
+    "1D Datta-Halder multiphase porous meat dehydration, Darcy moisture purge, Maillard browning, and post-pull carryover diffusion (fs-porous::PorousSolver1d)",
+    "Unsalted/salted butter 16-17.5% water emulsion flash & 120-150 C milk-solid browning vs canola, EVOO, and lard smoke-point tracking (fs-multiphase)",
+    "Two-stage egg protein kinetics (62 C ovotransferrin vs 82 C ovalbumin syneresis + yolk) & shear-stirred curd HTC + PTFE >260 C hard refusal"
+  ],
+  "provenance": [
+    {
+      "parameter": "beef_lean_cp",
+      "source": "vvreg:kitchen-ashrae-ch9-beef-lean-cp",
+      "source_tier": "published-standard",
+      "value": "3.45-3.65 kJ/(kg K)"
+    },
+    {
+      "parameter": "ptfe_max_setpoint",
+      "source": "fs-scenario::kitchen::PTFE_MAX_SETPOINT_K",
+      "source_tier": "published-standard",
+      "value": "533.15 K (260 C)"
+    }
+  ],
+  "reference_protocol": "ASHRAE Ch. 9 Choi-Okos meat thermophysics (vvreg:kitchen-ashrae-ch9-beef-lean-cp), 1 atm surface evaporation boiling limit (vvreg:kitchen-boiling-water-chf-1atm), two-stage egg DSC transitions, and PTFE 260 C safety ceiling.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

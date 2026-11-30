@@ -48,7 +48,7 @@ pub use interop::{InteropError, WEIGHT_KEY, csr_to_graph_snapshot, graph_snapsho
 #[cfg(feature = "fnp-interop")]
 pub use interop_fnp::{FnpInteropError, csr_to_dense_array, dense_array_to_csr};
 pub use ordering_nd::{NdOptions, NdOrdering, SeparatorTree, nd_order, nd_order_with_coordinates};
-pub use perf::CsrCompact;
+pub use perf::{CsrCompact, TripletBand, assemble_banded_tiles};
 pub use sell::{Sell, SellError};
 
 /// Crate version, re-exported for provenance stamping (the Five Explicits'
@@ -80,6 +80,20 @@ impl Coo {
             rows: Vec::new(),
             cols: Vec::new(),
             vals: Vec::new(),
+        }
+    }
+
+    /// Empty staging buffer with room for `triplets` contributions before it
+    /// grows. Capacity only: the assembled matrix is the one [`Coo::new`]
+    /// would give for the same pushes.
+    #[must_use]
+    pub fn with_capacity(nrows: usize, ncols: usize, triplets: usize) -> Coo {
+        Coo {
+            nrows,
+            ncols,
+            rows: Vec::with_capacity(triplets),
+            cols: Vec::with_capacity(triplets),
+            vals: Vec::with_capacity(triplets),
         }
     }
 
@@ -123,9 +137,15 @@ impl Coo {
         let by_col = stable_counting_order((0..nnz_staged).collect(), &self.cols, self.ncols);
         let order = stable_counting_order(by_col, &self.rows, self.nrows);
 
+        // Count the distinct (row, col) keys first, so the column and value
+        // arrays are allocated once at their final length.
+        let key = |i: usize| (self.rows[order[i]], self.cols[order[i]]);
+        let distinct = (0..nnz_staged)
+            .filter(|&i| i == 0 || key(i) != key(i - 1))
+            .count();
         let mut row_ptr = vec![0usize; self.nrows + 1];
-        let mut col_idx = Vec::new();
-        let mut vals = Vec::new();
+        let mut col_idx = Vec::with_capacity(distinct);
+        let mut vals = Vec::with_capacity(distinct);
         let mut i = 0;
         while i < nnz_staged {
             let (r, c) = (self.rows[order[i]], self.cols[order[i]]);
@@ -614,6 +634,35 @@ mod tests {
         println!(
             "{{\"suite\":\"fs-sparse\",\"case\":\"assembly-order-invariance\",\"verdict\":\"pass\",\"detail\":\"3 tile interleavings bitwise identical\"}}"
         );
+    }
+
+    #[test]
+    fn reserved_staging_assembles_the_same_matrix_with_exact_arrays() {
+        let base = random_coo(40, 30, 12, 0xCA9);
+        let a = base.assemble();
+        assert!(a.nnz() < base.staged(), "the stream must carry duplicates");
+        assert_eq!(
+            (a.col_idx.capacity(), a.vals.capacity()),
+            (a.nnz(), a.nnz())
+        );
+        for reserve in [0, base.staged() / 2, base.staged(), 3 * base.staged()] {
+            let mut reserved = Coo::with_capacity(40, 30, reserve);
+            for i in 0..base.staged() {
+                reserved.push(base.rows[i], base.cols[i], base.vals[i]);
+            }
+            let b = reserved.assemble();
+            assert_eq!(
+                (a.row_ptr.clone(), a.col_idx.clone()),
+                (b.row_ptr, b.col_idx)
+            );
+            assert!(
+                a.vals
+                    .iter()
+                    .zip(&b.vals)
+                    .all(|(x, y)| x.to_bits() == y.to_bits()),
+                "reserve {reserve} moved a value"
+            );
+        }
     }
 
     #[test]

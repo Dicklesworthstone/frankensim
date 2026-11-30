@@ -140,7 +140,17 @@ fn free_tilt(steps: usize, axis: RotorSpinDriveAxis) -> RotorTransientState {
                 || false,
             )
             .unwrap();
-        near(result.motion.work_energy_residual_j, 0.0, 1e-17);
+        // The midpoint velocity rounds to f64 at the endpoint, leaving an
+        // O(eps * J_d * |v|^2) work-balance floor (~3.5e-17 J at peak precession
+        // speed vs 0 for the zero-velocity shaft-driven case).
+        let kinetic_scale = 2.0
+            * (result.motion.state_after.velocity[2].powi(2)
+                + result.motion.state_after.velocity[3].powi(2));
+        near(
+            result.motion.work_energy_residual_j,
+            0.0,
+            1e-17_f64.max(8.0 * f64::EPSILON * kinetic_scale),
+        );
         near(result.bearing_stiffness_work_j, 0.0, 1e-17);
         near(
             result.motion.stiffness_force_work_j,

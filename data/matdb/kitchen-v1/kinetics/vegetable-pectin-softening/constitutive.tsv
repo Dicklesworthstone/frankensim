@@ -1,0 +1,13 @@
+frankensim.constitutive-source.v1
+model	pectin_softening	kitchen-pectin-beta-elimination	1	1	zero	bounded
+parameter	pectin_softening	pre_exponential_a	3.6e12	s^-1
+parameter	pectin_softening	activation_energy_ea	105000	J/mol
+parameter	pectin_softening	t_onset_k	355.15	K
+parameter	pectin_softening	t_rapid_k	361.15	K
+parameter	pectin_softening	reaction_order_n	1	1
+parameter	pectin_softening	ph_ref	6	1
+parameter	pectin_softening	ph_sensitivity	0.65	1
+parameter	pectin_softening	calcium_crosslink_inhibition	0.45	1
+parameter	pectin_softening	residual_firmness_floor	0.08	1
+validity	pectin_softening	T	333.15	393.15	K
+validity	pectin_softening	pH	3.5	8.5	1

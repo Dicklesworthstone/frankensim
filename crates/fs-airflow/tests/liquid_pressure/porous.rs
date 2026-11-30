@@ -34,7 +34,12 @@ fn skeleton(viscous_geometry: f64, domain: PorousGasSupport) -> DarcyGasBarrier 
                 dims,
             },
             validity: ValidityDomain::unconstrained()
-                .with("T", domain.temperature_k.0, domain.temperature_k.1)
+                .with_quantity(
+                    "T",
+                    absolute_temperature(),
+                    domain.temperature_k.0,
+                    domain.temperature_k.1,
+                )
                 .with("pressure", domain.pressure_pa.0, domain.pressure_pa.1),
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,

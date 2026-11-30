@@ -1777,9 +1777,8 @@ impl Frame2d {
                 what: "frame requires finite forcing and nonnegative finite authored Rayleigh coefficients".into(),
             });
         }
-        let (gamma, beta) = (0.5, 0.25);
-        let position_weight = beta * dt * dt;
-        let velocity_weight = gamma * dt;
+        let newmark = fs_time::NewmarkParameters::AVERAGE_ACCELERATION;
+        let (velocity_weight, position_weight) = newmark.effective_mass_weights(dt);
         if !position_weight.is_finite() {
             return Err(SolidError::InvalidInput {
                 what: "Newmark time-step weights must be representable".into(),
@@ -1878,16 +1877,13 @@ impl Frame2d {
             // Acceleration is the nonlinear unknown; neither its residual nor
             // its accepted value subtracts absolute positions or divides by h².
             let increment = |acc: &[f64], d: usize| {
-                dt.mul_add(
-                    v0[d],
-                    (dt * dt) * beta.mul_add(acc[d], (0.5 - beta) * a0[d]),
-                )
+                newmark.displacement_increment_fma(v0[d], a0[d], acc[d], dt)
             };
             let position =
                 |acc: &[f64]| -> Vec<f64> { (0..n).map(|d| u0[d] + increment(acc, d)).collect() };
             let velocity = |acc: &[f64]| -> Vec<f64> {
                 (0..n)
-                    .map(|d| v0[d] + dt * gamma.mul_add(acc[d], (1.0 - gamma) * a0[d]))
+                    .map(|d| v0[d] + newmark.velocity_increment_fma(a0[d], acc[d], dt))
                     .collect()
             };
             let dyn_residual = |acc: &[f64], f: &[f64]| -> Vec<f64> {
@@ -1908,7 +1904,8 @@ impl Frame2d {
                 // ratio only selects an iterate; accepted acceleration still
                 // solves force equilibrium without absolute-position subtraction.
                 for d in 0..n {
-                    acc[d] = -v0[d] / (beta * dt) - ((0.5 - beta) / beta) * a0[d];
+                    acc[d] = -v0[d] / (newmark.beta * dt)
+                        - ((0.5 - newmark.beta) / newmark.beta) * a0[d];
                 }
                 u = position(&acc);
                 assembled = self.assemble_controlled(&u, checkpoint);

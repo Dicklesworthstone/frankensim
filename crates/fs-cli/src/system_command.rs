@@ -8,6 +8,8 @@
 //! Nothing here integrates anything: every number comes from the kernel and its elements.
 
 mod adaptive_metric;
+mod battery;
+mod circuit;
 mod conduction;
 mod contact;
 mod dirac;
@@ -18,6 +20,7 @@ mod gas;
 mod hydraulic;
 mod materials;
 mod modal;
+mod motor_drive;
 mod phs;
 mod snapshot;
 mod solid;
@@ -747,6 +750,82 @@ held-input owner of fs-system:
                  each port's returned mean and heat_w; adaptive tolerances
                  name <element>.x<i>. Exact for held inputs only. Its state
                  is saved by --checkpoint and resumed.)
+An OCV/SOC equivalent-circuit battery, stepped by its fs-system owner:
+  battery        capacity_c, soc_voltage = [[soc, V], ...] (soc from 0 to
+                 1), series_resistance_ohm, polarization_resistance_ohm,
+                 polarization_capacitance_f, bus_capacitance_f, soc,
+                 polarization_v = 0, bus_v, energy_tolerance_j,
+                 solve = {relative, absolute, max_iterations} (default
+                 1e-13, 1e-12, 40), backtracking_halvings = 10
+                                       [terminal, heat_series, heat_polarization]
+                 (terminal receives current, positive charging the battery,
+                 and returns the step's mean bus voltage; join it like a
+                 node_capacitor.p. Each heat port takes the temperature where
+                 that resistance's heat leaves. Reports the owner's state,
+                 remaining_charge_c, polarization_charge_c and bus_charge_c,
+                 then soc, polarization_v, bus_v, the last step's current_a,
+                 terminal_v, heat_series_w, heat_polarization_w (null
+                 initially) and the controls the run used. Adaptive
+                 tolerances name the three charges; order at most 2.
+                 Constant resistances: the owner's temperature laws are not
+                 exposed. A step leaving the curve's soc support refuses.)
+A netlist of fs-phs, stepped by its fs-system owner:
+  kirchhoff_circuit node_count (node 0 is ground), branches =
+                 [{nodes = [a, b] and exactly one of resistance_ohm,
+                 inductance_h (flux_wb = 0), capacitance_f (charge_c = 0),
+                 voltage_port or current_port (a port index below 64)},
+                 ...], mutual = [{branches = [i, j], inductance_h}, ...],
+                 transformers = [{primary = [a, b], secondary = [a, b],
+                 ratio}, ...], energy_tolerance_j
+                                       [source<p>, heat<b>]
+                 (Ports are numbered from 0 without gaps, one source branch
+                 each. A voltage port receives the voltage and returns the
+                 step's mean current into the circuit, a current port the
+                 reverse. heat<b> is resistor branch b's heat port. Reports the
+                 owner's state, flux<b>_wb for each inductor then
+                 charge<b>_c for each capacitor in branch order, then
+                 source<p>.current_a or source<p>.voltage_v, heat<b>_w (null
+                 initially) and energy_tolerance_j. Adaptive tolerances name
+                 the state coordinates; order at most 2. Constant
+                 resistances: the owner's resistance laws and operating-point
+                 iteration are not exposed.)
+A battery-fed commutated motor drive of fs-phs, stepped by its fs-system owner:
+  motor_drive    battery = {the battery's curve and four constants},
+                 lead_resistance_ohm, converter = {inductance_h,
+                 bus_capacitance_f = [input, output], winding_resistance_ohm,
+                 switch = {on_resistance_ohm, off_resistance_ohm,
+                 diode_forward_v, diode_resistance_ohm, max_reverse_v,
+                 max_channel_a, max_diode_a} or four of them (input high,
+                 input low, output high, output low)}, motor = {inductance_h,
+                 winding_resistance_ohm, rotor_inertia_kg_m2,
+                 stator_inertia_kg_m2, coupling_nm_per_a,
+                 bearing_drag_nm_s_per_rad}, output_capacitance_f = [4]
+                 (optional: the switches then store charge), program =
+                 {intervals = [{on = [4 booleans], duration_s}, ...],
+                 substeps}, start = {soc, polarization_v = 0, bus_v,
+                 converter_current_a, converter_bus_v = [2], node_v = [2]
+                 (with output_capacitance_f only), motor_current_a,
+                 shaft_rad_s = [rotor, stator]}, energy_tolerance_j, solve
+                 and backtracking_halvings as for battery, interval_tolerance
+                 = {absolute_j, relative} (default 1e-10, 1e-12), cycle =
+                 {max_intervals, absolute_j, relative} (default 64, 1e-9,
+                 1e-11)    [rotor, stator, heat_converter_winding,
+                 heat_input_high, heat_input_low, heat_output_high,
+                 heat_output_low, heat_battery_series,
+                 heat_battery_polarization, heat_lead, heat_motor_winding,
+                 heat_bearing]
+                 (A step is the whole program: step_s must be its period and
+                 duration_s a whole number of steps; fixed step_s only, and
+                 --until with --whole-steps, as the owner refuses a cut step.
+                 Each shaft receives a torque and returns its mean speed.
+                 Reports the owner's state by name, soc, polarization_v,
+                 battery_bus_v, converter_current_a, motor_current_a,
+                 rotor_rad_s, stator_rad_s, relative_rad_s, without
+                 output_capacitance_f input_bus_v and output_bus_v, each heat
+                 port's <port>_w (null initially), the controls the run used
+                 and period_s. Not exposed: the gate lane, charge-curve
+                 storage, auxiliary loads, scheduled programs, resistance and
+                 switch laws.)
 Rigid bodies in three dimensions joined by viscous connectors, stepped by the
 fs-mbd network owner. Vectors are [x, y, z] in world axes unless said
 otherwise; a body's principal axes are its own axes and its centre of mass
@@ -1247,8 +1326,10 @@ impl SystemScene {
     ///
     /// Returns true after acceptance and false when already finished. The
     /// caller's ceiling must be positive and finite. Adaptive retries and
-    /// component events may shorten it further. A refusal leaves the accepted
-    /// state, ledger, samples and driver statistics unchanged.
+    /// component events may shorten it further. A scene with a motor drive
+    /// steps whole periods only: a ceiling within 1e-5 of the step is the
+    /// step, and the drive's owner refuses a shorter one. A refusal leaves the
+    /// accepted state, ledger, samples and driver statistics unchanged.
     pub fn advance(&mut self, max_interval_s: f64, cx: &Cx<'_>) -> Result<bool, SystemSceneError> {
         if !max_interval_s.is_finite() || max_interval_s <= 0.0 {
             return Err(SystemSceneError {
@@ -1311,6 +1392,60 @@ impl SystemScene {
     #[must_use]
     pub fn render_text(&self) -> String {
         self.device.render_text(&self.source_path)
+    }
+
+    pub(crate) fn source_identity_hex(&self) -> String {
+        let mut out = String::with_capacity(64);
+        for byte in self.source_identity {
+            let _ = write!(out, "{byte:02x}");
+        }
+        out
+    }
+
+    pub(crate) fn plan_shape(&self) -> (usize, usize) {
+        self.device.system.plan_shape()
+    }
+
+    pub(crate) fn plan_loops(&self) -> Vec<(usize, usize)> {
+        self.device.system.plan_loops()
+    }
+
+    pub(crate) fn element_count(&self) -> usize {
+        self.device.elements.len()
+    }
+
+    pub(crate) fn connection_count(&self) -> usize {
+        self.device.connections
+    }
+
+    pub(crate) fn step_s(&self) -> f64 {
+        self.device.step_s
+    }
+
+    pub(crate) fn iterations(&self) -> u64 {
+        self.device.iterations
+    }
+
+    pub(crate) fn shortenings(&self) -> u64 {
+        self.device.shortenings
+    }
+
+    pub(crate) fn no_claim(&self) -> String {
+        self.device.no_claim().into_owned()
+    }
+
+    pub(crate) fn final_states(&self) -> Vec<(String, String, Vec<(String, f64)>)> {
+        self.device
+            .elements
+            .iter()
+            .map(|element| {
+                (
+                    element.name.clone(),
+                    element.kind.name().to_owned(),
+                    self.device.values(element),
+                )
+            })
+            .collect()
     }
 
     fn run_error(&self, error: RunError) -> SystemSceneError {
@@ -1569,6 +1704,16 @@ enum Kind {
     /// Authored linear port-Hamiltonian matrices, stepped exactly for held
     /// inputs by the fs-system owner, with a heat port.
     PortHamiltonian,
+    /// An OCV/SOC equivalent-circuit battery stepped by its fs-system owner,
+    /// with a terminal and a heat port for each resistance.
+    Battery,
+    /// A netlist of fs-phs stepped by its fs-system owner, with a port per
+    /// source and a heat port per resistor.
+    KirchhoffCircuit,
+    /// A battery-fed commutated motor drive of fs-phs stepped by its
+    /// fs-system owner one gate program per step, with its two shafts and
+    /// ten heat ports.
+    MotorDrive,
     /// Rigid bodies and viscous connectors, stepped by their fs-mbd owner.
     RigidNetwork,
     /// The same with Maxwell branches and actuators on the connectors.
@@ -1606,7 +1751,7 @@ enum Kind {
 }
 
 impl Kind {
-    const TABLE: [(&'static str, Self); 61] = [
+    const TABLE: [(&'static str, Self); 64] = [
         ("mass", Self::Inertance(Domain::Translation)),
         ("spring", Self::Compliance(Domain::Translation)),
         ("damper", Self::Resistance(Domain::Translation)),
@@ -1655,6 +1800,9 @@ impl Kind {
         ("modulated_transformer", Self::ModulatedTransformer),
         ("dirac_junction", Self::DiracJunction),
         ("port_hamiltonian", Self::PortHamiltonian),
+        ("battery", Self::Battery),
+        ("kirchhoff_circuit", Self::KirchhoffCircuit),
+        ("motor_drive", Self::MotorDrive),
         ("rigid_network", Self::RigidNetwork),
         ("viscoelastic_network", Self::ViscoelasticNetwork),
         ("heat_capacity", Self::HeatCapacity),
@@ -1743,6 +1891,12 @@ struct Element {
     /// A card-backed pipe, for reporting its viscosity at the temperature
     /// its heat port read.
     laminar: Option<MaterialLaminarPipe>,
+    /// A battery's capacity, capacitances and the controls its run used.
+    battery: Option<battery::Declared>,
+    /// A circuit's state coordinate names and the tolerance its run used.
+    circuit: Option<circuit::Declared>,
+    /// A motor drive's lane, period, constants and the controls its run used.
+    drive: Option<motor_drive::Declared>,
 }
 
 /// A controlled source's scalar command uses the SI unit of what its physical
@@ -1793,6 +1947,8 @@ enum Coordinate {
     Network(adaptive_metric::NetworkCoordinate),
     /// One coordinate of a port-Hamiltonian element's state vector.
     State(usize),
+    /// One of a battery's three charges.
+    Charge(usize),
     /// What a gas volume holds.
     Held(Held),
     /// A gas cavity's volume, and the temperature of its gas.
@@ -1843,6 +1999,9 @@ impl ErrorAccount {
                 .and_then(|state| state.get(index))
                 .copied()
                 .unwrap_or(f64::NAN),
+            Coordinate::Charge(index) => checkpoint
+                .state::<[f64; 3]>(self.node)
+                .map_or(f64::NAN, |state| state[index]),
             Coordinate::Held(held) => checkpoint
                 .state::<GasContents>(self.node)
                 .and_then(|gas| match held {
@@ -1934,6 +2093,7 @@ fn no_error_account(element: &Element) -> String {
         Kind::IdealDiode | Kind::IdealSwitch => {
             "its switching relation has no event-resolved step-doubling error metric here"
         }
+        Kind::MotorDrive => "a step is its whole gate program, which step doubling cannot halve",
         // A slider, a friction interface, a Hertz patch, a contact interface.
         _ => {
             "its force jumps where it sticks, slips or strikes, and an estimate by step \
@@ -2006,7 +2166,14 @@ fn step_order(element: &Element) -> Option<u32> {
                 2
             },
         ),
-        Kind::ModalStructure | Kind::GasVolume | Kind::GapCapacitor | Kind::GapInductor => Some(2),
+        // A battery: the owner's discrete gradient of a separable energy; a
+        // circuit: the owner's midpoint rule.
+        Kind::ModalStructure
+        | Kind::GasVolume
+        | Kind::GapCapacitor
+        | Kind::GapInductor
+        | Kind::Battery
+        | Kind::KirchhoffCircuit => Some(2),
         _ => None,
     }
 }
@@ -2016,15 +2183,22 @@ fn step_order(element: &Element) -> Option<u32> {
 fn declared_order_fits(order: f64, elements: &[Element]) -> Result<(), String> {
     for element in elements {
         if let Some(own) = step_order(element).filter(|own| order > f64::from(*own)) {
-            if matches!(
+            let held_control = matches!(
                 element.kind,
                 Kind::AffineSignal
+                    | Kind::SignalLimiter
                     | Kind::SignalSource
                     | Kind::ControlledEffort
                     | Kind::ControlledFlow
                     | Kind::ModulatedRestriction
                     | Kind::Inertance(_)
-            ) {
+            ) || (element.kind == Kind::GasCavity
+                && gas::stream_basis(&element.ports).is_none()
+                && element
+                    .ports
+                    .iter()
+                    .any(|port| port.role() == PortRole::SignalOut));
+            if held_control {
                 return Err(format!(
                     "adaptive.order: {} uses held start-of-step control signals; the supported order is 1, but the scene declares order {order}",
                     element.name,
@@ -3470,6 +3644,9 @@ fn element(
     let mut modal = None;
     let mut ohmic = None;
     let mut laminar = None;
+    let mut battery_declared = None;
+    let mut circuit_declared = None;
+    let mut drive_declared = None;
     let (node, ports) = match kind {
         Kind::Inertance(domain) => {
             let names = domain.names();
@@ -3675,6 +3852,31 @@ fn element(
             coordinates = state.len();
             add(builder, name, owner, state)?
         }
+        Kind::Battery => {
+            let (owner, state, declared) = battery::battery(definition, &what)?;
+            battery_declared = Some(declared);
+            // The owner offers no port tangent: it is added plainly.
+            let ports = owner.ports().to_vec();
+            let node = builder
+                .add(name, owner, state)
+                .map_err(|e| Refusal::Admission(e.to_string()))?;
+            (node, ports)
+        }
+        Kind::KirchhoffCircuit => {
+            let (owner, state, declared) = circuit::circuit(definition, &what)?;
+            circuit_declared = Some(declared);
+            // As the battery: no port tangent.
+            let ports = owner.ports().to_vec();
+            let node = builder
+                .add(name, owner, state)
+                .map_err(|e| Refusal::Admission(e.to_string()))?;
+            (node, ports)
+        }
+        Kind::MotorDrive => {
+            let (node, ports, declared) = motor_drive::add(builder, name, definition, &what)?;
+            drive_declared = Some(declared);
+            (node, ports)
+        }
         Kind::RigidNetwork | Kind::ViscoelasticNetwork => {
             let parts = if kind == Kind::RigidNetwork {
                 rigid_network(builder, name, definition, scene, &what)?
@@ -3831,6 +4033,9 @@ fn element(
         modal,
         ohmic,
         laminar,
+        battery: battery_declared,
+        circuit: circuit_declared,
+        drive: drive_declared,
     })
 }
 
@@ -4745,6 +4950,11 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             ],
             Kind::HeatCapacity => vec![("temperature_k", Coordinate::Scalar)],
             Kind::EnthalpyBody => vec![("specific_enthalpy_j_kg", Coordinate::Enthalpy)],
+            Kind::Battery => battery::CHARGES
+                .into_iter()
+                .enumerate()
+                .map(|(index, name)| (name, Coordinate::Charge(index)))
+                .collect(),
             Kind::Source(_)
             | Kind::VelocitySource
             | Kind::CurrentSource(_)
@@ -4774,6 +4984,21 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
                 for index in 0..element.coordinates {
                     expected.push((
                         format!("{}.x{index}", element.name),
+                        element.node,
+                        Coordinate::State(index),
+                    ));
+                }
+                Vec::new()
+            }
+            Kind::KirchhoffCircuit => {
+                // The reported names of the owner's coordinates, in its order.
+                let names = element
+                    .circuit
+                    .iter()
+                    .flat_map(|declared| &declared.coordinates);
+                for (index, name) in names.enumerate() {
+                    expected.push((
+                        format!("{}.{name}", element.name),
                         element.node,
                         Coordinate::State(index),
                     ));
@@ -4829,6 +5054,7 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             | Kind::SpeedController
             | Kind::IdealDiode
             | Kind::IdealSwitch
+            | Kind::MotorDrive
             | Kind::ThermalTimeline => return Err(no_error_account(element)),
         };
         for (field, coordinate) in coordinates {
@@ -4935,6 +5161,12 @@ fn load_text(text: &str, source_path: &Path) -> Result<Device, Refusal> {
                 &elements,
             )?;
             elements.push(added);
+        }
+    }
+    for element in &elements {
+        if let Some(declared) = &element.drive {
+            let what = format!("elements.{}", element.name);
+            motor_drive::admit(declared, step_s, duration_s, &what)?;
         }
     }
     let connections = root
@@ -5387,6 +5619,41 @@ impl Device {
         if self
             .elements
             .iter()
+            .any(|element| element.kind == Kind::Battery)
+        {
+            let base = description.replace(
+                "constant parameters or",
+                "constant parameters, authored battery OCV/SOC curves or",
+            );
+            description = std::borrow::Cow::Owned(format!(
+                "{base}; a battery is stepped by its fs-system owner on its authored curve with \
+                 constant resistances: no temperature-dependent OCV or resistance, reversible \
+                 entropic heat, ageing or protection events"
+            ));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| element.kind == Kind::KirchhoffCircuit)
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; a kirchhoff_circuit is fs-phs's descriptor circuit, stepped by \
+                 its fs-system owner on the midpoint rule with constant resistances: no \
+                 resistance laws or operating-point iteration, no switching, saturation or \
+                 parasitic elements"
+            ));
+        }
+        if self.elements.iter().any(|element| element.drive.is_some()) {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}; a motor_drive is fs-phs's battery-fed commutated drive, \
+                 stepped by its fs-system owner one authored gate program per step at its \
+                 authored resistances and switches: no gate drivers, charge curves, \
+                 auxiliary loads, scheduled programs or resistance and switch laws"
+            ));
+        }
+        if self
+            .elements
+            .iter()
             .any(|element| !element.material_sources.is_empty())
         {
             let base = description
@@ -5612,10 +5879,17 @@ impl Device {
             adaptive.record(&report);
             report.time_s
         } else {
-            let report = self
-                .system
-                .step(self.step_s.min(remaining), cx)
-                .map_err(RunError::Step)?;
+            // A motor drive's owner refuses to cut its period, so an interval
+            // within 1e-5 of the step (the summed time's rounding at the end,
+            // or a ceiling at a period's end) is the step.
+            let whole = remaining > self.step_s * (1.0 - 1e-5)
+                && self.elements.iter().any(|element| element.drive.is_some());
+            let dt_s = if whole {
+                self.step_s
+            } else {
+                self.step_s.min(remaining)
+            };
+            let report = self.system.step(dt_s, cx).map_err(RunError::Step)?;
             self.iterations += u64::from(report.iterations);
             self.shortenings += u64::from(report.shortenings);
             report.time_s
@@ -5693,6 +5967,15 @@ impl Device {
         }
         if element.kind == Kind::PortHamiltonian {
             return self.phs_values(element);
+        }
+        if let Some(declared) = &element.battery {
+            return battery::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.circuit {
+            return circuit::values(&self.system, element.node, &element.ports, declared);
+        }
+        if let Some(declared) = &element.drive {
+            return motor_drive::values(&self.system, element.node, declared);
         }
         if element.kind == Kind::DiracJunction {
             return self.dirac_values(element);
@@ -6143,6 +6426,9 @@ impl Device {
             | Kind::ResistanceMatrix
             | Kind::DiracJunction
             | Kind::PortHamiltonian
+            | Kind::Battery
+            | Kind::KirchhoffCircuit
+            | Kind::MotorDrive
             | Kind::ModalStructure
             | Kind::ThermalTimeline
             | Kind::ConductionBody
@@ -6739,6 +7025,94 @@ mod tests {
             unused.is_empty(),
             "no element of the {scenes} scenes in examples/system has kind {unused:?}: \
              add a scene that uses each, so that a test saves and resumes it"
+        );
+    }
+
+    #[test]
+    fn declared_order_fits_names_held_controls_for_limiter_and_published_closed_cavity() {
+        use fs_ports::StableId;
+        use fs_ports::component::{PortRole, PortSpec, StreamBasis};
+        use fs_system::SystemBuilder;
+        use fs_system::elements::{Mass, Motion};
+        use std::num::NonZeroUsize;
+
+        let mut builder = SystemBuilder::new();
+        let rest = Motion {
+            position_m: 0.0,
+            velocity_m_s: 0.0,
+        };
+        let node = builder.add("n", Mass::new(1.0).unwrap(), rest).unwrap();
+        let make = |name: &str, kind: Kind, ports: Vec<PortSpec>| super::Element {
+            name: name.to_owned(),
+            kind,
+            node,
+            ports,
+            point_sampled_command: false,
+            nonlinear_dissipation: false,
+            temperature_k: None,
+            port_temperatures_k: Vec::new(),
+            node_capacity: None,
+            charge_voltage_curve: None,
+            flux_current_curve: None,
+            bodies: Vec::new(),
+            branches: Vec::new(),
+            gas: None,
+            material_sources: Vec::new(),
+            solids: Vec::new(),
+            coordinates: 0,
+            radius_m: None,
+            contact: None,
+            enthalpy: None,
+            modal: None,
+            ohmic: None,
+            laminar: None,
+            battery: None,
+            circuit: None,
+            drive: None,
+        };
+        let sig_out = PortSpec::signal_out(StableId::new("pressure").unwrap(), NonZeroUsize::MIN);
+        let basis = StreamBasis::new(
+            StableId::new("m").unwrap(),
+            StableId::new("d").unwrap(),
+            Vec::new(),
+        )
+        .unwrap();
+        let stream_port =
+            PortSpec::identified_stream(StableId::new("s").unwrap(), PortRole::FlowIn, basis)
+                .unwrap();
+
+        let lim_err = super::declared_order_fits(2.0, &[make("lim", Kind::SignalLimiter, vec![])])
+            .unwrap_err();
+        assert!(
+            lim_err
+                .contains("lim uses held start-of-step control signals; the supported order is 1"),
+            "unexpected limiter message: {lim_err}"
+        );
+
+        let pub_closed = make("cav_pub", Kind::GasCavity, vec![sig_out.clone()]);
+        let pub_err = super::declared_order_fits(2.0, &[pub_closed]).unwrap_err();
+        assert!(
+            pub_err.contains(
+                "cav_pub uses held start-of-step control signals; the supported order is 1"
+            ),
+            "unexpected published closed cavity message: {pub_err}"
+        );
+
+        let streaming_cav = make("cav_open", Kind::GasCavity, vec![stream_port, sig_out]);
+        let open_err = super::declared_order_fits(2.0, &[streaming_cav]).unwrap_err();
+        assert!(
+            open_err.contains("cav_open is a gas_cavity, whose step is of order 1"),
+            "unexpected streaming cavity message: {open_err}"
+        );
+
+        let plain_closed = make("cav_closed", Kind::GasCavity, vec![]);
+        assert!(super::declared_order_fits(2.0, &[plain_closed]).is_ok());
+        let plain_err =
+            super::declared_order_fits(3.0, &[make("cav_closed", Kind::GasCavity, vec![])])
+                .unwrap_err();
+        assert!(
+            plain_err.contains("cav_closed is a gas_cavity, whose step is of order 2"),
+            "unexpected unpublished closed cavity message: {plain_err}"
         );
     }
 }

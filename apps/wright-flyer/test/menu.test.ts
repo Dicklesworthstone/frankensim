@@ -14,6 +14,8 @@ import {
   KEY_LINES,
   MODE_CARDS,
   menuQuery,
+  NOT_MODELLED_NOTE,
+  ORIGIN_ROWS,
 } from "../src/menu.ts";
 
 function jlog(kase: string, payload: string): void {
@@ -144,4 +146,20 @@ test("journey stages chain watch -> assist -> authentic -> porpoises with honest
   assert.equal(journeyNextUrl(3), s4.url, "authentic controls open the flagship lesson");
   assert.equal(journeyNextUrl(4), null, "stage 4 ends the journey");
   jlog("journey-chain", `"stages":${JOURNEY_STAGES.length}`);
+});
+
+test("origin table labels core, scripted, display-only, and unavailable subsystems honestly", () => {
+  const classes = new Set(ORIGIN_ROWS.map((r) => r.origin));
+  for (const required of ["core solve", "scripted", "display only", "unavailable"] as const) {
+    assert.ok(classes.has(required), `origin table covers ${required}`);
+  }
+  assert.match(NOT_MODELLED_NOTE, /ground effect/i);
+  assert.match(NOT_MODELLED_NOTE, /skid contact/i);
+  assert.ok(
+    ORIGIN_ROWS.some(
+      (r) => /attract|demo=1/i.test(r.part) && r.origin === "scripted" && /kinematic illustration/i.test(r.detail),
+    ),
+    "origin table must explicitly disclose the attract / ?demo=1 kinematic illustration",
+  );
+  jlog("origin-table", `"rows":${ORIGIN_ROWS.length}`);
 });

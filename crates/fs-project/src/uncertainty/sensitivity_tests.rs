@@ -12,12 +12,23 @@ const SOURCE: &str = r#"(fsim-uncertainty-study
 
 #[test]
 fn sensitivity_preserves_physical_binding_and_has_its_own_canonical_method() {
-    let project = crate::parse_sexpr_migrating(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-        "/../../data/reference-project/cooling-reference.fsim"))).unwrap().decoded.spec;
+    let project = crate::parse_sexpr_migrating(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/reference-project/cooling-reference.fsim"
+    )))
+    .unwrap()
+    .decoded
+    .spec;
     let source = UncertaintyStudy::parse(SOURCE).unwrap();
     assert!(source.sobol_sensitivity());
-    assert_eq!(source.samples(), 8, "two rows cost eight real two-input solves");
-    assert!(source.qmc().is_none() && source.mean_control().is_none() && source.compliance().is_none());
+    assert_eq!(
+        source.samples(),
+        8,
+        "two rows cost eight real two-input solves"
+    );
+    assert!(
+        source.qmc().is_none() && source.mean_control().is_none() && source.compliance().is_none()
+    );
     assert_eq!(UncertaintyStudy::parse(source.canonical()).unwrap(), source);
     let mc = UncertaintyStudy::parse(&SOURCE.replace("sobol-sensitivity", "monte-carlo")).unwrap();
     assert!(!mc.sobol_sensitivity());
@@ -25,7 +36,10 @@ fn sensitivity_preserves_physical_binding_and_has_its_own_canonical_method() {
     let sensitivity = source.bind(&project).unwrap();
     let ordinary = mc.bind(&project).unwrap();
     for values in [[4.2, 295.0], [5.8, 299.0], [4.2, 299.0]] {
-        assert_eq!(sensitivity.sample_project(&values).unwrap(), ordinary.sample_project(&values).unwrap());
+        assert_eq!(
+            sensitivity.sample_project(&values).unwrap(),
+            ordinary.sample_project(&values).unwrap()
+        );
     }
     assert_eq!(sensitivity.base(), &project);
 }
@@ -33,7 +47,10 @@ fn sensitivity_preserves_physical_binding_and_has_its_own_canonical_method() {
 #[test]
 fn sensitivity_refuses_incomplete_designs_constants_and_incompatible_probability_rules() {
     for total in [2, 4, 7, 9, 257] {
-        assert!(UncertaintyStudy::parse(&SOURCE.replace(":samples 8", &format!(":samples {total}"))).is_err());
+        assert!(
+            UncertaintyStudy::parse(&SOURCE.replace(":samples 8", &format!(":samples {total}")))
+                .is_err()
+        );
     }
     for changed in [
         SOURCE.replace(":high 6W", ":high 4W"),

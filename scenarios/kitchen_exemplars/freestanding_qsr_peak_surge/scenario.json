@@ -1,0 +1,64 @@
+{
+  "archetype_id": "ARCH-KITCHEN-FREESTANDING-QSR-1450",
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifiers": [],
+  "duration_sec": 1800.0,
+  "epochs": [
+    {
+      "coupled_owners": [
+        "fs-multiphase",
+        "fs-airflow",
+        "fs-gas",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_1_dual_line_surge_and_freezer_pull",
+      "t_end_s": 540.0,
+      "t_start_s": 0.0,
+      "transfer_op": "AdmitBatch"
+    },
+    {
+      "coupled_owners": [
+        "fs-system",
+        "fs-airflow",
+        "fs-multiphase",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_2_36kw_booster_15min_peak_demand",
+      "t_end_s": 1500.0,
+      "t_start_s": 540.0,
+      "transfer_op": "Relocate"
+    },
+    {
+      "coupled_owners": [
+        "fs-airflow",
+        "fs-multiphase",
+        "fs-session"
+      ],
+      "epoch_id": "epoch_3_frost_evaporator_and_recovery",
+      "t_end_s": 1800.0,
+      "t_start_s": 1500.0,
+      "transfer_op": "RetireServed"
+    }
+  ],
+  "exemplar_scene_path": "assets/kitchens/exemplars/freestanding_qsr_1450/freestanding_qsr_1450.scene3d.v1.json",
+  "exemplar_slug": "freestanding-qsr-v1",
+  "replay_artifacts": {
+    "binary_path": "scenarios/kitchen_exemplars/freestanding_qsr_peak_surge/studio_replay.v2.fskr2",
+    "diagnostics_path": "scenarios/kitchen_exemplars/freestanding_qsr_peak_surge/diagnostics.json",
+    "fskr2_blake3_hex": "9c927c25dfa80635233af27025356fa3920859037bdfa9903e36540fa5d8267e",
+    "json_path": "scenarios/kitchen_exemplars/freestanding_qsr_peak_surge/studio_replay.v2.json",
+    "replay_blake3_hex": "b4a522b68c7e3b59d7dc70049fac5f1c02769aa1e17072cfd0643caffc314340"
+  },
+  "rule_1_1_budget": {
+    "max_cores": 4,
+    "max_ram_gib": 4.0,
+    "max_wall_time_sec": 120.0
+  },
+  "scenario_blake3_hex": "782c95f7c048870e4c3398247f73e505bb158a42b16899d3be53ca49f1a5545c",
+  "scenario_id": "freestanding_qsr_peak_surge",
+  "schema_id": "fs.kitchen.exemplar_scenario.v1",
+  "schema_version": 1,
+  "speed_rack_count": 0,
+  "staff_count": 6,
+  "title": "Scenario 2: Freestanding Drive-Thru QSR Peak Surge (1450 sq ft)"
+}

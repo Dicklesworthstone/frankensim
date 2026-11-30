@@ -84,9 +84,10 @@ impl DiskAxes {
             let radial_ratio = core::array::from_fn::<_, 3, _>(|j| {
                 relative[j] - axial_ratio * self.directions[k][j]
             });
-            let radial_ratio = radial_ratio[0]
-                .hypot(radial_ratio[1])
-                .hypot(radial_ratio[2]);
+            let radial_ratio = fs_math::det::hypot(
+                fs_math::det::hypot(radial_ratio[0], radial_ratio[1]),
+                radial_ratio[2],
+            );
             if !axial_ratio.is_finite() || !radial_ratio.is_finite() {
                 return Err(invalid("disk-relative geometry overflow"));
             }

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-lumped-cooling-coil-blast-chiller
+redistribution	permitted	Generic vendor-neutral ASHRAE-derived lumped cooling-coil performance envelopes for commercial 5-pan and 20-pan blast chillers; attribution retained
+citation	Generic vendor-neutral Wave-1 lumped blast-chiller evaporator/condenser cooling-coil envelopes covering high-altitude and hot-ambient derating [provenance:derived/empirical]: ASHRAE Handbook - Refrigeration Ch. 13 and Ch. 29; ASTM F2143 generic commercial blast-chiller performance envelopes
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

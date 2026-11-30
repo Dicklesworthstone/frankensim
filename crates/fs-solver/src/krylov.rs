@@ -7,7 +7,7 @@
 //! deterministic fixed-shape reduction.
 
 use crate::op::LinearOp;
-use crate::{dot, norm2};
+use crate::op::parallel::{dot, norm2};
 use fs_sparse::precond::Precond;
 
 /// Why a solve stopped short (the structured alternative to a

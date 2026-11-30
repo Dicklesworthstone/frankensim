@@ -7,6 +7,19 @@ refused until it is one.
 
 ## Purpose and layer
 
+`grade_ledger` (bead `frankensim-rc-1109-root-3gc12.12.4`) parses and fail-closed
+validates `data/instruments/grade-ledger.jsonl` (`frankensim.instrument-grade-ledger.v1`)
+and `data/instruments/held-out-notes.json` (`frankensim.instrument-held-out-splits.v1`)
+using pure `std` without I/O or external JSON crates. Every row must carry its render
+commit, description/card hashes, binary identity, grader version, split (`tuned` or
+`held_out`), variant status (`kept`, `superseded`, or `dropped`), and raw measure +
+real-vs-real ruler values; the parser recomputes every measure's `ruler_max`,
+`ruler_strict_max`, `inside_loose`, `inside_strict`, and per-row tally from the raw
+numbers and refuses tampered verdicts, duplicate IDs, split contradictions, or
+multi-note families holding out fewer than 25% of notes. `summarize_families`
+computes canonical family badges, separate tuned-set vs held-out tallies, and variant
+selection counts directly from committed rows (`tests/grade_ledger.rs`).
+
 `instrument_data` (IRP M8-W1) parses the 14-column, two-header-line
 `data/instruments/ledger.tsv` source index without I/O or embedded assets.
 It preserves domain-manifest licence tokens (including the legacy non-SPDX

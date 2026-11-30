@@ -1,0 +1,2 @@
+id	parameter	severity	impact	resolution
+UNK-SV2-01	animal_age_collagen_crosslinking	medium	Older-animal beef chuck crosslinks shift collagen hydrolysis onset temperature by 2-4 K.	Adjust collagen k_ref via cut-grade card parameter.

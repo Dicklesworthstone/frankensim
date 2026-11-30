@@ -23,12 +23,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use fs_ir::ast::{Node, NodeKind};
 use fs_qty::{Dims, QtyAny};
 
-use crate::{ConsequenceClass, DecisionGate, ProjectError, ProjectSpec,
-    RequirementDirection, ThermalBoundaryCondition};
+use crate::{
+    ConsequenceClass, DecisionGate, ProjectError, ProjectSpec, RequirementDirection,
+    ThermalBoundaryCondition,
+};
 
 mod contact_inputs;
-mod schedule;
 mod design;
+mod schedule;
 pub use design::{DesignControl, DesignOperatingCase, DesignPolicy};
 mod lhs;
 pub use lhs::LhsLayout;
@@ -109,9 +111,12 @@ impl Target {
         match self {
             Self::Power => "W",
             Self::ConvectionCoefficient => "W/m^2/K",
-            Self::ConvectionTemperature | Self::AirInletTemperature
-            | Self::NaturalConvectionAmbient | Self::RadiationReservoirTemperature
-            | Self::FixedTemperature | Self::InitialTemperature => "K",
+            Self::ConvectionTemperature
+            | Self::AirInletTemperature
+            | Self::NaturalConvectionAmbient
+            | Self::RadiationReservoirTemperature
+            | Self::FixedTemperature
+            | Self::InitialTemperature => "K",
             Self::InitialSpecificEnthalpy => "J/kg",
             Self::HeatFlux => "W/m^2",
             Self::FanSpeedRatio | Self::PowerScheduleScale | Self::ThermalCapacityScale => "1",
@@ -126,12 +131,17 @@ impl Target {
         match self {
             Self::Power => dims::POWER,
             Self::ConvectionCoefficient => dims::HEAT_TRANSFER_COEFFICIENT,
-            Self::ConvectionTemperature | Self::AirInletTemperature
-            | Self::NaturalConvectionAmbient | Self::RadiationReservoirTemperature
-            | Self::FixedTemperature | Self::InitialTemperature => dims::TEMPERATURE,
+            Self::ConvectionTemperature
+            | Self::AirInletTemperature
+            | Self::NaturalConvectionAmbient
+            | Self::RadiationReservoirTemperature
+            | Self::FixedTemperature
+            | Self::InitialTemperature => dims::TEMPERATURE,
             Self::InitialSpecificEnthalpy => dims::SPECIFIC_ENTHALPY,
             Self::HeatFlux => dims::HEAT_FLUX,
-            Self::FanSpeedRatio | Self::PowerScheduleScale | Self::ThermalCapacityScale => Dims::NONE,
+            Self::FanSpeedRatio | Self::PowerScheduleScale | Self::ThermalCapacityScale => {
+                Dims::NONE
+            }
             Self::EnthalpyReferenceDensity => dims::DENSITY,
             Self::ContactPressure => dims::PRESSURE,
             Self::ContactThickness | Self::ContactGap => dims::LENGTH,
@@ -234,38 +244,62 @@ fn error(detail: impl Into<String>) -> ProjectError {
         hint: "declare uniform inputs with explicit dependence; version 1 is fixed-count, version 2 requires Bernoulli compliance, version 3 requires coordinate-secant or nominal-adjoint mean controls with max-solves".into() }
 }
 fn list(node: &Node) -> Result<&[Node]> {
-    match &node.kind { NodeKind::List(values) => Ok(values), _ => Err(error("expected a list")) }
+    match &node.kind {
+        NodeKind::List(values) => Ok(values),
+        _ => Err(error("expected a list")),
+    }
 }
 fn fields<'a>(nodes: &'a [Node], keys: &[&str]) -> Result<BTreeMap<&'a str, &'a Node>> {
     fields_with_optional(nodes, keys, &[])
 }
-fn fields_with_optional<'a>(nodes: &'a [Node], keys: &[&str], optional: &[&str]) -> Result<BTreeMap<&'a str, &'a Node>> {
-    if nodes.len() % 2 != 0 { return Err(error("every field requires a value")); }
+fn fields_with_optional<'a>(
+    nodes: &'a [Node],
+    keys: &[&str],
+    optional: &[&str],
+) -> Result<BTreeMap<&'a str, &'a Node>> {
+    if nodes.len() % 2 != 0 {
+        return Err(error("every field requires a value"));
+    }
     let mut result = BTreeMap::new();
     for pair in nodes.chunks_exact(2) {
-        let NodeKind::Keyword(key) = &pair[0].kind else { return Err(error("expected a keyword")); };
+        let NodeKind::Keyword(key) = &pair[0].kind else {
+            return Err(error("expected a keyword"));
+        };
         if (!keys.contains(&key.as_str()) && !optional.contains(&key.as_str()))
-            || result.insert(key.as_str(), &pair[1]).is_some() {
+            || result.insert(key.as_str(), &pair[1]).is_some()
+        {
             return Err(error(format!("unknown or repeated field :{key}")));
         }
     }
-    if keys.iter().any(|key| !result.contains_key(key)) { return Err(error(format!("required fields: {}", keys.join(", ")))); }
+    if keys.iter().any(|key| !result.contains_key(key)) {
+        return Err(error(format!("required fields: {}", keys.join(", "))));
+    }
     Ok(result)
 }
 fn text(node: &Node) -> Result<String> {
     match &node.kind {
-        NodeKind::Str(value) if !value.is_empty() && value.len() <= 1024
-            && !value.chars().any(char::is_control) => Ok(value.clone()),
-        _ => Err(error("expected a nonempty bounded string without control characters")),
+        NodeKind::Str(value)
+            if !value.is_empty() && value.len() <= 1024 && !value.chars().any(char::is_control) =>
+        {
+            Ok(value.clone())
+        }
+        _ => Err(error(
+            "expected a nonempty bounded string without control characters",
+        )),
     }
 }
 fn symbol(node: &Node, expected: &str) -> Result<()> {
-    if matches!(&node.kind, NodeKind::Symbol(value) if value == expected) { Ok(()) }
-    else { Err(error(format!("expected {expected}"))) }
+    if matches!(&node.kind, NodeKind::Symbol(value) if value == expected) {
+        Ok(())
+    } else {
+        Err(error(format!("expected {expected}")))
+    }
 }
 fn integer(node: &Node) -> Result<u64> {
     match node.kind {
-        NodeKind::Int(value) if value >= 0 => u64::try_from(value).map_err(|_| error("integer overflow")),
+        NodeKind::Int(value) if value >= 0 => {
+            u64::try_from(value).map_err(|_| error("integer overflow"))
+        }
         _ => Err(error("expected a nonnegative exact integer")),
     }
 }
@@ -299,45 +333,83 @@ fn quantity(node: &Node, dims: Dims) -> Result<f64> {
     match &node.kind {
         NodeKind::Float(value) if dims == Dims::NONE && value.is_finite() => Ok(*value),
         NodeKind::Int(value) if dims == Dims::NONE => Ok(*value as f64),
-        NodeKind::Qty { value, dims: found, .. } if *found == dims && value.is_finite() => Ok(*value),
-        _ => Err(error(format!("expected an explicit finite {} quantity", dims.unit_string()))),
+        NodeKind::Qty {
+            value, dims: found, ..
+        } if *found == dims && value.is_finite() => Ok(*value),
+        _ => Err(error(format!(
+            "expected an explicit finite {} quantity",
+            dims.unit_string()
+        ))),
     }
 }
 fn probability(node: &Node) -> Result<f64> {
     match node.kind {
         NodeKind::Float(value) if value.is_finite() && value > 0.0 && value < 1.0 => Ok(value),
-        _ => Err(error("probability and alpha require dimensionless numbers strictly inside (0, 1)")),
+        _ => Err(error(
+            "probability and alpha require dimensionless numbers strictly inside (0, 1)",
+        )),
     }
 }
 fn compliance_policy(node: &Node, samples: usize) -> Result<CompliancePolicy> {
     let nodes = list(node)?;
-    symbol(nodes.first().ok_or_else(|| error("empty compliance policy"))?, "bernoulli-mixture")?;
-    let f = fields(&nodes[1..], &["required-probability", "alpha", "min-samples"])?;
+    symbol(
+        nodes
+            .first()
+            .ok_or_else(|| error("empty compliance policy"))?,
+        "bernoulli-mixture",
+    )?;
+    let f = fields(
+        &nodes[1..],
+        &["required-probability", "alpha", "min-samples"],
+    )?;
     let required_probability = probability(f["required-probability"])?;
     let alpha = probability(f["alpha"])?;
-    if !alpha.recip().is_finite() { return Err(error("compliance alpha reciprocal exceeds the finite range")); }
-    let min_samples = usize::try_from(integer(f["min-samples"])?).map_err(|_| error("minimum sample count overflow"))?;
-    if !(2..=samples).contains(&min_samples) { return Err(error("compliance min-samples must be in 2..=samples")); }
-    Ok(CompliancePolicy { required_probability, alpha, min_samples })
+    if !alpha.recip().is_finite() {
+        return Err(error(
+            "compliance alpha reciprocal exceeds the finite range",
+        ));
+    }
+    let min_samples = usize::try_from(integer(f["min-samples"])?)
+        .map_err(|_| error("minimum sample count overflow"))?;
+    if !(2..=samples).contains(&min_samples) {
+        return Err(error("compliance min-samples must be in 2..=samples"));
+    }
+    Ok(CompliancePolicy {
+        required_probability,
+        alpha,
+        min_samples,
+    })
 }
 fn qmc_layout(node: &Node, samples: usize) -> Result<QmcLayout> {
     let nodes = list(node)?;
-    symbol(nodes.first().ok_or_else(|| error("empty QMC layout"))?, "owen-scrambled-sobol")?;
+    symbol(
+        nodes.first().ok_or_else(|| error("empty QMC layout"))?,
+        "owen-scrambled-sobol",
+    )?;
     let f = fields(&nodes[1..], &["replicates", "samples-per-replicate"])?;
     let replicates = usize::try_from(integer(f["replicates"])?)
         .map_err(|_| error("QMC replicate count overflow"))?;
     let samples_per_replicate = usize::try_from(integer(f["samples-per-replicate"])?)
         .map_err(|_| error("QMC point count overflow"))?;
-    if !(2..=256).contains(&replicates) || samples_per_replicate < 2
+    if !(2..=256).contains(&replicates)
+        || samples_per_replicate < 2
         || !samples_per_replicate.is_power_of_two()
-        || replicates.checked_mul(samples_per_replicate) != Some(samples) {
-        return Err(error("QMC requires at least two replicates times a power-of-two point count >=2, exactly matching :samples"));
+        || replicates.checked_mul(samples_per_replicate) != Some(samples)
+    {
+        return Err(error(
+            "QMC requires at least two replicates times a power-of-two point count >=2, exactly matching :samples",
+        ));
     }
-    Ok(QmcLayout { replicates, samples_per_replicate })
+    Ok(QmcLayout {
+        replicates,
+        samples_per_replicate,
+    })
 }
 fn paths(node: &Node) -> Result<Vec<String>> {
     let nodes = list(node)?;
-    if nodes.len() > 32 { return Err(error("at most 32 paths per asset family")); }
+    if nodes.len() > 32 {
+        return Err(error("at most 32 paths per asset family"));
+    }
     nodes.iter().map(text).collect()
 }
 
@@ -346,21 +418,38 @@ fn latent_correlation(node: &Node, dimension: usize) -> Result<Option<Vec<Vec<f6
         return Ok(None);
     }
     let nodes = list(node)?;
-    symbol(nodes.first().ok_or_else(|| error("empty dependence declaration"))?, "gaussian-copula")?;
+    symbol(
+        nodes
+            .first()
+            .ok_or_else(|| error("empty dependence declaration"))?,
+        "gaussian-copula",
+    )?;
     let f = fields(&nodes[1..], &["latent-correlation"])?;
     let rows = list(f["latent-correlation"])?;
     if rows.len() != dimension {
-        return Err(error("latent correlation matrix must match parameter declaration order, including constant marginals"));
+        return Err(error(
+            "latent correlation matrix must match parameter declaration order, including constant marginals",
+        ));
     }
-    let matrix = rows.iter().map(|row| {
-        let entries = list(row)?;
-        if entries.len() != dimension { return Err(error("latent correlation matrix must be square")); }
-        entries.iter().map(|entry| match entry.kind {
-            NodeKind::Int(value) => Ok(value as f64),
-            NodeKind::Float(value) if value.is_finite() => Ok(value),
-            _ => Err(error("latent correlations must be finite dimensionless numbers")),
-        }).collect::<Result<Vec<_>>>()
-    }).collect::<Result<Vec<_>>>()?;
+    let matrix = rows
+        .iter()
+        .map(|row| {
+            let entries = list(row)?;
+            if entries.len() != dimension {
+                return Err(error("latent correlation matrix must be square"));
+            }
+            entries
+                .iter()
+                .map(|entry| match entry.kind {
+                    NodeKind::Int(value) => Ok(value as f64),
+                    NodeKind::Float(value) if value.is_finite() => Ok(value),
+                    _ => Err(error(
+                        "latent correlations must be finite dimensionless numbers",
+                    )),
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
     // Numerical symmetry, range, unit-diagonal and PSD admission belong to
     // fs-uq's copula executor, before any native ledger or physical solve.
     Ok(Some(matrix))
@@ -373,54 +462,112 @@ impl UncertaintyStudy {
     /// # Errors
     /// Returns a project diagnostic before any file or numerical work.
     pub fn parse(source: &str) -> Result<Self> {
-        if source.len() > MAX_SOURCE_BYTES { return Err(error("study source exceeds 64 KiB")); }
+        if source.len() > MAX_SOURCE_BYTES {
+            return Err(error("study source exceeds 64 KiB"));
+        }
         let root = fs_ir::sexpr::parse(source).map_err(|e| error(e.to_string()))?;
         let nodes = list(&root)?;
-        if matches!(nodes.first().map(|node| &node.kind), Some(NodeKind::Symbol(name)) if name == "fsim-native-design-study") {
+        if matches!(nodes.first().map(|node| &node.kind), Some(NodeKind::Symbol(name)) if name == "fsim-native-design-study")
+        {
             return design::parse(&root);
         }
-        symbol(nodes.first().ok_or_else(|| error("empty study"))?, "fsim-uncertainty-study")?;
-        let f = fields_with_optional(&nodes[1..], &["version", "project", "samples", "seed", "wall-time",
-            "method", "correlation", "qoi", "geometry", "materials", "interfaces", "parameters"], &["compliance", "qmc", "lhs", "mean-control"])?;
+        symbol(
+            nodes.first().ok_or_else(|| error("empty study"))?,
+            "fsim-uncertainty-study",
+        )?;
+        let f = fields_with_optional(
+            &nodes[1..],
+            &[
+                "version",
+                "project",
+                "samples",
+                "seed",
+                "wall-time",
+                "method",
+                "correlation",
+                "qoi",
+                "geometry",
+                "materials",
+                "interfaces",
+                "parameters",
+            ],
+            &["compliance", "qmc", "lhs", "mean-control"],
+        )?;
         let version = integer(f["version"])?;
-        if !(1..=u64::from(VERSION)).contains(&version) { return Err(error("unsupported study version")); }
+        if !(1..=u64::from(VERSION)).contains(&version) {
+            return Err(error("unsupported study version"));
+        }
         if (version == 2) != f.contains_key("compliance") {
-            return Err(error("only version 2 requires and admits a compliance policy"));
+            return Err(error(
+                "only version 2 requires and admits a compliance policy",
+            ));
         }
         if (version == 3) != f.contains_key("mean-control") {
-            return Err(error("only version 3 requires and admits a mean-control policy"));
+            return Err(error(
+                "only version 3 requires and admits a mean-control policy",
+            ));
         }
         let (randomized_qmc, sobol_sensitivity, latin_hypercube) = match &f["method"].kind {
             NodeKind::Symbol(method) if method == "monte-carlo" => (false, false, false),
             NodeKind::Symbol(method) if method == "quasi-monte-carlo" => (true, false, false),
             NodeKind::Symbol(method) if method == "sobol-sensitivity" => (false, true, false),
             NodeKind::Symbol(method) if method == "latin-hypercube" => (false, false, true),
-            _ => return Err(error("method must be monte-carlo, quasi-monte-carlo, latin-hypercube or sobol-sensitivity")),
+            _ => {
+                return Err(error(
+                    "method must be monte-carlo, quasi-monte-carlo, latin-hypercube or sobol-sensitivity",
+                ));
+            }
         };
         if sobol_sensitivity && version != 1 {
-            return Err(error("Sobol sensitivity requires a version 1 fixed design; mean controls and sequential compliance do not apply to pick-freeze rows"));
+            return Err(error(
+                "Sobol sensitivity requires a version 1 fixed design; mean controls and sequential compliance do not apply to pick-freeze rows",
+            ));
         }
         if latin_hypercube && version == 2 {
-            return Err(error("dependent Latin-hypercube points cannot use the version 2 Bernoulli-iid compliance policy"));
+            return Err(error(
+                "dependent Latin-hypercube points cannot use the version 2 Bernoulli-iid compliance policy",
+            ));
         }
         if latin_hypercube != f.contains_key("lhs") {
-            return Err(error("latin-hypercube requires an explicit :lhs layout; other methods forbid it"));
+            return Err(error(
+                "latin-hypercube requires an explicit :lhs layout; other methods forbid it",
+            ));
         }
         if randomized_qmc != f.contains_key("qmc") {
-            return Err(error("quasi-monte-carlo requires an explicit :qmc layout; other methods forbid it"));
+            return Err(error(
+                "quasi-monte-carlo requires an explicit :qmc layout; other methods forbid it",
+            ));
         }
         if randomized_qmc && version == 2 {
-            return Err(error("dependent QMC points cannot use the version 2 Bernoulli-iid compliance policy"));
+            return Err(error(
+                "dependent QMC points cannot use the version 2 Bernoulli-iid compliance policy",
+            ));
         }
-        let samples = usize::try_from(integer(f["samples"])?).map_err(|_| error("sample count overflow"))?;
-        if !(2..=samples).contains(&samples) || samples > MAX_SAMPLES { return Err(error("samples must be in 2..=256")); }
-        let compliance = f.get("compliance").map(|node| compliance_policy(node, samples)).transpose()?;
-        let qmc = f.get("qmc").map(|node| qmc_layout(node, samples)).transpose()?;
-        let lhs = f.get("lhs").map(|node| lhs::parse(node, samples)).transpose()?;
+        let samples =
+            usize::try_from(integer(f["samples"])?).map_err(|_| error("sample count overflow"))?;
+        if !(2..=samples).contains(&samples) || samples > MAX_SAMPLES {
+            return Err(error("samples must be in 2..=256"));
+        }
+        let compliance = f
+            .get("compliance")
+            .map(|node| compliance_policy(node, samples))
+            .transpose()?;
+        let qmc = f
+            .get("qmc")
+            .map(|node| qmc_layout(node, samples))
+            .transpose()?;
+        let lhs = f
+            .get("lhs")
+            .map(|node| lhs::parse(node, samples))
+            .transpose()?;
         let wall_seconds = quantity(f["wall-time"], crate::spec::dims::TIME)?;
-        if !(wall_seconds > 0.0 && wall_seconds <= 86_400.0) { return Err(error("wall-time must be in (0, 86400] seconds")); }
+        if !(wall_seconds > 0.0 && wall_seconds <= 86_400.0) {
+            return Err(error("wall-time must be in (0, 86400] seconds"));
+        }
         let geometry_nodes = list(f["geometry"])?;
-        if geometry_nodes.is_empty() || geometry_nodes.len() > 32 { return Err(error("declare 1..=32 mesh sources")); }
+        if geometry_nodes.is_empty() || geometry_nodes.len() > 32 {
+            return Err(error("declare 1..=32 mesh sources"));
+        }
         let mut geometry = Vec::new();
         let mut roles = BTreeSet::new();
         for node in geometry_nodes {
@@ -428,26 +575,45 @@ impl UncertaintyStudy {
             symbol(n.first().ok_or_else(|| error("empty mesh source"))?, "mesh")?;
             let m = fields(&n[1..], &["role", "path", "unit", "max-hole-edges"])?;
             let role = text(m["role"])?;
-            if !roles.insert(role.clone()) { return Err(error("duplicate geometry role")); }
-            let max_hole_edges = usize::try_from(integer(m["max-hole-edges"])?).map_err(|_| error("repair count overflow"))?;
-            if max_hole_edges > 10_000 { return Err(error("repair edge budget exceeds 10000")); }
-            geometry.push(MeshSource { role, path: text(m["path"])?, unit: text(m["unit"])?, max_hole_edges });
+            if !roles.insert(role.clone()) {
+                return Err(error("duplicate geometry role"));
+            }
+            let max_hole_edges = usize::try_from(integer(m["max-hole-edges"])?)
+                .map_err(|_| error("repair count overflow"))?;
+            if max_hole_edges > 10_000 {
+                return Err(error("repair edge budget exceeds 10000"));
+            }
+            geometry.push(MeshSource {
+                role,
+                path: text(m["path"])?,
+                unit: text(m["unit"])?,
+                max_hole_edges,
+            });
         }
         let parameter_nodes = list(f["parameters"])?;
-        if parameter_nodes.is_empty() || parameter_nodes.len() > 32 { return Err(error("declare 1..=32 parameters")); }
+        if parameter_nodes.is_empty() || parameter_nodes.len() > 32 {
+            return Err(error("declare 1..=32 parameters"));
+        }
         if qmc.is_some() && parameter_nodes.len() > 10 {
-            return Err(error("replicated Sobol QMC supports at most 10 parameters; no Monte Carlo tail fallback"));
+            return Err(error(
+                "replicated Sobol QMC supports at most 10 parameters; no Monte Carlo tail fallback",
+            ));
         }
         let latent_correlation = latent_correlation(f["correlation"], parameter_nodes.len())?;
         if lhs.is_some() && latent_correlation.is_some() {
-            return Err(error("Latin-hypercube sampling requires explicitly independent marginals; Gaussian copulas are not supported"));
+            return Err(error(
+                "Latin-hypercube sampling requires explicitly independent marginals; Gaussian copulas are not supported",
+            ));
         }
         let mut parameters = Vec::new();
         let mut names = BTreeSet::new();
         let mut targets = BTreeSet::new();
         for node in parameter_nodes {
             let n = list(node)?;
-            symbol(n.first().ok_or_else(|| error("empty probability law"))?, "uniform")?;
+            symbol(
+                n.first().ok_or_else(|| error("empty probability law"))?,
+                "uniform",
+            )?;
             let p = fields(&n[1..], &["name", "target", "entity", "low", "high"])?;
             let target = parse_target(p["target"])?;
             let name = text(p["name"])?;
@@ -457,85 +623,180 @@ impl UncertaintyStudy {
             }
             let low = quantity(p["low"], target.dims())?;
             let high = quantity(p["high"], target.dims())?;
-            if low > high || (matches!(target, Target::Power | Target::PowerScheduleScale) && low < 0.0)
-                || (matches!(target, Target::ConvectionCoefficient | Target::ConvectionTemperature
-                    | Target::AirInletTemperature | Target::FanSpeedRatio
-                    | Target::NaturalConvectionAmbient | Target::RadiationReservoirTemperature
-                    | Target::FixedTemperature | Target::InitialTemperature
-                    | Target::ThermalCapacityScale | Target::EnthalpyReferenceDensity) && low <= 0.0)
-                || (target.contact_axis().is_some() && low <= 0.0) {
+            if low > high
+                || (matches!(target, Target::Power | Target::PowerScheduleScale) && low < 0.0)
+                || (matches!(
+                    target,
+                    Target::ConvectionCoefficient
+                        | Target::ConvectionTemperature
+                        | Target::AirInletTemperature
+                        | Target::FanSpeedRatio
+                        | Target::NaturalConvectionAmbient
+                        | Target::RadiationReservoirTemperature
+                        | Target::FixedTemperature
+                        | Target::InitialTemperature
+                        | Target::ThermalCapacityScale
+                        | Target::EnthalpyReferenceDensity
+                ) && low <= 0.0)
+                || (target.contact_axis().is_some() && low <= 0.0)
+            {
                 return Err(error("invalid probability support for the physical target"));
             }
-            parameters.push(UniformParameter { name, target, entity, low, high });
+            parameters.push(UniformParameter {
+                name,
+                target,
+                entity,
+                low,
+                high,
+            });
         }
         if sobol_sensitivity {
             if latent_correlation.is_some() || parameters.iter().any(|p| p.low == p.high) {
-                return Err(error("Sobol sensitivity requires explicitly independent varying inputs; keep constants in the base project"));
+                return Err(error(
+                    "Sobol sensitivity requires explicitly independent varying inputs; keep constants in the base project",
+                ));
             }
             let width = parameters.len() + 2;
             if samples % width != 0 || samples / width < 2 {
-                return Err(error("Sobol :samples must count N*(parameters+2) native solves with at least two complete rows"));
+                return Err(error(
+                    "Sobol :samples must count N*(parameters+2) native solves with at least two complete rows",
+                ));
             }
         }
-        let mean_control = f.get("mean-control").map(|node| mean_control::parse(node, &parameters)).transpose()?;
+        let mean_control = f
+            .get("mean-control")
+            .map(|node| mean_control::parse(node, &parameters))
+            .transpose()?;
         let qoi = text(f["qoi"])?;
         if !matches!(qoi.as_str(), "temperature-max" | "temperature-peak") {
-            return Err(error("native temperature studies require temperature-max (final state) or temperature-peak (all accepted fine-grid states, including initial)"));
+            return Err(error(
+                "native temperature studies require temperature-max (final state) or temperature-peak (all accepted fine-grid states, including initial)",
+            ));
         }
-        Ok(Self { canonical: fs_ir::sexpr::print(&root).map_err(|e| error(e.to_string()))?,
-            project: text(f["project"])?, samples, seed: integer(f["seed"])?, wall_seconds, qoi,
-            geometry, materials: paths(f["materials"])?, interfaces: paths(f["interfaces"])?, parameters,
-            latent_correlation, compliance, qmc, lhs, sobol_sensitivity, mean_control,
-            design: None, operating_cases: Vec::new() })
+        Ok(Self {
+            canonical: fs_ir::sexpr::print(&root).map_err(|e| error(e.to_string()))?,
+            project: text(f["project"])?,
+            samples,
+            seed: integer(f["seed"])?,
+            wall_seconds,
+            qoi,
+            geometry,
+            materials: paths(f["materials"])?,
+            interfaces: paths(f["interfaces"])?,
+            parameters,
+            latent_correlation,
+            compliance,
+            qmc,
+            lhs,
+            sobol_sensitivity,
+            mean_control,
+            design: None,
+            operating_cases: Vec::new(),
+        })
     }
     /// Canonical source, including all explicit path and parameter declarations.
-    #[must_use] pub fn canonical(&self) -> &str { &self.canonical }
+    #[must_use]
+    pub fn canonical(&self) -> &str {
+        &self.canonical
+    }
     /// Referenced native project path.
-    #[must_use] pub fn project_path(&self) -> &str { &self.project }
+    #[must_use]
+    pub fn project_path(&self) -> &str {
+        &self.project
+    }
     /// Original lifetime evaluation budget, including every sensitivity hybrid
     /// and sequential decision sample, but excluding capped calibration probes.
-    #[must_use] pub const fn samples(&self) -> usize { self.samples }
+    #[must_use]
+    pub const fn samples(&self) -> usize {
+        self.samples
+    }
     /// Statistical sampler seed, separate from the base project's physics seed.
-    #[must_use] pub const fn seed(&self) -> u64 { self.seed }
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.seed
+    }
     /// Shared numerical-work wall allowance.
-    #[must_use] pub const fn wall_seconds(&self) -> f64 { self.wall_seconds }
+    #[must_use]
+    pub const fn wall_seconds(&self) -> f64 {
+        self.wall_seconds
+    }
     /// Exact native observable.
-    #[must_use] pub fn qoi(&self) -> &str { &self.qoi }
+    #[must_use]
+    pub fn qoi(&self) -> &str {
+        &self.qoi
+    }
     /// Observe the selected region over the accepted fine time grid, including
     /// its original initial state. This is not a continuous-time upper bound.
-    #[must_use] pub fn uses_sampled_peak(&self) -> bool { self.qoi == "temperature-peak" }
+    #[must_use]
+    pub fn uses_sampled_peak(&self) -> bool {
+        self.qoi == "temperature-peak"
+    }
     /// Ordered probability laws.
-    #[must_use] pub fn parameters(&self) -> &[UniformParameter] { &self.parameters }
+    #[must_use]
+    pub fn parameters(&self) -> &[UniformParameter] {
+        &self.parameters
+    }
     /// Gaussian-copula correlation of latent standard normals, in parameter
     /// declaration order; not Pearson correlation of physical uniform inputs.
     /// Absence means the source explicitly declared independent marginals.
     /// The statistical executor owns numerical matrix/PSD admission.
-    #[must_use] pub fn latent_correlation(&self) -> Option<&[Vec<f64>]> {
+    #[must_use]
+    pub fn latent_correlation(&self) -> Option<&[Vec<f64>]> {
         self.latent_correlation.as_deref()
     }
     /// Predeclared Bernoulli stopping policy; absent for fixed-count studies.
-    #[must_use] pub fn compliance(&self) -> Option<&CompliancePolicy> { self.compliance.as_ref() }
+    #[must_use]
+    pub fn compliance(&self) -> Option<&CompliancePolicy> {
+        self.compliance.as_ref()
+    }
     /// Explicit randomized Sobol layout; absent for other methods.
-    #[must_use] pub const fn qmc(&self) -> Option<QmcLayout> { self.qmc }
+    #[must_use]
+    pub const fn qmc(&self) -> Option<QmcLayout> {
+        self.qmc
+    }
     /// Explicit replicated Latin-hypercube layout; absent for other methods.
-    #[must_use] pub const fn lhs(&self) -> Option<LhsLayout> { self.lhs }
+    #[must_use]
+    pub const fn lhs(&self) -> Option<LhsLayout> {
+        self.lhs
+    }
     /// Whether the study requests global independent-input Sobol effects, not
     /// Sobol quadrature, a nominal derivative, or a compliance probability.
-    #[must_use] pub const fn sobol_sensitivity(&self) -> bool { self.sobol_sensitivity }
+    #[must_use]
+    pub const fn sobol_sensitivity(&self) -> bool {
+        self.sobol_sensitivity
+    }
     /// Explicit whole-model mean calibration; absent in versions 1 and 2.
-    #[must_use] pub const fn mean_control(&self) -> Option<MeanControlPolicy> { self.mean_control }
+    #[must_use]
+    pub const fn mean_control(&self) -> Option<MeanControlPolicy> {
+        self.mean_control
+    }
     /// Deterministic cooling design policy. Its coordinate bounds are
     /// search bounds, never a probability law; no statistical executor applies.
-    #[must_use] pub const fn design(&self) -> Option<DesignPolicy> { self.design }
+    #[must_use]
+    pub const fn design(&self) -> Option<DesignPolicy> {
+        self.design
+    }
     /// Authored finite operating cases, not draws from a probability law.
     /// Values follow the physical coordinates after the design control.
-    #[must_use] pub fn operating_cases(&self) -> &[DesignOperatingCase] { &self.operating_cases }
+    #[must_use]
+    pub fn operating_cases(&self) -> &[DesignOperatingCase] {
+        &self.operating_cases
+    }
     /// Geometry sources, matched by role, not by path order.
-    #[must_use] pub fn geometry(&self) -> &[MeshSource] { &self.geometry }
+    #[must_use]
+    pub fn geometry(&self) -> &[MeshSource] {
+        &self.geometry
+    }
     /// Material pack sources.
-    #[must_use] pub fn materials(&self) -> &[String] { &self.materials }
+    #[must_use]
+    pub fn materials(&self) -> &[String] {
+        &self.materials
+    }
     /// Interface pack sources.
-    #[must_use] pub fn interfaces(&self) -> &[String] { &self.interfaces }
+    #[must_use]
+    pub fn interfaces(&self) -> &[String] {
+        &self.interfaces
+    }
 
     /// Bind semantic targets and check endpoint project admission before any
     /// model evaluation. Each actual sample is independently revalidated too.
@@ -548,40 +809,83 @@ impl UncertaintyStudy {
         validate_project(base)?;
         design::admit(&self, base)?;
         schedule::admit(&self, base)?;
-        let metadata = base.metadata.as_ref().ok_or_else(|| error("missing metadata"))?;
-        if metadata.decision_gate != DecisionGate::ScopingEstimate || metadata.consequence != ConsequenceClass::Advisory {
-            return Err(error("empirical native UQ is advisory scoping, not a compliance signoff"));
+        let metadata = base
+            .metadata
+            .as_ref()
+            .ok_or_else(|| error("missing metadata"))?;
+        if metadata.decision_gate != DecisionGate::ScopingEstimate
+            || metadata.consequence != ConsequenceClass::Advisory
+        {
+            return Err(error(
+                "empirical native UQ is advisory scoping, not a compliance signoff",
+            ));
         }
         let requirements = base.requirements.as_deref().unwrap_or(&[]);
-        if requirements.len() != 1 || requirements[0].qoi != "temperature-max"
-            || requirements[0].direction != RequirementDirection::AtMost {
-            return Err(error("declare one matching at-most temperature-max requirement"));
+        if requirements.len() != 1
+            || requirements[0].qoi != "temperature-max"
+            || requirements[0].direction != RequirementDirection::AtMost
+        {
+            return Err(error(
+                "declare one matching at-most temperature-max requirement",
+            ));
         }
-        if self.uses_sampled_peak() && base.cooling.as_ref()
-            .and_then(|cooling| cooling.conduction.as_ref())
-            .and_then(|setup| setup.transient.as_ref()).is_none() {
-            return Err(error("temperature-peak requires a declared native transient trajectory; a steady or final-state observation is not a substitute"));
+        if self.uses_sampled_peak()
+            && base
+                .cooling
+                .as_ref()
+                .and_then(|cooling| cooling.conduction.as_ref())
+                .and_then(|setup| setup.transient.as_ref())
+                .is_none()
+        {
+            return Err(error(
+                "temperature-peak requires a declared native transient trajectory; a steady or final-state observation is not a substitute",
+            ));
         }
-        let envelope = base.envelope.as_ref().ok_or_else(|| error("missing operating envelope"))?;
+        let envelope = base
+            .envelope
+            .as_ref()
+            .ok_or_else(|| error("missing operating envelope"))?;
         for parameter in &self.parameters {
-            if matches!(parameter.target, Target::ConvectionTemperature | Target::AirInletTemperature
-                | Target::NaturalConvectionAmbient)
-                && (parameter.low < envelope.ambient_lo.value || parameter.high > envelope.ambient_hi.value) {
-                return Err(error("temperature support exceeds the unchanged operating envelope"));
+            if matches!(
+                parameter.target,
+                Target::ConvectionTemperature
+                    | Target::AirInletTemperature
+                    | Target::NaturalConvectionAmbient
+            ) && (parameter.low < envelope.ambient_lo.value
+                || parameter.high > envelope.ambient_hi.value)
+            {
+                return Err(error(
+                    "temperature support exceeds the unchanged operating envelope",
+                ));
             }
         }
         let threshold = requirements[0].limit.value - requirements[0].margin.value;
-        if !threshold.is_finite() { return Err(error("effective compliance threshold is not finite")); }
-        let geometry = base.geometry.as_deref().unwrap_or(&[]);
-        if geometry.len() != self.geometry.len() || geometry.iter().any(|g|
-            !self.geometry.iter().any(|source| source.role == g.role)
-            || !matches!(g.format.as_str(), "stl" | "obj" | "ply")) {
-            return Err(error("every native mesh artifact needs exactly one source; STEP is not admitted in this lane"));
+        if !threshold.is_finite() {
+            return Err(error("effective compliance threshold is not finite"));
         }
-        let bound = BoundStudy { study: self, base: base.clone() };
+        let geometry = base.geometry.as_deref().unwrap_or(&[]);
+        if geometry.len() != self.geometry.len()
+            || geometry.iter().any(|g| {
+                !self.geometry.iter().any(|source| source.role == g.role)
+                    || !matches!(g.format.as_str(), "stl" | "obj" | "ply")
+            })
+        {
+            return Err(error(
+                "every native mesh artifact needs exactly one source; STEP is not admitted in this lane",
+            ));
+        }
+        let bound = BoundStudy {
+            study: self,
+            base: base.clone(),
+        };
         if bound.study.operating_cases.is_empty() {
             for high in [false, true] {
-                let values = bound.study.parameters.iter().map(|p| if high { p.high } else { p.low }).collect::<Vec<_>>();
+                let values = bound
+                    .study
+                    .parameters
+                    .iter()
+                    .map(|p| if high { p.high } else { p.low })
+                    .collect::<Vec<_>>();
                 bound.sample_project(&values)?;
             }
         } else {
@@ -608,12 +912,19 @@ impl UncertaintyStudy {
 
 impl BoundStudy {
     /// Admitted immutable probability declaration.
-    #[must_use] pub const fn study(&self) -> &UncertaintyStudy { &self.study }
+    #[must_use]
+    pub const fn study(&self) -> &UncertaintyStudy {
+        &self.study
+    }
     /// Unmodified native base.
-    #[must_use] pub const fn base(&self) -> &ProjectSpec { &self.base }
+    #[must_use]
+    pub const fn base(&self) -> &ProjectSpec {
+        &self.base
+    }
     /// Numerical pass threshold with the original explicit margin applied.
     /// This is not the native engineering uncertainty verdict.
-    #[must_use] pub fn threshold_k(&self) -> f64 {
+    #[must_use]
+    pub fn threshold_k(&self) -> f64 {
         let requirement = &self.base.requirements.as_ref().expect("bound requirement")[0];
         requirement.limit.value - requirement.margin.value
     }
@@ -624,23 +935,46 @@ impl BoundStudy {
     /// Refuses incorrect arity, out-of-support/nonfinite values, missing target
     /// fields and native project violations. No clipping or sample skipping.
     pub fn sample_project(&self, values: &[f64]) -> Result<ProjectSpec> {
-        if values.len() != self.study.parameters.len() { return Err(error("sample arity differs")); }
+        if values.len() != self.study.parameters.len() {
+            return Err(error("sample arity differs"));
+        }
         if !self.study.operating_cases.is_empty()
-            && !self.study.operating_cases.iter().any(|case| case.values.iter()
-                .zip(&values[1..]).all(|(a, b)| a.to_bits() == b.to_bits()))
+            && !self.study.operating_cases.iter().any(|case| {
+                case.values
+                    .iter()
+                    .zip(&values[1..])
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            })
         {
-            return Err(error("design inputs do not match an authored finite operating case"));
+            return Err(error(
+                "design inputs do not match an authored finite operating case",
+            ));
         }
         let mut project = self.base.clone();
         for (parameter, &value) in self.study.parameters.iter().zip(values) {
-            if !value.is_finite() || value < parameter.low || value > parameter.high { return Err(error("sample outside declared probability support")); }
-            let authored_value = if self.study.design.is_some() && parameter.target == Target::Power {
-                let duty = self.base.power.iter().flatten().find(|row| row.region == parameter.entity)
-                    .ok_or_else(|| error("missing delivered-power design row"))?.duty;
+            if !value.is_finite() || value < parameter.low || value > parameter.high {
+                return Err(error("sample outside declared probability support"));
+            }
+            let authored_value = if self.study.design.is_some() && parameter.target == Target::Power
+            {
+                let duty = self
+                    .base
+                    .power
+                    .iter()
+                    .flatten()
+                    .find(|row| row.region == parameter.entity)
+                    .ok_or_else(|| error("missing delivered-power design row"))?
+                    .duty;
                 let authored = value / duty;
-                if !authored.is_finite() { return Err(error("delivered-power coordinate exceeds finite authored watts")); }
+                if !authored.is_finite() {
+                    return Err(error(
+                        "delivered-power coordinate exceeds finite authored watts",
+                    ));
+                }
                 authored
-            } else { value };
+            } else {
+                value
+            };
             apply(&mut project, parameter, authored_value)?;
         }
         validate_project(&project)?;
@@ -648,21 +982,40 @@ impl BoundStudy {
     }
 }
 fn validate_project(project: &ProjectSpec) -> Result<()> {
-    if let Some(finding) = project.validate().first() { Err(error(format!("{}: {}", finding.code, finding.what))) }
-    else { Ok(()) }
+    if let Some(finding) = project.validate().first() {
+        Err(error(format!("{}: {}", finding.code, finding.what)))
+    } else {
+        Ok(())
+    }
 }
 fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) -> Result<()> {
     // The held history replaces this original static coordinate. Sampling its
     // unused placeholder would silently manufacture a zero-effect input.
-    if project.cooling.as_ref().and_then(|c| c.conduction.as_ref())
-        .and_then(|c| c.transient.as_ref()).is_some_and(|time|
-            time.boundary_schedules.iter().any(|row| row.target == parameter.entity
-                && matches!((row.kind, parameter.target),
-                    (crate::TransientBoundaryTarget::FixedTemperature, Target::FixedTemperature)
-                    | (crate::TransientBoundaryTarget::HeatFlux, Target::HeatFlux)
-                    | (crate::TransientBoundaryTarget::ConvectionTemperature, Target::ConvectionTemperature))))
+    if project
+        .cooling
+        .as_ref()
+        .and_then(|c| c.conduction.as_ref())
+        .and_then(|c| c.transient.as_ref())
+        .is_some_and(|time| {
+            time.boundary_schedules.iter().any(|row| {
+                row.target == parameter.entity
+                    && matches!(
+                        (row.kind, parameter.target),
+                        (
+                            crate::TransientBoundaryTarget::FixedTemperature,
+                            Target::FixedTemperature
+                        ) | (crate::TransientBoundaryTarget::HeatFlux, Target::HeatFlux)
+                            | (
+                                crate::TransientBoundaryTarget::ConvectionTemperature,
+                                Target::ConvectionTemperature
+                            )
+                    )
+            })
+        })
     {
-        return Err(error("the selected static boundary coordinate is replaced by its declared thermal history"));
+        return Err(error(
+            "the selected static boundary coordinate is replaced by its declared thermal history",
+        ));
     }
     if parameter.target.contact_axis().is_some() {
         return contact_inputs::apply(project, parameter, value);
@@ -671,26 +1024,44 @@ fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) ->
         return schedule::apply(project, parameter, value);
     }
     let mut matches = 0;
-    if matches!(parameter.target, Target::InitialTemperature | Target::InitialSpecificEnthalpy) {
-        let time = project.cooling.as_mut().and_then(|c| c.conduction.as_mut())
+    if matches!(
+        parameter.target,
+        Target::InitialTemperature | Target::InitialSpecificEnthalpy
+    ) {
+        let time = project
+            .cooling
+            .as_mut()
+            .and_then(|c| c.conduction.as_mut())
             .and_then(|c| c.transient.as_mut())
             .ok_or_else(|| error("initial-state inputs require a declared transient trajectory"))?;
         match parameter.target {
             Target::InitialTemperature => {
                 if parameter.entity != "initial-state" || time.enthalpy.is_some() {
-                    return Err(error("initial-temperature names initial-state with constant-capacity storage"));
+                    return Err(error(
+                        "initial-temperature names initial-state with constant-capacity storage",
+                    ));
                 }
-                let crate::TransientInitialTemperature::Uniform(temperature) = &mut time.initial_temperature
-                    else { return Err(error("initial-temperature requires an explicit uniform initial state")); };
+                let crate::TransientInitialTemperature::Uniform(temperature) =
+                    &mut time.initial_temperature
+                else {
+                    return Err(error(
+                        "initial-temperature requires an explicit uniform initial state",
+                    ));
+                };
                 temperature.value = value;
                 matches += 1;
             }
             Target::InitialSpecificEnthalpy => {
-                if time.initial_temperature != crate::TransientInitialTemperature::FromRegionalEnthalpy {
-                    return Err(error("initial-specific-enthalpy requires explicit from-regional-enthalpy initialization"));
+                if time.initial_temperature
+                    != crate::TransientInitialTemperature::FromRegionalEnthalpy
+                {
+                    return Err(error(
+                        "initial-specific-enthalpy requires explicit from-regional-enthalpy initialization",
+                    ));
                 }
-                let storage = time.enthalpy.as_mut()
-                    .ok_or_else(|| error("initial-specific-enthalpy requires total-enthalpy storage"))?;
+                let storage = time.enthalpy.as_mut().ok_or_else(|| {
+                    error("initial-specific-enthalpy requires total-enthalpy storage")
+                })?;
                 for material in &mut storage.materials {
                     if material.region == parameter.entity {
                         material.initial_specific_enthalpy.value = value;
@@ -700,16 +1071,31 @@ fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) ->
             }
             _ => return Err(error("unsupported initial-state target")),
         }
-    } else if matches!(parameter.target, Target::ThermalCapacityScale | Target::EnthalpyReferenceDensity) {
+    } else if matches!(
+        parameter.target,
+        Target::ThermalCapacityScale | Target::EnthalpyReferenceDensity
+    ) {
         if !value.is_finite() || value <= 0.0 {
-            return Err(error("thermal storage controls must be finite and positive"));
+            return Err(error(
+                "thermal storage controls must be finite and positive",
+            ));
         }
-        let time = project.cooling.as_mut().and_then(|c| c.conduction.as_mut())
+        let time = project
+            .cooling
+            .as_mut()
+            .and_then(|c| c.conduction.as_mut())
             .and_then(|c| c.transient.as_mut())
-            .ok_or_else(|| error("thermal storage inputs require an original transient trajectory"))?;
+            .ok_or_else(|| {
+                error("thermal storage inputs require an original transient trajectory")
+            })?;
         if parameter.target == Target::ThermalCapacityScale {
-            if parameter.entity != "thermal-storage" || time.enthalpy.is_some() || time.capacities.is_empty() {
-                return Err(error("thermal-capacity-scale requires thermal-storage and explicit constant regional capacities"));
+            if parameter.entity != "thermal-storage"
+                || time.enthalpy.is_some()
+                || time.capacities.is_empty()
+            {
+                return Err(error(
+                    "thermal-capacity-scale requires thermal-storage and explicit constant regional capacities",
+                ));
             }
             // The sampler begins from the immutable original project on every
             // call. Preserve each region and its engineering basis; no material
@@ -720,11 +1106,14 @@ fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) ->
                     return Err(error("scaled thermal capacity is not representable"));
                 }
             }
-            for row in &mut time.capacities { row.volumetric_heat_capacity.value *= value; }
+            for row in &mut time.capacities {
+                row.volumetric_heat_capacity.value *= value;
+            }
             matches = 1;
         } else {
-            let storage = time.enthalpy.as_mut()
-                .ok_or_else(|| error("enthalpy-reference-density requires original total-enthalpy storage"))?;
+            let storage = time.enthalpy.as_mut().ok_or_else(|| {
+                error("enthalpy-reference-density requires original total-enthalpy storage")
+            })?;
             for material in &mut storage.materials {
                 if material.region == parameter.entity {
                     material.reference_density.value = value;
@@ -733,16 +1122,28 @@ fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) ->
             }
         }
     } else if parameter.target == Target::Power {
-        for row in project.power.as_mut().ok_or_else(|| error("missing power map"))? {
-            if row.region == parameter.entity { row.watts = QtyAny::new(value, parameter.target.dims()); matches += 1; }
+        for row in project
+            .power
+            .as_mut()
+            .ok_or_else(|| error("missing power map"))?
+        {
+            if row.region == parameter.entity {
+                row.watts = QtyAny::new(value, parameter.target.dims());
+                matches += 1;
+            }
         }
     } else if parameter.target == Target::FanSpeedRatio {
-        let system = project.cooling.as_mut().and_then(|c| c.fan_system.as_mut())
+        let system = project
+            .cooling
+            .as_mut()
+            .and_then(|c| c.fan_system.as_mut())
             .ok_or_else(|| error("fan-speed-ratio requires a declared native fan system"))?;
         // ProjectSpec's structural validation does not replace this family's
         // admission. Check identities, topology, curves and domains before a
         // random input can select a bank or repair an invalid base declaration.
-        system.validate().map_err(|e| error(format!("{}: {}", e.code, e.detail)))?;
+        system
+            .validate()
+            .map_err(|e| error(format!("{}: {}", e.code, e.detail)))?;
         for bank in &mut system.banks {
             if bank.bank_id == parameter.entity {
                 let (low, high) = bank.speed_ratio_domain;
@@ -763,59 +1164,107 @@ fn apply(project: &mut ProjectSpec, parameter: &UniformParameter, value: f64) ->
         // A radiative reservoir is independent of the ambient-fluid envelope.
         // Change only its explicit temperature, never emissivity, card query,
         // convection ambient, surface ownership, or a derived effective Robin row.
-        let setup = project.cooling.as_mut().and_then(|c| c.conduction.as_mut())
+        let setup = project
+            .cooling
+            .as_mut()
+            .and_then(|c| c.conduction.as_mut())
             .ok_or_else(|| error("declared radiation is required"))?;
         match (&mut setup.radiation, &mut setup.enclosure_radiation) {
-            (Some(radiation), None) => for surface in &mut radiation.surfaces {
-                if surface.name == parameter.entity {
-                    surface.reservoir_temperature.value = value;
-                    matches += 1;
+            (Some(radiation), None) => {
+                for surface in &mut radiation.surfaces {
+                    if surface.name == parameter.entity {
+                        surface.reservoir_temperature.value = value;
+                        matches += 1;
+                    }
                 }
-            },
+            }
             (None, Some(enclosure)) if parameter.entity == "enclosure-environment" => {
-                let bath = enclosure.ambient_temperature.as_mut()
-                    .ok_or_else(|| error("a closed enclosure has no radiative reservoir temperature"))?;
+                let bath = enclosure.ambient_temperature.as_mut().ok_or_else(|| {
+                    error("a closed enclosure has no radiative reservoir temperature")
+                })?;
                 bath.value = value;
                 matches += 1;
-            },
-            (Some(_), Some(_)) => return Err(error("radiative reservoir has ambiguous ambient/enclosure ownership")),
+            }
+            (Some(_), Some(_)) => {
+                return Err(error(
+                    "radiative reservoir has ambiguous ambient/enclosure ownership",
+                ));
+            }
             (None, None) => return Err(error("declared radiation is required")),
-            (None, Some(_)) => {},
+            (None, Some(_)) => {}
         }
     } else {
-        let setup = project.cooling.as_mut().and_then(|c| c.conduction.as_mut())
+        let setup = project
+            .cooling
+            .as_mut()
+            .and_then(|c| c.conduction.as_mut())
             .ok_or_else(|| error("native conduction setup is required"))?;
         for row in &mut setup.boundaries {
             if parameter.target == Target::AirInletTemperature {
-                if let ThermalBoundaryCondition::AirflowConvection { branch, inlet_temperature, .. } = &mut row.condition {
-                    if branch == &parameter.entity { inlet_temperature.value = value; matches += 1; }
+                if let ThermalBoundaryCondition::AirflowConvection {
+                    branch,
+                    inlet_temperature,
+                    ..
+                } = &mut row.condition
+                {
+                    if branch == &parameter.entity {
+                        inlet_temperature.value = value;
+                        matches += 1;
+                    }
                 }
             } else if row.target == parameter.entity {
                 match (&mut row.condition, parameter.target) {
-                    (ThermalBoundaryCondition::Convection { coefficient, .. }, Target::ConvectionCoefficient) => coefficient.value = value,
-                    (ThermalBoundaryCondition::Convection { reference_temperature, .. }, Target::ConvectionTemperature) => reference_temperature.value = value,
-                    (ThermalBoundaryCondition::HeatFlux { outward_flux }, Target::HeatFlux) => outward_flux.value = value,
+                    (
+                        ThermalBoundaryCondition::Convection { coefficient, .. },
+                        Target::ConvectionCoefficient,
+                    ) => coefficient.value = value,
+                    (
+                        ThermalBoundaryCondition::Convection {
+                            reference_temperature,
+                            ..
+                        },
+                        Target::ConvectionTemperature,
+                    ) => reference_temperature.value = value,
+                    (ThermalBoundaryCondition::HeatFlux { outward_flux }, Target::HeatFlux) => {
+                        outward_flux.value = value
+                    }
                     // Preserve the original Dirichlet law and every unrelated
                     // value. The solid/material solver admits each actual field;
                     // the fluid ambient envelope does not bound a fixed wall.
-                    (ThermalBoundaryCondition::FixedTemperature { temperature }, Target::FixedTemperature) => temperature.value = value,
-                    (ThermalBoundaryCondition::NaturalConvection { ambient_temperature, .. }, Target::NaturalConvectionAmbient) => ambient_temperature.value = value,
-                    _ => return Err(error("random field does not match the declared boundary law; derived coefficients cannot be overwritten")),
+                    (
+                        ThermalBoundaryCondition::FixedTemperature { temperature },
+                        Target::FixedTemperature,
+                    ) => temperature.value = value,
+                    (
+                        ThermalBoundaryCondition::NaturalConvection {
+                            ambient_temperature,
+                            ..
+                        },
+                        Target::NaturalConvectionAmbient,
+                    ) => ambient_temperature.value = value,
+                    _ => {
+                        return Err(error(
+                            "random field does not match the declared boundary law; derived coefficients cannot be overwritten",
+                        ));
+                    }
                 }
                 matches += 1;
             }
         }
     }
     if matches == 0 || (parameter.target != Target::AirInletTemperature && matches != 1) {
-        return Err(error(format!("random parameter {} has a missing or ambiguous target {}", parameter.name, parameter.entity)));
+        return Err(error(format!(
+            "random parameter {} has a missing or ambiguous target {}",
+            parameter.name, parameter.entity
+        )));
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod boundary_temperature_tests;
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 mod fixed_temperature_tests;

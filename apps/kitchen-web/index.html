@@ -34,6 +34,10 @@
     />
     <meta name="twitter:image" content="https://frankensim.org/kitchen-lab/og-card.png" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <!-- The text faces' Latin files, fetched alongside the stylesheet: found only by the first layout, they arrived after
+         it and the whole page was laid out again in its new type. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="./node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" />
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="./node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2" />
     <script>
       document.documentElement.classList.add("js");
       // If the page's module never starts (a failed download, an old browser), show the text it would have revealed.
@@ -73,6 +77,7 @@
           <a href="#cold" data-spy="cold" style="--chapter: #5ec8f2"><span class="joint" aria-hidden="true"></span>Cold chain</a>
           <a href="#brigade" data-spy="brigade" style="--chapter: #e0905f"><span class="joint" aria-hidden="true"></span>Crew</a>
           <a href="#week" data-spy="week" style="--chapter: #86d39b"><span class="joint" aria-hidden="true"></span>Week</a>
+          <a href="#morning" data-spy="morning" style="--chapter: #fbbf24"><span class="joint" aria-hidden="true"></span>Morning</a>
           <a href="#fleet" data-spy="fleet" style="--chapter: #f59e0b"><span class="joint" aria-hidden="true"></span>Kitchens</a>
           <a href="#architecture" data-spy="architecture" style="--chapter: #9fb3c8"><span class="joint" aria-hidden="true"></span>Engine</a>
         </nav>
@@ -545,7 +550,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>02</b><i></i>The stove</p>
               <h2 class="d3" id="stove-title">Sear a steak, then <em class="g">pour in the wine</em>.</h2>
               <p class="kicker">
-                A ribeye sears in a skillet over gas, induction or an electric coil. Change the pan or the fat and the sear changes. Pour in 120 mL of wine and it boils on contact, cools the pan and lifts the browned bits off the bottom.
+                A ribeye sears in a skillet over gas, induction or an electric coil. Change the pan or the fat and the sear changes. Pour in 120 mL of wine and it boils on contact, cools the pan and lifts the browned bits off the bottom. Then put the pasta water on, in one big pot or two smaller ones, and see which boils first.
               </p>
             </div>
             <a class="more" href="#stove-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -621,6 +626,66 @@
               <div>
                 <code class="formula">C_pan · dT_pan/dt = η(source, pan) · P_in − q_steak − ṁ_vap · h_fg − q_loss</code>
                 <p class="model">Model: <code>stepStoveKernel</code>, matching FrankenSim's <code>engine-stove</code> reference to one part in a million. Fitted values: each fat's smoke point and contact factor.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal bo-fig" id="boil">
+            <header class="fig-head">
+              <p class="todo">Put the pasta water on, and see which pot boils first</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage" data-bo-stage>
+                <canvas data-bo-canvas tabindex="0" aria-label="Two six-burner ranges side by side with the same water on them four ways. On the left range, a 40-quart stockpot without a lid and one with a lid. On the right range, the water split between two 20-quart pots without lids and two with lids. A cook stands beside the ranges. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud bo-hud" aria-hidden="true"><b data-bo-hud-clock>0:00</b><span data-bo-hud-doing>…</span><em data-bo-hud-note data-kind="heat">Heating</em></div>
+                <span class="bo-tag" data-bo-tag="one-open" style="--c:#f97316" hidden aria-hidden="true"><i>One pot, no lid</i><b>…</b></span>
+                <span class="bo-tag" data-bo-tag="one-lid" style="--c:#facc15" hidden aria-hidden="true"><i>One pot, lid on</i><b>…</b></span>
+                <span class="bo-tag" data-bo-tag="two-open" style="--c:#22d3ee" hidden aria-hidden="true"><i>Two pots, no lids</i><b>…</b></span>
+                <span class="bo-tag" data-bo-tag="two-lid" style="--c:#a5b4fc" hidden aria-hidden="true"><i>Two pots, lids on</i><b>…</b></span>
+              </div>
+              <div class="lab bo-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#f97316"><span>One pot, no lid</span><b><i data-bo-tile="one-open">…</i></b><small data-bo-tile-s="one-open">…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#facc15"><span>One pot, lid on</span><b><i data-bo-tile="one-lid">…</i></b><small data-bo-tile-s="one-lid">…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#22d3ee"><span>Two pots, no lids</span><b><i data-bo-tile="two-open">…</i></b><small data-bo-tile-s="two-open">…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#a5b4fc"><span>Two pots, lids on</span><b><i data-bo-tile="two-lid">…</i></b><small data-bo-tile-s="two-lid">…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>The water's temperature, each way</b><span class="wk-keys bo-keys"><span style="--k:#f97316">One pot, no lid</span><span style="--k:#facc15">One pot, lid on</span><span style="--k:#22d3ee">Two pots, no lids</span><span style="--k:#a5b4fc">Two pots, lids on</span></span></p>
+                    <div class="bo-chart" data-bo-chart role="img" aria-label="Each way's water temperature against the minutes since the burners were lit, from the cold tap to the boil at 100 °C, a dot where each one boils."></div>
+                    <p class="rs-map-note">Each line is one way's water, from the cold tap at 18 °C to the boil at 100 °C, the dashed line. Near the boil the open pots' lines bend over: their steam takes more and more of the heat.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">The macaroni goes in at 6:30. Put the water on in one big pot or two smaller ones, with lids or without, and the twin says when each will boil.</p>
+                  <label class="range"><span><b>Water</b><output data-bo-litres-val>30 litres</output></span><input type="range" min="8" max="32" step="1" value="30" data-bo-litres aria-label="Litres of water in all" /></label>
+                  <div class="field">
+                    <p class="micro">Flame</p>
+                    <div class="seg fill bo-flames" role="group" aria-label="The flame under every pot">
+                      <button type="button" data-bo-flame="full" aria-pressed="true">Full</button>
+                      <button type="button" data-bo-flame="three" aria-pressed="false">Three-quarters</button>
+                      <button type="button" data-bo-flame="half" aria-pressed="false">Half</button>
+                    </div>
+                  </div>
+                  <div class="status" data-bo-status data-state="ok">Heating the water…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="boil-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Each pot's water heats as one: Alan Berick, at the Aprovecho Research Center, measured a pot's water within a fraction of a degree from top to bottom all the way to the boil. A 30 000 BTU/h open burner puts 42% of its heat into the pot, the share the stove above gives gas, at any flame. The water and the steel take that heat in, and the pot gives some back three ways: steam off the open water, radiation from the water or the lid and from the pot's side, and warm air rising off it.</p>
+                <p>Near the boil, steam is most of it. Its rate per square metre of open water is measured: Berick held 5 litres in a 25 cm pot at each temperature from 50 °C to 98 °C and weighed what it lost. At 98 °C a lid stopped 92% of it, and the model takes that for a lid at every temperature. The emissivities are his measurements too. With his burner's power taken from his run under a film of oil, which stops evaporation, the model brings his open pot to the boil in 27 minutes, as he measured. Two pots on two burners take in twice the heat for the same water, so they boil in about half the time for about the same gas.</p>
+              </div>
+              <div>
+                <code class="formula">(m·c_w + C_pot) · dT/dt = η · P_burner − ṁ_steam · h_fg − εσA(T⁴ − T_room⁴) − h·A·(T − T_room)</code>
+                <p class="model">Model: <code>heatUp</code> in <code>potBoil</code>, the water and the pot stepped a second at a time to 100 °C. Measured inputs: Berick's evaporation rates and emissivities. Warm air: Churchill and Chu up the pot's side, a hot plate facing up across its top.</p>
               </div>
                 </div>
               </details>
@@ -710,7 +775,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>04</b><i></i>Cold chain</p>
               <h2 class="d3" id="cold-title">From the walk-in <em class="g">to the doorstep</em>.</h2>
               <p class="kicker">
-                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Both are live models, and both tell you when the food crosses a safety line.
+                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Over a week, every case of meat and fish has to arrive in time to be ready for its lunch, thawed if it came frozen, and be gone by the end of its last day. And a case of short ribs, weighed from the box to the plate, shows how many lunches it really makes. All four are live models; the first three tell you when the food crosses a safety line.
               </p>
             </div>
             <a class="more" href="#cold-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -788,6 +853,289 @@
               </details>
             </figcaption>
           </figure>
+          <figure class="fig reveal bo-fig wo-fig" id="walkin-week">
+            <header class="fig-head">
+              <p class="todo">Order each case in time, use it before its day runs out</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage wo-stage" data-wo-stage>
+                <canvas data-wo-canvas tabindex="0" aria-label="A walk-in cooler and a walk-in freezer side by side, their roofs off and their fronts cut low, with wire shelving along each back wall. Cases of salmon, short ribs, ground beef and chicken thighs stand on the shelves, chicken lowest, each with a coloured label giving the day it must be used by. Through a week, a cook carries each case in off the truck, from the freezer to the walk-in to thaw, out to the kitchen for the morning's prep, or out to the bin at the night's check. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud wo-hud" aria-hidden="true"><b data-wo-hud-clock>Monday, 12:00 am</b><span data-wo-hud-doing>…</span><em data-wo-hud-note data-kind="" hidden></em></div>
+                <span class="bo-tag" data-wo-tag="walkin" style="--c:#7dd3fc" hidden aria-hidden="true"><i>Walk-in</i><b>…</b></span>
+                <span class="bo-tag" data-wo-tag="freezer" style="--c:#60a5fa" hidden aria-hidden="true"><i>Freezer</i><b>…</b></span>
+                <span class="bo-tag" data-wo-tag="floor" style="--c:#f43f5e" hidden aria-hidden="true"><i>No shelf place</i><b>…</b></span>
+                <p class="wk-legend wo-legend" aria-hidden="true"><span style="--k:#4ade80">3+ days left</span><span style="--k:#fbbf24">2 days</span><span style="--k:#fb923c">Last day</span><span style="--k:#f43f5e">Last day over</span><span style="--k:#60a5fa">Frozen</span><span style="--k:#c4b5fd">Thawing</span></p>
+              </div>
+              <div class="lab bo-lab wo-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles wo-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#fb7185"><span>Thrown out</span><b><i data-wo-thrown>…</i></b><small data-wo-thrown-s>…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#fbbf24" data-wo-short-box><span>Lunches short</span><b><i data-wo-short>…</i></b><small data-wo-short-s>…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#7dd3fc" data-wo-full-box><span>Shelf places used</span><b><i data-wo-full>…</i></b><small data-wo-full-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>Trucks</span><b><i data-wo-trucks-t>…</i></b><small data-wo-trucks-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Every lot of the week, from the day it comes in to its last day</b><span class="wk-keys wo-keys"><span class="frs">Fresh, by meat</span><span class="frz" style="--k:#60a5fa">Frozen, to its last pull</span><span class="thw" style="--k:#c4b5fd">Thawed</span><span class="note">✕ thrown out</span></span></p>
+                    <div class="bo-chart wo-chart" data-wo-chart role="img" aria-label="The week's lots of salmon, short ribs, ground beef and chicken thighs, each a bar from the day it came in to the last day it can be used, with the trucks' days, each day's lunches, what came up short and what was thrown out. Click a day to go to it."></div>
+                    <p class="rs-map-note">Each meat keeps only so many days in the walk-in, counting the day it comes in: chicken thighs and ground beef 2, salmon 3, short ribs 5. A truck can only bring what will still be good on the day of its lunch, so a lunch further from its truck than its meat keeps has nothing to come from. Frozen keeps for months, but it has to be pulled to thaw before the day's count is in: the morning before for salmon and chicken thighs, frozen piece by piece, and two mornings before for the 10 lb packs of short ribs and ground beef, which take the walk-in's room while they thaw.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">A week of catered lunches: chicken thighs Monday and Wednesday, salmon Tuesday, short ribs Thursday, chili Friday. The meat and fish come by truck in whole cases, ordered by 2 pm the day before. Pick how many trucks come, fresh or frozen, and how much over the plan to order, then watch every case come in, go to prep, or go in the bin.</p>
+                  <div class="field">
+                    <p class="micro">Trucks a week</p>
+                    <div class="seg fill" role="group" aria-label="How many trucks come a week">
+                      <button type="button" data-wo-trucks="2" aria-pressed="false">2 · Mon, Thu</button>
+                      <button type="button" data-wo-trucks="3" aria-pressed="true">3 · Mon, Wed, Fri</button>
+                      <button type="button" data-wo-trucks="5" aria-pressed="false">5 · weekdays</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The meat and fish come</p>
+                    <div class="seg fill" role="group" aria-label="Fresh or frozen">
+                      <button type="button" data-wo-keep="fresh" aria-pressed="true">Fresh</button>
+                      <button type="button" data-wo-keep="frozen" aria-pressed="false">Frozen</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>Ordered over the plan</b><output data-wo-cushion-val>10% over</output></span><input type="range" min="0" max="25" step="5" value="10" data-wo-cushion aria-label="How much over the planned lunches to order, in percent" /></label>
+                  <div class="field">
+                    <p class="micro">Go to a day</p>
+                    <div class="seg fill wo-days" role="group" aria-label="Go to a day of the week">
+                      <button type="button" data-wo-day="0" aria-pressed="true">Mon</button>
+                      <button type="button" data-wo-day="1" aria-pressed="false">Tue</button>
+                      <button type="button" data-wo-day="2" aria-pressed="false">Wed</button>
+                      <button type="button" data-wo-day="3" aria-pressed="false">Thu</button>
+                      <button type="button" data-wo-day="4" aria-pressed="false">Fri</button>
+                      <button type="button" class="wo-play" data-wo-play>Pause</button>
+                    </div>
+                  </div>
+                  <div class="status" data-wo-status data-state="warn">Setting up the week…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="walkin-week-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>How long each keeps is the federal cold storage chart's, at 40 °F or below in the walk-in and 0 °F in the freezer, each at the longest of its range: fresh chicken pieces and ground beef 1 to 2 days, fatty fish such as salmon 1 to 3, beef roasts 3 to 5; frozen, 2 to 12 months. The day it comes in counts as day 1, the way the Food Code counts its date marks, and the case is used or thrown out by the end of its last day. Thawing in the walk-in takes a full day even for a pound of ground meat, and a large frozen piece a day for every 4 to 5 lb (USDA): a day for salmon portions and chicken thighs frozen piece by piece, two for the 10 lb packs of short ribs and ground beef. Once thawed, ground meat, poultry and fish keep 1 to 2 more days and red meat cuts 3 to 5. On a cool, dry shelf, unopened cans keep far longer than any week: the chili's tomatoes 12 to 18 months, its beans 2 to 5 years, so of the three places food keeps, only the walk-in and the freezer set the week's timing.</p>
+                <p>The client confirms each lunch's final count by noon the day before. A truck's order goes in by 2 pm the day before it comes at 6 am, so it knows its own day's final count and only the plan, plus the cushion, for the days after. Frozen is pulled to thaw at 8 am, its thawing time ahead of the lunch, before the count is in, so it goes by the plan and the cushion, a whole case at a time. What is short at the 9 am prep is bought locally on the day; what is still there at the 10 pm check on its last day is thrown out. Each lunch's final count falls around the plan, two in three within 10% either way; the many weeks are 300 of those.</p>
+                <p>Raw meat stands by the temperature it is cooked to, the hottest lowest (the Food Code's annex): chicken at 165 °F at the bottom, ground beef at 155 °F above it, short ribs and then salmon, both 145 °F, at the top, so nothing drips onto a food cooked less than itself, and fish never sits under meat. A case is stacked only on a case of its own delivery, so the older is never buried. Food stands at least 6 inches off the floor (§3-305.11); a case with no shelf place left that keeps that order has only the floor.</p>
+              </div>
+              <div>
+                <code class="formula">last day = day in + keeps − 1<br />order = ⌈(count of the truck's day + plan · (1 + cushion) of later days it lasts to − on hand) / case⌉ · case<br />thaw = ⌈(plan · (1 + cushion) − thawed on hand) / case⌉ · case, its thawing days ahead</code>
+                <p class="model">Model: <code>walkInWeek</code>, three weeks run and the middle one shown, its stock carried in from the week before. Keeping times: the federal cold storage chart (foodsafety.gov), USDA's guidance on thawing and Clemson Extension's on canned goods. Counting the days as date marks do, storage height and shelf order: the FDA Food Code (§3-501.17, §3-305.11 and its annex).</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal bo-fig cp-fig" id="case-to-plate">
+            <header class="fig-head">
+              <p class="todo">Weigh a case of short ribs from the box to the plate</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage cp-stage" data-cp-stage>
+                <canvas data-cp-canvas tabindex="0" aria-label="A prep line, seen from the front. A cook behind a steel table lifts boneless short ribs one at a time out of an open 40 lb case, trims each on a cutting board and drops it into a hotel pan on a scale at their left, the reading climbing with every piece. They carry each panful to a tilt skillet behind them and tip it in, braise the meat under the lid, then lift it out piece by piece with tongs into a clean pan a second cook holds, the view coming round to the skillet's side while the meat braises. That pan goes back on the scale. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud" aria-hidden="true"><b data-cp-hud-clock>Thursday, 6:00 am</b><span data-cp-hud-doing>…</span></div>
+                <span class="bo-tag" data-cp-tag="scale" style="--c:#f87171" hidden aria-hidden="true"><i>On the scale</i><b>…</b></span>
+                <span class="bo-tag" data-cp-tag="case" style="--c:#d6b98c" hidden aria-hidden="true"><i>The case</i><b>…</b></span>
+                <span class="bo-tag" data-cp-tag="skillet" style="--c:#fb923c" hidden aria-hidden="true"><i>Tilt skillet</i><b>…</b></span>
+              </div>
+              <div class="lab bo-lab cp-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles cp-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>Out of a case</span><b><i data-cp-out>…</i></b><small data-cp-out-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fbbf24"><span>Lunches a case</span><b><i data-cp-lunches>…</i></b><small data-cp-lunches-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>Cases for Thursday</span><b><i data-cp-cases>…</i></b><small data-cp-cases-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>The invoice</span><b><i data-cp-invoice>…</i></b><small data-cp-invoice-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Where the case's 40 lb go</b><span class="wk-keys cp-keys"><span style="--k:#f87171">On the plate</span><span style="--k:#7dd3fc">Water</span><span style="--k:#fcd34d">Fat</span><span style="--k:#a8a29e">Trimmed off</span></span></p>
+                    <div class="bo-chart cp-chart" data-cp-chart role="img" aria-label="The 40 lb case split into the meat on the plate, the water and fat the braise gives up, and the trim, with the spread of USDA's samples below it."></div>
+                    <p class="rs-map-note">The trim is the silverskin and hard fat cut away before it cooks. In the braise the meat's proteins tighten and squeeze out water, and some fat renders; both end up as juice in the pan and steam under the lid, so the meat that comes out weighs less than what went in. USDA weighed 30 samples of this cut before and after braising. On average two thirds came out, but one sample kept less than half and another nearly all of it, so the same case can feed a third fewer lunches or nearly half as many again. A kitchen that weighs each batch in and out learns its own number, and orders and portions by it.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Thursday's short rib braise from the walk-in week, one 40 lb case of it. The cook trims each piece and drops it into a pan on the scale, tips the pan into the tilt skillet, braises the meat covered for three hours and lifts it out into a clean pan to weigh again. What comes out sets how many lunches a case makes, how many cases to order, and whether the invoice adds up.</p>
+                  <label class="range"><span><b>The braise keeps</b><output data-cp-yield-val>66%</output></span><input type="range" min="45" max="97" step="1" value="66" data-cp-yield aria-label="How much of the trimmed weight the braise keeps, in percent" /></label>
+                  <label class="range"><span><b>Each plate gets</b><output data-cp-portion-val>7.4 oz</output></span><input type="range" min="5" max="10" step="0.1" value="7.4" data-cp-portion aria-label="The cooked portion on each plate, in ounces" /></label>
+                  <div class="field">
+                    <p class="micro">Go to</p>
+                    <div class="seg fill cp-go" role="group" aria-label="Go to a step">
+                      <button type="button" data-cp-go="trim0" aria-pressed="true">Trim</button>
+                      <button type="button" data-cp-go="tip0" aria-pressed="false">Skillet</button>
+                      <button type="button" data-cp-go="lidShut" aria-pressed="false">Braise</button>
+                      <button type="button" data-cp-go="out" aria-pressed="false">Out</button>
+                      <button type="button" class="cp-play" data-cp-play>Pause</button>
+                    </div>
+                  </div>
+                  <div class="status" data-cp-status data-state="ok">Weighing the case…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="case-to-plate-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The case is 40 lb of boneless beef chuck short ribs, as bought. USDA's nutrient database lists 7% of this cut as refuse, the connective tissue trimmed off before cooking, so 37.2 lb goes into the skillet. USDA's table of cooking yields weighed 30 samples of the same cut raw and again hot out of the braise: they kept 66.07% of their raw weight on average, two in three between 54% and 78%, the least 44.9% and the most 97.3%. The weight lost splits between water and fat as USDA measured them, 31.27 points of moisture to 4.18 of fat.</p>
+                <p>The plan is the walk-in week's: 12 oz of short rib bought for each lunch, which at the average yield is 7.4 oz on the plate. Thursday's final count is 431 lunches, and the week's truck brought 10 cases for it. A case makes as many whole plates as its cooked weight holds at the portion; the order is the cases the day's lunches need, rounded up. If every plate got its portion, what the truck brought less what the lunches used should still be in the walk-in, raw; if none is, every pound bought went onto those plates, at the larger portion the tile shows, or somewhere else.</p>
+              </div>
+              <div>
+                <code class="formula">into the braise = case · (1 − 7%)<br />on the plate = into the braise · yield<br />lunches = ⌊on the plate · 16 / portion⌋<br />cases = ⌈lunches · portion / 16 / ((1 − 7%) · yield) / 40⌉</code>
+                <p class="model">Model: <code>caseToPlate</code>, with the walk-in week's Thursday. Trim: USDA National Nutrient Database for Standard Reference, Release 28 (NDB 23128). Braising yield, moisture and fat: USDA Table of Cooking Yields for Meat and Poultry (NDB 23125).</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal bo-fig tc-fig" id="tray-cost">
+            <header class="fig-head">
+              <p class="todo">Cost the lunch's trays and see which ones earn their place</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage tc-stage" data-tc-stage>
+                <canvas data-tc-canvas tabindex="0" aria-label="A buffet seen from behind it: two tables end to end in black linen, four chafing dishes on wire racks over lit fuel cans, holding braised beef, braised chicken, mac and cheese and rice, a stack of plates at the near end. Twenty guests come down the far side one at a time, take a plate, and serve themselves with the spoon in each tray they want, so the popular trays go down faster. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud" aria-hidden="true"><b data-tc-hud-clock>12:00, lunch for 20</b><span data-tc-hud-doing>…</span></div>
+                <span class="bo-tag tc-tag" data-tc-tag="0" style="--c:#f87171" hidden aria-hidden="true"><i>Braised beef</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="1" style="--c:#fbbf24" hidden aria-hidden="true"><i>Braised chicken legs</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="2" style="--c:#facc15" hidden aria-hidden="true"><i>Mac and cheese</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+                <span class="bo-tag tc-tag" data-tc-tag="3" style="--c:#e7e5e4" hidden aria-hidden="true"><i>Rice</i><b>…</b><span class="tc-dots"></span><em>…</em></span>
+              </div>
+              <div class="lab bo-lab tc-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles tc-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>The beef tray costs</span><b><i data-tc-cost>…</i></b><small data-tc-cost-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fb923c"><span>It keeps</span><b><i data-tc-kept>…</i></b><small data-tc-kept-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>The lunch keeps</span><b><i data-tc-lunch>…</i></b><small data-tc-lunch-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>Goes back to the kitchen</span><b><i data-tc-left>…</i></b><small data-tc-left-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>How many take each tray, and what it keeps</b><span class="wk-keys"><span style="--k:#f87171">Beef</span><span style="--k:#fbbf24">Chicken</span><span style="--k:#facc15">Mac</span><span style="--k:#e7e5e4">Rice</span></span></p>
+                    <div class="tc-chart" data-tc-matrix role="img" aria-label="Each tray placed by how many of 100 guests take some of it, across, and what it keeps of its price after its ingredients, up, with an arrow from where it stood at the earlier month to where it stands now, and the beef tray's two swaps as dashed rings."></div>
+                    <p class="rs-map-note">This is the chart caterers and restaurants use to engineer a menu. The two lines are the four trays' averages, and they split it into four corners. Up and to the right is a tray guests want that keeps a lot of its price: leave it alone. Down and to the right is one they want that keeps little: re-cost it or raise its price, but keep it, because it is what brings them. Up and to the left keeps a lot but few take it, so it needs a better spot or a better name. Down and to the left does neither and comes off the menu. The faint dot is where a tray stood at the earlier month, and the arrow is what ingredient prices did to it since. As beef climbs, the beef tray slides down toward the line. The dashed rings are its swaps: round roast costs less and keeps most of the guests, and pork keeps the most money but sends more of the tray back. Choose one and its arrow starts from the chuck as written, so it shows both what the swap saves and the guests it loses.</p>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>What the ingredients cost a pound</b><span class="wk-keys"><span style="--k:#f87171">Chuck roast</span><span style="--k:#fb923c">Round roast</span><span style="--k:#facc15">Cheddar</span><span style="--k:#f9a8d4">Pork</span><span style="--k:#fbbf24">Chicken legs</span><span style="--k:#e7e5e4">Rice</span></span></p>
+                    <div class="tc-chart" data-tc-prices role="img" aria-label="Monthly U.S. average retail prices a pound from January 2019 to October 2026 for chuck roast, round roast, cheddar, pork, chicken legs and rice, the compared span shaded."></div>
+                    <p class="rs-map-note">The menu price stays put for months at a time, but the trays' ingredients are bought every week at that week's prices. Beef has climbed the most of these, so the beef tray's cost moves the most and the other three hardly move. A kitchen that re-costs every tray each month sees what the beef keeps shrink long before the year's totals show it.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">A family-style lunch for 20, sold by the tray: $240 for the braised beef, $150 for the chicken, $110 for the mac and cheese, $60 for the rice. The guests serve themselves, so the trays they like go down fastest and the rest of each goes back to the kitchen. Each tray's cost is its ingredients at the month's U.S. average prices. Drag through the lunch, slide the month, choose what to compare it with, and swap the beef.</p>
+                  <label class="range"><span><b>The lunch at</b><output data-tc-time-val>12:00</output></span><input type="range" min="0" max="1000" step="1" value="0" data-tc-time aria-label="How far into the lunch, from the first guest to the last" /></label>
+                  <div class="seg fill" role="group" aria-label="The lunch">
+                    <button type="button" class="cp-play" data-tc-play>Pause</button>
+                    <button type="button" data-tc-restart>From the start</button>
+                  </div>
+                  <label class="range"><span><b>Prices of</b><output data-tc-now-val>October 2026</output></span><input type="range" min="24" max="93" step="1" value="93" data-tc-now aria-label="The month whose ingredient prices the trays are costed at" /></label>
+                  <div class="field">
+                    <p class="micro">Against the prices of</p>
+                    <div class="seg fill" role="group" aria-label="Compare with the prices of">
+                      <button type="button" data-tc-ago="6" aria-pressed="false">6 months before</button>
+                      <button type="button" data-tc-ago="12" aria-pressed="false">A year before</button>
+                      <button type="button" data-tc-ago="24" aria-pressed="true">Two years before</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The beef tray</p>
+                    <div class="seg fill" role="group" aria-label="The beef tray">
+                      <button type="button" data-tc-beef="chuck" aria-pressed="true">Chuck</button>
+                      <button type="button" data-tc-beef="round" aria-pressed="false">Round roast</button>
+                      <button type="button" data-tc-beef="pork" aria-pressed="false">Pork</button>
+                    </div>
+                  </div>
+                  <div class="status" data-tc-status data-state="ok">Costing the trays…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="tray-cost-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Each tray is a full hotel pan, 20 portions. The braised beef is 10 lb of chuck roast; its swaps are 10 lb of boneless round roast or of pork, sold at the beef's price. The chicken is 12 lb of legs. The mac and cheese is 3 lb of pasta, 2.5 lb of cheddar, half a gallon of milk and half a pound of butter; the rice is 3 lb of rice and a quarter pound of butter. The pantry (onions, garlic, stock, oil and spices) is left out of every tray.</p>
+                <p>Every price is the Bureau of Labor Statistics' U.S. city average retail price for that month, January 2019 to October 2026. BLS published none for October 2025, and none for pork or rice in April 2020; those months take the straight line between the months either side. A tray keeps its menu price less its ingredients. Of 100 guests, 70 take some of the chuck, 60 of the round roast, 45 of the pork, 55 of the chicken, 75 of the mac and cheese and 60 of the rice; the lunch's 20 guests take as many portions as that share of 20.</p>
+              </div>
+              <div>
+                <code class="formula">cost = Σ pounds · price that month<br />keeps = menu price − cost<br />then = menu price − cost of the tray as written, the earlier month<br />portions taken = round(20 · share who take it)<br />back to the kitchen = 20 − portions taken</code>
+                <p class="model">Model: <code>trayCost</code>. Prices: BLS average prices, U.S. city average, not seasonally adjusted (boneless chuck roast and round roast, all other pork, bone-in chicken legs, spaghetti and macaroni, cheddar cheese, whole milk, butter, rice). The matrix: Kasavana and Smith, <em>Menu Engineering</em> (1982), popularity against contribution margin.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal bo-fig tc-fig is-fig" id="in-season">
+            <header class="fig-head">
+              <p class="todo">Let the prices say which fruit is in season</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage is-stage" data-is-stage>
+                <canvas data-is-canvas tabindex="0" aria-label="A prep table seen from the front: a cook behind it at a cutting board, a case of the month's fruit at their left and a sheet pan of clear cups in front of the case. In a strawberry month the cook takes eight berries from a pint basket one at a time, cuts off each hull, halves the berry and gathers the halves into a cup. In an orange month they cut one navel orange in half across and each half into quarters. The full cup then goes onto the tray with the others. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud cp-hud is-hud" aria-hidden="true"><b data-is-hud-month>October 2026: strawberries</b><span data-is-hud-doing>…</span></div>
+                <span class="bo-tag is-tag" data-is-tag="case" style="--c:#f87171" hidden aria-hidden="true"><i>…</i><b>…</b><em>…</em></span>
+                <span class="bo-tag is-tag" data-is-tag="cup" style="--c:#e7e5e4" hidden aria-hidden="true"><i>…</i><b>…</b><em>…</em></span>
+                <div class="is-fade" data-is-fade aria-hidden="true"></div>
+              </div>
+              <div class="lab bo-lab is-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles is-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#facc15"><span>This month's cup</span><b><i data-is-fruit>…</i></b><small data-is-fruit-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#fb923c"><span>A cup costs</span><b><i data-is-cup>…</i></b><small data-is-cup-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>The year's cups cost</span><b><i data-is-year>…</i></b><small data-is-year-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#f87171"><span>Months of strawberries</span><b><i data-is-months>…</i></b><small data-is-months-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Each fruit's price against its own past year</b><span class="wk-keys"><span style="--k:#f87171">Strawberries</span><span style="--k:#fb923c">Navel oranges</span></span></p>
+                    <div class="tc-chart" data-is-ratio role="img" aria-label="The U.S. average price of strawberries and of navel oranges each month from January 2020 to October 2026, as a share of the same fruit's average over the twelve months before, with a strip under the lines colored by the fruit the cup had that month."></div>
+                    <p class="rs-map-note">A fruit is cheap for itself when there is plenty of it. Strawberries drop under their usual price in late spring and stay under through the summer, then climb over it every winter. Navel oranges run the other way, by less: lowest against their usual from winter into spring, and over it every fall. The strip under the lines is the cup. It changes fruit only when the other one is 5 points cheaper for itself, so a single odd month does not change the menu and the order. The dashed stretches are months BLS did not price, most of them navels between July and November.</p>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>What a cup costs</b><span class="wk-keys"><span style="--k:#f87171">Strawberries</span><span style="--k:#fb923c">Navel oranges</span><span style="--k:#fff">The season's cup</span></span></p>
+                    <div class="tc-chart" data-is-cups role="img" aria-label="What a cup of strawberries and a cup of navel oranges cost each month from January 2020 to October 2026, with a heavier line for the cup the season chose."></div>
+                    <p class="rs-map-note">An orange cup costs less than a strawberry cup in every month here but June 2024 and July 2025. A kitchen that always bought the cheaper cup would serve oranges all year and drop the strawberries the menu promises. Following the season keeps strawberries in the cup through the summer, when they cost least, for a little more than oranges all year and far less than strawberries all year.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">A fruit cup comes with each of 700 weekday lunches. The menu says strawberries, but each month the cook puts in whichever fruit is cheaper for itself: its price that month against what the same fruit cost over the year before. Strawberries win in summer and navel oranges in winter, so the cup follows the seasons without anyone reading a calendar. Slide the month to see which fruit the prices pick and what a year of cups costs.</p>
+                  <label class="range"><span><b>Prices of</b><output data-is-now-val>October 2026</output></span><input type="range" min="23" max="93" step="1" value="93" data-is-now aria-label="The month whose prices choose the cup's fruit" /></label>
+                  <div class="field">
+                    <p class="micro">The year's cost against</p>
+                    <div class="seg fill" role="group" aria-label="Compare the year's cost with">
+                      <button type="button" data-is-vs="straw" aria-pressed="true">Strawberries all year</button>
+                      <button type="button" data-is-vs="orange" aria-pressed="false">Oranges all year</button>
+                    </div>
+                  </div>
+                  <div class="seg fill" role="group" aria-label="The film">
+                    <button type="button" class="cp-play" data-is-play>Pause</button>
+                    <button type="button" data-is-restart>From the start</button>
+                  </div>
+                  <div class="status" data-is-status data-state="ok">Reading the prices…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="in-season-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Prices are the Bureau of Labor Statistics' U.S. city average retail prices, monthly and not seasonally adjusted: strawberries by the 12 oz dry pint and navel oranges by the pound, January 2019 to October 2026. BLS has no strawberry price for 4 of those months and no navel price for 15. Each of those months takes the straight line between the months either side, and October 2026's navel price, not yet published, holds September's.</p>
+                <p>A cup is USDA's cup equivalent of the cut fruit, with the Economic Research Service's weights and yields: 0.32 lb of hulled strawberries, which is 94% of the berries as bought (about eight large ones), or 0.41 lb of orange, which is 68% of the orange as bought (one large navel). A cup costs the price a pound over that share, times the cup's weight. The kitchen makes 700 cups a weekday, 260 weekdays a year.</p>
+                <p>A fruit's usual price is its average over the twelve months before. The cup starts in January 2020 with whichever fruit is lower against its usual, and changes only when the other is at least 5 points lower against its own. A year's cost is the twelve months to the month shown, so the slider starts at December 2020, the first whole year of cups.</p>
+              </div>
+              <div>
+                <code class="formula">usual = average price, the 12 months before<br />against = price ÷ usual<br />cup = price a pound ÷ yield × cup weight<br />change when against(other) &lt; against(this) − 0.05<br />year = Σ over 12 months of cup · 700 · 260 ÷ 12</code>
+                <p class="model">Model: <code>inSeason</code>. Prices: BLS average prices, U.S. city average (strawberries, dry pint, APU0000711415; oranges, navel, per lb, APU0000711311). Cup weights and yields: USDA ERS, <em>Fruit and Vegetable Prices</em>.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -799,7 +1147,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>05</b><i></i>The crew</p>
               <h2 class="d3" id="brigade-title">Three cooks, one aisle, <em class="g">a full pan</em>.</h2>
               <p class="kicker">
-                A short, an average and a tall cook each lift a full hotel pan off a low shelf. Narrow the aisle or add weight to see who runs out of room and how hard each back works.
+                A short, an average and a tall cook each lift a full hotel pan off a low shelf. Narrow the aisle or add weight to see who runs out of room and how hard each back works. Then move one cook's plating table and count the steps a service takes.
               </p>
             </div>
             <a class="more" href="#brigade-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -861,6 +1209,59 @@
               </details>
             </figcaption>
           </figure>
+
+          <figure class="fig reveal pv-fig" id="pivot">
+            <header class="fig-head">
+              <p class="todo">Move the plating table, then count the steps</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="lab">
+                <div class="lab-view">
+                  <div class="stage pv-stage" data-pivot-stage>
+                    <canvas data-pivot-canvas tabindex="0" aria-label="Two identical cooking stations side by side, a six-burner range and a plating table at each, and the same cook at both sauteing, turning to plate and turning back. On the left the table stands across a wide aisle and down the line; on the right it is moved close. Every footstep lands as a footprint on the floor. Drag to look around."></canvas>
+                    <div class="pv-hud a" aria-hidden="true"><b>As built</b><span data-pv-hud-a>…</span></div>
+                    <div class="pv-hud b" aria-hidden="true"><b data-pv-name-b>Behind, 36 in</b><span data-pv-hud-b>…</span></div>
+                    <p class="wk-legend pv-legend" aria-hidden="true"><span class="done">A step for this plate</span><span class="pivot">A pivot</span><span class="next">Still to come</span></p>
+                  </div>
+                </div>
+
+                <div class="lab-side">
+                  <p class="pv-lead">From the burner to the plate should be a pivot, not a pivot, step, step, drop.</p>
+                  <div class="field">
+                    <p class="micro">Move the plating table</p>
+                    <div class="seg fill" role="group" aria-label="Plating table">
+                      <button type="button" data-pv-move="behind" aria-pressed="true">Behind, 36 in aisle</button>
+                      <button type="button" data-pv-move="beside" aria-pressed="false">Beside the range</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>Plates a service</b><output data-pv-plates-val>150 plates</output></span><input type="range" min="50" max="400" step="25" value="150" data-pv-plates aria-label="Plates a service" /></label>
+                  <div class="wk-tiles pv-tiles">
+                    <div class="wk-tile"><span>Steps a plate</span><b><i data-pv-steps>…</i><em data-pv-steps-d hidden></em></b><small data-pv-steps-s>…</small></div>
+                    <div class="wk-tile"><span>Steps a service</span><b><i data-pv-service>…</i></b><small data-pv-service-s>…</small></div>
+                    <div class="wk-tile"><span>Time on the move</span><b><i data-pv-time>…</i></b><small data-pv-time-s>…</small></div>
+                    <div class="wk-tile"><span>A year's walking</span><b><i data-pv-year>…</i></b><small data-pv-year-s>…</small></div>
+                  </div>
+                  <div class="status" data-pv-status data-state="ok">Counting the steps…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="pivot-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Both stations have a six-burner range and a 48-inch worktable to plate on, and the same average-height cook. A plate is the same at both: saute at the front burner, go to the table, plate, go back. The cook's moves are planned into footsteps by the same walking model as every cook on this page: a walk is strides at a steady pace, a turn on the spot is a quarter turn or so a pair of steps, and a short move along or across a counter is short steps without turning.</p>
+                <p>Each footfall is either a step, which carries the cook somewhere (walking, or a short step along or across a counter), or part of a pivot, a turn on the spot. The figure counts both for one plate at each station, and the seconds spent moving. It then multiplies by the plates in a service, and by 300 services a year (six a week for fifty weeks) for the distance. The time at the burner and the table is shortened on screen; the moves run at walking speed.</p>
+              </div>
+              <div>
+                <code class="formula">steps a service = steps a plate × plates<br />walking a year = metres a plate × plates × 300</code>
+                <p class="model">Model: the walking model's own footsteps (<code>Routine.footfalls</code>). Station sizes are the catalogue's.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -872,7 +1273,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>06</b><i></i>The week</p>
               <h2 class="d3" id="week-title">Dead on Tuesday, slammed on Wednesday, <em class="g">one crew</em>.</h2>
               <p class="kicker">
-                A commissary's orders swing from 360 meals on Tuesday to 1,250 on Wednesday, with the same three cooks. Cook the dishes that keep on the slow days, chill them, and watch the overtime, the idle hours and the waste, or hire a fourth cook and see what that buys. Then find where the blast chiller should stand, and run one lunch hour the same way.
+                A commissary's orders swing from 360 meals on Tuesday to 1,250 on Wednesday, with the same three cooks. Cook the dishes that keep on the slow days, chill them, and watch the overtime, the idle hours and the waste, or hire a fourth cook and see what that buys. Cool tomorrow's chili four ways against the Food Code's clock, pack it hot for a catered lunch, find where the blast chiller should stand, move the broilers under a hood that stays put, and run one lunch hour the same way.
               </p>
             </div>
             <a class="more" href="#week-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -947,6 +1348,129 @@
             </figcaption>
           </figure>
 
+          <figure class="fig reveal bo-fig cd-fig" id="cool">
+            <header class="fig-head">
+              <p class="todo">Cook the chili a day ahead, and cool it in time</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage cd-stage" data-cd-stage>
+                <canvas data-cd-canvas tabindex="0" aria-label="A walk-in cooler and a walk-in freezer side by side, their roofs off and their front walls cut away low. In the cooler, a 40-quart pot of chili on a dunnage rack and two speed racks of hotel pans of chili, 3 inches deep and 2 inches deep. In the freezer, a speed rack of 2-inch pans, wheeled into the cooler once they are cold. Each pot and pan is cut through its middle, the cut coloured by the chili's temperature. A cook stands outside. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud bo-hud cd-hud" aria-hidden="true"><b data-cd-hud-clock>2:00 pm</b><span data-cd-hud-doing>…</span><em data-cd-hud-note data-kind="hot">Cooling</em></div>
+                <span class="bo-tag" data-cd-tag="pot" style="--c:#f472b6" hidden aria-hidden="true"><i>In its pot</i><b>…</b></span>
+                <span class="bo-tag" data-cd-tag="deep" style="--c:#c084fc" hidden aria-hidden="true"><i>3 in deep</i><b>…</b></span>
+                <span class="bo-tag" data-cd-tag="shallow" style="--c:#4ade80" hidden aria-hidden="true"><i>2 in deep</i><b>…</b></span>
+                <span class="bo-tag" data-cd-tag="freezer" style="--c:#e2e8f0" hidden aria-hidden="true"><i>Freezer first</i><b>…</b></span>
+              </div>
+              <div class="lab bo-lab cd-lab">
+                <div class="lab-view">
+                  <div class="cd-cuts-wrap">
+                    <p class="rs-map-head"><b>Each way's chili, cut through the middle, to scale</b></p>
+                    <canvas class="cd-cuts" data-cd-cuts role="img" aria-label="The four ways' chili cut through the middle and drawn side by side at one scale: the pot's deep cylinder, the 3-inch pan and the two 2-inch pans, each coloured by its temperature, with a dot at its middle and a key from 0 °F to 200 °F."></canvas>
+                    <p class="rs-map-note">The heat leaves through the faces. In a 2-inch pan the middle is an inch from the top and the bottom; in a full pot it is half a foot from everything, so the middle stays hot long after the outside has cooled.</p>
+                  </div>
+                  <div class="wk-tiles bo-tiles cd-tiles">
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#f472b6" data-cd-tile-box="pot"><span>Left in its pot</span><b><i data-cd-tile="pot">…</i></b><small data-cd-tile-s="pot">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#c084fc" data-cd-tile-box="deep"><span>3-inch pans</span><b><i data-cd-tile="deep">…</i></b><small data-cd-tile-s="deep">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#4ade80" data-cd-tile-box="shallow"><span>2-inch pans</span><b><i data-cd-tile="shallow">…</i></b><small data-cd-tile-s="shallow">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#e2e8f0" data-cd-tile-box="freezer"><span>Freezer first</span><b><i data-cd-tile="freezer">…</i></b><small data-cd-tile-s="freezer">…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>The middle, from 135 °F</b><span class="wk-keys bo-keys"><span style="--k:#f472b6">In its pot</span><span style="--k:#c084fc">3-inch pans</span><span style="--k:#4ade80">2-inch pans</span><span style="--k:#e2e8f0">Freezer first</span></span></p>
+                    <div class="bo-chart" data-cd-chart role="img" aria-label="Each way's middle temperature against the hours since it fell to 135 °F, with the Food Code's limits shaded: above 70 °F after 2 hours, and above 41 °F after 6 hours."></div>
+                    <p class="rs-map-note">The Food Code's clock starts when the middle falls to 135 °F: it must reach 70 °F within 2 hours and 41 °F within 6. A line that enters the shading has spent too long warm. The tiles count the hours from 135 °F to 41 °F.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Tomorrow's chili comes off the stove at 2 pm, at 190 °F. Leave it in the pot, pan it 3 inches or 2 inches deep, or start the 2-inch pans in the freezer, and the twin shows the night in the walk-in.</p>
+                  <label class="range"><span><b>Batch</b><output data-cd-litres-val>30 litres</output></span><input type="range" min="8" max="32" step="1" value="30" data-cd-litres aria-label="Litres of chili" /></label>
+                  <div class="field">
+                    <p class="micro">Cover</p>
+                    <div class="seg fill" role="group" aria-label="Whether the pot and pans are covered">
+                      <button type="button" data-cd-cover="off" aria-pressed="true">Uncovered</button>
+                      <button type="button" data-cd-cover="on" aria-pressed="false">Lid and film</button>
+                    </div>
+                  </div>
+                  <div class="status" data-cd-status data-state="warn">Working out the night…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="cool-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The chili carries its heat out to its faces by conduction, so the model follows it cell by cell: through a pan's depth, from the floor to the top, and up and across a pot, from the axis to the wall. Its conductivity, density and heat capacity at each temperature come from what it is made of (USDA's chili con carne with beans: 76% water, then carbohydrate, protein, fat, fibre and ash), each part's own by the Choi and Okos equations.</p>
+                <p>At each face the walk-in's air draws heat off by convection, and the box's walls take radiation. Open chili also steams, which takes the heat to evaporate it. Under a film or a lid, the heat crosses the air gap to the cover, and the steam condenses there. The air's pull is the one number fitted: to Roberts and colleagues' four runs in a school's working walk-in cooler and freezer. Fitted the same way to Olds's six runs in an empty walk-in, the model's times to 70 °F and to 41 °F come within a fifth of all ten measured runs, and it agrees with Roberts that only the 2-inch pans in the freezer met both limits.</p>
+              </div>
+              <div>
+                <code class="formula">ρc · ∂T/∂t = ∇ · (k ∇T)<br />q_face = h (T_s − T_air) + εσ (T_s⁴ − T_air⁴) + ṁ_steam · h_fg</code>
+                <p class="model">Model: <code>coolDown</code>, the pans in slices 2 mm deep or less and the pot in rings and layers, stepped a minute or less at a time. Food properties: Choi and Okos, by temperature. Limits: FDA Food Code 3-501.14, 135 °F to 70 °F within 2 hours and to 41 °F within 6. The pans' rack moves from the freezer to the walk-in once their middle is at 41 °F. A last pan holding less than the others cools on its own, shallower and faster; the verdicts are the full pans'.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal bo-fig cd-fig hd-fig" id="hold">
+            <header class="fig-head">
+              <p class="todo">Pack the chili hot, and keep it hot until lunch</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage cd-stage hd-stage" data-hd-stage>
+                <canvas data-hd-canvas tabindex="0" aria-label="Four insulated food carriers side by side, each cut through the middle from front to back. Two hold six lidded hotel pans of chili on their rails, two hold a single pan in the bottom slot. Before the chili is packed, the two primed carriers hold a pan of near-boiling water. The chili's cut faces and the carriers' foam walls are coloured by their temperature through the morning. A cook stands beside them. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud bo-hud cd-hud" aria-hidden="true"><b data-hd-hud-clock>6:30 am</b><span data-hd-hud-doing>…</span><em data-hd-hud-note data-kind="hot">Priming</em></div>
+                <span class="bo-tag" data-hd-tag="fullPrimed" style="--c:#4ade80" hidden aria-hidden="true"><i>Full, primed</i><b>…</b></span>
+                <span class="bo-tag" data-hd-tag="fullCold" style="--c:#e2e8f0" hidden aria-hidden="true"><i>Full, cold</i><b>…</b></span>
+                <span class="bo-tag" data-hd-tag="onePrimed" style="--c:#c084fc" hidden aria-hidden="true"><i>1 pan, primed</i><b>…</b></span>
+                <span class="bo-tag" data-hd-tag="oneCold" style="--c:#f472b6" hidden aria-hidden="true"><i>1 pan, cold</i><b>…</b></span>
+              </div>
+              <div class="lab bo-lab cd-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles cd-tiles">
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#4ade80" data-hd-tile-box="fullPrimed"><span>Six pans, primed</span><b><i data-hd-tile="fullPrimed">…</i></b><small data-hd-tile-s="fullPrimed">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#e2e8f0" data-hd-tile-box="fullCold"><span>Six pans, cold</span><b><i data-hd-tile="fullCold">…</i></b><small data-hd-tile-s="fullCold">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#c084fc" data-hd-tile-box="onePrimed"><span>One pan, primed</span><b><i data-hd-tile="onePrimed">…</i></b><small data-hd-tile-s="onePrimed">…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#f472b6" data-hd-tile-box="oneCold"><span>One pan, cold</span><b><i data-hd-tile="oneCold">…</i></b><small data-hd-tile-s="oneCold">…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>Each carrier's coolest pan, an inch in from its corner</b><span class="wk-keys bo-keys"><span style="--k:#4ade80">Six, primed</span><span style="--k:#e2e8f0">Six, cold</span><span style="--k:#c084fc">One, primed</span><span style="--k:#f472b6">One, cold</span></span></p>
+                    <div class="bo-chart" data-hd-chart role="img" aria-label="Each carrier's coolest pan, read an inch in from its corner, against the clock from packing to 1 pm, with the van's ride from 10:30 to 11:15, lunch at 11:30, and the shading below 135 °F."></div>
+                    <p class="rs-map-note">The corners cool first: heat leaves a pan through its sides and ends as well as its lid, so a probe an inch in from a corner reads lower than one in the middle, and that reading is what is judged. Below 135 °F the chili has left hot holding.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">The chili cooled overnight is reheated in the morning and packed at 185 °F into insulated carriers for a lunch at 11:30 across town. Six pans fill a carrier; an order of one pan rides in a carrier of its own. Prime a carrier first with a pan of near-boiling water, or load it straight from the shelf, and the twin shows the morning in each.</p>
+                  <label class="range"><span><b>Chili done at</b><output data-hd-done-val>7:00 am</output></span><input type="range" min="360" max="630" step="15" value="420" data-hd-done aria-label="When the chili is done and packed" /></label>
+                  <div class="field">
+                    <p class="micro">Packed at</p>
+                    <div class="seg fill" role="group" aria-label="The chili's temperature when it is packed">
+                      <button type="button" data-hd-pack="185" aria-pressed="true">185 °F</button>
+                      <button type="button" data-hd-pack="165" aria-pressed="false">165 °F</button>
+                    </div>
+                  </div>
+                  <div class="status" data-hd-status data-state="warn">Working out the morning…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="hold-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Each pan's chili carries its heat to its faces by conduction, followed cell by cell through a quarter of the pan in three dimensions; its conductivity, density and heat capacity at each temperature come from its makeup, by the Choi and Okos equations. Under each lid, steam rises off the chili and condenses on the steel, carrying heat up to it. A pan's floor faces the lid below it across a finger's width of air, which heat crosses by convection and radiation. The pans' sides and ends face the carrier's inner skin across the gap to it, and their rims pass heat into the rails.</p>
+                <p>The carrier's wall is a polyethylene skin, 1.2 inches of polyurethane foam and another skin, followed in layers, its outside losing heat to the room's 72 °F air. Priming is 7 kg of water at 190 °F in the bottom slot with the door shut for half an hour, then taken out. Nothing is fitted. The patent for a carrier of this kind, US 7,134,552, gives food packed at 185 °F at least about six hours above 141 °F, and as much as fifteen. In the model, a lone pan in a primed carrier keeps its middle above 141 °F for about six hours. Six pans keep their coolest middle above it for about twenty: the middle pans lose heat only sideways, and no air leaks past the door's gasket.</p>
+              </div>
+              <div>
+                <code class="formula">ρc · ∂T/∂t = ∇ · (k ∇T)<br />q_gap = h_air (T_a − T_b) + σ (T_a⁴ − T_b⁴) / (1/ε_a + 1/ε_b − 1)</code>
+                <p class="model">Model: <code>holdHot</code>, each quarter pan in 288 cells, the wall in eight layers, stepped a minute at a time. Food properties: Choi and Okos, by temperature. Limits: FDA Food Code 3-501.16, hot food held at 135 °F or above; 3-403.11, food reheated for hot holding brought to 165 °F. The verdict is read in the carrier's coolest pan, an inch in from its corner, halfway down.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
           <figure class="fig reveal fl-fig" id="floor">
             <header class="fig-head">
               <p class="todo">Pick a menu, then move the blast chiller</p>
@@ -998,6 +1522,72 @@
               <div>
                 <code class="formula">walk = Σ_source 2 · pans_source · d(source, chiller) + 2 · loads · d(chiller, walk-in)</code>
                 <p class="model">Model: <code>placeChiller</code>. Distance fields over the free floor rank every spot; the routes and totals are A* paths with the chiller in place.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal bo-fig hc-fig" id="hood">
+            <header class="fig-head">
+              <p class="todo">Keep the hood: move the broilers, then seal the gap behind them</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage bo-stage hc-stage" data-hc-stage>
+                <canvas data-hc-canvas tabindex="0" aria-label="A 10-foot stainless canopy hood on a kitchen wall over three gas broilers on stands, steaks on their grates and a cook turning them. Smoke rises off the grates. Air comes up the gap between the broilers and the wall, or from the front once that gap is closed with a steel sheet. The smoke goes up into the hood or, when its fan pulls too little, rolls out under the hood's front edge into the kitchen. Drag to look around."></canvas>
+                <div class="wk-hud bo-hud hc-hud" aria-hidden="true"><b data-hc-hud-set>Flush with the edge, gap open</b><span data-hc-hud-doing>…</span><em data-hc-hud-note data-kind="spill">…</em></div>
+                <span class="bo-tag" data-hc-tag="gap" style="--c:#7dd3fc" hidden aria-hidden="true"><i>Gap behind</i><b>…</b></span>
+                <span class="bo-tag" data-hc-tag="lip" style="--c:#fb7185" hidden aria-hidden="true"><i>Hood's edge</i><b>…</b></span>
+                <p class="wk-legend hc-legend" aria-hidden="true"><span style="--k:#d4d4d8">Smoke</span><span style="--k:#7dd3fc">Air the smoke draws in</span></p>
+              </div>
+              <div class="lab bo-lab hc-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles bo-tiles hc-tiles">
+                    <div class="wk-tile bo-tile" style="--c:#fbbf24"><span>This setup needs</span><b><i data-hc-need>…</i></b><small data-hc-need-s>…</small></div>
+                    <div class="wk-tile bo-tile cd-tile" style="--c:#e2e8f0" data-hc-fan-box><span>The smoke</span><b><i data-hc-fan-t>…</i></b><small data-hc-fan-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#7dd3fc"><span>Gap behind</span><b><i data-hc-gap>…</i></b><small data-hc-gap-s>…</small></div>
+                    <div class="wk-tile bo-tile" style="--c:#c084fc"><span>Air to warm</span><b><i data-hc-warm>…</i></b><small data-hc-warm-s>…</small></div>
+                  </div>
+                  <div class="bo-chart-wrap">
+                    <p class="rs-map-head"><b>The least air that catches all the smoke, as measured</b><span class="wk-keys bo-keys hc-keys"><span style="--k:#4ade80">Caught at the fan's setting</span><span style="--k:#fb7185">Escapes</span><span class="line" style="--k:#fbbf24" data-hc-key-fan>Fan, 4,000 cfm</span><span class="code">The code's least</span></span></p>
+                    <div class="bo-chart" data-hc-chart role="img" aria-label="The least exhaust that catches all the smoke, measured with the broilers flush with the hood's front edge, 6 inches back and 12 inches back, each with the gap behind them open and sealed, against the fan's setting and the building code's least for this hood."></div>
+                    <p class="rs-map-note">Rising smoke drags the room's air in with it. Air coming up an open gap behind the broilers pushes the smoke forward, toward the hood's front edge, where it spills out when the fan pulls too little. With the gap sealed, the air comes from the front and pushes the smoke back into the hood. Standing the broilers further back leaves more hood in front of the smoke.</p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">The hood stays where it is. Three gas broilers stand under it, and its fan pulls 4,000 cubic feet of air a minute, the building code's least for broilers under a 10-foot hood. Stand them further back, close the gap behind them with a sheet of steel, turn the fan up or down, and see whether the smoke goes up the hood or out into the kitchen.</p>
+                  <div class="field">
+                    <p class="micro">The broilers' fronts</p>
+                    <div class="seg fill" role="group" aria-label="How far the broilers stand back from the hood's front edge">
+                      <button type="button" data-hc-at="0" aria-pressed="true">Flush</button>
+                      <button type="button" data-hc-at="1" aria-pressed="false">6 in back</button>
+                      <button type="button" data-hc-at="2" aria-pressed="false">12 in back</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The gap behind them</p>
+                    <div class="seg fill" role="group" aria-label="The gap between the broilers' backs and the wall">
+                      <button type="button" data-hc-seal="0" aria-pressed="true">Open</button>
+                      <button type="button" data-hc-seal="1" aria-pressed="false">Sealed</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>The hood's fan</b><output data-hc-fan-val>4,000 cfm</output></span><input type="range" min="2000" max="6000" step="100" value="4000" data-hc-fan aria-label="How much air the hood's fan pulls, in cubic feet a minute" /></label>
+                  <div class="status" data-hc-status data-state="warn">Setting up the line…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="hood-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The rates are measured. At the Food Service Technology Center's laboratory, three 3-foot gas underfired broilers, cooking, stood under a 10-foot wall canopy hood, and the exhaust was turned down until hot air first escaped past the hood's edges, watched by schlieren imaging, which shows hot air against cool. The least rate that caught it all is the setup's capture and containment rate. Flush with the hood's front edge, a 16.5-inch gap behind them, the broilers needed 5,100 cubic feet a minute; 6 inches back, 4,400; 12 inches back, 4,000. With the gap closed by a sheet from the broilers' backs to the wall: 3,400, 2,900 and 2,800 (Swierczyna and colleagues; the ASHRAE Handbook's kitchen ventilation chapter gives the first two).</p>
+                <p>The building code's least for a wall canopy hood over broilers, unless the hood is tested and listed for less, is 400 cubic feet a minute for each foot of hood: 4,000 for this one. Every cubic foot the fan pulls out comes back in as outdoor air, warmed in winter and cooled in summer; the warming on a 40 °F morning is the sensible heat of standard air. On screen, when the fan pulls less than the lab measured, part of the smoke rolls out under the hood's front edge, more of it the further short the fan is; the air feeding it comes up an open gap and leans it forward, or in from the front once the gap is sealed and leans it back.</p>
+              </div>
+              <div>
+                <code class="formula">caught ⇔ fan ≥ capture rate (measured)<br />q_warm = 1.08 · cfm · (70 °F − T_out)   Btu/h</code>
+                <p class="model">Model: <code>hoodCapture</code>, the laboratory's six measured rates. Code: the International Mechanical Code's 400 cfm per foot of a wall canopy hood over heavy-duty appliances. Standard air: 0.075 lb/ft³ at 0.24 Btu/lb·°F, so 1.08 Btu/h for each cfm and °F.</p>
               </div>
                 </div>
               </details>
@@ -1081,12 +1671,509 @@
         </div>
       </section>
 
+      <section class="sec" id="morning" aria-labelledby="morning-title" style="--chapter: #fbbf24">
+        <div class="wrap">
+          <div class="sec-head reveal">
+            <div>
+              <p class="kick"><span class="joint on" aria-hidden="true"></span><b>07</b><i></i>The morning</p>
+              <h2 class="d3" id="morning-title">Seven hundred lunches, <em class="g">one van</em>, 10:30.</h2>
+              <p class="kicker">
+                A caterer's whole order leaves the kitchen at once, so the morning is one long crunch, and the menu decides how bad it gets. A risotto keeps a cook stirring at the range. A tray of thighs goes in the oven and leaves them free. A braise made the day before only needs reheating. Film one cook through camera glasses, and see which two dishes one pair of hands can make at once. Swap the dishes, raise the order and change the crew to find where this kitchen runs out. Then put more cooks on the floor and see when they start waiting for each other. And when one kitchen is not enough, borrow a second across town for the morning. Or add one more combi, range or cook, and see which one moves the limit. And when a combi trips mid-morning, see what it costs the van, and know it the minute it happens.
+              </p>
+            </div>
+            <a class="more" href="#morning-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
+          </div>
+
+          <figure class="fig reveal gl-fig" id="glasses">
+            <header class="fig-head">
+              <p class="todo">Film one cook through camera glasses, then give them two dishes at once</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="gl-top">
+                <div class="stage gl-stage" data-gl-stage>
+                  <canvas data-gl-canvas tabindex="0" aria-label="The morning's kitchen with one cook in it, wearing camera glasses: two combi ovens and a six-burner range along the back, a worktable in front. The cook makes the two dishes picked, as the plan has them. Drag to look around."></canvas>
+                  <div class="wk-hud rs-hud gl-hud" aria-hidden="true"><b data-gl-hud-clock>6:00</b><span data-gl-hud-doing>…</span><em data-gl-hud-note hidden></em></div>
+                  <span class="gl-tag" data-gl-tag hidden aria-hidden="true">Camera glasses</span>
+                  <p class="wk-legend gl-legend" aria-hidden="true"><span class="cam">The camera at the corner of the frame, its lamp lit while it films</span></p>
+                </div>
+                <figure class="gl-pov">
+                  <div class="gl-screen"><canvas data-gl-pov aria-label="What the camera glasses see: the cook's own view of the work in front of them"></canvas><span class="gl-ts" data-gl-ts>GLASSES · 06:00</span><span class="gl-rec"><i></i>REC</span><span class="gl-seen" data-gl-seen>…</span></div>
+                  <figcaption>Through the glasses</figcaption>
+                </figure>
+              </div>
+              <div class="lab gl-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>Both at once</span><b><i data-gl-both>…</i></b><small data-gl-both-s>…</small></div>
+                    <div class="wk-tile"><span>One, then the other</span><b><i data-gl-apart>…</i></b><small data-gl-apart-s>…</small></div>
+                    <div class="wk-tile"><span>Saved by pairing</span><b><i data-gl-saved>…</i></b><small data-gl-saved-s>…</small></div>
+                    <div class="wk-tile"><span>Hands free</span><b><i data-gl-free>…</i></b><small data-gl-free-s>…</small></div>
+                  </div>
+                  <div class="gl-chart-wrap">
+                    <p class="rs-map-head"><b>The cook's hands, both ways</b><span class="wk-keys gl-keys"><span class="a" data-gl-key-a>Thighs</span><span class="b" data-gl-key-b>Risotto</span><span class="ov">In a combi, nobody needed</span></span></p>
+                    <div class="gl-chart" data-gl-chart role="img" aria-label="The two plans on one clock, minutes from the start. For each, a lane of the cook's work, each job a bar coloured by its dish and as tall as the share of the cook it takes; above it, each dish's time in a combi. A line marks when each plan is done, and the time saved by making both at once."></div>
+                    <p class="rs-map-note" data-gl-chart-note></p>
+                  </div>
+                  <div class="gl-cards-wrap">
+                    <p class="rs-map-head"><b>What the glasses taught the twin</b><span class="gl-cards-sub">each step lights up the first time the cook does it</span></p>
+                    <div class="gl-cards" data-gl-cards></div>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Film a cook once, and the twin knows how much of them each dish takes, and which two fit together.</p>
+                  <div class="field">
+                    <p class="micro">The first dish</p>
+                    <div class="seg fill gl-dishes" role="group" aria-label="The first dish" data-gl-dishes="0"></div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The second dish</p>
+                    <div class="seg fill gl-dishes" role="group" aria-label="The second dish" data-gl-dishes="1"></div>
+                  </div>
+                  <label class="range"><span><b>Lunches of each</b><output data-gl-portions-val>60 lunches</output></span><input type="range" min="20" max="160" step="10" value="60" data-gl-portions aria-label="Lunches of each dish" /></label>
+                  <div class="field">
+                    <p class="micro">On the stage</p>
+                    <div class="seg fill" role="group" aria-label="The plan on the stage">
+                      <button type="button" data-gl-plan="together" aria-pressed="true">Both at once</button>
+                      <button type="button" data-gl-plan="apart" aria-pressed="false">One, then the other</button>
+                    </div>
+                  </div>
+                  <div class="status" data-gl-status data-state="ok">Planning the two dishes…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="glasses-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The glasses film one cook making each dish, and the twin keeps what it sees as a card: the dish's steps, where each happens, how long each takes, and how much of that time it needs the cook's hands. Work at the table needs them all the time, and so does a risotto stirred at the range. A pan only minded needs half of them, since one cook can mind two. A combi needs them only to load it and unload it; while its program runs, nobody.</p>
+                <p>Then the twin plans the two dishes for one cook, with the same planner as the morning below: this kitchen's two combis and six burners, each dish's steps in order, in batches, and never more than one pair of hands at a time. Both at once, every step starts as soon as the cook and its station can take it. One, then the other, the second dish starts when the first is done. What pairing saves is the time the cook would have spent waiting on a combi, filled with the other dish's work. On the stage, each step plays slowed down the first time the cook does it, so you can watch the glasses film it; the same work again for later batches plays fast forward.</p>
+              </div>
+              <div>
+                <code class="formula">saved = one, then the other − both at once<br />hands free = both at once − minutes of hands-on work</code>
+                <p class="model">Model: <code>oneCook</code>, the morning's planner <code>soonest</code> for one cook with no van to make, from the two dishes' cards.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal mo-fig">
+            <header class="fig-head">
+              <p class="todo">Swap a dish, then raise the order until the van runs late</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage mo-stage" data-morning-stage>
+                <canvas data-morning-canvas tabindex="0" aria-label="A catering kitchen's hot side seen across its worktable: two combi ovens and a six-burner range, a worktable with three cutting boards, and insulated carriers stacking up by the door as the morning's pans are packed. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud mo-hud" aria-hidden="true"><b data-mo-hud-clock>6:00</b><span data-mo-hud-pans>…</span><em data-mo-hud-note>…</em></div>
+                <p class="wk-legend rs-legend mo-legend" aria-hidden="true"><span class="lit">Lit burner: a batch cooking</span><span class="door">Oven door open: loading or unloading</span><span class="unit">1 carrier = 6 hot pans</span></p>
+              </div>
+              <div class="lab mo-lab">
+                <div class="lab-view">
+                  <div class="rs-chart mo-chart" data-morning-chart role="img" aria-label="The morning's plan from 6:00: each cook's hands, the six burners, the two ovens and the table's three places, with the van at 10:30"></div>
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>The van leaves</span><b><i data-mo-van>…</i><em data-mo-van-d hidden></em></b><small data-mo-van-sub>…</small></div>
+                    <div class="wk-tile"><span>To leave at 10:30</span><b><i data-mo-cost>…</i></b><small data-mo-cost-sub>…</small></div>
+                    <div class="wk-tile"><span>Cooks' hands busy</span><b><i data-mo-hands>…</i><em data-mo-hands-d hidden></em></b><small data-mo-hands-sub>…</small></div>
+                    <div class="wk-tile"><span>Most meals by 10:30</span><b><i data-mo-limit>…</i></b><small data-mo-limit-sub>…</small></div>
+                  </div>
+                  <div class="rs-map-wrap">
+                    <p class="rs-map-head"><b>Where each menu runs out</b><span class="wk-keys rs-map-keys mo-ladder-keys"><span class="today">Cooked this morning</span><span class="ahead">With what keeps made the day before</span><span class="order">This order</span></span></p>
+                    <div class="mo-ladder-box" data-morning-ladder role="img" aria-label="For each of the eight menus, the most meals this crew gets onto the 10:30 van with every dish at its best at lunch, cooked this morning and with what keeps made the day before"></div>
+                    <p class="rs-map-note" data-morning-ladder-note></p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <div class="seg fill" role="group" aria-label="Menu">
+                    <button type="button" data-mo-preset="written" aria-pressed="true">As written</button>
+                    <button type="button" data-mo-preset="swapped" aria-pressed="false">Every swap</button>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The menu · how long each dish holds · press to swap</p>
+                    <ul class="wk-menu" data-mo-menu></ul>
+                  </div>
+                  <label class="range"><span><b>Meals on the van</b><output data-mo-meals-val>700 meals</output></span><input type="range" min="200" max="1400" step="50" value="700" data-mo-meals aria-label="Meals on the van" /></label>
+                  <div class="field">
+                    <p class="micro">The crew</p>
+                    <div class="seg fill" role="group" aria-label="Cooks">
+                      <button type="button" data-mo-crew="2" aria-pressed="false">2 cooks</button>
+                      <button type="button" data-mo-crew="3" aria-pressed="true">3 cooks</button>
+                      <button type="button" data-mo-crew="4" aria-pressed="false">4 cooks</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The day before</p>
+                    <div class="seg fill" role="group" aria-label="The day before">
+                      <button type="button" data-mo-ahead="no" aria-pressed="true">All this morning</button>
+                      <button type="button" data-mo-ahead="yes" aria-pressed="false">Make what keeps</button>
+                    </div>
+                  </div>
+                  <div class="status" data-mo-status data-state="warn">Planning the morning…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="morning-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The kitchen has two 10-pan combi ovens, a six-burner range and a worktable with room for three cooks, and a crew of two to four. Each meal is one of the three dishes, 40, 35 and 25% of the order, plus a salad and bread. Each dish is a chain of stages: prep at the table, a pot or pan on the range, a program in an oven, and packing into hotel pans for the van. Work at the table takes a whole cook. A pan on the range takes half a cook, since one cook can mind two, and a risotto or a skillet of tortillas takes all of one. Only two cooks fit at the range, one at each half, so a third has to wait for a place there. An oven takes a cook to load and to unload, nobody while it runs, and one dish to a program.</p>
+                <p>The plan steps from one event to the next. A free cook pans up food just off the heat first, then takes the ready stage with the most work still behind it, at the station they're already at when they can. Each dish starts cooking as early as leaves it at its best when lunch is served at 11:30, and no more than 90 minutes before it has to. The van leaves when the last pan is packed. Making what keeps the day before moves the prep that keeps a day, and all the cooking of the dishes that keep, to the day before; this morning they are only reheated.</p>
+                <p>The limit chart finds, for each menu, the most meals that leave at 10:30 with nothing past its best: it halves the gap between an order that makes the van and one that doesn't until they are ten meals apart, and an order on screen that makes the van sets it higher. The chart under the kitchen is the plan itself; the cooks act out each stretch of it.</p>
+              </div>
+              <div>
+                <code class="formula">start ≥ 11:30 − holding time − cooking time<br />van = max(10:30, last pan packed)</code>
+                <p class="model">Model: <code>planMorning</code>. Batch sizes, minutes per portion and holding times are set for a catering commissary.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal cr-fig" id="crowd">
+            <header class="fig-head">
+              <p class="todo">Add cooks until they get in each other's way</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage cr-stage" data-crowd-stage>
+                <canvas data-crowd-canvas tabindex="0" aria-label="A commissary kitchen seen from the front: two combi ovens, two ranges, a braising pan and a steam kettle under one long hood, a prep island across the aisle, reach-ins on the left wall and the pack-out on the right. Up to eight cooks loop between them a pan at a time; anyone standing still because someone is in their way is ringed in red. Drag to look around."></canvas>
+                <div class="wk-hud cr-hud" aria-hidden="true"><b data-cr-hud-name>As built · 8 cooks</b><span data-cr-hud-clock>…</span><em data-cr-hud-wait>…</em></div>
+                <p class="wk-legend cr-legend" aria-hidden="true"><span class="body">Waiting on someone</span><span class="place">Waiting for a free place</span><span class="heat">Where waits piled up</span></p>
+              </div>
+              <div class="lab cr-lab">
+                <div class="lab-view">
+                  <div class="rs-chart cr-chart" data-crowd-chart role="img" aria-label="Pans an hour for one to eight cooks: as built, with the island pulled back, and with nobody ever in anybody's way"></div>
+                  <p class="wk-keys cr-keys" aria-hidden="true"><span class="built">As built, island 42 in from the line</span><span class="moved">Island pulled back to 60 in</span><span class="ghost">Nobody ever in the way</span></p>
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>Pans an hour</span><b><i data-cr-pans>…</i></b><small data-cr-pans-s>…</small></div>
+                    <div class="wk-tile"><span>Lost to each other</span><b><i data-cr-lost>…</i></b><small data-cr-lost-s>…</small></div>
+                    <div class="wk-tile"><span>Each cook stands waiting</span><b><i data-cr-wait>…</i></b><small data-cr-wait-s>…</small></div>
+                    <div class="wk-tile"><span>The other island</span><b><i data-cr-other>…</i><em data-cr-other-d hidden></em></b><small data-cr-other-s>…</small></div>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">One person can't walk through another.</p>
+                  <div class="field">
+                    <p class="micro">The island · the hood stays put</p>
+                    <div class="seg fill" role="group" aria-label="The island">
+                      <button type="button" data-cr-key="built" aria-pressed="true">As built, 42 in</button>
+                      <button type="button" data-cr-key="moved" aria-pressed="false">Pulled back, 60 in</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>Cooks on the floor</b><output data-cr-crew-val>8 cooks</output></span><input type="range" min="1" max="8" step="1" value="8" data-cr-crew aria-label="Cooks on the floor" /></label>
+                  <div class="status" data-cr-status data-state="warn">Running the crew…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="crowd-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>The kitchen is 9 m by 4.4 m. Along the back wall, under one 24 ft hood, stand two combi ovens, two six-burner ranges, a tilting braising pan and a steam kettle. Across the hot aisle is an island of two 96-inch tables with four prep places on each side. Two reach-ins stand on the left wall, and the pack-out table and carriers on the right. As built, the island is 42 inches from the line. Pulled back, it is 60 inches from the line, and the aisle behind it shrinks from 62 to 44 inches.</p>
+                <p>Each cook works one pan at a time:</p>
+                <ul>
+                  <li>8 seconds at a reach-in;</li>
+                  <li>40 seconds of prep at their own place on the island;</li>
+                  <li>45 seconds of hands-on work at the nearest free place on the line;</li>
+                  <li>8 seconds to pack it, then back to the reach-ins.</li>
+                </ul>
+                <p>Every walk is planned on the cook's own footsteps. It leaves only when the whole path stays clear of everyone else's body, both while the cook walks and while they stand at the end. A cook who finds the way blocked waits where they are and tries again each second. After two seconds, anyone standing idle in their way steps into the nearest free place.</p>
+                <p>Ghost cooks walk through each other, so they only ever wait for a free reach-in door, line place or pack-out place. Each setting runs three twenty-minute mornings, the cooks starting their first pans 5, 7 and 9 seconds apart, because one morning's loss swings with when the cooks happen to meet. Pans an hour pool the pans packed between minute 4 and minute 20 of all three, and the floor marks every wait in all three. The kitchen on screen plays the middle morning at three times speed.</p>
+              </div>
+              <div>
+                <code class="formula">lost = 1 − pans with bodies ÷ pans as ghosts</code>
+                <p class="model">Model: <code>runCrowd</code>, on the crowd planner that walks the cooks in the kitchen at the top of the page. Seconds per pan are set for a commissary hot line.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal pr-fig" id="pair">
+            <header class="fig-head">
+              <p class="todo">Borrow a second kitchen across town</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage pr-stage" data-pair-stage>
+                <div class="pr-half" data-pr-half="hub">
+                  <canvas data-pair-canvas="hub" tabindex="0" aria-label="The hub's kitchen: two combi ovens and a six-burner range across the aisle from a worktable, its cooks working the morning, and insulated carriers by the door that roll out when its van leaves at 10:30. Drag to look around both kitchens."></canvas>
+                  <div class="wk-hud pr-hud" aria-hidden="true"><b>The hub</b><span data-pr-hud-clock>6:00</span><em data-pr-hud-note="hub">…</em></div>
+                </div>
+                <div class="pr-half" data-pr-half="far">
+                  <canvas data-pair-canvas="far" tabindex="0" aria-label="The second kitchen, across town, built the same: its cooks work their share of the order, and its carriers roll out when its van leaves at 10:00. Drag to look around both kitchens."></canvas>
+                  <div class="wk-hud pr-hud" aria-hidden="true"><b>Across town</b><em data-pr-hud-note="far">…</em></div>
+                </div>
+              </div>
+              <div class="lab pr-lab">
+                <div class="lab-view">
+                  <div class="rs-chart pr-chart" data-pair-chart role="img" aria-label="For each kitchen and each dish it cooks: the time in which a batch must come off the heat to make that kitchen's van and still be at its best at lunch, each batch's time, the vans and lunch at 11:30"></div>
+                  <p class="wk-keys pr-keys" aria-hidden="true"><span class="win">Cooked in here: at its best at lunch, and on the van</span><span class="tick">A batch off the heat</span><span class="bad">Past its best, or after the van</span></p>
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>Lunch at 11:30</span><b><i data-pr-lunch>…</i></b><small data-pr-lunch-s>…</small></div>
+                    <div class="wk-tile"><span>Past their best</span><b><i data-pr-past>…</i></b><small data-pr-past-s>…</small></div>
+                    <div class="wk-tile"><span>Cooked across town</span><b><i data-pr-far>…</i></b><small data-pr-far-s>…</small></div>
+                    <div class="wk-tile"><span>Most meals by lunch</span><b><i data-pr-limit>…</i><em data-pr-limit-d hidden></em></b><small data-pr-limit-s>…</small></div>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Only food that keeps can travel.</p>
+                  <div class="seg fill" role="group" aria-label="Kitchens">
+                    <button type="button" data-pr-mode="alone" aria-pressed="false">The hub alone</button>
+                    <button type="button" data-pr-mode="both" aria-pressed="true">Both kitchens</button>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The menu · how long each dish holds · where it's cooked · press to swap</p>
+                    <ul class="wk-menu pr-menu" data-pr-menu></ul>
+                  </div>
+                  <label class="range"><span><b>Meals for lunch</b><output data-pr-meals-val>1,400 meals</output></span><input type="range" min="400" max="2400" step="50" value="1400" data-pr-meals aria-label="Meals for lunch" /></label>
+                  <div class="field">
+                    <p class="micro">Cooks across town · the hub has three</p>
+                    <div class="seg fill" role="group" aria-label="Cooks across town">
+                      <button type="button" data-pr-crew="2" aria-pressed="true">2 cooks</button>
+                      <button type="button" data-pr-crew="3" aria-pressed="false">3 cooks</button>
+                    </div>
+                  </div>
+                  <div class="status" data-pr-status data-state="warn">Planning both kitchens…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="pair-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Both kitchens are the one above: two 10-pan combi ovens, a six-burner range and a worktable for three cooks. The hub has three cooks and its van leaves at 10:30, as before. The second kitchen is half an hour farther from the client, so its van leaves at 10:00, and both arrive for lunch at 11:30.</p>
+                <p>Each dish on the menu, and the salad and bread, is cooked all at the hub, half at each kitchen, or all across town. Each kitchen then plans its share of the morning on its own, as the morning above is planned with everything cooked on the day, against its own van. A dish made across town sits half an hour longer before lunch, so it can go there only if it keeps longer than the hour and a half from that van to lunch. Lunch is served when the later van arrives, and a portion is past its best if it came off the heat longer before lunch than its dish keeps.</p>
+                <p>For the order on screen every possible split is planned, and the best one is shown. If any split gets lunch out on time with every portion at its best, the one that carries the least across town wins, so the second kitchen is drafted only for what the hub cannot do itself. If none does, the soonest lunch wins, then the fewest portions past their best, then the most time to spare in the kitchen nearest to missing its van. For the most meals, each split is tried at ten meals more than the best so far and, if it makes lunch, raised by halving.</p>
+              </div>
+              <div>
+                <code class="formula">cooked ≥ 11:30 − holding time<br />cooked ≤ the van − packing<br />lunch = the later van + its drive</code>
+                <p class="model">Model: <code>bestPair</code> on <code>planMorning</code>, the morning above, run for each kitchen with its own van.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+
+          <figure class="fig reveal kt-fig" id="kit">
+            <header class="fig-head">
+              <p class="todo">Buy one thing, then see if the limit moves</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage kt-stage" data-kit-stage>
+                <canvas data-kit-canvas tabindex="0" aria-label="The morning's kitchen with room at both ends of its line: a third combi oven rolls in at the left end when it is bought, a second six-burner range at the right end, and a fourth cook joins the crew. The floor in front of a station glows red while every place at it is taken, and a cook with free hands while work waits for room wears a pause badge. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud mo-hud kt-hud" aria-hidden="true"><b data-kt-hud-clock>6:00</b><span data-kt-hud-pans>…</span><em data-kt-hud-note>…</em></div>
+                <p class="wk-legend rs-legend kt-legend" aria-hidden="true"><span class="full">Red floor: every place at a station taken</span><span class="wait">Pause badge: a cook free, waiting for room</span><span class="unit">1 carrier = 6 hot pans</span></p>
+              </div>
+              <div class="lab kt-lab">
+                <div class="lab-view">
+                  <div class="rs-chart kt-chart" data-kit-chart role="img" aria-label="Minute by minute from 6:00 until the van leaves: how many of the combis, the range places and the table places are in use, how many cooks are at work and how many stand free waiting for room, with every stretch where a station is full in red"></div>
+                  <p class="wk-keys kt-keys" aria-hidden="true"><span class="use">In use</span><span class="full">Full: every place taken</span><span class="wait">Cooks free, waiting for room</span></p>
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>The van leaves</span><b><i data-kt-van>…</i><em data-kt-van-d hidden></em></b><small data-kt-van-s>…</small></div>
+                    <div class="wk-tile"><span>Most meals by 10:30</span><b><i data-kt-limit>…</i><em data-kt-limit-d hidden></em></b><small data-kt-limit-s>…</small></div>
+                    <div class="wk-tile"><span>Full in the last hour</span><b><i data-kt-full>…</i></b><small data-kt-full-s>…</small></div>
+                    <div class="wk-tile"><span>Waiting for room</span><b><i data-kt-wait>…</i></b><small data-kt-wait-s>…</small></div>
+                  </div>
+                  <div class="rs-map-wrap">
+                    <p class="rs-map-head"><b>What each purchase buys</b><span class="wk-keys rs-map-keys mo-ladder-keys"><span class="today">Most meals on the 10:30 van, all at their best</span><span class="order">This order</span></span></p>
+                    <div class="mo-ladder-box" data-kit-ladder role="img" aria-label="For the menu on screen, the most meals that make the 10:30 van with every portion at its best: as built, with a third combi, with a second range, with a fourth cook, and with everything bought now"></div>
+                    <p class="rs-map-note" data-kit-ladder-note></p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Buy for the station that is full.</p>
+                  <div class="field">
+                    <p class="micro">Add to the kitchen · press again to take it out</p>
+                    <div class="seg fill kt-buy" role="group" aria-label="Add to the kitchen">
+                      <button type="button" data-kt-buy="combi" aria-pressed="false">A third combi</button>
+                      <button type="button" data-kt-buy="range" aria-pressed="false">A second range</button>
+                      <button type="button" data-kt-buy="cook" aria-pressed="false">A fourth cook</button>
+                    </div>
+                  </div>
+                  <div class="field">
+                    <p class="micro">The menu · how long each dish holds · where it cooks · press to swap</p>
+                    <ul class="wk-menu kt-menu" data-kt-menu></ul>
+                  </div>
+                  <label class="range"><span><b>Meals on the van</b><output data-kt-meals-val>1,400 meals</output></span><input type="range" min="50" max="2000" step="10" value="1400" data-kt-meals aria-label="Meals on the van" /></label>
+                  <div class="status" data-kt-status data-state="warn">Planning the morning…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="kit-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>This is the kitchen above, planned the same way, with three cooks and the van at 10:30. A third combi stands at the left end of the line and works like the other two: one dish to a program, up to ten pans. A second six-burner range stands at the right end with room for two more cooks, one at each half, and a cook minding pans stays at the range they started at until those pans are done. A fourth cook works like the other three. The worktable and its three places stay as they are.</p>
+                <p>A station is full while every place at it is taken: every combi in use from loading to unloading, both halves of every range worked or all its burners lit, all three table places in use. A cook waits for room when their hands are free and work is ready that could start but for room at its station. The chart counts both, minute by minute, and the tiles sum them over the hour before the van leaves.</p>
+                <p>For the menu on screen, the most meals is found for the kitchen as built and for every choice of purchases: the gap between an order that makes the van with every portion at its best and one that doesn't is halved until they are ten meals apart.</p>
+              </div>
+              <div>
+                <code class="formula">full = every place at the station taken<br />waiting = hands free, work ready, no room</code>
+                <p class="model">Model: <code>planMorning</code> with the combis, ranges and crew bought, and <code>morningLimit</code> for the most meals.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal tp-fig" id="trip">
+            <header class="fig-head">
+              <p class="todo">Trip a combi mid-morning, and see what it costs the van</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage tp-stage" data-trip-stage>
+                <canvas data-trip-canvas tabindex="0" aria-label="The morning's kitchen with one combi tripped: it goes dark at the time picked, its program stopped, and the floor in front of it glows red until it is back. A cook with free hands while work waits for a combi wears a pause badge. A camera on a stand at the front left watches the line, its view's edges drawn faintly; the two screens below show what it sees. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud mo-hud kt-hud tp-hud" aria-hidden="true"><b data-tp-hud-clock>6:00</b><span data-tp-hud-van>…</span><em data-tp-hud-note hidden></em></div>
+                <p class="wk-legend rs-legend tp-legend" aria-hidden="true"><span class="out">Red floor: the combi that is out</span><span class="wait">Pause badge: a cook free, waiting for a combi</span></p>
+              </div>
+              <div class="tp-mons">
+                <figure class="tp-mon" data-tp-mon="twin">
+                  <div class="tp-screen"><canvas data-trip-cam="twin" aria-label="The camera's view as the twin expects it, from the plan"></canvas><span class="tp-ts" data-tp-ts="twin">CAM 1 · 06:00</span><span class="tp-src">TWIN</span></div>
+                  <figcaption>What the twin expects: the plan</figcaption>
+                </figure>
+                <figure class="tp-mon" data-tp-mon="seen">
+                  <div class="tp-screen"><canvas data-trip-cam="seen" aria-label="The camera's view of the morning with the combi tripped, with the twin's mark on what differs from the plan"></canvas><span class="tp-box" data-tp-box hidden></span><span class="tp-ts" data-tp-ts="seen">CAM 1 · 06:00</span><span class="tp-src rec"><i></i>REC</span><span class="tp-flag" data-tp-flag hidden></span></div>
+                  <figcaption>What the camera sees</figcaption>
+                </figure>
+              </div>
+              <div class="lab tp-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>The van leaves</span><b><i data-tp-van>…</i><em data-tp-van-d hidden></em></b><small data-tp-van-s>…</small></div>
+                    <div class="wk-tile"><span>Seen at</span><b><i data-tp-known>…</i></b><small data-tp-known-s>…</small></div>
+                    <div class="wk-tile"><span>Past their best</span><b><i data-tp-best>…</i></b><small data-tp-best-s>…</small></div>
+                    <div class="wk-tile"><span>Trips that cost nothing</span><b><i data-tp-free>…</i></b><small data-tp-free-s>…</small></div>
+                  </div>
+                  <div class="rs-map-wrap tp-map-wrap">
+                    <p class="rs-map-head"><b>Every trip, and what it costs</b><span class="wk-keys rs-map-keys tp-keys"><span class="ok">Costs nothing</span><span class="pb">Van as planned, more past their best</span><span class="l1">Van later</span><span class="l4">An hour or more later</span><span class="load">The combi's loads, as planned</span></span></p>
+                    <div class="tp-map" data-trip-map role="img" aria-label="For each combi, every trip on a grid: across, when it trips, every ten minutes from 6:00 to 10:20; down, how long it is out, ten to ninety minutes. Each cell is coloured by what that trip costs the van. Above each grid, the combi's loads as planned."></div>
+                    <p class="rs-map-note" data-trip-map-note></p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Know what a trip would cost before it happens, and the minute it does.</p>
+                  <div class="field">
+                    <p class="micro">Which combi trips</p>
+                    <div class="seg fill tp-oven" role="group" aria-label="Which combi trips">
+                      <button type="button" data-tp-oven="0" aria-pressed="true">The left combi</button>
+                      <button type="button" data-tp-oven="1" aria-pressed="false">The right combi</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>It trips at</b><output data-tp-at-val>9:20</output></span><input type="range" min="0" max="260" step="10" value="200" data-tp-at aria-label="When the combi trips" /></label>
+                  <label class="range"><span><b>Out for</b><output data-tp-for-val>60 min</output></span><input type="range" min="10" max="90" step="10" value="60" data-tp-for aria-label="How long the combi is out" /></label>
+                  <div class="field">
+                    <p class="micro">The menu · how long each dish holds · where it cooks · press to swap</p>
+                    <ul class="wk-menu kt-menu" data-tp-menu></ul>
+                  </div>
+                  <label class="range"><span><b>Meals on the van</b><output data-tp-meals-val>800 meals</output></span><input type="range" min="100" max="1400" step="10" value="800" data-tp-meals aria-label="Meals on the van" /></label>
+                  <div class="status" data-tp-status data-state="warn">Planning the morning and mapping every trip…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="trip-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>This is the kitchen above with three cooks and the van at 10:30, planned the same way. Then one combi trips: it goes dark at the time picked and comes back when its time out is up. A program running in it stops, and runs the rest of its minutes once the combi is back; nothing goes into it while it is out, and food that is done can still come out. The kitchen keeps to its plan: no dish starts sooner than the plan had it, and the cooks take the work as it comes, as they would have.</p>
+                <p>The map runs that morning for every trip on its grid: each combi, tripping every ten minutes from 6:00 to 10:20, out for ten to ninety minutes, 486 mornings in all. A trip costs nothing when the van leaves no later than planned and no more portions are past their best at lunch. Lunch moves with the van, so a late van also means food held longer.</p>
+                <p>The two screens are the camera's view from its stand. The left one is the twin's picture of the planned morning; the right one is the morning with the combi out, as the camera would show it. They part the minute the combi goes dark, and the twin marks the combi on the camera's picture. It cannot know then how long the combi will be out, but it has the map: the column for that minute shows what every length of outage would cost the van, while there is still time to act.</p>
+              </div>
+              <div>
+                <code class="formula">costs nothing = van no later, nothing more past its best<br />486 trips = 2 combis × 27 start times × 9 lengths</code>
+                <p class="model">Model: <code>carryOn</code> with the combi out, from <code>planMorning</code>'s plan; the map is every trip on the grid.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+          <figure class="fig reveal cv-fig" id="cameras">
+            <header class="fig-head">
+              <p class="todo">Stand a second camera, and see which hands it brings into view</p>
+              <span class="tagged">Interactive</span>
+            </header>
+            <div class="fig-body">
+              <div class="stage tp-stage cv-stage" data-cv-stage>
+                <canvas data-cv-canvas tabindex="0" aria-label="The morning's kitchen with three cooks, watched by one or two cameras on stands, each camera's view edged in its colour. A ring round each hand at work shows how many cameras see it: green both, amber one, red neither. A line runs from each camera to each hand at work in its picture, in the camera's colour where nothing is in the way, red and cut short where something is. Drag to look around."></canvas>
+                <div class="wk-hud rs-hud mo-hud tp-hud cv-hud" aria-hidden="true"><b data-cv-hud-clock>6:00</b><span data-cv-hud-seen>…</span><em data-cv-hud-note hidden></em></div>
+                <p class="wk-legend rs-legend cv-legend" aria-hidden="true"><span class="both">Seen by both cameras</span><span class="one">By one</span><span class="none">By neither</span><span class="cut">Sight line cut</span></p>
+              </div>
+              <div class="tp-mons cv-mons">
+                <figure class="tp-mon" data-cv-mon="0">
+                  <div class="tp-screen"><canvas data-cv-cam="0" aria-label="What the first camera sees, with a ring round each hand at work it sees and a dashed ring round each one in its picture that something hides"></canvas><svg class="cv-marks" data-cv-marks="0" viewBox="0 0 160 90" preserveAspectRatio="none" aria-hidden="true"></svg><span class="tp-ts" data-cv-ts="0">CAM 1 · 06:00</span><span class="tp-src rec"><i></i>REC</span></div>
+                  <figcaption data-cv-cap="0">Camera 1, front left</figcaption>
+                </figure>
+                <figure class="tp-mon" data-cv-mon="1">
+                  <div class="tp-screen"><canvas data-cv-cam="1" aria-label="What the second camera sees, with the same rings"></canvas><svg class="cv-marks" data-cv-marks="1" viewBox="0 0 160 90" preserveAspectRatio="none" aria-hidden="true"></svg><span class="tp-ts" data-cv-ts="1">CAM 2 · 06:00</span><span class="tp-src rec"><i></i>REC</span><span class="cv-off" data-cv-off hidden>No second camera</span></div>
+                  <figcaption data-cv-cap="1">Camera 2</figcaption>
+                </figure>
+              </div>
+              <div class="lab cv-lab">
+                <div class="lab-view">
+                  <div class="wk-tiles">
+                    <div class="wk-tile"><span>Hands in view</span><b><i data-cv-seen>…</i><em data-cv-seen-d hidden></em></b><small data-cv-seen-s>…</small></div>
+                    <div class="wk-tile"><span>Seen by both</span><b><i data-cv-both>…</i></b><small data-cv-both-s>…</small></div>
+                    <div class="wk-tile"><span>Longest out of sight</span><b><i data-cv-gap>…</i></b><small data-cv-gap-s>…</small></div>
+                    <div class="wk-tile"><span>Fixed in space to</span><b><i data-cv-fix>…</i></b><small data-cv-fix-s>…</small></div>
+                  </div>
+                  <div class="rs-map-wrap cv-chart-wrap">
+                    <p class="rs-map-head"><b>Every hand at work, all morning</b><span class="wk-keys cv-keys"><span class="both">Both cameras</span><span class="one">One</span><span class="none">Neither</span></span></p>
+                    <div class="cv-strip" data-cv-strip role="img" aria-label="For each cook, two lanes, the left hand above the right, across the morning from 6:00: green where both cameras see the hand at work, amber where one does, red where neither does, and blank where the cook is not at work."></div>
+                    <div class="cv-bars" data-cv-bars role="img" aria-label="For each station, how long the cooks' hands are at work there, and the shares of that time seen by both cameras, by one and by neither."></div>
+                    <p class="rs-map-note" data-cv-note></p>
+                  </div>
+                </div>
+                <div class="lab-side">
+                  <p class="pv-lead">Plan the cameras in the twin before you buy them.</p>
+                  <div class="field">
+                    <p class="micro">Where the second camera stands</p>
+                    <div class="seg fill cv-spot" role="group" aria-label="Where the second camera stands">
+                      <button type="button" data-cv-spot="none" aria-pressed="false">No second camera</button>
+                      <button type="button" data-cv-spot="beside" aria-pressed="false">Beside the first</button>
+                      <button type="button" data-cv-spot="front-right" aria-pressed="false">Front right</button>
+                      <button type="button" data-cv-spot="left-end" aria-pressed="false">Left end of the aisle</button>
+                      <button type="button" data-cv-spot="line-end" aria-pressed="true">End of the line</button>
+                    </div>
+                  </div>
+                  <label class="range"><span><b>Both cameras up at</b><output data-cv-height-val>2.6 m</output></span><input type="range" min="1.8" max="3" step="0.1" value="2.6" data-cv-height aria-label="How high the cameras stand" /></label>
+                  <div class="status" data-cv-status data-state="warn">Watching the morning from each camera…</div>
+                </div>
+              </div>
+            </div>
+            <figcaption class="fig-foot how" id="cameras-how">
+              <details>
+                <summary class="how-title">How it's computed</summary>
+                <div class="how-body">
+              <div>
+                <p>Footage is what the twin learns a kitchen from: how long each step takes, which hands it needs, how full each pan goes. A step no camera sees is one it cannot time. This is the kitchen of the figures above on a morning of the written menu: 400 meals and three cooks, the prep at the table from 6:00, facing the front of the kitchen, then the range from 10:15, with the cooks' backs to it, where they stir the braise and, from 10:41, sear the steak. The van leaves at 12:02. The stage plays only the stretches with hands at work, as a camera that records on motion keeps only those, and cuts across the hours between.</p>
+                <p>Every 15 seconds of the morning, the twin takes the cooks as they stand and draws a straight line from each camera's lens to three points on each hand at work: the wrist, the palm and the fingertips. A hand at work is a cook at a station doing a step; a cook walking, or standing with nothing to do, does not count. A camera sees a point when it is in its picture and nothing solid crosses the line to it, and it sees a hand when it sees two of its three points. The cooks' bodies are rounded tubes round their bones, fitted to the jacket and the sleeves: the torso as wide and as deep as the chest, the head with its cap, the arms, the hands and the legs. A cook's own forearm hides the hand too, when the camera looks down the sleeve. The kitchen's pieces are boxes: each combi a shell round its cavity, so a hand reaching in shows through the doorway while the door stands open; the door where it stands; the range with its flue riser and high shelf; the table with its raised edge, legs and shelf; the walls of the pan being packed; the carriers as they stack up; a stockpot on a burner. Drawn from each camera as the screen draws the scene, the picture and these solids call a hand seen or hidden the same way 88 to 93 times in 100, by where the second camera stands.</p>
+                <p>The cameras are 4K, 3,840 pixels across a picture 77° wide and 48° high. Each picture puts a hand on a line from its camera, to within a pixel, and with two pictures the hand is where the two lines cross. Where they cross at a wide angle, a pixel's error moves the crossing about a pixel's width; where they cross at a narrow angle, as from two cameras side by side, it slides far along them. The figure gives the error in the worst direction, for a pixel out in each picture, at the middle of the morning's hands seen by both.</p>
+              </div>
+              <div>
+                <code class="formula">in view = seen by either camera<br />seen = 2 of 3 points in the picture, nothing in the way<br />error = 1 / √λ<sub>min</sub>(Σ (I − u uᵀ) / (σ d)²) ≈ σ d / √(1 − |cos θ|)<br />σ = one pixel = 1 / 2,426 radian</code>
+                <p class="model">Model: <code>coverOf</code> over the morning's moments, from <code>handSeen</code> and <code>fixError</code>, with <code>planMorning</code>'s plan.</p>
+              </div>
+                </div>
+              </details>
+            </figcaption>
+          </figure>
+        </div>
+      </section>
+
       <!-- ============================ 07 ALL FIVE KITCHENS ============================ -->
       <section class="sec" id="fleet" aria-labelledby="fleet-title" style="--chapter: #f59e0b">
         <div class="wrap">
           <div class="sec-head reveal">
             <div>
-              <p class="kick"><span class="joint on" aria-hidden="true"></span><b>07</b><i></i>All five kitchens</p>
+              <p class="kick"><span class="joint on" aria-hidden="true"></span><b>08</b><i></i>All five kitchens</p>
               <h2 class="d3" id="fleet-title">Five kitchens, <em class="g">side by side</em>.</h2>
               <p class="kicker">
                 Run every kitchen through the same model. Switch them all to induction, or to a 38 °C summer day, and compare the power, the exhaust, the cooling and the heat at the line.
@@ -1138,7 +2225,7 @@
             <div>
               <p class="kick"><span class="joint on" aria-hidden="true"></span>Under the hood</p>
               <h2 class="d2" id="arch-title">One model of each kitchen, <em class="g">from drawing to physics</em>.</h2>
-              <p class="kicker">The pictures and the numbers on this page come from the same build files and solvers that FrankenSim runs in Rust.</p>
+              <p class="kicker">The kitchens on this page are built from the same files the Rust engine reads. The stove, oven, walk-in and delivery-box figures run four of its solvers; the figures after them run models written for this page, each with its sources under How it's computed.</p>
             </div>
           </div>
 
@@ -1161,7 +2248,7 @@
             <li>
               <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01" /></svg></span>
               <h3><span>4</span>Your browser</h3>
-              <p>TypeScript copies of four solvers run on this page, tested against the engine's reference kernels.</p>
+              <p>TypeScript copies of four of the engine's solvers, matching its reference kernels to twelve decimal places, and the page's own models of the morning, the week, the cooling, the cameras and more.</p>
             </li>
           </ol>
 

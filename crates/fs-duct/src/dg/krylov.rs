@@ -190,6 +190,7 @@ pub(super) struct KrylovKernel {
     /// `sum_i b_row[i] port_cols_phi2[col][i] / dt`, formed once at build.
     pub(super) impedance: Vec<f64>,
     build_estimate: f64,
+    lossless: bool,
     stats: Arc<KrylovStats>,
     scratch: Scratch,
 }
@@ -466,6 +467,7 @@ impl<M: DgMedium> DgDuct<M> {
             port_cols_phi2: Vec::new(),
             impedance: Vec::new(),
             build_estimate: 0.0,
+            lossless: self.is_lossless_operator(),
             stats: Arc::new(KrylovStats::default()),
             scratch: Scratch::default(),
         };
@@ -596,7 +598,15 @@ impl DgPropagator {
                 }
             }
         }
-        self.finish_series_step(state, &kernel.ports, &efforts, e_prev, next_tilde, &int_tilde)
+        self.finish_series_step(
+            state,
+            &kernel.ports,
+            &efforts,
+            e_prev,
+            next_tilde,
+            &int_tilde,
+            kernel.lossless,
+        )
     }
 
     /// Measured use of the Krylov kernel (dimension, substeps, nonzeros), or `None` on the dense and

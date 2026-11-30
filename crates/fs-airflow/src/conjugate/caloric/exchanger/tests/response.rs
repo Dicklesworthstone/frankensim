@@ -341,14 +341,18 @@ fn a_response_that_misses_unity_by_three_summed_allowances_is_still_refused() {
             first.first_outlet_enthalpy_gain += 3.0 * response.first_enthalpy_gain_error_allowance;
             assert!(matches!(
                 first.check(&exchanger, response_config()),
-                Err(ExchangerError::Unresolved("exchanger enthalpy-response gate"))
+                Err(ExchangerError::Unresolved(
+                    "exchanger enthalpy-response gate"
+                ))
             ));
             let mut second = response;
             second.second_outlet_enthalpy_gain +=
                 3.0 * response.second_enthalpy_gain_error_allowance;
             assert!(matches!(
                 second.check(&exchanger, response_config()),
-                Err(ExchangerError::Unresolved("exchanger enthalpy-response gate"))
+                Err(ExchangerError::Unresolved(
+                    "exchanger enthalpy-response gate"
+                ))
             ));
         }
     });

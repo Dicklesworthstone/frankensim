@@ -172,10 +172,10 @@ impl NetworkGravity {
         }
         for (i, plenum) in plenums.iter().enumerate() {
             poll(cancelled)?;
-            let (state, volume) = candidate_plenums.map_or(
-                (plenum.state, plenum.volume_m3),
-                |(states, motion)| (states[i], motion[i].final_volume_m3),
-            );
+            let (state, volume) = candidate_plenums
+                .map_or((plenum.state, plenum.volume_m3), |(states, motion)| {
+                    (states[i], motion[i].final_volume_m3)
+                });
             let mass = state.density * volume;
             sum.add(
                 mass,

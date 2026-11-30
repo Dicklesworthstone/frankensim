@@ -395,7 +395,6 @@ fn spatial_faces_refuse_wrong_sources_unresolved_energy_and_invalid_axes_then_re
     );
 }
 
-
 #[test]
 fn spatial_no_slip_wall_carries_two_shears_heat_and_wall_work() {
     let mut op = prepared3(0.0);

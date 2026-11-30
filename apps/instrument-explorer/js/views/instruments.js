@@ -34,6 +34,11 @@ export function familyCard(f) {
     c.inside + c.outside
       ? h('div.measure', null, splitBar(c.inside, c.outside), h('span.small', null, `${c.inside} of ${c.inside + c.outside} measures inside`))
       : null,
+    f.ledger && f.ledger.held_out && f.ledger.held_out.notes
+      ? h('p.small.muted', null,
+        `Tuned: ${f.ledger.tuned.inside}/${f.ledger.tuned.inside + f.ledger.tuned.outside} (${f.ledger.tuned.notes}n) · `
+        + `Held-out: ${f.ledger.held_out.inside}/${f.ledger.held_out.inside + f.ledger.held_out.outside} (${f.ledger.held_out.notes}n)`)
+      : null,
     f.summary && !f.summary_derived ? h('p.summary', null, f.summary) : null,
     ladder(f.milestones));
 }
@@ -48,7 +53,10 @@ export async function render(root) {
     h('p.lede', null,
       `A badge sums up how a family's graded notes compare with real recordings of the same notes. A measure is `, h('b', null, 'inside'),
       ` when the simulation differs from the recording by no more than real recordings of the instrument differ from each other. `,
-      `${t.graded_notes} notes are graded so far; ${t.measures_inside} of their ${measured} measures (${fmt.pct(t.measures_inside / measured)}) are inside.`),
+      `${t.graded_notes} notes are graded so far; ${t.measures_inside} of their ${measured} measures (${fmt.pct(t.measures_inside / measured)}) are inside.`,
+      t.held_out_notes
+        ? ` Committed grade ledger split: tuned ${t.tuned_inside}/${t.tuned_inside + t.tuned_outside} (${t.tuned_notes} notes), held-out ${t.held_out_inside}/${t.held_out_inside + t.held_out_outside} (${t.held_out_notes} notes).`
+        : ''),
     h('div.badgekey', null, Object.keys(BADGES).map(b => badge(b))),
     h('p.small.muted', null, 'The five boxes on each card are the qualification gates, QP1 to Q5. Each fills as the work it depends on is closed; green means the gate itself has passed. ',
       h('a', { href: '#/method' }, 'What the gates mean')));

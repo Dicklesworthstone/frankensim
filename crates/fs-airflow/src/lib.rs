@@ -9,19 +9,51 @@
 //! nominal estimates, without interval root certificates.
 
 /// Hydrostatic two-layer wall openings with simultaneous directional exchange.
+#[cfg(feature = "coupled-networks")]
 pub mod stratified;
+
+/// Gosney–Olama (1975) bi-directional doorway and walk-in infiltration kernel.
+pub mod opening;
+
+/// Type I / Type II commercial kitchen exhaust hood plume, C&C, MUA, and baffle-grease physics.
+pub mod hood_plume;
+
+/// Coupled steady indoor wet-bulb globe temperature (WBGT) heat-stress kernel.
+pub mod wbgt;
 
 /// Conservative two-zone rooms, pressure-coupled vents and thermal walls.
 #[cfg(feature = "compartment-fire")]
 pub mod compartment;
 
+/// Reusable `fs-ports::Component` adapters for commercial kitchen compartments,
+/// Gosney–Olama openings, fan-duct networks, heat exchangers, and Wave-1 lumped cooling coils.
+#[cfg(feature = "component")]
+pub mod component;
+
+/// Reusable `fs-ports::Component` adapter for Type I / Type II commercial kitchen
+/// exhaust hoods (plume capture, baffle grease deposition, MUA balance, and WBGT).
+#[cfg(feature = "component")]
+pub mod hood_component;
+
+#[cfg(feature = "coupled-networks")]
 pub mod composite;
+#[cfg(feature = "coupled-networks")]
 pub mod conjugate;
+#[cfg(feature = "coupled-networks")]
 pub mod graph;
+#[cfg(feature = "coupled-networks")]
 pub mod qoi;
+#[cfg(feature = "coupled-networks")]
 pub mod registered_qoi;
+#[cfg(feature = "coupled-networks")]
 pub mod requirement_composition;
 
+#[cfg(feature = "coupled-networks")]
+pub use network_core::*;
+
+#[cfg(feature = "coupled-networks")]
+mod network_core {
+use crate::graph;
 use core::fmt;
 use fs_convection::CorrelationInputs;
 use fs_evidence::{
@@ -102,13 +134,13 @@ impl FanPoint {
 /// Validated monotone fan data and its physical authority.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanCurve {
-    name: String,
-    points: Vec<FanPoint>,
-    source: SourceProvenance,
-    pressure_tolerance_rel: f64,
-    tolerance_basis: ToleranceBasis,
-    admissible_min_flow: VolumetricFlowRate,
-    speed_ratio_domain: (f64, f64),
+    pub(crate) name: String,
+    pub(crate) points: Vec<FanPoint>,
+    pub(crate) source: SourceProvenance,
+    pub(crate) pressure_tolerance_rel: f64,
+    pub(crate) tolerance_basis: ToleranceBasis,
+    pub(crate) admissible_min_flow: VolumetricFlowRate,
+    pub(crate) speed_ratio_domain: (f64, f64),
 }
 
 impl FanCurve {
@@ -327,11 +359,11 @@ pub enum FanArrangement {
 /// One or more identical fans at a declared speed ratio.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FanBank {
-    curve: FanCurve,
-    count: usize,
-    arrangement: FanArrangement,
-    speed_ratio: f64,
-    gas_scaling: graph::thermal::medium::fan::FanGasScaling,
+    pub(crate) curve: FanCurve,
+    pub(crate) count: usize,
+    pub(crate) arrangement: FanArrangement,
+    pub(crate) speed_ratio: f64,
+    pub(crate) gas_scaling: graph::thermal::medium::fan::FanGasScaling,
 }
 
 impl FanBank {
@@ -406,7 +438,10 @@ impl FanBank {
     /// composition. Such a bank cannot be rebound as original reference data.
     #[must_use]
     pub fn has_material_density(&self) -> bool {
-        !matches!(self.gas_scaling, graph::thermal::medium::fan::FanGasScaling::Unbound)
+        !matches!(
+            self.gas_scaling,
+            graph::thermal::medium::fan::FanGasScaling::Unbound
+        )
     }
 
     /// Common numerical inlet state retained through direct and nested
@@ -423,8 +458,13 @@ impl FanBank {
     pub(crate) fn material_pressure_limit(&self) -> Option<f64> {
         match &self.gas_scaling {
             graph::thermal::medium::fan::FanGasScaling::Unbound => None,
-            graph::thermal::medium::fan::FanGasScaling::Medium(binding) => Some(binding.domain().maximum_pressure_fraction),
-            graph::thermal::medium::fan::FanGasScaling::Composed { maximum_pressure_fraction, .. } => Some(*maximum_pressure_fraction),
+            graph::thermal::medium::fan::FanGasScaling::Medium(binding) => {
+                Some(binding.domain().maximum_pressure_fraction)
+            }
+            graph::thermal::medium::fan::FanGasScaling::Composed {
+                maximum_pressure_fraction,
+                ..
+            } => Some(*maximum_pressure_fraction),
         }
     }
 
@@ -441,7 +481,8 @@ impl FanBank {
             FanArrangement::Series => speed_squared * self.count as f64,
             FanArrangement::Parallel => speed_squared,
         };
-        self.gas_density_binding().map_or(factor, |gas| factor * gas.density_ratio())
+        self.gas_density_binding()
+            .map_or(factor, |gas| factor * gas.density_ratio())
     }
 
     fn domain(&self) -> Interval {
@@ -505,7 +546,7 @@ pub struct LossElement {
     ///
     /// Absence means that no validated operating domain was supplied. It must
     /// remain cardless rather than being widened to an unconstrained claim.
-    regime_validity: Option<ValidityDomain>,
+    pub(crate) regime_validity: Option<ValidityDomain>,
 }
 
 impl LossElement {
@@ -706,7 +747,7 @@ pub fn sharp_edged_orifice_loss(
 
 /// Explicit leakage path, kept distinct so a network cannot silently omit it.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LeakageElement(LossElement);
+pub struct LeakageElement(pub(crate) LossElement);
 
 impl LeakageElement {
     /// Mark a validated loss element as the enclosure leakage path.
@@ -858,8 +899,8 @@ enum ResistanceBound {
 /// Enclosure network with one mandatory, explicit leakage branch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnclosureNetwork {
-    full: LossNetwork,
-    leakage_name: String,
+    pub(crate) full: LossNetwork,
+    pub(crate) leakage_name: String,
 }
 
 impl EnclosureNetwork {
@@ -1778,7 +1819,9 @@ impl fmt::Display for AirflowError {
                 formatter,
                 "a {topology} fan-system composition needs at least two member banks"
             ),
-            Self::MaterialFanComposition { reason } => write!(formatter, "material fan composition: {reason}"),
+            Self::MaterialFanComposition { reason } => {
+                write!(formatter, "material fan composition: {reason}")
+            }
             Self::NoCommonSeriesDomain {
                 low_bits,
                 high_bits,
@@ -1963,3 +2006,4 @@ impl fmt::Display for AirflowError {
 }
 
 impl std::error::Error for AirflowError {}
+}

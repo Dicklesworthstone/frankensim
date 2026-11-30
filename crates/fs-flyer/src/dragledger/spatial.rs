@@ -151,7 +151,10 @@ impl DragLedger {
             if !velocity.iter().all(|v| v.is_finite()) {
                 return Err(air_invalid());
             }
-            let speed = velocity[0].hypot(velocity[1]).hypot(velocity[2]);
+            let speed = fs_math::det::hypot(
+                fs_math::det::hypot(velocity[0], velocity[1]),
+                velocity[2],
+            );
             if !speed.is_finite() {
                 return Err(overflow());
             }

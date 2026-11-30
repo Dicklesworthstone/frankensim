@@ -1,0 +1,28 @@
+frankensim.constitutive-source.v1
+model	open_door_bare	kitchen-doorway-infiltration-v1	1	0	zero	bounded
+parameter	open_door_bare	discharge_coeff_cd	0.663	1
+parameter	open_door_bare	doorway_flow_factor_df	1	1
+parameter	open_door_bare	traffic_opening_factor_dt	0.8	1
+parameter	open_door_bare	effectiveness_reduction	0	1
+parameter	open_door_bare	air_curtain_jet_velocity	0	m/s
+validity	open_door_bare	T_cold	233.15	288.15	K
+validity	open_door_bare	T_warm	283.15	323.15	K
+validity	open_door_bare	H_door	1.8	3.2	m
+model	vinyl_strip_curtain	kitchen-doorway-infiltration-v1	1	0	zero	bounded
+parameter	vinyl_strip_curtain	discharge_coeff_cd	0.663	1
+parameter	vinyl_strip_curtain	doorway_flow_factor_df	0.8	1
+parameter	vinyl_strip_curtain	traffic_opening_factor_dt	0.8	1
+parameter	vinyl_strip_curtain	effectiveness_reduction	0.85	1
+parameter	vinyl_strip_curtain	air_curtain_jet_velocity	0	m/s
+validity	vinyl_strip_curtain	T_cold	233.15	288.15	K
+validity	vinyl_strip_curtain	T_warm	283.15	323.15	K
+validity	vinyl_strip_curtain	H_door	1.8	3.2	m
+model	air_curtain_medium	kitchen-doorway-infiltration-v1	1	0	zero	bounded
+parameter	air_curtain_medium	discharge_coeff_cd	0.663	1
+parameter	air_curtain_medium	doorway_flow_factor_df	0.8	1
+parameter	air_curtain_medium	traffic_opening_factor_dt	0.8	1
+parameter	air_curtain_medium	effectiveness_reduction	0.72	1
+parameter	air_curtain_medium	air_curtain_jet_velocity	8.5	m/s
+validity	air_curtain_medium	T_cold	233.15	288.15	K
+validity	air_curtain_medium	T_warm	283.15	323.15	K
+validity	air_curtain_medium	H_door	1.8	3.2	m

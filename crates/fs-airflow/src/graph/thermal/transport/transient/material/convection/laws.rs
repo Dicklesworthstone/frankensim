@@ -259,7 +259,9 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
                     &surface.transport(),
                     volume_flow.abs() / area,
                     point.characteristic_length,
-                ).map(|_| ()).map_err(FlowConvectionError::Envelope)
+                )
+                .map(|_| ())
+                .map_err(FlowConvectionError::Envelope)
             };
             let average = flow.average(branch).abs();
             let endpoints = [flow.initial(branch), flow.final_flow(branch)];
@@ -301,9 +303,11 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
             }
             let admit = |flow: f64| {
                 if correlation == CorrelationId::SiederTateTurbulent {
-                    let surface = point.surface.ok_or_else(|| source_error(
-                        SourceGraphError::Invalid("tube convection requires retained wall viscosity"),
-                    ))?;
+                    let surface = point.surface.ok_or_else(|| {
+                        source_error(SourceGraphError::Invalid(
+                            "tube convection requires retained wall viscosity",
+                        ))
+                    })?;
                     let diameter = point.characteristic_length.value();
                     let circular_area = core::f64::consts::PI * diameter * diameter / 4.0;
                     if !positive(circular_area)
@@ -314,13 +318,20 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
                             "Sieder-Tate requires the original circular pipe area and diameter",
                         )));
                     }
-                    let length = settings.length_over_hydraulic_diameter.ok_or_else(|| source_error(
-                        SourceGraphError::Invalid("tube convection requires heated length/diameter"),
-                    ))?;
+                    let length = settings.length_over_hydraulic_diameter.ok_or_else(|| {
+                        source_error(SourceGraphError::Invalid(
+                            "tube convection requires heated length/diameter",
+                        ))
+                    })?;
                     evaluate_tube_from_material(
-                        &point.thermal.transport(), &surface.transport(), flow.abs() / area,
-                        point.characteristic_length, length,
-                    ).map(|_| ()).map_err(FlowConvectionError::Envelope)
+                        &point.thermal.transport(),
+                        &surface.transport(),
+                        flow.abs() / area,
+                        point.characteristic_length,
+                        length,
+                    )
+                    .map(|_| ())
+                    .map_err(FlowConvectionError::Envelope)
                 } else {
                     evaluate_forced_from_material(
                         correlation,
@@ -328,7 +339,9 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
                         flow.abs() / area,
                         point.characteristic_length,
                         settings,
-                    ).map(|_| ()).map_err(FlowConvectionError::Envelope)
+                    )
+                    .map(|_| ())
+                    .map_err(FlowConvectionError::Envelope)
                 }
             };
             // Native evaluation already admitted the actual average. Check
@@ -371,7 +384,8 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
                     plate_speed(volume_flow, area, direction)?,
                     start,
                     point.characteristic_length,
-                ).map_err(|error| FlowConvectionError::Envelope(error.into()))?;
+                )
+                .map_err(|error| FlowConvectionError::Envelope(error.into()))?;
             }
         }
         GraphConvectionLaw::AidingVerticalPlate {
@@ -381,12 +395,11 @@ pub(super) fn admit_envelope<M: ThermalFluidTransport>(
         } => {
             let (frame, tangent, area) =
                 mixed_geometry(core, thermal, point.fluid_cell, branch, plate_up)?;
-            let expansion_per_k =
-                point.thermal.volumetric_expansion_per_k().ok_or_else(|| {
-                    source_error(SourceGraphError::Invalid(
-                        "mixed convection requires the retained original source expansion",
-                    ))
-                })?;
+            let expansion_per_k = point.thermal.volumetric_expansion_per_k().ok_or_else(|| {
+                source_error(SourceGraphError::Invalid(
+                    "mixed convection requires the retained original source expansion",
+                ))
+            })?;
             let admit = |volume_flow: f64| {
                 let speed = volume_flow / area;
                 let admission = frame

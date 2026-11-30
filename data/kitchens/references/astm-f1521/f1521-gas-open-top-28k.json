@@ -1,0 +1,87 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f1521-gas-open-top-28k",
+  "family": "gas-ranges-and-woks",
+  "standard": "ASTM F1521-22, water heat-up energy efficiency test: 20.0 lb of water at 70 F heated at full input to 200 F in a lidded pot",
+  "source": {
+    "lab": "Frontier Energy (Food Service Technology Center)",
+    "report": "501324020.02-R0",
+    "issued": "2024-08",
+    "library": "https://www.caenergywise.com/report-library/cooktops/",
+    "pdf_sha256": "97ff940441ef69b6c30b48ea9217133bebf150fb692483a58120041a4621629b",
+    "pdf_bytes": 2701944,
+    "pages": "3-6"
+  },
+  "appliance": {
+    "kind": "gas open-top range burner, cast top grate",
+    "rated_input_btu_h": 28000,
+    "measured_input_btu_h": 29296,
+    "standing_pilot_btu_h": 576,
+    "note": "input rates are the report's measured values at the higher heating value of the utility gas; the equipment energy excludes the pilots of the other burners (report p.6)"
+  },
+  "site": {
+    "place": "Charlotte, NC",
+    "elevation_m": 229,
+    "elevation_source": "Charlotte Douglas airport elevation, 748 ft; the lab's own altitude is not stated",
+    "gas_hhv_btu_scf": [
+      1052,
+      1053,
+      1053
+    ]
+  },
+  "vessel": {
+    "material": "aluminum",
+    "diameter_in": 13.0,
+    "height_in": 9.0,
+    "capacity_qt": 20,
+    "lid": true,
+    "cp_btu_lb_f": 0.22
+  },
+  "load": {
+    "water_lb": 20.0,
+    "cp_btu_lb_f": 1.0
+  },
+  "runs": [
+    {
+      "test": 1,
+      "date": "2024-07-17",
+      "ambient_f": 72.3,
+      "time_min": 12.67,
+      "vessel_lb": 6.408,
+      "t_initial_f": 70.3,
+      "t_final_f": 200.0,
+      "equipment_energy_btu": 6275,
+      "efficiency_pct": 44.2
+    },
+    {
+      "test": 2,
+      "date": "2024-07-18",
+      "ambient_f": 72.0,
+      "time_min": 12.83,
+      "vessel_lb": 6.353,
+      "t_initial_f": 69.3,
+      "t_final_f": 200.4,
+      "equipment_energy_btu": 6297,
+      "efficiency_pct": 44.6
+    },
+    {
+      "test": 3,
+      "date": "2024-07-18",
+      "ambient_f": 72.8,
+      "time_min": 12.83,
+      "vessel_lb": 6.368,
+      "t_initial_f": 68.5,
+      "t_final_f": 200.2,
+      "equipment_energy_btu": 6286,
+      "efficiency_pct": 44.8
+    }
+  ],
+  "reported": {
+    "efficiency_pct": 44.5,
+    "efficiency_u95_abs_pct": 0.7,
+    "production_capacity_lb_h": 93.9,
+    "production_capacity_u95_lb_h": 1.7,
+    "simmer_btu_h": 7989
+  },
+  "uncertainty_rule": "F1521: at least three replicates; U95 = t(0.975, n-1) s / sqrt(n); the test is valid when U95 <= 10% of the mean"
+}

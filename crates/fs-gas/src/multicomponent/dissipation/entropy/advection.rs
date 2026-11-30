@@ -6,8 +6,10 @@
 //! No molecular heat-only bath formula or characteristic-wave entropy is inferred.
 
 use super::reservoir::EntropyExchange;
-use super::{Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas,
-    MolecularEntropyControl, Primitive, poll, positive, scalar};
+use super::{
+    Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas,
+    MolecularEntropyControl, Primitive, poll, positive, scalar,
+};
 use crate::multicomponent::evolve::Stage;
 use crate::multicomponent::flux::ExteriorEntropyEffort;
 use crate::multicomponent::{Cell, MAX_COMPONENTS};
@@ -68,10 +70,10 @@ impl ExteriorTransportInventory {
     ) -> Self {
         let n = report.before.species_count;
         let mut transfers = [[0.0; MAX_COMPONENTS]; 2];
-        for (end, total) in [
-            &report.left_boundary_change,
-            &report.right_boundary_change,
-        ].into_iter().enumerate() {
+        for (end, total) in [&report.left_boundary_change, &report.right_boundary_change]
+            .into_iter()
+            .enumerate()
+        {
             transfers[end][..n].copy_from_slice(&total.species_masses[..n]);
             transfers[end][n] = total.momentum;
             transfers[end][n + 1] = total.energy;
@@ -95,11 +97,14 @@ impl ExteriorEntropyAccount {
     /// Equal source reference coordinates alone do not identify the prescribed
     /// exterior states. Accepted transfers must use the same cached efforts.
     pub(super) fn same_efforts(&self, other: &Self) -> bool {
-        self.ends.iter().zip(&other.ends).all(|(left, right)| match (left, right) {
-            (None, None) => true,
-            (Some(left), Some(right)) => left.same_effort(right),
-            _ => false,
-        })
+        self.ends
+            .iter()
+            .zip(&other.ends)
+            .all(|(left, right)| match (left, right) {
+                (None, None) => true,
+                (Some(left), Some(right)) => left.same_effort(right),
+                _ => false,
+            })
     }
 
     /// A complete interval keeps the same prescribed exterior states and
@@ -124,12 +129,19 @@ impl ExteriorEntropyAccount {
         for (end, trace) in exterior.into_iter().enumerate() {
             if let Some((state, primitive)) = trace {
                 ends[end] = Some(ExteriorEntropyEffort::new(
-                    gas, state, primitive, reference_temperature, reference_density,
+                    gas,
+                    state,
+                    primitive,
+                    reference_temperature,
+                    reference_density,
                     cancelled,
                 )?);
             }
         }
-        Ok(Self { ends, accepted_inventory: None })
+        Ok(Self {
+            ends,
+            accepted_inventory: None,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -145,7 +157,9 @@ impl ExteriorEntropyAccount {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(EntropyExchange, ExteriorTransportInventory), FlowError> {
         if !positive(dt) || !areas.into_iter().all(positive) {
-            return Err(FlowError::EntropyDomain("exterior entropy quadrature measure"));
+            return Err(FlowError::EntropyDomain(
+                "exterior entropy quadrature measure",
+            ));
         }
         let n = gas.species_count();
         let m = n + 2;
@@ -188,7 +202,8 @@ impl ExteriorEntropyAccount {
                 None => {
                     // A stationary reflecting end transfers only pressure impulse.
                     if first[..n].iter().chain(&second[..n]).any(|x| *x != 0.0)
-                        || first[n + 1] != 0.0 || second[n + 1] != 0.0
+                        || first[n + 1] != 0.0
+                        || second[n + 1] != 0.0
                     {
                         return Err(FlowError::EntropyDomain(
                             "unowned advective species or energy transfer",
@@ -200,14 +215,12 @@ impl ExteriorEntropyAccount {
             for k in 0..n {
                 poll(cancelled)?;
                 inventory.throughput[k] = inventory.throughput[k]
-                    + weight * (Dd::from_f64(first[k].abs())
-                        + Dd::from_f64(second[k].abs()));
+                    + weight * (Dd::from_f64(first[k].abs()) + Dd::from_f64(second[k].abs()));
                 scalar(inventory.throughput[k])?;
             }
         }
-        let exchange = self.exchange_from_inventory(
-            gas, &inventory, reference_entropy, cancelled,
-        )?;
+        let exchange =
+            self.exchange_from_inventory(gas, &inventory, reference_entropy, cancelled)?;
         Ok((exchange, inventory))
     }
 
@@ -233,12 +246,12 @@ impl ExteriorEntropyAccount {
             let transfers = &inventory.transfers[end];
             let input = match &self.ends[end] {
                 Some(effort) => effort.entropy_input(
-                    &transfers[..n + 2], inventory.signed_measure[end], cancelled,
+                    &transfers[..n + 2],
+                    inventory.signed_measure[end],
+                    cancelled,
                 )?,
                 None => {
-                    if transfers[..n].iter().any(|value| *value != 0.0)
-                        || transfers[n + 1] != 0.0
-                    {
+                    if transfers[..n].iter().any(|value| *value != 0.0) || transfers[n + 1] != 0.0 {
                         return Err(FlowError::EntropyDomain(
                             "unowned accepted exterior species or energy transfer",
                         ));
@@ -264,7 +277,6 @@ impl ExteriorEntropyAccount {
         scalar(exchange.input)?;
         Ok(exchange)
     }
-
 }
 
 impl EntropyTracker {
@@ -295,19 +307,29 @@ impl EntropyTracker {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), FlowError> {
         poll(cancelled)?;
-        if self.boundary.is_some() || self.accepted != 0 || !self.exterior.is_empty()
+        if self.boundary.is_some()
+            || self.accepted != 0
+            || !self.exterior.is_empty()
             || !self.matches_source(gas)
         {
-            return Err(FlowError::EntropyDomain("exterior entropy requires a fresh source account"));
+            return Err(FlowError::EntropyDomain(
+                "exterior entropy requires a fresh source account",
+            ));
         }
-        self.exterior.try_reserve_exact(count).map_err(|_| FlowError::Allocation)?;
+        self.exterior
+            .try_reserve_exact(count)
+            .map_err(|_| FlowError::Allocation)?;
         for pair in exterior {
             poll(cancelled)?;
             if self.exterior.len() == count {
                 return Err(FlowError::EntropyDomain("exterior entropy branch count"));
             }
             self.exterior.push(ExteriorEntropyAccount::new(
-                gas, self.reference_temperature, &self.reference_density, pair, cancelled,
+                gas,
+                self.reference_temperature,
+                &self.reference_density,
+                pair,
+                cancelled,
             )?);
         }
         if self.exterior.len() != count {
@@ -338,9 +360,19 @@ impl EntropyTracker {
         }
         let completion = (|| {
             let (exchange, inventory) = exterior.stage_pair(
-                gas, a, b, dt, areas, [true; 2], &self.reference_entropy, cancelled,
+                gas,
+                a,
+                b,
+                dt,
+                areas,
+                [true; 2],
+                &self.reference_entropy,
+                cancelled,
             )?;
-            Ok((self.exterior_step_report(gas, &exchange, cancelled)?, inventory))
+            Ok((
+                self.exterior_step_report(gas, &exchange, cancelled)?,
+                inventory,
+            ))
         })();
         match completion {
             Ok((report, inventory)) => {
@@ -385,11 +417,21 @@ impl EntropyTracker {
             let mut count = 0;
             for (index, (a, b, areas, mask)) in stages.into_iter().enumerate() {
                 poll(cancelled)?;
-                let exterior = self.exterior.get_mut(index).ok_or(FlowError::EntropyDomain(
-                    "network exterior entropy stage count",
-                ))?;
+                let exterior = self
+                    .exterior
+                    .get_mut(index)
+                    .ok_or(FlowError::EntropyDomain(
+                        "network exterior entropy stage count",
+                    ))?;
                 let (exchange, inventory) = exterior.stage_pair(
-                    gas, a, b, dt, areas, mask, &self.reference_entropy, cancelled,
+                    gas,
+                    a,
+                    b,
+                    dt,
+                    areas,
+                    mask,
+                    &self.reference_entropy,
+                    cancelled,
                 )?;
                 // These physical SSP transfers become readable by a composing
                 // owner only after the complete network account is admitted.
@@ -410,7 +452,9 @@ impl EntropyTracker {
                 count += 1;
             }
             if count != self.exterior.len() {
-                return Err(FlowError::EntropyDomain("network exterior entropy stage count"));
+                return Err(FlowError::EntropyDomain(
+                    "network exterior entropy stage count",
+                ));
             }
             self.exterior_step_report(gas, &total, cancelled)
         })();
@@ -446,11 +490,13 @@ impl EntropyTracker {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<EntropyExchange, FlowError> {
         poll(cancelled)?;
-        if !self.matches_source(gas) || !transport.matches_source(gas)
+        if !self.matches_source(gas)
+            || !transport.matches_source(gas)
             || self.exterior.is_empty()
             || self.exterior.len() != transport.exterior.len()
             || self.initial_temperature.len() != transport.initial_temperature.len()
-            || transport.accepted != 1 || transport.completed_exterior_report.is_none()
+            || transport.accepted != 1
+            || transport.completed_exterior_report.is_none()
         {
             return Err(FlowError::EntropyDomain(
                 "reacting network requires an admitted matching exterior transport account",
@@ -459,11 +505,18 @@ impl EntropyTracker {
         let mut total = EntropyExchange::default();
         for (original, accepted) in self.exterior.iter().zip(&transport.exterior) {
             poll(cancelled)?;
-            let inventory = accepted.accepted_inventory.as_ref().ok_or(
-                FlowError::EntropyDomain("missing accepted network exterior transfers"),
-            )?;
+            let inventory =
+                accepted
+                    .accepted_inventory
+                    .as_ref()
+                    .ok_or(FlowError::EntropyDomain(
+                        "missing accepted network exterior transfers",
+                    ))?;
             let exchange = original.exchange_from_inventory(
-                gas, inventory, &self.reference_entropy, cancelled,
+                gas,
+                inventory,
+                &self.reference_entropy,
+                cancelled,
             )?;
             total.input = total.input + exchange.input;
             scalar(total.input)?;
@@ -491,7 +544,8 @@ impl EntropyTracker {
         // Subtract actual boundary transfer before applying source reference
         // constants; physical entropy carried by entering/leaving species stays.
         let relative = self.inventory_with_reaction(
-            gas.species_count(), true,
+            gas.species_count(),
+            true,
             Some((&exchange.species, &exchange.throughput)),
         )?;
         let generation = self.trial_entropy - exchange.input;
@@ -507,7 +561,8 @@ impl EntropyTracker {
         Ok(ExteriorMixtureEntropyReport {
             source_entropy_change_j_k: scalar(self.trial_entropy + reference)?,
             boundary_entropy_input_j_k: [
-                scalar(exchange.source_input[0])?, scalar(exchange.source_input[1])?,
+                scalar(exchange.source_input[0])?,
+                scalar(exchange.source_input[1])?,
             ],
             entropy_generation_j_k: change,
             source_entropy_generation_j_k: scalar(generation + reference_residual)?,
@@ -522,7 +577,8 @@ impl EntropyTracker {
     pub(in crate::multicomponent) fn exterior_transport_inventory(
         &self,
     ) -> ExteriorTransportInventory {
-        self.exterior.first()
+        self.exterior
+            .first()
             .and_then(|account| account.accepted_inventory)
             .expect("accepted exterior step retained native conservative transfers")
     }

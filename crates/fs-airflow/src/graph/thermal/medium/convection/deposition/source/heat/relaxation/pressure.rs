@@ -93,8 +93,14 @@ pub struct PumpRelaxationConvection<'a, F> {
 #[derive(Debug)]
 pub enum PressureCoolantError<E> {
     Invalid(&'static str),
-    Source { section: usize, source: E },
-    Material { section: usize, source: MaterialError },
+    Source {
+        section: usize,
+        source: E,
+    },
+    Material {
+        section: usize,
+        source: MaterialError,
+    },
     Hydraulic(SeriesPressureError),
     Pump(PumpOperatingError),
     Convection(ConvectionHeatError<E>),
@@ -122,15 +128,30 @@ pub struct PressureRelaxationConvection<F, L = F> {
 }
 
 fn checkpoint<E>(cx: &Cx<'_>, gate: &CancelGate) -> Result<(), PressureCoolantError<E>> {
-    if cx.checkpoint().is_err() { gate.request(); }
-    if gate.is_requested() { Err(PressureCoolantError::Cancelled) } else { Ok(()) }
+    if cx.checkpoint().is_err() {
+        gate.request();
+    }
+    if gate.is_requested() {
+        Err(PressureCoolantError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 fn finite<E>(x: f64) -> Result<f64, PressureCoolantError<E>> {
-    if x.is_finite() { Ok(x) } else { Err(PressureCoolantError::Invalid("unrepresentable coolant pressure/heat")) }
+    if x.is_finite() {
+        Ok(x)
+    } else {
+        Err(PressureCoolantError::Invalid(
+            "unrepresentable coolant pressure/heat",
+        ))
+    }
 }
 fn same_density(a: f64, b: f64) -> bool {
-    a.is_finite() && b.is_finite() && a > 0.0 && b > 0.0
-        && (a-b).abs() <= 128.0*f64::EPSILON*a.max(b)
+    a.is_finite()
+        && b.is_finite()
+        && a > 0.0
+        && b > 0.0
+        && (a - b).abs() <= 128.0 * f64::EPSILON * a.max(b)
 }
 
 impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
@@ -165,27 +186,73 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     /// Existing first-order material/thermal splitting and upwind spatial error
     /// remain; fixed mechanical exterior loading is not retuned by coolant T.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    pub fn step_pressure_driven_relaxation_with_links<F: ThermalFluidTransport, L: ThermalFluidTransport, M, E>(
-        &self, cx: &Cx<'_>,
+    pub fn step_pressure_driven_relaxation_with_links<
+        F: ThermalFluidTransport,
+        L: ThermalFluidTransport,
+        M,
+        E,
+    >(
+        &self,
+        cx: &Cx<'_>,
         owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal: &mut DepositionSimulation<'_>, external: &[f64],
-        electrical: Option<RelaxationElectricalInput<'_>>, controls: FrameThermalSolve,
-        energy_guess_j: &[f64], gate: &CancelGate, path: PressureCoolantLoop<'_>,
-        resolve_coolant: impl Fn(&PressureCoolantSection, &DepositionSimulation<'_>, Temperature) -> Result<L, E>,
-    ) -> Result<RelaxationHeatReport<PressureRelaxationConvection<F, L>>,
-        RelaxationTransportError<PressureCoolantError<E>>>
-    where R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E> {
+        thermal: &mut DepositionSimulation<'_>,
+        external: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        path: PressureCoolantLoop<'_>,
+        resolve_coolant: impl Fn(
+            &PressureCoolantSection,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<L, E>,
+    ) -> Result<
+        RelaxationHeatReport<PressureRelaxationConvection<F, L>>,
+        RelaxationTransportError<PressureCoolantError<E>>,
+    >
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
         checkpoint(cx, gate).map_err(RelaxationTransportError::Source)?;
         if !path.driving_pressure_pa.is_finite() {
-            return Err(RelaxationTransportError::Source(PressureCoolantError::Invalid("finite pressure required")));
+            return Err(RelaxationTransportError::Source(
+                PressureCoolantError::Invalid("finite pressure required"),
+            ));
         }
-        self.step_driven_relaxation(cx, owner, thermal, external, electrical, controls,
-            energy_guess_j, gate, path.sections, path.links, path.pressure_budget.maximum_sections,
-            path.maximum_links, true, resolve_coolant,
-            |sections| Ok((SeriesPressureFlow::solve(sections, path.driving_pressure_pa,
-                path.pressure_budget, gate).map_err(PressureCoolantError::Hydraulic)?, ())),
-            |hydraulics, convection, hydraulic_heat_w, ()|
-                PressureRelaxationConvection { hydraulics, convection, hydraulic_heat_w })
+        self.step_driven_relaxation(
+            cx,
+            owner,
+            thermal,
+            external,
+            electrical,
+            controls,
+            energy_guess_j,
+            gate,
+            path.sections,
+            path.links,
+            path.pressure_budget.maximum_sections,
+            path.maximum_links,
+            true,
+            resolve_coolant,
+            |sections| {
+                Ok((
+                    SeriesPressureFlow::solve(
+                        sections,
+                        path.driving_pressure_pa,
+                        path.pressure_budget,
+                        gate,
+                    )
+                    .map_err(PressureCoolantError::Hydraulic)?,
+                    (),
+                ))
+            },
+            |hydraulics, convection, hydraulic_heat_w, ()| PressureRelaxationConvection {
+                hydraulics,
+                convection,
+                hydraulic_heat_w,
+            },
+        )
     }
 
     /// Select pump pressure AND flow inside each original thermal endpoint.
@@ -209,16 +276,28 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     /// density/fixed-inventory and first-order thermal-split limits still apply.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     pub fn step_pump_driven_relaxation_with_links<'p, F: ThermalFluidTransport, M, E>(
-        &self, cx: &Cx<'_>,
+        &self,
+        cx: &Cx<'_>,
         owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal: &mut DepositionSimulation<'_>, external: &[f64],
-        electrical: Option<RelaxationElectricalInput<'_>>, controls: FrameThermalSolve,
-        energy_guess_j: &[f64], gate: &CancelGate, path: PumpCoolantLoop<'p>,
-        resolve_coolant: impl Fn(&PressureCoolantSection, &DepositionSimulation<'_>, Temperature)
-            -> Result<ResolvedLiquidState, E>,
-    ) -> Result<RelaxationHeatReport<PumpRelaxationConvection<'p, F>>,
-        RelaxationTransportError<PressureCoolantError<E>>>
-    where R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E> {
+        thermal: &mut DepositionSimulation<'_>,
+        external: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        path: PumpCoolantLoop<'p>,
+        resolve_coolant: impl Fn(
+            &PressureCoolantSection,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<ResolvedLiquidState, E>,
+    ) -> Result<
+        RelaxationHeatReport<PumpRelaxationConvection<'p, F>>,
+        RelaxationTransportError<PressureCoolantError<E>>,
+    >
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
         checkpoint(cx, gate).map_err(RelaxationTransportError::Source)?;
         let sample_period_s = owner.mechanical().sample_period_s();
         self.step_driven_relaxation(cx, owner, thermal, external, electrical, controls,
@@ -248,35 +327,64 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     // pure: it cannot re-query or advance an already accepted state.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn step_driven_relaxation<F: ThermalFluidTransport, L: ThermalFluidTransport, M, E, D, S>(
-        &self, cx: &Cx<'_>, owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
-        thermal: &mut DepositionSimulation<'_>, external: &[f64],
-        electrical: Option<RelaxationElectricalInput<'_>>, controls: FrameThermalSolve,
-        energy_guess_j: &[f64], gate: &CancelGate, sections_geometry: &[PressureCoolantSection],
-        links_geometry: &[PressureConvectiveLink], maximum_sections: usize, maximum_links: usize,
+        &self,
+        cx: &Cx<'_>,
+        owner: &mut FrameRelaxationThermalSystem<'_, '_, '_, '_, M>,
+        thermal: &mut DepositionSimulation<'_>,
+        external: &[f64],
+        electrical: Option<RelaxationElectricalInput<'_>>,
+        controls: FrameThermalSolve,
+        energy_guess_j: &[f64],
+        gate: &CancelGate,
+        sections_geometry: &[PressureCoolantSection],
+        links_geometry: &[PressureConvectiveLink],
+        maximum_sections: usize,
+        maximum_links: usize,
         deposit_hydraulic_heat: bool,
-        resolve_coolant: impl Fn(&PressureCoolantSection, &DepositionSimulation<'_>, Temperature) -> Result<L, E>,
-        resolve_drive: impl Fn(Vec<PressureSection<L>>) -> Result<(SeriesPressureFlow<L>, D), PressureCoolantError<E>>,
-        payload: impl Fn(SeriesPressureFlow<L>, FiniteRelaxationConvection<F, L>, BTreeMap<CellId, f64>, D) -> S,
+        resolve_coolant: impl Fn(
+            &PressureCoolantSection,
+            &DepositionSimulation<'_>,
+            Temperature,
+        ) -> Result<L, E>,
+        resolve_drive: impl Fn(
+            Vec<PressureSection<L>>,
+        ) -> Result<(SeriesPressureFlow<L>, D), PressureCoolantError<E>>,
+        payload: impl Fn(
+            SeriesPressureFlow<L>,
+            FiniteRelaxationConvection<F, L>,
+            BTreeMap<CellId, f64>,
+            D,
+        ) -> S,
     ) -> Result<RelaxationHeatReport<S>, RelaxationTransportError<PressureCoolantError<E>>>
-    where R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E> {
+    where
+        R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
+    {
         let admission = || -> Result<BTreeMap<CellId, usize>, PressureCoolantError<E>> {
             checkpoint(cx, gate)?;
-            if sections_geometry.len() < 2 || sections_geometry.len() > maximum_sections
-                || links_geometry.len() > maximum_links {
-                return Err(PressureCoolantError::Invalid("bounded closed loop and links required"));
+            if sections_geometry.len() < 2
+                || sections_geometry.len() > maximum_sections
+                || links_geometry.len() > maximum_links
+            {
+                return Err(PressureCoolantError::Invalid(
+                    "bounded closed loop and links required",
+                ));
             }
             let mut cells = BTreeMap::new();
             for (index, section) in sections_geometry.iter().enumerate() {
                 checkpoint(cx, gate)?;
                 if cells.insert(section.cell, index).is_some() {
-                    return Err(PressureCoolantError::Invalid("each loop section needs a distinct original coolant inventory"));
+                    return Err(PressureCoolantError::Invalid(
+                        "each loop section needs a distinct original coolant inventory",
+                    ));
                 }
             }
             let mut ids = BTreeSet::new();
             for link in links_geometry {
                 checkpoint(cx, gate)?;
                 if link.section >= sections_geometry.len() || !ids.insert(link.link) {
-                    return Err(PressureCoolantError::Invalid("unique thermal links must name original hydraulic sections"));
+                    return Err(PressureCoolantError::Invalid(
+                        "unique thermal links must name original hydraulic sections",
+                    ));
                 }
             }
             Ok(cells)

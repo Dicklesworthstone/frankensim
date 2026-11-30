@@ -81,7 +81,9 @@ impl<F: FluidTransport + ?Sized> MaterialTurbulentTubeSection<'_, F> {
         Ok(self)
     }
 
-    pub(crate) fn into_parts(self) -> (
+    pub(crate) fn into_parts(
+        self,
+    ) -> (
         FluidTransportState,
         NusseltEvaluation,
         Evidence<HeatTransferCoefficient>,
@@ -93,8 +95,11 @@ impl<F: FluidTransport + ?Sized> MaterialTurbulentTubeSection<'_, F> {
             downstream,
             self.coefficient,
             TurbulentTubeSectionDetails {
-                diameter: self.diameter, start: self.start, end: self.end,
-                upstream, nusselt,
+                diameter: self.diameter,
+                start: self.start,
+                end: self.end,
+                upstream,
+                nusselt,
             },
         )
     }

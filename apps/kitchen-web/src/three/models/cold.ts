@@ -396,18 +396,39 @@ function plateMaterials(): { plate: THREE.MeshStandardMaterial; led: THREE.MeshB
   x.font = "15px monospace";
   const lines = ["MODEL  CR-2D-49S", "SERIAL 26-114870", "115 V  60 Hz  1 PH", "FULL LOAD  6.8 A", "REFRIGERANT  R-290", "CHARGE  150 g", "DESIGN P  HI 2.6 MPa", "          LO 1.0 MPa", "FOR USE BY TRAINED", "PERSONNEL ONLY"];
   lines.forEach((l, i) => x.fillText(l, 20, 66 + i * 18));
-  // Tile 1: a control panel's printed graphics: keys, arrows, a bezel.
+  // Tile 1: a control panel's printed graphics: keys, arrows, a bezel (no model shows it yet). The arrows and the power
+  // mark are drawn, not typed: the page's sans-serif lacks them, and typing the first sent the browser through the
+  // system's fonts for a fallback (about 17 ms on a desktop, in the middle of the hero kitchen's build).
   x.fillStyle = "#1a1c20";
   x.fillRect(256, 0, 256, 256);
   x.strokeStyle = "#8a9099";
   x.lineWidth = 2;
-  for (let i = 0; i < 4; i++) {
-    x.strokeRect(276 + i * 58, 170, 44, 44);
-    x.fillStyle = "#cfd4da";
-    x.font = "bold 22px sans-serif";
-    x.fillText(["▲", "▼", "SET", "⏻"][i]!, 284 + i * 58 - (i === 2 ? 4 : 0), 200);
-  }
+  for (let i = 0; i < 4; i++) x.strokeRect(276 + i * 58, 170, 44, 44);
   x.strokeRect(270, 24, 228, 120);
+  {
+    x.save();
+    const kc = (i: number) => 298 + i * 58;
+    x.fillStyle = x.strokeStyle = "#cfd4da";
+    for (const [i, dir] of [[0, -1], [1, 1]] as const) {
+      x.beginPath();
+      x.moveTo(kc(i) - 10, 192 - dir * 8.5);
+      x.lineTo(kc(i) + 10, 192 - dir * 8.5);
+      x.lineTo(kc(i), 192 + dir * 8.5);
+      x.closePath();
+      x.fill();
+    }
+    x.font = "bold 22px sans-serif";
+    x.textAlign = "center";
+    x.fillText("SET", kc(2), 200, 38);
+    x.lineWidth = 2.4;
+    x.lineCap = "round";
+    x.beginPath();
+    x.arc(kc(3), 193, 7.5, -Math.PI / 2 + 0.7, -Math.PI / 2 - 0.7 + 2 * Math.PI);
+    x.moveTo(kc(3), 183);
+    x.lineTo(kc(3), 192);
+    x.stroke();
+    x.restore();
+  }
   // Tile 2: the ice machine's front panel graphics.
   x.fillStyle = "#e7e9ec";
   x.fillRect(512, 0, 256, 256);
@@ -1270,6 +1291,8 @@ export interface ShelfOpts {
   stock?: Shop[] | null;
   /** How full the shelves are, 0..1. */
   fill?: number;
+  /** Cases among the stock (default true); without, tubs and cans only. */
+  cartons?: boolean;
   /** Fewer-sided wires and collars, for the many units in a walk-in. */
   lite?: boolean;
   seed?: number;
@@ -1360,14 +1383,14 @@ export function wireShelving(s: Shop, L: number, D: number, H: number, o: ShelfO
       s.add(wireMatMaterial(), g, [L / 2, y - wr, -D / 2]);
     }
   }
-  if (o.stock?.length && s.detail > 0) shelfStock(o.stock, L, D, tiers, o.fill ?? 0.7, o.seed ?? 7);
+  if (o.stock?.length && s.detail > 0) shelfStock(o.stock, L, D, tiers, o.fill ?? 0.7, o.seed ?? 7, o.cartons ?? true);
 }
 
 /**
  * Dry and cold stock on a shelving unit: kraft cases with printed panels, white tubs with coloured lids, #10 cans,
  * a lidded steam-table pan or two, placed across each shelf to `fill`.
  */
-function shelfStock(shops: Shop[], L: number, D: number, tiers: number[], fill: number, seed: number): void {
+function shelfStock(shops: Shop[], L: number, D: number, tiers: number[], fill: number, seed: number, cartons: boolean): void {
   const p = palette();
   const gm = goodsMaterial();
   const r = rng(seed);
@@ -1392,7 +1415,7 @@ function shelfStock(shops: Shop[], L: number, D: number, tiers: number[], fill: 
     let x = 0.045;
     while (x < L - 0.08) {
       s = shops[item++ % shops.length]!;
-      const kind = r();
+      const kind = cartons ? r() : 0.45 + r() * 0.55;
       if (r() > fill) {
         x += 0.12;
         continue;
@@ -1797,6 +1820,9 @@ register({
   "NSF-WALKIN-FREEZER-8X8": freezer8x8,
   "NSF-WALKIN-FREEZER-8X10": walkIn({ freezer: true, door0: 0.76, doorW: 0.914, units: 1, fans: 2 }),
   "NSF-WALKIN-FREEZER-10X14": walkIn({ freezer: true, door0: 0.99, doorW: 1.067, units: 1, fans: 3 }),
+  // The same 8 x 10 boxes with empty shelving along the back, for meat and fish placed case by case.
+  "NSF-WALKIN-COOLER-8X10-BACK": walkIn({ freezer: false, door0: 0.76, doorW: 0.914, units: 1, fans: 2, back: true }),
+  "NSF-WALKIN-FREEZER-8X10-BACK": walkIn({ freezer: true, door0: 0.76, doorW: 0.914, units: 1, fans: 2, back: true }),
   "NSF-WIRE-SHELVING-48": shelving,
   "NSF-WIRE-SHELVING-48IN": shelving,
   "NSF-SPEEDRACK-20PAN": speedRack,
@@ -1821,7 +1847,15 @@ interface WalkInSpec {
   /** Unit coolers on the back wall, and fans on each. */
   units: number;
   fans: number;
+  /** Shelving along the back wall as well, under the unit cooler: BACK_SHELF, left empty for cases put on it one by
+   *  one. The shelving down the sides stops short of it, one unit a side, leaving room to stand at it. */
+  back?: boolean;
 }
+
+/** A walk-in's back-wall shelving (WalkInSpec.back), in the box's frame: two 42 in units side by side from `x0`, 18 in
+ *  deep, their backs `gap` off the back wall's inside, on three shelves (the posts clear of the unit cooler's drain,
+ *  which goes into the wall 1.29 m up). */
+export const BACK_SHELF = { L: 1.067, D: 0.457, H: 1.27, tiers: [0.2, 0.67, 1.14] as readonly number[], x0: [PANEL + 0.012, PANEL + 0.012 + 1.067 + 0.01] as readonly number[], gap: 0.012 } as const;
 
 /** A panel joint's groove: the width of the dark line it draws, its skins turned in either side. */
 const GROOVE = 0.004;
@@ -2553,9 +2587,10 @@ function walkIn(k: WalkInSpec): Builder {
       }
     }
 
-    // Shelving down both sides.
+    // Shelving down both sides, and along the back if asked for.
     const Ds = w < 2.7 ? 0.457 : 0.61;
-    const run = zi - 0.06 - (zb + 0.03);
+    const run = zi - 0.06 - (k.back ? zb + BACK_SHELF.gap + BACK_SHELF.D + 0.52 : zb + 0.03);
+    if (k.back) for (const x of BACK_SHELF.x0) s.at([x, floorY, zb + BACK_SHELF.gap + BACK_SHELF.D], [0, 0, 0], () => wireShelving(s, BACK_SHELF.L, BACK_SHELF.D, BACK_SHELF.H, { grooves: false, lite: true, tiers: [...BACK_SHELF.tiers] }));
     const lens: number[] = [];
     {
       let left = run;
@@ -2566,8 +2601,8 @@ function walkIn(k: WalkInSpec): Builder {
     }
     let z0 = zi - 0.06;
     lens.forEach((L, i) => {
-      s.at([T + 0.012 + Ds, floorY, z0], [0, Math.PI / 2, 0], () => wireShelving(s, L, Ds, 1.88, { grooves: false, lite: true, stock: [s], fill: w > 2.7 ? 0.4 : 0.55, seed: 101 + i }));
-      wallR.at([w - T - 0.012 - Ds, floorY, z0 - L], [0, -Math.PI / 2, 0], () => wireShelving(wallR, L, Ds, 1.88, { grooves: false, lite: true, stock: [wallR], fill: w > 2.7 ? 0.35 : 0.5, seed: 201 + i }));
+      s.at([T + 0.012 + Ds, floorY, z0], [0, Math.PI / 2, 0], () => wireShelving(s, L, Ds, 1.88, { grooves: false, lite: true, stock: [s], fill: w > 2.7 ? 0.4 : 0.55, seed: 101 + i, cartons: !k.back }));
+      wallR.at([w - T - 0.012 - Ds, floorY, z0 - L], [0, -Math.PI / 2, 0], () => wireShelving(wallR, L, Ds, 1.88, { grooves: false, lite: true, stock: [wallR], fill: w > 2.7 ? 0.35 : 0.5, seed: 201 + i, cartons: !k.back }));
       z0 -= L + 0.01;
     });
 

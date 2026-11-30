@@ -245,7 +245,7 @@ None. Workspace unsafe-code denial applies.
 
 ## Feature flags
 
-None.
+- `component` (off by default): enables `fs_convection::component` (`ConvectionEvaporationInterface`), coupling Nusselt correlations via the Chilton–Colburn analogy with `fs_thermal::evaporation` Stefan binary-film transfer behind `fs-ports` (requires optional `fs-ports`, `fs-exec`, `fs-thermal`, and `fs-matdb`).
 
 ## Conformance tests
 
@@ -855,3 +855,35 @@ Refine the mesh separately from nonlinear tolerances. Arbitrary callbacks do
 not imply solution uniqueness; this path adds no transient fin storage,
 radiation, root contact resistance, fluid-temperature field, array interference
 or validity for a correlation evaluated on a non-isothermal surface.
+
+
+## Coupled convection–evaporation component (`feature = "component"`, KM4.1)
+
+`component::ConvectionEvaporationInterface` puts any validity-gated
+`CorrelationId` in `fs-convection` behind `fs_ports::Component` and
+`fs_ports::PortTangent`, coupling convective heat transfer `h = Nu k / L` via
+the Chilton–Colburn heat–mass analogy `Sh / Nu = (Sc / Pr)^(1/3)` to
+`fs_thermal::evaporation::surface_flux`'s Stefan binary-film mass transfer.
+
+- **Ports:** `surface_heat` (`Heat`, `EffortIn`), `gas_heat` (`Heat`,
+  `EffortIn`), `liquid_stream` (`identified_stream`, `EffortIn`,
+  `kitchen_liquid_v1` on `janaf-298.15K-formation`), `gas_stream`
+  (`identified_stream`, `EffortIn`, `kitchen_gas_v1` on
+  `janaf-298.15K-formation`), and optional `surface_aw` (`SignalIn`, width `1`).
+- **Single-counted latent heat & exact conservation:** Liquid enters the
+  massless interface at `h_l(T_s)` and leaves as vapor at
+  `h_v(T_s) = h_l(T_s) + h_fg(T_s)` on the shared `janaf-298.15K-formation`
+  datum. `surface_heat` receives `Q_conv + m_dot * h_fg(T_s)` and `gas_heat`
+  receives `-Q_conv`, closing total energy, total mass, and carried `H2O`
+  identically to machine precision without double-counting latent heat.
+- **Explicit altitude / pressure & single-source boiling refusal:** Total
+  ambient pressure `P_atm(z)` is read from `gas_stream[STREAM_PRESSURE]` (never
+  hardcoded to `101325 Pa`). Whenever pure water saturation pressure satisfies
+  `p_sat(T_s) >= P_atm` (including high-altitude kitchens such as Denver at
+  `83.4 kPa`), the interface refuses with
+  `ConvEvapError::BoilingThresholdExceeded` so boiling hands off cleanly to the
+  dedicated boiling/condensation owner.
+- **No-claim boundary:** Sub-boiling binary-film evaporation/condensation only;
+  nucleate/film boiling, droplet entrainment, non-ideal gas fugacity, and
+  thermal diffusion (Soret/Dufour) are out of scope and refused.
+

@@ -919,11 +919,17 @@ fn g1_pressure_balanced_rest_accepts_an_explicit_absolute_update_in_steady_and_b
 fn g1_explicit_absolute_update_does_not_hide_weak_nonlinear_flow_under_pressure_offset() {
     let mesh = TriMesh::from_mesh2(&Mesh2::triangles(1.0, 1.0, 3, 3));
     let system = FluxSystem::new(&mesh);
+    let (beta, driving) = (1e6, 1e-6);
+    // Keep linear and nonlinear relative tolerances above the f64 pressure
+    // quantum at datum 1e5 (ulp(1e5) / driving ≈ 1.46e-5 < 1e-4). Because
+    // driving / datum = 1e-11 << 1e-4, the ambient datum still masks the
+    // unshifted nonlinear residual on iteration 1 so only the explicit
+    // absolute velocity gate (1e-9 m/s) catches the 62% velocity error.
     let params = FluxParams {
         nu: 0.02,
+        tol: 1e-4,
         ..FluxParams::default()
     };
-    let (beta, driving) = (1e6, 1e-6);
     let cells = vec![
         ForchheimerCell::try_new(
             BrinkmanCell::try_new(IntrinsicPermeability::isotropic(params.nu).unwrap(), 1.0)
@@ -936,10 +942,13 @@ fn g1_explicit_absolute_update_does_not_hide_weak_nonlinear_flow_under_pressure_
     let exact = 2.0 * driving / (1.0 + (1.0 + 4.0 * beta * driving).sqrt());
     let zero = vec![0.0; system.n_u];
     let controls = ForchheimerControls {
+        relative_tolerance: 1e-4,
         absolute_velocity_tolerance_m_s: 1e-9,
         ..ForchheimerControls::default()
     };
-    for datum in [0.0, 1e5] {
+    for datum in [0.0_f64, 1e5] {
+        let pressure_ulp = f64::from_bits(datum.to_bits() + 1) - datum;
+        assert!(pressure_ulp < params.tol * driving);
         let traction = |x: [f64; 2], normal: [f64; 2]| {
             let p = datum - driving * x[0];
             [-p * normal[0], -p * normal[1]]
@@ -954,24 +963,29 @@ fn g1_explicit_absolute_update_does_not_hide_weak_nonlinear_flow_under_pressure_
                 value: &traction,
             })
             .collect();
-        // The first Newton velocity is driving/alpha = 1e-6, about62% above
+        // The first Newton velocity is driving/alpha = 1e-6, about 62% above
         // the nonlinear root. Pressure datum must not relax the update gate.
-        assert!(matches!(
-            system.solve_brinkman_forchheimer_mixed(
-                params,
-                &cells,
-                &|_| [0.0; 2],
-                &boundaries,
-                &zero,
-                ForchheimerControls {
-                    max_iterations: 1,
-                    ..controls
-                }
+        let one_step = system.solve_brinkman_forchheimer_mixed(
+            params,
+            &cells,
+            &|_| [0.0; 2],
+            &boundaries,
+            &zero,
+            ForchheimerControls {
+                max_iterations: 1,
+                ..controls
+            },
+        );
+        assert!(
+            matches!(
+                one_step,
+                Err(StokesBoundaryError::Rheology(
+                    fs_flux::FluxRheologyError::NonlinearConvergence { .. }
+                ))
             ),
-            Err(StokesBoundaryError::Rheology(
-                fs_flux::FluxRheologyError::NonlinearConvergence { .. }
-            ))
-        ));
+            "datum={datum:e}: expected NonlinearConvergence, got {:?}",
+            one_step.err()
+        );
         let solution = system
             .solve_brinkman_forchheimer_mixed(
                 params,

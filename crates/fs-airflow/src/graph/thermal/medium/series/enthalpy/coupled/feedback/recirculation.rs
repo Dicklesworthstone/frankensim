@@ -24,14 +24,19 @@ use fs_exec::Cx;
 use fs_material::phase::{EquilibriumPhaseState, ResolvedHeatCapacityCurve};
 use fs_qty::{MassFlowRate, Temperature};
 
-use super::{LiquidFeedbackBudget, LiquidFeedbackError, LiquidHeatPath, LiquidHeatSection,
-    LiquidEnthalpyError, checkpoint, positive, state_at_temperature};
 use super::pressure::PressureDrivenError;
+use super::pressure::parallel::pump::{
+    PumpHeadCurve, PumpOperatingControls, PumpOperatingError, PumpOperatingPoint,
+};
+use super::pressure::parallel::{
+    ParallelLiquidBranch, ParallelLiquidNetwork, ParallelLiquidSolution, ParallelPressureBudget,
+    ParallelPressureError,
+};
 use super::pressure::porous::LiquidResistanceModel;
-use super::pressure::parallel::{ParallelLiquidBranch, ParallelLiquidNetwork,
-    ParallelLiquidSolution, ParallelPressureBudget, ParallelPressureError};
-use super::pressure::parallel::pump::{PumpHeadCurve, PumpOperatingControls,
-    PumpOperatingError, PumpOperatingPoint};
+use super::{
+    LiquidEnthalpyError, LiquidFeedbackBudget, LiquidFeedbackError, LiquidHeatPath,
+    LiquidHeatSection, checkpoint, positive, state_at_temperature,
+};
 
 /// Committed inventory on one immutable caloric/source chart.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,13 +48,21 @@ pub struct LiquidReservoir<'a> {
 }
 impl<'a> LiquidReservoir<'a> {
     /// Original Cp/density chart and its source receipts.
-    pub const fn source(&self) -> &'a ResolvedHeatCapacityCurve { self.source }
+    pub const fn source(&self) -> &'a ResolvedHeatCapacityCurve {
+        self.source
+    }
     /// Committed source-bound state; not an unaccepted inlet trial.
-    pub const fn state(&self) -> EquilibriumPhaseState { self.state }
+    pub const fn state(&self) -> EquilibriumPhaseState {
+        self.state
+    }
     /// Constant reservoir mass, kg; loop circulation is not a mass source.
-    pub const fn mass_kg(&self) -> f64 { self.mass_kg }
+    pub const fn mass_kg(&self) -> f64 {
+        self.mass_kg
+    }
     /// Time of the last accepted state, seconds.
-    pub const fn time_s(&self) -> f64 { self.time_s }
+    pub const fn time_s(&self) -> f64 {
+        self.time_s
+    }
 }
 
 /// One implicit reservoir step, with explicit physical and numerical limits.
@@ -74,9 +87,18 @@ pub enum RecirculationError {
     Physics(PumpOperatingError),
     /// Original gravity/thermal/pressure refusal from a single circulating path.
     Pressure(PressureDrivenError),
-    NotBracketed { lower_residual_j: f64, upper_residual_j: f64 },
-    NotConverged { evaluations: usize, last_residual_j: f64 },
-    WorkBudget { flow_evaluations: usize, solid_solves: usize },
+    NotBracketed {
+        lower_residual_j: f64,
+        upper_residual_j: f64,
+    },
+    NotConverged {
+        evaluations: usize,
+        last_residual_j: f64,
+    },
+    WorkBudget {
+        flow_evaluations: usize,
+        solid_solves: usize,
+    },
 }
 impl core::fmt::Display for RecirculationError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -85,23 +107,37 @@ impl core::fmt::Display for RecirculationError {
 }
 impl std::error::Error for RecirculationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self { Self::Physics(e) => Some(e), Self::Pressure(e) => Some(e), _ => None }
+        match self {
+            Self::Physics(e) => Some(e),
+            Self::Pressure(e) => Some(e),
+            _ => None,
+        }
     }
 }
 impl From<PressureDrivenError> for RecirculationError {
-    fn from(e: PressureDrivenError) -> Self { Self::Pressure(e) }
+    fn from(e: PressureDrivenError) -> Self {
+        Self::Pressure(e)
+    }
 }
 impl From<PumpOperatingError> for RecirculationError {
-    fn from(e: PumpOperatingError) -> Self { Self::Physics(e) }
+    fn from(e: PumpOperatingError) -> Self {
+        Self::Physics(e)
+    }
 }
 impl From<ParallelPressureError> for RecirculationError {
-    fn from(e: ParallelPressureError) -> Self { Self::Physics(e.into()) }
+    fn from(e: ParallelPressureError) -> Self {
+        Self::Physics(e.into())
+    }
 }
 impl From<LiquidFeedbackError> for RecirculationError {
-    fn from(e: LiquidFeedbackError) -> Self { Self::from(ParallelPressureError::from(e)) }
+    fn from(e: LiquidFeedbackError) -> Self {
+        Self::from(ParallelPressureError::from(e))
+    }
 }
 impl From<LiquidEnthalpyError> for RecirculationError {
-    fn from(e: LiquidEnthalpyError) -> Self { Self::from(ParallelPressureError::from(e)) }
+    fn from(e: LiquidEnthalpyError) -> Self {
+        Self::from(ParallelPressureError::from(e))
+    }
 }
 
 /// Complete accepted step, retaining the original circuit/solid payload.
@@ -137,50 +173,91 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// Mass is constant and the thermodynamic source pressure is fixed; reservoir
     /// volume may change. Its initial state need not equal the template inlet.
     pub fn reservoir(
-        &self, cx: &Cx<'_>, mass_kg: f64, temperature: Temperature, time_s: f64,
+        &self,
+        cx: &Cx<'_>,
+        mass_kg: f64,
+        temperature: Temperature,
+        time_s: f64,
     ) -> Result<LiquidReservoir<'a>, RecirculationError> {
         checkpoint(cx)?;
         if !positive(mass_kg) || !time_s.is_finite() {
-            return Err(RecirculationError::Invalid("reservoir needs positive finite mass and finite time"));
+            return Err(RecirculationError::Invalid(
+                "reservoir needs positive finite mass and finite time",
+            ));
         }
         let state = state_at_temperature(self.source.curve(), temperature.value())?;
-        self.law.at_temperature(temperature).map_err(LiquidFeedbackError::from)?;
+        self.law
+            .at_temperature(temperature)
+            .map_err(LiquidFeedbackError::from)?;
         checkpoint(cx)?;
-        Ok(LiquidReservoir { source: self.source, state, mass_kg, time_s })
+        Ok(LiquidReservoir {
+            source: self.source,
+            state,
+            mass_kg,
+            time_s,
+        })
     }
 
     fn admit_reservoir_step(
-        &self, cx: &Cx<'_>, reservoir: &LiquidReservoir<'a>, end: f64,
-        external: f64, controls: ReservoirStepControls,
+        &self,
+        cx: &Cx<'_>,
+        reservoir: &LiquidReservoir<'a>,
+        end: f64,
+        external: f64,
+        controls: ReservoirStepControls,
     ) -> Result<f64, RecirculationError> {
         checkpoint(cx)?;
         let (lo, hi) = controls.temperature_bracket_k;
         let duration = end - reservoir.time_s;
         if self.source.curve().identity() != reservoir.source.curve().identity()
-            || !end.is_finite() || !positive(duration) || !external.is_finite()
-            || !positive(lo) || !positive(hi) || lo >= hi
+            || !end.is_finite()
+            || !positive(duration)
+            || !external.is_finite()
+            || !positive(lo)
+            || !positive(hi)
+            || lo >= hi
             || !positive(controls.energy_absolute_tolerance_j)
             || !(2..=128).contains(&controls.max_inlet_evaluations)
             || !controls.maximum_neglected_hydraulic_energy_j.is_finite()
             || controls.maximum_neglected_hydraulic_energy_j < 0.0
-        { return Err(RecirculationError::Invalid("incompatible reservoir source, time interval or step controls")); }
+        {
+            return Err(RecirculationError::Invalid(
+                "incompatible reservoir source, time interval or step controls",
+            ));
+        }
         // Complete source preflight precedes the first flow or solid evaluation.
         for t in [lo, hi] {
             state_at_temperature(self.source.curve(), t)?;
-            self.law.at_temperature(Temperature::new(t))
+            self.law
+                .at_temperature(Temperature::new(t))
                 .map_err(LiquidFeedbackError::from)?;
         }
         Ok(duration)
     }
 
     fn at_reservoir_inlet(
-        &self, cx: &Cx<'_>, temperature: Temperature,
+        &self,
+        cx: &Cx<'_>,
+        temperature: Temperature,
     ) -> Result<Self, LiquidFeedbackError> {
-        let sections: Vec<_> = self.sections.iter().map(|s| LiquidHeatSection {
-            region: &s.name, geometry: s.geometry, correlation: s.correlation,
-        }).collect();
-        Self::try_new(cx, self.law, self.source, MassFlowRate::new(self.mass_flow),
-            temperature, &sections, self.property_temperature)
+        let sections: Vec<_> = self
+            .sections
+            .iter()
+            .map(|s| LiquidHeatSection {
+                region: &s.name,
+                geometry: s.geometry,
+                correlation: s.correlation,
+            })
+            .collect();
+        Self::try_new(
+            cx,
+            self.law,
+            self.source,
+            MassFlowRate::new(self.mass_flow),
+            temperature,
+            &sections,
+            self.property_temperature,
+        )
     }
 }
 
@@ -189,9 +266,15 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     /// The reservoir is well mixed, fixed mass and at the same constant source
     /// pressure. Its initial temperature need not equal the template inlet.
     pub fn reservoir(
-        &self, cx: &Cx<'_>, mass_kg: f64, temperature: Temperature, time_s: f64,
+        &self,
+        cx: &Cx<'_>,
+        mass_kg: f64,
+        temperature: Temperature,
+        time_s: f64,
     ) -> Result<LiquidReservoir<'a>, RecirculationError> {
-        self.branches()[0].path.reservoir(cx, mass_kg, temperature, time_s)
+        self.branches()[0]
+            .path
+            .reservoir(cx, mass_kg, temperature, time_s)
     }
 
     /// Advance a recirculating reservoir through the existing pump/fixed-wall
@@ -204,23 +287,56 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     /// The reservoir changes only on success; the returned circuit was evaluated
     /// at exactly the committed reservoir temperature, not an unevaluated guess.
     pub fn advance_reservoir_with_pump<'s>(
-        &self, cx: &Cx<'_>, reservoir: &mut LiquidReservoir<'a>, end_time_s: f64,
-        external_heat_j: f64, walls: &[f64], pump: &'s PumpHeadCurve,
-        local: LiquidFeedbackBudget, work: ParallelPressureBudget,
-        pump_controls: PumpOperatingControls, step: ReservoirStepControls,
-    ) -> Result<RecirculatingLiquidStep<PumpOperatingPoint<'s, ParallelLiquidSolution<'a>>>, RecirculationError> {
-        let duration = self.admit_reservoir_step(cx, reservoir, end_time_s, external_heat_j, step)?;
+        &self,
+        cx: &Cx<'_>,
+        reservoir: &mut LiquidReservoir<'a>,
+        end_time_s: f64,
+        external_heat_j: f64,
+        walls: &[f64],
+        pump: &'s PumpHeadCurve,
+        local: LiquidFeedbackBudget,
+        work: ParallelPressureBudget,
+        pump_controls: PumpOperatingControls,
+        step: ReservoirStepControls,
+    ) -> Result<
+        RecirculatingLiquidStep<PumpOperatingPoint<'s, ParallelLiquidSolution<'a>>>,
+        RecirculationError,
+    > {
+        let duration =
+            self.admit_reservoir_step(cx, reservoir, end_time_s, external_heat_j, step)?;
         self.admit_reservoir_heating(work, step)?;
         let mut work = work;
-        work.maximum_neglected_hydraulic_power_w = limited_power(work.maximum_neglected_hydraulic_power_w, step, duration)?;
-        let result = integrate(cx, reservoir, end_time_s, external_heat_j, step, |temperature, flows, _| {
-            let remaining = work.max_flow_evaluations.saturating_sub(flows);
-            if remaining < 2 { return Err(RecirculationError::WorkBudget { flow_evaluations: flows, solid_solves: 0 }); }
-            self.with_reservoir_inlet(cx, temperature, |network| {
-                network.solve_with_pump(cx, walls, pump, local,
-                    ParallelPressureBudget { max_flow_evaluations: remaining, ..work }, pump_controls)
-            })
-        })?;
+        work.maximum_neglected_hydraulic_power_w =
+            limited_power(work.maximum_neglected_hydraulic_power_w, step, duration)?;
+        let result = integrate(
+            cx,
+            reservoir,
+            end_time_s,
+            external_heat_j,
+            step,
+            |temperature, flows, _| {
+                let remaining = work.max_flow_evaluations.saturating_sub(flows);
+                if remaining < 2 {
+                    return Err(RecirculationError::WorkBudget {
+                        flow_evaluations: flows,
+                        solid_solves: 0,
+                    });
+                }
+                self.with_reservoir_inlet(cx, temperature, |network| {
+                    network.solve_with_pump(
+                        cx,
+                        walls,
+                        pump,
+                        local,
+                        ParallelPressureBudget {
+                            max_flow_evaluations: remaining,
+                            ..work
+                        },
+                        pump_controls,
+                    )
+                })
+            },
+        )?;
         checkpoint(cx)?;
         reservoir.state = result.final_state;
         reservoir.time_s = end_time_s;
@@ -228,21 +344,30 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     }
 
     fn admit_reservoir_step(
-        &self, cx: &Cx<'_>, reservoir: &LiquidReservoir<'a>, end: f64,
-        external: f64, controls: ReservoirStepControls,
+        &self,
+        cx: &Cx<'_>,
+        reservoir: &LiquidReservoir<'a>,
+        end: f64,
+        external: f64,
+        controls: ReservoirStepControls,
     ) -> Result<f64, RecirculationError> {
-        self.branches()[0].path.admit_reservoir_step(cx, reservoir, end, external, controls)
+        self.branches()[0]
+            .path
+            .admit_reservoir_step(cx, reservoir, end, external, controls)
     }
 
     fn admit_reservoir_heating(
-        &self, work: ParallelPressureBudget, step: ReservoirStepControls,
+        &self,
+        work: ParallelPressureBudget,
+        step: ReservoirStepControls,
     ) -> Result<(), RecirculationError> {
         if self.deposits_hydraulic_dissipation()
             && (work.maximum_neglected_hydraulic_power_w != 0.0
                 || step.maximum_neglected_hydraulic_energy_j != 0.0)
         {
             return Err(RecirculationError::Invalid(
-                "deposited hydraulic heat requires zero network and reservoir omission allowances"));
+                "deposited hydraulic heat requires zero network and reservoir omission allowances",
+            ));
         }
         Ok(())
     }
@@ -250,7 +375,9 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     // The original laws, chart, region descriptions, and resistance assignments
     // survive inlet rebinding. Local paths are only descriptions, not new sources.
     fn with_reservoir_inlet<T>(
-        &self, cx: &Cx<'_>, temperature: Temperature,
+        &self,
+        cx: &Cx<'_>,
+        temperature: Temperature,
         evaluate: impl FnOnce(&ParallelLiquidNetwork<'_, 'a, 'card, H>) -> Result<T, PumpOperatingError>,
     ) -> Result<T, RecirculationError> {
         let mut paths = Vec::with_capacity(self.branches().len());
@@ -258,9 +385,17 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
             checkpoint(cx)?;
             paths.push(branch.path.at_reservoir_inlet(cx, temperature)?);
         }
-        let branches: Vec<_> = self.branches().iter().zip(&paths).map(|(old, path)| ParallelLiquidBranch {
-            name: old.name, path, resistances: old.resistances, pressure_budget: old.pressure_budget,
-        }).collect();
+        let branches: Vec<_> = self
+            .branches()
+            .iter()
+            .zip(&paths)
+            .map(|(old, path)| ParallelLiquidBranch {
+                name: old.name,
+                path,
+                resistances: old.resistances,
+                pressure_budget: old.pressure_budget,
+            })
+            .collect();
         let mut network = ParallelLiquidNetwork::try_new(cx, &branches)?;
         if self.deposits_hydraulic_dissipation() {
             network = network.with_hydraulic_dissipation();
@@ -269,9 +404,15 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     }
 }
 
-fn limited_power(watts: f64, controls: ReservoirStepControls, duration: f64) -> Result<f64, RecirculationError> {
+fn limited_power(
+    watts: f64,
+    controls: ReservoirStepControls,
+    duration: f64,
+) -> Result<f64, RecirculationError> {
     if !watts.is_finite() || watts < 0.0 {
-        return Err(RecirculationError::Invalid("invalid original hydraulic-power allowance"));
+        return Err(RecirculationError::Invalid(
+            "invalid original hydraulic-power allowance",
+        ));
     }
     Ok(watts.min(controls.maximum_neglected_hydraulic_energy_j / duration))
 }
@@ -288,75 +429,129 @@ trait ReservoirCircuit {
     fn exchange(&self, inlet: EquilibriumPhaseState) -> ReservoirExchange;
     fn flow_evaluations(&self) -> usize;
     fn solid_solves(&self) -> usize;
-    fn drive_heat_rate_w(&self) -> f64 { 0.0 }
+    fn drive_heat_rate_w(&self) -> f64 {
+        0.0
+    }
 }
-fn parallel_exchange(fluid: &ParallelLiquidSolution<'_>, inlet: EquilibriumPhaseState) -> ReservoirExchange {
+fn parallel_exchange(
+    fluid: &ParallelLiquidSolution<'_>,
+    inlet: EquilibriumPhaseState,
+) -> ReservoirExchange {
     ReservoirExchange {
         net_heat_rate_w: fluid.total_enthalpy_gain_w,
-        neglected_hydraulic_power_w: fluid.total_dissipated_power_w - fluid.deposited_hydraulic_power_w,
+        neglected_hydraulic_power_w: fluid.total_dissipated_power_w
+            - fluid.deposited_hydraulic_power_w,
         deposited_hydraulic_power_w: fluid.deposited_hydraulic_power_w,
-        inlet_matches: fluid.branches.iter().all(|b| b.solution.thermal.regions.first()
-            .is_some_and(|r| r.inlet == inlet)),
+        inlet_matches: fluid.branches.iter().all(|b| {
+            b.solution
+                .thermal
+                .regions
+                .first()
+                .is_some_and(|r| r.inlet == inlet)
+        }),
     }
 }
 impl ReservoirCircuit for PumpOperatingPoint<'_, ParallelLiquidSolution<'_>> {
-    fn exchange(&self, inlet: EquilibriumPhaseState) -> ReservoirExchange { parallel_exchange(&self.state, inlet) }
-    fn flow_evaluations(&self) -> usize { self.total_flow_evaluations }
-    fn solid_solves(&self) -> usize { self.total_solid_solves }
+    fn exchange(&self, inlet: EquilibriumPhaseState) -> ReservoirExchange {
+        parallel_exchange(&self.state, inlet)
+    }
+    fn flow_evaluations(&self) -> usize {
+        self.total_flow_evaluations
+    }
+    fn solid_solves(&self) -> usize {
+        self.total_solid_solves
+    }
     fn drive_heat_rate_w(&self) -> f64 {
-        self.supply.drive_power.map_or(0.0, |power| power.reservoir_heat_w)
+        self.supply
+            .drive_power
+            .map_or(0.0, |power| power.reservoir_heat_w)
     }
 }
 
 fn integrate<T: ReservoirCircuit>(
-    cx: &Cx<'_>, reservoir: &LiquidReservoir<'_>, end: f64, external: f64,
+    cx: &Cx<'_>,
+    reservoir: &LiquidReservoir<'_>,
+    end: f64,
+    external: f64,
     controls: ReservoirStepControls,
     mut evaluate: impl FnMut(Temperature, usize, usize) -> Result<T, RecirculationError>,
 ) -> Result<RecirculatingLiquidStep<T>, RecirculationError> {
     let duration = end - reservoir.time_s;
     let mut total_flow = 0usize;
     let mut total_solid = 0usize;
-    let mut probe = |temperature: f64, calls: usize| -> Result<RecirculatingLiquidStep<T>, RecirculationError> {
-        checkpoint(cx)?;
-        let final_state = state_at_temperature(reservoir.source.curve(), temperature)?;
-        let circuit = evaluate(Temperature::new(temperature), total_flow, total_solid)?;
-        let exchange = circuit.exchange(final_state);
-        // Net circuit uptake already subtracts the supply enthalpy. Counting the
-        // full returning mdot*h here would heat the tank merely by circulating it.
-        let stored = reservoir.mass_kg * (final_state.specific_enthalpy_j_kg() - reservoir.state.specific_enthalpy_j_kg());
-        let returned = duration * exchange.net_heat_rate_w;
-        let neglected = duration * exchange.neglected_hydraulic_power_w;
-        let deposited = duration * exchange.deposited_hydraulic_power_w;
-        let drive_heat = duration * circuit.drive_heat_rate_w();
-        let residual = ((stored - returned) - external) - drive_heat;
-        if [stored, returned, neglected, deposited, drive_heat, residual].iter().any(|v| !v.is_finite())
-            || neglected > controls.maximum_neglected_hydraulic_energy_j
-            || !exchange.inlet_matches
-        { return Err(RecirculationError::Invalid("inconsistent inlet or unrepresentable/excessive step energy")); }
-        total_flow = total_flow.checked_add(circuit.flow_evaluations())
-            .ok_or(RecirculationError::Invalid("step flow-evaluation count overflow"))?;
-        total_solid = total_solid.checked_add(circuit.solid_solves())
-            .ok_or(RecirculationError::Invalid("step solid-evaluation count overflow"))?;
-        checkpoint(cx)?;
-        Ok(RecirculatingLiquidStep { circuit, initial: reservoir.state, final_state,
-            start_time_s: reservoir.time_s, end_time_s: end,
-            stored_enthalpy_change_j: stored, returned_heat_j: returned, external_heat_j: external,
-            drive_heat_j: drive_heat, energy_residual_j: residual, neglected_hydraulic_energy_j: neglected,
-            deposited_hydraulic_energy_j: deposited,
-            inlet_evaluations: calls, total_flow_evaluations: total_flow, total_solid_solves: total_solid })
+    let mut probe =
+        |temperature: f64,
+         calls: usize|
+         -> Result<RecirculatingLiquidStep<T>, RecirculationError> {
+            checkpoint(cx)?;
+            let final_state = state_at_temperature(reservoir.source.curve(), temperature)?;
+            let circuit = evaluate(Temperature::new(temperature), total_flow, total_solid)?;
+            let exchange = circuit.exchange(final_state);
+            // Net circuit uptake already subtracts the supply enthalpy. Counting the
+            // full returning mdot*h here would heat the tank merely by circulating it.
+            let stored = reservoir.mass_kg
+                * (final_state.specific_enthalpy_j_kg() - reservoir.state.specific_enthalpy_j_kg());
+            let returned = duration * exchange.net_heat_rate_w;
+            let neglected = duration * exchange.neglected_hydraulic_power_w;
+            let deposited = duration * exchange.deposited_hydraulic_power_w;
+            let drive_heat = duration * circuit.drive_heat_rate_w();
+            let residual = ((stored - returned) - external) - drive_heat;
+            if [stored, returned, neglected, deposited, drive_heat, residual]
+                .iter()
+                .any(|v| !v.is_finite())
+                || neglected > controls.maximum_neglected_hydraulic_energy_j
+                || !exchange.inlet_matches
+            {
+                return Err(RecirculationError::Invalid(
+                    "inconsistent inlet or unrepresentable/excessive step energy",
+                ));
+            }
+            total_flow = total_flow.checked_add(circuit.flow_evaluations()).ok_or(
+                RecirculationError::Invalid("step flow-evaluation count overflow"),
+            )?;
+            total_solid = total_solid.checked_add(circuit.solid_solves()).ok_or(
+                RecirculationError::Invalid("step solid-evaluation count overflow"),
+            )?;
+            checkpoint(cx)?;
+            Ok(RecirculatingLiquidStep {
+                circuit,
+                initial: reservoir.state,
+                final_state,
+                start_time_s: reservoir.time_s,
+                end_time_s: end,
+                stored_enthalpy_change_j: stored,
+                returned_heat_j: returned,
+                external_heat_j: external,
+                drive_heat_j: drive_heat,
+                energy_residual_j: residual,
+                neglected_hydraulic_energy_j: neglected,
+                deposited_hydraulic_energy_j: deposited,
+                inlet_evaluations: calls,
+                total_flow_evaluations: total_flow,
+                total_solid_solves: total_solid,
+            })
+        };
+    let closed = |s: &RecirculatingLiquidStep<T>| {
+        s.energy_residual_j.abs() <= controls.energy_absolute_tolerance_j
     };
-    let closed = |s: &RecirculatingLiquidStep<T>| s.energy_residual_j.abs() <= controls.energy_absolute_tolerance_j;
     let (mut lo, mut hi) = controls.temperature_bracket_k;
     let lower = probe(lo, 1)?;
-    if closed(&lower) { return Ok(lower); }
+    if closed(&lower) {
+        return Ok(lower);
+    }
     let mut lower_residual = lower.energy_residual_j;
     drop(lower);
     let upper = probe(hi, 2)?;
-    if closed(&upper) { return Ok(upper); }
+    if closed(&upper) {
+        return Ok(upper);
+    }
     let mut last = upper.energy_residual_j;
     let mut upper_residual = last;
     if lower_residual.is_sign_positive() == last.is_sign_positive() {
-        return Err(RecirculationError::NotBracketed { lower_residual_j: lower_residual, upper_residual_j: last });
+        return Err(RecirculationError::NotBracketed {
+            lower_residual_j: lower_residual,
+            upper_residual_j: last,
+        });
     }
     drop(upper);
     let mut evaluations = 2;
@@ -365,37 +560,58 @@ fn integrate<T: ReservoirCircuit>(
         // solves. Use an interior secant, with a mandatory midpoint every fifth
         // evaluation to prevent endpoint stagnation for strongly curved maps.
         let scale = lower_residual.abs().max(upper_residual.abs());
-        let left = lower_residual.abs()/scale;
-        let right = upper_residual.abs()/scale;
-        let fraction = left/(left+right);
-        let secant = (1.0-fraction)*lo + fraction*hi;
+        let left = lower_residual.abs() / scale;
+        let right = upper_residual.abs() / scale;
+        let fraction = left / (left + right);
+        let secant = (1.0 - fraction) * lo + fraction * hi;
         let middle = if calls % 5 != 0 && secant > lo && secant < hi {
             secant
-        } else { 0.5*lo + 0.5*hi };
-        if middle == lo || middle == hi { break; }
+        } else {
+            0.5 * lo + 0.5 * hi
+        };
+        if middle == lo || middle == hi {
+            break;
+        }
         let result = probe(middle, calls)?;
         evaluations = calls;
-        if closed(&result) { return Ok(result); }
+        if closed(&result) {
+            return Ok(result);
+        }
         last = result.energy_residual_j;
         if last.is_sign_positive() == lower_residual.is_sign_positive() {
-            lo = middle; lower_residual = last;
-        } else { hi = middle; upper_residual = last; }
+            lo = middle;
+            lower_residual = last;
+        } else {
+            hi = middle;
+            upper_residual = last;
+        }
     }
-    Err(RecirculationError::NotConverged { evaluations, last_residual_j: last })
+    Err(RecirculationError::NotConverged {
+        evaluations,
+        last_residual_j: last,
+    })
 }
 
-use fs_convection::CorrelationRobinBoundary;
+use super::pressure::parallel::pump::solid::PumpCouplingControls;
+use super::pressure::parallel::solid::CoupledParallelLiquidSolution;
 use crate::AirflowError;
 use crate::graph::thermal::medium::series::enthalpy::coupled::LiquidSolidResponse;
-use super::pressure::parallel::solid::CoupledParallelLiquidSolution;
-use super::pressure::parallel::pump::solid::PumpCouplingControls;
+use fs_convection::CorrelationRobinBoundary;
 
 impl<R> ReservoirCircuit for PumpOperatingPoint<'_, CoupledParallelLiquidSolution<'_, R>> {
-    fn exchange(&self, inlet: EquilibriumPhaseState) -> ReservoirExchange { parallel_exchange(&self.state.fluid, inlet) }
-    fn flow_evaluations(&self) -> usize { self.total_flow_evaluations }
-    fn solid_solves(&self) -> usize { self.total_solid_solves }
+    fn exchange(&self, inlet: EquilibriumPhaseState) -> ReservoirExchange {
+        parallel_exchange(&self.state.fluid, inlet)
+    }
+    fn flow_evaluations(&self) -> usize {
+        self.total_flow_evaluations
+    }
+    fn solid_solves(&self) -> usize {
+        self.total_solid_solves
+    }
     fn drive_heat_rate_w(&self) -> f64 {
-        self.supply.drive_power.map_or(0.0, |power| power.reservoir_heat_w)
+        self.supply
+            .drive_power
+            .map_or(0.0, |power| power.reservoir_heat_w)
     }
 }
 
@@ -417,33 +633,73 @@ impl<'p, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'p, 'a, 'car
     /// pump/motor waste heat requires a separately bound drive curve and explicit
     /// reservoir routing. Its power is recomputed at every inlet/flow trial.
     pub fn advance_reservoir_with_pump_coupled_iqn<'s, R, F>(
-        &self, cx: &Cx<'_>, reservoir: &mut LiquidReservoir<'a>, end_time_s: f64,
-        external_heat_j: f64, initial_walls_k: &[f64], pump: &'s PumpHeadCurve,
-        controls: &PumpCouplingControls, step: ReservoirStepControls, mut solid: F,
-    ) -> Result<RecirculatingLiquidStep<PumpOperatingPoint<'s, CoupledParallelLiquidSolution<'a, R>>>, RecirculationError>
-    where F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<LiquidSolidResponse<R>, AirflowError>,
+        &self,
+        cx: &Cx<'_>,
+        reservoir: &mut LiquidReservoir<'a>,
+        end_time_s: f64,
+        external_heat_j: f64,
+        initial_walls_k: &[f64],
+        pump: &'s PumpHeadCurve,
+        controls: &PumpCouplingControls,
+        step: ReservoirStepControls,
+        mut solid: F,
+    ) -> Result<
+        RecirculatingLiquidStep<PumpOperatingPoint<'s, CoupledParallelLiquidSolution<'a, R>>>,
+        RecirculationError,
+    >
+    where
+        F: FnMut(
+            &Cx<'_>,
+            &[CorrelationRobinBoundary],
+        ) -> Result<LiquidSolidResponse<R>, AirflowError>,
     {
-        let duration = self.admit_reservoir_step(cx, reservoir, end_time_s, external_heat_j, step)?;
+        let duration =
+            self.admit_reservoir_step(cx, reservoir, end_time_s, external_heat_j, step)?;
         self.admit_reservoir_heating(controls.network.work, step)?;
         if controls.max_total_solid_solves == 0 {
-            return Err(RecirculationError::Invalid("reservoir solid callback budget must be positive"));
+            return Err(RecirculationError::Invalid(
+                "reservoir solid callback budget must be positive",
+            ));
         }
         let mut controls = *controls;
         controls.network.work.maximum_neglected_hydraulic_power_w = limited_power(
-            controls.network.work.maximum_neglected_hydraulic_power_w, step, duration)?;
-        let result = integrate(cx, reservoir, end_time_s, external_heat_j, step, |temperature, flows, solids| {
-            let remaining_flow = controls.network.work.max_flow_evaluations.saturating_sub(flows);
-            let remaining_solid = controls.max_total_solid_solves.saturating_sub(solids);
-            if remaining_flow < 2 || remaining_solid == 0 {
-                return Err(RecirculationError::WorkBudget { flow_evaluations: flows, solid_solves: solids });
-            }
-            let mut inner = controls;
-            inner.network.work.max_flow_evaluations = remaining_flow;
-            inner.max_total_solid_solves = remaining_solid;
-            self.with_reservoir_inlet(cx, temperature, |network| {
-                network.solve_with_pump_coupled_iqn(cx, initial_walls_k, pump, &inner, &mut solid)
-            })
-        })?;
+            controls.network.work.maximum_neglected_hydraulic_power_w,
+            step,
+            duration,
+        )?;
+        let result = integrate(
+            cx,
+            reservoir,
+            end_time_s,
+            external_heat_j,
+            step,
+            |temperature, flows, solids| {
+                let remaining_flow = controls
+                    .network
+                    .work
+                    .max_flow_evaluations
+                    .saturating_sub(flows);
+                let remaining_solid = controls.max_total_solid_solves.saturating_sub(solids);
+                if remaining_flow < 2 || remaining_solid == 0 {
+                    return Err(RecirculationError::WorkBudget {
+                        flow_evaluations: flows,
+                        solid_solves: solids,
+                    });
+                }
+                let mut inner = controls;
+                inner.network.work.max_flow_evaluations = remaining_flow;
+                inner.max_total_solid_solves = remaining_solid;
+                self.with_reservoir_inlet(cx, temperature, |network| {
+                    network.solve_with_pump_coupled_iqn(
+                        cx,
+                        initial_walls_k,
+                        pump,
+                        &inner,
+                        &mut solid,
+                    )
+                })
+            },
+        )?;
         checkpoint(cx)?;
         reservoir.state = result.final_state;
         reservoir.time_s = end_time_s;

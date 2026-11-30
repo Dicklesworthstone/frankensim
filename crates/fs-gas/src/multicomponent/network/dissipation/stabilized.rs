@@ -407,7 +407,12 @@ pub(super) fn macrostep<const ENTROPY_FACES: bool, L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Stage, DissipationError> {
     macrostep_with_scheme::<ENTROPY_FACES, L>(
-        owner, trial, controls, reservoirs, evaluations, cancelled,
+        owner,
+        trial,
+        controls,
+        reservoirs,
+        evaluations,
+        cancelled,
     )
 }
 

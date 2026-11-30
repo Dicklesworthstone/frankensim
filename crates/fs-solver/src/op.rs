@@ -6,7 +6,14 @@ use fs_sparse::{Csr, SparseApplyError, ops};
 use std::fmt;
 
 pub mod multilevel;
+pub mod parallel;
 pub mod two_level;
+
+pub use parallel::{
+    CompactCsrOp, DEFAULT_PARALLEL_DOT_MIN_LEN, DEFAULT_PARALLEL_SPMV_MIN_NNZ, DEFAULT_SELL_C,
+    DEFAULT_SELL_SIGMA, SellOp, SolverExecPlan, dot, dot_with_plan, norm2, norm2_with_plan,
+    solver_exec_mode, solver_exec_plan, solver_workers, with_solver_exec, with_solver_workers,
+};
 
 /// A controlled operator action refused before the solver commits its work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,13 +243,13 @@ impl LinearOp for CsrOp {
     }
 
     fn apply(&self, x: &[f64], y: &mut [f64]) {
-        self.a.spmv(x, y);
+        parallel::apply_csr_planned(&self.a, x, y);
     }
 
     fn apply_transpose(&self, x: &[f64], y: &mut [f64]) {
         match &self.at {
-            Some(at) => at.spmv(x, y),
-            None => self.a.spmv(x, y),
+            Some(at) => parallel::apply_csr_planned(at, x, y),
+            None => parallel::apply_csr_planned(&self.a, x, y),
         }
     }
 

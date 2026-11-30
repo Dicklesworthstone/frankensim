@@ -1398,6 +1398,7 @@ a:hover > .joint,
 }
 .fig-foot.how summary::after {
   content: "";
+  display: inline-block;
   width: 0.4rem;
   height: 0.4rem;
   border-right: 1.5px solid var(--chapter);
@@ -3033,5 +3034,2009 @@ button.wk-dish[aria-pressed="true"] {
   }
   .rs-legend .unit {
     display: none;
+  }
+}
+
+/* The morning (chapter 07): the plan's lanes, the limit ladder. */
+.mo-stage {
+  aspect-ratio: 16 / 9;
+  margin-bottom: 1.6rem;
+}
+.mo-hud span {
+  min-width: 11em;
+}
+.mo-hud b[data-kind="late"] {
+  color: #fecdd3;
+}
+.mo-hud em[data-kind="late"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.22);
+}
+.mo-legend .lit {
+  --k: #ff9b3d;
+}
+.mo-legend .door {
+  --k: #c9d3dc;
+}
+.mo-lab .lab-view {
+  gap: 1rem;
+}
+.mo-svg .lane {
+  fill: rgb(255 255 255 / 0.035);
+}
+.mo-svg .late {
+  fill: rgb(251 113 133 / 0.1);
+}
+.mo-svg .van {
+  stroke: #fff;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+.mo-svg .van.late {
+  stroke: var(--bad);
+}
+.mo-svg .vanl {
+  fill: var(--text);
+}
+.mo-svg .vanl.r {
+  text-anchor: end;
+}
+.mo-svg .vanl.late {
+  fill: #fda4af;
+}
+.mo-svg .lbl {
+  text-anchor: middle;
+  font-size: 9.5px;
+  fill: rgb(10 9 8 / 0.85);
+  font-weight: 600;
+}
+.mo-keys span {
+  --k: transparent;
+}
+.mo-keys span[style]::before {
+  background: var(--k);
+}
+.mo-keys .half::before {
+  height: 0.28rem;
+  background: var(--muted);
+  vertical-align: 0.06em;
+}
+.mo-dish {
+  border-left: 3px solid var(--dish);
+}
+.mo-dish em {
+  min-width: 9.5em;
+  text-align: center;
+}
+.mo-ladder-keys .today {
+  --k: var(--chapter);
+}
+.mo-ladder-keys .ahead {
+  --k: color-mix(in srgb, var(--chapter) 32%, transparent);
+}
+.mo-ladder-keys .order::before {
+  width: 0;
+  height: 0.8rem;
+  border-left: 1.5px dashed #fff;
+  border-radius: 0;
+  background: none;
+}
+.mo-ladder-box svg {
+  display: block;
+}
+.mo-ladder .row {
+  cursor: pointer;
+}
+.mo-ladder .hit {
+  fill: transparent;
+}
+.mo-ladder .row:hover .hit {
+  fill: rgb(255 255 255 / 0.04);
+}
+.mo-ladder .row.on .hit {
+  fill: color-mix(in srgb, var(--chapter) 10%, transparent);
+}
+.mo-ladder .ml {
+  text-anchor: end;
+  fill: var(--soft);
+  font-family: var(--sans);
+  font-size: 11.5px;
+}
+.mo-ladder .ml.st {
+  text-anchor: start;
+}
+.mo-ladder .row.on .ml {
+  fill: #fff;
+  font-weight: 600;
+}
+.mo-ladder .today {
+  fill: var(--chapter);
+}
+.mo-ladder .ahead {
+  fill: color-mix(in srgb, var(--chapter) 32%, transparent);
+}
+.mo-ladder .v {
+  fill: var(--text);
+}
+.mo-ladder .order {
+  stroke: #fff;
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+@media (max-width: 599px) {
+  .mo-stage {
+    aspect-ratio: 4 / 3;
+  }
+  .mo-hud {
+    top: 0.55rem;
+    left: 0.55rem;
+    right: auto;
+    max-width: calc(100% - 1.1rem);
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: 10px;
+    background: rgb(14 11 8 / 0.78);
+  }
+  .mo-hud b {
+    font-size: 1.1rem;
+  }
+  .mo-hud span {
+    min-width: 0;
+    font-size: 0.78rem;
+  }
+  .mo-hud em {
+    white-space: nowrap;
+  }
+  .mo-hud em[data-kind="late"] {
+    background: rgb(159 18 57 / 0.75);
+  }
+  .mo-legend .door,
+  .mo-legend .unit {
+    display: none;
+  }
+}
+
+/* Chapter 05, second figure: every step at the station. */
+.pv-stage {
+  aspect-ratio: 16 / 11;
+}
+.pv-hud {
+  position: absolute;
+  top: 0.7rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.4rem 0.6rem;
+  border-radius: 10px;
+  background: rgb(14 11 8 / 0.72);
+  pointer-events: none;
+}
+.pv-hud.a {
+  left: 0.7rem;
+}
+.pv-hud.b {
+  right: 0.7rem;
+  text-align: right;
+}
+.pv-hud b {
+  font: 600 0.85rem/1.1 var(--sans);
+  color: #fff;
+}
+.pv-hud span {
+  font: 500 0.8rem/1.1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: #fbbf24;
+}
+.pv-legend {
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.95),
+    0 0 8px rgb(0 0 0 / 0.8);
+}
+.pv-legend .done {
+  --k: #fbbf24;
+}
+.pv-legend .pivot {
+  --k: #7dd3fc;
+}
+.pv-legend .next {
+  --k: #8f867c;
+}
+.pv-lead {
+  margin: 0 0 1.1rem;
+  font: 500 1.02rem/1.45 var(--sans);
+  color: var(--text);
+}
+.pv-tiles {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 1rem 0;
+}
+@media (max-width: 720px) {
+  .pv-stage {
+    aspect-ratio: 1 / 1;
+  }
+  .pv-hud {
+    top: 0.5rem;
+    max-width: calc(50% - 0.9rem);
+    padding: 0.35rem 0.5rem;
+  }
+  .pv-hud.a {
+    left: 0.5rem;
+  }
+  .pv-hud.b {
+    right: 0.5rem;
+  }
+  .pv-hud span {
+    line-height: 1.3;
+  }
+  .pv-hud b {
+    font-size: 0.75rem;
+  }
+  .pv-hud span {
+    font-size: 0.7rem;
+  }
+}
+
+/* How many cooks fit (chapter 07, second figure): rings on whoever waits, the pans-an-hour chart. */
+.cr-stage {
+  aspect-ratio: 16 / 8;
+  margin-bottom: 1.6rem;
+}
+.cr-hud span {
+  min-width: 8.5em;
+}
+.cr-legend :is(.body, .place)::before {
+  box-sizing: border-box;
+  width: 0.62rem;
+  height: 0.62rem;
+  border: 2px solid var(--k);
+  border-radius: 50%;
+  background: none;
+}
+.cr-legend .body {
+  --k: #ef4444;
+}
+.cr-legend .place {
+  --k: #fbbf24;
+}
+.cr-legend .heat::before {
+  border-radius: 50%;
+  background: radial-gradient(circle, #ffe3ea 0%, #ff7fa3 45%, rgb(255 92 138 / 0) 72%);
+}
+.cr-keys {
+  margin: 0.6rem 0 1rem;
+}
+.cr-keys span::before {
+  width: 1.1rem;
+  height: 0;
+  border-top: 2px solid var(--k);
+  border-radius: 0;
+  background: none;
+  vertical-align: 0.22em;
+}
+.cr-keys .built {
+  --k: #f59e0b;
+}
+.cr-keys .moved {
+  --k: #7dd3fc;
+}
+.cr-keys .ghost::before {
+  border-top: 2px dashed rgb(255 255 255 / 0.5);
+}
+.cr-svg .run {
+  fill: none;
+  stroke-width: 1.6;
+  opacity: 0.7;
+}
+.cr-svg .run.on {
+  stroke-width: 2.6;
+  opacity: 1;
+}
+.cr-svg .ghost {
+  fill: none;
+  stroke: rgb(255 255 255 / 0.45);
+  stroke-width: 1.4;
+  stroke-dasharray: 5 4;
+}
+.cr-svg .sel {
+  stroke: rgb(255 255 255 / 0.22);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.cr-svg .xl {
+  text-anchor: end;
+}
+@media (max-width: 599px) {
+  .cr-stage {
+    aspect-ratio: 1 / 1;
+  }
+  .cr-hud {
+    top: 0.55rem;
+    left: 0.55rem;
+    right: auto;
+    max-width: calc(100% - 1.1rem);
+    flex-wrap: wrap;
+    row-gap: 0.35rem;
+    padding: 0.4rem 0.6rem;
+    border-radius: 10px;
+    background: rgb(14 11 8 / 0.78);
+  }
+  .cr-hud b {
+    font-size: 1.05rem;
+  }
+  .cr-hud span {
+    min-width: 0;
+    font-size: 0.85rem;
+  }
+}
+
+/* Two kitchens (chapter 07, third figure): the hub and the kitchen across town side by side (one above the other on a
+ * phone), the stove-to-plate chart. */
+.pr-stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 2px;
+  aspect-ratio: 16 / 6.6;
+  margin-bottom: 1.6rem;
+  background: var(--line);
+}
+.pr-half {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  background: #0b0806;
+}
+.pr-hud {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+  max-width: calc(100% - 1.8rem);
+}
+.pr-hud em[data-kind="late"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.22);
+}
+.pr-chart {
+  margin-bottom: 0.2rem;
+}
+.pr-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.pr-svg .gh {
+  font: 650 11px var(--sans);
+  text-anchor: end;
+  fill: var(--text);
+}
+.pr-svg .win {
+  fill-opacity: 0.2;
+}
+.pr-svg .tick {
+  stroke-width: 2;
+}
+.pr-svg .tick.bad {
+  stroke: var(--bad);
+  stroke-width: 2.4;
+}
+.pr-svg .road {
+  stroke: rgb(255 255 255 / 0.35);
+  stroke-width: 1.4;
+  stroke-dasharray: 1 3;
+  stroke-linecap: round;
+}
+.pr-svg .roadl {
+  text-anchor: middle;
+  font-size: 9.5px;
+  fill: var(--faint);
+}
+.pr-svg .lunch {
+  stroke: var(--ok);
+  stroke-width: 1.6;
+}
+.pr-svg .lunch.late {
+  stroke: var(--bad);
+}
+.pr-svg .lunchl {
+  fill: var(--ok);
+}
+.pr-svg .lunchl.late {
+  fill: #fda4af;
+}
+.pr-svg .lunchl.r {
+  text-anchor: end;
+}
+.pr-svg.stale > :not(.planning) {
+  opacity: 0.4;
+}
+.pr-svg .planning {
+  text-anchor: middle;
+  font-size: 12px;
+  fill: var(--text);
+}
+.pr-lab .wk-tiles {
+  transition: opacity 0.2s;
+}
+.pr-lab .wk-tiles[data-stale] {
+  opacity: 0.45;
+}
+.pr-keys {
+  margin: 0.45rem 0 1rem;
+}
+.pr-keys .win::before {
+  background: rgb(255 255 255 / 0.22);
+}
+.pr-keys .tick::before,
+.pr-keys .bad::before {
+  width: 2px;
+  height: 0.75rem;
+  border-radius: 0;
+  background: var(--text);
+  vertical-align: -0.1em;
+}
+.pr-keys .bad::before {
+  background: var(--bad);
+}
+.pr-menu .wk-dish em {
+  min-width: 7.4em;
+  text-align: center;
+}
+.pr-menu .wk-dish em[data-where="far"] {
+  color: #bfe9fb;
+  background: rgb(94 200 242 / 0.16);
+}
+.pr-menu .wk-dish em[data-where="stuck"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.16);
+}
+.pr-sides {
+  border-style: dashed;
+  border-left-style: solid;
+}
+@media (max-width: 720px) {
+  .pr-stage {
+    grid-template-columns: none;
+    grid-template-rows: 1fr 1fr;
+    aspect-ratio: 2 / 3;
+  }
+  .pr-hud {
+    top: 0.5rem;
+    left: 0.5rem;
+    max-width: calc(100% - 1rem);
+    padding: 0.35rem 0.55rem;
+    border-radius: 10px;
+    background: rgb(14 11 8 / 0.78);
+  }
+  .pr-hud b {
+    font-size: 1rem;
+  }
+  .pr-hud span {
+    font-size: 0.8rem;
+  }
+  .pr-hud em {
+    white-space: nowrap;
+  }
+}
+
+/* Buy one thing (chapter 07, fourth figure): the kitchen with room for a third combi and a second range, how full
+ * each station is minute by minute, and what each purchase buys. */
+.kt-stage {
+  aspect-ratio: 16 / 9;
+  margin-bottom: 1.6rem;
+}
+.kt-hud {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+  max-width: calc(100% - 1.8rem);
+}
+.kt-hud em[hidden] {
+  display: none;
+}
+.kt-hud em[data-kind="late"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.22);
+}
+.kt-hud em[data-kind="full"] {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.24);
+}
+.kt-hud em[data-kind="wait"] {
+  color: #fde68a;
+  background: rgb(251 191 36 / 0.2);
+}
+.kt-legend .full,
+.kt-keys .full {
+  --k: #ef4444;
+}
+.kt-legend .wait,
+.kt-keys .wait {
+  --k: #fbbf24;
+}
+.kt-keys .use {
+  --k: color-mix(in srgb, var(--chapter) 55%, transparent);
+}
+.kt-keys {
+  margin: 0.45rem 0 1rem;
+}
+.kt-svg .use {
+  fill: color-mix(in srgb, var(--chapter) 55%, transparent);
+}
+.kt-svg .full {
+  fill: #ef4444;
+  fill-opacity: 0.85;
+}
+.kt-svg .wait {
+  fill: #fbbf24;
+  fill-opacity: 0.9;
+}
+.kt-svg.stale > :not(.planning) {
+  opacity: 0.4;
+}
+.kt-svg .planning {
+  text-anchor: middle;
+  font-size: 12px;
+  fill: var(--text);
+}
+.kt-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.kt-lab .wk-tiles {
+  transition: opacity 0.2s;
+}
+.kt-lab .wk-tiles[data-stale] {
+  opacity: 0.45;
+}
+.kt-ladder .other {
+  fill: rgb(255 255 255 / 0.24);
+}
+.kt-ladder .vals {
+  pointer-events: none;
+}
+.kt-ladder .vals text {
+  paint-order: stroke;
+  stroke: var(--panel);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.kt-ladder .up {
+  fill: var(--ok);
+}
+.kt-ladder .nil,
+.kt-ladder .pend {
+  fill: var(--faint);
+}
+.kt-menu .wk-dish em {
+  min-width: 9.5em;
+  text-align: center;
+}
+.kt-menu .wk-dish em[data-at="range"] {
+  color: #fed7aa;
+  background: rgb(251 146 60 / 0.16);
+}
+.kt-menu .wk-dish em[data-at="oven"] {
+  color: #bfe9fb;
+  background: rgb(94 200 242 / 0.16);
+}
+.kt-menu .wk-dish em[data-at="both"] {
+  color: #e9d5ff;
+  background: rgb(192 132 252 / 0.16);
+}
+@media (max-width: 599px) {
+  .kt-stage {
+    aspect-ratio: 1 / 1;
+  }
+  .kt-legend .unit {
+    display: none;
+  }
+}
+
+/* A combi trips (chapter 07, fifth figure). */
+.tp-stage {
+  aspect-ratio: 16 / 9;
+  margin-bottom: 1rem;
+}
+.tp-hud {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+  max-width: calc(100% - 1.8rem);
+}
+.tp-hud em[hidden] {
+  display: none;
+}
+.tp-hud em[data-kind="late"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.22);
+}
+.tp-hud em[data-kind="full"] {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.24);
+}
+.tp-hud em[data-kind="wait"] {
+  color: #fde68a;
+  background: rgb(251 191 36 / 0.2);
+}
+.tp-legend .out {
+  --k: #ef4444;
+}
+.tp-legend .wait {
+  --k: #fbbf24;
+}
+/* The camera's two screens: a picture from a security camera, low in colour, its clock in the corner. */
+.tp-mons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+  margin: 0 0 1.6rem;
+}
+.tp-mon {
+  margin: 0;
+}
+.tp-screen {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  border: 2px solid #26272b;
+  border-radius: 0.6rem;
+  background: #050506;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.05);
+  transition: border-color 0.25s;
+}
+.tp-screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  filter: saturate(0.3) contrast(1.12) brightness(1.06);
+}
+/* Scan lines and a darker edge, over the picture. */
+.tp-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    repeating-linear-gradient(0deg, rgb(0 0 0 / 0.16) 0 1px, transparent 1px 3px),
+    radial-gradient(ellipse at 50% 50%, transparent 58%, rgb(0 0 0 / 0.42));
+}
+.tp-ts,
+.tp-src,
+.tp-flag {
+  position: absolute;
+  z-index: 1;
+  font: 600 0.68rem/1 var(--mono);
+  letter-spacing: 0.04em;
+  color: rgb(255 255 255 / 0.86);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.9);
+}
+.tp-ts {
+  left: 0.55rem;
+  top: 0.5rem;
+}
+.tp-src {
+  right: 0.55rem;
+  top: 0.5rem;
+}
+.tp-src.rec i {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.3rem;
+  border-radius: 50%;
+  background: #ef4444;
+  vertical-align: -0.04em;
+  animation: tp-rec 1s steps(2, jump-none) infinite;
+}
+@keyframes tp-rec {
+  50% {
+    opacity: 0.15;
+  }
+}
+.tp-flag {
+  left: 0.55rem;
+  bottom: 0.5rem;
+  max-width: calc(100% - 1.1rem);
+  padding: 0.25rem 0.4rem;
+  border-radius: 0.3rem;
+  background: rgb(239 68 68 / 0.85);
+  color: #fff;
+  text-shadow: none;
+  line-height: 1.25;
+}
+.tp-mon[data-differs] .tp-screen {
+  border-color: #ef4444;
+}
+.tp-box {
+  position: absolute;
+  z-index: 1;
+  border: 2px solid #ef4444;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.5);
+  pointer-events: none;
+}
+.tp-box[hidden] {
+  display: none;
+}
+.tp-mon figcaption {
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.tp-mon[data-differs] figcaption {
+  color: #fecaca;
+}
+.tp-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.tp-lab .wk-tiles {
+  transition: opacity 0.2s;
+}
+.tp-lab .wk-tiles[data-stale] {
+  opacity: 0.45;
+}
+/* The map: a cell to a trip, coloured by its cost. */
+.tp-map {
+  margin-top: 0.3rem;
+}
+.tp-svg .cell {
+  cursor: pointer;
+  stroke: none;
+}
+.tp-svg .cell.pend,
+.tp-svg .cell.na {
+  fill: rgb(255 255 255 / 0.05);
+}
+.tp-svg .cell.ok,
+.tp-keys .ok {
+  --k: rgb(134 211 155 / 0.32);
+  fill: rgb(134 211 155 / 0.32);
+}
+.tp-svg .cell.pb,
+.tp-keys .pb {
+  --k: rgb(251 191 36 / 0.7);
+  fill: rgb(251 191 36 / 0.7);
+}
+.tp-svg .cell.l1,
+.tp-keys .l1 {
+  --k: rgb(239 68 68 / 0.42);
+  fill: rgb(239 68 68 / 0.42);
+}
+.tp-svg .cell.l2 {
+  fill: rgb(239 68 68 / 0.62);
+}
+.tp-svg .cell.l3 {
+  fill: rgb(239 68 68 / 0.8);
+}
+.tp-svg .cell.l4,
+.tp-keys .l4 {
+  --k: rgb(190 18 60 / 1);
+  fill: rgb(190 18 60 / 1);
+}
+.tp-svg .cell:hover {
+  stroke: rgb(255 255 255 / 0.6);
+  stroke-width: 1;
+}
+.tp-svg .cell.on {
+  stroke: #fff;
+  stroke-width: 2;
+}
+.tp-keys .load {
+  --k: #5ec8f2;
+}
+.tp-svg .load {
+  opacity: 0.78;
+}
+.tp-svg .nm {
+  fill: var(--soft);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  text-anchor: end;
+}
+.tp-svg .nm.st {
+  text-anchor: start;
+}
+.tp-svg .xa.vanl {
+  fill: var(--soft);
+  text-anchor: end;
+}
+.tp-svg .of {
+  text-anchor: start;
+}
+.tp-svg.stale > :not(.planning) {
+  opacity: 0.4;
+}
+.tp-svg .planning {
+  text-anchor: middle;
+  font-size: 12px;
+  fill: var(--text);
+}
+@media (max-width: 599px) {
+  .tp-stage {
+    aspect-ratio: 1 / 1;
+  }
+  .tp-mons {
+    grid-template-columns: 1fr;
+    gap: 0.7rem;
+  }
+  .tp-ts,
+  .tp-src,
+  .tp-flag {
+    font-size: 0.62rem;
+  }
+  .tp-ts,
+  .tp-src {
+    top: 0.35rem;
+  }
+  .tp-ts {
+    left: 0.4rem;
+  }
+  .tp-src {
+    right: 0.4rem;
+  }
+  .tp-flag {
+    left: 0.35rem;
+    bottom: 0.35rem;
+    max-width: calc(100% - 0.7rem);
+  }
+  .tp-mon figcaption {
+    font-size: 0.7rem;
+  }
+}
+
+/* Two cameras (chapter 07, sixth figure): rings round the hands at work, the cameras' pictures, the morning's lanes. */
+.cv-hud em {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.22);
+}
+:is(.cv-legend, .cv-keys) .both {
+  --k: #4ade80;
+}
+:is(.cv-legend, .cv-keys) .one {
+  --k: #fbbf24;
+}
+:is(.cv-legend, .cv-keys) .none,
+.cv-legend .cut {
+  --k: #ef4444;
+}
+/* On the stage they are rings, and a cut line ends in a dot. */
+.cv-legend span::before {
+  border-radius: 50%;
+  background: none;
+  box-shadow: inset 0 0 0 2px var(--k);
+}
+.cv-legend .cut::before {
+  width: 0.9rem;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--k);
+  box-shadow: none;
+  vertical-align: 0.18em;
+}
+.cv-marks {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cv-marks circle {
+  fill: none;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+.cv-marks .seen {
+  stroke: #4ade80;
+}
+.cv-marks .hid {
+  stroke: #ef4444;
+  stroke-dasharray: 3 2.5;
+}
+.cv-off {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  font: 600 0.78rem/1 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+.cv-off[hidden] {
+  display: none;
+}
+.cv-mons[data-one] [data-cv-mon="1"] :is(canvas, .tp-src, .tp-ts, .cv-marks) {
+  visibility: hidden;
+}
+.seg.fill.cv-spot {
+  grid-auto-flow: row;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.cv-spot button:first-child {
+  grid-column: 1 / -1;
+}
+.cv-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.cv-lab .wk-tiles {
+  transition: opacity 0.2s;
+}
+.cv-lab .wk-tiles[data-stale] {
+  opacity: 0.45;
+}
+.cv-strip {
+  margin-top: 0.4rem;
+  cursor: pointer;
+}
+/* A cut across a stretch with no hands at work: the stage and the screens fade through dark, with the new time. */
+.cv-cut {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  background: #0b0b0a;
+  opacity: 0;
+  pointer-events: none;
+}
+.cv-cut-text {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  text-align: center;
+  color: var(--soft);
+  font-size: 0.82rem;
+}
+.cv-cut-text b {
+  font: 600 1.6rem/1 var(--mono);
+  color: var(--text);
+}
+.cv-svg .track {
+  fill: rgb(255 255 255 / 0.045);
+}
+.cv-svg .s1 {
+  fill: #ef4444;
+}
+.cv-svg .s2 {
+  fill: #fbbf24;
+}
+.cv-svg .s3 {
+  fill: #4ade80;
+}
+.cv-svg .nm {
+  fill: var(--soft);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  text-anchor: end;
+}
+.cv-svg .van {
+  stroke: var(--soft);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+.cv-svg .ph {
+  stroke: #fff;
+  stroke-width: 1.4;
+  opacity: 0.85;
+}
+.cv-svg.stale > :not(.planning) {
+  opacity: 0.4;
+}
+.cv-svg .planning {
+  text-anchor: middle;
+  font-size: 12px;
+  fill: var(--text);
+}
+.cv-bars {
+  display: grid;
+  gap: 0.5rem;
+  margin-top: 0.9rem;
+}
+.cv-bar {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr) 2.7rem;
+  align-items: center;
+  gap: 0.7rem;
+  font-size: 0.82rem;
+  color: var(--text);
+}
+.cv-bar .nm small {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+.cv-bar .tr {
+  display: flex;
+  height: 0.75rem;
+  overflow: hidden;
+  border-radius: 0.375rem;
+  background: rgb(255 255 255 / 0.05);
+}
+.cv-bar i {
+  display: block;
+  height: 100%;
+}
+.cv-bar .s3 {
+  background: #4ade80;
+}
+.cv-bar .s2 {
+  background: #fbbf24;
+}
+.cv-bar .s1 {
+  background: #ef4444;
+}
+.cv-bar b {
+  text-align: right;
+  font: 600 0.82rem var(--mono);
+}
+@media (max-width: 599px) {
+  .cv-bar {
+    grid-template-columns: 7.2rem minmax(0, 1fr) 2.5rem;
+    gap: 0.5rem;
+    font-size: 0.76rem;
+  }
+}
+
+/* One cook, two dishes (chapter 07, first figure): the stage, and beside it the camera glasses' own picture. */
+.gl-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 0.42fr);
+  gap: 0.9rem;
+  margin-bottom: 1.6rem;
+}
+.gl-stage {
+  aspect-ratio: 16 / 9;
+}
+.gl-hud {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+  max-width: calc(100% - 1.8rem);
+}
+.gl-hud span {
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+.gl-hud em[hidden] {
+  display: none;
+}
+.gl-hud em[data-kind="full"] {
+  color: #fecaca;
+  background: rgb(239 68 68 / 0.22);
+}
+.gl-hud em[data-kind="half"] {
+  color: #fde68a;
+  background: rgb(251 191 36 / 0.2);
+}
+.gl-hud em[data-kind="ff"] {
+  color: #c7d2fe;
+  background: rgb(129 140 248 / 0.22);
+}
+.gl-hud em[data-kind="walk"] {
+  color: var(--soft);
+  background: rgb(255 255 255 / 0.08);
+}
+.gl-hud em[data-kind="free"],
+.gl-hud em[data-kind="done"] {
+  color: #bbf7d0;
+  background: rgb(34 197 94 / 0.2);
+}
+.gl-legend .cam {
+  --k: #f5f7ff;
+}
+.gl-legend .cam::before {
+  border-radius: 50%;
+}
+/* The label on the stage, its point at the glasses. */
+.gl-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  padding: 0.2rem 0.45rem;
+  border-radius: 0.35rem;
+  background: rgb(10 10 12 / 0.78);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.14);
+  font: 600 0.68rem/1 var(--mono);
+  letter-spacing: 0.03em;
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -50% calc(-100% - 22px);
+}
+.gl-tag::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: 22px;
+  background: rgb(255 255 255 / 0.6);
+}
+.gl-tag[hidden] {
+  display: none;
+}
+.gl-pov {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+}
+.gl-screen {
+  position: relative;
+  flex: 1;
+  min-height: 12rem;
+  overflow: hidden;
+  border: 2px solid #26272b;
+  border-radius: 0.9rem;
+  background: #050506;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.05);
+}
+.gl-screen canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+/* The glasses' lens: a darker edge to the picture. */
+.gl-screen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 46%, transparent 62%, rgb(0 0 0 / 0.4));
+}
+.gl-ts,
+.gl-rec,
+.gl-seen {
+  position: absolute;
+  z-index: 1;
+  font: 600 0.66rem/1 var(--mono);
+  letter-spacing: 0.04em;
+  color: rgb(255 255 255 / 0.88);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.9);
+}
+.gl-ts {
+  left: 0.55rem;
+  top: 0.5rem;
+}
+.gl-rec {
+  right: 0.55rem;
+  top: 0.5rem;
+}
+.gl-rec i {
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.3rem;
+  border-radius: 50%;
+  background: #ef4444;
+  vertical-align: -0.04em;
+  animation: tp-rec 1s steps(2, jump-none) infinite;
+}
+.gl-seen {
+  left: 0.5rem;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  padding: 0.3rem 0.45rem;
+  border-radius: 0.3rem;
+  background: rgb(10 10 12 / 0.72);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12);
+  text-shadow: none;
+  line-height: 1.3;
+}
+.gl-pov figcaption {
+  margin-top: 0.4rem;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.gl-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.gl-dishes button {
+  font-size: 0.8rem;
+  line-height: 1.15;
+}
+.gl-dishes button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.gl-keys {
+  margin: 0;
+}
+.gl-keys .a {
+  --k: #f2b134;
+}
+.gl-keys .b {
+  --k: #5ec8f2;
+}
+.gl-keys .ov::before {
+  background: none;
+  border: 1px solid var(--soft);
+}
+.gl-chart-wrap {
+  margin-top: 0.3rem;
+}
+.gl-svg .nm {
+  fill: var(--soft);
+  font-family: var(--sans);
+  font-size: 11.5px;
+}
+.gl-svg .nm.on {
+  fill: #fff;
+  font-weight: 600;
+}
+.gl-svg .lane {
+  fill: rgb(255 255 255 / 0.03);
+  stroke: rgb(255 255 255 / 0.08);
+}
+.gl-svg .job {
+  stroke: rgb(0 0 0 / 0.35);
+  stroke-width: 0.5;
+}
+.gl-svg .ov {
+  fill: color-mix(in srgb, var(--c) 18%, transparent);
+  stroke: var(--c);
+  stroke-width: 1;
+}
+.gl-svg .ov.wait {
+  fill: none;
+  stroke-dasharray: 2 2;
+}
+.gl-svg .end {
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+.gl-svg .endl {
+  fill: var(--text);
+  font-size: 11px;
+}
+.gl-svg .saved {
+  stroke: #86efac;
+  stroke-width: 1.5;
+  stroke-dasharray: 3 2;
+}
+.gl-svg .savedl {
+  fill: #86efac;
+  font-size: 11px;
+}
+.gl-svg .xa.st {
+  text-anchor: start;
+}
+.gl-svg .play {
+  stroke: var(--chapter);
+  stroke-width: 1.5;
+}
+/* The cards: what the glasses taught the twin about each dish. */
+.gl-cards-wrap {
+  margin-top: 1.2rem;
+}
+.gl-cards-sub {
+  font-size: 0.76rem;
+  color: var(--faint);
+}
+.gl-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+.gl-card {
+  padding: 0.7rem 0.8rem 0.6rem;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--dish);
+  border-radius: 0.7rem;
+  background: rgb(255 255 255 / 0.02);
+}
+.gl-card header {
+  display: grid;
+  gap: 0.15rem;
+  margin-bottom: 0.5rem;
+}
+.gl-card header b {
+  color: #fff;
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+.gl-card header small {
+  color: var(--faint);
+  font-size: 0.72rem;
+}
+.gl-card ol {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.gl-card li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "v w" "m m" "h h" "e e";
+  gap: 0.12rem 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: 0.45rem;
+  background: rgb(255 255 255 / 0.025);
+  opacity: 0.42;
+  transition:
+    opacity 0.3s,
+    background-color 0.3s,
+    box-shadow 0.3s;
+}
+.gl-card li[data-seen] {
+  opacity: 1;
+}
+.gl-card li[data-now] {
+  background: color-mix(in srgb, var(--dish) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dish) 55%, transparent);
+}
+.gl-card .v {
+  grid-area: v;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+.gl-card .w {
+  grid-area: w;
+  align-self: center;
+  padding: 0.08rem 0.4rem;
+  border-radius: 0.3rem;
+  font: 600 0.64rem/1.3 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--soft);
+  background: rgb(255 255 255 / 0.07);
+}
+.gl-card .w[data-at="oven"] {
+  color: #bae6fd;
+  background: rgb(56 189 248 / 0.16);
+}
+.gl-card .w[data-at="range"] {
+  color: #fed7aa;
+  background: rgb(251 146 60 / 0.16);
+}
+.gl-card .m {
+  grid-area: m;
+  font: 500 0.74rem/1.3 var(--mono);
+  color: var(--muted);
+}
+.gl-card .h {
+  grid-area: h;
+  height: 0.34rem;
+  margin-top: 0.15rem;
+  border-radius: 0.2rem;
+  background: rgb(255 255 255 / 0.08);
+  overflow: hidden;
+}
+.gl-card .h i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--dish);
+}
+.gl-card li em {
+  grid-area: e;
+  font-style: normal;
+  font-size: 0.72rem;
+  color: var(--faint);
+}
+.gl-card footer {
+  margin-top: 0.45rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+@media (max-width: 720px) {
+  .gl-top {
+    grid-template-columns: 1fr;
+  }
+  .seg.fill.gl-dishes {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .gl-screen {
+    flex: none;
+    aspect-ratio: 4 / 3;
+    min-height: 0;
+  }
+  .gl-cards {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 599px) {
+  .gl-stage {
+    aspect-ratio: 1 / 1;
+  }
+  .gl-hud span {
+    font-size: 0.74rem;
+  }
+  .gl-ts,
+  .gl-rec,
+  .gl-seen {
+    font-size: 0.62rem;
+  }
+}
+
+/* ============================ Put the water on ============================ */
+.bo-fig {
+  margin-top: 2.4rem;
+}
+.bo-stage {
+  aspect-ratio: 16 / 9;
+}
+.bo-hud {
+  flex-wrap: wrap;
+  row-gap: 0.35rem;
+  max-width: calc(100% - 1.8rem);
+}
+.bo-hud span {
+  font-size: 0.82rem;
+  line-height: 1.25;
+}
+.bo-hud em[data-kind="heat"] {
+  color: #fed7aa;
+  background: rgb(249 115 22 / 0.2);
+}
+.bo-hud em[data-kind="boil"] {
+  color: #bae6fd;
+  background: rgb(56 189 248 / 0.2);
+}
+/* The labels over each way's pots. */
+.bo-tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 0.4rem;
+  align-items: baseline;
+  padding: 0.24rem 0.45rem 0.24rem 0.55rem;
+  border-radius: 0.35rem;
+  background: rgb(10 10 12 / 0.8);
+  box-shadow:
+    inset 3px 0 0 var(--c),
+    0 0 0 1px rgb(255 255 255 / 0.12);
+  font: 600 0.66rem/1 var(--mono);
+  letter-spacing: 0.02em;
+  color: #fff;
+  white-space: nowrap;
+  pointer-events: none;
+  translate: -50% -100%;
+}
+/* The stem down to its pots. */
+.bo-tag::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 1px;
+  height: var(--stem, 6px);
+  translate: var(--sx, 0px) 0;
+  background: color-mix(in srgb, var(--c) 70%, transparent);
+}
+.bo-tag i {
+  font-style: normal;
+  font-weight: 500;
+  color: var(--soft);
+}
+.bo-tag b {
+  color: var(--c);
+}
+.bo-tag[data-boiled] {
+  background: color-mix(in srgb, var(--c) 30%, rgb(10 10 12 / 0.85));
+}
+.bo-tag[data-boiled] b {
+  color: #fff;
+}
+.bo-tag[hidden] {
+  display: none;
+}
+.bo-tile {
+  align-content: start;
+  box-shadow: inset 0 3px 0 var(--c);
+}
+.bo-tile small {
+  white-space: pre-line;
+  line-height: 1.45;
+}
+.bo-lab .wk-tile b {
+  font-size: 1.12rem;
+  white-space: nowrap;
+}
+.bo-keys {
+  margin: 0;
+}
+.bo-chart-wrap {
+  margin-top: 0.3rem;
+}
+.bo-svg .grid {
+  stroke: rgb(255 255 255 / 0.07);
+}
+.bo-svg .grid.boil {
+  stroke: rgb(255 255 255 / 0.32);
+  stroke-dasharray: 4 3;
+}
+.bo-svg .xa.st {
+  text-anchor: start;
+}
+.bo-svg .xa.en {
+  text-anchor: end;
+}
+.bo-svg .ln {
+  fill: none;
+  stroke: var(--c);
+  stroke-width: 2.2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.bo-svg .ln.faint {
+  stroke-width: 1.4;
+  stroke-opacity: 0.22;
+}
+.bo-svg .bp {
+  fill: var(--c);
+  stroke: #0b0b0c;
+  stroke-width: 1.5;
+}
+.bo-svg text.bpl {
+  fill: var(--c);
+  font-weight: 600;
+}
+.bo-svg .play {
+  stroke: var(--chapter);
+  stroke-width: 1.5;
+}
+@media (max-width: 720px) {
+  .bo-tag i {
+    display: none;
+  }
+}
+@media (max-width: 599px) {
+  .bo-stage {
+    aspect-ratio: 4 / 5;
+  }
+}
+/* Cooling the chili (chapter 06, second figure). */
+.cd-hud em[data-kind="hot"] {
+  color: #fed7aa;
+  background: rgb(249 115 22 / 0.2);
+}
+.cd-hud em[data-kind="cold"] {
+  color: #bae6fd;
+  background: rgb(56 189 248 / 0.2);
+}
+.cd-cuts-wrap {
+  margin-bottom: 0.9rem;
+}
+/* While a new batch is worked out, the last batch's readouts stay up, dimmed. */
+.cd-fig :is(.cd-cuts-wrap, .cd-tiles, .bo-chart-wrap, .cd-hud, .bo-tag) {
+  transition: opacity 0.2s;
+}
+.cd-fig[data-stale] :is(.cd-cuts-wrap, .cd-tiles, .bo-chart-wrap, .cd-hud, .bo-tag) {
+  opacity: 0.4;
+}
+.cd-cuts {
+  display: block;
+  width: 100%;
+  height: 210px;
+}
+.cd-tile[data-ok="true"] b {
+  color: #86efac;
+}
+.cd-tile[data-ok="false"] b {
+  color: #fca5a5;
+}
+.cd-svg .late {
+  fill: rgb(239 68 68 / 0.13);
+  stroke: rgb(248 113 113 / 0.5);
+  stroke-width: 1;
+}
+.cd-svg .late-t {
+  fill: #fca5a5;
+  font-size: 10px;
+  font-weight: 600;
+}
+.cd-svg .grid.line {
+  stroke: rgb(255 255 255 / 0.16);
+  stroke-dasharray: 3 3;
+}
+.cd-svg .now {
+  fill: var(--c);
+  stroke: #0b0b0c;
+  stroke-width: 1.6;
+}
+@media (max-width: 599px) {
+  .cd-cuts {
+    height: 170px;
+  }
+}
+/* Kept hot until lunch (chapter 06, third figure). */
+.hd-svg .van {
+  fill: rgb(148 163 184 / 0.12);
+}
+.hd-svg .van-t,
+.hd-svg .lunch-t {
+  font-size: 10px;
+  font-weight: 600;
+}
+.hd-svg .van-t {
+  fill: #cbd5e1;
+}
+.hd-svg .lunch {
+  stroke: rgb(250 204 21 / 0.75);
+  stroke-width: 1.2;
+  stroke-dasharray: 4 3;
+}
+.hd-svg .lunch-t {
+  fill: #fde68a;
+}
+/* Keep the hood (chapter 06, after the floor plan). */
+.hc-hud em[data-kind="spill"] {
+  color: #fecdd3;
+  background: rgb(251 113 133 / 0.22);
+}
+.hc-svg .bar {
+  cursor: pointer;
+}
+.hc-svg .bar .hit {
+  fill: transparent;
+}
+.hc-svg .bar .b {
+  fill: color-mix(in srgb, var(--c) 62%, transparent);
+  stroke: var(--c);
+  stroke-width: 1;
+}
+.hc-svg .bar .b.sealed {
+  fill: color-mix(in srgb, var(--c) 34%, transparent);
+}
+.hc-svg .bar .stripes {
+  pointer-events: none;
+}
+.hc-svg .hatch {
+  stroke: color-mix(in srgb, #fff 42%, transparent);
+  stroke-width: 2.4;
+}
+.hc-svg .bar.sel .b {
+  stroke: #fff;
+  stroke-width: 2;
+}
+.hc-svg .bar .v {
+  fill: var(--c);
+  font-weight: 600;
+  /* A dark halo, so the fan's line can cross a figure and leave it legible. */
+  paint-order: stroke;
+  stroke: rgb(14 13 11 / 0.92);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+}
+.hc-svg .fan {
+  stroke: var(--c);
+  stroke-width: 2;
+}
+.hc-svg .code {
+  stroke: rgb(255 255 255 / 0.62);
+  stroke-width: 1.4;
+  stroke-dasharray: 4 3;
+}
+.hc-svg .xa.sub {
+  fill: var(--muted);
+}
+.hc-hud b {
+  font-size: 1.15rem;
+}
+.hc-keys .line::before {
+  height: 2px;
+  vertical-align: 0.2em;
+}
+.hc-keys .code::before {
+  height: 2px;
+  vertical-align: 0.2em;
+  background: repeating-linear-gradient(90deg, rgb(255 255 255 / 0.6) 0 3px, transparent 3px 5px);
+}
+@media (max-width: 720px) {
+  .hc-hud b {
+    flex-basis: 100%;
+    font-size: 1rem;
+  }
+}
+.hc-legend span {
+  padding: 0.18rem 0.5rem;
+  border-radius: 99px;
+  color: var(--soft);
+  background: rgb(10 10 12 / 0.62);
+}
+/* A week through the walk-in (chapter 04, after the cold chain). */
+.wo-legend span {
+  padding: 0.18rem 0.5rem;
+  border-radius: 99px;
+  color: var(--soft);
+  background: rgb(10 10 12 / 0.62);
+}
+.wo-hud b,
+.wo-hud span {
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.4rem;
+  background: rgb(10 10 12 / 0.7);
+}
+.wo-hud b {
+  font-size: 1.1rem;
+}
+.wo-hud em {
+  color: #bbf7d0;
+  background: rgb(10 10 12 / 0.7);
+  box-shadow: inset 0 0 0 1px rgb(134 239 172 / 0.45);
+}
+.wo-hud em[data-kind="short"] {
+  color: #fde68a;
+  box-shadow: inset 0 0 0 1px rgb(251 191 36 / 0.6);
+}
+.wo-hud em[data-kind="past"] {
+  color: #fecdd3;
+  box-shadow: inset 0 0 0 1px rgb(244 63 94 / 0.6);
+}
+.wo-svg .day {
+  cursor: pointer;
+}
+.wo-svg .day .hit {
+  fill: transparent;
+}
+.wo-svg .day:hover .hit {
+  fill: rgb(255 255 255 / 0.04);
+}
+.wo-svg .xa.truck {
+  fill: #e9d5ff;
+  font-weight: 600;
+}
+.wo-svg .ya.it {
+  fill: var(--soft);
+  font-weight: 600;
+}
+.wo-svg .grid {
+  stroke: rgb(255 255 255 / 0.08);
+  stroke-width: 1;
+}
+.wo-svg .grid.v {
+  stroke: rgb(255 255 255 / 0.05);
+}
+.wo-svg .lot {
+  fill: color-mix(in srgb, var(--c) 58%, transparent);
+  stroke: var(--c);
+  stroke-width: 1;
+}
+.wo-svg .lot.frozen {
+  fill: rgb(96 165 250 / 0.28);
+  stroke: #60a5fa;
+  stroke-dasharray: 3 2;
+}
+.wo-svg .lot.thawed {
+  fill: rgb(196 181 253 / 0.42);
+  stroke: #c4b5fd;
+}
+.wo-svg .out {
+  fill: #fda4af;
+  font-weight: 600;
+  font-size: 9.5px;
+  paint-order: stroke;
+  stroke: rgb(14 13 11 / 0.9);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+.wo-svg .lunch {
+  fill: var(--muted);
+  font-size: 9.5px;
+}
+.wo-svg .lunch.short {
+  fill: #fbbf24;
+  font-weight: 700;
+}
+.wo-svg .now {
+  stroke: #fff;
+  stroke-width: 1.5;
+  pointer-events: none;
+}
+.wo-svg .xa.sub {
+  fill: var(--muted);
+}
+.wo-keys .frs::before {
+  background: linear-gradient(90deg, #fda4af 0 25%, #f87171 25% 50%, #fb923c 50% 75%, #fde68a 75%);
+}
+.wo-keys .frz::before {
+  background: rgb(96 165 250 / 0.28);
+  border: 1px dashed #60a5fa;
+}
+.wo-keys .thw::before {
+  background: rgb(196 181 253 / 0.42);
+  border: 1px solid #c4b5fd;
+}
+.wo-days {
+  grid-auto-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.5fr);
+}
+.wo-days .wo-play {
+  color: #fff;
+}
+@media (max-width: 720px) {
+  .wo-hud b {
+    font-size: 0.95rem;
+  }
+  .wo-hud span {
+    flex-basis: 100%;
+    font-size: 0.7rem;
+  }
+  .wo-legend {
+    gap: 0.25rem 0.35rem;
+    font-size: 0.62rem;
+  }
+  .wo-legend span {
+    padding: 0.12rem 0.38rem;
+  }
+  .wo-legend span::before {
+    margin-right: 0.25rem;
+  }
+}
+/* What a case comes to (chapter 04, after the walk-in week). */
+.cp-hud b,
+.cp-hud span {
+  padding: 0.2rem 0.5rem;
+  border-radius: 0.4rem;
+  background: rgb(10 10 12 / 0.7);
+}
+.cp-hud b {
+  font-size: 1.1rem;
+}
+.cp-chart svg {
+  display: block;
+}
+.cp-chart .cp-ax {
+  fill: var(--muted);
+  font: 500 11px var(--mono);
+}
+.cp-chart .cp-in {
+  fill: rgb(14 13 11 / 0.92);
+  font: 700 11px var(--mono);
+}
+.cp-go {
+  grid-auto-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1.2fr);
+}
+.cp-go .cp-play {
+  color: #fff;
+}
+@media (max-width: 720px) {
+  .cp-hud b {
+    font-size: 0.95rem;
+  }
+  .cp-hud span {
+    flex-basis: 100%;
+    font-size: 0.7rem;
+  }
+}
+/* What a tray keeps (chapter 04, after the case to plate). */
+.tc-chart svg {
+  display: block;
+  max-width: 100%;
+}
+.tc-chart .tc-ax {
+  fill: var(--muted);
+  font: 500 11px var(--mono);
+}
+.tc-chart .tc-ql {
+  fill: rgb(255 255 255 / 0.34);
+  font: 600 10.5px var(--mono);
+  letter-spacing: 0.02em;
+}
+.tc-chart .tc-q {
+  stroke: rgb(255 255 255 / 0.28);
+  stroke-dasharray: 4 3;
+}
+.tc-chart .tc-grid {
+  stroke: rgb(255 255 255 / 0.07);
+}
+.tc-chart .tc-span {
+  fill: rgb(255 255 255 / 0.06);
+}
+.tc-chart .tc-dl {
+  fill: #fff;
+  font: 600 11px var(--mono);
+  paint-order: stroke;
+  stroke: rgb(11 11 12 / 0.9);
+  stroke-width: 3px;
+}
+.tc-chart .tc-dl.tc-alt {
+  fill: var(--soft);
+  font-weight: 500;
+}
+.tc-fig .bo-chart-wrap + .bo-chart-wrap {
+  margin-top: 1.1rem;
+}
+/* The trays' tags hang below the table's front edge, on the linen: name, money, portions served. */
+.tc-tag {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.3rem 0.5rem;
+  box-shadow:
+    inset 0 2px 0 var(--c),
+    0 0 0 1px rgb(255 255 255 / 0.12);
+  translate: -50% 0;
+  margin-top: var(--stem, 6px);
+}
+.tc-tag::after {
+  top: auto;
+  bottom: 100%;
+}
+.tc-tag em {
+  font-style: normal;
+  font-weight: 500;
+  color: #fff;
+}
+.tc-tag[data-compact] b {
+  display: none;
+}
+.tc-tag[data-compact] {
+  gap: 0.16rem;
+  padding: 0.22rem 0.32rem;
+}
+@media (max-width: 720px) {
+  .tc-tag {
+    font-size: 0.6rem;
+    padding: 0.24rem 0.4rem;
+  }
+  .tc-tag i {
+    display: block;
+  }
+}
+.tc-dots {
+  display: flex;
+  gap: 2px;
+}
+.tc-dots u {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--c);
+}
+.tc-dots u[data-off] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 55%, transparent);
+}
+@media (max-width: 720px) {
+  .tc-dots {
+    gap: 1px;
+  }
+  .tc-dots u {
+    width: 2px;
+    height: 2px;
+  }
+}
+/* The season's fruit cup (chapter 04, after the trays' costing): the case's and the cup's tags stand over them; the
+   film dips through black where it loops, over the tags too. */
+.is-fade {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: inherit;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+}
+.is-tag {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.2rem;
+  padding: 0.3rem 0.5rem;
+  box-shadow:
+    inset 0 2px 0 var(--c),
+    0 0 0 1px rgb(255 255 255 / 0.12);
+}
+.is-tag em {
+  font-style: normal;
+  font-weight: 500;
+  color: #fff;
+}
+@media (max-width: 720px) {
+  .is-tag {
+    font-size: 0.6rem;
+    padding: 0.24rem 0.4rem;
+  }
+  .is-tag i {
+    display: block;
   }
 }

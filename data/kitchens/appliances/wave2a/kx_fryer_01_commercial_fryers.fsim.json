@@ -1,0 +1,301 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-fryer-01-gas-electric-and-pressure-fryers",
+  "batches": [
+    {
+      "batch_id": "frozen-fries-gas-vat",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.99,
+      "initial_temp_k": 255.37,
+      "mass_kg": 1.36,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 9.5,
+      "vessel_id": "basket-fryer-gas"
+    },
+    {
+      "batch_id": "frozen-fries-elec-vat",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.99,
+      "initial_temp_k": 255.37,
+      "mass_kg": 1.36,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 9.5,
+      "vessel_id": "basket-fryer-elec"
+    },
+    {
+      "batch_id": "chicken-pressure-vat",
+      "food_pack_id": "kitchen-food-chicken-thigh-skin-on",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 2.27,
+      "matdb_card_digest": "8d69c351fa2f6ef2df87ad57673c1a3f64916d4cd596e5a45cd9d10375b58f11",
+      "thickness_mm": 32.0,
+      "vessel_id": "basket-fryer-pressure"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 70.0,
+      "circuit_id": "ckt-fryer-elec-3ph-70a",
+      "phases": 3,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 70.0,
+      "circuit_id": "ckt-fryer-press-3ph-70a",
+      "phases": 3,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-FRYER-GAS-50LB",
+      "cavity_class": "FryerVat",
+      "cavity_depth_mm": 400.0,
+      "cavity_height_mm": 300.0,
+      "cavity_width_mm": 400.0,
+      "circuit_id": null,
+      "depth_mm": 864.0,
+      "fixture_id": "fryer-gas-50lb",
+      "gas_header_id": "gas-ng-fryer-bank",
+      "heating_source": "GasBurner",
+      "height_mm": 1168.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "oil": "e85c9dc60725b6300b0899cdb877a6a9d696666173731a5ce88ed49e194ca691",
+        "potato": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 32200.0,
+      "si_parameters": {
+        "active_oil_kg": 18.0,
+        "coldzone_oil_kg": 4.7,
+        "setpoint_k": 449.82,
+        "ul197_high_limit_k": 505.37
+      },
+      "width_mm": 394.0,
+      "x_mm": 1200.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-FRYER-ELEC-50LB",
+      "cavity_class": "FryerVat",
+      "cavity_depth_mm": 400.0,
+      "cavity_height_mm": 300.0,
+      "cavity_width_mm": 400.0,
+      "circuit_id": "ckt-fryer-elec-3ph-70a",
+      "depth_mm": 864.0,
+      "fixture_id": "fryer-elec-50lb",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 1168.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "oil": "e85c9dc60725b6300b0899cdb877a6a9d696666173731a5ce88ed49e194ca691",
+        "potato": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 17000.0,
+      "si_parameters": {
+        "active_oil_kg": 18.0,
+        "coldzone_oil_kg": 4.7,
+        "setpoint_k": 449.82,
+        "ul197_high_limit_k": 505.37
+      },
+      "width_mm": 394.0,
+      "x_mm": 1800.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-FRYER-PRESSURE-12PSIG",
+      "cavity_class": "FryerVat",
+      "cavity_depth_mm": 400.0,
+      "cavity_height_mm": 350.0,
+      "cavity_width_mm": 400.0,
+      "circuit_id": "ckt-fryer-press-3ph-70a",
+      "depth_mm": 864.0,
+      "fixture_id": "fryer-pressure-12psig",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 1220.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "chicken": "8d69c351fa2f6ef2df87ad57673c1a3f64916d4cd596e5a45cd9d10375b58f11",
+        "oil": "e6054de95336c17357cb893deeb9241111af7f12766adce3b19b6bc4ebaf3f8a"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 17000.0,
+      "si_parameters": {
+        "active_oil_kg": 19.0,
+        "coldzone_oil_kg": 3.7,
+        "headspace_pressure_pa": 184062.0,
+        "setpoint_k": 438.71,
+        "ul197_high_limit_k": 505.37
+      },
+      "width_mm": 460.0,
+      "x_mm": 2400.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [
+    {
+      "fuel": "NaturalGas",
+      "header_id": "gas-ng-fryer-bank",
+      "manifold_pressure_pa": 996.35,
+      "max_thermal_watts": 60000.0
+    }
+  ],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "frozen-fries-gas-vat",
+        "fixture_id": "fryer-gas-50lb",
+        "op": "LoadVessel",
+        "vessel_id": "basket-fryer-gas"
+      },
+      "gesture_id": "g01-drop-fries-gas",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "FryerVat",
+        "fan_speed_fraction": 0.0,
+        "fixture_id": "fryer-gas-50lb",
+        "op": "SetCavity",
+        "rh_fraction": 0.0,
+        "setpoint_k": 449.82
+      },
+      "gesture_id": "g02-set-gas-350f",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "frozen-fries-elec-vat",
+        "fixture_id": "fryer-elec-50lb",
+        "op": "LoadVessel",
+        "vessel_id": "basket-fryer-elec"
+      },
+      "gesture_id": "g03-drop-fries-elec",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "FryerVat",
+        "fan_speed_fraction": 0.0,
+        "fixture_id": "fryer-elec-50lb",
+        "op": "SetCavity",
+        "rh_fraction": 0.0,
+        "setpoint_k": 449.82
+      },
+      "gesture_id": "g04-set-elec-350f",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "chicken-pressure-vat",
+        "fixture_id": "fryer-pressure-12psig",
+        "op": "LoadVessel",
+        "vessel_id": "basket-fryer-pressure"
+      },
+      "gesture_id": "g05-drop-chicken-press",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "FryerVat",
+        "fan_speed_fraction": 0.0,
+        "fixture_id": "fryer-pressure-12psig",
+        "op": "SetCavity",
+        "rh_fraction": 0.0,
+        "setpoint_k": 438.71
+      },
+      "gesture_id": "g06-set-press-330f",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 2600.0,
+      "hood_id": "hood-fryer-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3200.0,
+      "x_min_mm": 1000.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 165.0,
+      "empty_mass_kg": 1.1,
+      "form": "Half4In",
+      "height_mm": 150.0,
+      "length_mm": 330.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "basket-fryer-gas",
+      "wall_thickness_mm": 1.2
+    },
+    {
+      "diameter_or_width_mm": 165.0,
+      "empty_mass_kg": 1.1,
+      "form": "Half4In",
+      "height_mm": 150.0,
+      "length_mm": 330.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "basket-fryer-elec",
+      "wall_thickness_mm": 1.2
+    },
+    {
+      "diameter_or_width_mm": 300.0,
+      "empty_mass_kg": 1.8,
+      "form": "Full4In",
+      "height_mm": 240.0,
+      "length_mm": 300.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "basket-fryer-pressure",
+      "wall_thickness_mm": 1.5
+    }
+  ],
+  "walk_ins": []
+}

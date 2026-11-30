@@ -13,6 +13,10 @@ use fs_mbd::versatran::{VersatranTopologyError, VersatranTopologyParams, step_ve
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// prescribed joint-coordinate topology only; no time-integrated dynamics are solved.
+pub const DEMO_CLASSIFICATION: &str = "kinematic illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -160,5 +164,12 @@ mod tests {
 
         let non_finite = versatran_topology_step(f64::NAN, 0.0, 0.0, 0.0, 0.0, 0.0, false);
         assert!(non_finite.contains("\"code\":\"input-outside-domain\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_kinematic_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "kinematic illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("kinematic illustration"));
     }
 }

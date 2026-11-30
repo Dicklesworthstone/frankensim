@@ -8,8 +8,8 @@ pub use mass_flow::{GasMassFlowState, PrescribedMassFlowGasSurface};
 
 use super::super::{
     AidingVerticalPlateSettings, evaluate_aiding_vertical_plate_from_material,
-    evaluate_natural_from_material, evaluate_flat_plate_section_from_material,
-    evaluate_laminar_tube_section_from_material, evaluate_rectangular_duct_section_from_material,
+    evaluate_flat_plate_section_from_material, evaluate_laminar_tube_section_from_material,
+    evaluate_natural_from_material, evaluate_rectangular_duct_section_from_material,
     evaluate_turbulent_tube_section_from_material, mixed,
 };
 use super::*;
@@ -72,21 +72,28 @@ impl ForcedPlateGasSurface {
     fn validate(self) -> Result<(), MaterialConvectionError> {
         let start = self.start.value();
         let end = self.end.value();
-        if !self.area_m2.is_finite() || self.area_m2 < 0.0
-            || !self.speed_m_s.is_finite() || self.speed_m_s < 0.0
+        if !self.area_m2.is_finite()
+            || self.area_m2 < 0.0
+            || !self.speed_m_s.is_finite()
+            || self.speed_m_s < 0.0
             || (self.area_m2 > 0.0 && self.speed_m_s == 0.0)
-            || !start.is_finite() || start < 0.0
-            || !end.is_finite() || end <= start
+            || !start.is_finite()
+            || start < 0.0
+            || !end.is_finite()
+            || end <= start
             || (start > 0.0 && start / end == 0.0)
         {
             return Err(invalid(
                 "finite gas plate sections need nonnegative area, positive speed for active heat transfer and finite 0 <= start < end from one leading edge",
             ));
         }
-        if !matches!(self.correlation,
-            CorrelationId::FlatPlateLaminarAverage | CorrelationId::FlatPlateTurbulentAverage)
-        {
-            return Err(invalid("finite gas plate sections require an original flat-plate mean correlation"));
+        if !matches!(
+            self.correlation,
+            CorrelationId::FlatPlateLaminarAverage | CorrelationId::FlatPlateTurbulentAverage
+        ) {
+            return Err(invalid(
+                "finite gas plate sections require an original flat-plate mean correlation",
+            ));
         }
         Ok(())
     }
@@ -123,15 +130,23 @@ impl ForcedTubeSectionGasSurface {
         let start_ratio = start / diameter;
         let end_ratio = end / diameter;
         let inside_area = core::f64::consts::PI * diameter * (end - start);
-        if !self.area_m2.is_finite() || self.area_m2 < 0.0
-            || !diameter.is_finite() || diameter <= 0.0
-            || !start.is_finite() || start < 0.0
-            || !end.is_finite() || end <= start
-            || !start_ratio.is_finite() || (start > 0.0 && start_ratio == 0.0)
-            || !end_ratio.is_finite() || end_ratio <= start_ratio
-            || !inside_area.is_finite() || inside_area <= 0.0
+        if !self.area_m2.is_finite()
+            || self.area_m2 < 0.0
+            || !diameter.is_finite()
+            || diameter <= 0.0
+            || !start.is_finite()
+            || start < 0.0
+            || !end.is_finite()
+            || end <= start
+            || !start_ratio.is_finite()
+            || (start > 0.0 && start_ratio == 0.0)
+            || !end_ratio.is_finite()
+            || end_ratio <= start_ratio
+            || !inside_area.is_finite()
+            || inside_area <= 0.0
             || self.area_m2 > inside_area
-            || !self.speed_m_s.is_finite() || self.speed_m_s < 0.0
+            || !self.speed_m_s.is_finite()
+            || self.speed_m_s < 0.0
             || (self.area_m2 > 0.0 && self.speed_m_s == 0.0)
         {
             return Err(invalid(
@@ -168,16 +183,27 @@ impl ForcedRectangularDuctSectionGasSurface {
         let end_ratio = end / diameter;
         let alpha = self.aspect_ratio;
         let inside_area = diameter * (1.0 + alpha) * ((1.0 + alpha) / alpha) * (end - start);
-        if !self.area_m2.is_finite() || self.area_m2 < 0.0
-            || !diameter.is_finite() || diameter <= 0.0
-            || !alpha.is_finite() || alpha <= 0.0 || alpha > 1.0
-            || !start.is_finite() || start < 0.0
-            || !end.is_finite() || end <= start
-            || !start_ratio.is_finite() || (start > 0.0 && start_ratio == 0.0)
-            || !end_ratio.is_finite() || end_ratio <= start_ratio
-            || !inside_area.is_finite() || inside_area <= 0.0
-            || (self.area_m2 > 0.0 && (self.area_m2 / inside_area - 1.0).abs() > 64.0 * f64::EPSILON)
-            || !self.speed_m_s.is_finite() || self.speed_m_s < 0.0
+        if !self.area_m2.is_finite()
+            || self.area_m2 < 0.0
+            || !diameter.is_finite()
+            || diameter <= 0.0
+            || !alpha.is_finite()
+            || alpha <= 0.0
+            || alpha > 1.0
+            || !start.is_finite()
+            || start < 0.0
+            || !end.is_finite()
+            || end <= start
+            || !start_ratio.is_finite()
+            || (start > 0.0 && start_ratio == 0.0)
+            || !end_ratio.is_finite()
+            || end_ratio <= start_ratio
+            || !inside_area.is_finite()
+            || inside_area <= 0.0
+            || (self.area_m2 > 0.0
+                && (self.area_m2 / inside_area - 1.0).abs() > 64.0 * f64::EPSILON)
+            || !self.speed_m_s.is_finite()
+            || self.speed_m_s < 0.0
             || (self.area_m2 > 0.0 && self.speed_m_s == 0.0)
         {
             return Err(invalid(
@@ -203,11 +229,14 @@ pub struct AidingVerticalPlateGasSurface {
 impl AidingVerticalPlateGasSurface {
     fn validate(self) -> Result<(), MaterialConvectionError> {
         self.settings.validate()?;
-        if !self.area_m2.is_finite() || self.area_m2 < 0.0
+        if !self.area_m2.is_finite()
+            || self.area_m2 < 0.0
             || !self.characteristic_length.value().is_finite()
             || self.characteristic_length.value() <= 0.0
         {
-            return Err(invalid("aiding mixed gas convection needs nonnegative area and positive plate height"));
+            return Err(invalid(
+                "aiding mixed gas convection needs nonnegative area and positive plate height",
+            ));
         }
         Ok(())
     }
@@ -224,7 +253,9 @@ pub struct FilmGasSurface<'a, M: FilmGasSource = ThermochemicalGasModel> {
 }
 impl<M: FilmGasSource> Copy for FilmGasSurface<'_, M> {}
 impl<M: FilmGasSource> Clone for FilmGasSurface<'_, M> {
-    fn clone(&self) -> Self { *self }
+    fn clone(&self) -> Self {
+        *self
+    }
 }
 
 /// The actual bulk gas/body states and the separate property evaluation.
@@ -246,10 +277,13 @@ impl FilmGasHeatLaw {
         match self {
             Self::Forced(surface) => {
                 surface.validate()?;
-                if surface.area_m2 > 0.0 && !matches!(surface.correlation,
-                    CorrelationId::FlatPlateLaminarAverage
-                    | CorrelationId::FlatPlateTurbulentAverage
-                    | CorrelationId::ChurchillBernsteinCylinder)
+                if surface.area_m2 > 0.0
+                    && !matches!(
+                        surface.correlation,
+                        CorrelationId::FlatPlateLaminarAverage
+                            | CorrelationId::FlatPlateTurbulentAverage
+                            | CorrelationId::ChurchillBernsteinCylinder
+                    )
                 {
                     return Err(invalid(
                         "mean-film forced convection requires an external plate or cylinder correlation; use BulkForced for bulk-property duct laws",
@@ -259,14 +293,17 @@ impl FilmGasHeatLaw {
             }
             Self::BulkForced(surface) => {
                 surface.validate()?;
-                if surface.area_m2 > 0.0 && !matches!(surface.correlation,
-                    CorrelationId::CircularDuctLaminarCwt
-                    | CorrelationId::CircularDuctHausen
-                    | CorrelationId::RectangularDuctLaminarCwt
-                    | CorrelationId::RectangularDuctLaminarCwtDevelopingPr072
-                    | CorrelationId::DittusBoelter
-                    | CorrelationId::Gnielinski
-                    | CorrelationId::GnielinskiDeveloping)
+                if surface.area_m2 > 0.0
+                    && !matches!(
+                        surface.correlation,
+                        CorrelationId::CircularDuctLaminarCwt
+                            | CorrelationId::CircularDuctHausen
+                            | CorrelationId::RectangularDuctLaminarCwt
+                            | CorrelationId::RectangularDuctLaminarCwtDevelopingPr072
+                            | CorrelationId::DittusBoelter
+                            | CorrelationId::Gnielinski
+                            | CorrelationId::GnielinskiDeveloping
+                    )
                 {
                     return Err(invalid(
                         "bulk forced convection requires an isothermal duct correlation without a separate wall-viscosity input",
@@ -364,12 +401,18 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
                 "isochoric film convection must cover the complete body surface or be explicitly insulated",
             ));
         }
-        let sample = self.resolve_at_temperature(
-            flow, gas, wall_temperature.value(), wall_temperature,
-        )?;
-        let coefficient_w_per_m2_k = sample.source.interface.evaluation.as_ref()
+        let sample =
+            self.resolve_at_temperature(flow, gas, wall_temperature.value(), wall_temperature)?;
+        let coefficient_w_per_m2_k = sample
+            .source
+            .interface
+            .evaluation
+            .as_ref()
             .map_or(0.0, |value| value.coefficient.value.value());
-        Ok(ConvectionCoefficient { coefficient_w_per_m2_k, source: sample.source })
+        Ok(ConvectionCoefficient {
+            coefficient_w_per_m2_k,
+            source: sample.source,
+        })
     }
 
     pub(super) fn resolve_at_temperature<W>(
@@ -378,7 +421,8 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         gas: &M::State,
         wall: f64,
         body: W,
-    ) -> Result<ConductanceSample<FilmGasConvectionSample<M::State, W>>, MaterialConvectionError> {
+    ) -> Result<ConductanceSample<FilmGasConvectionSample<M::State, W>>, MaterialConvectionError>
+    {
         let (law, prescribed_mass_flow) = self.bind_flow(flow, gas)?;
         let area_m2 = law.area()?;
         let bulk = gas.temperature_k();
@@ -402,9 +446,9 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         }
         let property_temperature = match law {
             FilmGasHeatLaw::BulkForced(_)
-                | FilmGasHeatLaw::BulkForcedTubeSection(_)
-                | FilmGasHeatLaw::BulkForcedLaminarTubeSection(_)
-                | FilmGasHeatLaw::BulkForcedRectangularDuctSection(_) => bulk,
+            | FilmGasHeatLaw::BulkForcedTubeSection(_)
+            | FilmGasHeatLaw::BulkForcedLaminarTubeSection(_)
+            | FilmGasHeatLaw::BulkForcedRectangularDuctSection(_) => bulk,
             _ => 0.5 * wall + 0.5 * bulk,
         };
         // Re-query even at T_bulk: cloning the snapshot here would bypass the
@@ -414,51 +458,89 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
             .evaluate_property_temperature(gas, Temperature::new(property_temperature))?;
         let expansion = || -> Result<f64, MaterialConvectionError> {
             let thermal = property.thermal_transport_state()?;
-            if thermal.transport() != property.transport_state()? || thermal.temperature_k() != property.temperature_k() {
-                return Err(invalid("film thermal and momentum views must describe the same material state"));
+            if thermal.transport() != property.transport_state()?
+                || thermal.temperature_k() != property.temperature_k()
+            {
+                return Err(invalid(
+                    "film thermal and momentum views must describe the same material state",
+                ));
             }
-            thermal.volumetric_expansion_per_k()
+            thermal
+                .volumetric_expansion_per_k()
                 .ok_or_else(|| invalid("film buoyancy requires source-owned volumetric expansion"))
         };
         let evaluation = match law {
             FilmGasHeatLaw::ForcedPlateSection(surface) => {
                 let evaluated = evaluate_flat_plate_section_from_material(
-                    surface.correlation, &property, surface.speed_m_s, surface.start, surface.end,
-                ).map_err(MaterialConvectionError::from)?;
+                    surface.correlation,
+                    &property,
+                    surface.speed_m_s,
+                    surface.start,
+                    surface.end,
+                )
+                .map_err(MaterialConvectionError::from)?;
                 let (transport, nusselt, coefficient, section) = evaluated.into_parts();
                 Some(GasConvectionEvaluation {
-                    transport, nusselt, coefficient, section: Some(section), tube_section: None,
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: Some(section),
+                    tube_section: None,
                     rectangular_section: None,
                 })
             }
             FilmGasHeatLaw::BulkForcedTubeSection(surface) => {
                 let evaluated = evaluate_turbulent_tube_section_from_material(
-                    &property, surface.speed_m_s, surface.diameter, surface.start, surface.end,
+                    &property,
+                    surface.speed_m_s,
+                    surface.diameter,
+                    surface.start,
+                    surface.end,
                 )?;
                 let (transport, nusselt, coefficient, tube_section) = evaluated.into_parts();
                 Some(GasConvectionEvaluation {
-                    transport, nusselt, coefficient, section: None, tube_section: Some(tube_section),
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: None,
+                    tube_section: Some(tube_section),
                     rectangular_section: None,
                 })
             }
             FilmGasHeatLaw::BulkForcedLaminarTubeSection(surface) => {
                 let evaluated = evaluate_laminar_tube_section_from_material(
-                    &property, surface.speed_m_s, surface.diameter, surface.start, surface.end,
+                    &property,
+                    surface.speed_m_s,
+                    surface.diameter,
+                    surface.start,
+                    surface.end,
                 )?;
                 let (transport, nusselt, coefficient, tube_section) = evaluated.into_parts();
                 Some(GasConvectionEvaluation {
-                    transport, nusselt, coefficient, section: None, tube_section: Some(tube_section),
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: None,
+                    tube_section: Some(tube_section),
                     rectangular_section: None,
                 })
             }
             FilmGasHeatLaw::BulkForcedRectangularDuctSection(surface) => {
                 let evaluated = evaluate_rectangular_duct_section_from_material(
-                    &property, surface.speed_m_s, surface.hydraulic_diameter,
-                    surface.aspect_ratio, surface.start, surface.end,
+                    &property,
+                    surface.speed_m_s,
+                    surface.hydraulic_diameter,
+                    surface.aspect_ratio,
+                    surface.start,
+                    surface.end,
                 )?;
                 let (transport, nusselt, coefficient, rectangular_section) = evaluated.into_parts();
                 Some(GasConvectionEvaluation {
-                    transport, nusselt, coefficient, section: None, tube_section: None,
+                    transport,
+                    nusselt,
+                    coefficient,
+                    section: None,
+                    tube_section: None,
                     rectangular_section: Some(rectangular_section),
                 })
             }
@@ -498,15 +580,23 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
             }
             FilmGasHeatLaw::AidingVerticalPlate(surface) => {
                 if wall == bulk && surface.settings.speed_up_m_s == 0.0 {
-                    mixed::inputs(property.transport_state()?, surface.settings,
-                        expansion()?, Temperature::new(wall),
-                        Temperature::new(bulk), surface.characteristic_length)?;
+                    mixed::inputs(
+                        property.transport_state()?,
+                        surface.settings,
+                        expansion()?,
+                        Temperature::new(wall),
+                        Temperature::new(bulk),
+                        surface.characteristic_length,
+                    )?;
                     None
                 } else {
                     Some(GasConvectionEvaluation::from_material(
                         evaluate_aiding_vertical_plate_from_material(
-                            &property, surface.settings, expansion()?,
-                            Temperature::new(wall), Temperature::new(bulk),
+                            &property,
+                            surface.settings,
+                            expansion()?,
+                            Temperature::new(wall),
+                            Temperature::new(bulk),
                             surface.characteristic_length,
                         )?,
                     ))
@@ -546,7 +636,9 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         gas: &M::State,
     ) -> Result<(FilmGasHeatLaw, Option<GasMassFlowState>), MaterialConvectionError> {
         match flow {
-            Some(flow) => flow.bind(self.law, gas).map(|(law, state)| (law, Some(state))),
+            Some(flow) => flow
+                .bind(self.law, gas)
+                .map(|(law, state)| (law, Some(state))),
             None => Ok((self.law, None)),
         }
     }
@@ -589,7 +681,8 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         if cancelled() {
             return Err(ThermalPistonError::Cancelled);
         }
-        let (law, _) = self.bind_flow(flow, piston.gas().state())
+        let (law, _) = self
+            .bind_flow(flow, piston.gas().state())
             .map_err(ThermalPistonError::Interface)?;
         let area = law.area().map_err(ThermalPistonError::Interface)?;
         if !body.surface_area_m2.is_finite()
@@ -628,7 +721,10 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         wall: WallConvectionSolve,
     ) -> Result<
         UniformEnthalpyStep<
-            FiniteGasThermalReport<WallConvectionSample<FilmGasConvectionSample<M::State, Temperature>>, G>,
+            FiniteGasThermalReport<
+                WallConvectionSample<FilmGasConvectionSample<M::State, Temperature>>,
+                G,
+            >,
         >,
         ConvectionError<WallConvectionError<MaterialConvectionError>>,
     > {
@@ -644,17 +740,23 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         wall: WallConvectionSolve,
     ) -> Result<
         UniformEnthalpyStep<
-            FiniteGasThermalReport<WallConvectionSample<FilmGasConvectionSample<M::State, Temperature>>, G>,
+            FiniteGasThermalReport<
+                WallConvectionSample<FilmGasConvectionSample<M::State, Temperature>>,
+                G,
+            >,
         >,
         ConvectionError<WallConvectionError<MaterialConvectionError>>,
     > {
-        cx.checkpoint().map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
-        let (law, _) = self.bind_flow(flow, environment.gas.state())
+        cx.checkpoint()
+            .map_err(|_| ConvectionError::Thermal(ThermalPistonError::Cancelled))?;
+        let (law, _) = self
+            .bind_flow(flow, environment.gas.state())
             .map_err(|error| ConvectionError::Convection(WallConvectionError::Source(error)))?;
-        let area = law.area().map_err(|error| {
-            ConvectionError::Convection(WallConvectionError::Source(error))
-        })?;
-        if !body.surface_area_m2.is_finite() || body.surface_area_m2 <= 0.0
+        let area = law
+            .area()
+            .map_err(|error| ConvectionError::Convection(WallConvectionError::Source(error)))?;
+        if !body.surface_area_m2.is_finite()
+            || body.surface_area_m2 <= 0.0
             || (area != 0.0 && area != body.surface_area_m2)
         {
             return Err(ConvectionError::Thermal(ThermalPistonError::Invalid(
@@ -663,7 +765,10 @@ impl<M: FilmGasSource> FilmGasSurface<'_, M> {
         }
         environment.advance_with_wall_convection(cx, body, wall, |gas, temperature_k| {
             self.resolve_isochoric_coefficient_with(
-                flow, gas, body.surface_area_m2, Temperature::new(temperature_k),
+                flow,
+                gas,
+                body.surface_area_m2,
+                Temperature::new(temperature_k),
             )
         })
     }

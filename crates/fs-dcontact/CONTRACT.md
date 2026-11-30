@@ -280,6 +280,11 @@ changes with it.
 - `reading_ends([a, b])` adds signal inputs `a.end` and `b.end` for
   neighbours that tell the end of their flow; the law uses only the mean
   closure rate, so the end flows are checked finite and not otherwise used.
+  For the same reason an interface that reads no end input answers
+  `LoadLine::reads_mean_flows_only` with `true`: its ends are joined to
+  neighbours of any `EndOfStep`, one whose flow does not end its step by the
+  midpoint relation and does not tell its end included. One that reads an end
+  input answers `false` and is joined as before.
 
 ## Conformance tests
 
@@ -386,6 +391,12 @@ that generated heat is neither lost nor duplicated.
   outlet requires a connected thermal owner or an explicit reservoir.
   Its tests do not compare it with fs-couple's modal impact owner; that
   comparison belongs to the drum's kernel graph.
+
+- `ContactInterface::publishing_reaction` appends a scalar `SignalOut` port
+  `reaction_n` carrying `trial.reaction >= 0` [N], the exact settled reaction
+  used in the contact's discrete momentum update over `dt_s`. Contacts built
+  without it retain their original ports and `identity_words` bit for bit;
+  calling `publishing_reaction` twice refuses.
 
 ## Shared unilateral power-potential remainder
 

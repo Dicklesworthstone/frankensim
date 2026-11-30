@@ -13,6 +13,8 @@
 /// Crate version retained by callers in their simulation records.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod burner;
+
 pub mod chemistry;
 
 /// Closed source-backed gas storage with pressure-work and heat ports.

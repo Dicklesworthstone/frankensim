@@ -1,0 +1,74 @@
+# `fs-vkplate` Contract
+
+## Purpose and layer
+
+`fs-vkplate` is a standalone L4 physics and acoustics crate (`[package.metadata.frankensim] layer = "L4"`, own Cargo workspace) providing a time-domain finite-difference solver for struck thin plates, clamped membranes, and shallow shells forming a drum kit.
+
+It owns:
+
+- Square-grid finite-difference discrete energy operators for clamped membranes (pretension + bending + Berger tension modulation) and free-edged or annular variable-thickness plates and shallow shells (quarter-cell bending energy + von Karman Airy stress function coupling).
+- Leapfrog time stepping with either phenomenological two-point `(frequency, T60)` surface loss (`s0 + s1 beta^2`) or source-bound plane-stress Kelvin-Voigt bending viscosity (`fs-material::plane_stress_viscosity::PlaneStressViscosity`), plus optional film generalized-Maxwell, porous pillow, thermoelastic/anelastic shell loss, and spatially graded reference density (`PlateReferenceDensity`).
+- Implicit per-sample contact solvers: one-sided power-law normal contacts with Hunt-Crossley loss, coupled multi-contact islands (`contact_island`), joint normal + Coulomb rim friction (`friction_island`, via `fs-contact` and `fs-solver`), and opt-in fixed-preload Hertz-Mindlin tangential shear memory (`mindlin_contact`).
+- Acoustic coupling: lumped adiabatic enclosed air cavities, optional modal cavity couplings, vented ports (`Port`) with nonlinear flow loss and causal baffled-piston radiation, opt-in narrowband reciprocal mutual radiation resistance (`mutual_radiation`), baked modal head/shell radiation (`radiation`, `shell_radiation`), and baffled Rayleigh / closed-body microphone observation (`closed_body`, `port_receiver`).
+
+Dependencies stay strictly Franken-only (`fs-contact`, `fs-la`, `fs-material`, `fs-matdb`, `fs-math`, `fs-qty`, `fs-solver`, `fs-sparse`, `fs-tribo`).
+
+## Public types and semantics
+
+- Core solver (`src/lib.rs`): `Body`, `Instrument`, `PlateSpec`, `Mic`, `standard_gas()`, stability admission (`stability()`), stepping (`step`, `try_step`), and discrete energy / dissipation accounts (`discrete_energy`, `dissipated_j`, etc.).
+- Kit presets and sourced assemblies (`src/kit.rs`, `src/kit_card.rs`): drum and cymbal builders, printed-weight shell scaling, cavity-mode and causal-vent attachments (`attach_cavity_modes`, `attach_baffled_vent_radiation`, `attach_shell_radiation`). All hardcoded drum, cymbal, snare-wire, alloy, striker/rim interface, and Skrodzka (2006) Table 1 preset tables are loaded bit-for-bit via `OnceLock` / `LazyLock` from `data/instruments/descriptions/kit/salamander-kit.preset.tsv` (`frankensim.instrument-preset.v1`) with per-row canonical provenance classes (`tests/preset_cards.rs`).
+- Source-bound material and striker definitions (`src/materials.rs`, `src/reference_inertia.rs`): `PlateReferenceDensity` (`Volumetric` and `Areal`), re-exported `GasState` and `PlaneStressViscosity`.
+- Contact and friction API (`src/contact_island.rs`, `src/friction_island.rs`, `src/mindlin_contact.rs`, `src/hertz.rs`, `src/coil.rs`, `src/shaft.rs`): `ContactSolveControls`, `ContactRefusalSite`, `ContactSolveError`, `ContactSolveReport`, `FrictionSolveControls`, `FrictionSolveError`, `FrictionSolveReport`, `MindlinContact`, `MindlinContactReport`.
+- Acoustic, loss and observation modules (`src/port.rs`, `src/radiation.rs`, `src/mutual_radiation.rs`, `src/closed_body.rs`, `src/air_loss.rs`, `src/film.rs`, `src/pillow.rs`, `src/shell_loss.rs`, `src/annular_membrane.rs`): `Port`, `MembraneTerm`, `mutual_radiation::ResistanceSample`.
+
+## Invariants
+
+- Discrete spatial operators derive from discrete quadratic and quartic energies so linear stiffness operators are symmetric and nonlinear von Karman forces equal the exact gradient of the discrete potential.
+- Physical inventory admission (`Body::plate`, `Body::plate_with_reference_density`) requires positive finite thickness, density, and representable positive nodal mass; no silent mass floor is applied.
+- Rest-state explicit stability admission (`stability()`) applies the actual assembled stiffness and damping operators in the retained mass metric; unrepresentable operator images return an infinite refusal-sized rate after restoring state.
+- Contact and friction publication is gated by residual, Coulomb capacity, slip/traction alignment, and signed work checks before publishing forces, crush memory, or displacement corrections; `try_step` exposes bounded refusal.
+- Causal vent radiation, narrowband mutual radiation, and Mindlin shear histories allocate no heap memory during steady stepping after preparation and account nonnegative physical dissipation separately from backward-velocity numerical storage corrections (`-dt/4 * v_half^T C v_half`).
+- External/GPU image exports explicitly refuse features not yet supported by external steppers (nonzero friction, Mindlin attachments, mutual radiation, causal/nonlinear vent radiation, shell radiation).
+
+## Error model
+
+- Construction, attachment, and parameter admission return typed `Result<_, ...>` errors refusing non-finite, non-positive, non-reciprocal, or out-of-budget inputs (e.g. non-PSD mutual resistance, ports > 128, aperture paths > 4096 coefficients or > 1,048,576 delay samples, overlapping radiation loads).
+- Per-sample contact and joint friction solves return typed `ContactSolveError` / `FrictionSolveError` via `try_step`, naming the refusal site (`ContactRefusalSite`). Because earlier prediction stages inside a sample can advance other histories, a failed `try_step` requires restoring from a pre-step clone or rebuilding.
+
+## Determinism class
+
+- Deterministic sequential floating-point execution on a single host ISA using `BTreeMap` and fixed index ordering (no hash-order dependence, no internal PRNG state in core stepping).
+- Cross-ISA bit identity is not claimed; floating-point rounding order follows the native CPU implementation.
+
+## Cancellation behavior
+
+- Core per-sample `step` / `try_step` loops run synchronously inside the caller's audio-rate loop without an internal `Cx` parameter; callers bound runtime via sample budgets and poll cancellation between sample blocks.
+- Preparation and iterative inner solves enforce explicit iteration and coefficient budgets (`ContactSolveControls`, `FrictionSolveControls`, aperture quadrature caps).
+
+## Unsafe boundary
+
+- `#![forbid(unsafe_code)]` is enforced at the crate manifest level (`[lints.rust] unsafe_code = "forbid"` in `Cargo.toml`). Zero `unsafe` blocks exist in `fs-vkplate`.
+
+## Feature flags
+
+- No optional Cargo feature flags are defined in `crates/fs-vkplate/Cargo.toml`; all modules compile in the default configuration.
+
+## Conformance tests
+
+Unit and verification test modules under `crates/fs-vkplate/src/`:
+
+- `tests.rs` and `bending_quadrature_tests.rs`: discrete operator symmetry, energy conservation, free-edge natural boundaries, and von Karman energy gradient checks.
+- `reference_inertia/tests.rs`: scalar vs field equivalence, single callback sampling, subfloor masses, clock scaling across density contrasts, and invalid inventory refusals.
+- `contact_island_tests.rs`, `friction_contact_tests.rs`, `friction_joint_tests.rs`, `mindlin_contact_tests.rs`: coupled contact islands, normal/Coulomb joint solves, rounded-pose retry and refusal sites, and Hertz-Mindlin unloading/dissipation balances.
+- `radiation_tests.rs`, `shell_radiation_tests.rs`, `closed_body_tests.rs`, `closed_body_alignment_tests.rs`, `microphone_delay_tests.rs`, `microphone_directional_tests.rs`: baffled Rayleigh integrals, cross-mode radiation clusters, closed-body alignment, and fractional-delay/aperture impulse responses.
+- `air_loss_tests.rs`, `film_tests.rs`, `flux_tests.rs`, `material_tests.rs`, `material_gas_tests.rs`, `membrane_compliance_tests.rs`, `shape_damping_tests.rs`: material-bound viscosity, film Maxwell loss, gas-state laws, and energy/dissipation accounting.
+
+`fs-vkplate` does not yet implement the `fs-ports::component::Component` trait; it is consumed as a standalone solver rather than through `fs-system`.
+
+## No-claim boundaries
+
+- **Discretization:** Square-grid staircase boundaries and nodal `h^2` quadrature; no cut-cell boundary accuracy claim or automatic spatial/temporal convergence guarantee. Node count alone does not establish audio-band fidelity.
+- **Kinematics:** Moderate-rotation von Karman shallow-shell theory without laminate first-moment or rotary inertia (those belong to the native MITC shell formulation).
+- **Loss models:** Preset two-point `(f, T60)` damping parameters are phenomenological fits, not measured material viscosity; CuSn8 anelastic loss (`cusn8-eta`) borrows B20 cast-bell data; Mindlin shear holds normal preload and temperature fixed along one proportional tangent axis without wear or thermal state.
+- **Acoustics:** Lumped cavity / truncated rigid-cylinder cavity modes omit membrane cutout flow and vortex/jet noise; baffled Rayleigh and narrowband mutual radiation omit shell edge diffraction, broadband causal exterior scattering, and `Im(Z)` reactive loading beyond the explicit added-mass terms.
+- **Composition kernel:** `fs-vkplate` is outside the workspace root member list and does not yet expose an `fs-ports::Component` adapter or ledgered `fs-cli` workflow.

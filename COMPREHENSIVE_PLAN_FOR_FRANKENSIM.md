@@ -1,5 +1,7 @@
 # COMPREHENSIVE PLAN FOR FRANKENSIM
 
+> **Plan status (2026-11-24):** Current technical constitution (Decalogue, layers, crate atlas, Gauntlet); active convergence execution is governed by epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`) and `AGENTS.md`.
+
 *A single, memory-safe Rust continuum for computational geometry, physics, optimization, and rendering — designed from a blank slate for Apple Silicon and many-core x86, built on the Franken constellation (asupersync, FrankenSQLite, FrankenNumpy, FrankenTorch, FrankenScipy, FrankenPandas, FrankenNetworkx), with zero other runtime dependencies.*
 
 ---

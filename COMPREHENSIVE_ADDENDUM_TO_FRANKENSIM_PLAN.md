@@ -1,5 +1,7 @@
 # COMPREHENSIVE ADDENDUM TO THE FRANKENSIM PLAN
 
+> **Plan status (2026-11-24):** Current addendum (epistemic evidence and claim-integrity architecture); active convergence execution is governed by epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`).
+
 ## From Trustworthy Composition to an Epistemic Engine for Physical Claims
 
 **Status:** Proposal for review. Amends and extends `COMPREHENSIVE_PLAN_FOR_FRANKENSIM.md`.

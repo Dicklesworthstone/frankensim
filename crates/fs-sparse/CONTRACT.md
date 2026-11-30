@@ -476,3 +476,20 @@ admission, not elapsed-time, process-RSS, interval-positivity or spectral
 completeness certificates. The native tests cover Sᵀ A S, full inverse parity,
 permutations, positive-block refusal, cancellation, work/fill refusal and
 portable/dispatched bit identity.
+
+## Sharded canonical CSR products and bulk SoA COO staging
+
+`Csr::spmv_sharded` partitions canonical CSR rows into nnz-balanced contiguous
+shards via `Csr::shard_bounds`, writes disjoint `y` slices with `split_at_mut`
+(zero staging allocation), and dispatches each shard through the registered
+AVX2/FMA capsule so results are bit-identical to `Csr::spmv` at every worker
+count. `Csr::spmv_sharded`, `CsrCompact::spmv_sharded`,
+`Sell::spmv_chunked_sharded`, and `Coo::assemble_parallel` fast-path
+single-worker requests directly onto their serial kernels with zero thread
+spawn. `Coo::assemble_parallel` and `assemble_banded_tiles` (consuming
+per-tile `TripletBand` buffers with zero flat-COO copy) bucket entries per row
+in linear time and stably sort each row by column so duplicate accumulation is
+bit-identical to `Coo::assemble`. `Coo::extend_soa` appends pre-validated SoA
+triplet slices in exact insertion order for tiled assemblers, and
+`CsrCompact::spmv_abs` / `Sell::spmv_abs` expose the entrywise absolute-term
+action and longest stored row length matching canonical CSR.

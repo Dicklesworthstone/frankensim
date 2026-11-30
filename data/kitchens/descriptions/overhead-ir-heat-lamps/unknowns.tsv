@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-HL-01	specular_reflector_flux_nonuniformity	medium	Anodized parabolic hood concentrates center-line flux 15-25% above diffuse average.	Measure pass-shelf IR thermography map across 10 in and 16 in heights.
+UNK-HL-02	porous_fry_surface_desiccation_limit	medium	Surface moisture activity decay under prolonged lamp hold requires internal moisture diffusion.	Couple to Wave 2 fs-porous drying front.

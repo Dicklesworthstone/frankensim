@@ -147,10 +147,15 @@ fn vacuum_ends_match_choked_low_pressure_discharge_with_conservative_rk_steps() 
     for reconstruction in [Reconstruction::FirstOrder, Reconstruction::Muscl] {
         let mut vacuum = uniform(ends(0.0, 0.0));
         let mut low_pressure = uniform(ends(1e-12, 1e-12));
-        let controls = StepControl { reconstruction, ..StepControl::default() };
+        let controls = StepControl {
+            reconstruction,
+            ..StepControl::default()
+        };
         for _ in 0..4 {
             let report = vacuum.step(Time::new(0.001), controls, || false).unwrap();
-            let low = low_pressure.step(Time::new(0.001), controls, || false).unwrap();
+            let low = low_pressure
+                .step(Time::new(0.001), controls, || false)
+                .unwrap();
             assert_eq!(vacuum.states(), low_pressure.states());
             assert_eq!(report.boundary_change, low.boundary_change);
             assert!(report.boundary_change.mass < 0.0);

@@ -80,9 +80,13 @@ impl ReactingEuler1d {
         entropy: MixtureEntropyControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveEntropyStepReport, ReactiveError> {
-        let mut account =
-            CoupledEntropy::new(&self.accepted, controls.transport, entropy, &mut cancelled)?;
-        let (coupled, _) = self.step_inner::<ConstantTransport>(
+        let mut account = Box::new(CoupledEntropy::new(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            &mut cancelled,
+        )?);
+        let (coupled, _) = *self.step_inner::<ConstantTransport>(
             maximum_duration,
             controls,
             None,
@@ -123,9 +127,13 @@ impl ReactingEuler1d {
         entropy: MixtureEntropyControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveEntropyStepReport, ReactiveError> {
-        let mut account =
-            CoupledEntropy::new(&self.accepted, controls.transport, entropy, &mut cancelled)?;
-        let (coupled, _) = self.step_inner(
+        let mut account = Box::new(CoupledEntropy::new(
+            &self.accepted,
+            controls.transport,
+            entropy,
+            &mut cancelled,
+        )?);
+        let (coupled, _) = *self.step_inner(
             maximum_duration,
             controls,
             Some(operator),
@@ -263,7 +271,6 @@ impl CoupledEntropy {
     }
 }
 
-
 /// One complete-window anchor plus accepted chemistry and optional exterior
 /// exchange. The original native owner retains its conserved rollback rows/loop.
 pub(super) struct IntervalEntropy {
@@ -307,7 +314,11 @@ impl IntervalEntropy {
             return Self::new(flow, transport, controls, cancelled);
         }
         let initial = CoupledEntropy::new_with_exterior_states(
-            flow, transport, controls, exterior_states, cancelled,
+            flow,
+            transport,
+            controls,
+            exterior_states,
+            cancelled,
         )?;
         Ok(Self {
             controls,
@@ -338,7 +349,11 @@ impl IntervalEntropy {
     ) -> Result<CoupledEntropy, ReactiveError> {
         if self.has_exterior_states() {
             CoupledEntropy::new_step_in_exterior_basis(
-                flow, transport, self.controls, &self.account, cancelled,
+                flow,
+                transport,
+                self.controls,
+                &self.account,
+                cancelled,
             )
         } else {
             CoupledEntropy::new(flow, transport, self.controls, cancelled)
@@ -351,19 +366,26 @@ impl IntervalEntropy {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<(), ReactiveError> {
         if self.has_exterior_states() {
-            let report = step.completed_exterior_entropy().ok_or(ReactiveError::Invalid(
-                "reacting interval requires a completely admitted exterior entropy step",
-            ))?;
-            let accepted_steps = self.accepted_steps.checked_add(1).ok_or(
-                ReactiveError::Invalid("reacting entropy interval step count overflow"),
-            )?;
+            let report = step
+                .completed_exterior_entropy()
+                .ok_or(ReactiveError::Invalid(
+                    "reacting interval requires a completely admitted exterior entropy step",
+                ))?;
+            let accepted_steps =
+                self.accepted_steps
+                    .checked_add(1)
+                    .ok_or(ReactiveError::Invalid(
+                        "reacting entropy interval step count overflow",
+                    ))?;
             self.account.merge_exterior_step(&step.account, cancelled)?;
             self.minimum_step_entropy_change_j_k = if self.accepted_steps == 0 {
                 report.entropy_generation_j_k
             } else {
-                self.minimum_step_entropy_change_j_k.min(report.entropy_generation_j_k)
+                self.minimum_step_entropy_change_j_k
+                    .min(report.entropy_generation_j_k)
             };
-            self.maximum_step_relative_species_residual = self.maximum_step_relative_species_residual
+            self.maximum_step_relative_species_residual = self
+                .maximum_step_relative_species_residual
                 .max(report.maximum_relative_species_residual);
             self.accepted_steps = accepted_steps;
             return Ok(());
@@ -371,16 +393,22 @@ impl IntervalEntropy {
         let (report, _, _) = step.completed.as_ref().ok_or(ReactiveError::Invalid(
             "reacting interval requires a completely admitted entropy step",
         ))?;
-        let accepted_steps = self.accepted_steps.checked_add(1).ok_or(
-            ReactiveError::Invalid("reacting entropy interval step count overflow"),
-        )?;
-        self.account.merge_inventory(&step.account.accepted_inventory(), cancelled)?;
+        let accepted_steps = self
+            .accepted_steps
+            .checked_add(1)
+            .ok_or(ReactiveError::Invalid(
+                "reacting entropy interval step count overflow",
+            ))?;
+        self.account
+            .merge_inventory(&step.account.accepted_inventory(), cancelled)?;
         self.minimum_step_entropy_change_j_k = if self.accepted_steps == 0 {
             report.entropy_change_j_k
         } else {
-            self.minimum_step_entropy_change_j_k.min(report.entropy_change_j_k)
+            self.minimum_step_entropy_change_j_k
+                .min(report.entropy_change_j_k)
         };
-        self.maximum_step_relative_species_residual = self.maximum_step_relative_species_residual
+        self.maximum_step_relative_species_residual = self
+            .maximum_step_relative_species_residual
             .max(report.maximum_relative_species_residual);
         self.accepted_steps = accepted_steps;
         Ok(())
@@ -397,12 +425,18 @@ impl IntervalEntropy {
     ) -> Result<(), ReactiveError> {
         if self.has_exterior_states() {
             self.completed_exterior = Some(self.account.check_candidate_exterior_rows(
-                initial, candidate, Some(temperature_bounds), cancelled,
+                initial,
+                candidate,
+                Some(temperature_bounds),
+                cancelled,
             )?);
             return Ok(());
         }
         self.completed = Some(self.account.check_candidate_rows(
-            initial, candidate, Some(temperature_bounds), cancelled,
+            initial,
+            candidate,
+            Some(temperature_bounds),
+            cancelled,
         )?);
         Ok(())
     }
@@ -415,7 +449,8 @@ impl IntervalEntropy {
     ) -> StabilizedReactiveExteriorEntropyIntervalReport {
         StabilizedReactiveExteriorEntropyIntervalReport {
             coupled,
-            entropy: self.completed_exterior
+            entropy: self
+                .completed_exterior
                 .expect("accepted reacting interval retained complete exterior entropy admission"),
             minimum_step_entropy_generation_j_k: self.minimum_step_entropy_change_j_k,
             maximum_step_relative_species_residual: self.maximum_step_relative_species_residual,
@@ -430,7 +465,8 @@ impl IntervalEntropy {
     ) -> super::stabilized::StabilizedReactiveEntropyIntervalReport {
         super::stabilized::StabilizedReactiveEntropyIntervalReport {
             coupled,
-            entropy: self.completed
+            entropy: self
+                .completed
                 .expect("accepted reacting interval retained complete entropy admission"),
             minimum_step_entropy_change_j_k: self.minimum_step_entropy_change_j_k,
             maximum_step_relative_species_residual: self.maximum_step_relative_species_residual,

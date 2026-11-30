@@ -14,6 +14,7 @@ layer = "L2"
 workspace = true
 
 [dependencies]
+fs-exec = { path = "../fs-exec" }
 fs-math = { path = "../fs-math" }
 
 [dev-dependencies]

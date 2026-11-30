@@ -34,6 +34,7 @@ fs-scenario = { path = "../fs-scenario" }
 fs-solver = { path = "../fs-solver" }
 fs-sparse = { path = "../fs-sparse" }
 fs-thermal = { path = "../fs-thermal" }
+fs-time = { path = "../fs-time" }
 fs-verify = { path = "../fs-verify", optional = true, features = ["thermal-conduction"] }
 
 [dev-dependencies]

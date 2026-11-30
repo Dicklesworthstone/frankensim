@@ -189,7 +189,11 @@ impl SqpState {
         let history = vec![sample.f];
         Ok(Self {
             x: x0.to_vec(), sample, hessian, lambda: vec![0.0; ne], nu: vec![0.0; ni],
-            penalty: 10.0, iterations: 0, evaluations: 1, history, rejected_trials: 0,
+            // Scale the exact l1 merit penalty from the problem's observed QP
+            // multiplier norm (1.1 * dual_norm) rather than a hardcoded
+            // constant, which triggers Maratos stalling on curved active
+            // constraints whose multipliers are much smaller than 1.
+            penalty: 0.0, iterations: 0, evaluations: 1, history, rejected_trials: 0,
         })
     }
 

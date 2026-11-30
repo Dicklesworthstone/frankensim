@@ -27,7 +27,7 @@
     <main id="workspace" tabindex="-1">
       <section class="page-heading"><div><p class="eyebrow">THE LOCAL PHYSICS WORKSPACE</p><h1>Make the invisible visible<span>.</span></h1>
         <p class="lede">Explore a specimen. Follow the energy. Hear the difference.</p></div>
-        <button id="import" class="button secondary">↥ <span>Import a run</span></button></section>
+        <div class="import-actions"><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
           <div class="panel-heading"><span class="eyebrow">01 / EXPERIMENT</span><span class="tag">NATIVE RUST</span></div>
@@ -49,7 +49,20 @@
           <button id="cancel" class="button danger" hidden>Cancel experiment</button>
           <div id="setup" class="setup" hidden><strong>Viewer mode is ready.</strong><p>Import results now, or build the native engine to run this experiment.</p><code>cargo build --release -p fs-couple --example heated_section_sound</code><button id="copy-build" class="text-button">Copy build command ↗</button></div>
           <p class="inspector-note">Material and strain limits are enforced by the solver. Refused runs never replace accepted data.</p>
-          <details class="model-details"><summary>What this model does</summary><p>Two uniform-temperature layers on fixed geometry. Cold and heated sound are separate 50 ms observations of the same pluck. No continuous heated audio, phase change, buckling, or heat/work closure.</p></details>
+          <details class="model-details"><summary>What this model does &amp; origin</summary>
+            <p>Two uniform-temperature layers on fixed geometry. Cold and heated sound are separate 50 ms observations of the same pluck. No continuous heated audio, phase change, buckling, or heat/work closure.</p>
+            <div style="overflow-x:auto">
+              <table class="evidence-table">
+                <thead><tr><th>Part</th><th>Origin</th></tr></thead>
+                <tbody>
+                  <tr><th>Temperatures, stress &amp; pressure</th><td>Core solve (<code>fs-couple</code> <code>heated_section_sound</code>; <code>server.mjs</code>)</td></tr>
+                  <tr><th>Imported mesh fields</th><td>Data from <code>fs-viz</code> VTU writer, verbatim (<code>import-vtu.mjs</code>)</td></tr>
+                  <tr><th>Cutaway, traces &amp; playback</th><td>Display &amp; signal analysis only (<code>app.mjs</code>, <code>visuals.mjs</code>)</td></tr>
+                  <tr><th>Test fixtures</th><td>Test doubles, not physics evidence (<code>tests/</code>)</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </details>
         </aside>
         <div class="stage-column">
           <section class="panel scene-panel" aria-labelledby="scene-heading">
@@ -93,7 +106,8 @@
     </main>
   </div>
 </div>
-<input id="file-input" type="file" accept=".csv,.json,text/csv,application/json" hidden>
+<input id="file-input" type="file" accept=".csv,.json,.vtu,.vtr,.pvd,text/csv,application/json" multiple hidden>
+<input id="folder-input" type="file" webkitdirectory multiple hidden>
 <div id="drop-zone" class="drop-zone" hidden><strong>Drop a run into the Observatory</strong><span>Snapshot JSON or numeric CSV · up to 8 MiB</span></div>
 <div id="notification" class="notification" role="status" aria-live="polite" hidden></div>
 <dialog id="dialog" aria-labelledby="dialog-title"><div class="dialog-heading"><h2 id="dialog-title">Observatory</h2><button id="close-dialog" class="small-button" aria-label="Close dialog">×</button></div><div id="dialog-content"></div></dialog>

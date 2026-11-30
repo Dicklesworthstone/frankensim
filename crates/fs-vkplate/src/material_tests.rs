@@ -1718,7 +1718,7 @@ fn card_hats_weigh_their_printed_weights() {
                    (preset.name, preset.radius, preset.bell_radius, preset.bow_rise, preset.bell_rise, preset.grid, preset.t60, preset.elastic));
         assert_eq!(card.provenance, Some(kit::CARD_HIHAT_RECEIPT));
     }
-    assert_eq!(top.elastic, kit::BRONZE);
+    assert_eq!(top.elastic, *kit::BRONZE);
     for s in ["1100 g", "1300 g", "timmermuziek.nl", "one source", "SH-HM14R is assumed", "B20", "rim contact"] {
         assert!(kit::CARD_HIHAT_RECEIPT.contains(s), "{s}");
     }
@@ -1742,7 +1742,7 @@ fn g2_card_cymbals_and_hats_take_the_declared_interface_and_presets_say_theirs_w
     let card = kit::cymbal_with_interface(&coarse(ride), &hit, &kit::DECLARED_CYMBAL_INTERFACE).unwrap();
     assert!(card.notes.iter().any(|n| n == kit::DECLARED_CYMBAL_INTERFACE.cymbal_receipt));
     assert!(!card.notes.iter().any(|n| n.contains("fitted to a recording")));
-    assert_eq!(stick_mu(&card), kit::DECLARED_STICK_LOSS_S_M);
+    assert_eq!(stick_mu(&card), *kit::DECLARED_STICK_LOSS_S_M);
 
     // The hi-hat's rim gaps: the presets' two-lobe waviness, the card route's flat rims.
     let rim_gaps = |p: &kit::Piece| p.instrument.contacts.iter()
@@ -1753,10 +1753,10 @@ fn g2_card_cymbals_and_hats_take_the_declared_interface_and_presets_say_theirs_w
     assert!(fitted.notes.iter().any(|n| n == kit::FITTED_CYMBAL_INTERFACE.hat_receipt));
     assert_eq!(stick_mu(&fitted), 0.05);
     // the card route's build (drum_cards::hihat): the declared interface on the card shells
-    let card = kit::hihat_with_interface_and_specs(0.002, 0.0, &[(0.0, 1.0)], kit::DECLARED_HIHAT_RIM_LAW, &kit::DECLARED_CYMBAL_INTERFACE, kit::card_hihat_spec()).unwrap();
+    let card = kit::hihat_with_interface_and_specs(0.002, 0.0, &[(0.0, 1.0)], *kit::DECLARED_HIHAT_RIM_LAW, &kit::DECLARED_CYMBAL_INTERFACE, kit::card_hihat_spec()).unwrap();
     assert!(card.notes.iter().any(|n| n == kit::DECLARED_CYMBAL_INTERFACE.hat_receipt));
     assert_eq!(card.notes.iter().filter(|n| n.as_str() == kit::CARD_HIHAT_RECEIPT).count(), 1, "the shells' one receipt, once");
-    assert_eq!(stick_mu(&card), kit::DECLARED_STICK_LOSS_S_M);
+    assert_eq!(stick_mu(&card), *kit::DECLARED_STICK_LOSS_S_M);
     let (fitted_gaps, card_gaps) = (rim_gaps(&fitted), rim_gaps(&card));
     assert!(!card_gaps.is_empty() && card_gaps.len() == fitted_gaps.len());
     // the shells' rest shapes vary the gap a little either way; the waviness adds up to 0.15 mm
@@ -1770,9 +1770,9 @@ fn g2_card_cymbals_and_hats_take_the_declared_interface_and_presets_say_theirs_w
     // Rim friction (rulings 7520 G1 and 10862): both routes take the measured tin bronze on
     // itself, and both receipts cite it; no route keeps the 0.5 picked by grade.
     let rubs = |p: &kit::Piece| p.instrument.frictions.iter().map(|f| f.mu).collect::<Vec<_>>();
-    assert_eq!(kit::BRONZE_RIM_FRICTION, 0.6);
-    assert!(rubs(&fitted).len() == fitted_gaps.len() && rubs(&fitted).iter().all(|&m| m == kit::BRONZE_RIM_FRICTION));
-    assert!(rubs(&card).len() == card_gaps.len() && rubs(&card).iter().all(|&m| m == kit::BRONZE_RIM_FRICTION));
+    assert_eq!(*kit::BRONZE_RIM_FRICTION, 0.6);
+    assert!(rubs(&fitted).len() == fitted_gaps.len() && rubs(&fitted).iter().all(|&m| m == *kit::BRONZE_RIM_FRICTION));
+    assert!(rubs(&card).len() == card_gaps.len() && rubs(&card).iter().all(|&m| m == *kit::BRONZE_RIM_FRICTION));
     assert!(kit::FITTED_CYMBAL_INTERFACE.hat_receipt.contains("rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 10862)"));
     assert!(kit::FITTED_CYMBAL_INTERFACE.hat_receipt.contains("a kinetic average only, with no static limit or micro-slip data"));
     assert!(!kit::FITTED_CYMBAL_INTERFACE.hat_receipt.contains("picked by grade"));
@@ -2263,7 +2263,7 @@ fn g1_the_crash_shaft_is_the_hickory_card_across_its_grain_on_bronze() {
         shaft.mass_kg,
         806.4 * effective_volume_m3(&Z5A_PROFILE, Z5A_GRIP_M, SHOULDER_STATION_M).unwrap(),
     );
-    assert!(shaft.mass_kg > 806.4 / 800.0 * kit::STICK_TIP_KG);
+    assert!(shaft.mass_kg > 806.4 / 800.0 * *kit::STICK_TIP_KG);
     // The two across-grain compliances from the closed-form stiffnesses of the card's
     // transversely isotropic solid, independent of the compliance inversion.
     let e_l = 16_390e6;
@@ -2289,7 +2289,7 @@ fn g1_the_crash_shaft_is_the_hickory_card_across_its_grain_on_bronze() {
         EllipticHertz::solve(plane + target, grain + target, 0.5 / radius, 0.5 / 0.475e-3).unwrap();
     let Law::Power { k, alpha, mu } = shaft.law;
     // the card route's declared stick loss, not the presets' fitted one (ruling 7486)
-    assert_eq!((alpha, mu, SHAFT_CONTACT_LOSS_S_M), (1.5, 0.2, kit::DECLARED_STICK_LOSS_S_M));
+    assert_eq!((alpha, mu, *SHAFT_CONTACT_LOSS_S_M), (1.5, 0.2, *kit::DECLARED_STICK_LOSS_S_M));
     assert!(
         (k / contact.k() - 1.0).abs() < 1e-9,
         "{k} vs {}",

@@ -574,7 +574,16 @@ fn coupled_step_with_rotors<P: Copy>(
         let mut torque = [0.0f64; 2];
         let mut power = [None; 2];
         for k in 0..2 {
-            let vi = induced_velocity_free(disks[k].center_m, panels, &wing.gamma, freestream);
+            let vi = match op.ground() {
+                Some(ground) => fs_wing::images::induced_velocity_with_ground_plane(
+                    disks[k].center_m,
+                    panels,
+                    &wing.gamma,
+                    freestream,
+                    &ground,
+                ),
+                None => induced_velocity_free(disks[k].center_m, panels, &wing.gamma, freestream),
+            };
             let mut disk_incident = incident.map_or(freestream, |flow| flow.disk_velocity_mps[k]);
             let disk_factors = disk_wash[k].map(|wash| wash.mean);
             if disk_factors != [0.0; 2] {

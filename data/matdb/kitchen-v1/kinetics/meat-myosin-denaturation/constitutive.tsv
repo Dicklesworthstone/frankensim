@@ -1,0 +1,10 @@
+frankensim.constitutive-source.v1
+model	myosin	kitchen-protein-denaturation-v1	1	1	zero	bounded
+parameter	myosin	pre_exponential_a	2.1e38	s^-1
+parameter	myosin	activation_energy_ea	258000	J/mol
+parameter	myosin	t_onset_k	323.15	K
+parameter	myosin	t_peak_k	328.15	K
+parameter	myosin	reaction_order	1	1
+parameter	myosin	denaturation_enthalpy	4200	J/kg
+parameter	myosin	expulsion_pressure_scale	18000	Pa
+validity	myosin	T	308.15	373.15	K

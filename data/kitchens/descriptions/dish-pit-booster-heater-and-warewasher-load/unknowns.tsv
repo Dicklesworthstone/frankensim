@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-BP-01	booster_tank_stratification_plugflow	low	Inlet baffle stratification changes transient outlet dip by ~1-2 degF relative to well-mixed tank.	Add 1D multi-layer stratified tank optional mode if pilot telemetry diverges.
+UNK-BP-02	live_dishpit_coincidence_schedule	high	Actual peak-kW coincidence depends on shift dish-pit wash-surge timing vs cooking line peak.	Capture main-panel CT + booster submeter traces in KOD3 pilot (kitchen-absent-live-commissary-telemetry).

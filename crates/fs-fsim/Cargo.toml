@@ -1,0 +1,22 @@
+[package]
+name = "fs-fsim"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Wasm32-clean FrankenScript AST, canonical s-expression/JSON syntax, and shared .fsim assembly codec."
+
+[package.metadata.frankensim]
+layer = "L6"
+
+[dependencies]
+fs-blake3 = { path = "../fs-blake3" }
+fs-evidence = { path = "../fs-evidence" }
+fs-matdb = { path = "../fs-matdb" }
+fs-qty = { path = "../fs-qty" }
+fs-scenario = { path = "../fs-scenario" }
+fs-system = { path = "../fs-system" }
+
+[lints]
+workspace = true

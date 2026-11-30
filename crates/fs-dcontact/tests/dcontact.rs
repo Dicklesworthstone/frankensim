@@ -996,12 +996,33 @@ fn iteration_budget_held_across_velocity_sweep_and_stall_is_typed() {
     println!(
         "{{\"suite\":\"fs-dcontact\",\"case\":\"iteration-budget\",\"max_iters\":{max_iters},\"histogram\":{histogram:?},\"verdict\":\"pass\"}}"
     );
-    // The stall path is TYPED: absurd stiffness with a huge step
-    // refuses by name instead of looping or lying. Since .166 the
-    // Gonzalez step certifies its candidate, so the refusal carries a
-    // Step certificate whose residual sits above its admitted ceiling.
-    let (sys_stiff, _, _) = fret_system(4, 1.0e-6, 1.0e18);
+    // Since 62367a89d7, ContactStorage supplies a separable per-point discrete
+    // gradient and exact analytic endpoint Jacobian, so k_c = 1e18 with
+    // dt = 1e-2 now genuinely converges to the exact discrete-gradient root at
+    // its IEEE-754 rounding floor (|x1| ~ 2.27e8, H(x0) ~ 3.27e17 J, relative
+    // residual ~ 9e-16, relative energy drift ~ 1.5e-16).
+    let (sys_very_stiff, _, _) = fret_system(4, 1.0e-6, 1.0e18);
     let x = pluck(4, 5.0e-2);
+    let h0 = sys_very_stiff.hamiltonian(&x);
+    let converged = step(&sys_very_stiff, &x, &[], 1.0e-2)
+        .expect("analytic contact discrete gradient converges on k_c = 1e18");
+    let cert = converged
+        .solver_certificate
+        .expect("converged step carries a certificate");
+    assert_eq!(cert.site, fs_phs::NewtonSite::Step);
+    assert!(cert.residual <= cert.effective_budget);
+    assert_eq!(converged.dissipated, 0.0);
+    assert_eq!(converged.supplied, 0.0);
+    assert!(
+        converged.delta_h.abs() <= 1.0e-13 * h0,
+        "accepted step must conserve energy: delta_h={} vs H(x0)={h0}",
+        converged.delta_h
+    );
+
+    // The stall path is TYPED: when contact stiffness pushes the root far
+    // beyond what 50 analytic Newton iterations can reach, step() refuses by
+    // name with a Step certificate whose residual sits far above its ceiling.
+    let (sys_stiff, _, _) = fret_system(4, 1.0e-6, 1.0e38);
     let out = step(&sys_stiff, &x, &[], 1.0e-2);
     assert!(
         matches!(out, Err(fs_phs::PhsError::NewtonRefused { certificate })

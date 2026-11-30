@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-WI2-01	frost_density_porosity_aging	medium	Frost layer density densifies from ~180 to ~320 kg/m^3 under repeated humid door openings.	Bound via frost_density_kg_m3 card range and assimilate UA drift in KM7.2.
+UNK-WI2-02	condenser_grease_lint_fouling_rate	medium	Kitchen aerosol grease accelerates condenser fouling on self-contained ice machines.	Track condenser_fouling_factor nightly via KM7.2 compressor CT residuals.

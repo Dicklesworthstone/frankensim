@@ -19,6 +19,8 @@ enthalpy-coupling = ["dep:fs-conduction"]
 implicit-enthalpy-coupling = ["enthalpy-coupling", "dep:fs-solver"]
 # Nonlinear conservative free-surface thickness on the original film profiles.
 thin-film-evolution = ["dep:fs-solver", "dep:fs-conduction"]
+# Frontier [F] 3D Boussinesq buoyant hood-capture benchmark (KM4.4).
+hood-lbm = []
 
 [dependencies]
 # `fs-conduction` here is an alias for fs-thermal, the shared enthalpy timeline owner:
@@ -64,4 +66,12 @@ required-features = ["enthalpy-coupling"]
 
 [[example]]
 name = "material_buoyant_flow"
+required-features = ["enthalpy-coupling"]
+
+[[test]]
+name = "hood_capture_3d"
+required-features = ["hood-lbm"]
+
+[[test]]
+name = "cross_discretisation_diffusion"
 required-features = ["enthalpy-coupling"]

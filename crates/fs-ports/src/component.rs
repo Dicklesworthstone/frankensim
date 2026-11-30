@@ -47,7 +47,7 @@ use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 pub use fs_qty::MolarMass;
 pub use fs_qty::chemistry::{ElementalMatrix, SpeciesId};
-use fs_qty::{Dims, Mass};
+use fs_qty::{Dims, Mass, Power, Temperature};
 
 use crate::{PortKind, StableId};
 
@@ -571,6 +571,71 @@ impl DualityMetric {
     }
 }
 
+/// SI dimensions of effort, flow, and duality metric on a power port.
+///
+/// Construction checks `effort * metric * flow == Power` using `fs-qty`
+/// exponent arithmetic so a port cannot declare a pairing whose product is
+/// not watts. Runtime values remain plain `f64` slices in hot paths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PowerDimensions {
+    effort: Dims,
+    flow: Dims,
+    metric: Dims,
+}
+
+impl PowerDimensions {
+    /// Admit effort, flow, and duality-metric dimensions whose product is power [W].
+    ///
+    /// # Errors
+    /// [`ContractViolation::PortDimensions`] when `effort * metric * flow != Power`
+    /// or exponent addition overflows.
+    pub fn new(effort: Dims, flow: Dims, metric: Dims) -> Result<Self, ContractViolation> {
+        let product = effort
+            .checked_plus(metric)
+            .and_then(|partial| partial.checked_plus(flow));
+        if product != Some(Power::DIMS) {
+            return Err(ContractViolation::PortDimensions {
+                effort,
+                flow,
+                metric,
+            });
+        }
+        Ok(Self {
+            effort,
+            flow,
+            metric,
+        })
+    }
+
+    /// Canonical effort and flow dimensions for `kind` with a dimensionless metric.
+    #[must_use]
+    pub const fn from_kind(kind: PortKind) -> Self {
+        Self {
+            effort: kind.canonical_effort_dimensions(),
+            flow: kind.canonical_flow_dimensions(),
+            metric: Dims::NONE,
+        }
+    }
+
+    /// Effort coefficient dimensions.
+    #[must_use]
+    pub const fn effort(self) -> Dims {
+        self.effort
+    }
+
+    /// Flow coefficient dimensions.
+    #[must_use]
+    pub const fn flow(self) -> Dims {
+        self.flow
+    }
+
+    /// Duality-metric entry dimensions.
+    #[must_use]
+    pub const fn metric(self) -> Dims {
+        self.metric
+    }
+}
+
 /// Executable description of one port of a component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortSpec {
@@ -580,6 +645,8 @@ pub struct PortSpec {
     width: NonZeroUsize,
     field_metric: Option<DualityMetric>,
     stream_basis: Option<StreamBasis>,
+    power_dimensions: Option<PowerDimensions>,
+    signal_dimensions: Option<Dims>,
 }
 
 impl PortSpec {
@@ -605,6 +672,8 @@ impl PortSpec {
             width,
             field_metric: None,
             stream_basis: None,
+            power_dimensions: None,
+            signal_dimensions: None,
         })
     }
 
@@ -625,6 +694,26 @@ impl PortSpec {
         Ok(port)
     }
 
+    /// A field power port with explicit SI dimensions for its effort, flow,
+    /// and duality-metric entries (e.g. traction `[Pa]`, velocity `[m/s]`,
+    /// surface trace mass matrix `[m^2]`).
+    ///
+    /// # Errors
+    /// [`ContractViolation::PortRole`] if `role` is a signal role.
+    pub fn field_power_with_dims(
+        id: StableId,
+        kind: PortKind,
+        role: PortRole,
+        metric: DualityMetric,
+        dimensions: PowerDimensions,
+    ) -> Result<Self, ContractViolation> {
+        let mut port = Self::field_power(id, kind, role, metric)?;
+        if dimensions != PowerDimensions::from_kind(kind) {
+            port.power_dimensions = Some(dimensions);
+        }
+        Ok(port)
+    }
+
     /// A scalar heat port: temperature [K] and heat rate [W] into the owner.
     ///
     /// # Errors
@@ -642,6 +731,8 @@ impl PortSpec {
             width: NonZeroUsize::MIN,
             field_metric: None,
             stream_basis: None,
+            power_dimensions: None,
+            signal_dimensions: None,
         })
     }
 
@@ -693,6 +784,8 @@ impl PortSpec {
             width,
             field_metric: None,
             stream_basis: None,
+            power_dimensions: None,
+            signal_dimensions: None,
         })
     }
 
@@ -721,7 +814,17 @@ impl PortSpec {
             width,
             field_metric: None,
             stream_basis: None,
+            power_dimensions: None,
+            signal_dimensions: None,
         }
+    }
+
+    /// A signal input of `width` coefficients with checked SI dimensions.
+    #[must_use]
+    pub fn signal_in_with_dims(id: StableId, width: NonZeroUsize, dimensions: Dims) -> Self {
+        let mut port = Self::signal_in(id, width);
+        port.signal_dimensions = Some(dimensions);
+        port
     }
 
     /// A signal output of `width` coefficients.
@@ -734,7 +837,17 @@ impl PortSpec {
             width,
             field_metric: None,
             stream_basis: None,
+            power_dimensions: None,
+            signal_dimensions: None,
         }
+    }
+
+    /// A signal output of `width` coefficients with checked SI dimensions.
+    #[must_use]
+    pub fn signal_out_with_dims(id: StableId, width: NonZeroUsize, dimensions: Dims) -> Self {
+        let mut port = Self::signal_out(id, width);
+        port.signal_dimensions = Some(dimensions);
+        port
     }
 
     /// Identifier, unique within the component.
@@ -774,6 +887,90 @@ impl PortSpec {
         self.stream_basis.as_ref()
     }
 
+    /// SI dimensions of effort coefficients on a power or heat port.
+    #[must_use]
+    pub fn effort_dims(&self) -> Option<Dims> {
+        match self.carrier {
+            Carrier::Power(kind) => Some(self.power_dimensions.map_or_else(
+                || kind.canonical_effort_dimensions(),
+                PowerDimensions::effort,
+            )),
+            Carrier::Heat => Some(Temperature::DIMS),
+            Carrier::Signal | Carrier::Stream => None,
+        }
+    }
+
+    /// SI dimensions of flow coefficients on a power or heat port.
+    #[must_use]
+    pub fn flow_dims(&self) -> Option<Dims> {
+        match self.carrier {
+            Carrier::Power(kind) => Some(
+                self.power_dimensions
+                    .map_or_else(|| kind.canonical_flow_dimensions(), PowerDimensions::flow),
+            ),
+            Carrier::Heat => Some(Power::DIMS),
+            Carrier::Signal | Carrier::Stream => None,
+        }
+    }
+
+    /// SI dimensions of the duality-metric entries on a power port.
+    #[must_use]
+    pub fn metric_dims(&self) -> Option<Dims> {
+        match self.carrier {
+            Carrier::Power(_) => Some(
+                self.power_dimensions
+                    .map_or(Dims::NONE, PowerDimensions::metric),
+            ),
+            Carrier::Heat | Carrier::Signal | Carrier::Stream => None,
+        }
+    }
+
+    /// Declared SI dimensions on a signal port, or `None` for an untyped signal
+    /// or non-signal port. `None` is not a wildcard for a typed signal.
+    #[must_use]
+    pub const fn signal_dims(&self) -> Option<Dims> {
+        self.signal_dimensions
+    }
+
+    /// Whether two ports of the same carrier agree on all declared `fs-qty`
+    /// SI dimensions (effort, flow, duality metric, and signal).
+    #[must_use]
+    pub fn dimensions_compatible(&self, other: &Self) -> bool {
+        self.effort_dims() == other.effort_dims()
+            && self.flow_dims() == other.flow_dims()
+            && self.metric_dims() == other.metric_dims()
+            && self.signal_dims() == other.signal_dims()
+    }
+
+    /// Required SI dimensions of the scalar transformer ratio `r` in
+    /// `e_self = r * e_target` and `f_target = -r * f_self`, where `self` is
+    /// the effort-receiving port and `target` is the flow-receiving port.
+    ///
+    /// Returns `None` if either port is not a power port, their duality-metric
+    /// dimensions disagree, or exponent arithmetic overflows.
+    #[must_use]
+    pub fn transformer_ratio_dims(&self, target: &Self) -> Option<Dims> {
+        if self.metric_dims()? != target.metric_dims()? {
+            return None;
+        }
+        let by_effort = self.effort_dims()?.checked_minus(target.effort_dims()?)?;
+        let by_flow = target.flow_dims()?.checked_minus(self.flow_dims()?)?;
+        (by_effort == by_flow).then_some(by_effort)
+    }
+
+    /// Required SI dimensions of every entry of the flow map `P` in
+    /// `f_target = -P * f_self` and `e_self = M_self^-1 P^T M_target e_target`,
+    /// where `self` is the effort-receiving port and `target` is the
+    /// flow-receiving port.
+    #[must_use]
+    pub fn power_map_dims(&self, target: &Self) -> Option<Dims> {
+        let by_flow = target.flow_dims()?.checked_minus(self.flow_dims()?)?;
+        let lhs = self.effort_dims()?.checked_plus(self.metric_dims()?)?;
+        let rhs = target.effort_dims()?.checked_plus(target.metric_dims()?)?;
+        let by_effort = lhs.checked_minus(rhs)?;
+        (by_flow == by_effort).then_some(by_flow)
+    }
+
     /// Coefficients this port contributes to the input vector.
     #[must_use]
     pub fn input_width(&self) -> usize {
@@ -789,6 +986,18 @@ impl PortSpec {
         match self.role {
             PortRole::EffortIn | PortRole::FlowIn | PortRole::SignalOut => self.width.get(),
             PortRole::SignalIn => 0,
+        }
+    }
+
+    /// SI dimensions of this port's input wire, when the carrier defines one.
+    #[must_use]
+    pub const fn input_dimensions(&self) -> Option<Dims> {
+        match (self.carrier, self.role) {
+            (Carrier::Power(k), PortRole::EffortIn) => Some(k.canonical_effort_dimensions()),
+            (Carrier::Power(k), PortRole::FlowIn) => Some(k.canonical_flow_dimensions()),
+            (Carrier::Heat, PortRole::EffortIn) => Some(Dims([0, 0, 0, 1, 0, 0])),
+            (Carrier::Heat, PortRole::FlowIn) => Some(Dims([2, 1, -3, 0, 0, 0])),
+            _ => None,
         }
     }
 
@@ -1349,6 +1558,11 @@ pub trait Component {
     /// Ports in a stable order; index `i` is the same port in every call.
     fn ports(&self) -> &[PortSpec];
 
+    /// SI dimensions of this component's dynamic scalar state coordinate, when declared.
+    fn state_dimensions(&self) -> Option<Dims> {
+        None
+    }
+
     /// How the port map behaves.
     fn class(&self) -> Class;
 
@@ -1592,13 +1806,30 @@ pub trait LoadLine: Component {
     ///
     /// A port with none takes the flow it is given to end the step by the
     /// midpoint relation ([`EndOfStep::Midpoint`]), and a system joins it
-    /// only to neighbours that promise that. A port with an end input is
-    /// joined only to neighbours that tell the end of their flow
+    /// only to neighbours that promise that, unless the line reads mean
+    /// flows only ([`Self::reads_mean_flows_only`]). A port with an end
+    /// input is joined only to neighbours that tell the end of their flow
     /// ([`EndOfStep::Told`]); the system makes the wire, with the signs and
     /// ratios of the port's own junction, and nothing else is connected to
     /// the input. It has the width of its port.
     fn line_ends(&self) -> &[Option<usize>] {
         &[]
+    }
+
+    /// Whether the line reads its ports' flows only through their means:
+    /// its proposal and its new state are functions of its own state and of
+    /// its ports' mean flows over the step, and its state stores no flow. A
+    /// contact's closure moves by `dt` times the mean closure rate; a
+    /// dry-friction pair's stick depends on how the flow ends the step.
+    ///
+    /// A system joins a port of such a line that names no end input to
+    /// neighbours of every [`EndOfStep`]. A wrong `true` admits a neighbour
+    /// whose end the line would then misread, so only a line whose law has
+    /// been read for it answers `true`, per instance, and a line that names
+    /// any end input ([`Self::line_ends`]) answers `false`. The default is
+    /// `false`.
+    fn reads_mean_flows_only(&self) -> bool {
+        false
     }
 
     /// [`Component::propose`] on the load line.
@@ -1653,7 +1884,8 @@ pub trait LoadLine: Component {
 ///         -> Result<(), ()> { Ok(()) }
 ///     fn vjp_z(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &[f64], _: &[f64], _: &mut [f64], _: &Cx<'_>)
 ///         -> Result<(), ()> { Ok(()) }
-///     fn accept(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &mut ()) -> Result<Receipt, ()> {
+///     fn accept(&self, _: &(), _: f64, _: &[f64], _: &[f64], _: &mut (), _: &Cx<'_>)
+///         -> Result<Receipt, ()> {
 ///         Ok(Receipt::lossless(0.0, 0.0))
 ///     }
 /// }
@@ -1712,7 +1944,8 @@ pub trait StageResidual: Component {
         cx: &Cx<'_>,
     ) -> Result<(), Self::Error>;
 
-    /// Build the candidate state and receipt from converged unknowns.
+    /// Build the candidate state and receipt from converged unknowns. `cx`
+    /// serves any work the receipt needs, as it serves `propose`'s.
     fn accept(
         &self,
         old: &Self::State,
@@ -1720,6 +1953,7 @@ pub trait StageResidual: Component {
         inputs: &[f64],
         z: &[f64],
         new: &mut Self::State,
+        cx: &Cx<'_>,
     ) -> Result<Receipt, Self::Error>;
 }
 
@@ -1964,6 +2198,15 @@ pub enum ContractViolation {
         /// Tolerance applied [J].
         tolerance_j: f64,
     },
+    /// Declared power-port dimensions fail `effort * metric * flow == Power`.
+    PortDimensions {
+        /// Effort dimensions.
+        effort: Dims,
+        /// Flow dimensions.
+        flow: Dims,
+        /// Duality-metric dimensions.
+        metric: Dims,
+    },
     /// The owner's residual exceeds its own tolerance.
     Residual {
         /// Reported residual.
@@ -2152,6 +2395,14 @@ impl fmt::Display for ContractViolation {
                 f,
                 "endpoint energy: measured change {measured_change_j} J != receipt \
                  {stored_change_j} J within {tolerance_j} J"
+            ),
+            Self::PortDimensions {
+                effort,
+                flow,
+                metric,
+            } => write!(
+                f,
+                "power port dimensions effort {effort:?} * metric {metric:?} * flow {flow:?} do not equal power [W]"
             ),
             Self::Residual {
                 residual,

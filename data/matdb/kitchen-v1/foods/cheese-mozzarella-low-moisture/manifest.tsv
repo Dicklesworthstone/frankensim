@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-food-cheese-mozzarella-low-moisture
+redistribution	permitted	Public-domain USDA FoodData Central proximate composition and peer-reviewed empirical transport correlations; attribution retained
+citation	Low-moisture whole-milk mozzarella cheese; proximate fractions [provenance:measured]: USDA FDC 170845 (USDA Agricultural Research Service FoodData Central, https://fdc.nal.usda.gov); freezing point & bound water [provenance:empirical]: ASHRAE Handbook Refrigeration Ch. 19; porous permeability, van Genuchten capillary & GAB sorption [provenance:borrowed/empirical]: ASHRAE Handbook Refrigeration Ch. 19; Hardy et al. (2002) J Dairy Sci 85:2660
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

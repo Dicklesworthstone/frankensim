@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-usda-fsis-listeria-lethality
+redistribution	permitted	Public-domain U.S. government USDA FSIS and FDA Listeria monocytogenes thermal lethality D/z pasteurization tables; PreOperationalDesignScreen / NoRegulatoryCertification
+citation	USDA FSIS and FDA Listeria monocytogenes thermal lethality P_(T_ref)^z tables for ready-to-eat meats and poultry (distinct from C. botulinum retort F_0) — PreOperationalDesignScreen / NoRegulatoryCertification [provenance:measured/derived]: USDA FSIS Appendix A (2021 rev. 2); FDA Fish and Fishery Products / Cook-Chill Pasteurization Guidance (70 C / 2 min 6-log basis)
+license	Public-Domain-US-Government-USDA-FSIS
+source	primary	constitutive.tsv	constitutive-v1

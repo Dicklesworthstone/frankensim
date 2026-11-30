@@ -14,6 +14,7 @@ use fs_material::state_point::{
     IsotropicElasticStatePoint, MaterialPropertySelection, resolve_isotropic_elastic_state_point,
 };
 use fs_plate::fatigue::{PlateFatigueConfig, PlateFatigueGauge, PlateFatigueSection};
+use fs_qty::semantic::{MoistureBasis, QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, Dims, Pressure, QuantitySpec, Temperature};
 
 pub const E: f64 = 200e9;
@@ -28,6 +29,10 @@ pub struct Fixture {
     pub curve: Arc<SnCurve>,
 }
 pub fn fixture(young: f64, humidity: f64) -> Fixture {
+    let relative_humidity = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::Moisture(MoistureBasis::RelativeHumidity),
+        ValueForm::Static,
+    ));
     let domain = ValidityDomain::unconstrained()
         .with_quantity(
             "T",
@@ -35,11 +40,11 @@ pub fn fixture(young: f64, humidity: f64) -> Fixture {
             290.0,
             310.0,
         )
-        .with_quantity("humidity", QuantitySpec::dimensional(Dims::NONE), 0.0, 1.0);
+        .with_quantity("humidity", relative_humidity, 0.0, 1.0);
     let point = QueryPoint::new()
         .with_quantity("T", QuantitySpec::dimensional(Temperature::DIMS), 300.0)
         .unwrap()
-        .with_quantity("humidity", QuantitySpec::dimensional(Dims::NONE), humidity)
+        .with_quantity("humidity", relative_humidity, humidity)
         .unwrap();
     let mut claims = ClaimSet::new();
     for (name, dims, value) in [

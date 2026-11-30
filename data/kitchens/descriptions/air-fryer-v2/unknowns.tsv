@@ -1,0 +1,2 @@
+id	parameter	severity	impact	resolution
+UNK-AF2-01	basket_shake_reorientation_interval	low	Mid-cycle manual basket shaking resets exposed surface fraction on dense loads.	Model as discrete Flip gesture epoch in multi-epoch scenarios.

@@ -17,7 +17,9 @@ use fs_mbd::{
     Gravity, MassProperties, Pose, RigidBodyIntegrator, RigidBodyState, UnitQuaternion, Vec3,
     Wrench,
 };
-use fs_ports::component::conformance::{Case, Observed, check_component};
+use fs_ports::component::conformance::{
+    Case, Observed, ReversalAllowance, check_component, check_time_reversal,
+};
 use fs_ports::component::{Class, Component, PortRole, PortSpec, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
 use fs_system::SystemBuilder;
@@ -458,4 +460,67 @@ fn a_body_far_out_on_a_level_surface_of_an_oblique_field_keeps_its_account() {
             current = next;
         }
     });
+}
+
+#[test]
+fn the_native_rigid_body_is_time_reversible() {
+    let gate = CancelGate::new_clock_free();
+    let gravity = Gravity::new(Vec3::new(0.0, 0.0, -9.81)).expect("gravity");
+    let component = body(gravity);
+    let start = state(
+        Vec3::new(0.3, -0.1, 1.2),
+        Vec3::new(0.4, -0.2, 0.1),
+        Vec3::new(0.010, -0.020, 0.015),
+    );
+    let stale = state(
+        Vec3::new(9.0, 9.0, 9.0),
+        Vec3::new(1.0, 2.0, 3.0),
+        Vec3::ZERO,
+    );
+    let inputs = [1.5, -0.5, 2.0, 0.010, 0.020, -0.005];
+    let case = Case {
+        state: &start,
+        stale: &stale,
+        dt_s: 1.0e-3,
+        inputs: &inputs,
+    };
+    let reverse = |s: &RigidBodyState| {
+        RigidBodyState::new(
+            s.pose(),
+            Vec3::new(
+                -s.linear_momentum_world().x,
+                -s.linear_momentum_world().y,
+                -s.linear_momentum_world().z,
+            ),
+            Vec3::new(
+                -s.angular_momentum_body().x,
+                -s.angular_momentum_body().y,
+                -s.angular_momentum_body().z,
+            ),
+        )
+        .expect("reversed state")
+    };
+    let observe = |s: &RigidBodyState| {
+        let p = s.pose().position_world();
+        let [qw, qx, qy, qz] = s.pose().orientation().components();
+        let lin = s.linear_momentum_world();
+        let ang = s.angular_momentum_body();
+        // Compare quaternion up to sign by aligning positive w (unit q near identity here).
+        let sign = if qw < 0.0 { -1.0 } else { 1.0 };
+        vec![
+            p.x, p.y, p.z,
+            sign * qw, sign * qx, sign * qy, sign * qz,
+            lin.x, lin.y, lin.z,
+            ang.x, ang.y, ang.z,
+        ]
+    };
+    let allowance = |_: &RigidBodyState, _: &RigidBodyState, _: &RigidBodyState| ReversalAllowance {
+        outputs: vec![1.0e-11; 6],
+        observed: vec![1.0e-11; 13],
+        energy_j: 1.0e-10,
+    };
+    with_cx(&gate, |cx| {
+        check_time_reversal(&component, &case, &reverse, &observe, &allowance, cx)
+    })
+    .expect("rigid body midpoint integrator is time-reversible");
 }

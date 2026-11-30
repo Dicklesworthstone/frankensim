@@ -16,7 +16,12 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
         self.step_with_body_forces_and_sources(
-            maximum_duration, controls, forces, None, NetworkSources::default(), cancelled,
+            maximum_duration,
+            controls,
+            forces,
+            None,
+            NetworkSources::default(),
+            cancelled,
         )
     }
 
@@ -37,9 +42,15 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
         self.step_forcing_method(
-            maximum_duration, controls, sources, reservoirs, Some(forces),
-            MolecularMethod::Explicit(controls.molecular), cancelled,
-        ).map(|(report, _)| report)
+            maximum_duration,
+            controls,
+            sources,
+            reservoirs,
+            Some(forces),
+            MolecularMethod::Explicit(controls.molecular),
+            cancelled,
+        )
+        .map(|(report, _)| report)
     }
 
     /// Native RKL2 molecular transport with the same distributed body-force law.
@@ -69,15 +80,20 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
                 molecular: controls.molecular.transport,
                 maximum_coupling_retries: controls.maximum_coupling_retries,
             },
-            sources, reservoirs, Some(forces),
+            sources,
+            reservoirs,
+            Some(forces),
             MolecularMethod::Stabilized {
-                controls: controls.molecular, evaluations: &mut evaluations,
+                controls: controls.molecular,
+                evaluations: &mut evaluations,
             },
             &mut cancelled,
         )?;
         Ok(StabilizedDissipatingNetworkReport {
             coupled,
-            dissipation: diagnostics.stabilized.expect("both molecular halves used RKL2"),
+            dissipation: diagnostics
+                .stabilized
+                .expect("both molecular halves used RKL2"),
             operator_evaluations: evaluations,
         })
     }

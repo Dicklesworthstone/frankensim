@@ -203,7 +203,10 @@ impl<'a> Workspace<'a> {
     }
 
     pub fn illuminated(&self) -> bool {
-        self.prepared.beams.iter().any(|beam| beam.incoming_per_s > 0.0)
+        self.prepared
+            .beams
+            .iter()
+            .any(|beam| beam.incoming_per_s > 0.0)
     }
 
     /// Refresh only actual populations and temperature; immutable source and
@@ -1014,9 +1017,8 @@ impl<'a> Prepared<'a> {
         for (c, binding) in self.cells.iter().enumerate() {
             poll(cancelled)?;
             let v = &scratch.values[CELL * c..CELL * (c + 1)];
-            let absorbed = Dd::from_f64(v[3].value)
-                + Dd::from_f64(v[4].value)
-                + Dd::from_f64(v[10].value);
+            let absorbed =
+                Dd::from_f64(v[3].value) + Dd::from_f64(v[4].value) + Dd::from_f64(v[10].value);
             let net_events = Dd::from_f64(v[7].value);
             let net_electron = Dd::from_f64(v[8].value);
             let chemical = binding.gap * net_events.to_f64();
@@ -1121,8 +1123,8 @@ impl<'a> Prepared<'a> {
             Dd::from_f64(interfaces[0].left_power_w) + Dd::from_f64(interfaces[n].right_power_w);
         let incident = Dd::from_f64(interfaces[0].right_photons_per_s)
             + Dd::from_f64(interfaces[n].left_photons_per_s);
-        let incident_power = Dd::from_f64(interfaces[0].right_power_w)
-            + Dd::from_f64(interfaces[n].left_power_w);
+        let incident_power =
+            Dd::from_f64(interfaces[0].right_power_w) + Dd::from_f64(interfaces[n].left_power_w);
         let photon_residual = (sums[0] + incident - sums[2] - escaped).to_f64();
         let energy_residual = (sums[1] + incident_power - sums[3] - escaped_power).to_f64();
         self.check_balance(

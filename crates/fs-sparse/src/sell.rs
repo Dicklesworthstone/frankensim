@@ -297,6 +297,29 @@ impl Sell {
         self.sigma
     }
 
+    /// Entrywise absolute-term action `y[r] = sum_j |a_{rj}| |x_j|`, skipping
+    /// pad slots via stored logical row lengths and returning the longest row.
+    pub fn spmv_abs(&self, x: &[f64], y: &mut [f64]) -> usize {
+        assert_eq!(x.len(), self.ncols, "spmv_abs: x length");
+        assert_eq!(y.len(), self.nrows, "spmv_abs: y length");
+        let c = self.c;
+        let mut longest = 0_usize;
+        for srow in 0..self.nrows {
+            let ch = srow / c;
+            let lane = srow % c;
+            let base = self.chunk_ptr[ch];
+            let len = self.row_len[srow];
+            let mut sum = 0.0_f64;
+            for k in 0..len {
+                let slot = base + k * c + lane;
+                sum = self.vals[slot].abs().mul_add(x[self.col_idx[slot]].abs(), sum);
+            }
+            y[self.perm[srow]] = sum;
+            longest = longest.max(len);
+        }
+        longest
+    }
+
     /// y = A·x, bit-identical to CSR SpMV: each lane accumulates its row's
     /// entries in ascending-column order with fused mul_add, iterating to the
     /// TRUE row length (pads never read).
@@ -518,6 +541,10 @@ impl Sell {
             return;
         }
         let t = bounded_worker_count(threads, nchunks);
+        if t <= 1 {
+            self.spmv_chunked(x, y);
+            return;
+        }
         let per = nchunks.div_ceil(t);
         // Each thread owns disjoint ROWS (chunks partition sorted rows;
         // perm is a bijection), so unsynchronized writes through a raw

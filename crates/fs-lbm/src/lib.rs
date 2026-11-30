@@ -28,6 +28,9 @@ pub mod d3q19;
 pub mod d3q27;
 pub mod film;
 pub mod freesurface;
+/// Frontier `[F]` 3D Boussinesq buoyant exhaust-hood plume capture benchmark (KM4.4).
+#[cfg(feature = "hood-lbm")]
+pub mod hood_plume;
 /// Instantaneous momentum changes on the original low-Mach fluid populations.
 pub mod impulse;
 /// Cylindrical capillary-jet dispersion and continuous-band growth screening.

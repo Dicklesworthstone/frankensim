@@ -175,7 +175,8 @@ impl CoupledEntropy {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<NetworkStepReport, ReactiveNetworkError> {
         if !self.exterior.is_empty() {
-            return self.advance_exterior_transport(network, duration, controls, reservoirs, cancelled);
+            return self
+                .advance_exterior_transport(network, duration, controls, reservoirs, cancelled);
         }
         if reservoirs.is_some() {
             return Err(ReactiveNetworkError::Invalid(
@@ -227,10 +228,19 @@ impl CoupledEntropy {
             chemistry.maximum_temperature_k,
         ]);
         if !self.exterior.is_empty() {
-            return self.finish_exterior(candidate.gas(), cells, temperature_bounds, molecular, cancelled);
+            return self.finish_exterior(
+                candidate.gas(),
+                cells,
+                temperature_bounds,
+                molecular,
+                cancelled,
+            );
         }
         let report = self.account.check_candidate_cells(
-            candidate.gas(), cells, temperature_bounds, cancelled,
+            candidate.gas(),
+            cells,
+            temperature_bounds,
+            cancelled,
         )?;
         self.completed = Some((report, molecular));
         Ok(())

@@ -888,25 +888,36 @@ fn missing_interface_card_and_missing_binding_refuse_typed() {
     let boundary = boundary(&mesh);
     let material = ConductivityModel::isotropic_declared(K).expect("material");
     let source = ScalarField::Uniform(0.0);
-    let error = with_cx(|cx| {
-        solve(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            config(),
-        )
-        .expect_err("coincident traces without an interface binding must refuse")
-    });
+    let refusal = || {
+        with_cx(|cx| {
+            solve(
+                cx,
+                ConductionProblem {
+                    element_materials: None,
+                    mesh: &mesh,
+                    boundary: &boundary,
+                    material: &material,
+                    source: &source,
+                },
+                config(),
+            )
+            .expect_err("coincident traces without an interface binding must refuse")
+        })
+    };
+    let error = refusal();
     assert!(matches!(
         error,
         ConductionError::Interface { ref interface, .. } if interface == "<undeclared>"
     ));
     assert_eq!(error.rule(), "conduction-interface");
+    // The mesh keeps its coincident pairs after the first scan: a second solve
+    // refuses the same way, and the kept pairs equal a fresh mesh's scan.
+    assert_eq!(format!("{:?}", refusal()), format!("{error:?}"));
+    let (fresh, _) = two_slab_mesh(1);
+    assert_eq!(
+        ThermalInterfaces::coincident_face_pairs(&mesh).expect("kept pairs"),
+        ThermalInterfaces::coincident_face_pairs(&fresh).expect("scanned pairs")
+    );
 }
 
 #[test]
@@ -2156,11 +2167,13 @@ fn anisotropic_slab_reductions_match_spatial_fourier_flux_with_their_boundaries(
 fn anisotropic_slab_preserves_source_model_and_refuses_invalid_state_and_geometry() {
     use fs_conduction::{ConductivityTable, ResistanceOrigin};
 
-    let (card, _) = bulk_conductivity_card(5.0, 295.0, 305.0);
-    let table = ConductivityTable::from_claims(
+    let (card, property) = bulk_conductivity_card(5.0, 295.0, 305.0);
+    let points = [295.0, 305.0].map(|t| QueryPoint::new().with("T", t).unwrap());
+    let table = ConductivityTable::from_claims_at_query_points(
         card.claims(),
-        "thermal-conductivity",
-        &[295.0, 305.0],
+        &property,
+        "T",
+        &points,
         SelectionPolicy::SingleClaimOnly,
     )
     .unwrap();

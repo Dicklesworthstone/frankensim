@@ -22,21 +22,26 @@ use super::dissipation::{NetworkDissipationOperator, SplitNetworkDissipationRepo
 use super::valve::{SplitNetworkValveReport, ValveError};
 use super::wall_exchange::{NetworkWallOperator, SplitNetworkWallReport};
 use super::{
-    MixtureNetwork1d, NetworkBodyForces, NetworkStepReport, NetworkTotals, Plenum, PlenumBoundaryWork,
-    PlenumConnection, PortExchange,
+    MixtureNetwork1d, NetworkBodyForces, NetworkStepReport, NetworkTotals, Plenum,
+    PlenumBoundaryWork, PlenumConnection, PortExchange,
 };
 use crate::chemistry::{IsochoricKineticsError, IsochoricKineticsSolve, IsochoricReactor};
 use fs_qty::{Amount, Time};
 use fs_thermochem::kinetics::IdealGasKineticsV1;
 
 mod adaptive;
-mod forcing;
 mod entropy;
+mod forcing;
 mod stabilized;
 mod step;
-pub use super::coupled::molecular::{SplitAdaptiveNetworkDissipationReport, SplitStabilizedNetworkDissipationReport};
+pub use super::coupled::molecular::{
+    SplitAdaptiveNetworkDissipationReport, SplitStabilizedNetworkDissipationReport,
+};
 pub use adaptive::AdaptiveReactiveNetworkReport;
-pub use entropy::{ReactiveNetworkEntropyReport, ReactiveNetworkExteriorEntropyReport, StabilizedReactiveNetworkEntropyReport};
+pub use entropy::{
+    ReactiveNetworkEntropyReport, ReactiveNetworkExteriorEntropyReport,
+    StabilizedReactiveNetworkEntropyReport,
+};
 pub use stabilized::StabilizedReactiveNetworkReport;
 
 /// Physical owner of one local chemistry or caloric reconstruction refusal.
@@ -64,9 +69,15 @@ pub enum ReactiveNetworkError {
     /// Original finite-volume valve transfer refused.
     Valve(ValveError),
     /// One original per-cell chemistry update or energy reconstruction refused.
-    Cell { location: ChemistryLocation, source: ReactiveError },
+    Cell {
+        location: ChemistryLocation,
+        source: ReactiveError,
+    },
     /// All complete composition attempts failed.
-    RetryLimit { attempts: usize, last: Box<ReactiveNetworkError> },
+    RetryLimit {
+        attempts: usize,
+        last: Box<ReactiveNetworkError>,
+    },
     /// Cancellation occurred before publication.
     Cancelled,
 }
@@ -78,27 +89,42 @@ impl core::fmt::Display for ReactiveNetworkError {
 impl std::error::Error for ReactiveNetworkError {}
 impl From<FlowError> for ReactiveNetworkError {
     fn from(value: FlowError) -> Self {
-        match value { FlowError::Cancelled => Self::Cancelled, other => Self::Flow(other) }
+        match value {
+            FlowError::Cancelled => Self::Cancelled,
+            other => Self::Flow(other),
+        }
     }
 }
 impl From<DissipationError> for ReactiveNetworkError {
     fn from(value: DissipationError) -> Self {
-        match value { DissipationError::Cancelled => Self::Cancelled, other => Self::Dissipation(other) }
+        match value {
+            DissipationError::Cancelled => Self::Cancelled,
+            other => Self::Dissipation(other),
+        }
     }
 }
 impl From<WallExchangeError> for ReactiveNetworkError {
     fn from(value: WallExchangeError) -> Self {
-        match value { WallExchangeError::Cancelled => Self::Cancelled, other => Self::Wall(other) }
+        match value {
+            WallExchangeError::Cancelled => Self::Cancelled,
+            other => Self::Wall(other),
+        }
     }
 }
 impl From<ValveError> for ReactiveNetworkError {
     fn from(value: ValveError) -> Self {
-        match value { ValveError::Cancelled => Self::Cancelled, other => Self::Valve(other) }
+        match value {
+            ValveError::Cancelled => Self::Cancelled,
+            other => Self::Valve(other),
+        }
     }
 }
 impl From<SourceError> for ReactiveNetworkError {
     fn from(value: SourceError) -> Self {
-        match value { SourceError::Wall(e) => e.into(), SourceError::Valve(e) => e.into() }
+        match value {
+            SourceError::Wall(e) => e.into(),
+            SourceError::Valve(e) => e.into(),
+        }
     }
 }
 
@@ -165,68 +191,117 @@ impl ReactingNetwork1d {
     ) -> Result<Self, ReactiveNetworkError> {
         poll(&mut cancelled)?;
         if network.gas().source() != mechanism.thermodynamics() {
-            return Err(ReactiveNetworkError::Invalid("network and mechanism have different original species banks"));
+            return Err(ReactiveNetworkError::Invalid(
+                "network and mechanism have different original species banks",
+            ));
         }
         let domain = network.gas().domain();
         if chemistry.minimum_temperature_k < domain.minimum_temperature
             || chemistry.maximum_temperature_k > domain.maximum_temperature
-        { return Err(ReactiveNetworkError::Invalid("chemistry interval exceeds the network caloric path")); }
-        let reactor = IsochoricReactor::new(mechanism, chemistry, &mut cancelled).map_err(|error| match error {
-            IsochoricKineticsError::Cancelled => ReactiveNetworkError::Cancelled,
-            other => ReactiveNetworkError::Preparation(other),
-        })?;
+        {
+            return Err(ReactiveNetworkError::Invalid(
+                "chemistry interval exceeds the network caloric path",
+            ));
+        }
+        let reactor = IsochoricReactor::new(mechanism, chemistry, &mut cancelled).map_err(
+            |error| match error {
+                IsochoricKineticsError::Cancelled => ReactiveNetworkError::Cancelled,
+                other => ReactiveNetworkError::Preparation(other),
+            },
+        )?;
         for (branch, flow) in network.branches.iter().enumerate() {
             for cell in 0..flow.cell_count() {
-                admit_temperature(network.gas(), flow.cell(cell).expect("admitted cell index"),
-                    chemistry, ChemistryLocation::Branch { branch, cell }, &mut cancelled)?;
+                admit_temperature(
+                    network.gas(),
+                    flow.cell(cell).expect("admitted cell index"),
+                    chemistry,
+                    ChemistryLocation::Branch { branch, cell },
+                    &mut cancelled,
+                )?;
             }
         }
         for (plenum, volume) in network.plenums.iter().enumerate() {
-            admit_temperature(network.gas(), volume.state(), chemistry,
-                ChemistryLocation::Plenum { plenum }, &mut cancelled)?;
+            admit_temperature(
+                network.gas(),
+                volume.state(),
+                chemistry,
+                ChemistryLocation::Plenum { plenum },
+                &mut cancelled,
+            )?;
         }
         let trial = duplicate(&network, &mut cancelled)?;
         let amounts = allocated(network.gas().species_count(), Amount::new(0.0))?;
         let empty = PortExchange {
-            species_masses_to_plenum: [0.0; MAX_SPECIES], species_count: network.gas().species_count(),
-            momentum_to_plenum: 0.0, energy_to_plenum: 0.0,
+            species_masses_to_plenum: [0.0; MAX_SPECIES],
+            species_count: network.gas().species_count(),
+            momentum_to_plenum: 0.0,
+            energy_to_plenum: 0.0,
         };
         let molecular_ports = allocated(network.connections().len(), empty)?;
         let trial_molecular_ports = allocated(network.connections().len(), empty)?;
         poll(&mut cancelled)?;
-        Ok(Self { accepted: network, trial, reactor, amounts, molecular_ports,
-            trial_molecular_ports, last_report: None })
+        Ok(Self {
+            accepted: network,
+            trial,
+            reactor,
+            amounts,
+            molecular_ports,
+            trial_molecular_ports,
+            last_report: None,
+        })
     }
     /// Exact common source bank, caloric path and original species references.
-    pub fn gas(&self) -> &MixtureGas { self.accepted.gas() }
+    pub fn gas(&self) -> &MixtureGas {
+        self.accepted.gas()
+    }
     /// Common accepted clock for every branch and finite volume.
-    pub fn time(&self) -> Time { self.accepted.time() }
+    pub fn time(&self) -> Time {
+        self.accepted.time()
+    }
     /// Accepted branches after the complete composition, in original order.
-    pub fn branches(&self) -> &[MixtureEuler1d] { self.accepted.branches() }
+    pub fn branches(&self) -> &[MixtureEuler1d] {
+        self.accepted.branches()
+    }
     /// Accepted finite volumes after the complete composition, in original order.
-    pub fn plenums(&self) -> &[Plenum] { self.accepted.plenums() }
+    pub fn plenums(&self) -> &[Plenum] {
+        self.accepted.plenums()
+    }
     /// Original deterministic connection order.
-    pub fn connections(&self) -> &[PlenumConnection] { self.accepted.connections() }
+    pub fn connections(&self) -> &[PlenumConnection] {
+        self.accepted.connections()
+    }
     /// Complete accepted species and energy storage.
-    pub fn totals(&self) -> NetworkTotals { self.accepted.totals() }
+    pub fn totals(&self) -> NetworkTotals {
+        self.accepted.totals()
+    }
     /// Original source-bound finite-rate mechanism.
-    pub fn mechanism(&self) -> &IdealGasKineticsV1 { self.reactor.mechanism() }
+    pub fn mechanism(&self) -> &IdealGasKineticsV1 {
+        self.reactor.mechanism()
+    }
     /// Declared chemistry tolerances and work limits.
-    pub fn chemistry_controls(&self) -> IsochoricKineticsSolve { self.reactor.controls() }
+    pub fn chemistry_controls(&self) -> IsochoricKineticsSolve {
+        self.reactor.controls()
+    }
     /// Most recent complete report; refused steps leave it unchanged.
-    pub const fn last_report(&self) -> Option<ReactiveNetworkReport> { self.last_report }
+    pub const fn last_report(&self) -> Option<ReactiveNetworkReport> {
+        self.last_report
+    }
     /// Intermediate transport port exchanges. Add molecular and valve receipts
     /// separately when reconstructing a finite plenum's complete storage change.
     pub fn accepted_port_exchanges(&self) -> Option<&[PortExchange]> {
-        self.last_report.map(|_| self.accepted.port_exchanges.as_slice())
+        self.last_report
+            .map(|_| self.accepted.port_exchanges.as_slice())
     }
     /// Sum of both accepted molecular halves, in retained connection order.
     pub fn accepted_molecular_port_exchanges(&self) -> Option<&[PortExchange]> {
-        self.last_report.and_then(|report| report.dissipation).map(|_| self.molecular_ports.as_slice())
+        self.last_report
+            .and_then(|report| report.dissipation)
+            .map(|_| self.molecular_ports.as_slice())
     }
     /// Branch balances during transport only, between the chemical half steps.
     pub fn accepted_branch_transport_reports(&self) -> Option<&[StepReport]> {
-        self.last_report.map(|_| self.accepted.branch_reports.as_slice())
+        self.last_report
+            .map(|_| self.accepted.branch_reports.as_slice())
     }
     /// Actual accepted chamber volumes and mechanical work during transport.
     /// The surrounding chemistry, molecular and wall stages do not change volume.
@@ -241,10 +316,17 @@ impl ReactingNetwork1d {
     }
     /// Advance C(dt/2), A(dt), C(dt/2) atomically at the accepted duration.
     pub fn step(
-        &mut self, maximum_duration: Time, controls: ReactiveStepControl,
+        &mut self,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
-        self.step_with_sources(maximum_duration, controls, NetworkSources::default(), cancelled)
+        self.step_with_sources(
+            maximum_duration,
+            controls,
+            NetworkSources::default(),
+            cancelled,
+        )
     }
     /// Enclose chemistry/advection in optional valve and finite-wall half steps.
     /// All supplied source operators are borrowed for this one complete step;
@@ -256,8 +338,16 @@ impl ReactingNetwork1d {
         sources: NetworkSources<'_, '_>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
-        self.step_impl::<ConstantTransport>(maximum_duration, controls, None,
-            DissipationControl::default(), sources, None, None, cancelled)
+        self.step_impl::<ConstantTransport>(
+            maximum_duration,
+            controls,
+            None,
+            DissipationControl::default(),
+            sources,
+            None,
+            None,
+            cancelled,
+        )
     }
     /// Advance reacting flow against prescribed species-bearing pressure reservoirs.
     ///
@@ -273,7 +363,11 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_with_reservoirs_and_sources(
-            maximum_duration, controls, reservoirs, NetworkSources::default(), cancelled,
+            maximum_duration,
+            controls,
+            reservoirs,
+            NetworkSources::default(),
+            cancelled,
         )
     }
     /// Compose prescribed pressure reservoirs with optional wall/valve halves.
@@ -286,8 +380,14 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_impl::<ConstantTransport>(
-            maximum_duration, controls, None, DissipationControl::default(),
-            sources, None, Some(reservoirs), cancelled,
+            maximum_duration,
+            controls,
+            None,
+            DissipationControl::default(),
+            sources,
+            None,
+            Some(reservoirs),
+            cancelled,
         )
     }
     /// Compose chemistry with prescribed finite-time chamber motion and port flow.
@@ -344,18 +444,33 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_impl::<ConstantTransport>(
-            maximum_duration, controls, None, DissipationControl::default(),
-            NetworkSources::default(), Some(volume_rates_m3_s), Some(reservoirs), cancelled,
+            maximum_duration,
+            controls,
+            None,
+            DissipationControl::default(),
+            NetworkSources::default(),
+            Some(volume_rates_m3_s),
+            Some(reservoirs),
+            cancelled,
         )
     }
     /// Advance D/2, C/2, A, C/2, D/2 with source-bound molecular subcycling.
     pub fn step_with_dissipation<L: TransportLaw>(
-        &mut self, operator: &mut NetworkDissipationOperator<L>, maximum_duration: Time,
-        controls: ReactiveStepControl, dissipation_controls: DissipationControl,
+        &mut self,
+        operator: &mut NetworkDissipationOperator<L>,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
+        dissipation_controls: DissipationControl,
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
-        self.step_with_dissipation_and_sources(operator, maximum_duration, controls,
-            dissipation_controls, NetworkSources::default(), cancelled)
+        self.step_with_dissipation_and_sources(
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            NetworkSources::default(),
+            cancelled,
+        )
     }
     /// Advance W/2, V/2, D/2, C/2, A, C/2, D/2, V/2, W/2, omitting absent
     /// sources. Prepare all operators from the same raw network. Every half
@@ -400,8 +515,14 @@ impl ReactingNetwork1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
         self.step_impl(
-            maximum_duration, controls, Some(operator), dissipation_controls,
-            sources, None, Some(reservoirs), cancelled,
+            maximum_duration,
+            controls,
+            Some(operator),
+            dissipation_controls,
+            sources,
+            None,
+            Some(reservoirs),
+            cancelled,
         )
     }
     /// Compose molecular transport, chemistry, moving-volume advection, valves and walls.
@@ -436,28 +557,56 @@ impl ReactingNetwork1d {
     }
     /// Existing wall/chemistry/advection path, with no molecular operator.
     pub fn step_with_wall(
-        &mut self, wall: &mut NetworkWallOperator, maximum_duration: Time,
-        controls: ReactiveStepControl, wall_controls: WallControl, cancelled: impl FnMut() -> bool,
+        &mut self,
+        wall: &mut NetworkWallOperator,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
+        wall_controls: WallControl,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
-        self.step_with_sources(maximum_duration, controls,
-            NetworkSources { wall: Some((wall, wall_controls)), valves: None }, cancelled)
+        self.step_with_sources(
+            maximum_duration,
+            controls,
+            NetworkSources {
+                wall: Some((wall, wall_controls)),
+                valves: None,
+            },
+            cancelled,
+        )
     }
     /// Existing molecular/reacting/wall API delegates to the same source composition.
     #[allow(clippy::too_many_arguments)]
     pub fn step_with_dissipation_and_wall<L: TransportLaw>(
-        &mut self, operator: &mut NetworkDissipationOperator<L>, wall: &mut NetworkWallOperator,
-        maximum_duration: Time, controls: ReactiveStepControl,
-        dissipation_controls: DissipationControl, wall_controls: WallControl,
+        &mut self,
+        operator: &mut NetworkDissipationOperator<L>,
+        wall: &mut NetworkWallOperator,
+        maximum_duration: Time,
+        controls: ReactiveStepControl,
+        dissipation_controls: DissipationControl,
+        wall_controls: WallControl,
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveNetworkReport, ReactiveNetworkError> {
-        self.step_with_dissipation_and_sources(operator, maximum_duration, controls, dissipation_controls,
-            NetworkSources { wall: Some((wall, wall_controls)), valves: None }, cancelled)
+        self.step_with_dissipation_and_sources(
+            operator,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            NetworkSources {
+                wall: Some((wall, wall_controls)),
+                valves: None,
+            },
+            cancelled,
+        )
     }
 }
 
 fn react_network(
-    network: &mut MixtureNetwork1d, reactor: &mut IsochoricReactor, amounts: &mut [Amount],
-    duration: f64, report: &mut ChemistryReport, mut entropy: Option<&mut entropy::CoupledEntropy>,
+    network: &mut MixtureNetwork1d,
+    reactor: &mut IsochoricReactor,
+    amounts: &mut [Amount],
+    duration: f64,
+    report: &mut ChemistryReport,
+    mut entropy: Option<&mut entropy::CoupledEntropy>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), ReactiveNetworkError> {
     let width = network.gas().species_count() + 2;
@@ -467,11 +616,25 @@ fn react_network(
             if entropy.is_some() {
                 previous[..width].copy_from_slice(q);
             }
-            react_cell(&flow.gas, q, flow.mesh.volumes()[cell], cell, reactor, amounts,
-                duration, report, cancelled)
-                .map_err(|source| cell_error(ChemistryLocation::Branch { branch, cell }, source))?;
+            react_cell(
+                &flow.gas,
+                q,
+                flow.mesh.volumes()[cell],
+                cell,
+                reactor,
+                amounts,
+                duration,
+                report,
+                cancelled,
+            )
+            .map_err(|source| cell_error(ChemistryLocation::Branch { branch, cell }, source))?;
             if let Some(account) = entropy.as_deref_mut() {
-                account.observe_chemistry_row(&previous[..width], q, flow.mesh.volumes()[cell], cancelled)?;
+                account.observe_chemistry_row(
+                    &previous[..width],
+                    q,
+                    flow.mesh.volumes()[cell],
+                    cancelled,
+                )?;
             }
         }
     }
@@ -485,11 +648,25 @@ fn react_network(
         if entropy.is_some() {
             previous[..width].copy_from_slice(&q[..width]);
         }
-        react_cell(gas, &mut q[..width], volume.volume_m3, plenum, reactor, amounts,
-            duration, report, cancelled)
-            .map_err(|source| cell_error(ChemistryLocation::Plenum { plenum }, source))?;
+        react_cell(
+            gas,
+            &mut q[..width],
+            volume.volume_m3,
+            plenum,
+            reactor,
+            amounts,
+            duration,
+            report,
+            cancelled,
+        )
+        .map_err(|source| cell_error(ChemistryLocation::Plenum { plenum }, source))?;
         if let Some(account) = entropy.as_deref_mut() {
-            account.observe_chemistry_row(&previous[..width], &q[..width], volume.volume_m3, cancelled)?;
+            account.observe_chemistry_row(
+                &previous[..width],
+                &q[..width],
+                volume.volume_m3,
+                cancelled,
+            )?;
         }
         volume.state.partial_densities.copy_from_slice(&q[..n]);
         volume.state.momentum = q[n];
@@ -499,12 +676,20 @@ fn react_network(
     poll(cancelled)
 }
 fn admit_temperature(
-    gas: &MixtureGas, state: Cell<'_>, controls: IsochoricKineticsSolve,
-    location: ChemistryLocation, cancelled: &mut impl FnMut() -> bool,
+    gas: &MixtureGas,
+    state: Cell<'_>,
+    controls: IsochoricKineticsSolve,
+    location: ChemistryLocation,
+    cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), ReactiveNetworkError> {
-    let p = gas.primitive(state, cancelled).map_err(|source| cell_error(location, source.into()))?;
+    let p = gas
+        .primitive(state, cancelled)
+        .map_err(|source| cell_error(location, source.into()))?;
     if !(controls.minimum_temperature_k..=controls.maximum_temperature_k).contains(&p.temperature) {
-        return Err(cell_error(location, ReactiveError::Invalid("network temperature is outside chemistry interval")));
+        return Err(cell_error(
+            location,
+            ReactiveError::Invalid("network temperature is outside chemistry interval"),
+        ));
     }
     Ok(())
 }
@@ -515,7 +700,11 @@ fn cell_error(location: ChemistryLocation, source: ReactiveError) -> ReactiveNet
     }
 }
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), ReactiveNetworkError> {
-    if cancelled() { Err(ReactiveNetworkError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(ReactiveNetworkError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

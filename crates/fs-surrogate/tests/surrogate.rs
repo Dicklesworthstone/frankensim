@@ -302,3 +302,26 @@ fn pod_is_deterministic() {
     ];
     assert_eq!(pod(&snaps, 0.99), pod(&snaps, 0.99));
 }
+
+#[test]
+fn pod_and_conformal_band_fail_closed_on_non_finite_inputs() {
+    assert_eq!(
+        pod(&[vec![1.0, f64::NAN], vec![2.0, 3.0]], 0.99),
+        Err(SurrogateError::NonFinite)
+    );
+    assert_eq!(
+        pod(&[vec![1.0, f64::INFINITY], vec![2.0, 3.0]], 0.99),
+        Err(SurrogateError::NonFinite)
+    );
+
+    // A NaN calibration residual must fail closed to +inf (forcing Escalate),
+    // never poison sort order or return a finite tight band!
+    let mut poisoned = vec![0.01; 20];
+    poisoned[7] = f64::NAN;
+    let band = conformal_band(&poisoned, 0.1);
+    assert!(band.half_width.is_infinite() && band.half_width.is_sign_positive());
+    assert!(matches!(
+        certify_or_escalate(&band, true, 1.0),
+        Decision::Escalate { .. }
+    ));
+}

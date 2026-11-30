@@ -61,11 +61,20 @@
 //! conducting regions through physical electrodes, preserving native induction,
 //! charge continuity, local heat, Lorentz loads and terminal electrical work.
 
+/// Frontier `[F]` 3D time-harmonic vector curl-curl Maxwell cavity solver on H(curl) 1-forms.
+#[cfg(feature = "cavity-3d")]
+pub mod cavity;
 /// Spatial source-bound DC current, Joule heat and geometry-derived resistance.
 pub mod conduction;
+/// Executable `fs_ports::Component` adapter for 1D microwave/RF dielectric heating.
+#[cfg(feature = "component")]
+pub mod dielectric_component;
 /// Spatial source-bound dielectric fields and geometry-derived capacitance.
 pub mod electrostatic;
 pub mod force;
+/// Executable `fs_ports::Component` adapter for 2D planar induction heating coils.
+#[cfg(feature = "component")]
+pub mod induction_component;
 pub mod planar;
 /// Source-bound planar dielectric scattering and coherent vector beam diffraction.
 /// Separate from the mesh magnetoquasistatic field owners.

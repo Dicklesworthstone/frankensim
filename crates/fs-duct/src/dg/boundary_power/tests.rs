@@ -515,7 +515,7 @@ fn source_owner_budget_input_and_full_loss_scope_are_enforced() {
                 .is_err()
         );
     }
-    let wall = duct.with_viscothermal(8, [100.0, 4000.0], 1e-3).unwrap();
+    let wall = duct.with_viscothermal(16, [20.0, 200.0], 1e-3).unwrap();
     let propagator = wall.propagator(1e-6, 1e-9).unwrap();
     let prepared = wall
         .prepare_boundary_energy(&propagator, budget(), &mut || false)

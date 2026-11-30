@@ -69,7 +69,10 @@ pub(super) fn admit(
             return Err(Invalid("the original caloric endpoints must be physical"));
         }
     }
-    if matches!(settings.law, SourceCellConvectionLaw::ForcedTubeSectionLiquidWall { .. }) {
+    if matches!(
+        settings.law,
+        SourceCellConvectionLaw::ForcedTubeSectionLiquidWall { .. }
+    ) {
         return Err(Invalid(
             "implicit liquid wall-Pr correction uses ForcedTubeSection with with_gnielinski_wall_correction",
         ));
@@ -320,9 +323,10 @@ pub(super) fn evaluate(
             if let Some(ratio) = settings.aspect_ratio {
                 inputs = inputs.with_aspect_ratio(ratio);
             }
-            let dratio = if matches!(correlation,
-                CorrelationId::SiederTateTurbulent | CorrelationId::SiederTateLaminar)
-            {
+            let dratio = if matches!(
+                correlation,
+                CorrelationId::SiederTateTurbulent | CorrelationId::SiederTateLaminar
+            ) {
                 let (wall, dwall, varies) = source.wall_viscosity(surface_temperature_k)?;
                 varying_wall_viscosity = varies;
                 wall_viscosity = Some(wall);

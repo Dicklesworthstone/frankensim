@@ -3,6 +3,10 @@ use fs_flux::lc::{QuarterWaveParams, step_quarter_wave};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// closed-form distributed quarter-wave evaluation only; no time-integrated dynamics.
+pub const DEMO_CLASSIFICATION: &str = "closed-form illustration";
+
 pub const MAX_FREQUENCY_HZ: f64 = 1_000_000_000.0;
 pub const MAX_PROPAGATION_SPEED_MPS: f64 = 400_000_000.0;
 pub const MAX_CONDUCTOR_LENGTH_M: f64 = 1_000_000_000.0;
@@ -188,5 +192,12 @@ mod tests {
                 "{result}"
             );
         }
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_closed_form_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "closed-form illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("closed-form illustration"));
     }
 }

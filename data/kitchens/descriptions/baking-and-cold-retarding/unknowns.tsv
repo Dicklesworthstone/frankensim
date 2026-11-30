@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-BK-01	dough_hydration_gluten_viscosity	medium	High-hydration artisan doughs (>72% hydration) exhibit lower viscoelastic matrix viscosity during oven spring.	Parameterize dough_matrix_viscosity_pa_s by flour protein and hydration in KM0.3 cards.
+UNK-BK-02	sourdough_lab_yeast_ratio	medium	Wild levain cultures vary in LAB-to-yeast ratio across bakeries.	Expose lab_max_rate_per_s for KQ3 pH calibration.

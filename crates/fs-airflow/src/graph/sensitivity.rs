@@ -30,8 +30,8 @@ use fs_solver::{CheckedCgConfig, CheckedCgError, LinearOp, SolveReport, checked_
 use fs_sparse::precond::Precond;
 
 use super::{
-    FixedPressure, GraphError, GraphSolution, GraphSolveConfig, LossGraph, Sum,
-    checkpoint, finite, periodic_checkpoint,
+    FixedPressure, GraphError, GraphSolution, GraphSolveConfig, LossGraph, Sum, checkpoint, finite,
+    periodic_checkpoint,
 };
 
 mod fan;
@@ -57,13 +57,18 @@ impl GraphSensitivityConfig {
     fn validate(self) -> Result<(), GraphSensitivityError> {
         let minimum = self.minimum_absolute_flow.value();
         if !(minimum.is_finite() && minimum >= 0.0) {
-            return Err(GraphSensitivityError::InvalidInput("minimum flow must be finite and nonnegative"));
+            return Err(GraphSensitivityError::InvalidInput(
+                "minimum flow must be finite and nonnegative",
+            ));
         }
         if self.linear.max_iterations == 0
             || !(self.linear.tolerance.is_finite()
-                && self.linear.tolerance > 0.0 && self.linear.tolerance < 1.0)
+                && self.linear.tolerance > 0.0
+                && self.linear.tolerance < 1.0)
         {
-            return Err(GraphSensitivityError::InvalidInput("positive iteration budget and tolerance in (0, 1) required"));
+            return Err(GraphSensitivityError::InvalidInput(
+                "positive iteration budget and tolerance in (0, 1) required",
+            ));
         }
         Ok(())
     }
@@ -88,7 +93,9 @@ pub enum GraphSensitivityError {
 }
 
 impl From<GraphError> for GraphSensitivityError {
-    fn from(error: GraphError) -> Self { Self::Graph(error) }
+    fn from(error: GraphError) -> Self {
+        Self::Graph(error)
+    }
 }
 
 impl fmt::Display for GraphSensitivityError {
@@ -165,7 +172,10 @@ impl LossGraph {
     // Private admission seam: callers here own the accepted primal solve. Never
     // expose this for externally assembled or mutated GraphSolution values.
     fn linearize_accepted(
-        &self, solution: GraphSolution, sensitivity: GraphSensitivityConfig, cx: &Cx<'_>,
+        &self,
+        solution: GraphSolution,
+        sensitivity: GraphSensitivityConfig,
+        cx: &Cx<'_>,
     ) -> Result<GraphLinearization<'_>, GraphSensitivityError> {
         checkpoint(cx)?;
         sensitivity.validate()?;
@@ -196,35 +206,57 @@ impl LossGraph {
                     || sensitivity.minimum_absolute_flow.value() > 0.0)
             {
                 return Err(GraphSensitivityError::NonDifferentiableBranch {
-                    branch: edge, flow: branch.flow,
+                    branch: edge,
+                    flow: branch.flow,
                 });
             }
             let g = if let Some(loss) = &self.turbulent_losses[edge] {
-                let original = loss.evaluate(branch.flow)
-                    .map_err(|source| GraphError::Resistance { branch: edge, source })?;
-                let tangent = finite(original.dpressure_dmass_flow * loss.momentum_density_kg_m3(),
-                    "turbulent branch differential resistance")?;
+                let original =
+                    loss.evaluate(branch.flow)
+                        .map_err(|source| GraphError::Resistance {
+                            branch: edge,
+                            source,
+                        })?;
+                let tangent = finite(
+                    original.dpressure_dmass_flow * loss.momentum_density_kg_m3(),
+                    "turbulent branch differential resistance",
+                )?;
                 finite(1.0 / tangent, "turbulent branch conductance")?
             } else if linear == 0.0 {
                 // Preserve the original separate-root quadratic evaluation.
-                finite((0.5 / self.sqrt_resistance[edge])
-                    / det::sqrt(branch.dissipative_pressure_drop.value().abs()), "branch conductance")?
+                finite(
+                    (0.5 / self.sqrt_resistance[edge])
+                        / det::sqrt(branch.dissipative_pressure_drop.value().abs()),
+                    "branch conductance",
+                )?
             } else {
-                let quadratic = finite(branch.loss.resistance.value() * q.abs(),
-                    "quadratic derivative coefficient")?;
+                let quadratic = finite(
+                    branch.loss.resistance.value() * q.abs(),
+                    "quadratic derivative coefficient",
+                )?;
                 let scale = linear.max(quadratic);
-                finite((1.0 / (linear / scale + 2.0 * (quadratic / scale))) / scale,
-                    "mixed branch conductance")?
+                finite(
+                    (1.0 / (linear / scale + 2.0 * (quadratic / scale))) / scale,
+                    "mixed branch conductance",
+                )?
             };
-            let response = if linear == 0.0 && self.turbulent_losses[edge].is_none() { 0.5 * q }
-                else { finite(g * branch.dissipative_pressure_drop.value(), "resistance scale response")? };
+            let response = if linear == 0.0 && self.turbulent_losses[edge].is_none() {
+                0.5 * q
+            } else {
+                finite(
+                    g * branch.dissipative_pressure_drop.value(),
+                    "resistance scale response",
+                )?
+            };
             if g <= 0.0 || (q != 0.0 && response == 0.0) {
                 return Err(GraphError::NonFinite("branch derivative underflowed").into());
             }
             conductance.push(g);
             resistance_response.push(response);
             for node in [branch.from, branch.to] {
-                if let Some(index) = free_index[node] { diagonal[index].add(g)?; }
+                if let Some(index) = free_index[node] {
+                    diagonal[index].add(g)?;
+                }
             }
         }
         let mut inverse_diagonal = Vec::with_capacity(free_nodes.len());
@@ -238,8 +270,14 @@ impl LossGraph {
         }
         checkpoint(cx)?;
         Ok(GraphLinearization {
-            graph: self, solution, free_nodes, free_index, conductance,
-            resistance_response, inverse_diagonal, config: sensitivity,
+            graph: self,
+            solution,
+            free_nodes,
+            free_index,
+            conductance,
+            resistance_response,
+            inverse_diagonal,
+            config: sensitivity,
         })
     }
 }
@@ -247,7 +285,9 @@ impl LossGraph {
 impl GraphLinearization<'_> {
     /// Accepted primal result with its original physical metadata unchanged.
     #[must_use]
-    pub fn solution(&self) -> &GraphSolution { &self.solution }
+    pub fn solution(&self) -> &GraphSolution {
+        &self.solution
+    }
 
     /// Jacobian-vector product for logarithmic resistances and fixed pressures.
     ///
@@ -266,11 +306,17 @@ impl GraphLinearization<'_> {
         if log_resistance_direction.len() != self.graph.branches.len()
             || boundary_pressure_direction.len() != self.solution.boundaries.len()
         {
-            return Err(GraphSensitivityError::InvalidInput("tangent direction length mismatch"));
+            return Err(GraphSensitivityError::InvalidInput(
+                "tangent direction length mismatch",
+            ));
         }
         let mut pressures = vec![0.0; self.graph.node_count()];
-        for (index, (boundary, direction)) in self.solution.boundaries.iter()
-            .zip(boundary_pressure_direction).enumerate()
+        for (index, (boundary, direction)) in self
+            .solution
+            .boundaries
+            .iter()
+            .zip(boundary_pressure_direction)
+            .enumerate()
         {
             periodic_checkpoint(index, cx)?;
             pressures[boundary.node] = finite(direction.value(), "boundary pressure direction")?;
@@ -279,11 +325,17 @@ impl GraphLinearization<'_> {
         for (edge, branch) in self.solution.branches.iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
             let direction = finite(log_resistance_direction[edge], "log-resistance direction")?;
-            let imposed = finite(self.conductance[edge]
-                * (pressures[branch.from] - pressures[branch.to])
-                - self.resistance_response[edge] * direction, "imposed tangent flow")?;
-            if let Some(index) = self.free_index[branch.from] { rhs[index].add(-imposed)?; }
-            if let Some(index) = self.free_index[branch.to] { rhs[index].add(imposed)?; }
+            let imposed = finite(
+                self.conductance[edge] * (pressures[branch.from] - pressures[branch.to])
+                    - self.resistance_response[edge] * direction,
+                "imposed tangent flow",
+            )?;
+            if let Some(index) = self.free_index[branch.from] {
+                rhs[index].add(-imposed)?;
+            }
+            if let Some(index) = self.free_index[branch.to] {
+                rhs[index].add(imposed)?;
+            }
         }
         let (free_pressures, linear_report) = self.solve_rhs(rhs, cx)?;
         for (index, &node) in self.free_nodes.iter().enumerate() {
@@ -294,9 +346,11 @@ impl GraphLinearization<'_> {
         let mut outflows = vec![Sum::default(); self.graph.node_count()];
         for (edge, branch) in self.solution.branches.iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
-            let flow = finite(self.conductance[edge]
-                * (pressures[branch.from] - pressures[branch.to])
-                - self.resistance_response[edge] * log_resistance_direction[edge], "tangent flow")?;
+            let flow = finite(
+                self.conductance[edge] * (pressures[branch.from] - pressures[branch.to])
+                    - self.resistance_response[edge] * log_resistance_direction[edge],
+                "tangent flow",
+            )?;
             flows.push(VolumetricFlowRate::new(flow));
             outflows[branch.from].add(flow)?;
             outflows[branch.to].add(-flow)?;
@@ -318,8 +372,11 @@ impl GraphLinearization<'_> {
         }
         checkpoint(cx)?;
         Ok(GraphTangent {
-            pressures: typed_pressures, flows, node_outflows,
-            max_node_imbalance: VolumetricFlowRate::new(max_node_imbalance), linear_report,
+            pressures: typed_pressures,
+            flows,
+            node_outflows,
+            max_node_imbalance: VolumetricFlowRate::new(max_node_imbalance),
+            linear_report,
         })
     }
 
@@ -338,7 +395,9 @@ impl GraphLinearization<'_> {
         if pressure_weights.len() != self.graph.node_count()
             || flow_weights.len() != self.graph.branches.len()
         {
-            return Err(GraphSensitivityError::InvalidInput("objective weight length mismatch"));
+            return Err(GraphSensitivityError::InvalidInput(
+                "objective weight length mismatch",
+            ));
         }
         let mut rhs = vec![Sum::default(); self.graph.node_count()];
         for (node, weight) in pressure_weights.iter().enumerate() {
@@ -371,37 +430,58 @@ impl GraphLinearization<'_> {
         }
         for (edge, branch) in self.solution.branches.iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
-            let corrected = finite(flow_weights[edge].value()
-                - (lambda[branch.from] - lambda[branch.to]), "adjoint edge weight")?;
-            log_resistances.push(finite(-self.resistance_response[edge] * corrected,
-                "log-resistance gradient")?);
-            let value = finite(self.conductance[edge] * corrected, "boundary pressure gradient")?;
+            let corrected = finite(
+                flow_weights[edge].value() - (lambda[branch.from] - lambda[branch.to]),
+                "adjoint edge weight",
+            )?;
+            log_resistances.push(finite(
+                -self.resistance_response[edge] * corrected,
+                "log-resistance gradient",
+            )?);
+            let value = finite(
+                self.conductance[edge] * corrected,
+                "boundary pressure gradient",
+            )?;
             boundary_gradient[branch.from].add(value)?;
             boundary_gradient[branch.to].add(-value)?;
         }
         let mut boundary_pressures = Vec::with_capacity(self.solution.boundaries.len());
         for (index, boundary) in self.solution.boundaries.iter().enumerate() {
             periodic_checkpoint(index, cx)?;
-            boundary_pressures.push(PressureWeight::new(boundary_gradient[boundary.node].value()?));
+            boundary_pressures.push(PressureWeight::new(
+                boundary_gradient[boundary.node].value()?,
+            ));
         }
         checkpoint(cx)?;
-        Ok(GraphGradient { log_resistances, boundary_pressures, linear_report })
+        Ok(GraphGradient {
+            log_resistances,
+            boundary_pressures,
+            linear_report,
+        })
     }
 
     fn solve_rhs(
-        &self, sums: Vec<Sum>, cx: &Cx<'_>,
+        &self,
+        sums: Vec<Sum>,
+        cx: &Cx<'_>,
     ) -> Result<(Vec<f64>, SolveReport), GraphSensitivityError> {
         let mut rhs = Vec::with_capacity(sums.len());
         for (index, sum) in sums.into_iter().enumerate() {
             periodic_checkpoint(index, cx)?;
             rhs.push(sum.value()?);
         }
-        let operator = LinearizedOperator { state: self, cx, failure: RefCell::new(None) };
-        let solved = checked_cg(&operator, &operator, &rhs, self.config.linear,
-            |_| operator.check()).map_err(|error| match error {
-                CheckedCgError::InvalidInput(message) => GraphSensitivityError::InvalidInput(message),
-                CheckedCgError::Interrupted(error) => GraphSensitivityError::Graph(error),
-            })?;
+        let operator = LinearizedOperator {
+            state: self,
+            cx,
+            failure: RefCell::new(None),
+        };
+        let solved = checked_cg(&operator, &operator, &rhs, self.config.linear, |_| {
+            operator.check()
+        })
+        .map_err(|error| match error {
+            CheckedCgError::InvalidInput(message) => GraphSensitivityError::InvalidInput(message),
+            CheckedCgError::Interrupted(error) => GraphSensitivityError::Graph(error),
+        })?;
         if !solved.report.converged_euclidean() {
             return Err(GraphSensitivityError::LinearDidNotConverge(solved.report));
         }
@@ -421,14 +501,18 @@ struct LinearizedOperator<'a, 'g, 'cx> {
 
 impl LinearizedOperator<'_, '_, '_> {
     fn check(&self) -> Result<(), GraphError> {
-        if let Some(error) = self.failure.borrow_mut().take() { return Err(error); }
+        if let Some(error) = self.failure.borrow_mut().take() {
+            return Err(error);
+        }
         checkpoint(self.cx)
     }
 
     fn publish(&self, result: Result<(), GraphError>, output: &mut [f64]) {
         if let Err(error) = result {
             let mut failure = self.failure.borrow_mut();
-            if failure.is_none() { *failure = Some(error); }
+            if failure.is_none() {
+                *failure = Some(error);
+            }
             output.fill(f64::NAN);
         }
     }
@@ -460,7 +544,9 @@ impl LinearizedOperator<'_, '_, '_> {
 }
 
 impl LinearOp for LinearizedOperator<'_, '_, '_> {
-    fn n(&self) -> usize { self.state.free_nodes.len() }
+    fn n(&self) -> usize {
+        self.state.free_nodes.len()
+    }
     fn apply(&self, x: &[f64], y: &mut [f64]) {
         self.publish(self.apply_laplacian(x, y), y);
     }

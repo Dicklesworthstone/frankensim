@@ -39,19 +39,25 @@ pub(super) struct Workspace<'a> {
 
 fn finite(value: Dd, message: &'static str) -> Result<f64, Error> {
     let rounded = value.to_f64();
-    if !value.hi.is_finite() || !value.lo.is_finite() || !rounded.is_finite()
-        || ((value.hi != 0.0 || value.lo != 0.0) && rounded == 0.0) {
+    if !value.hi.is_finite()
+        || !value.lo.is_finite()
+        || !rounded.is_finite()
+        || ((value.hi != 0.0 || value.lo != 0.0) && rounded == 0.0)
+    {
         Err(Error::Invalid(message))
-    } else { Ok(rounded) }
+    } else {
+        Ok(rounded)
+    }
 }
 fn flow_work(tank: &EquilibriumGasReservoir) -> Dd {
-    Dd::from_f64(tank.isentropic_sample().pressure.value())
-        * Dd::from_f64(tank.volume_m3()) / Dd::from_f64(tank.mass_kg())
+    Dd::from_f64(tank.isentropic_sample().pressure.value()) * Dd::from_f64(tank.volume_m3())
+        / Dd::from_f64(tank.mass_kg())
 }
 
 impl<'a> Workspace<'a> {
     pub(super) fn new(
-        pair: &'a EquilibriumGasPair, donor: usize,
+        pair: &'a EquilibriumGasPair,
+        donor: usize,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, Error> {
         let d = &pair.tanks[donor];
@@ -67,18 +73,31 @@ impl<'a> Workspace<'a> {
         let ds = path.specific_entropy_change_from(r.caloric_anchor(), &mut *cancelled)?;
         let self_s = path.specific_entropy_change_from(d.caloric_anchor(), &mut *cancelled)?;
         if (self_h * d.mass_kg()).abs() > pair.controls.reservoir.energy_tolerance_j
-            || (self_s * d.mass_kg()).abs() > pair.controls.entropy_tolerance_j_k {
-            return Err(Error::Invalid("re-prepared donor changed its accepted source state"));
+            || (self_s * d.mass_kg()).abs() > pair.controls.entropy_tolerance_j_k
+        {
+            return Err(Error::Invalid(
+                "re-prepared donor changed its accepted source state",
+            ));
         }
-        let donor_minus_receiver_h = finite(Dd::from_f64(dh) - Dd::from_f64(self_h),
-            "unrepresentable direct inter-tank enthalpy difference")?;
-        let donor_minus_receiver_s = finite(Dd::from_f64(ds) - Dd::from_f64(self_s),
-            "unrepresentable direct inter-tank entropy difference")?;
-        let volume = finite(Dd::from_f64(r.volume_m3()) * Dd::from_f64(basis_mass)
-            / Dd::from_f64(r.mass_kg()), "unrepresentable receiver feed-basis volume")?;
+        let donor_minus_receiver_h = finite(
+            Dd::from_f64(dh) - Dd::from_f64(self_h),
+            "unrepresentable direct inter-tank enthalpy difference",
+        )?;
+        let donor_minus_receiver_s = finite(
+            Dd::from_f64(ds) - Dd::from_f64(self_s),
+            "unrepresentable direct inter-tank entropy difference",
+        )?;
+        let volume = finite(
+            Dd::from_f64(r.volume_m3()) * Dd::from_f64(basis_mass) / Dd::from_f64(r.mass_kg()),
+            "unrepresentable receiver feed-basis volume",
+        )?;
         let receiver = EquilibriumEnergyVolumePathV1::new(
-            &pair.chemistry, r.isentropic_sample().temperature, Volume::new(volume),
-            &pair.feed, pair.controls.receiver, &mut *cancelled,
+            &pair.chemistry,
+            r.isentropic_sample().temperature,
+            Volume::new(volume),
+            &pair.feed,
+            pair.controls.receiver,
+            &mut *cancelled,
         )?;
         if receiver.feed_mass_kg() != basis_mass {
             return Err(Error::Invalid("two-volume source normalization changed"));
@@ -86,39 +105,60 @@ impl<'a> Workspace<'a> {
         let receiver_flow_work = flow_work(r);
         let receiver_u = Dd::from_f64(r.specific_enthalpy_j_kg()) - receiver_flow_work;
         let receiver_pressure_queries = receiver.reference_state().pressure_iterations();
-        let receiver_composition_iterations = receiver.reference_state().equilibrium().composition_iterations();
+        let receiver_composition_iterations = receiver
+            .reference_state()
+            .equilibrium()
+            .composition_iterations();
         poll(cancelled)?;
         Ok(Self {
-            pair, donor, depletion, receiver, basis_mass,
-            donor_minus_receiver_h, donor_minus_receiver_s,
-            receiver_flow_work, receiver_u, density_queries: 0,
-            receiver_pressure_queries, receiver_composition_iterations, nozzle_queries: 0,
+            pair,
+            donor,
+            depletion,
+            receiver,
+            basis_mass,
+            donor_minus_receiver_h,
+            donor_minus_receiver_s,
+            receiver_flow_work,
+            receiver_u,
+            density_queries: 0,
+            receiver_pressure_queries,
+            receiver_composition_iterations,
+            nozzle_queries: 0,
         })
     }
 
     pub(super) fn trial(
-        &mut self, remaining_mass_kg: f64,
+        &mut self,
+        remaining_mass_kg: f64,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Trial, Error> {
         poll(cancelled)?;
         let old = &self.pair.tanks[1 - self.donor];
-        let outflow = self.depletion.sample_withdrawal(remaining_mass_kg, &mut *cancelled)?;
+        let outflow = self
+            .depletion
+            .sample_withdrawal(remaining_mass_kg, &mut *cancelled)?;
         self.density_queries += outflow.pressure_queries;
-        let donor = self.depletion.isentrope().current_sample()
+        let donor = self
+            .depletion
+            .isentrope()
+            .current_sample()
             .ok_or(Error::Invalid("finite donor lost its accepted sample"))?;
         let donor_enthalpy_change = self.depletion.isentrope().specific_enthalpy_change_from(
-            self.pair.tanks[self.donor].caloric_anchor(), &mut *cancelled,
+            self.pair.tanks[self.donor].caloric_anchor(),
+            &mut *cancelled,
         )?;
         let dm = outflow.expelled_mass_kg;
         let receiver_mass_kg = old.mass_kg() + dm;
         if !positive(receiver_mass_kg) || receiver_mass_kg == old.mass_kg() {
             return Err(Error::Invalid("received mass is not representable"));
         }
-        let mass_residual = Dd::from_f64(receiver_mass_kg)
-            - Dd::from_f64(old.mass_kg()) - Dd::from_f64(dm);
+        let mass_residual =
+            Dd::from_f64(receiver_mass_kg) - Dd::from_f64(old.mass_kg()) - Dd::from_f64(dm);
         let mass_residual_kg = finite(mass_residual, "unrepresentable pair mass residual")?;
         if mass_residual_kg.abs() > self.pair.controls.reservoir.mass_tolerance_kg {
-            return Err(Error::MassBalance { residual_kg: mass_residual_kg });
+            return Err(Error::MassBalance {
+                residual_kg: mass_residual_kg,
+            });
         }
         // U_r,new-U_r,old = dm*h_d + C, where C is the ORIGINAL finite
         // reservoir correction. Cancel the common formation datum first:
@@ -127,32 +167,53 @@ impl<'a> Workspace<'a> {
         let mass_reference = mass_residual * self.receiver_u;
         let reference_error = finite(mass_reference, "unrepresentable mass/reference energy")?;
         if reference_error.abs() > self.pair.controls.reservoir.energy_tolerance_j {
-            return Err(Error::EnergyBalance { residual_j: reference_error });
+            return Err(Error::EnergyBalance {
+                residual_j: reference_error,
+            });
         }
         let receiver_increment = Dd::from_f64(dm)
             * (Dd::from_f64(self.donor_minus_receiver_h) + self.receiver_flow_work)
-            + Dd::from_f64(outflow.enthalpy_correction_j) - mass_reference;
-        let target = finite(receiver_increment * Dd::from_f64(self.basis_mass)
-            / Dd::from_f64(receiver_mass_kg), "unrepresentable receiver relative-energy target")?;
-        let volume = finite(Dd::from_f64(old.volume_m3()) * Dd::from_f64(self.basis_mass)
-            / Dd::from_f64(receiver_mass_kg), "unrepresentable received density")?;
+            + Dd::from_f64(outflow.enthalpy_correction_j)
+            - mass_reference;
+        let target = finite(
+            receiver_increment * Dd::from_f64(self.basis_mass) / Dd::from_f64(receiver_mass_kg),
+            "unrepresentable receiver relative-energy target",
+        )?;
+        let volume = finite(
+            Dd::from_f64(old.volume_m3()) * Dd::from_f64(self.basis_mass)
+                / Dd::from_f64(receiver_mass_kg),
+            "unrepresentable received density",
+        )?;
         let receiver = self.receiver.sample_from_caloric_anchor(
-            old.caloric_anchor(), Volume::new(volume), Energy::new(target), &mut *cancelled,
+            old.caloric_anchor(),
+            Volume::new(volume),
+            Energy::new(target),
+            &mut *cancelled,
         )?;
         self.receiver_pressure_queries += receiver.sample.pressure_iterations;
         self.receiver_composition_iterations += receiver.sample.composition_iterations;
         let actual_residual = finite(
-            Dd::from_f64(receiver.internal_energy_change_j)
-                * Dd::from_f64(receiver_mass_kg) / Dd::from_f64(self.basis_mass)
+            Dd::from_f64(receiver.internal_energy_change_j) * Dd::from_f64(receiver_mass_kg)
+                / Dd::from_f64(self.basis_mass)
                 - receiver_increment,
             "unrepresentable physical receiving energy residual",
         )?;
         if actual_residual.abs() > self.pair.controls.reservoir.energy_tolerance_j {
-            return Err(Error::EnergyBalance { residual_j: actual_residual });
+            return Err(Error::EnergyBalance {
+                residual_j: actual_residual,
+            });
         }
         poll(cancelled)?;
-        Ok(Trial { donor, receiver, outflow, remaining_mass_kg,
-            receiver_mass_kg, receiver_increment, mass_residual, donor_enthalpy_change })
+        Ok(Trial {
+            donor,
+            receiver,
+            outflow,
+            remaining_mass_kg,
+            receiver_mass_kg,
+            receiver_increment,
+            mass_residual,
+            donor_enthalpy_change,
+        })
     }
 
     // Exact thermodynamic tangent of the same quasistatic trajectory, used
@@ -161,8 +222,13 @@ impl<'a> Workspace<'a> {
     // The ordinary subsonic throat responds to BOTH stagnation H and back p.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn rate_derivative(
-        &self, trial: &Trial, mass_rate: f64, velocity: f64,
-        exit_density: f64, exit_sound: f64, choked: bool,
+        &self,
+        trial: &Trial,
+        mass_rate: f64,
+        velocity: f64,
+        exit_density: f64,
+        exit_sound: f64,
+        choked: bool,
     ) -> Option<f64> {
         let speed = if choked { exit_sound } else { velocity };
         let ratio = trial.donor.response.sound_speed_m_s / speed;
@@ -170,71 +236,100 @@ impl<'a> Workspace<'a> {
         if !choked {
             let r = &self.pair.tanks[1 - self.donor];
             let response = trial.receiver.sample.response;
-            let flow_work = trial.receiver.sample.pressure.value() * r.volume_m3()
-                / trial.receiver_mass_kg;
-            let receiver_dh = trial.receiver.internal_energy_change_j / self.basis_mass
-                + flow_work - self.receiver_flow_work.to_f64();
-            let difference = self.donor_minus_receiver_h + trial.donor_enthalpy_change - receiver_dh;
+            let flow_work =
+                trial.receiver.sample.pressure.value() * r.volume_m3() / trial.receiver_mass_kg;
+            let receiver_dh = trial.receiver.internal_energy_change_j / self.basis_mass + flow_work
+                - self.receiver_flow_work.to_f64();
+            let difference =
+                self.donor_minus_receiver_h + trial.donor_enthalpy_change - receiver_dh;
             let cv = response.heat_capacity_v_j_k / self.basis_mass;
             let receiver_slope = response.sound_speed_m_s.powi(2) / r.volume_m3()
                 + (response.thermal_expansion_per_k / response.isothermal_compressibility_per_pa)
-                    / cv * difference / trial.receiver_mass_kg;
+                    / cv
+                    * difference
+                    / trial.receiver_mass_kg;
             derivative += mass_rate / (exit_density * velocity * velocity)
-                * (1.0 - (velocity / exit_sound).powi(2)) * receiver_slope;
+                * (1.0 - (velocity / exit_sound).powi(2))
+                * receiver_slope;
         }
         (derivative.is_finite() && derivative >= 0.0).then_some(derivative)
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn finish(
-        mut self, trial: Trial, midpoint_nozzle: EquilibriumNozzleFlow,
-        duration_s: f64, quadrature_residual: f64, iterations: usize,
+        mut self,
+        trial: Trial,
+        midpoint_nozzle: EquilibriumNozzleFlow,
+        duration_s: f64,
+        quadrature_residual: f64,
+        iterations: usize,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<EquilibriumGasPairCandidate, Error> {
         let pair = self.pair;
         let old_donor = &pair.tanks[self.donor];
         let old_receiver = &pair.tanks[1 - self.donor];
-        let next = self.depletion.finish_remaining_mass(trial.remaining_mass_kg, &mut *cancelled)?;
+        let next = self
+            .depletion
+            .finish_remaining_mass(trial.remaining_mass_kg, &mut *cancelled)?;
         self.density_queries += next.step().pressure_queries;
         let (donor, outflow) = next.into_parts();
         // Reconstruct the actual receiving physical owner. Its new entropy
         // becomes its new birth reference; an old outflow isentrope is not reused.
         let receiver = EquilibriumGasReservoir::new(
-            pair.chemistry.clone(), pair.feed.clone(), old_receiver.volume_m3(),
-            trial.receiver.sample.temperature, trial.receiver.sample.pressure,
-            pair.controls.nozzle.isentropic, &mut *cancelled,
-        )?.with_conserved_mass(
-            trial.receiver_mass_kg, pair.controls.reservoir.mass_tolerance_kg,
+            pair.chemistry.clone(),
+            pair.feed.clone(),
+            old_receiver.volume_m3(),
+            trial.receiver.sample.temperature,
+            trial.receiver.sample.pressure,
+            pair.controls.nozzle.isentropic,
+            &mut *cancelled,
+        )?
+        .with_conserved_mass(
+            trial.receiver_mass_kg,
+            pair.controls.reservoir.mass_tolerance_kg,
             &mut *cancelled,
         )?;
         let donor_pressure_pa = donor.isentropic_sample().pressure.value();
         let receiver_pressure_pa = receiver.isentropic_sample().pressure.value();
         if donor_pressure_pa < receiver_pressure_pa {
-            return Err(Error::PressureCrossing { donor_pressure_pa, receiver_pressure_pa });
+            return Err(Error::PressureCrossing {
+                donor_pressure_pa,
+                receiver_pressure_pa,
+            });
         }
         // The native UV tolerance cannot silently replace the actual returned
         // SP reservoir's energy/entropy/EOS admission.
         let receiver_path = EquilibriumIsentropeV1::new(
-            &pair.chemistry, receiver.isentropic_sample().temperature,
-            receiver.isentropic_sample().pressure, &pair.feed,
-            pair.controls.nozzle.isentropic, &mut *cancelled,
+            &pair.chemistry,
+            receiver.isentropic_sample().temperature,
+            receiver.isentropic_sample().pressure,
+            &pair.feed,
+            pair.controls.nozzle.isentropic,
+            &mut *cancelled,
         )?;
-        self.receiver_composition_iterations += receiver.thermodynamics().equilibrium().composition_iterations()
-            + receiver_path.reference_state().equilibrium().composition_iterations();
+        self.receiver_composition_iterations += receiver
+            .thermodynamics()
+            .equilibrium()
+            .composition_iterations()
+            + receiver_path
+                .reference_state()
+                .equilibrium()
+                .composition_iterations();
         if receiver_path.reference_state() != receiver.thermodynamics() {
-            return Err(Error::Invalid("receiving publication changed its native TP source"));
+            return Err(Error::Invalid(
+                "receiving publication changed its native TP source",
+            ));
         }
-        let receiver_dh = receiver_path.specific_enthalpy_change_from(
-            old_receiver.caloric_anchor(), &mut *cancelled,
-        )?;
-        let receiver_ds = receiver_path.specific_entropy_change_from(
-            old_receiver.caloric_anchor(), &mut *cancelled,
-        )?;
-        let donor_ds = self.depletion.isentrope().specific_entropy_change_from(
-            old_donor.caloric_anchor(), &mut *cancelled,
-        )?;
-        let receiver_du = Dd::from_f64(receiver_dh)
-            - (flow_work(&receiver) - self.receiver_flow_work);
+        let receiver_dh = receiver_path
+            .specific_enthalpy_change_from(old_receiver.caloric_anchor(), &mut *cancelled)?;
+        let receiver_ds = receiver_path
+            .specific_entropy_change_from(old_receiver.caloric_anchor(), &mut *cancelled)?;
+        let donor_ds = self
+            .depletion
+            .isentrope()
+            .specific_entropy_change_from(old_donor.caloric_anchor(), &mut *cancelled)?;
+        let receiver_du =
+            Dd::from_f64(receiver_dh) - (flow_work(&receiver) - self.receiver_flow_work);
         // A final density reconstruction may have a different numerical warm
         // start. Its ORIGINAL finite correction, not the trial's, is decisive.
         let requested = trial.receiver_increment
@@ -245,60 +340,96 @@ impl<'a> Workspace<'a> {
             "unrepresentable actual two-volume energy residual",
         )?;
         if energy_residual_j.abs() > pair.controls.reservoir.energy_tolerance_j {
-            return Err(Error::EnergyBalance { residual_j: energy_residual_j });
+            return Err(Error::EnergyBalance {
+                residual_j: energy_residual_j,
+            });
         }
         let entropy_production_j_k = finite(
             Dd::from_f64(donor.mass_kg()) * Dd::from_f64(donor_ds)
                 + Dd::from_f64(receiver.mass_kg()) * Dd::from_f64(receiver_ds)
                 - Dd::from_f64(outflow.expelled_mass_kg)
                     * Dd::from_f64(self.donor_minus_receiver_s)
-                + trial.mass_residual * Dd::from_f64(
-                    old_receiver.thermodynamics().entropy_j_k() / self.basis_mass),
+                + trial.mass_residual
+                    * Dd::from_f64(old_receiver.thermodynamics().entropy_j_k() / self.basis_mass),
             "unrepresentable actual pair entropy production",
         )?;
         if entropy_production_j_k < -pair.controls.entropy_tolerance_j_k {
-            return Err(Error::Entropy { production_j_k: entropy_production_j_k });
+            return Err(Error::Entropy {
+                production_j_k: entropy_production_j_k,
+            });
         }
         let mut enthalpy_changes = [0.0; 2];
         let mut entropy_changes = [0.0; 2];
-        enthalpy_changes[self.donor] = self.depletion.isentrope()
-            .specific_enthalpy_change_from(pair.reference.tanks[self.donor].caloric_anchor(), &mut *cancelled)?;
-        entropy_changes[self.donor] = self.depletion.isentrope()
-            .specific_entropy_change_from(pair.reference.tanks[self.donor].caloric_anchor(), &mut *cancelled)?;
-        enthalpy_changes[1 - self.donor] = receiver_path
-            .specific_enthalpy_change_from(pair.reference.tanks[1 - self.donor].caloric_anchor(), &mut *cancelled)?;
-        entropy_changes[1 - self.donor] = receiver_path
-            .specific_entropy_change_from(pair.reference.tanks[1 - self.donor].caloric_anchor(), &mut *cancelled)?;
+        enthalpy_changes[self.donor] = self.depletion.isentrope().specific_enthalpy_change_from(
+            pair.reference.tanks[self.donor].caloric_anchor(),
+            &mut *cancelled,
+        )?;
+        entropy_changes[self.donor] = self.depletion.isentrope().specific_entropy_change_from(
+            pair.reference.tanks[self.donor].caloric_anchor(),
+            &mut *cancelled,
+        )?;
+        enthalpy_changes[1 - self.donor] = receiver_path.specific_enthalpy_change_from(
+            pair.reference.tanks[1 - self.donor].caloric_anchor(),
+            &mut *cancelled,
+        )?;
+        entropy_changes[1 - self.donor] = receiver_path.specific_entropy_change_from(
+            pair.reference.tanks[1 - self.donor].caloric_anchor(),
+            &mut *cancelled,
+        )?;
         let flow = resolve_on_isentrope(
-            self.depletion.isentrope(), donor.isentropic_sample(), donor.caloric_anchor(),
-            receiver_pressure_pa, midpoint_nozzle.effective_area.value(),
-            pair.controls.nozzle, &mut *cancelled,
+            self.depletion.isentrope(),
+            donor.isentropic_sample(),
+            donor.caloric_anchor(),
+            receiver_pressure_pa,
+            midpoint_nozzle.effective_area.value(),
+            pair.controls.nozzle,
+            &mut *cancelled,
         )?;
         self.nozzle_queries += flow.work.pressure;
         let mut tanks = pair.tanks.clone();
         tanks[self.donor] = donor;
         tanks[1 - self.donor] = receiver;
         let element_residual = elements(pair, &tanks, cancelled)?;
-        let reference_balance = reference_balances(pair, &tanks, enthalpy_changes, entropy_changes, self.basis_mass)?;
-        let mass_residual_kg = finite(trial.mass_residual, "unrepresentable final pair mass residual")?;
+        let reference_balance = reference_balances(
+            pair,
+            &tanks,
+            enthalpy_changes,
+            entropy_changes,
+            self.basis_mass,
+        )?;
+        let mass_residual_kg = finite(
+            trial.mass_residual,
+            "unrepresentable final pair mass residual",
+        )?;
         poll(cancelled)?;
         Ok(EquilibriumGasPairCandidate {
             endpoint: EquilibriumGasPair {
-                chemistry: pair.chemistry.clone(), feed: pair.feed.clone(),
-                tanks, reference: pair.reference.clone(), reference_balance,
-                reference_element_residual: element_residual, controls: pair.controls,
+                chemistry: pair.chemistry.clone(),
+                feed: pair.feed.clone(),
+                tanks,
+                reference: pair.reference.clone(),
+                reference_balance,
+                reference_element_residual: element_residual,
+                controls: pair.controls,
             },
             step: EquilibriumGasPairStep {
                 duration_s,
-                direction: Some(if self.donor == 0 { EquilibriumGasPairDirection::LeftToRight }
-                    else { EquilibriumGasPairDirection::RightToLeft }),
-                donor: Some(outflow), midpoint_nozzle: Some(midpoint_nozzle),
-                mass_residual_kg, maximum_relative_element_residual: element_residual,
-                energy_residual_j, entropy_production_j_k,
+                direction: Some(if self.donor == 0 {
+                    EquilibriumGasPairDirection::LeftToRight
+                } else {
+                    EquilibriumGasPairDirection::RightToLeft
+                }),
+                donor: Some(outflow),
+                midpoint_nozzle: Some(midpoint_nozzle),
+                mass_residual_kg,
+                maximum_relative_element_residual: element_residual,
+                energy_residual_j,
+                entropy_production_j_k,
                 mass_change_since_reference_kg: reference_balance[0],
                 energy_change_since_reference_j: reference_balance[1],
                 entropy_change_since_reference_j_k: reference_balance[2],
-                mass_quadrature_residual_kg: quadrature_residual, mass_iterations: iterations,
+                mass_quadrature_residual_kg: quadrature_residual,
+                mass_iterations: iterations,
                 density_pressure_queries: self.density_queries,
                 receiver_pressure_queries: self.receiver_pressure_queries,
                 receiver_composition_iterations: self.receiver_composition_iterations,
@@ -309,7 +440,8 @@ impl<'a> Workspace<'a> {
 }
 
 fn elements(
-    pair: &EquilibriumGasPair, tanks: &[EquilibriumGasReservoir; 2],
+    pair: &EquilibriumGasPair,
+    tanks: &[EquilibriumGasReservoir; 2],
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<f64, Error> {
     let matrix = pair.chemistry.elemental_matrix();
@@ -319,10 +451,19 @@ fn elements(
         let count = |set: &[EquilibriumGasReservoir; 2]| {
             let mut value = Dd::ZERO;
             for tank in set {
-                for (i, species) in tank.thermodynamics().equilibrium().species().iter().enumerate() {
-                    value = value + Dd::from_f64(species.amount.value())
-                        * Dd::from_f64(matrix.get(row, i).expect("original element matrix") as f64)
-                        * Dd::from_f64(tank.physical_amount_scale());
+                for (i, species) in tank
+                    .thermodynamics()
+                    .equilibrium()
+                    .species()
+                    .iter()
+                    .enumerate()
+                {
+                    value = value
+                        + Dd::from_f64(species.amount.value())
+                            * Dd::from_f64(
+                                matrix.get(row, i).expect("original element matrix") as f64
+                            )
+                            * Dd::from_f64(tank.physical_amount_scale());
                 }
             }
             value
@@ -331,22 +472,33 @@ fn elements(
         let after = count(tanks);
         let residual = finite(after - before, "unrepresentable actual elemental transfer")?;
         let relative = if before.to_f64() == 0.0 {
-            if residual != 0.0 { return Err(Error::Invalid("absent elemental inventory was created")); }
+            if residual != 0.0 {
+                return Err(Error::Invalid("absent elemental inventory was created"));
+            }
             0.0
         } else {
-            finite((after - before) / before, "unrepresentable relative elemental transfer")?.abs()
+            finite(
+                (after - before) / before,
+                "unrepresentable relative elemental transfer",
+            )?
+            .abs()
         };
         maximum = maximum.max(relative);
     }
     if maximum > pair.controls.relative_element_tolerance {
-        return Err(Error::ElementBalance { maximum_relative_residual: maximum });
+        return Err(Error::ElementBalance {
+            maximum_relative_residual: maximum,
+        });
     }
     Ok(maximum)
 }
 
 fn reference_balances(
-    pair: &EquilibriumGasPair, tanks: &[EquilibriumGasReservoir; 2],
-    dh: [f64; 2], ds: [f64; 2], basis_mass: f64,
+    pair: &EquilibriumGasPair,
+    tanks: &[EquilibriumGasReservoir; 2],
+    dh: [f64; 2],
+    ds: [f64; 2],
+    basis_mass: f64,
 ) -> Result<[f64; 3], Error> {
     let birth = &pair.reference.tanks;
     let dm = [0, 1].map(|i| Dd::from_f64(tanks[i].mass_kg()) - Dd::from_f64(birth[i].mass_kg()));
@@ -366,13 +518,19 @@ fn reference_balances(
     let energy_j = finite(energy, "unrepresentable pair reference energy balance")?;
     let entropy_j_k = finite(entropy, "unrepresentable pair reference entropy balance")?;
     if mass_kg.abs() > pair.controls.reservoir.mass_tolerance_kg {
-        return Err(Error::MassBalance { residual_kg: mass_kg });
+        return Err(Error::MassBalance {
+            residual_kg: mass_kg,
+        });
     }
     if energy_j.abs() > pair.controls.reservoir.energy_tolerance_j {
-        return Err(Error::EnergyBalance { residual_j: energy_j });
+        return Err(Error::EnergyBalance {
+            residual_j: energy_j,
+        });
     }
     if entropy_j_k < -pair.controls.entropy_tolerance_j_k {
-        return Err(Error::Entropy { production_j_k: entropy_j_k });
+        return Err(Error::Entropy {
+            production_j_k: entropy_j_k,
+        });
     }
     Ok([mass_kg, energy_j, entropy_j_k])
 }

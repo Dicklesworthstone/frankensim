@@ -229,13 +229,8 @@ pub(super) fn advance<const ENTROPY_FACES: bool, L: TransportLaw>(
                 stabilized.maximum_operator_evaluations,
                 elapsed,
             )?;
-            let anchor = spatial::<ENTROPY_FACES, L>(
-                owner,
-                Input::Current,
-                base,
-                reservoirs,
-                cancelled,
-            )?;
+            let anchor =
+                spatial::<ENTROPY_FACES, L>(owner, Input::Current, base, reservoirs, cancelled)?;
             if let Some(account) = entropy.as_deref_mut() {
                 account.begin_attempt(&owner.work.primitive);
             }

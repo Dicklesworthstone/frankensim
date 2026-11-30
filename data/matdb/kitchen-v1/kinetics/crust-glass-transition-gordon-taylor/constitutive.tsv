@@ -1,0 +1,25 @@
+frankensim.constitutive-source.v1
+model	fried_potato_crust	kitchen-gordon-taylor-tg	1	1	zero	bounded
+parameter	fried_potato_crust	t_g_solid_k	418.15	K
+parameter	fried_potato_crust	t_g_water_k	138.15	K
+parameter	fried_potato_crust	k_gt	4.8	1
+parameter	fried_potato_crust	aw_crisp_loss_ref	0.45	1
+parameter	fried_potato_crust	moisture_crisp_loss_ref	0.09	1
+validity	fried_potato_crust	w_w	0	0.45	1
+validity	fried_potato_crust	T	253.15	473.15	K
+model	bread_crust	kitchen-gordon-taylor-tg	1	1	zero	bounded
+parameter	bread_crust	t_g_solid_k	433.15	K
+parameter	bread_crust	t_g_water_k	138.15	K
+parameter	bread_crust	k_gt	5.2	1
+parameter	bread_crust	aw_crisp_loss_ref	0.52	1
+parameter	bread_crust	moisture_crisp_loss_ref	0.11	1
+validity	bread_crust	w_w	0	0.45	1
+validity	bread_crust	T	253.15	473.15	K
+model	pastry_taco_shell	kitchen-gordon-taylor-tg	1	1	zero	bounded
+parameter	pastry_taco_shell	t_g_solid_k	408.15	K
+parameter	pastry_taco_shell	t_g_water_k	138.15	K
+parameter	pastry_taco_shell	k_gt	4.4	1
+parameter	pastry_taco_shell	aw_crisp_loss_ref	0.48	1
+parameter	pastry_taco_shell	moisture_crisp_loss_ref	0.08	1
+validity	pastry_taco_shell	w_w	0	0.45	1
+validity	pastry_taco_shell	T	253.15	473.15	K

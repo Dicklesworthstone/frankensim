@@ -340,7 +340,7 @@ fn analyse(spec: &CymbalSpec, bronze: (f64, f64, f64), tau: (f64, f64, f64)) -> 
     drop(k);
     let (lambda, vectors) = sector_eigh(&a, n, &body.xy, h, spec.name)?;
     let solved_s = started.elapsed().as_secs_f64();
-    let (e, nu, rho) = BRONZE;
+    let (e, nu, rho) = *BRONZE;
     let t_rim = spec.bow_thickness;
     let d_rim = e * t_rim.powi(3) / (12.0 * (1.0 - nu * nu));
     let (mut counts, mut coarse) = ([0usize; 3], 0usize);

@@ -36,7 +36,7 @@ impl ShellSection {
 // One private lowering interface for linear assembly, geometric nonlinear
 // reduction, static preload and drilling. Public legacy entrypoints retain
 // their signatures; a caller never has to infer the type of an empty slice.
-pub(crate) trait Section {
+pub(crate) trait Section: Sync {
     fn plate(&self) -> &PlateSection;
     fn membrane(&self) -> Result<[f64;9], PlateError>;
     fn validate_section(&self) -> Result<(), PlateError> {

@@ -989,3 +989,22 @@ armed and runs when an x86 host picks it up.
   once (stored ledger cache rows re-tune on first touch — the same rotation
   class as a build-fingerprint change). Generic TilePool metadata remains
   the separate `frankensim-epic-substrate-wf9.16` boundary.
+- **`epoch` module (`EpochOrchestrator`, bead `frankensim-kdt-root-pgmp3.7.3`)**:
+  `EpochOrchestrator<B>` is an explicit single-threaded (`!Send + !Sync`) L6
+  runner strictly outside `Governor`'s `Send + Sync` mutex state (Round-2
+  TRAP 2.2), chaining immutable sealed physics epochs through the object-safe
+  `EpochSystemBridge` trait (`MemberStateSnapshot` + `EpochOrigin` ABI matching
+  `fs-system`'s `export_member_words` / `with_epoch_origin`). Across every
+  boundary (`CarryForward`, `Relocate`, `Split`, `Merge`, `AdmitBatch`,
+  `RetireServed`), `verify_transfer` enforces exact node bijection, Atkins
+  (2004) cutting-work partitioning (`W_mech = G_c * Delta_A + Q_fric + W_plast`,
+  depositing `Q_fric + beta * W_plast` thermally and debiting
+  `G_c * Delta_A + (1 - beta) * W_plast` non-thermally, flagging blunt crushing
+  when `tip_radius_m > critical_tip_radius_m`), open-boundary
+  mass/energy/elemental closure to `128 * f64::EPSILON * scale`, and
+  Second-Law entropy non-negativity before `commit_next_epoch` is invoked,
+  emitting a BLAKE3 Merkle-chained `EpochTransferReceipt` and `EpochLedger`.
+  No-claim boundary: `EpochOrchestrator` audits bridge-supplied endpoint
+  snapshots at epoch boundaries and verifies its receipt chain, but does not
+  replace in-epoch conservation audits (`fs-ports`/`fs-system`) or authenticate
+  external physical measurements.

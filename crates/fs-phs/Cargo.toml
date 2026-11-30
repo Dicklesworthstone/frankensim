@@ -13,6 +13,7 @@ layer = "L2"
 [dependencies]
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
+fs-sparse = { path = "../fs-sparse" }
 
 [dev-dependencies]
 fs-vfit = { path = "../fs-vfit" }

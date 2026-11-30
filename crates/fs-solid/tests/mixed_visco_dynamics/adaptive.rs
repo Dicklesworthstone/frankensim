@@ -229,6 +229,14 @@ fn held_finite_strain_refines_original_maxwell_metrics_and_physical_pressure_str
                     })
                 })
                 .collect();
+            // A single straight-line chord from F = I to the 53.13° rotated
+            // initial stretch F = R*U has an exact endpoint-work defect of
+            // ~2.133 J; budget that setup placement separately while keeping
+            // controls().material (1.0 J) intact for the adaptive motion test.
+            let setup_controls = FiniteViscoStepControls {
+                maximum_endpoint_work_defect_j: 2.5,
+                ..controls().material
+            };
             let initial = solid(
                 &nodes,
                 &elements,
@@ -243,7 +251,7 @@ fn held_finite_strain_refines_original_maxwell_metrics_and_physical_pressure_str
                 [0.0; 3],
                 None,
                 settings(),
-                controls().material,
+                setup_controls,
                 cx,
             )
             .unwrap()

@@ -4,13 +4,17 @@
 //! doi:10.1016/j.jcp.2011.09.027. The centered basis and interlevel
 //! re-expansion are also described in Borm & Melenk, arXiv:1510.07189,
 //! section 2.2. No panel quadrature lives here.
-use super::{ComplexBudget, FmmC64, Operator, finite, kernels, validate_output};
+use super::{
+    ComplexBudget, FmmC64, Operator, contiguous_ranges, finite, host_pool, kernels, run_ranges,
+    validate_output,
+};
 use crate::{
     Cell, CellKey, ComplexKernel, Fmm, FmmError, HelmholtzAdjointDouble, HelmholtzDouble,
     HelmholtzHypersingular, HelmholtzSingle, Laplace3d, MAX_BB_HELMHOLTZ_KD, MAX_CELL_PAIR_SCANS,
     MAX_COMPLEX_COEFFICIENT_SLOTS, MAX_INTERPOLATION_ORDER, MAX_NEAR_FIELD_PAIR_WORK, MAX_POINTS,
     MAX_TRANSLATION_WORK, MIN_INTERPOLATION_ORDER, point_leaves,
 };
+use fs_exec::ParkedTilePool;
 use fs_math::{c64::C64, det};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -280,6 +284,8 @@ pub(super) struct DirectionalPlan {
     k: f64,
     coupling_keys: Vec<CouplingKey>,
     couplings: BTreeMap<CouplingKey, Coupling>,
+    m2l_target_groups: Vec<(Expansion, Vec<usize>)>,
+    near_target_groups: Vec<(CellKey, Vec<CellKey>)>,
 }
 enum Coupling {
     TensorGrid,
@@ -517,11 +523,13 @@ impl<'k> FmmC64<'k> {
             barycentric,
             interactions: Vec::new(),
             translations: Vec::new(),
+            layout: None,
             near: None,
             coefficient_slots: 0,
             max_coefficient_slots: options.max_coefficient_slots,
             directional: None,
             workers: 1,
+            pool: None,
             m2l_rows: None,
             far_field_only,
         };
@@ -686,6 +694,8 @@ impl DirectionalPlan {
             k,
             coupling_keys: Vec::new(),
             couplings: BTreeMap::new(),
+            m2l_target_groups: Vec::new(),
+            near_target_groups: Vec::new(),
         };
         let root = (0, 0, 0, 0);
         let mut stack = vec![(root, root)];
@@ -777,6 +787,16 @@ impl DirectionalPlan {
             + plan.pairs.len() * core::mem::size_of::<(CellKey, CellKey, Cone)>()
             + plan.near.len() * core::mem::size_of::<(CellKey, CellKey)>()
             + plan.coupling_keys.len() * core::mem::size_of::<CouplingKey>();
+        let mut m2l_map: BTreeMap<Expansion, Vec<usize>> = BTreeMap::new();
+        for (index, &(a, _, c)) in plan.pairs.iter().enumerate() {
+            m2l_map.entry((a, c)).or_default().push(index);
+        }
+        plan.m2l_target_groups = m2l_map.into_iter().collect();
+        let mut near_map: BTreeMap<CellKey, Vec<CellKey>> = BTreeMap::new();
+        for &(a, b) in &plan.near {
+            near_map.entry(a).or_default().push(b);
+        }
+        plan.near_target_groups = near_map.into_iter().collect();
         Ok(plan)
     }
     fn close_basis(
@@ -1031,22 +1051,24 @@ impl DirectionalPlan {
             let factor = compress(matrix, n, tolerance, max_rank, unbounded, &mut work);
             (factor, work / (n * n))
         };
-        let outcomes: Vec<(Result<LowRank, FmmError>, usize)> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|w| {
-                    let job = &job;
-                    scope.spawn(move || {
-                        (w * jobs / workers..(w + 1) * jobs / workers)
-                            .map(job)
-                            .collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .flat_map(|handle| handle.join().expect("directional setup worker panicked"))
-                .collect()
-        });
+        let ranges = contiguous_ranges(0, jobs, (workers * 4).min(jobs.max(1)));
+        let chunks: Vec<Vec<(Result<LowRank, FmmError>, usize)>> = if workers > 1 && ranges.len() > 1
+        {
+            host_pool(workers).with_parked_crew_local(|parked| {
+                run_ranges(
+                    ranges,
+                    "fs_fmm.directional.setup",
+                    Some(parked),
+                    |start, end| (start..end).map(&job).collect(),
+                )
+            })
+        } else {
+            run_ranges::<(), _, _>(ranges, "fs_fmm.directional.setup", None, |start, end| {
+                (start..end).map(&job).collect()
+            })
+        };
+        let outcomes: Vec<(Result<LowRank, FmmError>, usize)> =
+            chunks.into_iter().flatten().collect();
         let extra = (workers - 1).saturating_mul(n * n);
         let mut retained = self.stats.coefficient_slots;
         let mut outcomes = outcomes.into_iter();
@@ -1126,14 +1148,35 @@ impl DirectionalPlan {
         rows
     }
 
-    pub(super) fn potentials(
+    pub(super) fn potentials_pooled<Caps: Send + Sync + 'static>(
         &self,
         op: &FmmC64<'_>,
         charges: &[C64],
         near: bool,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, FmmError> {
+        if parked.is_some() {
+            return self.potentials_inner(op, charges, near, parked);
+        }
+        if let Some(pool) = &op.pool {
+            return pool.with_parked_crew_local(|crew| {
+                self.potentials_inner(op, charges, near, Some(crew))
+            });
+        }
+        self.potentials_inner::<()>(op, charges, near, None)
+    }
+
+    fn potentials_inner<Caps: Send + Sync + 'static>(
+        &self,
+        op: &FmmC64<'_>,
+        charges: &[C64],
+        near: bool,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
     ) -> Result<Vec<C64>, FmmError> {
         let (ns, nt) = op.operator.dimensions();
         let p3 = op.nodes.len().pow(3);
+        let mut weights = vec![0.0; p3];
+        let mut child_grid = vec![[0.0; 3]; p3];
         let mut multipoles: BTreeMap<Expansion, Vec<C64>> = BTreeMap::new();
         for &(key, c) in self.sources.iter().rev() {
             let u = direction(c, self.bins[key.0 as usize]);
@@ -1141,11 +1184,11 @@ impl DirectionalPlan {
             let mut m = vec![C64::ZERO; p3 * ns];
             if op.geometry.cells[&key].leaf {
                 for &idx in &op.geometry.cells[&key].points {
-                    let w = op.weights(key, op.geometry.points[idx]);
+                    op.weights_into(key, op.geometry.points[idx], &mut weights);
                     let phase = wave(-self.k, u, sub(op.geometry.points[idx], origin));
                     for a in 0..ns {
                         let q = modulate(charges[idx].scale(op.source_weight(idx, a)), phase);
-                        for (j, &weight) in w.iter().enumerate() {
+                        for (j, &weight) in weights.iter().enumerate() {
                             m[ns * j + a] = m[ns * j + a] + q.scale(weight);
                         }
                     }
@@ -1156,8 +1199,9 @@ impl DirectionalPlan {
                     let v = direction(cc, self.bins[child.0 as usize]);
                     let cm = &multipoles[&(child, cc)];
                     let child_origin = center(op, child);
-                    for (j, point) in op.grid(child).into_iter().enumerate() {
-                        let weights = op.weights(key, point);
+                    op.grid_into(child, &mut child_grid);
+                    for (j, &point) in child_grid.iter().enumerate() {
+                        op.weights_into(key, point, &mut weights);
                         let phase = wave(self.k, v, sub(point, child_origin))
                             * wave(-self.k, u, sub(point, origin));
                         for (i, &w) in weights.iter().enumerate() {
@@ -1176,8 +1220,9 @@ impl DirectionalPlan {
             .iter()
             .map(|&r| (r, vec![C64::ZERO; p3 * nt]))
             .collect();
-        if op.workers > 1 {
-            self.translate_on_workers(op, &multipoles, &mut locals)?;
+        let active_parked = parked.filter(|p| p.workers() > 1);
+        if let Some(crew) = active_parked {
+            self.translate_on_workers(op, &multipoles, &mut locals, crew)?;
         } else {
             for (index, &(a, _, c)) in self.pairs.iter().enumerate() {
                 let local = locals.get_mut(&(a, c)).expect("admitted target expansion");
@@ -1197,8 +1242,9 @@ impl DirectionalPlan {
                     let local = locals
                         .get_mut(&(child, cc))
                         .expect("admitted child expansion");
-                    for (i, point) in op.grid(child).into_iter().enumerate() {
-                        let weights = op.weights(key, point);
+                    op.grid_into(child, &mut child_grid);
+                    for (i, &point) in child_grid.iter().enumerate() {
+                        op.weights_into(key, point, &mut weights);
                         let phase = wave(self.k, u, sub(point, origin))
                             * wave(-self.k, v, sub(point, child_origin));
                         for (j, &w) in weights.iter().enumerate() {
@@ -1212,7 +1258,7 @@ impl DirectionalPlan {
             } else {
                 let local = &locals[&(key, c)];
                 for &idx in &op.geometry.cells[&key].points {
-                    let weights = op.weights(key, op.geometry.points[idx]);
+                    op.weights_into(key, op.geometry.points[idx], &mut weights);
                     let phase = wave(self.k, u, sub(op.geometry.points[idx], origin));
                     for (j, &w) in weights.iter().enumerate() {
                         for a in 0..nt {
@@ -1226,14 +1272,16 @@ impl DirectionalPlan {
         }
         // The same exact normal-factored point kernel as W5a; no quadrature,
         // self term, charge modification or global direct fallback.
-        if near && op.workers > 1 {
-            self.near_on_workers(op, charges, &mut out);
-        } else if near {
-            for &(a, b) in &self.near {
-                for &t in &op.geometry.cells[&a].points {
-                    for &s in &op.geometry.cells[&b].points {
-                        if t != s {
-                            out[t] = out[t] + op.pair(t, s) * charges[s];
+        if near {
+            if let Some(crew) = active_parked {
+                self.near_on_workers(op, charges, &mut out, crew);
+            } else {
+                for &(a, b) in &self.near {
+                    for &t in &op.geometry.cells[&a].points {
+                        for &s in &op.geometry.cells[&b].points {
+                            if t != s {
+                                out[t] = out[t] + op.pair(t, s) * charges[s];
+                            }
                         }
                     }
                 }
@@ -1295,63 +1343,63 @@ impl DirectionalPlan {
         Ok(())
     }
 
-    /// The M2L stage on the operator's declared workers. Workers own whole
-    /// target expansions and apply their pairs in pair order, so every local
-    /// keeps its serial bits. A refusal is the lowest-index failing pair's,
-    /// which is the error the serial loop meets first.
-    fn translate_on_workers(
+    /// The M2L stage on the parked tile crew. Each tile owns whole target
+    /// expansions and applies their pairs in pair order, so every local keeps
+    /// its serial bits. A refusal is the lowest-index failing pair's, which is
+    /// the error the serial loop meets first.
+    fn translate_on_workers<Caps: Send + Sync + 'static>(
         &self,
         op: &FmmC64<'_>,
         multipoles: &BTreeMap<Expansion, Vec<C64>>,
         locals: &mut BTreeMap<Expansion, Vec<C64>>,
+        parked: &ParkedTilePool<'_, Caps>,
     ) -> Result<(), FmmError> {
-        let mut groups: BTreeMap<Expansion, Vec<usize>> = BTreeMap::new();
-        for (index, &(a, _, c)) in self.pairs.iter().enumerate() {
-            groups.entry((a, c)).or_default().push(index);
+        let groups = &self.m2l_target_groups;
+        if groups.is_empty() {
+            return Ok(());
         }
-        let groups: Vec<(Expansion, Vec<usize>)> = groups.into_iter().collect();
         let total = self.pairs.len().max(1);
-        let workers = op.workers.min(groups.len()).max(1);
+        let target_parts = (parked.workers() * 4).min(groups.len()).max(1);
         let mut bounds = vec![0];
         let mut running = 0;
         for (g, (_, indices)) in groups.iter().enumerate() {
             running += indices.len();
-            if bounds.len() < workers && running * workers >= bounds.len() * total {
+            if bounds.len() < target_parts && running * target_parts >= bounds.len() * total {
                 bounds.push(g + 1);
             }
         }
-        bounds.push(groups.len());
+        if *bounds.last().unwrap_or(&0) < groups.len() {
+            bounds.push(groups.len());
+        }
+        let ranges: Vec<(usize, usize)> = bounds
+            .windows(2)
+            .filter_map(|w| (w[0] < w[1]).then_some((w[0], w[1])))
+            .collect();
         let len = locals.values().next().map_or(0, Vec::len);
         type Part = (Vec<(Expansion, Vec<C64>)>, Option<(usize, FmmError)>);
-        let parts: Vec<Part> = std::thread::scope(|scope| {
-            let handles: Vec<_> = bounds
-                .windows(2)
-                .map(|range| {
-                    let groups = &groups[range[0]..range[1]];
-                    scope.spawn(move || {
-                        let mut done = Vec::with_capacity(groups.len());
-                        let mut first: Option<(usize, FmmError)> = None;
-                        for (target, indices) in groups {
-                            let mut local = vec![C64::ZERO; len];
-                            for &index in indices {
-                                if let Err(e) = self.translate(op, index, multipoles, &mut local) {
-                                    if first.as_ref().is_none_or(|(at, _)| index < *at) {
-                                        first = Some((index, e));
-                                    }
-                                    break;
-                                }
+        let parts: Vec<Part> = run_ranges(
+            ranges,
+            "fs_fmm.directional.m2l",
+            Some(parked),
+            |start, end| {
+                let slice = &groups[start..end];
+                let mut done = Vec::with_capacity(slice.len());
+                let mut first: Option<(usize, FmmError)> = None;
+                for (target, indices) in slice {
+                    let mut local = vec![C64::ZERO; len];
+                    for &index in indices {
+                        if let Err(e) = self.translate(op, index, multipoles, &mut local) {
+                            if first.as_ref().is_none_or(|(at, _)| index < *at) {
+                                first = Some((index, e));
                             }
-                            done.push((*target, local));
+                            break;
                         }
-                        (done, first)
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("directional M2L worker panicked"))
-                .collect()
-        });
+                    }
+                    done.push((*target, local));
+                }
+                (done, first)
+            },
+        );
         let mut first: Option<(usize, FmmError)> = None;
         for (done, error) in parts {
             if let Some((at, e)) = error {
@@ -1366,16 +1414,21 @@ impl DirectionalPlan {
         first.map_or(Ok(()), |(_, e)| Err(e))
     }
 
-    /// The direct near pass on the operator's declared workers. Each worker
-    /// owns whole target leaves; a target starts from its far-field value and
-    /// adds its pairs in the serial order (near-list order, then source
-    /// order), so every potential keeps its serial bits.
-    fn near_on_workers(&self, op: &FmmC64<'_>, charges: &[C64], out: &mut [C64]) {
-        let mut groups: BTreeMap<CellKey, Vec<CellKey>> = BTreeMap::new();
-        for &(a, b) in &self.near {
-            groups.entry(a).or_default().push(b);
+    /// The direct near pass on the parked tile crew. Each tile owns whole
+    /// target leaves; a target starts from its far-field value and adds its
+    /// pairs in the serial order (near-list order, then source order), so
+    /// every potential keeps its serial bits.
+    fn near_on_workers<Caps: Send + Sync + 'static>(
+        &self,
+        op: &FmmC64<'_>,
+        charges: &[C64],
+        out: &mut [C64],
+        parked: &ParkedTilePool<'_, Caps>,
+    ) {
+        let groups = &self.near_target_groups;
+        if groups.is_empty() {
+            return;
         }
-        let groups: Vec<(CellKey, Vec<CellKey>)> = groups.into_iter().collect();
         let cost = |(a, sources): &(CellKey, Vec<CellKey>)| {
             op.geometry.cells[a].points.len()
                 * sources
@@ -1384,47 +1437,45 @@ impl DirectionalPlan {
                     .sum::<usize>()
         };
         let total = groups.iter().map(cost).sum::<usize>().max(1);
-        let workers = op.workers.min(groups.len()).max(1);
-        // Contiguous group ranges with balanced pair counts.
+        let target_parts = (parked.workers() * 4).min(groups.len()).max(1);
         let mut bounds = vec![0];
         let mut running = 0;
         for (g, group) in groups.iter().enumerate() {
             running += cost(group);
-            if bounds.len() < workers && running * workers >= bounds.len() * total {
+            if bounds.len() < target_parts && running * target_parts >= bounds.len() * total {
                 bounds.push(g + 1);
             }
         }
-        bounds.push(groups.len());
+        if *bounds.last().unwrap_or(&0) < groups.len() {
+            bounds.push(groups.len());
+        }
+        let ranges: Vec<(usize, usize)> = bounds
+            .windows(2)
+            .filter_map(|w| (w[0] < w[1]).then_some((w[0], w[1])))
+            .collect();
         let far: &[C64] = out;
-        let parts: Vec<Vec<(usize, C64)>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = bounds
-                .windows(2)
-                .map(|range| {
-                    let groups = &groups[range[0]..range[1]];
-                    scope.spawn(move || {
-                        let mut values = Vec::new();
-                        for (a, sources) in groups {
-                            for &t in &op.geometry.cells[a].points {
-                                let mut value = far[t];
-                                for b in sources {
-                                    for &s in &op.geometry.cells[b].points {
-                                        if t != s {
-                                            value = value + op.pair(t, s) * charges[s];
-                                        }
-                                    }
+        let parts: Vec<Vec<(usize, C64)>> = run_ranges(
+            ranges,
+            "fs_fmm.directional.near",
+            Some(parked),
+            |start, end| {
+                let mut values = Vec::new();
+                for (a, sources) in &groups[start..end] {
+                    for &t in &op.geometry.cells[a].points {
+                        let mut value = far[t];
+                        for b in sources {
+                            for &s in &op.geometry.cells[b].points {
+                                if t != s {
+                                    value = value + op.pair(t, s) * charges[s];
                                 }
-                                values.push((t, value));
                             }
                         }
-                        values
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .map(|handle| handle.join().expect("directional near worker panicked"))
-                .collect()
-        });
+                        values.push((t, value));
+                    }
+                }
+                values
+            },
+        );
         for (t, value) in parts.into_iter().flatten() {
             out[t] = value;
         }

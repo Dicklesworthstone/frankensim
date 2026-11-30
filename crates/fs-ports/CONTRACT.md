@@ -131,7 +131,8 @@ crate is `fs_mbd::component::RigidBody`.
 **Tiers.** `Component` is mandatory: ports, class, `stored_energy_j`,
 `limit_dt_s`, `next_event_s`, `propose`, `admit`. `PortTangent` adds the JVP and
 VJP of the port map. `StageResidual` adds a residual in the component's own
-unknowns. `LoadLine` is for a relation at power ports that is not a function of
+unknowns; its `accept` receives the step's `Cx`, as `propose` does, for any
+work the receipt needs. `LoadLine` is for a relation at power ports that is not a function of
 the flow (dry friction holds any force up to its limit at zero slip). The
 optional tiers require `Component`; three `compile_fail` doctests pin that.
 
@@ -167,8 +168,11 @@ port that returns a flow:
 
 `LoadLine::line_ends` names, per port of the line, the signal input that
 receives that port's flow at the step's end, or none (the default: none). A
-port with none takes its flow to end the step by the midpoint relation. A port
-with an end input is handed, after the line's square matrix, one more row of
+port with none takes its flow to end the step by the midpoint relation, unless
+`LoadLine::reads_mean_flows_only` (default `false`) says the line reads its
+flows only through their means over the step: then the end is not read at such
+a port, and nothing is promised of it. A port with an end input is handed,
+after the line's square matrix, one more row of
 `compliance` per coefficient of the input: `end[k] = released_end[k] -
 sum(compliance[n + k][j] * effort[j])`, with the released end flows in
 `inputs` there. A component that names none is handed the square matrix alone,
@@ -225,6 +229,26 @@ Connections must preserve the declared metric; matching carrier and width
 alone is insufficient. Six G0/G3 tests cover off-diagonal work in both roles,
 identity pairing, independent multiplication and solve, admission and arithmetic
 refusals, and a field component whose Euclidean energy account is rejected.
+
+Ports also carry `fs-qty` SI dimensions, checked at construction and compared
+at admission; stepping still moves plain `f64` coefficients.
+`PowerDimensions::new(effort, flow, metric)` admits only a triple whose
+product `effort * metric * flow` is power [W] and otherwise refuses as
+`ContractViolation::PortDimensions`. `PortSpec::field_power_with_dims`
+declares such a triple on a field port (traction [Pa], velocity [m/s] and a
+surface trace metric [m^2]); a triple equal to the kind's canonical units is
+stored as no declaration, so that port equals the plain `field_power` port.
+`signal_in_with_dims` and `signal_out_with_dims` type a signal port.
+`effort_dims`, `flow_dims` and `metric_dims` give a power port's declared or
+canonical units (a heat port is temperature [K] and heat rate [W] with no
+metric); `signal_dims` is `None` for an untyped signal, and `None` is not a
+wildcard: `dimensions_compatible` requires all four to agree.
+`transformer_ratio_dims` and `power_map_dims` give the units a scalar ratio
+or every power-map entry needs for its two equations to agree, or `None`
+when they cannot (a metric mismatch for a ratio, a heat or signal port).
+Five tests in `tests/port_dimensions.rs` cover the watt check, the canonical
+defaults, typed against untyped signals, declared field dimensions, and the
+ratio and map units, including the `None` cases.
 
 `Carrier::Stream` (`PortSpec::stream(id, role, carried)`, width `2 + carried`)
 carries material between a storage and a transport element. The storage
@@ -557,7 +581,8 @@ unrepresentable transfers, and compensated cancellation at extreme scales.
 
 `component::conformance::check_stage_residual` checks the optional
 `StageResidual` tier at one operating point and converged stage unknowns
-`z_solution`: layout/vector lengths (`unknowns() > 0`), finite `initial_guess`,
+`z_solution`: layout/vector lengths (including zero internal unknowns for
+algebraic owners), finite `initial_guess`,
 cancellation polling on `residual`, vanishing residual and output agreement
 with `propose` at `z_solution`, `accept` state equality with `propose` plus
 `audit_step` and `admit`, central-difference `jvp_z` verification of both

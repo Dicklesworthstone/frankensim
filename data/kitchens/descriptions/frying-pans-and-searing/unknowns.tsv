@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-SR-01	meat_surface_contact_conductance	medium	Effective oil-film contact conductance varies with meat flatness and sear press weight.	Parameterize surface contact h_contact via surface roughness and oil film depth.
+UNK-SR-02	steak_carryover_resting_board_loss	low	Warm board vs wire rack changes bottom convective/conductive heat loss during resting.	Expose resting boundary condition in Wave-2b transfer gestures.

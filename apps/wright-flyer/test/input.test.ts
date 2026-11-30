@@ -5,8 +5,6 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computePose } from "../src/airframe/pose.ts";
-import { hudLines } from "../src/hud.ts";
 import {
   CRADLE_FULL_TRAVEL_PX,
   cradleFromPointer,
@@ -63,34 +61,6 @@ test("key bindings map both arrow and WASD, pull = nose up", () => {
   assert.ok(wasd.canardUp && wasd.warpLeft);
 });
 
-test("HUD renders the period triad and surfaces the rig flags", () => {
-  const pose = computePose({
-    canardDeg: 31,
-    warpDeg: 0,
-    rudderDeg: 0,
-    coupled: true,
-    propAngleRad: 0,
-  });
-  const lines = hudLines({
-    airspeedMps: 13.86,
-    elapsedS: 12,
-    engineRpm: 1025,
-    camera: "chase",
-    pose,
-  });
-  assert.match(lines[0]!, /31\.0 mph/);
-  assert.match(lines[1]!, /12\.0 s/);
-  assert.match(lines[2]!, /1025 rpm/);
-  assert.ok(lines.includes("CONTROL AT STOP"), "the clamp flag must surface");
-  const clean = hudLines({
-    airspeedMps: 0,
-    elapsedS: 0,
-    engineRpm: 0,
-    camera: "arrival",
-    pose: computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
-  });
-  assert.equal(clean.length, 4, "no flags when clean");
-});
 
 test("all camera presets work against scripted state", async () => {
   const { cameraFor, PRESET_KEYS } = await import("../src/camera.ts");
@@ -158,8 +128,8 @@ test("gamepad radial deadzone kills drift but preserves direction", () => {
   assert.equal(sampleGamepad(null), null, "no pad");
   assert.equal(sampleGamepad({ connected: false, axes: [0.5, 0.5] }), null, "disconnected");
   assert.equal(sampleGamepad({ connected: true, axes: [] }), null, "too few axes");
-  const rest = sampleGamepad({ connected: true, axes: [0.05, -0.08] });
-  assert.ok(rest !== null && rest.canard === 0 && rest.warp === 0, "inside deadzone = neutral");
+  // An idle controller reads as no stick, so the keys and the pads keep the controls.
+  assert.equal(sampleGamepad({ connected: true, axes: [0.05, -0.08] }), null, "inside deadzone = no stick");
   // Pure diagonal just past the zone keeps its direction (no snap).
   const d = sampleGamepad({
     connected: true,

@@ -1,9 +1,9 @@
 //! Declared reciprocal surface irradiation, with an optional black environment.
 
 use super::{
-    BTreeSet, ConductionSetup, QtyAny, RadiationEmissivityResponse, RadiationSpatialModel, ThermalBoundaryCondition, Violation,
-    check_dims, dims,
-    is_canonical_binding_text, is_hex_digest, violation,
+    BTreeSet, ConductionSetup, QtyAny, RadiationEmissivityResponse, RadiationSpatialModel,
+    ThermalBoundaryCondition, Violation, check_dims, dims, is_canonical_binding_text,
+    is_hex_digest, violation,
 };
 
 /// One material-backed patch in an explicitly ordered closed enclosure.
@@ -88,8 +88,10 @@ pub(super) fn validate(
 ) {
     if enclosure.emissivity_response.is_some()
         && (enclosure.spatial_model != Some(RadiationSpatialModel::Pointwise)
-            || !setup.transient.as_ref().is_some_and(|time|
-                time.enthalpy.is_some() && time.capacities.is_empty()))
+            || !setup
+                .transient
+                .as_ref()
+                .is_some_and(|time| time.enthalpy.is_some() && time.capacities.is_empty()))
     {
         out.push(violation(
             "project-enclosure-radiation-emissivity-response",
@@ -105,7 +107,11 @@ pub(super) fn validate(
         ));
     }
     let n = enclosure.surfaces.len();
-    let minimum = if enclosure.ambient_temperature.is_some() { 1 } else { 2 };
+    let minimum = if enclosure.ambient_temperature.is_some() {
+        1
+    } else {
+        2
+    };
     if !(minimum..=64).contains(&n) {
         out.push(violation(
             "project-enclosure-radiation-surfaces",
@@ -115,8 +121,13 @@ pub(super) fn validate(
         return;
     }
     if let Some(ambient) = enclosure.ambient_temperature {
-        check_dims(out, "project-enclosure-radiation-dims", "ambient-temperature", ambient,
-            dims::TEMPERATURE);
+        check_dims(
+            out,
+            "project-enclosure-radiation-dims",
+            "ambient-temperature",
+            ambient,
+            dims::TEMPERATURE,
+        );
         if !ambient.value.is_finite() || ambient.value <= 0.0 {
             out.push(violation(
                 "project-enclosure-radiation-temperature",
@@ -236,7 +247,10 @@ pub(super) fn validate(
     }
     let mut names = BTreeSet::new();
     if enclosure.ambient_temperature.is_some()
-        && !enclosure.view_factors.iter().any(|row| row.iter().sum::<f64>() < 1.0)
+        && !enclosure
+            .view_factors
+            .iter()
+            .any(|row| row.iter().sum::<f64>() < 1.0)
     {
         out.push(violation(
             "project-enclosure-radiation-no-escape",

@@ -8,8 +8,8 @@
 
 use fs_flyer::aircraft::wright_openloop_v1;
 use fs_flyer::augmented::{
-    AugmentedEngine, ModeFamily, ROTOR_INERTIA_KG_M2, attribute_modes, build_engine, eig_dense,
-    eigenvalues, wrap_trim_refusal,
+    AugmentedEngine, ModeFamily, ROTOR_INERTIA_KG_M2, attribute_modes, build_engine,
+    canard_control_column, eig_dense, eigenvalues, wrap_trim_refusal,
 };
 use fs_flyer::canardmech::CANARD_MECH_V1;
 use fs_flyer::longitudinal::{IYY_KG_M2, eig4, linearize};
@@ -38,34 +38,7 @@ fn rigid_and_column_for(
 ) {
     let trim = d.trim(RHO, [13.0, 0.06, 0.1, 45.0]).unwrap();
     let rep = linearize(&d, &trim, RHO).unwrap();
-    let h = 0.004;
-    let bp = d
-        .force_buildup(
-            trim.v_mps,
-            trim.alpha_rad,
-            trim.delta_canard_rad + h,
-            trim.omega_prop_rad_s,
-            0.0,
-            RHO,
-        )
-        .unwrap();
-    let bm = d
-        .force_buildup(
-            trim.v_mps,
-            trim.alpha_rad,
-            trim.delta_canard_rad - h,
-            trim.omega_prop_rad_s,
-            0.0,
-            RHO,
-        )
-        .unwrap();
-    let m = d.gross_mass_kg;
-    let b = [
-        (bp.force_n[0] - bm.force_n[0]) / (2.0 * h) / m,
-        (bp.force_n[2] - bm.force_n[2]) / (2.0 * h) / m,
-        (bp.moment_y_nm - bm.moment_y_nm) / (2.0 * h) / IYY_KG_M2,
-        0.0,
-    ];
+    let b = canard_control_column(&d, &trim, RHO).unwrap();
     (d, rep, b)
 }
 
@@ -444,9 +417,13 @@ fn determinism_and_golden() {
     // Golden bump 2026-11-03: accepted-circulation continuation changes trim
     // roundoff and its spectrum. Only the measured x86_64 pin changes;
     // physical mode attribution and sensitivity checks remain unchanged.
+    // Golden bump 2026-11-29 (frankensim-zjdcm): native aarch64 remeasurement
+    // after the 10-28..11-08 physics commits (including det::hypot routing in
+    // dragledger/propcoupling). Verified bit-identical in debug and release on
+    // aarch64; x86_64 awaits remeasurement for the post-11-03 commits.
     #[cfg(target_arch = "aarch64")]
     const EXPECTED_DIGEST: &str =
-        "389e2a7c4f5a97e8c8507e011979571d10cb87d50c3f57d0b06cd38955d29321";
+        "ab4cb03c011565a1a6c99b7ab94d2a93eace0e7624b1a5607a152e174819adf7";
     #[cfg(target_arch = "x86_64")]
     const EXPECTED_DIGEST: &str =
         "39f7c260c70bb8051a8cdee7ef0f57729d34ba368f2fcb853f0cc4e271d5cd1b";

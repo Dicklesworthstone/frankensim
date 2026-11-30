@@ -1,0 +1,490 @@
+{
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "doctrine": "Vendor-neutral commercial kitchen equipment reference catalog for Wave-1 [S-W1] assemblies. Every equipment identifier strictly obeys ^(NSF|ARCH)-[A-Z0-9-]+$ under Law V-L16 with zero commercial brand tokens. Parameters originate from published ASTM, ASHRAE, AHRI, DOE, USDA, and NSF engineering standards.",
+  "equipment": [
+    {
+      "archetype_id": "ARCH-WALKIN-COOLER-18K",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "walk-in-cooler",
+      "citation": "ASHRAE Handbook - Refrigeration Ch. 13 & Ch. 24; AHRI Standard 1250 generic walk-in cooler envelope; Gosney & Olama (1975) C_d=0.663 doorway infiltration",
+      "electrical_supply": {
+        "breaker_amps": 30.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "geometry_mm": {
+        "depth_mm": 3048.0,
+        "door_height_mm": 1981.0,
+        "door_width_mm": 914.0,
+        "height_mm": 2438.0,
+        "width_mm": 3810.0
+      },
+      "heating_source": "CompressorRefrigeration",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/lumped-cooling-coil-walkin",
+        "data/matdb/kitchen-v1/surfaces/doorway-gosney-olama-infiltration",
+        "data/matdb/kitchen-v1/refrigerants/r448a-blend"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2000.0,
+      "si_parameters": {
+        "cop_nominal": 2.65,
+        "door_area_m2": 1.811,
+        "evaporator_capacity_w": 5275.0,
+        "internal_volume_m3": 28.31,
+        "setpoint_k": 274.82,
+        "ua_evap_w_per_k": 660.0,
+        "wall_r_value_m2_k_w": 4.4
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_atm_pa": [
+          75000.0,
+          106000.0
+        ],
+        "T_amb_k": [
+          283.15,
+          325.15
+        ],
+        "T_box_k": [
+          268.15,
+          293.15
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-BLAST-CHILLER-15PAN",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "blast-chiller",
+      "citation": "ASHRAE Handbook - Refrigeration Ch. 29; ASTM F2143 generic commercial 15-pan blast chiller performance envelope",
+      "electrical_supply": {
+        "breaker_amps": 40.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "cold-chain-walkins-blast-chillers-and-ice-machines",
+      "geometry_mm": {
+        "depth_mm": 900.0,
+        "height_mm": 1850.0,
+        "width_mm": 820.0
+      },
+      "heating_source": "CompressorRefrigeration",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/lumped-cooling-coil-blast-chiller",
+        "data/matdb/kitchen-v1/refrigerants/r448a-blend"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 7850.0,
+      "si_parameters": {
+        "air_velocity_m_s": 5.0,
+        "cop_nominal": 1.85,
+        "evaporator_capacity_w": 14500.0,
+        "impingement_htc_w_m2_k": 45.0,
+        "internal_volume_m3": 0.92,
+        "setpoint_k": 268.15
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_atm_pa": [
+          75000.0,
+          106000.0
+        ],
+        "T_amb_k": [
+          283.15,
+          325.15
+        ],
+        "T_box_k": [
+          233.15,
+          288.15
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-CARRIER-INSULATED-6PAN",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "insulated-transport-carrier",
+      "citation": "NSF/ANSI 2 food transport equipment thermal retention envelope (3-4 degF/hr hot closed decay, <1 degF/hr chilled closed gain); Gosney-Olama door-open loss",
+      "electrical_supply": null,
+      "family_slug": "hot-holding-cabinets-and-cambros",
+      "geometry_mm": {
+        "depth_mm": 640.0,
+        "height_mm": 620.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "PassiveInsulated",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/doorway-gosney-olama-infiltration",
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "door_height_m": 0.56,
+        "door_width_m": 0.46,
+        "internal_volume_m3": 0.088,
+        "pan_capacity_2in": 6.0,
+        "ua_w_per_k": 0.78
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_amb_k": [
+          268.15,
+          318.15
+        ],
+        "T_interior_k": [
+          273.15,
+          373.15
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-HOLDING-RADIANT-1200W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "low-temp-radiant-holding-cabinet",
+      "citation": "ASTM F2140 Standard Test Method for Performance of Hot Food Holding Cabinets; low-velocity radiant perimeter cavity design",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "hot-holding-cabinets-and-cambros",
+      "geometry_mm": {
+        "depth_mm": 780.0,
+        "height_mm": 840.0,
+        "width_mm": 570.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 1200.0,
+      "si_parameters": {
+        "cavity_htc_w_m2_k": 4.5,
+        "hold_setpoint_k": 344.15,
+        "liner_emissivity": 0.58,
+        "shell_ua_w_per_k": 2.4
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_cavity_k": [
+          325.0,
+          385.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-HEATLAMP-IR-1500W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "overhead-ir-heat-lamp",
+      "citation": "ASHRAE Fundamentals Ch. 4 thermal radiation view factors; commercial 48-inch 1500 W tubular-sheath strip infrared food warmer at 10 in and 16 in mounting heights",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "overhead-ir-heat-lamps",
+      "geometry_mm": {
+        "depth_mm": 152.0,
+        "height_mm": 64.0,
+        "width_mm": 1219.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 1500.0,
+      "si_parameters": {
+        "element_emissivity_far_ir": 0.88,
+        "element_emissivity_near_ir": 0.85,
+        "element_temp_k": 960.0,
+        "mount_height_high_m": 0.4064,
+        "mount_height_low_m": 0.254
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_element_k": [
+          600.0,
+          1250.0
+        ],
+        "height_m": [
+          0.2,
+          0.55
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-SOUSVIDE-CIRC-1450W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "sous-vide-immersion-circulator",
+      "citation": "USDA FSIS Cooking Guideline (Revised Appendix A, Dec 2021) Salmonella pasteurization tables; Baldwin (2012) Int. J. Gastronomy & Food Science 1(1):15-30",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 120.0
+      },
+      "family_slug": "sous-vide-immersion-circulators",
+      "geometry_mm": {
+        "depth_mm": 325.0,
+        "height_mm": 370.0,
+        "width_mm": 530.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/kinetics/usda-fsis-salmonella-lethality",
+        "data/matdb/kitchen-v1/foods/beef-ribeye-steak",
+        "data/matdb/kitchen-v1/foods/chicken-breast-skinless"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 1450.0,
+      "si_parameters": {
+        "bath_htc_w_m2_k": 1400.0,
+        "bath_setpoint_k": 333.15,
+        "bath_volume_m3": 0.024,
+        "impeller_flow_l_min": 17.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_bath_k": [
+          313.15,
+          368.15
+        ],
+        "thickness_mm": [
+          10.0,
+          80.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-TOASTER-CONVEYOR-2800W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "conveyor-radiant-toaster",
+      "citation": "ASTM F1695 generic commercial conveyor toaster envelope; Zhang & Datta (2006) bread thermal transport; KM0.4 Arrhenius-a_w Maillard kinetics",
+      "electrical_supply": {
+        "breaker_amps": 20.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "conveyor-and-popup-toasters",
+      "geometry_mm": {
+        "depth_mm": 540.0,
+        "height_mm": 390.0,
+        "width_mm": 440.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/foods/bread-white-crumb",
+        "data/matdb/kitchen-v1/kinetics/maillard-browning",
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 2800.0,
+      "si_parameters": {
+        "belt_length_m": 0.42,
+        "belt_width_m": 0.35,
+        "dwell_fast_s": 35.0,
+        "dwell_medium_s": 60.0,
+        "dwell_slow_s": 90.0,
+        "emitter_temp_k": 1030.0,
+        "tube_view_factor": 0.135
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_emitter_k": [
+          700.0,
+          1300.0
+        ],
+        "dwell_s": [
+          20.0,
+          150.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-AIRFRY-CONV-3600W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-air-fryer",
+      "citation": "ASHRAE Fundamentals Ch. 4 forced impingement convection; ASTM F1496 commercial high-velocity convection envelope; KM0.4 Maillard browning",
+      "electrical_supply": {
+        "breaker_amps": 25.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "commercial-air-fryers",
+      "geometry_mm": {
+        "depth_mm": 520.0,
+        "height_mm": 440.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut",
+        "data/matdb/kitchen-v1/kinetics/maillard-browning"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 3600.0,
+      "si_parameters": {
+        "cavity_setpoint_k": 473.15,
+        "jet_velocity_single_layer_m_s": 14.0,
+        "overloaded_drag_factor": 6.2,
+        "single_layer_drag_pa_s2_m6": 4800.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_air_k": [
+          373.15,
+          503.15
+        ],
+        "velocity_m_s": [
+          2.0,
+          20.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-RANGE-GAS-6B-180K",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "open-top-gas-range",
+      "citation": "ASTM F1521 Standard Test Methods for Performance of Range Tops (35-42% emergent open-top gas efficiency); PG&E FSTC Commercial Range Design Guide; NFPA 54 gas header sizing",
+      "electrical_supply": null,
+      "family_slug": "gas-ranges-and-woks",
+      "gas_supply": {
+        "fuel": "NaturalGas",
+        "manifold_pressure_pa": 996.35,
+        "rated_input_w": 60000.0
+      },
+      "geometry_mm": {
+        "depth_mm": 864.0,
+        "height_mm": 914.0,
+        "width_mm": 914.0
+      },
+      "heating_source": "GasBurner",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/surfaces/cookware-cast-iron-seasoned"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 60000.0,
+      "si_parameters": {
+        "burner_count": 6.0,
+        "burner_rated_lhv_w": 10000.0,
+        "design_equivalence_ratio": 0.72,
+        "header_length_m": 18.0,
+        "standoff_gap_m": 0.038
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_atm_pa": [
+          75000.0,
+          106000.0
+        ],
+        "turndown": [
+          0.1,
+          1.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-RANGE-ELEC-6B-18KW",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "electric-radiant-range",
+      "citation": "ASTM F1521 Standard Test Methods for Performance of Range Tops (70-74% commercial electric radiant coil/plate efficiency); PG&E FSTC Range Performance Summary",
+      "electrical_supply": {
+        "breaker_amps": 80.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "electric-and-induction-ranges",
+      "geometry_mm": {
+        "depth_mm": 864.0,
+        "height_mm": 914.0,
+        "width_mm": 914.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 18000.0,
+      "si_parameters": {
+        "coil_area_m2": 0.038,
+        "coil_contact_fraction": 0.1,
+        "element_count": 6.0,
+        "element_rated_w": 3000.0,
+        "view_factor_coil_to_pan": 0.85
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_pan_k": [
+          290.0,
+          520.0
+        ],
+        "power_fraction": [
+          0.0,
+          1.0
+        ]
+      },
+      "wave": "Wave 1"
+    },
+    {
+      "archetype_id": "ARCH-BOOSTER-180F-36KW",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "dish-pit-sanitizing-booster-heater",
+      "citation": "NSF/ANSI 3 Commercial Warewashing Equipment (180 degF = 355.37 K final sanitizing rinse); US FDA Food Code 2022 Sec. 4-501.112; NEC 210.20 3-phase continuous load",
+      "electrical_supply": {
+        "breaker_amps": 150.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "dish-pit-booster-heater-and-warewasher-load",
+      "geometry_mm": {
+        "depth_mm": 610.0,
+        "height_mm": 540.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304"
+      ],
+      "provenance": "published-standard",
+      "rated_power_w": 36000.0,
+      "si_parameters": {
+        "inlet_water_temp_k": 316.48,
+        "jacket_ua_w_per_k": 3.8,
+        "min_sanitize_rinse_k": 355.37,
+        "racks_per_hour_surge": 40.0,
+        "rinse_duration_s": 12.0,
+        "rinse_volume_m3_per_rack": 0.00511,
+        "tank_volume_m3": 0.03785,
+        "thermostat_off_k": 359.82,
+        "thermostat_on_k": 357.59
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_inlet_k": [
+          283.15,
+          345.0
+        ],
+        "T_tank_k": [
+          300.0,
+          370.0
+        ]
+      },
+      "wave": "Wave 1"
+    }
+  ],
+  "schema": "frankensim-kitchen-equipment-catalog-v1",
+  "schema_version": 1
+}

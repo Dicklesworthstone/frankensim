@@ -1,0 +1,469 @@
+{
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "doctrine": "Vendor-neutral commercial kitchen equipment reference catalog for Wave-2a stovetop, pan-searing, boiling, wine-deglazing, griddle, charbroiler, and deep-fryer assemblies (KM9.2a). Every archetype identifier strictly satisfies ^(NSF|ARCH)-[A-Z0-9-]+$ under Law V-L16 with zero OEM brand tokens.",
+  "equipment": [
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "induction-hob",
+      "citation": "ASTM F1521 commercial induction cooktop boiling efficiency band (84-90%); IEC 60335-2-36 induction safety cutout envelope (20 mm pan-lift, non-magnetic low-impedance refusal)",
+      "electrical_supply": {
+        "breaker_amps": 25.0,
+        "phases": 1,
+        "voltage_v": 208.0
+      },
+      "family_slug": "electric-and-induction-ranges",
+      "geometry_mm": {
+        "coil_inner_diameter_mm": 60.0,
+        "coil_outer_diameter_mm": 220.0,
+        "depth_mm": 430.0,
+        "height_mm": 115.0,
+        "width_mm": 360.0
+      },
+      "heating_source": "InductionCoil",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-cast-iron-seasoned",
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/surfaces/cookware-aluminum-anodized"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "coil_inner_diameter_m": 0.06,
+        "coil_outer_diameter_m": 0.22,
+        "coil_turns": 24.0,
+        "freq_max_hz": 100000.0,
+        "freq_min_hz": 20000.0,
+        "inverter_efficiency": 0.955,
+        "max_pan_gap_m": 0.02,
+        "min_pan_diameter_m": 0.1
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_pan_k": [
+          273.15,
+          1043.0
+        ],
+        "freq_hz": [
+          20000.0,
+          100000.0
+        ],
+        "gap_m": [
+          0.002,
+          0.02
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-STOCKPOT-20QT-SS",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-stockpot",
+      "citation": "NSF/ANSI 2 commercial heavy-gauge tri-ply magnetic stainless 20-quart stockpot geometry; Incropera Table 10.1 SS304 Rohsenow boiling surface (C_sf=0.0130)",
+      "electrical_supply": null,
+      "family_slug": "boiling-pots-tilt-skillets-and-kettles",
+      "geometry_mm": {
+        "diameter_mm": 305.0,
+        "height_mm": 270.0,
+        "wall_thickness_mm": 2.9
+      },
+      "heating_source": "InductionCoil",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/stock-chicken-unsalted",
+        "data/matdb/kitchen-v1/foods/pasta-semolina-dry"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "base_area_m2": 0.07306,
+        "brim_height_m": 0.27,
+        "capacity_l": 18.93,
+        "empty_mass_kg": 3.4,
+        "rohsenow_c_sf": 0.013
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_vessel_pa": [
+          75000.0,
+          200000.0
+        ],
+        "T_liq_k": [
+          273.15,
+          420.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-TILTSKILLET-30GAL",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "tilting-braising-pan",
+      "citation": "ASTM F1785 commercial 30-gallon electric/gas tilting braising pan / skillet envelope (clad 16 mm platen, 18 kW class)",
+      "electrical_supply": {
+        "breaker_amps": 70.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "boiling-pots-tilt-skillets-and-kettles",
+      "geometry_mm": {
+        "depth_mm": 864.0,
+        "height_mm": 1067.0,
+        "pan_depth_mm": 230.0,
+        "width_mm": 914.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/sauce-demi-glace-reduced"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 18000.0,
+      "si_parameters": {
+        "base_area_m2": 0.48,
+        "capacity_l": 113.6,
+        "platen_thickness_m": 0.016
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_platen_k": [
+          293.15,
+          505.37
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-SKILLET-12IN-CI",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "cast-iron-skillet",
+      "citation": "Seasoned gray cast-iron 12-inch commercial searing skillet (4 mm base, k=55 W/(m K), seasoned polymer IR emissivity 0.88, ferromagnetic Curie 1043 K)",
+      "electrical_supply": null,
+      "family_slug": "frying-pans-and-searing",
+      "geometry_mm": {
+        "diameter_mm": 305.0,
+        "height_mm": 55.0,
+        "wall_thickness_mm": 4.0
+      },
+      "heating_source": "InductionCoil",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-cast-iron-seasoned",
+        "data/matdb/kitchen-v1/foods/beef-ribeye-steak",
+        "data/matdb/kitchen-v1/foods/chicken-breast-skinless"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "base_area_m2": 0.053093,
+        "empty_mass_kg": 3.4,
+        "ir_emissivity": 0.88,
+        "k_w_m_k": 55.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_wall_k": [
+          273.15,
+          650.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-SKILLET-12IN-TRIPLY",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "triply-stainless-skillet",
+      "citation": "Tri-ply magnetic stainless 12-inch saut\u00e9/deglazing skillet (0.6 mm 430 SS + 1.8 mm 3004 Al + 0.5 mm 304 SS, bare SS304 emissivity 0.20, NRTL wine deglaze & fond dissolution)",
+      "electrical_supply": null,
+      "family_slug": "wine-deglazing-and-pan-sauces",
+      "geometry_mm": {
+        "diameter_mm": 305.0,
+        "height_mm": 55.0,
+        "wall_thickness_mm": 2.9
+      },
+      "heating_source": "InductionCoil",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ss304",
+        "data/matdb/kitchen-v1/foods/wine-dry-red-14abv",
+        "data/matdb/kitchen-v1/oils/butter-unsalted"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "base_area_m2": 0.053093,
+        "empty_mass_kg": 1.65,
+        "ir_emissivity": 0.2,
+        "rohsenow_c_sf": 0.013
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_wall_k": [
+          273.15,
+          600.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-SKILLET-10IN-PTFE",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "ptfe-nonstick-skillet",
+      "citation": "Commercial 10-inch PTFE-coated magnetic stainless omelet/egg skillet with mandatory 260 C (533.15 K) fluoropolymer thermal safety ceiling",
+      "electrical_supply": null,
+      "family_slug": "frying-pans-and-searing",
+      "geometry_mm": {
+        "diameter_mm": 254.0,
+        "height_mm": 48.0,
+        "wall_thickness_mm": 3.0
+      },
+      "heating_source": "InductionCoil",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-ptfe-nonstick",
+        "data/matdb/kitchen-v1/foods/egg-whole-liquid",
+        "data/matdb/kitchen-v1/oils/butter-unsalted"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "base_area_m2": 0.038,
+        "empty_mass_kg": 1.15,
+        "ptfe_max_setpoint_k": 533.15
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_wall_k": [
+          273.15,
+          533.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-GRIDDLE-36IN-GAS",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-flat-top-griddle",
+      "citation": "ASTM F1275 heavy-duty 36-inch thermostatic gas flat-top griddle (1-inch / 25.4 mm polished steel platen, 3 independent 30k BTU/h burners, ~15 F / 8.33 K uniformity band, 24 frozen 4 oz patty heavy-load recovery)",
+      "electrical_supply": null,
+      "family_slug": "griddles-charbroilers-and-salamanders",
+      "gas_supply": {
+        "fuel": "NaturalGas",
+        "manifold_pressure_pa": 996.35,
+        "rated_input_w": 26400.0
+      },
+      "geometry_mm": {
+        "depth_mm": 610.0,
+        "height_mm": 381.0,
+        "platen_thickness_mm": 25.4,
+        "width_mm": 914.0
+      },
+      "heating_source": "GasBurner",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-carbon-steel",
+        "data/matdb/kitchen-v1/foods/beef-ground-80-20-patty"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 26400.0,
+      "si_parameters": {
+        "burner_zones": 3.0,
+        "idle_energy_target_w": 2800.0,
+        "platen_area_m2": 0.55754,
+        "platen_thickness_m": 0.0254,
+        "setpoint_k": 449.82,
+        "uniformity_band_k": 8.33
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_platen_k": [
+          350.0,
+          533.15
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-CHARBROILER-36IN-IR",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-ir-charbroiler",
+      "citation": "ASTM F1695 commercial 36-inch radiant infrared charbroiler (porous ceramic IR burner plaques beneath cast-iron searing grates, 2-band near/far IR + grate contact sear striping)",
+      "electrical_supply": null,
+      "family_slug": "griddles-charbroilers-and-salamanders",
+      "gas_supply": {
+        "fuel": "NaturalGas",
+        "manifold_pressure_pa": 996.35,
+        "rated_input_w": 26400.0
+      },
+      "geometry_mm": {
+        "depth_mm": 610.0,
+        "grate_bar_pitch_mm": 18.0,
+        "height_mm": 406.0,
+        "width_mm": 914.0
+      },
+      "heating_source": "GasBurner",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/surfaces/cookware-cast-iron-bare",
+        "data/matdb/kitchen-v1/foods/beef-ribeye-steak"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 26400.0,
+      "si_parameters": {
+        "burner_zones": 3.0,
+        "grate_contact_fraction": 0.28,
+        "plaque_emissivity": 0.9,
+        "plaque_temp_k": 1180.0
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "T_grate_k": [
+          450.0,
+          700.0
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-FRYER-GAS-50LB",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-gas-deep-fryer",
+      "citation": "ASTM F1361 heavy-duty 50-lb (22.7 kg) commercial gas tube-fired deep-fat fryer (>=50% heavy-load cooking energy efficiency, stably-stratified sub-tube cold zone, UL 197 450 F latching high-limit cutoff)",
+      "electrical_supply": null,
+      "family_slug": "commercial-deep-fryers",
+      "gas_supply": {
+        "fuel": "NaturalGas",
+        "manifold_pressure_pa": 996.35,
+        "rated_input_w": 32200.0
+      },
+      "geometry_mm": {
+        "cavity_depth_mm": 400.0,
+        "cavity_height_mm": 300.0,
+        "cavity_width_mm": 400.0,
+        "depth_mm": 864.0,
+        "height_mm": 1168.0,
+        "width_mm": 394.0
+      },
+      "heating_source": "GasBurner",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/oils/oil-canola-refined",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut",
+        "data/matdb/kitchen-v1/kinetics/frying-oil-degradation-kinetics"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 32200.0,
+      "si_parameters": {
+        "active_oil_mass_kg": 18.0,
+        "coldzone_oil_mass_kg": 4.7,
+        "coldzone_ua_w_k": 0.2,
+        "f1361_min_heavy_load_eff": 0.5,
+        "setpoint_k": 449.82,
+        "ul197_high_limit_k": 505.37
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_vessel_pa": [
+          80000.0,
+          106000.0
+        ],
+        "T_oil_k": [
+          373.15,
+          505.37
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-FRYER-ELEC-50LB",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-electric-deep-fryer",
+      "citation": "ASTM F2144 heavy-duty 50-lb (22.7 kg) commercial electric immersed-element deep-fat fryer (>=80% heavy-load cooking energy efficiency, sub-element cold zone, UL 197 450 F latching high-limit cutoff)",
+      "electrical_supply": {
+        "breaker_amps": 70.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "commercial-deep-fryers",
+      "geometry_mm": {
+        "cavity_depth_mm": 400.0,
+        "cavity_height_mm": 300.0,
+        "cavity_width_mm": 400.0,
+        "depth_mm": 864.0,
+        "height_mm": 1168.0,
+        "width_mm": 394.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/oils/oil-canola-refined",
+        "data/matdb/kitchen-v1/foods/potato-russet-fry-cut",
+        "data/matdb/kitchen-v1/kinetics/frying-oil-degradation-kinetics"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 17000.0,
+      "si_parameters": {
+        "active_oil_mass_kg": 18.0,
+        "coldzone_oil_mass_kg": 4.7,
+        "coldzone_ua_w_k": 0.2,
+        "f2144_min_heavy_load_eff": 0.8,
+        "setpoint_k": 449.82,
+        "ul197_high_limit_k": 505.37
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_vessel_pa": [
+          80000.0,
+          106000.0
+        ],
+        "T_oil_k": [
+          373.15,
+          505.37
+        ]
+      },
+      "wave": "Wave 2"
+    },
+    {
+      "archetype_id": "ARCH-FRYER-PRESSURE-12PSIG",
+      "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+      "category": "commercial-pressure-fryer",
+      "citation": "Commercial 50-lb 12 psig (184.06 kPa abs) sealed electric pressure fryer elevating internal food water boiling point to ~117.7 C while preserving sub-element cold zone and UL 197 450 F safety cutoff",
+      "electrical_supply": {
+        "breaker_amps": 70.0,
+        "phases": 3,
+        "voltage_v": 208.0
+      },
+      "family_slug": "commercial-deep-fryers",
+      "geometry_mm": {
+        "cavity_depth_mm": 400.0,
+        "cavity_height_mm": 350.0,
+        "cavity_width_mm": 400.0,
+        "depth_mm": 864.0,
+        "height_mm": 1220.0,
+        "width_mm": 460.0
+      },
+      "heating_source": "ElectricResistance",
+      "matdb_pack_refs": [
+        "data/matdb/kitchen-v1/oils/oil-peanut-refined",
+        "data/matdb/kitchen-v1/foods/chicken-thigh-skin-on"
+      ],
+      "provenance": "derived/published-standard",
+      "rated_power_w": 17000.0,
+      "si_parameters": {
+        "active_oil_mass_kg": 19.0,
+        "coldzone_oil_mass_kg": 3.7,
+        "headspace_pressure_pa": 184062.0,
+        "relief_gauge_psig": 12.0,
+        "setpoint_k": 438.71,
+        "ul197_high_limit_k": 505.37
+      },
+      "source_tier": "published-standard",
+      "validity_domain": {
+        "P_vessel_pa": [
+          101325.0,
+          200000.0
+        ],
+        "T_oil_k": [
+          373.15,
+          505.37
+        ]
+      },
+      "wave": "Wave 2"
+    }
+  ],
+  "schema": "frankensim-kitchen-equipment-catalog-v1",
+  "wave": "Wave 2a"
+}

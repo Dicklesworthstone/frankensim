@@ -26,7 +26,7 @@
 import * as THREE from "three";
 import { GLTFLoader, type GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { MeshoptDecoder } from "three/examples/jsm/libs/meshopt_decoder.module.js";
-import type { Detail } from "./shop";
+import { applyMatrixInto, applyNormalInto, attributeValues, type Detail } from "./shop";
 
 export type Cohort = "p05" | "p50" | "p95";
 export type Side = "L" | "R";
@@ -1125,6 +1125,8 @@ interface Look {
   nail: THREE.Color;
   hair: THREE.Color;
   white: THREE.Color;
+  /** The stand collar: the jacket's own cloth for chef whites, a shirt's for plain clothes. */
+  collar: THREE.Color;
   button: THREE.Color;
   apron: THREE.Color;
   apronTie: THREE.Color;
@@ -1134,9 +1136,14 @@ interface Look {
   cap: THREE.Color;
   sleeves: "rolled" | "cuffed";
   shoes: "clog" | "shoe";
-  capKind: "skull" | "toque";
+  capKind: "skull" | "toque" | "none";
   check: boolean;
   bun: boolean;
+  /** Whether the bib apron is worn: always in chef whites, never in plain clothes. */
+  apronOn: boolean;
+  /** Whether the caller named this person's skin and hair tones, which the detailed body then takes too. */
+  skinNamed: boolean;
+  hairNamed: boolean;
 }
 
 /** The flap edge of the double-breasted front, x on the person's right side, as a function of height. */
@@ -1198,7 +1205,7 @@ function buildJacket(soup: Soup, B: Body, T: Torso, L: Look, detail: Detail): vo
     const t = smooth(B.neckBaseY, B.neckBaseY + cH, p.y) * 0.45;
     return [[BI.spine_03!, 1 - t], [BI.neck!, t]];
   };
-  loft(soup, cRings, { closed: false, w: (_i, _j, p) => neckW(p), color: L.white, out: (_i, _j, p) => V(p.x, 0, p.z - cz) });
+  loft(soup, cRings, { closed: false, w: (_i, _j, p) => neckW(p), color: L.collar, out: (_i, _j, p) => V(p.x, 0, p.z - cz) });
 
   // Knotted cloth buttons: two columns down the double-breasted front.
   const rows = detail === 0 ? 0 : 5;
@@ -2087,7 +2094,7 @@ function buildHead(skin: Soup, whites: Soup, hair: Soup, B: Body, L: Look, detai
       band.push(row);
     }
     loft(whites, band, { w: () => head, color: L.cap, out: (_i, _j, p) => p.clone().sub(Hs.c) });
-  } else {
+  } else if (L.capKind === "toque") {
     // A pleated paper toque: a headband, a column of pleats flaring out, a puffed crown.
     const nU = detail === 2 ? 48 : detail === 1 ? 32 : 10;
     const pleats = detail === 0 ? 0 : 24;
@@ -2393,6 +2400,14 @@ export interface StaffOptions {
    * `ready`), with the procedural body drawn until then and kept if the file cannot be had. "procedural": that alone.
    */
   body?: "detailed" | "procedural";
+  /**
+   * Plain clothes in place of chef whites: the jacket's cloth, a shirt collar under it, no apron and no cap. For
+   * people outside the kitchen who are still this system's people; trousers and shoes follow `trousers` and `shoes`.
+   */
+  plain?: { jacket?: THREE.ColorRepresentation };
+  /** Skin and hair tones (default: chosen from the seed). */
+  skin?: THREE.ColorRepresentation;
+  hair?: THREE.ColorRepresentation;
 }
 
 const SKIN = ["#f2cdb0", "#e8b896", "#d29a72", "#b97d56", "#9a6141", "#7a4a30", "#5c3622", "#f0c6a0"];
@@ -2401,34 +2416,38 @@ const APRONS = ["#26344d", "#e8e5dc", "#3b3d43", "#4a5a6e", "#5a4632", "#45563f"
 
 function makeLook(cohort: Cohort, o: StaffOptions): Look {
   const r = rng((o.seed ?? 1) * 7919 + (cohort === "p05" ? 11 : cohort === "p50" ? 23 : 37));
-  const pick = <T>(a: readonly T[]) => a[Math.floor(r() * a.length) % a.length]!;
-  const skin = new THREE.Color(pick(SKIN));
-  const hair = new THREE.Color(pick(HAIR));
-  const white = new THREE.Color("#f3f1ea");
+  const pick = <T>(a: readonly T[]): T => a[Math.floor(r() * a.length) % a.length]!;
+  const skin = new THREE.Color(o.skin ?? pick(SKIN));
+  const hair = new THREE.Color(o.hair ?? pick(HAIR));
+  const white = new THREE.Color(o.plain?.jacket ?? "#f3f1ea");
   const apron = new THREE.Color(o.apron ?? pick(APRONS));
   const tie = apron.clone().multiplyScalar(0.82);
-  const check = o.trousers ? o.trousers === "check" : r() < 0.6;
-  const shoes = o.shoes ?? (r() < 0.55 ? "clog" : "shoe");
+  const check = o.trousers ? o.trousers === "check" : !o.plain && r() < 0.6;
+  const shoes = o.shoes ?? (o.plain ? "shoe" : r() < 0.55 ? "clog" : "shoe");
   const upper = new THREE.Color(r() < 0.82 ? "#151517" : "#e9e7e2");
-  const capKind = o.cap ?? (r() < 0.72 ? "skull" : "toque");
+  const capKind = o.plain ? "none" : (o.cap ?? (r() < 0.72 ? "skull" : "toque"));
   return {
     skin,
     skinDark: skin.clone().multiplyScalar(0.8),
     nail: skin.clone().lerp(new THREE.Color("#f4d9d4"), 0.55),
     hair,
     white,
-    button: r() < 0.75 ? white.clone().multiplyScalar(0.97) : new THREE.Color("#1d1d1f"),
+    button: o.plain ? white.clone().multiplyScalar(0.55) : r() < 0.75 ? white.clone().multiplyScalar(0.97) : new THREE.Color("#1d1d1f"),
+    collar: o.plain ? new THREE.Color("#f3f1ea") : white.clone(),
     apron,
     apronTie: tie,
     trousers: check ? new THREE.Color("#ffffff") : new THREE.Color("#1c1d21"),
     upper,
     sole: new THREE.Color(shoes === "clog" ? "#232325" : "#3a3b3e"),
     cap: capKind === "skull" && r() < 0.4 ? new THREE.Color("#1e1f22") : white.clone(),
-    sleeves: o.sleeves ?? (r() < 0.6 ? "rolled" : "cuffed"),
+    sleeves: o.sleeves ?? (o.plain ? "cuffed" : r() < 0.6 ? "rolled" : "cuffed"),
     shoes,
     capKind,
     check,
-    bun: r() < (cohort === "p05" ? 0.7 : cohort === "p50" ? 0.3 : 0.05),
+    bun: o.plain ? false : r() < (cohort === "p05" ? 0.7 : cohort === "p50" ? 0.3 : 0.05),
+    apronOn: !o.plain,
+    skinNamed: o.skin !== undefined,
+    hairNamed: o.hair !== undefined,
   };
 }
 
@@ -2661,6 +2680,9 @@ interface DetailedPart {
 }
 interface DetailedAsset {
   parts: DetailedPart[];
+  /** Mean linear luminance of the file's skin and hair textures, to tint them by. */
+  skinLum: number;
+  hairLum: number;
 }
 
 const assetCache = new Map<Cohort, Promise<DetailedAsset>>();
@@ -2680,28 +2702,217 @@ export function loadDetailedBody(cohort: Cohort): Promise<DetailedAsset> {
 const _dm = new THREE.Matrix4();
 const _dn = new THREE.Matrix3();
 const _dp = new THREE.Vector3();
-const _dq = new THREE.Vector3();
 
-function metresPerUv(g: THREE.BufferGeometry): number {
+/**
+ * Metres of surface per unit of UV: the square root of the triangles' total area over their total area in UV. Read
+ * over the arrays, with Vector3's subtract, cross and length written out in its order.
+ */
+export function metresPerUv(g: THREE.BufferGeometry): number {
   const pos = g.getAttribute("position");
   const uv = g.getAttribute("uv");
   if (!uv) return 1;
   const ix = g.index;
   const n = ix ? ix.count : pos.count;
-  const at = (k: number) => (ix ? ix.getX(k) : k);
+  const P = attributeValues(pos, 3);
+  const U = attributeValues(uv, 2);
+  const I = ix ? attributeValues(ix, 1) : null;
   let a3 = 0;
   let a2 = 0;
-  const p = [V(), V(), V()];
-  const u = [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()];
   for (let t = 0; t + 2 < n; t += 3) {
-    for (let k = 0; k < 3; k++) {
-      p[k]!.fromBufferAttribute(pos as THREE.BufferAttribute, at(t + k));
-      u[k]!.fromBufferAttribute(uv as THREE.BufferAttribute, at(t + k));
-    }
-    a3 += _dp.subVectors(p[1]!, p[0]!).cross(_dq.subVectors(p[2]!, p[0]!)).length() / 2;
-    a2 += Math.abs((u[1]!.x - u[0]!.x) * (u[2]!.y - u[0]!.y) - (u[2]!.x - u[0]!.x) * (u[1]!.y - u[0]!.y)) / 2;
+    const i0 = I ? I[t]! : t;
+    const i1 = I ? I[t + 1]! : t + 1;
+    const i2 = I ? I[t + 2]! : t + 2;
+    const x0 = P[i0 * 3]!;
+    const y0 = P[i0 * 3 + 1]!;
+    const z0 = P[i0 * 3 + 2]!;
+    // (p1 - p0) × (p2 - p0)
+    const ax = P[i1 * 3]! - x0;
+    const ay = P[i1 * 3 + 1]! - y0;
+    const az = P[i1 * 3 + 2]! - z0;
+    const bx = P[i2 * 3]! - x0;
+    const by = P[i2 * 3 + 1]! - y0;
+    const bz = P[i2 * 3 + 2]! - z0;
+    const cx = ay * bz - az * by;
+    const cy = az * bx - ax * bz;
+    const cz = ax * by - ay * bx;
+    a3 += Math.sqrt(cx * cx + cy * cy + cz * cz) / 2;
+    const u0 = U[i0 * 2]!;
+    const v0 = U[i0 * 2 + 1]!;
+    a2 += Math.abs((U[i1 * 2]! - u0) * (U[i2 * 2 + 1]! - v0) - (U[i2 * 2]! - u0) * (U[i1 * 2 + 1]! - v0)) / 2;
   }
   return a2 > 0 ? Math.sqrt(a3 / a2) : 1;
+}
+
+/**
+ * Tuck the skin under a garment, as a tailor would: skin the cloth covers moves as the cloth does, and skin deep under
+ * it is dropped. A body's skin and its jacket are skinned to the bones separately, so where they differ a bowed head
+ * or a bent back pushes the skin out through the cloth (the neck's base through the back of the collar). Skin under
+ * the cloth (behind the nearest cloth corner's outward normal, or within `out` metres outside it) takes that corner's
+ * bone weights and is set 4 mm under the cloth, both fading back within 0.3 to 1.2 cm of the cloth's open edges
+ * (collar, cuffs, hem, front) so skin an opening shows stays and moves as it was; skin past an opening is outside.
+ * Skin triangles all of whose corners are under the cloth and more than `margin` from an open edge are dropped. The
+ * cloth's corners are welded by position first, so its texture seams are not taken for edges. Both geometries in bind
+ * pose, skinIndex already in this rig's bone order. Returns the skin corners retargeted and the triangles dropped.
+ */
+export function tuckUnder(skin: THREE.BufferGeometry, cover: THREE.BufferGeometry, margin = 0.03, out = 0.004): { moved: number; dropped: number } {
+  /** Metres outside the cloth that skin far from its openings still counts as through it. */
+  const POKE = 0.015;
+  /** Metres under the cloth the skin it covers is set. */
+  const DEEP = 0.004;
+  let deflated = false;
+  const none = { moved: 0, dropped: 0 };
+  const cpA = cover.getAttribute("position");
+  const spA = skin.getAttribute("position");
+  const ci = cover.getIndex();
+  const si = skin.getIndex();
+  const ciA = cover.getAttribute("skinIndex");
+  const cwA = cover.getAttribute("skinWeight");
+  const siA = skin.getAttribute("skinIndex");
+  const swA = skin.getAttribute("skinWeight");
+  if (!cpA || !spA || !ci || !si || !ciA || !cwA || !siA || !swA) return none;
+  if (!cover.getAttribute("normal")) cover.computeVertexNormals();
+  const cp = attributeValues(cpA, 3);
+  const cn = attributeValues(cover.getAttribute("normal"), 3);
+  const sp = attributeValues(spA, 3);
+  const snA = skin.getAttribute("normal");
+  const sn = snA ? attributeValues(snA, 3) : null;
+  const cI = attributeValues(ciA, 4);
+  const cW = attributeValues(cwA, 4);
+  const nC = cpA.count;
+  const nS = spA.count;
+  // Weld the cloth's corners (to a tenth of a millimetre) and find its open edges: edges of one triangle only.
+  const q = (v: number) => Math.round(v * 1e4) + 32768;
+  const weld = new Int32Array(nC);
+  const seen = new Map<number, number>();
+  for (let v = 0; v < nC; v++) {
+    const key = (q(cp[3 * v]!) * 65536 + q(cp[3 * v + 1]!)) * 65536 + q(cp[3 * v + 2]!);
+    let w = seen.get(key);
+    if (w === undefined) seen.set(key, (w = v));
+    weld[v] = w;
+  }
+  const edges = new Map<number, number>();
+  for (let t = 0; t < ci.count; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = weld[ci.getX(t + e)]!;
+      const b = weld[ci.getX(t + ((e + 1) % 3))]!;
+      const key = a < b ? a * nC + b : b * nC + a;
+      edges.set(key, (edges.get(key) ?? 0) + 1);
+    }
+  const onRim = new Uint8Array(nC);
+  // At a rim corner, the way into the cloth: the mean of its edges (the edges along the rim cancel).
+  const inward = new Float64Array(3 * nC);
+  for (const [key, n] of edges) {
+    const a = Math.floor(key / nC);
+    const b = key % nC;
+    if (n === 1) onRim[a] = onRim[b] = 1;
+    for (let k = 0; k < 3; k++) {
+      inward[3 * a + k] = (inward[3 * a + k] ?? 0) + cp[3 * b + k]! - cp[3 * a + k]!;
+      inward[3 * b + k] = (inward[3 * b + k] ?? 0) + cp[3 * a + k]! - cp[3 * b + k]!;
+    }
+  }
+  // Buckets of the cloth's welded corners and of its rim corners.
+  const cell = Math.max(margin, 0.02);
+  const B = 1024;
+  const bk = (bx: number, by: number, bz: number) => ((bx + B / 2) * B + (by + B / 2)) * B + (bz + B / 2);
+  const grid = new Map<number, number[]>();
+  const rimGrid = new Map<number, number[]>();
+  for (let v = 0; v < nC; v++) {
+    if (weld[v] !== v) continue;
+    const key = bk(Math.floor(cp[3 * v]! / cell), Math.floor(cp[3 * v + 1]! / cell), Math.floor(cp[3 * v + 2]! / cell));
+    for (const g of onRim[v] ? [grid, rimGrid] : [grid]) {
+      const l = g.get(key);
+      if (l) l.push(v);
+      else g.set(key, [v]);
+    }
+  }
+  // The skin's own weights, to be rewritten where it is retargeted.
+  const sI = Float64Array.from(attributeValues(siA, 4));
+  const sW = Float64Array.from(attributeValues(swA, 4));
+  const covered = new Uint8Array(nS);
+  const acc = new Map<number, number>();
+  let moved = 0;
+  for (let v = 0; v < nS; v++) {
+    const x = sp[3 * v]!;
+    const y = sp[3 * v + 1]!;
+    const z = sp[3 * v + 2]!;
+    const bx = Math.floor(x / cell);
+    const by = Math.floor(y / cell);
+    const bz = Math.floor(z / cell);
+    let best = -1;
+    let bd = Infinity;
+    let rd = Infinity;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) {
+          const key = bk(bx + dx, by + dy, bz + dz);
+          for (const c of grid.get(key) ?? []) {
+            const d = (cp[3 * c]! - x) ** 2 + (cp[3 * c + 1]! - y) ** 2 + (cp[3 * c + 2]! - z) ** 2;
+            if (d < bd) {
+              bd = d;
+              best = c;
+            }
+          }
+          for (const c of rimGrid.get(key) ?? []) rd = Math.min(rd, (cp[3 * c]! - x) ** 2 + (cp[3 * c + 1]! - y) ** 2 + (cp[3 * c + 2]! - z) ** 2);
+        }
+    if (best < 0) continue;
+    // The cloth's outer face only: an inner face (a lining, the inside of a collar) faces the skin, not away with it.
+    if (sn && cn[3 * best]! * sn[3 * v]! + cn[3 * best + 1]! * sn[3 * v + 1]! + cn[3 * best + 2]! * sn[3 * v + 2]! < 0.3) continue;
+    const side = (x - cp[3 * best]!) * cn[3 * best]! + (y - cp[3 * best + 1]!) * cn[3 * best + 1]! + (z - cp[3 * best + 2]!) * cn[3 * best + 2]!;
+    // Past an opening (beyond a cuff, above a collar), not under the cloth.
+    if (onRim[best]) {
+      const ix = inward[3 * best]!;
+      const iy = inward[3 * best + 1]!;
+      const iz = inward[3 * best + 2]!;
+      // Along the cloth: the inward way and the offset with their parts along the normal taken out.
+      const inN = ix * cn[3 * best]! + iy * cn[3 * best + 1]! + iz * cn[3 * best + 2]!;
+      if ((x - cp[3 * best]!) * ix + (y - cp[3 * best + 1]!) * iy + (z - cp[3 * best + 2]!) * iz - side * inN < 0) continue;
+    }
+    const rim = Math.sqrt(rd);
+    // Under the cloth, or through it: skin a little outside the cloth, close to it and far from any opening, is skin
+    // the file already pushes through (an apron strap hides it at rest).
+    if (side > out && !(side < POKE && bd < POKE * POKE && rim > margin)) continue;
+    if (rim > margin) covered[v] = 1;
+    // Retarget: the cloth's weights, faded in from the open edges.
+    const f = smooth(0.003, 0.012, rim);
+    if (f <= 0) continue;
+    // And sits a few millimetres under it, not on it, where nothing shows.
+    if (side > -DEEP) {
+      const k = -(side + DEEP) * f;
+      spA.setXYZ(v, x + cn[3 * best]! * k, y + cn[3 * best + 1]! * k, z + cn[3 * best + 2]! * k);
+      deflated = true;
+    }
+    acc.clear();
+    for (let k = 0; k < 4; k++) {
+      const wo = sW[4 * v + k]! * (1 - f);
+      if (wo > 0) acc.set(sI[4 * v + k]!, (acc.get(sI[4 * v + k]!) ?? 0) + wo);
+      const wc = cW[4 * best + k]! * f;
+      if (wc > 0) acc.set(cI[4 * best + k]!, (acc.get(cI[4 * best + k]!) ?? 0) + wc);
+    }
+    const top = [...acc.entries()].sort((a, b) => b[1] - a[1]).slice(0, 4);
+    const sum = top.reduce((a, e) => a + e[1], 0);
+    if (sum <= 0) continue;
+    for (let k = 0; k < 4; k++) {
+      sI[4 * v + k] = top[k]?.[0] ?? 0;
+      sW[4 * v + k] = (top[k]?.[1] ?? 0) / sum;
+    }
+    moved++;
+  }
+  if (deflated) spA.needsUpdate = true;
+  if (moved) {
+    skin.setAttribute("skinIndex", new THREE.BufferAttribute(Uint8Array.from(sI), 4));
+    skin.setAttribute("skinWeight", new THREE.BufferAttribute(Float32Array.from(sW), 4));
+  }
+  const keep: number[] = [];
+  let dropped = 0;
+  for (let t = 0; t < si.count; t += 3) {
+    const a = si.getX(t);
+    const b = si.getX(t + 1);
+    const c = si.getX(t + 2);
+    if (covered[a] && covered[b] && covered[c]) dropped++;
+    else keep.push(a, b, c);
+  }
+  if (dropped) skin.setIndex(nS > 65535 ? new THREE.Uint32BufferAttribute(keep, 1) : new THREE.Uint16BufferAttribute(keep, 1));
+  return { moved, dropped };
 }
 
 /**
@@ -2729,25 +2940,21 @@ function prepareDetailed(cohort: Cohort, gltf: GLTF): DetailedAsset {
       if (j) jointErr = Math.max(jointErr, _dp.setFromMatrixPosition(sk.bones[k]!.matrixWorld).distanceTo(j));
     }
     const g = m.geometry;
+    // Read as three.js's accessors read them (the file's are interleaved and quantized), moved as Vector3 moves.
     const pos = g.getAttribute("position");
     const P = new Float32Array(pos.count * 3);
-    for (let i = 0; i < pos.count; i++) _dp.fromBufferAttribute(pos, i).applyMatrix4(D).toArray(P, i * 3);
+    applyMatrixInto(attributeValues(pos, 3), P, D);
     g.setAttribute("position", new THREE.BufferAttribute(P, 3));
     const nrm = g.getAttribute("normal");
     if (nrm) {
-      _dn.getNormalMatrix(D);
       const N = new Float32Array(nrm.count * 3);
-      for (let i = 0; i < nrm.count; i++) _dp.fromBufferAttribute(nrm, i).applyMatrix3(_dn).normalize().toArray(N, i * 3);
+      applyNormalInto(attributeValues(nrm, 3), N, _dn.getNormalMatrix(D));
       g.setAttribute("normal", new THREE.BufferAttribute(N, 3));
     }
     const si = g.getAttribute("skinIndex");
+    const J4 = attributeValues(si, 4);
     const S = new Uint8Array(si.count * 4);
-    for (let i = 0; i < si.count; i++) {
-      S[i * 4] = map[si.getX(i)]!;
-      S[i * 4 + 1] = map[si.getY(i)]!;
-      S[i * 4 + 2] = map[si.getZ(i)]!;
-      S[i * 4 + 3] = map[si.getW(i)]!;
-    }
+    for (let i = 0; i < S.length; i++) S[i] = map[J4[i]!]!;
     g.setAttribute("skinIndex", new THREE.BufferAttribute(S, 4));
     g.boundingBox = null;
     g.boundingSphere = null;
@@ -2755,7 +2962,73 @@ function prepareDetailed(cohort: Cohort, gltf: GLTF): DetailedAsset {
   });
   if (spread > 1e-4 || jointErr > 0.002)
     console.warn(`staff ${cohort}: the file's bind pose is off this rig's (matrix spread ${spread.toExponential(1)}, joints ${(jointErr * 1000).toFixed(1)} mm)`);
-  return { parts };
+  // The skin under the jacket moves with it, and what lies deep under it goes: else a bowed head or a bent back
+  // pushes it through the cloth.
+  const body = parts.find((p) => p.role === "body");
+  const whites = parts.find((p) => p.role === "whites");
+  if (body && whites) tuckUnder(body.geometry, whites.geometry);
+  return { parts, skinLum: brightLuminance(body?.source.map), hairLum: brightLuminance(parts.find((p) => p.role === "hair")?.source.map) };
+}
+
+/**
+ * A texture image's tone (linear light): the luminance that nine tenths of its visible texels sit at or below,
+ * from a small sample of it; 1 where there is nothing to read. The brightest tenth stands in for what is seen of
+ * a skin: an atlas is mostly whatever lies dark under the clothes, and its mean would put that in place of a face.
+ */
+function brightLuminance(t: THREE.Texture | null | undefined): number {
+  const image = t?.image as { width?: number; height?: number } | undefined;
+  const n = 32;
+  if (!t || !image?.width || !image?.height || typeof document === "undefined") return 1;
+  const canvas = document.createElement("canvas");
+  canvas.width = n;
+  canvas.height = n;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return 1;
+  ctx.drawImage(image as CanvasImageSource, 0, 0, n, n);
+  const data = ctx.getImageData(0, 0, n, n).data;
+  const linear = (c: number): number => {
+    const s = c / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const tones: number[] = [];
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! === 0) continue;
+    tones.push(0.2126 * linear(data[i]!) + 0.7152 * linear(data[i + 1]!) + 0.0722 * linear(data[i + 2]!));
+  }
+  if (tones.length === 0) return 1;
+  tones.sort((a, b) => a - b);
+  return tones[Math.min(tones.length - 1, Math.floor(0.9 * tones.length))]!;
+}
+
+/**
+ * The key of the program a material already asks for: what an earlier shader edit on it left, so the next one
+ * adds to it instead of replacing it. three.js keys programs by their parameters and this key, never by the
+ * shader text an `onBeforeCompile` wrote, so whatever is baked into the shader has to be in the key.
+ */
+function programKey(m: THREE.Material): string {
+  return m.customProgramCacheKey?.call(m) ?? "";
+}
+
+/**
+ * A named skin or hair tone in place of the file's own: the texture keeps its shading and loses its colour (its
+ * luminance, brought to a mid tone, stands in for it), and the material's colour tints it. The texture's alpha
+ * passes as before, so a cut-out (hair) stays a cut-out.
+ */
+function toneFromMap(m: THREE.MeshPhysicalMaterial, textureLum: number, key: string): THREE.MeshPhysicalMaterial {
+  const next = m.onBeforeCompile;
+  const prior = programKey(m);
+  const gain = (0.85 / Math.max(textureLum, 0.02)).toFixed(3);
+  const chunk = THREE.ShaderChunk.map_fragment.replace(
+    "diffuseColor *= sampledDiffuseColor;",
+    `diffuseColor.rgb *= vec3( dot( sampledDiffuseColor.rgb, vec3( 0.2126, 0.7152, 0.0722 ) ) * ${gain} );
+	diffuseColor.a *= sampledDiffuseColor.a;`,
+  );
+  m.onBeforeCompile = (sh, renderer) => {
+    sh.fragmentShader = sh.fragmentShader.replace("#include <map_fragment>", chunk);
+    next?.(sh, renderer);
+  };
+  m.customProgramCacheKey = () => `${prior}|tone-${key}-${gain}`;
+  return m;
 }
 
 /** Skin: light wrapping past the terminator, reddened, for the scatter under the surface. */
@@ -2774,7 +3047,8 @@ function skinScatter(m: THREE.MeshPhysicalMaterial): THREE.MeshPhysicalMaterial 
       ),
     );
   };
-  m.customProgramCacheKey = () => "staff-skin-scatter-1";
+  const prior = programKey(m);
+  m.customProgramCacheKey = () => `${prior}|skin-scatter-1`;
   return m;
 }
 
@@ -2807,11 +3081,11 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
   const src = (r: string) => part(r)?.source;
   const mpu = (r: string) => part(r)?.mpu ?? 1;
   const out: Record<string, THREE.Material> = {};
-  out.body = cachedMat(`${cohort}:skin`, () =>
-    skinScatter(
+  out.body = cachedMat(`${cohort}:skin${L.skinNamed ? `:${L.skin.getHexString()}` : ""}`, () => {
+    const skin = skinScatter(
       new THREE.MeshPhysicalMaterial({
         map: sharpen(src("body")?.map ?? null),
-        color: cohort === "p50" ? 0xc8c2bc : 0xf2ece6,
+        color: L.skinNamed ? L.skin : cohort === "p50" ? 0xc8c2bc : 0xf2ece6,
         roughness: 0.5,
         metalness: 0,
         specularIntensity: 0.55,
@@ -2822,16 +3096,19 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
         sheenRoughness: 0.5,
         sheenColor: new THREE.Color(0x8a3a2c),
       }),
-    ),
-  );
+    );
+    return L.skinNamed ? toneFromMap(skin, a.skinLum, "skin") : skin;
+  });
   out.eyes = cachedMat(`${cohort}:eyes`, () => new THREE.MeshPhysicalMaterial({ map: sharpen(src("eyes")?.map ?? null), color: 0xeae6e2, alphaTest: 0.5, roughness: 0.3, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.03 }));
-  // One hair texture serves every cohort; a tint per cohort makes it black, dark brown or brown.
+  // One hair texture serves every cohort; a tint per cohort makes it black, dark brown or brown, or the person's own hair.
   const hairTint = cohort === "p50" ? 0x6e6a68 : cohort === "p05" ? 0xa49a94 : 0xffffff;
-  const strands = (r: string, rough: number) =>
-    cachedMat(`${cohort}:${r}`, () =>
-      new THREE.MeshPhysicalMaterial({
+  const strands = (r: string, rough: number) => {
+    const own = r === "hair" && L.hairNamed;
+    const tint = own ? L.hair : new THREE.Color(r === "hair" ? hairTint : 0xffffff);
+    return cachedMat(`${cohort}:${r}${own ? `:${tint.getHexString()}` : ""}`, () => {
+      const m = new THREE.MeshPhysicalMaterial({
         map: sharpen(src(r)?.map ?? null),
-        color: r === "hair" ? hairTint : 0xffffff,
+        color: tint,
         normalMap: src(r)?.normalMap ?? null,
         roughness: rough,
         metalness: 0,
@@ -2840,15 +3117,20 @@ function detailedMaterials(cohort: Cohort, a: DetailedAsset, L: Look): Record<st
         side: THREE.DoubleSide,
         sheen: 0.3,
         sheenRoughness: 0.45,
-      }),
-    );
+      });
+      return own ? toneFromMap(m, a.hairLum, "hair") : m;
+    });
+  };
   out.brows = strands("brows", 0.6);
   out.lashes = strands("lashes", 0.6);
   out.hair = strands("hair", 0.5);
   const suitAo = sharpen(src("whites")?.map ?? null);
   const suitN = sharpen(src("whites")?.normalMap ?? null);
-  const twillSheen = { sheen: 0.55, sheenRoughness: 0.75, sheenColor: new THREE.Color(0xffffff) };
-  out.whites = cachedMat(`${cohort}:whites`, () =>
+  // Chef whites shine like cotton twill; plain cloth keeps a faint sheen of its own colour, so a dark jacket stays dark.
+  const twillSheen = L.apronOn
+    ? { sheen: 0.55, sheenRoughness: 0.75, sheenColor: new THREE.Color(0xffffff) }
+    : { sheen: 0.3, sheenRoughness: 0.8, sheenColor: L.white.clone().multiplyScalar(2.5) };
+  out.whites = cachedMat(`${cohort}:whites:${L.white.getHexString()}`, () =>
     new THREE.MeshPhysicalMaterial({ map: suitAo, color: L.white, normalMap: suitN, roughness: 0.86, metalness: 0, side: THREE.DoubleSide, ...twillSheen }),
   );
   // The cap is cotton jersey: matt, soft-sheened, its weave laid on at the cloth's own scale (its texture
@@ -3011,7 +3293,7 @@ export class Staff {
     const M = peopleMaterials();
     const soups = { whites: new Soup(), apron: new Soup(), trousers: new Soup(), skin: new Soup(), shoes: new Soup(), hair: new Soup() };
     buildJacket(soups.whites, B, T, L, detail);
-    buildApron(soups.apron, B, T, L, detail);
+    if (L.apronOn) buildApron(soups.apron, B, T, L, detail);
     buildTrousers(soups.trousers, B, T, L, detail);
     for (const side of SIDES) buildArmSkin(soups.skin, B, side, L, detail);
     buildNeck(soups.skin, B, L, detail);
@@ -3071,6 +3353,8 @@ export class Staff {
     for (const p of a.parts) {
       const mat = mats[p.role];
       if (!mat) continue;
+      // Plain clothes leave the apron and the cap off.
+      if ((p.role === "apron" && !this.outfit.apronOn) || (p.role === "cap" && this.outfit.capKind === "none")) continue;
       const key = PART_NAME[p.role] ?? p.role;
       const mesh = new THREE.SkinnedMesh(p.geometry, mat);
       mesh.name = `${this.group.name}-${key}`;
@@ -4059,7 +4343,7 @@ const _fv = V();
  * Keep the hips low enough for both legs to reach their feet with the knees just short of locked: the pelvis
  * height becomes a soft minimum of the wanted height and each leg's reach. Returns how far it moved (<= 0).
  */
-function fitHips(st: Staff, p: BodyPose, k = 0.012, weight: readonly [number, number] = [1, 1]): number {
+export function fitHips(st: Staff, p: BodyPose, k = 0.012, weight: readonly [number, number] = [1, 1]): number {
   const B = st.B;
   const J = B.J;
   const Lmax = (B.thigh + B.shin) * 0.9985;
@@ -5729,6 +6013,17 @@ export class Routine {
     return this.segs[this.segIndex(tm)]!.type;
   }
 
+  /**
+   * Every footstep the routine plans, in time order: where each foot lands, facing which way, and when it lands and
+   * lifts (seconds from the start). The feet's places at the start are not steps. For counting the steps a layout
+   * costs and drawing where they fall.
+   */
+  footfalls(): { side: Side; x: number; z: number; yaw: number; tOn: number; tOff: number }[] {
+    const out: { side: Side; x: number; z: number; yaw: number; tOn: number; tOff: number }[] = [];
+    for (const side of ["L", "R"] as const) for (const p of this.plants[side]) if (p.arrive !== "init") out.push({ side, x: p.x, z: p.z, yaw: p.yaw, tOn: p.tOn, tOff: p.tOff });
+    return out.sort((a, b) => a.tOn - b.tOn);
+  }
+
   /** Place and pose the person at time t; returns what they are doing. */
   apply(t: number): RoutineState {
     const st = this.staff;
@@ -5902,6 +6197,17 @@ export function routeRoutine(staff: Staff, waypoints: readonly (readonly [number
     steps.push({ kind: "turn", yaw: face(j), upper });
   }
   return new Routine(staff, { x: waypoints[0]![0], z: waypoints[0]![1], yaw: face(0) }, steps, true);
+}
+
+/**
+ * A cohort's body for planning only: the numbers a Routine places feet and times steps by (`Staff.B`) and its
+ * measurements (`Staff.dims`), with no meshes, so routines can be planned off screen or in a worker. A real Staff of
+ * the same cohort plans the very same footsteps. Use only a Routine's planning side with it (rootAt, activityAt,
+ * stepTimes, duration, footfalls), never apply().
+ */
+export function planningBody(cohort: Cohort): Staff {
+  const B = layout(cohort);
+  return { B, dims: B.d } as unknown as Staff;
 }
 
 /** Build a person: chef whites, apron, trousers and shoes on a body built to the cohort's row. */

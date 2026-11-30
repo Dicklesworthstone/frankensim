@@ -245,14 +245,24 @@ fn charged_mechanism_cannot_reuse_neutral_parcel_transport() {
         source.elemental_matrix().clone(),
         ChargeVector::new(source.elemental_matrix().species().to_vec(), vec![1, 1]).unwrap(),
         source.models().to_vec(),
-    ).unwrap();
+    )
+    .unwrap();
     let charged = IdealGasKineticsV1::new(
-        charged_source, "manufactured-charged-transport-refusal", 1,
-        neutral.reactions().to_vec(), 0.0,
-    ).unwrap();
+        charged_source,
+        "manufactured-charged-transport-refusal",
+        1,
+        neutral.reactions().to_vec(),
+        0.0,
+    )
+    .unwrap();
     assert_eq!(
         advance_closed_parcel_adiabatic(
-            &mut parcel, &bank, &charged, Time::new(0.1), controls(), || false,
+            &mut parcel,
+            &bank,
+            &charged,
+            Time::new(0.1),
+            controls(),
+            || false,
         ),
         Err(MaterialKineticsError::Invalid(
             "charged chemistry requires ionized-gas transport; neutral Wilke/WMS closure is unsupported",

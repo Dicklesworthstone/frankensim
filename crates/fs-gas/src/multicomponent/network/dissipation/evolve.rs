@@ -3,8 +3,8 @@ use super::{
     NetworkDissipationOperator, NetworkDissipationReport, NetworkTotals, PortExchange, Time,
     Totals, TransportLaw, poll, positive,
 };
-use crate::multicomponent::dissipation::evolve as molecular;
 use crate::multicomponent::dissipation::entropy::EntropyTracker;
+use crate::multicomponent::dissipation::evolve as molecular;
 use crate::multicomponent::dissipation::reservoir::ReservoirTrace;
 use crate::multicomponent::evolve::totals;
 use crate::multicomponent::{Cell, MAX_SPECIES, sum};
@@ -23,7 +23,9 @@ pub(super) fn advance<L: TransportLaw>(
     reservoirs: Option<&[[Option<Cell<'_>>; 2]]>,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<NetworkDissipationReport, DissipationError> {
-    advance_inner::<false, L>(owner, network, duration, controls, reservoirs, None, cancelled)
+    advance_inner::<false, L>(
+        owner, network, duration, controls, reservoirs, None, cancelled,
+    )
 }
 
 pub(super) fn advance_with_entropy<const ENTROPY_FACES: bool, L: TransportLaw>(
@@ -35,7 +37,13 @@ pub(super) fn advance_with_entropy<const ENTROPY_FACES: bool, L: TransportLaw>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<NetworkDissipationReport, DissipationError> {
     advance_inner::<ENTROPY_FACES, L>(
-        owner, network, duration, controls, None, Some(entropy), cancelled,
+        owner,
+        network,
+        duration,
+        controls,
+        None,
+        Some(entropy),
+        cancelled,
     )
 }
 
@@ -75,7 +83,11 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                 });
             }
             let a = spatial_with_scheme::<ENTROPY_FACES, L>(
-                owner, Input::Current, controls, reservoirs, cancelled,
+                owner,
+                Input::Current,
+                controls,
+                reservoirs,
+                cancelled,
             )?;
             if a.rate > 0.0 {
                 step = step.min(controls.parabolic_cfl / a.rate);
@@ -96,7 +108,11 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
             let attempt = (|| {
                 forward(owner, Input::Current, step, cancelled)?;
                 let b = spatial_with_scheme::<ENTROPY_FACES, L>(
-                    owner, Input::Stage, controls, reservoirs, cancelled,
+                    owner,
+                    Input::Stage,
+                    controls,
+                    reservoirs,
+                    cancelled,
                 )?;
                 let number = step * a.rate.max(b.rate);
                 if !number.is_finite()
@@ -121,7 +137,14 @@ fn advance_inner<const ENTROPY_FACES: bool, L: TransportLaw>(
                 }
                 if let Some(account) = entropy.as_deref_mut() {
                     super::entropy::collect_candidate(owner, account, cancelled)?;
-                    account.check_attempt(owner.gas.species_count(), &a, &b, step, [0.0; 2], cancelled)?;
+                    account.check_attempt(
+                        owner.gas.species_count(),
+                        &a,
+                        &b,
+                        step,
+                        [0.0; 2],
+                        cancelled,
+                    )?;
                 }
                 Ok::<_, DissipationError>(b)
             })();
@@ -251,6 +274,8 @@ pub(super) fn prepare<L: TransportLaw>(
             poll(cancelled)?;
             target.copy_from_slice(source);
         }
+        owner.work.primitive[shape.cell_start..shape.cell_start + branch.cell_count()]
+            .copy_from_slice(&branch.work.primitive);
         owner.work.branch_before[index] =
             totals(&branch.states, shape.mesh.volumes(), n, cancelled)?;
     }
@@ -270,6 +295,8 @@ pub(super) fn prepare<L: TransportLaw>(
         owner.work.current[start..start + n].copy_from_slice(&plenum.state.partial_densities);
         owner.work.current[start + n] = 0.0;
         owner.work.current[start + n + 1] = plenum.state.energy;
+        owner.work.primitive[owner.plenum_cell_start + index] =
+            network.work.plenum_primitive[index];
     }
     let before = network_totals(owner, &owner.work.current, cancelled)?;
     owner.work.endpoint_changes.fill(0.0);

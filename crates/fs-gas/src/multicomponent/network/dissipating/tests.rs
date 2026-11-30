@@ -3,8 +3,8 @@ use super::super::dissipation::tests::{close, fields, gas, law, owned};
 use super::*;
 use crate::multicomponent::{Boundaries, Boundary, Conserved};
 
-mod stabilized;
 mod forcing;
+mod stabilized;
 
 fn walls() -> Boundaries {
     Boundaries::Ends {
@@ -327,7 +327,6 @@ fn refused_or_late_cancelled_compositions_preserve_both_port_reports_and_reuse_w
     }
 }
 
-
 #[test]
 fn prescribed_pressure_reservoirs_participate_in_molecular_network_retries_and_balances() {
     let g = gas(2, true, 5.0);
@@ -347,8 +346,14 @@ fn prescribed_pressure_reservoirs_participate_in_molecular_network_retries_and_b
     assert_eq!(report.elapsed, report.transport.elapsed);
     assert!(report.boundary_change.species_masses[1] > 0.0);
     assert!(flow.branches()[0].cell(0).unwrap().partial_densities[1] > 0.1);
-    assert_eq!(report.molecular.first.elapsed.value(), 0.5 * report.elapsed.value());
-    assert_eq!(report.molecular.second.elapsed.value(), 0.5 * report.elapsed.value());
+    assert_eq!(
+        report.molecular.first.elapsed.value(),
+        0.5 * report.elapsed.value()
+    );
+    assert_eq!(
+        report.molecular.second.elapsed.value(),
+        0.5 * report.elapsed.value()
+    );
     for k in 0..2 {
         close(report.conservation_residual.species_masses[k], 0.0, 6e-12);
     }
@@ -357,7 +362,11 @@ fn prescribed_pressure_reservoirs_participate_in_molecular_network_retries_and_b
 
     let after = inventories(&flow);
     for k in 0..2 {
-        close(after.0[k] - before.0[k], report.boundary_change.species_masses[k], 6e-12);
+        close(
+            after.0[k] - before.0[k],
+            report.boundary_change.species_masses[k],
+            6e-12,
+        );
     }
     close(
         after.1 - before.1,

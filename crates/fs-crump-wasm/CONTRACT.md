@@ -51,3 +51,6 @@ solidification.
 Unit tests cover generic-owner serialization, zero-flow admission, exact
 thermal threshold crossing, and typed refusal for invalid capillary and
 temperature inputs. The two generic crates own their respective G0 equations.
+
+Classification: **closed-form illustration** — steady capillary flow and
+first-mode analytical slab cooling screen with zero time integration.

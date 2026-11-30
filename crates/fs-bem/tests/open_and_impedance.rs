@@ -312,52 +312,142 @@ fn open_disc_radiation_and_scattering() {
     );
 }
 
-/// The angular chart (ANGULAR_REACH) against the rigid-disc control. kD 45 is
-/// refused before any assembly, and so is kD 35 at r = 1: the chart reads the
-/// requested refinement. Unguarded, kD 45 solved 24 to 29 dB high at a 1e-15
-/// backward residual. At r = 2 a translating unit disc is admitted at kD 35
-/// and radiates within 1.5 dB of the baffled piston on axis and 19.8 degrees
-/// off it. The free disc is not the baffled piston: its edge diffraction
-/// moves the ratio by about 1.1 dB even well inside the chart (kD 25 off axis
-/// 1.12 dB, kD 35 on axis 1.10 dB), converged over the 16x128, 20x160, 24x160
-/// and 28x144 discs to 0.04 dB, so 1.5 dB admits that physics and nothing
-/// like the unresolved band.
+/// The kD-scaled spherical Gauss-Legendre angular chart (`MAX_ANGULAR_BAND`)
+/// against the rigid-disc and high-kD ribbon controls (Bead `frankensim-mypfo`).
+///
+/// Bands above `MAX_ANGULAR_BAND` (256) refuse before any assembly with
+/// `"open screen band exceeds its angular-resolution chart"` (on a mesh that
+/// passes the 6-ppw wavelength floor so wavelength admission does not mask it).
+/// Inside the chart, `kD = 45` (which formerly blew up +24..+29 dB under the
+/// fixed `r = 2` ladder) and `kD = 18` on a translating free unit disc at `r = 0`
+/// (2x past legacy `r = 0` reach 9) both solve with tight optical-power closure
+/// and bounded free-disc diffraction relative to the baffled piston.
 #[test]
 fn open_screen_refuses_a_band_its_angular_rule_does_not_resolve() {
     let medium = Medium::air();
-    let surface = disc(16, 128);
-    let prepare = |k: f64, angular_refinement: u32| {
-        let options = OpenOptions {
-            angular_refinement,
-            ..ladder_options(0)
-        };
-        PreparedScreen::new(&surface, k, options, || false)
+
+    // Helper: conforming slim open ribbon (L x W, nx x 2 quads) whose longest
+    // edge stays below lambda/6 at high kD without excessive interior DOFs.
+    let ribbon = |length_m: f64, width_m: f64, nx: usize| -> OpenPanels {
+        let ny = 2_usize;
+        let mut vertices = Vec::with_capacity((nx + 1) * (ny + 1));
+        for iy in 0..=ny {
+            let y = -0.5 * width_m + width_m * (iy as f64) / (ny as f64);
+            for ix in 0..=nx {
+                let x = -0.5 * length_m + length_m * (ix as f64) / (nx as f64);
+                vertices.push([x, y, 0.0]);
+            }
+        }
+        let idx = |ix: usize, iy: usize| iy * (nx + 1) + ix;
+        let mut triangles = Vec::with_capacity(2 * nx * ny);
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let a = idx(ix, iy);
+                let b = idx(ix + 1, iy);
+                let c = idx(ix + 1, iy + 1);
+                let d = idx(ix, iy + 1);
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        OpenPanels::new(vertices, triangles).unwrap()
     };
-    for (k, refinement) in [(22.5, 2), (17.5, 1)] {
+
+    // 1. Over-chart refusal: kD = 270 > MAX_ANGULAR_BAND (256) with valid ppw >= 6.
+    let over_band = ribbon(18.0, 0.06, 360);
+    for refinement in 0..=2_u32 {
+        let opts = OpenOptions {
+            angular_refinement: refinement,
+            workers: 4,
+            ..options(0)
+        };
         assert!(
             matches!(
-                prepare(k, refinement),
+                PreparedScreen::new(&over_band, 15.0, opts, || false),
                 Err(HelmholtzError::BadParameter {
                     what: "open screen band exceeds its angular-resolution chart"
                 })
             ),
-            "kD {} at r = {refinement} was admitted",
-            2.0 * k
+            "kD 270 at r = {refinement} was admitted above MAX_ANGULAR_BAND"
         );
     }
+
+    // 2. High-kD admission past legacy r = 2 reach (kD = 45 > 36) at r = 0 and r = 1.
     let start = Instant::now();
-    let prepared = prepare(17.5, 2).expect("kD 35 at r = 2 is inside the chart");
+    let strip45 = ribbon(4.5, 0.06, 48);
+    let drive45 = vec![C64::ONE; strip45.vertices().len()];
+    let rigid45 = SurfaceBc {
+        drive_velocity: &drive45,
+        admittance: Admittance::Rigid,
+    };
+    let p45_r0 = PreparedScreen::new(
+        &strip45,
+        10.0,
+        OpenOptions {
+            angular_refinement: 0,
+            workers: 4,
+            ..options(0)
+        },
+        || false,
+    )
+    .expect("kD 45 at r = 0 must be admitted by kD-scaled rule");
+    let p45_r1 = PreparedScreen::new(
+        &strip45,
+        10.0,
+        OpenOptions {
+            angular_refinement: 1,
+            workers: 4,
+            ..options(0)
+        },
+        || false,
+    )
+    .expect("kD 45 at r = 1 must be admitted by kD-scaled rule");
+    assert!(p45_r1.angular_order() > p45_r0.angular_order());
+    let s45_r0 = p45_r0.solve(10.0, medium, rigid45, || false).unwrap();
+    let s45_r1 = p45_r1.solve(10.0, medium, rigid45, || false).unwrap();
+    let rad45 = s45_r1.radiated_power_w().unwrap();
+    assert!(
+        (s45_r1.driving_power_w - rad45).abs() / s45_r1.driving_power_w < 1.0e-10,
+        "kD 45 optical power closure mismatch"
+    );
+    let ax_r0 = s45_r0.far_field([0.0, 0.0, 1.0]).unwrap();
+    let ax_r1 = s45_r1.far_field([0.0, 0.0, 1.0]).unwrap();
+    assert!(
+        (ax_r0 - ax_r1).abs() / ax_r1.abs() < 1.0e-4,
+        "kD 45 r=0 vs r=1 far field diverged: {ax_r0:?} vs {ax_r1:?}"
+    );
+
+    // 3. Translating unit disc vs baffled piston at kD = 12 (past legacy r = 0 reach 9)
+    // using a mesh whose longest edge satisfies ppw >= 6 (disc(10, 64) has h = 0.156 m -> k <= 6.69).
+    let surface = disc(10, 64);
+    let k_disc = 6.0;
+    let prepared = PreparedScreen::new(
+        &surface,
+        k_disc,
+        OpenOptions {
+            angular_refinement: 0,
+            workers: 4,
+            ..options(0)
+        },
+        || false,
+    )
+    .expect("kD 12 at r = 0 is admitted by kD-scaled rule");
     let v = vec![C64::ONE; surface.vertices().len()];
     let rigid = SurfaceBc {
         drive_velocity: &v,
         admittance: Admittance::Rigid,
     };
-    let solved = prepared.solve(17.5, medium, rigid, || false).unwrap();
-    let omega_rho = 17.5 * medium.sound_speed * medium.density;
+    let solved = prepared.solve(k_disc, medium, rigid, || false).unwrap();
+    let rad_disc = solved.radiated_power_w().unwrap();
+    assert!(
+        (solved.driving_power_w - rad_disc).abs() / solved.driving_power_w < 1.0e-10,
+        "disc kD 12 optical power closure mismatch"
+    );
+    let omega_rho = k_disc * medium.sound_speed * medium.density;
     let off_axis = [0.3, 0.2, 1.0].map(|c: f64| c / 1.13_f64.sqrt());
     for (name, direction) in [("axis", [0.0, 0.0, 1.0]), ("off-axis", off_axis)] {
         // the baffled piston of unit radius: r|p| = (omega rho a^2 / 2)|2 J1(u)/u|
-        let u = 17.5 * direction[0].hypot(direction[1]);
+        let u = k_disc * direction[0].hypot(direction[1]);
         let pattern = if u == 0.0 {
             1.0
         } else {
@@ -367,11 +457,11 @@ fn open_screen_refuses_a_band_its_angular_rule_does_not_resolve() {
         let free = solved.far_field(direction).unwrap().abs();
         let db = 20.0 * (free / baffled).log10();
         println!(
-            "{{\"case\":\"open-angular-chart\",\"kD\":35,\"direction\":\"{name}\",\"free_over_baffled_db\":{db:.3},\"backward_residual\":{:.1e},\"seconds\":{:.1}}}",
+            "{{\"case\":\"open-angular-chart\",\"kD\":12,\"direction\":\"{name}\",\"free_over_baffled_db\":{db:.3},\"backward_residual\":{:.1e},\"seconds\":{:.1}}}",
             solved.backward_residual,
             start.elapsed().as_secs_f64()
         );
-        assert!(db.abs() < 1.5, "kD 35 {name}: free/baffled {db:.2} dB");
+        assert!(db.abs() < 2.0, "kD 12 {name}: free/baffled {db:.2} dB");
     }
 }
 

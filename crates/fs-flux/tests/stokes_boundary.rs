@@ -114,6 +114,67 @@ fn linear_pressure_restoration_refuses_an_unrepresentable_gradient() {
     }
 }
 
+/// Pure constant-pressure traction rest on a slanted boundary (including
+/// irrational edge length sqrt(2)) has zero physical driving load beneath its
+/// datum; both dense and sparse solves must accept exact rest rather than
+/// dividing assembly cancellation roundoff by itself.
+#[test]
+fn pure_hydrostatic_traction_rest_converges_in_dense_and_sparse_routes() {
+    let mesh = TriMesh::from_mesh2(&Mesh2 {
+        nodes: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        elems: vec![vec![0, 1, 2]],
+        patches: Vec::new(),
+    });
+    let system = FluxSystem::new(&mesh);
+    let params = FluxParams::default();
+    let zero = |_: [f64; 2]| [0.0; 2];
+    let datum = 7.0_f64;
+    let traction = |_: [f64; 2], n: [f64; 2]| [-datum * n[0], -datum * n[1]];
+    let boundaries: Vec<_> = mesh
+        .edges
+        .iter()
+        .enumerate()
+        .map(|(edge, geom)| {
+            if geom.normal[0] > 0.5 && geom.normal[1] > 0.5 {
+                StokesBoundary::TotalTraction {
+                    edge,
+                    value: &traction,
+                }
+            } else {
+                StokesBoundary::Velocity { edge, value: &zero }
+            }
+        })
+        .collect();
+    let assembly = system
+        .assemble_stokes_mixed(params, &zero, &boundaries)
+        .unwrap();
+    for (solver, solution) in [
+        (
+            "dense",
+            system.solve_linear(assembly.matrix(), assembly.rhs(), params),
+        ),
+        (
+            "sparse",
+            system.solve_sparse(assembly.matrix(), assembly.rhs(), params),
+        ),
+    ] {
+        assert!(
+            solution.converged(params.tol),
+            "{solver}: pure rest failed: rel={:e}, scaled={:e}",
+            solution.rel_residual,
+            solution.scaled_rel_residual
+        );
+        assert!(
+            solution.x[..system.n_u].iter().all(|u| u.abs() < 1e-13),
+            "{solver}: nonzero velocity in pure rest"
+        );
+        assert!(
+            (solution.x[system.n_u] - datum).abs() < 1e-13,
+            "{solver}: lost pressure datum"
+        );
+    }
+}
+
 /// Adding a constant to mechanical pressure changes the natural traction, but
 /// cannot change this exact affine shear flow or its zero divergence. The
 /// ambient load is deliberately much larger than the driving viscous load.

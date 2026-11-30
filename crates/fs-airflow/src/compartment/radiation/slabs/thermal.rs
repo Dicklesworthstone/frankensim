@@ -22,13 +22,13 @@ use fs_math::dd::Dd;
 use fs_qty::{Power, Temperature, Time};
 use fs_thermal::enthalpy::{CellId, DepositionSimulation};
 
-use super::SlabPair;
 use super::super::{
     LayerAbsorption, ParticipatingEnclosure, RadiationSolve, RadiationWorkspace,
     sheets::thermal::{self as shared},
     spectral::{SpectralOptics, SpectralSolve, SpectralWorkspace},
     walls::WallRadiation,
 };
+use super::SlabPair;
 
 mod feedback;
 pub use feedback::SlabLayerState;
@@ -36,10 +36,8 @@ pub use feedback::SlabLayerState;
 /// The original thermal driver's controls, reports and error semantics apply.
 pub use shared::{
     MAX_SHEET_THERMAL_CELLS as MAX_SLAB_THERMAL_CELLS,
-    SheetThermalCandidate as SlabThermalCandidate,
-    SheetThermalError as SlabThermalError,
-    SheetThermalReport as SlabThermalReport,
-    SheetThermalSolve as SlabThermalSolve,
+    SheetThermalCandidate as SlabThermalCandidate, SheetThermalError as SlabThermalError,
+    SheetThermalReport as SlabThermalReport, SheetThermalSolve as SlabThermalSolve,
     SheetThermalSurface as SlabThermalSurface,
 };
 
@@ -60,9 +58,13 @@ impl SlabThermalOptics<'_, '_> {
     fn slabs(&self) -> Result<&[SlabPair], SlabThermalError> {
         match self {
             Self::Gray { slabs, .. } => Ok(slabs),
-            Self::Spectral { optics, .. } => optics.slab_bands()
-                .and_then(|bands| bands.first()).map(Vec::as_slice)
-                .ok_or(SlabThermalError::Invalid("explicit slab spectral bands are required")),
+            Self::Spectral { optics, .. } => optics
+                .slab_bands()
+                .and_then(|bands| bands.first())
+                .map(Vec::as_slice)
+                .ok_or(SlabThermalError::Invalid(
+                    "explicit slab spectral bands are required",
+                )),
         }
     }
 }
@@ -128,18 +130,41 @@ impl ParticipatingEnclosure {
     ) -> Result<SlabThermalCandidate<'m, 's>, SlabThermalError> {
         shared::checkpoint(&mut cancelled)?;
         if surfaces.len() != self.geometry().len()
-            || gas_temperatures.iter().any(|t| !shared::positive(t.value()))
+            || gas_temperatures
+                .iter()
+                .any(|t| !shared::positive(t.value()))
         {
-            return Err(SlabThermalError::Invalid("slab thermal optical axes or gas temperature"));
+            return Err(SlabThermalError::Invalid(
+                "slab thermal optical axes or gas temperature",
+            ));
         }
-        let ports = admit_layers(thermal, surfaces, layer_cells, optics.slabs()?, &mut cancelled)?;
+        let ports = admit_layers(
+            thermal,
+            surfaces,
+            layer_cells,
+            optics.slabs()?,
+            &mut cancelled,
+        )?;
         let optical = &mut work.optical;
         shared::candidate_thermal(
-            thermal, duration, controls, &mut work.thermal,
-            |state, cancel| resolve(
-                self, state, surfaces, layer_cells, &ports, gas_temperatures, optics,
-                &mut emissivity, optical, cancel,
-            ),
+            thermal,
+            duration,
+            controls,
+            &mut work.thermal,
+            |state, cancel| {
+                resolve(
+                    self,
+                    state,
+                    surfaces,
+                    layer_cells,
+                    &ports,
+                    gas_temperatures,
+                    optics,
+                    &mut emissivity,
+                    optical,
+                    cancel,
+                )
+            },
             cancelled,
         )
     }
@@ -153,25 +178,37 @@ fn admit_layers(
     cancelled: &mut dyn FnMut() -> bool,
 ) -> Result<Vec<bool>, SlabThermalError> {
     if slabs.is_empty() || cells.len() != slabs.len() {
-        return Err(SlabThermalError::Invalid("one original cell list per optical slab is required"));
+        return Err(SlabThermalError::Invalid(
+            "one original cell list per optical slab is required",
+        ));
     }
     for surface in surfaces {
         shared::checkpoint(cancelled)?;
         match *surface {
             SlabThermalSurface::Stored(id) if thermal.cells().contains_key(&id) => {}
             SlabThermalSurface::Prescribed(t) if shared::positive(t.value()) => {}
-            _ => return Err(SlabThermalError::Invalid("inactive cell or invalid bath temperature")),
+            _ => {
+                return Err(SlabThermalError::Invalid(
+                    "inactive cell or invalid bath temperature",
+                ));
+            }
         }
     }
     let mut ports = vec![false; surfaces.len()];
     for (slab, ids) in slabs.iter().zip(cells) {
         shared::checkpoint(cancelled)?;
         let [front, back] = slab.surfaces;
-        if front == back || front >= surfaces.len() || back >= surfaces.len()
-            || ports[front] || ports[back]
-            || ids.is_empty() || ids.len() != slab.optics.layer_count()
+        if front == back
+            || front >= surfaces.len()
+            || back >= surfaces.len()
+            || ports[front]
+            || ports[back]
+            || ids.is_empty()
+            || ids.len() != slab.optics.layer_count()
         {
-            return Err(SlabThermalError::Invalid("invalid slab ports or thermal layer axis"));
+            return Err(SlabThermalError::Invalid(
+                "invalid slab ports or thermal layer axis",
+            ));
         }
         let mut seen = BTreeSet::new();
         for &id in ids {
@@ -228,7 +265,9 @@ fn resolve<'s>(
     let mut cards = Vec::new();
     if matches!(optics, SlabThermalOptics::Gray { .. }) {
         for (surface, &temperature) in temperatures.iter().enumerate() {
-            if ports[surface] { continue; }
+            if ports[surface] {
+                continue;
+            }
             shared::checkpoint(cancelled)?;
             let card = emissivity(surface, temperature)
                 .map_err(|error| SlabThermalError::Emissivity { surface, error })?;
@@ -241,16 +280,31 @@ fn resolve<'s>(
         }
     }
     let radiation = match optics {
-        SlabThermalOptics::Gray { absorption, slabs, solve } => {
-            WallRadiation::Gray(enclosure.evaluate_with_slabs(
-                &temperatures, &cards, slabs, &layer_temperatures, gas_temperatures,
-                absorption, solve, &mut work.gray, &mut *cancelled,
-            )?)
-        }
+        SlabThermalOptics::Gray {
+            absorption,
+            slabs,
+            solve,
+        } => WallRadiation::Gray(enclosure.evaluate_with_slabs(
+            &temperatures,
+            &cards,
+            slabs,
+            &layer_temperatures,
+            gas_temperatures,
+            absorption,
+            solve,
+            &mut work.gray,
+            &mut *cancelled,
+        )?),
         SlabThermalOptics::Spectral { optics, solve } => {
             WallRadiation::Spectral(enclosure.evaluate_spectral_with_slabs(
-                &temperatures, &cards, &layer_temperatures, gas_temperatures,
-                optics, solve, &mut work.spectral, &mut *cancelled,
+                &temperatures,
+                &cards,
+                &layer_temperatures,
+                gas_temperatures,
+                optics,
+                solve,
+                &mut work.spectral,
+                &mut *cancelled,
             )?)
         }
     };
@@ -259,12 +313,16 @@ fn resolve<'s>(
         WallRadiation::Spectral(report) => &report.layer_heat_power,
     };
     if layer_heat.len() != layer_cells.len() {
-        return Err(SlabThermalError::Invalid("returned slab heat has a different layer axis"));
+        return Err(SlabThermalError::Invalid(
+            "returned slab heat has a different layer axis",
+        ));
     }
     let mut sums = BTreeMap::new();
     for (powers, ids) in layer_heat.iter().zip(layer_cells) {
         if powers.len() != ids.len() {
-            return Err(SlabThermalError::Invalid("returned slab heat has a different layer axis"));
+            return Err(SlabThermalError::Invalid(
+                "returned slab heat has a different layer axis",
+            ));
         }
         for (&power, &id) in powers.iter().zip(ids) {
             shared::checkpoint(cancelled)?;
@@ -273,13 +331,17 @@ fn resolve<'s>(
         }
     }
     let mut bath_power = vec![Power::new(0.0); surfaces.len()];
-    for (i, (&surface, &power)) in surfaces.iter()
-        .zip(radiation.surface_heat_power()).enumerate()
+    for (i, (&surface, &power)) in surfaces
+        .iter()
+        .zip(radiation.surface_heat_power())
+        .enumerate()
     {
         shared::checkpoint(cancelled)?;
         if ports[i] {
             if power.value() != 0.0 {
-                return Err(SlabThermalError::Invalid("slab ports cannot own surface heat"));
+                return Err(SlabThermalError::Invalid(
+                    "slab ports cannot own surface heat",
+                ));
             }
             continue;
         }

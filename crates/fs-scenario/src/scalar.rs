@@ -42,7 +42,8 @@ pub(crate) fn pressure_contract(contract: QuantityContract) -> bool {
 pub(crate) fn thermal_contract(kind: BcKind, contract: QuantityContract) -> bool {
     use crate::bc::{Expectation, expectation};
     let expected = match expectation(Physics::Thermal, kind) {
-        Expectation::Value(dims) | Expectation::ValueOrScalar(dims)
+        Expectation::Value(dims)
+        | Expectation::ValueOrScalar(dims)
         | Expectation::ValueOrScalarOrVector(dims) => dims,
         _ => return false,
     };
@@ -77,7 +78,10 @@ impl BoundaryCondition {
             return Err(E::Cancelled);
         }
         if self.physics != Physics::Thermal
-            || !matches!(self.kind, BcKind::Dirichlet | BcKind::Neumann | BcKind::Robin)
+            || !matches!(
+                self.kind,
+                BcKind::Dirichlet | BcKind::Neumann | BcKind::Robin
+            )
         {
             return Err(E::Unsupported(
                 "thermal scalar requires Thermal/Dirichlet, Neumann or Robin",
@@ -89,7 +93,9 @@ impl BoundaryCondition {
             ));
         }
         let Some(BcValue::Typed(Payload::Scalar(value))) = &self.value else {
-            return Err(E::Unsupported("typed thermal boundary requires a scalar payload"));
+            return Err(E::Unsupported(
+                "typed thermal boundary requires a scalar payload",
+            ));
         };
         if value.meta().frame().0 != self.frame {
             return Err(E::Unsupported(

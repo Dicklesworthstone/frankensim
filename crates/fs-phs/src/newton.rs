@@ -210,6 +210,7 @@ pub(crate) fn constitutive_row_certificate(
     storage: &dyn Storage,
     x0: &[f64],
     x: &[f64],
+    midpoint: &[f64],
     effort: &[f64],
     j: &[f64],
     r: &[f64],
@@ -223,7 +224,12 @@ pub(crate) fn constitutive_row_certificate(
     stagnant_iterations: usize,
     automatic_floor: bool,
 ) -> Result<Option<ConstitutiveRows>, PhsError> {
-    if storage.discrete_gradient_rule().is_none() { return Ok(None); }
+    let local_rows = storage.discrete_gradient_rule().is_some()
+        || (storage.exact_quadratic_matrix().is_some()
+            && storage.midpoint_energy_remainder(x0, x, midpoint).is_some());
+    if !local_rows {
+        return Ok(None);
+    }
     let n = x.len();
     let mut result = ConstitutiveRows {
         strict_score: 0.0, effective_score: 0.0, certificate: None,

@@ -78,9 +78,16 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<ReactiveSharedPistonStep, ReactiveError> {
         self.step_with_shared_piston_suspension(
-            right, piston, maximum_duration, controls, external_force_n,
-            None, piston_controls, cancelled,
-        ).map(|step| ReactiveSharedPistonStep {
+            right,
+            piston,
+            maximum_duration,
+            controls,
+            external_force_n,
+            None,
+            piston_controls,
+            cancelled,
+        )
+        .map(|step| ReactiveSharedPistonStep {
             left: step.left,
             right: step.right,
             piston: step.piston.piston,
@@ -118,10 +125,17 @@ impl ReactingEuler1d {
         suspension: PistonSuspension,
         piston_controls: PistonControl,
         cancelled: impl FnMut() -> bool,
-    ) -> Result<ReactiveSharedPistonStep<SuspendedPistonStep<SharedPistonGasReport>>, ReactiveError> {
+    ) -> Result<ReactiveSharedPistonStep<SuspendedPistonStep<SharedPistonGasReport>>, ReactiveError>
+    {
         self.step_with_shared_piston_suspension(
-            right, piston, maximum_duration, controls, external_force_n,
-            Some(suspension), piston_controls, cancelled,
+            right,
+            piston,
+            maximum_duration,
+            controls,
+            external_force_n,
+            Some(suspension),
+            piston_controls,
+            cancelled,
         )
     }
 
@@ -136,7 +150,8 @@ impl ReactingEuler1d {
         suspension: Option<PistonSuspension>,
         piston_controls: PistonControl,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<ReactiveSharedPistonStep<SuspendedPistonStep<SharedPistonGasReport>>, ReactiveError> {
+    ) -> Result<ReactiveSharedPistonStep<SuspendedPistonStep<SharedPistonGasReport>>, ReactiveError>
+    {
         poll(&mut cancelled)?;
         validate(
             *piston,

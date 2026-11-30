@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	C4H10
+redistribution	permitted	Public-domain NIST/NASA thermochemical species association metadata; attribution retained
+citation	Commercial LPG fuel C4H10 (lpg-n-butane) ideal-gas species association [provenance:measured/derived]: Buecker & Wagner (2006) J Phys Chem Ref Data 35(2):929-1019; NASA/TP-2002-211556 C4H10; Poling, Prausnitz & O'Connell (2001) Properties of Gases and Liquids 5th ed
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	species.tsv	species-v1

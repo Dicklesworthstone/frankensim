@@ -12,6 +12,9 @@
 
 /// The explicit enthalpy timeline behind the composition-kernel contract.
 pub mod component;
+/// Canonical scalar diffusion operator for heat, moisture, species and charge,
+/// with its conservative finite-cell discretisation.
+pub mod diffusion;
 pub mod enthalpy;
 pub mod observers;
 /// Mass-owned layer/cylinder/sphere fronts and thermostatted extinction.

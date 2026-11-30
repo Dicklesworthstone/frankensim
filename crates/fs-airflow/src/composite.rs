@@ -166,7 +166,10 @@ fn composite_bank(curve: FanCurve, banks: &[FanBank]) -> Result<FanBank, Airflow
                 reason: "material fan members must all retain the same coherent inlet gas; unbound or different media cannot share a volume-flow composition",
             });
         }
-        let limit = banks.iter().filter_map(FanBank::material_pressure_limit).fold(0.1_f64, f64::min);
+        let limit = banks
+            .iter()
+            .filter_map(FanBank::material_pressure_limit)
+            .fold(0.1_f64, f64::min);
         let peak = bank.curve().points()[0].pressure.value()
             * (1.0 + bank.curve().pressure_tolerance_rel());
         if !peak.is_finite() || peak / inlet.pressure > limit {
@@ -175,7 +178,8 @@ fn composite_bank(curve: FanCurve, banks: &[FanBank]) -> Result<FanBank, Airflow
             });
         }
         bank.gas_scaling = crate::graph::thermal::medium::fan::FanGasScaling::Composed {
-            inlet: Box::new(*inlet), maximum_pressure_fraction: limit,
+            inlet: Box::new(*inlet),
+            maximum_pressure_fraction: limit,
         };
     }
     Ok(bank)
@@ -331,6 +335,9 @@ fn compare_banks(left: &FanBank, right: &FanBank) -> core::cmp::Ordering {
             (FanArrangement::Parallel, FanArrangement::Series) => core::cmp::Ordering::Greater,
         })
         .then(left.speed_ratio().total_cmp(&right.speed_ratio()))
-        .then_with(|| left.gas_density_binding().map(|gas| gas.identity_bytes())
-            .cmp(&right.gas_density_binding().map(|gas| gas.identity_bytes())))
+        .then_with(|| {
+            left.gas_density_binding()
+                .map(|gas| gas.identity_bytes())
+                .cmp(&right.gas_density_binding().map(|gas| gas.identity_bytes()))
+        })
 }

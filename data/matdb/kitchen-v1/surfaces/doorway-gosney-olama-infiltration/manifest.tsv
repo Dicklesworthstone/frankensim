@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-doorway-gosney-olama-infiltration
+redistribution	permitted	Published ASHRAE and Gosney-Olama buoyancy-driven cold-room doorway infiltration discharge and curtain reduction factors; attribution retained
+citation	Gosney-Olama (1975) and ASHRAE Refrigeration Ch. 24 cold-room doorway infiltration parameters with C_d = 0.663 (overriding generic 0.61 orifice coefficient) [provenance:measured/empirical]: Gosney & Olama (1975) Proc Inst Refrig 72:31-41; ASHRAE Handbook - Refrigeration Ch. 24
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

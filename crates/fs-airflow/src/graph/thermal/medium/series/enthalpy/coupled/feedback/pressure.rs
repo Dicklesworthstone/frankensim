@@ -18,29 +18,31 @@
 //! The opt-in [`heating`] path instead integrates the original pressure loss
 //! into the same fluid enthalpy trajectory and requires zero omitted power.
 
-pub mod solid;
+/// Source-resolved circulation in either orientation of a closed thermal path.
+pub mod direction;
 /// Local pressure-loss heating on the original temperature-feedback trajectory.
 pub mod heating;
 /// Parallel material-driven paths with enthalpy-conserving outlet mixing.
 pub mod parallel;
 /// Source-bound continuum permeability in the same native liquid solve.
 pub mod porous;
-/// Source-resolved circulation in either orientation of a closed thermal path.
-pub mod direction;
+pub mod solid;
 use porous::{LiquidResistanceModel, PorousLiquidReceipt};
 
 use fs_exec::Cx;
 use fs_material::liquid::ResolvedLiquidState;
 use fs_qty::{MassFlowRate, Pressure, Temperature};
 
-use crate::graph::thermal::medium::series::hydraulic::{
-    MaterialFlowResistance, ResistanceError, ResistanceEvaluation,
+use super::{
+    LiquidEnthalpyError, LiquidFeedbackBudget, LiquidFeedbackError, LiquidHeatMarch,
+    LiquidHeatPath, LiquidHeatSection, checkpoint, positive,
 };
 use crate::graph::thermal::medium::series::hydraulic::pressure::{
     HydrostaticPressure, SeriesGravity, SeriesPressureError,
 };
-use super::{LiquidFeedbackBudget, LiquidFeedbackError, LiquidHeatMarch,
-    LiquidHeatPath, LiquidHeatSection, LiquidEnthalpyError, checkpoint, positive};
+use crate::graph::thermal::medium::series::hydraulic::{
+    MaterialFlowResistance, ResistanceError, ResistanceEvaluation,
+};
 
 /// Exact pressure-loss assignment in thermal-path order. Geometry coefficients
 /// are authored/calibrated assumptions, not another material-property table.
@@ -70,20 +72,29 @@ pub struct PressureDrivenBudget {
 impl PressureDrivenBudget {
     fn admit(self, drive: Pressure) -> Result<(), PressureDrivenError> {
         if !positive(drive.value()) {
-            return Err(PressureDrivenError::Invalid("positive imposed pressure required without gravity"));
+            return Err(PressureDrivenError::Invalid(
+                "positive imposed pressure required without gravity",
+            ));
         }
         self.admit_with_gravity(drive)
     }
 
     fn admit_with_gravity(self, drive: Pressure) -> Result<(), PressureDrivenError> {
-        let (lo,hi) = self.mass_flow_bracket_kg_per_s;
-        if !positive(lo) || !positive(hi) || lo >= hi || !drive.value().is_finite()
+        let (lo, hi) = self.mass_flow_bracket_kg_per_s;
+        if !positive(lo)
+            || !positive(hi)
+            || lo >= hi
+            || !drive.value().is_finite()
             || !positive(self.pressure_absolute_tolerance_pa)
             || !(0.0..1.0).contains(&self.pressure_relative_tolerance)
             || !(2..=128).contains(&self.max_flow_evaluations)
             || !self.maximum_neglected_hydraulic_power_w.is_finite()
             || self.maximum_neglected_hydraulic_power_w < 0.0
-        { return Err(PressureDrivenError::Invalid("invalid pressure drive, bracket or budget")); }
+        {
+            return Err(PressureDrivenError::Invalid(
+                "invalid pressure drive, bracket or budget",
+            ));
+        }
         Ok(())
     }
 }
@@ -98,18 +109,33 @@ pub enum PressureDrivenError {
     /// Original source-density hydrostatic geometry/arithmetic refusal.
     Gravity(SeriesPressureError),
     /// Existing pressure-law/material refusal, with exact region attribution.
-    Resistance { region: String, source: ResistanceError },
+    Resistance {
+        region: String,
+        source: ResistanceError,
+    },
     /// Both endpoint residuals have the same sign. Multiple roots are not ruled
     /// out, but this explicitly supplied bracket cannot select one by bisection.
-    NotBracketed { lower_residual_pa: f64, upper_residual_pa: f64 },
+    NotBracketed {
+        lower_residual_pa: f64,
+        upper_residual_pa: f64,
+    },
     /// Neither declared orientation bracket enclosed a pressure operating point.
-    NoCirculationBracket { forward_residuals_pa: [f64; 2], reverse_residuals_pa: [f64; 2] },
+    NoCirculationBracket {
+        forward_residuals_pa: [f64; 2],
+        reverse_residuals_pa: [f64; 2],
+    },
     /// Both orientation brackets closed; selecting a physical branch needs more input.
-    AmbiguousCirculationBrackets { forward_mass_flow_kg_per_s: f64, reverse_mass_flow_kg_per_s: f64 },
+    AmbiguousCirculationBrackets {
+        forward_mass_flow_kg_per_s: f64,
+        reverse_mass_flow_kg_per_s: f64,
+    },
     /// Insufficient shared work to evaluate both declared orientation brackets.
     CirculationWorkBudget { performed: usize, maximum: usize },
     /// No pressure-closed state before the evaluation budget/float resolution.
-    NotConverged { evaluations: usize, last_residual_pa: f64 },
+    NotConverged {
+        evaluations: usize,
+        last_residual_pa: f64,
+    },
     /// Shared solid-callback limit exhausted across all flow trials.
     SolidSolveBudget { performed: usize, maximum: usize },
     /// Neglecting viscous/inertial heating exceeds the caller's explicit budget.
@@ -122,10 +148,14 @@ impl core::fmt::Display for PressureDrivenError {
 }
 impl std::error::Error for PressureDrivenError {}
 impl From<LiquidFeedbackError> for PressureDrivenError {
-    fn from(value: LiquidFeedbackError) -> Self { Self::Thermal(value) }
+    fn from(value: LiquidFeedbackError) -> Self {
+        Self::Thermal(value)
+    }
 }
 impl From<LiquidEnthalpyError> for PressureDrivenError {
-    fn from(value: LiquidEnthalpyError) -> Self { Self::Thermal(value.into()) }
+    fn from(value: LiquidEnthalpyError) -> Self {
+        Self::Thermal(value.into())
+    }
 }
 
 /// Source-bound bulk state used by one hydraulic region.
@@ -187,8 +217,13 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// Invalid configuration/assignment, unsupported trials, cancellation,
     /// excessive neglected dissipation, missing bracket or pressure nonconvergence.
     pub fn solve_pressure_driven(
-        &self, cx: &Cx<'_>, walls: &[f64], resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        drive: Pressure, local: LiquidFeedbackBudget, budget: PressureDrivenBudget,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        drive: Pressure,
+        local: LiquidFeedbackBudget,
+        budget: PressureDrivenBudget,
     ) -> Result<PressureDrivenSolution<LiquidHeatMarch<'a>>, PressureDrivenError> {
         self.solve_pressure_driven_inner(cx, walls, resistances, drive, None, local, budget)
     }
@@ -207,30 +242,57 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
     /// Pressure-dependent porous laws are not admitted by this overload because
     /// their local absolute-pressure faces need a separate gravity-aware model.
     pub fn solve_pressure_gravity_driven(
-        &self, cx: &Cx<'_>, walls: &[f64], resistances: &[LiquidResistanceSection<'_>],
-        drive: Pressure, gravity: &SeriesGravity, local: LiquidFeedbackBudget,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        resistances: &[LiquidResistanceSection<'_>],
+        drive: Pressure,
+        gravity: &SeriesGravity,
+        local: LiquidFeedbackBudget,
         budget: PressureDrivenBudget,
     ) -> Result<PressureDrivenSolution<LiquidHeatMarch<'a>>, PressureDrivenError> {
-        self.solve_pressure_driven_inner(cx, walls, resistances, drive, Some(gravity), local, budget)
+        self.solve_pressure_driven_inner(
+            cx,
+            walls,
+            resistances,
+            drive,
+            Some(gravity),
+            local,
+            budget,
+        )
     }
 
     fn solve_pressure_driven_inner(
-        &self, cx: &Cx<'_>, walls: &[f64], resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        drive: Pressure, gravity: Option<&SeriesGravity>, local: LiquidFeedbackBudget, budget: PressureDrivenBudget,
+        &self,
+        cx: &Cx<'_>,
+        walls: &[f64],
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        drive: Pressure,
+        gravity: Option<&SeriesGravity>,
+        local: LiquidFeedbackBudget,
+        budget: PressureDrivenBudget,
     ) -> Result<PressureDrivenSolution<LiquidHeatMarch<'a>>, PressureDrivenError> {
         checkpoint(cx)?;
         if let Some(path) = gravity {
             budget.admit_with_gravity(drive)?;
             if path.section_count() != self.sections.len() {
-                return Err(PressureDrivenError::Invalid("one gravity segment per thermal section required"));
+                return Err(PressureDrivenError::Invalid(
+                    "one gravity segment per thermal section required",
+                ));
             }
-        } else { budget.admit(drive)?; }
+        } else {
+            budget.admit(drive)?;
+        }
         local.admit()?;
         self.admit_resistances(resistances)?;
         if walls.len() != self.sections.len() {
-            return Err(PressureDrivenError::Invalid("one wall temperature per hydraulic/thermal section is required"));
+            return Err(PressureDrivenError::Invalid(
+                "one wall temperature per hydraulic/thermal section is required",
+            ));
         }
-        for &wall in walls { super::state_at_temperature(self.source.curve(), wall)?; }
+        for &wall in walls {
+            super::state_at_temperature(self.source.curve(), wall)?;
+        }
         solve_pressure_root_with_gravity(cx, drive, gravity, budget, |mass| {
             let path = self.at_pressure_trial_mass(cx, mass)?;
             let thermal = path.march(cx, walls, local)?;
@@ -239,125 +301,233 @@ impl<'a, 'card> LiquidHeatPath<'a, 'card> {
         })
     }
 
-    fn admit_resistances(&self, resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>]) -> Result<(), PressureDrivenError> {
+    fn admit_resistances(
+        &self,
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+    ) -> Result<(), PressureDrivenError> {
         porous::path_outlet_pressure(resistances)?;
         if resistances.len() != self.sections.len() {
-            return Err(PressureDrivenError::Invalid("one resistance must be assigned per thermal section"));
+            return Err(PressureDrivenError::Invalid(
+                "one resistance must be assigned per thermal section",
+            ));
         }
         for (hydraulic, thermal) in resistances.iter().zip(&self.sections) {
             if hydraulic.region != thermal.name
                 || hydraulic.resistance.flow_area() != thermal.geometry.flow_area
             {
-                return Err(PressureDrivenError::Invalid("hydraulic region/flow area differs from the thermal path"));
+                return Err(PressureDrivenError::Invalid(
+                    "hydraulic region/flow area differs from the thermal path",
+                ));
             }
         }
         Ok(())
     }
 
     fn at_pressure_trial_mass(&self, cx: &Cx<'_>, mass: f64) -> Result<Self, PressureDrivenError> {
-        let sections: Vec<_> = self.sections.iter().map(|s| LiquidHeatSection {
-            region: &s.name, geometry: s.geometry, correlation: s.correlation,
-        }).collect();
-        Ok(Self::try_new(cx, self.law, self.source, MassFlowRate::new(mass),
-            Temperature::new(self.inlet.temperature_k()), &sections, self.property_temperature)?)
+        let sections: Vec<_> = self
+            .sections
+            .iter()
+            .map(|s| LiquidHeatSection {
+                region: &s.name,
+                geometry: s.geometry,
+                correlation: s.correlation,
+            })
+            .collect();
+        Ok(Self::try_new(
+            cx,
+            self.law,
+            self.source,
+            MassFlowRate::new(mass),
+            Temperature::new(self.inlet.temperature_k()),
+            &sections,
+            self.property_temperature,
+        )?)
     }
 
     fn pressure_state(
-        &self, cx: &Cx<'_>, resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
-        thermal: &LiquidHeatMarch<'a>, budget: PressureDrivenBudget,
+        &self,
+        cx: &Cx<'_>,
+        resistances: &[LiquidResistanceSection<'_, impl LiquidResistanceModel>],
+        thermal: &LiquidHeatMarch<'a>,
+        budget: PressureDrivenBudget,
     ) -> Result<LiquidPressureState, PressureDrivenError> {
         if thermal.regions.len() != resistances.len() {
-            return Err(PressureDrivenError::Invalid("incomplete thermal trajectory"));
+            return Err(PressureDrivenError::Invalid(
+                "incomplete thermal trajectory",
+            ));
         }
         let mut regions = Vec::with_capacity(resistances.len());
         let mut total_pressure = 0.0;
         let mut total_power = 0.0;
         for (section, flow) in resistances.iter().zip(&thermal.regions) {
             checkpoint(cx)?;
-            if section.region != flow.region { return Err(PressureDrivenError::Invalid("pressure/heat region mismatch")); }
-            let bulk = 0.5*flow.inlet.temperature_k() + 0.5*flow.outlet.temperature_k();
-            let material = self.law.at_temperature(Temperature::new(bulk)).map_err(LiquidFeedbackError::from)?;
-            let loss = section.resistance.evaluate_material(&material, bulk, MassFlowRate::new(thermal.mass_flow_kg_per_s))
-                .map_err(|source| PressureDrivenError::Resistance { region: section.region.to_owned(), source })?;
+            if section.region != flow.region {
+                return Err(PressureDrivenError::Invalid(
+                    "pressure/heat region mismatch",
+                ));
+            }
+            let bulk = 0.5 * flow.inlet.temperature_k() + 0.5 * flow.outlet.temperature_k();
+            let material = self
+                .law
+                .at_temperature(Temperature::new(bulk))
+                .map_err(LiquidFeedbackError::from)?;
+            let loss = section
+                .resistance
+                .evaluate_material(
+                    &material,
+                    bulk,
+                    MassFlowRate::new(thermal.mass_flow_kg_per_s),
+                )
+                .map_err(|source| PressureDrivenError::Resistance {
+                    region: section.region.to_owned(),
+                    source,
+                })?;
             total_pressure += loss.pressure_drop_pa;
             total_power += loss.dissipated_power_w;
             if !positive(total_pressure) || !total_power.is_finite() {
-                return Err(PressureDrivenError::Invalid("aggregate pressure/power is unrepresentable"));
+                return Err(PressureDrivenError::Invalid(
+                    "aggregate pressure/power is unrepresentable",
+                ));
             }
-            regions.push(LiquidHydraulicRegion { region: section.region.to_owned(), material, loss, porous: None });
+            regions.push(LiquidHydraulicRegion {
+                region: section.region.to_owned(),
+                material,
+                loss,
+                porous: None,
+            });
         }
         if total_power > budget.maximum_neglected_hydraulic_power_w {
-            return Err(PressureDrivenError::NeglectedDissipation { power_w: total_power,
-                allowance_w: budget.maximum_neglected_hydraulic_power_w });
+            return Err(PressureDrivenError::NeglectedDissipation {
+                power_w: total_power,
+                allowance_w: budget.maximum_neglected_hydraulic_power_w,
+            });
         }
         self.admit_porous_trajectory(cx, resistances, &thermal.regions, &mut regions)?;
         checkpoint(cx)?;
-        Ok(LiquidPressureState { regions, total_pressure_drop_pa: total_pressure, total_dissipated_power_w: total_power })
+        Ok(LiquidPressureState {
+            regions,
+            total_pressure_drop_pa: total_pressure,
+            total_dissipated_power_w: total_power,
+        })
     }
 }
 
 // One bounded operating-point algorithm for fixed-wall and coupled-solid paths.
 // Never use the fixed-material tangent as a thermal-feedback derivative.
 fn solve_pressure_root<T>(
-    cx: &Cx<'_>, drive: Pressure, budget: PressureDrivenBudget,
+    cx: &Cx<'_>,
+    drive: Pressure,
+    budget: PressureDrivenBudget,
     evaluate: impl FnMut(f64) -> Result<(T, LiquidPressureState), PressureDrivenError>,
 ) -> Result<PressureDrivenSolution<T>, PressureDrivenError> {
     solve_pressure_root_with_gravity(cx, drive, None, budget, evaluate)
 }
 
 fn solve_pressure_root_with_gravity<T>(
-    cx: &Cx<'_>, drive: Pressure, gravity: Option<&SeriesGravity>, budget: PressureDrivenBudget,
+    cx: &Cx<'_>,
+    drive: Pressure,
+    gravity: Option<&SeriesGravity>,
+    budget: PressureDrivenBudget,
     mut evaluate: impl FnMut(f64) -> Result<(T, LiquidPressureState), PressureDrivenError>,
 ) -> Result<PressureDrivenSolution<T>, PressureDrivenError> {
-    if gravity.is_some() { budget.admit_with_gravity(drive)?; }
-    else { budget.admit(drive)?; }
+    if gravity.is_some() {
+        budget.admit_with_gravity(drive)?;
+    } else {
+        budget.admit(drive)?;
+    }
     let mut calls = 0;
     let mut probe = |mass| -> Result<PressureDrivenSolution<T>, PressureDrivenError> {
         checkpoint(cx)?;
         let (thermal, hydraulics) = evaluate(mass)?;
         calls += 1;
-        let hydrostatic = gravity.map(|path| path.evaluate_densities(
-            hydraulics.regions.iter().map(|region| region.loss.transport.density_kg_m3()), mass,
-            || cx.checkpoint().map_err(|_| SeriesPressureError::Cancelled),
-        )).transpose().map_err(PressureDrivenError::Gravity)?;
+        let hydrostatic = gravity
+            .map(|path| {
+                path.evaluate_densities(
+                    hydraulics
+                        .regions
+                        .iter()
+                        .map(|region| region.loss.transport.density_kg_m3()),
+                    mass,
+                    || cx.checkpoint().map_err(|_| SeriesPressureError::Cancelled),
+                )
+            })
+            .transpose()
+            .map_err(PressureDrivenError::Gravity)?;
         let effective_drive = drive.value()
-            + hydrostatic.as_ref().map_or(0.0, HydrostaticPressure::pressure_gain_pa);
-        let residual = hydraulics.total_pressure_drop_pa-effective_drive;
-        if !residual.is_finite() { return Err(PressureDrivenError::Invalid("pressure residual is nonfinite")); }
+            + hydrostatic
+                .as_ref()
+                .map_or(0.0, HydrostaticPressure::pressure_gain_pa);
+        let residual = hydraulics.total_pressure_drop_pa - effective_drive;
+        if !residual.is_finite() {
+            return Err(PressureDrivenError::Invalid(
+                "pressure residual is nonfinite",
+            ));
+        }
         checkpoint(cx)?;
-        Ok(PressureDrivenSolution { thermal, hydraulics, mass_flow_kg_per_s: mass,
-            driving_pressure_pa: drive.value(), pressure_residual_pa: residual, flow_evaluations: calls,
-            gravity: gravity.cloned(), hydrostatic })
+        Ok(PressureDrivenSolution {
+            thermal,
+            hydraulics,
+            mass_flow_kg_per_s: mass,
+            driving_pressure_pa: drive.value(),
+            pressure_residual_pa: residual,
+            flow_evaluations: calls,
+            gravity: gravity.cloned(),
+            hydrostatic,
+        })
     };
     let closed = |value: &PressureDrivenSolution<T>| {
-        value.pressure_residual_pa.abs() <= budget.pressure_absolute_tolerance_pa.max(
-            budget.pressure_relative_tolerance*(drive.value()
-                + value.hydrostatic.as_ref().map_or(0.0, HydrostaticPressure::pressure_gain_pa))
-                .abs().max(value.hydraulics.total_pressure_drop_pa.abs()))
+        value.pressure_residual_pa.abs()
+            <= budget.pressure_absolute_tolerance_pa.max(
+                budget.pressure_relative_tolerance
+                    * (drive.value()
+                        + value
+                            .hydrostatic
+                            .as_ref()
+                            .map_or(0.0, HydrostaticPressure::pressure_gain_pa))
+                    .abs()
+                    .max(value.hydraulics.total_pressure_drop_pa.abs()),
+            )
     };
-    let (mut low,mut high) = budget.mass_flow_bracket_kg_per_s;
+    let (mut low, mut high) = budget.mass_flow_bracket_kg_per_s;
     let a = probe(low)?;
-    if closed(&a) { return Ok(a); }
+    if closed(&a) {
+        return Ok(a);
+    }
     let mut low_residual = a.pressure_residual_pa;
     drop(a);
     let b = probe(high)?;
-    if closed(&b) { return Ok(b); }
+    if closed(&b) {
+        return Ok(b);
+    }
     let mut last_residual = b.pressure_residual_pa;
     if low_residual.is_sign_positive() == last_residual.is_sign_positive() {
-        return Err(PressureDrivenError::NotBracketed { lower_residual_pa: low_residual, upper_residual_pa: last_residual });
+        return Err(PressureDrivenError::NotBracketed {
+            lower_residual_pa: low_residual,
+            upper_residual_pa: last_residual,
+        });
     }
     drop(b);
     let mut evaluations = 2;
     for _ in 2..budget.max_flow_evaluations {
-        let mass = 0.5*low+0.5*high;
-        if mass == low || mass == high { break; }
+        let mass = 0.5 * low + 0.5 * high;
+        if mass == low || mass == high {
+            break;
+        }
         let value = probe(mass)?;
         evaluations = value.flow_evaluations;
-        if closed(&value) { return Ok(value); }
+        if closed(&value) {
+            return Ok(value);
+        }
         last_residual = value.pressure_residual_pa;
         if last_residual.is_sign_positive() == low_residual.is_sign_positive() {
-            low = mass; low_residual = last_residual;
-        } else { high = mass; }
+            low = mass;
+            low_residual = last_residual;
+        } else {
+            high = mass;
+        }
     }
-    Err(PressureDrivenError::NotConverged { evaluations, last_residual_pa: last_residual })
+    Err(PressureDrivenError::NotConverged {
+        evaluations,
+        last_residual_pa: last_residual,
+    })
 }

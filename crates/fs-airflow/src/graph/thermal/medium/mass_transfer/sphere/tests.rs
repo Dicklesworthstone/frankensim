@@ -72,25 +72,52 @@ fn admitted_original_range_refuses_extrapolation_and_never_switches_to_stagnant(
 
 #[test]
 fn nonfinite_geometry_and_transport_do_not_generate_a_film() {
-    let geometry = ForcedSphereGeometry { diameter_m: 0.001, relative_speed_m_s: 1.0 };
+    let geometry = ForcedSphereGeometry {
+        diameter_m: 0.001,
+        relative_speed_m_s: 1.0,
+    };
     for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert!(evaluate(
-            ForcedSphereMassTransfer::Frossling1938,
-            ForcedSphereGeometry { diameter_m: invalid, ..geometry },
-            1e-5,
-            1e-5,
-        ).is_err());
-        assert!(evaluate(
-            ForcedSphereMassTransfer::Frossling1938,
-            ForcedSphereGeometry { relative_speed_m_s: invalid, ..geometry },
-            1e-5,
-            1e-5,
-        ).is_err());
-        assert!(evaluate(
-            ForcedSphereMassTransfer::Frossling1938, geometry, invalid, 1e-5,
-        ).is_err());
-        assert!(evaluate(
-            ForcedSphereMassTransfer::Frossling1938, geometry, 1e-5, invalid,
-        ).is_err());
+        assert!(
+            evaluate(
+                ForcedSphereMassTransfer::Frossling1938,
+                ForcedSphereGeometry {
+                    diameter_m: invalid,
+                    ..geometry
+                },
+                1e-5,
+                1e-5,
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate(
+                ForcedSphereMassTransfer::Frossling1938,
+                ForcedSphereGeometry {
+                    relative_speed_m_s: invalid,
+                    ..geometry
+                },
+                1e-5,
+                1e-5,
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate(
+                ForcedSphereMassTransfer::Frossling1938,
+                geometry,
+                invalid,
+                1e-5,
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate(
+                ForcedSphereMassTransfer::Frossling1938,
+                geometry,
+                1e-5,
+                invalid,
+            )
+            .is_err()
+        );
     }
 }

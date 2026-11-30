@@ -5525,6 +5525,167 @@ retry. Pinned Rustfmt parsing, whitespace checks and source/physical-accounting
 review passed. These newly authored native tests, compilation and the required
 `dsr quality --tool frankensim` gate have not run in this environment.
 
+The first and third of those cases fail on 128e8869d7, and so does the
+separate-body regression above, at their first step (bead frankensim-cj38p).
+Their card's permeability is a curve over T, flat at 2, and
+`admit_fixed_magnetic_refresh` refuses any temperature refresh of such a
+permeability on the fixed-field path: "heated magnetic region changes
+prepared storage". The heat-assembly case binds `mu(T)` laws and passes.
+
+On the composition kernel, `tests/spatial_induction_winding_enthalpy/graph.rs`
+declares the first and third cases as graphs: fs-em's `SpatialWinding`
+(feature `component`) on the fixture's saturating circuit, built with
+`magnetic_at_port_temperatures`, beside the backward-Euler `ThermalTimeline`
+of `tests/winding_graph/kernel.rs`:
+- one heat port receives the heat of all 48 tetrahedra, strands and core
+  alike, and of the authored graph resistor;
+- every conductor follows the cell's card at the temperature the port
+  receives, rebound as the module rebinds it;
+- every tetrahedron's permeability follows the card's linear `mu(T)` law
+  over 280-350 K, built as the heat-assembly case builds it.
+The lane is required: outside it, the Component refuses the fixture with
+the module's message, because the rebound core conductors move T in a
+permeability whose source axes include T.
+
+Held over two steps of 0.2 s at 10 V, on the fixed card and at 0.5 % per
+kelvin, in this order:
+- the ledger closes within 1e-8 J;
+- the first case's equations on the kernel's rows: strand heat
+  `0.2 i² rho(T) R`, with `R` the profile's geometric resistance, graph heat
+  `0.2 i² R_graph`, their sum with the eddy heat, the cell's `4 dT`, and
+  `rho(T)` of every strand and core conductor, at that case's tolerances;
+- each interval against the module's law path (`step_candidate` with the
+  same laws), once the law has given the module's own conductors at each of
+  its end temperatures, bit for bit: within 1.308e-10 K, 1.553e-12 A,
+  3.553e-15 in the circuit state, 6.539e-14 Wb and 3.105e-12 J, the fixed
+  card's currents, state, potential and energies to the bit. The bounds sit
+  about fifty times above;
+- the responsive cell warms, and its currents stay below the fixed card's.
+
+The second graph holds the third case's refusals on the responsive card:
+- a law over the 0.3 ohm m card has no answer at the first core cell,
+  because fs-material rebinds a material only to its own card; the step
+  publishes nothing;
+- a cancellation requested at the law's last answer in a step, in the last
+  of its five proposals, is the kernel's `Cancelled`; the step publishes
+  nothing, and the retry equals the good step bit for bit.
+The module's partial-fill refusal and its circuit budget have no kernel
+counterpart: its caloric owner maps mesh volumes to cells and budgets its
+own thermal Newton, while the graph's cell is the timeline's.
+
+Six planted defects each failed at least one of the two graphs:
+- one in the law: the port's temperature ignored;
+- four in the shared kernel: start-of-step cell temperatures, the heat
+  routes at a fixed 300 K, a fresh gate in place of the one given, and the
+  source port at half the drive;
+- one in the Component: the graph resistor's heat left out of its receiver.
+
+Two more graphs declare the heat-assembly case and the separate-body
+regression in the same lane, each over two steps of 0.2 s at 10 V.
+
+The heat-assembly graph cools the cell through its authored boundary, 3 W/K
+to 290 K, on a card whose permeability rises 0.0004 per kelvin:
+- the ledger closes, its environment sink giving exactly the boundary's
+  `0.2 · 3 (T - 290)` J of each step;
+- on each interval the cell's `4 dT` is that cooling, the owner's heat and
+  the law's reversible heat, which is not zero (-9.345e-3 and -6.739e-3 J);
+- the winding's stored change is the field's internal energy,
+  `b²/(2 mu) (1 + T mu'/mu)` over the tetrahedra, with the end inductance's
+  `L i²/2`, within 5e-7 J;
+- each interval against the case's own path (`heat_assembly_candidate`, its
+  conductors the law's, bit for bit, and its external heat the boundary's):
+  within 2.022e-10 K, 2.457e-12 A, 7.105e-15 in the circuit state,
+  1.001e-13 Wb and 4.913e-12 J, and the reversible heat within 1.346e-9 J.
+
+The separate-body graph sends the graph resistor's heat to its own body's
+cell through a second heat port. A resistor law gives the resistor from the
+body's card at that port's temperature, resolving the resistivity alone from
+the claim the module's `CellResistor` pins. The second port carries the
+coil's conductor law only because the Component requires one conductor law
+per heat receiver; the port has no tetrahedra, so that law is never asked. On
+a fixed and a 0.5 %-per-kelvin resistor card:
+- the ledger closes;
+- on each interval, on the kernel's rows and the module's alike, the
+  resistance is `0.7 (1 + alpha (T_r - 300))` at the body's end temperature
+  within 1e-12 ohm, its heat `0.2 i² r` is the body's `4 dT`, and the coil
+  cell's `4 dT` is the strand and eddy heat;
+- each interval against the module's material step
+  (`step_material_candidate`, its resistor the law's at the body's end
+  temperature, bit for bit): within 2.083e-10 K, 1.234e-11 A, 3.553e-15,
+  5.760e-13 Wb and 4.989e-11 J, the fixed card's currents, state, potential
+  and energies to the bit;
+- the responsive body's currents stay below the fixed card's.
+The module's `admit_initial_graph_sources` refuses a circuit whose resistor
+disagrees with its body's thermal state ("accepted graph resistance/source
+does not match its original thermal state"). The kernel has no input that
+could express such a circuit: the law rebinds every graph resistor before
+the solve, so a construction circuit holding the body's card at 301 K steps
+to the original's bits, as the graph asserts.
+The heat-assembly graph's bounds sit 28 to 52 times above its values, the
+separate-body graph's 48 to 56 times.
+
+Five planted defects each failed one of the two graphs:
+- in the separate-body graph's declaration: the body's law answering at
+  300 K whatever its port receives, and the two heat ports swapped;
+- also there, and refused by the Component at construction: the resistor
+  routed to the coil's port, which leaves the body's port nothing ("a heat
+  receiver maps no element");
+- in the Component: the magnetic lane's reversible terms left out of the
+  balance, which fs-system's endpoint-energy check refuses in the
+  heat-assembly graph; and the graph resistors kept at the circuit's values
+  whatever their laws give.
+
+Two more graphs declare the play-memory cases (`hysteretic.rs`, feature
+`magnetic-hysteresis`), each over two steps of 0.1 s. They use fs-em's
+conductor lane, `SpatialWinding::at_port_temperatures`. The play-memory owner
+refreshes no field material with temperature, so the Component refuses it
+the magnetic lane: only its conductors and its graph resistor follow the
+ports. The Component takes the owner's own energy allowance, its controls'
+4e-7 J.
+
+The first holds the fifth case, 180 V and then 0 V, with the graph resistor
+heating the coil's cell:
+- the ledger closes;
+- on each interval the kernel's rows meet the case's scalar reference. The
+  cell's temperature solves its `10 dT` balance of eddy, pinning, strand and
+  resistor heat (373.045 and 388.264 K, equal to 9 digits). The current is
+  the voltage play's, and the field's heat is the eddy and pinning heat;
+- after the release, the field holds the play's remanent memory;
+- each interval against the case's own path (`step_hysteretic_candidate`,
+  its conductors the law's, bit for bit): within 1.327e-10 K, 1.502e-11 A,
+  the circuit state to the bit, 1.531e-14 Wb and 1.651e-10 J; every cell's
+  branch polarizations agree within 1.099e-13 T.
+
+The second holds the sixth case at 120 V over both steps, its graph resistor
+in its own body at the case's length and area (after 120 V, the owner's
+circuit Newton refuses a release to 0 V, in the module and the Component
+alike):
+- the ledger closes;
+- on each interval the current is the voltage play's at the resistance of
+  the body's end temperature. The body's `10 dT` is the resistor's heat, and
+  the coil cell's is the strand and field heat;
+- each interval against the module's material step
+  (`step_hysteretic_material_candidate`, its resistor the law's, bit for
+  bit): within 4.604e-12 K, 1.080e-12 A, 2.842e-14, 2.165e-15 Wb and
+  1.285e-11 J; the polarizations agree within 1.643e-14 T;
+- as in the separate-body graph, the module refuses a construction circuit
+  holding the body's card at 301 K, and the kernel steps it to the
+  original's bits;
+- a cancellation requested at the law's last answer in the first step is
+  the kernel's `Cancelled`: the step publishes nothing, and the retry equals
+  the good step bit for bit.
+The bounds sit 48 to 53 times above the larger of the two graphs' values.
+
+Five planted defects each failed at least one of the two graphs:
+- in the first graph's declaration, its two intervals' voltages swapped;
+- in the graphs' resistor law, the body resistor's length and area swapped;
+- in the shared kernel, a fresh gate in place of the one given, which
+  leaves the late cancellation undelivered;
+- in the Component, the graph resistors kept at the circuit's values
+  whatever their laws give; and the play-memory owner's pinning and viscous
+  heat left out of its receivers, which the Component's own balance check
+  refuses in both graphs (defects of 0.209 and 0.109 J).
+
 ## Tetrahedral material current closes finite enthalpy
 
 `circuit_enthalpy::conduction::spatial::SpatialConductionThermalNetwork` closes
@@ -6898,3 +7059,30 @@ native trajectory, and atomic cancellation/observer refusal. They do not claim f
 latent-heat feedback, nonspherical collapse, wall jets, erosion, fully coupled
 multiphase CFD, or experimental validation.
 
+### Heated concentric section on the multirate composition kernel (bead frankensim-rc-1109-root-3gc12.5.9)
+
+`examples/heated_section_sound.rs` (served by `apps/observatory`) now steps its
+coupled electro-thermal-modal specimen as one multirate `fs_system::System` via
+`System::step_multirate` with `SlowInterpolation::ZeroOrderHold`:
+- **Slow rate group (`substeps = 1`, `macro_dt <= 6.25 ms`)**: two
+  `fs_material::phase::component::UniformEnthalpyBody` layer stores (core and
+  sleeve), radial cylindrical conduction via
+  `fs_material::thermal::conduction::component::LayerConductor`, and two
+  voltage-driven `fs_material::conductor::component::OhmicResistor` components
+  joined on `core_body.heat` and `sleeve_body.heat` through `common_effort`.
+- **Fast rate group (`substeps = 100`, `16 kHz` `dt_acoustic <= 62.5 us`, `100x`
+  rate separation)**: a 4-mode `fs_nlmodal::component::ModalStructure` built
+  from the same `ConcentricElasticSection`, whose `heat` port feeds the slow
+  sleeve thermal junction across the rate boundary via `Dd` accumulators.
+- The CLI, CSV (`time_s,cold_pressure_pa,heated_pressure_pa`), interleaved
+  PCM-16 WAV, and stderr metric layout parsed by `apps/observatory/protocol.mjs`
+  are unchanged; cold and heated receiver pressures remain frozen-state listener
+  observations from `compile_concentric_material_assembly`.
+- `tests/heated_section_multirate.rs` proves equivalence against the legacy
+  `HeatedConcentricSection::advance_to` pairing (layer temperatures, electrical
+  energy, stored heat, fixed-strain axial force, and heated pressure), closes
+  the whole-system window ledger (`|energy_residual_j| < 1e-12`,
+  `|connection_defect_j| < 1e-10` within the radial-conduction `G * ulp(T)`
+  floor, `|numerical_loss_j| < 1e-12` (roundoff), `entropy` `Color::Verified`), and
+  verifies `100x` cross-rate conservation of nonzero modal viscous damping heat
+  against the `1x` single-rate reference.

@@ -50,9 +50,15 @@ G0, in `crates/fs-system/tests/rigid_body_slice.rs` (run with
   over 4,000 steps, keeps the size of its body angular momentum, and the
   window ledger closes.
 
-No claim: no contact, constraint or collision; no analytic tangent of the port
-map (a kernel loop differences it); the split variants of the integrator are
-not wrapped; fs-mbd now depends on fs-ports for this module only.
+`component::RigidBody` also implements `PortTangent`: translation has exact
+slope `(dt / (2 m)) I_3`, and rotation differentiates the principal-frame
+implicit midpoint angular-momentum equation `L_mid - (dt / 2) (I^-1 L_mid x
+L_mid) = L_0 + (dt / 2) tau` with respect to held body torque (verified by
+`check_port_tangent` across principal-aligned, rotated-principal, single-axis
+and spherical inertia cases).
+
+No claim: no contact, constraint or collision; the split variants of the
+integrator are not wrapped; fs-mbd now depends on fs-ports for this module only.
 
 ## A damped rigid-body network as a composition-kernel Component
 
@@ -270,11 +276,14 @@ first-order feedback); a body torque is held in the body's frame, as for the
 viscous network; a network follows a damping
 law or a shift law, not both, and a shift is one factor per connector (the
 owner's kinetics take one per Kelvin form and one per branch); the owner
-solves bodies and branches as one dense system and
-refuses one that does not fit (at this writing, bodies plus branches above
-21), at the first step and not at construction; no analytic tangent;
-cancellation raised while the owner is inside a step is passed to it but not
-exercised by a test. Inherited from `RigidBody` and `ViscousNetwork` and not
+solves the bodies and the branches' stated axes as one dense system and
+refuses one that does not fit (at this writing, above 128 coordinates: six
+per body and one per nonzero factor row, so with every axis stated, bodies
+plus branches above 21), at the first step and not at construction; no analytic tangent;
+cancellation that a damping or shift law requests when the network asks it,
+after the network's entry poll, is refused by the owner's first poll
+(fs-system's `tests/relaxation_network_slice.rs`); one raised later, between
+the owner's own polls inside a step, is not exercised by a test. Inherited from `RigidBody` and `ViscousNetwork` and not
 checked here: the energy tolerance is sized by the kinetic terms, which a
 reviewer's emulation found too small for a very thin body (inertia ratio
 1e6) whose principal frame is rotated against the body frame.
@@ -10490,6 +10499,22 @@ prevents large unobservable histories from contaminating a tiny history through
 independently rounded dense transition columns. Cross storage and loss vanish
 by the original constitutive equations, including under nonzero actuation.
 
+A factor row that is exactly zero (every entry +-0; a row of 1e-300 is
+stated) exerts nothing and observes nothing, so its amplitude obeys
+a' = -a/tau alone and never enters the dense system. It advances by the same
+cached decay coefficient, and its heat a0^2 (1 - exp(-2h/tau))/2 joins its
+connector's, an infinite rate included. The dense system holds six
+coordinates per body and one per stated row, and the planned bytes, terms and
+256-coordinate ceiling count those: 2 bodies with 13 x-only branches plan
+413362646 terms per half step, not 16327580316. With every row stated, the
+matrices and results are bit-identical to before. With zero rows they agree
+with the full dense evolution to rounding, not bit for bit: within 1e-12 of
+each quantity's largest value, against f64 goldens taken before the change
+(`tests/internal_viscous_network/relaxation/reduction.rs`, the fs-system
+relaxation slice and the fs-couple `rigid_damping_heat` relaxation tests).
+State words and identities are unchanged, so a checkpoint saved before
+resumes; its later steps may differ in the last bits.
+
 Accepted fixed-geometry receipts expose complete body and memory endpoints,
 per-link positive heat and signed drive work, memory storage change, native
 kinetic change and independent native impulse work. Both native work accounts
@@ -10767,3 +10792,83 @@ groups remain uncompiled and unexecuted under the workspace resource limits.
 The normal remains fixed and original transverse marker-collinearity admission
 is retained. This owner does not provide arbitrary finite attitudes, rolling,
 material-marker migration, detached trajectories or moving thermal faces.
+
+## Commercial kitchen multi-agent spatial-contact flow (KM6.4)
+
+`kitchen_flow` provides a deterministic, pure-safe-Rust multi-agent crew,
+rolling `20.5" x 26"` (`521 x 660 mm`) speed-rack, and dynamic appliance
+door-swing spatial-contact flow engine with zero hardcoded `yield_sec`
+formulas and zero aisle-width lookups.
+
+- **Collision & broad-phase contract:** Cooks are modeled as floor-plane
+  capsules (`r ~ 0.24 m`), rolling speed racks as exact `Obb2D` bodies obeying
+  non-holonomic caster turning radii (`R_min`) and pan-load rolling inertia,
+  and hinged/sliding doors (`OvenDoor`, `CombiDoor`, `WalkInDoor`,
+  `ReachInDoor`) as swept circular arcs (`angle(t) = theta_0 + s * u(t) *
+  theta_max`) with exact sagitta enclosure. Every simulation tick runs
+  `fs-contact::broad_phase::sweep_candidates` and audits exact narrow-phase
+  clearance (`max_penetration_mm < 1.0`, hard-refusing violations).
+- **Bidirectional `KM4.2` thermal coupling:** Door opening trajectories
+  `u(t) in [0, 1]` are held open whenever aisle/apron congestion obstructs the
+  physical `26"` sheet-pan extraction zone or door-closing swing arc, feeding
+  realized `u(t)` dwell directly into exact Gosney–Olama (`C_d = 0.663`)
+  doorway counterflow infiltration (`J` and `BTU`).
+- **Max-plus critical-path analytics & replay:** Realized station transit,
+  wait, yield, doorway conflict, and process intervals feed into exact
+  max-plus tropical critical-path analysis (`makespan_lo`/`makespan_hi`,
+  `p50`/`p95` dock-out ticks, slack, bottleneck, Karp cycle mean). Canonical
+  zero-`serde` RFC 8259 JSON emission produces `fldt.catering.sim_replay.v1`
+  with FIPS 180-4 SHA-256 (`r2_replay_sha256`) and Pass-P9 structured numeric
+  congestion-contour JSON (strictly zero raw SVG/HTML, zero video bytes, zero
+  PII, and Law V-L16 OEM denylist enforced).
+- **No-claim boundaries:** Upper-body reach/carry lumbar torque proxies are
+  explicitly tagged `Color::Estimated` (`PreOperationalDesignScreen/
+  NoClinicalOrOshaCertification`); no clinical injury or OSHA compliance claim
+  is made. Transcendentals route exclusively through `fs_math::det` with zero
+  `unsafe` and zero external runtime dependencies. Focused tests live in
+  `crates/fs-mbd/tests/kitchen_spatial_flow.rs` and
+  `crates/fs-cli/tests/kitchen_spatial_replay.rs`.
+
+## Articulated commercial kitchen staff IK, tool manipulation & zero-collision locomotion (KM10.6)
+
+`kitchen_human` extends `kitchen_flow` with dimension-exact `p05`/`p50`/`p95`
+anthropometric 29-bone articulated staff kinematics, coordinated two-handed
+culinary tool manipulation, bidirectional 1-to-1 physics signal coupling,
+continuous 3D multi-capsule zero-collision locomotion, and the backward-compatible
+byte-free `fldt.catering.sim_replay.v2` canonical wire codec:
+
+- **Anthropometric & Blender rig parity:** Bone names (`CANONICAL_BONE_NAMES`,
+  29 articulated bones), segment lengths, swept collision capsules, and NASA-STD-3000
+  / ISO 7250 joint ROM bounds (`JointRomLimits::CANONICAL`) match
+  `assets/kitchens/specs/anthropometrics.tsv` and
+  `assets/kitchens/staff/staff_rig_manifest.json` (`chef_rig_{p05,p50,p95}.glb`,
+  synthetic generic heads only, zero real faces/biometric PII).
+- **Whole-body IK, foot-lock gait, gaze & CoM balance:** Analytic + damped-least-squares
+  whole-body IK guarantees `0` joint-ROM violations, stance-foot floor locking
+  (`z_foot = 0.0 ± 0.001 m`, stance foot-skate `< 5 mm`), finite bounded joint
+  angular velocities (`<= 8.0 rad/s`), dynamic neck/head gaze tracking of the active
+  work target, and whole-body projected Center-of-Mass balance strictly inside the
+  bipedal support polygon during leans over griddles, fryers, and deep steam kettles.
+- **Two-handed culinary manipulation & safety margins:** Enforces `pinch_grip_R`
+  knife driving (`slice_xi`) with `claw_grip_L` offset `>= 25 mm` behind the blade
+  plane, left-hand skillet stabilization during right-hand stir (`stir_rpm`) / pour
+  (`pour_u`), automatic symmetric dual-hand hold for heavy loads (`> 5 kg` stockpots
+  & full hotel pans), dual-hand lock on `20.5" x 26"` speed-rack rear uprights with
+  non-holonomic caster steering, and mandatory `>= 120 mm` forearm clearance around
+  active deep-fryer oil vats and open flames (`LowerLiftFryBasket` `basket_z`,
+  `OpenCloseDoor` circular hinge arc `door_u`).
+- **Hard zero-collision & wire invariants:** Every tick runs `fs-contact` broad-phase
+  plus exact 3D multi-capsule, held-object OBB, dynamic door-arc, and rolling
+  speed-rack checks enforcing `max_penetration_mm < 1.0` across `36"`/`38"`/`48"`
+  aisles (`verify_external_trajectory_clearance` hard-refuses overlapping paths).
+  Canonical zero-`serde` `fldt.catering.sim_replay.v2` encodes quantized `i16`
+  smallest-three skeletal quaternions (`< 0.0005 rad` geodesic accuracy) and seals
+  the payload with a pure-Rust trailing BLAKE3 digest + FIPS 180-4 SHA-256 while
+  enforcing Law V-L16 OEM denylist, zero-PII, and zero-video-bytes gates.
+- **No-claim boundaries:** Lumbar (`L5/S1`) and shoulder ergonomic torque proxies
+  are strictly tagged `Color::Estimated` (`PreOperationalDesignScreen/
+  NoClinicalOrOshaCertification`); no clinical injury or OSHA compliance claim is
+  made. All transcendentals route strictly through `fs_math::det` with zero `unsafe`
+  and zero external runtime dependencies. Focused tests live in
+  `crates/fs-mbd/tests/kitchen_human_motion.rs` and
+  `tools/blender_kitchen/tests/test_staff_rig.py`.

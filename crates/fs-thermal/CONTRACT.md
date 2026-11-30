@@ -310,6 +310,17 @@ its future births. The original borrowed law identities and lifetimes are
 unchanged; laws remain subject to the existing immutability contract. This
 single-threaded storage introduces no new thread-safety guarantee.
 
+`DepositionSimulation::new_shared` builds the same simulation on laws it keeps
+alive itself (`Rc<dyn ThermalLaw>`), so the simulation is `'static`. A lowering
+can then own its timeline as a Component without leaking the laws. Borrowed
+and shared laws go through one handle and step through the same code.
+fs-system's `thermal_timeline_slice` suite runs on both forms
+(`FS_THERMAL_SHARED_LAWS`). `ConductionObserver::new_shared` and
+`ImplicitConductionGraph::new_shared` do the same for the implicit graph. Laws
+match by address: one `Rc` reaches the simulation, the observer and the graph,
+and an equal law in another `Rc` refuses. Contact, link and boundary laws stay
+borrowed: a shared graph with them needs their shared form too.
+
 The focused regression follows explicit split/replay trajectories through a
 birth, contact and boundary change, cancels after candidate work, retries from
 the original state and accepts an implicit enthalpy endpoint. It checks input
@@ -4845,3 +4856,42 @@ bath geometry, frozen schedules, latent energy with zero temperature response,
 formation-datum invariance and input/domain/budget/cancellation refusals.
 They are source-reviewed but not compiled or executed in this session because
 the development executor is disconnected.
+
+## Canonical scalar diffusion operator and finite-cell discretisation (`diffusion`)
+
+`fs_thermal::diffusion` is the single repository-wide data definition for
+scalar diffusion across heat, moisture, species and charge (bead
+`frankensim-rc-1109-root-3gc12.7.3`). Every discretisation (`finite_cell` here,
+P1 tetrahedral FEM in `fs-conduction::diffusion`, and voxel hybrid finite-volume
+in `fs-lbm::conjugate::diffusion`) consumes [`ScalarDiffusionOperator`] and
+cites this section for boundary, source and unit semantics.
+
+- **Conservation law:** `dS(u)/dt + div(J) = q(x, u)` with `J = -K(u) grad u`.
+- **Carriers and SI exponents `(m, kg, s, K, A, mol)`:** `DiffusionCarrier`
+  instantiates `Heat` (`J`, `K`), `Moisture` (dry-basis `kg`, `kg/kg`),
+  `Species` (`mol`, `mol/m^3`), `Charge` (`C`, `V`), and `Custom(DiffusionUnits)`.
+  All derived operator dimensions (`storage_density`, `storage_coeff`,
+  `flux_density`, `flux_coeff`, `source_density`, `transfer_coeff`) are computed
+  algebraically from `(extensive_dims, potential_dims)`.
+- **Canonical outward boundary sign:** Every boundary port on `BoxFace::ALL`
+  (`XMin`, `XMax`, `YMin`, `YMax`, `ZMin`, `ZMax`) expresses normal flux in the
+  **outward** direction `J . n = (-K grad u) . n` (positive leaving `Omega`):
+  - `Dirichlet { potential }`: `u = u_D`.
+  - `Flux { outward_flux }`: `(-K grad u) . n = q_n` (`zero_flux()`, `inward_flux(q_in)`).
+  - `Robin { coefficient, reference_potential }`: `(-K grad u) . n = h (u - u_ref)`, `h >= 0`.
+  - `Contact { conductance, partner_potential }`: `(-K grad u) . n = G_c (u - u_partner)`, `G_c >= 0`.
+  - `Radiation { emissivity, ambient_potential, stefan_boltzmann }`:
+    `(-k grad T) . n = eps * sigma * (T^4 - T_amb^4)`, strictly positive Kelvin;
+    **refused** (`UnsupportedBoundaryForCarrier`) on non-thermal carriers.
+- **Interior contacts:** `FaceContact { cell_a, cell_b, area_resistance }` adds
+  area-specific resistance `R'' >= 0` in series between two adjacent cells.
+- **Finite-cell discretisation (`diffusion::finite_cell`):** Rectilinear
+  `CartesianGrid` (uniform or graded, `(z * ny + y) * nx + x` ordering).
+  Axis-aligned/isotropic laws use conservative two-point finite volumes
+  (harmonic or exact Kirchhoff path integral for `IsotropicTabulated`, series
+  half-cell + surface solves for Robin/Contact/Radiation, `fs-la::tridiagonal`
+  in 1-D and `fs-sparse::direct::SymbolicLdlt` in 2-D/3-D). Full rotated 3x3
+  SPD tensors use the affine-exact Cartesian hybrid finite-volume Schur
+  complement. Steady (`solve_steady`), backward Euler (`advance_backward_euler`)
+  and L-stable SDIRK2 (`advance_sdirk2`) each return an explicit global
+  `ConservationBalance`. No extrapolation occurs outside tabulated knot spans.

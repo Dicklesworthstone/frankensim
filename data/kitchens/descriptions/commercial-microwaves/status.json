@@ -1,0 +1,42 @@
+{
+  "archetype_id": "ARCH-MICROWAVE-COMM-2100W",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_mw_01_commercial_microwave.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "commercial-microwaves",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] 1D multilayer coherent DebyeWithOhmic dielectric solver (fs-em::DielectricHeating1dComponent) coupled into 1D ALE porous transport (fs-porous) predicts IEC 60705 / ASTM F1317 1 kg water load calorimetric power, Datta internal steam-pressure moisture-pumping sogginess, frozen-thawing thermal runaway comparing InverterContinuous vs MagnetronDutyCycle, and fail-closed 1D EdgeFocusRefusal whenever L_edge / D_p < 4. Lacks 3D cavity standing-wave mode maps until [F] cavity-3d.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Full 3D H(curl) cavity eigenmode standing-wave hot/cold-spot maps and rotating stirrer coupling (KM3.2 [F] feature cavity-3d)",
+    "Spatial IEC 60705 IR thermal-paper uniformity field logs (tracked absent in kitchen-v1.tsv)"
+  ],
+  "physics_present": [
+    "Coherent multilayer plane-wave transfer matrix with parallel Debye dipolar relaxation and ionic Ohmic loss at 2.45 GHz and 915 MHz (fs-em::DielectricHeating1dComponent)",
+    "Temperature-dependent ice-to-water permittivity jump driving emergent >15x thawed-pocket runaway across InverterContinuous vs MagnetronDutyCycle modulation",
+    "Volumetric microwave heating coupled into fs-porous generating internal gas overpressure moisture pumping toward cooler surfaces",
+    "Fail-closed 1D EdgeFocusRefusal gate rejecting small trays with L_edge / D_p < 4.0"
+  ],
+  "provenance": [
+    {
+      "parameter": "iec60705_water_temp_rise",
+      "source": "vvreg:kitchen-iec-60705-water-load-mass",
+      "source_tier": "published-standard",
+      "value": "10.0 K on 1.0 kg water"
+    },
+    {
+      "parameter": "water_latent_fusion",
+      "source": "vvreg:kitchen-ashrae-ch9-water-latent-fusion",
+      "source_tier": "analytic-definition",
+      "value": "333.6 kJ/kg"
+    }
+  ],
+  "reference_protocol": "IEC 60705 / ASTM F1317 1.0 kg potable water calorimetric test, Buffler/Datta frozen-thawing runaway, and L_edge / D_p >= 4.0 1D domain validity gate.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

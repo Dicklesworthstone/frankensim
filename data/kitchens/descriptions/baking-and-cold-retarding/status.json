@@ -1,0 +1,42 @@
+{
+  "archetype_id": "ARCH-PROOFER-RETARDER-CAB",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_bake_01_proofing_retarding_baking.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "baking-and-cold-retarding",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] 1D ALE porous reactive solver (fs-porous) resolves Rosso cardinal-temperature yeast proofing (24 C vs 32 C) with exact 51.14% ethanol stoichiometry, 12-72 h 4 C cold-retarding comparing stacked dough-box cool-down lag trapping -50 kJ/mol CO2 metabolic heat vs single-tray retarding + LAB acidification, Zhang/Datta bread-baking ~99 C crumb plateau, ALE oven-spring volume locking across 60-80 C starch/gluten setting, crust formation, and post-bake 4 C vs 22 C staling retrogradation with <1e-11 KQ0 closure.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "3D anisotropic crust blistering, scoring ear fracture mechanics, and hearth steam-condensation gloss film",
+    "Raw digitized Zhang/Datta spatial profiles (refused under no-digitization doctrine; scalar checkpoints retained)"
+  ],
+  "physics_present": [
+    "Rosso cardinal-temperature yeast fermentation (C6H12O6 -> 2 C2H5OH + 2 CO2) closing 51.14% ethanol mass and -50 kJ/mol CO2 exothermic enthalpy on janaf-298.15K-formation",
+    "12-72 h 4 C cold-retarding thermal lag resolving stacked dough-box metabolic self-heating vs single-tray cooling and LAB acidification",
+    "Zhang/Datta bread-baking heat-pipe crumb plateau (~99 C), viscoelastic ALE oven-spring locking across 60-80 C starch gelatinization, and desiccated Maillard crust",
+    "Post-bake crumb-to-crust moisture redistribution and Avrami/Gaussian starch retrogradation peaking near 4 C"
+  ],
+  "provenance": [
+    {
+      "parameter": "bread_crumb_plateau",
+      "source": "vvreg:kitchen-zhang-datta-bread-core-plateau",
+      "source_tier": "published-experiment",
+      "value": "372.15 K (~99 C)"
+    },
+    {
+      "parameter": "yeast_ferm_enthalpy",
+      "source": "data/matdb/kitchen-v1/kinetics/yeast-rosso-fermentation",
+      "source_tier": "published-experiment",
+      "value": "-50 kJ/mol CO2 (-100 kJ/mol glucose)"
+    }
+  ],
+  "reference_protocol": "Rosso (1993) yeast cardinal-T curves, Zhang & Datta (2006) bread crumb plateau & oven spring, stacked vs single-tray 4 C cold-retarding energy balance, and 4 C vs 22 C staling.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

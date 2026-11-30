@@ -13,23 +13,23 @@ use fs_qty::{DynViscosity, Length, Time};
 
 mod drag;
 mod source_drag;
+pub(crate) use source_drag::exchange_cell_with_source_drag_admitted;
 pub use source_drag::{
     SourceCoupledDragControl, SourceCoupledDragReport, SourceCoupledDragUpdate,
     SourceCoupledRecoilUpdate, exchange_cell_with_source_drag, exchange_cell_with_source_recoil,
 };
-pub(crate) use source_drag::exchange_cell_with_source_drag_admitted;
 mod gas;
 mod recoil;
 pub use recoil::{
     RecoilControl, RecoilLaw, RecoilUpdate, SharedRecoilCell, SharedRecoilCellUpdate,
     SharedRecoilControl, SharedRecoilHeatCell, SharedRecoilHeatUpdate, SharedRecoilHeatWorkspace,
-    SharedRecoilUpdate, SharedRecoilWorkspace, SlidingSupport,
-    exchange_cell_with_recoil, exchange_cell_with_recoil_and_heat_storage,
+    SharedRecoilUpdate, SharedRecoilWorkspace, SlidingSupport, exchange_cell_with_recoil,
+    exchange_cell_with_recoil_and_heat_storage,
 };
 pub(crate) mod shared;
-pub use shared::{SharedWallControl, SharedWallReport, SharedWallStorage};
 use gas::MixtureCaloric;
 pub(crate) use gas::{WallGasCaloric, WallGasState};
+pub use shared::{SharedWallControl, SharedWallReport, SharedWallStorage};
 
 /// Original thermal laws in finite gas-wall storage, including latent plateaus.
 mod caloric;
@@ -125,14 +125,19 @@ impl WallDrag {
                 friction_factor,
                 hydraulic_diameter_m,
             } => nonnegative(friction_factor) && positive(hydraulic_diameter_m),
-            Self::MovingLinear { rate_per_s, wall_velocity_m_s } => {
-                nonnegative(rate_per_s) && wall_velocity_m_s.is_finite()
-            }
+            Self::MovingLinear {
+                rate_per_s,
+                wall_velocity_m_s,
+            } => nonnegative(rate_per_s) && wall_velocity_m_s.is_finite(),
             Self::MovingDarcy {
-                friction_factor, hydraulic_diameter_m, wall_velocity_m_s,
-            } => nonnegative(friction_factor)
-                && positive(hydraulic_diameter_m)
-                && wall_velocity_m_s.is_finite(),
+                friction_factor,
+                hydraulic_diameter_m,
+                wall_velocity_m_s,
+            } => {
+                nonnegative(friction_factor)
+                    && positive(hydraulic_diameter_m)
+                    && wall_velocity_m_s.is_finite()
+            }
             Self::LinearQuadratic {
                 linear_rate_per_s,
                 quadratic_per_m,
@@ -153,9 +158,15 @@ impl WallDrag {
     /// Prescribed wall motion, retained when source-owned coefficients refresh.
     pub(crate) const fn moving_velocity(self) -> Option<f64> {
         match self {
-            Self::MovingLinear { wall_velocity_m_s, .. }
-            | Self::MovingDarcy { wall_velocity_m_s, .. }
-            | Self::LinearQuadratic { wall_velocity_m_s, .. } => Some(wall_velocity_m_s),
+            Self::MovingLinear {
+                wall_velocity_m_s, ..
+            }
+            | Self::MovingDarcy {
+                wall_velocity_m_s, ..
+            }
+            | Self::LinearQuadratic {
+                wall_velocity_m_s, ..
+            } => Some(wall_velocity_m_s),
             _ => None,
         }
     }
@@ -168,13 +179,20 @@ impl WallDrag {
             Self::Linear { rate_per_s } | Self::MovingLinear { rate_per_s, .. } => {
                 (rate_per_s, 0.0)
             }
-            Self::Darcy { friction_factor, hydraulic_diameter_m }
-            | Self::MovingDarcy { friction_factor, hydraulic_diameter_m, .. } => {
-                (0.0, 0.5 * friction_factor / hydraulic_diameter_m)
+            Self::Darcy {
+                friction_factor,
+                hydraulic_diameter_m,
             }
-            Self::LinearQuadratic { linear_rate_per_s, quadratic_per_m, .. } => {
-                (linear_rate_per_s, quadratic_per_m)
-            }
+            | Self::MovingDarcy {
+                friction_factor,
+                hydraulic_diameter_m,
+                ..
+            } => (0.0, 0.5 * friction_factor / hydraulic_diameter_m),
+            Self::LinearQuadratic {
+                linear_rate_per_s,
+                quadratic_per_m,
+                ..
+            } => (linear_rate_per_s, quadratic_per_m),
         }
     }
 }
@@ -746,8 +764,14 @@ pub(crate) fn refine_caloric_temperature(
         return Err(WallExchangeError::Invalid("caloric heat precision scale"));
     }
     refine_caloric_temperature_with_allowance(
-        gas, temperature, target, volume_m3, integrated,
-        control.tolerance(heat_scale_j.max(predicted_heat.abs())), control, cancelled,
+        gas,
+        temperature,
+        target,
+        volume_m3,
+        integrated,
+        control.tolerance(heat_scale_j.max(predicted_heat.abs())),
+        control,
+        cancelled,
     )
 }
 
@@ -876,4 +900,3 @@ fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), WallExchangeError> {
         Ok(())
     }
 }
-

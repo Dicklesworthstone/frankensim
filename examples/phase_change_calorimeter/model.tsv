@@ -1,0 +1,15 @@
+frankensim.constitutive-source.v1
+model	calorimeter	equilibrium-enthalpy	1	1	zero	bounded
+parameter	calorimeter	specific_enthalpy_0	0	J/kg
+parameter	calorimeter	temperature_0	300	K
+parameter	calorimeter	liquid_mass_fraction_0	0	1
+parameter	calorimeter	specific_enthalpy_1	10000	J/kg
+parameter	calorimeter	temperature_1	310	K
+parameter	calorimeter	liquid_mass_fraction_1	0	1
+parameter	calorimeter	specific_enthalpy_2	30000	J/kg
+parameter	calorimeter	temperature_2	310	K
+parameter	calorimeter	liquid_mass_fraction_2	1	1
+parameter	calorimeter	specific_enthalpy_3	50000	J/kg
+parameter	calorimeter	temperature_3	320	K
+parameter	calorimeter	liquid_mass_fraction_3	1	1
+validity	calorimeter	T	300	320	K

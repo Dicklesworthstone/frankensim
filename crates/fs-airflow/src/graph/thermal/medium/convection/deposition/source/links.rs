@@ -2,10 +2,10 @@
 //! Existing thermal links own area, both energy debits, CFL and integration.
 
 use super::super::{CellConvectionEvaluation, evaluate_convection_state};
-/// Native thermal-timeline integration of finite fluid convection.
-pub mod observer;
 /// Original wall-material paths with actual source-resolved fluid-facing surfaces.
 pub mod conjugate;
+/// Native thermal-timeline integration of finite fluid convection.
+pub mod observer;
 
 use super::*;
 
@@ -273,7 +273,9 @@ fn evaluate_admitted_surface<F: ThermalFluidTransport, E>(
     } else {
         None
     };
-    binding.law.admit_liquid_sources(&primary, surface.as_ref())?;
+    binding
+        .law
+        .admit_liquid_sources(&primary, surface.as_ref())?;
     let law = binding.law.resolve(
         &primary.thermal,
         surface.as_ref().map(|sample| &sample.thermal),

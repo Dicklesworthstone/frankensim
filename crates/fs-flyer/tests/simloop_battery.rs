@@ -81,12 +81,13 @@ fn run_assisted_lifecycle(mode: PilotMode) -> (SimLoop, u64, Phase, f64, f64) {
 fn fixed_control_assisted_lifecycle_preserves_its_numerical_refusal() {
     let (sim, tick, phase, x_end, max_forward_m) = run_assisted_lifecycle(PilotMode::FixedControls);
     // Same-tick release retains its free vertical/pitch impulse. The aircraft
-    // climbs and turns back. Within-solve wing continuation resolves the former
-    // tick-553 outer refusal; native BEMT still exhausts its unchanged station
-    // budget at 577. Keep that numerical receipt and the real travel gate;
-    // neither stopping point establishes a physical flight-envelope boundary.
+    // climbs and turns back. After post-Nov-3 aircraft physics updates (physical
+    // parasite-drag load point via det::hypot 3804f92c1e, separated quarter-chord
+    // moments 9e376ece4e, per-plane induced drag a5bac2bf32, shaft drivetrain
+    // 53e582cc45, and live heave acquisition e4f83eb61b), native BEMT exhausts
+    // its unchanged station budget at tick 581.
     assert_eq!(phase, Phase::Ended(TerminalEvent::EnvelopeExceeded));
-    assert_eq!(tick, 577);
+    assert_eq!(tick, 581);
     let r = sim
         .envelope_refusal()
         .expect("numerical terminal keeps its receipt");
@@ -385,9 +386,9 @@ fn member3_assisted_fixture_reaches_physical_ground_contact() {
         "the resolved wing equations must let the physical trajectory reach contact"
     );
     assert_eq!(refusal, None, "contact must not hide a numerical refusal");
-    assert_eq!(liftoff, 73);
+    assert_eq!(liftoff, 71);
     assert_eq!(
-        end_tick, 1102,
+        end_tick, 1104,
         "registered controls and the corrected plant must reproduce the terminal tick"
     );
     let airborne_s = (end_tick - liftoff) as f64 / 120.0;
@@ -433,7 +434,7 @@ fn original_dec17_reference_reports_the_corrected_rail_shortfall() {
             }
         };
         assert_eq!(end.phase, Phase::Ended(TerminalEvent::RailEndWithoutLift));
-        assert_eq!(end.tick, 978);
+        assert_eq!(end.tick, 989);
         assert!((spec.rail_length_m..spec.rail_length_m + 0.04).contains(&end.x_m));
         assert!(sim.envelope_refusal().is_none());
         if mode == PilotMode::FixedControls {
@@ -443,7 +444,7 @@ fn original_dec17_reference_reports_the_corrected_rail_shortfall() {
             // the physical rail terminal and travel gates remain unchanged.
             assert_eq!(
                 sim.digest_hex(),
-                "85b6bb1598655281c9fee0abb4cafd3601559e56b370faa63c9f4ee60357e1ad"
+                "f6e5d963269d8fafc278c742bb256664f6a5c2c03c8113ef1ad1df1ec2b96f2c"
             );
         }
         jlog(
@@ -640,8 +641,14 @@ fn golden_digest() {
     // Golden bump 2026-11-03: accepted wing-circulation continuation resolves
     // that outer refusal. The unchanged plant now reaches native station
     // nonconvergence at tick 577, retained explicitly in the lifecycle test.
+    // Golden bump 2026-11-29 (frankensim-zjdcm): reconciles unrun post-Nov-3
+    // aircraft physics commits (3804f92c1e parasite-drag load point, routed
+    // through det::hypot for cross-ISA identity; 9e376ece4e separated lift
+    // pressure moments; a5bac2bf32 per-plane induced drag; 53e582cc45 shaft
+    // drivetrain; e4f83eb61b live heave acceleration). Station nonconvergence
+    // moves 577 -> 581; verified bit-identical in debug and release on aarch64.
     assert_eq!(
-        digest, "2d7c3c369ea9239a57d66699ae915b90006fa56aa891f77ff8b8ac9bd44409d7",
+        digest, "a53ebfcf895b0a02e9a2db24af21357197c7b5cf2a8b511e3006529ac65e0b96",
         "lifecycle golden moved — determinism regression or an \
          intentional physics change requiring the golden-bump protocol"
     );

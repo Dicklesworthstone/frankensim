@@ -296,17 +296,16 @@ REPORTED outcome (reason + certificate), never a panic.
 
 ## Determinism class
 
-Bit-deterministic across runs on the same execution surface and verified identical
-across architectures (x86_64 Linux and aarch64 macOS) in both debug and release
-profiles under `TRAJECTORY_BIT_SEMANTICS_VERSION = 1`:
-- Trajectory golden FNV-64 over L-BFGS, trust-region, and Riemannian trajectories: `0xe185_4f98_a25e_3663`.
+Bit-deterministic across runs on the same execution surface under
+`TRAJECTORY_BIT_SEMANTICS_VERSION = 1`:
+- Trajectory golden FNV-64 over L-BFGS, trust-region, and Riemannian trajectories: `0x7298_6dd8_f780_9f57` (re-frozen under `frankensim-46p1j`, commit `835fde4967`, after `trust::engine::range::to_boundary` switched to double-double `Dd` arithmetic; Stage 1 L-BFGS `0x7b53de8be037b1f6` and Stage 3 Riemannian L-BFGS unchanged).
 - Pareto front golden FNV-64: `0x301b_04df_db91_3965`.
 
-Requalification under bead `frankensim-ascent-golden-requalify-o6bne` provides retained
-receipts across 2 ISAs x 2 build profiles in `tests/receipts/` (`ascent_golden_x86_64_debug.json`,
+Earlier requalification under bead `frankensim-ascent-golden-requalify-o6bne` archived
+cross-ISA receipts across 2 ISAs x 2 build profiles in `tests/receipts/` (`ascent_golden_x86_64_debug.json`,
 `ascent_golden_x86_64_release.json`, `ascent_golden_aarch64_debug.json`, and
-`ascent_golden_aarch64_release.json`), establishing cross-ISA bit-determinism across
-darwin/arm64 and x86_64 for these pinned sentinels.
+`ascent_golden_aarch64_release.json`) prior to the `Dd` trust-region boundary-step update;
+cross-ISA receipt regeneration for `0x7298_6dd8_f780_9f57` remains pending.
 
 ## Cancellation behavior
 

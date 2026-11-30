@@ -1,0 +1,22 @@
+frankensim.constitutive-source.v1
+model	refrigerant_pr	peng-robinson-refrigerant-v1	1	0	zero	bounded
+parameter	refrigerant_pr	component_count	1	1
+parameter	refrigerant_pr	mixture_critical_temperature	369.89	K
+parameter	refrigerant_pr	mixture_critical_pressure	4251200	Pa
+parameter	refrigerant_pr	mixture_molar_mass	0.044096	kg/mol
+parameter	refrigerant_pr	normal_boiling_point	231.04	K
+parameter	refrigerant_pr	temperature_glide_1bar	0	K
+parameter	refrigerant_pr	ashrae34_toxicity_class	1	1
+parameter	refrigerant_pr	ashrae34_flammability_class	3	1
+parameter	refrigerant_pr	gwp_100yr	3	1
+parameter	refrigerant_pr	subcritical_accurate_t_max	351.4	K
+parameter	refrigerant_pr	near_critical_density_error_band	0.025	1
+parameter	refrigerant_pr	comp_0_mass_fraction	1	1
+parameter	refrigerant_pr	comp_0_mole_fraction	1	1
+parameter	refrigerant_pr	comp_0_critical_temperature	369.89	K
+parameter	refrigerant_pr	comp_0_critical_pressure	4251200	Pa
+parameter	refrigerant_pr	comp_0_acentric_factor	0.1521	1
+parameter	refrigerant_pr	comp_0_molar_mass	0.0440956	kg/mol
+parameter	refrigerant_pr	comp_0_peneloux_c	-4.739282e-06	m^3/mol
+validity	refrigerant_pr	T	210	351.4	K
+validity	refrigerant_pr	P	50000	3800000	Pa

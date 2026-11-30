@@ -7,13 +7,13 @@
 //! inventory in THIS original basis. The numerical continuity defect is
 //! Delta m_i-Q_i-B_i; neither physical source is removed with that defect.
 
-use super::{
-    Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d,
-    MolecularEntropyControl, ReactiveEntropyAccount, poll, scalar,
-};
-use super::super::{ExteriorTransportInventory, MixtureGas};
 use super::super::advection::ExteriorEntropyAccount;
 use super::super::reservoir::EntropyExchange;
+use super::super::{ExteriorTransportInventory, MixtureGas};
+use super::{
+    Dd, EntropyTracker, FlowError, MAX_SPECIES, MixtureEuler1d, MolecularEntropyControl,
+    ReactiveEntropyAccount, poll, scalar,
+};
 use crate::multicomponent::{Boundaries, Cell};
 
 /// Direct original-to-final entropy of one complete open reacting step.
@@ -119,11 +119,17 @@ impl ReactiveEntropyAccount {
                 admitted[end] = Some((state, primitive));
             }
         }
-        account.exterior.try_reserve_exact(1).map_err(|_| FlowError::Allocation)?;
+        account
+            .exterior
+            .try_reserve_exact(1)
+            .map_err(|_| FlowError::Allocation)?;
         account.exterior.push(ReactiveExteriorAccount {
             efforts: ExteriorEntropyAccount::new(
-                gas, account.state.reference_temperature, &account.state.reference_density,
-                admitted, cancelled,
+                gas,
+                account.state.reference_temperature,
+                &account.state.reference_density,
+                admitted,
+                cancelled,
             )?,
             scope_boundaries: initial.boundaries,
             boundary_exchange: EntropyExchange::default(),
@@ -149,13 +155,16 @@ impl ReactiveEntropyAccount {
             || initial.cell_count() != original.state.initial_temperature.len()
             || initial.mesh.uniform_cross_section().is_none()
         {
-            return Err(FlowError::EntropyDomain("reacting interval exterior scope changed"));
+            return Err(FlowError::EntropyDomain(
+                "reacting interval exterior scope changed",
+            ));
         }
-        let state = EntropyTracker::new_with_basis(
-            initial, controls, Some(&original.state), cancelled,
-        )?;
+        let state =
+            EntropyTracker::new_with_basis(initial, controls, Some(&original.state), cancelled)?;
         let mut exterior = Vec::new();
-        exterior.try_reserve_exact(1).map_err(|_| FlowError::Allocation)?;
+        exterior
+            .try_reserve_exact(1)
+            .map_err(|_| FlowError::Allocation)?;
         exterior.push(ReactiveExteriorAccount {
             efforts: original_exterior.efforts.clone_efforts(),
             scope_boundaries: original_exterior.scope_boundaries,
@@ -186,7 +195,9 @@ impl ReactiveEntropyAccount {
     ) -> Result<(), FlowError> {
         poll(cancelled)?;
         if self.species_count != step.species_count || !self.state.same_basis(&step.state) {
-            return Err(FlowError::EntropyDomain("reacting interval entropy basis mismatch"));
+            return Err(FlowError::EntropyDomain(
+                "reacting interval entropy basis mismatch",
+            ));
         }
         let original = self.exterior.first().ok_or(FlowError::EntropyDomain(
             "missing original reacting exterior account",
@@ -197,18 +208,26 @@ impl ReactiveEntropyAccount {
         if original.scope_boundaries != accepted.scope_boundaries
             || !original.efforts.same_efforts(&accepted.efforts)
         {
-            return Err(FlowError::EntropyDomain("reacting interval exterior efforts changed"));
+            return Err(FlowError::EntropyDomain(
+                "reacting interval exterior efforts changed",
+            ));
         }
-        let exchange = accepted.accepted_exchange.as_ref().ok_or(FlowError::EntropyDomain(
-            "reacting interval requires an admitted complete exterior exchange",
-        ))?;
+        let exchange = accepted
+            .accepted_exchange
+            .as_ref()
+            .ok_or(FlowError::EntropyDomain(
+                "reacting interval requires an admitted complete exterior exchange",
+            ))?;
         let chemical = self.merged_inventory(&step.accepted_inventory(), cancelled)?;
         let boundary = original.merge_exchange(exchange, self.species_count, cancelled)?;
         poll(cancelled)?;
         self.chemical_change = chemical.chemical_change;
         self.chemical_throughput = chemical.chemical_throughput;
         self.rejected_entropy_steps = chemical.rejected_entropy_steps;
-        let original = self.exterior.first_mut().expect("original exterior account retained");
+        let original = self
+            .exterior
+            .first_mut()
+            .expect("original exterior account retained");
         original.boundary_exchange = boundary;
         original.accepted_exchange = None;
         Ok(())
@@ -227,13 +246,18 @@ impl ReactiveEntropyAccount {
     ) -> Result<(), FlowError> {
         poll(cancelled)?;
         if gas.species_count() != self.species_count || !self.state.matches_source(gas) {
-            return Err(FlowError::EntropyDomain("reacting molecular entropy source species axis"));
+            return Err(FlowError::EntropyDomain(
+                "reacting molecular entropy source species axis",
+            ));
         }
         let exterior = self.exterior.first_mut().ok_or(FlowError::EntropyDomain(
             "missing original reacting exterior entropy efforts",
         ))?;
         let incoming = exterior.efforts.exchange_from_inventory(
-            gas, inventory, &self.state.reference_entropy, cancelled,
+            gas,
+            inventory,
+            &self.state.reference_entropy,
+            cancelled,
         )?;
         let combined = exterior.merge_exchange(&incoming, self.species_count, cancelled)?;
         exterior.boundary_exchange = combined;
@@ -256,18 +280,25 @@ impl ReactiveEntropyAccount {
             || initial.mesh != candidate.mesh
             || initial.boundaries != candidate.boundaries
         {
-            return Err(FlowError::EntropyDomain("reacting entropy candidate owner or dimensions"));
+            return Err(FlowError::EntropyDomain(
+                "reacting entropy candidate owner or dimensions",
+            ));
         }
         self.reset_endpoint();
         if let Some(exterior) = self.exterior.first_mut() {
             exterior.invalidate_receipt();
         }
         let check = self.check_exterior_candidate_inner(
-            &initial.states, candidate, temperature_bounds, transport, cancelled,
+            &initial.states,
+            candidate,
+            temperature_bounds,
+            transport,
+            cancelled,
         );
-        if matches!(&check, Err(
-            FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. })
+        ) {
             self.rejected_entropy_steps += 1;
         }
         check
@@ -288,12 +319,15 @@ impl ReactiveEntropyAccount {
         self.reset_endpoint();
         let check = (|| {
             self.collect_candidate_cells(gas, cells, temperature_bounds, cancelled)?;
-            let exchange = self.state.exchange_from_network_transport(gas, transport, cancelled)?;
+            let exchange = self
+                .state
+                .exchange_from_network_transport(gas, transport, cancelled)?;
             self.exterior_report_from_exchange(gas, &exchange, cancelled)
         })();
-        if matches!(&check, Err(
-            FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. })
+        ) {
             self.rejected_entropy_steps += 1;
         }
         check
@@ -319,18 +353,24 @@ impl ReactiveEntropyAccount {
                 "missing original reacting exterior account",
             ))?;
             if candidate.boundaries != exterior.scope_boundaries {
-                return Err(FlowError::EntropyDomain("reacting interval exterior scope changed"));
+                return Err(FlowError::EntropyDomain(
+                    "reacting interval exterior scope changed",
+                ));
             }
             let exchange = exterior.boundary_exchange;
-            let report = self.exterior_report_from_exchange(candidate.gas(), &exchange, cancelled)?;
+            let report =
+                self.exterior_report_from_exchange(candidate.gas(), &exchange, cancelled)?;
             poll(cancelled)?;
-            self.exterior.first_mut().expect("original exterior account retained")
+            self.exterior
+                .first_mut()
+                .expect("original exterior account retained")
                 .accepted_exchange = Some(exchange);
             Ok(report)
         })();
-        if matches!(&check, Err(
-            FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(FlowError::EntropyDecrease { .. } | FlowError::SpeciesInventoryDrift { .. })
+        ) {
             self.rejected_entropy_steps += 1;
         }
         check
@@ -350,7 +390,10 @@ impl ReactiveEntropyAccount {
             "missing original reacting exterior entropy efforts",
         ))?;
         let advective = exterior.efforts.exchange_from_inventory(
-            gas, transport, &self.state.reference_entropy, cancelled,
+            gas,
+            transport,
+            &self.state.reference_entropy,
+            cancelled,
         )?;
         let exchange = exterior.merge_exchange(&advective, self.species_count, cancelled)?;
         if candidate.boundaries != exterior.scope_boundaries {
@@ -358,7 +401,9 @@ impl ReactiveEntropyAccount {
         }
         let report = self.exterior_report_from_exchange(gas, &exchange, cancelled)?;
         poll(cancelled)?;
-        self.exterior.first_mut().expect("original exterior account retained")
+        self.exterior
+            .first_mut()
+            .expect("original exterior account retained")
             .accepted_exchange = Some(exchange);
         Ok(report)
     }
@@ -381,11 +426,16 @@ impl ReactiveEntropyAccount {
             scalar(throughput[k])?;
         }
         let relative = self.state.inventory_with_reaction(
-            self.species_count, true, Some((&physical_change, &throughput)),
+            self.species_count,
+            true,
+            Some((&physical_change, &throughput)),
         )?;
         let (reference, reference_residual, chemical_reference) =
             self.state.reference_changes_with_transfer(
-                gas, Some(&self.chemical_change), Some(&exchange.species), cancelled,
+                gas,
+                Some(&self.chemical_change),
+                Some(&exchange.species),
+                cancelled,
             )?;
         // Retain the true source chemical entropy. Boundary input uses the
         // original basis, so only the numerical source-continuity reference

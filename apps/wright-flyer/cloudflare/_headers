@@ -1,0 +1,4 @@
+/wright-flyer/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/wright-flyer/staff/*
+  Cache-Control: public, max-age=3600

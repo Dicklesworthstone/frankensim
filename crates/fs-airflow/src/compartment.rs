@@ -9,8 +9,8 @@
 //! zone-network integrator, not a field fire or general compressible duct solver.
 
 use crate::stratified::{self, TwoLayerColumn, VentError, WallOpening};
-use fs_gas::multicomponent::MAX_SPECIES;
 use fs_gas::multicomponent::compartment::{Layer, LayerRates, TwoZone, ZoneError, ZoneSolve};
+use fs_gas::multicomponent::{MAX_SPECIES, MixtureGas};
 use fs_la::prepared_lu::{LuWorkspace, LuWorkspaceError};
 use fs_qty::{Acceleration, Density, Length, MassFlowRate, Power, Pressure, Temperature, Time};
 
@@ -1197,4 +1197,176 @@ fn transfer(
         Endpoint::Ambient => external.add(&carried.opposite())?,
     }
     Ok(())
+}
+
+/// Convert an absolute JANAF-298.15K enthalpy flow rate [W] carried by
+/// `species_mass_rates_kg_s` into [`TwoZone`]'s `T_min`-referenced energy gauge [W].
+///
+/// [`TwoZone`] evolves sensible internal energy relative to each species's
+/// absolute specific internal energy at `T_min` (`gas.energy_references()[i]`).
+/// Stream ports on the `janaf-298.15K-formation` basis carry absolute enthalpy
+/// rate $\dot{H}_{\text{JANAF}} = \sum_i \dot{m}_i h_i^{\text{abs}}(T) + \dot{Q}$.
+/// Subtracting $\sum_i \dot{m}_i u_i^{\text{abs}}(T_{\min})$ maps identically
+/// into [`LayerRates::referenced_energy_w`] so that advancing [`TwoZone`] shifts
+/// [`physical_internal_energy_j`] by exact $\Delta t \cdot \dot{H}_{\text{JANAF}}$
+/// with zero phantom energy leak.
+pub fn janaf_to_referenced_energy_rate_w(
+    gas: &MixtureGas,
+    species_mass_rates_kg_s: &[f64],
+    wire_enthalpy_rate_w: f64,
+) -> Result<f64, NetworkError> {
+    if !wire_enthalpy_rate_w.is_finite() {
+        return Err(NetworkError::Invalid("non-finite JANAF enthalpy rate"));
+    }
+    let offset = species_energy_reference_rate_w(gas, species_mass_rates_kg_s)?;
+    let referenced = wire_enthalpy_rate_w - offset;
+    if !referenced.is_finite() {
+        return Err(NetworkError::Invalid(
+            "JANAF-to-referenced energy rate overflow",
+        ));
+    }
+    Ok(referenced)
+}
+
+/// Inverse of [`janaf_to_referenced_energy_rate_w`]: recover the absolute
+/// JANAF-298.15K enthalpy flow rate [W] from a [`TwoZone`] `T_min`-referenced
+/// energy rate [W] and the matching species mass rates [kg/s].
+pub fn referenced_to_janaf_energy_rate_w(
+    gas: &MixtureGas,
+    species_mass_rates_kg_s: &[f64],
+    referenced_energy_rate_w: f64,
+) -> Result<f64, NetworkError> {
+    if !referenced_energy_rate_w.is_finite() {
+        return Err(NetworkError::Invalid("non-finite referenced energy rate"));
+    }
+    let offset = species_energy_reference_rate_w(gas, species_mass_rates_kg_s)?;
+    let wire = referenced_energy_rate_w + offset;
+    if !wire.is_finite() {
+        return Err(NetworkError::Invalid(
+            "referenced-to-JANAF energy rate overflow",
+        ));
+    }
+    Ok(wire)
+}
+
+/// Build [`LayerRates`] directly from wire-gauge species mass rates [kg/s] and
+/// an absolute JANAF-298.15K total energy rate [W] (advected absolute enthalpy
+/// plus any direct thermal power entering the layer).
+pub fn janaf_layer_rates(
+    gas: &MixtureGas,
+    species_mass_rates_kg_s: &[f64],
+    wire_enthalpy_rate_w: f64,
+) -> Result<LayerRates, NetworkError> {
+    let referenced_energy_w =
+        janaf_to_referenced_energy_rate_w(gas, species_mass_rates_kg_s, wire_enthalpy_rate_w)?;
+    let mut out = LayerRates {
+        species_kg_s: [0.0; MAX_SPECIES],
+        referenced_energy_w,
+    };
+    out.species_kg_s[..species_mass_rates_kg_s.len()].copy_from_slice(species_mass_rates_kg_s);
+    Ok(out)
+}
+
+/// Whole-compartment physical internal energy [J] in the absolute JANAF
+/// formation-energy gauge (suitable for `Component::stored_energy_j()`).
+pub fn physical_internal_energy_j(zone: &TwoZone) -> Result<f64, NetworkError> {
+    let energy = zone.physical_internal_energy().value();
+    if !energy.is_finite() {
+        return Err(NetworkError::Invalid(
+            "non-finite compartment physical internal energy",
+        ));
+    }
+    Ok(energy)
+}
+
+/// Single-layer physical internal energy [J] in the absolute JANAF
+/// formation-energy gauge. Returns `0.0` for an empty layer.
+pub fn layer_physical_internal_energy_j(zone: &TwoZone, layer: Layer) -> Result<f64, NetworkError> {
+    let state = zone.layer(layer);
+    let masses = state.species_masses();
+    let refs = zone.gas().energy_references();
+    if masses.len() != refs.len() {
+        return Err(NetworkError::Invalid(
+            "layer species count disagrees with gas energy references",
+        ));
+    }
+    let mut sum = state.sensible_internal_energy().value();
+    let mut comp = 0.0_f64;
+    for (&m, &u_ref) in masses.iter().zip(refs.iter()) {
+        let term = m * u_ref;
+        let next = sum + term;
+        comp += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    let total = sum + comp;
+    if !total.is_finite() {
+        return Err(NetworkError::Invalid(
+            "non-finite layer physical internal energy",
+        ));
+    }
+    Ok(total)
+}
+
+/// Absolute JANAF-298.15K specific enthalpy [J/kg] of gas leaving `layer`,
+/// matching `H_k / M_k = (U_phys,k + P V_k) / M_k`.
+///
+/// Refuses an absent (zero-mass) layer rather than inventing a synthetic datum.
+pub fn layer_janaf_specific_enthalpy_j_kg(
+    zone: &TwoZone,
+    layer: Layer,
+) -> Result<f64, NetworkError> {
+    let state = zone.layer(layer);
+    let mass = state.mass_kg();
+    if !mass.is_finite() || mass <= 0.0 {
+        return Err(NetworkError::Invalid(
+            "cannot compute specific enthalpy of an absent layer",
+        ));
+    }
+    let u_phys = layer_physical_internal_energy_j(zone, layer)?;
+    let pv = zone.pressure().value() * state.volume().value();
+    let h_specific = (u_phys + pv) / mass;
+    if !h_specific.is_finite() {
+        return Err(NetworkError::Invalid(
+            "non-finite layer JANAF specific enthalpy",
+        ));
+    }
+    Ok(h_specific)
+}
+
+fn species_energy_reference_rate_w(
+    gas: &MixtureGas,
+    species_mass_rates_kg_s: &[f64],
+) -> Result<f64, NetworkError> {
+    let refs = gas.energy_references();
+    if species_mass_rates_kg_s.len() != refs.len() {
+        return Err(NetworkError::Invalid(
+            "species mass-rate length does not match mixture gas species count",
+        ));
+    }
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+    for (&mdot, &u_ref) in species_mass_rates_kg_s.iter().zip(refs.iter()) {
+        if !mdot.is_finite() {
+            return Err(NetworkError::Invalid("non-finite species mass rate"));
+        }
+        let term = mdot * u_ref;
+        let next = sum + term;
+        comp += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    let total = sum + comp;
+    if !total.is_finite() {
+        return Err(NetworkError::Invalid(
+            "species energy-reference rate overflow",
+        ));
+    }
+    Ok(total)
 }

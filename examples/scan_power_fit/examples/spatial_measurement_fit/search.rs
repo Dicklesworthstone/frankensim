@@ -149,7 +149,7 @@ pub(super) struct Outcome {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn solve<'h, 'm, 'c, F, O: ScanObservationSpec + Sync>(cx: &Cx<'_>,
+pub(super) fn solve<'h, 'm: 'h, 'c, F, O: ScanObservationSpec + Sync>(cx: &Cx<'_>,
     program: &ScanHeatingProgram, mut study: ScanPowerStudy<F, O>,
     required: BoundScanRequirements, method: Method, checkpoints: ScanCheckpointBudget)
     -> Result<Outcome>

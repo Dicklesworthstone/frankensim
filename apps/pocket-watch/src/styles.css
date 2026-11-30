@@ -26,6 +26,7 @@
   --magnet: #c99bff;
   --air: #93dbe9;
   --mic: #a6ea7a;
+  --arc: #6ce8ff;
   --neutral: #d8d2c4;
   --font-ui: "Inter Variable", "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-display: "Fraunces Variable", "Fraunces", Georgia, serif;
@@ -55,6 +56,7 @@
 [data-tone="magnet"] { --tone: var(--magnet); }
 [data-tone="air"] { --tone: var(--air); }
 [data-tone="mic"] { --tone: var(--mic); }
+[data-tone="arc"] { --tone: var(--arc); }
 [data-tone="gold"] { --tone: var(--gold); }
 [data-tone="ok"] { --tone: var(--ok); }
 [data-tone="danger"] { --tone: var(--danger); }
@@ -1613,6 +1615,82 @@ select {
   font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--text-2);
+}
+
+.origin-disclosure {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.origin-disclosure summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 560;
+  color: var(--text-2);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.origin-disclosure summary::-webkit-details-marker {
+  display: none;
+}
+
+.origin-disclosure summary::after {
+  content: "+";
+  font-family: var(--font-mono);
+  color: var(--gold);
+}
+
+.origin-disclosure[open] summary::after {
+  content: "−";
+}
+
+.origin-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 11px;
+}
+
+.origin-table th,
+.origin-table td {
+  padding: 5px 4px;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line);
+}
+
+.origin-table thead th {
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-3);
+}
+
+.origin-table tbody th {
+  font-weight: 540;
+  color: var(--text);
+}
+
+.origin-table td {
+  color: var(--text-2);
+}
+
+.origin-table td:last-child {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.origin-note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-3);
 }
 
 td[data-state="hot"],

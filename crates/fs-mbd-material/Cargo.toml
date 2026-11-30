@@ -16,23 +16,25 @@ hydrostatic-equilibrium = ["dep:fs-solver"]
 # Joint material interface damping and finite-body thermal feedback.
 dissipative-coupling = ["dep:fs-solver"]
 # Keep electrical spatial solvers out of ordinary material-to-dynamics users.
-electrothermal-coupling = ["dep:fs-exec", "dep:fs-lbm"]
+electrothermal-coupling = ["dep:fs-lbm"]
 # Constrained 3-D thermal shape uses the existing solid FEM implementation.
-thermoelastic-coupling = ["dep:fs-exec", "dep:fs-solid", "dep:fs-blake3"]
+thermoelastic-coupling = ["dep:fs-solid", "dep:fs-blake3"]
 
 [dependencies]
 fs-solver = { path = "../fs-solver", optional = true }
 fs-blake3 = { path = "../fs-blake3", optional = true }
 fs-solid = { path = "../fs-solid", optional = true }
-fs-exec = { path = "../fs-exec", optional = true }
 fs-lbm = { path = "../fs-lbm", optional = true, features = ["enthalpy-coupling"] }
+fs-exec = { path = "../fs-exec" }
 fs-ga = { path = "../fs-ga" }
+fs-geom = { path = "../fs-geom" }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-matdb = { path = "../fs-matdb" }
 fs-material = { path = "../fs-material" }
 fs-mbd = { path = "../fs-mbd" }
 fs-qty = { path = "../fs-qty" }
+fs-query = { path = "../fs-query" }
 fs-thermal = { path = "../fs-thermal" }
 fs-time = { path = "../fs-time" }
 fs-contact = { path = "../fs-contact" }

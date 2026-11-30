@@ -646,10 +646,17 @@ where
             actual: case.inputs.len(),
         }));
     }
-    let scale = case.inputs.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
-    let step = scale * f64::EPSILON.cbrt();
     for seed in 1..=3_u64 {
-        let d = direction(n_in, seed);
+        let raw = direction(n_in, seed);
+        let scaled: Vec<f64> = case
+            .inputs
+            .iter()
+            .zip(&raw)
+            .map(|(x, r)| r * x.abs().max(1.0))
+            .collect();
+        let norm = scaled.iter().map(|v| v * v).sum::<f64>().sqrt().max(1.0);
+        let step = norm * f64::EPSILON.cbrt();
+        let d: Vec<f64> = scaled.into_iter().map(|v| v / norm).collect();
         let plus: Vec<f64> = case
             .inputs
             .iter()
@@ -1403,7 +1410,8 @@ where
 /// stage unknowns `z_solution`.
 ///
 /// Covered:
-/// 1. Layout and vector lengths (`inputs`, `z_solution` of length `unknowns() > 0`).
+/// 1. Layout and vector lengths (`inputs`, `z_solution` of length `unknowns()`,
+///    including zero for algebraic owners).
 /// 2. `initial_guess` fills a finite starting vector.
 /// 3. `residual` polls `cx` and refuses under a cancelled context.
 /// 4. At `z_solution`, `residual` vanishes within `absolute_tolerance` and its
@@ -1442,12 +1450,6 @@ where
         }));
     }
     let n_z = component.unknowns();
-    if n_z == 0 {
-        return Err(law(
-            "StageResidual exposes at least one unknown",
-            "unknowns() returned 0".to_owned(),
-        ));
-    }
     if z_solution.len() != n_z {
         return Err(Failure::Contract(ContractViolation::VectorLength {
             vector: "z",
@@ -1552,6 +1554,7 @@ where
             case.inputs,
             z_solution,
             &mut accepted_state,
+            cx,
         )
         .map_err(Failure::Owner)?;
     if accepted_state != prop_state {

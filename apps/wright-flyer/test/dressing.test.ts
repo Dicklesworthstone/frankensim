@@ -200,3 +200,18 @@ test("Orville runs to the machine after a landing; dust bursts once", () => {
   assert.ok(d !== null && d.opacity > 0 && d.dy >= 0);
   assert.equal(landingDust(0, 5, 9), null, "burst ends");
 });
+
+test("after a long flight Orville runs from where the machine landed, not from where he let go", () => {
+  // Released at 5 s; the machine is down at 11 s, 55 m on. He watches until then.
+  const before = orvillePose(10.9, false, 55, 5, 5, 55, 11);
+  assert.equal(before.glassesUp, true, "still watching");
+  assert.ok(before.x < 6, `he has not left the rail: ${before.x}`);
+  let prev = before.x;
+  for (let t = 11; t <= 13; t += 1 / 30) {
+    const p = orvillePose(t, false, 55, 5, 5, 55, 11);
+    assert.ok(p.x - prev <= ORVILLE_MAX_MPS / 30 + 1e-9, `no teleport at t=${t.toFixed(2)}: ${(p.x - prev).toFixed(2)} m in one frame`);
+    assert.ok(p.x <= 52.8 + 1e-9, "never past a hand's reach of the wingtip");
+    prev = p.x;
+  }
+  assert.ok(prev > 11, `he is running: ${prev}`);
+});

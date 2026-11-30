@@ -9878,3 +9878,66 @@ regressions compare direct and affine native recovery with tensor/nonuniform
 motion, circulating currents and signed work. Pinned formatting and bounded
 exact-production type checks with opaque dependencies passed; full crate
 integration execution remains outstanding.
+
+
+### 3D time-harmonic vector curl-curl cavity Maxwell solver (`cavity-3d`)
+
+`fs_em::cavity` (opt-in frontier `[F]` feature `cavity-3d`, `KM3.2`) solves the
+three-dimensional time-harmonic vector curl-curl Maxwell equation
+`curl(mu_r^-1 curl E) - k_0^2 eps_r_tilde(x) E = -j omega mu_0 J_port` on
+structured hexahedral H(curl) Nedelec 1-forms (orders `r = 1..=3`) built
+directly on `fs_feec::highorder::quad1d`. The tensor-product discrete de Rham
+sequence `H^1_0 --(G)--> H_0(curl) --(curl)--> H_0(div)` annihilates discrete
+gradients (`||K_curl G|| = 0`), preventing spurious curl-free eigenmodes.
+
+- **Boundary conditions & conservation:** Perfect Electric Conductor cavity
+  walls (`n x E = 0`) paired with a TE10 rectangular waveguide feed port
+  impedance boundary condition (`XMin` side feed or `ZMax` top feed). Discrete
+  Poynting flux balance `P_inc - P_ref == sum_e P_e` holds to solver residual
+  precision (`< 1e-6`, typically `~1e-13`), and passive reflection obeys
+  `|S_11|^2 <= 1`.
+- **Linear & modal solvers:** Waveguide-fed cavities factor the interleaved
+  `2N x 2N` real-symmetric indefinite operator with `fs_sparse::direct::SymbolicLdlt`
+  (`DirectOrdering::Amd`, 1x1/2x2 pivoting, bounded `DirectLimits` and
+  `max_factor_bytes`) and refine through `fs_solver::RealEquivalentComplexOp`
+  and `FgmresState::run_cancellable`. Empty all-PEC cavities compute physical
+  resonant modes via exact discrete gradient deflation `P(v) = v - G (G^T M G)^-1 G^T M v`
+  and M-orthogonal shift-and-invert subspace iteration.
+- **Turntable averaging, envelope caching & 1D refusal bands:** Supports
+  `N_theta`-angle turntable rotation averaging in the food frame, deterministic
+  content-addressed `BLAKE3(cavity_geom, food_geom, eps_bucket_hash)` field
+  envelope caching (`FieldEnvelopeCache`), and quantitative 3D-vs-1D
+  corner-focusing refusal-band extraction confirming `KM3.1`'s `L_edge / D_p < 4.0`
+  escalation boundary.
+- **No-claim & safety boundaries:** Enforces `#![forbid(unsafe_code)]`, strict
+  passive material admission (`eps' >= 1`, `eps'' >= 0`, `sigma >= 0`, `mu_r > 0`),
+  above-cutoff TE10 propagation, a hard `MAX_FREE_DOFS_3D = 6_000` RULE 1.1 cap,
+  and cooperative `fs_exec::Cx` cancellation. Does not claim curved cavity CAD
+  walls, nonlinear plasma breakdown, or coupled moving-metal stirrer meshes.
+
+
+### Commercial induction and 1D microwave/RF dielectric heating components (`component`)
+
+`fs_em::induction_component` and `fs_em::dielectric_component` (opt-in feature
+`component`, `KM3.1`) provide two `fs_ports::Component` implementations backed
+by `fs-em`'s native leaf solvers:
+
+- **`InductionCoilComponent` (`induction_component.rs`):** Composes planar
+  eddy-current / multilayer transfer-matrix surface impedance with a
+  temperature-dependent ferromagnetic permeability and Curie-point model,
+  cookware compatibility cutouts (pan-lift, undersized cookware, low reflected
+  impedance, Curie loss), coil over-temperature derating, and a `Send + Sync`
+  quantized eddy-map cache (`Mutex<EddyMapCache>`). Conserves electrical power
+  between coil/inverter loss and pan Joule heating (`P_elec == P_pan + P_loss`).
+- **`DielectricHeating1dComponent` (`dielectric_component.rs`):** Solves 1D
+  stratified lossy-dielectric propagation (`PlanarDielectricLayers` coherent
+  plane wave or Lambert-Beer attenuation) with frozen/mushy/thawed Debye + ionic
+  permittivity, inverter continuous vs pulsed magnetron duty-cycle modulation
+  (with exact `next_event_s` phase transitions), and mandatory
+  `DielectricHeatingError::EdgeFocusRefusal` whenever `L_edge / D_p < 4.0`
+  (requiring escalation to 3D `cavity-3d`).
+- **No-claim & safety boundaries:** Both components honor cooperative
+  `fs_exec::Cx` cancellation, transactional `propose` semantics, canonical
+  state word encoding (`-0.0 -> +0.0`), and strict passive/finite input domain
+  validation. Does not claim 3D cavity standing waves inside the 1D component
+  (refused at `L_edge / D_p < 4.0`) or nonlinear ferro-hysteresis loops.

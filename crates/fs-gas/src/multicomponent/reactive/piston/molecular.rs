@@ -1,13 +1,13 @@
 //! One common-speed root for pressure, longitudinal stress and chemical energy.
 
 use super::super::{
-    ChemistryReport, FlowError, ReactingEuler1d, ReactiveError, ReactiveStepControl, ReactiveStepReport,
-    SplitDissipationReport, coupled_report, poll, positive, react_cells, sum,
+    ChemistryReport, FlowError, ReactingEuler1d, ReactiveError, ReactiveStepControl,
+    ReactiveStepReport, SplitDissipationReport, coupled_report, poll, positive, react_cells, sum,
 };
 use crate::body_force::{BodyForce, ForceControl};
 use crate::dynamics::piston::{
-    MechanicalExchange, Piston, PistonControl, PistonLoad, PistonStep, mechanical_report, solve,
-    validate,
+    MechanicalExchange, Piston, PistonControl, PistonLoad, PistonStep, mechanical_report,
+    solve_boxed, validate,
 };
 use crate::multicomponent::dissipation::{DissipationControl, DissipationOperator, TransportLaw};
 use crate::multicomponent::wall_exchange::WallControl;
@@ -31,11 +31,10 @@ pub(in crate::multicomponent::reactive) struct MolecularPistonReport {
     pub accounted_energy_change_j: f64,
 }
 
-/// Inline reports reuse native workspaces without allocating per root proposal.
-#[allow(clippy::large_enum_variant)]
+/// Boxed report keeps internal root-finder stack frames compact on default stacks.
 pub(in crate::multicomponent::reactive) enum MovingMolecularTrial {
     Shorter(Time),
-    Complete(MolecularPistonReport),
+    Complete(Box<MolecularPistonReport>),
 }
 
 impl ReactingEuler1d {
@@ -152,10 +151,8 @@ impl ReactingEuler1d {
                 ));
             }
             if let Some((_, force_controls)) = forcing {
-                force_controls.admit_velocity::<FlowError>(
-                    primitive.velocity,
-                    primitive.sound_speed,
-                )?;
+                force_controls
+                    .admit_velocity::<FlowError>(primitive.velocity, primitive.sound_speed)?;
             }
         }
         let after = if heat.is_some() {
@@ -214,16 +211,18 @@ impl ReactingEuler1d {
         } else {
             sum([accounted_energy_change_j, -transport.source_change.work])
         };
-        Ok(MovingMolecularTrial::Complete(MolecularPistonReport {
-            flow,
-            before,
-            after,
-            heat,
-            gas_energy_change_j,
-            boundary_impulse_n_s,
-            boundary_work_j,
-            accounted_energy_change_j,
-        }))
+        Ok(MovingMolecularTrial::Complete(Box::new(
+            MolecularPistonReport {
+                flow,
+                before,
+                after,
+                heat,
+                gas_energy_change_j,
+                boundary_impulse_n_s,
+                boundary_work_j,
+                accounted_energy_change_j,
+            },
+        )))
     }
 
     /// Advance chemistry, molecular transport and pressure-driven piston motion.
@@ -313,9 +312,16 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep<ReactiveStepReport>, ReactiveError> {
         self.step_with_piston_molecular(
-            operator, None, piston, maximum_duration, controls,
-            dissipation_controls, load, piston_controls,
-            Some((force, force_controls)), cancelled,
+            operator,
+            None,
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            load,
+            piston_controls,
+            Some((force, force_controls)),
+            cancelled,
         )
         .map(|report| report.map_gas(|gas| gas.flow))
     }
@@ -378,9 +384,8 @@ impl ReactingEuler1d {
                 &mut cancelled,
             )?;
             if let Some((_, force_controls)) = forcing {
-                force_controls.admit_velocity::<FlowError>(
-                    primitive.velocity, primitive.sound_speed,
-                )?;
+                force_controls
+                    .admit_velocity::<FlowError>(primitive.velocity, primitive.sound_speed)?;
             }
             let relative = primitive
                 .velocity
@@ -414,7 +419,7 @@ impl ReactingEuler1d {
                 ));
             }
             let mut shorter_duration = None;
-            let attempt = solve(original_piston.velocity_m_s(), piston_controls, |speed| {
+            let attempt = solve_boxed(original_piston.velocity_m_s(), piston_controls, |speed| {
                 poll(&mut cancelled)?;
                 gas_trials += 1;
                 let gas = match self.moving_molecular_trial(
@@ -441,7 +446,8 @@ impl ReactingEuler1d {
                 };
                 let exchange = MechanicalExchange {
                     duration_s: duration,
-                    momentum_change: gas.after.momentum - gas.before.momentum
+                    momentum_change: gas.after.momentum
+                        - gas.before.momentum
                         - gas.flow.transport.source_change.impulse,
                     energy_change: gas.accounted_energy_change_j,
                     left_impulse: gas.boundary_impulse_n_s[0],
@@ -451,7 +457,7 @@ impl ReactingEuler1d {
                 let displacement =
                     self.trial.mesh.positions()[right] - self.accepted.mesh.positions()[right];
                 mechanical_report(
-                    gas,
+                    *gas,
                     exchange,
                     original_piston,
                     load,
@@ -459,6 +465,7 @@ impl ReactingEuler1d {
                     displacement,
                     area,
                 )
+                .map(Box::new)
                 .map_err(ReactiveError::from)
             });
             match attempt {
@@ -471,7 +478,7 @@ impl ReactingEuler1d {
                         walls.publish(report.gas.heat.expect("accepted thermal piston heat"));
                     }
                     piston.accept(&report);
-                    return Ok(report);
+                    return Ok(*report);
                 }
                 Err(ReactiveError::Cancelled) => return Err(ReactiveError::Cancelled),
                 Err(error) => {

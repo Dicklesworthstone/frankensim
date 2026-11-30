@@ -1,0 +1,3 @@
+id	parameter	severity	impact	resolution
+UNK-ER-01	induction_eddy_current_skin_depth	blocker	Commercial induction range efficiency (84-90%) and ferromagnetic vessel coupling require fs-em KM3.1.	Deliver InductionCoilComponent in Wave 2 KM3.1 & KX-INDUCT-01 in KM9.2a.
+UNK-ER-02	warped_pan_contact_conductance	medium	Warped commercial skillet bottoms reduce coil-to-pan metal contact conductance by 30-60%.	Parameterize pan-bottom flatness air-gap in Wave 2.

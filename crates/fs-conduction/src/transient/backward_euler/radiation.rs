@@ -219,7 +219,7 @@ impl BackwardEuler<'_> {
                 )?;
                 trial.physical_residual_norm_j = physical.norm;
                 let (energy, _) = energy_balance(
-                    self.mesh, &physical_boundary, problem.source, &physical.system,
+                    &self.mesh, &physical_boundary, problem.source, &physical.system,
                     &dofs, &trial.conduction.temperature,
                 );
                 let delta = trial

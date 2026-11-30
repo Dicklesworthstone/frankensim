@@ -1,0 +1,433 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-sear-01-pan-searing-fats-eggs-and-carryover",
+  "batches": [
+    {
+      "batch_id": "chicken-uncrowded-200g",
+      "food_pack_id": "kitchen-food-chicken-breast-skinless",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 0.2,
+      "matdb_card_digest": "ff457bdb29d68fc12bc70dc7bbe78a0e9af281b448b1081c1d065e774a2eb362",
+      "thickness_mm": 20.0,
+      "vessel_id": "skillet-12in-ci-uncrowded"
+    },
+    {
+      "batch_id": "chicken-crowded-600g",
+      "food_pack_id": "kitchen-food-chicken-breast-skinless",
+      "initial_aw": 0.99,
+      "initial_temp_k": 277.15,
+      "mass_kg": 0.6,
+      "matdb_card_digest": "ff457bdb29d68fc12bc70dc7bbe78a0e9af281b448b1081c1d065e774a2eb362",
+      "thickness_mm": 20.0,
+      "vessel_id": "skillet-12in-ci-crowded"
+    },
+    {
+      "batch_id": "ribeye-steak-carryover",
+      "food_pack_id": "kitchen-food-beef-ribeye-steak",
+      "initial_aw": 0.99,
+      "initial_temp_k": 288.15,
+      "mass_kg": 0.34,
+      "matdb_card_digest": "3525b9f06358c396b09e292f21ad20fe80549d22d3573420e13a83a6746dcf5b",
+      "thickness_mm": 32.0,
+      "vessel_id": "skillet-12in-triply-sear"
+    },
+    {
+      "batch_id": "whole-egg-scramble-2stage",
+      "food_pack_id": "kitchen-food-egg-whole-liquid",
+      "initial_aw": 0.99,
+      "initial_temp_k": 281.15,
+      "mass_kg": 0.2,
+      "matdb_card_digest": "a833964841a76a67d2ffd9284b0fbd21d79475a8742e0c28d06061742f1bd6ee",
+      "thickness_mm": 12.0,
+      "vessel_id": "skillet-10in-ptfe-eggs"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-sear-ci-1",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-sear-ci-2",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-sear-triply",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-sear-ptfe",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-sear-ci-1",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-sear-uncrowded",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 250.0,
+      "matdb_card_digests": {
+        "canola": "e85c9dc60725b6300b0899cdb877a6a9d696666173731a5ce88ed49e194ca691",
+        "skillet": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "preheat_k": 493.15
+      },
+      "width_mm": 360.0,
+      "x_mm": 1100.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-sear-ci-2",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-sear-crowded",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 250.0,
+      "matdb_card_digests": {
+        "canola": "e85c9dc60725b6300b0899cdb877a6a9d696666173731a5ce88ed49e194ca691",
+        "skillet": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "preheat_k": 493.15
+      },
+      "width_mm": 360.0,
+      "x_mm": 1600.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-sear-triply",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-sear-fats",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 250.0,
+      "matdb_card_digests": {
+        "butter_salted": "c49aa58a6141497596aa9e1aaaf7011ecb00ca6c02a11374192eea59e90afa46",
+        "butter_unsalted": "25139ea1034d5730e16cdb9535d657b43fd6fde168365294bfbf3471241e513e",
+        "canola": "e85c9dc60725b6300b0899cdb877a6a9d696666173731a5ce88ed49e194ca691",
+        "evoo": "1b849ff11a517fa73ca57bb62f22c2e25bb1726702994a1faf35dc7a6d366abf",
+        "lard": "2018e84670c3f01019dea70e5ae90cdbfc0630297f50c751b6677016e315658c",
+        "skillet": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "preheat_k": 483.15
+      },
+      "width_mm": 360.0,
+      "x_mm": 2100.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-sear-ptfe",
+      "depth_mm": 430.0,
+      "fixture_id": "hob-ptfe-eggs",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "butter_unsalted": "25139ea1034d5730e16cdb9535d657b43fd6fde168365294bfbf3471241e513e",
+        "skillet": "2eb76b629599404161271d88581faf63b632027815ab98fa8ea26139d3b46f99"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "ptfe_ceiling_k": 533.15,
+        "stir_rpm": 140.0
+      },
+      "width_mm": 360.0,
+      "x_mm": 2600.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-REST-RACK-PASSIVE",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 500.0,
+      "fixture_id": "rack-carryover-rest",
+      "gas_header_id": null,
+      "heating_source": "PassiveInsulated",
+      "height_mm": 900.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {},
+      "rack_pitch_mm": null,
+      "rated_power_w": 0.0,
+      "si_parameters": {
+        "rest_duration_s": 420.0
+      },
+      "width_mm": 600.0,
+      "x_mm": 3200.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "chicken-uncrowded-200g",
+        "fixture_id": "hob-sear-uncrowded",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-12in-ci-uncrowded"
+      },
+      "gesture_id": "g01-load-uncrowded",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-sear-uncrowded",
+        "op": "SetBurner",
+        "power_fraction": 0.85,
+        "target_surface_k": 493.15
+      },
+      "gesture_id": "g02-fire-uncrowded",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "chicken-crowded-600g",
+        "fixture_id": "hob-sear-crowded",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-12in-ci-crowded"
+      },
+      "gesture_id": "g03-load-crowded",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-sear-crowded",
+        "op": "SetBurner",
+        "power_fraction": 0.85,
+        "target_surface_k": 493.15
+      },
+      "gesture_id": "g04-fire-crowded",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "ribeye-steak-carryover",
+        "fixture_id": "hob-sear-fats",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-12in-triply-sear"
+      },
+      "gesture_id": "g05-load-steak",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-sear-fats",
+        "op": "SetBurner",
+        "power_fraction": 0.9,
+        "target_surface_k": 493.15
+      },
+      "gesture_id": "g06-sear-steak",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "ribeye-steak-carryover",
+        "op": "Flip",
+        "vessel_id": "skillet-12in-triply-sear"
+      },
+      "gesture_id": "g07-flip-steak",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 180.0
+      }
+    },
+    {
+      "action": {
+        "from_fixture_id": "hob-sear-fats",
+        "op": "TransferStation",
+        "to_fixture_id": "rack-carryover-rest",
+        "transfer_duration_s": 5.0,
+        "vessel_id": "skillet-12in-triply-sear"
+      },
+      "gesture_id": "g08-pull-carryover",
+      "trigger": {
+        "kind": "TemperatureThreshold",
+        "rising": true,
+        "target_id": "ribeye-steak-carryover",
+        "threshold_k": 325.15,
+        "timeout_s": 600.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "whole-egg-scramble-2stage",
+        "fixture_id": "hob-ptfe-eggs",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-10in-ptfe-eggs"
+      },
+      "gesture_id": "g09-load-eggs-ptfe",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "hob-ptfe-eggs",
+        "op": "SetBurner",
+        "power_fraction": 0.35,
+        "target_surface_k": 443.15
+      },
+      "gesture_id": "g10-ptfe-safe-heat",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "intensity_fraction": 0.85,
+        "op": "Stir",
+        "vessel_id": "skillet-10in-ptfe-eggs"
+      },
+      "gesture_id": "g11-stir-curd",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 15.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 2200.0,
+      "hood_id": "hood-sear-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 3500.0,
+      "x_min_mm": 900.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 3.4,
+      "form": "RoundSkillet",
+      "height_mm": 55.0,
+      "length_mm": 305.0,
+      "lidded": false,
+      "matdb_card_digest": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+      "material": "CastIron",
+      "vessel_id": "skillet-12in-ci-uncrowded",
+      "wall_thickness_mm": 4.0
+    },
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 3.4,
+      "form": "RoundSkillet",
+      "height_mm": 55.0,
+      "length_mm": 305.0,
+      "lidded": false,
+      "matdb_card_digest": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+      "material": "CastIron",
+      "vessel_id": "skillet-12in-ci-crowded",
+      "wall_thickness_mm": 4.0
+    },
+    {
+      "diameter_or_width_mm": 305.0,
+      "empty_mass_kg": 1.65,
+      "form": "RoundSkillet",
+      "height_mm": 55.0,
+      "length_mm": 305.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "skillet-12in-triply-sear",
+      "wall_thickness_mm": 2.9
+    },
+    {
+      "diameter_or_width_mm": 254.0,
+      "empty_mass_kg": 1.15,
+      "form": "RoundSkillet",
+      "height_mm": 48.0,
+      "length_mm": 254.0,
+      "lidded": false,
+      "matdb_card_digest": "2eb76b629599404161271d88581faf63b632027815ab98fa8ea26139d3b46f99",
+      "material": "PtfeCoatedStainless",
+      "vessel_id": "skillet-10in-ptfe-eggs",
+      "wall_thickness_mm": 3.0
+    }
+  ],
+  "walk_ins": []
+}

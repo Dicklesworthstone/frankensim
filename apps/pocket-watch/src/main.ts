@@ -38,6 +38,18 @@ interface OptionalEngineApi {
   grid_n?: () => number;
   grid_half_span_mm?: () => number;
   ambient_temperature_k?: () => number;
+  ledger_energy_residual_j?: () => number;
+  ledger_entropy_generated_j_per_k?: () => number;
+  ledger_dissipated_j?: () => number;
+  ledger_steps?: () => bigint | number;
+  ledger_component_count?: () => number;
+  mechanical_heat_w?: () => number;
+  case_shell_fundamental_hz?: () => number;
+  case_shell_fem_certified?: () => boolean;
+  set_hv_arc?: (kv: number, xMm: number, yMm: number, zMm: number) => void;
+  trigger_hv_zap?: (kv: number, xMm: number, yMm: number, zMm: number) => void;
+  spatial_grid_effects_snapshot?: () => Float32Array;
+  damage_and_arc_state?: () => Float64Array;
 }
 
 function $<T extends Element = HTMLElement>(sel: string): T {
@@ -158,6 +170,8 @@ async function boot(): Promise<void> {
   let magnetPosMm: Vec3 = [28.0, -11.0, 2.5];
   let airPower = 0.0;
   let airPosMm: Vec3 = [0.0, -20.0, 3.0];
+  let hvArcKv = 0.0;
+  let hvArcPosMm: Vec3 = [0.0, -11.0, 3.5];
   let ambientPressureAtm = 1.0;
   let gravityGVec: Vec3 = [0.0, -1.0, 0.0];
   let gravityLabel = "1.0 g · 6h down";
@@ -230,6 +244,11 @@ async function boot(): Promise<void> {
   const lblRemanence = $("#lbl-remanence");
   const sliderAirPower = $<HTMLInputElement>("#slider-air-power");
   const lblAirPower = $("#lbl-air-power");
+  const sliderArcKv = $<HTMLInputElement>("#slider-arc-kv");
+  const lblArcStatus = $("#lbl-arc-status");
+  const lblArcPaschen = $("#lbl-arc-paschen");
+  const lblArcWeld = $("#lbl-arc-weld");
+  const btnHvZap = $<HTMLButtonElement>("#btn-hv-zap");
   const sliderPressureAtm = $<HTMLInputElement>("#slider-pressure-atm");
   const lblPressure = $("#lbl-pressure");
   const lblChamberEnv = $("#lbl-chamber-env");
@@ -266,6 +285,31 @@ async function boot(): Promise<void> {
   const chrInterval = $("#chr-interval");
   const chrCosc = $("#chr-cosc");
   const chrDrag = $("#chr-drag");
+
+  const ledgerCard = $("#ledger-card");
+  const ledgerBadge = $("#ledger-badge");
+  const ledgerResidual = $("#ledger-residual");
+  const ledgerEntropy = $("#ledger-entropy");
+  const ledgerMechHeat = $("#ledger-mech-heat");
+  const ledgerDissipated = $("#ledger-dissipated");
+  const ledgerSteps = $("#ledger-steps");
+  const ledgerFemF1 = $("#ledger-fem-f1");
+  const dmgCrackWarp = $("#dmg-crack-warp");
+  const dmgCokeWeld = $("#dmg-coke-weld");
+  const hasLedger = typeof ext.ledger_energy_residual_j === "function";
+  if (!hasLedger) ledgerCard.classList.add("hidden");
+  else {
+    const nComp = ext.ledger_component_count?.() ?? 7;
+    setText(ledgerBadge, `fs-system · ${nComp} components`);
+    const f1 = ext.case_shell_fundamental_hz?.();
+    const femOk = ext.case_shell_fem_certified?.();
+    if (f1 !== undefined && Number.isFinite(f1)) {
+      setText(
+        ledgerFemF1,
+        femOk === undefined ? `${f1.toFixed(0)} Hz` : `${f1.toFixed(0)} Hz · ${femOk ? "FEM" : "fallback"}`,
+      );
+    }
+  }
 
   const ffOverlay = $("#ff-overlay");
   const ffTitle = $("#ff-title");
@@ -333,6 +377,12 @@ async function boot(): Promise<void> {
             airPower = 0.85;
             setRange(sliderAirPower, airPower);
           }
+        } else if (tool === "arc") {
+          hvArcPosMm = posMm;
+          if (hvArcKv < 1.0) {
+            hvArcKv = 14.0;
+            setRange(sliderArcKv, hvArcKv);
+          }
         } else if (tool === "mic") {
           micPosMm = posMm;
         }
@@ -355,6 +405,7 @@ async function boot(): Promise<void> {
     oilRate > 0.01 ||
     magnetOn ||
     airPower > 0.01 ||
+    hvArcKv > 0.1 ||
     Math.abs(ambientPressureAtm - 1.0) > 0.05 ||
     Math.abs(gravityGVec[0]) + Math.abs(gravityGVec[1] + 1) + Math.abs(gravityGVec[2]) > 0.01;
 
@@ -365,6 +416,7 @@ async function boot(): Promise<void> {
     magnet: { icon: "#i-magnet", tone: "magnet", name: "NdFeB magnet", wide: "Drag on the watch to sweep the magnet · right-drag to orbit", compact: "Drag to move the magnet · two fingers to orbit" },
     air: { icon: "#i-wind", tone: "air", name: "Air jet", wide: "Drag on the watch to aim the jet · right-drag to orbit", compact: "Drag to aim the jet · two fingers to orbit" },
     mic: { icon: "#i-mic", tone: "mic", name: "Microphone", wide: "Drag on the watch to place the microphone · right-drag to orbit", compact: "Drag to place the mic · two fingers to orbit" },
+    arc: { icon: "#i-bolt", tone: "arc", name: "HV arc probe", wide: "Drag on the watch to strike an arc (V ≥ Paschen V_bd) · right-drag to orbit", compact: "Drag to aim the HV probe · two fingers to orbit" },
   };
 
   const updatePerturbationBannerAndBadges = (): void => {
@@ -377,6 +429,7 @@ async function boot(): Promise<void> {
       oil: activeToolMode === "oil" || oilRate > 0.01,
       magnet: activeToolMode === "magnet" || magnetOn,
       air: activeToolMode === "air" || airPower > 0.01,
+      arc: activeToolMode === "arc" || hvArcKv > 0.1,
       chamber: Math.abs(ambientPressureAtm - 1.0) > 0.05 || Math.abs(gravityGVec[1] + 1) + Math.abs(gravityGVec[0]) + Math.abs(gravityGVec[2]) > 0.01,
     };
     for (const [k, on] of Object.entries(focus)) {
@@ -388,6 +441,7 @@ async function boot(): Promise<void> {
       oil: oilRate > 0.01,
       magnet: magnetOn,
       air: airPower > 0.01,
+      arc: hvArcKv > 0.1,
     };
     for (const b of $$<HTMLButtonElement>(".tool-btn[data-tool]")) {
       b.classList.toggle("is-live", !!live[b.dataset.tool ?? ""] && b.dataset.tool !== activeToolMode);
@@ -399,7 +453,14 @@ async function boot(): Promise<void> {
       const meta = TOOL_META[activeToolMode];
       const pct =
         activeToolMode === "torch" ? torchPower : activeToolMode === "ln2" ? ln2Rate : activeToolMode === "oil" ? oilRate : activeToolMode === "air" ? airPower : -1;
-      setText(stageBannerTitle, pct >= 0 ? `${meta.name} · ${Math.round(pct * 100)}%` : meta.name);
+      setText(
+        stageBannerTitle,
+        activeToolMode === "arc"
+          ? `${meta.name} · ${hvArcKv.toFixed(1)} kV`
+          : pct >= 0
+            ? `${meta.name} · ${Math.round(pct * 100)}%`
+            : meta.name,
+      );
       setText(stageBannerText, isCompact ? meta.compact : meta.wide);
       bannerIconUse.setAttribute("href", meta.icon);
       stageToolBanner.dataset.tone = meta.tone;
@@ -413,6 +474,7 @@ async function boot(): Promise<void> {
       if (oilRate > 0.01) names.push(`oil ${Math.round(oilRate * 100)}%`);
       if (magnetOn) names.push(`magnet at ${magnetDistMm.toFixed(0)} mm`);
       if (airPower > 0.01) names.push(`air ${Math.round(airPower * 100)}%`);
+      if (hvArcKv > 0.1) names.push(`HV ${hvArcKv.toFixed(1)} kV`);
       if (Math.abs(ambientPressureAtm - 1.0) > 0.05) names.push(`${ambientPressureAtm.toFixed(2)} atm`);
       if (focus.chamber && Math.abs(ambientPressureAtm - 1.0) <= 0.05) names.push(gravityLabel);
       setText(stageBannerTitle, "Perturbations running");
@@ -433,12 +495,19 @@ async function boot(): Promise<void> {
     sim.set_oil_pour(oilRate, oilPosMm[0], oilPosMm[1], oilPosMm[2]);
     sim.set_magnet(magnetOn, 1.0, magnetPosMm[0], magnetPosMm[1], magnetPosMm[2]);
     sim.set_air_jet(airPower, airPosMm[0], airPosMm[1], airPosMm[2]);
+    ext.set_hv_arc?.(hvArcKv, hvArcPosMm[0], hvArcPosMm[1], hvArcPosMm[2]);
     sim.set_ambient_pressure_atm(ambientPressureAtm);
     sim.set_gravity_vector(gravityGVec[0], gravityGVec[1], gravityGVec[2]);
     sim.set_microphone(micPosMm[0], micPosMm[1], micPosMm[2], micGain);
     setText(lblMagnetDist, `${magnetDistMm.toFixed(0)} mm`);
     setText(lblPressure, `${ambientPressureAtm.toFixed(2)} atm`);
     setText(lblMicGain, `${micGain.toFixed(2)}×`);
+    if (ext.damage_and_arc_state) {
+      const d = ext.damage_and_arc_state();
+      setText(lblArcStatus, `${hvArcKv.toFixed(1)} kV · ${(d[7] ?? 0).toFixed(1)} A`);
+      setText(lblArcPaschen, `V_bd ${(d[12] ?? 7.5).toFixed(1)} kV`);
+      setText(lblArcWeld, `${(d[13] ?? 0).toFixed(2)} µN·m`);
+    }
     updatePerturbationBannerAndBadges();
   };
   syncToolsToSim();
@@ -859,6 +928,9 @@ async function boot(): Promise<void> {
       } else if (mode === "air" && airPower < 0.05) {
         airPower = 0.85;
         setRange(sliderAirPower, airPower);
+      } else if (mode === "arc" && hvArcKv < 1.0) {
+        hvArcKv = 14.0;
+        setRange(sliderArcKv, hvArcKv);
       }
     }
     syncToolsToSim();
@@ -910,6 +982,8 @@ async function boot(): Promise<void> {
     magnetPosMm = [28.0, -11.0, 2.5];
     airPower = 0.0;
     setRange(sliderAirPower, 0);
+    hvArcKv = 0.0;
+    setRange(sliderArcKv, 0);
     ambientPressureAtm = 1.0;
     setRange(sliderPressureAtm, 1);
     gravityGVec = [0.0, -1.0, 0.0];
@@ -961,10 +1035,13 @@ async function boot(): Promise<void> {
 
   const windCrown = (): void => {
     sim.wind_crown(1.5);
+    heavyPollNow = true;
+    lastHudMs = 0;
     announce("Crown wound one and a half turns");
   };
   const shock = (): void => {
     sim.trigger_mechanical_shock(500.0);
+    lastHudMs = 0;
     announce("500 g drop shock delivered");
   };
   $("#btn-wind-crown").addEventListener("click", windCrown);
@@ -977,6 +1054,8 @@ async function boot(): Promise<void> {
     sim.set_compensated_hairspring(chkInvarSpring.checked);
     syncToolsToSim();
     timegrapher.reset();
+    heavyPollNow = true;
+    lastHudMs = 0;
   };
   $("#btn-reset-watch").addEventListener("click", resetWatchAll);
 
@@ -1064,6 +1143,25 @@ async function boot(): Promise<void> {
   sliderAirPower.addEventListener("input", () => {
     airPower = Number(sliderAirPower.value);
     syncToolsToSim();
+  });
+  sliderArcKv.addEventListener("input", () => {
+    hvArcKv = Number(sliderArcKv.value);
+    syncToolsToSim();
+  });
+  for (const chip of $$<HTMLButtonElement>("[data-arc-aim]")) {
+    chip.addEventListener("click", () => {
+      setChipGroupActive("[data-arc-aim]", chip);
+      const parts = (chip.dataset.arcAim ?? "0,-11,3.5").split(",").map(Number);
+      hvArcPosMm = [parts[0] ?? 0, parts[1] ?? -11, parts[2] ?? 3.5];
+      syncToolsToSim();
+    });
+  }
+  btnHvZap.addEventListener("click", () => {
+    const kv = Math.max(15.0, hvArcKv);
+    ext.trigger_hv_zap?.(kv, hvArcPosMm[0], hvArcPosMm[1], hvArcPosMm[2]);
+    heavyPollNow = true;
+    lastHudMs = 0;
+    announce(`${kv.toFixed(0)} kV capacitor arc discharge fired`);
   });
   sliderPressureAtm.addEventListener("input", () => {
     ambientPressureAtm = Number(sliderPressureAtm.value);
@@ -1198,6 +1296,9 @@ async function boot(): Promise<void> {
     syncVectorFieldButtons();
     switch (preset) {
       case "chronometer":
+        chkInvarSpring.checked = true;
+        chkOpenCase.checked = true;
+        scene.setOpenCaseMode(true);
         resetWatchAll();
         applyCameraPreset("overview");
         break;
@@ -1348,6 +1449,87 @@ async function boot(): Promise<void> {
         startFastForward("Drop shock under 4 g", [{ steps: ffSteps(2), dt: FF_DT }]);
         break;
       }
+
+      case "hv-arc-zap": {
+        chkOpenCase.checked = true;
+        scene.setOpenCaseMode(true);
+        resetWatchAll();
+        chkInvarSpring.checked = false;
+        sim.set_compensated_hairspring(false);
+        hvArcPosMm = [0.0, -11.0, 3.2];
+        hvArcKv = 15.0;
+        setRange(sliderArcKv, hvArcKv);
+        syncToolsToSim();
+        ext.trigger_hv_zap?.(15.0, 0.0, -11.0, 3.2);
+        applyCameraPreset("tourbillon");
+        break;
+      }
+
+      case "melt-brass-movement": {
+        chkOpenCase.checked = true;
+        scene.setOpenCaseMode(true);
+        resetWatchAll();
+        setPose([0, 0, -1], "1.0 g · dial up");
+        applyCameraPreset("overview");
+        startFastForward("Melting the brass movement", [
+          {
+            steps: ffSteps(2),
+            dt: FF_DT,
+            before: () => {
+              oilPosMm = [0.0, -11.0, 2.0];
+              oilRate = 1.0;
+              setRange(sliderOilRate, oilRate);
+              syncToolsToSim();
+            },
+          },
+          {
+            steps: ffSteps(83),
+            dt: FF_DT,
+            before: () => {
+              oilRate = 0.0;
+              setRange(sliderOilRate, 0);
+              torchPosMm = [0.0, -11.0, 1.5];
+              torchPower = 1.0;
+              setRange(sliderTorchPower, torchPower);
+              syncToolsToSim();
+            },
+          },
+        ]);
+        break;
+      }
+
+      case "shatter-sapphire": {
+        resetWatchAll();
+        chkOpenCase.checked = false;
+        scene.setOpenCaseMode(false);
+        setPose([0, 0, -1], "1.0 g · dial up");
+        applyCameraPreset("overview");
+        startFastForward("Thermal-shocking the sapphire crystal", [
+          {
+            steps: ffSteps(22),
+            dt: FF_DT,
+            before: () => {
+              torchPosMm = [0.0, -8.0, 1.5];
+              torchPower = 1.0;
+              setRange(sliderTorchPower, torchPower);
+              syncToolsToSim();
+            },
+          },
+          {
+            steps: ffSteps(10),
+            dt: FF_DT,
+            before: () => {
+              torchPower = 0.0;
+              setRange(sliderTorchPower, 0);
+              ln2PosMm = [0.0, -8.0, 2.5];
+              ln2Rate = 1.0;
+              setRange(sliderLn2Rate, ln2Rate);
+              syncToolsToSim();
+            },
+          },
+        ]);
+        break;
+      }
     }
   };
 
@@ -1435,7 +1617,7 @@ async function boot(): Promise<void> {
       scene.resetView();
       return;
     }
-    const toolKeys: Record<string, ActiveToolMode> = { "1": "inspect", "2": "torch", "3": "ln2", "4": "oil", "5": "magnet", "6": "air", "7": "mic" };
+    const toolKeys: Record<string, ActiveToolMode> = { "1": "inspect", "2": "torch", "3": "ln2", "4": "oil", "5": "magnet", "6": "air", "7": "mic", "8": "arc" };
     const tool = toolKeys[key];
     if (tool) {
       selectToolMode(tool, tool !== "inspect" && tool !== "mic");
@@ -1467,6 +1649,7 @@ async function boot(): Promise<void> {
   // HUD
   let contactAccum = 0;
   let lastEsc: Float64Array | null = null;
+  let lastDamageArc: Float64Array | null = null;
   let frameCounter = 0;
 
   // One word for the compact pill, so certified and perturbed differ in text, not colour alone.
@@ -1479,6 +1662,8 @@ async function boot(): Promise<void> {
     "THERMAL / CRYOGENIC CLEARANCE LOSS": "No clearance",
     "PALLET FORK MAGNETICALLY PINNED": "Magnetized",
     "VISCOUS OIL FLOOD OVERDAMPING": "Oil flood",
+    "MICRO-SPOT-WELDED BY HV ARC": "Arc welded",
+    "WARPED / MELTED MOVEMENT": "Melted",
   };
   const parseStatus = (label: string): [string, string] => {
     const [head, detail] = label.split(" — ");
@@ -1568,6 +1753,15 @@ async function boot(): Promise<void> {
     setText(lblRemanence, `${snap.remanentMagnetizationMt.toFixed(1)} mT`);
     setText(lblAirPower, `${Math.round(airPower * 100)}% · ${Math.round(airPower * 150)} m/s`);
     setText(lblChamberEnv, `${ambientPressureAtm.toFixed(2)} atm · ${gravityLabel.split(" · ")[0] ?? gravityLabel}`);
+    const dmg = lastDamageArc;
+    if (dmg) {
+      const arcCur = dmg[7] ?? 0;
+      const vBd = dmg[12] ?? 7.5;
+      const weldUnm = dmg[13] ?? 0;
+      setText(lblArcStatus, `${hvArcKv.toFixed(1)} kV · ${arcCur.toFixed(1)} A`);
+      setText(lblArcPaschen, `V_bd ${vBd.toFixed(1)} kV`);
+      setText(lblArcWeld, `${weldUnm.toFixed(2)} µN·m`);
+    }
 
     const n6h = snap.nodes[3];
     if (n6h) {
@@ -1596,6 +1790,36 @@ async function boot(): Promise<void> {
         lblMicSpl,
         `${sim.mic_spl_db().toFixed(1)} dB SPL · ${sim.mic_loudness_sone().toFixed(2)} sone · ${sim.mic_sharpness_acum().toFixed(2)} acum`,
       );
+      if (hasLedger) {
+        const res = ext.ledger_energy_residual_j!();
+        const ent = ext.ledger_entropy_generated_j_per_k?.() ?? 0;
+        const diss = ext.ledger_dissipated_j?.() ?? 0;
+        const mechW = ext.mechanical_heat_w?.() ?? 0;
+        const steps = Number(ext.ledger_steps?.() ?? 0);
+        setText(ledgerResidual, `${res === 0 ? "0.00e+0" : res.toExponential(2)} J`);
+        setAttr(ledgerResidual, "data-tone", Math.abs(res) < 1e-8 ? "ok" : Math.abs(res) < 1e-5 ? "warn" : "bad");
+        setText(
+          ledgerEntropy,
+          ent >= 1 ? `${ent.toFixed(3)} J/K` : ent >= 1e-3 ? `${(ent * 1e3).toFixed(2)} mJ/K` : ent >= 1e-6 ? `${(ent * 1e6).toFixed(2)} µJ/K` : `${(ent * 1e9).toFixed(2)} nJ/K`,
+        );
+        setText(
+          ledgerMechHeat,
+          mechW >= 1 ? `${mechW.toFixed(2)} W` : mechW >= 1e-3 ? `${(mechW * 1e3).toFixed(2)} mW` : `${(mechW * 1e6).toFixed(1)} µW`,
+        );
+        setText(
+          ledgerDissipated,
+          diss >= 1 ? `${diss.toFixed(3)} J` : diss >= 1e-3 ? `${(diss * 1e3).toFixed(2)} mJ` : `${(diss * 1e6).toFixed(1)} µJ`,
+        );
+        setText(ledgerSteps, Math.floor(steps).toLocaleString("en-US"));
+        if (lastDamageArc) {
+          const crackPct = Math.round((lastDamageArc[0] ?? 0) * 100);
+          const warpPct = Math.round(Math.max(lastDamageArc[1] ?? 0, lastDamageArc[5] ?? 0) * 100);
+          const cokePct = Math.round((lastDamageArc[3] ?? 0) * 100);
+          const weldUnm = lastDamageArc[13] ?? 0;
+          setText(dmgCrackWarp, `${crackPct}% · ${warpPct}%`);
+          setText(dmgCokeWeld, `${cokePct}% · ${weldUnm.toFixed(2)} µN·m`);
+        }
+      }
     }
 
     if (panelVisible("movement")) {
@@ -1720,6 +1944,9 @@ async function boot(): Promise<void> {
       lastHeavyMs = nowMs;
       heavyPollNow = false;
     }
+    if (ext.damage_and_arc_state) {
+      lastDamageArc = ext.damage_and_arc_state();
+    }
     stepInsets(dtReal);
     scene.renderFrame(snap, {
       torchPower,
@@ -1732,12 +1959,16 @@ async function boot(): Promise<void> {
       magnetPosMm,
       airPower,
       airPosMm,
+      hvArcKv,
+      hvArcPosMm,
       ambientPressureAtm,
       gravityGVec,
       micPosMm,
       micVisible: activeToolMode === "mic" || micAudio.isRunning() || panelVisible("metrology"),
       caseShellData: heavy ? sim.case_shell_snapshot() : undefined,
       spatialGridData: heavy ? sim.spatial_grid_snapshot() : undefined,
+      spatialEffectsData: heavy ? ext.spatial_grid_effects_snapshot?.() : undefined,
+      damageArcState: lastDamageArc ?? undefined,
       mainspringCoilsMm: heavy ? sim.mainspring_coils_mm() : undefined,
       clickLeverAngleRad: sim.click_lever_angle_rad(),
       crownWheelAngleRad: sim.crown_wheel_angle_rad(),

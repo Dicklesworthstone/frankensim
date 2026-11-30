@@ -1068,6 +1068,11 @@ impl<'m> PlanarEddy<'m> {
             if check() {
                 return Err(EddyError::Cancelled);
             }
+            if applied.iter().any(|v| !v.is_finite()) {
+                return Err(EddyError::Invalid(
+                    "accepted planar eddy-current residual is not finite",
+                ));
+            }
             let scale = rhs
                 .iter()
                 .chain(&applied)

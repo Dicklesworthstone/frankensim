@@ -253,7 +253,7 @@ impl<G: IsochoricGasStorage> FiniteGasThermalEnvironment<'_, G> {
             ).into());
         }
         let mut evaluate = |q: f64, trials: usize|
-            -> Result<(Candidate<S, G>, f64), ConvectionError<E>> {
+            -> Result<(Box<Candidate<S, G>>, f64), ConvectionError<E>> {
             let gas_heat = self.gas_heat_j + q;
             if !gas_heat.is_finite()
                 || (q != 0.0 && gas_heat == self.gas_heat_j)
@@ -290,7 +290,7 @@ impl<G: IsochoricGasStorage> FiniteGasThermalEnvironment<'_, G> {
                 return Err(Error::Invalid("convective heat is unrepresentable").into());
             }
             Ok((
-                Candidate {
+                Box::new(Candidate {
                     next_gas,
                     gas,
                     body,
@@ -298,7 +298,7 @@ impl<G: IsochoricGasStorage> FiniteGasThermalEnvironment<'_, G> {
                     heat_j: q,
                     source_residual_j: residual,
                     trials,
-                },
+                }),
                 residual,
             ))
         };
@@ -342,7 +342,7 @@ impl<G: IsochoricGasStorage> FiniteGasThermalEnvironment<'_, G> {
             heat_j: q,
             source_residual_j,
             trials,
-        } = solved;
+        } = *solved;
         let temperature_difference =
             body.state.temperature_k() - next_gas.temperature_k();
         if (q > 0.0 && temperature_difference < 0.0)

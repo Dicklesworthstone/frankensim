@@ -32,8 +32,15 @@
 //! strict `fs-math` exponential, and the requirement adapter depends only on
 //! lower-layer types.
 
+/// Exact enumeration for decisions over discrete hypotheses and test outcomes.
+pub mod finite;
+
 /// Full-menu, outcome-integrated decision value for correlated Gaussian sensing.
 pub mod knowledge_gradient;
+
+/// Decision-directed commercial kitchen active sensing planner (`<= 3` prompts/wk,
+/// tropical schedule slack weighting, and `EOL < $25/wk` STOP gate; `KM7.2`).
+pub mod kitchen_sensing;
 
 /// Semantic version of the decision algebra. Bump this whenever a change can
 /// alter opportunity-loss result bits, best/runner-up selection, uncertainty

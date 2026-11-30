@@ -1,6 +1,6 @@
 // Listen: what the simulated instruments can play today. A featured player up top, then every phrase (scales, double
 // stops, melodies, grooves, rows of notes) as cards you can play in place, then the way into the evidence.
-import { h, getJSON, fmt, link, scrollMotion } from '../app.js';
+import { h, getJSON, fmt, link, scrollMotion, physicsPreview } from '../app.js';
 import { phraseCard, phraseStage, FILTERS, pitchTally } from './phrase.js';
 
 const FEATURED = [
@@ -62,7 +62,7 @@ export async function render(root, r) {
           to.scrollIntoView({ behavior: scrollMotion(to.getBoundingClientRect().top) });
         } }, `Hear all ${phrases.length} phrases`),
         h('a.btn', { href: '#/instruments' }, 'Where each instrument stands'),
-        h('a.btn', { href: '#/method' }, 'How grading works'))),
+        h('a.tlink', { href: '#/method' }, 'How grading works', h('span.arrow', { 'aria-hidden': 'true' }, '→')))),
     h('div.feature', null, h('div.fhead', null, h('b', null, 'Featured'), pick), stageBox));
   if (featured.length) show(featured[0][0]);
 
@@ -112,22 +112,54 @@ export async function render(root, r) {
         h('span', null, 'What was decided and why: the first-principles pivot, materials and air as data, the grading changes, the findings that changed the plan.')),
       h('a.card', { href: '#/instruments' }, h('b', null, 'All families'),
         h('span', null, 'Which instruments speak, which are graded, which are still blocked on geometry or data, and the qualification ladder of each.'))));
-  // ---- what changed: per family, its newest renders (graded against the recording), when they were made and what physics they added
+  // ---- what changed: per family, its newest renders (graded against the recording), when they were made and what
+  // physics they added. Each card is a few lines; the physics entries themselves open in a dialog from the card.
   const latest = idx.latest || [];
-  const changed = latest.length
-    ? h('section', { id: 'changed' },
-      h('div.sechead', null, h('div', null, h('h2', null, 'Latest renders'),
-        h('p', null, 'Re-rendered with newer FrankenSim physics switched on, and each note graded against the real recording.'))),
-      h('div.latestgrid', null, latest.map(x => h('a.card.latest', { href: link('f', x.family, 'listen', x.key) },
-        h('div.lhead', null, h('b', null, titles[x.family] || x.family),
-          h('time', { datetime: x.when, title: `${x.when} UTC` }, fmt.datetime(x.when))),
-        h('span.small.muted', null, `${x.n} ${x.n === 1 ? 'note' : 'notes'} against the recording`),
-        h('div.phys', null, x.physics.map(p => h('span.pchip', null, p)))))))
-    : null;
+  let changed = null;
+  if (latest.length) {
+    const lgrid = h('div.latestgrid', { id: 'latest-grid' }, latest.map(x => latestCard(x, titles[x.family] || x.family)));
+    const all = `Show all ${latest.length}`;
+    // css/app.css shows two full rows on a desktop: 6 cards at three columns, 8 at four. The button shows only at a
+    // width where some cards are hidden (`.over6` / `.over8`).
+    const toggle = latest.length > 6
+      ? h('button.btn.small.latestmore', { type: 'button', 'aria-expanded': 'false', 'aria-controls': 'latest-grid' }, all)
+      : null;
+    if (toggle) {
+      toggle.addEventListener('click', () => {
+        const open = lgrid.classList.toggle('all');
+        toggle.setAttribute('aria-expanded', String(open));
+        toggle.textContent = open ? 'Show fewer' : all;
+      });
+    }
+    changed = h(`section${latest.length > 6 ? '.over6' : ''}${latest.length > 8 ? '.over8' : ''}`, { id: 'changed' },
+      h('div.sechead', null,
+        h('div', null, h('h2', null, 'Latest renders'),
+          h('p', null, `Re-rendered with newer FrankenSim physics switched on, and each note graded against the real recording. ${latest.length} families, newest first; the newest render is from ${fmt.date(latest[0].when)} (${fmt.ago(latest[0].when)}).`)),
+        toggle),
+      lgrid);
+  }
   const unknown = r && r.unknown
     ? h('div.note.warn', { role: 'status' }, h('p', null, `There is no page at ${r.unknown}, so this is the start page.`))
     : null;
-  root.replaceChildren(...[unknown, hero, changed, stats, gallery, more].filter(Boolean));
+  root.replaceChildren(...[unknown, hero, stats, changed, gallery, more].filter(Boolean));
+}
+
+// One family's card. `x.n` counts its notes heard against a recording; `x.physics` gathers, without repeats, what the
+// newest render of each of those notes switched on (tools/build.py, index "latest"). The whole card opens the note
+// rendered last.
+function latestCard(x, name) {
+  const href = link('f', x.family, 'listen', x.key);
+  return h('article.lcard', null,
+    h('div.lhead', null,
+      h('h3', null, h('a', { href }, name)),
+      h('time', { datetime: x.when }, fmt.date(x.when))),
+    h('p.lsub', null, `${fmt.plural(x.n, 'note')} against the recording`),
+    x.physics.length
+      ? physicsPreview(x.physics, {
+        max: 2, label: 'New physics', title: name,
+        sub: `${fmt.plural(x.physics.length, 'entry', 'entries')} from the newest render of ${x.n === 1 ? 'its one note' : `each of its ${x.n} notes`} against the recording, the latest from ${fmt.datetime(x.when)}. Each note's page lists its own.`,
+        href, hrefLabel: 'Hear the newest render' })
+      : null);
 }
 
 function featureCard(p, familyTitle) {

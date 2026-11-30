@@ -34,7 +34,8 @@ fn solid_plate_uses_actual_surface_film_and_original_pressure_in_both_heat_direc
             let film = model.evaluate(&source::point(400.0, pressure)).unwrap();
             let sample = body_query(surface, &bulk, &film);
             let actual = FreeSurfaceBodyGasConvection::coefficient(&forced(), sample)
-                .unwrap().unwrap();
+                .unwrap()
+                .unwrap();
             let gas = film.state();
             let re = gas.density * 12.0 * 0.1 / gas.dynamic_viscosity;
             let pr = gas.specific_heat_cp * gas.dynamic_viscosity / gas.thermal_conductivity;
@@ -42,16 +43,20 @@ fn solid_plate_uses_actual_surface_film_and_original_pressure_in_both_heat_direc
             assert!((actual.value.value() / expected - 1.0).abs() < 1e-12);
             // Material kind and signed native coordinates do not change the
             // original plate correlation or create a fresh entrance per face.
-            let liquid = FreeSurfaceGasConvection::coefficient(
-                &forced(), query(surface, &bulk, &film),
-            ).unwrap().unwrap();
+            let liquid =
+                FreeSurfaceGasConvection::coefficient(&forced(), query(surface, &bulk, &film))
+                    .unwrap()
+                    .unwrap();
             assert_eq!(actual, liquid);
-            if surface > ambient { coefficients.push(actual.value.value()); }
+            if surface > ambient {
+                coefficients.push(actual.value.value());
+            }
             let mut cell_temperature_film = sample;
             cell_temperature_film.film = &bulk;
-            assert!(FreeSurfaceBodyGasConvection::coefficient(
-                &forced(), cell_temperature_film,
-            ).is_err());
+            assert!(
+                FreeSurfaceBodyGasConvection::coefficient(&forced(), cell_temperature_film,)
+                    .is_err()
+            );
         }
     }
     assert!((coefficients[1] / coefficients[0] - 2.0).abs() < 1e-12);
@@ -73,11 +78,17 @@ fn solid_natural_and_aiding_plates_keep_buoyancy_sign_orientation_and_equilibriu
             },
             ..forced()
         };
-        for law in [natural([0.0, -9.81, 0.0]), natural([-9.81, 0.0, 0.0]), mixed] {
-            let actual = FreeSurfaceBodyGasConvection::coefficient(&law, q).unwrap().unwrap();
-            let liquid = FreeSurfaceGasConvection::coefficient(
-                &law, query(surface, &bulk, &film),
-            ).unwrap().unwrap();
+        for law in [
+            natural([0.0, -9.81, 0.0]),
+            natural([-9.81, 0.0, 0.0]),
+            mixed,
+        ] {
+            let actual = FreeSurfaceBodyGasConvection::coefficient(&law, q)
+                .unwrap()
+                .unwrap();
+            let liquid = FreeSurfaceGasConvection::coefficient(&law, query(surface, &bulk, &film))
+                .unwrap()
+                .unwrap();
             assert_eq!(actual, liquid);
             assert!(actual.value.value() > 0.0);
         }
@@ -95,9 +106,10 @@ fn solid_natural_and_aiding_plates_keep_buoyancy_sign_orientation_and_equilibriu
         reversed.outward_normal = [-1.0, 0.0, 0.0];
         assert!(FreeSurfaceBodyGasConvection::coefficient(&mixed, reversed).is_err());
         let eq = body_query(350.0, &film, &film);
-        assert_eq!(FreeSurfaceBodyGasConvection::coefficient(
-            &natural([0.0, -9.81, 0.0]), eq,
-        ).unwrap(), None);
+        assert_eq!(
+            FreeSurfaceBodyGasConvection::coefficient(&natural([0.0, -9.81, 0.0]), eq,).unwrap(),
+            None
+        );
         assert!(FreeSurfaceBodyGasConvection::coefficient(&natural([0.0; 3]), eq).is_err());
     }
 }

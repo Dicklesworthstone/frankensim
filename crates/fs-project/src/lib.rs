@@ -17,6 +17,7 @@ pub mod bind;
 pub mod decision;
 pub mod fansystem;
 pub mod interface_state;
+pub mod kitchen_compile;
 pub mod migration;
 pub mod spec;
 pub mod study;
@@ -90,20 +91,19 @@ pub use migration::{
     parse_sexpr_migrating,
 };
 pub use spec::{
-    ConductionEnclosure, EnclosureRadiatingSurface, EnclosureViewFactorEvidence,
-    AirflowLeakage, Budgets, ConductionRadiation, ConductionRegion, ConductionSetup,
-    ConductionTransient, ConsequenceClass, Cooling, DecisionGate, DefaultReceipt, EntityDecl,
-    Envelope, Fan, FanCurveDecl, FanCurvePoint, FanToleranceBasis, GeometryArtifact,
-    GeometryAssignment, InterfaceCardBinding, InterfaceState, MaterialBinding, MaterialTolerance,
-    Metadata, OutputRequest, PerfectContactBinding, PowerDissipation, ProjectSpec,
-    RadiatingSurface, RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection, RequirementSeverity, RequirementSource,
-    RequirementSourceKind, RequirementSourceReview, SafetyFactorPolicy, Seeds, SolverSettings,
-    SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit, TransientEnthalpy,
-    TransientBoundarySchedule, TransientBoundaryStep, TransientBoundaryTarget,
-    TransientEnthalpyKnot, TransientInitialTemperature, TransientPhaseConductivity, TransientPowerStep,
-    TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
-    TransientSurfaceCapacity, UnitsDoctrine, Vent,
-    Versions, requirement_source_reviews,
+    AirflowLeakage, Budgets, ConductionEnclosure, ConductionRadiation, ConductionRegion,
+    ConductionSetup, ConductionTransient, ConsequenceClass, Cooling, DecisionGate, DefaultReceipt,
+    EnclosureRadiatingSurface, EnclosureViewFactorEvidence, EntityDecl, Envelope, Fan,
+    FanCurveDecl, FanCurvePoint, FanToleranceBasis, GeometryArtifact, GeometryAssignment,
+    InterfaceCardBinding, InterfaceState, MaterialBinding, MaterialTolerance, Metadata,
+    OutputRequest, PerfectContactBinding, PowerDissipation, ProjectSpec, RadiatingSurface,
+    RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection, RequirementSeverity,
+    RequirementSource, RequirementSourceKind, RequirementSourceReview, SafetyFactorPolicy, Seeds,
+    SolverSettings, SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit,
+    TransientBoundarySchedule, TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy,
+    TransientEnthalpyKnot, TransientInitialTemperature, TransientPhaseConductivity,
+    TransientPowerStep, TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
+    TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions, requirement_source_reviews,
 };
 pub use study::{
     StudyBudgets, StudyConstraints, StudyDomain, StudyHole, StudyObjective, StudyOptimizer,

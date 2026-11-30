@@ -13,11 +13,12 @@ use crate::graph::thermal::medium::convection::deposition::{
 use fs_conduction::transient::deposition::backward_euler::BoundaryConductances;
 use fs_convection::developing::{
     CircularDuctSection, RectangularDuctSection, TurbulentCircularDuctSection,
-    TurbulentTubePropertyCorrection,
-    evaluate_circular_duct_section, evaluate_rectangular_duct_section,
-    evaluate_turbulent_circular_duct_section,
+    TurbulentTubePropertyCorrection, evaluate_circular_duct_section,
+    evaluate_rectangular_duct_section, evaluate_turbulent_circular_duct_section,
 };
-use fs_convection::{CorrelationError, HeatTransferCoefficient, NusseltEvaluation, ThermalConductivity};
+use fs_convection::{
+    CorrelationError, HeatTransferCoefficient, NusseltEvaluation, ThermalConductivity,
+};
 use fs_evidence::Evidence;
 use fs_material::fluid_transport::ThermalFluidTransportState;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,18 +47,14 @@ pub enum DevelopingDuct {
     /// The original card must admit each positive entrance distance and the
     /// full signed native flow envelope. Roughness, transition, secondary flow
     /// and strong property variation require a different physical model.
-    TurbulentCircular {
-        diameter: Length,
-    },
+    TurbulentCircular { diameter: Length },
     /// The same developing turbulent circular section, with the explicit
     /// Gnielinski liquid correction (Pr_bulk/Pr_wall)^0.11. Only the native
     /// liquid graph owner admits this selection. Reservoir bulk properties
     /// still supply Re, Pr and conductivity; the SAME source supplies wall
     /// Pr at the actual fluid-facing surface, including a conjugate solution.
     /// A held section correction does not resolve an axial property profile.
-    TurbulentCircularLiquidWall {
-        diameter: Length,
-    },
+    TurbulentCircularLiquidWall { diameter: Length },
     /// Simultaneously developing rectangular inlet, using the original
     /// Shah-London CWT table slice. Its aspect ratio must be 0.5 and the
     /// actual source Prandtl number must be 0.72; neither is adjusted to fit.
@@ -73,8 +70,9 @@ pub enum DevelopingDuct {
 impl DevelopingDuct {
     fn metrics(self) -> Result<DuctMetrics, GraphDevelopingConvectionError> {
         let (diameter, area, perimeter, aspect) = match self {
-            Self::Circular { diameter } | Self::TurbulentCircular { diameter }
-                | Self::TurbulentCircularLiquidWall { diameter } => {
+            Self::Circular { diameter }
+            | Self::TurbulentCircular { diameter }
+            | Self::TurbulentCircularLiquidWall { diameter } => {
                 let d = diameter.value();
                 (
                     d,
@@ -168,9 +166,11 @@ impl DevelopingSectionEvaluation {
             Self::Rectangular(s) => s.downstream(),
         }
     }
-    fn coefficient(&self, conductivity: f64, diameter: Length)
-        -> Result<Evidence<HeatTransferCoefficient>, CorrelationError>
-    {
+    fn coefficient(
+        &self,
+        conductivity: f64,
+        diameter: Length,
+    ) -> Result<Evidence<HeatTransferCoefficient>, CorrelationError> {
         let conductivity = ThermalConductivity::new(conductivity);
         match self {
             Self::Circular(s) => s.heat_transfer_coefficient(conductivity, diameter),
@@ -252,9 +252,15 @@ pub struct ResolvedDevelopingConvection<M> {
     samples: Vec<DevelopingConvectionSample<M>>,
 }
 impl<M> ResolvedDevelopingConvection<M> {
-    pub fn link_conductances_w_k(&self) -> &BTreeMap<u64, f64> { &self.links }
-    pub fn reservoir_conductances_w_k(&self) -> &BTreeMap<CellId, f64> { &self.reservoirs }
-    pub fn samples(&self) -> &[DevelopingConvectionSample<M>] { &self.samples }
+    pub fn link_conductances_w_k(&self) -> &BTreeMap<u64, f64> {
+        &self.links
+    }
+    pub fn reservoir_conductances_w_k(&self) -> &BTreeMap<CellId, f64> {
+        &self.reservoirs
+    }
+    pub fn samples(&self) -> &[DevelopingConvectionSample<M>] {
+        &self.samples
+    }
 
     /// Apply to a single native thermal trial, checking both destinations before
     /// mutation. Never also add the diagnostic heat powers as cell sources.
@@ -265,20 +271,32 @@ impl<M> ResolvedDevelopingConvection<M> {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(), ConvectionSourceError> {
         for id in self.links.keys() {
-            if cancelled() { return Err(ConvectionSourceError::Cancelled); }
+            if cancelled() {
+                return Err(ConvectionSourceError::Cancelled);
+            }
             if links.contains_key(id) {
-                return Err(ConvectionSourceError::Invalid("developing wall link already has an owner"));
+                return Err(ConvectionSourceError::Invalid(
+                    "developing wall link already has an owner",
+                ));
             }
         }
         for id in self.reservoirs.keys() {
-            if cancelled() { return Err(ConvectionSourceError::Cancelled); }
+            if cancelled() {
+                return Err(ConvectionSourceError::Cancelled);
+            }
             if boundaries.reservoir_w_k.contains_key(id) {
-                return Err(ConvectionSourceError::Invalid("developing wall reservoir already has an owner"));
+                return Err(ConvectionSourceError::Invalid(
+                    "developing wall reservoir already has an owner",
+                ));
             }
         }
-        if cancelled() { return Err(ConvectionSourceError::Cancelled); }
+        if cancelled() {
+            return Err(ConvectionSourceError::Cancelled);
+        }
         links.extend(self.links.iter().map(|(&id, &g)| (id, g)));
-        boundaries.reservoir_w_k.extend(self.reservoirs.iter().map(|(&id, &g)| (id, g)));
+        boundaries
+            .reservoir_w_k
+            .extend(self.reservoirs.iter().map(|(&id, &g)| (id, g)));
         Ok(())
     }
 }
@@ -319,7 +337,9 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
     for g in geometry {
         let sample = evaluate_surface(core, cx, flow, &g, g.wall_temperature, &mut resolve)?;
         match g.binding.wall {
-            DevelopingWall::Link(id) => { links.insert(id, sample.conductance_w_k); }
+            DevelopingWall::Link(id) => {
+                links.insert(id, sample.conductance_w_k);
+            }
             DevelopingWall::Reservoir => {
                 reservoirs.insert(g.binding.fluid_cell, sample.conductance_w_k);
             }
@@ -327,7 +347,11 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
         samples.push(sample);
     }
     poll(cx).map_err(GraphDevelopingConvectionError::Source)?;
-    Ok(ResolvedDevelopingConvection { links, reservoirs, samples })
+    Ok(ResolvedDevelopingConvection {
+        links,
+        reservoirs,
+        samples,
+    })
 }
 
 // This admission is shared by ordinary and source-integrated finite walls.
@@ -343,7 +367,8 @@ fn admit_sections<'a>(
     let source = GraphDevelopingConvectionError::Source;
     poll(cx).map_err(source)?;
     if !(1..=1_000_000).contains(&maximum_sections)
-        || bindings.len() > maximum_sections || bindings.len() > thermal.cells().len()
+        || bindings.len() > maximum_sections
+        || bindings.len() > thermal.cells().len()
     {
         return Err(invalid("bounded native developing section count required"));
     }
@@ -353,24 +378,34 @@ fn admit_sections<'a>(
     // Admit every whole-wall patch before calling any external material source.
     for binding in bindings {
         poll(cx).map_err(source)?;
-        if matches!(binding.duct, DevelopingDuct::TurbulentCircularLiquidWall { .. })
-            && !matches!(fluid, DevelopingFluid::Liquid)
+        if matches!(
+            binding.duct,
+            DevelopingDuct::TurbulentCircularLiquidWall { .. }
+        ) && !matches!(fluid, DevelopingFluid::Liquid)
         {
-            return Err(invalid("liquid wall-property correction requires the original liquid graph owner"));
+            return Err(invalid(
+                "liquid wall-property correction requires the original liquid graph owner",
+            ));
         }
-        if matches!(binding.duct, DevelopingDuct::TurbulentCircular { .. }
-            | DevelopingDuct::TurbulentCircularLiquidWall { .. })
-            && binding.property_temperature != ConvectionPropertyTemperature::Reservoir
+        if matches!(
+            binding.duct,
+            DevelopingDuct::TurbulentCircular { .. }
+                | DevelopingDuct::TurbulentCircularLiquidWall { .. }
+        ) && binding.property_temperature != ConvectionPropertyTemperature::Reservoir
         {
             return Err(invalid(
                 "developing turbulent tubes require actual bulk properties with their explicit wall-property selection",
             ));
         }
         if !cells.insert(binding.fluid_cell) {
-            return Err(invalid("a developing section must have one whole-wall convection owner"));
+            return Err(invalid(
+                "a developing section must have one whole-wall convection owner",
+            ));
         }
         let Some(Some((branch, section))) = core.locations.get(&binding.fluid_cell) else {
-            return Err(invalid("developing convection requires an original bound pipe cell"));
+            return Err(invalid(
+                "developing convection requires an original bound pipe cell",
+            ));
         };
         let duct = binding.duct.metrics()?;
         let forward = binding.forward_start.value();
@@ -378,46 +413,79 @@ fn admit_sections<'a>(
         let length = core.section_lengths[*branch][*section];
         let flow_area = core.section_areas[*branch][*section];
         let wall_area = duct.perimeter * length;
-        if !nonnegative(forward) || !nonnegative(reverse)
-            || !near_positive(flow_area, duct.area) || !positive(wall_area)
-            || !positive(forward + length) || !positive(reverse + length)
-            || forward + length <= forward || reverse + length <= reverse
+        if !nonnegative(forward)
+            || !nonnegative(reverse)
+            || !near_positive(flow_area, duct.area)
+            || !positive(wall_area)
+            || !positive(forward + length)
+            || !positive(reverse + length)
+            || forward + length <= forward
+            || reverse + length <= reverse
         {
-            return Err(invalid("finite entrance distances and original uniform duct section geometry required"));
+            return Err(invalid(
+                "finite entrance distances and original uniform duct section geometry required",
+            ));
         }
-        let cell = thermal.cells().get(&binding.fluid_cell)
+        let cell = thermal
+            .cells()
+            .get(&binding.fluid_cell)
             .ok_or_else(|| invalid("missing original developing fluid cell"))?;
         let (area, wall_temperature) = match binding.wall {
             DevelopingWall::Link(id) => {
                 if !link_ids.insert(id) {
                     return Err(invalid("duplicate developing wall link"));
                 }
-                let link = thermal.links().get(&id)
+                let link = thermal
+                    .links()
+                    .get(&id)
                     .ok_or_else(|| invalid("missing original developing wall link"))?;
                 if link.conductance_w_k != 0.0 {
-                    return Err(invalid("developing wall link requires zero authored conductance"));
+                    return Err(invalid(
+                        "developing wall link requires zero authored conductance",
+                    ));
                 }
-                let wall = if link.a == binding.fluid_cell { link.b }
-                    else if link.b == binding.fluid_cell { link.a }
-                    else { return Err(invalid("developing fluid must be an original wall-link endpoint")); };
-                (link.area_m2, thermal.temperature_k(wall)
-                    .map_err(|error| native(error.into()))?)
+                let wall = if link.a == binding.fluid_cell {
+                    link.b
+                } else if link.b == binding.fluid_cell {
+                    link.a
+                } else {
+                    return Err(invalid(
+                        "developing fluid must be an original wall-link endpoint",
+                    ));
+                };
+                (
+                    link.area_m2,
+                    thermal
+                        .temperature_k(wall)
+                        .map_err(|error| native(error.into()))?,
+                )
             }
             DevelopingWall::Reservoir => {
-                let reservoir = cell.boundary.reservoir
-                    .ok_or_else(|| invalid("developing wall requires an existing native reservoir"))?;
+                let reservoir = cell.boundary.reservoir.ok_or_else(|| {
+                    invalid("developing wall requires an existing native reservoir")
+                })?;
                 if reservoir.conductance_w_k != 0.0 {
-                    return Err(invalid("developing reservoir requires zero authored conductance"));
+                    return Err(invalid(
+                        "developing reservoir requires zero authored conductance",
+                    ));
                 }
                 (reservoir.area_m2, reservoir.temperature_k)
             }
         };
         if !near_positive(area, wall_area) {
-            return Err(invalid("developing wall must cover the original section's full wetted perimeter and length"));
+            return Err(invalid(
+                "developing wall must cover the original section's full wetted perimeter and length",
+            ));
         }
         geometry.push(Geometry {
-            binding, duct, branch: *branch, flow_area, length, wall_temperature,
-            fluid_temperature: thermal.temperature_k(binding.fluid_cell)
+            binding,
+            duct,
+            branch: *branch,
+            flow_area,
+            length,
+            wall_temperature,
+            fluid_temperature: thermal
+                .temperature_k(binding.fluid_cell)
                 .map_err(|error| native(error.into()))?,
             wall_area: area,
         });
@@ -443,7 +511,9 @@ fn evaluate_surface<M: ThermalFluidTransport>(
         || surface_temperature < g.wall_temperature.min(g.fluid_temperature)
         || surface_temperature > g.wall_temperature.max(g.fluid_temperature)
     {
-        return Err(invalid("developing surface must lie between its actual wall and fluid temperatures"));
+        return Err(invalid(
+            "developing surface must lie between its actual wall and fluid temperatures",
+        ));
     }
     let binding = g.binding;
     let property_temperature_k = match binding.property_temperature {
@@ -454,53 +524,95 @@ fn evaluate_surface<M: ThermalFluidTransport>(
     };
     let material = resolve(Temperature::new(property_temperature_k)).map_err(|error| {
         GraphDevelopingConvectionError::Convection(SourceCellConvectionError::Source {
-            cell: binding.fluid_cell, property_temperature_k, source: error,
+            cell: binding.fluid_cell,
+            property_temperature_k,
+            source: error,
         })
     })?;
-    let snapshot = material.thermal_transport_state()
+    let snapshot = material
+        .thermal_transport_state()
         .map_err(|error| native(ConvectionSourceError::Material(error.into())))?;
-    let transport = material.transport_state()
+    let transport = material
+        .transport_state()
         .map_err(|error| native(ConvectionSourceError::Material(error.into())))?;
     if snapshot.temperature_k() != property_temperature_k || snapshot.transport() != transport {
-        return Err(invalid("developing source must match requested temperature and transport state"));
+        return Err(invalid(
+            "developing source must match requested temperature and transport state",
+        ));
     }
-    core.admit_density(binding.fluid_cell, transport).map_err(source)?;
-    let surface = if matches!(binding.duct, DevelopingDuct::TurbulentCircularLiquidWall { .. }) {
+    core.admit_density(binding.fluid_cell, transport)
+        .map_err(source)?;
+    let surface = if matches!(
+        binding.duct,
+        DevelopingDuct::TurbulentCircularLiquidWall { .. }
+    ) {
         poll(cx).map_err(source)?;
-        Some(material_at(binding.fluid_cell, surface_temperature, || {
-            resolve(Temperature::new(surface_temperature))
-        }).map_err(GraphDevelopingConvectionError::Convection)?)
-    } else { None };
-    let correction = surface.as_ref().map(|wall| TurbulentTubePropertyCorrection::Liquid {
-        wall_prandtl: wall.thermal.transport().prandtl(),
-    });
+        Some(
+            material_at(binding.fluid_cell, surface_temperature, || {
+                resolve(Temperature::new(surface_temperature))
+            })
+            .map_err(GraphDevelopingConvectionError::Convection)?,
+        )
+    } else {
+        None
+    };
+    let correction = surface
+        .as_ref()
+        .map(|wall| TurbulentTubePropertyCorrection::Liquid {
+            wall_prandtl: wall.thermal.transport().prandtl(),
+        });
     let evaluate_flow = |rate: f64| {
-        let start = if rate < 0.0 { binding.reverse_start.value() }
-            else { binding.forward_start.value() };
-        let reynolds = transport.reynolds(rate.abs() / g.flow_area, g.duct.diameter.value())
+        let start = if rate < 0.0 {
+            binding.reverse_start.value()
+        } else {
+            binding.forward_start.value()
+        };
+        let reynolds = transport
+            .reynolds(rate.abs() / g.flow_area, g.duct.diameter.value())
             .map_err(|error| native(ConvectionSourceError::Material(error.into())))?;
         let start_ratio = start / g.duct.diameter.value();
         let end_ratio = (start + g.length) / g.duct.diameter.value();
         if start > 0.0 && start_ratio == 0.0 {
-            return Err(invalid("positive developing distance cannot underflow to a new entrance"));
+            return Err(invalid(
+                "positive developing distance cannot underflow to a new entrance",
+            ));
         }
         match g.duct.aspect {
-            None if matches!(binding.duct, DevelopingDuct::TurbulentCircular { .. }
-                | DevelopingDuct::TurbulentCircularLiquidWall { .. }) => {
+            None if matches!(
+                binding.duct,
+                DevelopingDuct::TurbulentCircular { .. }
+                    | DevelopingDuct::TurbulentCircularLiquidWall { .. }
+            ) =>
+            {
                 evaluate_turbulent_circular_duct_section(
-                    reynolds, transport.prandtl(), start_ratio, end_ratio,
-                ).and_then(|section| match correction {
+                    reynolds,
+                    transport.prandtl(),
+                    start_ratio,
+                    end_ratio,
+                )
+                .and_then(|section| match correction {
                     Some(correction) => section.with_property_correction(correction),
                     None => Ok(section),
-                }).map(DevelopingSectionEvaluation::TurbulentCircular)
+                })
+                .map(DevelopingSectionEvaluation::TurbulentCircular)
             }
             None => evaluate_circular_duct_section(
-                reynolds, transport.prandtl(), start_ratio, end_ratio,
-            ).map(DevelopingSectionEvaluation::Circular),
+                reynolds,
+                transport.prandtl(),
+                start_ratio,
+                end_ratio,
+            )
+            .map(DevelopingSectionEvaluation::Circular),
             Some(aspect) => evaluate_rectangular_duct_section(
-                reynolds, transport.prandtl(), aspect, start_ratio, end_ratio,
-            ).map(DevelopingSectionEvaluation::Rectangular),
-        }.map_err(|error| native(ConvectionSourceError::Material(error.into())))
+                reynolds,
+                transport.prandtl(),
+                aspect,
+                start_ratio,
+                end_ratio,
+            )
+            .map(DevelopingSectionEvaluation::Rectangular),
+        }
+        .map_err(|error| native(ConvectionSourceError::Material(error.into())))
     };
     let average = flow.average(g.branch);
     let section = evaluate_flow(average)?;
@@ -508,28 +620,43 @@ fn evaluate_surface<M: ThermalFluidTransport>(
     // A signed reversal crosses Re=0, outside the original forced card.
     let initial = flow.initial(g.branch);
     let final_flow = flow.final_flow(g.branch);
-    if initial != average { evaluate_flow(initial)?; }
-    if final_flow != average && final_flow != initial { evaluate_flow(final_flow)?; }
+    if initial != average {
+        evaluate_flow(initial)?;
+    }
+    if final_flow != average && final_flow != initial {
+        evaluate_flow(final_flow)?;
+    }
     if (initial < 0.0 && final_flow > 0.0) || (initial > 0.0 && final_flow < 0.0) {
         evaluate_flow(0.0)?;
     }
-    let coefficient = section.coefficient(
-        transport.thermal_conductivity_w_m_k(), g.duct.diameter,
-    ).map_err(|error| native(ConvectionSourceError::Material(error.into())))?;
+    let coefficient = section
+        .coefficient(transport.thermal_conductivity_w_m_k(), g.duct.diameter)
+        .map_err(|error| native(ConvectionSourceError::Material(error.into())))?;
     let conductance_w_k = g.wall_area * coefficient.value.value();
     let difference = surface_temperature - g.fluid_temperature;
     let heat_into_fluid_w = conductance_w_k * difference;
-    if !positive(conductance_w_k) || !difference.is_finite() || !heat_into_fluid_w.is_finite()
+    if !positive(conductance_w_k)
+        || !difference.is_finite()
+        || !heat_into_fluid_w.is_finite()
         || (difference != 0.0 && heat_into_fluid_w == 0.0)
     {
         return Err(invalid("developing wall transfer is unrepresentable"));
     }
     poll(cx).map_err(source)?;
     Ok(DevelopingConvectionSample {
-        fluid_cell: binding.fluid_cell, wall: binding.wall,
-        wall_temperature_k: surface_temperature, fluid_temperature_k: g.fluid_temperature,
-        property_temperature_k, length_m: g.length, area_m2: g.wall_area,
-        conductance_w_k, heat_into_fluid_w, material, thermal: snapshot, surface,
-        coefficient, section,
+        fluid_cell: binding.fluid_cell,
+        wall: binding.wall,
+        wall_temperature_k: surface_temperature,
+        fluid_temperature_k: g.fluid_temperature,
+        property_temperature_k,
+        length_m: g.length,
+        area_m2: g.wall_area,
+        conductance_w_k,
+        heat_into_fluid_w,
+        material,
+        thermal: snapshot,
+        surface,
+        coefficient,
+        section,
     })
 }

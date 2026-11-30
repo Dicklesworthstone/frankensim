@@ -34,6 +34,11 @@ pub mod goddard;
 /// Conservative uniform and spatial gravity on the native rigid-body state.
 pub mod gravity;
 pub mod howe;
+/// Commercial kitchen multi-agent crew, `20.5" x 26"` speed-rack & dynamic door-swing spatial-contact flow (`KM6.4`).
+pub mod kitchen_flow;
+/// Anthropometric 3D commercial kitchen staff whole-body IK, two-handed tool-grasp manipulation,
+/// bidirectional physics coupling, zero-collision locomotion & `fldt.catering.sim_replay.v2` (`KM10.6`).
+pub mod kitchen_human;
 /// Exact held linear drag, spherical spin decay and integrated source work.
 pub mod linear_drag;
 pub mod otis;
@@ -2425,6 +2430,61 @@ fn solve_rotation_3(mut a: [[f64; 3]; 3], mut b: [f64; 3]) -> Result<[f64; 3], D
         }
     }
     Ok(x)
+}
+
+/// Exact principal-frame Jacobian `J_L` of the implicit midpoint rotational
+/// momentum equation `L_mid - (h/2) (I^-1 L_mid x L_mid) = L_0 + (h/2) tau`,
+/// so `d(omega_mid_principal) / d(tau_principal) = (h/2) I_p^-1 J_L^-1`.
+pub(crate) fn midpoint_rotation_tangent(
+    before: Vec3,
+    orientation: UnitQuaternion,
+    properties: MassProperties,
+    torque: Vec3,
+    h: f64,
+    direction: Vec3,
+    adjoint: bool,
+) -> Result<Vec3, DynamicsError> {
+    if !h.is_finite() || h <= 0.0 {
+        return Err(DynamicsError::InvalidStepDuration);
+    }
+    properties.validate()?;
+    if !before.is_finite() || !torque.is_finite() || !direction.is_finite() {
+        return Err(DynamicsError::NonFinite("rotational.tangent_input"));
+    }
+    let (after_body, _) = implicit_rotation_step(before, orientation, properties, torque, h, false)?;
+    let mid_p = properties.to_principal(before.scale(0.5).add(after_body.scale(0.5)));
+    let inertia = properties.principal_inertia_body;
+    let inv_i = [1.0 / inertia.x, 1.0 / inertia.y, 1.0 / inertia.z];
+    let a = [
+        0.5 * h * (inv_i[2] - inv_i[1]),
+        0.5 * h * (inv_i[0] - inv_i[2]),
+        0.5 * h * (inv_i[1] - inv_i[0]),
+    ];
+    let jac = [
+        [1.0, -a[0] * mid_p.z, -a[0] * mid_p.y],
+        [-a[1] * mid_p.z, 1.0, -a[1] * mid_p.x],
+        [-a[2] * mid_p.y, -a[2] * mid_p.x, 1.0],
+    ];
+    let dir_p = properties.to_principal(direction);
+    let out_p = if adjoint {
+        let jac_t = [
+            [jac[0][0], jac[1][0], jac[2][0]],
+            [jac[0][1], jac[1][1], jac[2][1]],
+            [jac[0][2], jac[1][2], jac[2][2]],
+        ];
+        let rhs = [dir_p.x * inv_i[0], dir_p.y * inv_i[1], dir_p.z * inv_i[2]];
+        let z = solve_rotation_3(jac_t, rhs)?;
+        Vec3::new(0.5 * h * z[0], 0.5 * h * z[1], 0.5 * h * z[2])
+    } else {
+        let rhs = [0.5 * h * dir_p.x, 0.5 * h * dir_p.y, 0.5 * h * dir_p.z];
+        let dl = solve_rotation_3(jac, rhs)?;
+        Vec3::new(dl[0] * inv_i[0], dl[1] * inv_i[1], dl[2] * inv_i[2])
+    };
+    let out_body = properties.from_principal(out_p);
+    if !out_body.is_finite() {
+        return Err(DynamicsError::NonFinite("rotational.tangent_output"));
+    }
+    Ok(out_body)
 }
 
 fn free_rotation_step_compensated(

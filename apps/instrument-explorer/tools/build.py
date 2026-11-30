@@ -43,6 +43,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+sys.path.insert(0, str(REPO / "apps" / "instrument-lab" / "tools" / "instrgrade"))
+import grade_ledger as gl  # noqa: E402
 HOME_DATA = Path.home() / ".local" / "share" / "instrument-explorer"
 GIT = "/Users/jemanuel/bin/git" if Path("/Users/jemanuel/bin/git").exists() else "git"
 PROGRAM_START = "2026-10-15"
@@ -586,7 +588,48 @@ def kit_decay_evidence(kit: Path) -> list[dict]:
     return out
 
 
-def judge(pairs: list[dict], status: dict | None) -> dict:
+def load_committed_grade_ledger(ref: str) -> tuple[dict[str, dict], dict[str, dict]]:
+    """Load committed `data/instruments/grade-ledger.jsonl` and `held-out-notes.json`.
+
+    Reads from `ref` via `git show` first, falling back to the repository working tree
+    so local verification works before pushing to `origin/main`.
+    """
+    def read_repo_file(rel: str) -> str | None:
+        raw = None if ref == "WORKTREE" else git_show(ref, rel)
+        if raw is not None:
+            return raw.decode("utf-8")
+        p = REPO / rel
+        return p.read_text(encoding="utf-8") if p.is_file() else None
+
+    ledger_text = read_repo_file("data/instruments/grade-ledger.jsonl")
+    splits_text = read_repo_file("data/instruments/held-out-notes.json")
+    if not ledger_text:
+        return {}, {}
+    rows = [json.loads(line) for line in ledger_text.splitlines() if line.strip()]
+    # Mirror the site's snare/kit split so kit/snare* rows count on the snare card,
+    # never double-counted in index.json totals.
+    site_rows = []
+    for row in rows:
+        if row.get("family") == "kit" and str(row.get("note_id", "")).startswith("snare"):
+            site_rows.append({**row, "family": "snare"})
+        else:
+            site_rows.append(row)
+    summaries = gl.summarize_ledger(site_rows)
+    splits = json.loads(splits_text).get("families", {}) if splits_text else {}
+    if "kit" in splits and "snare" not in splits:
+        kit_tuned = [n for n in splits["kit"].get("tuned", []) if not n.startswith("snare")]
+        kit_held = [n for n in splits["kit"].get("held_out", []) if not n.startswith("snare")]
+        snare_tuned = [n for n in splits["kit"].get("tuned", []) if n.startswith("snare")]
+        snare_held = [n for n in splits["kit"].get("held_out", []) if n.startswith("snare")]
+        splits = {
+            **splits,
+            "kit": {**splits["kit"], "tuned": kit_tuned, "held_out": kit_held},
+            "snare": {"tuned": snare_tuned, "held_out": snare_held},
+        }
+    return summaries, splits
+
+
+def judge(pairs: list[dict], status: dict | None, ledger_summary: dict | None = None) -> dict:
     pairs = [p for p in pairs if not p.get("shared")]  # counted on the card it is shared from
     graded = [p for p in pairs if p["kind"] == "graded"]
     listening = [p for p in pairs if p["kind"] == "listening"]
@@ -599,6 +642,32 @@ def judge(pairs: list[dict], status: dict | None) -> dict:
     si = sum(p["tally"]["strict"]["inside"] for p in graded)
     so = sum(p["tally"]["strict"]["outside"] for p in graded)
     counts.update(inside=li, outside=lo, strict_inside=si, strict_outside=so)
+    if ledger_summary is not None and ledger_summary["all"]["notes"] > 0:
+        # Bead .12.4: family badges and tuned/held-out counts come from committed ledger rows.
+        all_s = ledger_summary["all"]
+        counts.update(
+            graded=all_s["notes"],
+            inside=all_s["inside"],
+            outside=all_s["outside"],
+            strict_inside=all_s["strict_inside"],
+            strict_outside=all_s["strict_outside"],
+        )
+        badge = ledger_summary["badge"]
+        return {
+            "badge": badge,
+            "label": BADGE_LABEL[badge],
+            "counts": counts,
+            "blocked": (status or {}).get("blocked"),
+            "source": "committed-grade-ledger",
+            "ledger": {
+                "tuned": ledger_summary["tuned"],
+                "held_out": ledger_summary["held_out"],
+                "variants_kept": ledger_summary["variants_kept"],
+                "variants_superseded": ledger_summary["variants_superseded"],
+                "variants_dropped": ledger_summary["variants_dropped"],
+                "held_out_notes": ledger_summary["held_out_notes"],
+            },
+        }
     if not graded:
         if listening:
             badge = "listening"
@@ -865,6 +934,7 @@ def main() -> int:
     refs = json.loads((git_show(args.ref, "data/instruments/references-screened.json") or b"{}").decode())
     claims_doc = json.loads((git_show(args.ref, "instrument-claims.json") or b"{}").decode() or "{}")
     claims = claims_doc.get("rows") or []
+    ledger_summaries, held_out_splits = load_committed_grade_ledger(args.ref)
     baseline_path = mirror / "analysis" / "cross-library-baseline.json"
     baseline = json.loads(baseline_path.read_text()).get("families", {}) if baseline_path.is_file() else {}
     beads = load_beads()
@@ -1056,7 +1126,15 @@ def main() -> int:
             pairs += kit_pairs(kit_dir, media)
         elif fid == "snare":  # its own status card, with its two strokes from the kit grade; the kit page keeps them too
             pairs += [p for p in kit_pairs(kit_dir, media) if p["id"].startswith("kit9-snare")]
-        verdict = judge(pairs, status)
+        fam_split = held_out_splits.get(fid) or {}
+        fam_held = set(fam_split.get("held_out") or [])
+        fam_tuned = set(fam_split.get("tuned") or [])
+        for p in pairs:
+            if p["id"] in fam_held:
+                p["split"] = "held_out"
+            elif p["id"] in fam_tuned:
+                p["split"] = "tuned"
+        verdict = judge(pairs, status, ledger_summaries.get(fid))
         if verdict["badge"] == "none" and (extras.get(fid) or fixtures.get(fid)):
             verdict.update(badge="ungraded", label=BADGE_LABEL["ungraded"])
         rx = word_re(words)
@@ -1116,6 +1194,7 @@ def main() -> int:
         families_index.append({
             "id": fid, "title": title, "section": section, "badge": verdict["badge"], "label": verdict["label"],
             "counts": verdict["counts"], "blocked": verdict["blocked"],
+            "ledger": verdict.get("ledger"),
             "summary": doc["summary"], "summary_derived": doc["summary_derived"],
             "renders": sum(p["kind"] in ("graded", "listening", "refused", "compared") for p in pairs) + len(extras.get(fid, [])) + len(fixtures.get(fid, [])),
             "references": len(references.get(fid, [])), "phrases": len(phrases.get(fid, [])),
@@ -1191,6 +1270,14 @@ def main() -> int:
             "listening_notes": sum(f["counts"]["listening"] for f in families_index),
             "measures_inside": sum(f["counts"]["inside"] for f in families_index),
             "measures_outside": sum(f["counts"]["outside"] for f in families_index),
+            "tuned_notes": sum((f.get("ledger") or {}).get("tuned", {}).get("notes", 0) for f in families_index),
+            "tuned_inside": sum((f.get("ledger") or {}).get("tuned", {}).get("inside", 0) for f in families_index),
+            "tuned_outside": sum((f.get("ledger") or {}).get("tuned", {}).get("outside", 0) for f in families_index),
+            "held_out_notes": sum((f.get("ledger") or {}).get("held_out", {}).get("notes", 0) for f in families_index),
+            "held_out_inside": sum((f.get("ledger") or {}).get("held_out", {}).get("inside", 0) for f in families_index),
+            "held_out_outside": sum((f.get("ledger") or {}).get("held_out", {}).get("outside", 0) for f in families_index),
+            "variants_superseded": sum((f.get("ledger") or {}).get("variants_superseded", 0) for f in families_index),
+            "variants_dropped": sum((f.get("ledger") or {}).get("variants_dropped", 0) for f in families_index),
             "references": sum(f["references"] for f in families_index),
             "milestones_total": sum(len(f["milestones"]) for f in families_index),
             "milestones_closed": sum(m["status"] == "closed" for f in families_index for m in f["milestones"]),

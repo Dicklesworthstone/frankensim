@@ -311,7 +311,22 @@ impl Workspace {
                 // be large; positivity and the merit search still guard them.
                 largest = largest.max(self.step[i]);
             }
-            let current_merit = merit(residuals, controls);
+            // Freeze the total-moles and charge normalization bases at the current
+            // iterate so the line-search merit matches the exact linearized Newton
+            // system F(x)=0. Dividing (sum - total) by the moving trial total
+            // exp(log_total) flips the directional derivative sign whenever
+            // d(log_total) < -1, causing backtracking to reject every step even
+            // along the exact Newton direction.
+            let total_basis = exp(self.log_total);
+            let charge_basis = charge_merit_basis(&self.active, &self.charges, &self.log_n);
+            let (_, current_merit) = self.evaluate_residuals(
+                owner,
+                false,
+                self.log_total,
+                controls,
+                Some(total_basis),
+                charge_basis,
+            )?;
             let mut alpha = if largest > 2.0 { 2.0 / largest } else { 1.0 };
             let mut accepted = false;
             for _ in 0..controls.maximum_backtracks {
@@ -325,9 +340,16 @@ impl Workspace {
                     self.trial_log_n[i] = self.log_n[i] + alpha * self.step[i];
                     self.trial_n[i] = exp(self.trial_log_n[i]);
                 }
-                if let Ok(trial) = self.residuals(owner, true, trial_total) {
+                if let Ok((trial, trial_merit)) = self.evaluate_residuals(
+                    owner,
+                    true,
+                    trial_total,
+                    controls,
+                    Some(total_basis),
+                    charge_basis,
+                ) {
                     if converged(trial, controls)
-                        || merit(trial, controls) <= (1.0 - 1e-4 * alpha) * current_merit
+                        || trial_merit <= (1.0 - 1e-4 * alpha) * current_merit
                     {
                         core::mem::swap(&mut self.log_n, &mut self.trial_log_n);
                         core::mem::swap(&mut self.n, &mut self.trial_n);
@@ -375,6 +397,26 @@ impl Workspace {
         trial: bool,
         log_total: f64,
     ) -> Result<EquilibriumResidualsV1, E> {
+        let (residuals, _) = self.evaluate_residuals(
+            owner,
+            trial,
+            log_total,
+            EquilibriumSolveV1::default(),
+            None,
+            None,
+        )?;
+        Ok(residuals)
+    }
+
+    fn evaluate_residuals(
+        &self,
+        owner: &IdealGasEquilibriumV1,
+        trial: bool,
+        log_total: f64,
+        controls: EquilibriumSolveV1,
+        total_basis: Option<f64>,
+        charge_basis: Option<(f64, f64)>,
+    ) -> Result<(EquilibriumResidualsV1, f64), E> {
         let (amounts, logs, lambda) = if trial {
             (&self.trial_n, &self.trial_log_n, &self.trial_lambda)
         } else {
@@ -416,22 +458,52 @@ impl Workspace {
             }
         }
         let mut maximum_potential = 0.0_f64;
+        let mut newton_potential = 0.0_f64;
         let actual_log_total = ln(sum);
         for &i in &self.active {
             let value = self.chemical_potential_residual(i, logs[i], log_total, lambda);
             if !value.is_finite() {
                 return Err(E::Arithmetic("chemical potential"));
             }
+            newton_potential = newton_potential.max(value.abs());
             maximum_potential = maximum_potential
                 .max(value.abs())
                 .max((value + log_total - actual_log_total).abs());
         }
-        Ok(EquilibriumResidualsV1 {
-            maximum_relative_element_residual: maximum_element,
-            relative_charge_residual: charge_residual(&self.active, &self.charges, logs)?,
-            relative_total_moles_residual: ((sum - total) / total).abs(),
-            maximum_dimensionless_potential_residual: maximum_potential,
-        })
+        let relative_charge = charge_residual(&self.active, &self.charges, logs)?;
+        let newton_charge = match charge_basis {
+            Some((scale, absolute)) => {
+                let mut signed = Sum::default();
+                for &i in &self.active {
+                    if self.charges[i] != 0.0 {
+                        signed.add(self.charges[i] * exp(logs[i] - scale));
+                    }
+                }
+                let residual = signed.value().abs() / absolute;
+                if !residual.is_finite() {
+                    return Err(E::Arithmetic("newton charge merit"));
+                }
+                residual
+            }
+            None => relative_charge,
+        };
+        let newton_total = ((sum - total) / total_basis.unwrap_or(total)).abs();
+        if !newton_total.is_finite() {
+            return Err(E::Arithmetic("newton total merit"));
+        }
+        let newton_merit = (maximum_element / controls.relative_balance_tolerance)
+            .max(newton_charge / controls.relative_balance_tolerance)
+            .max(newton_total / controls.relative_balance_tolerance)
+            .max(newton_potential / controls.dimensionless_potential_tolerance);
+        Ok((
+            EquilibriumResidualsV1 {
+                maximum_relative_element_residual: maximum_element,
+                relative_charge_residual: relative_charge,
+                relative_total_moles_residual: ((sum - total) / total).abs(),
+                maximum_dimensionless_potential_residual: maximum_potential,
+            },
+            newton_merit,
+        ))
     }
 
     fn fill_matrix(&mut self) -> Result<(f64, f64), E> {
@@ -975,17 +1047,30 @@ fn charge_residual(active: &[usize], charges: &[f64], logs: &[f64]) -> Result<f6
     }
 }
 
+fn charge_merit_basis(active: &[usize], charges: &[f64], logs: &[f64]) -> Option<(f64, f64)> {
+    let scale = charge_log_scale(active, charges, logs);
+    if !scale.is_finite() {
+        return None;
+    }
+    let mut absolute = Sum::default();
+    for &i in active {
+        if charges[i] != 0.0 {
+            absolute.add((charges[i] * exp(logs[i] - scale)).abs());
+        }
+    }
+    let absolute = absolute.value();
+    if absolute.is_finite() && absolute > 0.0 {
+        Some((scale, absolute))
+    } else {
+        None
+    }
+}
+
 fn converged(r: EquilibriumResidualsV1, c: EquilibriumSolveV1) -> bool {
     r.maximum_relative_element_residual <= c.relative_balance_tolerance
         && r.relative_charge_residual <= c.relative_balance_tolerance
         && r.relative_total_moles_residual <= c.relative_balance_tolerance
         && r.maximum_dimensionless_potential_residual <= c.dimensionless_potential_tolerance
-}
-fn merit(r: EquilibriumResidualsV1, c: EquilibriumSolveV1) -> f64 {
-    (r.maximum_relative_element_residual / c.relative_balance_tolerance)
-        .max(r.relative_charge_residual / c.relative_balance_tolerance)
-        .max(r.relative_total_moles_residual / c.relative_balance_tolerance)
-        .max(r.maximum_dimensionless_potential_residual / c.dimensionless_potential_tolerance)
 }
 
 // Numerical basis admission; every original elemental row is still tested.

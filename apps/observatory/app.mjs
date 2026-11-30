@@ -1,7 +1,7 @@
-import {MAX_BYTES, validateSnapshot as validateSignalSnapshot, validateInputs, parseCSV, toCSV, audioRate} from './protocol.mjs';
+import {validateSnapshot as validateSignalSnapshot, validateInputs, toCSV, audioRate} from './protocol.mjs';
 import {SectionView, drawPlot, format, palette, nearest, spectrum} from './visuals.mjs';
-import {MESH_SCHEMA, MESH_LIMITS, validateMeshSnapshot} from './mesh-data.mjs';
-import {parseVTU} from './import-vtu.mjs';
+import {MESH_SCHEMA, validateMeshSnapshot} from './mesh-data.mjs';
+import {importKind, readImport} from './import-files.mjs';
 import {MeshWorkspace} from './mesh-ui.mjs';
 const validateSnapshot = raw => raw?.schema === MESH_SCHEMA ? validateMeshSnapshot(raw) : validateSignalSnapshot(raw);
 const $ = id => document.getElementById(id);
@@ -9,14 +9,14 @@ const element = (tag, text, className) => {const n = document.createElement(tag)
 const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
 const STORE = 'frankensim.observatory.runs.v1';
 let engine = {ready: false, material: 'synthetic'}, job = null, runs = [], current = null, baseline = null;
+let importing = false;
 let state = 'hot', layer = 0, group = 'Pa', hidden = new Set(), cursorIndex = 0, plotLayout = null;
 let audio = null, audioSource = null, audioGeneration = 0, noticeTimer, rendering = false;
 const fftCache = new WeakMap();
 const scene = new SectionView($('scene'), selected => {layer = selected; updateView();});
 const meshWorkspace = new MeshWorkspace({notify, onBack: () => {current = null; updateView();}});
 const activeView = () => meshWorkspace.active ? meshWorkspace.view : scene;
-$('file-input').accept += ',.vtu';
-$('drop-zone').querySelector('span').textContent = 'VTU or mesh JSON · up to 32 MiB / signal CSV or JSON · up to 8 MiB';
+$('drop-zone').querySelector('span').textContent = 'VTU/VTR, mesh JSON, or PVD + frame files · 32 MiB total / signal CSV or JSON · 8 MiB';
 function notify(message, error = false) {
   clearTimeout(noticeTimer); $('notification').textContent = message; $('notification').hidden = false;
   $('notification').classList.toggle('error', error); $('activity').textContent = message;
@@ -53,7 +53,7 @@ async function status(announce = false) {
     engine = await res.json();
     $('engine-status').classList.toggle('ready', engine.ready);
     $('engine-label').textContent = engine.ready ? 'Native engine ready' : 'Local viewer mode';
-    $('setup').hidden = engine.ready; $('run').disabled = !engine.ready || !!job;
+    $('setup').hidden = engine.ready; $('run').disabled = !engine.ready || !!job || importing;
     const packs = engine.material === 'packs';
     $('material-source').textContent = packs ? 'Your canonical material packs' : 'Synthetic demonstration cards';
     $('resistivity').disabled = packs; $('resistivity-range').disabled = packs;
@@ -211,11 +211,12 @@ function charts() {
 }
 async function runExperiment(e) {
   e?.preventDefault(); if (job) return;
+  if (importing) return notify('Finish or close the import dialog before starting an experiment.');
   if (meshWorkspace.active) return notify('Choose “New native experiment” to return to the solver controls.');
   if (!$('experiment-form').reportValidity()) return;
   let input; try {input = values();} catch (error) {return notify(error.message, true);}
   await status(); if (!engine.ready) return notify('Build the native example, then click the engine indicator to refresh.', true);
-  if (job) return;
+  if (job || importing) return;
   stopAudio(); const controller = new AbortController(); job = controller;
   $('run').disabled = true; $('cancel').hidden = false; $('parameters').disabled = true; document.body.classList.add('busy'); library();
   const start = performance.now(); const ticker = setInterval(() => {$('activity').textContent = `Native solver running · ${((performance.now() - start) / 1000).toFixed(1)} s elapsed · no partial result published`;}, 250);
@@ -263,7 +264,7 @@ function help() {
   box.append(element('p', 'Run the real heated-section example, or import existing results. Everything runs on this machine; no account, remote service or dependency download is needed to open the viewer.'));
   box.append(element('h3', 'Enable the native experiment'), element('code', BUILD), element('p', 'Use the normal repository setup with pinned sibling crates. Then refresh the engine indicator. Parameters marked as edited are drafts, not new simulation results.'));
   box.append(element('h3', 'Bring your own data'), element('p', 'Drop a snapshot JSON or numeric CSV up to 8 MiB. CSV starts with time_s followed by 1–12 unique channel names; suffixes such as _pa, _k and _n declare units. Times must strictly increase. Missing values and non-finite data are rejected, never filled in.'));
-  box.append(element('h3', 'Explore mesh fields'), element('p', 'Import ASCII VTU from fs-viz or a recorded mesh JSON up to 32 MiB. VTU import requires you to declare coordinate units. Pick points or cells, inspect vector components, and replay recorded frames. Color limits span the whole record; no intermediate physics is synthesized. Use Shift-drag to pan the mesh and the frame controls to inspect time.'));
+  box.append(element('h3', 'Explore mesh fields'), element('p', 'Import ASCII VTU from fs-viz, VTR from cooling runs, or recorded mesh JSON. Select a PVD collection with its frame files, or use Import folder for nested paths. The total input limit is 32 MiB. VTK requires coordinate units; PVD also requires recorded time units. Pick points or cells, inspect vector components, and replay recorded frames. Color limits span the whole record; no intermediate physics is synthesized. Use Shift-drag to pan the mesh and the frame controls to inspect time.'));
   box.append(element('h3', 'Move quickly'));
   const table = element('table', null, 'evidence-table');
   for (const [key, action] of [['R', 'Run experiment'], ['I', 'Import a run'], ['⌘ / Ctrl K', 'Command palette'], ['?', 'Open this guide'], ['Esc', 'Close a dialog or cancel a running experiment'], ['Arrow keys on model', 'Rotate camera; + / − zoom; 0 reset'], ['Arrow keys on trace', 'Inspect adjacent samples']]) {
@@ -271,9 +272,26 @@ function help() {
   }
   box.append(table, element('p', 'The viewport shows two uniform-temperature layers, not a continuous spatial solution. Cold and heated audio are separate, short frozen-state recordings. All lighting, the ground grid and the exaggerated transverse scale are visual aids.'));
 }
+function appendOriginTable(box) {
+  box.append(element('h3', 'Where each part comes from'));
+  const t = element('table', null, 'evidence-table');
+  for (const [part, origin] of [
+    ['Temperatures, stress & receiver pressure', 'Core solve — fs-couple heated_section_sound run as a local native process (server.mjs, protocol.mjs)'],
+    ['Imported mesh fields', 'Data from fs-viz VTU writer, displayed verbatim without inventing values (import-vtu.mjs)'],
+    ['Cutaway, traces, spectrum & listening', 'Display and signal analysis only; cutaway transverse scale is exaggerated and each layer is uniform (app.mjs, visuals.mjs)'],
+    ['Test fixtures', 'Test doubles, not physics evidence (tests/)'],
+  ]) {
+    const r = element('tr'); r.append(element('th', part), element('td', origin)); t.append(r);
+  }
+  box.append(t);
+}
 function evidence() {
   const box = modal('Evidence, not decoration'), s = current?.snapshot;
-  if (!s) {box.append(element('p', 'No accepted result is loaded. The model is a geometry preview; the dashboard deliberately leaves numerical readouts empty.')); return;}
+  if (!s) {
+    box.append(element('p', 'No accepted result is loaded. The model is a geometry preview; the dashboard deliberately leaves numerical readouts empty.'));
+    appendOriginTable(box);
+    return;
+  }
   box.append(element('p', `${current.origin}: ${s.source.model}`), element('p', s.source.material));
   if (current.origin !== 'Local engine') box.append(element('p', 'This data was imported or restored. Its stated source is not authenticated, even when it names a native solver.'));
   if (s.inputs) {
@@ -283,11 +301,12 @@ function evidence() {
   box.append(element('h3', 'Model boundaries'));
   s.source.notes.forEach(note => box.append(element('p', note)));
   box.append(element('p', s.mesh ? `${s.mesh.positions_m.length} source points, ${s.mesh.cell_count} source cells, ${s.mesh.time_s.length} recorded frames. Mesh exports retain all source values. Probe CSV contains the selected entity and component. Display interpolation never changes source samples.` : `${s.traces.time_s.length} original samples per channel. Chart envelopes retain pixel-bin extrema; CSV/JSON exports retain every sample. Spectra use the complete record, not the zoomed view.`));
+  appendOriginTable(box);
 }
 function commands() {
   const box = modal('Jump to an action'), input = element('input'), list = element('div');
   input.placeholder = 'Search actions…'; input.setAttribute('aria-label', 'Search workspace actions'); box.append(input, list);
-  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Import snapshot or CSV', 'I', () => $('file-input').click()],
+  const actions = [['Run experiment', 'R', () => $('experiment-form').requestSubmit()], ['Import a run or PVD collection', 'I', () => $('file-input').click()], ['Import a results folder', '', () => $('folder-input').click()],
     ['Inspect evidence', '', evidence], ['Export current snapshot', '', exportJSON], ['Pin current run as baseline', '', pin],
     ['Reset camera', '0', () => activeView().reset()], ['Switch color theme', '', theme], ['Help and shortcuts', '?', help]];
   function populate() {
@@ -313,41 +332,57 @@ function exportJSON() {
   download(JSON.stringify(current.snapshot, null, 2) + '\n', 'application/json', nameFor('json'));
 }
 function pin() {if (!current) return notify('Load a run before pinning a baseline.'); baseline = current; updateView(); notify('Baseline pinned. Select or run another experiment to overlay its matching-unit signal.');}
-async function importFile(file) {
-  if (!file) return;
+async function importSelected(files) {
+  const selected = Array.from(files); if (!selected.length) return;
   if (job) return notify('Cancel the experiment before importing another run.');
-  const csv = file.name.toLowerCase().endsWith('.csv'), vtu = file.name.toLowerCase().endsWith('.vtu');
-  if (file.size > (csv ? MAX_BYTES : MESH_LIMITS.bytes)) return notify('File exceeds the import budget (8 MiB CSV; 32 MiB mesh).', true);
+  if (importing) return notify('Finish or close the current import before selecting another run.');
+  importing = true; $('run').disabled = true;
+  const controls = ['import', 'import-folder', 'import-nav', 'file-input', 'folder-input'];
+  controls.forEach(id => {$(id).disabled = true;});
   try {
-    const text = await file.text();
-    let snapshot;
-    if (vtu) {
-      const lengthUnit = await coordinateUnit(); if (lengthUnit == null) return;
-      snapshot = parseVTU(text, {lengthUnit, title: file.name.slice(0, 190)});
-    } else if (csv) snapshot = parseCSV(text, file.name.slice(0, 190));
-    else {
-      const raw = JSON.parse(text);
-      if (raw.schema !== MESH_SCHEMA && file.size > MAX_BYTES) throw new Error('Signal snapshots remain limited to 8 MiB.');
-      snapshot = validateSnapshot(raw);
-    }
+    const kind = importKind(selected);
+    const units = kind === 'signal' ? {} : await coordinateUnits(kind === 'collection');
+    if (units == null) return;
+    notify(kind === 'collection' ? 'Reading the recorded collection…' : 'Reading the selected result…');
+    const snapshot = await readImport(selected, units);
     if (job) throw new Error('An experiment started during import. Cancel it before importing.');
-    addRun(snapshot, 'Imported'); notify(`Imported ${file.name}. Source claims remain unverified.`);
+    addRun(snapshot, 'Imported'); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
   } catch (e) {notify(`Import refused: ${e.message} Previous result retained.`, true);}
+  finally {
+    importing = false; controls.forEach(id => {$(id).disabled = false;});
+    $('run').disabled = !engine.ready || !!job;
+  }
 }
-function coordinateUnit() {
+function coordinateUnits(collection = false) {
   return new Promise(resolve => {
-    const box = modal('Declare the mesh coordinate unit');
-    box.append(element('p', 'VTU coordinates do not necessarily declare units. Choose the unit used by the exporter. Field Unit attributes are retained unchanged. No material properties are inferred.'));
+    const box = modal(collection ? 'Declare the recorded collection units' : 'Declare the mesh coordinate unit');
+    box.append(element('p', 'VTK coordinates do not necessarily declare units. Choose the unit used by the exporter. Field Unit attributes are retained unchanged.'));
     const label = element('label', 'Coordinate unit'); label.htmlFor = 'import-length-unit';
     const select = element('select'); select.id = 'import-length-unit';
     for (const [value, text] of [['', 'Choose explicitly…'], ['m', 'Metres (m)'], ['mm', 'Millimetres (mm)'], ['cm', 'Centimetres (cm)']]) {
       const option = element('option', text); option.value = value; select.append(option);
     }
-    const button = element('button', 'Import mesh', 'button primary'); button.id = 'confirm-mesh-import'; button.disabled = true;
-    select.addEventListener('change', () => {button.disabled = !select.value;});
+    box.append(label, select);
+    let clock;
+    if (collection) {
+      box.append(element('p', 'PVD timesteps must be recorded physical times. Choose their unit; frame numbers alone do not establish elapsed time.'));
+      const clockLabel = element('label', 'Recorded time unit'); clockLabel.htmlFor = 'import-time-unit';
+      clock = element('select'); clock.id = 'import-time-unit';
+      for (const [value, text] of [['', 'Choose explicitly…'], ['s', 'Seconds (s)'], ['ms', 'Milliseconds (ms)'], ['us', 'Microseconds (µs)']]) {
+        const option = element('option', text); option.value = value; clock.append(option);
+      }
+      box.append(clockLabel, clock);
+    }
+    const button = element('button', collection ? 'Import recorded sequence' : 'Import mesh', 'button primary');
+    button.id = 'confirm-mesh-import'; button.disabled = true;
+    const ready = () => {button.disabled = !select.value || (collection && !clock.value);};
+    select.addEventListener('change', ready); clock?.addEventListener('change', ready);
     const close = () => {resolve(null);}; $('dialog').addEventListener('close', close, {once: true});
-    button.addEventListener('click', () => {$('dialog').removeEventListener('close', close); resolve(select.value); $('dialog').close();});
-    box.append(label, select, button); select.focus();
+    button.addEventListener('click', () => {
+      $('dialog').removeEventListener('close', close);
+      resolve({lengthUnit: select.value, timeUnit: clock?.value}); $('dialog').close();
+    });
+    box.append(button); select.focus();
   });
 }
 for (const id of ['voltage', 'duration', 'resistivity']) {
@@ -359,7 +394,8 @@ $('experiment-form').addEventListener('submit', runExperiment);
 $('cancel').addEventListener('click', () => job?.abort());
 $('engine-status').addEventListener('click', () => status(true));
 for (const id of ['import', 'import-nav']) $(id).addEventListener('click', () => $('file-input').click());
-$('file-input').addEventListener('change', e => {importFile(e.target.files[0]); e.target.value = '';});
+$('import-folder').addEventListener('click', () => $('folder-input').click());
+for (const id of ['file-input', 'folder-input']) $(id).addEventListener('change', e => {importSelected(e.target.files); e.target.value = '';});
 for (const id of ['help', 'footer-help']) $(id).addEventListener('click', help);
 for (const id of ['show-evidence', 'evidence-nav']) $(id).addEventListener('click', evidence);
 $('command').addEventListener('click', commands); $('theme').addEventListener('click', theme);
@@ -402,7 +438,7 @@ let dragDepth = 0;
 document.addEventListener('dragenter', e => {if (e.dataTransfer.types.includes('Files')) {dragDepth++; $('drop-zone').hidden = false;}});
 document.addEventListener('dragleave', () => {if (--dragDepth <= 0) {dragDepth = 0; $('drop-zone').hidden = true;}});
 document.addEventListener('dragover', e => {if (e.dataTransfer.types.includes('Files')) {e.preventDefault(); e.dataTransfer.dropEffect = 'copy';}});
-document.addEventListener('drop', e => {e.preventDefault(); dragDepth = 0; $('drop-zone').hidden = true; if (e.dataTransfer.files.length !== 1) notify('Import one run at a time.', true); else importFile(e.dataTransfer.files[0]);});
+document.addEventListener('drop', e => {e.preventDefault(); dragDepth = 0; $('drop-zone').hidden = true; importSelected(e.dataTransfer.files);});
 window.addEventListener('pagehide', () => {job?.abort(); meshWorkspace.pause(); stopAudio(); audio?.close();});
 try {const saved = localStorage.getItem('frankensim.observatory.theme'); if (['dark', 'light'].includes(saved)) document.documentElement.dataset.theme = saved;} catch {}
 restore(); updateView(); status();

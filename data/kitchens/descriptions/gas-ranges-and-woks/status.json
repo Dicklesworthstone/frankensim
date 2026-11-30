@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-RANGE-GAS-6B-180K",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_gas_01_ranges.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "gas-ranges-and-woks",
+  "known_limits": [
+    "Steady-flow chemical equilibrium burner operating point; raw ASTM F1521 per-second lab time-series remain absent-hunt (kitchen-absent-astm-f1521-raw-lab).",
+    "PreOperationalDesignScreen / NoRegulatoryCertification: never certifies UL/ANSI Z83.11 CO emissions or NFPA 54 gas safety."
+  ],
+  "limits_summary": "Wave-1 [S-W1] GRI-Mech 3.0 equilibrium combustion + Martin (1977) impinging-jet convection + Smith-Shen-Friedman WSGGM gas radiation (fs-gas::burner) recovers emergent ASTM F1521 35-42% open-top gas boil efficiency with zero hardcoded efficiency constants, paired with 6-burner Darcy-Weisbach GasManifoldComponent header droop. Lacks 3D swirling wok-ring plume CFD and nucleate boiling vessel coupling until Wave 2.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Transient vessel nucleate boiling, Rohsenow superheat, and lid-reflux mass balance (Wave 2 fs-multiphase)",
+    "High-BTU jet-wok annular swirl flame impingement geometry and 3D hood capture interaction (Wave 3 KM4.4)"
+  ],
+  "physics_present": [
+    "Pinned Cantera 3.2.0 GRI-Mech 3.0 NASA-9 flame & post-pan exhaust equilibrium with <1e-12 C/H/N/O closure (fs-gas::burner)",
+    "Emergent Martin (1977) impinging-jet Nusselt + Smith-Shen-Friedman (1982) 3-gray-gas WSGGM pan-vs-exhaust energy split",
+    "Fixed-orifice ISA altitude barometric scaling (sea level vs Denver 83.4 kPa) and 6-burner Darcy-Weisbach GasManifoldComponent droop"
+  ],
+  "provenance": [
+    {
+      "parameter": "astm_f1521_open_top_band",
+      "source": "vvreg:kitchen-astm-f1521-gas-open-top-eff",
+      "source_tier": "published-standard",
+      "value": "0.35 - 0.42 (38.5% midpoint)"
+    },
+    {
+      "parameter": "combustion_thermochem",
+      "source": "fs-thermochem::kinetics::gri30",
+      "source_tier": "published-experiment",
+      "value": "GRI-Mech 3.0 NASA-9 janaf-298.15K"
+    }
+  ],
+  "reference_protocol": "ASTM F1521 heavy-load open-top gas range boiling efficiency band 35-42% (vvreg:kitchen-astm-f1521-gas-open-top-eff) + NFPA 54 Schedule 40 header pressure drop.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

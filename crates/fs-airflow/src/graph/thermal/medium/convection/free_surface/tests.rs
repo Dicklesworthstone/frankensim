@@ -8,16 +8,16 @@ use fs_material::thermochemical_gas::ResolvedThermochemicalGasState;
 #[path = "../../../../../../tests/finite_gas_convection/source.rs"]
 mod source;
 
+#[path = "body_tests.rs"]
+mod bodies;
+#[path = "material_flow_tests.rs"]
+mod material_flow;
 #[path = "mixed_tests.rs"]
 mod mixed;
 #[path = "orientation_tests.rs"]
 mod orientation;
 #[path = "section_tests.rs"]
 mod sections;
-#[path = "body_tests.rs"]
-mod bodies;
-#[path = "material_flow_tests.rs"]
-mod material_flow;
 
 fn query<'a>(
     wall: f64,

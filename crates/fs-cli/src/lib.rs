@@ -7,22 +7,36 @@
 //! (`report`, `package`, `compare`) project retained receipts and never replay
 //! physics; a CLI-shaped mock is not substituted for an integrated workflow.
 
+mod assimilate_command;
+mod assembly_run;
 mod cards;
 mod cht_command;
 mod cinematic;
 mod compare;
 mod discover;
 mod electrothermal_command;
+mod export_cmd;
 mod frankenscript;
+pub mod frustum_parity;
 mod import;
 mod json_read;
+pub mod kitchen_capex_demand;
+pub mod kitchen_exemplar_runner;
+pub mod kitchen_motion;
+mod kitchen_opt_command;
+pub mod kitchen_spatial;
+pub mod kitchen_wave4_portability;
+mod ledger_audit;
 mod material_state_input;
 mod network_command;
 mod package;
 mod report;
 mod solve;
+mod stage_driver;
 mod study;
+mod surrogate_command;
 mod system_command;
+mod system_ledger;
 mod uq_command;
 
 use std::ffi::OsString;
@@ -30,6 +44,11 @@ use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+pub use assembly_run::{
+    ASSEMBLY_DRIVER_VERSION, ASSEMBLY_RUN_IDENTITY_DOMAIN, AssemblyAnalysisMode,
+    AssemblyCancelPlan, AssemblyExplanation, AssemblyStage, explain_assembly_run, resume_assembly,
+    run_assembly,
+};
 pub use cards::{
     AdmittedCardPack, CARD_PACK_SET_DOMAIN, CardPackKind, CardPackRefusal, CardPackSet,
     CardPackSetBuilder, MAX_CARD_PACK_BYTES, MAX_CARD_PACK_SOURCE_BYTES, MAX_CARD_PACKS,
@@ -52,6 +71,7 @@ pub use solve::{
     resume_solve_with_cancellation_plan, run_solve, run_solve_with_cancellation_plan,
 };
 pub use system_command::{SystemScene, SystemSceneError};
+pub use system_ledger::SYSTEM_RUN_RECEIPT_SCHEMA;
 
 /// Maximum project source accepted by the CLI.
 pub const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
@@ -80,9 +100,9 @@ const DIAGNOSTIC_SCHEMA: &str = "frankensim.cli.diagnostic.v1";
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] | run <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | run <program.fs|program.fs.json> <ledger.db> | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
-const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  cooling-cht <scene.json>\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. These workflows retain their own numerical scope and do not produce ledger-backed .fsim runs; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
+const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  cooling-cht <scene.json>\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. These workflows retain their own numerical scope and do not produce ledger-backed .fsim runs; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
 /// Captured command output. Final result records are on stdout; diagnostics
 /// are on stderr.
@@ -122,6 +142,15 @@ enum Command {
     CoolingNetworkUq(Vec<OsString>),
     CoolingComponentDesign(Vec<OsString>),
     System(Vec<OsString>),
+    Assimilate(Vec<OsString>),
+    FrustumParity(Vec<OsString>),
+    KitchenCapex(Vec<OsString>),
+    KitchenExemplars(Vec<OsString>),
+    KitchenMotion(Vec<OsString>),
+    KitchenOpt(Vec<OsString>),
+    KitchenSpatial(Vec<OsString>),
+    KitchenWave4(Vec<OsString>),
+    Surrogate(Vec<OsString>),
     Cinematic(Vec<String>),
     Validate(PathBuf),
     Discover {
@@ -147,11 +176,44 @@ enum Command {
     Package {
         run_id: String,
         ledger: Option<PathBuf>,
+        coverage: Option<fs_package::Standard>,
+    },
+    Lineage {
+        artifact: String,
+        ledger: PathBuf,
+        depth: usize,
+    },
+    ReplayAudit {
+        left: PathBuf,
+        right: PathBuf,
+        branch_a: Option<String>,
+        branch_b: Option<String>,
+    },
+    MeshExport {
+        artifact: String,
+        ledger: PathBuf,
+        format: export_cmd::MeshExportFormat,
+        out: PathBuf,
+    },
+    TableExport {
+        artifact: String,
+        ledger: PathBuf,
+        format: export_cmd::TableExportFormat,
+        out: PathBuf,
     },
     Run {
         project: PathBuf,
         ledger: PathBuf,
         cards: Vec<(CardPackKind, PathBuf)>,
+        analysis: Option<AssemblyAnalysisMode>,
+    },
+    RunResume {
+        run_id: String,
+        ledger: PathBuf,
+    },
+    Explain {
+        run_id: String,
+        ledger: Option<PathBuf>,
     },
     Compare {
         left: String,
@@ -251,6 +313,33 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             network_command::run(&arguments, mode == OutputMode::Json)
         }
         Command::System(arguments) => system_command::run(&arguments, mode == OutputMode::Json),
+        Command::Assimilate(arguments) => {
+            assimilate_command::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::FrustumParity(arguments) => {
+            frustum_parity::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenCapex(arguments) => {
+            kitchen_capex_demand::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenExemplars(arguments) => {
+            kitchen_exemplar_runner::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenMotion(arguments) => {
+            kitchen_motion::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenOpt(arguments) => {
+            kitchen_opt_command::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenSpatial(arguments) => {
+            kitchen_spatial::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::KitchenWave4(arguments) => {
+            kitchen_wave4_portability::run(&arguments, mode == OutputMode::Json)
+        }
+        Command::Surrogate(arguments) => {
+            surrogate_command::run(&arguments, mode == OutputMode::Json)
+        }
         Command::CoolingNetworkUq(arguments) => {
             uq_command::run(&arguments, mode == OutputMode::Json, context.cooling_worker)
         }
@@ -261,12 +350,11 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         ),
         Command::Cinematic(arguments) => cinematic::run(arguments, mode == OutputMode::Json),
         Command::Validate(path) => validate_path(&path, mode),
-        Command::Discover { request, packs } => discover_paths(
-            &request,
-            &packs,
-            mode == OutputMode::Json,
-            &fs_material::graph::LawRegistry::new(),
-        ),
+        Command::Discover { request, packs } => {
+            let mut registry = fs_material::graph::LawRegistry::new();
+            fs_material::hyper::cards::register_hyperelastic_laws(&mut registry);
+            discover_paths(&request, &packs, mode == OutputMode::Json, &registry)
+        }
         Command::Import(command) => import_path(&command, mode),
         Command::SolveProject {
             project,
@@ -275,31 +363,37 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         } => solve_path(&project, &ledger, &cards, mode),
         Command::Resume { run_id, ledger } => resume_path(&run_id, &ledger, mode),
         Command::Report { run_id, ledger } => report::report_path(&run_id, ledger.as_deref(), mode),
-        Command::Package { run_id, ledger } => {
-            package::package_path(&run_id, ledger.as_deref(), mode)
+        Command::Package {
+            run_id,
+            ledger,
+            coverage,
+        } => package::package_path(&run_id, ledger.as_deref(), coverage, mode),
+        Command::Lineage {
+            artifact,
+            ledger,
+            depth,
+        } => ledger_audit::lineage_path(&artifact, &ledger, depth, mode),
+        Command::ReplayAudit { left, right, branch_a, branch_b } => ledger_audit::replay_audit_path(
+            &left, &right, branch_a.as_deref(), branch_b.as_deref(), mode,
+        ),
+        Command::MeshExport { artifact, ledger, format, out } => {
+            export_cmd::mesh_export_path(&artifact, &ledger, format, &out, mode)
+        }
+        Command::TableExport { artifact, ledger, format, out } => {
+            export_cmd::table_export_path(&artifact, &ledger, format, &out, mode)
         }
         Command::Run {
             project,
             ledger,
             cards,
-        } if frankenscript::is_program(&project) => {
-            if cards.is_empty() {
-                frankenscript::run_program_path(&project, &ledger, mode)
-            } else {
-                let diagnostic = Diagnostic::new(
-                    "run",
-                    "cli-run-program-cards",
-                    "a FrankenScript program declares its card packs itself",
-                    "move the packs into the program's :materials / :interfaces arguments",
-                );
-                refusal(mode, exit::USAGE, &diagnostic, None)
-            }
+            analysis,
+        } => dispatch_run(&project, &ledger, &cards, analysis, mode),
+        Command::RunResume { run_id, ledger } => {
+            assembly_run::cli::resume_assembly_path(&run_id, &ledger, mode)
         }
-        Command::Run {
-            project,
-            ledger,
-            cards,
-        } => run_workflow_path(&project, &ledger, &cards, mode),
+        Command::Explain { run_id, ledger } => {
+            assembly_run::cli::explain_assembly_path(&run_id, ledger.as_deref(), mode)
+        }
         Command::Compare {
             left,
             right,
@@ -316,6 +410,67 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             budget,
         } => study::resume_path(&run, &ledger, budget.as_deref(), mode),
     }
+}
+
+fn dispatch_run(
+    project: &Path,
+    ledger: &Path,
+    cards: &[(CardPackKind, PathBuf)],
+    analysis: Option<AssemblyAnalysisMode>,
+    mode: OutputMode,
+) -> CommandOutput {
+    if frankenscript::is_program(project) {
+        if cards.is_empty() && analysis.is_none() {
+            return frankenscript::run_program_path(project, ledger, mode);
+        }
+        let diagnostic = Diagnostic::new(
+            "run",
+            "cli-run-program-cards",
+            "a FrankenScript program declares its card packs and analysis options itself",
+            "move :materials, :interfaces, and :analysis into the program clauses",
+        );
+        return refusal(mode, exit::USAGE, &diagnostic, None);
+    }
+    if assembly_run::cli::is_assembly_file(project) {
+        return assembly_run::cli::run_assembly_path(
+            project,
+            ledger,
+            cards,
+            analysis.unwrap_or(AssemblyAnalysisMode::Transient),
+            mode,
+        );
+    }
+    if system_ledger::looks_like_scene(project) {
+        if !cards.is_empty() {
+            let diagnostic = Diagnostic::new(
+                "run",
+                "cli-run-system-cards",
+                "a composition-kernel scene declares its material packs itself",
+                "declare card packs in the scene's `materials` object instead of CLI flags",
+            );
+            return refusal(mode, exit::USAGE, &diagnostic, None);
+        }
+        if analysis.is_some() {
+            let diagnostic = Diagnostic::new(
+                "run",
+                "cli-run-analysis-scene",
+                "`--analysis` applies to canonical `(assembly …)` files, not composition-kernel scenes",
+                "omit `--analysis` for scenes or pass a canonical `(assembly …)` file",
+            );
+            return refusal(mode, exit::USAGE, &diagnostic, None);
+        }
+        return system_ledger::run_scene_path(project, ledger, mode);
+    }
+    if analysis.is_some() {
+        let diagnostic = Diagnostic::new(
+            "run",
+            "cli-run-analysis-project",
+            "`--analysis` applies to canonical `(assembly …)` files, not cooling `(project …)` files",
+            "omit `--analysis` for cooling projects or pass a canonical `(assembly …)` file",
+        );
+        return refusal(mode, exit::USAGE, &diagnostic, None);
+    }
+    run_workflow_path(project, ledger, cards, mode)
 }
 
 /// Run the CLI from platform arguments excluding the executable name.
@@ -423,6 +578,23 @@ fn parse_args(
             Some(Command::CoolingComponentDesign(rest.to_vec()))
         }
         [verb, rest @ ..] if verb == "system" => Some(Command::System(rest.to_vec())),
+        [verb, rest @ ..] if verb == "assimilate" => Some(Command::Assimilate(rest.to_vec())),
+        [verb, rest @ ..] if verb == "frustum-parity" => {
+            Some(Command::FrustumParity(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-capex" => Some(Command::KitchenCapex(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-exemplars" => {
+            Some(Command::KitchenExemplars(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-motion" => {
+            Some(Command::KitchenMotion(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-opt" => Some(Command::KitchenOpt(rest.to_vec())),
+        [verb, rest @ ..] if verb == "kitchen-spatial" => {
+            Some(Command::KitchenSpatial(rest.to_vec()))
+        }
+        [verb, rest @ ..] if verb == "kitchen-wave4" => Some(Command::KitchenWave4(rest.to_vec())),
+        [verb, rest @ ..] if verb == "surrogate" => Some(Command::Surrogate(rest.to_vec())),
         _ => None,
     };
     if let Some(command) = native {
@@ -487,23 +659,90 @@ fn parse_args(
                 ledger: Some(PathBuf::from(ledger)),
             }
         }
-        [verb, run_id] if verb == "package" && is_operand(run_id) => Command::Package {
-            run_id: run_id.clone(),
-            ledger: None,
-        },
-        [verb, run_id, ledger] if verb == "package" && is_operand(run_id) && is_operand(ledger) => {
+        [verb, run_id, rest @ ..] if verb == "package" && is_operand(run_id) => {
+            let (ledger, coverage) =
+                package::parse_package_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Package {
                 run_id: run_id.clone(),
-                ledger: Some(PathBuf::from(ledger)),
+                ledger,
+                coverage,
+            }
+        }
+        [verb, artifact, ledger, rest @ ..]
+            if verb == "lineage" && is_operand(artifact) && is_operand(ledger) =>
+        {
+            let depth = ledger_audit::parse_lineage_args(rest)
+                .map_err(|diagnostic| (mode, *diagnostic))?;
+            Command::Lineage {
+                artifact: artifact.clone(),
+                ledger: PathBuf::from(ledger),
+                depth,
+            }
+        }
+        [verb, left, right, rest @ ..]
+            if verb == "replay-audit" && is_operand(left) && is_operand(right) =>
+        {
+            let (branch_a, branch_b) = ledger_audit::parse_replay_audit_args(rest)
+                .map_err(|diagnostic| (mode, *diagnostic))?;
+            Command::ReplayAudit {
+                left: PathBuf::from(left),
+                right: PathBuf::from(right),
+                branch_a,
+                branch_b,
+            }
+        }
+        [verb, sub, artifact, ledger, rest @ ..]
+            if verb == "mesh" && sub == "export" && is_operand(artifact) && is_operand(ledger) =>
+        {
+            let (format, out) = export_cmd::parse_mesh_export_args(rest)
+                .map_err(|diagnostic| (mode, *diagnostic))?;
+            Command::MeshExport {
+                artifact: artifact.clone(),
+                ledger: PathBuf::from(ledger),
+                format,
+                out,
+            }
+        }
+        [verb, sub, artifact, ledger, rest @ ..]
+            if verb == "table" && sub == "export" && is_operand(artifact) && is_operand(ledger) =>
+        {
+            let (format, out) = export_cmd::parse_table_export_args(rest)
+                .map_err(|diagnostic| (mode, *diagnostic))?;
+            Command::TableExport {
+                artifact: artifact.clone(),
+                ledger: PathBuf::from(ledger),
+                format,
+                out,
+            }
+        }
+        [verb, flag, run_id, ledger]
+            if verb == "run" && flag == "--resume" && is_operand(run_id) && is_operand(ledger) =>
+        {
+            Command::RunResume {
+                run_id: run_id.clone(),
+                ledger: PathBuf::from(ledger),
             }
         }
         [verb, project, ledger, rest @ ..]
             if verb == "run" && is_operand(project) && is_operand(ledger) =>
         {
+            let (cards, analysis) =
+                parse_run_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Run {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
-                cards: parse_solve_card_args(rest).map_err(|diagnostic| (mode, diagnostic))?,
+                cards,
+                analysis,
+            }
+        }
+        [verb, run_id] if verb == "explain" && is_operand(run_id) => Command::Explain {
+            run_id: run_id.clone(),
+            ledger: None,
+        },
+        [verb, run_id, ledger] if verb == "explain" && is_operand(run_id) && is_operand(ledger) => {
+            Command::Explain {
+                run_id: run_id.clone(),
+                ledger: Some(PathBuf::from(ledger)),
             }
         }
         [verb, left, right] if verb == "compare" && is_operand(left) && is_operand(right) => {
@@ -624,6 +863,67 @@ fn solve_usage_diagnostic() -> Diagnostic {
         "solve card-pack flags must be `--materials <pack>` or `--interfaces <pack>` pairs",
         USAGE,
     )
+}
+
+type RunArgs = (Vec<(CardPackKind, PathBuf)>, Option<AssemblyAnalysisMode>);
+
+fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
+    let mut cards = Vec::new();
+    let mut analysis = None;
+    let mut index = 0usize;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--materials" | "--interfaces" => {
+                let kind = if args[index] == "--materials" {
+                    CardPackKind::Material
+                } else {
+                    CardPackKind::Interface
+                };
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(solve_usage_diagnostic());
+                };
+                if cards.len() >= MAX_CARD_PACKS {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-solve-card-pack-count",
+                        format!("the invocation declares more than {MAX_CARD_PACKS} card packs"),
+                        "reduce the pack set to the cards the input actually binds",
+                    ));
+                }
+                cards.push((kind, PathBuf::from(value)));
+            }
+            "--analysis" => {
+                let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-analysis-usage",
+                        "`--analysis` requires one of transient, stationary, modal, or harmonic",
+                        USAGE,
+                    ));
+                };
+                if analysis.is_some() {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-analysis-usage",
+                        "`--analysis` may be stated at most once",
+                        "pass a single `--analysis` mode",
+                    ));
+                }
+                let Some(parsed) = AssemblyAnalysisMode::parse(value) else {
+                    return Err(Diagnostic::new(
+                        "run",
+                        "cli-run-analysis-usage",
+                        format!("unknown analysis mode `{value}`"),
+                        "choose one of transient, stationary, modal, or harmonic",
+                    ));
+                };
+                analysis = Some(parsed);
+            }
+            _ => return Err(solve_usage_diagnostic()),
+        }
+        index += 2;
+    }
+    Ok((cards, analysis))
 }
 
 fn parse_import_args(args: &[String]) -> Result<ImportCommand, Diagnostic> {

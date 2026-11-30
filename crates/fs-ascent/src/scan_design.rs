@@ -371,8 +371,13 @@ impl<F, O: ScanObservationSpec> ScanPowerStudy<F, O> {
     }
 
     /// Continue this study's L-BFGS checkpoint under both native and cumulative
-    /// physical-evaluation limits. Typed source/phase/solver errors propagate;
-    /// they are never replaced by an invented penalty or a widened physical gate.
+    /// physical-evaluation limits. Overlong line-search trial steps whose
+    /// physical state leaves the declared constitutive enthalpy or temperature
+    /// chart domain are rejected via strong-Wolfe's `+inf` step-shrink protocol
+    /// (never accepted, never penalized with a finite value, never widening the
+    /// chart, still counting an evaluation). Initial-point domain errors (in
+    /// `begin_optimizer`), cancellation, source, budget, solver, and adjoint
+    /// refusals propagate immediately.
     pub fn advance_optimizer<'h,'m: 'h,'c>(&mut self, cx: &Cx<'_>, state: &mut LbfgsState,
         rule: &StopRule, max_iterations: usize) -> Result<LbfgsReport,LbfgsError<ScanSensitivityError>>
     where F: FnMut(&Cx<'_>, Vec<MovingHeatSource>) -> Result<ScanningEnthalpyRun<'h,'m,'c>, ScanSensitivityError>
@@ -384,8 +389,18 @@ impl<F, O: ScanObservationSpec> ScanPowerStudy<F, O> {
         let remaining = self.evaluation_limit.saturating_sub(self.evaluations);
         let ceiling = state.evals.checked_add(remaining)
             .ok_or(LbfgsError::InvalidInput("scan optimizer evaluation ceiling overflow"))?;
-        state.try_run(&mut |point|self.evaluate(cx,point).map(|r|(r.physical.value,r.gradient)),
-            rule,max_iterations,ceiling)
+        state.try_run(
+            &mut |point| match self.evaluate(cx, point) {
+                Ok(r) => Ok((r.physical.value, r.gradient)),
+                Err(error) if error.is_trial_state_outside_domain() => {
+                    Ok((f64::INFINITY, vec![0.0; point.len()]))
+                }
+                Err(error) => Err(error),
+            },
+            rule,
+            max_iterations,
+            ceiling,
+        )
     }
 }
 

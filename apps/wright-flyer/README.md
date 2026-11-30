@@ -1,87 +1,322 @@
 # First Flight (`apps/wright-flyer`)
 
-A browser front end (TypeScript, three.js) for the Wright Flyer simulation in
-[`crates/fs-flyer`](../../crates/fs-flyer). [`crates/fs-flyer-wasm`](../../crates/fs-flyer-wasm) compiles it to
-WebAssembly, and a Worker steps it (`src/sim/simWorker.ts`).
+A browser page (TypeScript, three.js) that flies the 1903 Wright Flyer on
+FrankenSim's convergence kernel. [`crates/fs-flyer-wasm`](../../crates/fs-flyer-wasm)
+seals the aircraft into one `fs_system::System` and compiles it to WebAssembly; a
+Worker steps it, and the page draws what the engine reports. The page computes no
+physics of its own.
+
+Live at `https://frankensim.org/wright-flyer/`, served the way the chronometer is
+served at `/chronometer`.
 
 ## Running it
 
 ```bash
 cd apps/wright-flyer
-npm run wasm       # builds crates/fs-flyer-wasm into src/wasm-pkg (not committed)
-npm run dev        # Vite dev server
-npm run build      # tsc --noEmit, then the production bundle
-npm run test:sim   # the simulation facade tests
+npm run wasm        # builds crates/fs-flyer-wasm for wasm32 into src/wasm-pkg (not committed)
+npm run dev         # Vite dev server
+npm test            # the page's unit tests (node --test test/*.test.ts)
+npm run lint        # tsc --noEmit
+npm run build       # tsc --noEmit, then the production bundle in dist/
+npm run test:kernel # the engine's unit tests, natively (cargo ltest --release --lib system::)
+npm run test:e2e    # build, then the built page in a headless Chrome (e2e/page.mjs)
 ```
 
-`src/wasm-pkg` is a local build and is not in git. If it was built before the current `fs-flyer-wasm`, it lacks
-exports that the Worker calls, such as `flyer_engine_checkpoint`. Rebuild it before reading the page as the code on
-`main`.
+`npm run wasm` and `npm run test:kernel` use the documented local cargo aliases
+(`lbuild`, `ltest`) with four jobs and `wasm-bindgen` 0.2.128, which
+`crates/fs-flyer-wasm/Cargo.toml` pins. They build into `$CARGO_TARGET_DIR` when
+it is set, else `$RCH_TARGET_BASE/rch_target_frankensim_flyer` (the build SSD),
+else the temp directory.
+
+The people are the kitchen lab's people (`apps/kitchen-web/src/three/models/people.ts`).
+Their detailed bodies load from `staff/`: `vite.config.ts` serves those files from
+`apps/kitchen-web/public/staff` to the dev server and ships them with every build, so
+git holds one copy. Both apps' sources resolve `three` to this page's copy
+(`vite.config.ts`, `tsconfig.json`).
+
+`src/wasm-pkg` is a local build and is not in git. A package built from an older
+engine has no `FlyerDynamicAircraft`; the Worker then posts a typed message that
+names the stale package instead of showing anything else.
+
+## Deploying it
+
+The page is an assets-only Cloudflare Worker with two zone routes, exactly as
+`apps/pocket-watch` is deployed:
+
+```bash
+cd apps/wright-flyer
+npm run deploy:cf   # gate, wasm engine, kernel tests, web bundle under /wright-flyer/, gate, wrangler deploy
+```
+
+`deploy:cf` runs six steps and stops at the first that fails:
+
+1. `node scripts/deploy-gate.mjs begin` records a digest of the kernel: every
+   crate `crates/fs-flyer-wasm` reaches through path dependencies (its
+   `Cargo.toml`, build script and `src/`), plus the flyer's `Cargo.lock`.
+2. `npm run wasm` builds the engine from that kernel.
+3. `npm run test:kernel` runs the engine's unit tests natively in release
+   (`cargo ltest --release --lib system::`, twenty-four tests today); its log is
+   `wright-flyer-kernel-test.log` under `$BIG_SCRATCH` (or the temp directory).
+   The crate's six other unit tests wrap the earlier JSON path's hello-kernel
+   calls (all six pass since `frankensim-zjdcm`), and the page does not call that path.
+   `page_launches_report_their_outcomes` is ignored by default: it flies
+   twenty-four launches and prints where each ends. Run it by hand with
+   `cargo ltest --release --lib page_launches_report -- --ignored --nocapture`.
+4. `npm run build:cf` builds the bundle.
+5. `node scripts/deploy-gate.mjs check` refuses if any kernel file changed
+   between steps 1 and 4, naming the files, so an engine is never shipped from
+   sources that moved under its build. Otherwise it writes
+   `dist-cf/wright-flyer/build.json`: the kernel digest and per-crate digests,
+   the wasm and entry bundle names with the wasm's SHA-256. The page serves it
+   at `/wright-flyer/build.json`.
+6. `npx wrangler deploy` uploads `dist-cf/`.
+
+- `cloudflare/wrangler.jsonc`: Worker `frankensim-wright-flyer`, routes
+  `frankensim.org/wright-flyer` and `frankensim.org/wright-flyer/*`, assets in
+  `dist-cf/`.
+- `npm run build:cf` builds with `--base /wright-flyer/` into
+  `dist-cf/wright-flyer/` and copies `cloudflare/_headers` and
+  `cloudflare/.assetsignore` beside it. The build does not empty its output
+  directory, so a deploy never deletes a file; stale hashed assets can be removed
+  by hand.
+- `vercel.json` and `.vercel/` are the earlier hosting and are no longer used.
 
 ## What the page runs
 
-- **Without `?sim=1`**, the page plays a 12 s keyframe loop (`scriptedState` in `src/airframe/applyPose.ts`, and
-  `src/flyerScene.ts`). No simulation runs.
-- **With `?sim=1`**, the Worker steps fs-flyer's `SimLoop`. The menu, the challenges and the guided journey all link
-  here. `src/menu.ts` `scenarioFromQuery` builds the scenario from the URL:
-  - seed 1903, or a per-mission seed;
-  - an 11 m/s headwind;
-  - air density 1.294 kg/m³;
-  - an 18.3 m rail.
+- The engine is `FlyerDynamicAircraft`, the `wasm32` wrapper of
+  `FlyerFlightSystem` in `crates/fs-flyer-wasm/src/system.rs`: three conformant
+  `fs_ports::Component`s sealed into one `fs_system::System` (details in the
+  crate's `CONTRACT.md`, section "Convergence 6-DOF surface").
+- The page steps it at 1/30 s in a Worker (`src/kernel/engineWorker.ts`) and reads
+  a 48-word snapshot each step (`src/kernel/protocol.ts` mirrors
+  `FlyerFlightSystem::snapshot_into`). On the kernel's own runs a 1/30 s step lands
+  within about 1% of a 1/120 s step over 14 s.
+- One step with exact `PortTangent` and vortex-image ground effect costs about
+  `2.0–3.1 ms` natively and `7.4–8.1 ms` in V8 (`aarch64-macos`, 2026-11-29),
+  inside the `33.3 ms` 30 Hz frame budget on that host. The status chip still
+  measures actual device pacing and says when a slower device falls behind real
+  time (e.g. `Running at 0.80× real time on this device`).
+- Before the first step the Flyer stands on its dolly and nothing moves. There is
+  no scripted attract loop.
+- Each flight ends with a console receipt, `stage: "flight-ended"`: the outcome,
+  the time and place, and a digest of the bits of every snapshot the engine sent
+  (`SnapshotDigest` in `src/kernel/engineClient.ts`). The same launch on the
+  same engine gives the same digest on every device, which is how `e2e/page.mjs`
+  compares two boots.
 
-  No page scenario sets a spatial wind or a material air model.
+## Controls
+
+The 1903 aircraft had two pilot controls and the page has two.
+
+| Control | Keyboard | Touch pad |
+|---|---|---|
+| Canard (elevator): pull = nose up | `S` or `↓` pulls, `W` or `↑` pushes; it stays where the keys left it | right pad: drag down to pull; springs back on release |
+| Wing warp (hip cradle): bank and turn | `A`/`D` or `←`/`→` | left pad: drag right for right wing down |
+| Recentre both | `Space` | release |
+
+A deflected gamepad stick sets both. The lever's full travel moves the canard
+11.5° about its trim setting; the cradle's full travel is the dossier's 8.5° of
+warp. Those two numbers are control mappings, not physics. The engine holds the
+canard at the dossier's ±30° travel stop.
+
+The pads take a mouse as well as a finger. The arrow keys and `Space` belong to
+a focused slider, radio button or button for as long as it has the focus, so the
+wind can be changed by keyboard mid-flight without moving the aircraft.
+
+Other keys: `1` `2` `3` cameras (chase, pilot's eyes, ground), `P` pause, `R`
+restart, `M` sound, `Esc` closes panels.
+
+## Scenarios
+
+`?launch=<scenario>&wind=<mph>&assist=0` shares a launch.
+
+| Scenario | Engine card |
+|---|---|
+| 60 ft rail, 1903 (default) | `FlyerDynamicCard::kitty_hawk_dec17_1903`: 60 ft rail, cold sea-level air, full throttle |
+| Derrick catapult, 1904 | `FlyerDynamicCard::huffman_1904_catapult`: the 1,400 lb derrick weight, a 30 m rail and a near-calm 2 m/s wind, on the conditions the registered `huffman_scenario` declares (summer air at 1.17 kg/m³, estimated) |
+| Already flying | `FlyerDynamicCard::airborne_trim_cruise`: the design's trim point, 15 m up, at the trim airspeed in whatever wind the link gives |
+
+The headwind is steady and blows along the rail; the page passes it to the engine
+and the engine owns it.
+
+## The assist
+
+On by default. It is a pitch damper the engine applies to the canard command once
+the rail has released (`PitchDamper::emergence_test`): the same gains the kernel's
+own emergence tests use. They were tuned by hand for this model and are not a
+historical pilot. Within 60° of level wings it holds a pitch reference 0.02 rad
+above the launch pitch and damps the pitch rate; in a steeper bank only the rate
+term acts. It is off while the sand or rail holds the aircraft and below the
+lattice's flying speed, so the recorded launch lifts off at the same time and
+airspeed with the damper on or off; once airborne, the damper stabilizes pitch
+rather than letting the unassisted short-period mode pitch up and stall. The Lab
+shows the deflection the engine applied, damper included, and the brass mark on
+the canard pad shows the same.
+
+## What the model says about 17 December 1903
+
+With exact `fs-wing` vortex-image ground effect active (`FlyerDynamicCard::ground_effect = true`,
+the default on all cards since `frankensim-rc-1109-root-3gc12.13.3.2`), the
+sourced 17 December 1903 launch **lifts off the rail**. At rail-exit speed
+(`15.0 m/s`, `h = 2.40 m`), mirror horseshoe images across the certified flat
+sand plane add `+613.1 N` (`+18.9%`) over the free-air lattice (`3,857.5 N` vs
+`3,244.4 N` against `3,336.2 N` of weight), without any scalar ground-effect
+multiplier.
+
+At a `1/30 s` step with the lever left at trim and the 27 mph steady headwind:
+
+- **With ground effect (default):** the aircraft unloads the launch truck at
+  `4.97 s` (`x ≈ 6.3 m`) and clears the rail release at `5.37 s` and
+  `13.96 m/s` (`31 mph`) with `3,412.6 N` peak on-rail lift (`+76.4 N` above
+  weight). Under the declared pitch damper (`assist = true`), it climbs airborne
+  to `h = 5.14 m, x = 22.85 m` at `14.0 s` and remains airborne through `30.0 s`
+  (`x = 55.0 m`, peak `9.5 m`). Hands-off (`assist = false`), it still lifts off
+  at `5.37 s` and flies for `3.13 s` up to `12.08 m` (`40 ft`) before the
+  unassisted pitch instability pitches up and the 27 mph headwind carries it
+  back onto the sand at `14.12 s` (`x = -24.5 m`).
+- **Free-air baseline (`ground_effect = false`):** reproduces the earlier
+  shortfall — leaves the rail end at `10.80 s` and `14.97 m/s` (`34 mph`) with
+  `3,160.4 N` peak lift (`-175.8 N` short) and settles on its skids at `x = 20.0 m`.
+- **Seeded gusts (`fs-atmo` `StationaryOuPath`):** opt-in 120 Hz exact-discrete
+  Ornstein-Uhlenbeck gusts (`FlyerGustSpec::kitty_hawk_dec17_estimated`,
+  explicitly `Estimated`) are wired into `FlyerFlightSystem` and `FlyerDynamicAircraft`
+  (`set_gusts` / `clear_gusts`), lift off across tested seeds (`1.37–7.00 s`),
+  and replay bit-for-bit. The kernel test
+  `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` prints
+  the free-air, ground-effect, and gusted comparison.
+- *Pending browser-page sync:* the Rust/WASM engine and `CONTRACT.md` carry
+  ground effect and gusts today; rebuilding `src/wasm-pkg` and updating the
+  browser page card copy and gust controls in `apps/wright-flyer/src/` remain
+  open on `frankensim-rc-1109-root-3gc12.13.3.2`.
+
+The launches flown the way the page flies them when nothing is touched, the
+assist off (`page_launches_report_their_outcomes`, with ground effect active).
+"Flies" below is the longest stretch off the rail and off the sand with the lift
+carrying the weight:
+
+| Launch | Wind | Off the rail | Then |
+|---|---|---|---|
+| 60 ft rail, 1903 | 27 mph (as recorded) | 5.37 s, 31 mph | flies 3.13 s, 40 ft at the highest; pitches up and settles on the sand at 14.1 s, -80 ft from rail head |
+| 60 ft rail, 1903 | calm | 4.74 s, 18 mph | never flies; on the sand at 9.15 s, 118 ft out |
+| Derrick catapult, 1904 | 4.5 mph (as registered) | 2.10 s, 34 mph | flies 4.80 s, 47 ft at the highest; on the sand at 11.4 s, 242 ft out |
+| Derrick catapult, 1904 | 16 mph | 1.43 s, 34 mph | flies 0.77 s, 10 ft at the highest; on the sand at 6.00 s, 95 ft out |
+| Already flying | calm | at once | flies 4.37 s, 86 ft at the highest; on the sand at 9.78 s, 232 ft out |
+
+With the assist on, all rail launches end the same way up to rail release; once
+off it the damper holds the nose and every flying launch stays airborne through
+the test's `30 s` horizon (`23/24` launches in `page_launches_report_their_outcomes`
+close with zero refusals; only the unassisted 40 mph gale catapult at `17.9 m/s`,
+above the page's 35 mph wind slider cap, still hits a coupled-step
+non-convergence at `t = 4.01 s`).
+
+## The page
+
+The invitation names the launch and says what the model's numbers give for it.
+The bar holds five readouts with their units, the state of the flight, and the
+toolbar: three cameras, the assist, pause, restart, sound, and Lab, Conditions
+and About. On a phone the last four fold into a menu, and the cameras, pause and
+restart show icons whose names stay for assistive technology. The two controls
+sit at the lower corners; the brass mark on each is the deflection the engine
+applied. When the flight is over the camera settles into a slow look round the
+machine where it stopped, and the card shows the distance, the highest point and
+the air time, then what the engine's facts say about the flight.
+
+- The pilot camera is Wilbur's own eyes: the head joint of his body's rig, with
+  the head not drawn from inside. Clicking the view locks the pointer and turns
+  the head.
+- `prefers-reduced-motion` keeps the camera still and takes away the release's
+  kick and the flash.
+- The aircraft is laid out as the 1903 machine was: the pilot left of the
+  centreline, the engine to his right, the elevator lever in his left hand, and
+  no bracing wire across the front of the centre bay, which is his window.
+
+## Testing the page end to end
+
+`npm run test:e2e` builds the page and runs `e2e/page.mjs`: the built page in a
+real headless Chrome, driven through its own controls. Every step logs one JSON
+line; screenshots and the console of every boot go to a directory under the temp
+directory; the last line is the verdict. Exit 0 passes, 3 a check failed, 4 the
+falsifier failed, 5 the setup was refused.
+
+| Row | What it proves |
+|---|---|
+| `welcome` | the page opens on its invitation with the button focused, the engine not started, the readouts waiting with their units |
+| `recorded` | the recorded launch ends in "No launch" with the measured shortfall, and a receipt of every snapshot |
+| `determinism` | two fresh boots of one launch give the same receipt; another wind gives another |
+| `restart` | a restart from the pilot's seat rewinds the clock, the page keeps drawing, and the flight repeats to the same receipt |
+| `conditions` | the catapult launch chosen on the panel is built, named and flown |
+| `keyboard` | `S` pulls, the lever stays, `Space` recentres, and a focused slider keeps its arrows |
+| `mobile` | by touch, upright and on its side: a bar that leaves the view to the scene, a named menu, Conditions in reach |
+
+One row: `node e2e/page.mjs --row=recorded`. The falsifier alone:
+`npm run test:e2e:falsifier`.
 
 ## Origin of each part
 
 The classes match the other demos:
-- **core solve**: a FrankenSim crate advances the part.
-- **in-app model**: the page's own TypeScript computes it.
-- **scripted**: fixed constants, keyframes, thresholds or placeholder data set it.
+
+- **core solve**: a FrankenSim crate advances or composes the part.
+- **component model**: an `fs_ports` `Component` in `crates/fs-flyer-wasm` advances
+  the state inside `fs_system::System`, calling the listed crates for leaf physics.
+- **scripted**: fixed constants or formulas set it.
 - **display only**: it takes no part in the dynamics.
 
 | Part | Origin | Where | FrankenSim crates |
 |---|---|---|---|
-| Longitudinal flight (distance, height, pitch) | core solve: a rigid body advanced by a midpoint step | `fs-flyer` `simloop/motion.rs` (`midpoint_stage`) | fs-flyer |
-| Roll and yaw | core solve, reduced: a roll and yaw response. There is no sideslip and no lateral translation | `fs-flyer` `lateral.rs`, `simloop.rs` | fs-flyer |
-| Wing and canard aerodynamics | core solve: a nonlinear vortex lattice, closed per section by a thin-airfoil and flat-plate blend | `fs-flyer` `aircraft.rs` (`InfluenceOperator::build`), `sections.rs` (`section_lift`) | fs-wing |
-| Rudder | scripted: a moment of 66 N·m/rad on the warp command, declared as an estimate | `fs-flyer` `simloop.rs` (`WRIGHT_1903_RUDDER_GAIN_NM_PER_RAD`) | — |
-| Propellers | core solve: blade-element momentum, coupled to the wing through the slipstream | `fs-flyer` `propcoupling.rs` | fs-airscrew, fs-wing |
-| Engine | scripted rating: 8948 W at 1025 rpm. The propeller speed follows from the torque balance | `fs-airscrew` `drive.rs` (`ShaftDrive::wright_reference`) | fs-airscrew |
-| Gusts | core: eight Ornstein–Uhlenbeck modes on top of the fixed headwind. Their correlation times are fixed | `fs-flyer` `simloop.rs` | fs-atmo |
-| Launch rail | core: the aircraft leaves the rail when the rail's upward force reaches its weight | `fs-flyer` `simloop.rs` | — |
-| Landing | threshold: the run ends when height reaches 0 (`GroundContact`). No skid or sand contact model is stepped | `fs-flyer` `simloop.rs` | — |
-| Modelled pilot (member 3) | core, with registered fixed gains. Its calibration predates the plant's momentum and gravity corrections (`fs-flyer` CONTRACT.md) | `fs-flyer` `pilot.rs`, `perception.rs` | fs-flyer |
-| Wing warping | core, reduced closed form. It drives the roll response, not the vortex lattice | `fs-flyer` `aerowarp.rs`, `simloop.rs` | fs-flyer |
-| Canard mechanism | core: one degree of freedom. The aerodynamic hinge moment is set to 0 | `fs-flyer` `canardmech.rs`, `simloop.rs` | fs-flyer |
-| Player controls | in-app mapping of keys to lever force (±220 N) and warp (±0.148 rad), with slew limits | `src/input.ts`, `src/sim/humanControls.ts` | — |
-| Flight audio | display only: a two-oscillator engine tone driven by propeller speed and airspeed | `src/audio.ts` | — |
-| Field instruments: force overlay, tracers, porpoising, eigenmodes, field glyphs, sweeps, lateral view | scripted. Each tile is made up in the page from the live state, and its first line says so ("ILLUSTRATION" or "APPROX"). Examples: the eigen poles are fixed at −0.45 ± 1.1i and −2.8, and the glyph field is the aircraft's velocity with a 2 % shear. fs-flyer's field service is not called | `src/instruments.ts` | — |
-| Evidence badges, scorecard, applicability | unavailable. No receipt source is connected to the page, so these tiles build no badge, digest or verdict | `src/instruments.ts` (`NO_RECEIPT_SOURCE`) | — |
-| Landing score, missions, lessons | scripted thresholds and text. The mission outcomes come from the engine | `src/landingScore.ts`, `src/missions/`, `src/lessons.ts` | — |
+| Coupled stepping, energy ledger | **core solve** | `FlyerFlightSystem::step` | `fs-system`, `fs-ports` |
+| Six-degree-of-freedom airframe | **core solve** | `fs_mbd::component::RigidBody` | `fs-mbd` |
+| Wing and canard lift, pitch moment, profile and induced drag | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces` | `FlyerAeroPropulsionComponent::propose` | `fs-wing` (nonlinear Weissinger lattice), `fs-flyer` |
+| Propeller thrust and load torque, engine drive | **core solve**: 3-D blade-element momentum and the shaft drive | same | `fs-airscrew`, `fs-flyer` |
+| Launch rail and sand contact | **component model**: unilateral springs, damping and regularized Coulomb friction that exert force; first touch and the rail's end are events that cut the step | `FlyerRailSkidContactComponent::propose` | `fs-ports` |
+| Side force, roll from wing warp, roll damping, weathercock yaw, yaw damping and linked twin-rudder yaw | **core solve** through `GearedPropulsion::new_spatial` + `LiftingSurfaces`: aeroelastic wing warp (`ReducedAeroelasticWarp`) enters wing `StripSpec::twist_rad`, twin vertical rudders are `SurfaceId::Vertical` panels (`rudder_z_center_m` and `rudder_half_spacing_m` declared Estimated on `FlyerDynamicCard`), and parasite sideforce comes from the drag ledger. One declared differential induced-drag yaw field (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`) remains where CG-lumped `InducedDragGroup` does not resolve left/right induced-drag asymmetry | `system.rs`, `eval_weissinger` | `fs-wing`, `fs-flyer` |
+| Ground effect (mirror horseshoe vortex images across flat world sand `z = 0`) | **core solve** through `fs_wing::images::GroundPlane` + `GearedPropulsion::with_ground_plane` (exact mirror images in linear/nonlinear lattice and propeller inflow; C^1 clearance floor `0.60 m` blended over `[0.40, 0.80] m` protects skid-landing canard clearance without altering rail or flight poses) | `system.rs`, `eval_weissinger`, `fs-wing/src/images.rs` | `fs-wing`, `fs-flyer` |
+| Loads below about 2.4 m/s, below advance ratio `v_xz/omega` 0.090, past 31° angle of attack, or with the propellers below 12.5 rad/s | **scripted**: a fixed low-speed closure with no canard or warp term (rotational damping `[45, 22, 55]` declared on `FlyerDynamicCard::low_speed_rot_damping_m4`) | `system.rs`, `eval_low_speed` | — |
+| Air density, inertia tensor, rail and sand stiffness, damping and friction, propeller inertia | declared in `FlyerDynamicCard` | `system.rs` | — |
+| Mean wind and opt-in seeded gusts | Mean wind declared in `FlyerControls::wind_world_mps`; opt-in gusts **core solve** via 120 Hz exact-discrete Ornstein-Uhlenbeck (`fs_atmo::ou::StationaryOuPath`, `FlyerGustSpec::kitty_hawk_dec17_estimated` declared Estimated) | `system.rs`, `FlyerDynamicAircraft::set_gusts` | `fs-atmo` |
+| Assist | **scripted**: a pitch damper with hand-tuned gains | `PitchDamper` | — |
+| Air density with altitude, ground-effect induced-drag reduction in CG-lumped `InducedDragGroup`, added mass, structural impact, wingtip or canard strike | not modelled | — | — |
+| Eigenmodes tile: poles | core solve: fs-flyer's augmented linearization (rigid u, w, q, θ; canard angle and rate; common prop speed; no pilot) at the canonical trim, with structural mode-family attribution, computed once by the wasm export `flyer_modes_json`. The poles belong to the trim, not the live state | `fs-flyer` `augmented.rs` (`canard_control_column`, `build_engine`, `attribute_modes`), `fs-flyer-wasm` `modes_json` | fs-flyer |
+| Field instruments: force overlay, tracers, porpoising, the eigenmodes tile's live-state projection, field glyphs, sweeps, lateral view | scripted. Each of these readouts is made up in the page from the live state, and its first line says so ("ILLUSTRATION" or "APPROX"). Example: the glyph field is the aircraft's velocity with a 2 % shear. fs-flyer's field service is not called | `src/instruments.ts` | — |
+| Readouts, Lab panel, flight card | **display only**: every number is a snapshot field or a fact read off snapshots | `src/hud.ts`, `src/kernel/engineClient.ts` | — |
+| Diorama, airframe, sound, cameras | **display only**. The wind-made-visible systems are driven at a fixed 10.7 m/s; the engine's wind is not given to them | `src/flyerScene.ts`, `src/dressing3d.ts`, `src/audio.ts` | — |
+| The five men | **display only**. The kitchen lab's people system: skinned bodies with two-bone IK, drawn procedurally until each cohort's detailed body has loaded, dressed for 1903 in `src/people.ts`. Orville's stride places his feet by `src/gait.ts`; where he goes and when he lets go come from `src/dressing.ts`; the pilot's hands follow the canard deflection and the warp the engine applied | `src/people.ts`, `src/gait.ts` | `apps/kitchen-web/src/three/models/people.ts` |
 
-## Not modelled
+## Not modelled, and what the page does about it
 
-- **Ground effect.** The flight builds its vortex-lattice operator without ground images. Only `fs-flyer`
-  `campaign.rs` uses `fs_wing::images::CertifiedGround`.
-- **Added mass.** `aircraft.rs` states that the noncirculatory terms are not assembled.
-- **Sideslip and banked translation.**
-- **Skid contact on landing.**
+- **Ground-effect induced-drag factor.** Vortex images raise wing and canard
+  lift/circulation through `fs-wing`, while the classical CG-lumped
+  `InducedDragGroup` still scales induced drag with free-air `|F_perp|^2`.
+- **Structural impact.** An arrival on the canard or a wingtip is not caught; the
+  skids' contact is the only ground contact. A touchdown faster than 2 m/s of sink
+  is reported as a hard arrival, with its sink rate and this limit. The 2 m/s is a
+  wording threshold (a 20 cm free fall), not a law.
+- **Flight is a criterion the page states.** A run counts as flown when, off the
+  rail and off the sand, the lift once carried the weight. The card shows both
+  numbers.
+- **Range.** The engine has none; the page ends a run that leaves the ground the
+  diorama covers (`OUT_OF_SITE_M`) and says so.
+- **Engine-off flight.** Below about 11 rad/s of propeller speed the fixed closure
+  replaces the lattice and carries no canard term. The page holds full throttle.
+- **The sand has no static friction.** The regularized friction creeps: a parked
+  aircraft drifts downwind at a few centimetres per second.
+- **Engine speed.** The drive card's flat torque curve lets the engine rise to
+  about 1,430 rpm as airspeed builds, against the record's 1,025.
 
-## The December 17 runs end on the rail
+## Retired modules
 
-The menu's "1903 PILOT MODEL" and "FIXED CONTROLS" modes, and stage 1 of the guided journey, run seed 1903.
-- With fixed controls, or with pilot member 2 or 3, that scenario ends `RailEndWithoutLift` at tick 978.
-- The test `original_dec17_reference_reports_the_corrected_rail_shortfall`
-  (`crates/fs-flyer/tests/simloop_battery.rs`) pins this.
-- The menu and the journey caption say so (`src/menu.ts`, `src/journey.ts`).
+The modules below are no longer imported by `src/main.ts`. They served the earlier
+3-DOF page (`fs_flyer::simloop::SimLoop`), its JSON envelope, its field
+instruments and its menu. Their tests still run. They await the owner's approval
+to delete.
 
-## Labels on the page
+`src/sim/` (10 files), `src/transport/leasedRing.ts`, `pool.ts`, `schedule.ts`,
+`seqlock.ts`, `src/menu.ts`, `journey.ts`, `lessons.ts`, `challenges.ts`,
+`landingScore.ts`, `missions/flights.ts`, `instruments.ts`, `eigenView.ts`,
+`lateralView.ts`, `porpoisesView.ts`, `sweeps.ts`, `tracers.ts`, `fieldViz.ts`,
+`forceOverlay.ts`, `evidenceBadges.ts`, `applicability.ts`, `scorecardBridge.ts`,
+`gauges.ts`, `hudDials.ts`, `photoMode.ts`, `renderer.ts`, `capability.ts`,
+`bench/`, and `e2e/run.mjs`, `bench.mjs`, `photoExport.mjs`, `boot.mjs`, which bind
+that page's console stages.
 
-- **Ground effect.** The ground-effect lesson (`src/lessons.ts`) teaches the certified ground-image model. Its
-  first step also says that this page's flight is solved in free air.
-- **Sound.** The menu's key card shows `AUDIO_DISCLAIMER_LABEL` (`src/audio.ts`): synthesized sound design, not
-  an acoustic simulation.
-- **Landing score.** `src/landingScore.ts` grades the sink rate against declared bands, 1.2 and 2.5 m/s, for
-  which no source is cited. The sink rate is sin θ·u − cos θ·w from the final frame.
-- **Gust seeds.** The flight 1 and flight 4 challenges (`src/challenges.ts`) change only the gust seed. The
-  headwind is 11 m/s for every flight.
+The earlier page's built figures, `src/figure.ts` and `src/figure3d.ts`, joined them when
+the kitchen lab's people replaced them.

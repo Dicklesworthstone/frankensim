@@ -5,8 +5,8 @@
 //! entropy accounting, scheduled boundary changes and coupled acceptance remain
 //! authoritative. Never add the diagnostic wall-to-fluid power as another source.
 
-use super::*;
 use super::laws::{FlowConvectionError, FlowConvectionPoint};
+use super::*;
 use crate::graph::thermal::medium::convection::deposition::{
     CellConvectionEvaluation, ConvectionSourceError,
     source::{SurfaceConvectionMaterialSample, material_at},
@@ -31,8 +31,14 @@ pub struct GraphConvectiveReservoir {
 pub enum GraphReservoirConvectionError {
     Source(SourceGraphError),
     Convection(SourceCellConvectionError<SourceGraphError>),
-    Geometry { cell: CellId, source: MaterialConvectionError },
-    Envelope { cell: CellId, source: MaterialConvectionError },
+    Geometry {
+        cell: CellId,
+        source: MaterialConvectionError,
+    },
+    Envelope {
+        cell: CellId,
+        source: MaterialConvectionError,
+    },
 }
 impl core::fmt::Display for GraphReservoirConvectionError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
@@ -106,7 +112,9 @@ impl<M> ResolvedReservoirConvection<M> {
             return Err(ConvectionSourceError::Cancelled);
         }
         destination.reservoir_w_k.extend(
-            self.reservoir_w_k.iter().map(|(&cell, &conductance)| (cell, conductance)),
+            self.reservoir_w_k
+                .iter()
+                .map(|(&cell, &conductance)| (cell, conductance)),
         );
         Ok(())
     }
@@ -119,8 +127,12 @@ fn native_error(error: ConvectionSourceError) -> GraphReservoirConvectionError {
 fn law_error(cell: CellId, error: FlowConvectionError) -> GraphReservoirConvectionError {
     match error {
         FlowConvectionError::Source(error) => GraphReservoirConvectionError::Source(error),
-        FlowConvectionError::Geometry(source) => GraphReservoirConvectionError::Geometry { cell, source },
-        FlowConvectionError::Envelope(source) => GraphReservoirConvectionError::Envelope { cell, source },
+        FlowConvectionError::Geometry(source) => {
+            GraphReservoirConvectionError::Geometry { cell, source }
+        }
+        FlowConvectionError::Envelope(source) => {
+            GraphReservoirConvectionError::Envelope { cell, source }
+        }
     }
 }
 
@@ -141,7 +153,9 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
         || bindings.len() > maximum_reservoirs
         || bindings.len() > thermal.cells().len()
     {
-        return Err(invalid("bounded active prescribed reservoir count required"));
+        return Err(invalid(
+            "bounded active prescribed reservoir count required",
+        ));
     }
     let gravity = laws::gravity(core).map_err(source_error)?;
     let mut ids = BTreeSet::new();
@@ -152,21 +166,34 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
         if !ids.insert(binding.fluid_cell) {
             return Err(invalid("duplicate convective reservoir binding"));
         }
-        let reservoir = thermal.cells()
+        let reservoir = thermal
+            .cells()
             .get(&binding.fluid_cell)
             .and_then(|cell| cell.boundary.reservoir)
             .ok_or_else(|| invalid("convective wall requires an existing native reservoir"))?;
         if reservoir.conductance_w_k != 0.0 {
-            return Err(invalid("convective reservoir requires zero authored conductance"));
+            return Err(invalid(
+                "convective reservoir requires zero authored conductance",
+            ));
         }
         if !positive(binding.characteristic_length.value()) {
-            return Err(invalid("convective reservoir requires positive finite characteristic length"));
+            return Err(invalid(
+                "convective reservoir requires positive finite characteristic length",
+            ));
         }
         let law = laws::resolve(
-            core, thermal, flow, binding.fluid_cell, binding.law, gravity,
-        ).map_err(|error| law_error(binding.fluid_cell, error))?;
-        law.admit_property_temperature(binding.property_temperature).map_err(native_error)?;
-        law.admit_geometry(binding.characteristic_length).map_err(native_error)?;
+            core,
+            thermal,
+            flow,
+            binding.fluid_cell,
+            binding.law,
+            gravity,
+        )
+        .map_err(|error| law_error(binding.fluid_cell, error))?;
+        law.admit_property_temperature(binding.property_temperature)
+            .map_err(native_error)?;
+        law.admit_geometry(binding.characteristic_length)
+            .map_err(native_error)?;
         ordered.push((binding, law));
     }
     ordered.sort_by_key(|(binding, _)| binding.fluid_cell);
@@ -175,12 +202,14 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
     for (binding, law) in ordered {
         poll(cx).map_err(source_error)?;
         let fluid_cell = binding.fluid_cell;
-        let reservoir = thermal.cells()
+        let reservoir = thermal
+            .cells()
             .get(&fluid_cell)
             .and_then(|cell| cell.boundary.reservoir)
             .ok_or_else(|| invalid("missing admitted prescribed wall reservoir"))?;
         let wall_temperature_k = reservoir.temperature_k;
-        let fluid_temperature_k = thermal.temperature_k(fluid_cell)
+        let fluid_temperature_k = thermal
+            .temperature_k(fluid_cell)
             .map_err(|error| native_error(ConvectionSourceError::from(error)))?;
         let property_temperature_k = match binding.property_temperature {
             ConvectionPropertyTemperature::Reservoir => fluid_temperature_k,
@@ -190,26 +219,39 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
         };
         let primary = material_at(fluid_cell, property_temperature_k, || {
             resolve(Temperature::new(property_temperature_k))
-        }).map_err(GraphReservoirConvectionError::Convection)?;
+        })
+        .map_err(GraphReservoirConvectionError::Convection)?;
         let transport = primary.thermal.transport();
-        core.admit_density(fluid_cell, transport).map_err(source_error)?;
+        core.admit_density(fluid_cell, transport)
+            .map_err(source_error)?;
         let surface = if law.needs_surface_viscosity() {
             poll(cx).map_err(source_error)?;
-            Some(material_at(fluid_cell, wall_temperature_k, || {
-                resolve(Temperature::new(wall_temperature_k))
-            }).map_err(GraphReservoirConvectionError::Convection)?)
-        } else { None };
-        let resolved = law.resolve(
-            &primary.thermal, surface.as_ref().map(|surface| &surface.thermal),
-        ).map_err(native_error)?;
-        resolved.admit_area(reservoir.area_m2, binding.characteristic_length).map_err(native_error)?;
+            Some(
+                material_at(fluid_cell, wall_temperature_k, || {
+                    resolve(Temperature::new(wall_temperature_k))
+                })
+                .map_err(GraphReservoirConvectionError::Convection)?,
+            )
+        } else {
+            None
+        };
+        let resolved = law
+            .resolve(
+                &primary.thermal,
+                surface.as_ref().map(|surface| &surface.thermal),
+            )
+            .map_err(native_error)?;
+        resolved
+            .admit_area(reservoir.area_m2, binding.characteristic_length)
+            .map_err(native_error)?;
         let evaluation = evaluate_convection_state(
             &transport,
             wall_temperature_k,
             Temperature::new(fluid_temperature_k),
             binding.characteristic_length,
             resolved,
-        ).map_err(|error| native_error(ConvectionSourceError::Material(error)))?;
+        )
+        .map_err(|error| native_error(ConvectionSourceError::Material(error)))?;
         // Identical actual-source and signed old/new/crossing admission to
         // finite walls; maximum-speed envelopes are never substituted for Q.
         laws::admit_envelope(
@@ -226,14 +268,17 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
                 thermal: &primary.thermal,
                 surface: surface.as_ref().map(|surface| &surface.thermal),
             },
-        ).map_err(|error| law_error(fluid_cell, error))?;
+        )
+        .map_err(|error| law_error(fluid_cell, error))?;
         let conductance_w_k = match &evaluation {
             Some(sample) => reservoir.area_m2 * sample.coefficient.value.value(),
             None => 0.0,
         };
         let difference = wall_temperature_k - fluid_temperature_k;
         let heat_into_fluid_w = conductance_w_k * difference;
-        if !nonnegative(conductance_w_k) || !difference.is_finite() || !heat_into_fluid_w.is_finite()
+        if !nonnegative(conductance_w_k)
+            || !difference.is_finite()
+            || !heat_into_fluid_w.is_finite()
             || (evaluation.is_some() && reservoir.area_m2 > 0.0 && conductance_w_k == 0.0)
             || (conductance_w_k != 0.0 && difference != 0.0 && heat_into_fluid_w == 0.0)
         {
@@ -255,5 +300,8 @@ pub(in super::super) fn evaluate<M: ThermalFluidTransport>(
         });
     }
     poll(cx).map_err(source_error)?;
-    Ok(ResolvedReservoirConvection { reservoir_w_k, samples })
+    Ok(ResolvedReservoirConvection {
+        reservoir_w_k,
+        samples,
+    })
 }

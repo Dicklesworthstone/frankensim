@@ -6,20 +6,24 @@
 //! fixed-reference-inventory approximation, not compressible pressure evolution.
 
 use super::conduction::{GraphConductionError, GraphConductiveLink, ResolvedGraphConduction};
-use super::convection::{GraphConvectionError, GraphConvectiveLink, GraphSourceHeat};
 use super::convection::conjugate::{
     GraphConjugateError, PreparedGraphConjugateLinks, ResolvedGraphSurfaceConjugateHeat,
 };
-use super::convection::reservoir::{GraphConvectiveReservoir, GraphReservoirConvectionError, GraphReservoirHeat};
-use super::convection::developing::{GraphDevelopingConvectionError, GraphDevelopingHeat, GraphDevelopingSection};
 use super::convection::developing::conjugate::{
     PreparedGraphDevelopingConjugateLinks, ResolvedGraphDevelopingConjugateHeat,
 };
+use super::convection::developing::{
+    GraphDevelopingConvectionError, GraphDevelopingHeat, GraphDevelopingSection,
+};
+use super::convection::reservoir::{
+    GraphConvectiveReservoir, GraphReservoirConvectionError, GraphReservoirHeat,
+};
+use super::convection::{GraphConvectionError, GraphConvectiveLink, GraphSourceHeat};
 use super::*;
+use fs_material::thermal::conduction::LayerConductionConfig;
 use fs_material::thermochemical_gas::{
     ResolvedThermochemicalGasState, energy::enthalpy::GasEnthalpyLaw,
 };
-use fs_material::thermal::conduction::LayerConductionConfig;
 
 pub struct GasGraphSources<'a> {
     source: &'a GasEnthalpyLaw,
@@ -373,9 +377,15 @@ impl<'a> GasGraphSources<'a> {
         report: &InertialGraphReport,
         bindings: &[GraphConvectiveReservoir],
         maximum_reservoirs: usize,
-    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError> {
+    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError>
+    {
         self.evaluate_reservoir_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), bindings, maximum_reservoirs,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            bindings,
+            maximum_reservoirs,
         )
     }
 
@@ -393,12 +403,16 @@ impl<'a> GasGraphSources<'a> {
         duration_s: f64,
         bindings: &[GraphConvectiveReservoir],
         maximum_reservoirs: usize,
-    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError> {
+    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError>
+    {
         self.evaluate_reservoir_flow(
             cx,
             thermal,
             sources,
-            GraphFlow::QuasiSteady { hydraulics, duration_s },
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
             bindings,
             maximum_reservoirs,
         )
@@ -413,8 +427,10 @@ impl<'a> GasGraphSources<'a> {
         flow: GraphFlow<'_>,
         bindings: &[GraphConvectiveReservoir],
         maximum_reservoirs: usize,
-    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError> {
-        let admission = self.admit_flow(cx, thermal, sources, flow)
+    ) -> Result<GraphReservoirHeat<ResolvedThermochemicalGasState>, GraphReservoirConvectionError>
+    {
+        let admission = self
+            .admit_flow(cx, thermal, sources, flow)
             .map_err(GraphReservoirConvectionError::Source)?;
         let convection = convection::reservoir::evaluate(
             &self.core,
@@ -425,7 +441,10 @@ impl<'a> GasGraphSources<'a> {
             maximum_reservoirs,
             |t| resolve_gas(self.source, t),
         )?;
-        Ok(GraphReservoirHeat { admission, convection })
+        Ok(GraphReservoirHeat {
+            admission,
+            convection,
+        })
     }
 
     /// Original gas developing film at the conducting wall's actual surface.
@@ -439,9 +458,17 @@ impl<'a> GasGraphSources<'a> {
         report: &InertialGraphReport,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>, GraphConjugateError> {
+    ) -> Result<
+        ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>,
+        GraphConjugateError,
+    > {
         self.evaluate_developing_conjugate_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), prepared, config,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            prepared,
+            config,
         )
     }
 
@@ -457,10 +484,20 @@ impl<'a> GasGraphSources<'a> {
         duration_s: f64,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>, GraphConjugateError> {
+    ) -> Result<
+        ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>,
+        GraphConjugateError,
+    > {
         self.evaluate_developing_conjugate_flow(
-            cx, thermal, sources, GraphFlow::QuasiSteady { hydraulics, duration_s },
-            prepared, config,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
+            prepared,
+            config,
         )
     }
 
@@ -473,14 +510,25 @@ impl<'a> GasGraphSources<'a> {
         flow: GraphFlow<'_>,
         prepared: &PreparedGraphDevelopingConjugateLinks<'_, '_>,
         config: LayerConductionConfig,
-    ) -> Result<ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>, GraphConjugateError> {
-        let admission = self.admit_flow(cx, thermal, sources, flow)
-            .map_err(|error| GraphConjugateError::Developing(
-                GraphDevelopingConvectionError::Source(error),
-            ))?;
-        prepared.resolve(&self.core, cx, thermal, flow, admission, config,
+    ) -> Result<
+        ResolvedGraphDevelopingConjugateHeat<ResolvedThermochemicalGasState>,
+        GraphConjugateError,
+    > {
+        let admission = self
+            .admit_flow(cx, thermal, sources, flow)
+            .map_err(|error| {
+                GraphConjugateError::Developing(GraphDevelopingConvectionError::Source(error))
+            })?;
+        prepared.resolve(
+            &self.core,
+            cx,
+            thermal,
+            flow,
+            admission,
+            config,
             convection::developing::DevelopingFluid::Gas,
-            |t| resolve_gas(self.source, t))
+            |t| resolve_gas(self.source, t),
+        )
     }
 
     /// Section-integrated original duct relation with the original gas source.
@@ -494,9 +542,15 @@ impl<'a> GasGraphSources<'a> {
         report: &InertialGraphReport,
         bindings: &[GraphDevelopingSection],
         maximum_sections: usize,
-    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError> {
+    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError>
+    {
         self.evaluate_developing_flow(
-            cx, thermal, sources, GraphFlow::Inertial(report), bindings, maximum_sections,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::Inertial(report),
+            bindings,
+            maximum_sections,
         )
     }
 
@@ -512,10 +566,18 @@ impl<'a> GasGraphSources<'a> {
         duration_s: f64,
         bindings: &[GraphDevelopingSection],
         maximum_sections: usize,
-    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError> {
+    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError>
+    {
         self.evaluate_developing_flow(
-            cx, thermal, sources, GraphFlow::QuasiSteady { hydraulics, duration_s },
-            bindings, maximum_sections,
+            cx,
+            thermal,
+            sources,
+            GraphFlow::QuasiSteady {
+                hydraulics,
+                duration_s,
+            },
+            bindings,
+            maximum_sections,
         )
     }
 
@@ -528,14 +590,24 @@ impl<'a> GasGraphSources<'a> {
         flow: GraphFlow<'_>,
         bindings: &[GraphDevelopingSection],
         maximum_sections: usize,
-    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError> {
-        let admission = self.admit_flow(cx, thermal, sources, flow)
+    ) -> Result<GraphDevelopingHeat<ResolvedThermochemicalGasState>, GraphDevelopingConvectionError>
+    {
+        let admission = self
+            .admit_flow(cx, thermal, sources, flow)
             .map_err(GraphDevelopingConvectionError::Source)?;
         let convection = convection::developing::evaluate(
-            &self.core, cx, thermal, flow, bindings, maximum_sections,
+            &self.core,
+            cx,
+            thermal,
+            flow,
+            bindings,
+            maximum_sections,
             convection::developing::DevelopingFluid::Gas,
             |t| resolve_gas(self.source, t),
         )?;
-        Ok(GraphDevelopingHeat { admission, convection })
+        Ok(GraphDevelopingHeat {
+            admission,
+            convection,
+        })
     }
 }

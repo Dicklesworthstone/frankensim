@@ -1,0 +1,18 @@
+(assembly "synthetic_phase_change_calorimeter"
+  (version 1) (units "SI") (seed 0x114)
+  (versions (constellation "2026-07") (workspace "synthetic-example-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 101325Pa)
+  (time-plan :horizon 40s :dt 1s :scheme explicit :sample-rate 1Hz)
+  ; Authored synthetic material: a 1 kg lump, with no heat loss or volume change.
+  (part "sample" :kind solid :geometry (box 1m 1m 1m)
+    :material "synthetic-phase-change-calorimeter" :query-temp 300K
+    :physics (thermal) :fidelity lumped :max-work-units 10000
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+              :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+              :temperature 305K))
+  (source "heater" :part "sample" :port "heat_source" :history (constant 1000W))
+  (probe "temperature" :kind field-quantity :target "sample"
+    :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 1Hz))

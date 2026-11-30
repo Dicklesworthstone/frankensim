@@ -622,7 +622,7 @@ impl Reactor {
         // The accepted second stage is stiffly accurate. Keep the forcing
         // separate from `base`: base+h*(1-gamma)*r(stage1) need not describe
         // any admissible composition or caloric state.
-        const GAMMA: f64 = 1.0 - core::f64::consts::FRAC_1_SQRT_2;
+        use fs_time::{SDIRK2_A21, SDIRK2_GAMMA as GAMMA};
         let heat = HeatStage::implicit(
             base_state.heat_density_j_m3,
             heat_exchange,
@@ -643,14 +643,14 @@ impl Reactor {
         // Every successful implicit_stage exit has evaluated reaction rates
         // at exactly the returned state. Reserve this sole extra vector once.
         for (forcing, rate) in stage_forcing.iter_mut().zip(self.state.rates()) {
-            *forcing = ((1.0 - GAMMA) * step) * rate;
+            *forcing = (SDIRK2_A21 * step) * rate;
             if !forcing.is_finite() {
                 return Err(failed(step, "unrepresentable SDIRK stage forcing"));
             }
         }
         let heat_forcing = heat_exchange.map_or(Ok(0.0), |exchange| {
             exchange.increment_density(
-                (1.0 - GAMMA) * step,
+                SDIRK2_A21 * step,
                 stage.temperature.value(),
                 stage.heat_density_j_m3,
                 self.volume,

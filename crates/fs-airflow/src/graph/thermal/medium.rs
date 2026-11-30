@@ -9,12 +9,14 @@
 //! no pump correction or liquid phase validity is inferred.
 
 pub mod convection;
+pub mod fan;
 /// Source-backed molecular gas-film resistance for solid/vapor deposition.
 pub mod mass_transfer;
-pub mod fan;
 pub mod series;
 pub mod steady_gas;
-pub use series::{FlowHeatSection, MaterialFlowPath, MaterialHeatExchange, MAX_MATERIAL_FLOW_SECTIONS};
+pub use series::{
+    FlowHeatSection, MAX_MATERIAL_FLOW_SECTIONS, MaterialFlowPath, MaterialHeatExchange,
+};
 
 use fs_convection::{
     CorrelationError, CorrelationId, CorrelationRobinBoundary, HeatTransferCoefficient,
@@ -33,10 +35,12 @@ use fs_material::thermochemical_gas::ResolvedThermochemicalGasState;
 use fs_material::thermochemical_gas::nonideal::ResolvedThermochemicalRealGasState;
 use fs_qty::{Area, Density, Length, Temperature, VolumetricFlowRate};
 
+use super::transport::TransportAir;
 use crate::conjugate::{AirPath, AirSegment};
 use crate::{AirflowError, LossElement, sharp_edged_orifice_loss};
-use super::transport::TransportAir;
-use convection::{ForcedConvectionSettings, MaterialConvectionError, evaluate_forced_from_material};
+use convection::{
+    ForcedConvectionSettings, MaterialConvectionError, evaluate_forced_from_material,
+};
 
 /// Borrow the actual material authority; no second property registry or presets.
 ///
@@ -115,7 +119,10 @@ pub struct FlowHeatGeometry {
 #[derive(Debug)]
 pub enum MediumFlowError {
     /// Invalid physical input or unrepresentable derived value.
-    Invalid { field: &'static str, value_bits: u64 },
+    Invalid {
+        field: &'static str,
+        value_bits: u64,
+    },
     /// Shared material-transport admission refused this state.
     Material(MaterialError),
     /// A uniform-heat-flux correlation is incompatible with this constant-wall-temperature channel.
@@ -132,7 +139,9 @@ impl core::fmt::Display for MediumFlowError {
 }
 impl std::error::Error for MediumFlowError {}
 impl From<MaterialError> for MediumFlowError {
-    fn from(error: MaterialError) -> Self { Self::Material(error) }
+    fn from(error: MaterialError) -> Self {
+        Self::Material(error)
+    }
 }
 impl From<MaterialConvectionError> for MediumFlowError {
     fn from(error: MaterialConvectionError) -> Self {
@@ -143,14 +152,24 @@ impl From<MaterialConvectionError> for MediumFlowError {
     }
 }
 impl From<CorrelationError> for MediumFlowError {
-    fn from(error: CorrelationError) -> Self { Self::Correlation(error) }
+    fn from(error: CorrelationError) -> Self {
+        Self::Correlation(error)
+    }
 }
 impl From<AirflowError> for MediumFlowError {
-    fn from(error: AirflowError) -> Self { Self::Airflow(error) }
+    fn from(error: AirflowError) -> Self {
+        Self::Airflow(error)
+    }
 }
 fn positive(field: &'static str, value: f64) -> Result<f64, MediumFlowError> {
-    if value.is_finite() && value > 0.0 { Ok(value) }
-    else { Err(MediumFlowError::Invalid { field, value_bits: value.to_bits() }) }
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(MediumFlowError::Invalid {
+            field,
+            value_bits: value.to_bits(),
+        })
+    }
 }
 
 impl<'a> FrozenFlowMedium<'a> {
@@ -167,10 +186,18 @@ impl<'a> FrozenFlowMedium<'a> {
     /// Bind the existing sharp-edged-orifice loss to this medium's density.
     /// Its Reynolds plateau still requires the ordinary post-solve regime audit.
     /// The original orifice evidence and the separate material evidence survive.
-    pub fn orifice_loss(self, name: &str, area: Area) -> Result<MaterialFlowLoss<'a>, MediumFlowError> {
+    pub fn orifice_loss(
+        self,
+        name: &str,
+        area: Area,
+    ) -> Result<MaterialFlowLoss<'a>, MediumFlowError> {
         let transport = self.transport_state()?;
-        let element = sharp_edged_orifice_loss(name, area, Density::new(transport.density_kg_m3()))?;
-        Ok(MaterialFlowLoss { medium: self, element })
+        let element =
+            sharp_edged_orifice_loss(name, area, Density::new(transport.density_kg_m3()))?;
+        Ok(MaterialFlowLoss {
+            medium: self,
+            element,
+        })
     }
 
     /// Build an actual forced-convection channel, not just sampled properties.
@@ -182,33 +209,63 @@ impl<'a> FrozenFlowMedium<'a> {
     /// downstream sensible-heat model computes a temperature rise; that is an
     /// explicit approximation, not source validity throughout the heated path.
     pub fn channel(
-        self, region: &str, flow: VolumetricFlowRate, inlet: Temperature,
-        geometry: FlowHeatGeometry, correlation: CorrelationId, direction: ThermalDirection,
+        self,
+        region: &str,
+        flow: VolumetricFlowRate,
+        inlet: Temperature,
+        geometry: FlowHeatGeometry,
+        correlation: CorrelationId,
+        direction: ThermalDirection,
     ) -> Result<MaterialFlowChannel<'a>, MediumFlowError> {
-        if matches!(correlation, CorrelationId::CircularDuctLaminarChf | CorrelationId::RectangularDuctLaminarChf) {
+        if matches!(
+            correlation,
+            CorrelationId::CircularDuctLaminarChf | CorrelationId::RectangularDuctLaminarChf
+        ) {
             return Err(MediumFlowError::UnsupportedCorrelation(correlation));
         }
         let q = positive("volume flow", flow.value())?;
         let area = positive("flow area", geometry.flow_area.value())?;
-        let length = positive("characteristic length", geometry.characteristic_length.value())?;
+        let length = positive(
+            "characteristic length",
+            geometry.characteristic_length.value(),
+        )?;
         let heated = positive("heated length", geometry.heated_length.value())?;
         positive("wetted area", geometry.wetted_area.value())?;
         let velocity = positive("velocity", q / area)?;
         let result = evaluate_forced_from_material(
-            correlation, &self, velocity, geometry.characteristic_length,
+            correlation,
+            &self,
+            velocity,
+            geometry.characteristic_length,
             ForcedConvectionSettings {
-                length_over_hydraulic_diameter: Some(positive("heated length ratio", heated / length)?),
+                length_over_hydraulic_diameter: Some(positive(
+                    "heated length ratio",
+                    heated / length,
+                )?),
                 aspect_ratio: geometry.aspect_ratio,
                 direction,
             },
         )?;
         let (transport, evaluation, coefficient) = result.into_parts();
-        let segment = AirSegment::new(region, geometry.wetted_area.value(), coefficient.value.value())?;
-        let path = AirPath::new(
-            inlet.value(), positive("mass flow", transport.density_kg_m3() * q)?,
-            transport.specific_heat_j_kg_k(), vec![segment],
+        let segment = AirSegment::new(
+            region,
+            geometry.wetted_area.value(),
+            coefficient.value.value(),
         )?;
-        Ok(MaterialFlowChannel { medium: self, transport, geometry, evaluation, coefficient, path })
+        let path = AirPath::new(
+            inlet.value(),
+            positive("mass flow", transport.density_kg_m3() * q)?,
+            transport.specific_heat_j_kg_k(),
+            vec![segment],
+        )?;
+        Ok(MaterialFlowChannel {
+            medium: self,
+            transport,
+            geometry,
+            evaluation,
+            coefficient,
+            path,
+        })
     }
 }
 
@@ -221,10 +278,14 @@ pub struct MaterialFlowLoss<'a> {
 impl<'a> MaterialFlowLoss<'a> {
     /// Underlying loss for the existing series/parallel or graph solver.
     #[must_use]
-    pub const fn element(&self) -> &LossElement { &self.element }
+    pub const fn element(&self) -> &LossElement {
+        &self.element
+    }
     /// Source authority; cloning a detached element does not copy this binding.
     #[must_use]
-    pub const fn medium(&self) -> FrozenFlowMedium<'a> { self.medium }
+    pub const fn medium(&self) -> FrozenFlowMedium<'a> {
+        self.medium
+    }
 }
 
 /// Source-bound convection, conduction-boundary lowering and transported heat.
@@ -240,25 +301,39 @@ pub struct MaterialFlowChannel<'a> {
 impl<'a> MaterialFlowChannel<'a> {
     /// Actual channel consumed by the existing conjugate coupling drivers.
     #[must_use]
-    pub const fn path(&self) -> &AirPath { &self.path }
+    pub const fn path(&self) -> &AirPath {
+        &self.path
+    }
     /// Original source medium (including full receipts for resolved variants).
     #[must_use]
-    pub const fn medium(&self) -> FrozenFlowMedium<'a> { self.medium }
+    pub const fn medium(&self) -> FrozenFlowMedium<'a> {
+        self.medium
+    }
     /// Exact snapshot shared by momentum and heat-transfer coefficients.
     #[must_use]
-    pub const fn transport(&self) -> &FluidTransportState { &self.transport }
+    pub const fn transport(&self) -> &FluidTransportState {
+        &self.transport
+    }
     /// Original correlation evidence; material uncertainty is not promoted into it.
     #[must_use]
-    pub const fn coefficient(&self) -> &Evidence<HeatTransferCoefficient> { &self.coefficient }
+    pub const fn coefficient(&self) -> &Evidence<HeatTransferCoefficient> {
+        &self.coefficient
+    }
     /// Original Nusselt evaluation, including admitted dimensionless groups.
     #[must_use]
-    pub const fn correlation(&self) -> &NusseltEvaluation { &self.evaluation }
+    pub const fn correlation(&self) -> &NusseltEvaluation {
+        &self.evaluation
+    }
     /// Lower exactly this coefficient through the existing conduction Robin seam.
     /// A conjugate solve supplies its effective reference, not a second coolant.
-    pub fn robin_boundary(&self, reference: Temperature) -> Result<CorrelationRobinBoundary, MediumFlowError> {
+    pub fn robin_boundary(
+        &self,
+        reference: Temperature,
+    ) -> Result<CorrelationRobinBoundary, MediumFlowError> {
         Ok(self.evaluation.robin_boundary(
             ThermalConductivity::new(self.transport.thermal_conductivity_w_m_k()),
-            self.geometry.characteristic_length, reference,
+            self.geometry.characteristic_length,
+            reference,
         )?)
     }
 }

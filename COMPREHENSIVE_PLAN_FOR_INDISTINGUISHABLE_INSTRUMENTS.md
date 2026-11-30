@@ -1,5 +1,7 @@
 # Comprehensive Plan: Instruments Indistinguishable from Real Recordings
 
+> **Plan status (2026-11-24):** Active instrument-program design reference; convergence onto library modules, provenance-tagged cards, and committed grade ledgers is governed by epic `frankensim-rc-1109-root-3gc12` (`.10.1`, `.12.*`, label `reality-check-2026-11-09`).
+
 Status: **v5.1, 2026-10-16 (IndigoLeopard: Beads publication sync, building on MagentaBadger's v5 and the Codex reviews).** v1 came out of the reality check. v2 folded in two reviews (physics, execution). v3 re-centred the plan on generic physics modules after inventorying the workspace at HEAD `47a361a87`. v4 folded in four independent reviews of v3:
 - numerical methods and architecture;
 - musical-acoustics completeness;

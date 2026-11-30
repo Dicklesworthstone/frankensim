@@ -22,7 +22,7 @@ use fs_plate::fatigue::{
     FatiguePlate, PlateFatigueError, PlateFatigueSection, PlateFindleyBudget, PlateFindleyGauge,
 };
 use fs_plate::{AssemblyOptions, EdgeSupport, PlateMesh};
-use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+use fs_qty::semantic::{MoistureBasis, QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, Dims, Pressure, QuantitySpec};
 use std::sync::Arc;
 
@@ -333,13 +333,17 @@ fn sourced(
         QuantityKind::AbsoluteTemperature,
         ValueForm::Static,
     ));
+    let relative_humidity = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::Moisture(MoistureBasis::RelativeHumidity),
+        ValueForm::Static,
+    ));
     let domain = ValidityDomain::unconstrained()
         .with_quantity("T", absolute, 290.0, 310.0)
-        .with_quantity("humidity", QuantitySpec::dimensional(Dims::NONE), 0.0, 1.0);
+        .with_quantity("humidity", relative_humidity, 0.0, 1.0);
     let point = QueryPoint::new()
         .with_quantity("T", absolute, 300.0)
         .unwrap()
-        .with_quantity("humidity", QuantitySpec::dimensional(Dims::NONE), humidity)
+        .with_quantity("humidity", relative_humidity, humidity)
         .unwrap();
     let mut rows = ClaimSet::new();
     let mut values = vec![

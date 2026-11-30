@@ -1,0 +1,231 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.55,
+    "t_amb_k": 305.15
+  },
+  "assembly_id": "kx-btuwall-01a-walkin-and-blast-chiller",
+  "batches": [
+    {
+      "batch_id": "stock-2in-shallow",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 0.99,
+      "initial_temp_k": 330.37,
+      "mass_kg": 4.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 45.0,
+      "vessel_id": "pan-2in-uncovered"
+    },
+    {
+      "batch_id": "stock-4in-deep",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 0.99,
+      "initial_temp_k": 330.37,
+      "mass_kg": 9.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 95.0,
+      "vessel_id": "pan-4in-foil-covered"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 30.0,
+      "circuit_id": "ckt-walkin-1ph-30a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 40.0,
+      "circuit_id": "ckt-blast-3ph-40a",
+      "phases": 3,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-WALKIN-COOLER-18K",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-walkin-1ph-30a",
+      "depth_mm": 3048.0,
+      "fixture_id": "walkin-cooler-main",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 2438.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cooling_coil": "2cea2d500658d2d3ff0f49ea27d46fb9c0e564b210d522168287ae24cb97c027",
+        "doorway": "b08bf65582220f4491b11a358f19f50a5d4b30d2dbcb34dd66692eb75e6dede7",
+        "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 2000.0,
+      "si_parameters": {
+        "cop_nominal": 2.65,
+        "door_height_m": 1.981,
+        "door_width_m": 0.914,
+        "evaporator_capacity_w": 5275.0,
+        "pan_load_count": 25.0
+      },
+      "width_mm": 3810.0,
+      "x_mm": 500.0,
+      "y_mm": 500.0
+    },
+    {
+      "archetype_id": "ARCH-BLAST-CHILLER-15PAN",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-blast-3ph-40a",
+      "depth_mm": 900.0,
+      "fixture_id": "blast-chiller-15pan",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 1850.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "cooling_coil": "5ea04e807603b46ddedf198f73a552f23d7c89fc14af4afd031789828c8e0a26",
+        "refrigerant": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66"
+      },
+      "rack_pitch_mm": 110.0,
+      "rated_power_w": 7850.0,
+      "si_parameters": {
+        "air_velocity_m_s": 5.0,
+        "evaporator_capacity_w": 14500.0,
+        "impingement_htc_w_m2_k": 45.0,
+        "setpoint_k": 268.15
+      },
+      "width_mm": 820.0,
+      "x_mm": 4800.0,
+      "y_mm": 500.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "fixture_id": "walkin-cooler-main",
+        "op": "OpenDoor",
+        "open_fraction": 1.0
+      },
+      "gesture_id": "g01-open-walkin-load",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "stock-2in-shallow",
+        "fixture_id": "walkin-cooler-main",
+        "op": "LoadVessel",
+        "vessel_id": "pan-2in-uncovered"
+      },
+      "gesture_id": "g02-load-2in-pan",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 30.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "stock-4in-deep",
+        "fixture_id": "walkin-cooler-main",
+        "op": "LoadVessel",
+        "vessel_id": "pan-4in-foil-covered"
+      },
+      "gesture_id": "g03-load-4in-pan",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 60.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "walkin-cooler-main",
+        "op": "CloseDoor"
+      },
+      "gesture_id": "g04-close-walkin-door",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 180.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "walkin-cooler-main",
+        "op": "OpenDoor",
+        "open_fraction": 1.0
+      },
+      "gesture_id": "g05-door-check-15m",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 900.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "walkin-cooler-main",
+        "op": "CloseDoor"
+      },
+      "gesture_id": "g06-door-close-15m",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 920.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.85,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-2in-uncovered",
+      "wall_thickness_mm": 0.9
+    },
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 2.4,
+      "form": "Full4In",
+      "height_mm": 100.0,
+      "length_mm": 530.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-4in-foil-covered",
+      "wall_thickness_mm": 0.9
+    }
+  ],
+  "walk_ins": [
+    {
+      "door_area_m2": 1.811,
+      "evaporator_capacity_w": 5275.0,
+      "fixture_id": "walkin-cooler-main",
+      "internal_volume_m3": 28.31,
+      "refrigerant_card_digest": "67193c7e43614ccbd32381bf3da29c3588e7710d40d8e3307f67a694e5cb8b66",
+      "setpoint_k": 274.82,
+      "walkin_id": "walkin-box-1",
+      "wall_r_value_m2_k_w": 4.4
+    }
+  ]
+}

@@ -1,0 +1,38 @@
+[package]
+name = "kitchengrade"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The Kitchen Ruler: deterministic standalone grader for Commercial Kitchen Digital Twins (dual repeatability rulers, conservation residuals, 3 null baselines, red refusals, >=25% holdout lock, SHA-256 JSONL grade ledger)."
+publish = false
+
+# Standalone nested workspace so kitchengrade builds cleanly with zero external
+# crates and zero coupling to the production workspace dependency graph.
+[workspace]
+
+[dependencies]
+
+[[bin]]
+name = "kitchengrade"
+path = "src/main.rs"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+neg_cmp_op_on_partial_ord = "allow"
+manual_midpoint = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+unreadable_literal = "allow"
+doc_markdown = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+module_name_repetitions = "allow"

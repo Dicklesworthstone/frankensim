@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-vegetable-pectin-softening
+redistribution	permitted	Published peer-reviewed thermal beta-elimination pectin softening kinetics for culinary vegetables; attribution retained
+citation	Vegetable cell-wall pectin beta-elimination thermal softening kinetics [provenance:empirical/borrowed]: Huang & Bourne (1983) J Texture Stud 14:1-9; Rizvi & Tong (1997) J Food Sci 62:1-4; Sila et al. (2009) Compr Rev Food Sci Food Saf 8:86-104
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

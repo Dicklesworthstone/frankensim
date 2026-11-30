@@ -347,6 +347,9 @@ where
     fn line_ends(&self) -> &[Option<usize>] {
         self.inner.line_ends()
     }
+    fn reads_mean_flows_only(&self) -> bool {
+        self.inner.reads_mean_flows_only()
+    }
     fn propose_on_line(
         &self,
         old: &Self::State,
@@ -458,10 +461,11 @@ where
         inputs: &[f64],
         z: &[f64],
         new: &mut Self::State,
+        cx: &Cx<'_>,
     ) -> Result<Receipt, Self::Error> {
         self.length("inputs", self.inputs, inputs.len())?;
         self.inner
-            .accept(old, dt_s, inputs, z, new)
+            .accept(old, dt_s, inputs, z, new, cx)
             .map_err(ObservationError::Owner)
     }
 }

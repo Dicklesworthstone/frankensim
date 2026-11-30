@@ -14,24 +14,43 @@ type Flow = DissipatingNetwork1d<ConstantTransport>;
 fn moving_wall_drive_survives_both_halves_of_actual_molecular_wave_step() {
     let g = gas(1, false, 0.0);
     let n = network(&g, &[0.2], false);
-    let mut wall = uniform_operator(&n, WallContact {
-        drag: WallDrag::MovingLinear { rate_per_s: 2.0, wall_velocity_m_s: 0.8 },
-        thermal: WallThermal::Lumped {
-            temperature_k: 1.0, heat_capacity_j_per_k: 0.5, conductance_w_per_k: 0.3,
+    let mut wall = uniform_operator(
+        &n,
+        WallContact {
+            drag: WallDrag::MovingLinear {
+                rate_per_s: 2.0,
+                wall_velocity_m_s: 0.8,
+            },
+            thermal: WallThermal::Lumped {
+                temperature_k: 1.0,
+                heat_capacity_j_per_k: 0.5,
+                conductance_w_per_k: 0.3,
+            },
         },
-    });
-    let mut flow = DissipatingNetwork1d::new(n,
-        law(&g, 0.004, 0.0, 0.02, 0.0), vec![], || false).unwrap();
+    );
+    let mut flow =
+        DissipatingNetwork1d::new(n, law(&g, 0.004, 0.0, 0.02, 0.0), vec![], || false).unwrap();
     let initial = inventory(&flow, &wall);
     let mut supplied_work = 0.0;
     for _ in 0..4 {
-        let report = flow.step_with_wall(&mut wall, Time::new(0.01),
-            DissipatingStepControl::default(), controls(), || false).unwrap();
+        let report = flow
+            .step_with_wall(
+                &mut wall,
+                Time::new(0.01),
+                DissipatingStepControl::default(),
+                controls(),
+                || false,
+            )
+            .unwrap();
         let halves = report.wall.unwrap();
         let work = halves.first.mechanical_work_to_gas_j + halves.second.mechanical_work_to_gas_j;
         let heat = halves.first.heat_to_gas_j + halves.second.heat_to_gas_j;
         close(report.boundary_change.energy, heat + work, 3e-12);
-        close(wall.last_report().unwrap().mechanical_work_to_gas_j, work, 3e-12);
+        close(
+            wall.last_report().unwrap().mechanical_work_to_gas_j,
+            work,
+            3e-12,
+        );
         assert!(work > 0.0);
         assert!(heat < 0.0);
         assert_eq!(wall.last_report().unwrap().external_heat_to_gas_j, 0.0);
@@ -54,26 +73,38 @@ fn coupled(g: &MixtureGas, contact: WallContact) -> (Flow, NetworkWallOperator<'
             right: Boundary::Reflecting,
         },
         || false,
-    ).unwrap();
+    )
+    .unwrap();
     let n = MixtureNetwork1d::new(
         vec![branch],
         vec![Plenum::new(0.1, g.conserved(&[2.0], 0.0, 4.0).unwrap()).unwrap()],
-        vec![PlenumConnection { branch: 0, end: BranchEnd::Right, plenum: 0 }],
+        vec![PlenumConnection {
+            branch: 0,
+            end: BranchEnd::Right,
+            plenum: 0,
+        }],
         || false,
-    ).unwrap();
+    )
+    .unwrap();
     let wall = uniform_operator(&n, contact);
     let flow = DissipatingNetwork1d::new(
         n,
         law(g, 0.004, 0.0, 0.02, 0.0),
         vec![Length::new(0.25)],
         || false,
-    ).unwrap();
+    )
+    .unwrap();
     (flow, wall)
 }
 fn states(flow: &Flow) -> (Vec<Vec<Conserved>>, Vec<Conserved>) {
     (
-        flow.branches().iter()
-            .map(|b| (0..b.cell_count()).map(|i| owned(b.cell(i).unwrap())).collect())
+        flow.branches()
+            .iter()
+            .map(|b| {
+                (0..b.cell_count())
+                    .map(|i| owned(b.cell(i).unwrap()))
+                    .collect()
+            })
             .collect(),
         flow.plenums().iter().map(|p| owned(p.state())).collect(),
     )
@@ -93,8 +124,18 @@ fn inventory(flow: &Flow, wall: &NetworkWallOperator) -> (f64, f64) {
         mass += plenum.volume_m3() * plenum.state().density();
         energy += plenum.volume_m3() * flow.gas().absolute_energy_density(plenum.state()).unwrap();
     }
-    for contact in wall.branch_contacts(0).unwrap().iter().chain(wall.plenum_contacts()) {
-        if let WallThermal::Lumped { temperature_k, heat_capacity_j_per_k, .. } = contact.thermal {
+    for contact in wall
+        .branch_contacts(0)
+        .unwrap()
+        .iter()
+        .chain(wall.plenum_contacts())
+    {
+        if let WallThermal::Lumped {
+            temperature_k,
+            heat_capacity_j_per_k,
+            ..
+        } = contact.thermal
+        {
             energy += heat_capacity_j_per_k * temperature_k;
         }
     }
@@ -111,10 +152,15 @@ fn coupled_finite_walls_close_storage_and_ports_and_zero_walls_retain_original_s
     for _ in 0..8 {
         let plenum_before = owned(flow.plenums()[0].state());
         let wall_before = wall_temperature(wall.plenum_contacts()[0]);
-        let report = flow.step_with_wall(
-            &mut wall, Time::new(0.01), DissipatingStepControl::default(),
-            controls(), || false,
-        ).unwrap();
+        let report = flow
+            .step_with_wall(
+                &mut wall,
+                Time::new(0.01),
+                DissipatingStepControl::default(),
+                controls(),
+                || false,
+            )
+            .unwrap();
         let halves = report.wall.unwrap();
         assert_eq!(halves.first.elapsed.value(), 0.5 * report.elapsed.value());
         assert_eq!(halves.second.elapsed.value(), 0.5 * report.elapsed.value());
@@ -145,17 +191,31 @@ fn coupled_finite_walls_close_storage_and_ports_and_zero_walls_retain_original_s
     }
     assert!(maximum_advective_energy > 1e-8);
     assert!(maximum_molecular_energy > 0.0);
-    let zero = WallContact { drag: WallDrag::None, thermal: WallThermal::Adiabatic };
+    let zero = WallContact {
+        drag: WallDrag::None,
+        thermal: WallThermal::Adiabatic,
+    };
     let (mut plain, _) = coupled(&g, zero);
     let (mut with_wall, mut zero_wall) = coupled(&g, zero);
-    let report = with_wall.step_with_wall(
-        &mut zero_wall, Time::new(0.01), DissipatingStepControl::default(),
-        controls(), || false,
-    ).unwrap();
-    plain.step(report.elapsed, DissipatingStepControl::default(), || false).unwrap();
+    let report = with_wall
+        .step_with_wall(
+            &mut zero_wall,
+            Time::new(0.01),
+            DissipatingStepControl::default(),
+            controls(),
+            || false,
+        )
+        .unwrap();
+    plain
+        .step(report.elapsed, DissipatingStepControl::default(), || false)
+        .unwrap();
     let actual = states(&with_wall);
     let expected = states(&plain);
-    for (a, b) in actual.0.iter().flatten().chain(&actual.1)
+    for (a, b) in actual
+        .0
+        .iter()
+        .flatten()
+        .chain(&actual.1)
         .zip(expected.0.iter().flatten().chain(&expected.1))
     {
         close(a.partial_densities[0], b.partial_densities[0], 3e-12);
@@ -173,17 +233,29 @@ fn late_coupled_cancellation_preserves_gas_walls_and_both_port_reports_then_reus
     let make = || {
         let (mut flow, mut wall) = coupled(&g, lumped());
         flow.step_with_wall(
-            &mut wall, Time::new(0.01), DissipatingStepControl::default(),
-            controls(), || false,
-        ).unwrap();
+            &mut wall,
+            Time::new(0.01),
+            DissipatingStepControl::default(),
+            controls(),
+            || false,
+        )
+        .unwrap();
         (flow, wall)
     };
     let (mut reference, mut reference_wall) = make();
     let mut polls = 0;
-    reference.step_with_wall(
-        &mut reference_wall, Time::new(0.01), DissipatingStepControl::default(),
-        controls(), || { polls += 1; false },
-    ).unwrap();
+    reference
+        .step_with_wall(
+            &mut reference_wall,
+            Time::new(0.01),
+            DissipatingStepControl::default(),
+            controls(),
+            || {
+                polls += 1;
+                false
+            },
+        )
+        .unwrap();
     assert!(polls > 1);
     let (mut flow, mut wall) = make();
     let before = states(&flow);
@@ -198,8 +270,14 @@ fn late_coupled_cancellation_preserves_gas_walls_and_both_port_reports_then_reus
     let impulses = wall.accepted_branch_impulses().unwrap().to_vec();
     let mut visits = 0;
     let result = flow.step_with_wall(
-        &mut wall, Time::new(0.01), DissipatingStepControl::default(),
-        controls(), || { visits += 1; visits >= polls },
+        &mut wall,
+        Time::new(0.01),
+        DissipatingStepControl::default(),
+        controls(),
+        || {
+            visits += 1;
+            visits >= polls
+        },
     );
     assert_eq!(result, Err(DissipatingNetworkError::Cancelled));
     assert_eq!(states(&flow), before);
@@ -213,20 +291,38 @@ fn late_coupled_cancellation_preserves_gas_walls_and_both_port_reports_then_reus
     assert_eq!(wall.plenum_contacts(), plenum_contacts);
     assert_eq!(wall.accepted_branch_impulses().unwrap(), impulses);
     flow.step_with_wall(
-        &mut wall, Time::new(0.01), DissipatingStepControl::default(),
-        controls(), || false,
-    ).unwrap();
+        &mut wall,
+        Time::new(0.01),
+        DissipatingStepControl::default(),
+        controls(),
+        || false,
+    )
+    .unwrap();
     let actual = states(&flow);
     let expected = states(&reference);
-    for (a, b) in actual.0.iter().flatten().chain(&actual.1)
+    for (a, b) in actual
+        .0
+        .iter()
+        .flatten()
+        .chain(&actual.1)
         .zip(expected.0.iter().flatten().chain(&expected.1))
     {
         close(a.partial_densities[0], b.partial_densities[0], 3e-12);
         close(a.momentum, b.momentum, 3e-12);
         close(a.energy, b.energy, 3e-11);
     }
-    for (a, b) in wall.branch_contacts(0).unwrap().iter().chain(wall.plenum_contacts())
-        .zip(reference_wall.branch_contacts(0).unwrap().iter().chain(reference_wall.plenum_contacts()))
+    for (a, b) in wall
+        .branch_contacts(0)
+        .unwrap()
+        .iter()
+        .chain(wall.plenum_contacts())
+        .zip(
+            reference_wall
+                .branch_contacts(0)
+                .unwrap()
+                .iter()
+                .chain(reference_wall.plenum_contacts()),
+        )
     {
         close(wall_temperature(*a), wall_temperature(*b), 3e-11);
     }

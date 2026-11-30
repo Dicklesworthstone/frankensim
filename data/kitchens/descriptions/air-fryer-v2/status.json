@@ -1,0 +1,40 @@
+{
+  "archetype_id": "ARCH-AIRFRY-CONV-3600W-V2",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_airfry_01b_airfryer_porous_v2.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "air-fryer-v2",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] upgrade of KX-AIRFRY-01a resolving the Wave-1 thermal-only crust omission: couples certified fan-curve basket-drag intersection (fs-airflow::FanCurve) and impingement crossflow convection (fs-convection) into 1D porous potato transport (fs-porous) to resolve internal moisture depth profiles, 100 C surface flash plateau, outer crust desiccation (a_w < 0.70), Gordon-Taylor crispness, and Maillard Delta E* for single-layer vs 3x overloaded baskets (<1e-11 KQ0).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Discrete fry-stick bed tumbling during mid-cycle basket shake and piece-to-piece radiative shading"
+  ],
+  "physics_present": [
+    "Certified monotone fan-curve vs quadratic basket-loading drag intersection (fs-airflow::FanCurve) and Churchill-Bernstein impingement HTC",
+    "1D porous multiphase potato transport with surface oil-spray saturation, moisture depth profiles, 100 C evaporation plateau, and crust desiccation (a_w < 0.70)",
+    "Emergent Maillard Delta E*, core starch gelatinization, and Gordon-Taylor crust crispness distinguishing single-layer vs 3x overloaded baskets"
+  ],
+  "provenance": [
+    {
+      "parameter": "potato_k_20c",
+      "source": "vvreg:kitchen-ashrae-ch9-potato-k",
+      "source_tier": "published-experiment",
+      "value": "0.55 W/(m*K)"
+    },
+    {
+      "parameter": "fry_crust_180c",
+      "source": "vvreg:kitchen-datta-farkas-fry-crust-180c",
+      "source_tier": "published-experiment",
+      "value": "1.2 mm crust reference scale"
+    }
+  ],
+  "reference_protocol": "ASHRAE Ch. 9 russet potato thermophysics + Datta/Farkas crust desiccation scale + AMCA fan-curve basket drag across single-layer vs 3x overloaded loads.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

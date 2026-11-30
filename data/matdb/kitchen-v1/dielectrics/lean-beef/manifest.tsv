@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-lean-beef
+redistribution	permitted	Published peer-reviewed microwave complex permittivity and ionic conductivity of lean beef at 2.45 GHz and 915 MHz; attribution retained
+citation	Lean beef temperature-, moisture-, and salt-dependent complex permittivity at 2.45 GHz and 915 MHz [provenance:measured/empirical]: Wang et al. (2003) J Food Sci 68:539-544; Sipahioglu et al. (2003) J Food Sci 68:904-909; Tang (2015) J Food Sci 80:E1776-E1793
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

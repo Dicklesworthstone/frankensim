@@ -31,13 +31,23 @@ pub struct PressureConvection<'a, F> {
     convection: MaterialConvection<'a, FluidTransportState>,
 }
 impl<'a, F> PressureConvection<'a, F> {
-    pub const fn flow(&self) -> &'a SeriesPressureFlow<F> { self.flow }
-    pub const fn section(&self) -> usize { self.section }
-    pub fn medium(&self) -> &F { &self.flow.sections()[self.section].medium }
-    pub const fn speed_m_s(&self) -> f64 { self.speed_m_s }
+    pub const fn flow(&self) -> &'a SeriesPressureFlow<F> {
+        self.flow
+    }
+    pub const fn section(&self) -> usize {
+        self.section
+    }
+    pub fn medium(&self) -> &F {
+        &self.flow.sections()[self.section].medium
+    }
+    pub const fn speed_m_s(&self) -> f64 {
+        self.speed_m_s
+    }
     /// Original correlation, evidence, h and Robin-boundary lowering. The
     /// material input referenced here is the retained hydraulic snapshot.
-    pub const fn convection(&self) -> &MaterialConvection<'a, FluidTransportState> { &self.convection }
+    pub const fn convection(&self) -> &MaterialConvection<'a, FluidTransportState> {
+        &self.convection
+    }
 }
 
 impl<F> SeriesPressureFlow<F> {
@@ -65,11 +75,24 @@ impl<F> SeriesPressureFlow<F> {
         characteristic_length: Length,
         settings: ForcedConvectionSettings,
     ) -> Result<PressureConvection<'_, F>, PressureConvectionError> {
-        let state = self.evaluations().get(section)
+        let state = self
+            .evaluations()
+            .get(section)
             .ok_or(PressureConvectionError::InvalidSection(section))?;
         let speed_m_s = state.volume_flow_m3_s.abs() / state.law.flow_area().value();
-        let convection = evaluate_forced_from_material(correlation, &state.transport,
-            speed_m_s, characteristic_length, settings).map_err(PressureConvectionError::Convection)?;
-        Ok(PressureConvection { flow: self, section, speed_m_s, convection })
+        let convection = evaluate_forced_from_material(
+            correlation,
+            &state.transport,
+            speed_m_s,
+            characteristic_length,
+            settings,
+        )
+        .map_err(PressureConvectionError::Convection)?;
+        Ok(PressureConvection {
+            flow: self,
+            section,
+            speed_m_s,
+            convection,
+        })
     }
 }

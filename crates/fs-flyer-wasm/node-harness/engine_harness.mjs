@@ -76,7 +76,7 @@ check("run-ended", past.refusal?.code === "run-ended", past);
 const digest = JSON.parse(wasm.flyer_engine_digest());
 check("digest", typeof digest.ok?.digest === "string" && digest.ok.digest.length === 64, digest);
 
-// --- human mode: control-input-missing (absent AND non-finite) -------------
+// --- human mode: control-input-missing (absent) and control-input-invalid (non-finite) ---
 const humanInit = JSON.parse(
   wasm.flyer_engine_init(7n, 1.294, 11.0, 2, 0, 18.3, 40n, false, false),
 );
@@ -84,7 +84,7 @@ check("human-init", !!humanInit.ok, humanInit);
 const noInput = JSON.parse(wasm.flyer_engine_step(false, 0.0, 0.0));
 check("control-input-missing:absent", noInput.refusal?.code === "control-input-missing", noInput);
 const nanInput = JSON.parse(wasm.flyer_engine_step(true, Number.NaN, 0.0));
-check("control-input-missing:nan", nanInput.refusal?.code === "control-input-missing", nanInput);
+check("control-input-invalid:nan", nanInput.refusal?.code === "control-input-invalid", nanInput);
 const withInput = JSON.parse(wasm.flyer_engine_step(true, 25.0, 0.01));
 check("human-steps", withInput.ok?.phase === "on-rail", withInput);
 

@@ -966,7 +966,7 @@ fn l2_norm(v: &[f64]) -> f64 {
 
 fn clamp_perturbation(base: f64, eps: f64) -> f64 {
     let raw = eps * base.abs().max(1.0);
-    if base > 0.0 && raw >= 0.25 * base {
+    if base > raw && raw >= 0.25 * base {
         0.25 * base
     } else {
         raw
@@ -1400,8 +1400,7 @@ impl System {
     ) -> Result<StationarySolution, AnalysisError> {
         self.check_analysis_capabilities(AnalysisKind::Stationary)?;
         let n = state_map.dim();
-        if n == 0
-            || !config.probe_dt_s.is_finite()
+        if !config.probe_dt_s.is_finite()
             || config.probe_dt_s <= 0.0
             || !config.absolute_tolerance.is_finite()
             || config.absolute_tolerance <= 0.0
@@ -1412,26 +1411,52 @@ impl System {
             || config.fd_eps <= 0.0
         {
             return Err(AnalysisError::Invalid {
-                what: "stationary solve requires positive state dim, probe_dt_s, tolerances, fd_eps, and max_iterations",
+                what: "stationary solve requires positive probe_dt_s, tolerances, fd_eps, and max_iterations",
             });
         }
         cx.checkpoint().map_err(|_| AnalysisError::Cancelled)?;
 
         let checkpoint = self.checkpoint()?;
         let saved_policy = self.solver_policy;
+        if n == 0 {
+            self.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(config.monolithic));
+            let res = self.step_diagnosed(config.probe_dt_s, cx);
+            self.set_solver_policy(saved_policy);
+            let (report, diag) = res.map_err(|(e, _)| {
+                let _ = self.restore(&checkpoint);
+                AnalysisError::from(e)
+            })?;
+            if !diag.residual_l2.is_finite() {
+                let _ = self.restore(&checkpoint);
+                return Err(AnalysisError::NotConverged {
+                    analysis: AnalysisKind::Stationary,
+                    iterations: report.iterations as usize,
+                    residual: diag.residual_l2,
+                });
+            }
+            let (eq_in, eq_out) = (self.accepted_inputs.clone(), self.accepted_outputs.clone());
+            self.restore(&checkpoint)?;
+            if config.commit {
+                self.accepted_inputs.copy_from_slice(&eq_in);
+                self.accepted_outputs.copy_from_slice(&eq_out);
+            }
+            return Ok(StationarySolution {
+                state: Vec::new(),
+                inputs: eq_in,
+                outputs: eq_out,
+                residual_norm: diag.residual_l2,
+                iterations: report.iterations as usize,
+                residual_calls: 1,
+                jacobian_calls: 0,
+            });
+        }
         let mut x0 = vec![0.0_f64; n];
         state_map.read(self, &mut x0)?;
 
-        // Use monolithic StageResidual solve on looped blocks whenever every
-        // looped node declares at least one stage unknown.
-        let all_looped_have_unknowns = self.blocks.iter().filter(|b| b.looped()).all(|b| {
-            b.nodes
-                .iter()
-                .all(|&node| self.nodes[node].stage_unknowns() > 0)
-        });
-        if all_looped_have_unknowns {
-            self.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(config.monolithic));
-        }
+        // Capability admission above covers every owner, including algebraic
+        // ones whose residual has no internal unknowns. Their port equations
+        // remain part of the same monolithic solve.
+        self.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(config.monolithic));
 
         struct StationaryState<'a, S: StateMap + ?Sized> {
             system: RefCell<&'a mut System>,
@@ -1552,8 +1577,12 @@ impl System {
             relative_tolerance: config.relative_tolerance,
             linear_restart: config.linear_restart.max(n).min(64),
             max_linear_cycles: config.max_linear_cycles,
-            forcing_minimum: 1.0e-13,
-            forcing_maximum: 1.0e-6,
+            // Central-FD JFNK on `(Phi_dt(x) - x) / dt` has linearity floor
+            // `O(eps_mach / (dt * fd_eps))`; keep the Eisenstat-Walker forcing
+            // floor above that cancellation noise while still achieving >= 1e4
+            // residual reduction per Newton step.
+            forcing_minimum: 1.0e-4,
+            forcing_maximum: 1.0e-3,
             ..NewtonKrylovConfig::default()
         };
 
@@ -1611,9 +1640,7 @@ impl System {
         // Capture equilibrium port values at the converged operating state.
         self.restore(&checkpoint)?;
         state_map.write(self, &sol.x)?;
-        if all_looped_have_unknowns {
-            self.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(config.monolithic));
-        }
+        self.set_solver_policy(BlockSolverPolicy::MonolithicNewtonKrylov(config.monolithic));
         let step_res = self.step(config.probe_dt_s, cx);
         self.set_solver_policy(saved_policy);
         step_res?;
@@ -3031,5 +3058,18 @@ impl System {
         self.boundary_bias = saved_bias;
         let _ = self.restore(&initial_cp);
         reverse_res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_perturbation;
+
+    #[test]
+    fn clamp_perturbation_treats_zero_noise_symmetrically_and_guards_small_positive() {
+        let eps = 1.0e-6;
+        assert_eq!(clamp_perturbation(-1.6e-15, eps), eps);
+        assert_eq!(clamp_perturbation(1.6e-15, eps), eps);
+        assert_eq!(clamp_perturbation(2.0e-6, eps), 0.25 * 2.0e-6);
     }
 }

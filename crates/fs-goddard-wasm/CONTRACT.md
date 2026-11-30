@@ -21,6 +21,7 @@ dependency-clean.
 
 | Entry | Kind | Contract |
 |---|---|---|
+| `GoddardDynamicRocket` (`new`, `with_propellant_and_pressure`, `set_throttle`, `step(duration_s)`, `snapshot_json`) | wasm + native | Convergence-architecture 2-component `fs_system::System` (`GoddardNozzleThrusterComponent` calling `fs_mbd::goddard::step_goddard_rocket` + `GoddardAirframeComponent` variable-mass vertical dynamics with gravity, exponential atmosphere drag, and launch-pad contact). Exchanges both thrust work and expelled-propellant mechanical energy across a 2-channel power bond so First- and Second-Law balance closes in `fs_system::Ledger`. Explicit Auburn-scale engineering reference card; returns `{"ok":{...}}` or typed `{"refusal":{...}}`. |
 | `goddard_apparatus_step(elapsed_seconds, primary_spin_rpm, gyro_spin_rpm, tube_length_ratio, auxiliary_release_fraction, primary_charge_substantially_consumed, gyro_enabled) -> String` | wasm + native | Admits one bounded finite source-apparatus tuple, executes normalized torque-free poses through `fs_mbd::goddard::step_goddard_apparatus`, and returns quaternions, SI angular rates, and explicit Claim 1/2/7 states or a typed refusal. Ideal Claim 7 isolation applies only when the declared gyroscope is present and spinning; a stopped gyroscope shares the primary world rate. |
 | `goddard_rocket_step(chamber_pressure_psi, chamber_temperature_k, specific_gas_constant_j_kg_k, heat_capacity_ratio, throat_area_cm2, expansion_ratio, ambient_pressure_pa) -> String` | wasm + native | Resolves an ideal calorically-perfect nozzle through `fs_mbd::goddard::step_goddard_rocket`, with explicit chamber thermodynamics and ambient pressure. The sonic throat determines mass flow. Returns exit T/p/Mach/speed, choked mass flow, momentum and pressure thrust, total thrust, specific impulse and characteristic velocity inside `{"ok":{...}}`, or a typed refusal. |
 
@@ -37,9 +38,11 @@ not historical or empirically validated propellant data.
 1. **Shape stability.** Each emitted record keeps exactly the fields of its
    owning result under their struct names inside an `"ok"` object; no field is
    silently repurposed by the renderer.
-2. **Dependency purity.** Runtime dependencies are the workspace crate
-   `fs-mbd` only (Decalogue P1); serialization is explicit formatting, not
-   a serde edge.
+2. **Dependency purity.** Runtime dependencies are Franken-only (`fs-alloc`,
+   `fs-exec`, `fs-mbd`, `fs-ports`, `fs-system`) plus target-specific
+   `wasm-bindgen`, `asupersync` (`wasm-browser-prod`), and `getrandom`
+   (`wasm_js`) on `wasm32` (Decalogue P1); serialization is explicit formatting,
+   not a serde edge.
 3. **Deterministic content.** Identical inputs produce byte-identical
    output on the same platform; no wall clock, randomness, host identity,
    or allocation-order dependence reaches the string.

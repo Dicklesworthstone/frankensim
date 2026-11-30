@@ -463,10 +463,10 @@ fn empty_report() -> StepReport {
 }
 
 #[cfg(test)]
-#[path = "network/physics_tests.rs"]
-mod physics_tests;
-#[cfg(test)]
 #[path = "network/moving_tests.rs"]
 mod moving_tests;
+#[cfg(test)]
+#[path = "network/physics_tests.rs"]
+mod physics_tests;
 #[cfg(test)]
 mod tests;

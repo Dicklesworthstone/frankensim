@@ -6,13 +6,13 @@
 
 /// Original-source parallel and counterflow plug-flow heat exchange.
 pub mod spatial;
-/// Original-phase steady mixed flow against a prescribed wall temperature.
-pub mod wall_stream;
+#[cfg(feature = "experimental-euler")]
+pub mod spatial_wall;
 /// Finite original material storage coupled to quasi-steady mixture streams.
 #[cfg(feature = "experimental-euler")]
 pub mod wall;
-#[cfg(feature = "experimental-euler")]
-pub mod spatial_wall;
+/// Original-phase steady mixed flow against a prescribed wall temperature.
+pub mod wall_stream;
 
 use crate::chemistry::ThermalConductance;
 use fs_material::thermochemical_gas::nonideal::ThermochemicalPengRobinsonModel;

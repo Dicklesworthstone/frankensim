@@ -49,6 +49,18 @@ concrete issue. Native integration compilation and execution remain unverified.
 
 ## Public types and semantics
 
+- `ns::parallel` (`CELL_TILE`, `FACE_TILE`, `assembly_workers`,
+  `with_assembly_workers`, `with_parallel_workers`): tiled parallel BDM1–P0
+  assembly over `fs_exec::TilePool` with lazy row-banded `TripletBand`
+  buffers finalized via `fs_sparse::assemble_banded_tiles`. Cell, face (SIP,
+  Navier slip, traction, weak velocity), and upwind DG convection passes run
+  in one `TilePool` dispatch with fixed `256`-cell / `256`-edge tile sizes
+  independent of worker count; RHS deltas fold in exact serial order and
+  triplets merge in global insertion order, preserving bit-identical `(Csr,
+  Vec<f64>)` and `solve_sparse` FGMRES solutions across worker counts.
+  Default worker count is `1` (zero pool overhead); worker spawn refusal falls
+  back to serial assembly; reaction-extraction and conservative-momentum
+  operators retain the serial path.
 - `TriMesh` (`trimesh`): triangles + a GLOBALLY ORIENTED edge table
   (`Edge { verts a<b, tris, len, normal, mid }`, normal owned by the
   lower-index adjacent triangle; `tri_edges[t][k] = (edge, ±1)` with
@@ -145,6 +157,16 @@ concrete issue. Native integration compilation and execution remain unverified.
   The actually returned pressures are translated back for a final residual
   check, so a gradient lost when adding the datum refuses convergence even
   when the internal translated solve met tolerance. This reuses solver scratch.
+  Natural total-traction assembly splits each edge traction onto `{normal,
+  tangent}` and uses the exact BDM1 normal traces (`1` on the mean normal DOF,
+  `±2√3` on the linear normal DOF, `0` on the other four cell DOFs) so normal
+  pressure loads match `B^T` without Vandermonde leakage. When every translated
+  row lies within its own per-row constant-pressure cancellation floor
+  (`64 * eps * (|rhs_r| + sum_c |(sum_{j in c} A_{rj}) * offset_c|)`), no
+  driving load exists beneath the datum and convergence is judged by the
+  original unshifted equations rather than dividing cancellation roundoff by
+  itself; an unrepresentable nonzero gradient row with zero net constant
+  response remains above that floor and still refuses.
   Dense LU uses the translated load for prescribed-column elimination and the
   same two residual corrections. Zero origins preserve the original load bits,
   dense arithmetic and diagnostics. After factorization, the dense input buffer

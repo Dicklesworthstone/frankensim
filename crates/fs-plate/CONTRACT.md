@@ -1,5 +1,19 @@
 # CONTRACT: fs-plate
 
+## Tiled parallel shell assembly (`parallel`)
+
+`parallel::{SHELL_TILE, assembly_workers, with_assembly_workers}` enables
+tiled parallel assembly over `fs_exec::TilePool` for flat-facet CST/DKT
+shells (`shell`) and shear-deformable curved MITC shells (`shell::mitc`).
+Facets partition into fixed `256`-facet tiles independent of worker count,
+emit directly into lazy per-band `fs_sparse::TripletBand` buffers finalized
+via `fs_sparse::assemble_banded_tiles`, and fold lumped mass, body
+acceleration, and nodal drilling fans in exact ascending facet order.
+Stiffness, mass, fixed drilling stiffness, body-acceleration matrices, and
+earliest-facet refusals are bit-identical across all worker counts. Default
+worker count is `1` (exact serial path, zero pool overhead); worker spawn
+refusal falls back to serial assembly.
+
 ## Prescribed harmonic motion of original MITC supports
 
 `HarmonicMitcShell::prepare_supported_harmonic_response` and the prepared

@@ -1,5 +1,5 @@
-use super::flux::Face;
 use super::dissipation::entropy::EntropyTracker;
+use super::flux::Face;
 use super::pressure_equilibrium::{
     ContactEquilibriumControl, ContactEquilibriumStepReport, ContactWorkspace,
 };
@@ -10,8 +10,8 @@ use super::{
 use crate::body_force::{BodyForce, ForceChange, ForceControl};
 use fs_qty::{Length, Time};
 
-pub(super) mod forcing;
 mod entropy;
+pub(super) mod forcing;
 mod gravity;
 pub use gravity::{IsothermalMixtureGravity, MixtureGravityStep};
 
@@ -303,6 +303,7 @@ impl MixtureEuler1d {
             return Err(Error::Invalid("coupled scratch flow has a different owner"));
         }
         self.states.copy_from_slice(&other.states);
+        self.work.primitive.copy_from_slice(&other.work.primitive);
         self.time = other.time;
         Ok(())
     }
@@ -336,6 +337,7 @@ impl MixtureEuler1d {
             poll(cancelled)?;
             to.copy_from_slice(from);
         }
+        self.work.primitive.copy_from_slice(&other.work.primitive);
         self.time = other.time;
         Ok(())
     }
@@ -480,7 +482,13 @@ impl MixtureEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<StepReport, Error> {
         self.advance_inner::<false>(
-            maximum_duration, controls, reservoirs, forcing, equilibrium, None, cancelled,
+            maximum_duration,
+            controls,
+            reservoirs,
+            forcing,
+            equilibrium,
+            None,
+            cancelled,
         )
     }
 
@@ -496,7 +504,14 @@ impl MixtureEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<StepReport, Error> {
         self.advance_inner_with_gravity::<ENTROPY_FLUX>(
-            maximum_duration, controls, reservoirs, forcing, equilibrium, entropy, None, cancelled,
+            maximum_duration,
+            controls,
+            reservoirs,
+            forcing,
+            equilibrium,
+            entropy,
+            None,
+            cancelled,
         )
     }
 
@@ -564,10 +579,19 @@ impl MixtureEuler1d {
             }
             let result = if let Some((reference, balance)) = gravity.as_mut() {
                 attempt_with_gravity::<ENTROPY_FLUX>(
-                    &self.gas, &self.states, &self.mesh, self.boundaries, dt,
-                    controls.cfl, order, reservoirs, &mut self.work,
+                    &self.gas,
+                    &self.states,
+                    &self.mesh,
+                    self.boundaries,
+                    dt,
+                    controls.cfl,
+                    order,
+                    reservoirs,
+                    &mut self.work,
                     equilibrium.as_mut().map(|(_, workspace)| &mut **workspace),
-                    entropy.as_deref_mut(), Some(*reference), &mut cancelled,
+                    entropy.as_deref_mut(),
+                    Some(*reference),
+                    &mut cancelled,
                 )
                 .map(|(a, b, exchange)| {
                     balance.physical_impulse = exchange.physical_impulse();
@@ -657,8 +681,12 @@ impl MixtureEuler1d {
                     }
                     if let Some((reference, balance)) = gravity.as_mut() {
                         **balance = reference.balance(
-                            &self.states, &self.work.candidate, residual[n + 1],
-                            source_change, **balance, &mut cancelled,
+                            &self.states,
+                            &self.work.candidate,
+                            residual[n + 1],
+                            source_change,
+                            **balance,
+                            &mut cancelled,
                         )?;
                     }
                     poll(&mut cancelled)?;
@@ -763,9 +791,7 @@ fn reservoir_fluxes<'a>(
     storage: &'a mut [[f64; MAX_COMPONENTS]; 2],
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<[Option<EndpointFlux<'a>>; 2], Error> {
-    reservoir_fluxes_with_scheme::<false>(
-        gas, states, primitive, reservoirs, storage, cancelled,
-    )
+    reservoir_fluxes_with_scheme::<false>(gas, states, primitive, reservoirs, storage, cancelled)
 }
 
 // Prescribed exterior traces share the ORIGINAL interface flux and source axis.
@@ -796,13 +822,21 @@ fn reservoir_fluxes_with_scheme<'a, const ENTROPY_FLUX: bool>(
                 let interior = &states[i * m..(i + 1) * m];
                 if end == 0 {
                     gas.interface_entropy(
-                        &exterior[..m], outside_primitive, interior,
-                        inside_primitive, &mut values[..m], cancelled,
+                        &exterior[..m],
+                        outside_primitive,
+                        interior,
+                        inside_primitive,
+                        &mut values[..m],
+                        cancelled,
                     )?
                 } else {
                     gas.interface_entropy(
-                        interior, inside_primitive, &exterior[..m],
-                        outside_primitive, &mut values[..m], cancelled,
+                        interior,
+                        inside_primitive,
+                        &exterior[..m],
+                        outside_primitive,
+                        &mut values[..m],
+                        cancelled,
                     )?
                 }
             } else {
@@ -877,8 +911,18 @@ fn attempt_with_contact(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(Stage, Stage), Error> {
     attempt_with_scheme::<false>(
-        gas, states, mesh, boundaries, dt, cfl, reconstruction, reservoirs,
-        work, contact, None, cancelled,
+        gas,
+        states,
+        mesh,
+        boundaries,
+        dt,
+        cfl,
+        reconstruction,
+        reservoirs,
+        work,
+        contact,
+        None,
+        cancelled,
     )
 }
 
@@ -898,8 +942,19 @@ fn attempt_with_scheme<const ENTROPY_FLUX: bool>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(Stage, Stage), Error> {
     attempt_with_gravity::<ENTROPY_FLUX>(
-        gas, states, mesh, boundaries, dt, cfl, reconstruction, reservoirs,
-        work, contact, entropy, None, cancelled,
+        gas,
+        states,
+        mesh,
+        boundaries,
+        dt,
+        cfl,
+        reconstruction,
+        reservoirs,
+        work,
+        contact,
+        entropy,
+        None,
+        cancelled,
     )
     .map(|(a, b, _)| (a, b))
 }
@@ -1026,7 +1081,12 @@ fn attempt_with_gravity<const ENTROPY_FLUX: bool>(
         );
         if let Some(reference) = gravity {
             reference.correct_forward(
-                i, q, dt, &work.faces, &mut second[..m], &mut gravity_exchange,
+                i,
+                q,
+                dt,
+                &work.faces,
+                &mut second[..m],
+                &mut gravity_exchange,
             )?;
         }
         if let Some(workspace) = contact.as_deref_mut() {
@@ -1065,14 +1125,22 @@ fn attempt_with_gravity<const ENTROPY_FLUX: bool>(
         let accepted = gas.decode(candidate, Some(work.primitive[i].temperature), cancelled)?;
         if let Some(account) = &mut entropy {
             account.candidate_cell(
-                gas, i, &states[i * m..(i + 1) * m], candidate,
-                accepted.temperature, mesh.volumes()[i], cancelled,
+                gas,
+                i,
+                &states[i * m..(i + 1) * m],
+                candidate,
+                accepted.temperature,
+                mesh.volumes()[i],
+                cancelled,
             )?;
         }
     }
     if let Some(account) = &mut entropy {
         account.admit_transport_step(
-            gas, &a, &b, dt,
+            gas,
+            &a,
+            &b,
+            dt,
             [mesh.face_areas()[0], mesh.face_areas()[mesh.cell_count()]],
             cancelled,
         )?;
@@ -1170,8 +1238,19 @@ pub(super) fn operator_core(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Stage, Error> {
     operator_core_with_scheme::<false>(
-        gas, states, mesh, boundaries, reconstruction, primitive, slopes,
-        faces, face_data, endpoint_fluxes, face_velocity, contact, cancelled,
+        gas,
+        states,
+        mesh,
+        boundaries,
+        reconstruction,
+        primitive,
+        slopes,
+        faces,
+        face_data,
+        endpoint_fluxes,
+        face_velocity,
+        contact,
+        cancelled,
     )
 }
 
@@ -1192,8 +1271,20 @@ fn operator_core_with_scheme<const ENTROPY_FLUX: bool>(
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Stage, Error> {
     operator_core_with_gravity::<ENTROPY_FLUX>(
-        gas, states, mesh, boundaries, reconstruction, primitive, slopes,
-        faces, face_data, endpoint_fluxes, face_velocity, contact, None, cancelled,
+        gas,
+        states,
+        mesh,
+        boundaries,
+        reconstruction,
+        primitive,
+        slopes,
+        faces,
+        face_data,
+        endpoint_fluxes,
+        face_velocity,
+        contact,
+        None,
+        cancelled,
     )
 }
 

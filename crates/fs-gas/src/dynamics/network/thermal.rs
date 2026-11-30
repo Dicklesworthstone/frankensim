@@ -1,7 +1,8 @@
 //! Original wall loss and implicit storage on unpublished gas candidates.
 
 use super::{
-    Conserved, Error, Euler1d, FrozenGas, GasNetwork1d, PlenumBoundaryWork, allocated, poll, positive,
+    Conserved, Error, Euler1d, FrozenGas, GasNetwork1d, PlenumBoundaryWork, allocated, poll,
+    positive,
 };
 use crate::dynamics::{CaloricDomain, Mesh1d};
 use crate::multicomponent::network::wall_exchange::NetworkWallReport;
@@ -184,7 +185,12 @@ impl<'law> NetworkWallOperator<'law> {
         for (i, state) in candidates.iter_mut().enumerate() {
             poll(cancelled)?;
             let report = self.prepare_cell(
-                i, state, motion[i].final_volume_m3, duration, controls, cancelled,
+                i,
+                state,
+                motion[i].final_volume_m3,
+                duration,
+                controls,
+                cancelled,
             )?;
             if state.momentum != 0.0 {
                 return Err(Error::Invalid(
@@ -203,15 +209,23 @@ impl<'law> NetworkWallOperator<'law> {
             for (i, state) in branch.work.candidate.iter_mut().enumerate() {
                 poll(cancelled)?;
                 let report = self.prepare_cell(
-                    start + i, state, self.volumes[start + i], duration, controls, cancelled,
+                    start + i,
+                    state,
+                    self.volumes[start + i],
+                    duration,
+                    controls,
+                    cancelled,
                 )?;
                 // One branch axis only. Different support impulses are never
                 // summed into a fictitious scalar network momentum.
                 accumulate(
                     &mut source,
                     &mut correction,
-                    [-report.wall_impulse_ns, report.heat_to_gas_j,
-                        report.mechanical_work_to_gas_j],
+                    [
+                        -report.wall_impulse_ns,
+                        report.heat_to_gas_j,
+                        report.mechanical_work_to_gas_j,
+                    ],
                 )?;
                 total.add(report)?;
             }

@@ -23,6 +23,9 @@ pub mod lie;
 pub mod se3;
 #[cfg(feature = "time-slabs")]
 pub mod slabs;
+/// Unified time-integration stage contract (Backward Euler, SDIRK2, generalized-α,
+/// discrete-gradient/AVF, and Lie-group plan descriptors).
+pub mod stage;
 pub mod stiff;
 pub mod symplectic;
 /// Conditional true-flow enclosures for smooth explicit ODEs.
@@ -52,6 +55,16 @@ pub use se3::{
     Se3ClaimClass, Se3Error, Se3FixtureDeclaration, Unconstrained, claim_for, dep_free_step,
     dep_momentum_adjoint, run_dep_free, se3_exp_step, se3_exp_step_renorm, se3_rigid_body_step,
     se3_space_exp_step,
+};
+pub use stage::{
+    AVF_GAUSS3_NODES, AVF_GAUSS3_WEIGHTS, AdaptiveStageReport, DiscreteGradientBlock,
+    DiscreteGradientReceipt, DiscreteGradientWorkspace, FirstOrderStageAdapter, IntegratorPlan,
+    NEWMARK_AVERAGE_ACCEL_BETA, NEWMARK_AVERAGE_ACCEL_GAMMA, NewmarkParameters, SDIRK2_A21,
+    SDIRK2_EMBEDDED_B1, SDIRK2_EMBEDDED_B2, SDIRK2_EMBEDDED_DIFF, SDIRK2_GAMMA, StageBlock,
+    StageScheme, StageStepReceipt, StepControlPlan, backward_euler_step_controlled,
+    discrete_gradient_step_controlled, discrete_gradient_step_with_workspace,
+    first_order_galpha_coefficients, sdirk2_adaptive_integrate, sdirk2_step_controlled,
+    second_order_galpha_coefficients, stage_step_controlled,
 };
 pub use stiff::{
     ExpEuler, IdentityPreconditioner, Imex2, ImexSolveConfig, ImexSolveError, ImexStage, ImexState,

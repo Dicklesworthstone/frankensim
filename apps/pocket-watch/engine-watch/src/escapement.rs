@@ -728,6 +728,11 @@ pub struct Escapement {
     still_steps: u32,
     frozen_signature: [f64; 8],
     frozen_probe_s: f64,
+    /// Mechanical energy dissipated on the balance during the last [`Self::advance`] call [J].
+    pub last_step_dissipated_balance_j: f64,
+    /// Mechanical energy dissipated on the lever, escape wheel and contacts
+    /// during the last [`Self::advance`] call [J].
+    pub last_step_dissipated_esc_j: f64,
 }
 
 impl Escapement {
@@ -762,9 +767,72 @@ impl Escapement {
             still_steps: 0,
             frozen_signature: [0.0; 8],
             frozen_probe_s: 0.0,
+            last_step_dissipated_balance_j: 0.0,
+            last_step_dissipated_esc_j: 0.0,
         };
         e.project_positions();
         e
+    }
+
+    /// Total stored mechanical energy (kinetic + hairspring elastic potential) [J].
+    #[must_use]
+    pub fn mechanical_energy_j(&self, loads: &EscapementLoads) -> f64 {
+        let m = Self::masses(loads, &self.design);
+        let ke = 0.5 * (m[0] * self.v[0] * self.v[0] + m[1] * self.v[1] * self.v[1] + m[2] * self.v[2] * self.v[2]);
+        let dx = self.q[0] - loads.theta_eq;
+        let pe = 0.5 * loads.k_hairspring * dx * dx;
+        ke + pe
+    }
+
+    /// Overwrite all dynamic state from `other` while reusing allocated scratch buffers.
+    pub fn copy_state_from(&mut self, other: &Self) {
+        self.q = other.q;
+        self.v = other.v;
+        self.time_s = other.time_s;
+        self.asleep = other.asleep;
+        self.quiet_steps = other.quiet_steps;
+        self.sleep_lever_torque = other.sleep_lever_torque;
+        self.sleep_drive = other.sleep_drive;
+        self.active_mask = other.active_mask;
+        self.prev_keys.clear();
+        self.prev_keys.extend_from_slice(&other.prev_keys);
+        self.fine_step_s = other.fine_step_s;
+        self.max_coarse_step_s = other.max_coarse_step_s;
+        self.drive_work_j = other.drive_work_j;
+        self.impulse_work_on_balance_j = other.impulse_work_on_balance_j;
+        self.solver_fallbacks = other.solver_fallbacks;
+        self.near = other.near;
+        self.i_balance = other.i_balance;
+        self.frozen = other.frozen;
+        self.still_steps = other.still_steps;
+        self.frozen_signature = other.frozen_signature;
+        self.frozen_probe_s = other.frozen_probe_s;
+        self.last_step_dissipated_balance_j = other.last_step_dissipated_balance_j;
+        self.last_step_dissipated_esc_j = other.last_step_dissipated_esc_j;
+        self.contacts.clear();
+    }
+
+    /// Compare observable dynamic state (excluding pure scratch memos).
+    #[must_use]
+    pub fn physical_eq(&self, other: &Self) -> bool {
+        self.q == other.q
+            && self.v == other.v
+            && self.time_s == other.time_s
+            && self.asleep == other.asleep
+            && self.quiet_steps == other.quiet_steps
+            && self.sleep_lever_torque == other.sleep_lever_torque
+            && self.sleep_drive == other.sleep_drive
+            && self.active_mask == other.active_mask
+            && self.prev_keys == other.prev_keys
+            && self.drive_work_j == other.drive_work_j
+            && self.impulse_work_on_balance_j == other.impulse_work_on_balance_j
+            && self.solver_fallbacks == other.solver_fallbacks
+            && self.frozen == other.frozen
+            && self.still_steps == other.still_steps
+            && self.frozen_signature == other.frozen_signature
+            && self.frozen_probe_s == other.frozen_probe_s
+            && self.last_step_dissipated_balance_j == other.last_step_dissipated_balance_j
+            && self.last_step_dissipated_esc_j == other.last_step_dissipated_esc_j
     }
 
     fn masses(loads: &EscapementLoads, d: &EscapementDesign) -> [f64; 3] {
@@ -1038,33 +1106,60 @@ impl Escapement {
 
     /// Backward-Euler viscous and (linearised) quadratic damping:
     /// `v ← v / (1 + h c_eff / m)`, unconditionally stable for any damping.
-    fn damp(v: &mut [f64; 3], v_ref: [f64; 3], m: [f64; 3], l: &EscapementLoads, h: f64) {
+    /// Returns the non-negative kinetic energy dissipated per DOF [J].
+    fn damp(v: &mut [f64; 3], v_ref: [f64; 3], m: [f64; 3], l: &EscapementLoads, h: f64) -> [f64; 3] {
         let c = [
             l.balance_viscous + l.balance_quadratic * v_ref[0].abs(),
             l.lever_viscous,
             l.escape_viscous,
         ];
+        let mut diss = [0.0; 3];
         for k in 0..3 {
-            v[k] /= 1.0 + h * c[k].max(0.0) / m[k];
+            let v_pre = v[k];
+            let v_post = v_pre / (1.0 + h * c[k].max(0.0) / m[k]);
+            v[k] = v_post;
+            diss[k] = (0.5 * m[k] * (v_pre * v_pre - v_post * v_post)).max(0.0);
         }
+        diss
     }
 
     /// Apply implicit Coulomb friction (stick when the impulse capacity exceeds
-    /// the momentum), returning the dissipated energy.
-    fn coulomb_clamp(v: &mut f64, m: f64, torque: f64, h: f64) {
+    /// the momentum), returning the non-negative dissipated kinetic energy [J].
+    fn coulomb_clamp(v: &mut f64, m: f64, torque: f64, h: f64) -> f64 {
         if torque <= 0.0 {
-            return;
+            return 0.0;
         }
+        let v_pre = *v;
         let dv = torque * h / m;
-        if v.abs() <= dv {
+        if v_pre.abs() <= dv {
             *v = 0.0;
         } else {
-            *v -= dv * v.signum();
+            *v = v_pre - dv * v_pre.signum();
         }
+        (0.5 * m * (v_pre * v_pre - (*v) * (*v))).max(0.0)
     }
 
     /// Advance by `dt`, choosing fine contact steps or coarse sleeping steps.
     pub fn advance(&mut self, dt: f64, loads: &EscapementLoads, impacts: &mut Vec<ContactImpact>) {
+        let _ = self.advance_with_cancel(dt, loads, impacts, || false);
+    }
+
+    /// Advance by `dt`, polling `is_cancelled` at bounded substep intervals.
+    ///
+    /// # Errors
+    /// Returns `Err(())` if `is_cancelled()` becomes true.
+    pub fn advance_with_cancel(
+        &mut self,
+        dt: f64,
+        loads: &EscapementLoads,
+        impacts: &mut Vec<ContactImpact>,
+        mut is_cancelled: impl FnMut() -> bool,
+    ) -> Result<(), ()> {
+        if is_cancelled() {
+            return Err(());
+        }
+        self.last_step_dissipated_balance_j = 0.0;
+        self.last_step_dissipated_esc_j = 0.0;
         let mut remaining = dt;
         let mut guard = 0u32;
         if self.frozen {
@@ -1079,10 +1174,13 @@ impl Escapement {
                 self.still_steps = 0;
             } else {
                 self.time_s += dt;
-                return;
+                return Ok(());
             }
         }
         while remaining > 1.0e-12 && guard < 2_000_000 {
+            if guard & 63 == 0 && is_cancelled() {
+                return Err(());
+            }
             guard += 1;
             if self.frozen {
                 self.time_s += remaining;
@@ -1104,6 +1202,7 @@ impl Escapement {
                 self.maybe_freeze(loads);
             }
         }
+        Ok(())
     }
 
     fn signature(l: &EscapementLoads) -> [f64; 8] {
@@ -1188,11 +1287,14 @@ impl Escapement {
     /// viscous terms, with the nonlinear torques applied as half kicks.
     fn coarse_step(&mut self, h: f64, l: &EscapementLoads) {
         let m = l.i_balance.max(1e-12);
-        let kick = |v: &mut f64, q: f64, hk: f64| {
+        let kick = |v: &mut f64, q: f64, hk: f64| -> f64 {
             let tq = l.balance_poise_amp * (q + l.balance_poise_phase).sin();
             *v += tq * hk / m;
+            let v_pre_q = *v;
             *v /= 1.0 + l.balance_quadratic * v.abs() * hk / m;
-            Self::coulomb_clamp(v, m, l.balance_coulomb, hk);
+            let d_q = (0.5 * m * (v_pre_q * v_pre_q - (*v) * (*v))).max(0.0);
+            let d_c = Self::coulomb_clamp(v, m, l.balance_coulomb, hk);
+            d_q + d_c
         };
         let x0 = self.q[0] - l.theta_eq;
         // Balance held by static friction (pivots, frozen oil, solid gold).
@@ -1203,12 +1305,16 @@ impl Escapement {
             return;
         }
         let mut v = self.v[0];
-        kick(&mut v, self.q[0], 0.5 * h);
+        let d1 = kick(&mut v, self.q[0], 0.5 * h);
+        let e_before = 0.5 * m * v * v + 0.5 * l.k_hairspring * x0 * x0;
         let (x1, v1) = damped_oscillator(x0, v, l.k_hairspring / m, l.balance_viscous / m, h);
+        let e_after = 0.5 * m * v1 * v1 + 0.5 * l.k_hairspring * x1 * x1;
+        let d_visc = (e_before - e_after).max(0.0);
         self.q[0] = x1 + l.theta_eq;
         let mut v1m = v1;
-        kick(&mut v1m, self.q[0], 0.5 * h);
+        let d2 = kick(&mut v1m, self.q[0], 0.5 * h);
         self.v[0] = v1m;
+        self.last_step_dissipated_balance_j += d1 + d_visc + d2;
         self.time_s += h;
     }
 
@@ -1227,7 +1333,9 @@ impl Escapement {
             v0[1] + h * f[1] / m[1],
             v0[2] + h * f[2] / m[2],
         ];
-        Self::damp(&mut v, v0, m, l, h);
+        let d_damp = Self::damp(&mut v, v0, m, l, h);
+        self.last_step_dissipated_balance_j += d_damp[0];
+        self.last_step_dissipated_esc_j += d_damp[1] + d_damp[2];
         let v_free_balance = v[0];
         self.drive_work_j += l.escape_drive * 0.5 * (v0[2] + v[2]).max(0.0) * h;
 
@@ -1236,6 +1344,7 @@ impl Escapement {
         let ContactScratch { keys_now, delassus, speeds_before, impacts_in, solved, stribeck } = &mut self.scratch;
         keys_now.clear();
         if !self.contacts.is_empty() {
+            let ke_pre_contact = 0.5 * (m[0] * v[0] * v[0] + m[1] * v[1] * v[1] + m[2] * v[2] * v[2]);
             let n = self.contacts.len();
             let jv = |c: &Contact, v: &[f64; 3]| c.j[0] * v[0] + c.j[1] * v[1] + c.j[2] * v[2];
             delassus.clear();
@@ -1322,6 +1431,8 @@ impl Escapement {
                     v[k] += c.t[k] * pt / m[k];
                 }
             }
+            let ke_post_contact = 0.5 * (m[0] * v[0] * v[0] + m[1] * v[1] * v[1] + m[2] * v[2] * v[2]);
+            self.last_step_dissipated_esc_j += (ke_pre_contact - ke_post_contact).max(0.0);
             // Report impacts and the active mask.
             for (i, c) in self.contacts.iter().enumerate() {
                 let lam = lambdas[i];
@@ -1355,9 +1466,9 @@ impl Escapement {
             self.impulse_work_on_balance_j += m[0] * dv_b * 0.5 * (v[0] + v0[0]);
         }
         // Implicit Coulomb friction (pivots, frozen oil, solid gold) last.
-        Self::coulomb_clamp(&mut v[0], m[0], l.balance_coulomb, h);
-        Self::coulomb_clamp(&mut v[1], m[1], l.lever_coulomb, h);
-        Self::coulomb_clamp(&mut v[2], m[2], l.escape_coulomb, h);
+        self.last_step_dissipated_balance_j += Self::coulomb_clamp(&mut v[0], m[0], l.balance_coulomb, h);
+        self.last_step_dissipated_esc_j += Self::coulomb_clamp(&mut v[1], m[1], l.lever_coulomb, h);
+        self.last_step_dissipated_esc_j += Self::coulomb_clamp(&mut v[2], m[2], l.escape_coulomb, h);
 
         for k in 0..3 {
             self.q[k] = q_mid[k] + 0.5 * h * v[k];

@@ -3,31 +3,29 @@
 //! shell. All numbers below are declared ESTIMATES of ordinary instruments (dimensions from common
 //! sizes, film and bronze from handbook values), not measurements of a particular specimen.
 
+use std::sync::LazyLock;
+
 use crate::*;
-use crate::coil::{CANOPUS_VINTAGE, CoilGeometry, CoilWire};
+use crate::coil::{CoilGeometry, CoilWire};
+use crate::kit_card;
 use crate::materials::KitMaterials;
 use fs_material::state_point::IsotropicElasticStatePoint;
 
 pub const OUT_RATE: f64 = 48_000.0;
 
-/// Effective tip mass of a hickory stick in a short impact: FrankenSim's own Z5A stick estimate
-/// (crates/fs-couple/examples/percussion: contact_effective_mass_kg = 0.00724314).
-pub const STICK_TIP_KG: f64 = 0.00724314;
+/// Effective tip mass of a hickory stick in a short impact, loaded from `salamander-kit.preset.tsv`.
+pub static STICK_TIP_KG: LazyLock<f64> = LazyLock::new(|| kit_card::shipped().stick_tip_kg);
 
-/// Default hi-hat stick-tip radius used by native and live impacts [m].
-/// A declared KitMaterials striker keeps its own sourced impact law.
-pub const HIHAT_STICK_TIP_RADIUS_M: f64 = 0.004;
+/// Default hi-hat stick-tip radius used by native and live impacts [m], loaded from `salamander-kit.preset.tsv`.
+pub static HIHAT_STICK_TIP_RADIUS_M: LazyLock<f64> =
+    LazyLock::new(|| kit_card::shipped().hihat_fitted_stick_tip_radius_m);
 
-/// Polyester (Mylar) film.
-const MYLAR: (f64, f64, f64) = (4.0e9, 0.38, 1390.0);
-/// B20 cymbal bronze (E Pa, nu, rho kg/m^3): handbook values, not a measured specimen.
-pub const BRONZE: (f64, f64, f64) = (1.05e11, 0.33, 8600.0);
-/// CuSn8 (EN CW453K, UNS C52100), Paiste's "2002 bronze" (E Pa, nu, rho kg/m^3): E 115 GPa and
-/// density 8.8 g/cm^3 as printed by Aurubis (PNA 283) and Matthey (CuSn8 v22E, 8.79); Poisson's
-/// ratio is printed by neither, so B20's declared 0.33 is kept. The Salamander recordings' crash (a
-/// Paiste 18" Innovations Medium Crash) and ride (a Paiste 20" PST 5 Medium Ride) are CuSn8
-/// (MB 13441, 13551): sheet values, not a measured specimen.
-pub const CUSN8: (f64, f64, f64) = (1.15e11, 0.33, 8800.0);
+/// B20 cymbal bronze (E Pa, nu, rho kg/m^3), loaded from `salamander-kit.preset.tsv`.
+pub static BRONZE: LazyLock<(f64, f64, f64)> = LazyLock::new(|| kit_card::shipped().bronze);
+
+/// CuSn8 (EN CW453K, UNS C52100), Paiste's "2002 bronze" (E Pa, nu, rho kg/m^3),
+/// loaded from `salamander-kit.preset.tsv`.
+pub static CUSN8: LazyLock<(f64, f64, f64)> = LazyLock::new(|| kit_card::shipped().cusn8);
 
 pub struct Piece {
     pub instrument: Instrument,
@@ -37,7 +35,7 @@ pub struct Piece {
     pub notes: Vec<String>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Head {
     pub thickness: f64,
     pub tension: f64,
@@ -70,9 +68,7 @@ pub struct Wires {
 
 impl Wires {
     pub fn estimated() -> Wires {
-        // a loosely set strainer: slack strands slap the head instead of tracking it (measured: the most buzz)
-        Wires { strands: 18, spacing: 0.004, length: 0.36, mass_per_m: 0.004, tension: 0.8, preload_per_m: 0.22, t60: 0.35,
-                contact: Law::Power { k: 3.0e7, alpha: 1.5, mu: 0.35 }, coil: CANOPUS_VINTAGE }
+        kit_card::shipped().wires_estimated
     }
 
     /// One resolved displacement per membrane row, retaining every identical strand's load.
@@ -212,24 +208,18 @@ pub const FITTED_DRUM_RECEIPT: &str = "drum: fitted to a recording (96ccf8f1b), 
 /// surface facing away from it.
 pub const OVERHEAD_HEARS_BATTER_ONLY_RECEIPT: &str = "overhead hears the batter only: the resonant head faces away and the baffled (Rayleigh) microphone has no path around the shell; its radiation, and the together pair's dipole cancellation, are not modelled";
 
-/// How far the kick's hoops stand beyond its shell radius [m], a declared estimate (ruling 8318):
-/// the drum lies on them, so the floor is tangent to their lowest point.
-pub const KICK_HOOP_RISE_M: f64 = 0.02;
+/// How far the kick's hoops stand beyond its shell radius [m], loaded from `salamander-kit.preset.tsv`.
+pub static KICK_HOOP_RISE_M: LazyLock<f64> =
+    LazyLock::new(|| kit_card::shipped().kick_hoop_rise_m);
 
-/// The presets' stick Hunt-Crossley loss [s/m], adopted by grade in 96ccf8f1b (it was 0.2).
-const FITTED_STICK_LOSS_S_M: f64 = 0.05;
-
-/// The stick's Hunt-Crossley loss [s/m] on the card route: 88cccbb78's declared estimate. No
-/// source gives the loss of a hickory tip on PET film or bronze; the 3-6 ms contact Wagner (2006)
-/// measured is a falsifier, not an input.
-pub const DECLARED_STICK_LOSS_S_M: f64 = 0.2;
-
-/// The presets' hickory tip (E Pa, nu): a handbook value, not the hickory card.
-const PRESET_HICKORY: (f64, f64) = (12.0e9, 0.3);
+/// The stick's Hunt-Crossley loss [s/m] on the card route, loaded from `salamander-kit.preset.tsv`.
+pub static DECLARED_STICK_LOSS_S_M: LazyLock<f64> =
+    LazyLock::new(|| kit_card::shipped().declared_stick_loss_s_m);
 
 pub(crate) fn hertz_stick(tip_radius: f64, e_target: f64, nu_target: f64) -> Law {
+    let card = kit_card::shipped();
     // hickory tip on the target: K = 4/3 E* sqrt(R)
-    hertz_pair(tip_radius, PRESET_HICKORY, (e_target, nu_target), FITTED_STICK_LOSS_S_M)
+    hertz_pair(tip_radius, card.preset_hickory, (e_target, nu_target), card.fitted_stick_loss_s_m)
 }
 
 /// The existing two-elastic-half-space contact, shared by presets and sources.
@@ -364,8 +354,9 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     };
     let rate = OUT_RATE * s.oversample as f64;
     let mut ins = instrument(rate, gas, materials)?;
-    let primary = materials.map_or(MYLAR, |m| elastic_values(m.primary()));
-    let secondary = materials.map_or(MYLAR, |m| elastic_values(m.secondary()));
+    let mylar = kit_card::shipped().mylar;
+    let primary = materials.map_or(mylar, |m| elastic_values(m.primary()));
+    let secondary = materials.map_or(mylar, |m| elastic_values(m.secondary()));
     let mut notes = vec![s.provenance.to_string()];
     match materials.and_then(KitMaterials::film_loss_note) {
         Some(film) => notes.extend([film, crate::materials::EDGE_LOSS_STATED_UNKNOWN_RECEIPT.into()]),
@@ -572,38 +563,43 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     Ok(Piece { instrument: ins, oversample, settle, notes })
 }
 
-// Sizes and heads follow the reference kit we grade against (Salamander Drumkit, A. Holm, CC BY-SA
-// 3.0): 18x18 kick with a 2-ply batter and a coated single-ply front head, 14x6 snare, 12x7 rack tom,
-// 14x14 floor tom. Tensions are the drummer's tuning: chosen so each fundamental lands near the
-// recording's. Loss points come from the recordings' own band decay times (see README).
-
-const PLY1: f64 = 2.54e-4; // single-ply 10 mil
-const PLY2: f64 = 3.56e-4; // two plies of 7 mil
-const SNARE_SIDE: f64 = 7.62e-5; // 3 mil
-const RESO: f64 = 1.9e-4; // 7.5 mil clear resonant head
-
-pub fn snare() -> DrumSpec {
+fn drum_spec_from_card(name: &'static str, wires: Option<Wires>) -> DrumSpec {
+    let card = kit_card::shipped();
+    let row = &card.drums[name];
+    let law = match (row.hertz_tip_radius_m, row.explicit_law) {
+        (Some(tip_r), None) => hertz_stick(tip_r, card.mylar.0, card.mylar.1),
+        (None, Some(l)) => l,
+        _ => panic!("invalid striker spec in kit card for `{name}`"),
+    };
+    let floor = if row.floor_axis_z {
+        Some(floor_z(row.floor_coord))
+    } else {
+        Some(floor_y(-(row.radius + card.kick_hoop_rise_m)))
+    };
     DrumSpec {
-        name: "snare 14x6",
-        radius: 0.1703,
-        depth: 0.1524,
-        // recording: ~0.55 s T60 across the mid bands, with off-centre strike exciting (1,1) at ~235 Hz and wire rattle
-        batter: Head { thickness: PLY1, tension: 1450.0, t60: [(150.0, 0.50), (3000.0, 0.45)] },
-        reso: Head { thickness: SNARE_SIDE, tension: 2250.0, t60: [(150.0, 0.50), (3000.0, 0.45)] },
-        grid: 3.5e-3,
-        oversample: 2,
-        strike_xy: (0.072, 0.025),
-        striker: (0.0060, hertz_stick(0.005, MYLAR.0, MYLAR.1), 0.0),
-        muffle: None,
-        wires: Some(Wires::estimated()),
+        name,
+        radius: row.radius,
+        depth: row.depth,
+        batter: row.batter,
+        reso: row.reso,
+        grid: row.grid,
+        oversample: row.oversample,
+        strike_xy: row.strike_xy,
+        striker: (row.striker_mass_kg, law, row.striker_footprint_m),
+        muffle: row.muffle,
+        wires,
         port: None,
         port_flow_loss: 0.0,
-        mic: [0.35, 0.25, 0.9], // an overhead about 1 m away, 25 degrees off the drum's axis
-        floor: Some(floor_z(-0.65)),
+        mic: row.mic,
+        floor,
         provenance: FITTED_DRUM_RECEIPT,
         head_dipole: None,
         pillow: None,
     }
+}
+
+pub fn snare() -> DrumSpec {
+    drum_spec_from_card("snare 14x6", Some(Wires::estimated()))
 }
 
 pub fn snare_wires_off() -> DrumSpec {
@@ -611,70 +607,14 @@ pub fn snare_wires_off() -> DrumSpec {
 }
 
 pub fn kick() -> DrumSpec {
-    DrumSpec {
-        name: "kick 18x18",
-        radius: 0.221,
-        depth: 0.4572,
-        // a 2-ply batter and a pillow: fundamental on the recording's 44.5 Hz, the beater crown's
-        // click decaying within ~60-100 ms
-        batter: Head { thickness: PLY2, tension: 358.0, t60: [(45.0, 0.48), (4000.0, 0.18)] },
-        reso: Head { thickness: PLY1, tension: 253.0, t60: [(45.0, 0.48), (4000.0, 0.18)] },
-        grid: 4.5e-3,
-        oversample: 1,
-        strike_xy: (0.055, 0.015),
-        // convex felt beater crown: point contact at initial impact launches the 0.5-4 kHz beater click
-        striker: (0.032, Law::Power { k: 5.5e9, alpha: 2.25, mu: 0.04 }, 0.0),
-        // a pillow resting against the lower part of the heads
-        muffle: Some((0.0, -0.16, 0.07, 22.0)),
-        wires: None,
-        port: None,
-        port_flow_loss: 0.0,
-        // the drum lies on its side, y up: a declared overhead 1 m above the shell's top edge,
-        // 0.1 m toward the drummer so that the batter (z = 0, facing +z) passes the baffled
-        // microphone's facing test, and the floor under the hoops (ruling 8318)
-        mic: [0.0, 0.221 + 1.0, 0.1],
-        floor: Some(floor_y(-(0.221 + KICK_HOOP_RISE_M))),
-        provenance: FITTED_DRUM_RECEIPT,
-        head_dipole: None,
-        pillow: None,
-    }
+    drum_spec_from_card("kick 18x18", None)
 }
 
 pub fn tom(size_in: f64) -> DrumSpec {
-    let (radius, depth, batter, reso, strike_xy, grid, name) = if size_in <= 12.5 {
-        (0.146, 0.1778,
-         Head { thickness: PLY1, tension: 1300.0, t60: [(139.0, 1.55), (2500.0, 0.25)] },
-         Head { thickness: RESO, tension: 975.0, t60: [(139.0, 1.55), (2500.0, 0.25)] },
-         (0.275 * 0.146, 0.0),
-         4.0e-3,
-         "rack tom 12x7")
+    if size_in <= 12.5 {
+        drum_spec_from_card("rack tom 12x7", None)
     } else {
-        (0.1703, 0.3556,
-         Head { thickness: PLY2, tension: 410.0, t60: [(69.0, 1.5), (3500.0, 0.28)] },
-         Head { thickness: RESO, tension: 215.0, t60: [(69.0, 1.5), (3500.0, 0.28)] },
-         (0.43 * 0.1703, 0.0),
-         4.2e-3,
-         "floor tom 14x14")
-    };
-    DrumSpec {
-        name,
-        radius,
-        depth,
-        batter,
-        reso,
-        grid,
-        oversample: 1,
-        strike_xy,
-        striker: (STICK_TIP_KG, hertz_stick(0.005, MYLAR.0, MYLAR.1), 0.0),
-        muffle: None,
-        wires: None,
-        port: None,
-        port_flow_loss: 0.0,
-        mic: [0.35, 0.25, 0.9],
-        floor: Some(floor_z(if size_in <= 12.5 { -0.75 } else { -0.55 })),
-        provenance: FITTED_DRUM_RECEIPT,
-        head_dipole: None,
-        pillow: None,
+        drum_spec_from_card("floor tom 14x14", None)
     }
 }
 
@@ -685,97 +625,61 @@ pub fn retune(mut s: DrumSpec, factor: f64) -> DrumSpec {
     s
 }
 
-/// One card drum's tuning and playing position (ruling 7486).
-struct CardDrum {
-    name: &'static str,
-    /// Batter and resonant tension [N/m]: the batter tuned so the card drum's own lowest mode sits
-    /// at the late pitch of the Salamander strokes (rule 1, below), the resonant head at
-    /// 88cccbb78's ratio to it.
-    tensions: (f64, f64),
-    /// 88cccbb78's declared playing position [m] (rule 2).
-    strike_xy: (f64, f64),
-    provenance: &'static str,
-}
-
-// Rule 1 of ruling 7486: a drummer tunes the heads, so the tension may put the drum's own computed
-// lowest mode at the pitch measured on the reference stroke. The pitch is the lowest spectral peak
-// within 20 dB of the strongest, 30-400 Hz (Hann, 2^19 points), in the small-amplitude tail of the
-// Salamander overhead strokes the kit is compared with, where two dynamics agree (mail 7506):
-// kick 40.6 Hz (kick_OH_F_1, _P_3, 0.3-0.6 s), rack tom 133.9 Hz (hiTom_OH_F_4, _P_3, 1.0-1.6 s),
-// floor tom 60.4 Hz (loTom_OH_FF_5, _MP_3, 1.0-1.6 s). The snare is the exception: that read gives
-// 134.3 Hz at about 30 dB/s, the same with the wires on or off, which is the rack tom's own pitch
-// and rate (133.85-134.22 Hz, 29.8-30.1 dB/s). It is probably the rack tom ringing; that is
-// inferred, since no stroke exists with the tom muted. The target is the snare's own line, 150.4 Hz
-// at 78-109 dB/s (snare2OFF_OH_F_1, _P_2, 0.10-0.50 s). The card drum's mode is read as above from a
-// 0.1 m/s stroke (the Berger stretch negligible), 0.3-1.0 s after onset; both heads keep 88cccbb78's
-// ratio. Found by scaling both preset heads together (f proportional to the square root of the
-// tension) until that mode was within 0.3 Hz of the target, rounding the batter to four figures and
-// setting the resonant head at 88cccbb78's ratio to it; the snare came from three rendered rungs,
-// 148.76, 150.60 and 152.42 Hz at 1608, 1651 and 1694 N/m. The rack tom came from two rendered rungs
-// and one secant step, with the air modes and the head dipole on: 121.84 and 135.04 Hz at 1264 and
-// 1554.7 N/m, then 133.97 Hz at 1530 N/m, against 133.95 Hz on its F and P strokes at 0.80-1.20 s.
-// These drums' own modes: snare 150.40 (rendered at 1646), rack tom 133.97 (rendered at 1530), floor
-// tom 60.42 and kick 40.56 Hz (trj, 2026-10-26). The early pitch of a hard stroke is up to 15 Hz
-// sharper (the stretch); nothing grades balance or decay.
-const CARD_DRUMS: [CardDrum; 4] = [
-    CardDrum {
-        name: "snare 14x6",
-        tensions: (1646.0, 1646.0 * 2080.0 / 1330.0),
-        strike_xy: (0.06, 0.02),
-        provenance: "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 150.4 Hz (Salamander snare2OFF_OH_F_1/_P_2, the snare's own line, 0.10-0.50 s; the late-tail 134.3 Hz line is probably the rack tom ringing, inferred, since no stroke exists with the tom muted); strike point (60, 20) mm, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m and the wires' tension 2.0 N, preload 0.25 N/m and contact loss 2.0 s/m are declared estimates (88cccbb78); the wires' contact stiffness is computed from the cards (Hertz, elliptical, helix; ruling 7520); 20 strands, the count Canopus prints for its Vintage Snare Wire, the cards' coil (MB 14839; the recorded wires are not named, so that product is assumed); the strands' 0.36 m length and 4 mm spacing are declared (the maker prints neither); the per-strand 2.0 N tension and 0.25 N/m preload are kept, so the total tension and preload of the wires rise 11 % (20/18)",
-    },
-    CardDrum {
-        name: "kick 18x18",
-        tensions: (375.5, 375.5 * 253.0 / 358.0),
-        strike_xy: (0.0, 0.02),
-        provenance: "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 40.6 Hz (Salamander kick_OH_F_1/_P_3, late tail); strike point (0, 20) mm, a declared playing-position estimate (88cccbb78); beater 0.12 kg with a 3 cm felt face (k 1e8 N/m^2.5, mu 0.3 s/m) and the muffle dashpot 25 N s/m^3 standing in for the pillow are declared estimates (88cccbb78); the overhead microphone is a declared estimate 1 m above the shell's top edge, (0, 1.221, 0.1) m with y up, its 0.1 m toward the drummer there to clear the batter's facing test, and the floor is tangent to the hoops at a declared 0.02 m beyond the shell radius (ruling 8318); the nominal 18x18 cylinder overestimates the air volume, the shells being very thick and unlathed (Salamander README); unknowns: whether the front head is ported (no source says, and none is modelled; a trial 102 mm port raised the first together line from 46.9 to 54.9 Hz and added a together line at 21-25 Hz, which the linear lumped model does not predict, perhaps by the strike's amplitude, untested; ruling 8334), and the one-of-a-kind rope tuning, without lugs, so the heads' tension need not be uniform around the rim",
-    },
-    CardDrum {
-        name: "rack tom 12x7",
-        tensions: (1530.0, 1530.0 * 950.0 / 1270.0),
-        strike_xy: (0.35 * 0.146, 0.0),
-        provenance: "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 133.95 Hz with the air modes and head dipole on (Salamander hiTom_OH F and P strokes, 0.80-1.20 s); strike point 0.35 R, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
-    },
-    CardDrum {
-        name: "floor tom 14x14",
-        tensions: (478.0, 478.0 * 175.0 / 330.0),
-        strike_xy: (0.35 * 0.1703, 0.0),
-        provenance: "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 60.4 Hz (Salamander loTom_OH_FF_5/_MP_3, late tail); strike point 0.35 R, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
-    },
+const CARD_DRUM_PROVENANCE: [(&str, &str); 4] = [
+    (
+        "snare 14x6",
+        "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 150.4 Hz (Salamander snare2OFF_OH_F_1/_P_2, the snare's own line, 0.10-0.50 s; the late-tail 134.3 Hz line is probably the rack tom ringing, inferred, since no stroke exists with the tom muted); strike point (60, 20) mm, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m and the wires' tension 2.0 N, preload 0.25 N/m and contact loss 2.0 s/m are declared estimates (88cccbb78); the wires' contact stiffness is computed from the cards (Hertz, elliptical, helix; ruling 7520); 20 strands, the count Canopus prints for its Vintage Snare Wire, the cards' coil (MB 14839; the recorded wires are not named, so that product is assumed); the strands' 0.36 m length and 4 mm spacing are declared (the maker prints neither); the per-strand 2.0 N tension and 0.25 N/m preload are kept, so the total tension and preload of the wires rise 11 % (20/18)",
+    ),
+    (
+        "kick 18x18",
+        "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 40.6 Hz (Salamander kick_OH_F_1/_P_3, late tail); strike point (0, 20) mm, a declared playing-position estimate (88cccbb78); beater 0.12 kg with a 3 cm felt face (k 1e8 N/m^2.5, mu 0.3 s/m) and the muffle dashpot 25 N s/m^3 standing in for the pillow are declared estimates (88cccbb78); the overhead microphone is a declared estimate 1 m above the shell's top edge, (0, 1.221, 0.1) m with y up, its 0.1 m toward the drummer there to clear the batter's facing test, and the floor is tangent to the hoops at a declared 0.02 m beyond the shell radius (ruling 8318); the nominal 18x18 cylinder overestimates the air volume, the shells being very thick and unlathed (Salamander README); unknowns: whether the front head is ported (no source says, and none is modelled; a trial 102 mm port raised the first together line from 46.9 to 54.9 Hz and added a together line at 21-25 Hz, which the linear lumped model does not predict, perhaps by the strike's amplitude, untested; ruling 8334), and the one-of-a-kind rope tuning, without lugs, so the heads' tension need not be uniform around the rim",
+    ),
+    (
+        "rack tom 12x7",
+        "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 133.95 Hz with the air modes and head dipole on (Salamander hiTom_OH F and P strokes, 0.80-1.20 s); strike point 0.35 R, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
+    ),
+    (
+        "floor tom 14x14",
+        "drum (card route, ruling 7486): tensions tuned to the recording's pitch, lowest mode 60.4 Hz (Salamander loTom_OH_FF_5/_MP_3, late tail); strike point 0.35 R, a declared playing-position estimate (88cccbb78); stick Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
+    ),
 ];
 
 /// The card route's drum (ruling 7486): `preset` with every value 96ccf8f1b adopted by grade
-/// replaced. The tensions are tuned to the recording's pitch (rule 1); the strike point, the
-/// wires' tension, preload and contact loss, and the kick's beater and muffle are 88cccbb78's
-/// declared estimates (rules 2 and 3). Geometry, heads, grids and the microphone are kept. The
-/// stick's loss is `DECLARED_STICK_LOSS_S_M`, which the card route passes to the hickory card.
-/// The wires' contact stiffness is computed from the steel and film cards once the steel is
-/// bound (`coil::turn_contact`); 88cccbb78's 2e7 N/m^1.5 here only reaches strings without one.
-/// The wires take the strand count their coil's maker prints, Canopus's 20 for the Vintage Snare
-/// Wire (`crate::coil::CANOPUS_VINTAGE_STRANDS`, MB 14839); their length and spacing stay declared.
-/// The wires-off snare is the snare without wires. Refuses a spec it has no card values for, and
-/// wires of another coil, whose count is not printed here.
+/// replaced from `salamander-kit.preset.tsv`.
 pub fn card_drum(preset: &DrumSpec) -> Result<DrumSpec, String> {
     let card_name = if preset.name == "snare 14x6, wires off" { "snare 14x6" } else { preset.name };
-    let card = CARD_DRUMS.iter().find(|c| c.name == card_name)
+    let shipped = kit_card::shipped();
+    let card = shipped.card_drums.get(card_name)
         .ok_or_else(|| format!("card_drum: no card values for {:?}", preset.name))?;
-    let mut s = DrumSpec { strike_xy: card.strike_xy, provenance: card.provenance, ..*preset };
-    s.batter.tension = card.tensions.0;
-    s.reso.tension = card.tensions.1;
+    let provenance = CARD_DRUM_PROVENANCE
+        .iter()
+        .find(|&&(n, _)| n == card_name)
+        .map(|&(_, p)| p)
+        .ok_or_else(|| format!("card_drum: no provenance text for {:?}", preset.name))?;
+    let mut s = DrumSpec { strike_xy: card.strike_xy, provenance, ..*preset };
+    s.batter.tension = card.batter_tension;
+    s.reso.tension = card.reso_tension;
     if preset.wires.is_some_and(|w| w.coil != crate::coil::CANOPUS_VINTAGE) {
         return Err(format!("card_drum: {:?} has wires of another coil than Canopus Vintage, whose strand count is the only one printed here", preset.name));
     }
-    s.wires = preset.wires.map(|w| Wires { strands: crate::coil::CANOPUS_VINTAGE_STRANDS, tension: 2.0, preload_per_m: 0.25, contact: Law::Power { k: 2.0e7, alpha: 1.5, mu: 2.0 }, ..w });
+    let card_wires = shipped.wires_card;
+    s.wires = preset.wires.map(|w| Wires {
+        strands: crate::coil::CANOPUS_VINTAGE_STRANDS,
+        tension: card_wires.tension,
+        preload_per_m: card_wires.preload_per_m,
+        contact: card_wires.contact,
+        ..w
+    });
     if preset.pillow.is_some() && card_name != "kick 18x18" {
         return Err(format!("card_drum: a pillow is offered on the kick only, not on {:?}", preset.name));
     }
-    if card_name == "kick 18x18" {
-        // a felt beater face of 3 cm radius, power-law felt stiffening with compression (about
-        // 5 mm of felt compression at 180 N), and the muffle dashpot against the lower part of the
-        // heads, standing in for the pillow (not modelled; KICK_PILLOW_RECEIPT), unless the
-        // pillow itself is given (`DrumSpec::pillow`), which replaces it
-        s.striker = (0.12, Law::Power { k: 1.0e8, alpha: 2.5, mu: 0.3 }, 0.03);
-        s.muffle = if preset.pillow.is_some() { None } else { preset.muffle.map(|(x, y, r, _)| (x, y, r, 25.0)) };
+    if let Some((mass, law, foot, muffle_c)) = card.kick_beater {
+        s.striker = (mass, law, foot);
+        s.muffle = if preset.pillow.is_some() {
+            None
+        } else {
+            preset.muffle.map(|(x, y, r, _)| (x, y, r, muffle_c))
+        };
     }
     Ok(s)
 }
@@ -815,49 +719,49 @@ pub struct CymbalInterface {
     pub hat_receipt: &'static str,
 }
 
-/// The presets' interface, each value adopted in 96ccf8f1b because it graded closer to the
-/// Salamander overheads (88cccbb78 had a 0.2 s/m stick loss, a 5 mm tip and flat rims). Its rim
-/// law is HIHAT_RIM_LAW. Its rim friction is not fitted: it is the cited BRONZE_RIM_FRICTION
-/// (ruling 10862), which replaced 0.5, picked by grade (963d1e278).
-pub const FITTED_CYMBAL_INTERFACE: CymbalInterface = CymbalInterface {
-    stick_loss_s_m: FITTED_STICK_LOSS_S_M,
-    hat_stick_tip_m: HIHAT_STICK_TIP_RADIUS_M,
-    hat_rim_waviness_m: 7.5e-5,
-    hat_rim_friction: BRONZE_RIM_FRICTION,
-    cymbal_receipt: "cymbal stick: fitted to a recording (96ccf8f1b), not physics: Hunt-Crossley loss 0.05 s/m",
-    hat_receipt: "hi-hat: fitted to a recording (96ccf8f1b), not physics: rim loss 0.08 s/m (HIHAT_RIM_LAW), a two-lobe rim waviness of up to 0.15 mm, a 4 mm stick tip and, without a stick card, stick loss 0.05 s/m; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 10862): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), a kinetic average only, with no static limit or micro-slip data; the alloy, contact geometry and motion differ from B20 rims",
-};
+/// The presets' interface, loaded from `salamander-kit.preset.tsv` (96ccf8f1b fitted values +
+/// cited `BRONZE_RIM_FRICTION`).
+pub static FITTED_CYMBAL_INTERFACE: LazyLock<CymbalInterface> = LazyLock::new(|| {
+    let card = kit_card::shipped();
+    CymbalInterface {
+        stick_loss_s_m: card.fitted_stick_loss_s_m,
+        hat_stick_tip_m: card.hihat_fitted_stick_tip_radius_m,
+        hat_rim_waviness_m: card.hihat_fitted_rim_waviness_m,
+        hat_rim_friction: card.bronze_rim_friction,
+        cymbal_receipt: "cymbal stick: fitted to a recording (96ccf8f1b), not physics: Hunt-Crossley loss 0.05 s/m",
+        hat_receipt: "hi-hat: fitted to a recording (96ccf8f1b), not physics: rim loss 0.08 s/m (HIHAT_RIM_LAW), a two-lobe rim waviness of up to 0.15 mm, a 4 mm stick tip and, without a stick card, stick loss 0.05 s/m; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 10862): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), a kinetic average only, with no static limit or micro-slip data; the alloy, contact geometry and motion differ from B20 rims",
+    }
+});
 
-/// The card route's interface: 88cccbb78's declared estimates, and the measured BRONZE_RIM_FRICTION.
-/// Its rim law is DECLARED_HIHAT_RIM_LAW. No source gives a hi-hat's rim waviness, so the rims
-/// are flat.
-pub const DECLARED_CYMBAL_INTERFACE: CymbalInterface = CymbalInterface {
-    stick_loss_s_m: DECLARED_STICK_LOSS_S_M,
-    hat_stick_tip_m: 0.005,
-    hat_rim_waviness_m: 0.0,
-    hat_rim_friction: BRONZE_RIM_FRICTION,
-    cymbal_receipt: "cymbal stick (ruling 7486): Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
-    hat_receipt: "hi-hat (ruling 7486): flat rims, a 5 mm stick tip and stick loss 0.2 s/m, declared estimates (88cccbb78); no rim contact loss (ruling 7865): 88cccbb78's 3.0 s/m stood in for rim friction and no source gives a separate loss at closure, so rim dissipation is the friction alone; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 7520): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), not B20 rims; primary values span 0.2-0.6 across contact geometry (Morin 1834: 0.20, a loaded bronze sled on bronze)",
-};
+/// The card route's interface, loaded from `salamander-kit.preset.tsv` (88cccbb78 declared
+/// estimates + cited `BRONZE_RIM_FRICTION`).
+pub static DECLARED_CYMBAL_INTERFACE: LazyLock<CymbalInterface> = LazyLock::new(|| {
+    let card = kit_card::shipped();
+    CymbalInterface {
+        stick_loss_s_m: card.declared_stick_loss_s_m,
+        hat_stick_tip_m: card.hihat_declared_stick_tip_radius_m,
+        hat_rim_waviness_m: card.hihat_declared_rim_waviness_m,
+        hat_rim_friction: card.bronze_rim_friction,
+        cymbal_receipt: "cymbal stick (ruling 7486): Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
+        hat_receipt: "hi-hat (ruling 7486): flat rims, a 5 mm stick tip and stick loss 0.2 s/m, declared estimates (88cccbb78); no rim contact loss (ruling 7865): 88cccbb78's 3.0 s/m stood in for rim friction and no source gives a separate loss at closure, so rim dissipation is the friction alone; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 7520): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), not B20 rims; primary values span 0.2-0.6 across contact geometry (Morin 1834: 0.20, a loaded bronze sled on bronze)",
+    }
+});
 
-/// Dry kinetic friction of tin bronze on itself, for every hi-hat's rims: the card route's (ruling
-/// 7520 G1) and, since ruling 10862, the presets' and so live, the browser and GPU, which took
-/// 0.5, picked by grade (963d1e278), before. Cu-10 at.% Sn (17 wt% Sn; B20 is 20 wt%) sliding on
-/// itself in air, 0.6, read from the bar of Buckley 1972 (NASA TN D-6912, fig. 2: a 0.48 cm
-/// hemispherical rider on a disk of the same alloy, polished, 250 g, 300 cm/min, 25 C, averaged
-/// over an hour of adhesive wear).
-/// It is a kinetic average only: the source gives no static limit and no micro-slip data,
-/// yet `Friction` uses this one value as both its stick limit and its sliding force; the
-/// alloy, the contact geometry and the motion all differ from a lathed B20 rim. The
-/// other primary measurement, Morin 1834 (Tableau LXXVII), is 0.20 for an unnamed bronze sled on
-/// a bronze bed at about 1.2 m/s; neither is a lathed B20 rim at a hi-hat's load and slip.
-pub const BRONZE_RIM_FRICTION: f64 = 0.6;
+/// Dry kinetic friction of tin bronze on itself, loaded from `salamander-kit.preset.tsv`
+/// (Buckley 1972 NASA TN D-6912 fig. 2).
+pub static BRONZE_RIM_FRICTION: LazyLock<f64> =
+    LazyLock::new(|| kit_card::shipped().bronze_rim_friction);
 
-/// 88cccbb78's declared hi-hat rim stiffness (reference cell as HIHAT_RIM_LAW), with no
-/// Hunt-Crossley loss (ruling 7865). 88cccbb78's 3.0 s/m stood in for rim friction, which
-/// BRONZE_RIM_FRICTION now carries from data, so keeping it would count that loss twice. No
-/// source gives a separate loss at closure, so the rims dissipate through the friction alone.
-pub const DECLARED_HIHAT_RIM_LAW: Law = Law::Power { k: 2.0e9, alpha: 1.5, mu: 0.0 };
+/// 88cccbb78's declared hi-hat rim stiffness with no Hunt-Crossley loss (ruling 7865),
+/// loaded from `salamander-kit.preset.tsv`.
+pub static DECLARED_HIHAT_RIM_LAW: LazyLock<Law> = LazyLock::new(|| {
+    let card = kit_card::shipped();
+    Law::Power {
+        k: card.hihat_rim_law_k,
+        alpha: card.hihat_rim_law_alpha,
+        mu: card.hihat_declared_rim_mu_s_m,
+    }
+});
 
 /// Grid points (spacing h) with r in [r0, r1]. A grid too coarse to put four of them in the
 /// annulus (a real-time grid) widens r1 to the first ring that does; the caller then spreads the
@@ -929,16 +833,9 @@ fn shell_rest_height(c: &CymbalSpec, x: f64) -> f64 {
     bow + bell
 }
 
-/// The radius of a cymbal's centre hole [m] (13 mm across).
-const CYMBAL_HOLE_RADIUS_M: f64 = 0.0065;
-
-/// A cymbal shell's mass [kg] in its own alloy (`c.elastic`): the thickness law of `cymbal_shell`
-/// integrated over the curved rest surface, from the centre hole to the rim. It is how a printed
-/// weight sets a card's thicknesses (MB 14574), not the grid's nodal mass, which lumps the
-/// staircase disc in its plane.
 pub fn shell_mass(c: &CymbalSpec) -> f64 {
     const N: usize = 20_000;
-    let (a, r) = (CYMBAL_HOLE_RADIUS_M, c.radius);
+    let (a, r) = (kit_card::shipped().cymbal_hole_radius_m, c.radius);
     let dx = (r - a) / N as f64;
     let slope = |x: f64| (shell_rest_height(c, x + 1e-7) - shell_rest_height(c, x - 1e-7)) / 2e-7;
     (0..N).map(|i| {
@@ -955,7 +852,7 @@ fn cymbal_shell(name: &str, c: &CymbalSpec, felt: bool, elastic: (f64, f64, f64)
     let z = |x: f64| shell_rest_height(c, x);
     let (r0, r1, ks, cs) = felt_support(c);
     let spec = PlateSpec {
-        radius: r, hole: CYMBAL_HOLE_RADIUS_M, grid: c.grid, edge: Edge::Free, thickness: &th, rest_height: &z,
+        radius: r, hole: kit_card::shipped().cymbal_hole_radius_m, grid: c.grid, edge: Edge::Free, thickness: &th, rest_height: &z,
         young: elastic.0, poisson: elastic.1, density: elastic.2, tension: 0.0, bending: true,
         nonlinear: Nonlinear::VonKarman, t60: c.t60,
         // felt washers: ~1e5 N/m and ~3 N s/m in all, spread over the clamped annulus
@@ -967,19 +864,35 @@ fn cymbal_shell(name: &str, c: &CymbalSpec, felt: bool, elastic: (f64, f64, f64)
     }
 }
 
+fn cymbal_spec_from_card(card_key: &str, name: &'static str, provenance: Option<&'static str>) -> CymbalSpec {
+    let card = kit_card::shipped();
+    let row = &card.cymbals[card_key];
+    CymbalSpec {
+        name,
+        radius: row.radius,
+        bow_thickness: row.bow_thickness,
+        bell_thickness: row.bell_thickness,
+        bell_radius: row.bell_radius,
+        bow_rise: row.bow_rise,
+        bell_rise: row.bell_rise,
+        grid: row.grid,
+        t60: row.t60,
+        provenance,
+        elastic: if row.use_cusn8 { card.cusn8 } else { card.bronze },
+    }
+}
+
 pub fn splash() -> CymbalSpec {
-    CymbalSpec { name: "splash 8", radius: 0.1016, bow_thickness: 0.68e-3, bell_thickness: 1.5e-3, bell_radius: 0.039, bow_rise: 0.008, bell_rise: 0.014, grid: 4.5e-3, t60: [(500.0, 6.8), (10000.0, 3.1)], provenance: None, elastic: BRONZE }
+    cymbal_spec_from_card("splash 8", "splash 8", None)
 }
 
 pub fn crash() -> CymbalSpec {
-    CymbalSpec { name: "crash 18", radius: 0.2286, bow_thickness: 0.95e-3, bell_thickness: 1.6e-3, bell_radius: 0.075, bow_rise: 0.025, bell_rise: 0.015, grid: 6.0e-3, t60: [(500.0, 10.0), (10000.0, 2.0)], provenance: None, elastic: BRONZE }
+    cymbal_spec_from_card("crash 18", "crash 18", None)
 }
 
-/// The card route's crash: the preset's shape in the recorded crash's alloy, [`CUSN8`], its
-/// thicknesses scaled to the printed weight of one Paiste 18" Innovations Medium Crash (MB 14574):
-/// see [`CARD_CRASH_RECEIPT`].
+/// The card route's crash, loaded from `salamander-kit.preset.tsv`.
 pub fn card_crash() -> CymbalSpec {
-    CymbalSpec { bow_thickness: 0.892e-3, bell_thickness: 1.502e-3, elastic: CUSN8, provenance: Some(CARD_CRASH_RECEIPT), ..crash() }
+    cymbal_spec_from_card("card_crash", "crash 18", Some(CARD_CRASH_RECEIPT))
 }
 
 /// The card crash's receipt: its thicknesses from one printed weight, and its alloy.
@@ -996,24 +909,27 @@ pub const CUSN8_SHELL_RECEIPT: &str = "shell alloy CuSn8, Paiste's 2002 bronze (
 from the Aurubis (PNA 283) and Matthey (CuSn8 v22E) sheets; Poisson's ratio 0.33 declared (printed by neither)";
 
 pub fn ride() -> CymbalSpec {
-    CymbalSpec { name: "ride 20", radius: 0.254, bow_thickness: 1.65e-3, bell_thickness: 2.25e-3, bell_radius: 0.085, bow_rise: 0.022, bell_rise: 0.020, grid: 6.2e-3, t60: [(500.0, 14.0), (10000.0, 3.2)],
-                 provenance: Some("ride: fitted to a recording (96ccf8f1b), not physics: bow 1.65 mm, bell 2.25 mm, 10 kHz T60 3.2 s"), elastic: BRONZE }
+    cymbal_spec_from_card(
+        "ride 20",
+        "ride 20",
+        Some("ride: fitted to a recording (96ccf8f1b), not physics: bow 1.65 mm, bell 2.25 mm, 10 kHz T60 3.2 s"),
+    )
 }
 
-/// The card route's ride (ruling 7486): the preset's shape with its thicknesses scaled to the
-/// recorded ride's printed weight (MB 14574), bow 1.213 mm and bell 1.668 mm, and 88cccbb78's
-/// 10 kHz loss point, 3.0 s, in the recorded ride's alloy, [`CUSN8`] (MB 13551). The grid
-/// (6.2 mm) is numerics and stays.
+/// The card route's ride (ruling 7486), loaded from `salamander-kit.preset.tsv`.
 pub fn card_ride() -> CymbalSpec {
-    CymbalSpec { bow_thickness: 1.213e-3, bell_thickness: 1.668e-3, t60: [(500.0, 14.0), (10000.0, 3.0)],
-                 provenance: Some("ride (MB 14574): bow 1.213 mm and bell 1.668 mm, 88cccbb78's declared 1.60 mm and 2.20 mm \
+    cymbal_spec_from_card(
+        "card_ride",
+        "ride 20",
+        Some("ride (MB 14574): bow 1.213 mm and bell 1.668 mm, 88cccbb78's declared 1.60 mm and 2.20 mm \
 scaled by 0.758 so that the declared shape weighs 2375 g in CuSn8 (kit::shell_mass): Bonedo's 2011 test weighs the first \
 generation's Paiste 20-inch PST 5 Medium Ride at 'knapp 2,4 kg', read as 2350-2400 g; the weights printed elsewhere span \
 2308-2435 g (scales 0.737-0.777); the shape stays declared: a uniform bell 85 mm in radius blended over 2 cm into a bow that \
 thins from 1.15 times the edge thickness to it at the rim, the preset's 22 mm bow and 20 mm bell rises; the 500 Hz and 10 kHz \
 T60s, 14 s and 3.0 s, stay declared estimates (88cccbb78); shell alloy CuSn8, Paiste's 2002 bronze (MB 13551): E 115 GPa and \
 density 8800 kg/m^3 from the Aurubis (PNA 283) and Matthey (CuSn8 v22E) sheets; Poisson's ratio 0.33 declared (printed by \
-neither)"), elastic: CUSN8, ..ride() }
+neither)"),
+    )
 }
 
 fn pick_oversample(ins: &mut Instrument, max_ratio: f64) -> Result<usize, String> {
@@ -1137,7 +1053,7 @@ fn build_cymbal(c: &CymbalSpec, hits: &[(f64, f64, f64, f64)], gas: GasState, ma
     body.origin = [0.0, 0.0, 0.0];
     let n = body.n;
     let ci = ins.add(body);
-    let mass = striker.map_or_else(|| materials.map_or(STICK_TIP_KG, KitMaterials::striker_mass_kg), |(m, _, _)| m);
+    let mass = striker.map_or_else(|| materials.map_or(*STICK_TIP_KG, KitMaterials::striker_mass_kg), |(m, _, _)| m);
     if !(mass.is_finite() && mass > 0.0) {
         return Err(format!("cymbal striker mass must be positive, got {mass} kg"));
     }
@@ -1151,7 +1067,7 @@ fn build_cymbal(c: &CymbalSpec, hits: &[(f64, f64, f64, f64)], gas: GasState, ma
         let fp = ins.bodies[ci].footprint(rf * c.radius, 0.0, 0.0);
         // the stick comes down onto the upper surface: plate on side a
         let law = striker.map_or_else(
-            || materials.map_or_else(|| hertz_pair(tip, PRESET_HICKORY, (elastic.0, elastic.1), iface.stick_loss_s_m), KitMaterials::impact_law),
+            || materials.map_or_else(|| hertz_pair(tip, kit_card::shipped().preset_hickory, (elastic.0, elastic.1), iface.stick_loss_s_m), KitMaterials::impact_law),
             |(_, l, _)| l,
         );
         let mut con = Contact::new(fp.into_iter().map(|(n_, w)| (ci, n_, w)).collect(), vec![(st, 0, 1.0)], 0.0, law);
@@ -1209,18 +1125,18 @@ pub fn attach_shell_radiation(p: &mut Piece, c: &CymbalSpec) -> Result<Vec<Strin
 }
 
 pub fn hihat_spec() -> (CymbalSpec, CymbalSpec) {
-    let top = CymbalSpec { name: "hi-hat top 14", radius: 0.1778, bow_thickness: 0.85e-3, bell_thickness: 1.4e-3, bell_radius: 0.055, bow_rise: 0.015, bell_rise: 0.01, grid: 5.5e-3, t60: [(500.0, 8.0), (10000.0, 1.5)], provenance: None, elastic: BRONZE };
-    let bottom = CymbalSpec { name: "hi-hat bottom 14", bow_thickness: 1.1e-3, ..top };
-    (top, bottom)
+    (
+        cymbal_spec_from_card("hi-hat top 14", "hi-hat top 14", None),
+        cymbal_spec_from_card("hi-hat bottom 14", "hi-hat bottom 14", None),
+    )
 }
 
-/// The card route's hi-hat (MB 14574, 14839): [`hihat_spec`]'s shapes with each shell's two
-/// thicknesses scaled to a retailer's printed weights for the recorded pair's model, in B20, which
-/// the maker prints for it: see [`CARD_HIHAT_RECEIPT`]. The rim law, opening and pedal stay.
+/// The card route's hi-hat (MB 14574, 14839), loaded from `salamander-kit.preset.tsv`.
 pub fn card_hihat_spec() -> (CymbalSpec, CymbalSpec) {
-    let (top, bottom) = hihat_spec();
-    (CymbalSpec { bow_thickness: 1.141e-3, bell_thickness: 1.879e-3, provenance: Some(CARD_HIHAT_RECEIPT), ..top },
-     CymbalSpec { bow_thickness: 1.413e-3, bell_thickness: 1.798e-3, provenance: Some(CARD_HIHAT_RECEIPT), ..bottom })
+    (
+        cymbal_spec_from_card("card_hihat_top", "hi-hat top 14", Some(CARD_HIHAT_RECEIPT)),
+        cymbal_spec_from_card("card_hihat_bottom", "hi-hat bottom 14", Some(CARD_HIHAT_RECEIPT)),
+    )
 }
 
 /// The card hats' receipt: their thicknesses from one retail copy's two printed weights, the model
@@ -1235,10 +1151,15 @@ the rim, 15 mm bow and 10 mm bell rises; the 500 Hz and 10 kHz T60s, 8 s and 1.5
 law, opening and pedal: the face-to-face opening at the rim is unchanged, and inside the contact annulus the local gap follows \
 the thicker shells";
 
-/// Reference-cell normal contact estimate for bronze hi-hat rims, shared by
-/// offline and live construction. Grid assembly scales K with cell area;
-/// Hunt-Crossley loss mu [s/m] and the Hertz exponent remain unchanged.
-pub const HIHAT_RIM_LAW: Law = Law::Power { k: 2.0e9, alpha: 1.5, mu: 0.08 };
+/// Reference-cell normal contact estimate for bronze hi-hat rims, loaded from `salamander-kit.preset.tsv`.
+pub static HIHAT_RIM_LAW: LazyLock<Law> = LazyLock::new(|| {
+    let card = kit_card::shipped();
+    Law::Power {
+        k: card.hihat_rim_law_k,
+        alpha: card.hihat_rim_law_alpha,
+        mu: card.hihat_fitted_rim_mu_s_m,
+    }
+});
 
 /// Hi-hat: opposing shells on one rod. `gap` is the undeformed face-to-face rim opening [m].
 /// Bow clearance follows the supplied profiles; pedal loading deforms them from this geometry.
@@ -1249,7 +1170,7 @@ pub fn hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)]) -> Result<Piece, Strin
 /// The same physical hi-hat and rim loss on an explicitly coarsened grid.
 pub fn hihat_scaled(gap: f64, pedal_n: f64, hits: &[(f64, f64)], scale: f64) -> Result<Piece, String> {
     // bronze rims pressed together: stiff and lightly damped so rim chatter radiates 4-16 kHz sizzle
-    hihat_grid(gap, pedal_n, hits, HIHAT_RIM_LAW, 0.8, scale)
+    hihat_grid(gap, pedal_n, hits, *HIHAT_RIM_LAW, 0.8, scale)
 }
 
 /// The same with an explicit rim contact law and the inner edge of the contact annulus (fraction of the radius).
@@ -1260,7 +1181,7 @@ pub fn hihat_with(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f
 /// The same with grid spacing multiplied by `scale`.
 /// The reference-cell rim force law scales with area to preserve traction under refinement.
 pub fn hihat_grid(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64, scale: f64) -> Result<Piece, String> {
-    hihat_grid_mu(gap, pedal_n, hits, rim, from, scale, BRONZE_RIM_FRICTION)
+    hihat_grid_mu(gap, pedal_n, hits, rim, from, scale, *BRONZE_RIM_FRICTION)
 }
 
 /// The same with an explicit rim friction coefficient (0: the rims press but do not rub).
@@ -1378,11 +1299,11 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     if pedal_n != 0.0 {
         ins.drives.push(Drive { body: rod, node: 0, knots: vec![(0.0, 0.0), (0.12, -pedal_n), (1e9, -pedal_n)] });
     }
-    let st = ins.add(Body::point("stick", materials.map_or(STICK_TIP_KG, KitMaterials::striker_mass_kg)));
+    let st = ins.add(Body::point("stick", materials.map_or(*STICK_TIP_KG, KitMaterials::striker_mass_kg)));
     for &(t, v) in hits {
         let fp = ins.bodies[ti].footprint(0.85 * ts.radius, 0.0, 0.0);
         let tip = iface.hat_stick_tip_m;
-        let law = materials.map_or_else(|| hertz_pair(tip, PRESET_HICKORY, (primary.0, primary.1), iface.stick_loss_s_m), KitMaterials::impact_law);
+        let law = materials.map_or_else(|| hertz_pair(tip, kit_card::shipped().preset_hickory, (primary.0, primary.1), iface.stick_loss_s_m), KitMaterials::impact_law);
         let mut con = Contact::new(fp.into_iter().map(|(n_, w)| (ti, n_, w)).collect(), vec![(st, 0, 1.0)], 0.0, law);
         con.active = false;
         ins.contacts.push(con);
@@ -1823,9 +1744,9 @@ pub fn attach_cavity_modes_with(p: &mut Piece, spec: &DrumSpec, f_max: f64, wall
     ))
 }
 
-/// The declared reference impact speed of the wire's read (MB 14513 ruling 1, (b)): the log-centre of
-/// 0.01-1 m/s; a decade in it moves A by 1.58x.
-pub const WIRE_LOSS_REFERENCE_SPEED_M_S: f64 = 0.1;
+/// The declared reference impact speed of the wire's read, loaded from `salamander-kit.preset.tsv`.
+pub static WIRE_LOSS_REFERENCE_SPEED_M_S: LazyLock<f64> =
+    LazyLock::new(|| kit_card::shipped().wire_loss_reference_speed_m_s);
 
 /// The viscoelastic Hertz retardation time A of one coil turn on the film (.372, MB 14513): the contact's
 /// loss tangent (the film card's, times the film's share of the contact compliance) read at the half-period
@@ -1839,21 +1760,10 @@ pub fn wire_retardation(m_turn: f64, k_turn: f64, v_ref: f64, tan_delta_contact:
 }
 
 /// Measured modal damping of a snare drum's batter head, as a fraction of critical, by mode
-/// shape `(m, n, zeta)`: m nodal diameters, n nodal circles counting the rim (the paper's own
-/// labels). Skrodzka, Hojan and Proksza, "Vibroacoustic investigation of a batter head of a
-/// snare drum", Archives of Acoustics 31(3) 289-297 (2006), Table 1, p. 292: a 36 cm steel snare
-/// drum, REMO Weatherking Coated Powerstroke 3 heads on both sides, a worn batter, impact-hammer
-/// modal analysis with the drum on a steel tripod; the snare wires' state is not printed ("The
-/// snare has not been damped"). The printed (3,2) at 616 Hz lies below the (3,1) at 734 Hz, the
-/// reverse of a membrane's order (j_31 < j_32); the rows are kept as printed, by shape.
-pub const SKRODZKA_2006_TABLE_1: [(usize, usize, f64); 6] = [
-    (0, 1, 0.0507),
-    (1, 1, 0.0110),
-    (2, 1, 0.0107),
-    (0, 2, 0.0116),
-    (3, 2, 0.0124),
-    (3, 1, 0.0077),
-];
+/// shape `(m, n, zeta)`, loaded from `salamander-kit.preset.tsv` (Skrodzka, Hojan and Proksza,
+/// Archives of Acoustics 31(3) 289-297, 2006, Table 1, p. 292).
+pub static SKRODZKA_2006_TABLE_1: LazyLock<[(usize, usize, f64); 6]> =
+    LazyLock::new(|| kit_card::shipped().skrodzka_2006_table_1);
 
 /// Opt-in (MB 7247): SKRODZKA_2006_TABLE_1 on a drum's batter head
 /// (`Body::attach_shape_damping`), another drum's measured ratios mapped by shape, not by
@@ -1864,7 +1774,7 @@ pub fn attach_skrodzka_2006_batter_damping(p: &mut Piece, spec: &DrumSpec) -> Re
     let name = format!("{} batter", spec.name);
     let body = p.instrument.bodies.iter_mut().find(|b| b.name == name)
         .ok_or_else(|| format!("batter shape damping: no body named {name:?}"))?;
-    let lines = body.attach_shape_damping(spec.radius, &SKRODZKA_2006_TABLE_1,
+    let lines = body.attach_shape_damping(spec.radius, &*SKRODZKA_2006_TABLE_1,
         "Skrodzka, Hojan and Proksza 2006, Archives of Acoustics 31(3), Table 1: a 36 cm steel snare drum, Powerstroke 3 heads both sides, snare state unprinted")?;
     Ok(format!(
         "{}; {}; an UPPER BOUND: the printed ratios, the (0,1)'s 5.07 % above all, already contain the two-head coupling and radiation this model also carries, and this row adds on top of them; the printed (3,2) at 616 Hz lies below the (3,1) at 734 Hz, the reverse of a membrane's order, and is kept as printed, by shape",
@@ -1897,7 +1807,8 @@ pub fn attach_viscoelastic_wires(p: &mut Piece, spec: &DrumSpec) -> Result<Strin
     let c_film = (1.0 - film.1 * film.1) / film.0;
     let share = c_film / (c_steel + c_film);
     let tan_contact = share * tan_film;
-    let (f_ref, a) = wire_retardation(m_turn, k_turn, WIRE_LOSS_REFERENCE_SPEED_M_S, tan_contact);
+    let v_ref = *WIRE_LOSS_REFERENCE_SPEED_M_S;
+    let (f_ref, a) = wire_retardation(m_turn, k_turn, v_ref, tan_contact);
     let wire_bodies: Vec<usize> = p.instrument.bodies.iter().enumerate().filter(|(_, b)| b.name.starts_with("wire ")).map(|(i, _)| i).collect();
     let mut count = 0;
     for c in p.instrument.contacts.iter_mut() {
@@ -1918,7 +1829,7 @@ pub fn attach_viscoelastic_wires(p: &mut Piece, spec: &DrumSpec) -> Result<Strin
         return Err("viscoelastic wire contact: no wire contacts".into());
     }
     Ok(format!(
-        "snare wire contact loss (opt-in, ALL-IN; .372 rulings 14513): viscoelastic Hertz F = K (d^1.5 + 1.5 A d^0.5 d') on all {count} wire contacts, replacing the declared Hunt-Crossley 2 s/m; A = {a:.4e} s = tan delta {tan_contact:.5} / (2 pi {f_ref:.1} Hz): the film card's {tan_film:.4} at its band edge {band_hi:.0} Hz (the read lies above the band) times the film's {share:.4} share of the contact compliance (steel E {:.4e} Pa, nu {nu_s} assumed; film E {:.4e} Pa, nu {}), read at the half-period of one turn ({m_turn:.4e} kg, K {k_turn:.4e} N/m^1.5) on a rigid film at the declared v_ref {WIRE_LOSS_REFERENCE_SPEED_M_S} m/s (the log-centre of 0.01-1 m/s; a decade in v_ref moves A by 1.58x); one retardation time for shear and bulk is an assumption (lossless bulk: Brilliantov Eq. 4 gives 0.19 tau_E, the E* correspondence 0.89 tau_E); the model's contacts (a turn against one free head node) last about half as long, so they carry about twice the loss a read at their own duration would give",
+        "snare wire contact loss (opt-in, ALL-IN; .372 rulings 14513): viscoelastic Hertz F = K (d^1.5 + 1.5 A d^0.5 d') on all {count} wire contacts, replacing the declared Hunt-Crossley 2 s/m; A = {a:.4e} s = tan delta {tan_contact:.5} / (2 pi {f_ref:.1} Hz): the film card's {tan_film:.4} at its band edge {band_hi:.0} Hz (the read lies above the band) times the film's {share:.4} share of the contact compliance (steel E {:.4e} Pa, nu {nu_s} assumed; film E {:.4e} Pa, nu {}), read at the half-period of one turn ({m_turn:.4e} kg, K {k_turn:.4e} N/m^1.5) on a rigid film at the declared v_ref {v_ref} m/s (the log-centre of 0.01-1 m/s; a decade in v_ref moves A by 1.58x); one retardation time for shear and bulk is an assumption (lossless bulk: Brilliantov Eq. 4 gives 0.19 tau_E, the E* correspondence 0.89 tau_E); the model's contacts (a turn against one free head node) last about half as long, so they carry about twice the loss a read at their own duration would give",
         steel.young_modulus_pa(), film.0, film.1
     ))
 }
@@ -2000,7 +1911,7 @@ mod settling_render_tests {
         let wires = spec.wires.unwrap();
         let mut p = drum(&spec, &[]).unwrap();
         let load: f64 = p.instrument.bodies.iter().flat_map(|b| &b.bias).map(|b| b.abs()).sum();
-        let sigma = MYLAR.2 * spec.reso.thickness;
+        let sigma = kit_card::shipped().mylar.2 * spec.reso.thickness;
         let r = spec.mic.iter().map(|x| x * x).sum::<f64>().sqrt();
         let step_ring = p.instrument.gas().density * load / (PI * r * sigma);
         let slowest = (wires.tension / wires.mass_per_m).sqrt() / (2.0 * wires.length);
@@ -2647,7 +2558,7 @@ mod wire_retardation_tests {
         // film E 4.9033e9 (nu 0.38); film card tan delta 0.0372 at its 20 kHz edge. Design (14510): f_ref 23.73 kHz,
         // A 2.44e-7 s.
         let share = ((1.0 - 0.38f64.powi(2)) / 4.9033e9) / ((1.0 - 0.09) / 2.12e11 + (1.0 - 0.38f64.powi(2)) / 4.9033e9);
-        let (f, a) = wire_retardation(1.9474e-3 * 3.4e-3, 1.9094e8, WIRE_LOSS_REFERENCE_SPEED_M_S, share * 0.0372);
+        let (f, a) = wire_retardation(1.9474e-3 * 3.4e-3, 1.9094e8, *WIRE_LOSS_REFERENCE_SPEED_M_S, share * 0.0372);
         eprintln!("KAT5 share {share:.4}, f_ref {f:.1} Hz, A {a:.4e} s");
         assert!((f / 23730.0 - 1.0).abs() < 2e-3, "{f}");
         assert!((a / 2.44e-7 - 1.0).abs() < 5e-3, "{a}");
@@ -3321,7 +3232,7 @@ mod head_dipole_tests {
 
     /// Two identical heads of the card's build (Berger stretch, no surface loss) on a small drum, so these run in seconds.
     fn head(name: &str) -> Body {
-        head_body(name, RADIUS, GRID, tom(12.0).batter, None, MYLAR, FilmLoss::NoSurfaceLoss).unwrap()
+        head_body(name, RADIUS, GRID, tom(12.0).batter, None, kit_card::shipped().mylar, FilmLoss::NoSurfaceLoss).unwrap()
     }
 
     /// Start a head at rest in the (0,1) shape, `outward` metres per unit of the shape, outward positive.
@@ -3362,11 +3273,12 @@ mod head_dipole_tests {
         let table = RadiationTable::shipped().unwrap();
         let hd = tom(12.0).batter;
         let spec = DrumSpec { radius: RADIUS, depth: DEPTH, batter: hd, reso: hd, ..tom(12.0) };
-        let f_ref = lower_hybrid_hz(&spec, (MYLAR.2, MYLAR.2), &gas, None).unwrap();
+        let mylar = kit_card::shipped().mylar;
+        let f_ref = lower_hybrid_hz(&spec, (mylar.2, mylar.2), &gas, None).unwrap();
         let r_d = RadDipole::compact_resistance(0.15, f_ref, &gas);
-        let r_m = RadDamp::monopole(vec![], f01(RADIUS, hd, MYLAR.2), &gas).resistance;
+        let r_m = RadDamp::monopole(vec![], f01(RADIUS, hd, mylar.2), &gas).resistance;
         let coincidence_hz = gas.sound_speed.powi(2) / (2.0 * PI * hd.thickness)
-            * (12.0 * MYLAR.2 * (1.0 - MYLAR.1 * MYLAR.1) / MYLAR.0).sqrt();
+            * (12.0 * mylar.2 * (1.0 - mylar.1 * mylar.1) / mylar.0).sqrt();
         let mut ins = pair(1.0e-4, -1.0e-4);
         for b in ins.bodies.iter_mut() {
             b.air_mass = 8.0 * gas.density * RADIUS.powi(3) / 3.0;
@@ -3499,7 +3411,8 @@ mod head_dipole_tests {
     fn the_lower_hybrid_matches_its_independent_solve() {
         let gas = standard_gas();
         let card = card_drum(&snare_wires_off()).unwrap();
-        let film = (MYLAR.2, MYLAR.2);
+        let mylar = kit_card::shipped().mylar;
+        let film = (mylar.2, mylar.2);
         let read = |s: &DrumSpec, f_max| lower_hybrid_hz(s, film, &gas, f_max).unwrap();
         assert!((read(&card, None) - 166.2546).abs() < 2e-3, "{}", read(&card, None));
         assert!((read(&card, Some(8000.0)) - 152.3994).abs() < 2e-3, "{}", read(&card, Some(8000.0)));

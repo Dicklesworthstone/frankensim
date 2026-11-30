@@ -11,6 +11,14 @@ use fs_matdb::{
     InterpolationPolicy, MatDbError, MaterialAnswer, NormalizedInterfacePack, PropertyValue,
     QueryPoint, SelectionPolicy, UncertaintyModel,
 };
+use fs_material::electrical_interface::{
+    ELECTRICAL_CONTACT_RESISTANCE_DIMS, ELECTRICAL_CONTACT_RESISTANCE_PROPERTY,
+    resolve_electrical_interface_state,
+};
+use fs_material::state_point::{
+    MaterialPropertySelection, ScalarAdmissibility, ScalarPropertyRequirement,
+    resolve_interface_state_point,
+};
 use fs_qty::Dims;
 
 const INTERFACE_COMPILER_ID: &str = "frankensim-matdb-interface-pack-compiler-v1";
@@ -1263,4 +1271,556 @@ fn g3_cli_compiles_committed_atkins_1964_bare_vacuum_joints() {
         }
         assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
     }
+}
+
+/// One electrical contact resistance pack from Zhong 2024, Mi 2023, or Fredebeul-Beverungen 2024.
+struct ElectricalContactPack {
+    pack_id: &'static str,
+    pressure_pa: f64,
+    resistance_ohm_m2: f64,
+    uncertainty: UncertaintyModel,
+    temp_flag: &'static str,
+    contact_area_m2: Option<f64>,
+}
+
+const ELECTRICAL_CONTACT_PACKS: [ElectricalContactPack; 5] = [
+    ElectricalContactPack {
+        pack_id: "zhong-2024-ss304-carbon-paper-electrical-contact-interface",
+        pressure_pa: 1_400_000.0,
+        resistance_ohm_m2: 1.448e-5,
+        uncertainty: UncertaintyModel::HalfWidth {
+            half_width: 5.4e-7,
+            confidence: 0.68,
+        },
+        temp_flag: "source_temperature_ambient_unstated",
+        contact_area_m2: None,
+    },
+    ElectricalContactPack {
+        pack_id: "zhong-2024-hastelloy-x-carbon-paper-electrical-contact-interface",
+        pressure_pa: 1_400_000.0,
+        resistance_ohm_m2: 7.4e-7,
+        uncertainty: UncertaintyModel::HalfWidth {
+            half_width: 3.0e-8,
+            confidence: 0.68,
+        },
+        temp_flag: "source_temperature_ambient_unstated",
+        contact_area_m2: None,
+    },
+    ElectricalContactPack {
+        pack_id: "mi-2023-ss316l-toray-tgp-h-060-electrical-contact-interface",
+        pressure_pa: 1_400_000.0,
+        resistance_ohm_m2: 1.328e-5,
+        uncertainty: UncertaintyModel::Unstated,
+        temp_flag: "source_temperature_ambient_unstated",
+        contact_area_m2: None,
+    },
+    ElectricalContactPack {
+        pack_id: "mi-2023-ss316l-crti-ac-ti2-toray-tgp-h-060-electrical-contact-interface",
+        pressure_pa: 1_400_000.0,
+        resistance_ohm_m2: 3.1e-7,
+        uncertainty: UncertaintyModel::Unstated,
+        temp_flag: "source_temperature_ambient_unstated",
+        contact_area_m2: None,
+    },
+    ElectricalContactPack {
+        pack_id: "fredebeul-beverungen-2024-ss316l-magcr-freudenberg-h14-electrical-contact-interface",
+        pressure_pa: 1_500_000.0,
+        resistance_ohm_m2: 1.81e-7,
+        uncertainty: UncertaintyModel::Unstated,
+        temp_flag: "source_temperature_room_unstated",
+        contact_area_m2: Some(0.0004),
+    },
+];
+
+/// All five committed electrical contact packs compile deterministically, preserve ordered faces
+/// and stated uncertainty, and resolve directly through `resolve_electrical_interface_state`
+/// at their tested compaction pressure while refusing off-pressure or incomplete queries.
+#[test]
+fn g3_cli_compiles_committed_electrical_contact_resistance_interfaces() {
+    for entry in &ELECTRICAL_CONTACT_PACKS {
+        let (pack, decisions) = compile_twice(&format!(
+            "data/matdb/seed-v1/{}/manifest.tsv",
+            entry.pack_id
+        ));
+
+        assert_eq!(pack.pack_id(), entry.pack_id);
+        assert_ne!(
+            pack.card().surface_a().texture_frame,
+            pack.card().surface_b().texture_frame,
+            "{}: metallic and GDL faces collapsed",
+            entry.pack_id
+        );
+        assert_eq!(pack.card().medium(), "dry-electrical-contact");
+        assert_eq!(pack.card().third_body(), None);
+        assert_eq!(pack.claims_pack().claims().claim_count(), 1);
+
+        let claims = pack.card().claims_for(ELECTRICAL_CONTACT_RESISTANCE_PROPERTY);
+        assert_eq!(claims.len(), 1, "{}: one electrical resistance claim", entry.pack_id);
+        let claim = claims[0].1;
+        let PropertyValue::Scalar { value, dims } = &claim.value else {
+            panic!("{}: electrical contact resistance is not scalar", entry.pack_id);
+        };
+        assert_eq!(
+            value.to_bits(),
+            entry.resistance_ohm_m2.to_bits(),
+            "{}: exact Ohm*m^2 value",
+            entry.pack_id
+        );
+        assert_eq!(
+            *dims, ELECTRICAL_CONTACT_RESISTANCE_DIMS,
+            "{}: Ohm*m^2 dims",
+            entry.pack_id
+        );
+        assert_eq!(claim.uncertainty, entry.uncertainty, "{}", entry.pack_id);
+
+        let mut valid_point = QueryPoint::new()
+            .with("normal_pressure", entry.pressure_pa)
+            .expect("finite pressure")
+            .with(entry.temp_flag, 1.0)
+            .expect("finite temp flag");
+        if let Some(area) = entry.contact_area_m2 {
+            valid_point = valid_point
+                .with("contact_area", area)
+                .expect("finite contact area");
+        }
+        let resolved = resolve_electrical_interface_state(
+            pack.card(),
+            &valid_point,
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("{}: failed to resolve at tested state: {error:?}", entry.pack_id));
+        assert_eq!(
+            resolved.resistance_ohm_m2().to_bits(),
+            entry.resistance_ohm_m2.to_bits(),
+            "{}: resolved resistance mismatch",
+            entry.pack_id
+        );
+
+        let mut off_pressure = QueryPoint::new()
+            .with("normal_pressure", entry.pressure_pa + 100_000.0)
+            .expect("finite off-pressure")
+            .with(entry.temp_flag, 1.0)
+            .expect("finite temp flag");
+        if let Some(area) = entry.contact_area_m2 {
+            off_pressure = off_pressure
+                .with("contact_area", area)
+                .expect("finite contact area");
+        }
+        assert!(
+            resolve_electrical_interface_state(
+                pack.card(),
+                &off_pressure,
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+            .is_err(),
+            "{}: resolved outside tested compaction pressure",
+            entry.pack_id
+        );
+
+        let missing_flag = QueryPoint::new()
+            .with("normal_pressure", entry.pressure_pa)
+            .expect("finite pressure");
+        assert!(
+            resolve_electrical_interface_state(
+                pack.card(),
+                &missing_flag,
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+            .is_err(),
+            "{}: resolved without declared ambient/room temperature flag",
+            entry.pack_id
+        );
+
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    }
+}
+
+/// Bougoffa et al. (2024) 100Cr6 bearing steel on CuZn37Pb2 leaded brass: dry load endpoints
+/// (25 N, 100 N) and Neutral-100 oil-immersed temperature endpoints (50 C, 200 C) resolve
+/// through `resolve_interface_state_point` and refuse unprinted intermediate states.
+#[test]
+fn g3_cli_compiles_committed_bougoffa_2024_steel_brass_friction_interfaces() {
+    let friction_req = ScalarPropertyRequirement::try_new(
+        "kinetic-friction-coefficient",
+        Dims::NONE,
+        ScalarAdmissibility::NonNegative,
+    )
+    .expect("valid friction requirement");
+
+    let (dry, dry_decisions) = compile_twice(
+        "data/matdb/seed-v1/bougoffa-2024-100cr6-cuzn37pb2-dry-air-interface/manifest.tsv",
+    );
+    assert_eq!(dry.pack_id(), "bougoffa-2024-100cr6-cuzn37pb2-dry-air-interface");
+    assert_eq!(dry.card().medium(), "dry-unlubricated-contact");
+    assert_eq!(dry.card().third_body(), None);
+    assert_eq!(dry.claims_pack().claims().claim_count(), 2);
+
+    for (load_n, expected_cof) in [(25.0, 0.39_f64), (100.0, 0.28_f64)] {
+        let point = QueryPoint::new()
+            .with("normal_force", load_n)
+            .expect("finite load")
+            .with("T", 293.15)
+            .expect("finite T")
+            .with("test_duration", 1800.0)
+            .expect("finite duration")
+            .with("ball_diameter", 0.006)
+            .expect("finite ball dia")
+            .with("source_sliding_speed_within_0p30_to_0p50_ms_unstated", 1.0)
+            .expect("finite speed flag");
+        let resolved = resolve_interface_state_point(
+            dry.card(),
+            &point,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("dry brass at {load_n} N failed: {error:?}"));
+        let prop = resolved
+            .property("kinetic-friction-coefficient")
+            .expect("resolved friction");
+        assert_eq!(prop.value_si().to_bits(), expected_cof.to_bits());
+    }
+    let intermediate_load = QueryPoint::new()
+        .with("normal_force", 50.0)
+        .expect("finite load")
+        .with("T", 293.15)
+        .expect("finite T")
+        .with("test_duration", 1800.0)
+        .expect("finite duration")
+        .with("ball_diameter", 0.006)
+        .expect("finite ball dia")
+        .with("source_sliding_speed_within_0p30_to_0p50_ms_unstated", 1.0)
+        .expect("finite speed flag");
+    assert!(
+        resolve_interface_state_point(
+            dry.card(),
+            &intermediate_load,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .is_err(),
+        "dry steel-brass resolved at unprinted 50 N intermediate load"
+    );
+    assert!(dry_decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+
+    let (oiled, oiled_decisions) = compile_twice(
+        "data/matdb/seed-v1/bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil-interface/manifest.tsv",
+    );
+    assert_eq!(
+        oiled.pack_id(),
+        "bougoffa-2024-100cr6-cuzn37pb2-neutral100-oil-interface"
+    );
+    assert_eq!(oiled.card().medium(), "oil-lubricated-sliding-contact");
+    assert_eq!(
+        oiled.card().third_body(),
+        Some("Neutral-100-mineral-oil-bath-dynamic-viscosity-0.034-Pa-s")
+    );
+    assert_eq!(oiled.claims_pack().claims().claim_count(), 2);
+
+    for (kelvin, expected_cof) in [(323.15, 0.24_f64), (473.15, 0.39_f64)] {
+        let point = QueryPoint::new()
+            .with("T", kelvin)
+            .expect("finite T")
+            .with("normal_force", 50.0)
+            .expect("finite load")
+            .with("sliding_speed", 0.40)
+            .expect("finite speed")
+            .with("test_duration", 1800.0)
+            .expect("finite duration");
+        let resolved = resolve_interface_state_point(
+            oiled.card(),
+            &point,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("oiled brass at {kelvin} K failed: {error:?}"));
+        let prop = resolved
+            .property("kinetic-friction-coefficient")
+            .expect("resolved friction");
+        assert_eq!(prop.value_si().to_bits(), expected_cof.to_bits());
+    }
+    let intermediate_temp = QueryPoint::new()
+        .with("T", 373.15)
+        .expect("finite T")
+        .with("normal_force", 50.0)
+        .expect("finite load")
+        .with("sliding_speed", 0.40)
+        .expect("finite speed")
+        .with("test_duration", 1800.0)
+        .expect("finite duration");
+    assert!(
+        resolve_interface_state_point(
+            oiled.card(),
+            &intermediate_temp,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .is_err(),
+        "oiled steel-brass resolved at unprinted 100 C intermediate temperature"
+    );
+    assert!(oiled_decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+}
+
+/// Lineira del Rio et al. (2025) oil-lubricated 100Cr6 steel ball-on-three-pins packs for the
+/// four newly measured REPSOL oils (G-III 3, G-III 4, ATF CVT, ATF DCT) with stated +/- sigma.
+#[test]
+fn g3_cli_compiles_committed_lineira_del_rio_2025_100cr6_oil_friction_interfaces() {
+    let friction_req = ScalarPropertyRequirement::try_new(
+        "kinetic-friction-coefficient",
+        Dims::NONE,
+        ScalarAdmissibility::NonNegative,
+    )
+    .expect("valid friction requirement");
+
+    for (pack_id, oil_prefix, expected_cof, expected_sigma) in [
+        (
+            "lineira-del-rio-2025-100cr6-giii3-oil-interface",
+            "REPSOL-G-III-3",
+            0.152_f64,
+            0.004_f64,
+        ),
+        (
+            "lineira-del-rio-2025-100cr6-giii4-oil-interface",
+            "REPSOL-G-III-4",
+            0.144_f64,
+            0.003_f64,
+        ),
+        (
+            "lineira-del-rio-2025-100cr6-atf-cvt-oil-interface",
+            "REPSOL-ATF-CVT",
+            0.121_f64,
+            0.012_f64,
+        ),
+        (
+            "lineira-del-rio-2025-100cr6-atf-dct-oil-interface",
+            "REPSOL-ATF-DCT",
+            0.123_f64,
+            0.003_f64,
+        ),
+    ] {
+        let (pack, decisions) =
+            compile_twice(&format!("data/matdb/seed-v1/{pack_id}/manifest.tsv"));
+        assert_eq!(pack.pack_id(), pack_id);
+        assert_eq!(pack.card().medium(), "oil-lubricated-sliding-contact");
+        assert!(
+            pack.card()
+                .third_body()
+                .is_some_and(|body| body.starts_with(oil_prefix)),
+            "{pack_id}: unexpected third body {:?}",
+            pack.card().third_body()
+        );
+        assert_eq!(pack.claims_pack().claims().claim_count(), 1);
+        let claim = pack.card().claims_for("kinetic-friction-coefficient")[0].1;
+        assert_eq!(
+            claim.uncertainty,
+            UncertaintyModel::HalfWidth {
+                half_width: expected_sigma,
+                confidence: 0.68,
+            },
+            "{pack_id}: uncertainty mismatch"
+        );
+
+        let point = QueryPoint::new()
+            .with("T", 393.15)
+            .expect("finite T")
+            .with("normal_force", 9.4)
+            .expect("finite load")
+            .with("max_hertz_pressure", 1.1e9)
+            .expect("finite pressure")
+            .with("rotation_frequency", 3.55)
+            .expect("finite freq")
+            .with("sliding_distance", 340.0)
+            .expect("finite dist")
+            .with("ball_diameter", 0.0127)
+            .expect("finite ball dia")
+            .with("number_of_runs", 3.0)
+            .expect("finite runs");
+        let resolved = resolve_interface_state_point(
+            pack.card(),
+            &point,
+            std::slice::from_ref(&friction_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("{pack_id} failed to resolve: {error:?}"));
+        let prop = resolved
+            .property("kinetic-friction-coefficient")
+            .expect("resolved friction");
+        assert_eq!(prop.value_si().to_bits(), expected_cof.to_bits());
+
+        let wrong_temp = QueryPoint::new()
+            .with("T", 293.15)
+            .expect("finite T")
+            .with("normal_force", 9.4)
+            .expect("finite load")
+            .with("max_hertz_pressure", 1.1e9)
+            .expect("finite pressure")
+            .with("rotation_frequency", 3.55)
+            .expect("finite freq")
+            .with("sliding_distance", 340.0)
+            .expect("finite dist")
+            .with("ball_diameter", 0.0127)
+            .expect("finite ball dia")
+            .with("number_of_runs", 3.0)
+            .expect("finite runs");
+        assert!(
+            resolve_interface_state_point(
+                pack.card(),
+                &wrong_temp,
+                std::slice::from_ref(&friction_req),
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+            .is_err(),
+            "{pack_id}: resolved at untested ambient temperature"
+        );
+        assert!(decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+    }
+}
+
+/// Normal coefficient-of-restitution curves for steel-on-steel (Chen 2022, TP316H/316H) and
+/// smooth glass spheres on Brass N2 (Sandeep 2020, 2/3/4 mm) compile deterministically and
+/// resolve through `resolve_interface_state_point`.
+#[test]
+fn g3_cli_compiles_committed_restitution_impact_interfaces() {
+    let cor_req = ScalarPropertyRequirement::try_new(
+        "coefficient-of-restitution",
+        Dims::NONE,
+        ScalarAdmissibility::OpenInterval {
+            lower: 0.0,
+            upper: 1.0,
+        },
+    )
+    .expect("valid restitution requirement");
+
+    let (steel, steel_decisions) = compile_twice(
+        "data/matdb/seed-v1/chen-2022-tp316h-316h-steel-dry-impact-interface/manifest.tsv",
+    );
+    assert_eq!(
+        steel.pack_id(),
+        "chen-2022-tp316h-316h-steel-dry-impact-interface"
+    );
+    assert_eq!(steel.card().medium(), "dry-normal-impact-contact");
+    assert_eq!(steel.claims_pack().claims().claim_count(), 1);
+    for (vel, mass, expected_cor) in [
+        (0.0897_f64, 0.9, 0.78_f64),
+        (0.0930_f64, 0.8, 0.75_f64),
+        (0.0996_f64, 0.7, 0.73_f64),
+        (0.1079_f64, 0.6, 0.68_f64),
+        (0.1179_f64, 0.5, 0.65_f64),
+    ] {
+        let point = QueryPoint::new()
+            .with("impact_velocity", vel)
+            .expect("finite v")
+            .with("impact_energy", 0.0035)
+            .expect("finite E")
+            .with("impact_mass", mass)
+            .expect("finite m")
+            .with("source_temperature_room_unstated", 1.0)
+            .expect("finite flag");
+        let resolved = resolve_interface_state_point(
+            steel.card(),
+            &point,
+            std::slice::from_ref(&cor_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap_or_else(|error| panic!("steel impact at {vel} m/s failed: {error:?}"));
+        let prop = resolved
+            .property("coefficient-of-restitution")
+            .expect("resolved cor");
+        assert_eq!(prop.value_si().to_bits(), expected_cor.to_bits());
+    }
+    let off_energy = QueryPoint::new()
+        .with("impact_velocity", 0.10)
+        .expect("finite v")
+        .with("impact_energy", 0.01)
+        .expect("finite E")
+        .with("impact_mass", 0.7)
+        .expect("finite m")
+        .with("source_temperature_room_unstated", 1.0)
+        .expect("finite flag");
+    assert!(
+        resolve_interface_state_point(
+            steel.card(),
+            &off_energy,
+            std::slice::from_ref(&cor_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .is_err(),
+        "steel impact resolved at untested 10 mJ energy"
+    );
+    assert!(steel_decisions.contains("\"reason_code\":\"interface_context_admitted\""));
+
+    let (brass, brass_decisions) = compile_twice(
+        "data/matdb/seed-v1/sandeep-2020-glass-brass-n2-air-impact-interface/manifest.tsv",
+    );
+    assert_eq!(
+        brass.pack_id(),
+        "sandeep-2020-glass-brass-n2-air-impact-interface"
+    );
+    assert_eq!(brass.claims_pack().claims().claim_count(), 3);
+    for (diam_m, knots) in [
+        (0.002_f64, [(1.74, 0.80_f64), (2.06, 0.78), (2.43, 0.76)]),
+        (0.003_f64, [(1.74, 0.79_f64), (2.06, 0.77), (2.43, 0.76)]),
+        (0.004_f64, [(1.74, 0.77_f64), (2.06, 0.76), (2.43, 0.75)]),
+    ] {
+        for (vel, expected_cor) in knots {
+            let point = QueryPoint::new()
+                .with("impact_velocity", vel)
+                .expect("finite v")
+                .with("grain_diameter", diam_m)
+                .expect("finite d")
+                .with("source_temperature_ambient_unstated", 1.0)
+                .expect("finite flag");
+            let resolved = resolve_interface_state_point(
+                brass.card(),
+                &point,
+                std::slice::from_ref(&cor_req),
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+            .unwrap_or_else(|error| {
+                panic!("glass-brass {diam_m} m at {vel} m/s failed: {error:?}")
+            });
+            let prop = resolved
+                .property("coefficient-of-restitution")
+                .expect("resolved cor");
+            assert_eq!(prop.value_si().to_bits(), expected_cor.to_bits());
+        }
+    }
+    let midpoint_2mm = QueryPoint::new()
+        .with("impact_velocity", 1.90)
+        .expect("finite v")
+        .with("grain_diameter", 0.002)
+        .expect("finite d")
+        .with("source_temperature_ambient_unstated", 1.0)
+        .expect("finite flag");
+    let interp = resolve_interface_state_point(
+        brass.card(),
+        &midpoint_2mm,
+        std::slice::from_ref(&cor_req),
+        MaterialPropertySelection::SingleClaimOnly,
+    )
+    .expect("2mm glass-brass interpolates linearly at 1.90 m/s")
+    .property("coefficient-of-restitution")
+    .expect("resolved cor")
+    .value_si();
+    assert!(
+        (interp - 0.79).abs() < 1e-12,
+        "expected linear midpoint 0.79 at 1.90 m/s, got {interp}"
+    );
+    let untested_diam = QueryPoint::new()
+        .with("impact_velocity", 2.06)
+        .expect("finite v")
+        .with("grain_diameter", 0.005)
+        .expect("finite d")
+        .with("source_temperature_ambient_unstated", 1.0)
+        .expect("finite flag");
+    assert!(
+        resolve_interface_state_point(
+            brass.card(),
+            &untested_diam,
+            std::slice::from_ref(&cor_req),
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .is_err(),
+        "glass-brass resolved at untested 5 mm grain diameter"
+    );
+    assert!(brass_decisions.contains("\"reason_code\":\"interface_context_admitted\""));
 }

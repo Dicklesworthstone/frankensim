@@ -249,10 +249,32 @@ fn g3_search_is_deterministic_and_budget_exhaustion_is_explicit() {
         .unwrap();
     assert_eq!(a, b);
 
+    // [0.5, 0.3, 0.2] at chi = 2.9 is spinodally unstable (entropy-metric eigenvalue < 0),
+    // so a 1-trial budget that can only inspect the homogeneous candidate must refuse rather
+    // than admit an unstable single-phase state.
+    let spinodal_limited = law.discover_equilibrium_candidate(
+        Temperature::new(400.0),
+        &[0.5, 0.3, 0.2],
+        MulticomponentPhaseDiscoveryControlV1 {
+            maximum_seed_trials: 1,
+            ..Default::default()
+        },
+        || false,
+    );
+    assert_eq!(
+        spinodal_limited,
+        Err(MulticomponentPhaseDiscoveryErrorV1::NoAdmissibleCandidate {
+            attempted_candidates: 1
+        })
+    );
+
+    // At equimolar [1.0, 1.0, 1.0] (chi = 2.9 < 3.0), the homogeneous state is locally
+    // stable (metastable), so a 1-trial budget admits the 1-phase candidate and explicitly
+    // reports search_exhausted() before multi-phase seeds are attempted.
     let limited = law
         .discover_equilibrium_candidate(
             Temperature::new(400.0),
-            &[0.5, 0.3, 0.2],
+            &[1.0, 1.0, 1.0],
             MulticomponentPhaseDiscoveryControlV1 {
                 maximum_seed_trials: 1,
                 ..Default::default()

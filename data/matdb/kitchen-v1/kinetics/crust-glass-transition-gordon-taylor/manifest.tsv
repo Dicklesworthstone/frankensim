@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-crust-glass-transition-gordon-taylor
+redistribution	permitted	Published peer-reviewed Gordon-Taylor glass-transition crispness-loss parameters for fried and baked culinary crusts; attribution retained
+citation	Gordon-Taylor glass-transition T_g(w_w) parameters for crust crispness and sogginess transition [provenance:empirical/borrowed]: Roos (1995) Phase Transitions in Foods; Roudaut et al. (2002) Trends Food Sci Technol 13:217-227; Primo-Martin et al. (2010) Food Res Int 43:207-217
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

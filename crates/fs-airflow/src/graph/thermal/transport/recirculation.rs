@@ -250,28 +250,48 @@ impl<'a> TransportNetwork<'a> {
 }
 
 impl Feedback {
-    pub(super) fn march(&self, network: &TransportNetwork<'_>, cx: &Cx<'_>,
-        walls: Option<&[f64]>) -> Result<TransportMarch, TransportError> {
+    pub(super) fn march(
+        &self,
+        network: &TransportNetwork<'_>,
+        cx: &Cx<'_>,
+        walls: Option<&[f64]>,
+    ) -> Result<TransportMarch, TransportError> {
         poll(cx)?;
         let reference = network.reference_k;
         let mut inlets = network.inlet_temperatures.clone();
-        for &node in &self.sources { inlets[node] = Some(reference); }
+        for &node in &self.sources {
+            inlets[node] = Some(reference);
+        }
         let baseline = network.march_once(cx, walls, &inlets)?;
         // Solve in deviations from a common K reference; do not form products
         // of huge capacity rates and absolute temperatures in the linear solve.
         let mut rhs = Vec::with_capacity(self.sources.len());
         for (i, &node) in self.sources.iter().enumerate() {
-            rhs.push((1.0 - self.fractions[i]) *
-                (network.inlet_temperatures[node].expect("admitted fresh source") - reference));
+            rhs.push(
+                (1.0 - self.fractions[i])
+                    * (network.inlet_temperatures[node].expect("admitted fresh source")
+                        - reference),
+            );
         }
         for link in &self.links {
             poll(cx)?;
-            let i = self.sources.binary_search(&link.supply_node).expect("admitted source");
-            let t = baseline.node_temperatures_k[link.return_node]
-                .ok_or(TransportError::InvalidInput("return node has no transported temperature"))?;
-            rhs[i] = finite(rhs[i] + link.fraction * (t - reference), "return temperature right-hand side")?;
+            let i = self
+                .sources
+                .binary_search(&link.supply_node)
+                .expect("admitted source");
+            let t = baseline.node_temperatures_k[link.return_node].ok_or(
+                TransportError::InvalidInput("return node has no transported temperature"),
+            )?;
+            rhs[i] = finite(
+                rhs[i] + link.fraction * (t - reference),
+                "return temperature right-hand side",
+            )?;
         }
-        let matrix = if walls.is_some() { &self.matrix } else { &self.zero_heat_matrix };
+        let matrix = if walls.is_some() {
+            &self.matrix
+        } else {
+            &self.zero_heat_matrix
+        };
         let solved = solve_feedback(cx, matrix, &rhs, false)?;
         for (&node, &delta) in self.sources.iter().zip(&solved) {
             inlets[node] = Some(positive(reference + delta, "solved mixed inlet")?);
@@ -282,29 +302,51 @@ impl Feedback {
         Ok(result)
     }
 
-    fn audit(&self, network: &TransportNetwork<'_>, cx: &Cx<'_>, inlets: &[Option<f64>],
-        march: &TransportMarch) -> Result<RecirculationReport, TransportError> {
+    fn audit(
+        &self,
+        network: &TransportNetwork<'_>,
+        cx: &Cx<'_>,
+        inlets: &[Option<f64>],
+        march: &TransportMarch,
+    ) -> Result<RecirculationReport, TransportError> {
         let reference = march.enthalpy_reference_k;
-        let mut report = RecirculationReport { caloric_reference_temperature_k: None,
-            supplies: Vec::new(), streams: Vec::new(),
-            external_heat_gain_w: 0.0, heat_imbalance_w: 0.0, max_mixing_residual_k: 0.0 };
+        let mut report = RecirculationReport {
+            caloric_reference_temperature_k: None,
+            supplies: Vec::new(),
+            streams: Vec::new(),
+            external_heat_gain_w: 0.0,
+            heat_imbalance_w: 0.0,
+            max_mixing_residual_k: 0.0,
+        };
         let mut proposed = Vec::with_capacity(self.sources.len());
         for (i, &node) in self.sources.iter().enumerate() {
-            proposed.push((1.0 - self.fractions[i]) *
-                (network.inlet_temperatures[node].expect("fresh source") - reference));
+            proposed.push(
+                (1.0 - self.fractions[i])
+                    * (network.inlet_temperatures[node].expect("fresh source") - reference),
+            );
         }
         for link in &self.links {
             poll(cx)?;
-            let temperature = march.node_temperatures_k[link.return_node]
-                .ok_or(TransportError::InvalidInput("accepted return node has no temperature"))?;
-            let i = self.sources.binary_search(&link.supply_node).expect("admitted source");
-            proposed[i] = finite(proposed[i] + link.fraction * (temperature - reference), "recomputed mixture")?;
-            report.streams.push(RecirculatedStream { supply_node: link.supply_node,
-                return_node: link.return_node, fraction: link.fraction,
+            let temperature = march.node_temperatures_k[link.return_node].ok_or(
+                TransportError::InvalidInput("accepted return node has no temperature"),
+            )?;
+            let i = self
+                .sources
+                .binary_search(&link.supply_node)
+                .expect("admitted source");
+            proposed[i] = finite(
+                proposed[i] + link.fraction * (temperature - reference),
+                "recomputed mixture",
+            )?;
+            report.streams.push(RecirculatedStream {
+                supply_node: link.supply_node,
+                return_node: link.return_node,
+                fraction: link.fraction,
                 mass_flow_kg_per_s: link.fraction * network.external_capacity[link.supply_node]
                     / network.air.specific_heat_j_kg_k,
                 capacity_w_per_k: link.fraction * network.external_capacity[link.supply_node],
-                temperature_k: temperature });
+                temperature_k: temperature,
+            });
         }
         let mut mixer_defect = 0.0;
         for (i, &node) in self.sources.iter().enumerate() {
@@ -312,33 +354,52 @@ impl Feedback {
             let mixed = inlets[node].expect("solved supply");
             let residual = finite((mixed - reference) - proposed[i], "mixture residual")?.abs();
             report.max_mixing_residual_k = report.max_mixing_residual_k.max(residual);
-            mixer_defect = finite(mixer_defect + residual * network.external_capacity[node], "mixing heat defect")?;
-            report.supplies.push(RecirculatedSupply { node,
+            mixer_defect = finite(
+                mixer_defect + residual * network.external_capacity[node],
+                "mixing heat defect",
+            )?;
+            report.supplies.push(RecirculatedSupply {
+                node,
                 fresh_temperature_k: network.inlet_temperatures[node].expect("fresh source"),
                 mixed_temperature_k: mixed,
-                fresh_mass_flow_kg_per_s: (1.0 - self.fractions[i]) * network.external_capacity[node]
+                fresh_mass_flow_kg_per_s: (1.0 - self.fractions[i])
+                    * network.external_capacity[node]
                     / network.air.specific_heat_j_kg_k,
                 return_mass_flow_kg_per_s: self.fractions[i] * network.external_capacity[node]
                     / network.air.specific_heat_j_kg_k,
                 fresh_capacity_w_per_k: (1.0 - self.fractions[i]) * network.external_capacity[node],
-                return_capacity_w_per_k: self.fractions[i] * network.external_capacity[node] });
+                return_capacity_w_per_k: self.fractions[i] * network.external_capacity[node],
+            });
         }
         if report.max_mixing_residual_k > self.tolerance_k
-            || mixer_defect > network.config.absolute_heat_tolerance_w {
-            return Err(TransportError::InvalidInput("recirculation mixture temperature or watt residual exceeded budget"));
+            || mixer_defect > network.config.absolute_heat_tolerance_w
+        {
+            return Err(TransportError::InvalidInput(
+                "recirculation mixture temperature or watt residual exceeded budget",
+            ));
         }
         let mut gross = 0.0;
         for node in 0..network.order.len() {
             poll(cx)?;
             let heat = if network.external_capacity[node] > 0.0 {
-                let fraction = self.sources.binary_search(&node).map_or(0.0, |i| self.fractions[i]);
-                -(network.external_capacity[node] * (1.0 - fraction)) *
-                    (network.inlet_temperatures[node].expect("fresh source") - reference)
+                let fraction = self
+                    .sources
+                    .binary_search(&node)
+                    .map_or(0.0, |i| self.fractions[i]);
+                -(network.external_capacity[node] * (1.0 - fraction))
+                    * (network.inlet_temperatures[node].expect("fresh source") - reference)
             } else if self.remaining_exhaust[node] > 0.0 {
-                self.remaining_exhaust[node] * (march.node_temperatures_k[node]
-                    .ok_or(TransportError::InvalidInput("exhaust has no temperature"))? - reference)
-            } else { 0.0 };
-            report.external_heat_gain_w = finite(report.external_heat_gain_w + heat, "fresh/exhaust heat gain")?;
+                self.remaining_exhaust[node]
+                    * (march.node_temperatures_k[node]
+                        .ok_or(TransportError::InvalidInput("exhaust has no temperature"))?
+                        - reference)
+            } else {
+                0.0
+            };
+            report.external_heat_gain_w = finite(
+                report.external_heat_gain_w + heat,
+                "fresh/exhaust heat gain",
+            )?;
             gross = finite(gross + heat.abs(), "gross fresh/exhaust heat")?;
         }
         // Keep gross wall exchange, not just its possibly cancelling net sum.
@@ -351,23 +412,39 @@ impl Feedback {
                 }
             }
         }
-        report.heat_imbalance_w = finite(report.external_heat_gain_w - march.wall_heat_rate_w, "outer return-loop heat imbalance")?;
-        let tolerance = finite(network.config.absolute_heat_tolerance_w
-            + network.config.relative_heat_tolerance * gross.max(gross_wall), "outer heat tolerance")?;
+        report.heat_imbalance_w = finite(
+            report.external_heat_gain_w - march.wall_heat_rate_w,
+            "outer return-loop heat imbalance",
+        )?;
+        let tolerance = finite(
+            network.config.absolute_heat_tolerance_w
+                + network.config.relative_heat_tolerance * gross.max(gross_wall),
+            "outer heat tolerance",
+        )?;
         if report.heat_imbalance_w.abs() > tolerance {
-            return Err(TransportError::HeatImbalance { residual_w: report.heat_imbalance_w,
-                tolerance_w: tolerance, hydraulic_defect_w: march.hydraulic_energy_defect_w });
+            return Err(TransportError::HeatImbalance {
+                residual_w: report.heat_imbalance_w,
+                tolerance_w: tolerance,
+                hydraulic_defect_w: march.hydraulic_energy_defect_w,
+            });
         }
         Ok(report)
     }
 }
 
 /// Eliminate passive DAG mixing/attenuation without differencing temperatures.
-fn feedback_matrix(network: &TransportNetwork<'_>, cx: &Cx<'_>, sources: &[usize],
-    links: &[RecirculationLink], exchange: bool) -> Result<Vec<Vec<f64>>, TransportError> {
+fn feedback_matrix(
+    network: &TransportNetwork<'_>,
+    cx: &Cx<'_>,
+    sources: &[usize],
+    links: &[RecirculationLink],
+    exchange: bool,
+) -> Result<Vec<Vec<f64>>, TransportError> {
     let n = sources.len();
     let mut matrix = vec![vec![0.0; n]; n];
-    for (i, row) in matrix.iter_mut().enumerate() { row[i] = 1.0; }
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[i] = 1.0;
+    }
     let mut attenuation = vec![1.0; network.models.len()];
     if exchange {
         for (branch, value) in attenuation.iter_mut().enumerate() {
@@ -384,7 +461,11 @@ fn feedback_matrix(network: &TransportNetwork<'_>, cx: &Cx<'_>, sources: &[usize
     }
     for (column, &source) in sources.iter().enumerate() {
         poll(cx)?;
-        let mut capacities: Vec<f64> = network.external_capacity.iter().map(|c| c.max(0.0)).collect();
+        let mut capacities: Vec<f64> = network
+            .external_capacity
+            .iter()
+            .map(|c| c.max(0.0))
+            .collect();
         let mut values = vec![0.0; network.order.len()];
         values[source] = 1.0;
         for &node in &network.order {
@@ -392,17 +473,26 @@ fn feedback_matrix(network: &TransportNetwork<'_>, cx: &Cx<'_>, sources: &[usize
             for &branch in &network.outgoing[node] {
                 poll(cx)?;
                 let down = network.downstream[branch];
-                let total = positive(capacities[down] + network.capacities[branch], "feedback mixing capacity")?;
+                let total = positive(
+                    capacities[down] + network.capacities[branch],
+                    "feedback mixing capacity",
+                )?;
                 let arriving = values[node] * attenuation[branch];
                 let previous = values[down];
-                values[down] = previous + (arriving - previous) * (network.capacities[branch] / total);
+                values[down] =
+                    previous + (arriving - previous) * (network.capacities[branch] / total);
                 capacities[down] = total;
             }
         }
         for link in links {
             poll(cx)?;
-            let row = sources.binary_search(&link.supply_node).expect("collected source");
-            matrix[row][column] = finite(matrix[row][column] - link.fraction * values[link.return_node], "feedback coefficient")?;
+            let row = sources
+                .binary_search(&link.supply_node)
+                .expect("collected source");
+            matrix[row][column] = finite(
+                matrix[row][column] - link.fraction * values[link.return_node],
+                "feedback coefficient",
+            )?;
         }
     }
     Ok(matrix)
@@ -411,28 +501,55 @@ fn feedback_matrix(network: &TransportNetwork<'_>, cx: &Cx<'_>, sources: &[usize
 /// Bounded partial-pivot elimination for the reduced (at most 64 supply) system.
 /// Both primal and transpose solves recompute a backward residual. This check
 /// is numerical evidence only; no conditioning or interval claim is made.
-pub(super) fn solve_feedback(cx: &Cx<'_>, matrix: &[Vec<f64>], rhs: &[f64], transpose: bool)
-    -> Result<Vec<f64>, TransportError> {
+pub(super) fn solve_feedback(
+    cx: &Cx<'_>,
+    matrix: &[Vec<f64>],
+    rhs: &[f64],
+    transpose: bool,
+) -> Result<Vec<f64>, TransportError> {
     poll(cx)?;
     let n = rhs.len();
-    if n == 0 || n > MAX_RECIRCULATION_SUPPLIES || matrix.len() != n || matrix.iter().any(|row| row.len() != n) {
+    if n == 0
+        || n > MAX_RECIRCULATION_SUPPLIES
+        || matrix.len() != n
+        || matrix.iter().any(|row| row.len() != n)
+    {
         return Err(TransportError::InvalidInput("feedback solve shape or cap"));
     }
-    let at = |i: usize, j: usize| if transpose { matrix[j][i] } else { matrix[i][j] };
-    let mut a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| at(i,j)).collect()).collect();
+    let at = |i: usize, j: usize| {
+        if transpose {
+            matrix[j][i]
+        } else {
+            matrix[i][j]
+        }
+    };
+    let mut a: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| at(i, j)).collect()).collect();
     let mut b = rhs.to_vec();
-    for value in a.iter().flatten().chain(&b) { finite(*value, "feedback solve input")?; }
+    for value in a.iter().flatten().chain(&b) {
+        finite(*value, "feedback solve input")?;
+    }
     for k in 0..n {
         poll(cx)?;
         let mut pivot = k;
-        for i in k+1..n { if a[i][k].abs() > a[pivot][k].abs() { pivot = i; } }
-        if a[pivot][k] == 0.0 { return Err(TransportError::InvalidInput("singular return-temperature system")); }
-        a.swap(k, pivot); b.swap(k, pivot);
-        for i in k+1..n {
+        for i in k + 1..n {
+            if a[i][k].abs() > a[pivot][k].abs() {
+                pivot = i;
+            }
+        }
+        if a[pivot][k] == 0.0 {
+            return Err(TransportError::InvalidInput(
+                "singular return-temperature system",
+            ));
+        }
+        a.swap(k, pivot);
+        b.swap(k, pivot);
+        for i in k + 1..n {
             poll(cx)?;
             let factor = finite(a[i][k] / a[k][k], "feedback elimination multiplier")?;
             a[i][k] = 0.0;
-            for j in k+1..n { a[i][j] = finite(a[i][j] - factor * a[k][j], "feedback elimination")?; }
+            for j in k + 1..n {
+                a[i][j] = finite(a[i][j] - factor * a[k][j], "feedback elimination")?;
+            }
             b[i] = finite(b[i] - factor * b[k], "feedback right-hand elimination")?;
         }
     }
@@ -440,7 +557,9 @@ pub(super) fn solve_feedback(cx: &Cx<'_>, matrix: &[Vec<f64>], rhs: &[f64], tran
     for i in (0..n).rev() {
         poll(cx)?;
         let mut value = b[i];
-        for j in i+1..n { value = finite(value - a[i][j] * x[j], "feedback back substitution")?; }
+        for j in i + 1..n {
+            value = finite(value - a[i][j] * x[j], "feedback back substitution")?;
+        }
         x[i] = finite(value / a[i][i], "feedback solution")?;
     }
     for i in 0..n {
@@ -448,12 +567,14 @@ pub(super) fn solve_feedback(cx: &Cx<'_>, matrix: &[Vec<f64>], rhs: &[f64], tran
         let mut residual = -rhs[i];
         let mut scale = rhs[i].abs();
         for (j, &value) in x.iter().enumerate() {
-            let term = finite(at(i,j) * value, "feedback residual term")?;
+            let term = finite(at(i, j) * value, "feedback residual term")?;
             residual = finite(residual + term, "feedback residual")?;
             scale = finite(scale + term.abs(), "feedback residual scale")?;
         }
         if residual.abs() > 256.0 * f64::EPSILON * scale.max(f64::MIN_POSITIVE) {
-            return Err(TransportError::InvalidInput("return-temperature linear residual did not close"));
+            return Err(TransportError::InvalidInput(
+                "return-temperature linear residual did not close",
+            ));
         }
     }
     Ok(x)

@@ -203,7 +203,7 @@ impl QuadraticThermalResponse {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::linear3) fn solve<const N: usize, const D: usize, R: Copy>(
+pub(in crate::linear3) fn solve<const N: usize, const D: usize, R: Copy + Sync>(
     nodes_m: &[[f64; 3]],
     elements: &[[usize; N]],
     materials: TetMaterialField<'_>,
@@ -214,7 +214,7 @@ pub(in crate::linear3) fn solve<const N: usize, const D: usize, R: Copy>(
     budget: TetAssemblyBudget,
     stiffness_rule: &[(R, f64)],
     mass_rule: &[(R, f64)],
-    evaluate: impl Fn([[f64; 3]; N], R, usize, usize) -> Result<Point<N>, TetElasticError>,
+    evaluate: impl Fn([[f64; 3]; N], R, usize, usize) -> Result<Point<N>, TetElasticError> + Sync,
     config: TetStaticSolveConfig,
     mesh_frame: ContentHash,
     maximum_absolute_mandel_strain: f64,
@@ -241,7 +241,7 @@ pub(in crate::linear3) fn solve<const N: usize, const D: usize, R: Copy>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(in crate::linear3) fn solve_with_formulation<const N: usize, const D: usize, R: Copy>(
+pub(in crate::linear3) fn solve_with_formulation<const N: usize, const D: usize, R: Copy + Sync>(
     nodes_m: &[[f64; 3]],
     elements: &[[usize; N]],
     materials: TetMaterialField<'_>,
@@ -253,7 +253,7 @@ pub(in crate::linear3) fn solve_with_formulation<const N: usize, const D: usize,
     formulation: Formulation,
     stiffness_rule: &[(R, f64)],
     mass_rule: &[(R, f64)],
-    evaluate: impl Fn([[f64; 3]; N], R, usize, usize) -> Result<Point<N>, TetElasticError>,
+    evaluate: impl Fn([[f64; 3]; N], R, usize, usize) -> Result<Point<N>, TetElasticError> + Sync,
     config: TetStaticSolveConfig,
     mesh_frame: ContentHash,
     maximum_absolute_mandel_strain: f64,

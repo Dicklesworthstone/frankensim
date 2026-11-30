@@ -13,12 +13,12 @@ function decode(s) {
     fail('Unsupported XML entity.');
   });
 }
-function xml(source) {
+function xml(source, tokenLimit=1000) {
   const root = {tag:'document',children:[],text:'',attrs:{}}, stack = [root];
   const lexer = /<!--[\s\S]*?-->|<\?xml\s[^?]*\?>|<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g;
   let end=0, count=0;
   for (const match of source.matchAll(lexer)) {
-    if (match.index!==end || ++count>1000) fail('Malformed or overly complex VTU XML.');
+    if (match.index!==end || ++count>tokenLimit) fail('Malformed or overly complex VTU XML.');
     end=match.index+match[0].length; const token=match[0], parent=stack.at(-1);
     if (token.startsWith('<!--')) continue;
     if (token.startsWith('<?xml')) {if (parent!==root || root.children.length) fail('Unexpected XML declaration.'); continue;}
@@ -218,3 +218,43 @@ function rectilinear(vtk,{lengthUnit,time,title}) {
 }
 // Prefer this name in new consumers; parseVTU remains the compatible entrypoint.
 export const parseVTK = parseVTU;
+
+
+// PVD supplies an explicit clock and local file references, never field values.
+// Single-part collections follow ParaView's Collection/DataSet XML format:
+// https://discourse.paraview.org/t/time-support-in-vtk-paraview/6878/4
+export function parsePVD(text) {
+  if (typeof text!=='string' || new TextEncoder().encode(text).length>MESH_LIMITS.bytes) fail('PVD exceeds the 32 MiB input budget.');
+  if (/<!DOCTYPE|<!ENTITY|<!\[CDATA\[/i.test(text)) fail('DTD, entities and CDATA are not supported.');
+  const vtk=xml(text.replace(/^\uFEFF/,''),MESH_LIMITS.frames*8+32);
+  if (vtk.tag!=='VTKFile' || vtk.attrs.type!=='Collection') fail('Expected a PVD VTKFile of type Collection.');
+  only(vtk,['Collection']); const collection=one(vtk,'Collection'); only(collection,['DataSet']);
+  if (!collection.children.length || collection.children.length>MESH_LIMITS.frames) fail('PVD requires 1–512 recorded frames.');
+  let group,part;
+  const frames=collection.children.map((entry,i)=>{
+    only(entry,[]);
+    const clock=entry.attrs.timestep;
+    if (typeof clock!=='string' || !numeric.test(clock.trim())) fail('Every PVD DataSet requires an explicit finite timestep.');
+    const time=scalar(Number(clock),'PVD timestep');
+    if (time<0) fail('PVD timesteps must be nonnegative.');
+    const entryPart=uint(entry.attrs.part??'0','PVD part',Number.MAX_SAFE_INTEGER);
+    const entryGroup=entry.attrs.group??'';
+    if (i===0) {part=entryPart;group=entryGroup;}
+    if (entryPart!==part || entryGroup!==group) fail('PVD collections with multiple parts or groups are not supported.');
+    const file=localVTKPath(entry.attrs.file);
+    if (!/\.(vtu|vtr)$/i.test(file)) fail('PVD frames must be supported ASCII VTU or VTR files.');
+    return {file,time};
+  }).sort((a,b)=>a.time-b.time);
+  if (frames.some((frame,i)=>i>0 && frame.time===frames[i-1].time)) fail('PVD must contain exactly one dataset per recorded time; duplicate times and multipart steps are not supported.');
+  return frames;
+}
+// References are literal paths inside the user-selected file set. No basename
+// guessing, URL decoding, network requests or access to unselected files.
+export function localVTKPath(path) {
+  if (typeof path!=='string' || !path || path.length>4096 || /^[\\/]/.test(path) || /[:\u0000-\u001f\u007f]/.test(path)) fail('Expected a local relative VTK file path.');
+  const parts=path.replace(/\\/g,'/').split('/');
+  if (parts.includes('..')) fail('Parent-directory VTK references are not supported; select a self-contained results folder.');
+  const normalized=parts.filter(p=>p!=='' && p!=='.').join('/');
+  if (!normalized) fail('Expected a local relative VTK file path.');
+  return normalized;
+}

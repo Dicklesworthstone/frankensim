@@ -470,7 +470,9 @@ impl Euler1d {
             return Err(Error::Invalid("time step, CFL or retry controls"));
         }
         if forcing.is_some() && !self.work.steps.is_empty() {
-            return Err(Error::Invalid("a body force on a stepped mesh is not admitted"));
+            return Err(Error::Invalid(
+                "a body force on a stepped mesh is not admitted",
+            ));
         }
         let mut signal_rate = 0.0_f64;
         for (i, &state) in self.states.iter().enumerate() {
@@ -1097,9 +1099,14 @@ fn operator_stepped(
             if face_velocity.is_some() {
                 return Err(Error::Invalid("moving faces on a stepped mesh"));
             }
-            if let Some(flux) =
-                steps.solve(gas, face, left.1, right.1, mesh.face_areas()[face], cancelled)?
-            {
+            if let Some(flux) = steps.solve(
+                gas,
+                face,
+                left.1,
+                right.1,
+                mesh.face_areas()[face],
+                cancelled,
+            )? {
                 faces[face] = flux;
                 continue;
             }

@@ -1017,7 +1017,7 @@ fn solve_spd(
 /// deterministic COO assembly.
 fn axpy_csr(a: &Csr, alpha: f64, b: &Csr, beta: f64) -> Csr {
     let n = a.nrows();
-    let mut coo = Coo::new(n, n);
+    let mut coo = Coo::with_capacity(n, n, a.nnz() + b.nnz());
     for row in 0..n {
         let (columns, values) = a.row(row);
         for (&column, &value) in columns.iter().zip(values.iter()) {

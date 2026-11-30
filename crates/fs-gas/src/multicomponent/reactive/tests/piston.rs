@@ -2,9 +2,9 @@ use super::*;
 use crate::dynamics::piston::{Piston, PistonControl, PistonLoad};
 use crate::multicomponent::Boundary;
 
+mod inertial_walls;
 mod molecular;
 mod thermal;
-mod inertial_walls;
 mod two_chambers;
 
 const AREA: f64 = 0.1;

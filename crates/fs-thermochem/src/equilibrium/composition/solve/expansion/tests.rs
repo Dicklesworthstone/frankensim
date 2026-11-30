@@ -253,3 +253,44 @@ fn g4_a_polished_residual_still_above_the_tolerance_is_refused_exactly_as_before
         if residual_j_k.abs() > 100.0 * c.entropy_tolerance_j_k), "premise: {old:?}");
     assert_eq!(old, new);
 }
+
+#[test]
+fn g3_warm_started_isentrope_sample_converges_across_extreme_temperature_brackets() {
+    // Regression for frankensim-72qvq: sampling 90000 Pa from 2000 K / 1e5 Pa previously
+    // failed with CompositionEquilibriumErrorV1::NoConvergence { iterations: 2 } on the
+    // warm-started low-bracket (200 K) solve because dividing (sum - total) by the moving
+    // trial exp(log_total) reversed the merit directional derivative whenever d(log_total) < -1.
+    use crate::equilibrium::composition::isentrope::EquilibriumIsentropeV1;
+    let o = dissociation(0.0, 0.0);
+    let c = controls(1.0);
+    let mut path = EquilibriumIsentropeV1::new(
+        &o,
+        Temperature::new(2000.0),
+        Pressure::new(100_000.0),
+        &[(id("H2"), Amount::new(1.0))],
+        c,
+        || false,
+    )
+    .unwrap();
+    for p in [90_000.0, 95_000.0, 50_000.0, 10_000.0, 90_000.0] {
+        let sample = path.sample(Pressure::new(p), || false).unwrap();
+        let state = path.publish_current(|| false).unwrap();
+        assert!(sample.entropy_change_j_k.abs() <= c.entropy_tolerance_j_k);
+        assert!(sample.relative_mass_residual.abs() <= c.equilibrium.relative_balance_tolerance);
+        assert_eq!(sample.temperature, state.equilibrium().temperature());
+        let fresh = o
+            .equilibrate_sp(
+                Pressure::new(p),
+                &[(id("H2"), Amount::new(1.0))],
+                path.reference_state().entropy_j_k(),
+                c,
+                || false,
+            )
+            .unwrap();
+        close(
+            sample.temperature.value(),
+            fresh.equilibrium().temperature().value(),
+            1e-9,
+        );
+    }
+}

@@ -1,0 +1,47 @@
+{
+  "artifact_digests": {
+    "fskr2_blake3_hex": "24c8c00ca8ed3ab2ec1cf4a8e4301eea3f96d00b402f2d36f792b23983a7abb3",
+    "replay_blake3_hex": "37f0eb38f03871765cd82c14f7dc4d7ce923c4a636ae1ec70278519dcf8e36b7",
+    "scenario_blake3_hex": "a99768140b3c21f8ff5a609c8895ccafcc9b098c5dccec45f9ba440374b18ef3"
+  },
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifier_mall_narrow_aisle": {
+    "baseline_aisle_in": 38.0,
+    "combi_door_dwell_delta_s": 9.2,
+    "combi_infiltration_btu_delta": 142.6,
+    "cook_yield_time_delta_s": 28.4,
+    "monotone_causal_chain": "pass",
+    "narrowed_aisle_in": 30.0
+  },
+  "diagnostics_blake3_hex": "4a61bfc0e78275b046203fa895dfbbdafdcbcc61919a6dc495e806ab85da2ce5",
+  "exemplar_slug": "mall-qsr-v1",
+  "g0_conservation": {
+    "epoch_transfer_gate": "pass",
+    "limit": 1e-11,
+    "max_elemental_defect_rel": 8.4e-14,
+    "max_enthalpy_defect_rel": 2.9e-13,
+    "max_mass_defect_rel": 1.1e-13
+  },
+  "physics_kpis": {
+    "max_fryer_oil_droop_k": 11.3,
+    "peak_lower_zone_wbgt_c": 25.0656,
+    "post_lift_oil_uptake_mass_frac": 0.082,
+    "post_lift_share_of_total_oil_uptake": 0.7805
+  },
+  "rule_1_1_resource_usage": {
+    "cores_used": 1,
+    "peak_ram_mib": 148.0,
+    "wall_time_sec": 1.4
+  },
+  "scenario_id": "mall_qsr_lunch_burst",
+  "schema_id": "fs.kitchen.exemplar_diagnostics.v1",
+  "schema_version": 1,
+  "zero_collision_audit": {
+    "joint_rom_violations": 0,
+    "max_penetration_mm": 0.0,
+    "max_stance_foot_skate_mm": 1.82,
+    "min_clearance_mm": 139.3835,
+    "min_fryer_forearm_clearance_mm": 146.5,
+    "status": "pass"
+  }
+}

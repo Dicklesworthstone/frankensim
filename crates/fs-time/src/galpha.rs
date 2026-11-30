@@ -60,11 +60,9 @@ impl GeneralizedAlpha {
             "generalized-alpha h must be positive and finite"
         );
         assert!((0.0..=1.0).contains(&rho_inf), "rho_inf in [0,1]");
-        // Chung–Hulbert parameterization.
-        let alpha_m = (2.0 * rho_inf - 1.0) / (rho_inf + 1.0);
-        let alpha_f = rho_inf / (rho_inf + 1.0);
-        let gamma = 0.5 - alpha_m + alpha_f;
-        let beta = 0.25 * (1.0 - alpha_m + alpha_f) * (1.0 - alpha_m + alpha_f);
+        // Chung–Hulbert parameterization (single canonical definition in crate::stage).
+        let (alpha_m, alpha_f, gamma, beta) =
+            crate::stage::second_order_galpha_coefficients(rho_inf);
         // Solve directly for endpoint acceleration. The displacement form
         // magnifies roundoff by 1/h² when recovering acceleration from two
         // absolute positions; its M*q/h² history also overwhelms small forces.
@@ -1446,10 +1444,7 @@ impl<P: FirstOrderProblem + ?Sized> NonlinearProblem for FirstOrderStepResidual<
 }
 
 fn first_order_parameters(rho_inf: f64) -> (f64, f64, f64) {
-    let alpha_m = (3.0 - rho_inf) / (2.0 * (1.0 + rho_inf));
-    let alpha_f = 1.0 / (1.0 + rho_inf);
-    let gamma = 0.5 + alpha_m - alpha_f;
-    (alpha_m, alpha_f, gamma)
+    crate::stage::first_order_galpha_coefficients(rho_inf)
 }
 
 /// State increment and endpoint rate from the rate-bearing correction.

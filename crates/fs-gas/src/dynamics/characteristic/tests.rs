@@ -372,17 +372,27 @@ fn g4_vacuum_discharge_refuses_unsupported_sonic_states_and_cancellation() {
     let donor = restricted.primitive(state, || false).unwrap();
     // The actual sonic face, not only an unused remote vacuum tail, would
     // leave this declared source path. It cannot be replaced by Tmin.
-    assert!(restricted.pressure_outlet_flux(state, 1.0, 0.0, || false).is_err());
+    assert!(
+        restricted
+            .pressure_outlet_flux(state, 1.0, 0.0, || false)
+            .is_err()
+    );
     assert!(restricted.nozzle_exit(donor, 0.0, || false).is_err());
     assert_eq!(
         restricted.pressure_outlet_flux(state, 1.0, 0.0, || true),
         Err(Error::Cancelled)
     );
-    assert_eq!(restricted.nozzle_exit(donor, 0.0, || true), Err(Error::Cancelled));
+    assert_eq!(
+        restricted.nozzle_exit(donor, 0.0, || true),
+        Err(Error::Cancelled)
+    );
     // Vacuum supplies no incoming thermodynamic state when a strongly inward
     // characteristic cannot be turned into supported outward sonic discharge.
     let incoming = base.conserved(1.0, -20.0, 1.0).unwrap();
-    assert!(base.pressure_outlet_flux(incoming, 1.0, 0.0, || false).is_err());
+    assert!(
+        base.pressure_outlet_flux(incoming, 1.0, 0.0, || false)
+            .is_err()
+    );
 }
 
 #[test]

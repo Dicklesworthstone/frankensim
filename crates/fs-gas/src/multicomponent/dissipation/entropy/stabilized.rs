@@ -59,12 +59,19 @@ impl<L: TransportLaw> DissipationOperator<L> {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(StabilizedDissipationReport, MolecularEntropyReport), DissipationError> {
         controls.validate()?;
-        let mut account = EntropyTracker::new(flow, entropy, &mut cancelled)?;
-        let report = crate::multicomponent::dissipation::stabilized::advance_entropy_consistent_budget(
-            self, flow, duration, controls, [None; 2], evaluations,
-            &mut account, &mut cancelled,
-        )?;
-        Ok((report, account.report))
+        let mut account = Box::new(EntropyTracker::new(flow, entropy, &mut cancelled)?);
+        let report =
+            crate::multicomponent::dissipation::stabilized::advance_entropy_consistent_budget(
+                self,
+                flow,
+                duration,
+                controls,
+                [None; 2],
+                evaluations,
+                &mut account,
+                &mut cancelled,
+            )?;
+        Ok((*report, account.report))
     }
 
     /// Advance source-conjugate RKL2 transport with stationary thermal/species baths.
@@ -90,8 +97,9 @@ impl<L: TransportLaw> DissipationOperator<L> {
         entropy: MolecularEntropyControl,
         reservoirs: [Option<super::super::super::Cell<'_>>; 2],
         cancelled: impl FnMut() -> bool,
-    ) -> Result<(StabilizedDissipationReport, ReservoirMolecularEntropyReport), DissipationError> {
-        let (report, measured, _) = self.advance_stabilized_reservoir_entropy(
+    ) -> Result<(StabilizedDissipationReport, ReservoirMolecularEntropyReport), DissipationError>
+    {
+        let (report, measured, _) = *self.advance_stabilized_reservoir_entropy(
             flow, duration, controls, entropy, reservoirs, None, cancelled,
         )?;
         Ok((report, measured))
@@ -110,13 +118,22 @@ impl<L: TransportLaw> DissipationOperator<L> {
         reservoirs: [Option<super::super::super::Cell<'_>>; 2],
         evaluations: &mut usize,
         cancelled: impl FnMut() -> bool,
-    ) -> Result<(
-        StabilizedDissipationReport,
-        ReservoirMolecularEntropyReport,
-        ExteriorTransportInventory,
-    ), DissipationError> {
+    ) -> Result<
+        Box<(
+            StabilizedDissipationReport,
+            ReservoirMolecularEntropyReport,
+            ExteriorTransportInventory,
+        )>,
+        DissipationError,
+    > {
         self.advance_stabilized_reservoir_entropy(
-            flow, duration, controls, entropy, reservoirs, Some(evaluations), cancelled,
+            flow,
+            duration,
+            controls,
+            entropy,
+            reservoirs,
+            Some(evaluations),
+            cancelled,
         )
     }
 
@@ -130,45 +147,75 @@ impl<L: TransportLaw> DissipationOperator<L> {
         reservoirs: [Option<super::super::super::Cell<'_>>; 2],
         evaluations: Option<&mut usize>,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(
-        StabilizedDissipationReport,
-        ReservoirMolecularEntropyReport,
-        ExteriorTransportInventory,
-    ), DissipationError> {
+    ) -> Result<
+        Box<(
+            StabilizedDissipationReport,
+            ReservoirMolecularEntropyReport,
+            ExteriorTransportInventory,
+        )>,
+        DissipationError,
+    > {
         controls.validate()?;
         entropy.validate()?;
         let reservoirs = if reservoirs.iter().all(Option::is_none) {
             [None; 2]
         } else {
             crate::multicomponent::dissipation::reservoir::admit(
-                &self.gas, self.boundaries, reservoirs, &mut cancelled,
+                &self.gas,
+                self.boundaries,
+                reservoirs,
+                &mut cancelled,
             )?
         };
-        let mut account = EntropyTracker::new(flow, entropy, &mut cancelled)?;
-        account.boundary = Some(ReservoirEntropyAccount::new(
-            &self.gas, account.reference_temperature, &account.reference_density,
-            &account.reference_entropy, reservoirs, &mut cancelled,
-        )?);
+        let mut account = Box::new(EntropyTracker::new(flow, entropy, &mut cancelled)?);
+        account.boundary = Some(Box::new(ReservoirEntropyAccount::new(
+            &self.gas,
+            account.reference_temperature,
+            &account.reference_density,
+            &account.reference_entropy,
+            reservoirs,
+            &mut cancelled,
+        )?));
         let report = if let Some(evaluations) = evaluations {
             crate::multicomponent::dissipation::stabilized::advance_entropy_consistent_budget(
-                self, flow, duration, controls, reservoirs, evaluations,
-                &mut account, &mut cancelled,
+                self,
+                flow,
+                duration,
+                controls,
+                reservoirs,
+                evaluations,
+                &mut account,
+                &mut cancelled,
             )?
         } else {
             // Preserve the standalone public owner's original local counter.
             crate::multicomponent::dissipation::stabilized::advance_entropy_consistent(
-                self, flow, duration, controls, reservoirs, &mut account, &mut cancelled,
+                self,
+                flow,
+                duration,
+                controls,
+                reservoirs,
+                &mut account,
+                &mut cancelled,
             )?
         };
         // Native publication and all fallible gates have completed. Only copy
         // the actual signed end transfers and admitted absolute stage throughput.
-        let boundary = account.boundary.as_ref()
+        let boundary = account
+            .boundary
+            .as_ref()
             .expect("native RKL2 reservoir interval retained its admitted bath account");
         let inventory = ExteriorTransportInventory::from_molecular_report(
-            &report.transport, boundary.total.throughput,
+            &report.transport,
+            boundary.total.throughput,
         );
-        Ok((report, account.completed_reservoir_report
-            .expect("native RKL2 final admission retained reservoir entropy"), inventory))
+        Ok(Box::new((
+            *report,
+            account
+                .completed_reservoir_report
+                .expect("native RKL2 final admission retained reservoir entropy"),
+            inventory,
+        )))
     }
 }
 
@@ -235,9 +282,14 @@ impl EntropyTracker {
             {
                 poll(cancelled)?;
                 let increment = cell_change(
-                    gas, &self.reference_density, self.reference_temperature,
-                    previous, candidate, self.current_temperature[i],
-                    primitive[i].temperature, cancelled,
+                    gas,
+                    &self.reference_density,
+                    self.reference_temperature,
+                    previous,
+                    candidate,
+                    self.current_temperature[i],
+                    primitive[i].temperature,
+                    cancelled,
                 )?;
                 let volume = Dd::from_f64(volume);
                 self.trial_entropy = self.trial_entropy + volume * increment;
@@ -260,10 +312,11 @@ impl EntropyTracker {
             }
             Ok(())
         })();
-        if matches!(&check, Err(
-            DissipationError::EntropyDecrease { .. }
-                | DissipationError::SpeciesInventoryDrift { .. }
-        )) {
+        if matches!(
+            &check,
+            Err(DissipationError::EntropyDecrease { .. }
+                | DissipationError::SpeciesInventoryDrift { .. })
+        ) {
             self.report.rejected_entropy_steps += 1;
         }
         check
@@ -283,6 +336,6 @@ impl EntropyTracker {
 }
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod reservoir_tests;
+#[cfg(test)]
+mod tests;

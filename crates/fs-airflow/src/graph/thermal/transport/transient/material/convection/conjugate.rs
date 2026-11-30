@@ -224,8 +224,11 @@ impl<'a, 'm> PreparedGraphConjugateLinks<'a, 'm> {
                 ));
             }
             let wall = PreparedConjugateWall::new(
-                thermal, binding.convection.link, binding.convection.fluid_cell,
-                binding.geometry, binding.wall_layer,
+                thermal,
+                binding.convection.link,
+                binding.convection.fluid_cell,
+                binding.geometry,
+                binding.wall_layer,
             )?;
             convection.push(binding.convection);
             links.push(PreparedLink { binding, wall });
@@ -369,24 +372,31 @@ impl PreparedConjugateWall {
         geometry: ReservoirLayerGeometry,
         layer: &ResolvedConductionLayer<'_>,
     ) -> Result<Self, GraphConjugateError> {
-        let patch = thermal.contact_patch(link).ok_or(
-            GraphConjugateError::Invalid("inactive native conjugate link"),
-        )?;
-        if patch.link.conductance_w_k != 0.0
-            || patch.link.area_m2 != geometry.surface_area_m2()
-        {
+        let patch = thermal
+            .contact_patch(link)
+            .ok_or(GraphConjugateError::Invalid(
+                "inactive native conjugate link",
+            ))?;
+        if patch.link.conductance_w_k != 0.0 || patch.link.area_m2 != geometry.surface_area_m2() {
             return Err(GraphConjugateError::Invalid(
                 "conjugate geometry needs the exact original area and zero authored conductance",
             ));
         }
-        let cell = if fluid == patch.link.a { patch.link.b }
-            else if fluid == patch.link.b { patch.link.a }
-            else { return Err(GraphConjugateError::Invalid(
+        let cell = if fluid == patch.link.a {
+            patch.link.b
+        } else if fluid == patch.link.b {
+            patch.link.a
+        } else {
+            return Err(GraphConjugateError::Invalid(
                 "conjugate fluid is not a link endpoint",
-            )); };
+            ));
+        };
         let original = &thermal.cells()[&cell];
         let prepared = Self {
-            link, fluid, patch, cell,
+            link,
+            fluid,
+            patch,
+            cell,
             wall_geometry: original.geometry,
             wall_material: original.material_id,
         };
@@ -410,10 +420,8 @@ impl PreparedConjugateWall {
             .ok_or(GraphConjugateError::Invalid("inactive conjugate wall"))?;
         if cell.geometry != self.wall_geometry
             || cell.material_id != self.wall_material
-            || !thermal.uses_material_law(
-                cell.material_id,
-                layer.caloric_curve() as &dyn ThermalLaw,
-            )
+            || !thermal
+                .uses_material_law(cell.material_id, layer.caloric_curve() as &dyn ThermalLaw)
         {
             return Err(GraphConjugateError::Invalid(
                 "conjugate wall needs its original geometry and caloric object",

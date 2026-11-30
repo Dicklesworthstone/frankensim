@@ -1,0 +1,47 @@
+{
+  "archetype_id": "ARCH-SOUSVIDE-CIRC-1450W-V2",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_sv_01b_sousvide_hydrolysis_v2.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "sous-vide-v2-hydrolysis",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] upgrade of KX-SV-01a resolving the Wave-1 thermal-only pasteurization omission: couples 1D ALE porous muscle-tissue solver (fs-porous) with myosin (~57 C), actin (~75 C), and slow 24-48 h collagen-to-gelatin hydrolysis kinetics + poroelastic denaturation shrinkage purge loss alongside USDA FSIS Appendix A pasteurization integrals (<1e-11 KQ0).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Cut-specific intramuscular marbling heterogeneity and bone-in asymmetric thermal shielding"
+  ],
+  "physics_present": [
+    "1D ALE porous muscle-meat solver with Choi-Okos proximate properties and impermeable vacuum-pouch thermal boundary (fs-porous::PorousSolver1d)",
+    "Myosin denaturation, high-temperature actin shrinkage jump, and 24-48 h collagen-to-gelatin tenderization hydrolysis via ROS2 stiff subcycling",
+    "Emergent ALE volumetric denaturation shrinkage quantifying pouch purge yield loss vs bath temperature (60 C vs 68 C vs 75 C)",
+    "USDA FSIS Appendix A 6.5-log10 beef and 7.0-log10 poultry pasteurization integrals (PreOperationalDesignScreen / NoRegulatoryCertification)"
+  ],
+  "provenance": [
+    {
+      "parameter": "usda_beef_60c_6p5log",
+      "source": "vvreg:kitchen-usda-fsis-beef-60c-6p5log-s",
+      "source_tier": "published-standard",
+      "value": "720 s (12.0 min)"
+    },
+    {
+      "parameter": "usda_poultry_60c_7log",
+      "source": "vvreg:kitchen-usda-fsis-poultry-60c-7log-s",
+      "source_tier": "published-standard",
+      "value": "1650 s (27.5 min)"
+    },
+    {
+      "parameter": "collagen_hydrolysis_ea",
+      "source": "data/matdb/kitchen-v1/kinetics/meat-collagen-gelatin-hydrolysis",
+      "source_tier": "published-experiment",
+      "value": "140 kJ/mol"
+    }
+  ],
+  "reference_protocol": "USDA FSIS Appendix A Salmonella pasteurization tables + Wright/Tornberg myosin/actin/collagen thermal denaturation and 24-48 h sous-vide purge yield.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

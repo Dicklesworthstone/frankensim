@@ -76,11 +76,23 @@ fn model(mesh: &ShellMesh, source: &LaminateSection, angle: f64, fixed: bool) ->
     let normal = mesh.facet(0).unwrap().frame[2];
     let directors = NodalDirectors::new(mesh, vec![normal; mesh.nodes.len()], 0.9).unwrap();
     let constraints = if fixed {
-        vec![ShellConstraint {
-            node: 0,
-            mask: [true; 6],
-            frame: ConstraintFrame::Global,
-        }]
+        // Node 0 fixes all three translations and both out-of-plane tilts;
+        // u_y = 0 at node 1 (1, 0, 0) removes the in-plane rigid rotation
+        // without restraining free thermal expansion (u_y(1, 0) = 0), because
+        // mitc3p intentionally omits the numerical drilling gauge at nodes
+        // whose drilling DOF is constrained.
+        vec![
+            ShellConstraint {
+                node: 0,
+                mask: [true; 6],
+                frame: ConstraintFrame::Global,
+            },
+            ShellConstraint {
+                node: 1,
+                mask: [false, true, false, false, false, false],
+                frame: ConstraintFrame::Global,
+            },
+        ]
     } else {
         vec![]
     };

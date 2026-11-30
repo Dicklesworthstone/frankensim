@@ -28,11 +28,11 @@ use crate::AirflowError;
 use crate::conjugate::{AirMarch, AirPath, AirSegment};
 use crate::graph::GraphSolution;
 
-pub mod sensitivity;
-pub mod recirculation;
 /// Original Cp(T), enthalpy-conserving junctions and shared-solid coupling on
 /// the same admitted directed hydraulic graph.
 pub mod caloric;
+pub mod recirculation;
+pub mod sensitivity;
 /// Conservative fluid storage on the native enthalpy timeline.
 #[cfg(feature = "transient-transport")]
 pub mod transient;
@@ -130,9 +130,17 @@ pub enum TransportError {
     /// Invalid branch or an unsupported zero-flow heat exchanger.
     Branch { branch: usize, reason: &'static str },
     /// A hydraulic node required to conserve flow is not adequately balanced.
-    FlowImbalance { node: usize, residual_m3_s: f64, tolerance_m3_s: f64 },
+    FlowImbalance {
+        node: usize,
+        residual_m3_s: f64,
+        tolerance_m3_s: f64,
+    },
     /// A global heat budget was not met; no march is returned.
-    HeatImbalance { residual_w: f64, tolerance_w: f64, hydraulic_defect_w: f64 },
+    HeatImbalance {
+        residual_w: f64,
+        tolerance_w: f64,
+        hydraulic_defect_w: f64,
+    },
     /// Sum of absolute recomputed node heat residuals in a native circulation.
     CirculationResidual { residual_w: f64, tolerance_w: f64 },
     /// The bounded source-caloric return solve did not close its mixer budgets.
@@ -168,7 +176,9 @@ impl fmt::Display for TransportError {
 }
 impl std::error::Error for TransportError {}
 impl From<AirflowError> for TransportError {
-    fn from(error: AirflowError) -> Self { Self::Airflow(error) }
+    fn from(error: AirflowError) -> Self {
+        Self::Airflow(error)
+    }
 }
 
 /// Thermal transport bound to one immutable nominal hydraulic solution.
@@ -204,8 +214,11 @@ impl<'a> TransportNetwork<'a> {
     /// stagnant-air convection model. Sink-only and interior inlet declarations
     /// also refuse. Independent anchored components and adiabatic dead legs work.
     pub fn new(
-        cx: &Cx<'_>, flow: &'a GraphSolution, air: TransportAir,
-        models: Vec<BranchThermalModel>, inlets: &[TransportInlet],
+        cx: &Cx<'_>,
+        flow: &'a GraphSolution,
+        air: TransportAir,
+        models: Vec<BranchThermalModel>,
+        inlets: &[TransportInlet],
         config: TransportConfig,
     ) -> Result<Self, TransportError> {
         Self::new_inner(cx, flow, air, models, inlets, config, None)
@@ -224,24 +237,40 @@ impl<'a> TransportNetwork<'a> {
     /// Hydraulics and coefficients stay frozen; this does not close nonlinear
     /// buoyancy feedback, fluid storage or hydraulic dissipation as heat.
     pub fn new_circulating(
-        cx: &Cx<'_>, flow: &'a GraphSolution, air: TransportAir,
-        models: Vec<BranchThermalModel>, reference_temperature: Temperature,
+        cx: &Cx<'_>,
+        flow: &'a GraphSolution,
+        air: TransportAir,
+        models: Vec<BranchThermalModel>,
+        reference_temperature: Temperature,
         config: TransportConfig,
     ) -> Result<Self, TransportError> {
-        Self::new_inner(cx, flow, air, models, &[], config,
-            Some(reference_temperature.value()))
+        Self::new_inner(
+            cx,
+            flow,
+            air,
+            models,
+            &[],
+            config,
+            Some(reference_temperature.value()),
+        )
     }
 
     fn new_inner(
-        cx: &Cx<'_>, flow: &'a GraphSolution, air: TransportAir,
-        mut models: Vec<BranchThermalModel>, inlets: &[TransportInlet],
-        config: TransportConfig, circulation_reference: Option<f64>,
+        cx: &Cx<'_>,
+        flow: &'a GraphSolution,
+        air: TransportAir,
+        mut models: Vec<BranchThermalModel>,
+        inlets: &[TransportInlet],
+        config: TransportConfig,
+        circulation_reference: Option<f64>,
     ) -> Result<Self, TransportError> {
         poll(cx)?;
         if let Some(reference) = circulation_reference {
             positive(reference, "circulation reference temperature")?;
             if flow.pressures.len() > MAX_CIRCULATION_NODES {
-                return Err(TransportError::InvalidInput("native circulation node cap exceeded"));
+                return Err(TransportError::InvalidInput(
+                    "native circulation node cap exceeded",
+                ));
             }
         }
         positive(air.density.value(), "air density")?;
@@ -252,26 +281,42 @@ impl<'a> TransportNetwork<'a> {
                 || reference.specific_heat_j_kg_k() != air.specific_heat_j_kg_k
         }) {
             return Err(TransportError::InvalidInput(
-                "gravity and thermal transport must use the same reference density and heat capacity"));
+                "gravity and thermal transport must use the same reference density and heat capacity",
+            ));
         }
-        positive(config.absolute_flow_tolerance.value(), "absolute flow tolerance")?;
+        positive(
+            config.absolute_flow_tolerance.value(),
+            "absolute flow tolerance",
+        )?;
         positive(config.absolute_heat_tolerance_w, "absolute heat tolerance")?;
-        for relative in [config.relative_flow_tolerance, config.relative_heat_tolerance] {
+        for relative in [
+            config.relative_flow_tolerance,
+            config.relative_heat_tolerance,
+        ] {
             if !(0.0..1.0).contains(&relative) {
-                return Err(TransportError::InvalidInput("relative tolerances must be in [0, 1)"));
+                return Err(TransportError::InvalidInput(
+                    "relative tolerances must be in [0, 1)",
+                ));
             }
         }
         let n = flow.pressures.len();
         if n == 0 || models.len() != flow.branches.len() {
-            return Err(TransportError::InvalidInput("one thermal model per branch and at least one node are required"));
+            return Err(TransportError::InvalidInput(
+                "one thermal model per branch and at least one node are required",
+            ));
         }
         let mut fixed = vec![false; n];
         for boundary in &flow.boundaries {
             poll(cx)?;
-            if boundary.node >= n || !boundary.pressure.value().is_finite()
-                || fixed[boundary.node] || boundary.pressure != flow.pressures[boundary.node]
+            if boundary.node >= n
+                || !boundary.pressure.value().is_finite()
+                || fixed[boundary.node]
+                || boundary.pressure != flow.pressures[boundary.node]
             {
-                return Err(TransportError::Node { node: boundary.node, reason: "invalid or duplicate hydraulic boundary" });
+                return Err(TransportError::Node {
+                    node: boundary.node,
+                    reason: "invalid or duplicate hydraulic boundary",
+                });
             }
             fixed[boundary.node] = true;
         }
@@ -291,21 +336,41 @@ impl<'a> TransportNetwork<'a> {
         let mut names = BTreeSet::new();
         for (index, (branch, model)) in flow.branches.iter().zip(&mut models).enumerate() {
             poll(cx)?;
-            let bad = |reason| TransportError::Branch { branch: index, reason };
+            let bad = |reason| TransportError::Branch {
+                branch: index,
+                reason,
+            };
             if branch.from >= n || branch.to >= n || branch.from == branch.to {
                 return Err(bad("invalid endpoints"));
             }
             let q = finite(branch.flow.value(), "branch volume flow")?;
-            let (up, down) = if q < 0.0 { (branch.to, branch.from) } else { (branch.from, branch.to) };
-            let drive = finite(branch.dissipative_pressure_drop.value(), "dissipative pressure drive")?;
+            let (up, down) = if q < 0.0 {
+                (branch.to, branch.from)
+            } else {
+                (branch.from, branch.to)
+            };
+            let drive = finite(
+                branch.dissipative_pressure_drop.value(),
+                "dissipative pressure drive",
+            )?;
             let head = flow.gravity.as_ref().map_or(Ok(0.0), |gravity| {
-                gravity.pressure_heads_pa().get(index).copied()
+                gravity
+                    .pressure_heads_pa()
+                    .get(index)
+                    .copied()
                     .ok_or_else(|| bad("gravity binding does not cover this branch"))
             })?;
             let from_pressure = flow.pressures[branch.from].value();
             let to_pressure = flow.pressures[branch.to].value();
-            let reconstructed = finite((from_pressure - to_pressure) + head, "pressure and gravity drive")?;
-            let scale = from_pressure.abs().max(to_pressure.abs()).max(head.abs()).max(drive.abs());
+            let reconstructed = finite(
+                (from_pressure - to_pressure) + head,
+                "pressure and gravity drive",
+            )?;
+            let scale = from_pressure
+                .abs()
+                .max(to_pressure.abs())
+                .max(head.abs())
+                .max(drive.abs());
             // A reduced hydrostatic solve can retain a tiny drive that rounds
             // in published static pressures. Permit only that reconstruction
             // roundoff, not a different public pressure field or head binding.
@@ -315,7 +380,9 @@ impl<'a> TransportNetwork<'a> {
                 return Err(bad("hydraulic pressure field and gravity binding disagree"));
             }
             if q != 0.0 && (drive == 0.0 || drive.is_sign_positive() != q.is_sign_positive()) {
-                return Err(bad("nonzero passive flow must follow the total pressure and gravity drive"));
+                return Err(bad(
+                    "nonzero passive flow must follow the total pressure and gravity drive",
+                ));
             }
             let mass = finite(q.abs() * air.density.value(), "branch mass flow")?;
             let capacity = finite(mass * air.specific_heat_j_kg_k, "branch capacity rate")?;
@@ -339,7 +406,9 @@ impl<'a> TransportNetwork<'a> {
                     if segments.is_empty() || q == 0.0 {
                         return Err(bad("a heat exchanger requires segments and nonzero flow"));
                     }
-                    if q < 0.0 { segments.reverse(); }
+                    if q < 0.0 {
+                        segments.reverse();
+                    }
                     for segment in segments.iter() {
                         poll(cx)?;
                         if !names.insert(segment.region().to_string()) {
@@ -349,7 +418,11 @@ impl<'a> TransportNetwork<'a> {
                     segments.len()
                 }
             };
-            let end = offsets.last().copied().unwrap_or(0).checked_add(count)
+            let end = offsets
+                .last()
+                .copied()
+                .unwrap_or(0)
+                .checked_add(count)
                 .ok_or(TransportError::InvalidInput("thermal row count overflow"))?;
             offsets.push(end);
         }
@@ -358,14 +431,24 @@ impl<'a> TransportNetwork<'a> {
         for node in 0..n {
             poll(cx)?;
             let residual = finite(volume_out[node] - volume_in[node], "node volume residual")?;
-            let capacity_difference = finite(capacity_out[node] - capacity_in[node], "node capacity residual")?;
+            let capacity_difference = finite(
+                capacity_out[node] - capacity_in[node],
+                "node capacity residual",
+            )?;
             if fixed[node] && circulation_reference.is_none() {
                 external_capacity[node] = capacity_difference;
             } else {
-                let tolerance = finite(config.absolute_flow_tolerance.value()
-                    + config.relative_flow_tolerance * volume_in[node].max(volume_out[node]), "flow threshold")?;
+                let tolerance = finite(
+                    config.absolute_flow_tolerance.value()
+                        + config.relative_flow_tolerance * volume_in[node].max(volume_out[node]),
+                    "flow threshold",
+                )?;
                 if residual.abs() > tolerance {
-                    return Err(TransportError::FlowImbalance { node, residual_m3_s: residual, tolerance_m3_s: tolerance });
+                    return Err(TransportError::FlowImbalance {
+                        node,
+                        residual_m3_s: residual,
+                        tolerance_m3_s: tolerance,
+                    });
                 }
                 capacity_residual[node] = capacity_difference;
             }
@@ -375,17 +458,27 @@ impl<'a> TransportNetwork<'a> {
             poll(cx)?;
             let node = inlet.node;
             if node >= n || external_capacity[node] <= 0.0 || inlet_temperatures[node].is_some() {
-                return Err(TransportError::Node { node, reason: "temperature declarations require a unique external supply" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "temperature declarations require a unique external supply",
+                });
             }
-            inlet_temperatures[node] = Some(positive(inlet.temperature.value(), "inlet temperature")?);
+            inlet_temperatures[node] =
+                Some(positive(inlet.temperature.value(), "inlet temperature")?);
         }
         for node in 0..n {
             if external_capacity[node] > 0.0 && inlet_temperatures[node].is_none() {
-                return Err(TransportError::Node { node, reason: "external supply has no inlet temperature" });
+                return Err(TransportError::Node {
+                    node,
+                    reason: "external supply has no inlet temperature",
+                });
             }
         }
-        let mut ready: BTreeSet<usize> = indegree.iter().enumerate()
-            .filter_map(|(node, &degree)| (degree == 0).then_some(node)).collect();
+        let mut ready: BTreeSet<usize> = indegree
+            .iter()
+            .enumerate()
+            .filter_map(|(node, &degree)| (degree == 0).then_some(node))
+            .collect();
         let mut order = Vec::with_capacity(n);
         while let Some(node) = ready.pop_first() {
             poll(cx)?;
@@ -394,21 +487,44 @@ impl<'a> TransportNetwork<'a> {
                 poll(cx)?;
                 let next = downstream[branch];
                 indegree[next] -= 1;
-                if indegree[next] == 0 { ready.insert(next); }
+                if indegree[next] == 0 {
+                    ready.insert(next);
+                }
             }
         }
         if order.len() != n {
             if circulation_reference.is_none() {
-                return Err(TransportError::InvalidInput("directed recirculation is not a passive transport DAG; use new_circulating for a closed wall-anchored loop"));
+                return Err(TransportError::InvalidInput(
+                    "directed recirculation is not a passive transport DAG; use new_circulating for a closed wall-anchored loop",
+                ));
             }
             // Simultaneous equations, not a purported topological ordering.
             order = (0..n).collect();
         }
-        let reference_k = inlet_temperatures.iter().flatten().next().copied()
+        let reference_k = inlet_temperatures
+            .iter()
+            .flatten()
+            .next()
+            .copied()
             .unwrap_or(circulation_reference.unwrap_or(0.0));
-        let mut network = Self { flow, air, models, offsets, outgoing, downstream, order,
-            mass_flows, capacities, external_capacity, capacity_residual, inlet_temperatures,
-            reference_k, config, feedback: None, circulation: None };
+        let mut network = Self {
+            flow,
+            air,
+            models,
+            offsets,
+            outgoing,
+            downstream,
+            order,
+            mass_flows,
+            capacities,
+            external_capacity,
+            capacity_residual,
+            inlet_temperatures,
+            reference_k,
+            config,
+            feedback: None,
+            circulation: None,
+        };
         // Admit the very same channel arithmetic before any caller solid work.
         for branch in 0..network.models.len() {
             poll(cx)?;
@@ -424,16 +540,22 @@ impl<'a> TransportNetwork<'a> {
 
     /// The immutable hydraulic solution supplying this network's branch flows.
     #[must_use]
-    pub const fn hydraulics(&self) -> &GraphSolution { self.flow }
+    pub const fn hydraulics(&self) -> &GraphSolution {
+        self.flow
+    }
 
     /// Solid regions in branch-major, actual stream-wise order. This is the
     /// ordering for wall inputs, reference outputs, and the coupled callback.
     #[must_use]
     pub fn regions(&self) -> Vec<&str> {
-        self.models.iter().flat_map(|model| match model {
-            BranchThermalModel::Adiabatic => &[],
-            BranchThermalModel::Exchange(segments) => segments.as_slice(),
-        }).map(AirSegment::region).collect()
+        self.models
+            .iter()
+            .flat_map(|model| match model {
+                BranchThermalModel::Adiabatic => &[],
+                BranchThermalModel::Exchange(segments) => segments.as_slice(),
+            })
+            .map(AirSegment::region)
+            .collect()
     }
 
     /// Seed all solid references with zero-heat transport of the declared inlets.
@@ -444,7 +566,10 @@ impl<'a> TransportNetwork<'a> {
     pub fn initial_references(&self, cx: &Cx<'_>) -> Result<Vec<f64>, TransportError> {
         poll(cx)?;
         if self.circulation.is_some() {
-            return Ok(vec![self.reference_k; self.offsets.last().copied().unwrap_or(0)]);
+            return Ok(vec![
+                self.reference_k;
+                self.offsets.last().copied().unwrap_or(0)
+            ]);
         }
         Ok(self.march_inner(cx, None)?.reference_temperatures_k)
     }
@@ -453,9 +578,14 @@ impl<'a> TransportNetwork<'a> {
     /// order. Returns nothing on interruption or a violated global heat budget.
     pub fn march(&self, cx: &Cx<'_>, walls_k: &[f64]) -> Result<TransportMarch, TransportError> {
         if walls_k.len() != self.offsets.last().copied().unwrap_or(0) {
-            return Err(TransportError::InvalidInput("one wall temperature per thermal region is required"));
+            return Err(TransportError::InvalidInput(
+                "one wall temperature per thermal region is required",
+            ));
         }
-        for &wall in walls_k { poll(cx)?; positive(wall, "wall temperature")?; }
+        for &wall in walls_k {
+            poll(cx)?;
+            positive(wall, "wall temperature")?;
+        }
         self.march_inner(cx, Some(walls_k))
     }
 
@@ -465,15 +595,31 @@ impl<'a> TransportNetwork<'a> {
 
     pub(super) fn path(&self, branch: usize, inlet: f64) -> Result<AirPath, TransportError> {
         let BranchThermalModel::Exchange(segments) = &self.models[branch] else {
-            return Err(TransportError::InvalidInput("an adiabatic branch has no air path"));
+            return Err(TransportError::InvalidInput(
+                "an adiabatic branch has no air path",
+            ));
         };
-        Ok(AirPath::new(inlet, self.mass_flows[branch], self.air.specific_heat_j_kg_k, segments.clone())?)
+        Ok(AirPath::new(
+            inlet,
+            self.mass_flows[branch],
+            self.air.specific_heat_j_kg_k,
+            segments.clone(),
+        )?)
     }
 
-    fn march_inner(&self, cx: &Cx<'_>, walls: Option<&[f64]>) -> Result<TransportMarch, TransportError> {
+    fn march_inner(
+        &self,
+        cx: &Cx<'_>,
+        walls: Option<&[f64]>,
+    ) -> Result<TransportMarch, TransportError> {
         if let Some(circulation) = &self.circulation {
-            return circulation.march(self, cx, walls.ok_or(TransportError::InvalidInput(
-                "closed circulation needs its actual wall temperatures"))?);
+            return circulation.march(
+                self,
+                cx,
+                walls.ok_or(TransportError::InvalidInput(
+                    "closed circulation needs its actual wall temperatures",
+                ))?,
+            );
         }
         match &self.feedback {
             Some(feedback) => feedback.march(self, cx, walls),
@@ -481,56 +627,90 @@ impl<'a> TransportNetwork<'a> {
         }
     }
 
-    fn march_once(&self, cx: &Cx<'_>, walls: Option<&[f64]>,
-        inlets: &[Option<f64>]) -> Result<TransportMarch, TransportError> {
+    fn march_once(
+        &self,
+        cx: &Cx<'_>,
+        walls: Option<&[f64]>,
+        inlets: &[Option<f64>],
+    ) -> Result<TransportMarch, TransportError> {
         self.march_once_with_nodes(cx, walls, inlets, None)
     }
 
-    fn march_once_with_nodes(&self, cx: &Cx<'_>, walls: Option<&[f64]>,
-        inlets: &[Option<f64>], solved_nodes: Option<&[f64]>)
-        -> Result<TransportMarch, TransportError> {
+    fn march_once_with_nodes(
+        &self,
+        cx: &Cx<'_>,
+        walls: Option<&[f64]>,
+        inlets: &[Option<f64>],
+        solved_nodes: Option<&[f64]>,
+    ) -> Result<TransportMarch, TransportError> {
         self.march_once_with_source(cx, walls, inlets, solved_nodes, None, None)
     }
 
     // Topology, branch orientation, region ownership and the watt ledger have
     // one owner. A source path changes the transported coordinate to sensible
     // enthalpy and supplies its own original channel law and inverse.
-    fn march_once_with_source(&self, cx: &Cx<'_>, walls: Option<&[f64]>,
-        inlets: &[Option<f64>], solved_nodes: Option<&[f64]>,
+    fn march_once_with_source(
+        &self,
+        cx: &Cx<'_>,
+        walls: Option<&[f64]>,
+        inlets: &[Option<f64>],
+        solved_nodes: Option<&[f64]>,
         source: Option<caloric::CaloricContext<'_>>,
-        mut caloric_capture: Option<caloric::CaloricCapture<'_>>)
-        -> Result<TransportMarch, TransportError> {
+        mut caloric_capture: Option<caloric::CaloricCapture<'_>>,
+    ) -> Result<TransportMarch, TransportError> {
         poll(cx)?;
-        if source.is_some() && (self.feedback.is_some()
-            || self.circulation.is_some() != solved_nodes.is_some()) {
+        if source.is_some()
+            && (self.feedback.is_some() || self.circulation.is_some() != solved_nodes.is_some())
+        {
             return Err(TransportError::InvalidInput(
-                "source-caloric transport requires a native DAG or solved closed circulation"));
+                "source-caloric transport requires a native DAG or solved closed circulation",
+            ));
         }
-        let reference_k = source.and_then(|source| source.reference_k).unwrap_or_else(||
-            inlets.iter().flatten().next().copied().unwrap_or(self.reference_k));
+        let reference_k = source
+            .and_then(|source| source.reference_k)
+            .unwrap_or_else(|| {
+                inlets
+                    .iter()
+                    .flatten()
+                    .next()
+                    .copied()
+                    .unwrap_or(self.reference_k)
+            });
         let n = self.order.len();
         let source_circulation = source.is_some() && solved_nodes.is_some();
-        let circulation_trial = source_circulation && caloric_capture.as_ref()
-            .is_some_and(|capture| capture.circulation_residuals_w.is_some());
-        if caloric_capture.as_ref().is_some_and(|capture|
-            capture.node_enthalpies.len() != n || capture.branch_enthalpy_gains.len() != self.models.len()
-                || capture.circulation_residuals_w.as_ref().is_some_and(|values|
-                    values.len() != n || !source_circulation))
-            || solved_nodes.is_some_and(|values| values.len() != n)
-            || source.and_then(|source| source.inlet_enthalpies).is_some_and(|values| values.len() != n) {
-            return Err(TransportError::InvalidInput("source enthalpy coordinate shape"));
+        let circulation_trial = source_circulation
+            && caloric_capture
+                .as_ref()
+                .is_some_and(|capture| capture.circulation_residuals_w.is_some());
+        if caloric_capture.as_ref().is_some_and(|capture| {
+            capture.node_enthalpies.len() != n
+                || capture.branch_enthalpy_gains.len() != self.models.len()
+                || capture
+                    .circulation_residuals_w
+                    .as_ref()
+                    .is_some_and(|values| values.len() != n || !source_circulation)
+        }) || solved_nodes.is_some_and(|values| values.len() != n)
+            || source
+                .and_then(|source| source.inlet_enthalpies)
+                .is_some_and(|values| values.len() != n)
+        {
+            return Err(TransportError::InvalidInput(
+                "source enthalpy coordinate shape",
+            ));
         }
         // Keep closed-loop mixer watts in relative form. Subtracting rounded
         // outlet enthalpies would erase a weak wall anchor at a large h.
-        let mut circulation_residuals = source_circulation
-            .then(|| vec![fs_math::dd::Dd::from_f64(0.0); n]);
+        let mut circulation_residuals =
+            source_circulation.then(|| vec![fs_math::dd::Dd::from_f64(0.0); n]);
         let mut mixers = vec![Mixer::default(); n];
         for (node, &temperature) in inlets.iter().enumerate() {
             poll(cx)?;
             if let Some(temperature) = temperature {
                 if let Some(source) = source {
-                    mixers[node].add_coordinate(source.external_mass[node],
-                        source.inlet_enthalpy(node, reference_k, temperature)?)?;
+                    mixers[node].add_coordinate(
+                        source.external_mass[node],
+                        source.inlet_enthalpy(node, reference_k, temperature)?,
+                    )?;
                 } else {
                     mixers[node].add(self.external_capacity[node], temperature)?;
                 }
@@ -538,10 +718,22 @@ impl<'a> TransportNetwork<'a> {
         }
         let mut result = TransportMarch {
             node_temperatures_k: vec![None; n],
-            branches: vec![BranchTransport { inlet_temperature_k: None, outlet_temperature_k: None, march: None }; self.models.len()],
+            branches: vec![
+                BranchTransport {
+                    inlet_temperature_k: None,
+                    outlet_temperature_k: None,
+                    march: None
+                };
+                self.models.len()
+            ],
             reference_temperatures_k: vec![0.0; self.offsets.last().copied().unwrap_or(0)],
-            wall_heat_rate_w: 0.0, external_heat_gain_w: 0.0, heat_imbalance_w: 0.0,
-            hydraulic_energy_defect_w: 0.0, enthalpy_reference_k: reference_k, recirculation: None, heat_recovery: None,
+            wall_heat_rate_w: 0.0,
+            external_heat_gain_w: 0.0,
+            heat_imbalance_w: 0.0,
+            hydraulic_energy_defect_w: 0.0,
+            enthalpy_reference_k: reference_k,
+            recirculation: None,
+            heat_recovery: None,
         };
         let mut gross_wall = 0.0;
         let mut gross_external = 0.0;
@@ -550,10 +742,15 @@ impl<'a> TransportNetwork<'a> {
             let coordinate = if let Some(values) = solved_nodes {
                 let circulation = self.circulation.as_ref().expect("native circulation solve");
                 (circulation.incoming_capacities[node] > 0.0).then_some(values[node])
-            } else { mixers[node].temperature };
+            } else {
+                mixers[node].temperature
+            };
             let Some(coordinate) = coordinate else {
                 if !self.outgoing[node].is_empty() {
-                    return Err(TransportError::Node { node, reason: "active node has no thermally supplied incoming flow" });
+                    return Err(TransportError::Node {
+                        node,
+                        reason: "active node has no thermally supplied incoming flow",
+                    });
                 }
                 continue;
             };
@@ -570,18 +767,43 @@ impl<'a> TransportNetwork<'a> {
                 let external = source.external_mass[node];
                 let specific_h = if external > 0.0 {
                     source.inlet_enthalpy(node, reference_k, entering_temperature)?
-                } else { coordinate };
-                (finite(-external * specific_h, "external source enthalpy")?,
-                    finite(source.mass_residual[node] * coordinate, "hydraulic source energy defect")?)
+                } else {
+                    coordinate
+                };
+                (
+                    finite(-external * specific_h, "external source enthalpy")?,
+                    finite(
+                        source.mass_residual[node] * coordinate,
+                        "hydraulic source energy defect",
+                    )?,
+                )
             } else {
                 let external = self.external_capacity[node];
-                (finite(-external * (if external > 0.0 { entering_temperature } else { temperature } - reference_k), "external sensible enthalpy")?,
-                    self.capacity_residual[node] * (temperature - reference_k))
+                (
+                    finite(
+                        -external
+                            * (if external > 0.0 {
+                                entering_temperature
+                            } else {
+                                temperature
+                            } - reference_k),
+                        "external sensible enthalpy",
+                    )?,
+                    self.capacity_residual[node] * (temperature - reference_k),
+                )
             };
-            result.external_heat_gain_w = finite(result.external_heat_gain_w + external_heat, "external heat gain")?;
-            gross_external = finite(gross_external + external_heat.abs(), "gross external enthalpy")?;
-            result.hydraulic_energy_defect_w = finite(result.hydraulic_energy_defect_w
-                + hydraulic_defect, "hydraulic energy defect")?;
+            result.external_heat_gain_w = finite(
+                result.external_heat_gain_w + external_heat,
+                "external heat gain",
+            )?;
+            gross_external = finite(
+                gross_external + external_heat.abs(),
+                "gross external enthalpy",
+            )?;
+            result.hydraulic_energy_defect_w = finite(
+                result.hydraulic_energy_defect_w + hydraulic_defect,
+                "hydraulic energy defect",
+            )?;
             for &branch in &self.outgoing[node] {
                 poll(cx)?;
                 let mut outlet = temperature;
@@ -595,29 +817,39 @@ impl<'a> TransportNetwork<'a> {
                             Some(source) => {
                                 let path = source.path(self, branch, temperature)?;
                                 if let Some(capture) = &mut caloric_capture {
-                                    let (marched, gain) = path.march_with_enthalpy_gain(&walls[range.clone()])?;
+                                    let (marched, gain) =
+                                        path.march_with_enthalpy_gain(&walls[range.clone()])?;
                                     capture.branch_enthalpy_gains[branch] = gain;
                                     marched
                                 } else {
                                     path.march(&walls[range.clone()])?
                                 }
-                            },
-                            None => self.path(branch, temperature)?.march(&walls[range.clone()])?,
+                            }
+                            None => self
+                                .path(branch, temperature)?
+                                .march(&walls[range.clone()])?,
                         };
-                        result.reference_temperatures_k[range].copy_from_slice(&marched.reference_temperatures_k());
+                        result.reference_temperatures_k[range]
+                            .copy_from_slice(&marched.reference_temperatures_k());
                         outlet = marched.outlet_temperature_k;
                         if source.is_some() {
                             source_heat_w = marched.total_heat_rate_w;
                             // Keep the original relative heat through junctions;
                             // re-integrating rounded absolute endpoints would
                             // erase weak but representable branch heat.
-                            outlet_coordinate = finite(coordinate + marched.total_heat_rate_w / self.mass_flows[branch],
-                                "advected source enthalpy")?;
+                            outlet_coordinate = finite(
+                                coordinate + marched.total_heat_rate_w / self.mass_flows[branch],
+                                "advected source enthalpy",
+                            )?;
                         }
-                        result.wall_heat_rate_w = finite(result.wall_heat_rate_w + marched.total_heat_rate_w, "total wall heat")?;
+                        result.wall_heat_rate_w = finite(
+                            result.wall_heat_rate_w + marched.total_heat_rate_w,
+                            "total wall heat",
+                        )?;
                         for segment in &marched.segments {
                             poll(cx)?;
-                            gross_wall = finite(gross_wall + segment.heat_rate_w.abs(), "gross wall heat")?;
+                            gross_wall =
+                                finite(gross_wall + segment.heat_rate_w.abs(), "gross wall heat")?;
                         }
                         air_march = Some(marched);
                     } else {
@@ -638,18 +870,27 @@ impl<'a> TransportNetwork<'a> {
                     residuals[down] = next;
                 }
                 if source.is_some() {
-                    mixers[self.downstream[branch]].add_coordinate(self.mass_flows[branch], outlet_coordinate)?;
+                    mixers[self.downstream[branch]]
+                        .add_coordinate(self.mass_flows[branch], outlet_coordinate)?;
                 } else {
                     mixers[self.downstream[branch]].add(self.capacities[branch], outlet)?;
                 }
                 result.branches[branch] = BranchTransport {
-                    inlet_temperature_k: Some(temperature), outlet_temperature_k: Some(outlet), march: air_march,
+                    inlet_temperature_k: Some(temperature),
+                    outlet_temperature_k: Some(outlet),
+                    march: air_march,
                 };
             }
         }
-        result.heat_imbalance_w = finite(result.external_heat_gain_w - result.wall_heat_rate_w, "global heat imbalance")?;
-        let threshold = finite(self.config.absolute_heat_tolerance_w
-            + self.config.relative_heat_tolerance * gross_wall.max(gross_external), "global heat threshold")?;
+        result.heat_imbalance_w = finite(
+            result.external_heat_gain_w - result.wall_heat_rate_w,
+            "global heat imbalance",
+        )?;
+        let threshold = finite(
+            self.config.absolute_heat_tolerance_w
+                + self.config.relative_heat_tolerance * gross_wall.max(gross_external),
+            "global heat threshold",
+        )?;
         if let Some(values) = solved_nodes {
             let mut residual = 0.0;
             for (node, mixer) in mixers.iter().enumerate() {
@@ -657,8 +898,9 @@ impl<'a> TransportNetwork<'a> {
                 let watts = if let Some(exact) = &circulation_residuals {
                     finite(exact[node].to_f64(), "source circulation mixer watts")?
                 } else {
-                    mixer.temperature.map_or(0.0, |recomputed|
-                        mixer.capacity * (values[node] - recomputed))
+                    mixer.temperature.map_or(0.0, |recomputed| {
+                        mixer.capacity * (values[node] - recomputed)
+                    })
                 };
                 residual = finite(residual + watts.abs(), "circulation mixing power residual")?;
                 if let Some(capture) = &mut caloric_capture {
@@ -668,13 +910,18 @@ impl<'a> TransportNetwork<'a> {
                 }
             }
             if !circulation_trial && residual > threshold {
-                return Err(TransportError::CirculationResidual { residual_w: residual,
-                    tolerance_w: threshold });
+                return Err(TransportError::CirculationResidual {
+                    residual_w: residual,
+                    tolerance_w: threshold,
+                });
             }
         }
         if !circulation_trial && result.heat_imbalance_w.abs() > threshold {
-            return Err(TransportError::HeatImbalance { residual_w: result.heat_imbalance_w,
-                tolerance_w: threshold, hydraulic_defect_w: result.hydraulic_energy_defect_w });
+            return Err(TransportError::HeatImbalance {
+                residual_w: result.heat_imbalance_w,
+                tolerance_w: threshold,
+                hydraulic_defect_w: result.hydraulic_energy_defect_w,
+            });
         }
         poll(cx)?;
         Ok(result)
@@ -682,13 +929,19 @@ impl<'a> TransportNetwork<'a> {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct Mixer { capacity: f64, temperature: Option<f64> }
+struct Mixer {
+    capacity: f64,
+    temperature: Option<f64>,
+}
 
 impl Mixer {
     fn add(&mut self, capacity: f64, temperature: f64) -> Result<(), TransportError> {
         positive(temperature, "mixed stream temperature")?;
         self.add_coordinate(capacity, temperature)?;
-        positive(self.temperature.expect("added stream"), "mixed node temperature")?;
+        positive(
+            self.temperature.expect("added stream"),
+            "mixed node temperature",
+        )?;
         Ok(())
     }
 
@@ -699,10 +952,13 @@ impl Mixer {
         finite(coordinate, "mixed stream coordinate")?;
         let total = positive(self.capacity + capacity, "total mixing capacity")?;
         // Incremental convex averaging avoids overflowing capacity * absolute K.
-        self.temperature = Some(finite(match self.temperature {
-            Some(previous) => previous + (coordinate - previous) * (capacity / total),
-            None => coordinate,
-        }, "mixed node coordinate")?);
+        self.temperature = Some(finite(
+            match self.temperature {
+                Some(previous) => previous + (coordinate - previous) * (capacity / total),
+                None => coordinate,
+            },
+            "mixed node coordinate",
+        )?);
         self.capacity = total;
         Ok(())
     }
@@ -712,10 +968,18 @@ fn poll(cx: &Cx<'_>) -> Result<(), TransportError> {
     cx.checkpoint().map_err(|_| TransportError::Interrupted)
 }
 fn finite(value: f64, name: &'static str) -> Result<f64, TransportError> {
-    if value.is_finite() { Ok(value) } else { Err(TransportError::InvalidInput(name)) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(TransportError::InvalidInput(name))
+    }
 }
 fn positive(value: f64, name: &'static str) -> Result<f64, TransportError> {
-    if value.is_finite() && value > 0.0 { Ok(value) } else { Err(TransportError::InvalidInput(name)) }
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(TransportError::InvalidInput(name))
+    }
 }
 
 #[cfg(test)]

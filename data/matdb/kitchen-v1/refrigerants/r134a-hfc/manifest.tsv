@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-refrigerant-r134a-hfc
+redistribution	permitted	Public-domain NIST Chemistry WebBook critical constants and ASHRAE Standard 34 nominal blend compositions; attribution retained
+citation	Commercial HFC refrigerant R-134a (1,1,1,2-tetrafluoroethane, ASHRAE 34 safety class A1); critical & blend data [provenance:measured/derived/fitted]: Tillner-Roth & Baehr (1994) J Phys Chem Ref Data 23(5):657-729; ASHRAE Standard 34 safety class A1; Peneloux shift [provenance:fitted] at 273.15 K / 0.5 MPa NIST rho=1295.6 kg/m^3
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

@@ -13,6 +13,10 @@ use fs_flux::{CircularCapillaryInput, step_newtonian_circular_capillary};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// closed-form capillary-flow and first-mode slab cooling screen only; no time integration.
+pub const DEMO_CLASSIFICATION: &str = "closed-form illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -148,5 +152,12 @@ mod tests {
         );
         assert!(bad_threshold.contains("\"code\":\"thermal-screen-input-outside-domain\""));
         assert!(!bad_threshold.contains("\"ok\""));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_closed_form_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "closed-form illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("closed-form illustration"));
     }
 }

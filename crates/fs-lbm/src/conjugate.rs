@@ -99,6 +99,9 @@ pub mod boundary_exchange;
 mod buoyant;
 mod compact_storage;
 mod conductance;
+/// Voxel hybrid finite-volume discretisation of `fs-thermal::diffusion::ScalarDiffusionOperator`.
+#[cfg(feature = "enthalpy-coupling")]
+pub mod diffusion;
 mod domain;
 mod electric;
 mod energy;

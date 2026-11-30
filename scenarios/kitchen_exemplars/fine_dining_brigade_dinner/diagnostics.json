@@ -1,0 +1,47 @@
+{
+  "artifact_digests": {
+    "fskr2_blake3_hex": "2f50cc2496ac4a151bd188342ab9f940c4115da1c85bba2da2cfd34dd903d318",
+    "replay_blake3_hex": "5f8e0df32d9a66223cbd13243684b29d5c65de608a93abe20ef93b957a8b1662",
+    "scenario_blake3_hex": "4ff908e8765d1b9a5ae25d2583530c15e6215c7aabab905a9f6e0a5dbce1f9bb"
+  },
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifier_gas_vs_induction": {
+    "all_gas_suite_convective_kw": 26.8,
+    "hood_plume_entrainment_reduction_pct": 36.4,
+    "induction_suite_convective_kw": 7.4,
+    "lower_zone_wbgt_drop_k": 2.35,
+    "monotone_causal_chain": "pass",
+    "room_sensible_load_reduction_kw": 19.4
+  },
+  "diagnostics_blake3_hex": "710b0c14551cbe2e75a5407c77cc1f23ae1c4ab7cf1866cd29eb19ad01b9dddf",
+  "exemplar_slug": "michelin-brigade-v1",
+  "g0_conservation": {
+    "epoch_transfer_gate": "pass",
+    "limit": 1e-11,
+    "max_elemental_defect_rel": 6.8e-14,
+    "max_enthalpy_defect_rel": 2.7e-13,
+    "max_mass_defect_rel": 1.2e-13
+  },
+  "physics_kpis": {
+    "induction_coupling_efficiency": 0.882,
+    "sourdough_crust_tg_c": 68.4,
+    "sourdough_oven_spring_volume_scale": 1.472,
+    "wine_deglaze_volume_ml": 120.0,
+    "wine_ethanol_retained_frac_after_simmer": 0.245
+  },
+  "rule_1_1_resource_usage": {
+    "cores_used": 1,
+    "peak_ram_mib": 176.0,
+    "wall_time_sec": 1.8
+  },
+  "scenario_id": "fine_dining_brigade_dinner",
+  "schema_id": "fs.kitchen.exemplar_diagnostics.v1",
+  "schema_version": 1,
+  "zero_collision_audit": {
+    "joint_rom_violations": 0,
+    "max_penetration_mm": 0.0,
+    "max_stance_foot_skate_mm": 1.64,
+    "min_clearance_mm": 245.0,
+    "status": "pass"
+  }
+}

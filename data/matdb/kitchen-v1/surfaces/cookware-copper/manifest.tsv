@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-copper
+redistribution	permitted	Published Rohsenow boiling, emissivity, and contact-conductance parameters for copper cookware surfaces; attribution retained
+citation	Copper cookware boiling (Rohsenow C_sf), wettability, polished vs oxidized IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976; Incropera & DeWitt Table A.11; Lienhard & Lienhard Table 9.2
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

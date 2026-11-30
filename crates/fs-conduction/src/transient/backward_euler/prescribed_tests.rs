@@ -91,7 +91,7 @@ fn successive_heating_and_cooling_endpoints_use_the_accepted_history() {
 }
 
 #[test]
-fn all_prescribed_body_retains_the_no_free_dofs_refusal() {
+fn all_prescribed_body_evaluates_exact_storage_and_reaction_without_krylov_work() {
     let mesh = mesh();
     let material = ConductivityModel::isotropic_declared(2.0).unwrap();
     let source = ScalarField::Uniform(0.0);
@@ -101,8 +101,13 @@ fn all_prescribed_body_retains_the_no_free_dofs_refusal() {
             .remainder("all-fixed", ThermalBc::dirichlet(340.0).unwrap()).unwrap().finish().unwrap();
         let result = engine.advance_prescribed(cx, ConductionProblem { mesh: &mesh,
             boundary: &boundary, material: &material, source: &source, element_materials: None },
-            None, &[300.0; 4], 2.0, config());
-        assert!(matches!(result, Err(ConductionError::NoFreeDofs)));
+            None, &[300.0; 4], 2.0, config()).unwrap();
+        assert_eq!(result.temperature, vec![340.0; 4]);
+        assert_eq!(result.krylov_iterations, 0);
+        // Unit right tet V = 1/6, rho*cp = 12 => C_total = 2 J/K; dT = 40 K => 80 J over 2 s = 40 W.
+        close(result.stored_energy_change_j, 80.0, 1e-11);
+        close(result.dirichlet_in_w, 40.0, 1e-11);
+        close(result.energy_residual_j, 0.0, config().energy_tolerance_j);
     });
 }
 

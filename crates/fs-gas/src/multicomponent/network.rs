@@ -28,12 +28,12 @@ pub use crate::dynamics::network::{
 use crate::dynamics::{Boundaries, MAX_EULER_CELLS};
 use fs_qty::Time;
 
-mod coupled;
-mod exchange;
 mod chemistry;
-mod heat;
+mod coupled;
 mod entropy;
+mod exchange;
 mod forcing;
+mod heat;
 mod step;
 pub use forcing::NetworkBodyForces;
 

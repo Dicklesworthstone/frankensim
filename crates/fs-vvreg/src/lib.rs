@@ -38,6 +38,10 @@ mod seed;
 /// (music bead 3ez8g.1.1).
 pub mod acoustic;
 
+/// Committed instrument grade ledger and per-family held-out note split
+/// validation (bead `frankensim-rc-1109-root-3gc12.12.4`).
+pub mod grade_ledger;
+
 /// Adversarial thermal validation cases and honesty-first assessment.
 pub mod adversarial;
 

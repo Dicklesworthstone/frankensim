@@ -40,13 +40,19 @@ pub struct AirReferenceLaw {
 impl AirReferenceLaw {
     /// Exact coordinate identities in order.
     #[must_use]
-    pub fn regions(&self) -> &[String] { &self.regions }
+    pub fn regions(&self) -> &[String] {
+        &self.regions
+    }
     /// Affine offsets in kelvin; separate inlets are never mixed.
     #[must_use]
-    pub fn offset_k(&self) -> &[f64] { &self.offset_k }
+    pub fn offset_k(&self) -> &[f64] {
+        &self.offset_k
+    }
     /// Row-major square map from wall means to Robin references.
     #[must_use]
-    pub fn wall_matrix(&self) -> &[f64] { &self.wall_matrix }
+    pub fn wall_matrix(&self) -> &[f64] {
+        &self.wall_matrix
+    }
     /// Evaluate the rounded affine model for diagnostics or independent replay.
     /// This is not an interval enclosure of the original march's arithmetic.
     ///
@@ -55,14 +61,21 @@ impl AirReferenceLaw {
     pub fn evaluate(&self, cx: &Cx<'_>, walls_k: &[f64]) -> Result<Vec<f64>> {
         poll(cx)?;
         let n = self.regions.len();
-        if walls_k.len() != n { return Err(bad("one wall temperature per air-reference coordinate required")); }
-        for &value in walls_k { poll(cx)?; finite(value)?; }
+        if walls_k.len() != n {
+            return Err(bad(
+                "one wall temperature per air-reference coordinate required",
+            ));
+        }
+        for &value in walls_k {
+            poll(cx)?;
+            finite(value)?;
+        }
         let mut out = zeros(cx, n)?;
         for i in 0..n {
             let mut value = self.offset_k[i];
             for (j, &wall) in walls_k.iter().enumerate() {
                 poll(cx)?;
-                value = finite(self.wall_matrix[i*n+j].mul_add(wall, value))?;
+                value = finite(self.wall_matrix[i * n + j].mul_add(wall, value))?;
             }
             out[i] = value;
         }
@@ -73,8 +86,15 @@ impl AirReferenceLaw {
 
 fn zeros(cx: &Cx<'_>, count: usize) -> Result<Vec<f64>> {
     let mut values = Vec::new();
-    values.try_reserve_exact(count).map_err(|_| bad("air-reference coefficient allocation refused"))?;
-    for i in 0..count { if i % 512 == 0 { poll(cx)?; } values.push(0.0); }
+    values
+        .try_reserve_exact(count)
+        .map_err(|_| bad("air-reference coefficient allocation refused"))?;
+    for i in 0..count {
+        if i % 512 == 0 {
+            poll(cx)?;
+        }
+        values.push(0.0);
+    }
     Ok(values)
 }
 
@@ -91,25 +111,42 @@ fn zeros(cx: &Cx<'_>, count: usize) -> Result<Vec<f64>> {
 /// Empty paths, repeated region ownership across branches, count/work overflow,
 /// explicit port/coefficient cap, nonfinite coefficients and cancellation.
 pub fn affine_reference_law(
-    cx: &Cx<'_>, paths: &[AirPath], max_ports: usize, max_coefficients: usize,
+    cx: &Cx<'_>,
+    paths: &[AirPath],
+    max_ports: usize,
+    max_coefficients: usize,
 ) -> Result<AirReferenceLaw> {
     poll(cx)?;
-    if paths.is_empty() { return Err(bad("at least one air path is required")); }
+    if paths.is_empty() {
+        return Err(bad("at least one air path is required"));
+    }
     let mut n = 0_usize;
     for path in paths {
         poll(cx)?;
-        n = n.checked_add(path.segments().len()).ok_or_else(|| bad("air port count overflow"))?;
-        if n > max_ports { return Err(bad("air-reference port limit exceeded")); }
+        n = n
+            .checked_add(path.segments().len())
+            .ok_or_else(|| bad("air port count overflow"))?;
+        if n > max_ports {
+            return Err(bad("air-reference port limit exceeded"));
+        }
     }
-    let square = n.checked_mul(n).ok_or_else(|| bad("air-reference coefficient count overflow"))?;
-    if square > max_coefficients { return Err(bad("air-reference coefficient limit exceeded")); }
+    let square = n
+        .checked_mul(n)
+        .ok_or_else(|| bad("air-reference coefficient count overflow"))?;
+    if square > max_coefficients {
+        return Err(bad("air-reference coefficient limit exceeded"));
+    }
     let mut seen = BTreeSet::new();
     let mut regions = Vec::new();
-    regions.try_reserve_exact(n).map_err(|_| bad("air-reference name allocation refused"))?;
+    regions
+        .try_reserve_exact(n)
+        .map_err(|_| bad("air-reference name allocation refused"))?;
     for path in paths {
         for segment in path.segments() {
             poll(cx)?;
-            if !seen.insert(segment.region()) { return Err(bad("an air region may belong to only one branch")); }
+            if !seen.insert(segment.region()) {
+                return Err(bad("an air region may belong to only one branch"));
+            }
             regions.push(segment.region().to_string());
         }
     }
@@ -122,22 +159,29 @@ pub fn affine_reference_law(
         for (j, segment) in path.segments().iter().enumerate() {
             poll(cx)?;
             let (_, eps, g) = admitted_exchange_terms(segment, path.capacity_rate_w_per_k())?;
-            let row = start+j;
+            let row = start + j;
             offset_k[row] = finite(g * constant)?;
             for k in 0..j {
                 poll(cx)?;
-                wall_matrix[row*n+start+k] = finite(g * upstream[k])?;
+                wall_matrix[row * n + start + k] = finite(g * upstream[k])?;
             }
-            wall_matrix[row*n+row] = finite(1.0-g)?;
-            let carry = finite(1.0-eps)?;
+            wall_matrix[row * n + row] = finite(1.0 - g)?;
+            let carry = finite(1.0 - eps)?;
             constant = finite(carry * constant)?;
-            for value in &mut upstream[..j] { poll(cx)?; *value = finite(carry * *value)?; }
+            for value in &mut upstream[..j] {
+                poll(cx)?;
+                *value = finite(carry * *value)?;
+            }
             upstream[j] = eps;
         }
         start += path.segments().len();
     }
     poll(cx)?;
-    Ok(AirReferenceLaw { regions, offset_k, wall_matrix })
+    Ok(AirReferenceLaw {
+        regions,
+        offset_k,
+        wall_matrix,
+    })
 }
 
 /// Prepare a real linear solid/air maximum analyzer, reusable across iterates.
@@ -157,23 +201,52 @@ pub fn affine_reference_law(
 /// ports, exceeded preparation budgets, nonfinite arithmetic and cancellation.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_linear_maximum<'m>(
-    cx: &Cx<'_>, problem: ConductionProblem<'m>, interfaces: Option<&ThermalInterfaces>,
-    paths: &[AirPath], linear: LinearConfig, temperature: &[f64],
-    solid_config: LinearGoalAnalysisConfig, feedback_config: RobinFeedbackAnalysisConfig,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'m>,
+    interfaces: Option<&ThermalInterfaces>,
+    paths: &[AirPath],
+    linear: LinearConfig,
+    temperature: &[f64],
+    solid_config: LinearGoalAnalysisConfig,
+    feedback_config: RobinFeedbackAnalysisConfig,
 ) -> Result<LinearRobinFeedbackAnalyzer<'m>> {
-    let law = affine_reference_law(cx, paths, feedback_config.residual.max_ports,
-        feedback_config.max_lowering_entries)?;
+    let law = affine_reference_law(
+        cx,
+        paths,
+        feedback_config.residual.max_ports,
+        feedback_config.max_lowering_entries,
+    )?;
     let regions: Vec<&str> = law.regions.iter().map(String::as_str).collect();
     let solid = LinearGoalAnalyzer::new_for_maximum(
-        cx, problem, interfaces, linear, temperature, solid_config,
+        cx,
+        problem,
+        interfaces,
+        linear,
+        temperature,
+        solid_config,
     )?;
-    let analyzer = solid.with_robin_feedback(cx, &regions, &law.offset_k, &law.wall_matrix, feedback_config)?;
-    for (port, segment) in analyzer.ports().iter().zip(paths.iter().flat_map(|path| path.segments())) {
+    let analyzer = solid.with_robin_feedback(
+        cx,
+        &regions,
+        &law.offset_k,
+        &law.wall_matrix,
+        feedback_config,
+    )?;
+    for (port, segment) in analyzer
+        .ports()
+        .iter()
+        .zip(paths.iter().flat_map(|path| path.segments()))
+    {
         poll(cx)?;
-        if port.name != segment.region() || port.htc_w_m2_k != segment.htc_w_per_m2_k()
-            || (port.area_m2-segment.area_m2()).abs()
+        if port.name != segment.region()
+            || port.htc_w_m2_k != segment.htc_w_per_m2_k()
+            || (port.area_m2 - segment.area_m2()).abs()
                 > 128.0 * f64::EPSILON * port.area_m2.max(segment.area_m2())
-        { return Err(bad("air maximum analysis requires matching solid/air names, h and wetted area")); }
+        {
+            return Err(bad(
+                "air maximum analysis requires matching solid/air names, h and wetted area",
+            ));
+        }
     }
     poll(cx)?;
     Ok(analyzer)

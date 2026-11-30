@@ -1,0 +1,169 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 295.37
+  },
+  "assembly_id": "kx-hold-01a-insulated-carrier-and-radiant-cabinet",
+  "batches": [
+    {
+      "batch_id": "batch-braise-hot",
+      "food_pack_id": "kitchen-food-beef-chuck-roast",
+      "initial_aw": 0.97,
+      "initial_temp_k": 358.15,
+      "mass_kg": 24.0,
+      "matdb_card_digest": "c7f610b71e63333fde9e56886a0235656c961723ebc829242527056955782967",
+      "thickness_mm": 50.0,
+      "vessel_id": "pan-braise-hot"
+    },
+    {
+      "batch_id": "batch-marinara-cold",
+      "food_pack_id": "kitchen-food-sauce-marinara-tomato",
+      "initial_aw": 0.98,
+      "initial_temp_k": 275.37,
+      "mass_kg": 24.0,
+      "matdb_card_digest": "cb5a2c26164767f2de281e6de1569bdc754e5365bc8f10f3353ba1ddb42b18d2",
+      "thickness_mm": 50.0,
+      "vessel_id": "pan-sauce-chilled"
+    }
+  ],
+  "carriers": [
+    {
+      "archetype_id": "ARCH-CARRIER-INSULATED-6PAN",
+      "carrier_id": "carrier-hot-6pan",
+      "door_open_duration_s": 90.0,
+      "initial_interior_k": 358.15,
+      "internal_volume_m3": 0.088,
+      "prior_door_open_stops": 4,
+      "transit_duration_s": 14400.0,
+      "ua_w_per_k": 0.78
+    },
+    {
+      "archetype_id": "ARCH-CARRIER-INSULATED-6PAN",
+      "carrier_id": "carrier-cold-6pan",
+      "door_open_duration_s": 0.0,
+      "initial_interior_k": 275.37,
+      "internal_volume_m3": 0.088,
+      "prior_door_open_stops": 0,
+      "transit_duration_s": 14400.0,
+      "ua_w_per_k": 0.78
+    }
+  ],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-hold-1ph-20a",
+      "phases": 1,
+      "voltage_v": 120.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-HOLDING-RADIANT-1200W",
+      "cavity_class": null,
+      "cavity_depth_mm": 620.0,
+      "cavity_height_mm": 680.0,
+      "cavity_width_mm": 420.0,
+      "circuit_id": "ckt-hold-1ph-20a",
+      "depth_mm": 780.0,
+      "fixture_id": "holding-radiant-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 840.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "liner": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": 90.0,
+      "rated_power_w": 1200.0,
+      "si_parameters": {
+        "cavity_htc_w_m2_k": 4.5,
+        "hold_setpoint_k": 344.15,
+        "liner_emissivity": 0.58
+      },
+      "width_mm": 570.0,
+      "x_mm": 1200.0,
+      "y_mm": 800.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "carrier_id": "carrier-hot-6pan",
+        "duration_s": 14400.0,
+        "op": "HoldInCarrier",
+        "vessel_id": "pan-braise-hot"
+      },
+      "gesture_id": "g01-hold-hot-carrier",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "carrier_id": "carrier-cold-6pan",
+        "duration_s": 14400.0,
+        "op": "HoldInCarrier",
+        "vessel_id": "pan-sauce-chilled"
+      },
+      "gesture_id": "g02-hold-cold-carrier",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "batch-braise-hot",
+        "fixture_id": "holding-radiant-1",
+        "op": "LoadVessel",
+        "vessel_id": "pan-braise-hot"
+      },
+      "gesture_id": "g03-load-radiant-cab",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 14400.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.85,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-braise-hot",
+      "wall_thickness_mm": 0.9
+    },
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 1.85,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": true,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "pan-sauce-chilled",
+      "wall_thickness_mm": 0.9
+    }
+  ],
+  "walk_ins": []
+}

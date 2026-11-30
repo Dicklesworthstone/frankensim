@@ -1,0 +1,234 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-bake-01-proofing-cold-retarding-and-baking",
+  "batches": [
+    {
+      "batch_id": "dough-warm-proof-32c",
+      "food_pack_id": "kitchen-food-bread-dough-lean-60pct",
+      "initial_aw": 0.96,
+      "initial_temp_k": 305.15,
+      "mass_kg": 1.2,
+      "matdb_card_digest": "90fd5dff3dedf4e35c02c96e41fe06deb70e2dc554f495f40136b2831f84dcdc",
+      "thickness_mm": 50.0,
+      "vessel_id": "proof-sheet-single"
+    },
+    {
+      "batch_id": "dough-cold-retard-stacked",
+      "food_pack_id": "kitchen-food-pizza-dough-62pct",
+      "initial_aw": 0.96,
+      "initial_temp_k": 299.15,
+      "mass_kg": 6.4,
+      "matdb_card_digest": "f2206ae05ba9c927323bdf186fded78d7a78c5e973504e8552a9effa2a5c14ee",
+      "thickness_mm": 220.0,
+      "vessel_id": "retard-box-stacked"
+    },
+    {
+      "batch_id": "dough-cold-retard-single",
+      "food_pack_id": "kitchen-food-pizza-dough-62pct",
+      "initial_aw": 0.96,
+      "initial_temp_k": 299.15,
+      "mass_kg": 1.6,
+      "matdb_card_digest": "f2206ae05ba9c927323bdf186fded78d7a78c5e973504e8552a9effa2a5c14ee",
+      "thickness_mm": 70.0,
+      "vessel_id": "retard-tray-single"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 20.0,
+      "circuit_id": "ckt-proofer-1ph-20a",
+      "phases": 1,
+      "voltage_v": 120.0
+    },
+    {
+      "breaker_amps": 50.0,
+      "circuit_id": "ckt-bake-deck-3ph-50a",
+      "phases": 3,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-PROOFER-RETARDER-CAB",
+      "cavity_class": null,
+      "cavity_depth_mm": 720.0,
+      "cavity_height_mm": 1650.0,
+      "cavity_width_mm": 540.0,
+      "circuit_id": "ckt-proofer-1ph-20a",
+      "depth_mm": 860.0,
+      "fixture_id": "proofer-retarder-1",
+      "gas_header_id": null,
+      "heating_source": "CompressorRefrigeration",
+      "height_mm": 1950.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "lab": "c546b05afdfba3ec4c4b16f945a1fdb89350f89071c93718f94a60d3a85141fb",
+        "yeast": "461296a35e88d87b9103c0f2d00406c1c36c7f73a91c971b41a0aa36be6a9d46"
+      },
+      "rack_pitch_mm": 160.0,
+      "rated_power_w": 1600.0,
+      "si_parameters": {
+        "cold_retard_temp_k": 277.15,
+        "ferm_delta_h_j_mol_co2": -50000.0,
+        "warm_proof_high_k": 305.15,
+        "warm_proof_low_k": 297.15
+      },
+      "width_mm": 680.0,
+      "x_mm": 1000.0,
+      "y_mm": 1200.0
+    },
+    {
+      "archetype_id": "ARCH-DECK-HEARTH-STONE-12KW",
+      "cavity_class": "DeckOven",
+      "cavity_depth_mm": 914.0,
+      "cavity_height_mm": 203.0,
+      "cavity_width_mm": 1067.0,
+      "circuit_id": "ckt-bake-deck-3ph-50a",
+      "depth_mm": 1120.0,
+      "fixture_id": "bake-deck-oven-1",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 1350.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "maillard": "dd1d40a9e2966b569081d93f7f43297dfaa74faf591599394589dcfcf2b9591a",
+        "starch": "60a77c396966aa4476828766a3a396ec52cac3d04faf9e6d6f210df22b389652"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 12000.0,
+      "si_parameters": {
+        "bake_oven_htc_w_m2_k": 48.0,
+        "bake_setpoint_k": 483.15
+      },
+      "width_mm": 1320.0,
+      "x_mm": 2400.0,
+      "y_mm": 1200.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "dough-warm-proof-32c",
+        "fixture_id": "proofer-retarder-1",
+        "op": "LoadVessel",
+        "vessel_id": "proof-sheet-single"
+      },
+      "gesture_id": "g01-load-warm-proof",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "dough-cold-retard-stacked",
+        "fixture_id": "proofer-retarder-1",
+        "op": "LoadVessel",
+        "vessel_id": "retard-box-stacked"
+      },
+      "gesture_id": "g02-load-cold-retard-stacked",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "dough-cold-retard-single",
+        "fixture_id": "proofer-retarder-1",
+        "op": "LoadVessel",
+        "vessel_id": "retard-tray-single"
+      },
+      "gesture_id": "g03-load-cold-retard-single",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "cavity_class": "DeckOven",
+        "fan_speed_fraction": 0.0,
+        "fixture_id": "bake-deck-oven-1",
+        "op": "SetCavity",
+        "rh_fraction": 0.25,
+        "setpoint_k": 483.15
+      },
+      "gesture_id": "g04-preheat-bake-oven",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 3600.0
+      }
+    },
+    {
+      "action": {
+        "from_fixture_id": "proofer-retarder-1",
+        "op": "TransferStation",
+        "to_fixture_id": "bake-deck-oven-1",
+        "transfer_duration_s": 15.0,
+        "vessel_id": "proof-sheet-single"
+      },
+      "gesture_id": "g05-transfer-proof-to-bake",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 3600.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 330.0,
+      "empty_mass_kg": 0.9,
+      "form": "SheetPanHalf",
+      "height_mm": 25.0,
+      "length_mm": 457.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "proof-sheet-single",
+      "wall_thickness_mm": 1.0
+    },
+    {
+      "diameter_or_width_mm": 457.0,
+      "empty_mass_kg": 1.6,
+      "form": "Full6In",
+      "height_mm": 150.0,
+      "length_mm": 660.0,
+      "lidded": true,
+      "matdb_card_digest": "461296a35e88d87b9103c0f2d00406c1c36c7f73a91c971b41a0aa36be6a9d46",
+      "material": "Polycarbonate",
+      "vessel_id": "retard-box-stacked",
+      "wall_thickness_mm": 4.0
+    },
+    {
+      "diameter_or_width_mm": 325.0,
+      "empty_mass_kg": 0.9,
+      "form": "Full2In",
+      "height_mm": 65.0,
+      "length_mm": 530.0,
+      "lidded": false,
+      "matdb_card_digest": "461296a35e88d87b9103c0f2d00406c1c36c7f73a91c971b41a0aa36be6a9d46",
+      "material": "Polycarbonate",
+      "vessel_id": "retard-tray-single",
+      "wall_thickness_mm": 3.0
+    }
+  ],
+  "walk_ins": []
+}

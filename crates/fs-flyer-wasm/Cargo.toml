@@ -18,6 +18,8 @@ crate-type = ["cdylib", "rlib"]
 layer = "L6"
 
 [dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-exec = { path = "../fs-exec" }
 fs-flyer = { path = "../fs-flyer" }
 fs-ga = { path = "../fs-ga" }
 fs-airscrew = { path = "../fs-airscrew" }
@@ -25,16 +27,30 @@ fs-atmo = { path = "../fs-atmo" }
 fs-math = { path = "../fs-math" }
 fs-material = { path = "../fs-material" }
 fs-mbd = { path = "../fs-mbd" }
+fs-ports = { path = "../fs-ports" }
+fs-system = { path = "../fs-system" }
 fs-time = { path = "../fs-time" }
 fs-blake3 = { path = "../fs-blake3" }
 
 # wasm-bindgen only enters the wasm32 build — native builds stay dependency-clean.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wasm-bindgen = "0.2"
+# Pinned to the installed `wasm-bindgen` CLI and to the chronometer engine
+# (apps/pocket-watch/engine-watch), so the bindgen step never meets a lock it
+# cannot bind. Bump both together.
+wasm-bindgen = "=0.2.128"
 # asupersync in browser mode + JS-backed entropy for wasm32 (canonical wasm
 # profile feature pinned per plan §7.1 / audit §11.3).
 asupersync = { path = "../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
+
+# The browser engine is stepped in real time from a Worker: one codegen unit and
+# fat LTO buy the aero loop its speed. `panic` is left at unwind because this
+# crate's kernel tests run natively under `cargo test --release`.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+debug = false
 
 [lints.rust]
 unsafe_code = "forbid"

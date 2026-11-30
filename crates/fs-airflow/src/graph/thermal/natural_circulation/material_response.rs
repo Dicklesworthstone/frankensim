@@ -212,16 +212,26 @@ pub fn evaluate_material_graph<M: FluidTransport>(
             .evaluate_snapshot(state, MassFlowRate::new(mass), density.reference_kg_m3())
             .map_err(|source| MaterialResponseError::Resistance { branch, source })?;
         let turbulent = if law.resistance.relative_sand_roughness().is_some() {
-            Some(TurbulentPipeLoss::new(edge.loss.name.clone(), law.resistance, state,
-                density.reference_kg_m3(), law.uncertainty_rel, law.source.clone(), law.tolerance_basis)
-                .map_err(|source| MaterialResponseError::Resistance { branch, source })?)
+            Some(
+                TurbulentPipeLoss::new(
+                    edge.loss.name.clone(),
+                    law.resistance,
+                    state,
+                    density.reference_kg_m3(),
+                    law.uncertainty_rel,
+                    law.source.clone(),
+                    law.tolerance_basis,
+                )
+                .map_err(|source| MaterialResponseError::Resistance { branch, source })?,
+            )
         } else {
             None
         };
         let (linear, quadratic) = if turbulent.is_some() {
             (0.0, 0.0)
         } else {
-            law.resistance.volume_coefficients(state, density.reference_kg_m3())
+            law.resistance
+                .volume_coefficients(state, density.reference_kg_m3())
                 .map_err(|source| MaterialResponseError::Resistance { branch, source })?
         };
         let linear_loss = if linear > 0.0 {
@@ -236,7 +246,11 @@ pub fn evaluate_material_graph<M: FluidTransport>(
             None
         };
         let replacement = if let Some(loss) = turbulent {
-            PassiveBranch::Turbulent { from: edge.from, to: edge.to, loss }
+            PassiveBranch::Turbulent {
+                from: edge.from,
+                to: edge.to,
+                loss,
+            }
         } else if quadratic > 0.0 {
             let loss = LossElement::new(
                 edge.loss.name.clone(),

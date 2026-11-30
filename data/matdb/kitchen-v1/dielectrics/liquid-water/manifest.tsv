@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-liquid-water
+redistribution	permitted	Published peer-reviewed Debye dipolar and ionic-conductivity complex permittivity of liquid water at 2.45 GHz and 915 MHz; attribution retained
+citation	Liquid water temperature- and salinity-dependent complex permittivity at 2.45 GHz and 915 MHz [provenance:measured/derived]: Ellison (2007) J Phys Chem Ref Data 36:1-18; Datta & Anantheswaran (2001) Handbook of Microwave Technology for Food Applications
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

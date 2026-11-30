@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-oil-oil-peanut-refined
+redistribution	permitted	Public-domain USDA composition and published food-oil thermophysical & frying-degradation literature correlations; attribution retained
+citation	Refined high-stability groundnut (peanut) deep-frying oil; thermophysical & safety bounds [provenance:measured/empirical]: USDA FDC 172337; Noureddini, Teoh & Clements (1992) JAOCS 69:1184; Sahasrabudhe et al. (2017) Int J Food Prop 20:1965; Choe & Min (2007) JFS 72:R77; hydrolysis/oxidation/polymerization aging kinetics [provenance:empirical/borrowed]: Choe & Min (2007) J Food Sci 72(5):R77-R86
+license	CC0-1.0-USDA-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

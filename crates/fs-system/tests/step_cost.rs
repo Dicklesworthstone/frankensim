@@ -899,6 +899,98 @@ fn a_loaded_mass_that_has_come_to_rest_keeps_stepping() {
 }
 
 #[test]
+fn affine_line_tears_on_outputs_allocates_nothing_and_matches_fresh_replay() {
+    use fs_system::elements::{Slider, Slip};
+
+    let build_pair = || {
+        let mut builder = SystemBuilder::new();
+        let a = builder
+            .add_with_tangent(
+                "a",
+                Mass::new(2.0).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 1.5,
+                },
+            )
+            .unwrap();
+        let b = builder
+            .add_with_tangent(
+                "b",
+                Mass::new(3.0).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: -0.5,
+                },
+            )
+            .unwrap();
+        let slider = builder
+            .add_on_line(
+                "slider",
+                Slider::new(20.0, 0.4, 0.25).unwrap(),
+                Slip::sliding(-2.0),
+            )
+            .unwrap();
+        builder
+            .bond(builder.port(a, "p").unwrap(), builder.port(slider, "a").unwrap())
+            .unwrap();
+        builder
+            .bond(builder.port(b, "p").unwrap(), builder.port(slider, "b").unwrap())
+            .unwrap();
+        builder
+            .boundary(
+                builder.port(slider, "heat").unwrap(),
+                Box::new(|_, _, values| values[0] = 300.0),
+            )
+            .unwrap();
+        (builder.seal().unwrap(), a, b)
+    };
+
+    let (mut kept, a, b) = build_pair();
+    let (mut fresh, _, _) = build_pair();
+    // 4 unknowns (2 mass forces + 2 slider flows); neighbours are acyclic
+    // (`line_condensed.kept() == 0`) and the slider has 2 active effort outputs,
+    // so `LineTear` keeps 2 dense unknowns.
+    assert_eq!(kept.plan_loops(), [(4, 2)]);
+
+    with_cx(|cx| {
+        // Warm up step 0 (populates affine-line cache).
+        kept.step(DT_S, cx).unwrap();
+        fresh.step(DT_S, cx).unwrap();
+
+        // Warm steps allocate nothing under the effort-tear + affine-line path.
+        let allocations = allocations_of(|| {
+            for _ in 0..100 {
+                kept.step(DT_S, cx).unwrap();
+            }
+        });
+        assert_eq!(allocations, 0, "affine-line warm steps allocated");
+
+        // Fresh copy detours through another dt before every step to force
+        // recomputation of line_condensed, compliance and Z = M^-1 B.
+        for step in 0..100 {
+            let before = fresh.checkpoint().unwrap();
+            fresh.step(0.37 * DT_S, cx).unwrap();
+            fresh.restore(&before).unwrap();
+            fresh.step(DT_S, cx).unwrap();
+            let _ = step;
+        }
+    });
+
+    for node in [a, b] {
+        let ma = kept.state::<Motion>(node).unwrap();
+        let mb = fresh.state::<Motion>(node).unwrap();
+        assert_eq!(ma.position_m.to_bits(), mb.position_m.to_bits());
+        assert_eq!(ma.velocity_m_s.to_bits(), mb.velocity_m_s.to_bits());
+    }
+    assert_eq!(
+        kept.ledger().energy_residual_j().to_bits(),
+        fresh.ledger().energy_residual_j().to_bits()
+    );
+    assert!(kept.ledger().energy_residual_j().abs() <= 1.0e-12);
+}
+
+#[test]
 #[ignore = "a measurement: run with --release -- --ignored --nocapture"]
 fn cost_of_a_step_against_the_hand_written_loop() {
     println!("masses  dampers  kernel ns/step  hand ns/step  ratio  allocations/step  iterations/step");

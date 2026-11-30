@@ -43,27 +43,48 @@ pub fn equilibrium_material_pressure_change(
 ) -> Result<EquilibriumPressureChange<GasEquilibriumEnthalpyState>, EquilibriumFlowError> {
     poll(&mut cancelled)?;
     let mut path = EquilibriumGasEnthalpyPath::new(
-        bank, chemistry, context, feed,
+        bank,
+        chemistry,
+        context,
+        feed,
         GasEquilibriumEnthalpySolve {
             equilibrium: controls.flow.enthalpy,
             mass_tolerance_kg: controls.mass_tolerance_kg,
             enthalpy_tolerance_j: controls.material_enthalpy_tolerance_j,
         },
         &mut cancelled,
-    ).map_err(|source| material_error(EquilibriumFlowStage::Inlet, source))?;
-    resolve(&mut path, chemistry, feed, outlet_pressure, process, controls.flow, &mut cancelled)
+    )
+    .map_err(|source| material_error(EquilibriumFlowStage::Inlet, source))?;
+    resolve(
+        &mut path,
+        chemistry,
+        feed,
+        outlet_pressure,
+        process,
+        controls.flow,
+        &mut cancelled,
+    )
 }
 
 impl EnthalpyOwner for EquilibriumGasEnthalpyPath<'_> {
     type State = GasEquilibriumEnthalpyState;
-    fn reference(&self) -> &Self::State { self.reference_state() }
+    fn reference(&self) -> &Self::State {
+        self.reference_state()
+    }
     fn chemical_reference(&self) -> &EquilibriumThermodynamicStateV1 {
         self.reference_state().equilibrium()
     }
-    fn mass_kg(&self) -> f64 { self.reference_state().balance().mass_kg }
-    fn query(&mut self, pressure: Pressure, work: Energy, cancelled: &mut impl FnMut() -> bool)
-        -> Result<Endpoint<Self::State>, EquilibriumFlowError> {
-        let state = self.sample(pressure, work, cancelled)
+    fn mass_kg(&self) -> f64 {
+        self.reference_state().balance().mass_kg
+    }
+    fn query(
+        &mut self,
+        pressure: Pressure,
+        work: Energy,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Endpoint<Self::State>, EquilibriumFlowError> {
+        let state = self
+            .sample(pressure, work, cancelled)
             .map_err(|source| material_error(EquilibriumFlowStage::Outlet, source))?;
         Ok(Endpoint {
             enthalpy_change_j: state.balance().enthalpy_change_j,
@@ -72,7 +93,10 @@ impl EnthalpyOwner for EquilibriumGasEnthalpyPath<'_> {
         })
     }
 }
-fn material_error(stage: EquilibriumFlowStage, source: GasEquilibriumEnthalpyError) -> EquilibriumFlowError {
+fn material_error(
+    stage: EquilibriumFlowStage,
+    source: GasEquilibriumEnthalpyError,
+) -> EquilibriumFlowError {
     if matches!(source, GasEquilibriumEnthalpyError::Cancelled) {
         EquilibriumFlowError::Cancelled
     } else {

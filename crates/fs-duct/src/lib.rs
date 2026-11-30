@@ -152,7 +152,11 @@ pub const MAX_RADIATION_KA: f64 = 1.0;
 /// `e^{-iωt}` (conjugated) characteristic impedance, tied to `k`.
 /// Version 3: `FlangedOpen` (bells and open tone holes) is the multimodal
 /// flanged-pipe load ([`flanged_pipe_impedance`]) at every `ka`.
-pub const TMM_BIT_SEMANTICS_VERSION: u32 = 3;
+/// Version 4: homogeneous side-branch chimney scattering (`cec111c129`,
+/// `tone_hole_scattering`) and direct bounded homogeneous cylinder
+/// propagation (`3c332d3585`, `TwoPort::from_cylinder_wave` / `uniform_wave`),
+/// both using `fs_math::det` arithmetic.
+pub const TMM_BIT_SEMANTICS_VERSION: u32 = 4;
 
 /// Typed refusals with stable `FS-DUCT-*` codes.
 #[derive(Debug, Clone, PartialEq)]

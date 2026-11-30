@@ -94,7 +94,8 @@ pub(super) fn preparation_shape(
         });
     }
     let native_bytes = 8 * (flow * flow * (2 * coordinates + 25) + power * power * 80)
-        + 128 * (state + coordinates + source + tones);
+        + 128 * (state + coordinates + source + tones)
+        + 8 * (source + coordinates);
     let bytes = 2 * native_bytes + if coordinates > 32 { 2 * 1024 * 1024 } else { 0 };
     Ok((dimension, bytes))
 }

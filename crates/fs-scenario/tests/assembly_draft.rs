@@ -13,11 +13,11 @@ use fs_blake3::{ContentHash, hash_bytes};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
-    DraftGeometrySource, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
-    FidelityErrorBudget, FidelityPolicy, FidelityRung, GasComponent, GearGenerator, GearMeshDecl,
-    JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl,
-    ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, ThirdBodyDecl,
-    TimeHistory, TimePlan, TimingEdge,
+    DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
+    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GasComponent, GearGenerator,
+    GearMeshDecl, JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain,
+    PrimitiveShape, ProbeDecl, ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator,
+    StepPolicy, ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
 };
 use fs_scenario::assembly::{GeometrySource, MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{
@@ -27,6 +27,7 @@ use fs_scenario::{
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const FREQUENCY: Dims = Dims([0, 0, -1, 0, 0, 0]);
+const VELOCITY: Dims = Dims([1, 0, -1, 0, 0, 0]);
 const FORCE: Dims = Dims([1, 1, -2, 0, 0, 0]);
 const POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
@@ -68,6 +69,7 @@ fn time_plan(horizon_s: f64, dt_s: f64, sample_hz: f64) -> TimePlan {
             dt: QtyAny::new(dt_s, TIME),
         },
         default_sample_rate: QtyAny::new(sample_hz, FREQUENCY),
+        scheme: TimeScheme::Explicit,
     }
 }
 
@@ -140,6 +142,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Mechanics]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "thermal_housing".to_owned(),
@@ -154,6 +157,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Thermal]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: vec![JointDecl {
@@ -167,6 +171,7 @@ fn build_slice_a_rigid_damper_heat(scenario: &Scenario) -> DraftAssembly {
             limits: None,
             damping: Some(QtyAny::dimensionless(0.25)),
             stiffness: None,
+            spring: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -236,6 +241,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 order: 2,
             },
             default_sample_rate: QtyAny::new(2_000.0, FREQUENCY),
+            scheme: TimeScheme::Explicit,
         },
         parts: vec![
             DraftPartDecl {
@@ -250,6 +256,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Fluid, PhysicsDomain::Thermal]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "piston".to_owned(),
@@ -263,6 +270,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Mechanics]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "cylinder_wall".to_owned(),
@@ -277,6 +285,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Thermal]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: vec![JointDecl {
@@ -293,6 +302,7 @@ fn build_slice_b_gas_piston(scenario: &Scenario) -> DraftAssembly {
             }),
             damping: None,
             stiffness: None,
+            spring: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![
@@ -372,6 +382,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                 ]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "steel_track".to_owned(),
@@ -389,6 +400,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: vec![JointDecl {
@@ -402,6 +414,7 @@ fn build_slice_c_friction_heating(scenario: &Scenario) -> DraftAssembly {
             limits: None,
             damping: None,
             stiffness: None,
+            spring: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -488,6 +501,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "soundboard".to_owned(),
@@ -505,6 +519,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: Vec::new(),
@@ -538,6 +553,7 @@ fn build_slice_d_modal_acoustics(scenario: &Scenario) -> DraftAssembly {
             frame: FrameId(0),
             sample_rate: QtyAny::new(48_000.0, FREQUENCY),
             kind: ProbeKind::Microphone {
+                target: plate,
                 position: [
                     QtyAny::new(0.0, LENGTH),
                     QtyAny::new(0.0, LENGTH),
@@ -591,6 +607,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Thermal]),
                 fidelity: fem_policy.clone(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "steel_slab".to_owned(),
@@ -605,6 +622,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Thermal]),
                 fidelity: fem_policy,
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: vec![JointDecl {
@@ -618,6 +636,7 @@ fn build_slice_e_field_conduction(scenario: &Scenario) -> DraftAssembly {
             limits: None,
             damping: None,
             stiffness: None,
+            spring: None,
         }],
         gear_meshes: Vec::new(),
         interfaces: vec![DraftInterfaceDecl {
@@ -696,6 +715,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "finned_heatsink".to_owned(),
@@ -716,6 +736,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "cooling_channel".to_owned(),
@@ -735,6 +756,7 @@ fn build_heatsink_project(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: Vec::new(),
@@ -876,6 +898,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "cane_reed".to_owned(),
@@ -893,6 +916,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "tone_holes".to_owned(),
@@ -906,6 +930,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Acoustics]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: Vec::new(),
@@ -953,6 +978,7 @@ fn build_clarinet_note(scenario: &Scenario) -> DraftAssembly {
             frame: FrameId(0),
             sample_rate: QtyAny::new(48_000.0, FREQUENCY),
             kind: ProbeKind::Microphone {
+                target: bore,
                 position: [
                     QtyAny::new(0.0, LENGTH),
                     QtyAny::new(0.0, LENGTH),
@@ -1010,6 +1036,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Mechanics]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "barrel_wheel".to_owned(),
@@ -1027,6 +1054,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Mechanics]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "escape_wheel".to_owned(),
@@ -1044,6 +1072,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 physics: domain_set(&[PhysicsDomain::Mechanics, PhysicsDomain::Tribology]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "balance_wheel".to_owned(),
@@ -1062,6 +1091,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 ]),
                 fidelity: lumped_policy(),
                 uncertainty: Vec::new(),
+                initial: None,
             },
             DraftPartDecl {
                 name: "hairspring".to_owned(),
@@ -1085,6 +1115,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                     error_budget: lumped_policy().error_budget,
                 },
                 uncertainty: Vec::new(),
+                initial: None,
             },
         ],
         joints: vec![
@@ -1099,6 +1130,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 limits: None,
                 damping: Some(QtyAny::dimensionless(1.0e-7)),
                 stiffness: None,
+                spring: None,
             },
             JointDecl {
                 name: "escape_pivot".to_owned(),
@@ -1111,6 +1143,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 limits: None,
                 damping: Some(QtyAny::dimensionless(2.0e-8)),
                 stiffness: None,
+                spring: None,
             },
             JointDecl {
                 name: "balance_staff".to_owned(),
@@ -1126,6 +1159,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 }),
                 damping: Some(QtyAny::dimensionless(5.0e-9)),
                 stiffness: None,
+                spring: None,
             },
         ],
         gear_meshes: vec![GearMeshDecl {
@@ -1192,6 +1226,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                 frame: FrameId(0),
                 sample_rate: QtyAny::new(48_000.0, FREQUENCY),
                 kind: ProbeKind::Microphone {
+                    target: balance,
                     position: [
                         QtyAny::new(0.0, LENGTH),
                         QtyAny::new(0.0, LENGTH),
@@ -1372,4 +1407,87 @@ fn draft_assembly_refuses_invalid_inputs_by_name() {
     });
     let err = DraftAssembly::admit(bad, &scenario).unwrap_err();
     assert_eq!(err.item, "source:bad_param_src");
+}
+
+#[test]
+fn a_part_initial_state_admits_and_refuses_its_bad_fields_by_name() {
+    let scenario = Scenario::new("draft-initial-state", 111, Environment::earth_lab());
+    let mut base = build_slice_a_rigid_damper_heat(&scenario).input().clone();
+    base.parts[0].initial = Some(DraftInitialState {
+        position: zero_pos(),
+        orientation: [1.0, 0.0, 0.0, 0.0],
+        linear_velocity: [QtyAny::new(1.0, VELOCITY); 3],
+        angular_velocity: [QtyAny::new(2.0, FREQUENCY); 3],
+        temperature: Some(QtyAny::new(320.0, TEMPERATURE)),
+    });
+    assert!(DraftAssembly::admit(base.clone(), &scenario).is_ok());
+    let refused = |edit: fn(&mut DraftInitialState)| {
+        let mut bad = base.clone();
+        edit(bad.parts[0].initial.as_mut().expect("declared"));
+        DraftAssembly::admit(bad, &scenario).unwrap_err().item
+    };
+    let item = |field: &str| format!("part:rotor_body.initial.{field}");
+    assert_eq!(
+        refused(|s| s.linear_velocity[1] = QtyAny::new(1.0, LENGTH)),
+        item("linear_velocity[1]")
+    );
+    assert_eq!(
+        refused(|s| s.position[2].value = f64::NAN),
+        item("position[2]")
+    );
+    assert_eq!(
+        refused(|s| s.orientation = [1.0, 1.0, 0.0, 0.0]),
+        item("orientation")
+    );
+    assert_eq!(
+        refused(|s| s.temperature = Some(QtyAny::new(0.0, TEMPERATURE))),
+        item("temperature")
+    );
+}
+
+#[test]
+fn hertz_contact_and_normal_load_admission_checks_every_state_key() {
+    let sc = Scenario::new("draft-hertz", 112, Environment::earth_lab());
+    let base = build_mechanical_watch(&sc).input().clone();
+    let kv = |n: &str, v, d| (ParameterKey::new(n, d), QtyAny::new(v, d));
+    let check = |state: Vec<(ParameterKey, QtyAny)>| {
+        let mut inp = base.clone();
+        inp.interfaces[0].kind = DraftInterfaceKind::NormalLoad;
+        inp.interfaces[1].kind = DraftInterfaceKind::HertzContact { state };
+        DraftAssembly::admit(inp, &sc)
+    };
+    let ok = vec![
+        kv("maximum_force", 1.0e4, FORCE),
+        kv("maximum_penetration", 1.0e-3, LENGTH),
+        kv("gap", 0.0, LENGTH),
+        kv("initial_closure", 1.0e-6, LENGTH),
+    ];
+    let adm = check(ok.clone()).expect("elastic hertz + normal_load");
+    assert!(adm.round_trip(&sc).is_ok());
+    let mut lossy = ok;
+    lossy.push(kv("restitution", 0.7, Dims::NONE));
+    lossy.push(kv("approach_speed", 0.2, VELOCITY));
+    assert!(check(lossy).is_ok());
+    let f_ok = || kv("maximum_force", 1.0e4, FORCE);
+    let p_ok = || kv("maximum_penetration", 1.0e-3, LENGTH);
+    let (e_ok, v_ok) = (
+        || kv("restitution", 0.7, Dims::NONE),
+        || kv("approach_speed", 0.2, VELOCITY),
+    );
+    for state in [
+        vec![p_ok()],
+        vec![f_ok()],
+        vec![kv("maximum_force", 0.0, FORCE), p_ok()],
+        vec![f_ok(), kv("maximum_penetration", -1.0, LENGTH)],
+        vec![f_ok(), p_ok(), kv("gap", f64::NAN, LENGTH)],
+        vec![f_ok(), p_ok(), e_ok()],
+        vec![f_ok(), p_ok(), v_ok()],
+        vec![f_ok(), p_ok(), kv("restitution", 1.2, Dims::NONE), v_ok()],
+        vec![f_ok(), p_ok(), kv("restitution", 0.0, Dims::NONE), v_ok()],
+        vec![kv("maximum_force", 1.0e4, LENGTH), p_ok()],
+        vec![f_ok(), p_ok(), kv("unknown_key", 1.0, Dims::NONE)],
+    ] {
+        let err = check(state).unwrap_err();
+        assert!(err.item.contains("swiss_lever_escapement"), "{err}");
+    }
 }

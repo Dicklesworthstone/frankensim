@@ -117,7 +117,7 @@ fn g1_relaxation_memory_matches_hereditary_ramp_and_port_work() {
 fn g0_relaxation_memory_refuses_invalid_branches() {
     for (projection, stiffness, tau) in [
         (vec![], 1.0, 1.0),
-        (vec![0.0; 3], 1.0, 1.0),
+        (vec![f64::from_bits(1); 3], 1.0e-20, 1.0),
         (vec![1.0; 3], -1.0, 1.0),
         (vec![1.0; 3], 1.0, 0.0),
         (vec![1.0; 3], 1.0, f64::from_bits(1)),
@@ -133,6 +133,20 @@ fn g0_relaxation_memory_refuses_invalid_branches() {
                 .is_err()
         );
     }
+    // Zero projection is admitted as an independent relaxing internal energy
+    // coordinate (complete source tensors can contain uncoupled directions):
+    // it retains its own storage and dissipation without adding mechanical stiffness.
+    let uncoupled = relaxing_strain_port()
+        .with_relaxation_branches(vec![fs_phs::RelaxationBranch {
+            projection: vec![0.0; 3],
+            stiffness: 1.0,
+            relaxation_time_s: 1.0,
+        }])
+        .unwrap();
+    assert_eq!(uncoupled.state_dim(), 4);
+    let rec = step(&uncoupled, &[0.2, 0.0, 0.0, 0.5], &[0.0], 0.1).unwrap();
+    assert!(rec.dissipated > 0.0);
+    assert!((rec.delta_h + rec.dissipated - rec.supplied).abs() < 1.0e-12);
 }
 
 #[test]

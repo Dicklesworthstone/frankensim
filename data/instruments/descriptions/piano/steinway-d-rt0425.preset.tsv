@@ -1,0 +1,125 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	grand-piano-steinway-d	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425; Boutillon, Ege & Paulello (2012) arXiv:1210.3948	Modelled specimen is a reconstructed Steinway Model D; University of Iowa MIS graded reference recordings are a Steinway Model B (specimen mismatch recorded in data/instruments/descriptions/piano/unknowns.tsv u-reference-specimen).
+scalar	wire_young_modulus_pa	2.02e11	Pa	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3	Steel music-wire Young modulus printed in RT-0425.
+scalar	hammer_mass_intercept_kg	0.0112	kg	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (2)	Hammer effective mass m_H(i) = c0 + c1 * i, i = MIDI - 20.
+scalar	hammer_mass_slope_kg	-6.2348e-5	kg/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (2)	Linear key-index slope of hammer effective mass.
+scalar	hammer_exponent_c2	2.4295e-4	1/key^2	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (3)	Quadratic coefficient of hammer felt power-law exponent p_H(i).
+scalar	hammer_exponent_c1	-0.007703	1/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (3)	Linear coefficient of hammer felt power-law exponent p_H(i).
+scalar	hammer_exponent_c0	2.337	1	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (3)	Constant term of hammer felt power-law exponent p_H(i).
+scalar	hammer_stiffness_log10_c1	5.3097e-2	1/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (4)	Log10 slope of per-string hammer stiffness K_H(i) [N/m^p].
+scalar	hammer_stiffness_log10_c0	7.6425	1	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (4)	Log10 intercept of per-string hammer stiffness K_H(i) [N/m^p].
+scalar	hammer_relaxation_log10_c1	-0.04366	1/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (5)	Log10 slope of R_H(i)/K_H(i) [s].
+scalar	hammer_relaxation_log10_c0	-2.294	1	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (5)	Log10 intercept of R_H(i)/K_H(i) [s].
+scalar	string_loss_slope_per_s	5.0e-3	1/(s*key)	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.2 eq. (6)	Transverse string damping R_0(i) linear key-index slope.
+scalar	string_loss_offset_per_s	-0.015	1/s	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.2 eq. (6)	Transverse string damping R_0(i) intercept (clamped at 0).
+scalar	string_loss_strain_slope_s	2.78e-11	s/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.2 eq. (6)	Transverse string strain-rate damping R_1(i) linear key-index slope.
+scalar	string_loss_strain_intercept_s	1.5274e-9	s	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.2 eq. (6)	Transverse string strain-rate damping R_1(i) intercept.
+scalar	a4_reference_hz	441.0	Hz	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	Nominal concert pitch reference of RT-0425 scale extensions.
+scalar	a0_length_m	2.010	m	measured-with-source	Steinway Model D specifications	A0 speaking length used to anchor bass end extrapolation (MIDI 21..23).
+scalar	a0_length_step_m	0.001	m/key	hand-set	steinway_scale.rs bass extrapolation	Linear length step across MIDI 21..23.
+scalar	bass_ext_diameter_m	1.480e-3	m	hand-set	steinway_scale.rs bass extrapolation	Effective core diameter held from C1 across MIDI 21..23.
+scalar	bass_ext_tension_n	1722.0	N	hand-set	steinway_scale.rs bass extrapolation	Tension held from C1 across MIDI 21..23.
+scalar	c8_base_length_m	0.052	m	hand-set	steinway_scale.rs treble extrapolation	B7 length divided by 2^(1/12) for C8 (MIDI 108).
+scalar	c8_diameter_m	0.734e-3	m	hand-set	steinway_scale.rs treble extrapolation	Extrapolated C8 plain-wire diameter.
+scalar	steel_density_kg_m3	7850.0	kg/m^3	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	Plain steel wire density used in treble end extension.
+scalar	end_strike_fraction	0.12	1	hand-set	steinway_scale.rs end extrapolation	Nominal strike-point fraction for unlisted A0..B0 and C8 keys.
+scalar	felt_thickness_a0_m	0.009	m	hand-set	steinway_scale.rs estimate	Estimated hammer felt crown thickness at A0.
+scalar	felt_thickness_span_m	0.003	m	hand-set	steinway_scale.rs estimate	Estimated linear felt thickness reduction from A0 to C8.
+scalar	felt_area_m2	1.0e-4	m^2	hand-set	steinway_scale.rs estimate	Estimated nominal hammer felt contact patch area.
+scalar	duplex_length_divisor	3.03	1	hand-set	steinway_scale.rs estimate	Estimated duplex speaking-length ratio for MIDI > 40.
+scalar	detune_cents	0.8	cents	hand-set	steinway_scale.rs estimate (unknowns.tsv u-unison-detune)	Unison string detuning literal; no open measured grand-piano distribution found.
+scalar	felt_reference_strain	0.2	1	hand-set	steinway_scale.rs WoolFelt mapping	Reference compressive strain converting force law K_H to stress law.
+scalar	felt_unload_delta_p	0.7	1	hand-set	steinway_scale.rs legacy WoolFelt mapping	Unloading exponent increment above p_H in legacy WoolFelt mapping.
+scalar	felt_crush_fraction	0.25	1	hand-set	steinway_scale.rs legacy WoolFelt mapping	Legacy residual crush fraction estimate.
+scalar	felt_max_strain	0.8	1	hand-set	steinway_scale.rs WoolFelt domain	Upper compressive strain limit of WoolFelt constitutive law.
+scalar	prony_e_inf_share	0.5	1	hand-set	steinway_scale.rs legacy Prony spectrum	Equilibrium modulus share in legacy GeneralizedMaxwell felt loss.
+scalar	prony_term0_share	0.4	1	hand-set	steinway_scale.rs legacy Prony spectrum	Fast Prony arm share.
+scalar	prony_term0_tau_s	0.0002	s	hand-set	steinway_scale.rs legacy Prony spectrum	Fast Prony relaxation time.
+scalar	prony_term1_share	0.1	1	hand-set	steinway_scale.rs legacy Prony spectrum	Slow Prony arm share.
+scalar	prony_term1_tau_s	0.004	s	hand-set	steinway_scale.rs legacy Prony spectrum	Slow Prony relaxation time.
+scalar	board_modal_damping_ratio	0.015	1	hand-set	steinway_d.rs authored board damping (unknowns.tsv u-board-damping)	Uniform soundboard modal damping ratio zeta (loss factor ~0.03); opt-in material-loss boards replace this.
+wrapped_string	24	2.007,1.480,57787.0,1722.0,0.241	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 24 (C1) fitted homogenized wrapped string model parameters.
+wrapped_string	25	1.997,1.505,52229.0,1788.0,0.240	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 25.
+wrapped_string	26	1.981,1.506,47494.0,1798.0,0.238	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 26.
+wrapped_string	27	1.965,1.492,43195.0,1773.0,0.236	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 27.
+wrapped_string	28	1.938,1.460,39737.0,1703.0,0.233	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 28.
+wrapped_string	29	1.911,1.419,36571.0,1618.0,0.229	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 29.
+wrapped_string	30	1.879,1.370,33851.0,1515.0,0.225	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 30.
+wrapped_string	31	1.842,1.316,31521.0,1404.0,0.221	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 31.
+wrapped_string	32	1.805,1.262,29376.0,1297.0,0.217	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 32.
+wrapped_string	33	1.762,1.207,27588.0,1190.0,0.211	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 33.
+wrapped_string	34	1.709,1.148,26243.0,1083.0,0.205	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 34.
+wrapped_string	35	1.655,1.096,25043.0,991.0,0.199	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 35.
+wrapped_string	36	1.602,1.051,23919.0,915.0,0.192	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 36.
+wrapped_string	37	1.548,1.012,22925.0,853.0,0.186	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 37.
+wrapped_string	38	1.495,0.982,21997.0,807.0,0.179	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 38.
+wrapped_string	39	1.442,0.960,21160.0,774.0,0.173	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 39.
+wrapped_string	40	1.378,0.937,20738.0,741.0,0.165	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 40 (E2 wrapped bass break).
+wrapped_string	41	1.837,1.117,7887.0,799.0,0.220	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 41 (F2 plain-string bridge).
+wrapped_string	42	1.757,1.108,7734.0,791.0,0.211	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 42.
+wrapped_string	43	1.660,1.091,7772.0,773.0,0.199	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 43.
+wrapped_string	44	1.591,1.095,7589.0,783.0,0.191	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 44.
+wrapped_string	45	1.482,1.071,7850.0,754.0,0.178	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 45.
+wrapped_string	46	1.403,1.067,7850.0,754.0,0.168	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 46.
+wrapped_string	47	1.329,1.065,7850.0,756.0,0.160	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 47.
+wrapped_string	48	1.259,1.063,7850.0,759.0,0.151	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 48.
+wrapped_string	49	1.192,1.061,7850.0,762.0,0.143	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 49.
+wrapped_string	50	1.129,1.059,7850.0,764.0,0.136	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 50.
+wrapped_string	51	1.070,1.057,7850.0,766.0,0.128	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 51.
+wrapped_string	52	1.013,1.053,7850.0,767.0,0.122	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 52.
+wrapped_string	53	0.960,1.049,7850.0,766.0,0.115	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 53.
+wrapped_string	54	0.909,1.045,7850.0,765.0,0.109	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 54.
+wrapped_string	55	0.861,1.039,7850.0,763.0,0.103	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 55.
+wrapped_string	56	0.816,1.033,7850.0,759.0,0.098	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 56.
+wrapped_string	57	0.773,1.027,7850.0,755.0,0.093	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 57.
+wrapped_string	58	0.732,1.020,7850.0,751.0,0.088	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 58.
+wrapped_string	59	0.694,1.013,7850.0,746.0,0.083	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 59.
+wrapped_string	60	0.657,1.006,7850.0,741.0,0.079	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 60 (C4).
+wrapped_string	61	0.622,0.999,7850.0,735.0,0.075	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 61.
+wrapped_string	62	0.590,0.991,7850.0,730.0,0.071	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 62.
+wrapped_string	63	0.559,0.984,7850.0,725.0,0.067	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 63.
+wrapped_string	64	0.529,0.977,7850.0,720.0,0.064	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 64.
+wrapped_string	65	0.501,0.970,7850.0,715.0,0.060	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 65.
+wrapped_string	66	0.475,0.964,7850.0,711.0,0.057	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 66.
+wrapped_string	67	0.450,0.958,7850.0,707.0,0.054	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 67.
+wrapped_string	68	0.426,0.952,7850.0,704.0,0.051	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 68.
+wrapped_string	69	0.404,0.947,7850.0,701.0,0.048	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 69 (A4).
+wrapped_string	70	0.383,0.941,7850.0,699.0,0.046	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 70.
+wrapped_string	71	0.363,0.937,7850.0,697.0,0.044	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 71.
+wrapped_string	72	0.344,0.932,7850.0,696.0,0.041	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 72.
+wrapped_string	73	0.326,0.928,7850.0,695.0,0.039	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 73.
+wrapped_string	74	0.308,0.924,7850.0,694.0,0.037	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 74.
+wrapped_string	75	0.292,0.921,7850.0,694.0,0.035	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 75.
+wrapped_string	76	0.277,0.917,7850.0,694.0,0.033	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 76.
+wrapped_string	77	0.262,0.914,7850.0,694.0,0.031	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 77.
+wrapped_string	78	0.249,0.910,7850.0,695.0,0.030	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 78.
+wrapped_string	79	0.236,0.907,7850.0,695.0,0.028	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 79.
+wrapped_string	80	0.223,0.904,7850.0,696.0,0.027	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 80.
+wrapped_string	81	0.211,0.901,7850.0,697.0,0.025	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 81.
+wrapped_string	82	0.200,0.898,7850.0,697.0,0.024	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 82.
+wrapped_string	83	0.190,0.894,7850.0,697.0,0.023	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 83.
+wrapped_string	84	0.180,0.891,7850.0,697.0,0.022	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 84.
+wrapped_string	85	0.171,0.887,7850.0,697.0,0.020	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 85.
+wrapped_string	86	0.162,0.883,7850.0,697.0,0.019	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 86.
+wrapped_string	87	0.153,0.879,7850.0,696.0,0.018	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 87.
+wrapped_string	88	0.145,0.875,7850.0,695.0,0.017	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 88.
+wrapped_string	89	0.138,0.870,7850.0,693.0,0.017	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 89.
+wrapped_string	90	0.130,0.866,7850.0,691.0,0.016	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 90.
+wrapped_string	91	0.124,0.860,7850.0,689.0,0.015	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 91.
+wrapped_string	92	0.117,0.855,7850.0,686.0,0.014	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 92.
+wrapped_string	93	0.111,0.850,7850.0,683.0,0.013	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 93.
+wrapped_string	94	0.105,0.844,7850.0,679.0,0.013	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 94.
+wrapped_string	95	0.100,0.837,7850.0,674.0,0.012	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 95.
+wrapped_string	96	0.095,0.831,7850.0,670.0,0.011	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 96.
+wrapped_string	97	0.090,0.824,7850.0,664.0,0.011	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 97.
+wrapped_string	98	0.085,0.817,7850.0,659.0,0.010	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 98.
+wrapped_string	99	0.081,0.810,7850.0,652.0,0.010	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 99.
+wrapped_string	100	0.076,0.802,7850.0,646.0,0.009	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 100.
+wrapped_string	101	0.072,0.795,7850.0,639.0,0.009	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 101.
+wrapped_string	102	0.069,0.787,7850.0,631.0,0.008	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 102.
+wrapped_string	103	0.065,0.778,7850.0,623.0,0.008	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 103.
+wrapped_string	104	0.062,0.770,7850.0,615.0,0.007	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 104.
+wrapped_string	105	0.058,0.761,7850.0,606.0,0.007	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 105.
+wrapped_string	106	0.055,0.752,7850.0,598.0,0.007	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 106.
+wrapped_string	107	0.052,0.743,7850.0,588.0,0.006	m,mm,kg/m^3,N,m	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A	MIDI 107 (B7).

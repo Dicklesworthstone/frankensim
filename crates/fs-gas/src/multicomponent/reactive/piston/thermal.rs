@@ -396,9 +396,16 @@ impl ReactingEuler1d {
         cancelled: impl FnMut() -> bool,
     ) -> Result<PistonStep<ThermalReactiveStepReport>, ReactiveError> {
         self.step_with_piston_molecular(
-            operator, Some((thermal, thermal_controls)), piston, maximum_duration,
-            controls, dissipation_controls, load, piston_controls,
-            Some((force, force_controls)), cancelled,
+            operator,
+            Some((thermal, thermal_controls)),
+            piston,
+            maximum_duration,
+            controls,
+            dissipation_controls,
+            load,
+            piston_controls,
+            Some((force, force_controls)),
+            cancelled,
         )
         .map(|report| {
             report.map_gas(|gas| ThermalReactiveStepReport {

@@ -233,7 +233,7 @@ pub fn solve_weissinger_linear(
     freestream_mps: [f64; 3],
     rho_kg_m3: f64,
 ) -> Result<SolveReport, Refusal> {
-    solve_weissinger_linear_impl(panels, freestream_mps, rho_kg_m3, None)
+    solve_weissinger_linear_impl(panels, freestream_mps, rho_kg_m3, None, None)
 }
 
 /// Native no-penetration solve with spatially resolved incident velocity.
@@ -252,7 +252,17 @@ pub fn solve_weissinger_linear_with_incident(
     rho_kg_m3: f64,
     incident: PanelIncidentFlow<'_>,
 ) -> Result<SolveReport, Refusal> {
-    solve_weissinger_linear_impl(panels, wake_reference_mps, rho_kg_m3, Some(incident))
+    solve_weissinger_linear_impl(panels, wake_reference_mps, rho_kg_m3, Some(incident), None)
+}
+
+pub(crate) fn solve_weissinger_linear_with_ground(
+    panels: &[Panel],
+    freestream_mps: [f64; 3],
+    rho_kg_m3: f64,
+    incident: Option<PanelIncidentFlow<'_>>,
+    ground: &images::GroundPlane,
+) -> Result<SolveReport, Refusal> {
+    solve_weissinger_linear_impl(panels, freestream_mps, rho_kg_m3, incident, Some(ground))
 }
 
 fn solve_weissinger_linear_impl(
@@ -260,6 +270,7 @@ fn solve_weissinger_linear_impl(
     freestream_mps: [f64; 3],
     rho_kg_m3: f64,
     incident: Option<PanelIncidentFlow<'_>>,
+    ground: Option<&images::GroundPlane>,
 ) -> Result<SolveReport, Refusal> {
     let n = panels.len();
     if n == 0 || n > MAX_PANELS {
@@ -305,12 +316,18 @@ fn solve_weissinger_linear_impl(
             ));
         }
     }
+    if let Some(g) = ground {
+        g.admit_panels(panels)?;
+    }
     // Influence matrix: A[i][j] = (velocity at ctrl_i of unit horseshoe j)·n_i.
     let mut a = vec![0.0f64; n * n];
     let mut rhs = vec![0.0f64; n];
     for i in 0..n {
         for j in 0..n {
-            let v = horseshoe_velocity(panels[i].ctrl, panels[j].a, panels[j].b, stream);
+            let v = match ground {
+                Some(g) => g.horseshoe_with_image(panels[i].ctrl, panels[j].a, panels[j].b, stream),
+                None => horseshoe_velocity(panels[i].ctrl, panels[j].a, panels[j].b, stream),
+            };
             a[i * n + j] = dot(v, panels[i].normal);
         }
         let velocity = incident.map_or(freestream_mps, |flow| flow.control_mps[i]);

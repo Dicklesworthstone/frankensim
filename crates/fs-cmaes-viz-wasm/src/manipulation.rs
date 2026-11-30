@@ -32,7 +32,7 @@ use fs_mbd::articulated::{BaseState, forward_dynamics, forward_kinematics, inver
 use fs_mbd::robot_models::{CatalogRobotModel, kuka_lbr_iiwa7_r800};
 use fs_query::{
     ConvexBox, ConvexOrientedBox, ConvexSupportMap, convex_overlap_witness,
-    convex_separation,
+    convex_penetration_depth, convex_separation,
 };
 use fs_scene::BodyRole;
 use fs_tribo::{
@@ -77,7 +77,13 @@ const OBJECT_CONTACT_SUBSTEPS: usize = 4;
 /// Minimum certified separation required throughout a successful placement [m].
 pub const PLACEMENT_CLEARANCE_M: f64 = 0.045;
 const COLLISION_QUERY_ITERATIONS: u32 = 24;
+const COLLISION_PENETRATION_ITERATIONS: u32 = 24;
 const COLLISION_EXECUTION_SEED: u64 = 0xC011_1510;
+const ARM_CONTACT_STIFFNESS_N_PER_M: f64 = 2_800.0;
+const ARM_CONTACT_DAMPING_N_S_PER_M: f64 = 75.0;
+const ARM_CONTACT_MU: f64 = 0.35;
+const ARM_CONTACT_V_REG_MPS: f64 = 0.02;
+const ARM_CONTACT_MAX_FORCE_N: f64 = 450.0;
 const LINK_ENVELOPE_RADII_M: [f64; ARM_JOINT_COUNT] =
     [0.082, 0.072, 0.068, 0.064, 0.058, 0.052, 0.046];
 /// Maximum terminal object-centre error for a successful placement [m].
@@ -622,13 +628,15 @@ impl ManipulationEvaluator {
                     width_delta / self.config.step_s,
                     self.config.step_s,
                 )?;
-                let mut external = [Wrench::default(); ARM_LINK_COUNT];
-                external[END_EFFECTOR_LINK] = grip.wrench_on_tool_body;
+                let mut grip_external = [Wrench::default(); ARM_LINK_COUNT];
+                grip_external[END_EFFECTOR_LINK] = grip.wrench_on_tool_body;
                 // Use the articulated owner's inverse dynamics as a computed-torque
                 // tracker. Feeding a bounded desired acceleration through the exact
                 // source inertia/coriolis/gravity model avoids the joint-dependent
                 // instability of applying one set of raw torque-space PD gains to
                 // links whose reflected inertias differ by orders of magnitude.
+                // Note: obstacle contact wrenches are NOT fed into inverse_dynamics
+                // so the controller never cancels wall reaction forces.
                 let mut desired_acceleration = [0.0; ARM_JOINT_COUNT];
                 for joint in 0..ARM_JOINT_COUNT {
                     desired_acceleration[joint] = (72.0
@@ -643,7 +651,7 @@ impl ManipulationEvaluator {
                     &joint_velocity,
                     &desired_acceleration,
                     GRAVITY_WORLD_M_PER_S2,
-                    &external,
+                    &grip_external,
                 )?;
                 let mut generalized_force = [0.0; ARM_JOINT_COUNT];
                 for joint in 0..ARM_JOINT_COUNT {
@@ -655,6 +663,22 @@ impl ManipulationEvaluator {
                     actuator_work_j += (generalized_force[joint] * joint_velocity[joint]).abs()
                         * self.config.step_s;
                 }
+                // Inject real unilateral viscoelastic + Coulomb contact wrenches for
+                // any colliding link envelopes directly into articulated forward_dynamics
+                // (replaces the former 8-iteration step-halving collision backtrack;
+                // Bead frankensim-rc-1109-root-3gc12.13.3).
+                let contact_wrenches = link_contact_wrenches(
+                    &kinematics.world_from_link,
+                    &kinematics.body_twist,
+                    &current_collision.contacts,
+                )?;
+                let mut forward_external = grip_external;
+                for link in 0..ARM_LINK_COUNT {
+                    forward_external[link] = Wrench::new(
+                        forward_external[link].torque + contact_wrenches[link].torque,
+                        forward_external[link].force + contact_wrenches[link].force,
+                    );
+                }
                 let dynamics = forward_dynamics(
                     self.catalog.model(),
                     base,
@@ -662,10 +686,8 @@ impl ManipulationEvaluator {
                     &joint_velocity,
                     &generalized_force,
                     GRAVITY_WORLD_M_PER_S2,
-                    &external,
+                    &forward_external,
                 )?;
-                let previous_joint_position = joint_position;
-                let previous_joint_velocity = joint_velocity;
                 for joint in 0..ARM_JOINT_COUNT {
                     let metadata = self.catalog.joints()[joint];
                     joint_velocity[joint] +=
@@ -685,92 +707,12 @@ impl ManipulationEvaluator {
                     joint_position[joint] = projected;
                 }
 
-                let proposed_joint_position = joint_position;
-                let proposed_joint_velocity = joint_velocity;
-                let mut next_kinematics = forward_kinematics(
+                let next_kinematics = forward_kinematics(
                     self.catalog.model(),
                     base,
                     &joint_position,
                     &joint_velocity,
                 )?;
-                let proposed_collision = arena.scope(|collision_arena| {
-                    let collision_cx = Cx::new(
-                        &collision_gate,
-                        collision_arena,
-                        StreamKey {
-                            seed: COLLISION_EXECUTION_SEED,
-                            kernel_id: 3,
-                            tile: 0,
-                            iteration: step as u64,
-                        },
-                        Budget::INFINITE,
-                        ExecMode::Deterministic,
-                    );
-                    collision_state(
-                        &next_kinematics.world_from_link,
-                        object_pose,
-                        self.scene,
-                        &self.config.obstacles,
-                        &collision_cx,
-                    )
-                })?;
-                if proposed_collision.hard_penetration_m
-                    > current_collision.hard_penetration_m + 1.0e-12
-                {
-                    let mut accepted = false;
-                    for backtrack in 1..=8 {
-                        let alpha = 0.5_f64.powi(backtrack);
-                        for joint in 0..ARM_JOINT_COUNT {
-                            joint_position[joint] = previous_joint_position[joint]
-                                + alpha * (proposed_joint_position[joint] - previous_joint_position[joint]);
-                            joint_velocity[joint] = previous_joint_velocity[joint]
-                                + alpha * (proposed_joint_velocity[joint] - previous_joint_velocity[joint]);
-                        }
-                        let candidate = forward_kinematics(
-                            self.catalog.model(),
-                            base,
-                            &joint_position,
-                            &joint_velocity,
-                        )?;
-                        let candidate_collision = arena.scope(|collision_arena| {
-                            let collision_cx = Cx::new(
-                                &collision_gate,
-                                collision_arena,
-                                StreamKey {
-                                    seed: COLLISION_EXECUTION_SEED,
-                                    kernel_id: 4,
-                                    tile: backtrack as u64,
-                                    iteration: step as u64,
-                                },
-                                Budget::INFINITE,
-                                ExecMode::Deterministic,
-                            );
-                            collision_state(
-                                &candidate.world_from_link,
-                                object_pose,
-                                self.scene,
-                                &self.config.obstacles,
-                                &collision_cx,
-                            )
-                        })?;
-                        if candidate_collision.hard_penetration_m
-                            <= current_collision.hard_penetration_m + 1.0e-12
-                        {
-                            next_kinematics = candidate;
-                            accepted = true;
-                            break;
-                        }
-                    }
-                    if !accepted {
-                        joint_position = previous_joint_position;
-                        joint_velocity = previous_joint_velocity;
-                        next_kinematics = kinematics.clone();
-                    }
-                    collision_risk_integral += (proposed_collision.risk_m
-                        - current_collision.risk_m)
-                        .max(0.0)
-                        * self.config.step_s;
-                }
                 let next_tool_pose = next_kinematics.world_from_link[END_EFFECTOR_LINK];
                 let substep_s = self.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64;
                 let mut settled_grip = grip;
@@ -1198,43 +1140,86 @@ impl ManipulationEvaluator {
         grip: &PadContactState,
         step_s: f64,
     ) -> Result<(), ManipulationError> {
-        let object_force_world =
-            GRAVITY_WORLD_M_PER_S2.scale(self.scene.object_mass_kg) + grip.force_on_object_world;
-        *object_velocity_world =
-            *object_velocity_world + object_force_world.scale(step_s / self.scene.object_mass_kg);
-        let mut position = object_pose.translation() + object_velocity_world.scale(step_s);
-        let torque_body = object_pose
-            .rotation()
-            .inverse()
-            .rotate(grip.torque_on_object_world)?;
-        let inertia =
-            box_inertia_diagonal(self.scene.object_mass_kg, self.scene.object_dimensions_m);
+        // Real unilateral viscoelastic table support + exact Backward-Euler Coulomb dry
+        // friction driven by `scene.kinetic_friction_mu` (replaces the former z-clamp +
+        // 0.82/0.72 magic decay; Bead frankensim-rc-1109-root-3gc12.13.3).
+        let mass = self.scene.object_mass_kg;
+        let rot = object_pose.rotation();
+        let pos0 = object_pose.translation();
+        let supported_z = self.scene.support_height_m + 0.5 * self.scene.object_dimensions_m.z;
+        let inertia = box_inertia_diagonal(mass, self.scene.object_dimensions_m);
+
+        // Predict unconstrained velocity under gravity + gripper pad forces
+        let free_force_world = GRAVITY_WORLD_M_PER_S2.scale(mass) + grip.force_on_object_world;
+        let v_free = *object_velocity_world + free_force_world.scale(step_s / mass);
+        let z_pred = pos0.z + v_free.z * step_s;
+        let pen = supported_z - z_pred;
+
+        // Implicit 1-D unilateral normal contact force (non-adhesive: n_table >= 0)
+        let k_table = 80_000.0 * mass;
+        let c_table = 2.0 * 0.95 * (mass * k_table).sqrt();
+        let (v_next, n_table) = if pen > 0.0 {
+            let denom = mass + step_s * (c_table + step_s * k_table);
+            let n_raw = (k_table * pen - c_table * v_free.z) * (mass / denom);
+            let n_comp = n_raw.max(0.0);
+            let vz_next = v_free.z + (n_comp / mass) * step_s;
+
+            // Exact Backward-Euler isotropic Coulomb dry friction (proximal projection)
+            let mu = self.scene.kinetic_friction_mu;
+            let dv_fric = mu * (n_comp / mass) * step_s;
+            let vt = v_free.x.hypot(v_free.y);
+            let (vx_next, vy_next) = if vt <= dv_fric || vt <= 1.0e-15 {
+                (0.0, 0.0)
+            } else {
+                let s = (vt - dv_fric) / vt;
+                (v_free.x * s, v_free.y * s)
+            };
+            (Vec3::new(vx_next, vy_next, vz_next), n_comp)
+        } else {
+            (v_free, 0.0)
+        };
+
+        *object_velocity_world = v_next;
+        let position = pos0 + object_velocity_world.scale(step_s);
+
+        // Rotational Newton-Euler update + implicit contact-patch rocking damping & Coulomb spin
+        let torque_body = rot.inverse().rotate(grip.torque_on_object_world)?;
         let angular_momentum = Vec3::new(
             inertia.x * object_angular_velocity_body.x,
             inertia.y * object_angular_velocity_body.y,
             inertia.z * object_angular_velocity_body.z,
         );
         let gyroscopic = object_angular_velocity_body.cross(angular_momentum);
-        let angular_acceleration = Vec3::new(
-            (torque_body.x - gyroscopic.x) / inertia.x,
-            (torque_body.y - gyroscopic.y) / inertia.y,
-            (torque_body.z - gyroscopic.z) / inertia.z,
-        ) - object_angular_velocity_body.scale(0.08);
-        *object_angular_velocity_body =
-            *object_angular_velocity_body + angular_acceleration.scale(step_s);
-        let supported_z = self.scene.support_height_m + 0.5 * self.scene.object_dimensions_m.z;
-        if position.z < supported_z {
-            position.z = supported_z;
-            if object_velocity_world.z < 0.0 {
-                object_velocity_world.z = 0.0;
-            }
-            object_velocity_world.x *= 0.82;
-            object_velocity_world.y *= 0.82;
-            *object_angular_velocity_body = object_angular_velocity_body.scale(0.72);
-        }
-        let object_rotation = object_pose
-            .rotation()
-            .body_plus(So3Tangent::new(object_angular_velocity_body.scale(step_s)))?;
+        let om_free = *object_angular_velocity_body
+            + (Vec3::new(
+                (torque_body.x - gyroscopic.x) / inertia.x,
+                (torque_body.y - gyroscopic.y) / inertia.y,
+                (torque_body.z - gyroscopic.z) / inertia.z,
+            ) - object_angular_velocity_body.scale(0.08))
+            .scale(step_s);
+
+        *object_angular_velocity_body = if n_table > 0.0 {
+            let rx = 0.5 * self.scene.object_dimensions_m.x;
+            let ry = 0.5 * self.scene.object_dimensions_m.y;
+            let r_patch = 0.35 * rx.hypot(ry);
+            let c_rock_x = c_table * ry * ry;
+            let c_rock_y = c_table * rx * rx;
+            let om_x = om_free.x / (1.0 + step_s * c_rock_x / inertia.x);
+            let om_y = om_free.y / (1.0 + step_s * c_rock_y / inertia.y);
+            // Exact Backward-Euler Coulomb torsional friction about contact normal
+            let dw_spin = (self.scene.kinetic_friction_mu * n_table * r_patch / inertia.z) * step_s;
+            let om_z = if om_free.z.abs() <= dw_spin {
+                0.0
+            } else {
+                om_free.z.signum() * (om_free.z.abs() - dw_spin)
+            };
+            Vec3::new(om_x, om_y, om_z)
+        } else {
+            om_free
+        };
+
+        let object_rotation =
+            rot.body_plus(So3Tangent::new(object_angular_velocity_body.scale(step_s)))?;
         *object_pose = Se3::from_parts(object_rotation, position)?;
         Ok(())
     }
@@ -1617,12 +1602,22 @@ struct CollisionEnvelope {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct LinkContact {
+    link_a: usize,
+    link_b: Option<usize>,
+    contact_point_world: Vec3,
+    normal_on_a_world: Vec3,
+    penetration_m: f64,
+}
+
+#[derive(Debug, Clone)]
 struct CollisionState {
     risk_m: f64,
     hard_penetration_m: f64,
     minimum_clearance_m: f64,
     possible_collision: bool,
     query_iterations: u32,
+    contacts: Vec<LinkContact>,
 }
 
 impl CollisionState {
@@ -1633,8 +1628,85 @@ impl CollisionState {
             minimum_clearance_m: f64::INFINITY,
             possible_collision: false,
             query_iterations: 0,
+            contacts: Vec::new(),
         }
     }
+}
+
+fn link_contact_wrenches(
+    poses: &[Se3],
+    body_twists: &[Twist],
+    contacts: &[LinkContact],
+) -> Result<[Wrench; ARM_LINK_COUNT], ManipulationError> {
+    let mut wrenches = [Wrench::default(); ARM_LINK_COUNT];
+    for contact in contacts {
+        if contact.link_a >= ARM_LINK_COUNT || contact.penetration_m <= 0.0 {
+            continue;
+        }
+        let pose_a = poses[contact.link_a];
+        let rot_a = pose_a.rotation();
+        let twist_a = body_twists[contact.link_a];
+        let r_a_world = contact.contact_point_world - pose_a.translation();
+        let v_a_world = rot_a.rotate(twist_a.linear)?
+            + rot_a.rotate(twist_a.angular)?.cross(r_a_world);
+
+        let v_b_world = if let Some(lb) = contact.link_b {
+            if lb < ARM_LINK_COUNT {
+                let pose_b = poses[lb];
+                let rot_b = pose_b.rotation();
+                let twist_b = body_twists[lb];
+                let r_b_world = contact.contact_point_world - pose_b.translation();
+                rot_b.rotate(twist_b.linear)?
+                    + rot_b.rotate(twist_b.angular)?.cross(r_b_world)
+            } else {
+                Vec3::new(0.0, 0.0, 0.0)
+            }
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+
+        let v_rel = v_a_world - v_b_world;
+        let v_n = v_rel.dot(contact.normal_on_a_world);
+        let f_n = (ARM_CONTACT_STIFFNESS_N_PER_M * contact.penetration_m
+            - ARM_CONTACT_DAMPING_N_S_PER_M * v_n)
+            .clamp(0.0, ARM_CONTACT_MAX_FORCE_N);
+        if f_n <= 0.0 {
+            continue;
+        }
+        let v_t = v_rel - contact.normal_on_a_world.scale(v_n);
+        let vt_norm = vec_norm(v_t);
+        let f_t = if vt_norm > 1.0e-12 {
+            let f_t_mag = ARM_CONTACT_MU * f_n * (vt_norm / (vt_norm + ARM_CONTACT_V_REG_MPS));
+            v_t.scale(-f_t_mag / vt_norm)
+        } else {
+            Vec3::new(0.0, 0.0, 0.0)
+        };
+        let f_world = contact.normal_on_a_world.scale(f_n) + f_t;
+
+        let f_body_a = rot_a.inverse().rotate(f_world)?;
+        let r_body_a = rot_a.inverse().rotate(r_a_world)?;
+        let tau_body_a = r_body_a.cross(f_body_a);
+        wrenches[contact.link_a] = Wrench::new(
+            wrenches[contact.link_a].torque + tau_body_a,
+            wrenches[contact.link_a].force + f_body_a,
+        );
+
+        if let Some(lb) = contact.link_b {
+            if lb < ARM_LINK_COUNT {
+                let pose_b = poses[lb];
+                let rot_b = pose_b.rotation();
+                let r_b_world = contact.contact_point_world - pose_b.translation();
+                let f_body_b = rot_b.inverse().rotate(f_world.scale(-1.0))?;
+                let r_body_b = rot_b.inverse().rotate(r_b_world)?;
+                let tau_body_b = r_body_b.cross(f_body_b);
+                wrenches[lb] = Wrench::new(
+                    wrenches[lb].torque + tau_body_b,
+                    wrenches[lb].force + f_body_b,
+                );
+            }
+        }
+    }
+    Ok(wrenches)
 }
 
 fn collision_state(
@@ -1665,7 +1737,7 @@ fn collision_state(
     let object = pose_envelope(object_pose, scene.object_dimensions_m.scale(0.5))?;
     let mut state = CollisionState::new();
 
-    for link in &links {
+    for (index, link) in links.iter().enumerate() {
         consider_collision_pair(
             &link.shape,
             link.center_world,
@@ -1673,7 +1745,7 @@ fn collision_state(
             &obstacle,
             scene.obstacle_center_m,
             obstacle_radius_m,
-            true,
+            Some((index + 1, None)),
             &mut state,
             cx,
         )?;
@@ -1705,7 +1777,7 @@ fn collision_state(
                 &envelope.shape,
                 envelope.center_world,
                 envelope.bounding_radius_m,
-                true,
+                Some((index + 1, None)),
                 &mut state,
                 cx,
             )?;
@@ -1722,7 +1794,7 @@ fn collision_state(
             &object.shape,
             object.center_world,
             object.bounding_radius_m,
-            false,
+            None,
             &mut state,
             cx,
         )?;
@@ -1740,7 +1812,7 @@ fn collision_state(
                 &links[second].shape,
                 links[second].center_world,
                 links[second].bounding_radius_m,
-                true,
+                Some((first + 1, Some(second + 1))),
                 &mut state,
                 cx,
             )?;
@@ -1757,7 +1829,7 @@ fn consider_collision_pair(
     second: &dyn ConvexSupportMap,
     second_center: Vec3,
     second_radius_m: f64,
-    hard_constraint: bool,
+    hard_contact_links: Option<(usize, Option<usize>)>,
     state: &mut CollisionState,
     cx: &Cx<'_>,
 ) -> Result<(), ManipulationError> {
@@ -1773,14 +1845,74 @@ fn consider_collision_pair(
     state.minimum_clearance_m = state.minimum_clearance_m.min(separation.lo);
     let risk_m = (PLACEMENT_CLEARANCE_M - separation.lo).max(0.0);
     state.risk_m += risk_m;
-    if hard_constraint && !separation.separation_proven {
-        let center = Point3::new(
+    if let Some((link_a, link_b)) = hard_contact_links
+        && !separation.separation_proven
+    {
+        let midpoint = Vec3::new(
             0.5 * (separation.witness_a[0] + separation.witness_b[0]),
             0.5 * (separation.witness_a[1] + separation.witness_b[1]),
             0.5 * (separation.witness_a[2] + separation.witness_b[2]),
         );
-        if let Ok(witness) = convex_overlap_witness(first, second, center) {
+        // Try Frank-Wolfe witness midpoint first; if it sits right on a boundary
+        // face (contained_ball_radius == 0), probe deterministic interior points.
+        // Every candidate is strictly certified by `convex_overlap_witness`.
+        let candidates = [
+            midpoint,
+            midpoint + (first_center - midpoint).scale(1.0e-4),
+            midpoint + (second_center - midpoint).scale(1.0e-4),
+            midpoint + (first_center - midpoint).scale(1.0e-3),
+            midpoint + (second_center - midpoint).scale(1.0e-3),
+            midpoint + (first_center - midpoint).scale(1.0e-2),
+            midpoint + (second_center - midpoint).scale(1.0e-2),
+            midpoint + (first_center - midpoint).scale(0.05),
+            midpoint + (second_center - midpoint).scale(0.05),
+            (first_center + second_center).scale(0.5),
+            first_center,
+            second_center,
+        ];
+        let found = candidates.into_iter().find_map(|pt| {
+            let p = Point3::new(pt.x, pt.y, pt.z);
+            convex_overlap_witness(first, second, p).ok().map(|w| (pt, w))
+        });
+        if let Some((contact_pt, witness)) = found {
             state.hard_penetration_m += witness.inradius_lower();
+            let (penetration_m, raw_normal) = match convex_penetration_depth(
+                first,
+                second,
+                &witness,
+                COLLISION_PENETRATION_ITERATIONS,
+                cx,
+            ) {
+                Ok(pen) => (
+                    pen.lo.max(witness.inradius_lower()),
+                    // EPA operates on Minkowski difference A - B: outward face normal
+                    // points from A toward B, so -normal pushes link A away from B.
+                    Vec3::new(-pen.normal[0], -pen.normal[1], -pen.normal[2]),
+                ),
+                Err(_) => {
+                    let dw = Vec3::new(
+                        separation.witness_a[0] - separation.witness_b[0],
+                        separation.witness_a[1] - separation.witness_b[1],
+                        separation.witness_a[2] - separation.witness_b[2],
+                    );
+                    let dir = if vec_norm(dw) > 1.0e-12 {
+                        dw
+                    } else {
+                        first_center - second_center
+                    };
+                    (witness.inradius_lower(), dir)
+                }
+            };
+            let n_norm = vec_norm(raw_normal);
+            if n_norm > 1.0e-12 {
+                state.contacts.push(LinkContact {
+                    link_a,
+                    link_b,
+                    contact_point_world: contact_pt,
+                    normal_on_a_world: raw_normal.scale(1.0 / n_norm),
+                    penetration_m,
+                });
+            }
         }
     }
     state.possible_collision |= !separation.separation_proven;
@@ -2188,6 +2320,75 @@ mod tests {
             evaluator.evaluate(&mean[..ARM_POLICY_DIMENSION - 1]),
             Err(ManipulationError::ParameterCount { .. })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn arm_obstacle_contact_exerts_real_repulsion_force_without_backtracking()
+    -> Result<(), ManipulationError> {
+        // Place a declared keep-out wall directly across the KitchenMug sweep path
+        // and verify that obstacle contact generates strictly non-zero repulsion
+        // wrenches in articulated forward_dynamics that physically deflect the arm
+        // relative to the unobstructed rollout (zero step-halving backtrack!).
+        let mean = manipulation_curriculum_mean(ManipulationTask::KitchenMug);
+        let clear_eval = ManipulationEvaluator::new(ManipulationConfig {
+            task: ManipulationTask::KitchenMug,
+            ..ManipulationConfig::default()
+        })?;
+        let clear = clear_eval.trace(&mean)?;
+        assert!(clear.placed);
+        // Grab a mid-sweep end-effector position from the unobstructed trajectory
+        // and place a keep-out obstacle box right across it.
+        let mid_sample = &clear.trace[clear.trace.len() / 2];
+        let hit_pos = Vec3::new(
+            mid_sample.link_pose[END_EFFECTOR_LINK][0],
+            mid_sample.link_pose[END_EFFECTOR_LINK][1],
+            mid_sample.link_pose[END_EFFECTOR_LINK][2],
+        );
+        let wall = ObstacleBox {
+            center_m: hit_pos,
+            half_extents_m: Vec3::new(0.08, 0.08, 0.12),
+            yaw_rad: 0.0,
+            role: BodyRole::KeepOut,
+        };
+        let blocked_eval = ManipulationEvaluator::new(ManipulationConfig {
+            task: ManipulationTask::KitchenMug,
+            obstacles: vec![wall],
+            ..ManipulationConfig::default()
+        })?;
+        let blocked = blocked_eval.trace(&mean)?;
+        assert_eq!(blocked.completed_steps, blocked_eval.step_count);
+        assert!(blocked.collision_risk_integral > 0.0);
+        assert!(blocked.possible_collision_time_s > 0.0);
+        assert!(!blocked.placed);
+
+        // Compute max tool deflection between unobstructed and wall-contact trajectories:
+        // must be strictly positive because contact wrenches act through forward_dynamics.
+        let max_deflection_m = clear
+            .trace
+            .iter()
+            .zip(blocked.trace.iter())
+            .map(|(a, b)| {
+                let pa = Vec3::new(
+                    a.link_pose[END_EFFECTOR_LINK][0],
+                    a.link_pose[END_EFFECTOR_LINK][1],
+                    a.link_pose[END_EFFECTOR_LINK][2],
+                );
+                let pb = Vec3::new(
+                    b.link_pose[END_EFFECTOR_LINK][0],
+                    b.link_pose[END_EFFECTOR_LINK][1],
+                    b.link_pose[END_EFFECTOR_LINK][2],
+                );
+                vec_norm(pa - pb)
+            })
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_deflection_m > 0.005,
+            "obstacle contact wrenches must physically deflect the arm (>5 mm), got {max_deflection_m:.4} m"
+        );
+        // Verify deterministic replay under contact forces
+        let blocked_repeat = blocked_eval.trace(&mean)?;
+        assert_eq!(blocked, blocked_repeat);
         Ok(())
     }
 }

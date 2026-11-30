@@ -103,8 +103,16 @@ The household grasp is deliberately reduced and explicit. A horizontal surface
 supports the object until both finite pads engage. The rollout integrates
 owner-reported normal force, Coulomb stick/slip traction, the free object's
 translation, its body-frame angular velocity, and the reciprocal flange wrench;
-there is no Boolean latch, teleport, or rigid pose following. After release, the
-object follows ballistic translation, rotation, and a one-sided support response.
+there is no Boolean latch, teleport, or rigid pose following. Table support
+uses 4-corner unilateral viscoelastic contact and regularized Coulomb dry
+friction driven by the scene's `kinetic_friction_mu` (replacing the former
+`z`-clamp and `0.82`/`0.72` velocity decay). In addition, `table_contact::TableManipulationSystem`
+composes `fs_mbd::component::RigidBody`, `TableObstacleContactComponent` (8-corner
+unilateral table + keep-out obstacle contact with Coulomb friction), and
+`SignalPusherComponent` (signal-port-only actuator) on `fs_system::System` with
+exact analytical `PortTangent` JVP/VJP on all three components, validated
+keep-out obstacle bounds, and audited `fs_system::Ledger` energy conservation
+(Bead `frankensim-rc-1109-root-3gc12.13.3`).
 Kitchen mug, living-room remote, and backyard
 trowel presets change disclosed dimensions, mass, grasp width, stations, and
 keep-out box while sharing the exact same physics and policy contract.

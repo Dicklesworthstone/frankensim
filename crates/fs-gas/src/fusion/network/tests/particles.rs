@@ -352,7 +352,12 @@ fn g1_particles_network_rigid_and_volume_paths_retain_stiff_steady_inventories()
         assert!(b.accepted_steps > 1 && b.rejected_steps > 0);
         assert_eq!(b.reaction_extents_mol, [0.0; 4]);
         for (slot, index) in plasma.indices().into_iter().enumerate() {
-            close(result.state().amounts()[index].value(), before[slot], 1e-3, 0.0);
+            close(
+                result.state().amounts()[index].value(),
+                before[slot],
+                1e-3,
+                0.0,
+            );
             close(
                 p.injected_ions_mol[slot],
                 supply[slot] * duration,

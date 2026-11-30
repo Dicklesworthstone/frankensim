@@ -11,6 +11,10 @@ use fs_conduction::incandescent::{
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::prelude::*;
 
+/// Honest demo classification per `AGENTS.md` Operating Rule 2 and bead `.13.4`:
+/// closed-form steady Joule-to-gray-body radiative balance only; no time integration.
+pub const DEMO_CLASSIFICATION: &str = "closed-form illustration";
+
 fn refusal_json(code: &str, message: &str, repair: &str) -> String {
     format!(
         "{{\"refusal\":{{\"code\":\"{code}\",\"message\":\"{message}\",\"repairs\":[\"{repair}\"]}}}}"
@@ -136,5 +140,12 @@ mod tests {
         assert!(output.contains("\"code\":\"unrepresentable-balance\""));
         assert!(!output.contains("\"ok\""));
         assert!(!output.contains("NaN") && !output.contains("inf"));
+    }
+
+    #[test]
+    fn contract_and_classification_disclose_closed_form_illustration() {
+        assert_eq!(DEMO_CLASSIFICATION, "closed-form illustration");
+        let contract = include_str!("../CONTRACT.md");
+        assert!(contract.contains("closed-form illustration"));
     }
 }

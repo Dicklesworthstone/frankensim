@@ -64,8 +64,13 @@ impl LinearLossElement {
         tolerance_basis: ToleranceBasis,
     ) -> Result<Self, GraphError> {
         let element = Self {
-            name: name.into(), resistance, uncertainty_rel, source, tolerance_basis,
-            material: None, quadratic_binding: None,
+            name: name.into(),
+            resistance,
+            uncertainty_rel,
+            source,
+            tolerance_basis,
+            material: None,
+            quadratic_binding: None,
         };
         element.validate().map_err(GraphError::InvalidInput)?;
         Ok(element)
@@ -92,22 +97,37 @@ impl LinearLossElement {
             && maximum_relative_pressure_drop > 0.0
             && maximum_relative_pressure_drop < 1.0)
         {
-            return Err(GraphError::InvalidInput("Darcy relative pressure allowance must be in (0, 1)"));
+            return Err(GraphError::InvalidInput(
+                "Darcy relative pressure allowance must be in (0, 1)",
+            ));
         }
-        let resistance = barrier.linear_volume_resistance(&gas, area_m2)
+        let resistance = barrier
+            .linear_volume_resistance(&gas, area_m2)
             .map_err(GraphError::Material)?
-            .ok_or(GraphError::InvalidInput("a sealed Darcy path must be omitted from the graph"))?;
-        let mut element = Self::new(name, LinearLossResistance::new(resistance),
-            uncertainty_rel, source, tolerance_basis)?;
+            .ok_or(GraphError::InvalidInput(
+                "a sealed Darcy path must be omitted from the graph",
+            ))?;
+        let mut element = Self::new(
+            name,
+            LinearLossResistance::new(resistance),
+            uncertainty_rel,
+            source,
+            tolerance_basis,
+        )?;
         element.material = Some(DarcyLossBinding {
-            barrier, gas, area_m2, maximum_relative_pressure_drop,
+            barrier,
+            gas,
+            area_m2,
+            maximum_relative_pressure_drop,
         });
         Ok(element)
     }
 
     /// Complete original material binding, when constructed from permeability.
     #[must_use]
-    pub fn material(&self) -> Option<&DarcyLossBinding> { self.material.as_ref() }
+    pub fn material(&self) -> Option<&DarcyLossBinding> {
+        self.material.as_ref()
+    }
 
     pub(super) fn validate(&self) -> Result<(), &'static str> {
         if self.name.trim().is_empty() {
@@ -124,7 +144,8 @@ impl LinearLossElement {
         }
         if let Some(binding) = &self.material {
             let expected = if let Some(quadratic) = self.quadratic_binding {
-                let coefficients = binding.barrier
+                let coefficients = binding
+                    .barrier
                     .volume_resistance_coefficients(&binding.gas, binding.area_m2)
                     .map_err(|_| "porous material binding is outside its source support")?
                     .ok_or("a sealed porous path must be omitted from the graph")?;
@@ -133,7 +154,9 @@ impl LinearLossElement {
                 }
                 coefficients.0
             } else {
-                binding.barrier.linear_volume_resistance(&binding.gas, binding.area_m2)
+                binding
+                    .barrier
+                    .linear_volume_resistance(&binding.gas, binding.area_m2)
                     .map_err(|_| "Darcy material binding is outside its source support")?
                     .ok_or("a sealed Darcy path must be omitted from the graph")?
             };
@@ -145,18 +168,24 @@ impl LinearLossElement {
     }
 
     pub(super) fn validate_quadratic(&self, actual: f64) -> Result<(), &'static str> {
-        if self.quadratic_binding.is_some_and(|expected| expected.value() != actual) {
-            return Err(
-                "porous edge must retain its original calibrated quadratic resistance",
-            );
+        if self
+            .quadratic_binding
+            .is_some_and(|expected| expected.value() != actual)
+        {
+            return Err("porous edge must retain its original calibrated quadratic resistance");
         }
         Ok(())
     }
 
     pub(super) fn admit_flow(
-        &self, from_gauge_pressure: f64, to_gauge_pressure: f64, flow: f64,
+        &self,
+        from_gauge_pressure: f64,
+        to_gauge_pressure: f64,
+        flow: f64,
     ) -> Result<(), &'static str> {
-        let Some(binding) = &self.material else { return Ok(()); };
+        let Some(binding) = &self.material else {
+            return Ok(());
+        };
         let pressure_drop = from_gauge_pressure - to_gauge_pressure;
         if !pressure_drop.is_finite() {
             return Err("Darcy pressure drop must be finite");
@@ -176,7 +205,8 @@ impl LinearLossElement {
             if absolute_pressure < minimum || absolute_pressure > maximum {
                 return Err("Darcy endpoint pressure is outside material source support");
             }
-            if gauge_pressure.abs() / binding.gas.pressure > binding.maximum_relative_pressure_drop {
+            if gauge_pressure.abs() / binding.gas.pressure > binding.maximum_relative_pressure_drop
+            {
                 return Err("Darcy endpoint density excursion exceeds the frozen-state allowance");
             }
         }
@@ -187,9 +217,12 @@ impl LinearLossElement {
     // positive LossElement usable by the quadratic-only series/parallel owner.
     fn zero_quadratic_metadata(&self) -> LossElement {
         LossElement {
-            name: self.name.clone(), resistance: LossResistance::new(0.0),
-            uncertainty_rel: self.uncertainty_rel, source: self.source.clone(),
-            tolerance_basis: self.tolerance_basis, regime_validity: None,
+            name: self.name.clone(),
+            resistance: LossResistance::new(0.0),
+            uncertainty_rel: self.uncertainty_rel,
+            source: self.source.clone(),
+            tolerance_basis: self.tolerance_basis,
+            regime_validity: None,
         }
     }
 }
@@ -230,19 +263,42 @@ pub enum PassiveBranch {
 }
 
 impl From<GraphBranch> for PassiveBranch {
-    fn from(branch: GraphBranch) -> Self { Self::Quadratic(branch) }
+    fn from(branch: GraphBranch) -> Self {
+        Self::Quadratic(branch)
+    }
 }
 
 impl PassiveBranch {
-    pub(super) fn into_parts(self) -> (GraphBranch, Option<LinearLossElement>, Option<super::TurbulentPipeLoss>) {
+    pub(super) fn into_parts(
+        self,
+    ) -> (
+        GraphBranch,
+        Option<LinearLossElement>,
+        Option<super::TurbulentPipeLoss>,
+    ) {
         match self {
             Self::Quadratic(branch) => (branch, None, None),
             Self::Linear { from, to, loss } => (
-                GraphBranch { from, to, loss: loss.zero_quadratic_metadata() }, Some(loss), None,
+                GraphBranch {
+                    from,
+                    to,
+                    loss: loss.zero_quadratic_metadata(),
+                },
+                Some(loss),
+                None,
             ),
-            Self::LinearQuadratic { branch, linear_loss } => (branch, Some(linear_loss), None),
+            Self::LinearQuadratic {
+                branch,
+                linear_loss,
+            } => (branch, Some(linear_loss), None),
             Self::Turbulent { from, to, loss } => (
-                GraphBranch { from, to, loss: loss.zero_quadratic_metadata() }, None, Some(loss),
+                GraphBranch {
+                    from,
+                    to,
+                    loss: loss.zero_quadratic_metadata(),
+                },
+                None,
+                Some(loss),
             ),
         }
     }

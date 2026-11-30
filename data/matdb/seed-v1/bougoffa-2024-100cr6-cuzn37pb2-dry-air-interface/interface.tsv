@@ -1,0 +1,19 @@
+frankensim.matdb-source.v1
+surface_a	100Cr6 chrome bearing steel	source Table 1 hardness 780 HV30; heat lot and full alloy composition unstated by source	6 mm diameter ball used as counterbody in tribometer tests; Table 1 initial roughness Ra 0.09 um	1	bougoffa-2024-100cr6-6mm-ball
+surface_b	CuZn37Pb2 leaded alpha-beta brass (source states 37 wt.% Zn, 2 wt.% Pb)	two-phase alpha + beta brass with lead inclusions at grain boundaries; Table 1 hardness 170 +/- 0.5 HB; density reported as 8.44 g/cm^3 (printed with unit typo g^3/cm in Section 2.4)	15 mm diameter x 25 mm cylindrical disc specimen; Table 1 lists three initial roughness finishes (0.32, 0.97, 1.44 um Ra) without stating which finish was used for the Figure 7(A) load sweep	1	bougoffa-2024-cuzn37pb2-cylinder-face
+context	dry-unlubricated-contact	-	laboratory-air-at-20-degC-humidity-unstated	1800-second-dry-ball-on-disc-tribometer-run
+observation	cuzn37pb2-dry-load-sweep	6 mm 100Cr6 bearing-steel ball sliding dry against a 15 mm diameter CuZn37Pb2 brass cylinder face on a 6 mm wear track	pin-on-disc / ball-on-disc laboratory tribometer at 20 +/- 0.1 C for 1800 s (Table 2); Figure 7(A) and Section 3.2.3	Section 3.2.3 prints kinetic friction coefficients of 0.39 at 25 N and 0.28 at 100 N on the 6 mm track for CuZn37Pb2 against 100Cr6 steel. Intermediate loads (50 N and 75 N) appear in Figure 7(A) plots only and are not printed numerically in the text, so only the two printed load endpoints are encoded as separate point claims with no interpolation between them. Table 2 lists tribometer speeds 0.30, 0.40 and 0.50 m/s and ambient temperature 20 +/- 0.1 C (293.15 K), but Section 3.2.3 does not state which single sliding speed or initial CuZn37Pb2 Ra finish (0.32, 0.97 or 1.44 um) produced Figure 7(A); Table 2 also describes the 4, 6, 8, 10 mm track parameter as distance from disc centre while the Figure 7 caption calls 6 mm the worn-track diameter. Replicate count, scatter, humidity and static friction are unstated by the source. No wear-rate, lubricated-contact, intermediate-load or transferable friction-law authority.
+scalar	cof-25n	cuzn37pb2-dry-load-sweep	kinetic-friction-coefficient	0.39	1	constant
+scalar	cof-100n	cuzn37pb2-dry-load-sweep	kinetic-friction-coefficient	0.28	1	constant
+uncertainty	cof-25n	unstated	-	-	-	-
+uncertainty	cof-100n	unstated	-	-	-	-
+validity	cof-25n	normal_force	25	25	N
+validity	cof-25n	T	293.15	293.15	K
+validity	cof-25n	test_duration	1800	1800	s
+validity	cof-25n	ball_diameter	0.006	0.006	m
+validity	cof-25n	source_sliding_speed_within_0p30_to_0p50_ms_unstated	1	1	1
+validity	cof-100n	normal_force	100	100	N
+validity	cof-100n	T	293.15	293.15	K
+validity	cof-100n	test_duration	1800	1800	s
+validity	cof-100n	ball_diameter	0.006	0.006	m
+validity	cof-100n	source_sliding_speed_within_0p30_to_0p50_ms_unstated	1	1	1

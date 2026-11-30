@@ -1469,7 +1469,7 @@ impl ThermalInterfaces {
     pub fn coincident_face_pairs(
         mesh: &ConductionMesh,
     ) -> Result<Vec<InterfaceFacePair>, ConductionError> {
-        coincident_candidates(mesh)
+        coincident_candidates(mesh).map(<[_]>::to_vec)
     }
 
     pub(crate) fn require_no_undeclared(mesh: &ConductionMesh) -> Result<(), ConductionError> {
@@ -1492,7 +1492,8 @@ impl ThermalInterfaces {
         boundary: &ThermalBoundary,
     ) -> Result<(), ConductionError> {
         let candidates = coincident_candidates(mesh)?
-            .into_iter()
+            .iter()
+            .copied()
             .map(InterfaceFacePair::normalized)
             .collect::<BTreeSet<_>>();
         let bound = self
@@ -1711,7 +1712,21 @@ fn face_key(mesh: &ConductionMesh, slot: usize) -> FaceKey {
     key
 }
 
-fn coincident_candidates(mesh: &ConductionMesh) -> Result<Vec<InterfaceFacePair>, ConductionError> {
+/// The mesh's coincident boundary-face pairs, scanned once and kept on the
+/// mesh (assembly checks them on every call; the mesh never changes). A
+/// refusal is returned again by every call and nothing is kept.
+fn coincident_candidates(mesh: &ConductionMesh) -> Result<&[InterfaceFacePair], ConductionError> {
+    let kept = mesh.coincident_faces();
+    if let Some(pairs) = kept.get() {
+        return Ok(pairs);
+    }
+    let pairs = scan_coincident_candidates(mesh)?;
+    Ok(kept.get_or_init(|| pairs))
+}
+
+fn scan_coincident_candidates(
+    mesh: &ConductionMesh,
+) -> Result<Vec<InterfaceFacePair>, ConductionError> {
     let mut groups = BTreeMap::<FaceKey, Vec<usize>>::new();
     for slot in 0..mesh.boundary().len() {
         groups.entry(face_key(mesh, slot)).or_default().push(slot);

@@ -184,13 +184,19 @@ fn descriptor_uses_the_same_physical_force_and_algebraic_port_work() {
         vec![large, 1.0, -large, large, 1.0, -large],
         Box::new(QuadraticStorage::new(vec![1.0], 1).unwrap())).unwrap();
     // One stored momentum and one resistive algebraic effort: dp/dt = 1,
-    // lambda = 1, H = p^2/2, and heat = integral lambda^2 dt.
-    let record = fs_phs::step_descriptor(&system, &[0.5, 0.0], &[1.0; 3], 0.25).unwrap();
-    assert_eq!(record.x, [0.75, 1.0]);
-    assert_eq!(record.delta_h, 0.15625);
-    assert_eq!(record.dissipated, 0.25);
-    assert_eq!(record.supplied, 0.40625);
-    assert_eq!(record.balance_residual(), 0.0);
+    // lambda = midpoint(x0[1], x1[1]) = 1, H = p^2/2, and heat = integral lambda^2 dt.
+    // Check both consistent initial multiplier (x0[1] = 1 -> x1[1] = 1) and
+    // zero-seed multiplier (x0[1] = 0 -> x1[1] = 2 so midpoint(0, 2) = 1).
+    for (initial_lambda, expected_lambda) in [(1.0, 1.0), (0.0, 2.0)] {
+        let record =
+            fs_phs::step_descriptor(&system, &[0.5, initial_lambda], &[1.0; 3], 0.25).unwrap();
+        assert_eq!(record.x, [0.75, expected_lambda]);
+        assert_eq!(f64::midpoint(initial_lambda, record.x[1]), 1.0);
+        assert_eq!(record.delta_h, 0.15625);
+        assert_eq!(record.dissipated, 0.25);
+        assert_eq!(record.supplied, 0.40625);
+        assert_eq!(record.balance_residual(), 0.0);
+    }
 }
 
 #[test]
@@ -421,6 +427,33 @@ fn stationary_dissipative_state_keeps_its_actual_port_work() {
     assert_eq!(prepared.supplied, 0.125);
     assert_eq!(ordinary.delta_h, 0.0);
     assert_eq!(ordinary.dissipated, ordinary.supplied);
+    assert_eq!(prepared.balance_residual(), 0.0);
+}
+
+#[test]
+fn large_stationary_coordinate_does_not_mask_active_row_in_quadratic_step() {
+    let system = PortHamiltonian::new(
+        2,
+        2,
+        vec![0.0; 4],
+        vec![0.0; 4],
+        vec![1.0, 1.0, 1.0, 0.0],
+        Box::new(QuadraticStorage::new(vec![1.0, 0.0, 0.0, 1.0], 2).unwrap()),
+    )
+    .unwrap();
+    let initial = [2.0_f64.powi(54), 1.0];
+    let input = [-1.0, 1.0];
+    let ordinary = step(&system, &initial, &input, 0.25).unwrap();
+    let mut workspace = StepWorkspace::new(&system).unwrap();
+    let (mut next, mut output) = ([0.0; 2], [0.0; 2]);
+    let prepared = workspace
+        .step_into(&system, &initial, &input, 0.25, &mut next, &mut output)
+        .unwrap();
+    assert_eq!(ordinary.x, [initial[0], 0.75]);
+    assert_eq!(next, [initial[0], 0.75]);
+    assert!((ordinary.supplied - (-0.21875)).abs() < 1e-14);
+    assert!((prepared.supplied - (-0.21875)).abs() < 1e-14);
+    assert!((prepared.delta_h - (-0.21875)).abs() < 1e-14);
     assert_eq!(prepared.balance_residual(), 0.0);
 }
 

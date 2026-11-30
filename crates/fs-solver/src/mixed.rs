@@ -9,7 +9,7 @@
 //! what was achieved rather than assuming).
 
 use crate::op::LinearOp;
-use crate::{dot, norm2};
+use crate::op::parallel::{dot, norm2};
 use fs_sparse::Csr;
 
 /// An f32 copy of an assembled operator (values truncated once;

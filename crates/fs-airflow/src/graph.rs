@@ -30,11 +30,11 @@ use crate::LossElement;
 mod fan;
 pub use fan::{GraphFanConfig, GraphFanError, GraphOperatingPoint};
 pub mod inertial;
-pub mod sensitivity;
+pub mod porous;
 /// Steady junction-balanced flow of the original shear-thinning pipe material.
 pub mod rheology;
+pub mod sensitivity;
 pub mod thermal;
-pub mod porous;
 pub use porous::{LinearLossElement, LinearLossResistance, PassiveBranch};
 mod turbulent;
 pub use turbulent::TurbulentPipeLoss;
@@ -80,24 +80,29 @@ pub struct GraphSolveConfig {
 impl GraphSolveConfig {
     fn validate(self) -> Result<(), GraphError> {
         if self.max_sweeps == 0 || self.max_node_iterations == 0 {
-            return Err(GraphError::InvalidInput("iteration budgets must be positive"));
+            return Err(GraphError::InvalidInput(
+                "iteration budgets must be positive",
+            ));
         }
         let absolute = self.absolute_flow_tolerance.value();
         if !(absolute.is_finite() && absolute > 0.0) {
-            return Err(GraphError::InvalidInput("absolute flow tolerance must be finite and positive"));
+            return Err(GraphError::InvalidInput(
+                "absolute flow tolerance must be finite and positive",
+            ));
         }
         if !(self.relative_flow_tolerance.is_finite()
             && (0.0..1.0).contains(&self.relative_flow_tolerance))
         {
-            return Err(GraphError::InvalidInput("relative flow tolerance must be in [0, 1)"));
+            return Err(GraphError::InvalidInput(
+                "relative flow tolerance must be in [0, 1)",
+            ));
         }
         Ok(())
     }
 
     fn threshold(self, magnitude: f64) -> Result<f64, GraphError> {
         finite(
-            self.absolute_flow_tolerance.value()
-                + self.relative_flow_tolerance * (0.5 * magnitude),
+            self.absolute_flow_tolerance.value() + self.relative_flow_tolerance * (0.5 * magnitude),
             "conservation tolerance",
         )
     }
@@ -238,7 +243,8 @@ impl LossGraph {
     }
 
     fn from_parts(
-        node_count: usize, branches: Vec<GraphBranch>,
+        node_count: usize,
+        branches: Vec<GraphBranch>,
         linear_losses: Vec<Option<Arc<LinearLossElement>>>,
         turbulent_losses: Vec<Option<Arc<TurbulentPipeLoss>>>,
     ) -> Result<Self, GraphError> {
@@ -251,7 +257,10 @@ impl LossGraph {
         let mut common_gas: Option<fs_material::gas::GasState> = None;
         let mut common_density = None;
         for (index, branch) in branches.iter().enumerate() {
-            let invalid = |reason| GraphError::InvalidBranch { branch: index, reason };
+            let invalid = |reason| GraphError::InvalidBranch {
+                branch: index,
+                reason,
+            };
             if branch.from >= node_count || branch.to >= node_count || branch.from == branch.to {
                 return Err(invalid("endpoints must be distinct valid node indices"));
             }
@@ -262,7 +271,9 @@ impl LossGraph {
             let linear = linear_losses[index].as_ref();
             let turbulent = turbulent_losses[index].as_ref();
             if turbulent.is_some() && (linear.is_some() || resistance != 0.0) {
-                return Err(invalid("a turbulent branch must retain its original law without fitted coefficients"));
+                return Err(invalid(
+                    "a turbulent branch must retain its original law without fitted coefficients",
+                ));
             }
             if let Some(loss) = linear {
                 loss.validate().map_err(invalid)?;
@@ -270,23 +281,35 @@ impl LossGraph {
             }
             if let Some(binding) = linear.and_then(|loss| loss.material()) {
                 if common_gas.is_some_and(|gas| gas != binding.gas) {
-                    return Err(invalid("Darcy edges require one identical frozen gas snapshot"));
+                    return Err(invalid(
+                        "Darcy edges require one identical frozen gas snapshot",
+                    ));
                 }
                 common_gas = Some(binding.gas);
             }
-            let density = turbulent.map(|loss| loss.momentum_density_kg_m3())
-                .or_else(|| linear.and_then(|loss| loss.material()).map(|binding| binding.gas.density));
+            let density = turbulent
+                .map(|loss| loss.momentum_density_kg_m3())
+                .or_else(|| {
+                    linear
+                        .and_then(|loss| loss.material())
+                        .map(|binding| binding.gas.density)
+                });
             if let Some(rho) = density {
                 if common_density.is_some_and(|previous| previous != rho) {
-                    return Err(invalid("source-bound branches require one conserved momentum density"));
+                    return Err(invalid(
+                        "source-bound branches require one conserved momentum density",
+                    ));
                 }
                 common_density = Some(rho);
             }
             linear_resistance.push(linear.map_or(0.0, |loss| loss.resistance.value()));
-            if !(resistance.is_finite() && resistance >= 0.0
+            if !(resistance.is_finite()
+                && resistance >= 0.0
                 && (resistance > 0.0 || linear.is_some() || turbulent.is_some()))
             {
-                return Err(invalid("nonnegative quadratic and positive total resistance required"));
+                return Err(invalid(
+                    "nonnegative quadratic and positive total resistance required",
+                ));
             }
             let uncertainty = branch.loss.uncertainty_rel;
             if !(uncertainty.is_finite() && (0.0..1.0).contains(&uncertainty)) {
@@ -303,7 +326,15 @@ impl LossGraph {
             adjacency[branch.from].push(index);
             adjacency[branch.to].push(index);
         }
-        Ok(Self { branches, adjacency, sqrt_resistance, linear_resistance, linear_losses, turbulent_losses, gravity: None })
+        Ok(Self {
+            branches,
+            adjacency,
+            sqrt_resistance,
+            linear_resistance,
+            linear_losses,
+            turbulent_losses,
+            gravity: None,
+        })
     }
 
     /// Number of nodes, including explicit isolated nodes.
@@ -324,14 +355,22 @@ impl LossGraph {
 
     /// Linear component and retained material binding in the same edge order.
     #[must_use]
-    pub fn linear_losses(&self) -> &[Option<Arc<LinearLossElement>>] { &self.linear_losses }
+    pub fn linear_losses(&self) -> &[Option<Arc<LinearLossElement>>] {
+        &self.linear_losses
+    }
 
     /// Original Reynolds-dependent pipe laws in the same edge order.
     #[must_use]
-    pub fn turbulent_losses(&self) -> &[Option<Arc<TurbulentPipeLoss>>] { &self.turbulent_losses }
+    pub fn turbulent_losses(&self) -> &[Option<Arc<TurbulentPipeLoss>>] {
+        &self.turbulent_losses
+    }
 
-    fn has_linear_losses(&self) -> bool { self.linear_losses.iter().any(Option::is_some) }
-    fn has_turbulent_losses(&self) -> bool { self.turbulent_losses.iter().any(Option::is_some) }
+    fn has_linear_losses(&self) -> bool {
+        self.linear_losses.iter().any(Option::is_some)
+    }
+    fn has_turbulent_losses(&self) -> bool {
+        self.turbulent_losses.iter().any(Option::is_some)
+    }
 
     /// Solve arbitrary looped or disconnected-but-anchored pressure networks.
     ///
@@ -353,7 +392,10 @@ impl LossGraph {
     // The fan bracket may use numerical trials outside a material's operating
     // support. Only an accepted final state may cross the public boundary.
     fn solve_numerical(
-        &self, boundaries: &[FixedPressure], config: GraphSolveConfig, cx: &Cx<'_>,
+        &self,
+        boundaries: &[FixedPressure],
+        config: GraphSolveConfig,
+        cx: &Cx<'_>,
     ) -> Result<GraphSolution, GraphError> {
         checkpoint(cx)?;
         config.validate()?;
@@ -362,12 +404,23 @@ impl LossGraph {
         let reduced = self.reduce_boundaries(boundaries)?;
         let numerical_boundaries = reduced.as_deref().unwrap_or(boundaries);
         if reduced.is_some() {
-            for boundary in numerical_boundaries { fixed[boundary.node] = Some(boundary.pressure.value()); }
+            for boundary in numerical_boundaries {
+                fixed[boundary.node] = Some(boundary.pressure.value());
+            }
         }
-        let low = numerical_boundaries.iter().map(|b| b.pressure.value()).fold(f64::INFINITY, f64::min);
-        let high = numerical_boundaries.iter().map(|b| b.pressure.value()).fold(f64::NEG_INFINITY, f64::max);
+        let low = numerical_boundaries
+            .iter()
+            .map(|b| b.pressure.value())
+            .fold(f64::INFINITY, f64::min);
+        let high = numerical_boundaries
+            .iter()
+            .map(|b| b.pressure.value())
+            .fold(f64::NEG_INFINITY, f64::max);
         let midpoint = 0.5 * low + 0.5 * high;
-        let mut pressures: Vec<f64> = fixed.iter().map(|value| value.unwrap_or(midpoint)).collect();
+        let mut pressures: Vec<f64> = fixed
+            .iter()
+            .map(|value| value.unwrap_or(midpoint))
+            .collect();
         let mut state = FlowState::new(self.node_count(), self.branches.len());
         for sweep in 0..=config.max_sweeps {
             if self.evaluate(&pressures, &fixed, config, cx, &mut state)? {
@@ -380,7 +433,8 @@ impl LossGraph {
             for node in 0..self.node_count() {
                 checkpoint(cx)?;
                 if fixed[node].is_none() {
-                    pressures[node] = self.equilibrate(node, &pressures, config.max_node_iterations, cx)?;
+                    pressures[node] =
+                        self.equilibrate(node, &pressures, config.max_node_iterations, cx)?;
                 }
             }
             self.relax_flat_components(&mut pressures, &fixed, config.max_node_iterations, cx)?;
@@ -392,28 +446,43 @@ impl LossGraph {
         for (edge, branch) in solution.branches.iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
             if let Some(loss) = &self.linear_losses[edge] {
-                loss.admit_flow(solution.pressures[branch.from].value(),
-                    solution.pressures[branch.to].value(), branch.flow.value())
-                    .map_err(|reason| GraphError::InvalidBranch { branch: edge, reason })?;
+                loss.admit_flow(
+                    solution.pressures[branch.from].value(),
+                    solution.pressures[branch.to].value(),
+                    branch.flow.value(),
+                )
+                .map_err(|reason| GraphError::InvalidBranch {
+                    branch: edge,
+                    reason,
+                })?;
             }
             if let Some(loss) = &self.turbulent_losses[edge] {
                 // No numerical continuation is physically admissible. Recheck
                 // original support, signed pressure, power and exact tangent.
-                let original = loss.evaluate(branch.flow)
-                    .map_err(|source| GraphError::Resistance { branch: edge, source })?;
+                let original =
+                    loss.evaluate(branch.flow)
+                        .map_err(|source| GraphError::Resistance {
+                            branch: edge,
+                            source,
+                        })?;
                 let dp = branch.dissipative_pressure_drop.value();
                 let power = finite(dp * branch.flow.value(), "turbulent branch dissipation")?;
-                let tangent = finite(original.dpressure_dmass_flow * loss.momentum_density_kg_m3(),
-                    "turbulent branch differential resistance")?;
+                let tangent = finite(
+                    original.dpressure_dmass_flow * loss.momentum_density_kg_m3(),
+                    "turbulent branch differential resistance",
+                )?;
                 let agrees = |a: f64, b: f64| {
                     let scale = a.abs().max(b.abs());
                     a == b || (scale > 0.0 && (a / scale - b / scale).abs() <= 256.0 * f64::EPSILON)
                 };
-                if tangent <= 0.0 || !agrees(original.pressure_drop_pa, dp)
+                if tangent <= 0.0
+                    || !agrees(original.pressure_drop_pa, dp)
                     || !agrees(original.dissipated_power_w, power)
                 {
-                    return Err(GraphError::InvalidBranch { branch: edge,
-                        reason: "turbulent numerical root does not satisfy its original pressure/power law" });
+                    return Err(GraphError::InvalidBranch {
+                        branch: edge,
+                        reason: "turbulent numerical root does not satisfy its original pressure/power law",
+                    });
                 }
             }
         }
@@ -421,10 +490,14 @@ impl LossGraph {
     }
 
     fn fixed_pressures(
-        &self, boundaries: &[FixedPressure], cx: &Cx<'_>,
+        &self,
+        boundaries: &[FixedPressure],
+        cx: &Cx<'_>,
     ) -> Result<Vec<Option<f64>>, GraphError> {
         if boundaries.is_empty() {
-            return Err(GraphError::InvalidInput("at least one prescribed pressure is required"));
+            return Err(GraphError::InvalidInput(
+                "at least one prescribed pressure is required",
+            ));
         }
         let mut fixed = vec![None; self.node_count()];
         let mut visited = vec![false; self.node_count()];
@@ -432,10 +505,17 @@ impl LossGraph {
         for boundary in boundaries {
             checkpoint(cx)?;
             if boundary.node >= self.node_count() || !boundary.pressure.value().is_finite() {
-                return Err(GraphError::InvalidInput("boundary node or pressure is invalid"));
+                return Err(GraphError::InvalidInput(
+                    "boundary node or pressure is invalid",
+                ));
             }
-            if fixed[boundary.node].replace(boundary.pressure.value()).is_some() {
-                return Err(GraphError::InvalidInput("a node has duplicate pressure boundaries"));
+            if fixed[boundary.node]
+                .replace(boundary.pressure.value())
+                .is_some()
+            {
+                return Err(GraphError::InvalidInput(
+                    "a node has duplicate pressure boundaries",
+                ));
             }
             visited[boundary.node] = true;
             queue.push(boundary.node);
@@ -462,17 +542,28 @@ impl LossGraph {
 
     fn other(&self, edge: usize, node: usize) -> usize {
         let branch = &self.branches[edge];
-        if branch.from == node { branch.to } else { branch.from }
+        if branch.from == node {
+            branch.to
+        } else {
+            branch.from
+        }
     }
 
     fn flow(&self, edge: usize, from_pressure: f64, to_pressure: f64) -> Result<f64, GraphError> {
-        self.flow_from_difference(edge, self.driving_pressure(edge, from_pressure, to_pressure)?)
+        self.flow_from_difference(
+            edge,
+            self.driving_pressure(edge, from_pressure, to_pressure)?,
+        )
     }
 
     fn flow_from_difference(&self, edge: usize, difference: f64) -> Result<f64, GraphError> {
         if let Some(loss) = &self.turbulent_losses[edge] {
-            return loss.numerical_flow(difference)
-                .map_err(|source| GraphError::Resistance { branch: edge, source });
+            return loss
+                .numerical_flow(difference)
+                .map_err(|source| GraphError::Resistance {
+                    branch: edge,
+                    source,
+                });
         }
         if difference == 0.0 {
             return Ok(0.0);
@@ -488,18 +579,25 @@ impl LossGraph {
                 let quadratic_flow = det::sqrt(difference.abs()) / self.sqrt_resistance[edge];
                 if linear_flow <= quadratic_flow {
                     let ratio = linear_flow / quadratic_flow;
-                    finite(linear_flow / (0.5 + 0.5 * det::sqrt(1.0 + 4.0 * ratio * ratio)),
-                        "mixed branch flow")?
+                    finite(
+                        linear_flow / (0.5 + 0.5 * det::sqrt(1.0 + 4.0 * ratio * ratio)),
+                        "mixed branch flow",
+                    )?
                 } else {
                     let ratio = quadratic_flow / linear_flow;
-                    finite(quadratic_flow / (0.5 * ratio + det::sqrt(1.0 + 0.25 * ratio * ratio)),
-                        "mixed branch flow")?
+                    finite(
+                        quadratic_flow / (0.5 * ratio + det::sqrt(1.0 + 0.25 * ratio * ratio)),
+                        "mixed branch flow",
+                    )?
                 }
             }
         } else {
             // Separate roots admit dp/B outside the f64 range when Q remains
             // representable, and preserve the original quadratic evaluation.
-            finite(det::sqrt(difference.abs()) / self.sqrt_resistance[edge], "branch flow")?
+            finite(
+                det::sqrt(difference.abs()) / self.sqrt_resistance[edge],
+                "branch flow",
+            )?
         };
         if magnitude == 0.0 {
             return Err(GraphError::NonFinite("nonzero branch flow underflowed"));
@@ -508,7 +606,11 @@ impl LossGraph {
     }
 
     fn node_balance(
-        &self, node: usize, pressure: f64, pressures: &[f64], cx: &Cx<'_>,
+        &self,
+        node: usize,
+        pressure: f64,
+        pressures: &[f64],
+        cx: &Cx<'_>,
     ) -> Result<f64, GraphError> {
         let mut sum = Sum::default();
         for (ordinal, &edge) in self.adjacency[node].iter().enumerate() {
@@ -519,14 +621,20 @@ impl LossGraph {
     }
 
     fn equilibrate(
-        &self, node: usize, pressures: &[f64], iterations: usize, cx: &Cx<'_>,
+        &self,
+        node: usize,
+        pressures: &[f64],
+        iterations: usize,
+        cx: &Cx<'_>,
     ) -> Result<f64, GraphError> {
         let mut low = f64::INFINITY;
         let mut high = f64::NEG_INFINITY;
         for (ordinal, &edge) in self.adjacency[node].iter().enumerate() {
             periodic_checkpoint(ordinal, cx)?;
-            let value = finite(pressures[self.other(edge, node)] - self.outward_head(edge, node),
-                "gravity-adjusted pressure bracket")?;
+            let value = finite(
+                pressures[self.other(edge, node)] - self.outward_head(edge, node),
+                "gravity-adjusted pressure bracket",
+            )?;
             low = low.min(value);
             high = high.max(value);
         }
@@ -556,7 +664,11 @@ impl LossGraph {
             if residual == 0.0 {
                 return Ok(middle);
             }
-            if residual > 0.0 { high = middle; } else { low = middle; }
+            if residual > 0.0 {
+                high = middle;
+            } else {
+                low = middle;
+            }
         }
         Ok(best)
     }
@@ -566,7 +678,10 @@ impl LossGraph {
     // Internal pressure differences are not smoothed. The shift minimizes the
     // same convex loss potential: its derivative is the component's net flow.
     fn relax_flat_components(
-        &self, pressures: &mut [f64], fixed: &[Option<f64>], iterations: usize,
+        &self,
+        pressures: &mut [f64],
+        fixed: &[Option<f64>],
+        iterations: usize,
         cx: &Cx<'_>,
     ) -> Result<(), GraphError> {
         let low_pressure = pressures.iter().copied().fold(f64::INFINITY, f64::min);
@@ -576,8 +691,12 @@ impl LossGraph {
         let mut parents: Vec<usize> = (0..self.node_count()).collect();
         for (edge, branch) in self.branches.iter().enumerate() {
             periodic_checkpoint(edge, cx)?;
-            if fixed[branch.from].is_none() && fixed[branch.to].is_none()
-                && self.driving_pressure(edge, pressures[branch.from], pressures[branch.to])?.abs() <= flat_limit
+            if fixed[branch.from].is_none()
+                && fixed[branch.to].is_none()
+                && self
+                    .driving_pressure(edge, pressures[branch.from], pressures[branch.to])?
+                    .abs()
+                    <= flat_limit
             {
                 let a = representative(&mut parents, branch.from);
                 let b = representative(&mut parents, branch.to);
@@ -588,7 +707,9 @@ impl LossGraph {
         for (node, boundary) in fixed.iter().enumerate() {
             periodic_checkpoint(node, cx)?;
             let root = representative(&mut parents, node);
-            if boundary.is_none() { groups[root].push(node); }
+            if boundary.is_none() {
+                groups[root].push(node);
+            }
         }
         for nodes in groups.iter().filter(|nodes| nodes.len() > 1) {
             checkpoint(cx)?;
@@ -603,28 +724,46 @@ impl LossGraph {
                     let other = self.other(edge, node);
                     if parents[other] != root {
                         cut.push((edge, node, other));
-                        let difference = finite((pressures[other] - pressures[node])
-                            - self.outward_head(edge, node), "block pressure bracket")?;
+                        let difference = finite(
+                            (pressures[other] - pressures[node]) - self.outward_head(edge, node),
+                            "block pressure bracket",
+                        )?;
                         low = low.min(difference);
                         high = high.max(difference);
                     }
                 }
             }
-            if cut.is_empty() { return Err(GraphError::UnreferencedNode(nodes[0])); }
+            if cut.is_empty() {
+                return Err(GraphError::UnreferencedNode(nodes[0]));
+            }
             let mut best = 0.0;
             let mut best_residual = self.block_balance(&cut, best, pressures, cx)?.abs();
             for candidate in [low, high] {
                 let residual = self.block_balance(&cut, candidate, pressures, cx)?.abs();
-                if residual < best_residual { best = candidate; best_residual = residual; }
+                if residual < best_residual {
+                    best = candidate;
+                    best_residual = residual;
+                }
             }
             for _ in 0..iterations {
                 checkpoint(cx)?;
-                if best_residual == 0.0 { break; }
+                if best_residual == 0.0 {
+                    break;
+                }
                 let middle = 0.5 * low + 0.5 * high;
-                if middle <= low || middle >= high { break; }
+                if middle <= low || middle >= high {
+                    break;
+                }
                 let residual = self.block_balance(&cut, middle, pressures, cx)?;
-                if residual.abs() < best_residual { best = middle; best_residual = residual.abs(); }
-                if residual > 0.0 { high = middle; } else { low = middle; }
+                if residual.abs() < best_residual {
+                    best = middle;
+                    best_residual = residual.abs();
+                }
+                if residual > 0.0 {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
             }
             for (ordinal, &node) in nodes.iter().enumerate() {
                 periodic_checkpoint(ordinal, cx)?;
@@ -635,7 +774,11 @@ impl LossGraph {
     }
 
     fn block_balance(
-        &self, cut: &[(usize, usize, usize)], shift: f64, pressures: &[f64], cx: &Cx<'_>,
+        &self,
+        cut: &[(usize, usize, usize)],
+        shift: f64,
+        pressures: &[f64],
+        cx: &Cx<'_>,
     ) -> Result<f64, GraphError> {
         let mut sum = Sum::default();
         for (ordinal, &(edge, inside, outside)) in cut.iter().enumerate() {
@@ -647,8 +790,12 @@ impl LossGraph {
     }
 
     fn evaluate(
-        &self, pressures: &[f64], fixed: &[Option<f64>], config: GraphSolveConfig,
-        cx: &Cx<'_>, state: &mut FlowState,
+        &self,
+        pressures: &[f64],
+        fixed: &[Option<f64>],
+        config: GraphSolveConfig,
+        cx: &Cx<'_>,
+        state: &mut FlowState,
     ) -> Result<bool, GraphError> {
         state.sums.fill(Sum::default());
         state.magnitudes.fill(Sum::default());
@@ -678,26 +825,38 @@ impl LossGraph {
             }
         }
         state.boundary_imbalance = boundary_sum.value()?;
-        converged &= state.boundary_imbalance.abs() <= config.threshold(boundary_magnitude.value()?)?;
+        converged &=
+            state.boundary_imbalance.abs() <= config.threshold(boundary_magnitude.value()?)?;
         checkpoint(cx)?;
         Ok(converged)
     }
 
     fn finish(
-        &self, pressures: Vec<f64>, boundaries: &[FixedPressure], state: FlowState,
-        sweeps: usize, cx: &Cx<'_>,
+        &self,
+        pressures: Vec<f64>,
+        boundaries: &[FixedPressure],
+        state: FlowState,
+        sweeps: usize,
+        cx: &Cx<'_>,
     ) -> Result<GraphSolution, GraphError> {
         let actual_pressures = if let Some(gravity) = &self.gravity {
             let mut actual = pressures.clone();
             for (node, pressure) in actual.iter_mut().enumerate() {
                 periodic_checkpoint(node, cx)?;
-                *pressure = finite(*pressure + gravity.reference_pressure(node), "static pressure reconstruction")?;
+                *pressure = finite(
+                    *pressure + gravity.reference_pressure(node),
+                    "static pressure reconstruction",
+                )?;
             }
             // Prescribed pressure is a physical input. Do not round it through
             // subtract/add of a large hydrostatic reference before publishing it.
-            for boundary in boundaries { actual[boundary.node] = boundary.pressure.value(); }
+            for boundary in boundaries {
+                actual[boundary.node] = boundary.pressure.value();
+            }
             Some(actual)
-        } else { None };
+        } else {
+            None
+        };
         let physical = actual_pressures.as_deref().unwrap_or(&pressures);
         let mut branches = Vec::with_capacity(self.branches.len());
         for (edge, branch) in self.branches.iter().enumerate() {
@@ -708,19 +867,35 @@ impl LossGraph {
                 loss: branch.loss.clone(),
                 linear_loss: self.linear_losses[edge].clone(),
                 turbulent_loss: self.turbulent_losses[edge].clone(),
-                pressure_drop: Pressure::new(finite(physical[branch.from]
-                    - physical[branch.to], "static branch pressure drop")?),
-                gravity_pressure_head: Pressure::new(self.gravity.as_ref()
-                    .map_or(0.0, |gravity| gravity.pressure_heads_pa()[edge])),
-                dissipative_pressure_drop: Pressure::new(self.driving_pressure(edge,
-                    pressures[branch.from], pressures[branch.to])?),
+                pressure_drop: Pressure::new(finite(
+                    physical[branch.from] - physical[branch.to],
+                    "static branch pressure drop",
+                )?),
+                gravity_pressure_head: Pressure::new(
+                    self.gravity
+                        .as_ref()
+                        .map_or(0.0, |gravity| gravity.pressure_heads_pa()[edge]),
+                ),
+                dissipative_pressure_drop: Pressure::new(self.driving_pressure(
+                    edge,
+                    pressures[branch.from],
+                    pressures[branch.to],
+                )?),
                 flow: VolumetricFlowRate::new(state.flows[edge]),
             });
         }
         let solution = GraphSolution {
-            pressures: actual_pressures.unwrap_or(pressures).into_iter().map(Pressure::new).collect(),
+            pressures: actual_pressures
+                .unwrap_or(pressures)
+                .into_iter()
+                .map(Pressure::new)
+                .collect(),
             branches,
-            node_outflows: state.balances.into_iter().map(VolumetricFlowRate::new).collect(),
+            node_outflows: state
+                .balances
+                .into_iter()
+                .map(VolumetricFlowRate::new)
+                .collect(),
             boundaries: boundaries.to_vec(),
             sweeps,
             max_node_imbalance: VolumetricFlowRate::new(state.max_node_imbalance),
@@ -734,7 +909,9 @@ impl LossGraph {
 
 fn representative(parents: &mut [usize], node: usize) -> usize {
     let mut root = node;
-    while parents[root] != root { root = parents[root]; }
+    while parents[root] != root {
+        root = parents[root];
+    }
     let mut current = node;
     while parents[current] != current {
         let next = parents[current];
@@ -745,7 +922,11 @@ fn representative(parents: &mut [usize], node: usize) -> usize {
 }
 
 fn finite(value: f64, stage: &'static str) -> Result<f64, GraphError> {
-    if value.is_finite() { Ok(value) } else { Err(GraphError::NonFinite(stage)) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(GraphError::NonFinite(stage))
+    }
 }
 
 fn checkpoint(cx: &Cx<'_>) -> Result<(), GraphError> {
@@ -753,12 +934,17 @@ fn checkpoint(cx: &Cx<'_>) -> Result<(), GraphError> {
 }
 
 fn periodic_checkpoint(index: usize, cx: &Cx<'_>) -> Result<(), GraphError> {
-    if index % 64 == 0 { checkpoint(cx)?; }
+    if index % 64 == 0 {
+        checkpoint(cx)?;
+    }
     Ok(())
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-struct Sum { sum: f64, correction: f64 }
+struct Sum {
+    sum: f64,
+    correction: f64,
+}
 
 impl Sum {
     fn add(&mut self, value: f64) -> Result<(), GraphError> {
@@ -768,7 +954,10 @@ impl Sum {
         } else {
             (value - next) + self.sum
         };
-        self.correction = finite(self.correction + correction, "compensated flow accumulation")?;
+        self.correction = finite(
+            self.correction + correction,
+            "compensated flow accumulation",
+        )?;
         self.sum = next;
         Ok(())
     }

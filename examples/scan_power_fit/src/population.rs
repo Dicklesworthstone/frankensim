@@ -157,7 +157,7 @@ impl<F, O: ScanObservationSpec> PopulationScanStudy<F, O> {
     /// the existing feasibility-first comparator. Objective magnitude cannot
     /// compensate for violating a constraint. Callback and physical budgets
     /// remain separate and failures consume their original reservations.
-    pub fn advance<'h, 'm, 'c>(&mut self, cx: &Cx<'_>, additional_evaluations: usize)
+    pub fn advance<'h, 'm: 'h, 'c>(&mut self, cx: &Cx<'_>, additional_evaluations: usize)
         -> Result<PopulationScanReport, PopulationScanError>
     where F: FnMut(&Cx<'_>, Vec<MovingHeatSource>)
         -> Result<ScanningEnthalpyRun<'h, 'm, 'c>, ScanSensitivityError>
@@ -185,7 +185,7 @@ impl<F, O: ScanObservationSpec> PopulationScanStudy<F, O> {
     /// either advance API can continue without repeating them. Target checks
     /// occur between waves. The reserved serial replay is never dispatched.
     /// The executor lease does not cap callback-owned physical heap allocations.
-    pub fn advance_parallel<'h, 'm, 'c>(&mut self, cx: &Cx<'_>, pool: &TilePool,
+    pub fn advance_parallel<'h, 'm: 'h, 'c>(&mut self, cx: &Cx<'_>, pool: &TilePool,
         lease: &OperationMemoryLease, additional_evaluations: usize, max_wave: usize)
         -> Result<PopulationScanReport, PopulationScanParallelError>
     where F: Fn(&Cx<'_>, Vec<MovingHeatSource>)
@@ -217,7 +217,7 @@ impl<F, O: ScanObservationSpec> PopulationScanStudy<F, O> {
     /// score must match exactly before any sources or report are returned.
     /// This spends a physical evaluation without refunding search work. Extra
     /// replays can reduce future search capacity; extend budgets explicitly.
-    pub fn replay_best<'h, 'm, 'c>(&mut self, cx: &Cx<'_>)
+    pub fn replay_best<'h, 'm: 'h, 'c>(&mut self, cx: &Cx<'_>)
         -> Result<PopulationScanReplay, PopulationScanError>
     where F: FnMut(&Cx<'_>, Vec<MovingHeatSource>)
         -> Result<ScanningEnthalpyRun<'h, 'm, 'c>, ScanSensitivityError>

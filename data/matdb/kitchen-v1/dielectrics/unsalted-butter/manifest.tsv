@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-dielectric-unsalted-butter
+redistribution	permitted	Published peer-reviewed microwave complex permittivity of unsalted dairy butter emulsion at 2.45 GHz and 915 MHz; attribution retained
+citation	Unsalted dairy butter water-in-oil emulsion complex permittivity at 2.45 GHz and 915 MHz [provenance:measured/empirical]: Ahmed et al. (2007) J Food Eng 82:351-358; Datta & Anantheswaran (2001) Handbook of Microwave Technology for Food Applications
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

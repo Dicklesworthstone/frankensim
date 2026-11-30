@@ -1,0 +1,47 @@
+{
+  "archetype_id": "ARCH-SOUSVIDE-CIRC-1450W",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_sv_01a_sousvide.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "sous-vide-immersion-circulators",
+  "known_limits": [
+    "Assumes unobstructed water circulation around both faces of a single pouch; stacked pouches extend come-up time substantially.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification: never certifies commercial HACCP cook logs."
+  ],
+  "limits_summary": "Wave-1 [S-W1] turbulent bath convection + 1D implicit half-slab conduction + observational USDA FSIS Appendix A P(T_ref, z) lethality probe recovers L^2 come-up time scaling and 6.5-log beef / 7.0-log poultry pasteurization dwell across 20-50 mm cuts. Lacks collagen hydrolysis tenderness kinetics and cook-loss drip shrinkage until Wave 2 (KM9.2b).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Collagen-to-gelatin tenderness hydrolysis kinetics and protein-denaturation cook-loss purge (Wave 2 KM9.2b)",
+    "Vacuum-bag film thermal contact resistance and multi-pouch stacking flow blockage"
+  ],
+  "physics_present": [
+    "Forced water-bath convection (fs-convection FlatPlateLaminarAverage) + 1D high-Biot implicit slab conduction",
+    "Observational USDA FSIS Appendix A Salmonella P(T_ref, z) lethality integration (fs-conduction::component::ThermalLethalityAndSurfaceKineticsProbe)",
+    "Strict separation of Appendix A pasteurization from C. botulinum retort F0 + mandatory PreOperationalDesignScreen / NoRegulatoryCertification stamp"
+  ],
+  "provenance": [
+    {
+      "parameter": "beef_60c_6p5log_dwell",
+      "source": "vvreg:kitchen-usda-fsis-beef-60c-6p5log-s",
+      "source_tier": "published-standard",
+      "value": "720 s (D_ref=110.77 s, z=5.56 K)"
+    },
+    {
+      "parameter": "poultry_60c_7log_dwell",
+      "source": "vvreg:kitchen-usda-fsis-poultry-60c-7log-s",
+      "source_tier": "published-standard",
+      "value": "1650 s (D_ref=235.71 s, z=6.39 K)"
+    },
+    {
+      "parameter": "lean_beef_cp",
+      "source": "vvreg:kitchen-ashrae-ch9-beef-lean-cp",
+      "source_tier": "published-experiment",
+      "value": "3520 J/(kg*K)"
+    }
+  ],
+  "reference_protocol": "USDA FSIS Revised Appendix A (Dec 2021) 6.5-log beef (vvreg:kitchen-usda-fsis-beef-60c-6p5log-s) & 7.0-log poultry (vvreg:kitchen-usda-fsis-poultry-60c-7log-s) + Baldwin (2012) thickness dwell tables.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

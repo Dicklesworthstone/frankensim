@@ -21,16 +21,21 @@ use fs_crosswalk::{
 use fs_evidence::{Color, ColorRank};
 
 /// Semantic version of the receipt-bearing package-presence decision.
-pub const PRESENCE_DECISION_IDENTITY_VERSION: u32 = 9;
+///
+/// Decoupled from [`crate::FORMAT_VERSION`] (`9`) at v10 when `fs-crosswalk`
+/// advanced to `CROSSWALK_VERSION = 7` (`Standard::FoodservicePreOperationalDesignScreen`),
+/// preserving backward compatibility with format-9 `.fspkg` bundles.
+pub const PRESENCE_DECISION_IDENTITY_VERSION: u32 = 10;
 /// Exact BLAKE3 domain for the package-presence decision.
-pub const PRESENCE_DECISION_IDENTITY_DOMAIN: &str = "fs-package:v9:presence-decision";
+pub const PRESENCE_DECISION_IDENTITY_DOMAIN: &str = "fs-package:v10:presence-decision";
 
 /// Semantic version of the receipt-bearing standards-coverage decision.
-pub const COVERAGE_DECISION_IDENTITY_VERSION: u32 = 9;
+///
+/// Decoupled from [`crate::FORMAT_VERSION`] (`9`) at v10 when `fs-crosswalk`
+/// advanced to `CROSSWALK_VERSION = 7`, keeping format-9 `.fspkg` bundles valid.
+pub const COVERAGE_DECISION_IDENTITY_VERSION: u32 = 10;
 /// Exact BLAKE3 domain for the standards-coverage decision.
-pub const COVERAGE_DECISION_IDENTITY_DOMAIN: &str = "fs-package:v9:coverage-decision";
-const _: () = assert!(PRESENCE_DECISION_IDENTITY_VERSION == crate::FORMAT_VERSION);
-const _: () = assert!(COVERAGE_DECISION_IDENTITY_VERSION == crate::FORMAT_VERSION);
+pub const COVERAGE_DECISION_IDENTITY_DOMAIN: &str = "fs-package:v10:coverage-decision";
 
 /// Owner-local declaration consumed by `xtask check-identities`.
 #[allow(dead_code)]
@@ -38,8 +43,8 @@ pub const PRESENCE_DECISION_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "frankensim-identity-schema-v1",
     "id=fs-package:presence-decision",
     "version_const=PRESENCE_DECISION_IDENTITY_VERSION",
-    "version=9",
-    "domain=fs-package:v9:presence-decision",
+    "version=10",
+    "domain=fs-package:v10:presence-decision",
     "domain_const=PRESENCE_DECISION_IDENTITY_DOMAIN",
     "encoder=presence_report_hash",
     "encoder_helpers=presence_report_hash_with_domain,append_presence_atom,admit_decision_hash",
@@ -70,8 +75,8 @@ pub const COVERAGE_DECISION_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "frankensim-identity-schema-v1",
     "id=fs-package:coverage-decision",
     "version_const=COVERAGE_DECISION_IDENTITY_VERSION",
-    "version=9",
-    "domain=fs-package:v9:coverage-decision",
+    "version=10",
+    "domain=fs-package:v10:coverage-decision",
     "domain_const=COVERAGE_DECISION_IDENTITY_DOMAIN",
     "encoder=coverage_report_hash",
     "encoder_helpers=coverage_report_hash_with_domain,CoverageDecisionRow::from_tuple",
@@ -910,7 +915,7 @@ mod identity_tests {
         let baseline = presence_report_hash(&report);
         assert_hash_moves(
             baseline,
-            presence_report_hash_with_domain(&report, "fs-package:v9:alternate-presence-decision"),
+            presence_report_hash_with_domain(&report, "fs-package:v10:alternate-presence-decision"),
             "digest-domain",
         );
 
@@ -947,7 +952,7 @@ mod identity_tests {
         );
 
         let mut changed = report;
-        changed.rows[0].why.push_str(" under schema v9");
+        changed.rows[0].why.push_str(" under schema v10");
         assert_hash_moves(
             baseline,
             presence_report_hash(&changed),
@@ -961,7 +966,7 @@ mod identity_tests {
         let baseline = coverage_report_hash(&report);
         assert_hash_moves(
             baseline,
-            coverage_report_hash_with_domain(&report, "fs-package:v9:alternate-coverage-decision"),
+            coverage_report_hash_with_domain(&report, "fs-package:v10:alternate-coverage-decision"),
             "digest-domain",
         );
 
@@ -1014,7 +1019,7 @@ mod identity_tests {
         );
 
         let mut changed = report;
-        changed.rows[0].2.push_str(" under schema v9");
+        changed.rows[0].2.push_str(" under schema v10");
         assert_hash_moves(
             baseline,
             coverage_report_hash(&changed),

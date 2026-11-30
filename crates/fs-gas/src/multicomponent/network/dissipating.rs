@@ -15,7 +15,8 @@ use super::dissipation::{NetworkDissipationOperator, SplitNetworkDissipationRepo
 use super::valve::{SplitNetworkValveReport, ValveError};
 use super::wall_exchange::{NetworkWallOperator, SplitNetworkWallReport};
 use super::{
-    MixtureNetwork1d, NetworkBodyForces, NetworkStepReport, NetworkTotals, Plenum, PlenumConnection, PortExchange,
+    MixtureNetwork1d, NetworkBodyForces, NetworkStepReport, NetworkTotals, Plenum,
+    PlenumConnection, PortExchange,
 };
 use fs_qty::{Length, Time};
 
@@ -23,7 +24,9 @@ mod adaptive;
 mod forcing;
 mod stabilized;
 mod step;
-pub use super::coupled::molecular::{SplitAdaptiveNetworkDissipationReport, SplitStabilizedNetworkDissipationReport};
+pub use super::coupled::molecular::{
+    SplitAdaptiveNetworkDissipationReport, SplitStabilizedNetworkDissipationReport,
+};
 pub use adaptive::{AdaptiveDissipatingNetworkReport, AdaptiveDissipatingStepControl};
 pub use stabilized::{StabilizedDissipatingNetworkReport, StabilizedDissipatingStepControl};
 
@@ -39,7 +42,11 @@ pub struct DissipatingStepControl {
 }
 impl Default for DissipatingStepControl {
     fn default() -> Self {
-        Self { transport: StepControl::default(), molecular: DissipationControl::default(), maximum_coupling_retries: 20 }
+        Self {
+            transport: StepControl::default(),
+            molecular: DissipationControl::default(),
+            maximum_coupling_retries: 20,
+        }
     }
 }
 
@@ -57,7 +64,10 @@ pub enum DissipatingNetworkError {
     /// Original finite-plenum valve source refused.
     Valve(ValveError),
     /// No complete composition remained within the retry budget.
-    RetryLimit { attempts: usize, last: Box<DissipatingNetworkError> },
+    RetryLimit {
+        attempts: usize,
+        last: Box<DissipatingNetworkError>,
+    },
     /// Cancellation before complete publication.
     Cancelled,
 }
@@ -69,27 +79,42 @@ impl core::fmt::Display for DissipatingNetworkError {
 impl std::error::Error for DissipatingNetworkError {}
 impl From<FlowError> for DissipatingNetworkError {
     fn from(value: FlowError) -> Self {
-        match value { FlowError::Cancelled => Self::Cancelled, other => Self::Flow(other) }
+        match value {
+            FlowError::Cancelled => Self::Cancelled,
+            other => Self::Flow(other),
+        }
     }
 }
 impl From<DissipationError> for DissipatingNetworkError {
     fn from(value: DissipationError) -> Self {
-        match value { DissipationError::Cancelled => Self::Cancelled, other => Self::Molecular(other) }
+        match value {
+            DissipationError::Cancelled => Self::Cancelled,
+            other => Self::Molecular(other),
+        }
     }
 }
 impl From<WallExchangeError> for DissipatingNetworkError {
     fn from(value: WallExchangeError) -> Self {
-        match value { WallExchangeError::Cancelled => Self::Cancelled, other => Self::Wall(other) }
+        match value {
+            WallExchangeError::Cancelled => Self::Cancelled,
+            other => Self::Wall(other),
+        }
     }
 }
 impl From<ValveError> for DissipatingNetworkError {
     fn from(value: ValveError) -> Self {
-        match value { ValveError::Cancelled => Self::Cancelled, other => Self::Valve(other) }
+        match value {
+            ValveError::Cancelled => Self::Cancelled,
+            other => Self::Valve(other),
+        }
     }
 }
 impl From<SourceError> for DissipatingNetworkError {
     fn from(value: SourceError) -> Self {
-        match value { SourceError::Wall(e) => e.into(), SourceError::Valve(e) => e.into() }
+        match value {
+            SourceError::Wall(e) => e.into(),
+            SourceError::Valve(e) => e.into(),
+        }
     }
 }
 
@@ -140,39 +165,66 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
     /// Bind the original source and stationary constant-area branches. Positive
     /// plenum-side mixing lengths retain the original connection order.
     pub fn new(
-        network: MixtureNetwork1d, law: L, plenum_lengths: Vec<Length>,
+        network: MixtureNetwork1d,
+        law: L,
+        plenum_lengths: Vec<Length>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<Self, DissipatingNetworkError> {
         poll(&mut cancelled)?;
-        let molecular = NetworkDissipationOperator::new(&network, law, plenum_lengths, &mut cancelled)?;
+        let molecular =
+            NetworkDissipationOperator::new(&network, law, plenum_lengths, &mut cancelled)?;
         let trial = duplicate(&network, &mut cancelled)?;
         let zero = PortExchange {
-            species_masses_to_plenum: [0.0; MAX_SPECIES], species_count: network.gas().species_count(),
-            momentum_to_plenum: 0.0, energy_to_plenum: 0.0,
+            species_masses_to_plenum: [0.0; MAX_SPECIES],
+            species_count: network.gas().species_count(),
+            momentum_to_plenum: 0.0,
+            energy_to_plenum: 0.0,
         };
         let molecular_ports = allocated(network.connections.len(), zero)?;
         let trial_molecular_ports = allocated(network.connections.len(), zero)?;
         poll(&mut cancelled)?;
-        Ok(Self { accepted: network, trial, molecular, molecular_ports, trial_molecular_ports, last_report: None })
+        Ok(Self {
+            accepted: network,
+            trial,
+            molecular,
+            molecular_ports,
+            trial_molecular_ports,
+            last_report: None,
+        })
     }
     /// Original common source bank, caloric interval and species references.
-    pub fn gas(&self) -> &MixtureGas { self.accepted.gas() }
+    pub fn gas(&self) -> &MixtureGas {
+        self.accepted.gas()
+    }
     /// Common accepted clock after the complete composition.
-    pub fn time(&self) -> Time { self.accepted.time() }
+    pub fn time(&self) -> Time {
+        self.accepted.time()
+    }
     /// Accepted branch states in original mesh order.
-    pub fn branches(&self) -> &[MixtureEuler1d] { self.accepted.branches() }
+    pub fn branches(&self) -> &[MixtureEuler1d] {
+        self.accepted.branches()
+    }
     /// Accepted finite rigid volumes in original topology order.
-    pub fn plenums(&self) -> &[Plenum] { self.accepted.plenums() }
+    pub fn plenums(&self) -> &[Plenum] {
+        self.accepted.plenums()
+    }
     /// Retained deterministic connection order.
-    pub fn connections(&self) -> &[PlenumConnection] { self.accepted.connections() }
+    pub fn connections(&self) -> &[PlenumConnection] {
+        self.accepted.connections()
+    }
     /// Complete accepted physical inventories.
-    pub fn totals(&self) -> NetworkTotals { self.accepted.totals() }
+    pub fn totals(&self) -> NetworkTotals {
+        self.accepted.totals()
+    }
     /// Most recent complete step; refused steps leave it unchanged.
-    pub const fn last_report(&self) -> Option<DissipatingNetworkReport> { self.last_report }
+    pub const fn last_report(&self) -> Option<DissipatingNetworkReport> {
+        self.last_report
+    }
     /// Intermediate advection exchange. Add molecular and separately supplied
     /// valve receipts when reconstructing each plenum's complete storage change.
     pub fn accepted_port_exchanges(&self) -> Option<&[PortExchange]> {
-        self.last_report.map(|_| self.accepted.port_exchanges.as_slice())
+        self.last_report
+            .map(|_| self.accepted.port_exchanges.as_slice())
     }
     /// Sum of both accepted molecular half-step exchanges, in connection order.
     pub fn accepted_molecular_port_exchanges(&self) -> Option<&[PortExchange]> {
@@ -180,7 +232,8 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
     }
     /// Branch reports for intermediate conservative advection only.
     pub fn accepted_branch_transport_reports(&self) -> Option<&[StepReport]> {
-        self.last_report.map(|_| self.accepted.branch_reports.as_slice())
+        self.last_report
+            .map(|_| self.accepted.branch_reports.as_slice())
     }
     /// Release final states without a misleading intermediate transport report.
     pub fn into_network(mut self) -> MixtureNetwork1d {
@@ -189,18 +242,28 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
     }
     /// Advance D/2, A, D/2, without optional wall or valve sources.
     pub fn step(
-        &mut self, maximum_duration: Time, controls: DissipatingStepControl,
+        &mut self,
+        maximum_duration: Time,
+        controls: DissipatingStepControl,
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
-        self.step_with_sources(maximum_duration, controls, NetworkSources::default(), cancelled)
+        self.step_with_sources(
+            maximum_duration,
+            controls,
+            NetworkSources::default(),
+            cancelled,
+        )
     }
     /// Advance W/2, V/2, D/2, A, D/2, V/2, W/2, omitting absent sources.
     /// Prepare the optional operators before moving the raw network into this
     /// owner. All source receipts, finite-wall storage and gas fields publish
     /// only after the complete accepted duration; all restart together on retry.
     pub fn step_with_sources(
-        &mut self, maximum_duration: Time, controls: DissipatingStepControl,
-        sources: NetworkSources<'_, '_>, cancelled: impl FnMut() -> bool,
+        &mut self,
+        maximum_duration: Time,
+        controls: DissipatingStepControl,
+        sources: NetworkSources<'_, '_>,
+        cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
         self.step_impl(maximum_duration, controls, sources, None, cancelled)
     }
@@ -219,7 +282,11 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
         self.step_with_reservoirs_and_sources(
-            maximum_duration, controls, reservoirs, NetworkSources::default(), cancelled,
+            maximum_duration,
+            controls,
+            reservoirs,
+            NetworkSources::default(),
+            cancelled,
         )
     }
     /// Compose reservoirs with optional finite-wall and valve source halves.
@@ -231,20 +298,40 @@ impl<L: TransportLaw> DissipatingNetwork1d<L> {
         sources: NetworkSources<'_, '_>,
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
-        self.step_impl(maximum_duration, controls, sources, Some(reservoirs), cancelled)
+        self.step_impl(
+            maximum_duration,
+            controls,
+            sources,
+            Some(reservoirs),
+            cancelled,
+        )
     }
     /// Existing wall/molecular API, using the common optional-source transaction.
     pub fn step_with_wall(
-        &mut self, wall: &mut NetworkWallOperator, maximum_duration: Time,
-        controls: DissipatingStepControl, wall_controls: WallControl,
+        &mut self,
+        wall: &mut NetworkWallOperator,
+        maximum_duration: Time,
+        controls: DissipatingStepControl,
+        wall_controls: WallControl,
         cancelled: impl FnMut() -> bool,
     ) -> Result<DissipatingNetworkReport, DissipatingNetworkError> {
-        self.step_with_sources(maximum_duration, controls,
-            NetworkSources { wall: Some((wall, wall_controls)), valves: None }, cancelled)
+        self.step_with_sources(
+            maximum_duration,
+            controls,
+            NetworkSources {
+                wall: Some((wall, wall_controls)),
+                valves: None,
+            },
+            cancelled,
+        )
     }
 }
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), DissipatingNetworkError> {
-    if cancelled() { Err(DissipatingNetworkError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(DissipatingNetworkError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

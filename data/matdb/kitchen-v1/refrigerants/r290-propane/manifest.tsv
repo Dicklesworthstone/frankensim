@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-refrigerant-r290-propane
+redistribution	permitted	Public-domain NIST Chemistry WebBook critical constants and ASHRAE Standard 34 nominal blend compositions; attribution retained
+citation	Commercial hydrocarbon refrigerant R-290 (propane, ASHRAE 34 safety class A3, low GWP); critical & blend data [provenance:measured/derived/fitted]: Lemmon, McLinden & Wagner (2009) J Chem Eng Data 54(12):3141-3180; ASHRAE Standard 34 safety class A3; Peneloux shift [provenance:fitted] at 273.15 K / 0.8 MPa NIST rho=529.1 kg/m^3
+license	CC0-1.0-NIST-Public-Domain-With-Literature-Citations
+source	primary	constitutive.tsv	constitutive-v1

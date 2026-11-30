@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Kitchen tests · FrankenSim</title>
+  <meta name="description" content="Commercial kitchen equipment and cooking processes computed from first-principles physics, graded against ASTM, ASHRAE, USDA and physical sensor telemetry with dual repeatability rulers and three mandatory null baselines.">
+  <meta name="theme-color" content="#0b0d10">
+  <meta property="og:title" content="Kitchen tests · FrankenSim">
+  <meta property="og:description" content="Public engineering verification dashboard for all 19 commercial kitchen appliance and process families on frankensim.org/kitchen-tests/.">
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0d10'/%3E%3Cpath d='M6 23h20M9 19c0-5 3-8 7-11 4 3 7 6 7 11H9z' fill='none' stroke='%23e0a95b' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site">
+    <div class="wrap bar">
+      <a class="brand" href="#/overview" aria-label="Kitchen tests, overview">
+        <svg viewBox="0 0 32 32" aria-hidden="true">
+          <path d="M5 24h22M8 20c0-5.2 3.2-8.5 8-12 4.8 3.5 8 6.8 8 12H8z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="M13 20c0-2.6 1.2-4.4 3-6 1.8 1.6 3 3.4 3 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+        <span><b>Kitchen tests</b><small>FrankenSim · frankensim.org/kitchen-tests/</small></span>
+      </a>
+      <nav aria-label="Main">
+        <a href="#/overview" data-view="overview">Overview</a>
+        <a href="#/exemplars" data-view="exemplars">3D Exemplars</a>
+        <a href="#/shift" data-view="shift">Shifts</a>
+        <a href="#/method" data-view="method">How we grade</a>
+        <a href="#/decisions" data-view="decisions">Decisions</a>
+        <a href="#/provenance" data-view="provenance">Provenance</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <p class="loading">Loading kitchen verification ledger…</p>
+  </main>
+
+  <footer class="site">
+    <div class="wrap">
+      <div class="disclaimer-banner" role="note" aria-label="Non-waivable regulatory boundary">
+        <strong>PreOperationalDesignScreen / NoRegulatoryCertification</strong>
+        <span>
+          Non-waivable scope boundary: all thermal, cooling, pasteurization, holding, ventilation, and energy
+          outputs published on <code>frankensim.org/kitchen-tests/</code> are pre-operational engineering
+          design screens computed from first-principles physics. They are NOT regulatory HACCP certification,
+          health-department variance approval, NSF/UL compliance certification, or a substitute for calibrated
+          physical probe verification in live foodservice operations.
+        </span>
+      </div>
+      <div class="footer-meta">
+        <span id="built">Public verification site for FrankenSim Commercial Kitchen Digital Twins.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

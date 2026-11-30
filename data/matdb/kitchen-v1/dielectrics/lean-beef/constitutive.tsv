@@ -1,0 +1,31 @@
+frankensim.constitutive-source.v1
+model	freq_2450mhz	kitchen-debye-ohmic-dielectric-v1	1	0	zero	bounded
+parameter	freq_2450mhz	freq_hz	2.45e9	Hz
+parameter	freq_2450mhz	t_ref_k	298.15	K
+parameter	freq_2450mhz	eps_prime_ref	52	1
+parameter	freq_2450mhz	deps_prime_dt	-0.14	K^-1
+parameter	freq_2450mhz	eps_double_prime_dipolar_ref	10.8	1
+parameter	freq_2450mhz	deps_double_prime_dt	-0.04	K^-1
+parameter	freq_2450mhz	sigma_ionic_ref	0.85	S/m
+parameter	freq_2450mhz	dsigma_dt	0.022	S/m/K
+parameter	freq_2450mhz	dsigma_dsalt	115	S/m
+parameter	freq_2450mhz	moisture_coupling_eps_prime	68	1
+parameter	freq_2450mhz	moisture_coupling_eps_loss	18	1
+validity	freq_2450mhz	T	273.15	373.15	K
+validity	freq_2450mhz	X_w	0.45	0.78	1
+validity	freq_2450mhz	X_salt	0	0.05	1
+model	freq_915mhz	kitchen-debye-ohmic-dielectric-v1	1	0	zero	bounded
+parameter	freq_915mhz	freq_hz	9.15e8	Hz
+parameter	freq_915mhz	t_ref_k	298.15	K
+parameter	freq_915mhz	eps_prime_ref	55.5	1
+parameter	freq_915mhz	deps_prime_dt	-0.12	K^-1
+parameter	freq_915mhz	eps_double_prime_dipolar_ref	5.2	1
+parameter	freq_915mhz	deps_double_prime_dt	-0.02	K^-1
+parameter	freq_915mhz	sigma_ionic_ref	0.85	S/m
+parameter	freq_915mhz	dsigma_dt	0.022	S/m/K
+parameter	freq_915mhz	dsigma_dsalt	115	S/m
+parameter	freq_915mhz	moisture_coupling_eps_prime	72	1
+parameter	freq_915mhz	moisture_coupling_eps_loss	22	1
+validity	freq_915mhz	T	273.15	373.15	K
+validity	freq_915mhz	X_w	0.45	0.78	1
+validity	freq_915mhz	X_salt	0	0.05	1

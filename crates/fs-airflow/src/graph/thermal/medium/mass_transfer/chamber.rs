@@ -17,8 +17,8 @@
 
 use super::laminar_plate::LaminarPlateGeometry;
 use super::{
-    BinaryDiffusionMaterial, GasFilmError, LaminarPlateFilmConditions,
-    ResolvedMaterialStatePoint, SpeciesId, Temperature, Pressure, Length, typed,
+    BinaryDiffusionMaterial, GasFilmError, LaminarPlateFilmConditions, Length, Pressure,
+    ResolvedMaterialStatePoint, SpeciesId, Temperature, typed,
 };
 use fs_material::sublimation::gas::accommodation::ThermalAccommodation;
 use fs_material::sublimation::gas::chamber::coating::resistance::{
@@ -32,13 +32,10 @@ use fs_material::sublimation::gas::chamber::coating::resistance::{
         advance_growing_resistive_chamber_resolved,
     },
 };
-use fs_material::thermochemical_gas::{
-    ThermochemicalGasModel,
-    energy::parcel::ClosedGasParcel,
-};
+use fs_material::thermochemical_gas::{ThermochemicalGasModel, energy::parcel::ClosedGasParcel};
 use fs_qty::semantic::QuantityKind;
-use fs_thermal::sublimation::coating::resistance::geometry::ConductiveCoatingGeometry;
 use fs_thermal::sublimation::SublimationError;
+use fs_thermal::sublimation::coating::resistance::geometry::ConductiveCoatingGeometry;
 use std::collections::BTreeMap;
 
 /// Conservative exclusion of high vapor loading from the dilute plate model.
@@ -127,16 +124,18 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
             let surface = rows.get(&id).ok_or(GasFilmError::Invalid(
                 "gas-film binding references an unknown surface",
             ))?;
-            if binding.source.context.axes().keys().any(|axis| {
-                axis != "temperature" && axis != "pressure"
-            }) {
+            if binding
+                .source
+                .context
+                .axes()
+                .keys()
+                .any(|axis| axis != "temperature" && axis != "pressure")
+            {
                 return Err(GasFilmError::Invalid(
                     "live binary diffusivity requires only canonical temperature/pressure context axes",
                 ));
             }
-            let (_, selected) = evaluate(
-                binding, surface, gas, None, &mut cancelled,
-            )?;
+            let (_, selected) = evaluate(binding, surface, gas, None, &mut cancelled)?;
             films.push(SelectedFilm {
                 id,
                 vapor: surface.binding.species.clone(),
@@ -145,19 +144,26 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
             });
         }
         poll(&mut cancelled)?;
-        Ok(Self { films, maximum_surfaces })
+        Ok(Self {
+            films,
+            maximum_surfaces,
+        })
     }
 
     /// Original physical strip and source binding; no material-name inference.
     pub fn binding(&self, id: u64) -> Option<&LaminarPlateFilmBinding<'m>> {
-        self.films.binary_search_by_key(&id, |film| film.id)
-            .ok().map(|index| &self.films[index].binding)
+        self.films
+            .binary_search_by_key(&id, |film| film.id)
+            .ok()
+            .map(|index| &self.films[index].binding)
     }
 
     /// Actual selected diffusivity law at preparation, retained across trials.
     pub fn selected_diffusivity(&self, id: u64) -> Option<&ResolvedMaterialStatePoint> {
-        self.films.binary_search_by_key(&id, |film| film.id)
-            .ok().map(|index| &self.films[index].selected)
+        self.films
+            .binary_search_by_key(&id, |film| film.id)
+            .ok()
+            .map(|index| &self.films[index].selected)
     }
 
     /// Fill reusable coefficients from current canonical rows and current gas.
@@ -200,18 +206,18 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
                 poll(cancelled)?;
                 rows.next();
             }
-            let surface = rows.next().filter(|surface| surface.id == film.id)
-                .ok_or(GasFilmError::Invalid(
+            let surface = rows.next().filter(|surface| surface.id == film.id).ok_or(
+                GasFilmError::Invalid(
                     "prepared gas-film surface is missing from the current roster",
-                ))?;
+                ),
+            )?;
             if surface.binding.species != film.vapor {
                 return Err(GasFilmError::Invalid(
                     "prepared gas film cannot change its volatile species",
                 ));
             }
-            let (coefficient, _) = evaluate(
-                &film.binding, surface, gas, Some(&film.selected), cancelled,
-            )?;
+            let (coefficient, _) =
+                evaluate(&film.binding, surface, gas, Some(&film.selected), cancelled)?;
             coefficients.insert(film.id, coefficient);
         }
         poll(cancelled)
@@ -231,8 +237,10 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
             // Structural identity against the original validated planar shape.
             // Equal exposed areas or rounded curvature tangents are insufficient.
             let planar = ConductiveCoatingGeometry::planar(
-                geometry.geometry().density_kg_m3(), geometry.contact_area_m2(),
-            ).map_err(GasFilmError::Surface)?;
+                geometry.geometry().density_kg_m3(),
+                geometry.contact_area_m2(),
+            )
+            .map_err(GasFilmError::Surface)?;
             if geometry != planar {
                 return Err(GasFilmError::Invalid(
                     "laminar flat-plate gas films require planar growing layers",
@@ -286,8 +294,10 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<GasGrowingCoatingCandidate<'catalog>, GasResistiveFilmError<GasFilmError>> {
         self.admit_planar_layers(
-            |id| layers.get(&id).map(|layer| layer.geometry), &mut cancelled,
-        ).map_err(GasResistiveFilmError::Source)?;
+            |id| layers.get(&id).map(|layer| layer.geometry),
+            &mut cancelled,
+        )
+        .map_err(GasResistiveFilmError::Source)?;
         advance_growing_resistive_chamber_resolved(
             surfaces,
             layers,
@@ -318,8 +328,10 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<GasGrowingCoatingCandidate<'catalog>, GasResistiveFilmError<GasFilmError>> {
         self.admit_planar_layers(
-            |id| layers.get(&id).map(|layer| layer.geometry), &mut cancelled,
-        ).map_err(GasResistiveFilmError::Source)?;
+            |id| layers.get(&id).map(|layer| layer.geometry),
+            &mut cancelled,
+        )
+        .map_err(GasResistiveFilmError::Source)?;
         advance_growing_integrated_chamber_resolved(
             surfaces,
             layers,
@@ -336,7 +348,11 @@ impl<'m> SourceLaminarPlateChamberFilms<'m> {
 }
 
 fn poll(cancelled: &mut dyn FnMut() -> bool) -> Result<(), GasFilmError> {
-    if cancelled() { Err(GasFilmError::Cancelled) } else { Ok(()) }
+    if cancelled() {
+        Err(GasFilmError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 fn evaluate(
@@ -356,33 +372,45 @@ fn evaluate(
     let vapor = &surface.binding.species;
     let vapor_fraction = binary_vapor_fraction(&binding.source, vapor, gas, cancelled)?;
     let bulk = gas.state().state();
-    let surface_temperature = (surface.deposit_temperature)(
-        surface.state.deposit.specific_enthalpy_j_kg,
-    ).map_err(GasFilmError::Surface)?;
+    let surface_temperature =
+        (surface.deposit_temperature)(surface.state.deposit.specific_enthalpy_j_kg)
+            .map_err(GasFilmError::Surface)?;
     let [minimum_k, maximum_k] = surface.law.temperature_range_k();
-    if !minimum_k.is_finite() || minimum_k <= 0.0
-        || !maximum_k.is_finite() || maximum_k < minimum_k
+    if !minimum_k.is_finite() || minimum_k <= 0.0 || !maximum_k.is_finite() || maximum_k < minimum_k
     {
-        return Err(GasFilmError::Invalid("invalid original coating-temperature domain"));
+        return Err(GasFilmError::Invalid(
+            "invalid original coating-temperature domain",
+        ));
     }
     if !surface_temperature.is_finite()
-        || surface_temperature < minimum_k || surface_temperature > maximum_k
+        || surface_temperature < minimum_k
+        || surface_temperature > maximum_k
     {
-        return Err(GasFilmError::Surface(SublimationError::TemperatureOutOfRange {
-            temperature_k: surface_temperature, minimum_k, maximum_k,
-        }));
+        return Err(GasFilmError::Surface(
+            SublimationError::TemperatureOutOfRange {
+                temperature_k: surface_temperature,
+                minimum_k,
+                maximum_k,
+            },
+        ));
     }
     poll(cancelled)?;
-    let phase = surface.law.properties(surface_temperature).map_err(GasFilmError::Surface)?;
+    let phase = surface
+        .law
+        .properties(surface_temperature)
+        .map_err(GasFilmError::Surface)?;
     if !phase.saturation_pressure_pa.is_finite() || phase.saturation_pressure_pa < 0.0 {
-        return Err(GasFilmError::Invalid("invalid original coating saturation pressure"));
+        return Err(GasFilmError::Invalid(
+            "invalid original coating saturation pressure",
+        ));
     }
     let saturation_fraction = phase.saturation_pressure_pa / bulk.pressure;
     // The original two-temperature molecular owner balances at
     // p_v = p_sat(T_d) sqrt(T_g/T_d), not simply p_sat(T_d).
-    let kinetic_fraction = saturation_fraction
-        * fs_math::det::sqrt(bulk.temperature / surface_temperature);
-    if [vapor_fraction, saturation_fraction, kinetic_fraction].into_iter()
+    let kinetic_fraction =
+        saturation_fraction * fs_math::det::sqrt(bulk.temperature / surface_temperature);
+    if [vapor_fraction, saturation_fraction, kinetic_fraction]
+        .into_iter()
         .any(|fraction| !fraction.is_finite() || fraction < 0.0 || fraction > ceiling)
     {
         return Err(GasFilmError::OutsideDilute {
@@ -392,8 +420,15 @@ fn evaluate(
             maximum_vapor_mole_fraction: ceiling,
         });
     }
-    evaluate_original_film(binding, vapor, surface_temperature, gas, previous, cancelled)
-        .map(|(_, coefficient, selected)| (coefficient, selected))
+    evaluate_original_film(
+        binding,
+        vapor,
+        surface_temperature,
+        gas,
+        previous,
+        cancelled,
+    )
+    .map(|(_, coefficient, selected)| (coefficient, selected))
 }
 
 // The liquid and solid adapters share chemical admission and original
@@ -412,11 +447,17 @@ pub(super) fn binary_vapor_fraction(
             "surface vapor must belong to two distinct binary-film species",
         ));
     }
-    let carrier = if &pair[0] == vapor { &pair[1] } else { &pair[0] };
+    let carrier = if &pair[0] == vapor {
+        &pair[1]
+    } else {
+        &pair[0]
+    };
     let species = gas.model().thermodynamics().components();
     let fractions = gas.model().thermodynamics().mole_composition().fractions();
     if fractions.len() != species.len() {
-        return Err(GasFilmError::Invalid("gas composition and species roster disagree"));
+        return Err(GasFilmError::Invalid(
+            "gas composition and species roster disagree",
+        ));
     }
     let mut has_carrier = false;
     let mut vapor_fraction = 0.0;
@@ -426,12 +467,18 @@ pub(super) fn binary_vapor_fraction(
             return Err(GasFilmError::Invalid("invalid current gas mole fraction"));
         }
         // A catalog entry with zero inventory is not an active constituent.
-        if fraction == 0.0 { continue; }
+        if fraction == 0.0 {
+            continue;
+        }
         if !pair.contains(component.species()) {
-            return Err(GasFilmError::Invalid("gas contains a foreign active binary-film species"));
+            return Err(GasFilmError::Invalid(
+                "gas contains a foreign active binary-film species",
+            ));
         }
         has_carrier |= component.species() == carrier;
-        if component.species() == vapor { vapor_fraction = fraction; }
+        if component.species() == vapor {
+            vapor_fraction = fraction;
+        }
     }
     if !has_carrier {
         return Err(GasFilmError::Invalid(
@@ -452,8 +499,9 @@ pub(super) fn evaluate_original_film(
     let bulk = gas.state().state();
     let temperature = match binding.property_temperature {
         ChamberFilmTemperature::Bulk => bulk.temperature,
-        ChamberFilmTemperature::MeanSurfaceAndBulk =>
-            0.5 * surface_temperature + 0.5 * bulk.temperature,
+        ChamberFilmTemperature::MeanSurfaceAndBulk => {
+            0.5 * surface_temperature + 0.5 * bulk.temperature
+        }
     };
     let conditions = LaminarPlateFilmConditions {
         start: Length::new(binding.geometry.start_m),
@@ -470,22 +518,41 @@ pub(super) fn evaluate_original_film(
         // it for the bulk convention and the equal-temperature mean limit.
         None
     } else {
-        let point = gas.point().clone()
-            .with_quantity("temperature", typed(QuantityKind::AbsoluteTemperature), temperature)
-            .and_then(|point| point.with_quantity(
-                "pressure", typed(QuantityKind::Pressure), bulk.pressure,
-            ))
+        let point = gas
+            .point()
+            .clone()
+            .with_quantity(
+                "temperature",
+                typed(QuantityKind::AbsoluteTemperature),
+                temperature,
+            )
+            .and_then(|point| {
+                point.with_quantity("pressure", typed(QuantityKind::Pressure), bulk.pressure)
+            })
             .map_err(GasFilmError::Query)?;
         poll(cancelled)?;
-        Some(gas.model().evaluate(&point).map_err(GasFilmError::Material)?)
+        Some(
+            gas.model()
+                .evaluate(&point)
+                .map_err(GasFilmError::Material)?,
+        )
     };
     poll(cancelled)?;
     let fluid = film_state.as_ref().unwrap_or_else(|| gas.state());
     let mut checkpoint = || cancelled();
     let result = super::evaluate(
-        fluid, &binding.source, vapor, conditions, previous, &mut checkpoint,
+        fluid,
+        &binding.source,
+        vapor,
+        conditions,
+        previous,
+        &mut checkpoint,
     )?;
-    Ok((temperature, result.mass_transfer_coefficient_m_s(), result.diffusion.material))
+    Ok((
+        temperature,
+        result.mass_transfer_coefficient_m_s(),
+        result.diffusion.material,
+    ))
 }
 
 #[cfg(test)]

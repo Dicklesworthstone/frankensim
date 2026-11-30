@@ -1,0 +1,11 @@
+frankensim.constitutive-source.v1
+model	yolk_coagulation	kitchen-protein-denaturation-v1	1	1	zero	bounded
+parameter	yolk_coagulation	pre_exponential_a	1.2e35	s^-1
+parameter	yolk_coagulation	activation_energy_ea	246000	J/mol
+parameter	yolk_coagulation	t_onset_k	338.15	K
+parameter	yolk_coagulation	t_peak_k	343.15	K
+parameter	yolk_coagulation	reaction_order	1	1
+parameter	yolk_coagulation	denaturation_enthalpy	6500	J/kg
+parameter	yolk_coagulation	expulsion_pressure_scale	9500	Pa
+validity	yolk_coagulation	T	313.15	378.15	K
+validity	yolk_coagulation	pH	5.8	6.8	1

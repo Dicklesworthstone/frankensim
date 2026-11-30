@@ -190,8 +190,9 @@ pub struct OpenOptions {
     pub maximum_edge_level: u32,
     /// 4 or 8 Gauss points per Duffy coordinate.
     pub triangle_order: usize,
-    /// 0..=2, the existing antipodal angular rule. It bounds the band:
-    /// `PreparedScreen::new` refuses k * diameter above ANGULAR_REACH * 2^r.
+    /// 0..=2: accuracy rung of the `k * diameter`-scaled antipodal spherical
+    /// Gauss-Legendre angular rule (`r = 0` baseline <= 4e-6, `r = 1` tight <= 5e-10,
+    /// `r = 2` machine-grade <= 2e-15 across `k * diameter <= MAX_ANGULAR_BAND`).
     pub angular_refinement: u32,
     pub maximum_unknowns: usize,
     pub maximum_cache_bytes: usize,
@@ -225,7 +226,55 @@ pub struct OpenOptions {
 /// chart: it is the free disc's edge diffraction, not the rule, and the test
 /// admits 1.5 dB. Unguarded, kD 45 solved 24 to 29 dB high at a backward
 /// residual near 1e-15, so past the chart nothing else refuses.
+/// Legacy reach per `2^r` of the former fixed-ladder composite `mu` angular rule
+/// (retained for API compatibility; open screens now scale the spherical
+/// Gauss-Legendre rule directly with `k * diameter` up to [`MAX_ANGULAR_BAND`]).
 pub const ANGULAR_REACH: f64 = 9.0;
+
+/// Declared `highest_k * vertex_diameter` ceiling of the `kD`-scaled antipodal
+/// spherical Gauss-Legendre angular rule (covers `kD <= 256`, e.g. >30 kHz on
+/// an 18-inch cymbal, with `<= 164^2 = 26,896` antipodal directions at `r = 2`).
+/// Higher bands refuse before any allocation or assembly.
+pub const MAX_ANGULAR_BAND: f64 = 256.0;
+
+/// Choose the antipodal spherical Gauss-Legendre polar order `N` (`N^2` antipodal
+/// direction pairs) from the screen's acoustic diameter `band = highest_k * D`
+/// and declared accuracy rung `refinement` (`0..=2`).
+///
+/// Uses the Rokhlin excess-bandwidth degree `L(kD, r)` plus `+2` for the dipole
+/// normal factor `(n_i . s)(n_j . s)` so product Gauss-Legendre of order `N`
+/// (`2N - 1 >= L + 2`) resolves `cos(k s.(x-y))` and `|far_field(s)|^2` across
+/// all orientations without the polar `sqrt(1 - mu^2)` boundary-layer loss of
+/// uniform `mu`-block rules:
+/// - `r = 0`: worst plane-wave kernel error `<= 4e-6` over `kD in [0, 256]` (floor `N = 8`, 64 dirs)
+/// - `r = 1`: worst plane-wave kernel error `<= 5e-10` over `kD in [0, 256]` (floor `N = 12`, 144 dirs)
+/// - `r = 2`: worst plane-wave kernel error `<= 2e-15` over `kD in [0, 256]` (floor `N = 16`, 256 dirs)
+pub(super) fn angular_order_for_band(
+    band: f64,
+    refinement: u32,
+) -> Result<usize, HelmholtzError> {
+    if !band.is_finite() || band < 0.0 || band > MAX_ANGULAR_BAND {
+        return Err(bad("open screen band exceeds its angular-resolution chart"));
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let kd_ceil = band.ceil() as u64;
+    let mut cbrt = 0_u64;
+    while cbrt.saturating_mul(cbrt).saturating_mul(cbrt) < kd_ceil {
+        cbrt += 1;
+    }
+    let (l_req, floor) = match refinement {
+        0 => (kd_ceil + (5 * cbrt).div_ceil(2) + 10, 8_usize),
+        1 => (kd_ceil + (9 * cbrt).div_ceil(2) + 14, 12_usize),
+        2 => (kd_ceil + 7 * cbrt + 20, 16_usize),
+        _ => {
+            return Err(bad(
+                "invalid open screen frequency or quadrature/work declaration",
+            ));
+        }
+    };
+    #[allow(clippy::cast_possible_truncation)]
+    Ok(((l_req as usize + 3) / 2).max(floor))
+}
 
 /// The largest distance between two vertices. It bounds every pair of
 /// points on the triangles.
@@ -284,6 +333,7 @@ pub struct PreparedScreen<'a> {
     dof: Vec<Option<usize>>,
     n: usize,
     options: OpenOptions,
+    angular_order: usize,
     highest_k: f64,
     static_curl: Vec<f64>,
     static_normal: Vec<f64>,
@@ -352,12 +402,11 @@ impl<'a> PreparedScreen<'a> {
                 panels_per_wavelength: ppw,
             });
         }
-        // The band the requested angular rule resolves, read from the options
-        // the assembly will use, not from the refinement cap.
-        let reach = ANGULAR_REACH * f64::from(1_u32 << options.angular_refinement);
-        if highest_k * vertex_diameter(&surface.vertices) > reach {
-            return Err(bad("open screen band exceeds its angular-resolution chart"));
-        }
+        // Scale the antipodal spherical Gauss-Legendre rule directly with
+        // highest_k * vertex_diameter; refuse above MAX_ANGULAR_BAND before
+        // any storage allocation or assembly.
+        let band = highest_k * vertex_diameter(&surface.vertices);
+        let angular_order = angular_order_for_band(band, options.angular_refinement)?;
         let count = n
             .checked_mul(n)
             .ok_or_else(|| bad("open screen storage overflow"))?;
@@ -378,7 +427,7 @@ impl<'a> PreparedScreen<'a> {
                 maximum_bytes: options.maximum_cache_bytes,
             });
         }
-        if work(n, nf, options) > u128::from(options.maximum_work) {
+        if work(n, nf, options, angular_order) > u128::from(options.maximum_work) {
             return Err(bad("open hypersingular frequency work cap exceeded"));
         }
         let samples = facets
@@ -392,6 +441,7 @@ impl<'a> PreparedScreen<'a> {
             dof,
             n,
             options,
+            angular_order,
             highest_k,
             static_curl: zeroed(count, 0.0)?,
             static_normal: zeroed(count, 0.0)?,
@@ -466,8 +516,16 @@ impl<'a> PreparedScreen<'a> {
     pub fn cache_bytes(&self) -> usize {
         self.bytes
     }
+    /// Polar order `N` of the `k * diameter`-scaled spherical Gauss-Legendre rule.
+    pub const fn angular_order(&self) -> usize {
+        self.angular_order
+    }
+    /// Antipodal direction-pair count (`N^2`) of the outgoing Gram and power rule.
+    pub const fn angular_directions(&self) -> usize {
+        self.angular_order * self.angular_order
+    }
     pub fn frequency_work(&self) -> u128 {
-        work(self.n, self.facets.len(), self.options)
+        work(self.n, self.facets.len(), self.options, self.angular_order)
     }
     fn admit_work(&self) -> Result<(), HelmholtzError> {
         if self.frequency_work() > u128::from(self.options.maximum_work) {
@@ -606,7 +664,7 @@ impl<'a> PreparedScreen<'a> {
             // Im N is the exact plane-wave identity discretized as a Gram
             // form. No clipping of a resistance or of an eigenvalue occurs.
             if workers <= 1 {
-                for (direction, weight) in directions(self.options.angular_refinement) {
+                for (direction, weight) in spherical_gl_directions(self.angular_order) {
                     poll(cancelled)?;
                     let c = self.coefficients(k.re, direction);
                     let scale = k.re * weight / (8.0 * PI * PI);
@@ -619,7 +677,7 @@ impl<'a> PreparedScreen<'a> {
             } else {
                 // Each entry still takes its directions in the serial order.
                 poll(cancelled)?;
-                let terms: Vec<(f64, Vec<C64>)> = directions(self.options.angular_refinement)
+                let terms: Vec<(f64, Vec<C64>)> = spherical_gl_directions(self.angular_order)
                     .into_iter()
                     .map(|(direction, weight)| {
                         (
@@ -1000,13 +1058,12 @@ impl<'a> PreparedScreen<'a> {
     }
 }
 
-fn work(n: usize, facets: usize, options: OpenOptions) -> u128 {
+fn work(n: usize, facets: usize, options: OpenOptions, angular_order: usize) -> u128 {
     let n = n as u128;
     let f = facets as u128;
     let q = options.triangle_order as u128;
-    n * n * n
-        + f * f * q.pow(4) * 96
-        + (64_u128 << (2 * options.angular_refinement)) * (n * n + f * q * q * 24)
+    let directions = (angular_order as u128) * (angular_order as u128);
+    n * n * n + f * f * q.pow(4) * 96 + directions * (n * n + f * q * q * 24)
 }
 
 /// Pressure jump in Pa, with zero free-edge nodal values. A field borrows its
@@ -1059,7 +1116,7 @@ impl JumpSolution<'_, '_> {
     }
     pub fn radiated_power_w(&self) -> Result<f64, HelmholtzError> {
         let mut sum = 0.0;
-        for (d, w) in directions(self.prepared.options.angular_refinement) {
+        for (d, w) in spherical_gl_directions(self.prepared.angular_order) {
             sum += w
                 * (self.far_field(d)?.abs().powi(2) + self.far_field(d.map(|v| -v))?.abs().powi(2));
         }
@@ -1098,5 +1155,252 @@ impl JumpSolution<'_, '_> {
         crate::near_field::linear::open_pressure(
             self.k.re, &triangles, &normals, &jumps, points, separation, options, cancelled,
         )
+    }
+}
+
+#[cfg(test)]
+mod angular_scaling_tests {
+    use super::*;
+
+    fn rectangular_ribbon(length_m: f64, width_m: f64, nx: usize, ny: usize) -> OpenPanels {
+        let mut vertices = Vec::with_capacity((nx + 1) * (ny + 1));
+        for iy in 0..=ny {
+            let y = -0.5 * width_m + width_m * (iy as f64) / (ny as f64);
+            for ix in 0..=nx {
+                let x = -0.5 * length_m + length_m * (ix as f64) / (nx as f64);
+                vertices.push([x, y, 0.0]);
+            }
+        }
+        let idx = |ix: usize, iy: usize| iy * (nx + 1) + ix;
+        let mut triangles = Vec::with_capacity(2 * nx * ny);
+        for iy in 0..ny {
+            for ix in 0..nx {
+                let a = idx(ix, iy);
+                let b = idx(ix + 1, iy);
+                let c = idx(ix + 1, iy + 1);
+                let d = idx(ix, iy + 1);
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+        OpenPanels::new(vertices, triangles).expect("valid rectangular open ribbon")
+    }
+
+    #[test]
+    fn spherical_gl_rule_resolves_plane_wave_and_dipole_kernels_across_kd_band() {
+        for bad_band in [-1.0, f64::NAN, f64::INFINITY, MAX_ANGULAR_BAND + 1.0e-6] {
+            assert!(matches!(
+                angular_order_for_band(bad_band, 2),
+                Err(HelmholtzError::BadParameter {
+                    what: "open screen band exceeds its angular-resolution chart"
+                })
+            ));
+        }
+
+        let tolerances = [1.0e-5, 1.0e-9, 1.0e-13];
+        for kd in [0.5, 5.0, 18.0, 35.0, 45.0, 59.0, 72.0, 100.0, 150.0] {
+            let exact_sinc = det::sin(kd) / kd;
+            // Exact 1/(4*pi) int_{S^2} s_z^2 cos(k s.R) dOmega for R perpendicular to z:
+            // equals j_1(kD)/(kD) = (sin(kD)/(kD)^2 - cos(kD)/kD) / kD.
+            let exact_dip = (det::sin(kd) / (kd * kd) - det::cos(kd) / kd) / kd;
+            let mut prev_order = 0usize;
+            for r in 0..=2_u32 {
+                let order = angular_order_for_band(kd, r).expect("admitted kD band");
+                assert!(
+                    order > prev_order,
+                    "refinement order must strictly grow across r=0..=2 at kD={kd}"
+                );
+                prev_order = order;
+                let dirs = spherical_gl_directions(order);
+                assert_eq!(dirs.len(), order * order);
+
+                let area: f64 = dirs.iter().map(|(_, w)| 2.0 * w).sum();
+                assert!(
+                    (area - 4.0 * PI).abs() < 1.0e-12,
+                    "sphere quadrature area at order={order}: {area}"
+                );
+
+                let mut worst_sinc = 0.0_f64;
+                let mut worst_dip = 0.0_f64;
+                let dphi = PI / (order as f64);
+                for theta in [0.0, 0.35, 0.25 * PI, 1.15, 0.5 * PI] {
+                    for phi0 in [0.0, 0.5 * dphi] {
+                        let r_vec = [
+                            kd * det::sin(theta) * det::cos(phi0),
+                            kd * det::sin(theta) * det::sin(phi0),
+                            kd * det::cos(theta),
+                        ];
+                        let mut acc = 0.0_f64;
+                        let mut acc_dip = 0.0_f64;
+                        for &(s, w) in &dirs {
+                            let c = det::cos(dot(s, r_vec));
+                            acc += w * c;
+                            acc_dip += w * (s[2] * s[2]) * c;
+                        }
+                        worst_sinc = worst_sinc.max((acc / (2.0 * PI) - exact_sinc).abs());
+                        if (theta - 0.5 * PI).abs() < 1.0e-12 {
+                            worst_dip = worst_dip.max((acc_dip / (2.0 * PI) - exact_dip).abs());
+                        }
+                    }
+                }
+                let tol = tolerances[r as usize];
+                assert!(
+                    worst_sinc < tol,
+                    "kD={kd} r={r} order={order}: plane-wave kernel err {worst_sinc:.3e} >= {tol:.1e}"
+                );
+                assert!(
+                    worst_dip < tol,
+                    "kD={kd} r={r} order={order}: dipole kernel err {worst_dip:.3e} >= {tol:.1e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn open_screen_solves_high_kd_bands_past_legacy_reach_with_optical_power_closure() {
+        // Slim open ribbon (L = 4.5 m, W = 0.06 m, 48x2 quads -> 47 interior unknowns):
+        // max edge ~ 0.0984 m -> ppw >= 6 up to k = 10.64 (kD = 47.9), exceeding the
+        // legacy fixed-ladder reach kD = 36 while staying fast in debug builds.
+        let ribbon45 = rectangular_ribbon(4.5, 0.06, 48, 2);
+        let medium = Medium::air();
+        let drive45 = vec![C64::ONE; ribbon45.vertices().len()];
+        let rigid45 = SurfaceBc {
+            drive_velocity: &drive45,
+            admittance: Admittance::Rigid,
+        };
+        let off_axis = [0.3, 0.2, 1.0].map(|c: f64| c / 1.13_f64.sqrt());
+
+        // kD = 45.0 (the exact band where the legacy r = 2 rule blew up by +29 dB):
+        let k45 = 10.0;
+        let mut far_fields = Vec::new();
+        let mut prev_order = 0usize;
+        for r in 0..=2_u32 {
+            let options = OpenOptions {
+                edge_level: 0,
+                maximum_edge_level: 2,
+                triangle_order: 4,
+                angular_refinement: r,
+                maximum_unknowns: 1024,
+                maximum_cache_bytes: 256_000_000,
+                maximum_work: u64::MAX,
+                workers: 2,
+            };
+            let prepared = PreparedScreen::new(&ribbon45, k45, options, || false)
+                .expect("kD-scaled open screen must admit kD=45 at all rungs");
+            assert!(prepared.angular_order() > prev_order);
+            prev_order = prepared.angular_order();
+            let sol = prepared
+                .solve(k45, medium, rigid45, || false)
+                .expect("kD=45 open screen solve must succeed");
+            assert!(
+                sol.backward_residual < 1.0e-12,
+                "kD=45 r={r}: backward residual {:.3e}",
+                sol.backward_residual
+            );
+            let radiated = sol.radiated_power_w().expect("radiated power");
+            assert!(
+                sol.driving_power_w > 0.0 && radiated > 0.0,
+                "kD=45 r={r}: non-positive power driving={} radiated={}",
+                sol.driving_power_w,
+                radiated
+            );
+            let rel_power = (sol.driving_power_w - radiated).abs() / sol.driving_power_w;
+            assert!(
+                rel_power < 1.0e-10,
+                "kD=45 r={r}: optical power balance mismatch {rel_power:.3e}"
+            );
+            far_fields.push((
+                sol.far_field([0.0, 0.0, 1.0]).expect("axis far field"),
+                sol.far_field(off_axis).expect("off-axis far field"),
+            ));
+        }
+        // r=0, r=1, r=2 must agree tightly in far-field amplitude and phase at kD=45.
+        for (label, idx) in [("r0-vs-r2", 0), ("r1-vs-r2", 1)] {
+            let tol = if idx == 0 { 1.0e-4 } else { 1.0e-8 };
+            let err_ax = (far_fields[idx].0 - far_fields[2].0).abs()
+                / far_fields[2].0.abs().max(1.0e-12);
+            let err_off = (far_fields[idx].1 - far_fields[2].1).abs()
+                / far_fields[2].1.abs().max(1.0e-12);
+            assert!(
+                err_ax < tol && err_off < tol,
+                "kD=45 {label}: far-field angular drift axis={err_ax:.3e} off={err_off:.3e}"
+            );
+        }
+
+        // kD = 72.0 (2x legacy r=2 ceiling): verify preparation, solve, and power closure.
+        // 76x2 quads on L = 4.5 m, W = 0.04 m -> max edge 0.0625 m -> ppw = 6.28 >= 6.0.
+        let ribbon72 = rectangular_ribbon(4.5, 0.04, 76, 2);
+        let drive72 = vec![C64::ONE; ribbon72.vertices().len()];
+        let rigid72 = SurfaceBc {
+            drive_velocity: &drive72,
+            admittance: Admittance::Rigid,
+        };
+        let opts72 = OpenOptions {
+            edge_level: 0,
+            maximum_edge_level: 2,
+            triangle_order: 4,
+            angular_refinement: 1,
+            maximum_unknowns: 1024,
+            maximum_cache_bytes: 256_000_000,
+            maximum_work: u64::MAX,
+            workers: 2,
+        };
+        let prep72 = PreparedScreen::new(&ribbon72, 16.0, opts72, || false)
+            .expect("kD-scaled open screen must admit kD=72");
+        assert!(prep72.angular_order() >= 54);
+        let sol72 = prep72
+            .solve(16.0, medium, rigid72, || false)
+            .expect("kD=72 open screen solve must succeed");
+        assert!(sol72.backward_residual < 1.0e-12);
+        let rad72 = sol72.radiated_power_w().expect("kD=72 radiated power");
+        let rel72 = (sol72.driving_power_w - rad72).abs() / sol72.driving_power_w;
+        assert!(
+            rel72 < 1.0e-10,
+            "kD=72 optical power balance mismatch {rel72:.3e}"
+        );
+
+        // Soft screen also scales past legacy kD=36 and refuses above MAX_ANGULAR_BAND.
+        let soft45 = soft::PreparedSoftScreen::new(
+            &ribbon45,
+            k45,
+            OpenOptions {
+                edge_level: 0,
+                maximum_edge_level: 2,
+                triangle_order: 4,
+                angular_refinement: 0,
+                maximum_unknowns: 1024,
+                maximum_cache_bytes: 256_000_000,
+                maximum_work: u64::MAX,
+                workers: 2,
+            },
+            || false,
+        )
+        .expect("kD-scaled soft screen must admit kD=45");
+        assert!(soft45.angular_order() >= 33);
+
+        // Above MAX_ANGULAR_BAND (kD = 270 > 256) with valid ppw must refuse at the angular chart.
+        let long_ribbon = rectangular_ribbon(18.0, 0.06, 360, 2);
+        let over_opts = OpenOptions {
+            edge_level: 0,
+            maximum_edge_level: 2,
+            triangle_order: 4,
+            angular_refinement: 2,
+            maximum_unknowns: 2048,
+            maximum_cache_bytes: 256_000_000,
+            maximum_work: u64::MAX,
+            workers: 1,
+        };
+        assert!(matches!(
+            PreparedScreen::new(&long_ribbon, 15.0, over_opts, || false),
+            Err(HelmholtzError::BadParameter {
+                what: "open screen band exceeds its angular-resolution chart"
+            })
+        ));
+        assert!(matches!(
+            soft::PreparedSoftScreen::new(&long_ribbon, 15.0, over_opts, || false),
+            Err(HelmholtzError::BadParameter {
+                what: "soft-screen band exceeds its angular-resolution chart"
+            })
+        ));
     }
 }

@@ -1,5 +1,23 @@
 # CONTRACT: fs-conduction
 
+## Canonical scalar diffusion operator on P1 tetrahedral FEM (`diffusion`)
+
+`fs_conduction::diffusion` implements the P1 tetrahedral finite-element
+discretisation of `fs_thermal::diffusion::ScalarDiffusionOperator` across
+heat, moisture, species and charge (bead `frankensim-rc-1109-root-3gc12.7.3`).
+Boundary, source and unit semantics are defined once in
+`crates/fs-thermal/CONTRACT.md` ("Canonical scalar diffusion operator and
+finite-cell discretisation") and applied verbatim here: outward normal flux
+`(-K grad u) . n = q_n` maps directly to `ThermalBc::Neumann`, `Robin` and
+exterior `Contact` map to `ThermalBc::Robin` (or `adiabatic` at zero
+coefficient), `IsotropicConstant`/`TensorConstant`/`IsotropicTabulated` lower
+to `ConductivityModel`, and solves delegate to `fs_conduction::solve` (steady)
+and `fs_conduction::transient::march` (linear theta transient) on the Kuhn
+tetrahedral box mesh of `CartesianGrid`. Nonlinear surface radiation, linear
+volumetric feedback, scaled anisotropic tensors, tabulated storage, and
+cell-pair interior contacts are explicitly refused by this box adapter in favor
+of their dedicated owners.
+
 ## Centered physical heat in spatial enthalpy transport
 
 Every original assembled system retains a temperature reference and the source,
@@ -6305,6 +6323,26 @@ and 1e-12 J:
   constant one, a policy with no Newton budget, and a step from 440 K that
   would cross 450 K.
 
+`ConductionBody` offers the `StageResidual` tier, so a kernel can solve it
+monolithically with its neighbours. The unknowns are the end temperature
+field, one per vertex, started at the old field. The residual is the owner's
+own step residual `C (z - T_old) + dt (K(z) z - b)` [J] by vertex, after the
+step's admission. Its derivative `C + dt J(z)` is the owner's Newton matrix,
+which is `C + dt K` for a constant conductivity. The port loads enter `b`
+alone, so the derivative holds no input. `accept` runs the owner's energy
+accounts and gate on the supplied field and books the receipt `propose` would
+book for that endpoint, entropy generation included. The owner solves nothing
+there, so on the monolithic path the receipt's residual is zero, as in every
+closed-form receipt, and convergence belongs to the kernel's Newton-Krylov
+gate.
+
+Tests: the mean, trace and k(T) bodies pass `check_stage_residual` at their
+step's end field, the residual within 1e-8 J and the derivatives within 1e-6
+relative. The lump loop through the card wall, with every node offering its
+stage residual, takes the monolithic solve under the default policy. Over 100
+steps of 2 s it stays within 1e-9 K of interface Newton, and the body's
+monolithic receipt books its own `propose`'s entropy within 1e-9 relative.
+
 Two trace ports meet through a `TraceContact`: the quadrature points of the
 owner's contact between them, `(T_a - T_b) (v_a - v_b) / R''` integrated by
 the degree-two rule over the traces' common refinement. Each `ContactPoint`
@@ -6520,8 +6558,19 @@ trace in place of a mean port, another Krylov tolerance, a k(T) body and
 that body under another Newton policy; two systems that differ in the
 body's conductivity alone are different problems (`System::problem_id`).
 
-Not covered: the entropy generated inside the body is reported as zero, a
-lower bound. No test in this crate writes a durable snapshot: fs-cli's
+Entropy: the body reports the conduction term alone,
+`dt sum_{i<j} -K_ij (T_i - T_j)^2 / (T_i T_j)` over the operator the owner
+assembles at the endpoint, the enthalpy owner's pair form. It is exact at
+steady state and a lower bound away from it: backward Euler's temporal term,
+per node `C_i ln(T1/T0) - C_i (T1 - T0) / T1 >= 0`, is not included. A
+negative sum (a positive off-diagonal stiffness entry) refuses the step by
+name and is never clipped. A body admits only insulated regions, so the
+operator holds no consistent Robin face matrix, whose off-diagonal entries
+are positive; a body that admits a Robin face must revisit this refusal.
+The steady slab test holds the term to
+`Q (1/T_cold - 1/T_hot)` of the body's two port temperatures within 1e-9.
+
+Not covered: no test in this crate writes a durable snapshot: fs-cli's
 `tests/system_command/checkpoints.rs` saves and resumes scenes of these
 bodies. Of the solvers that are not plain, the coated one's refusal is
 tested and the material-sourced one's is not, and no test builds two
@@ -6591,6 +6640,16 @@ those rows and the VJP their transpose, so the two are transposes of one
 matrix to rounding. Each tangent call costs one primal solve and one
 transpose solve per port entry. The class is `Smooth`.
 
+The body offers the `StageResidual` tier, as a conduction body does. The
+unknowns are the end specific enthalpy, started at the old field; the
+residual is the owner's Newton residual `m (h - h_old) + dt (A(T) T - b)` [J]
+from the public `evaluate_endpoint`, and the ports read `T(h)`. Its
+derivative is the tangent the owner's Newton applies, the outputs' `dT/dh`
+through the reading weights; the port loads enter `b` alone. `accept` runs
+the owner's `finish`, its accounts and joule gate, on the supplied field and
+books `propose`'s receipt through one function, with a zero residual: the
+owner solves nothing there, and convergence belongs to the kernel's gate.
+
 Construction refuses what a conduction body refuses on its boundary and
 ports: a region that is not a uniform zero-flux Neumann row, sheet
 conduction that depends on temperature, a nonzero volumetric source, an
@@ -6621,6 +6680,15 @@ declared before the first run:
   target, 1e-10 of the first residual, a step's receipt carries that
   target, above 1e-30 J and at least the residual, and a heater through
   the kernel steps the body eight times.
+- The conformance cases and the trace port's uniform-flux cases pass
+  `check_stage_residual` at their step's end: the residual within 1e-8 J,
+  the derivatives within 1e-6 relative.
+- The loop of a 20 J/K lump at 420 K, a 0.5 W/K wall and the body's left
+  end, every node offering its stage residual, takes the monolithic solve
+  under the default policy, with a zero receipt residual. Over 50 steps of
+  2 s it stays within 1e-8 K of interface Newton: the owner's 1e-10 J stop
+  is at most 7e-10 K a step on the lightest vertex. The body's monolithic
+  receipt books its own `propose`'s entropy within 1e-8 relative.
 - Refusals by name: Dirichlet and Robin regions, a volumetric source, an
   unknown, repeated or missing port, and a solver on another mesh. A step is
   refused for a field of the wrong length, a heat that is not a number, and
@@ -6645,11 +6713,29 @@ starts at another specific enthalpy, another port set, another step policy
 and another transpose policy; a body on a solver with a phase multiplier
 writes no words and reads none.
 
-Not covered: the entropy generated inside the body is reported as zero, a
-lower bound. A body on a solver that is not plain has no snapshot; of
+Entropy: the same conduction term over the owner's endpoint operator with
+its phase conductivity, refused when negative; the temporal term left out is
+per node `m_i (s(h1) - s(h0)) - m_i (h1 - h0) / T1 >= 0`. The steady slab
+test holds it to `Q (1/T_cold - 1/T_hot)` within 1e-6: the card's k(T)
+makes the discrete field not exactly planar.
+
+Not covered: a body on a solver that is not plain has no snapshot; of
 those, only the phase multiplier's refusal is tested.
 A latent plateau is the owner's and
 is not tested through ports, and the test card is synthetic. No contact
 between the traces of two enthalpy bodies is built. fs-cli's scene builds
 this body for a `conduction_body` that names a material and declares no
 heat capacity (fs-cli's contract).
+
+`ConductionBody::owned` builds a `'static` body holding its mesh, boundary,
+conductivity model and prepared capacitance without leaking heap memory,
+enforcing the same insulated-boundary, zero-source and constant-conductivity
+rules as `ConductionBody::new`. It exposes `vertex_count`,
+`total_capacitance_j_per_k` (`1^T C 1`) and `mean_temperature_k`
+(`stored_energy_j / total_capacitance_j_per_k`). Test in
+`tests/conduction_component.rs`: bit-identical step, tangent, stage residual,
+identity words and mapped trace contact against `ConductionBody::new`, plus
+refusal of temperature-dependent conductivity and non-insulated boundaries.
+No claim: `ConductionBody::owned` covers constant conductivity and uniform
+volumetric heat capacity only; temperature-dependent `k(T)` and
+`EnthalpyBody` remain on their borrowed constructors.

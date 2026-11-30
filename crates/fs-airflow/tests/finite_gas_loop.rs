@@ -109,9 +109,9 @@ fn transport(name: &str, mu: f64, k: f64) -> SpeciesTransportMaterial {
             DynViscosity::DIMS,
         ),
         (
-            PropertyKey::with_quantity(
+            PropertyKey::new(
                 "thermal_conductivity",
-                typed(QuantityKind::ThermalConductivity),
+                fs_material::state_point::THERMAL_CONDUCTIVITY_DIMS,
             ),
             k,
             fs_material::state_point::THERMAL_CONDUCTIVITY_DIMS,

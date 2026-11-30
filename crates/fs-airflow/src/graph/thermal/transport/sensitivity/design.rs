@@ -11,13 +11,15 @@
 //! shared-solid optimizer, a validated engineering requirement verdict, or an
 //! interval certificate of the least feasible scale.
 
-use std::fmt;
 use fs_exec::Cx;
 use fs_math::det;
 use fs_qty::Temperature;
+use std::fmt;
 
-use super::super::{AirSegment, BranchThermalModel, TransportError, TransportInlet,
-    TransportMarch, TransportNetwork, finite, poll, positive};
+use super::super::{
+    AirSegment, BranchThermalModel, TransportError, TransportInlet, TransportMarch,
+    TransportNetwork, finite, poll, positive,
+};
 
 /// Explicit design range, outlet requirement, and numerical work budget.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,19 +75,36 @@ pub enum CoolingSizingError {
     /// The requested node does not have a transported temperature.
     UnknownTarget { node: usize },
     /// Even the largest admitted design does not satisfy the limit.
-    Unattainable { maximum_scale: f64, outlet_temperature: Temperature },
+    Unattainable {
+        maximum_scale: f64,
+        outlet_temperature: Temperature,
+    },
     /// The work budget ended before both requested numerical tolerances held.
-    BudgetExhausted { evaluations: usize, lower_scale: f64, upper_scale: f64 },
+    BudgetExhausted {
+        evaluations: usize,
+        lower_scale: f64,
+        upper_scale: f64,
+    },
 }
 impl From<TransportError> for CoolingSizingError {
-    fn from(error: TransportError) -> Self { Self::Transport(error) }
+    fn from(error: TransportError) -> Self {
+        Self::Transport(error)
+    }
 }
 impl fmt::Display for CoolingSizingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "uniform cooling sizing: {self:?}") }
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "uniform cooling sizing: {self:?}")
+    }
 }
 impl std::error::Error for CoolingSizingError {}
 
-struct Sample { scale: f64, log_scale: f64, temperature: f64, slope: f64, march: TransportMarch }
+struct Sample {
+    scale: f64,
+    log_scale: f64,
+    temperature: f64,
+    slope: f64,
+    march: TransportMarch,
+}
 
 impl<'flow> TransportNetwork<'flow> {
     /// Rebuild the same admitted network with every h multiplied by `scale`.
@@ -105,10 +124,15 @@ impl<'flow> TransportNetwork<'flow> {
                     let mut rows = Vec::with_capacity(segments.len());
                     for segment in segments {
                         poll(cx)?;
-                        rows.push(AirSegment::new(segment.region(), segment.area_m2(),
-                            segment.htc_w_per_m2_k() * scale)?);
+                        rows.push(AirSegment::new(
+                            segment.region(),
+                            segment.area_m2(),
+                            segment.htc_w_per_m2_k() * scale,
+                        )?);
                     }
-                    if self.flow.branches[branch].flow.value() < 0.0 { rows.reverse(); }
+                    if self.flow.branches[branch].flow.value() < 0.0 {
+                        rows.reverse();
+                    }
                     BranchThermalModel::Exchange(rows)
                 }
             });
@@ -116,14 +140,29 @@ impl<'flow> TransportNetwork<'flow> {
         let mut inlets = Vec::new();
         for (node, temperature) in self.inlet_temperatures.iter().enumerate() {
             poll(cx)?;
-            if let Some(value) = temperature { inlets.push(TransportInlet { node, temperature: Temperature::new(*value) }); }
+            if let Some(value) = temperature {
+                inlets.push(TransportInlet {
+                    node,
+                    temperature: Temperature::new(*value),
+                });
+            }
         }
         let network = if self.circulation.is_some() {
-            Self::new_circulating(cx, self.flow, self.air, models,
-                Temperature::new(self.reference_k), self.config)?
-        } else { Self::new(cx, self.flow, self.air, models, &inlets, self.config)? };
+            Self::new_circulating(
+                cx,
+                self.flow,
+                self.air,
+                models,
+                Temperature::new(self.reference_k),
+                self.config,
+            )?
+        } else {
+            Self::new(cx, self.flow, self.air, models, &inlets, self.config)?
+        };
         match &self.feedback {
-            Some(feedback) => network.with_recirculation(cx, feedback.links.clone(), feedback.tolerance_k),
+            Some(feedback) => {
+                network.with_recirculation(cx, feedback.links.clone(), feedback.tolerance_k)
+            }
             None => Ok(network),
         }
     }
@@ -133,36 +172,58 @@ impl<'flow> TransportNetwork<'flow> {
     /// Newton uses one adjoint per candidate; bisection preserves the bracket.
     /// Success always returns the PASSING side, never an infeasible midpoint.
     /// The lower-bound case makes no claim of feasibility below that bound.
-    pub fn size_uniform_cooling(&self, cx: &Cx<'_>, request: UniformCoolingRequest)
-        -> Result<UniformCoolingDesign, CoolingSizingError>
-    {
+    pub fn size_uniform_cooling(
+        &self,
+        cx: &Cx<'_>,
+        request: UniformCoolingRequest,
+    ) -> Result<UniformCoolingDesign, CoolingSizingError> {
         poll(cx)?;
-        for (name, value) in [("sizing wall temperature", request.wall_temperature.value()),
-            ("sizing outlet limit", request.outlet_limit.value()), ("minimum conductance scale", request.minimum_scale),
-            ("maximum conductance scale", request.maximum_scale), ("sizing kelvin tolerance", request.temperature_tolerance_k),
-            ("sizing logarithmic tolerance", request.log_scale_tolerance)] { positive(value, name)?; }
-        if request.minimum_scale >= request.maximum_scale || request.max_evaluations < 2 {
-            return Err(CoolingSizingError::InvalidInput("ordered distinct scale bounds and at least two evaluations are required"));
+        for (name, value) in [
+            ("sizing wall temperature", request.wall_temperature.value()),
+            ("sizing outlet limit", request.outlet_limit.value()),
+            ("minimum conductance scale", request.minimum_scale),
+            ("maximum conductance scale", request.maximum_scale),
+            ("sizing kelvin tolerance", request.temperature_tolerance_k),
+            ("sizing logarithmic tolerance", request.log_scale_tolerance),
+        ] {
+            positive(value, name)?;
         }
-        if request.node >= self.order.len() { return Err(CoolingSizingError::UnknownTarget { node: request.node }); }
+        if request.minimum_scale >= request.maximum_scale || request.max_evaluations < 2 {
+            return Err(CoolingSizingError::InvalidInput(
+                "ordered distinct scale bounds and at least two evaluations are required",
+            ));
+        }
+        if request.node >= self.order.len() {
+            return Err(CoolingSizingError::UnknownTarget { node: request.node });
+        }
         for (node, temperature) in self.inlet_temperatures.iter().enumerate() {
             poll(cx)?;
             if temperature.is_some_and(|t| t < request.wall_temperature.value()) {
                 return Err(CoolingSizingError::SupplyBelowWall { node });
             }
         }
-        let walls = vec![request.wall_temperature.value(); self.offsets.last().copied().unwrap_or(0)];
+        let walls =
+            vec![request.wall_temperature.value(); self.offsets.last().copied().unwrap_or(0)];
         let evaluate = |scale: f64| -> Result<Sample, CoolingSizingError> {
             let network = self.scaled_conductance(cx, scale)?;
             let linearization = network.linearize(cx, &walls)?;
             let temperature = linearization.primal.node_temperatures_k[request.node]
                 .ok_or(CoolingSizingError::UnknownTarget { node: request.node })?;
-            let mut objective = linearization.zero_objective(); objective.node_temperatures[request.node] = 1.0;
+            let mut objective = linearization.zero_objective();
+            objective.node_temperatures[request.node] = 1.0;
             let gradient = linearization.pullback(cx, &objective)?;
             let mut slope = 0.0;
-            for value in gradient.log_conductances { poll(cx)?; slope = finite(slope + value, "uniform sizing derivative")?; }
-            Ok(Sample { scale, log_scale: finite(det::ln(scale), "logarithmic conductance scale")?,
-                temperature, slope, march: linearization.primal })
+            for value in gradient.log_conductances {
+                poll(cx)?;
+                slope = finite(slope + value, "uniform sizing derivative")?;
+            }
+            Ok(Sample {
+                scale,
+                log_scale: finite(det::ln(scale), "logarithmic conductance scale")?,
+                temperature,
+                slope,
+                march: linearization.primal,
+            })
         };
         let limit = request.outlet_limit.value();
         let mut lower = evaluate(request.minimum_scale)?;
@@ -172,41 +233,80 @@ impl<'flow> TransportNetwork<'flow> {
         }
         let mut upper = evaluate(request.maximum_scale)?;
         if upper.temperature > limit {
-            return Err(CoolingSizingError::Unattainable { maximum_scale: upper.scale,
-                outlet_temperature: Temperature::new(upper.temperature) });
+            return Err(CoolingSizingError::Unattainable {
+                maximum_scale: upper.scale,
+                outlet_temperature: Temperature::new(upper.temperature),
+            });
         }
         let mut evaluations = 2;
         loop {
             poll(cx)?;
             let width = upper.log_scale - lower.log_scale;
-            if width <= request.log_scale_tolerance && limit - upper.temperature <= request.temperature_tolerance_k {
-                return Ok(design(lower.scale, lower.temperature, upper, evaluations, false));
+            if width <= request.log_scale_tolerance
+                && limit - upper.temperature <= request.temperature_tolerance_k
+            {
+                return Ok(design(
+                    lower.scale,
+                    lower.temperature,
+                    upper,
+                    evaluations,
+                    false,
+                ));
             }
             if evaluations == request.max_evaluations {
-                return Err(CoolingSizingError::BudgetExhausted { evaluations, lower_scale: lower.scale, upper_scale: upper.scale });
+                return Err(CoolingSizingError::BudgetExhausted {
+                    evaluations,
+                    lower_scale: lower.scale,
+                    upper_scale: upper.scale,
+                });
             }
             let proposed = if upper.slope < 0.0 {
                 upper.log_scale - (upper.temperature - limit) / upper.slope
-            } else { f64::NAN };
-            let next_log = if proposed.is_finite() && proposed > lower.log_scale + 0.1*width
-                && proposed < upper.log_scale - 0.1*width { proposed }
-                else { 0.5*lower.log_scale + 0.5*upper.log_scale };
+            } else {
+                f64::NAN
+            };
+            let next_log = if proposed.is_finite()
+                && proposed > lower.log_scale + 0.1 * width
+                && proposed < upper.log_scale - 0.1 * width
+            {
+                proposed
+            } else {
+                0.5 * lower.log_scale + 0.5 * upper.log_scale
+            };
             let scale = det::exp(next_log);
             if !(scale.is_finite() && scale > lower.scale && scale < upper.scale) {
-                return Err(CoolingSizingError::InvalidInput("requested sizing precision exceeds representable bracket resolution"));
+                return Err(CoolingSizingError::InvalidInput(
+                    "requested sizing precision exceeds representable bracket resolution",
+                ));
             }
-            let next = evaluate(scale)?; evaluations += 1;
-            if next.temperature <= limit { upper = next; } else { lower = next; }
+            let next = evaluate(scale)?;
+            evaluations += 1;
+            if next.temperature <= limit {
+                upper = next;
+            } else {
+                lower = next;
+            }
         }
     }
 }
 
-fn design(lower_scale: f64, lower_temperature: f64, sample: Sample, evaluations: usize, at_lower_bound: bool)
-    -> UniformCoolingDesign
-{
-    UniformCoolingDesign { scale: sample.scale, outlet_temperature: Temperature::new(sample.temperature),
-        lower_scale, lower_outlet_temperature: Temperature::new(lower_temperature),
-        slope_per_log_scale_k: sample.slope, evaluations, at_lower_bound, march: sample.march }
+fn design(
+    lower_scale: f64,
+    lower_temperature: f64,
+    sample: Sample,
+    evaluations: usize,
+    at_lower_bound: bool,
+) -> UniformCoolingDesign {
+    UniformCoolingDesign {
+        scale: sample.scale,
+        outlet_temperature: Temperature::new(sample.temperature),
+        lower_scale,
+        lower_outlet_temperature: Temperature::new(lower_temperature),
+        slope_per_log_scale_k: sample.slope,
+        evaluations,
+        at_lower_bound,
+        march: sample.march,
+    }
 }
 
 #[cfg(test)]

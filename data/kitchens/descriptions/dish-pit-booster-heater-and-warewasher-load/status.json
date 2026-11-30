@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-BOOSTER-180F-36KW",
+  "assembly_path": "data/kitchens/appliances/wave1/kx_boost_01_booster.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "dish-pit-booster-heater-and-warewasher-load",
+  "known_limits": [
+    "Well-mixed tank model (conservative for average stored energy; real tank stratification can improve first-draw outlet temp by 1-2 degF).",
+    "PreOperationalDesignScreen / NoRegulatoryCertification: never certifies NSF/ANSI 3 sanitation compliance."
+  ],
+  "limits_summary": "Wave-1 [S-W1] well-mixed 10-gallon NSF-3 booster tank energy balance + 3-phase NEC 210.20 BreakerPanelComponent + exact 15-minute UtilityDemandMeterComponent + Type II dish-room psychrometric moisture balance resolves 40-rack/hr 180 degF sanitize recovery (36 kW pass vs 9 kW undersized fail) and peak-kW billing coincidence spikes. Explicitly excludes spray-arm droplet CFD and wash-tank soil chemistry.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Dishmachine spray-arm hydrodynamic impingement CFD (explicitly out of scope for FrankenSim)",
+    "Internal tank thermal stratification between cold bottom inlet diffuser and top outlet manifold"
+  ],
+  "physics_present": [
+    "Implicit energy-conserving booster tank water balance across 40 rack/hr cyclic 12 s final-rinse draws (110 -> 180 degF 70 degF rise)",
+    "Exact 3-phase sqrt(3) NEC 210.20 BreakerPanelComponent + exact 900 s rolling UtilityDemandMeterComponent (fs-system::elements::kitchen)",
+    "Type II dish-room psychrometric humidity rise from 180 degF rinse flash steam (fs-airflow::opening::evaluate_moist_air)"
+  ],
+  "provenance": [
+    {
+      "parameter": "min_sanitize_rinse_temp",
+      "source": "vvreg:kitchen-nsf3-booster-rinse-temp",
+      "source_tier": "published-standard",
+      "value": "355.37 K (180.0 degF)"
+    },
+    {
+      "parameter": "nec_210_20_3ph_factor",
+      "source": "NEC 210.20(A) continuous load rule",
+      "source_tier": "published-standard",
+      "value": "0.80 * sqrt(3) * V * I"
+    }
+  ],
+  "reference_protocol": "NSF/ANSI 3 180 degF (355.37 K) final rinse temperature threshold (vvreg:kitchen-nsf3-booster-rinse-temp) + NEC 210.20 3-phase ampacity + 15-minute utility demand billing integration.",
+  "rung": "S-W1",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 1"
+}

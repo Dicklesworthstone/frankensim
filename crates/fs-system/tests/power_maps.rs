@@ -11,6 +11,7 @@ use fs_ports::component::{
     Carrier, Class, Component, PortRole, PortSpec, PortTangent, Proposal, Receipt,
 };
 use fs_ports::{PortKind, StableId};
+use fs_qty::Dims;
 use fs_system::elements::{Force, Mass, Motion, SourceAccount, Spring, Waveform};
 use fs_system::{AdmissionError, PortRef, SolveConfig, SystemBuilder};
 
@@ -819,4 +820,66 @@ fn refused_ratio_junctions_leave_every_port_usable() {
     });
     assert_eq!(system.ledger().connections.len(), 2);
     assert_eq!(system.ledger().energy_residual_j(), 0.0);
+}
+
+#[test]
+fn dimensioned_transformers_and_maps_check_the_ratio_units_at_admission() {
+    let (area, pressure, mass_kg, dt) = (0.0025, 32_000.0, 4.0, 0.001);
+    let mut builder = SystemBuilder::new();
+    let piston = builder
+        .add_with_tangent(
+            "piston",
+            Mass::new(mass_kg).unwrap(),
+            Motion {
+                position_m: 0.0,
+                velocity_m_s: 0.0,
+            },
+        )
+        .unwrap();
+    let reservoir = builder
+        .add_with_tangent(
+            "reservoir",
+            Force::in_domain(
+                PortKind::FluidPressureFlux,
+                Waveform::constant(pressure).unwrap(),
+            ),
+            SourceAccount::default(),
+        )
+        .unwrap();
+    let a = builder.port(piston, "p").unwrap();
+    let b = builder.port(reservoir, "p").unwrap();
+    // Force = ratio * pressure and volume flux = ratio * velocity: the ratio is an area.
+    let square_metre = Dims([2, 0, 0, 0, 0, 0]);
+    for wrong in [
+        Dims::NONE,
+        Dims([3, 0, 0, 0, 0, 0]),
+        Dims([-2, 0, 0, 0, 0, 0]),
+    ] {
+        assert!(matches!(
+            builder.transformer_with_dims(a, b, area, wrong),
+            Err(AdmissionError::Dimensions { .. })
+        ));
+        assert!(matches!(
+            builder.power_map_with_dims(a, b, vec![area], wrong),
+            Err(AdmissionError::Dimensions { .. })
+        ));
+    }
+    // The refusals claimed nothing: the same ports still take the right units.
+    builder
+        .transformer_with_dims(a, b, area, square_metre)
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    with_cx(|cx| {
+        for _ in 0..10 {
+            system.step(dt, cx).unwrap();
+        }
+    });
+    // The dimensioned connection is the plain transformer: the piston takes pressure * area.
+    let motion = system.state::<Motion>(piston).unwrap();
+    close(
+        motion.velocity_m_s,
+        area * pressure / mass_kg * 10.0 * dt,
+        1.0e-10,
+    );
+    close(system.ledger().energy_residual_j(), 0.0, 1.0e-10);
 }

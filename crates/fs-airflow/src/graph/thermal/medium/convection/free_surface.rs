@@ -245,9 +245,8 @@ impl PlanarFreeSurfaceConvection {
         query: PlateQuery<'_>,
     ) -> Result<Option<Evidence<FreeSurfaceHeatTransferCoefficient>>, FreeSurfaceEnthalpyError>
     {
-        let actual_normal = admit_plate_state(
-            &query, self.outward_normal, self.characteristic_length,
-        )?;
+        let actual_normal =
+            admit_plate_state(&query, self.outward_normal, self.characteristic_length)?;
         let wall = query.surface_temperature_k;
         let bulk = query.bulk.state().temperature;
         let evaluated = match self.law {
@@ -383,7 +382,8 @@ impl FreeSurfaceGasConvection for PlanarFreeSurfaceConvection {
     fn coefficient(
         &self,
         query: FreeSurfaceConvectionQuery<'_>,
-    ) -> Result<Option<Evidence<FreeSurfaceHeatTransferCoefficient>>, FreeSurfaceEnthalpyError> {
+    ) -> Result<Option<Evidence<FreeSurfaceHeatTransferCoefficient>>, FreeSurfaceEnthalpyError>
+    {
         self.coefficient_at(query.into())
     }
 
@@ -401,7 +401,8 @@ impl fs_lbm::material::free_surface::enthalpy::conduction::FreeSurfaceBodyGasCon
     fn coefficient(
         &self,
         query: FreeSurfaceBodyConvectionQuery<'_>,
-    ) -> Result<Option<Evidence<FreeSurfaceHeatTransferCoefficient>>, FreeSurfaceEnthalpyError> {
+    ) -> Result<Option<Evidence<FreeSurfaceHeatTransferCoefficient>>, FreeSurfaceEnthalpyError>
+    {
         self.coefficient_at(PlateQuery {
             outward_normal: query.outward_normal,
             surface_temperature_k: query.surface_temperature_k,
@@ -420,7 +421,7 @@ impl fs_lbm::conjugate::enthalpy::advection::feedback::environment::FiniteGasCon
     ) -> Result<
         Option<Evidence<fs_lbm::conjugate::enthalpy::advection::feedback::environment::FiniteGasHeatTransferCoefficient>>,
         fs_material::MaterialError,
-    > {
+    >{
         // The stationary phase/flow contact authors its own physical normal.
         // No liquid patch or finite-solid geometry is invented for this owner.
         self.coefficient_at(PlateQuery {
@@ -428,7 +429,10 @@ impl fs_lbm::conjugate::enthalpy::advection::feedback::environment::FiniteGasCon
             surface_temperature_k: query.surface_temperature_k,
             bulk: query.bulk,
             film: query.film,
-        }).map_err(|error| fs_material::MaterialError::State { what: error.to_string() })
+        })
+        .map_err(|error| fs_material::MaterialError::State {
+            what: error.to_string(),
+        })
     }
 }
 

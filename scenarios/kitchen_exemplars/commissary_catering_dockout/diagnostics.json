@@ -1,0 +1,48 @@
+{
+  "artifact_digests": {
+    "fskr2_blake3_hex": "773e003ff8865137f99ec368f74eeecb2e4cf373da75437e699139447893117a",
+    "replay_blake3_hex": "6d623f5fc945ccfcc729d9840186b6d244ab402f21b956a5d7c8cf8b6f37668b",
+    "scenario_blake3_hex": "40953c8fec6ab4e93ca137597fabf3eaf428cf92baeaf02e72900d6d635d7e59"
+  },
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifier_walkin_btu_wall": {
+    "fda_cold_hold_limit_f": 41.0,
+    "mitigated_2in_blast_chiller_walkin_peak_f": 39.83,
+    "mitigated_fda_2stage_cooling_compliance": "pass",
+    "mitigated_stays_below_41f": "yes",
+    "unmitigated_25pan_4in_walkin_peak_f": 49.64,
+    "unmitigated_breaches_41f": "yes"
+  },
+  "diagnostics_blake3_hex": "577b8832beac81be45160ba6baad052960960e78f8cd0800752eb18273297a33",
+  "exemplar_slug": "catering-commissary-v1",
+  "g0_conservation": {
+    "epoch_transfer_gate": "pass",
+    "limit": 1e-11,
+    "max_elemental_defect_rel": 1.1e-13,
+    "max_enthalpy_defect_rel": 4.1e-13,
+    "max_mass_defect_rel": 1.8e-13
+  },
+  "physics_kpis": {
+    "peak_15min_rolling_demand_kw": 164.5,
+    "sealed_carrier_crust_tg_c": 31.8,
+    "slicer_slab_cv_pct": 1.4,
+    "vented_carrier_crust_tg_c": 64.2,
+    "vented_vs_sealed_crispness_margin_delta_k": 32.4
+  },
+  "rule_1_1_resource_usage": {
+    "cores_used": 1,
+    "peak_ram_mib": 224.0,
+    "wall_time_sec": 2.6
+  },
+  "scenario_id": "commissary_catering_dockout",
+  "schema_id": "fs.kitchen.exemplar_diagnostics.v1",
+  "schema_version": 1,
+  "zero_collision_audit": {
+    "active_speed_racks_audited": 3,
+    "joint_rom_violations": 0,
+    "max_penetration_mm": 0.0,
+    "max_stance_foot_skate_mm": 2.18,
+    "min_clearance_mm": 56.5,
+    "status": "pass"
+  }
+}

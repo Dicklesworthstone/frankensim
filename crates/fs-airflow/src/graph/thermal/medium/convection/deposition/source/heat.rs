@@ -4,14 +4,14 @@
 //! use the same thermal state. The original thermal and circuit drivers remain
 //! the only state and time-integration owners.
 
-/// Complete heat transfer on the original explicit thermal timeline.
-pub mod observer;
 /// Source-resolved coolant assemblies for original coupled physics drivers.
 pub mod assembly;
 /// Prescribed fluid reservoirs around a complete heat assembly.
 pub mod composition;
 /// Source-integrated wall conduction and actual finite-fluid surface temperatures.
 pub mod conjugate;
+/// Complete heat transfer on the original explicit thermal timeline.
+pub mod observer;
 /// Source-resolved cooling on the shared material-memory/mechanical timeline.
 pub mod relaxation;
 
@@ -27,8 +27,10 @@ use fs_couple::circuit_enthalpy::{
     CircuitThermalCoefficients,
     contacts::{
         self, ContactThermalCoefficients, ContactThermalSample,
-        heat::{HeatNetworkError, HeatNetworkSample, PreparedHeatNetwork, ThermalContactPressure,
-            ThermalLinkMetric},
+        heat::{
+            HeatNetworkError, HeatNetworkSample, PreparedHeatNetwork, ThermalContactPressure,
+            ThermalLinkMetric,
+        },
     },
 };
 use fs_couple::material_circuit::MaterialCircuit;
@@ -96,8 +98,11 @@ impl<F, L> ConvectionHeatSample<F, L> {
     pub fn explicit_source_conductance_bounds_w_k(
         &self,
         checkpoint: &mut dyn FnMut() -> Result<(), DepositionError>,
-    ) -> Result<std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>, HeatNetworkError> {
-        let additional = self.heat.explicit_source_conductance_bounds_w_k(checkpoint)?;
+    ) -> Result<std::collections::BTreeMap<fs_thermal::enthalpy::CellId, f64>, HeatNetworkError>
+    {
+        let additional = self
+            .heat
+            .explicit_source_conductance_bounds_w_k(checkpoint)?;
         add_convection_bounds(additional, &self.convection, checkpoint)
     }
 }
@@ -191,27 +196,41 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
         links: &[SourceConvectiveLink],
         maximum_links: usize,
         resolve_links: impl Fn(
-            &SourceConvectiveLink, &DepositionSimulation<'_>, Temperature,
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
         ) -> Result<L, E>,
     ) -> Result<ContactThermalCoefficients<ConvectionHeatSample<F, L>>, ConvectionHeatError<E>>
     where
         R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
     {
         self.resolve_with_links_and_contact_metrics(
-            cx, thermal, links, maximum_links, resolve_links, &[], &[],
+            cx,
+            thermal,
+            links,
+            maximum_links,
+            resolve_links,
+            &[],
+            &[],
         )
     }
 
     // Shared by ordinary, pressure and metric-aware HeatAssembly views.
     // Finite links and reservoir sources are each evaluated and added once.
-    fn resolve_with_links_and_contact_metrics<F: ThermalFluidTransport, L: ThermalFluidTransport, E>(
+    fn resolve_with_links_and_contact_metrics<
+        F: ThermalFluidTransport,
+        L: ThermalFluidTransport,
+        E,
+    >(
         &self,
         cx: &Cx<'_>,
         thermal: &DepositionSimulation<'_>,
         links: &[SourceConvectiveLink],
         maximum_links: usize,
         resolve_links: impl Fn(
-            &SourceConvectiveLink, &DepositionSimulation<'_>, Temperature,
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
         ) -> Result<L, E>,
         pressures: &[ThermalContactPressure<'_>],
         metrics: &[ThermalLinkMetric],
@@ -219,11 +238,13 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     where
         R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
     {
-        cx.checkpoint().map_err(|_| ConvectionHeatError::Cancelled)?;
+        cx.checkpoint()
+            .map_err(|_| ConvectionHeatError::Cancelled)?;
         composition::admit_reference_convection_geometry(cx, thermal, self.cells, links, metrics)?;
-        let finite = evaluate_source_link_convection(
-            thermal, links, maximum_links, resolve_links, || cx.checkpoint().is_err(),
-        )?;
+        let finite =
+            evaluate_source_link_convection(thermal, links, maximum_links, resolve_links, || {
+                cx.checkpoint().is_err()
+            })?;
         self.resolve_combined(cx, thermal, Some(finite), pressures, metrics)
     }
 
@@ -242,10 +263,18 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
             .map_err(|_| ConvectionHeatError::Cancelled)?;
         composition::admit_reference_convection_geometry(cx, thermal, self.cells, &[], metrics)?;
         let mut coefficients = match &finite_convection {
-            Some(finite) => self.heat.resolve_with_link_conductances_and_contact_metrics(
-                cx, thermal, finite.conductances_w_k(), pressures, metrics,
-            ),
-            None => self.heat.resolve_heat_with_contact_metrics(cx, thermal, pressures, metrics),
+            Some(finite) => self
+                .heat
+                .resolve_with_link_conductances_and_contact_metrics(
+                    cx,
+                    thermal,
+                    finite.conductances_w_k(),
+                    pressures,
+                    metrics,
+                ),
+            None => self
+                .heat
+                .resolve_heat_with_contact_metrics(cx, thermal, pressures, metrics),
         }?;
         let convection = evaluate_source_cell_convection(
             thermal,
@@ -314,8 +343,16 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     where
         R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
     {
-        self.step_resolved(cx, thermal, target_s, circuit, ports, controls, guess_j,
-            |state| self.resolve(cx, state))
+        self.step_resolved(
+            cx,
+            thermal,
+            target_s,
+            circuit,
+            ports,
+            controls,
+            guess_j,
+            |state| self.resolve(cx, state),
+        )
     }
 
     /// Evolve one original circuit and the same finite wall/fluid enthalpy
@@ -343,7 +380,9 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
         links: &[SourceConvectiveLink],
         maximum_links: usize,
         resolve_links: impl Fn(
-            &SourceConvectiveLink, &DepositionSimulation<'_>, Temperature,
+            &SourceConvectiveLink,
+            &DepositionSimulation<'_>,
+            Temperature,
         ) -> Result<L, E>,
     ) -> Result<
         CircuitEnthalpyCandidate<'m, ContactThermalSample<ConvectionHeatSample<F, L>>>,
@@ -352,8 +391,16 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
     where
         R: Fn(&SourceConvectiveCell, &DepositionSimulation<'_>, Temperature) -> Result<F, E>,
     {
-        self.step_resolved(cx, thermal, target_s, circuit, ports, controls, guess_j,
-            |state| self.resolve_with_links(cx, state, links, maximum_links, &resolve_links))
+        self.step_resolved(
+            cx,
+            thermal,
+            target_s,
+            circuit,
+            ports,
+            controls,
+            guess_j,
+            |state| self.resolve_with_links(cx, state, links, maximum_links, &resolve_links),
+        )
     }
 
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -366,8 +413,12 @@ impl<R> SourceConvectionHeatNetwork<'_, '_, '_, '_, R> {
         ports: &[f64],
         controls: CircuitEnthalpySolve,
         guess_j: &[f64],
-        resolve: impl Fn(&DepositionSimulation<'_>)
-            -> Result<ContactThermalCoefficients<ConvectionHeatSample<F, L>>, ConvectionHeatError<E>>,
+        resolve: impl Fn(
+            &DepositionSimulation<'_>,
+        ) -> Result<
+            ContactThermalCoefficients<ConvectionHeatSample<F, L>>,
+            ConvectionHeatError<E>,
+        >,
     ) -> Result<
         CircuitEnthalpyCandidate<'m, ContactThermalSample<ConvectionHeatSample<F, L>>>,
         CircuitEnthalpyError<ConvectionHeatError<E>>,

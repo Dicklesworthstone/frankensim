@@ -38,6 +38,12 @@ mod radiation;
 mod dissipation;
 #[path = "system_command/gap_field.rs"]
 mod gap_field;
+#[path = "system_command/battery.rs"]
+mod battery;
+#[path = "system_command/circuit.rs"]
+mod circuit;
+#[path = "system_command/motor_drive.rs"]
+mod motor_drive;
 
 fn example(name: &str) -> String {
     format!(
@@ -2762,7 +2768,7 @@ fn port_hamiltonian_scenes_refuse_invalid_ports_state_and_fields_by_name() {
         (
             "domain",
             "\"translation\"",
-            "\"hydraulic\"",
+            "\"magnetic\"",
             "elements.oscillator.ports[0]: domain is one of",
         ),
         (

@@ -119,7 +119,11 @@ impl MixtureNetwork1d {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<(super::NetworkStepReport, ExteriorMixtureEntropyReport), Error> {
         let (report, account) = self.step_with_reservoirs_and_entropy_account(
-            maximum_duration, controls, reservoirs, entropy, &mut cancelled,
+            maximum_duration,
+            controls,
+            reservoirs,
+            entropy,
+            &mut cancelled,
         )?;
         Ok((report, account.exterior_report()))
     }

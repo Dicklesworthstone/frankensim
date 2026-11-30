@@ -87,6 +87,13 @@ fn text(value: &JsonValue) -> Option<&str> {
     }
 }
 
+fn flag(value: &JsonValue) -> Option<bool> {
+    match value {
+        JsonValue::Bool(b) => Some(*b),
+        _ => None,
+    }
+}
+
 fn field<'a>(map: &'a BTreeMap<String, JsonValue>, key: &str) -> Option<&'a JsonValue> {
     map.get(key)
 }
@@ -209,10 +216,13 @@ struct Entry {
 
 /// The receipt evidence an L3+ entry must carry. `stage` is deliberate: a
 /// successful adjacent stage cannot silently stand in for this capability.
+/// `stale` records an explicitly flagged historical receipt that predates the
+/// cited lane's latest commit (admitted only on L1/L2 entries, refused on L3+).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReceiptEvidence {
     path: String,
     stage: String,
+    stale: bool,
 }
 
 /// Parse the registry into entries, pushing a violation for every structural
@@ -628,9 +638,25 @@ fn collect_evidence(
                 ));
                 continue;
             };
+            let stale = match field(entry, "stale") {
+                None => false,
+                Some(value) => match flag(value) {
+                    Some(b) => b,
+                    None => {
+                        violations.push(violation(
+                            id,
+                            format!(
+                                "capability {id:?} receipt evidence {reference:?} has non-boolean \"stale\" field"
+                            ),
+                        ));
+                        continue;
+                    }
+                },
+            };
             receipts.push(ReceiptEvidence {
                 path: reference.to_string(),
                 stage: stage.to_string(),
+                stale,
             });
         }
     }
@@ -781,12 +807,17 @@ fn receipt_head_covers_lanes(
     receipt_script: &str,
     lanes: &[String],
 ) -> Result<(), String> {
-    if !lanes.is_empty() && !lanes.iter().any(|lane| lane == receipt_script) {
-        return Err(format!(
-            "receipt run.script {receipt_script:?} does not match any cited lane {lanes:?}"
-        ));
-    }
-    for lane in lanes {
+    let scripts_to_check: Vec<&str> = if lanes.is_empty() {
+        vec![receipt_script]
+    } else {
+        if !lanes.iter().any(|lane| lane == receipt_script) {
+            return Err(format!(
+                "receipt run.script {receipt_script:?} does not match any cited lane {lanes:?}"
+            ));
+        }
+        lanes.iter().map(String::as_str).collect()
+    };
+    for lane in scripts_to_check {
         let output = std::process::Command::new("git")
             .args(["log", "-1", "--format=%H", "--", lane])
             .current_dir(root)
@@ -879,32 +910,71 @@ fn check_level_bars(
                 ),
             ));
         }
-        if index >= 2 {
-            for receipt in &entry.receipts {
-                let verdict = std::fs::read_to_string(root.join(&receipt.path))
-                    .map_err(|error| format!("cannot read receipt {:?}: {error}", receipt.path))
-                    .and_then(|source| receipt_stage_run(&source, &entry.id, &receipt.stage))
-                    .and_then(|run| {
-                        receipt_head_covers_lanes(root, &run.head, &run.script, &entry.lanes)?;
-                        Ok(run)
-                    });
-                match verdict {
-                    Ok(run) => decisions.push(note(
-                        &entry.id,
-                        "executed-receipt",
-                        format!(
-                            "L3 receipt={} HEAD={} stage={} verdict=executed",
-                            receipt.path, run.head, receipt.stage
-                        ),
-                    )),
-                    Err(error) => violations.push(violation(
+        // Check EVERY cited receipt at EVERY level: no capability may cite a
+        // receipt older than its lane's last change without an explicit
+        // `"stale": true` flag, and a stale receipt cannot uphold L3+.
+        for receipt in &entry.receipts {
+            if receipt.stale {
+                if index >= 2 {
+                    violations.push(violation(
                         &entry.id,
                         format!(
-                            "capability {:?} L3 receipt {:?} stage {:?} is not admitted: {error}",
-                            entry.id, receipt.path, receipt.stage
+                            "capability {:?} claims {} but receipt {:?} stage {:?} is flagged stale; \
+                             re-run the cited lane or demote the capability below L3",
+                            entry.id, entry.level, receipt.path, receipt.stage
                         ),
-                    )),
+                    ));
+                } else {
+                    match std::fs::read_to_string(root.join(&receipt.path))
+                        .map_err(|error| {
+                            format!("cannot read receipt {:?}: {error}", receipt.path)
+                        })
+                        .and_then(|source| {
+                            receipt_stage_run(&source, &entry.id, &receipt.stage)
+                        }) {
+                        Ok(run) => decisions.push(note(
+                            &entry.id,
+                            "stale-receipt",
+                            format!(
+                                "{} historical receipt={} HEAD={} stage={} flagged stale",
+                                entry.level, receipt.path, run.head, receipt.stage
+                            ),
+                        )),
+                        Err(error) => violations.push(violation(
+                            &entry.id,
+                            format!(
+                                "capability {:?} stale receipt {:?} stage {:?} is malformed: {error}",
+                                entry.id, receipt.path, receipt.stage
+                            ),
+                        )),
+                    }
                 }
+                continue;
+            }
+            let verdict = std::fs::read_to_string(root.join(&receipt.path))
+                .map_err(|error| format!("cannot read receipt {:?}: {error}", receipt.path))
+                .and_then(|source| receipt_stage_run(&source, &entry.id, &receipt.stage))
+                .and_then(|run| {
+                    receipt_head_covers_lanes(root, &run.head, &run.script, &entry.lanes)?;
+                    Ok(run)
+                });
+            match verdict {
+                Ok(run) => decisions.push(note(
+                    &entry.id,
+                    "executed-receipt",
+                    format!(
+                        "{} receipt={} HEAD={} stage={} verdict=executed",
+                        entry.level, receipt.path, run.head, receipt.stage
+                    ),
+                )),
+                Err(error) => violations.push(violation(
+                    &entry.id,
+                    format!(
+                        "capability {:?} {} receipt {:?} stage {:?} is not admitted: {error} \
+                         (re-run the lane, or flag \"stale\": true and keep level <= L2)",
+                        entry.id, entry.level, receipt.path, receipt.stage
+                    ),
+                )),
             }
         }
         // L4+ : must cite corpus validation.
@@ -1512,6 +1582,105 @@ mod tests {
     }
 
     #[test]
+    fn stale_receipt_rules_enforce_demotion_and_explicit_flag() {
+        let base =
+            std::env::temp_dir().join(format!("fsim-maturity-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("scripts/e2e")).unwrap();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&base)
+                .status()
+                .expect("git invocation");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "maturity-test@example.invalid"]);
+        git(&["config", "user.name", "maturity-test"]);
+        std::fs::write(base.join("scripts/e2e/lane.sh"), "#!/bin/sh\necho v1\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "v1"]);
+        let old_sha = String::from_utf8(
+            std::process::Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(&base)
+                .output()
+                .unwrap()
+                .stdout,
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+
+        // Advance the cited lane past old_sha so the receipt is now older than the lane.
+        std::fs::write(base.join("scripts/e2e/lane.sh"), "#!/bin/sh\necho v2\n").unwrap();
+        git(&["add", "scripts/e2e/lane.sh"]);
+        git(&["commit", "-q", "-m", "v2"]);
+
+        std::fs::write(
+            base.join("receipt.json"),
+            format!(
+                r#"{{"schema":"frankensim-spine-e2e-receipt-v1","run":{{"head_sha":"{old_sha}","script":"scripts/e2e/lane.sh"}},"stages":[{{"capability":"demo.cap","stage":"solve","status":"executed"}}]}}"#
+            ),
+        )
+        .unwrap();
+
+        let make_registry = |level: &str, stale_attr: &str| {
+            format!(
+                r#"{{"schema":"frankensim-capability-maturity-v1","capabilities":[{{"id":"demo.cap","title":"Demo","level":"{level}","owner":"t","last_review":"2026-11-24","crates":["xtask"],"evidence":[{{"kind":"test","ref":"xtask/src/maturity.rs::stale_receipt_rules_enforce_demotion_and_explicit_flag"}},{{"kind":"lane","ref":"scripts/e2e/lane.sh"}},{{"kind":"receipt","ref":"receipt.json","stage":"solve"{stale_attr}}}]}}]}}"#
+            )
+        };
+
+        // 1. L3 with stale: true MUST fail.
+        let mut violations = Vec::new();
+        let mut decisions = Vec::new();
+        let entries = parse_registry(&make_registry("L3", r#","stale":true"#), "test", &mut violations);
+        check_level_bars(&base, &entries, &mut violations, &mut decisions);
+        assert!(
+            violations.iter().any(|v| v.detail.contains("flagged stale")),
+            "L3 with stale receipt must fail: {violations:?}"
+        );
+
+        // 2. L2 with unflagged old receipt MUST fail.
+        let mut violations = Vec::new();
+        let mut decisions = Vec::new();
+        let entries = parse_registry(&make_registry("L2", ""), "test", &mut violations);
+        check_level_bars(&base, &entries, &mut violations, &mut decisions);
+        assert!(
+            violations.iter().any(|v| v.detail.contains("not at or after")),
+            "L2 with unflagged stale receipt must fail: {violations:?}"
+        );
+
+        // 3. L2 with unflagged old receipt and NO lane entry MUST still fail
+        // against receipt run.script so omitting `lane` cannot hide staleness.
+        let mut violations = Vec::new();
+        let mut decisions = Vec::new();
+        let no_lane_registry = format!(
+            r#"{{"schema":"frankensim-capability-maturity-v1","capabilities":[{{"id":"demo.cap","title":"Demo","level":"L2","owner":"t","last_review":"2026-11-24","crates":["xtask"],"evidence":[{{"kind":"test","ref":"xtask/src/maturity.rs::stale_receipt_rules_enforce_demotion_and_explicit_flag"}},{{"kind":"receipt","ref":"receipt.json","stage":"solve"}}]}}]}}"#
+        );
+        let entries = parse_registry(&no_lane_registry, "test", &mut violations);
+        check_level_bars(&base, &entries, &mut violations, &mut decisions);
+        assert!(
+            violations.iter().any(|v| v.detail.contains("not at or after")),
+            "L2 with unflagged stale receipt and no lane entry must fail: {violations:?}"
+        );
+
+        // 4. L2 with stale: true MUST pass and emit stale-receipt note.
+        let mut violations = Vec::new();
+        let mut decisions = Vec::new();
+        let entries = parse_registry(&make_registry("L2", r#","stale":true"#), "test", &mut violations);
+        check_level_bars(&base, &entries, &mut violations, &mut decisions);
+        assert!(violations.is_empty(), "L2 with stale:true should pass: {violations:?}");
+        assert!(
+            decisions.iter().any(|d| d.verdict == "stale-receipt"),
+            "expected stale-receipt note: {decisions:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn the_live_registry_is_clean() {
         // The repo's own registry must satisfy every rule; this is the check
         // that keeps the shipped file honest as capabilities move.
@@ -1524,24 +1693,24 @@ mod tests {
             "live capability-maturity.json must be clean: {:?}",
             report.violations
         );
-        // The inventory the registry reports today: one L3 admitted on the
-        // retained lane receipt (bead frankensim-rc-root-q61wp.13). A change
-        // here must come with the registry change that justifies it.
+        // Live inventory after bead frankensim-rc-1109-root-3gc12.3.3:
+        // 27 capabilities (L1=10 L2=17 L3=0 L4=0 L5=0); thermal.conduction-solve
+        // was demoted from L3 to L2 because spine-e2e-summary.json is stale.
         assert!(
             report
                 .decisions
                 .iter()
-                .any(|note| note.verdict == "inventory" && note.detail.contains("L1=3 L2=11 L3=1")),
-            "the live registry must report the L1=3 L2=11 L3=1 inventory: {:?}",
+                .any(|note| note.verdict == "inventory" && note.detail.contains("L1=10 L2=17 L3=0")),
+            "the live registry must report the L1=10 L2=17 L3=0 inventory: {:?}",
             report.decisions
         );
         assert!(
             report.decisions.iter().any(|note| {
-                note.verdict == "executed-receipt"
+                note.verdict == "stale-receipt"
                     && note.crate_name == "thermal.conduction-solve"
-                    && note.detail.contains("stage=conduction verdict=executed")
+                    && note.detail.contains("stage=conduction flagged stale")
             }),
-            "the L3 must be admitted from an executed-stage receipt, never by assertion: {:?}",
+            "thermal.conduction-solve must record its historical receipt as stale: {:?}",
             report.decisions
         );
     }

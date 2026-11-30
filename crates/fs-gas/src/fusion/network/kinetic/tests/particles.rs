@@ -130,11 +130,11 @@ fn g3_particles_exhaust_only_thermal_ash_while_fast_alphas_slow_and_restart() {
 #[test]
 fn g1_particles_incoming_helium_is_thermal_and_matches_the_common_network_owner() {
     let (plasma, reference) = fixture::plasma([0.0, 5e19, 5e19, 0.0, 1e18], 1.0, [10.0, 5.0]);
-    let energy_grid = AlphaEnergyGrid::new(
-        vec![Energy::new(KEV_J), Energy::new(100.0 * KEV_J)],
-        || false,
-    )
-    .unwrap();
+    let energy_grid =
+        AlphaEnergyGrid::new(vec![Energy::new(KEV_J), Energy::new(100.0 * KEV_J)], || {
+            false
+        })
+        .unwrap();
     let initial = KineticFusionState::from_thermal(
         &reference,
         &plasma,

@@ -1,0 +1,401 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level/elevation formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 300.15
+  },
+  "assembly_id": "kx-induct-01-cookware-microlab",
+  "batches": [
+    {
+      "batch_id": "water-load-cast-iron",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 2.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 65.0,
+      "vessel_id": "skillet-cast-iron-220"
+    },
+    {
+      "batch_id": "water-load-triply",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 2.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 65.0,
+      "vessel_id": "skillet-triply-220"
+    },
+    {
+      "batch_id": "water-load-thin-ss",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 2.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 65.0,
+      "vessel_id": "skillet-thin-ss-220"
+    },
+    {
+      "batch_id": "water-load-al-gas-ref",
+      "food_pack_id": "kitchen-food-stock-chicken-unsalted",
+      "initial_aw": 1.0,
+      "initial_temp_k": 293.15,
+      "mass_kg": 2.5,
+      "matdb_card_digest": "ee99006e58fe8aa9bc5e448336b9c32ad67a51453e6e6a361b42d896f935b372",
+      "thickness_mm": 65.0,
+      "vessel_id": "skillet-pure-al-220"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-induct-ci-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-induct-triply-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-induct-thin-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    },
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-elec-radiant-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-induct-ci-1ph-25a",
+      "depth_mm": 430.0,
+      "fixture_id": "induct-hob-ci",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "cookware": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "coil_turns": 24.0,
+        "freq_hz": 25000.0,
+        "max_pan_gap_m": 0.02,
+        "radial_rings": 4.0
+      },
+      "width_mm": 360.0,
+      "x_mm": 1200.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-induct-triply-1ph-25a",
+      "depth_mm": 430.0,
+      "fixture_id": "induct-hob-triply",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "cookware": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "coil_turns": 24.0,
+        "freq_hz": 25000.0,
+        "max_pan_gap_m": 0.02,
+        "radial_rings": 4.0
+      },
+      "width_mm": 360.0,
+      "x_mm": 1700.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-INDUCT-HOB-3500W",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-induct-thin-1ph-25a",
+      "depth_mm": 430.0,
+      "fixture_id": "induct-hob-thin",
+      "gas_header_id": null,
+      "heating_source": "InductionCoil",
+      "height_mm": 115.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "cookware": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "coil_turns": 24.0,
+        "freq_hz": 25000.0,
+        "max_pan_gap_m": 0.02,
+        "radial_rings": 4.0
+      },
+      "width_mm": 360.0,
+      "x_mm": 2200.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-RANGE-GAS-6B-180K",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": null,
+      "depth_mm": 864.0,
+      "fixture_id": "gas-ref-burner",
+      "gas_header_id": "gas-ng-microlab",
+      "heating_source": "GasBurner",
+      "height_mm": 914.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "cookware": "eee475d83dc363d43341ca0062dc8e943c40a28d40b72b564751c5bdf2665899"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 10000.0,
+      "si_parameters": {
+        "standoff_gap_m": 0.038
+      },
+      "width_mm": 914.0,
+      "x_mm": 2900.0,
+      "y_mm": 600.0
+    },
+    {
+      "archetype_id": "ARCH-RANGE-ELEC-6B-18KW",
+      "cavity_class": null,
+      "cavity_depth_mm": null,
+      "cavity_height_mm": null,
+      "cavity_width_mm": null,
+      "circuit_id": "ckt-elec-radiant-1ph-25a",
+      "depth_mm": 500.0,
+      "fixture_id": "elec-radiant-ref",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 150.0,
+      "hob_diameter_mm": 220.0,
+      "matdb_card_digests": {
+        "cookware": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381"
+      },
+      "rack_pitch_mm": null,
+      "rated_power_w": 3500.0,
+      "si_parameters": {
+        "coil_area_m2": 0.038
+      },
+      "width_mm": 400.0,
+      "x_mm": 4000.0,
+      "y_mm": 600.0
+    }
+  ],
+  "gas_headers": [
+    {
+      "fuel": "NaturalGas",
+      "header_id": "gas-ng-microlab",
+      "manifold_pressure_pa": 996.35,
+      "max_thermal_watts": 30000.0
+    }
+  ],
+  "gestures": [
+    {
+      "action": {
+        "batch_id": "water-load-cast-iron",
+        "fixture_id": "induct-hob-ci",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-cast-iron-220"
+      },
+      "gesture_id": "g01-load-ci",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "induct-hob-ci",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g02-fire-ci",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "water-load-triply",
+        "fixture_id": "induct-hob-triply",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-triply-220"
+      },
+      "gesture_id": "g03-load-triply",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "induct-hob-triply",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g04-fire-triply",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "water-load-thin-ss",
+        "fixture_id": "induct-hob-thin",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-thin-ss-220"
+      },
+      "gesture_id": "g05-load-thin-ss",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "induct-hob-thin",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g06-fire-thin-ss",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "water-load-al-gas-ref",
+        "fixture_id": "gas-ref-burner",
+        "op": "LoadVessel",
+        "vessel_id": "skillet-pure-al-220"
+      },
+      "gesture_id": "g07-load-al-gas",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "fixture_id": "gas-ref-burner",
+        "op": "SetBurner",
+        "power_fraction": 1.0,
+        "target_surface_k": null
+      },
+      "gesture_id": "g08-fire-gas",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    }
+  ],
+  "hoods": [
+    {
+      "canopy_height_mm": 2134.0,
+      "exhaust_cfm": 1800.0,
+      "hood_id": "hood-microlab-type1",
+      "hood_type": "TypeI",
+      "makeup_air_fraction": 0.8,
+      "x_max_mm": 4500.0,
+      "x_min_mm": 1000.0,
+      "y_max_mm": 1600.0,
+      "y_min_mm": 400.0
+    }
+  ],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 220.0,
+      "empty_mass_kg": 2.4,
+      "form": "RoundSkillet",
+      "height_mm": 50.0,
+      "length_mm": 220.0,
+      "lidded": false,
+      "matdb_card_digest": "f45c285142143da70ad7fe2c8f5c6a7bdc13faabf0a22e645ac8a860249e3a1f",
+      "material": "CastIron",
+      "vessel_id": "skillet-cast-iron-220",
+      "wall_thickness_mm": 4.0
+    },
+    {
+      "diameter_or_width_mm": 220.0,
+      "empty_mass_kg": 1.35,
+      "form": "RoundSkillet",
+      "height_mm": 50.0,
+      "length_mm": 220.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "skillet-triply-220",
+      "wall_thickness_mm": 2.9
+    },
+    {
+      "diameter_or_width_mm": 220.0,
+      "empty_mass_kg": 0.72,
+      "form": "RoundSkillet",
+      "height_mm": 50.0,
+      "length_mm": 220.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "skillet-thin-ss-220",
+      "wall_thickness_mm": 0.8
+    },
+    {
+      "diameter_or_width_mm": 220.0,
+      "empty_mass_kg": 0.85,
+      "form": "RoundSkillet",
+      "height_mm": 50.0,
+      "length_mm": 220.0,
+      "lidded": false,
+      "matdb_card_digest": "eee475d83dc363d43341ca0062dc8e943c40a28d40b72b564751c5bdf2665899",
+      "material": "AluminumNonMagnetic",
+      "vessel_id": "skillet-pure-al-220",
+      "wall_thickness_mm": 3.0
+    }
+  ],
+  "walk_ins": []
+}

@@ -17,6 +17,75 @@
 
 ## New sections (newest first)
 
+### Unified exterior-observer Component adapter (`exterior_observer`)
+
+- `exterior_observer::ExteriorRadiationComponent` lowers any KYP-certified passive
+  `fs_bem::exterior_observer::ExteriorLoadRealization` onto a drop-in `Component`
+  (`Class::Smooth`, `EndOfStep::Midpoint`, scalar or field-width `FlowIn` mechanical
+  power ports plus mandatory `heat` outlet carrying exact nonnegative outgoing
+  radiated acoustic power `-P_rad`), `PortTangent` (analytic midpoint LU `jvp` and
+  transposed `vjp` including exact KYP power-port gradients), and `StageResidual`
+  (`unknowns`, `initial_guess`, `residual`, `jvp_z`, `vjp_z`, and `accept`).
+- Stored near-field reactive energy `H(x) = 1/2 x^T P x >= 0` and outgoing radiated
+  power `P_rad = 1/2 [x_mid; u]^T K(P) [x_mid; u] >= 0` close First- and Second-Law
+  energy accounting to machine roundoff on every midpoint step with Higham quadratic
+  rounding floor bounds.
+- Verified in `crates/fs-couple/tests/exterior_observer.rs` (full `fs-ports`
+  conformance kit `check_component`, `check_port_tangent`, `check_stage_residual`,
+  state codec, and `identity_words` on both scalar and field-width ports; lossless
+  vibrating baffled membrane coupled to cached full-order and reduced-order
+  `ExteriorRadiationComponent` loads inside `fs_system::System`).
+
+### Multi-rung solid fidelity Component bridge (`solid_fidelity`) and sparse PHS Higham rounding bound (`sparse_phs`)
+
+- `solid_fidelity::solid_rung_component` lowers any `fs_solid::craig_bampton::ReducedSolidBlock`
+  (`Rigid`, `Reduced`, or `FullFe`) directly onto `SparsePortHamiltonianComponent` (`Component` +
+  `PortTangent` + `StageResidual`), preserving identical power ports and `heat` outlet across rungs so
+  live capped runs and full-FE references execute on the exact same `fs_system::System` topology.
+- `sparse_phs::SparsePortHamiltonianComponent::build_receipt` includes the `O(nnz)` Higham quadratic-form
+  cancellation magnitude `0.5 * |x|^T |Q| |x|` for both endpoint states in its arithmetic rounding floor,
+  preventing false `EndpointEnergy` rejections on stiff finite-element stiffness operators while preserving
+  exact First- and Second-Law accounting.
+- Verified in `crates/fs-couple/tests/solid_fidelity.rs` (cantilever full conformance + live `Reduced -> FullFe`
+  energy-conserving handover inside `fs_system::System`; watch hairspring coupled to balance inertia at two
+  rungs with measured mobility and time-domain discrepancy; Sitka spruce guitar top at a live DOF-capped rung
+  vs `FullFe` with disclosed discrepancy) and `crates/fs-couple/tests/sparse_phs.rs`.
+
+### Constitutive-graph and sparse port-Hamiltonian Component adapters (`constitutive_graph`, `sparse_phs`)
+
+- `constitutive_graph::MaterialGraphResidual::jacobian_transpose_apply` computes exact
+  reverse-mode transposed residual Jacobian actions via `ConstitutiveGraph::adjoint`.
+- `constitutive_graph::ConstitutiveGraphComponent` adapts a `ConstitutiveGraph` and optional
+  closed algebraic feedback equations onto `Component` (`Class::Smooth`, typed `SignalIn` /
+  `SignalOut` ports with checked `fs_qty::Dims`, state codec and full parameter `identity_words`),
+  `PortTangent` (exact forward and reverse-mode Implicit Function Theorem via matrix-free FGMRES
+  on `linearize` and `adjoint`), and `StageResidual` (`unknowns`, `initial_guess`, `residual`,
+  `jvp_z`, exact reverse-mode `vjp_z`, and `accept`). Tested in `crates/fs-couple/tests/constitutive_graph.rs`.
+- `sparse_phs::SparsePortHamiltonianComponent` adapts `fs_phs::sparse::SparsePortHamiltonian`
+  onto `Component` (`Class::Smooth`, `EndOfStep::Midpoint`, `m` scalar power ports plus mandatory
+  `heat` outlet, state codec and CSR `identity_words`), `PortTangent` (matrix-free primal and
+  transposed sparse FGMRES solves for `M(dt)` and `M(dt)^T`), and `StageResidual` (exact
+  midpoint `residual`, `jvp_z`, `vjp_z`, and `accept`), with zero dense `n x n` allocation.
+  Tested in `crates/fs-couple/tests/sparse_phs.rs` against dense `fs_phs::step`, the full
+  conformance kit (`check_component`, `check_port_tangent`, `check_stage_residual`), and a
+  256-state sparse chain coupled to `HeatCapacity` inside `fs_system::System`.
+
+### Moisture slab as a shared scalar-diffusion instance (`moisture::shared_diffusion`)
+
+`MoistureSlab::to_diffusion_operator`, `MoistureSlab::advance_shared_diffusion`,
+and `MoistureSlab::advance_shared_sdirk2` lower the dry-basis moisture slab
+(`StorageLaw::Linear` with `capacity_per_m3 = rho_dry`, `FluxLaw` with
+`K(M) = rho_dry * D(M)` under harmonic or Kirchhoff averaging, and
+Dirichlet/Robin/sealed boundary conditions) onto the canonical
+`fs_thermal::diffusion::ScalarDiffusionOperator` (`DiffusionCarrier::Moisture`)
+and execute on `fs_thermal::diffusion::finite_cell`. Boundary, source and unit
+semantics are owned by `crates/fs-thermal/CONTRACT.md` ("Canonical scalar
+diffusion operator and finite-cell discretisation"): canonical face fluxes are
+outward (`kg/s`), opposite in sign to legacy `MoistureStepReport::boundary_water_kg`
+(inward `kg`). Regression coverage in
+`crates/fs-couple/tests/legacy/moisture/shared_diffusion.rs` checks agreement
+with the legacy slab across Dirichlet, sealed, finite surface-exchange Robin,
+implicit nonlinear harmonic `D(M)`, and degenerate Kirchhoff `D(0) = 0` wetting.
 ### The bows' omitted modes compose with geometric stretching and longitudinal waves (`MultipleTrial::stage`, `NonlinearInternalStorage::numerical_loss_j`)
 
 `with_friction_residual_ports` binds the bows' omitted-mode compliance `G` on their fixed ports (the example's `bow-residual-flexibility exact-static-green`). It

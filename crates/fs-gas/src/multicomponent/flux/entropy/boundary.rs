@@ -14,7 +14,10 @@
 //! Full momentum/kinetic efforts and psi remain essential for moving exterior
 //! gas. Stationary molecular-bath heat/chemical efforts alone are insufficient.
 
-use super::{Cell, Dd, Error, MAX_COMPONENTS, MixtureGas, Primitive, R, Temperature, log_ratio, poll, positive};
+use super::{
+    Cell, Dd, Error, MAX_COMPONENTS, MixtureGas, Primitive, R, Temperature, log_ratio, poll,
+    positive,
+};
 use crate::multicomponent::MAX_SPECIES;
 
 /// Cached for one prescribed exterior trace and one immutable entropy basis.
@@ -35,10 +38,14 @@ impl ExteriorEntropyEffort {
             && self.positive_species == other.positive_species
             && self.potential.hi.to_bits() == other.potential.hi.to_bits()
             && self.potential.lo.to_bits() == other.potential.lo.to_bits()
-            && self.variables.iter().zip(&other.variables).all(|(left, right)| {
-                left.hi.to_bits() == right.hi.to_bits()
-                    && left.lo.to_bits() == right.lo.to_bits()
-            })
+            && self
+                .variables
+                .iter()
+                .zip(&other.variables)
+                .all(|(left, right)| {
+                    left.hi.to_bits() == right.hi.to_bits()
+                        && left.lo.to_bits() == right.lo.to_bits()
+                })
     }
 
     pub(in crate::multicomponent) fn new(
@@ -57,7 +64,9 @@ impl ExteriorEntropyEffort {
             || !primitive.velocity.is_finite()
             || !positive(reference_temperature)
         {
-            return Err(Error::EntropyDomain("invalid prescribed exterior entropy state"));
+            return Err(Error::EntropyDomain(
+                "invalid prescribed exterior entropy state",
+            ));
         }
         let mut result = Self {
             species_count: n,
@@ -82,19 +91,30 @@ impl ExteriorEntropyEffort {
                 continue;
             }
             if !positive(reference_density[k]) {
-                return Err(Error::EntropyDomain("invalid exterior entropy reference density"));
+                return Err(Error::EntropyDomain(
+                    "invalid exterior entropy reference density",
+                ));
             }
             result.positive_species[k] = true;
             let mass = Dd::from_f64(model.molar_mass().value());
-            let sensible = Dd::from_f64(model.molar_internal_energy_change(
-                Temperature::new(gas.domain().minimum_temperature),
-                Temperature::new(primitive.temperature),
-            )?.value());
-            let ds = Dd::from_f64(model.molar_entropy_change(
-                Temperature::new(reference_temperature),
-                Temperature::new(primitive.temperature),
-            )?.value());
-            let mu = sensible / t - ds + Dd::from_f64(R) * log_t
+            let sensible = Dd::from_f64(
+                model
+                    .molar_internal_energy_change(
+                        Temperature::new(gas.domain().minimum_temperature),
+                        Temperature::new(primitive.temperature),
+                    )?
+                    .value(),
+            );
+            let ds = Dd::from_f64(
+                model
+                    .molar_entropy_change(
+                        Temperature::new(reference_temperature),
+                        Temperature::new(primitive.temperature),
+                    )?
+                    .value(),
+            );
+            let mu = sensible / t - ds
+                + Dd::from_f64(R) * log_t
                 + Dd::from_f64(R) * Dd::from_f64(log_ratio(density, reference_density[k]));
             result.variables[k] = mu / mass - kinetic;
             checked(result.variables[k])?;
@@ -116,14 +136,20 @@ impl ExteriorEntropyEffort {
     ) -> Result<(), Error> {
         poll(cancelled)?;
         if flux.len() != self.species_count + 2 {
-            return Err(Error::EntropyDomain("prescribed exterior entropy flux dimension"));
+            return Err(Error::EntropyDomain(
+                "prescribed exterior entropy flux dimension",
+            ));
         }
         for (k, value) in flux.iter().copied().enumerate() {
             if !value.is_finite() {
-                return Err(Error::EntropyDomain("non-finite prescribed exterior entropy flux"));
+                return Err(Error::EntropyDomain(
+                    "non-finite prescribed exterior entropy flux",
+                ));
             }
             if k < self.species_count && !self.positive_species[k] && value != 0.0 {
-                return Err(Error::EntropyDomain("nonzero exterior flux at absent species activity"));
+                return Err(Error::EntropyDomain(
+                    "nonzero exterior flux at absent species activity",
+                ));
             }
         }
         Ok(())
@@ -141,7 +167,9 @@ impl ExteriorEntropyEffort {
     ) -> Result<Dd, Error> {
         self.admit_flux(transfer, cancelled)?;
         if !signed_measure.is_finite() {
-            return Err(Error::EntropyDomain("non-finite prescribed exterior entropy measure"));
+            return Err(Error::EntropyDomain(
+                "non-finite prescribed exterior entropy measure",
+            ));
         }
         let mut input = Dd::from_f64(signed_measure) * self.potential;
         for (variable, transferred) in self.variables.iter().zip(transfer) {
@@ -157,7 +185,9 @@ fn checked(value: Dd) -> Result<(), Error> {
     if value.hi.is_finite() && value.lo.is_finite() && value.to_f64().is_finite() {
         Ok(())
     } else {
-        Err(Error::EntropyDomain("unrepresentable prescribed exterior entropy effort"))
+        Err(Error::EntropyDomain(
+            "unrepresentable prescribed exterior entropy effort",
+        ))
     }
 }
 

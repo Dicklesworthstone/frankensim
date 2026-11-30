@@ -560,11 +560,28 @@ impl DistributedGraphInventory {
         maximum_connections: usize,
     ) -> Result<GraphEnthalpyTransport, TransientTransportError> {
         let rates = super::affine::admit_rates(cx, graph, initial_m3_s, mean_m3_s, final_m3_s)?;
-        let streams = super::affine::node_mass_streams(cx, graph, self.reference_density,
-            initial_m3_s, mean_m3_s, final_m3_s)?;
+        let streams = super::affine::node_mass_streams(
+            cx,
+            graph,
+            self.reference_density,
+            initial_m3_s,
+            mean_m3_s,
+            final_m3_s,
+        )?;
         super::affine::admit_boundaries(cx, &self.node_cells, &streams, &boundaries)?;
-        let base = self.bind(cx, graph, mean_m3_s, thermal, boundaries, maximum_connections)?;
-        let expanded: Vec<_> = self.connections.iter().map(|&(_, _, branch)| rates[branch]).collect();
+        let base = self.bind(
+            cx,
+            graph,
+            mean_m3_s,
+            thermal,
+            boundaries,
+            maximum_connections,
+        )?;
+        let expanded: Vec<_> = self
+            .connections
+            .iter()
+            .map(|&(_, _, branch)| rates[branch])
+            .collect();
         base.with_affine_rates(cx, thermal, self.reference_density, &expanded)
     }
 

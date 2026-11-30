@@ -21,16 +21,15 @@
 
 use std::collections::BTreeMap;
 
+use super::super::GasFilmHeatSolve;
 use super::{
-    ClosedGasParcel, DropletGasTransportError, GasDropletSurfaceStep,
-    GasDropletTransportCandidate, GasDropletTransportSolve, GasEnergySolve,
-    GasLiquidChamberHeatSolve, GasTransportError, GasTransportPaths, GasTransportSolve,
-    SourceDropletFilmStep, SourceGasDropletHeatSurface, SourceGasDropletSurface,
-    SphericalDropletFilmError, ThermochemicalGasModel,
+    ClosedGasParcel, DropletGasTransportError, GasDropletSurfaceStep, GasDropletTransportCandidate,
+    GasDropletTransportSolve, GasEnergySolve, GasLiquidChamberHeatSolve, GasTransportError,
+    GasTransportPaths, GasTransportSolve, SourceDropletFilmStep, SourceGasDropletHeatSurface,
+    SourceGasDropletSurface, SphericalDropletFilmError, ThermochemicalGasModel,
     advance_droplets_with_gas_transport as advance_interval,
     advance_droplets_with_gas_transport_and_heat as advance_interval_with_heat,
 };
-use super::super::GasFilmHeatSolve;
 use fs_material::evaporation::gas::{
     GasEvaporationError,
     droplet::chamber::adaptive::{
@@ -255,9 +254,9 @@ fn advance<'surface, 'm: 'surface, 'catalog>(
         heat_rows = ordered
             .into_iter()
             .map(|(surface, heat)| {
-                let (coefficient, heat_controls) = heat.ok_or(
-                    AdaptiveGasDropletError::Invalid("adaptive transported heat row is missing"),
-                )?;
+                let (coefficient, heat_controls) = heat.ok_or(AdaptiveGasDropletError::Invalid(
+                    "adaptive transported heat row is missing",
+                ))?;
                 Ok(SourceGasDropletHeatSurface {
                     surface,
                     heat_transfer_coefficient_w_m2_k: coefficient,
@@ -342,19 +341,43 @@ fn advance<'surface, 'm: 'surface, 'catalog>(
         let before = endpoint.as_ref().map_or(parcels, |last| last.parcels());
         let comparison = (|| -> Result<_, AdaptiveGasDropletTransportError> {
             let coarse = run_step(
-                &current, before, catalog, gas_region, time, dt,
-                controls.network, &mut attempted_steps, &mut evaluate, &mut cancelled,
+                &current,
+                before,
+                catalog,
+                gas_region,
+                time,
+                dt,
+                controls.network,
+                &mut attempted_steps,
+                &mut evaluate,
+                &mut cancelled,
             )?;
             let first = run_step(
-                &current, before, catalog, gas_region, time, middle - time,
-                controls.network, &mut attempted_steps, &mut evaluate, &mut cancelled,
+                &current,
+                before,
+                catalog,
+                gas_region,
+                time,
+                middle - time,
+                controls.network,
+                &mut attempted_steps,
+                &mut evaluate,
+                &mut cancelled,
             )?;
             for (seed, row) in half_seeds.iter_mut().zip(first.droplets()) {
                 seed.droplet = row.droplet;
             }
             let fine = run_step(
-                &half_seeds, first.parcels(), catalog, gas_region, middle, end - middle,
-                controls.network, &mut attempted_steps, &mut evaluate, &mut cancelled,
+                &half_seeds,
+                first.parcels(),
+                catalog,
+                gas_region,
+                middle,
+                end - middle,
+                controls.network,
+                &mut attempted_steps,
+                &mut evaluate,
+                &mut cancelled,
             )?;
             let correction = order
                 .fine_error_correction(middle - time, end - middle)
@@ -377,9 +400,9 @@ fn advance<'surface, 'm: 'surface, 'catalog>(
             Ok(result) => result,
             Err(cause) => {
                 let factor = match &cause {
-                    AdaptiveGasDropletError::Step { duration_s, error, .. } => {
-                        physical_reduction(error, *duration_s)
-                    }
+                    AdaptiveGasDropletError::Step {
+                        duration_s, error, ..
+                    } => physical_reduction(error, *duration_s),
                     _ => None,
                 };
                 let Some(factor) = factor else {
@@ -389,8 +412,7 @@ fn advance<'surface, 'm: 'surface, 'catalog>(
                 if reductions >= numerical.maximum_reductions || dt <= numerical.minimum_dt_s {
                     return Err(cause);
                 }
-                let Some(smaller) =
-                    smaller_span(time, end, dt * factor, numerical.minimum_dt_s)
+                let Some(smaller) = smaller_span(time, end, dt * factor, numerical.minimum_dt_s)
                 else {
                     return Err(cause);
                 };
@@ -412,9 +434,7 @@ fn advance<'surface, 'm: 'surface, 'catalog>(
             let factor = order.rejected_reduction_factor(error.normalized).ok_or(
                 AdaptiveGasDropletError::Invalid("invalid transported droplet time error"),
             )?;
-            let Some(smaller) =
-                smaller_span(time, end, dt * factor, numerical.minimum_dt_s)
-            else {
+            let Some(smaller) = smaller_span(time, end, dt * factor, numerical.minimum_dt_s) else {
                 return Err(cause);
             };
             span = smaller;
@@ -493,7 +513,10 @@ fn run_step<'surface, 'catalog>(
         &BTreeMap<u64, ClosedGasParcel>,
         f64,
         &mut dyn FnMut() -> bool,
-    ) -> Result<GasDropletTransportCandidate<'catalog>, DropletGasTransportError>,
+    ) -> Result<
+        GasDropletTransportCandidate<'catalog>,
+        DropletGasTransportError,
+    >,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<GasDropletTransportCandidate<'catalog>, AdaptiveGasDropletTransportError> {
     poll(cancelled)?;
@@ -513,7 +536,10 @@ fn run_step<'surface, 'catalog>(
         || report.coupled.exchange.duration_s.to_bits() != duration_s.to_bits()
         || !before.keys().eq(next.parcels().keys())
         || seeds.len() != next.droplets().len()
-        || seeds.iter().zip(next.droplets()).any(|(seed, row)| seed.id != row.id)
+        || seeds
+            .iter()
+            .zip(next.droplets())
+            .any(|(seed, row)| seed.id != row.id)
     {
         return Err(AdaptiveGasDropletError::Invalid(
             "original transported droplet trial changed its roster, catalog or interval",
@@ -535,7 +561,9 @@ fn run_step<'surface, 'catalog>(
 fn physical_reduction(error: &DropletGasTransportError, duration_s: f64) -> Option<f64> {
     match error {
         DropletGasTransportError::Droplets(SphericalDropletFilmError::Phase(
-            GasEvaporationError::StepSizeLimit { maximum_duration_s, .. },
+            GasEvaporationError::StepSizeLimit {
+                maximum_duration_s, ..
+            },
         )) if maximum_duration_s.is_finite() && *maximum_duration_s > 0.0 => {
             Some((maximum_duration_s / duration_s).min(0.5))
         }
@@ -596,7 +624,10 @@ mod trial_endpoint_tests {
         assert_eq!(1.9999999999999997e-2_f64.next_up(), target);
         assert_eq!(trial_endpoint(elapsed, step, target).unwrap(), target);
         // From one ulp below the target any step runs on to it.
-        assert_eq!(trial_endpoint(1.9999999999999997e-2, 1e-2, target).unwrap(), target);
+        assert_eq!(
+            trial_endpoint(1.9999999999999997e-2, 1e-2, target).unwrap(),
+            target
+        );
     }
 
     #[test]
@@ -615,7 +646,9 @@ mod trial_endpoint_tests {
 }
 
 fn increment(value: usize) -> Result<usize, AdaptiveGasDropletTransportError> {
-    value.checked_add(1).ok_or(AdaptiveGasDropletError::ComparisonBudget)
+    value
+        .checked_add(1)
+        .ok_or(AdaptiveGasDropletError::ComparisonBudget)
 }
 
 fn finite(value: f64) -> Result<f64, AdaptiveGasDropletTransportError> {
@@ -630,7 +663,9 @@ fn finite(value: f64) -> Result<f64, AdaptiveGasDropletTransportError> {
 
 fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), AdaptiveGasDropletTransportError> {
     if cancelled() {
-        Err(AdaptiveGasDropletError::Material(GasEvaporationError::Cancelled))
+        Err(AdaptiveGasDropletError::Material(
+            GasEvaporationError::Cancelled,
+        ))
     } else {
         Ok(())
     }

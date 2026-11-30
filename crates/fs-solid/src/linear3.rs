@@ -72,7 +72,13 @@ pub mod visco;
 pub mod harmonic;
 /// Generic source-bound initial strain, sharing the thermal solid kernels.
 pub mod eigenstrain;
+/// Tiled parallel assembly and SoA matrix-free stiffness operator.
+pub mod parallel;
 use eigenstrain::EigenstrainFieldView;
+pub use parallel::{
+    ASSEMBLY_TILE, TetElasticSoaOperator, assembly_workers, with_assembly_workers,
+    with_parallel_workers,
+};
 
 /// Bounded assembly request. Limits are checked before matrix allocation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2096,9 +2102,27 @@ impl TetLinearElasticProblem<'_> {
     /// Assemble reduced stiffness and consistent mass matrices.
     ///
     /// Cancellation is polled before allocation and at every element
-    /// boundary. No partial matrix is published on refusal.
+    /// boundary. No partial matrix is published on refusal. When
+    /// [`with_assembly_workers`] declares multiple workers on this thread,
+    /// assembly runs over fixed [`ASSEMBLY_TILE`] tiles on
+    /// [`fs_exec::TilePool`] and [`Coo::assemble_parallel`] with bit-identical
+    /// output.
     pub fn assemble(&self, cx: &Cx<'_>) -> Result<TetElasticAssembly, TetElasticError> {
         self.assemble_reference_mass(None, cx)
+    }
+
+    /// Assemble reduced stiffness and consistent mass matrices with an
+    /// explicit worker count, bit-identical to [`Self::assemble`] across all
+    /// worker counts.
+    pub fn assemble_with_workers(
+        &self,
+        workers: usize,
+        cx: &Cx<'_>,
+    ) -> Result<TetElasticAssembly, TetElasticError> {
+        if workers > 1 && self.tetrahedra.len() > ASSEMBLY_TILE {
+            return parallel::assemble_reference_mass_tiled(self, None, workers, cx);
+        }
+        self.assemble_reference_mass_serial(None, cx)
     }
 
     /// Assemble the native stiffness/mass pencil with a positive P1 reference
@@ -2121,6 +2145,18 @@ impl TetLinearElasticProblem<'_> {
     }
 
     fn assemble_reference_mass(
+        &self,
+        nodal_density: Option<&[f64]>,
+        cx: &Cx<'_>,
+    ) -> Result<TetElasticAssembly, TetElasticError> {
+        let workers = parallel::assembly_workers();
+        if workers > 1 && self.tetrahedra.len() > ASSEMBLY_TILE {
+            return parallel::assemble_reference_mass_tiled(self, nodal_density, workers, cx);
+        }
+        self.assemble_reference_mass_serial(nodal_density, cx)
+    }
+
+    fn assemble_reference_mass_serial(
         &self,
         nodal_density: Option<&[f64]>,
         cx: &Cx<'_>,

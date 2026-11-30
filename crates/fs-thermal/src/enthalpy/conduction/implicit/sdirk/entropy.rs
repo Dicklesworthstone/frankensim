@@ -33,7 +33,7 @@ impl ImplicitConductionChain<'_> {
         // do not integrate calorics again or re-query a nonlinear surface law.
         let exposed = thermal.exposed_areas_m2(&self.ids, &mut *checkpoint)?;
         let stages = [
-            (first, dt_s * (1.0 - GAMMA)),
+            (first, dt_s * SDIRK2_A21),
             (second.payload(), dt_s * GAMMA),
         ];
         let mut minimum_temperature_k = f64::INFINITY;

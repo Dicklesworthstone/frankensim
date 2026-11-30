@@ -42,6 +42,8 @@ mod layered;
 mod radial;
 #[path = "moisture/adaptive.rs"]
 mod adaptive;
+#[path = "moisture/shared_diffusion.rs"]
+mod shared_diffusion;
 #[path = "moisture/temperature.rs"]
 mod temperature;
 

@@ -1,7 +1,28 @@
 //! Material-independent volume moments; no named shape implies a material.
+use std::collections::BTreeMap;
+
 use fs_ga::{Mat3, Se3, Vec3};
 use fs_mbd::articulated::SpatialInertia;
 use crate::{MaterialInertiaError, positive};
+
+/// Conservative geometric error bounds for tetrahedral mesh mass-property
+/// integration, derived from the actual exterior boundary mesh and a supplied
+/// surface Hausdorff error bound `ε_h >= 0` [m].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshMomentBounds {
+    /// Total exterior surface area `∫_∂Ω dA` [m²] of the tetrahedral mesh.
+    pub boundary_area_m2: f64,
+    /// Exterior second-moment surface integral `∫_∂Ω |r - c|² dA` [m⁴] about
+    /// the mesh centroid `c`.
+    pub boundary_second_moment_m4: f64,
+    /// Supplied surface Hausdorff bound `ε_h` [m].
+    pub surface_hausdorff_m: f64,
+    /// Conservative first-order volume error bound `boundary_area_m2 * ε_h` [m³].
+    pub volume_error_bound_m3: f64,
+    /// Conservative inertia trace/component error bound
+    /// `boundary_second_moment_m4 * ε_h` [m⁵].
+    pub inertia_error_bound_m5: f64,
+}
 
 /// Integral geometry of a uniform region, expressed in an explicit body frame.
 /// The tensor is integral (|r-c|² 1 - (r-c)(r-c)^T) dV [m5], NOT kg m2.
@@ -136,6 +157,172 @@ impl VolumeMoments {
             for (entry, term) in inertia.m.iter_mut().zip(terms) { *entry += (volume/20.0)*term; }
         }
         Self::new(volume, center, inertia)
+    }
+
+    /// Combine an exact partition of nondegenerate straight tetrahedra into one
+    /// uniform-density [`VolumeMoments`] via exact per-cell simplex moments and
+    /// centroidal parallel-axis shifts (no origin-tensor subtraction).
+    ///
+    /// Canonical sorted cell order ensures permutation invariance across input
+    /// tetrahedron orderings. Non-overlapping coverage remains a caller obligation.
+    pub fn tetrahedral_mesh(
+        vertices_m: &[Vec3],
+        tetrahedra: &[[usize; 4]],
+    ) -> Result<Self, MaterialInertiaError> {
+        if vertices_m.len() < 4 || tetrahedra.is_empty() {
+            return Err(MaterialInertiaError::Invalid(
+                "tetrahedral mesh requires at least 4 vertices and 1 tetrahedron",
+            ));
+        }
+        for &v in vertices_m {
+            if ![v.x, v.y, v.z].into_iter().all(f64::is_finite) {
+                return Err(MaterialInertiaError::Invalid(
+                    "tetrahedral mesh vertices must be finite",
+                ));
+            }
+        }
+        let mut cells: Vec<[usize; 4]> = Vec::with_capacity(tetrahedra.len());
+        for &tet in tetrahedra {
+            let mut sorted = tet;
+            sorted.sort_unstable();
+            if sorted[3] >= vertices_m.len()
+                || sorted.windows(2).any(|w| w[0] == w[1])
+            {
+                return Err(MaterialInertiaError::Invalid(
+                    "tetrahedron needs four distinct valid vertex indices",
+                ));
+            }
+            cells.push(sorted);
+        }
+        cells.sort_unstable();
+        if cells.windows(2).any(|w| w[0] == w[1]) {
+            return Err(MaterialInertiaError::Invalid(
+                "tetrahedral mesh contains duplicate tetrahedra",
+            ));
+        }
+
+        let mut parts: Vec<Self> = Vec::with_capacity(cells.len());
+        let mut total_vol = 0.0;
+        let mut weighted_c = Vec3::new(0.0, 0.0, 0.0);
+        for tet in &cells {
+            let part = Self::tetrahedron(tet.map(|idx| vertices_m[idx]))?;
+            let v = part.volume_m3();
+            total_vol += v;
+            weighted_c = weighted_c + part.centroid_m().scale(v);
+            parts.push(part);
+        }
+        if !positive(total_vol) {
+            return Err(MaterialInertiaError::Invalid(
+                "tetrahedral mesh total volume is not positive",
+            ));
+        }
+        let center = weighted_c.scale(1.0 / total_vol);
+        let mut inertia = Mat3 { m: [0.0; 9] };
+        for part in parts {
+            let v = part.volume_m3();
+            let d = part.centroid_m() - center;
+            let [x, y, z] = [d.x, d.y, d.z];
+            let shift = [
+                y * y + z * z, -x * y, -x * z,
+                -x * y, x * x + z * z, -y * z,
+                -x * z, -y * z, x * x + y * y,
+            ];
+            for ((dst, own), s) in inertia.m.iter_mut().zip(part.inertia_m5().m).zip(shift) {
+                *dst += own + v * s;
+            }
+        }
+        Self::new(total_vol, center, inertia)
+    }
+
+    /// Integrate a tetrahedral mesh via [`Self::tetrahedral_mesh`] and compute
+    /// conservative surface-shell geometric error bounds from the exterior
+    /// boundary triangles and a supplied Hausdorff surface error `surface_hausdorff_m >= 0`.
+    pub fn tetrahedral_mesh_with_error_bound(
+        vertices_m: &[Vec3],
+        tetrahedra: &[[usize; 4]],
+        surface_hausdorff_m: f64,
+    ) -> Result<(Self, MeshMomentBounds), MaterialInertiaError> {
+        if !(surface_hausdorff_m.is_finite() && surface_hausdorff_m >= 0.0) {
+            return Err(MaterialInertiaError::Invalid(
+                "surface Hausdorff error bound must be finite and nonnegative",
+            ));
+        }
+        let moments = Self::tetrahedral_mesh(vertices_m, tetrahedra)?;
+        let c = moments.centroid_m();
+
+        // Count face incidences across all tetrahedra; exterior boundary faces
+        // appear exactly once.
+        let mut face_counts: BTreeMap<[usize; 3], usize> = BTreeMap::new();
+        for &tet in tetrahedra {
+            let mut s = tet;
+            s.sort_unstable();
+            for face in [
+                [s[0], s[1], s[2]],
+                [s[0], s[1], s[3]],
+                [s[0], s[2], s[3]],
+                [s[1], s[2], s[3]],
+            ] {
+                *face_counts.entry(face).or_insert(0) += 1;
+            }
+        }
+
+        let mut boundary_area = 0.0;
+        let mut boundary_r2_area = 0.0;
+        let mut boundary_shell_r2_area = 0.0;
+        for (face, count) in face_counts {
+            if count > 2 {
+                return Err(MaterialInertiaError::Invalid(
+                    "tetrahedral mesh has a non-manifold face shared by more than two tetrahedra",
+                ));
+            }
+            if count != 1 {
+                continue;
+            }
+            let a = vertices_m[face[0]];
+            let b = vertices_m[face[1]];
+            let d = vertices_m[face[2]];
+            let area = 0.5 * (b - a).cross(d - a).norm();
+            if !(area.is_finite() && area > 0.0) {
+                continue;
+            }
+            // Exact integral of |r - c|^2 over triangle (a, b, d):
+            // area * (|da|^2 + |db|^2 + |dd|^2 + da·db + db·dd + dd·da) / 6.
+            let da = a - c;
+            let db = b - c;
+            let dd = d - c;
+            let r2_mean = ((da.dot(da)
+                + db.dot(db)
+                + dd.dot(dd)
+                + da.dot(db)
+                + db.dot(dd)
+                + dd.dot(da))
+                / 6.0)
+                .max(0.0);
+            let r_rms = r2_mean.sqrt();
+            // By triangle inequality + Cauchy-Schwarz, a point displaced outward by
+            // at most δ = surface_hausdorff_m satisfies ∫(|r-c|+δ)² dA <= A*(r_rms + δ)².
+            let r_shell = r_rms + surface_hausdorff_m;
+            boundary_area += area;
+            boundary_r2_area += area * r2_mean;
+            boundary_shell_r2_area += area * r_shell * r_shell;
+        }
+        let volume_error_bound_m3 = boundary_area * surface_hausdorff_m;
+        let inertia_error_bound_m5 = boundary_shell_r2_area * surface_hausdorff_m;
+        if !(volume_error_bound_m3.is_finite() && inertia_error_bound_m5.is_finite()) {
+            return Err(MaterialInertiaError::Invalid(
+                "mesh error bound arithmetic overflowed",
+            ));
+        }
+        Ok((
+            moments,
+            MeshMomentBounds {
+                boundary_area_m2: boundary_area,
+                boundary_second_moment_m4: boundary_r2_area,
+                surface_hausdorff_m,
+                volume_error_bound_m3,
+                inertia_error_bound_m5,
+            },
+        ))
     }
 
     /// Place the geometry using the same validated SE(3) owner as dynamics.

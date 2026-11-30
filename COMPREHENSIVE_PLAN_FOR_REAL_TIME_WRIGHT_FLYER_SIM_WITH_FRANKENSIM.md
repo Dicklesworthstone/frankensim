@@ -1,5 +1,7 @@
 # COMPREHENSIVE PLAN: Real-Time Wright Flyer Simulation with FrankenSim
 
+> **Plan status (2026-11-24):** Active Wright Flyer application reference; demo claim integrity and assembly-driven convergence are governed by epic `frankensim-rc-1109-root-3gc12` (`.4`, `.13.3`, label `reality-check-2026-11-09`).
+
 **Working title:** *First Flight — Kitty Hawk, December 17, 1903*
 **Document status:** STEADY STATE — Round-6 verdict: **BEADS READY AFTER
 LISTED POLISH** (all six polish edits applied in this revision). All four

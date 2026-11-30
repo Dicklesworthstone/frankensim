@@ -23,6 +23,8 @@ fs-ad = { path = "../fs-ad", optional = true }
 tape-acq = ["dep:fs-ad", "fs-ad/torch-bridge"]
 
 [dev-dependencies]
+# Keep fs-ascent's `conduction-design` feature covered by workspace test builds (bead frankensim-xzlwy).
+fs-ascent = { path = "../fs-ascent", features = ["conduction-design"] }
 fs-casebook = { path = "../fs-casebook" }
 fs-eproc = { path = "../fs-eproc" }
 fs-uq = { path = "../fs-uq" }

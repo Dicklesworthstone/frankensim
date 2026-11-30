@@ -2,8 +2,8 @@
 
 use super::{
     AdaptiveNetworkDissipationControl, AdaptiveNetworkDissipationReport, DissipationControl,
-    DissipationError, MixtureNetwork1d, NetworkDissipationOperator, NetworkDissipationReport,
-    Time, TransportLaw,
+    DissipationError, MixtureNetwork1d, NetworkDissipationOperator, NetworkDissipationReport, Time,
+    TransportLaw,
 };
 use crate::multicomponent::cell;
 use crate::multicomponent::dissipation::entropy::EntropyTracker;
@@ -41,8 +41,7 @@ impl<L: TransportLaw> NetworkDissipationOperator<L> {
         controls: AdaptiveNetworkDissipationControl,
         entropy: MolecularEntropyControl,
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<(AdaptiveNetworkDissipationReport, MolecularEntropyReport), DissipationError>
-    {
+    ) -> Result<(AdaptiveNetworkDissipationReport, MolecularEntropyReport), DissipationError> {
         controls.validate()?;
         self.admit_plenum_volumes(network, &mut cancelled)?;
         let mut account = initial_account(network, entropy, &mut cancelled)?;

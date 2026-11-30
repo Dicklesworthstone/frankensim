@@ -1,6 +1,6 @@
 // One family: listen (simulation against recording), grades, grading history, qualification evidence, timeline and
 // the screened reference recordings.
-import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack } from '../app.js';
+import { h, getJSON, fmt, badge, splitBar, link, chip, empty, DATA, scrollMotion, stack, physicsPreview } from '../app.js';
 import { Player, controls, focusPlayer, loadBuffer } from '../audio.js';
 import { mapFrame, computeMap } from '../spectro.js';
 import { rulerBar, historyChart, bodyModes, bowedSweep, bandDecays } from '../charts.js';
@@ -220,7 +220,7 @@ function pairDetail(doc, p) {
   const out = [];
   out.push(h('div.detailhead', null, h('h2', null, [p.note, p.dynamic].filter(Boolean).join(' ')), chip(kindLabel(p.kind), `k-${p.kind}`),
     p.duration_s ? h('span.small.muted', null, `${p.duration_s} s analysed`) : null));
-  if (p.ours && p.ours.rendered_utc) out.push(renderStamp(p.ours));
+  if (p.ours && p.ours.rendered_utc) out.push(renderStamp(p.ours, [doc.title, p.note, p.dynamic].filter(Boolean).join(' ')));
   if (p.kind === 'graded' && p.tally) {
     const t = p.tally;
     out.push(t.loose.inside + t.loose.outside
@@ -326,14 +326,19 @@ function compareTable(p) {
     c.caveat ? h('div.note.warn', null, h('p', null, c.caveat)) : null);
 }
 
-// When the simulation side was rendered, from which commit, and the physics it switched on that the render before it lacked.
-function renderStamp(o) {
+// When the simulation side was rendered, from which commit, and the physics it switched on that the render before it
+// lacked: the lead phrase of the first few entries, and every entry in full behind a button.
+function renderStamp(o, name) {
+  const sha = o.git_sha ? String(o.git_sha).slice(0, 9) : null;
   return h('div.renderstamp', null,
     h('div.when', null, h('span.label', null, 'Latest render'),
       h('time', { datetime: o.rendered_utc, title: `${o.rendered_utc} UTC` }, fmt.datetime(o.rendered_utc)),
-      o.git_sha ? h('span.sha', null, String(o.git_sha).slice(0, 9)) : null),
+      sha ? h('span.sha', null, sha) : null),
     o.physics && o.physics.length
-      ? h('div.phys', null, h('span.label', null, 'New physics'), o.physics.map(x => h('span.pchip', null, x)))
+      ? h('div.physrow', null, h('span.label', null, 'New physics'),
+        physicsPreview(o.physics, {
+          max: 3, label: 'New physics', title: name,
+          sub: `${fmt.plural(o.physics.length, 'entry', 'entries')} this render switched on that the render before it lacked${sha ? ` (commit ${sha})` : ''}.` }))
       : null);
 }
 
@@ -440,8 +445,16 @@ function grades(doc) {
   const graded = doc.pairs.filter(p => p.kind === 'graded');
   if (!graded.length) return empty('No note of this family has been graded against a recording yet.');
   const out = [];
+  const ledger = doc.verdict && doc.verdict.ledger;
   out.push(h('div.note', null,
     h('p', null, 'Each measure compares the simulation with a real recording of the same note. Its ruler is how far real recordings differ from each other on the same measure: other dynamics, other takes, neighbouring notes. A measure is ', h('b', null, 'inside'), ' when the simulation is no further from the recording than the largest of those real-vs-real distances. The dashed line is the stricter same-note ruler.'),
+    ledger ? h('p', null,
+      h('b', null, 'Committed grade ledger split: '),
+      `Tuned set ${ledger.tuned.inside}/${ledger.tuned.inside + ledger.tuned.outside} measures inside (${fmt.plural(ledger.tuned.notes, 'note')}); `,
+      ledger.held_out.notes
+        ? `Held-out set ${ledger.held_out.inside}/${ledger.held_out.inside + ledger.held_out.outside} measures inside (${fmt.plural(ledger.held_out.notes, 'note')}, never used to choose variants). `
+        : 'Held-out set pending a second graded note (future held-out notes pre-declared in data/instruments/held-out-notes.json). ',
+      `Variant history recorded: ${ledger.variants_kept} kept, ${ledger.variants_superseded} superseded, ${ledger.variants_dropped} dropped.`) : null,
     doc.baseline ? h('p', null, `How demanding is the ruler? ${doc.baseline.recordings} real recordings from ${doc.baseline.source}, measured against ${doc.baseline.compared_with}, fall inside ${fmt.pct(doc.baseline.real.inside_fraction)} of the time; the simulation's renders of the same notes, ${fmt.pct(doc.baseline.ours.inside_fraction)}.`) : null));
   const ids = graded[0].metrics.map(m => m.id);
   const labels = Object.fromEntries(graded[0].metrics.map(m => [m.id, m.label]));
@@ -456,7 +469,8 @@ function grades(doc) {
           if (card.tagName === 'DETAILS') card.open = true;
           aim(card);
         }
-      } }, [p.note, p.dynamic].filter(Boolean).join(' '))),
+      } }, [p.note, p.dynamic].filter(Boolean).join(' ')),
+        p.split === 'held_out' ? [' ', chip('held-out', 'near')] : null),
       ids.map(id => {
         const m = p.metrics.find(x => x.id === id);
         if (!m) return h('td.na');
@@ -470,6 +484,7 @@ function grades(doc) {
   const fold = graded.length > 3;
   for (const p of graded) {
     const head = h('div.detailhead', null, h('h3', null, [p.note, p.dynamic].filter(Boolean).join(' ')),
+      p.split === 'held_out' ? chip('held-out', 'near') : p.split === 'tuned' ? chip('tuned', 'na') : null,
       splitBar(p.tally.loose.inside, p.tally.loose.outside),
       h('span.small', null, `${p.tally.loose.inside} inside, ${p.tally.loose.outside} outside`),
       h('a.small', { href: link('f', doc.id, 'listen', p.id) }, 'listen'));

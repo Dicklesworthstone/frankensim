@@ -280,7 +280,7 @@ pub(in crate::conjugate) fn advance_radiating_sdirk2_prepared(
         }
         first.physical_power_w[cell] = 0.0;
     }
-    let weight = (1.0 - TENSOR_SDIRK2_GAMMA) / TENSOR_SDIRK2_GAMMA;
+    let weight = fs_time::SDIRK2_A21 / TENSOR_SDIRK2_GAMMA;
     for (cell, (carry, radiation_w)) in carried_power_w
         .iter_mut()
         .zip(first.physical_power_w)

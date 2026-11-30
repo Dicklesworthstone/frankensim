@@ -1,0 +1,68 @@
+{
+  "archetype_id": "ARCH-KITCHEN-MALL-QSR-400",
+  "authority_boundary": "PreOperationalDesignScreen/NoRegulatoryCertification",
+  "causal_falsifiers": [
+    "narrow_mall_aisle_38_to_30_in"
+  ],
+  "duration_sec": 1200.0,
+  "epochs": [
+    {
+      "coupled_owners": [
+        "fs-multiphase",
+        "fs-porous",
+        "fs-conduction",
+        "fs-gas",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_1_fry_drop_and_sear",
+      "t_end_s": 240.0,
+      "t_start_s": 0.0,
+      "transfer_op": "AdmitBatch"
+    },
+    {
+      "coupled_owners": [
+        "fs-porous",
+        "fs-conduction",
+        "fs-airflow",
+        "fs-mbd"
+      ],
+      "epoch_id": "epoch_2_basket_lift_post_lift_oil_uptake",
+      "t_end_s": 420.0,
+      "t_start_s": 240.0,
+      "transfer_op": "Relocate"
+    },
+    {
+      "coupled_owners": [
+        "fs-airflow",
+        "fs-mbd",
+        "fs-conduction",
+        "fs-session"
+      ],
+      "epoch_id": "epoch_3_cramped_aisle_door_sweep_and_pass",
+      "t_end_s": 1200.0,
+      "t_start_s": 420.0,
+      "transfer_op": "RetireServed"
+    }
+  ],
+  "exemplar_scene_path": "assets/kitchens/exemplars/mall_qsr_400/mall_qsr_400.scene3d.v1.json",
+  "exemplar_slug": "mall-qsr-v1",
+  "replay_artifacts": {
+    "binary_path": "scenarios/kitchen_exemplars/mall_qsr_lunch_burst/studio_replay.v2.fskr2",
+    "diagnostics_path": "scenarios/kitchen_exemplars/mall_qsr_lunch_burst/diagnostics.json",
+    "fskr2_blake3_hex": "24c8c00ca8ed3ab2ec1cf4a8e4301eea3f96d00b402f2d36f792b23983a7abb3",
+    "json_path": "scenarios/kitchen_exemplars/mall_qsr_lunch_burst/studio_replay.v2.json",
+    "replay_blake3_hex": "37f0eb38f03871765cd82c14f7dc4d7ce923c4a636ae1ec70278519dcf8e36b7"
+  },
+  "rule_1_1_budget": {
+    "max_cores": 4,
+    "max_ram_gib": 4.0,
+    "max_wall_time_sec": 120.0
+  },
+  "scenario_blake3_hex": "a99768140b3c21f8ff5a609c8895ccafcc9b098c5dccec45f9ba440374b18ef3",
+  "scenario_id": "mall_qsr_lunch_burst",
+  "schema_id": "fs.kitchen.exemplar_scenario.v1",
+  "schema_version": 1,
+  "speed_rack_count": 0,
+  "staff_count": 2,
+  "title": "Scenario 1: Mall Food-Court QSR Lunch Burst (400 sq ft)"
+}

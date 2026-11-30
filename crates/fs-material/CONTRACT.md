@@ -17,6 +17,19 @@
 
 ## New sections (newest first)
 
+## Reverse-mode cotangent propagation on `ConstitutiveGraph` (`graph::GraphAdjoint`, `ConstitutiveGraph::adjoint`)
+
+`ConstitutiveGraph::adjoint` propagates declared output cotangents backward through
+transposed per-node consistent tangents at the exact same trial inputs and committed
+history as `ConstitutiveGraph::linearize`, returning `GraphAdjoint { value, input_cotangent }`.
+A forward pass in topological order evaluates each node, audits dissipation, and caches
+its consistent tangent; a reverse pass in reverse topological order multiplies each node's
+accumulated output cotangent by `tangent^T` and sums into upstream node outputs (handling
+DAG fan-out identically to reverse-mode AD) or unconnected external inputs. Omitted output
+cotangents are zero; undeclared output endpoints, missing tangents, nonfinite values, and
+cooperative cancellation refuse atomically without publishing partial history. Tested in
+`crates/fs-material/tests/graph_linearized.rs` against `linearize` via the exact dot-product
+transpose identity on chain and diamond fan-out DAGs plus central finite differences.
 ## Durable variable-inventory gas states
 
 `ClosedGasParcel::{admit_inventory_state, encode_inventory_state,

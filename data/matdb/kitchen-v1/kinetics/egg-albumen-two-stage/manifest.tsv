@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-kinetic-egg-albumen-two-stage
+redistribution	permitted	Published peer-reviewed egg-white DSC two-stage protein denaturation kinetics; attribution retained
+citation	Two-stage chicken egg albumen denaturation separating ovotransferrin soft-set (62 C) from ovalbumin firm-set and syneresis (82 C) [provenance:measured/empirical]: Donovan, Mapes, Davis & Garibaldi (1975) J Sci Food Agric 26(1):73-83; Ferreira, Hofer & Raemy (1997) J Agric Food Chem 45:3775-3781
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

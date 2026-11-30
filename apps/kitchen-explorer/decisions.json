@@ -1,0 +1,59 @@
+{
+  "about": "Chronological engineering decisions, rulings, findings, and grading-method rules governing the FrankenSim Commercial Kitchen Digital Twin verification program (frankensim.org/kitchen-tests/). Every entry is public engineering provenance; customer identifiers and OEM brand fixtures are excluded under Law V-L16.",
+  "entries": [
+    {
+      "date": "2026-11-23",
+      "kind": "owner",
+      "title": "A commercial kitchen and its appliances are typed descriptions, never hardcoded solvers",
+      "decided": "Every appliance, cookware vessel, food item, recipe, and service shift is composed from domain-general fs-ports::Component owners, interface laws, and fs-matdb material cards. No appliance-specific solver crate or *_with_* pairing matrix is allowed.",
+      "why": "The 2026-11-09 architecture rule ('Compose, do not enumerate') guarantees every thermal, electromagnetic, multiphase, and mechanical module remains reusable across chemical engineering, HVAC, manufacturing, and culinary physics.",
+      "effect": "All 19 commercial appliance and process families share one composition kernel (fs-ports + fs-system) and one deterministic claims register (kitchen-claims.json).",
+      "refs": ["AGENTS.md", "frankensim-kdt-root-pgmp3"]
+    },
+    {
+      "date": "2026-11-23",
+      "kind": "method",
+      "title": "Dual repeatability rulers, three mandatory null baselines, and zero peak-normalization",
+      "decided": "Every graded kitchen scenario is measured in raw SI units (K, W, Pa, kg, RH, s, J) against strict repeat-trial and loose cross-load/day repeatability rulers, audited for KQ0 energy/mass/elemental conservation (<= 1e-9), and required to strictly beat three mandatory null baselines (static-nameplate, lumped-const-h, fldt-stub-v0) on both primary and normalized composite error.",
+      "why": "Peak-normalizing thermal curves hides bias, and beating no baseline allows trivial spreadsheets or constant-HTC ODEs to look impressive. Weakest-ruler aggregation ensures a green badge requires passing both strict and loose rulers with zero refusals.",
+      "effect": "tools/kitchengrade emits SHA-256 tamper-evident JSONL receipts (frankensim-kitchen-grade-receipt-v1). Badges on apps/kitchen-explorer are recomputed purely from raw receipt numbers at build time; hand-authored badges are ignored.",
+      "refs": ["KM8.1", "tools/kitchengrade/src/ledger.rs", "tools/kitchengrade/src/ruler.rs"]
+    },
+    {
+      "date": "2026-11-23",
+      "kind": "ruling",
+      "title": "Explicit red grader refusals are never silently dropped",
+      "decided": "Detached thermocouples (ProbeDetached), occluded 4K cameras (< 70% visibility, CameraOccludedBelow70Pct), drifted digital scales (ScaleTareDrift), calibration-to-holdout leakage (HoldoutLeakageDetected), peak-normalized traces (PeakNormalizedTraceDetected), and failed KQ0 conservation closure force visible red refusal banners and override the family badge to off.",
+      "why": "Silently discarding broken sensor trials or leaked holdouts inflates apparent accuracy and breaks falsifiability.",
+      "effect": "Every family page surfaces refusals first in its Limits & Status and Grades tabs, and receipts with tamper-check failures are rejected visibly.",
+      "refs": ["KM8.1", "KM8.2"]
+    },
+    {
+      "date": "2026-11-23",
+      "kind": "owner",
+      "title": "Non-waivable regulatory boundary: PreOperationalDesignScreen / NoRegulatoryCertification",
+      "decided": "All FDA cooling screens, USDA FSIS pasteurization dwell curves, NSF 3 sanitizing rinse screens, and walk-in excursion bounds carry the non-waivable label PreOperationalDesignScreen / NoRegulatoryCertification across wire packs, CLI receipts, and public web dashboards.",
+      "why": "Pre-operational physics screens quantify engineering risk and capacity bottlenecks before kitchen buildout or schedule changes; they do not replace statutory regulatory certification or calibrated physical probes in live foodservice.",
+      "effect": "Displayed permanently in the site footer, method page, and every quantized surrogate wire header.",
+      "refs": ["KOD7", "kitchen-claims.json"]
+    },
+    {
+      "date": "2026-11-23",
+      "kind": "ruling",
+      "title": "Law V-L16 zero-OEM-brand public hygiene and hard-fail publish redaction gate",
+      "decided": "Public verification pages on frankensim.org/kitchen-tests/ are strictly separated from downstream commercial SaaS deployments (KOD8), use anonymized NSF/ARCH archetype identifiers (^(NSF|ARCH)-[A-Z0-9-]+$), and pass through publish.py's hard-fail redaction scanner before publication.",
+      "why": "Public engineering verification must never expose private client or site identifiers, local workstation paths, credentials, non-redistributable lab media, or commercial OEM brand claims.",
+      "effect": "apps/kitchen-explorer/tools/publish.py strips designated non-redistributable clip refs and exits non-zero if any private-name regex, PII pattern, local path, API token, or Law V-L16 OEM brand token remains anywhere in the staged output.",
+      "refs": ["KOD8", "KM8.2"]
+    },
+    {
+      "date": "2026-11-23",
+      "kind": "finding",
+      "title": "Wave-0 seed honesty: all 19 families enter ungated until executable oracles pass",
+      "decided": "All 19 rows in kitchen-claims.json start with implementation_status=unimplemented, gate=ungated, and empty evidence, paired with explicit absent-hunt rows in data/vv-corpus/kitchen/kitchen-v1.tsv documenting copyrighted ASTM/FSTC/journal traces not yet acquired.",
+      "why": "Naming what is missing upfront prevents aspirational green badges and anchors every Wave 1–4 milestone to an executable oracle.",
+      "effect": "Ungraded families render honestly with ungraded badges and explicit unknowns.tsv blockers until committed receipt.jsonl runs land on origin/main.",
+      "refs": ["KM8.1", "kitchen-claims.json", "data/vv-corpus/kitchen/kitchen-v1.tsv"]
+    }
+  ]
+}

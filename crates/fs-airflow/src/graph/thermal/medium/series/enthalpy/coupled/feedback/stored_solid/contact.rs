@@ -11,19 +11,22 @@ pub mod newton;
 
 use std::collections::BTreeSet;
 
-use fs_conduction::{AmbientRadiationConfig, AmbientRadiationPatch, ConductionError,
-    RobinFlux, ThermalBoundary};
-use fs_conduction::interface::temperature::{ContactIterationConfig, TemperatureContacts,
-    enthalpy::ContactEnthalpyStep};
+use fs_conduction::interface::temperature::{
+    ContactIterationConfig, TemperatureContacts, enthalpy::ContactEnthalpyStep,
+};
 use fs_conduction::transient::enthalpy::EnthalpyStepSolution;
+use fs_conduction::{
+    AmbientRadiationConfig, AmbientRadiationPatch, ConductionError, RobinFlux, ThermalBoundary,
+};
 use fs_convection::CorrelationRobinBoundary;
 use fs_exec::Cx;
 
 use super::LiquidResistanceModel;
-use super::{HeterogeneousStoredCoolingState, ParallelLiquidNetwork, PumpHeadCurve,
-    StoredCoolingControls, StoredCoolingError, StoredCoolingStep, StoredSolidProblem,
-    StoredThermalResponse, poll};
 use super::radiation::{add_work, admit_heat_ownership, partition_convection};
+use super::{
+    HeterogeneousStoredCoolingState, ParallelLiquidNetwork, PumpHeadCurve, StoredCoolingControls,
+    StoredCoolingError, StoredCoolingStep, StoredSolidProblem, StoredThermalResponse, poll,
+};
 
 /// The original coupled controls plus physical contact closure and one shared
 /// allowance for actual enthalpy solves across ALL inlet/pressure/wall trials.
@@ -48,9 +51,15 @@ pub struct ContactStoredSolidResponse {
 }
 
 impl StoredThermalResponse for ContactStoredSolidResponse {
-    fn conduction(&self) -> &EnthalpyStepSolution { &self.thermal.conduction }
-    fn coolant_fluxes(&self) -> &[RobinFlux] { &self.coolant_robin_fluxes }
-    fn coolant_out_w(&self) -> f64 { self.coolant_out_w }
+    fn conduction(&self) -> &EnthalpyStepSolution {
+        &self.thermal.conduction
+    }
+    fn coolant_fluxes(&self) -> &[RobinFlux] {
+        &self.coolant_robin_fluxes
+    }
+    fn coolant_out_w(&self) -> f64 {
+        self.coolant_out_w
+    }
     fn external_boundary_out_w(&self) -> f64 {
         self.external_convection_out_w + self.thermal.physical.radiation_out_w
     }
@@ -96,14 +105,21 @@ impl<'n, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'n, 'a, 'car
     /// normal pressure, fluid boiling, or deposited hydraulic/motor heat.
     #[allow(clippy::too_many_arguments)]
     pub fn advance_stored_solid_with_pump_and_contacts<'p, F>(
-        &self, cx: &Cx<'_>, state: &mut HeterogeneousStoredCoolingState<'a, '_, '_, '_>,
-        end_time_s: f64, reservoir_external_heat_j: f64, initial_walls_k: &[f64],
-        pump: &'p PumpHeadCurve, problem: StoredSolidProblem<'_>,
+        &self,
+        cx: &Cx<'_>,
+        state: &mut HeterogeneousStoredCoolingState<'a, '_, '_, '_>,
+        end_time_s: f64,
+        reservoir_external_heat_j: f64,
+        initial_walls_k: &[f64],
+        pump: &'p PumpHeadCurve,
+        problem: StoredSolidProblem<'_>,
         contacts: &TemperatureContacts<'_, '_>,
         radiation: Option<(&[AmbientRadiationPatch], AmbientRadiationConfig)>,
-        controls: ContactStoredCoolingControls, boundary: F,
+        controls: ContactStoredCoolingControls,
+        boundary: F,
     ) -> Result<ContactStoredCoolingStep<'p, 'a>, StoredCoolingError>
-    where F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<ThermalBoundary, ConductionError>,
+    where
+        F: FnMut(&Cx<'_>, &[CorrelationRobinBoundary]) -> Result<ThermalBoundary, ConductionError>,
     {
         poll(cx)?;
         if problem.interfaces.is_some() {
@@ -111,75 +127,136 @@ impl<'n, 'a, 'card, H: LiquidResistanceModel> ParallelLiquidNetwork<'n, 'a, 'car
                 "temperature contacts own the complete interface set; include fixed interfaces in that owner",
             ));
         }
-        if controls.max_total_enthalpy_solves == 0 || controls.contact.max_iterations == 0
+        if controls.max_total_enthalpy_solves == 0
+            || controls.contact.max_iterations == 0
             || !(controls.contact.relaxation.is_finite()
-                && controls.contact.relaxation > 0.0 && controls.contact.relaxation <= 1.0)
+                && controls.contact.relaxation > 0.0
+                && controls.contact.relaxation <= 1.0)
             || !(controls.contact.residual_tolerance_j.is_finite()
                 && controls.contact.residual_tolerance_j > 0.0)
         {
-            return Err(StoredCoolingError::Invalid("positive contact work/residual limits and relaxation in (0,1] required"));
+            return Err(StoredCoolingError::Invalid(
+                "positive contact work/residual limits and relaxation in (0,1] required",
+            ));
         }
         let mut patch_names = BTreeSet::new();
         if let Some((patches, config)) = radiation {
             config.validate()?;
             if patches.is_empty() {
-                return Err(StoredCoolingError::Invalid("use None when contact radiation is absent"));
+                return Err(StoredCoolingError::Invalid(
+                    "use None when contact radiation is absent",
+                ));
             }
             for patch in patches {
                 if !patch_names.insert(patch.region()) {
-                    return Err(StoredCoolingError::Invalid("duplicate stored-contact radiation patch"));
+                    return Err(StoredCoolingError::Invalid(
+                        "duplicate stored-contact radiation patch",
+                    ));
                 }
             }
         }
-        let coolant_names: Vec<&str> = self.branches().iter()
-            .flat_map(|b| b.path.sections.iter().map(|s| s.name.as_str())).collect();
+        let coolant_names: Vec<&str> = self
+            .branches()
+            .iter()
+            .flat_map(|b| b.path.sections.iter().map(|s| s.name.as_str()))
+            .collect();
         let storage = state.storage();
         let mut enthalpy_solves = 0usize;
         let mut contact_iterations = 0usize;
         let mut newton_iterations = 0usize;
         let mut krylov_iterations = 0usize;
-        let step = self.advance_stored_using(cx, state, end_time_s, reservoir_external_heat_j,
-            initial_walls_k, pump, problem, controls.thermal, boundary, |cx, mapped, old, dt| {
-                let remaining = controls.max_total_enthalpy_solves.saturating_sub(enthalpy_solves);
+        let step = self.advance_stored_using(
+            cx,
+            state,
+            end_time_s,
+            reservoir_external_heat_j,
+            initial_walls_k,
+            pump,
+            problem,
+            controls.thermal,
+            boundary,
+            |cx, mapped, old, dt| {
+                let remaining = controls
+                    .max_total_enthalpy_solves
+                    .saturating_sub(enthalpy_solves);
                 if remaining == 0 {
                     return Err(StoredCoolingError::ThermalWorkBudget {
-                        performed: enthalpy_solves, maximum: controls.max_total_enthalpy_solves,
+                        performed: enthalpy_solves,
+                        maximum: controls.max_total_enthalpy_solves,
                     });
                 }
                 admit_heat_ownership(mapped.boundary, &coolant_names, &patch_names)?;
-                let radiation_limit = radiation.map_or(1, |(_, config)| config.max_iterations).min(remaining);
+                let radiation_limit = radiation
+                    .map_or(1, |(_, config)| config.max_iterations)
+                    .min(remaining);
                 let contact = ContactIterationConfig {
-                    max_iterations: controls.contact.max_iterations.min(remaining / radiation_limit),
+                    max_iterations: controls
+                        .contact
+                        .max_iterations
+                        .min(remaining / radiation_limit),
                     ..controls.contact
                 };
                 let thermal = match radiation {
                     Some((patches, config)) => contacts.advance_enthalpy_with_ambient_radiation(
-                        cx, storage, mapped, old, dt, controls.thermal.solid, contact, patches,
-                        AmbientRadiationConfig { max_iterations: radiation_limit, ..config },
+                        cx,
+                        storage,
+                        mapped,
+                        old,
+                        dt,
+                        controls.thermal.solid,
+                        contact,
+                        patches,
+                        AmbientRadiationConfig {
+                            max_iterations: radiation_limit,
+                            ..config
+                        },
                     )?,
                     None => contacts.advance_enthalpy(
-                        cx, storage, mapped, old, dt, controls.thermal.solid, contact,
+                        cx,
+                        storage,
+                        mapped,
+                        old,
+                        dt,
+                        controls.thermal.solid,
+                        contact,
                     )?,
                 };
-                let responses = if radiation.is_some() { thermal.radiation_iterations } else { thermal.iterations };
+                let responses = if radiation.is_some() {
+                    thermal.radiation_iterations
+                } else {
+                    thermal.iterations
+                };
                 enthalpy_solves = add_work(enthalpy_solves, responses)?;
                 if enthalpy_solves > controls.max_total_enthalpy_solves {
                     return Err(StoredCoolingError::ThermalWorkBudget {
-                        performed: enthalpy_solves, maximum: controls.max_total_enthalpy_solves,
+                        performed: enthalpy_solves,
+                        maximum: controls.max_total_enthalpy_solves,
                     });
                 }
                 contact_iterations = add_work(contact_iterations, thermal.iterations)?;
                 newton_iterations = add_work(newton_iterations, thermal.nonlinear_iterations)?;
                 krylov_iterations = add_work(krylov_iterations, thermal.krylov_iterations)?;
-                let (coolant_robin_fluxes, coolant_out_w, external_convection_out_w) = partition_convection(
-                    &thermal.physical.convective_robin_fluxes, &coolant_names, &patch_names,
-                    thermal.physical.radiation_out_w,
-                )?;
-                Ok(ContactStoredSolidResponse { thermal, coolant_robin_fluxes,
-                    coolant_out_w, external_convection_out_w })
-            })?;
-        Ok(ContactStoredCoolingStep { step, total_enthalpy_solves: enthalpy_solves,
-            total_contact_iterations: contact_iterations, total_newton_iterations: newton_iterations,
-            total_krylov_iterations: krylov_iterations })
+                let (coolant_robin_fluxes, coolant_out_w, external_convection_out_w) =
+                    partition_convection(
+                        &thermal.physical.convective_robin_fluxes,
+                        &coolant_names,
+                        &patch_names,
+                        thermal.physical.radiation_out_w,
+                    )?;
+                Ok(ContactStoredSolidResponse {
+                    thermal,
+                    coolant_robin_fluxes,
+                    coolant_out_w,
+                    external_convection_out_w,
+                })
+            },
+        )?;
+        Ok(ContactStoredCoolingStep {
+            step,
+            total_enthalpy_solves: enthalpy_solves,
+            total_contact_iterations: contact_iterations,
+            total_newton_iterations: newton_iterations,
+            total_krylov_iterations: krylov_iterations,
+        })
     }
 }

@@ -286,7 +286,7 @@ impl CutElasticity3 {
             MaterialProvider3::from_field(materials)?,
             clamp,
             options,
-            true,
+            false,
             control,
         )
     }
@@ -749,6 +749,11 @@ impl CutElasticity3 {
         }
         if checkpoint(0).is_break() {
             return Err(ElasticityError3::Cancelled);
+        }
+        if !self.fixed.iter().any(|b| *b) && self.embedded.is_none() {
+            return Err(ElasticityError3::Invalid(
+                "no displacement support selected",
+            ));
         }
         let rhs: Vec<f64> = force
             .iter()

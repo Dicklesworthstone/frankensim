@@ -764,3 +764,37 @@ and clean pre-cancellation.
   grant but does not itself admit an invocation; the parent `fs-exec` issuer
   owns admission, deadline/capability/accuracy identities, and the terminal
   receipt.
+
+
+## KM7.2 Commercial-Kitchen Closed-Loop Nightly Assimilation (`kitchen`)
+
+Module `fs_assimilate::kitchen` adds deterministic closed-loop nightly equipment
+assimilation and hierarchical dish-family conformal pooling on top of the core
+Joseph Kalman updater (`assimilate`) with zero additional crate dependencies:
+
+- **Hard Input Quarantine (`TrustTier::Authoritative` ONLY):** Admits only primary
+  physical commercial-kitchen measurements (`WalkInTempProbe`, `DoorReedSwitch`,
+  `CompressorCtClamp`, `CarrierTempRhLogger`, `UsbPassScaleWeighReceipt`,
+  `KdsTimestamp`, `AirlockedTextureTempFlag`). Any `TrustTier::Derived` or
+  `TrustTier::Simulated` record is hard-refused with
+  `AssimilationError::DerivedInputForbidden`. Records timestamped after
+  `calibration_end_epoch_s` are hard-refused with
+  `AssimilationError::HoldoutBoundaryViolated`.
+- **Mandatory Positive Process-Noise Floor (`Q > 0`):** Every sequential parameter
+  update injects strictly positive `Q_k * dt_hours` prior to Huber-weighted Joseph
+  Kalman assimilation across the 5 canonical kitchen equipment parameters
+  (`CondenserFoulingFactor`, `WalkInUaWPerK`, `GasketInfiltrationCd`,
+  `BurnerDeratingFactor`, `CombiHumidityBias`), preventing covariance collapse.
+- **Hierarchical Studentized Dish-Family Conformal Pooling (`P3-C05`):** Pools
+  studentized residuals `|r_i| / sigma_hat_family` over a 28-day rolling window,
+  returning valid finite bands when `ceil((1 - alpha) * (N + 1)) <= N` (solving
+  cold-start starvation across `4 dishes x 3 obs = 12 >= 9` at 90% coverage) and
+  honestly returning unbounded `+inf` bands below the finite-sample threshold.
+- **Drift Detection & Automatic Demotion (`M3 -> M2`):** Emits structured alerts
+  and demotes site maturity (`M3 -> M2`) when 14-day rolling coverage falls below
+  `(1 - alpha - 0.05)` or rolling innovation residuals shift `> 2.5 sigma`, while
+  flagging `recompile_surrogate_pack_required` when posterior means shift beyond
+  threshold.
+- **No-Claim & Non-Promotion Boundaries:** All outputs carry `Color::Estimated`,
+  explicit `calibration_window_utc` + `calibration_expiry_utc`, Law V-L16 OEM
+  screening, and `PreOperationalDesignScreen / NoRegulatoryCertification`.

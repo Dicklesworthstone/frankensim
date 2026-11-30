@@ -330,7 +330,8 @@ pub fn compose_thermal_limits(
             } else {
                 "fs-conduction"
             };
-            let corrupt = !row.value.is_finite() || (row.value < 0.0 && !row.kind.admits_negative());
+            let corrupt =
+                !row.value.is_finite() || (row.value < 0.0 && !row.kind.admits_negative());
             let producer_color = match (corrupt, row.color) {
                 (true, _) | (false, ColorRank::Estimated) => Color::Estimated {
                     estimator: producer_stage.to_string(),

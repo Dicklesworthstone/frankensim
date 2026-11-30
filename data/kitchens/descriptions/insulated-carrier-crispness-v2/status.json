@@ -1,0 +1,42 @@
+{
+  "archetype_id": "ARCH-CARRIER-VENTED-6PAN-V2",
+  "assembly_path": "data/kitchens/wave2b/appliances/kx_hold_01b_carrier_crispness_v2.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "insulated-carrier-crispness-v2",
+  "known_limits": [
+    "1D symmetric continuum food body; 3D cavity flow asymmetry and corner hot-spots remain outside [S] bounds.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] upgrade of KX-HOLD-01a resolving the Wave-1 thermal-only crispness omission: couples fs-porous core-to-crust moisture transport + GAB isotherm -> Gordon-Taylor Tg(w_w_crust) glass transition with fs-multiphase Colburn-Hougen lid condensation to predict exact Minutes Until Soggy vs Minutes Until <135 F for vented vs sealed crispy fries/tacos, proving sealing piping-hot pans collapses crispness and impedes safe Danger-Zone cooling (<1e-11 KQ0).",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "Instrumented hygrometer + acoustic/fracture crispness repeatability trials (tracked absent in kitchen-v1.tsv)",
+    "3D multi-pan vertical thermal/humidity stratification inside partially loaded front-load carriers"
+  ],
+  "physics_present": [
+    "Coupled 1D porous crumb-to-crust moisture migration and surface evaporation (fs-porous::PorousSolver1d)",
+    "Strict wet-basis Gordon-Taylor glass-transition crispness margin Delta_T_crisp = Tg(w_w_crust) - T_crust predicting exact Minutes Until Soggy and deconstructable_for_transit flag",
+    "Colburn-Hougen steam-air lid condensation flux (fs-multiphase::CondensationModelV1) quantifying condensate drip in sealed vs vented carriers",
+    "Dual-clock transit envelope comparing Minutes Until Soggy against Minutes Until <135 F and quantifying sealed-pan Danger-Zone cooling penalty"
+  ],
+  "provenance": [
+    {
+      "parameter": "closed_carrier_decay_ceiling",
+      "source": "data/vv-corpus/kitchen/kitchen-v1.tsv passive carrier closed decay ceiling (ARCH-CARRIER-VENTED-6PAN-V2)",
+      "source_tier": "published-experiment",
+      "value": "6.17e-4 K/s (4.0 degF/hr)"
+    },
+    {
+      "parameter": "gordon_taylor_starch_crust",
+      "source": "data/matdb/kitchen-v1/kinetics/crust-glass-transition-gordon-taylor",
+      "source_tier": "published-experiment",
+      "value": "Tg_s=430 K, Tg_w=136 K, k_GT=5.2"
+    }
+  ],
+  "reference_protocol": "Published passive insulated 6-pan hot-holding decay ceiling + Gordon-Taylor starch-crust crispness glass-transition boundary for vented vs sealed catering transit.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

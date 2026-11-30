@@ -1,8 +1,13 @@
 //! Complex extension of the uniform-depth Chebyshev FMM. The original real
 //! engine is reused only for topology/admission; its arithmetic is unchanged.
 
+use core::ops::ControlFlow;
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
+use fs_exec::{
+    CancelGate, Cancelled, Cx, ParkedTilePool, PoolConfig, TileKernel, TilePlan, TilePool,
+};
 use fs_math::{c64::C64, det};
 
 use crate::{
@@ -153,6 +158,219 @@ impl Operator<'_> {
     }
 }
 
+/// Immutable integer-indexed octree traversal layout built once per
+/// non-directional [`FmmC64`]. Eliminates per-matvec `BTreeMap` lookups and
+/// per-pass metadata reconstruction while preserving exact serial cell,
+/// child, neighbor, and translation-group order.
+struct TreeLayout {
+    keys: Vec<CellKey>,
+    levels: Vec<(usize, usize)>,
+    children: Vec<Vec<usize>>,
+    parent: Vec<usize>,
+    is_leaf: Vec<bool>,
+    points: Vec<Vec<usize>>,
+    group_pairs: Vec<Vec<(usize, usize)>>,
+    group_rep: Vec<(CellKey, CellKey)>,
+    leaves: Vec<usize>,
+    leaf_neighbors: Vec<Vec<usize>>,
+    leaf_near_offsets: Vec<usize>,
+}
+
+impl TreeLayout {
+    fn build(
+        geometry: &Fmm<'static>,
+        interactions: &[(CellKey, CellKey)],
+        translations: &[Vec<usize>],
+    ) -> Self {
+        let keys: Vec<CellKey> = geometry.cells.keys().copied().collect();
+        let cells: Vec<&crate::Cell> = geometry.cells.values().collect();
+        let index: BTreeMap<CellKey, usize> =
+            keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+        let mut levels: Vec<(usize, usize)> = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            if levels
+                .last()
+                .is_some_and(|r: &(usize, usize)| keys[r.0].0 == key.0)
+            {
+                levels.last_mut().expect("nonempty").1 = i + 1;
+            } else {
+                levels.push((i, i + 1));
+            }
+        }
+        let mut children = Vec::with_capacity(keys.len());
+        let mut parent = Vec::with_capacity(keys.len());
+        let mut is_leaf = Vec::with_capacity(keys.len());
+        let mut points = Vec::with_capacity(keys.len());
+        for (&key, &cell) in keys.iter().zip(&cells) {
+            is_leaf.push(cell.leaf);
+            points.push(cell.points.clone());
+            if key.0 > 0 {
+                let pkey = (key.0 - 1, key.1 >> 1, key.2 >> 1, key.3 >> 1);
+                parent.push(index[&pkey]);
+            } else {
+                parent.push(0);
+            }
+            let mut ch = Vec::new();
+            if !cell.leaf {
+                for di in 0..2 {
+                    for dj in 0..2 {
+                        for dk in 0..2 {
+                            let child = (key.0 + 1, 2 * key.1 + di, 2 * key.2 + dj, 2 * key.3 + dk);
+                            if let Some(&c) = index.get(&child) {
+                                ch.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+            children.push(ch);
+        }
+        let mut group_pairs = Vec::with_capacity(translations.len());
+        let mut group_rep = Vec::with_capacity(translations.len());
+        for group in translations {
+            group_rep.push(interactions[group[0]]);
+            let pairs: Vec<(usize, usize)> = group
+                .iter()
+                .map(|&pair| {
+                    let (a, b) = interactions[pair];
+                    (index[&a], index[&b])
+                })
+                .collect();
+            group_pairs.push(pairs);
+        }
+        let leaves: Vec<usize> = (0..keys.len()).filter(|&c| is_leaf[c]).collect();
+        let mut leaf_neighbors = Vec::with_capacity(leaves.len());
+        let mut leaf_near_offsets = Vec::with_capacity(leaves.len());
+        let mut next = 0usize;
+        for &c in &leaves {
+            let key = keys[c];
+            leaf_near_offsets.push(next);
+            let mut nbrs = Vec::new();
+            for o in 0..27i64 {
+                let n = [
+                    i64::from(key.1) + o / 9 - 1,
+                    i64::from(key.2) + (o / 3) % 3 - 1,
+                    i64::from(key.3) + o % 3 - 1,
+                ];
+                if n.iter().any(|&v| v < 0) {
+                    continue;
+                }
+                if let Some(&nc) = index.get(&(key.0, n[0] as u32, n[1] as u32, n[2] as u32)) {
+                    nbrs.push(nc);
+                    next += points[c].len() * points[nc].len();
+                }
+            }
+            next -= points[c].len();
+            leaf_neighbors.push(nbrs);
+        }
+        Self {
+            keys,
+            levels,
+            children,
+            parent,
+            is_leaf,
+            points,
+            group_pairs,
+            group_rep,
+            leaves,
+            leaf_neighbors,
+            leaf_near_offsets,
+        }
+    }
+}
+
+/// Build a deterministic `fs-exec` [`TilePool`] reusing a cached host topology
+/// probe, capped at host hardware parallelism so extreme test worker counts
+/// do not oversubscribe OS threads.
+pub(super) fn host_pool(workers: usize) -> TilePool {
+    static BASE_CFG: OnceLock<PoolConfig> = OnceLock::new();
+    let max_hw = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let effective = workers.clamp(1, max_hw);
+    let mut cfg = BASE_CFG
+        .get_or_init(|| PoolConfig::for_host(1, 0x4653_464D_4D50_4F4C))
+        .clone();
+    cfg.workers = effective;
+    cfg.quantum_weights.clear();
+    TilePool::new(cfg)
+}
+
+/// Partition `offset..offset + len` into at most `max_parts` non-empty
+/// contiguous `(start, end)` ranges.
+pub(super) fn contiguous_ranges(offset: usize, len: usize, max_parts: usize) -> Vec<(usize, usize)> {
+    let parts = max_parts.min(len).max(1);
+    if len == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(parts);
+    for p in 0..parts {
+        let start = offset + p * len / parts;
+        let end = offset + (p + 1) * len / parts;
+        if start < end {
+            out.push((start, end));
+        }
+    }
+    out
+}
+
+struct RangeTileKernel<F> {
+    plan: TilePlan,
+    ranges: Vec<(usize, usize)>,
+    body: F,
+}
+
+impl<T, F> TileKernel for RangeTileKernel<F>
+where
+    T: Send,
+    F: Fn(usize, usize) -> T + Sync,
+{
+    type Out = Vec<T>;
+
+    fn tiles(&self) -> TilePlan {
+        self.plan.clone()
+    }
+
+    fn run(&self, tile: u64, cx: &Cx<'_>) -> ControlFlow<Cancelled, Self::Out> {
+        if let Err(cancelled) = cx.checkpoint() {
+            return ControlFlow::Break(cancelled);
+        }
+        let (start, end) = self.ranges[tile as usize];
+        let out = (self.body)(start, end);
+        if let Err(cancelled) = cx.checkpoint() {
+            return ControlFlow::Break(cancelled);
+        }
+        ControlFlow::Continue(vec![out])
+    }
+}
+
+/// Dispatch `ranges` in deterministic tile order on `parked`, or inline when
+/// `parked` is `None` or there is at most one range.
+pub(super) fn run_ranges<Caps, T, F>(
+    ranges: Vec<(usize, usize)>,
+    kernel_name: &'static str,
+    parked: Option<&ParkedTilePool<'_, Caps>>,
+    body: F,
+) -> Vec<T>
+where
+    Caps: Send + Sync + 'static,
+    T: Send,
+    F: Fn(usize, usize) -> T + Sync,
+{
+    if ranges.len() <= 1 {
+        return ranges.into_iter().map(|(s, e)| body(s, e)).collect();
+    }
+    if let Some(pool) = parked {
+        let kernel = RangeTileKernel {
+            plan: TilePlan::new(kernel_name, ranges.len() as u64),
+            ranges,
+            body,
+        };
+        let gate = CancelGate::new_clock_free();
+        let (res, _report) = pool.run_with_gate(&kernel, &gate);
+        return res.expect("FMM tile kernel cannot fail or cancel");
+    }
+    ranges.into_iter().map(|(s, e)| body(s, e)).collect()
+}
+
 /// Complex FMM on a shared source/target cloud, with optional per-point unit
 /// normals. The non-directional real/complex paths share their partition;
 /// directional construction selects a parabolically separated pair tree.
@@ -167,6 +385,8 @@ pub struct FmmC64<'k> {
     /// Translation-invariant operators group by (level, cell offset); other
     /// kernels keep one group per pair.
     translations: Vec<Vec<usize>>,
+    /// Pre-indexed octree layout for the non-directional route.
+    layout: Option<TreeLayout>,
     /// Optional adjacent-leaf pair values in `potentials` order.
     near: Option<Vec<C64>>,
     coefficient_slots: usize,
@@ -176,6 +396,8 @@ pub struct FmmC64<'k> {
     /// Declared worker threads for the non-directional passes; see
     /// [`Self::set_workers`].
     workers: usize,
+    /// Reusable deterministic `TilePool` built when `workers > 1`.
+    pool: Option<TilePool>,
     /// Optional per-group M2L kernel rows in `potentials` layout; see
     /// [`Self::cache_m2l_rows`].
     m2l_rows: Option<Vec<Vec<C64>>>,
@@ -571,6 +793,7 @@ impl<'k> FmmC64<'k> {
             nodes.push(-c);
             barycentric.push(if j % 2 == 0 { s } else { -s });
         }
+        let layout = TreeLayout::build(&geometry, &interactions, &translations);
         Ok(Self {
             geometry,
             operator,
@@ -579,61 +802,83 @@ impl<'k> FmmC64<'k> {
             barycentric,
             interactions,
             translations,
+            layout: Some(layout),
             near: None,
             coefficient_slots,
             max_coefficient_slots: budget.max_coefficient_slots,
             directional: None,
             workers: 1,
+            pool: None,
             m2l_rows: None,
             far_field_only,
         })
     }
 
-    fn weights(&self, key: CellKey, point: [f64; 3]) -> Vec<f64> {
+    fn weights_into(&self, key: CellKey, point: [f64; 3], out: &mut [f64]) {
         let (lo, side) = self.geometry.cell_box(key);
-        let basis = |axis: usize| {
+        let p = self.nodes.len();
+        let basis = |axis: usize| -> [f64; MAX_INTERPOLATION_ORDER] {
             let x = ((point[axis] - lo[axis]) * (2.0 / side) - 1.0).clamp(-1.0, 1.0);
-            let mut w = vec![0.0; self.nodes.len()];
+            let mut w = [0.0; MAX_INTERPOLATION_ORDER];
             if let Some(j) = self.nodes.iter().position(|&n| (x - n).abs() < 1.0e-14) {
                 w[j] = 1.0;
                 return w;
             }
             let mut den = 0.0;
-            for j in 0..w.len() {
+            for j in 0..p {
                 w[j] = self.barycentric[j] / (x - self.nodes[j]);
                 den += w[j];
             }
-            for v in &mut w {
+            for v in &mut w[..p] {
                 *v /= den;
             }
             w
         };
         let (wx, wy, wz) = (basis(0), basis(1), basis(2));
-        let mut w = Vec::with_capacity(self.nodes.len().pow(3));
-        for z in wz {
-            for &y in &wy {
-                for &x in &wx {
-                    w.push(x * y * z);
+        let mut idx = 0;
+        for &z in &wz[..p] {
+            for &y in &wy[..p] {
+                for &x in &wx[..p] {
+                    out[idx] = x * y * z;
+                    idx += 1;
                 }
             }
         }
-        w
     }
 
-    fn grid(&self, key: CellKey) -> Vec<[f64; 3]> {
+    fn grid_into(&self, key: CellKey, out: &mut [[f64; 3]]) {
         let (lo, side) = self.geometry.cell_box(key);
-        let mut out = Vec::with_capacity(self.nodes.len().pow(3));
+        let mut idx = 0;
         for &z in &self.nodes {
             for &y in &self.nodes {
                 for &x in &self.nodes {
-                    out.push([
+                    out[idx] = [
                         lo[0] + 0.5 * side * (x + 1.0),
                         lo[1] + 0.5 * side * (y + 1.0),
                         lo[2] + 0.5 * side * (z + 1.0),
-                    ]);
+                    ];
+                    idx += 1;
                 }
             }
         }
+    }
+
+    fn cell_node(&self, key: CellKey, node_idx: usize) -> [f64; 3] {
+        let (lo, side) = self.geometry.cell_box(key);
+        let p = self.nodes.len();
+        let ix = node_idx % p;
+        let iy = (node_idx / p) % p;
+        let iz = node_idx / (p * p);
+        [
+            lo[0] + 0.5 * side * (self.nodes[ix] + 1.0),
+            lo[1] + 0.5 * side * (self.nodes[iy] + 1.0),
+            lo[2] + 0.5 * side * (self.nodes[iz] + 1.0),
+        ]
+    }
+
+    fn grid(&self, key: CellKey) -> Vec<[f64; 3]> {
+        let mut out = vec![[0.0; 3]; self.nodes.len().pow(3)];
+        self.grid_into(key, &mut out);
         out
     }
 
@@ -695,7 +940,26 @@ impl<'k> FmmC64<'k> {
                 reason: "a far-field-only engine has no admitted near field; use far_potentials",
             });
         }
-        self.evaluate(charges, true)
+        self.evaluate::<()>(charges, true, None)
+    }
+
+    /// [`Self::potentials`] dispatched onto a caller-owned parked [`TilePool`]
+    /// crew (zero OS thread spawns across repeated matvecs such as GMRES).
+    /// Output bits are identical to [`Self::potentials`].
+    ///
+    /// # Errors
+    /// Same refusals as [`Self::potentials`].
+    pub fn potentials_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        charges: &[C64],
+        pool: &ParkedTilePool<'_, Caps>,
+    ) -> Result<Vec<C64>, FmmError> {
+        if self.far_field_only {
+            return Err(FmmError::ComplexRequest {
+                reason: "a far-field-only engine has no admitted near field; use far_potentials",
+            });
+        }
+        self.evaluate(charges, true, Some(pool))
     }
 
     /// [`Self::potentials`] without its direct leaf sum: every pair
@@ -707,159 +971,54 @@ impl<'k> FmmC64<'k> {
     /// Charge and finite-output refusals are those of [`Self::potentials`].
     /// Both ordinary and far-only owners support this operation.
     pub fn far_potentials(&self, charges: &[C64]) -> Result<Vec<C64>, FmmError> {
-        self.evaluate(charges, false)
+        self.evaluate::<()>(charges, false, None)
     }
 
-    #[allow(clippy::too_many_lines)] // the four standard passes share one channel layout
-    fn evaluate(&self, charges: &[C64], near: bool) -> Result<Vec<C64>, FmmError> {
+    /// [`Self::far_potentials`] dispatched onto a caller-owned parked
+    /// [`TilePool`] crew. Output bits are identical to [`Self::far_potentials`].
+    ///
+    /// # Errors
+    /// Same refusals as [`Self::far_potentials`].
+    pub fn far_potentials_pooled<Caps: Send + Sync + 'static>(
+        &self,
+        charges: &[C64],
+        pool: &ParkedTilePool<'_, Caps>,
+    ) -> Result<Vec<C64>, FmmError> {
+        self.evaluate(charges, false, Some(pool))
+    }
+
+    fn evaluate<Caps: Send + Sync + 'static>(
+        &self,
+        charges: &[C64],
+        near: bool,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, FmmError> {
         self.validate_charges(charges)?;
         if let Some(plan) = &self.directional {
-            return plan.potentials(self, charges, near);
+            return plan.potentials_pooled(self, charges, near, parked);
         }
-        if self.workers > 1 {
-            return self.potentials_on_workers(charges, near);
+        let layout = self.layout.as_ref().expect("non-directional tree layout");
+        if parked.is_some() {
+            return self.evaluate_layout(layout, charges, near, parked);
         }
-        let (ns, nt) = self.operator.dimensions();
-        let np = self.nodes.len().pow(3);
-        let mut multipoles: BTreeMap<CellKey, Vec<C64>> = BTreeMap::new();
-        for (&key, cell) in self.geometry.cells.iter().rev() {
-            let mut m = vec![C64::ZERO; np * ns];
-            if cell.leaf {
-                for &idx in &cell.points {
-                    let weights = self.weights(key, self.geometry.points[idx]);
-                    for a in 0..ns {
-                        let q = charges[idx].scale(self.source_weight(idx, a));
-                        for (j, &w) in weights.iter().enumerate() {
-                            m[ns * j + a] = m[ns * j + a] + q.scale(w);
-                        }
-                    }
-                }
-            } else {
-                for di in 0..2 {
-                    for dj in 0..2 {
-                        for dk in 0..2 {
-                            let child = (key.0 + 1, 2 * key.1 + di, 2 * key.2 + dj, 2 * key.3 + dk);
-                            let Some(cm) = multipoles.get(&child) else {
-                                continue;
-                            };
-                            for (j, point) in self.grid(child).into_iter().enumerate() {
-                                let weights = self.weights(key, point);
-                                for (i, &w) in weights.iter().enumerate() {
-                                    for a in 0..ns {
-                                        m[ns * i + a] = m[ns * i + a] + cm[ns * j + a].scale(w);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            multipoles.insert(key, m);
+        if let Some(pool) = &self.pool {
+            return pool.with_parked_crew_local(|crew| {
+                self.evaluate_layout(layout, charges, near, Some(crew))
+            });
         }
-        let mut locals: BTreeMap<CellKey, Vec<C64>> = self
-            .geometry
-            .cells
-            .keys()
-            .map(|&k| (k, vec![C64::ZERO; np * nt]))
-            .collect();
-        // One target-node row of a group's kernel block is evaluated once and
-        // applied to every pair in the group. The row fits the two scratch
-        // cells already charged to the coefficient-slot budget. It is stored
-        // per target channel in the multipole layout, so each application is
-        // one contiguous dot product.
-        let span = np * ns;
-        let mut buffer = vec![C64::ZERO; nt * span];
-        for (g, group) in self.translations.iter().enumerate() {
-            let (a0, b0) = self.interactions[group[0]];
-            let (ga, gb) = (self.grid(a0), self.grid(b0));
-            for (i, &x) in ga.iter().enumerate() {
-                let row: &[C64] = if let Some(rows) = &self.m2l_rows {
-                    &rows[g][i * nt * span..(i + 1) * nt * span]
-                } else {
-                    for (j, &y) in gb.iter().enumerate() {
-                        let block = self.operator.block(x, y);
-                        if block[..ns * nt].iter().any(|&z| !finite(z)) {
-                            return Err(FmmError::NonFiniteOutput { index: i });
-                        }
-                        for ta in 0..nt {
-                            buffer[ta * span + ns * j..ta * span + ns * (j + 1)]
-                                .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
-                        }
-                    }
-                    &buffer
-                };
-                for &index in group {
-                    let (a, b) = self.interactions[index];
-                    let m = &multipoles[&b];
-                    let local = locals.get_mut(&a).expect("registered target cell");
-                    for ta in 0..nt {
-                        let slot = nt * i + ta;
-                        local[slot] = local[slot] + dot(&row[ta * span..(ta + 1) * span], m);
-                    }
-                }
-            }
-        }
-        let mut out = vec![C64::ZERO; charges.len()];
-        let mut next = 0;
-        for (&key, cell) in &self.geometry.cells {
-            if key.0 > 0 {
-                let parent = (key.0 - 1, key.1 >> 1, key.2 >> 1, key.3 >> 1);
-                let lp = locals[&parent].clone();
-                let local = locals.get_mut(&key).expect("registered cell");
-                for (i, point) in self.grid(key).into_iter().enumerate() {
-                    let weights = self.weights(parent, point);
-                    for (j, &w) in weights.iter().enumerate() {
-                        for a in 0..nt {
-                            local[nt * i + a] = local[nt * i + a] + lp[nt * j + a].scale(w);
-                        }
-                    }
-                }
-            }
-            if !cell.leaf {
-                continue;
-            }
-            let local = &locals[&key];
-            for &idx in &cell.points {
-                let weights = self.weights(key, self.geometry.points[idx]);
-                for (j, &w) in weights.iter().enumerate() {
-                    for a in 0..nt {
-                        out[idx] =
-                            out[idx] + local[nt * j + a].scale(w * self.target_weight(idx, a));
-                    }
-                }
-            }
-            if !near {
-                continue;
-            }
-            for source in self.neighbors(key) {
-                for &t in &cell.points {
-                    for &s in &source.points {
-                        if t != s {
-                            let value = match &self.near {
-                                Some(cache) => {
-                                    next += 1;
-                                    cache[next - 1]
-                                }
-                                None => self.pair(t, s),
-                            };
-                            out[t] = out[t] + value * charges[s];
-                        }
-                    }
-                }
-            }
-        }
-        validate_output(out)
+        self.evaluate_layout::<()>(layout, charges, near, None)
     }
 
-    /// Declare `workers` threads (at least one) for the non-directional
-    /// `potentials` passes. Potentials are bit-identical for every count:
-    /// - upward and downward passes split each level's cells;
-    /// - M2L splits target cells, and each worker applies the translation
-    ///   groups in their fixed order to its own targets only;
-    /// - leaves accumulate their own points, in the serial order.
+    /// Declare `workers` threads (at least one) for the FMM passes. Potentials
+    /// are bit-identical for every count:
+    /// - upward and downward passes tile each level's cells;
+    /// - M2L tiles target Chebyshev nodes `0..p^3`, so every translation group
+    ///   row is evaluated or read once across all workers and every target
+    ///   slot receives its exact serial accumulation order;
+    /// - leaves accumulate their own points in the serial order.
     ///
     /// Each extra worker holds one M2L kernel row, charged to the declared
-    /// coefficient-slot envelope. The directional route stays serial.
+    /// coefficient-slot envelope.
     ///
     /// # Errors
     /// `WorkEnvelopeExceeded` when the worker rows would exceed the declared
@@ -875,263 +1034,353 @@ impl<'k> FmmC64<'k> {
             self.coefficient_slots = slots;
         }
         self.workers = workers;
+        self.pool = (workers > 1).then(|| host_pool(workers));
         Ok(())
     }
 
-    /// [`Self::evaluate`] on the declared workers. Every coefficient and
-    /// output receives the serial path's operations in the serial order.
+    /// Unified non-directional evaluation over the pre-indexed [`TreeLayout`].
+    /// Every coefficient and output receives the serial path's operations in
+    /// the exact serial order for any worker count (inline when `parked` is
+    /// `None` or has one worker).
     #[allow(clippy::too_many_lines)] // the four passes share one channel layout
-    fn potentials_on_workers(&self, charges: &[C64], near: bool) -> Result<Vec<C64>, FmmError> {
+    fn evaluate_layout<Caps: Send + Sync + 'static>(
+        &self,
+        layout: &TreeLayout,
+        charges: &[C64],
+        near: bool,
+        parked: Option<&ParkedTilePool<'_, Caps>>,
+    ) -> Result<Vec<C64>, FmmError> {
         let (ns, nt) = self.operator.dimensions();
         let np = self.nodes.len().pow(3);
-        let workers = self.workers;
-        let keys: Vec<CellKey> = self.geometry.cells.keys().copied().collect();
-        let cells: Vec<&crate::Cell> = self.geometry.cells.values().collect();
-        let index: BTreeMap<CellKey, usize> =
-            keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
-        // Keys sort by level first, so each level is one contiguous range.
-        let mut levels: Vec<(usize, usize)> = Vec::new();
-        for (i, key) in keys.iter().enumerate() {
-            if levels
-                .last()
-                .is_some_and(|r: &(usize, usize)| keys[r.0].0 == key.0)
-            {
-                levels.last_mut().expect("nonempty").1 = i + 1;
-            } else {
-                levels.push((i, i + 1));
-            }
-        }
-        // Upward: deepest level first; a cell reads only its children.
-        let mut multipoles: Vec<Vec<C64>> = vec![Vec::new(); keys.len()];
-        for &(start, end) in levels.iter().rev() {
+        let workers = parked.map_or(1, ParkedTilePool::workers);
+        let active_parked = (workers > 1).then_some(parked).flatten();
+
+        // Pass 1: Upward (deepest level first; a cell reads only its children).
+        let mut multipoles: Vec<Vec<C64>> = vec![Vec::new(); layout.keys.len()];
+        for &(start, end) in layout.levels.iter().rev() {
+            let len = end - start;
             let (head, deeper) = multipoles.split_at_mut(end);
             let deeper: &[Vec<C64>] = deeper;
-            let upward = |i: usize| -> Vec<C64> {
-                let (key, cell) = (keys[i], cells[i]);
-                let mut m = vec![C64::ZERO; np * ns];
-                if cell.leaf {
-                    for &idx in &cell.points {
-                        let weights = self.weights(key, self.geometry.points[idx]);
-                        for a in 0..ns {
-                            let q = charges[idx].scale(self.source_weight(idx, a));
-                            for (j, &w) in weights.iter().enumerate() {
-                                m[ns * j + a] = m[ns * j + a] + q.scale(w);
+            let parts = if active_parked.is_some() && len > 1 {
+                (workers * 2).min(len)
+            } else {
+                1
+            };
+            let ranges = contiguous_ranges(start, len, parts);
+            let chunks = run_ranges(ranges, "fs_fmm.upward", active_parked, |r_start, r_end| {
+                let mut weights = vec![0.0; np];
+                let mut child_grid = vec![[0.0; 3]; np];
+                let mut out = Vec::with_capacity(r_end - r_start);
+                for c in r_start..r_end {
+                    let key = layout.keys[c];
+                    let mut m = vec![C64::ZERO; np * ns];
+                    if layout.is_leaf[c] {
+                        for &idx in &layout.points[c] {
+                            self.weights_into(key, self.geometry.points[idx], &mut weights);
+                            for a in 0..ns {
+                                let q = charges[idx].scale(self.source_weight(idx, a));
+                                for (j, &w) in weights.iter().enumerate() {
+                                    m[ns * j + a] = m[ns * j + a] + q.scale(w);
+                                }
                             }
                         }
-                    }
-                } else {
-                    for di in 0..2 {
-                        for dj in 0..2 {
-                            for dk in 0..2 {
-                                let child =
-                                    (key.0 + 1, 2 * key.1 + di, 2 * key.2 + dj, 2 * key.3 + dk);
-                                let Some(&c) = index.get(&child) else {
-                                    continue;
-                                };
-                                let cm = &deeper[c - end];
-                                for (j, point) in self.grid(child).into_iter().enumerate() {
-                                    let weights = self.weights(key, point);
-                                    for (i, &w) in weights.iter().enumerate() {
-                                        for a in 0..ns {
-                                            m[ns * i + a] = m[ns * i + a] + cm[ns * j + a].scale(w);
-                                        }
+                    } else {
+                        for &child_idx in &layout.children[c] {
+                            let child_key = layout.keys[child_idx];
+                            let cm = &deeper[child_idx - end];
+                            self.grid_into(child_key, &mut child_grid);
+                            for (j, &point) in child_grid.iter().enumerate() {
+                                self.weights_into(key, point, &mut weights);
+                                for (i, &w) in weights.iter().enumerate() {
+                                    for a in 0..ns {
+                                        m[ns * i + a] = m[ns * i + a] + cm[ns * j + a].scale(w);
                                     }
                                 }
                             }
                         }
                     }
+                    out.push(m);
                 }
-                m
-            };
-            let fill = |i: usize, slot: &mut Vec<C64>| *slot = upward(i);
-            split_run(&mut head[start..end], start, workers, &fill);
-        }
-        // M2L: workers own contiguous target-cell ranges, balanced by pairs.
-        let mut incoming = vec![0usize; keys.len()];
-        for &(a, _) in &self.interactions {
-            incoming[index[&a]] += 1;
-        }
-        let total: usize = incoming.iter().sum();
-        let mut bounds = vec![0usize];
-        let mut running = 0usize;
-        for (i, &count) in incoming.iter().enumerate() {
-            running += count;
-            let filled = bounds.len();
-            if filled < workers && running * workers >= filled * total.max(1) {
-                bounds.push(i + 1);
+                out
+            });
+            let mut pos = start;
+            for chunk in chunks {
+                for m in chunk {
+                    head[pos] = m;
+                    pos += 1;
+                }
             }
         }
-        while bounds.len() <= workers {
-            bounds.push(keys.len());
-        }
+
+        // Pass 2: M2L.
+        // Every target Chebyshev node `i in 0..np` writes exclusively to slots
+        // `nt * i .. nt * (i + 1)` of every cell's local expansion. Tiling over
+        // `0..np` evaluates/reads each translation group row exactly once
+        // across all workers (zero redundant kernel work and 1/W M2L cache
+        // bandwidth) while keeping every slot's exact serial summation order.
         let span = np * ns;
-        let mut locals: Vec<Vec<C64>> = vec![vec![C64::ZERO; np * nt]; keys.len()];
-        let multipoles = &multipoles;
-        let m2l = |range: (usize, usize), owned: &mut [Vec<C64>]| -> Result<(), (usize, usize)> {
-            let mut buffer = vec![C64::ZERO; nt * span];
-            for (g, group) in self.translations.iter().enumerate() {
-                let targets: Vec<(usize, usize)> = group
-                    .iter()
-                    .filter_map(|&pair| {
-                        let (a, b) = self.interactions[pair];
-                        let ta = index[&a];
-                        (range.0..range.1).contains(&ta).then(|| (ta, index[&b]))
-                    })
-                    .collect();
-                if targets.is_empty() {
-                    continue;
-                }
-                let (a0, b0) = self.interactions[group[0]];
-                let (ga, gb) = (self.grid(a0), self.grid(b0));
-                for (i, &x) in ga.iter().enumerate() {
-                    let row: &[C64] = if let Some(rows) = &self.m2l_rows {
-                        &rows[g][i * nt * span..(i + 1) * nt * span]
-                    } else {
-                        for (j, &y) in gb.iter().enumerate() {
-                            let block = self.operator.block(x, y);
-                            if block[..ns * nt].iter().any(|&z| !finite(z)) {
-                                return Err((g, i));
+        let mut locals: Vec<Vec<C64>> = vec![vec![C64::ZERO; np * nt]; layout.keys.len()];
+        if !layout.group_pairs.is_empty() {
+            if active_parked.is_none() || np <= 1 {
+                let mut buffer = if self.m2l_rows.is_some() {
+                    Vec::new()
+                } else {
+                    vec![C64::ZERO; nt * span]
+                };
+                let mut ga = if self.m2l_rows.is_some() {
+                    Vec::new()
+                } else {
+                    vec![[0.0; 3]; np]
+                };
+                let mut gb = if self.m2l_rows.is_some() {
+                    Vec::new()
+                } else {
+                    vec![[0.0; 3]; np]
+                };
+                for (g, pairs) in layout.group_pairs.iter().enumerate() {
+                    if self.m2l_rows.is_none() {
+                        let (a0, b0) = layout.group_rep[g];
+                        self.grid_into(a0, &mut ga);
+                        self.grid_into(b0, &mut gb);
+                    }
+                    for i in 0..np {
+                        let row: &[C64] = if let Some(rows) = &self.m2l_rows {
+                            &rows[g][i * nt * span..(i + 1) * nt * span]
+                        } else {
+                            let x = ga[i];
+                            for (j, &y) in gb.iter().enumerate() {
+                                let block = self.operator.block(x, y);
+                                if block[..ns * nt].iter().any(|&z| !finite(z)) {
+                                    return Err(FmmError::NonFiniteOutput { index: i });
+                                }
+                                for ta in 0..nt {
+                                    buffer[ta * span + ns * j..ta * span + ns * (j + 1)]
+                                        .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
+                                }
                             }
+                            &buffer
+                        };
+                        for &(ta_cell, b_cell) in pairs {
+                            let m = &multipoles[b_cell];
+                            let local = &mut locals[ta_cell];
                             for ta in 0..nt {
-                                buffer[ta * span + ns * j..ta * span + ns * (j + 1)]
-                                    .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
+                                let slot = nt * i + ta;
+                                local[slot] =
+                                    local[slot] + dot(&row[ta * span..(ta + 1) * span], m);
                             }
-                        }
-                        &buffer
-                    };
-                    for &(ta_cell, b_cell) in &targets {
-                        let m = &multipoles[b_cell];
-                        let local = &mut owned[ta_cell - range.0];
-                        for ta in 0..nt {
-                            let slot = nt * i + ta;
-                            local[slot] = local[slot] + dot(&row[ta * span..(ta + 1) * span], m);
                         }
                     }
                 }
-            }
-            Ok(())
-        };
-        let mut first_error: Option<(usize, usize)> = None;
-        {
-            let mut rest = &mut locals[..];
-            let mut parts = Vec::with_capacity(workers);
-            for w in 0..workers {
-                let (head, tail) =
-                    core::mem::take(&mut rest).split_at_mut(bounds[w + 1] - bounds[w]);
-                rest = tail;
-                parts.push(((bounds[w], bounds[w + 1]), head));
-            }
-            let m2l = &m2l;
-            let results: Vec<Result<(), (usize, usize)>> = std::thread::scope(|scope| {
-                let handles: Vec<_> = parts
-                    .into_iter()
-                    .map(|(range, owned)| scope.spawn(move || m2l(range, owned)))
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|h| h.join().expect("M2L worker"))
-                    .collect()
-            });
-            for result in results {
-                if let Err(at) = result {
-                    first_error = Some(first_error.map_or(at, |e: (usize, usize)| e.min(at)));
+            } else {
+                let group_gb: Vec<Vec<[f64; 3]>> = if self.m2l_rows.is_some() {
+                    Vec::new()
+                } else {
+                    layout
+                        .group_rep
+                        .iter()
+                        .map(|&(_, b0)| self.grid(b0))
+                        .collect()
+                };
+                let multipoles = &multipoles;
+                let group_gb = &group_gb;
+                let num_cells = layout.keys.len();
+                let parts = (workers * 4).min(np);
+                let ranges = contiguous_ranges(0, np, parts);
+                let tile_results =
+                    run_ranges(ranges, "fs_fmm.m2l", active_parked, |i_start, i_end| {
+                        let chunk_nodes = i_end - i_start;
+                        let mut tile_locals = vec![C64::ZERO; num_cells * chunk_nodes * nt];
+                        let mut buffer = if self.m2l_rows.is_some() {
+                            Vec::new()
+                        } else {
+                            vec![C64::ZERO; nt * span]
+                        };
+                        for (g, pairs) in layout.group_pairs.iter().enumerate() {
+                            let a0 = layout.group_rep[g].0;
+                            for i in i_start..i_end {
+                                let row: &[C64] = if let Some(rows) = &self.m2l_rows {
+                                    &rows[g][i * nt * span..(i + 1) * nt * span]
+                                } else {
+                                    let x = self.cell_node(a0, i);
+                                    for (j, &y) in group_gb[g].iter().enumerate() {
+                                        let block = self.operator.block(x, y);
+                                        if block[..ns * nt].iter().any(|&z| !finite(z)) {
+                                            return Err((g, i));
+                                        }
+                                        for ta in 0..nt {
+                                            buffer[ta * span + ns * j..ta * span + ns * (j + 1)]
+                                                .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
+                                        }
+                                    }
+                                    &buffer
+                                };
+                                let local_k = i - i_start;
+                                for &(ta_cell, b_cell) in pairs {
+                                    let m = &multipoles[b_cell];
+                                    let base = (ta_cell * chunk_nodes + local_k) * nt;
+                                    for ta in 0..nt {
+                                        tile_locals[base + ta] = tile_locals[base + ta]
+                                            + dot(&row[ta * span..(ta + 1) * span], m);
+                                    }
+                                }
+                            }
+                        }
+                        Ok((i_start, i_end, tile_locals))
+                    });
+                let mut first_error: Option<(usize, usize)> = None;
+                for res in &tile_results {
+                    if let Err(at) = *res {
+                        first_error = Some(first_error.map_or(at, |e| e.min(at)));
+                    }
+                }
+                if let Some((_, i)) = first_error {
+                    return Err(FmmError::NonFiniteOutput { index: i });
+                }
+                for res in tile_results {
+                    let (i_start, i_end, tile_locals) = res.expect("checked errors above");
+                    let chunk_nodes = i_end - i_start;
+                    let stride = chunk_nodes * nt;
+                    for (c, local) in locals.iter_mut().enumerate() {
+                        let src_base = c * stride;
+                        local[i_start * nt..i_end * nt]
+                            .copy_from_slice(&tile_locals[src_base..src_base + stride]);
+                    }
                 }
             }
         }
-        if let Some((_, i)) = first_error {
-            return Err(FmmError::NonFiniteOutput { index: i });
-        }
-        // Downward: parents first; a cell reads only its finished parent.
-        for &(start, end) in levels.iter().skip(1) {
+
+        // Pass 3: Downward (parents first; a cell reads only its finished parent).
+        for &(start, end) in layout.levels.iter().skip(1) {
+            let len = end - start;
             let (parents, rest) = locals.split_at_mut(start);
             let parents: &[Vec<C64>] = parents;
-            split_run(
-                &mut rest[..end - start],
-                start,
-                workers,
-                &|c, local: &mut Vec<C64>| {
-                    let key = keys[c];
-                    let parent = (key.0 - 1, key.1 >> 1, key.2 >> 1, key.3 >> 1);
-                    let lp = &parents[index[&parent]];
-                    for (i, point) in self.grid(key).into_iter().enumerate() {
-                        let weights = self.weights(parent, point);
+            if active_parked.is_none() || len <= 1 {
+                let mut grid = vec![[0.0; 3]; np];
+                let mut weights = vec![0.0; np];
+                for (offset, local) in rest[..len].iter_mut().enumerate() {
+                    let c = start + offset;
+                    let key = layout.keys[c];
+                    let p_idx = layout.parent[c];
+                    let parent_key = layout.keys[p_idx];
+                    let lp = &parents[p_idx];
+                    self.grid_into(key, &mut grid);
+                    for (i, &point) in grid.iter().enumerate() {
+                        self.weights_into(parent_key, point, &mut weights);
                         for (j, &w) in weights.iter().enumerate() {
                             for a in 0..nt {
                                 local[nt * i + a] = local[nt * i + a] + lp[nt * j + a].scale(w);
                             }
                         }
                     }
-                },
-            );
-        }
-        // Leaves: L2P then the adjacent-leaf sums, each point in its own leaf.
-        let leaves: Vec<usize> = (0..keys.len()).filter(|&c| cells[c].leaf).collect();
-        let mut offsets = Vec::with_capacity(leaves.len());
-        let mut next = 0usize;
-        for &c in &leaves {
-            offsets.push(next);
-            for source in self.neighbors(keys[c]) {
-                next += cells[c].points.len() * source.points.len();
-            }
-            next -= cells[c].points.len();
-        }
-        let locals = &locals;
-        let mut values: Vec<Vec<C64>> = vec![Vec::new(); leaves.len()];
-        split_run(&mut values, 0, workers, &|l, out: &mut Vec<C64>| {
-            let (c, mut next) = (leaves[l], offsets[l]);
-            let (key, cell, local) = (keys[c], cells[c], &locals[c]);
-            let mut sums = vec![C64::ZERO; cell.points.len()];
-            for (p, &idx) in cell.points.iter().enumerate() {
-                let weights = self.weights(key, self.geometry.points[idx]);
-                for (j, &w) in weights.iter().enumerate() {
-                    for a in 0..nt {
-                        sums[p] = sums[p] + local[nt * j + a].scale(w * self.target_weight(idx, a));
+                }
+            } else {
+                let level_slice: &[Vec<C64>] = &rest[..len];
+                let parts = (workers * 2).min(len);
+                let ranges = contiguous_ranges(0, len, parts);
+                let chunks =
+                    run_ranges(ranges, "fs_fmm.downward", active_parked, |r_start, r_end| {
+                        let mut grid = vec![[0.0; 3]; np];
+                        let mut weights = vec![0.0; np];
+                        let mut out = Vec::with_capacity(r_end - r_start);
+                        for offset in r_start..r_end {
+                            let c = start + offset;
+                            let key = layout.keys[c];
+                            let p_idx = layout.parent[c];
+                            let parent_key = layout.keys[p_idx];
+                            let lp = &parents[p_idx];
+                            let mut local = level_slice[offset].clone();
+                            self.grid_into(key, &mut grid);
+                            for (i, &point) in grid.iter().enumerate() {
+                                self.weights_into(parent_key, point, &mut weights);
+                                for (j, &w) in weights.iter().enumerate() {
+                                    for a in 0..nt {
+                                        local[nt * i + a] =
+                                            local[nt * i + a] + lp[nt * j + a].scale(w);
+                                    }
+                                }
+                            }
+                            out.push(local);
+                        }
+                        out
+                    });
+                let mut pos = 0;
+                for chunk in chunks {
+                    for local in chunk {
+                        rest[pos] = local;
+                        pos += 1;
                     }
                 }
             }
-            for source in self.neighbors(key).filter(|_| near) {
-                for (p, &t) in cell.points.iter().enumerate() {
-                    for &s in &source.points {
-                        if t != s {
-                            let value = match &self.near {
-                                Some(cache) => {
-                                    next += 1;
-                                    cache[next - 1]
-                                }
-                                None => self.pair(t, s),
-                            };
-                            sums[p] = sums[p] + value * charges[s];
+        }
+
+        // Pass 4: Leaves (L2P then adjacent-leaf P2P, each point in its own leaf).
+        let locals = &locals;
+        let n_leaves = layout.leaves.len();
+        let leaf_parts = if active_parked.is_some() && n_leaves > 1 {
+            (workers * 4).min(n_leaves)
+        } else {
+            1
+        };
+        let leaf_ranges = contiguous_ranges(0, n_leaves, leaf_parts);
+        let leaf_chunks = run_ranges(
+            leaf_ranges,
+            "fs_fmm.leaves",
+            active_parked,
+            |l_start, l_end| {
+                let mut weights = vec![0.0; np];
+                let mut out = Vec::with_capacity(l_end - l_start);
+                for l in l_start..l_end {
+                    let c = layout.leaves[l];
+                    let mut next = layout.leaf_near_offsets[l];
+                    let key = layout.keys[c];
+                    let pts = &layout.points[c];
+                    let local = &locals[c];
+                    let mut sums = vec![C64::ZERO; pts.len()];
+                    for (p, &idx) in pts.iter().enumerate() {
+                        self.weights_into(key, self.geometry.points[idx], &mut weights);
+                        for (j, &w) in weights.iter().enumerate() {
+                            for a in 0..nt {
+                                sums[p] = sums[p]
+                                    + local[nt * j + a].scale(w * self.target_weight(idx, a));
+                            }
                         }
                     }
+                    if near {
+                        for &nbr in &layout.leaf_neighbors[l] {
+                            let src_pts = &layout.points[nbr];
+                            for (p, &t) in pts.iter().enumerate() {
+                                for &s in src_pts {
+                                    if t != s {
+                                        let value = match &self.near {
+                                            Some(cache) => {
+                                                let v = cache[next];
+                                                next += 1;
+                                                v
+                                            }
+                                            None => self.pair(t, s),
+                                        };
+                                        sums[p] = sums[p] + value * charges[s];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    out.push(sums);
                 }
-            }
-            *out = sums;
-        });
+                out
+            },
+        );
         let mut out = vec![C64::ZERO; charges.len()];
-        for (l, sums) in values.into_iter().enumerate() {
-            for (&idx, value) in cells[leaves[l]].points.iter().zip(sums) {
-                out[idx] = value;
+        let mut l = 0;
+        for chunk in leaf_chunks {
+            for sums in chunk {
+                for (&idx, value) in layout.points[layout.leaves[l]].iter().zip(sums) {
+                    out[idx] = value;
+                }
+                l += 1;
             }
         }
         validate_output(out)
-    }
-
-    /// Same-level neighbour cells of `key`, itself included, in the fixed
-    /// offset order shared by `potentials` and the near-field cache.
-    fn neighbors(&self, key: CellKey) -> impl Iterator<Item = &crate::Cell> + '_ {
-        (0..27i64).filter_map(move |o| {
-            let n = [
-                i64::from(key.1) + o / 9 - 1,
-                i64::from(key.2) + (o / 3) % 3 - 1,
-                i64::from(key.3) + o % 3 - 1,
-            ];
-            if n.iter().any(|&v| v < 0) {
-                return None;
-            }
-            self.geometry
-                .cells
-                .get(&(key.0, n[0] as u32, n[1] as u32, n[2] as u32))
-        })
     }
 
     /// Evaluate every translation group's M2L kernel rows once, on the
@@ -1156,9 +1405,8 @@ impl<'k> FmmC64<'k> {
         let np = self.nodes.len().pow(3);
         let span = np * ns;
         let per_group = np.saturating_mul(nt).saturating_mul(span);
-        let bytes = self
-            .translations
-            .len()
+        let n_groups = self.translations.len();
+        let bytes = n_groups
             .saturating_mul(per_group)
             .saturating_mul(core::mem::size_of::<C64>());
         let refused = FmmError::WorkEnvelopeExceeded {
@@ -1169,40 +1417,69 @@ impl<'k> FmmC64<'k> {
         if bytes > max_bytes {
             return Err(refused);
         }
-        let mut slots: Vec<(Vec<C64>, Option<usize>)> = Vec::new();
-        slots
-            .try_reserve_exact(self.translations.len())
+        // Pre-validate exact reservation before evaluating any rows.
+        let mut all_rows: Vec<Vec<C64>> = Vec::new();
+        all_rows
+            .try_reserve_exact(n_groups)
             .map_err(|_| refused.clone())?;
-        for _ in 0..self.translations.len() {
+        for _ in 0..n_groups {
             let mut rows = Vec::new();
             rows.try_reserve_exact(per_group)
                 .map_err(|_| refused.clone())?;
-            rows.resize(per_group, C64::ZERO);
-            slots.push((rows, None));
+            all_rows.push(rows);
         }
-        let fill = |g: usize, slot: &mut (Vec<C64>, Option<usize>)| {
-            let (a0, b0) = self.interactions[self.translations[g][0]];
-            let (ga, gb) = (self.grid(a0), self.grid(b0));
-            for (i, &x) in ga.iter().enumerate() {
-                let row = &mut slot.0[i * nt * span..(i + 1) * nt * span];
-                for (j, &y) in gb.iter().enumerate() {
-                    let block = self.operator.block(x, y);
-                    if block[..ns * nt].iter().any(|&z| !finite(z)) {
-                        slot.1 = Some(i);
-                        return;
-                    }
-                    for ta in 0..nt {
-                        row[ta * span + ns * j..ta * span + ns * (j + 1)]
-                            .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
+        drop(all_rows);
+        let fill_range = |g_start: usize, g_end: usize| -> Vec<Result<Vec<C64>, usize>> {
+            let mut ga = vec![[0.0; 3]; np];
+            let mut gb = vec![[0.0; 3]; np];
+            let mut out = Vec::with_capacity(g_end - g_start);
+            for g in g_start..g_end {
+                let (a0, b0) = self.interactions[self.translations[g][0]];
+                self.grid_into(a0, &mut ga);
+                self.grid_into(b0, &mut gb);
+                let mut rows = vec![C64::ZERO; per_group];
+                let mut bad = None;
+                'node: for (i, &x) in ga.iter().enumerate() {
+                    let row = &mut rows[i * nt * span..(i + 1) * nt * span];
+                    for (j, &y) in gb.iter().enumerate() {
+                        let block = self.operator.block(x, y);
+                        if block[..ns * nt].iter().any(|&z| !finite(z)) {
+                            bad = Some(i);
+                            break 'node;
+                        }
+                        for ta in 0..nt {
+                            row[ta * span + ns * j..ta * span + ns * (j + 1)]
+                                .copy_from_slice(&block[ns * ta..ns * (ta + 1)]);
+                        }
                     }
                 }
+                out.push(match bad {
+                    Some(i) => Err(i),
+                    None => Ok(rows),
+                });
             }
+            out
         };
-        split_run(&mut slots, 0, self.workers, &fill);
-        if let Some(index) = slots.iter().find_map(|slot| slot.1) {
-            return Err(FmmError::NonFiniteOutput { index });
+        let chunks = if let Some(pool) = &self.pool {
+            let parts = (pool.workers() * 4).min(n_groups.max(1));
+            let ranges = contiguous_ranges(0, n_groups, parts);
+            pool.with_parked_crew_local(|parked| {
+                run_ranges(ranges, "fs_fmm.cache_m2l_rows", Some(parked), fill_range)
+            })
+        } else {
+            let ranges = contiguous_ranges(0, n_groups, 1);
+            run_ranges::<(), _, _>(ranges, "fs_fmm.cache_m2l_rows", None, fill_range)
+        };
+        let mut final_rows = Vec::with_capacity(n_groups);
+        for chunk in chunks {
+            for item in chunk {
+                match item {
+                    Ok(rows) => final_rows.push(rows),
+                    Err(index) => return Err(FmmError::NonFiniteOutput { index }),
+                }
+            }
         }
-        self.m2l_rows = Some(slots.into_iter().map(|slot| slot.0).collect());
+        self.m2l_rows = Some(final_rows);
         Ok(bytes)
     }
 
@@ -1221,13 +1498,15 @@ impl<'k> FmmC64<'k> {
                 reason: "the near-field cache applies only to the non-directional route with a near field",
             });
         }
+        let layout = self.layout.as_ref().expect("non-directional tree layout");
         let mut count = 0usize;
-        for (&key, cell) in self.geometry.cells.iter().filter(|(_, c)| c.leaf) {
-            for source in self.neighbors(key) {
-                count = count.saturating_add(cell.points.len().saturating_mul(source.points.len()));
+        for (l, &c) in layout.leaves.iter().enumerate() {
+            let n_t = layout.points[c].len();
+            for &nbr in &layout.leaf_neighbors[l] {
+                count = count.saturating_add(n_t.saturating_mul(layout.points[nbr].len()));
             }
             // The cell is its own neighbour; its t == s pairs are excluded.
-            count = count.saturating_sub(cell.points.len());
+            count = count.saturating_sub(n_t);
         }
         let bytes = count.saturating_mul(core::mem::size_of::<C64>());
         let refused = FmmError::WorkEnvelopeExceeded {
@@ -1240,12 +1519,50 @@ impl<'k> FmmC64<'k> {
         }
         let mut values = Vec::new();
         values.try_reserve_exact(count).map_err(|_| refused)?;
-        for (&key, cell) in self.geometry.cells.iter().filter(|(_, c)| c.leaf) {
-            for source in self.neighbors(key) {
-                for &t in &cell.points {
-                    for &s in &source.points {
-                        if t != s {
-                            values.push(self.pair(t, s));
+        if let Some(pool) = &self.pool {
+            let n_leaves = layout.leaves.len();
+            let parts = (pool.workers() * 4).min(n_leaves.max(1));
+            let ranges = contiguous_ranges(0, n_leaves, parts);
+            let chunks = pool.with_parked_crew_local(|parked| {
+                run_ranges(
+                    ranges,
+                    "fs_fmm.cache_near_field",
+                    Some(parked),
+                    |l_start, l_end| {
+                        let cap = if l_end < n_leaves {
+                            layout.leaf_near_offsets[l_end] - layout.leaf_near_offsets[l_start]
+                        } else {
+                            count - layout.leaf_near_offsets[l_start]
+                        };
+                        let mut buf = Vec::with_capacity(cap);
+                        for l in l_start..l_end {
+                            let pts = &layout.points[layout.leaves[l]];
+                            for &nbr in &layout.leaf_neighbors[l] {
+                                for &t in pts {
+                                    for &s in &layout.points[nbr] {
+                                        if t != s {
+                                            buf.push(self.pair(t, s));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        buf
+                    },
+                )
+            });
+            for chunk in chunks {
+                values.extend_from_slice(&chunk);
+            }
+        } else {
+            for (l, &c) in layout.leaves.iter().enumerate() {
+                let pts = &layout.points[c];
+                for &nbr in &layout.leaf_neighbors[l] {
+                    for &t in pts {
+                        for &s in &layout.points[nbr] {
+                            if t != s {
+                                values.push(self.pair(t, s));
+                            }
                         }
                     }
                 }
@@ -1425,37 +1742,6 @@ fn far_field_tree(points: Vec<[f64; 3]>, leaf_cap: usize) -> Result<Fmm<'static>
         lo,
         side,
     })
-}
-
-/// Run `f(offset + i, &mut slots[i])` for every slot, in contiguous chunks
-/// on `workers` scoped threads (inline for one). Each call owns its slot.
-fn split_run<T: Send>(
-    slots: &mut [T],
-    offset: usize,
-    workers: usize,
-    f: &(impl Fn(usize, &mut T) + Sync),
-) {
-    let parts = workers.min(slots.len());
-    if parts <= 1 {
-        for (i, slot) in slots.iter_mut().enumerate() {
-            f(offset + i, slot);
-        }
-        return;
-    }
-    let len = slots.len();
-    let mut rest = slots;
-    std::thread::scope(|scope| {
-        for p in 0..parts {
-            let (start, end) = (p * len / parts, (p + 1) * len / parts);
-            let (head, tail) = core::mem::take(&mut rest).split_at_mut(end - start);
-            rest = tail;
-            scope.spawn(move || {
-                for (i, slot) in head.iter_mut().enumerate() {
-                    f(offset + start + i, slot);
-                }
-            });
-        }
-    });
 }
 
 fn finite(z: C64) -> bool {

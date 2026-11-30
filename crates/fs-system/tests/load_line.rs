@@ -18,8 +18,8 @@ use fs_ports::component::conformance::{Case, Observed, check_component, check_lo
 use fs_ports::component::{Class, Component, LoadLine, PortRole, PortSpec, Proposal, Receipt};
 use fs_ports::{PortKind, StableId};
 use fs_system::elements::{
-    Damper, ElementError, FlowSource, Force, Gyrator, HeatCapacity, Mass, Motion, Slider,
-    SliderEnd, SliderRow, Slip, SourceAccount, Spring, Waveform,
+    Damper, ElementError, FlowSource, Force, Gyrator, HeatCapacity, IdealDiode, IdealSwitch, Mass,
+    Motion, Slider, SliderEnd, SliderRow, Slip, SourceAccount, Spring, Waveform,
 };
 use fs_system::{
     AdmissionError, Checkpoint, NodeId, RouteTemperature, SolveConfig, System, SystemBuilder,
@@ -2275,6 +2275,7 @@ fn a_held_mass_is_taken_under_any_push_and_a_planted_flow_is_still_refused() {
     });
     let (net, at_slider) = (system.port(mass, "p").unwrap(), system.port(rubbing, "a").unwrap());
     let at_rest = system.checkpoint().unwrap();
+    let at_rest_allowance = system.last_allowance(at_slider).to_vec();
     let settled_n = system.last_input(net)[0];
     let held_n = system.last_output(at_slider)[0].abs();
     assert!((held_n - push).abs() <= 1.0e-12 * push && settled_n.abs() <= 1.0e-12 * push);
@@ -2335,14 +2336,14 @@ fn a_held_mass_is_taken_under_any_push_and_a_planted_flow_is_still_refused() {
     assert_eq!(system.steps(), 3);
     // A quarter of it is taken, with no update. Of that step, the two
     // terms are what the solve told the audit for the wire, read back;
-    // a restore forgets it.
+    // restoring recovers the allowance of the preceding accepted step.
     let report = planted(&mut system, leaving(0.25)).unwrap();
     assert_eq!(report.iterations, 0);
     assert_eq!(system.steps(), 4);
     let told = system.last_allowance(at_slider)[0];
     assert!(within(told, published + wire), "{told} against {published} and {wire}");
     system.restore(&at_rest).unwrap();
-    assert_eq!(system.last_allowance(at_slider), [0.0]);
+    assert_eq!(system.last_allowance(at_slider), at_rest_allowance);
 
     // At the solve's ordinary tolerance the plant never reaches the audit:
     // the force that was refused a hundred times over is corrected in one
@@ -5683,6 +5684,11 @@ fn a_line_port_and_its_neighbours_must_agree_on_how_a_step_ends() {
         .unwrap();
     on_the_ground(&mut builder, rubbing);
     refused(builder, "does not tell its end");
+    // The slider's stick reads the end, and the ideal diode and switch have
+    // not been read for it: none of them reads mean flows only.
+    assert!(!slider().reads_mean_flows_only());
+    assert!(!IdealDiode::new().reads_mean_flows_only());
+    assert!(!IdealSwitch::new().reads_mean_flows_only());
 
     // One that tells its end, beside a port that takes none.
     let mut builder = SystemBuilder::new();
@@ -6568,8 +6574,16 @@ fn a_held_mass_is_not_proposed_or_differentiated_again_where_finding_the_line_al
         "held 200 steps under 4 N sin(2 pi 3.14 t); steps by (updates, mass proposals, mass \
          tangents, slider asks): {kinds:?}"
     );
+    // Because `mass` is `Class::ExactLinear` with a declared tangent and all
+    // varying drivers are `Driver::OnLine`, the neighbour Jacobian, its
+    // condensed factors, the compliance matrix and `Z = M^-1 B` depend on
+    // `dt` alone: step 0 takes `mass`'s tangent once, and every later step
+    // of the same length reuses those factors with zero neighbour tangent
+    // calls.
+    assert_eq!(system.plan_loops(), [(3, 2)]);
     let mut assembled = 0;
     for (step, &(n, proposals, tangents, asks)) in rows.iter().enumerate() {
+        let expected_tangents = usize::from(step == 0);
         // The slider first: what it is asked says how many assemblies the
         // step made, and is the same before and after.
         // Because all smooth neighbours are `ExactLinear` with declared
@@ -6846,4 +6860,72 @@ fn affine_line_cache_matches_uncached_bitwise_under_alternating_step_lengths() {
         }
     });
     assert!(saw_stuck && saw_sliding, "expected both stuck and sliding steps");
+}
+
+#[test]
+fn multi_line_solve_failure_names_the_failing_component() {
+    // Two load-line owners in one strongly connected block: the shared Jacobian
+    // factors cleanly (`c * dt / m_b = 1e-3`, largest entry `ratio * dt / m_b =
+    // 1e297 < MAX`) and `slider_a` (`lines[0]`) solves with finite positive
+    // compliance, while `slider_b` (`lines[1]`) overflows during
+    // back-substitution (`ratio^2 * dt / m_b = 1e447 = Inf`). The refusal must
+    // name `slider_b`, not `lines[0]` (`slider_a`).
+    let rest = Motion {
+        position_m: 0.0,
+        velocity_m_s: 0.0,
+    };
+    let mut builder = SystemBuilder::new();
+    let mass_a = builder
+        .add("mass_a", Mass::new(1.0).unwrap(), rest)
+        .unwrap();
+    let mass_b = builder
+        .add("mass_b", Mass::new(1.0e-150).unwrap(), rest)
+        .unwrap();
+    let damper = builder
+        .add("coupler", Damper::new(1.0e-150).unwrap(), ())
+        .unwrap();
+    let slider_a = builder
+        .add_on_line("slider_a", slider(), Slip::default())
+        .unwrap();
+    let slider_b = builder
+        .add_on_line("slider_b", slider(), Slip::default())
+        .unwrap();
+    builder
+        .common_flow(
+            port(&builder, mass_a, "p"),
+            &[port(&builder, slider_a, "a"), port(&builder, damper, "a")],
+        )
+        .unwrap();
+    builder
+        .common_flow_ratios(
+            port(&builder, mass_b, "p"),
+            &[
+                (port(&builder, slider_b, "a"), 1.0e150),
+                (port(&builder, damper, "b"), 1.0),
+            ],
+        )
+        .unwrap();
+    for s in [slider_a, slider_b] {
+        builder
+            .boundary(port(&builder, s, "b"), Box::new(|_, _, v| v[0] = 0.0))
+            .unwrap();
+        builder
+            .boundary(port(&builder, s, "heat"), Box::new(|_, _, v| v[0] = 300.0))
+            .unwrap();
+    }
+    builder
+        .boundary(
+            port(&builder, damper, "heat"),
+            Box::new(|_, _, v| v[0] = 300.0),
+        )
+        .unwrap();
+    let mut system = builder.seal().unwrap();
+    assert_eq!(system.execution_plan().blocks.len(), 1);
+    let refusal = with_cx(|cx| system.step(1.0e-3, cx)).unwrap_err();
+    assert!(
+        matches!(&refusal, SystemError::LoadLine { node, reason }
+            if node == "slider_b" && reason.contains("do not determine")),
+        "expected slider_b LoadLine refusal, got: {refusal}"
+    );
+    assert_eq!(system.steps(), 0);
 }

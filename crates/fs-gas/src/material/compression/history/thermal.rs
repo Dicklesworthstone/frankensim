@@ -102,18 +102,26 @@ impl MaterialThermalCompressionReactor {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MaterialThermalCompressionHistoryStep, Error> {
         let (candidate, report) = propose_history(
-            self, parcel, knots, solve, &mut cancelled,
+            self,
+            parcel,
+            knots,
+            solve,
+            &mut cancelled,
             |reactor, candidate, volume, duration, solve, cancelled| match solve {
                 MaterialThermalCompressionHistorySolve::Fixed { controls, .. } => {
-                    let physical = reactor.advance_with_heat_bath(
-                        candidate, volume, duration, bath, controls, cancelled,
-                    ).map_err(NativeError::Fixed)?;
+                    let physical = reactor
+                        .advance_with_heat_bath(
+                            candidate, volume, duration, bath, controls, cancelled,
+                        )
+                        .map_err(NativeError::Fixed)?;
                     Ok((physical, SegmentStatistics::fixed(&physical)))
                 }
                 MaterialThermalCompressionHistorySolve::Adaptive(controls) => {
-                    let report = reactor.advance_with_heat_bath_adaptive(
-                        candidate, volume, duration, bath, controls, cancelled,
-                    ).map_err(NativeError::Adaptive)?;
+                    let report = reactor
+                        .advance_with_heat_bath_adaptive(
+                            candidate, volume, duration, bath, controls, cancelled,
+                        )
+                        .map_err(NativeError::Adaptive)?;
                     let statistics = SegmentStatistics::adaptive(&report);
                     Ok((report.physical, statistics))
                 }
@@ -145,20 +153,28 @@ impl MaterialThermalCompressionReactor {
     ) -> Result<MaterialThermalCompressionHistoryBodyStep<'m>, Error> {
         let mut body_totals = [(0.0, 0.0); 5];
         let (candidate, gas) = propose_history(
-            self, parcel, knots, solve, &mut cancelled,
+            self,
+            parcel,
+            knots,
+            solve,
+            &mut cancelled,
             |reactor, candidate, volume, duration, solve, cancelled| {
                 let (physical, statistics) = match solve {
                     MaterialThermalCompressionHistorySolve::Fixed { controls, .. } => {
-                        let physical = reactor.advance_with_finite_body(
-                            candidate, volume, duration, body, controls, cancelled,
-                        ).map_err(NativeError::Fixed)?;
+                        let physical = reactor
+                            .advance_with_finite_body(
+                                candidate, volume, duration, body, controls, cancelled,
+                            )
+                            .map_err(NativeError::Fixed)?;
                         let statistics = SegmentStatistics::fixed(&physical.gas);
                         (physical, statistics)
                     }
                     MaterialThermalCompressionHistorySolve::Adaptive(controls) => {
-                        let report = reactor.advance_with_finite_body_adaptive(
-                            candidate, volume, duration, body, controls, cancelled,
-                        ).map_err(NativeError::Adaptive)?;
+                        let report = reactor
+                            .advance_with_finite_body_adaptive(
+                                candidate, volume, duration, body, controls, cancelled,
+                            )
+                            .map_err(NativeError::Adaptive)?;
                         let statistics = SegmentStatistics::adaptive(&report);
                         (report.physical, statistics)
                     }
@@ -215,7 +231,10 @@ impl SegmentStatistics {
             rejected: 0,
             errors: None,
             suggested_step: None,
-            chemical: [physical.chemical_accepted_steps, physical.chemical_rejected_steps],
+            chemical: [
+                physical.chemical_accepted_steps,
+                physical.chemical_rejected_steps,
+            ],
         }
     }
 
@@ -226,7 +245,10 @@ impl SegmentStatistics {
             rejected: step.rejected_intervals,
             errors: Some(step.maximum_accepted_error_ratios),
             suggested_step: Some(step.suggested_step_s),
-            chemical: [step.total_chemical_accepted_steps, step.total_chemical_rejected_steps],
+            chemical: [
+                step.total_chemical_accepted_steps,
+                step.total_chemical_rejected_steps,
+            ],
         }
     }
 }
@@ -246,27 +268,49 @@ fn adaptive_error(
     use AdaptiveMaterialThermalCompressionError as Native;
     let source = match source {
         Native::Cancelled => return Error::Cancelled,
-        Native::Accuracy { elapsed_time_s, step_s, error_ratios } => Native::Accuracy {
-            elapsed_time_s: start_time_s + elapsed_time_s, step_s, error_ratios,
+        Native::Accuracy {
+            elapsed_time_s,
+            step_s,
+            error_ratios,
+        } => Native::Accuracy {
+            elapsed_time_s: start_time_s + elapsed_time_s,
+            step_s,
+            error_ratios,
         },
-        Native::WorkLimit { elapsed_time_s, accepted_intervals, rejected_intervals, evaluations } => Native::WorkLimit {
+        Native::WorkLimit {
+            elapsed_time_s,
+            accepted_intervals,
+            rejected_intervals,
+            evaluations,
+        } => Native::WorkLimit {
             elapsed_time_s: start_time_s + elapsed_time_s,
             accepted_intervals: prior[0] + accepted_intervals,
             rejected_intervals: prior[1] + rejected_intervals,
             evaluations: prior[2] + evaluations,
         },
-        Native::TimeResolution { elapsed_time_s, target_time_s } => Native::TimeResolution {
+        Native::TimeResolution {
+            elapsed_time_s,
+            target_time_s,
+        } => Native::TimeResolution {
             elapsed_time_s: start_time_s + elapsed_time_s,
             target_time_s: start_time_s + target_time_s,
         },
         other => other,
     };
-    Error::ThermalAdaptive { segment, start_time_s, end_time_s, source }
+    Error::ThermalAdaptive {
+        segment,
+        start_time_s,
+        end_time_s,
+        source,
+    }
 }
 
 fn validate_controls(solve: MaterialThermalCompressionHistorySolve) -> Result<(), Error> {
     match solve {
-        MaterialThermalCompressionHistorySolve::Fixed { controls, maximum_substeps } => {
+        MaterialThermalCompressionHistorySolve::Fixed {
+            controls,
+            maximum_substeps,
+        } => {
             if !(1..=MAX_COMPRESSION_SUBSTEPS).contains(&controls.substeps)
                 || !(1..=MAX_COMPRESSION_SUBSTEPS).contains(&maximum_substeps)
             {
@@ -304,7 +348,8 @@ fn propose_history<F: FnMut() -> bool>(
         Time,
         MaterialThermalCompressionHistorySolve,
         &mut F,
-    ) -> Result<(MaterialThermalCompressionStep, SegmentStatistics), NativeError>,
+    )
+        -> Result<(MaterialThermalCompressionStep, SegmentStatistics), NativeError>,
 ) -> Result<(ClosedGasParcel, MaterialThermalCompressionHistoryStep), Error> {
     validate_knots(parcel, knots, cancelled)?;
     validate_controls(solve)?;
@@ -327,10 +372,15 @@ fn propose_history<F: FnMut() -> bool>(
         let end = pair[1].elapsed_time.value();
         let moving = pair[1].volume.value() != candidate.volume_m3();
         let work_limit = Error::WorkLimit {
-            completed_segments: segment, elapsed_time_s: start, evaluations,
+            completed_segments: segment,
+            elapsed_time_s: start,
+            evaluations,
         };
         let local = match solve {
-            MaterialThermalCompressionHistorySolve::Fixed { controls, maximum_substeps } => {
+            MaterialThermalCompressionHistorySolve::Fixed {
+                controls,
+                maximum_substeps,
+            } => {
                 let needed = if moving { controls.substeps } else { 1 };
                 if needed > maximum_substeps - evaluations {
                     return Err(work_limit);
@@ -352,19 +402,28 @@ fn propose_history<F: FnMut() -> bool>(
                     controls.maximum_evaluations = controls.maximum_evaluations.max(3);
                 }
                 if let Some(step) = suggested_step {
-                    controls.initial_step_s = f64::clamp(
-                        step, controls.minimum_step_s, controls.maximum_step_s,
-                    );
+                    controls.initial_step_s =
+                        f64::clamp(step, controls.minimum_step_s, controls.maximum_step_s);
                 }
                 MaterialThermalCompressionHistorySolve::Adaptive(controls)
             }
         };
         let (physical, statistics) = advance(
-            reactor, &mut candidate, pair[1].volume, Time::new(end - start), local, cancelled,
-        ).map_err(|source| match source {
+            reactor,
+            &mut candidate,
+            pair[1].volume,
+            Time::new(end - start),
+            local,
+            cancelled,
+        )
+        .map_err(|source| match source {
             NativeError::Fixed(source) => segment_error(segment, start, end, source),
             NativeError::Adaptive(source) => adaptive_error(
-                segment, start, end, [accepted, rejected, evaluations], source,
+                segment,
+                start,
+                end,
+                [accepted, rejected, evaluations],
+                source,
             ),
         })?;
         evaluations += statistics.evaluations;
@@ -383,9 +442,13 @@ fn propose_history<F: FnMut() -> bool>(
         accumulate(&mut totals.energy, physical.internal_energy_change_j);
         accumulate(&mut totals.residual, physical.energy_residual_j);
         accumulate(&mut totals.entropy, physical.gas_entropy_change_j_k);
-        totals.add_counts(
-            physical.substeps, physical.chemical_accepted_steps, physical.chemical_rejected_steps,
-        ).map_err(|source| segment_error(segment, start, end, source))?;
+        totals
+            .add_counts(
+                physical.substeps,
+                physical.chemical_accepted_steps,
+                physical.chemical_rejected_steps,
+            )
+            .map_err(|source| segment_error(segment, start, end, source))?;
         for (total, value) in thermal.iter_mut().zip([
             physical.heat_input_j,
             physical.thermal_partner_entropy_change_j_k,
@@ -395,11 +458,20 @@ fn propose_history<F: FnMut() -> bool>(
         }
         elapsed = elapsed + Dd::from_f64(physical.elapsed_time.value());
     }
-    let gas = totals.finish(initial_volume, final_knot.volume.value(), final_knot.elapsed_time)
-        .map_err(|_| Error::Invalid("whole-history thermal gas work/energy/entropy is unrepresentable"))?;
+    let gas = totals
+        .finish(
+            initial_volume,
+            final_knot.volume.value(),
+            final_knot.elapsed_time,
+        )
+        .map_err(|_| {
+            Error::Invalid("whole-history thermal gas work/energy/entropy is unrepresentable")
+        })?;
     let elapsed_time_error_s = (elapsed - Dd::from_f64(final_knot.elapsed_time.value())).to_f64();
     if !elapsed_time_error_s.is_finite() || thermal.iter().any(|total| !total.0.is_finite()) {
-        return Err(Error::Invalid("whole-history thermal heat/entropy/time is unrepresentable"));
+        return Err(Error::Invalid(
+            "whole-history thermal heat/entropy/time is unrepresentable",
+        ));
     }
     Ok((
         candidate,

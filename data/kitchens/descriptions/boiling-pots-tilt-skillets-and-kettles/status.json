@@ -1,0 +1,41 @@
+{
+  "archetype_id": "ARCH-STOCKPOT-20QT-SS",
+  "assembly_path": "data/kitchens/appliances/wave2a/kx_boil_01_stockpot_sauces.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "boiling-pots-tilt-skillets-and-kettles",
+  "known_limits": [
+    "Well-mixed bulk liquid node with film boundary-layer resistance; vertical thermal stratification inside tall quiescent kettles is lumped.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] MultiphaseVesselComponent + BoilingCurveV1 + CondensationModelV1 (fs-multiphase) predicts 20-qt stockpot time-to-boil, lid-on condensation reflux vs lid-off evaporation rate (kg/h), Bikerman starchy pasta boil-over & turndown collapse, and sauce reduction boiling-point elevation + Carreau shear-thinning scorch warning with <1e-11 KQ0 mass/energy closure. Lacks 3D bubble plume CFD.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "3D free-surface bubble plume and toroidal convection roll CFD inside deep tilt skillets",
+    "Live commercial stockpot thermocouple/load-cell KQ3 field traces"
+  ],
+  "physics_present": [
+    "IAPWS-IF97 saturation, Rohsenow nucleate boiling, Lienhard-Dhir CHF & C^1 safeguarded transition/film curve (fs-multiphase::BoilingCurveV1)",
+    "Nusselt laminar/wavy/turbulent + Colburn-Hougen steam-air lid condensation reflux (fs-multiphase::CondensationModelV1)",
+    "Bikerman starch/protein dynamic foam column boil-over & lid-off/turndown recovery + Carreau shear-thinning sauce rheology & scorch flag"
+  ],
+  "provenance": [
+    {
+      "parameter": "water_chf_1atm",
+      "source": "vvreg:kitchen-boiling-water-chf-1atm",
+      "source_tier": "published-experiment",
+      "value": "1.10-1.30 MW/m^2"
+    },
+    {
+      "parameter": "rohsenow_ss304_c_sf",
+      "source": "Incropera Table 10.1 (SS304 polished)",
+      "source_tier": "published-experiment",
+      "value": "0.0130"
+    }
+  ],
+  "reference_protocol": "IAPWS-IF97 water saturation & Lienhard-Dhir CHF (vvreg:kitchen-boiling-water-chf-1atm), Nusselt filmwise lid condensation reflux, Bikerman pasta foam ceiling, and Carreau sauce reduction.",
+  "rung": "S",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

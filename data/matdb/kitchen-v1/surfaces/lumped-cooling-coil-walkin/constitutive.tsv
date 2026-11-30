@@ -1,0 +1,33 @@
+frankensim.constitutive-source.v1
+model	walkin_cooler_18k_btuh	kitchen-lumped-cooling-coil-v1	1	0	zero	bounded
+parameter	walkin_cooler_18k_btuh	q_nom_w	5275	W
+parameter	walkin_cooler_18k_btuh	ua_evap	660	W/K
+parameter	walkin_cooler_18k_btuh	ua_cond	780	W/K
+parameter	walkin_cooler_18k_btuh	t_box_nom_k	274.82	K
+parameter	walkin_cooler_18k_btuh	t_amb_nom_k	308.15	K
+parameter	walkin_cooler_18k_btuh	p_atm_nom_pa	101325	Pa
+parameter	walkin_cooler_18k_btuh	cop_nom	2.65	1
+parameter	walkin_cooler_18k_btuh	sensible_heat_ratio	0.78	1
+parameter	walkin_cooler_18k_btuh	defrost_power_w	0	W
+parameter	walkin_cooler_18k_btuh	defrost_duty_fraction	0.06	1
+parameter	walkin_cooler_18k_btuh	altitude_derate_exp	0.8	1
+parameter	walkin_cooler_18k_btuh	amb_derate_per_k	-0.015	K^-1
+validity	walkin_cooler_18k_btuh	T_box	268.15	293.15	K
+validity	walkin_cooler_18k_btuh	T_amb	283.15	325.15	K
+validity	walkin_cooler_18k_btuh	P_atm	75000	106000	Pa
+model	walkin_freezer_24k_btuh	kitchen-lumped-cooling-coil-v1	1	0	zero	bounded
+parameter	walkin_freezer_24k_btuh	q_nom_w	7034	W
+parameter	walkin_freezer_24k_btuh	ua_evap	820	W/K
+parameter	walkin_freezer_24k_btuh	ua_cond	1150	W/K
+parameter	walkin_freezer_24k_btuh	t_box_nom_k	249.82	K
+parameter	walkin_freezer_24k_btuh	t_amb_nom_k	308.15	K
+parameter	walkin_freezer_24k_btuh	p_atm_nom_pa	101325	Pa
+parameter	walkin_freezer_24k_btuh	cop_nom	1.45	1
+parameter	walkin_freezer_24k_btuh	sensible_heat_ratio	0.88	1
+parameter	walkin_freezer_24k_btuh	defrost_power_w	3600	W
+parameter	walkin_freezer_24k_btuh	defrost_duty_fraction	0.08	1
+parameter	walkin_freezer_24k_btuh	altitude_derate_exp	0.8	1
+parameter	walkin_freezer_24k_btuh	amb_derate_per_k	-0.018	K^-1
+validity	walkin_freezer_24k_btuh	T_box	238.15	268.15	K
+validity	walkin_freezer_24k_btuh	T_amb	283.15	325.15	K
+validity	walkin_freezer_24k_btuh	P_atm	75000	106000	Pa

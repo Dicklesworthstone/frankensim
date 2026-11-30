@@ -1,0 +1,14 @@
+frankensim.matdb-source.v1
+surface_a	100Cr6 chrome bearing steel	source Table 2: hardness 58-65 HRC, Young's modulus 190-210 GPa, Poisson ratio 0.29; heat lot unstated	12.7 mm diameter rotating steel ball, initial surface roughness Ra 0.15 um	1	lineira-2025-100cr6-12p7mm-ball
+surface_b	100Cr6 chrome bearing steel	source Table 2: hardness 58-65 HRC, Young's modulus 190-210 GPa, Poisson ratio 0.29; heat lot unstated	three stationary 6 mm diameter pins inclined at 45 deg in T-PTD200 holder, initial surface roughness Ra 0.3 um	1	lineira-2025-100cr6-6mm-three-pins
+context	oil-lubricated-sliding-contact	REPSOL-ATF-CVT-formulated-paraffinic-mineral-transmission-oil-31.411-mPa-s-at-313.15-K	ambient-air-over-1.1-mL-oil-sample-at-393.15-K	pure-sliding-340-m-three-replicates
+observation	atf-cvt-ball-on-three-pins	12.7 mm 100Cr6 ball rotating in pure sliding against three 6 mm 100Cr6 pins lubricated with 1.1 mL of REPSOL formulated mineral transmission oil ATF CVT (Table 1: density 0.8325 g/cm^3 and dynamic viscosity 31.411 mPa*s at 313.15 K; proprietary additive package composition unstated)	Anton Paar MCR 302 rheometer with T-PTD200 ball-on-three-pins tribology cell and Peltier HPTD200 temperature control at 393.15 K (120 C), axial force 9.4 N, maximum Hertzian contact pressure 1.1 GPa, 213 rpm (3.55 s^-1), sliding distance 340 m; three replicates (Section 2.5, Table 2, Table 8)	Source Table 8 prints an original mean kinetic friction coefficient of 0.121 with standard deviation sigma = 0.012 across three replicates (unlike PAO6, PAO8, ATF VI and G-III 6 in the same table, ATF CVT carries no prior-work citation). This pack encodes sigma = 0.012 as an absolute one-standard-deviation half-width at confidence 0.68; that confidence reading is this pack's convention for printed sample sigma over n = 3 replicates rather than a traceable coverage interval. Table 2 prints 213 rpm (exactly 3.55 s^-1) without explicitly printing the linear sliding speed in m/s, so rotational frequency is recorded in s^-1. No static friction, wear-rate, ambient-temperature or other-oil authority.
+scalar	friction-mean	atf-cvt-ball-on-three-pins	kinetic-friction-coefficient	0.121	1	constant
+uncertainty	friction-mean	absolute	0.012	1	0.68	1
+validity	friction-mean	T	393.15	393.15	K
+validity	friction-mean	normal_force	9.4	9.4	N
+validity	friction-mean	max_hertz_pressure	1100000000	1100000000	Pa
+validity	friction-mean	rotation_frequency	3.55	3.55	s^-1
+validity	friction-mean	sliding_distance	340	340	m
+validity	friction-mean	ball_diameter	0.0127	0.0127	m
+validity	friction-mean	number_of_runs	3	3	1

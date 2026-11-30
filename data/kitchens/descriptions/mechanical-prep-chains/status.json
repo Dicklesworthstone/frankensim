@@ -1,0 +1,52 @@
+{
+  "archetype_id": "ARCH-PROCESSOR-SBLADE-2HP",
+  "assembly_path": "data/kitchens/wave2c/assemblies/kx_cut_01_multiepoch_cut_cook_hold.fsim.json",
+  "authority_boundary": "PreOperationalDesignScreen / NoRegulatoryCertification",
+  "calibration_expiry_utc": null,
+  "calibration_window_utc": null,
+  "family": "knives-slicers-graters-and-food-processors",
+  "known_limits": [
+    "S-blade bowl food processor uses [S] population-balance breakage/selection PSD ODE (ComminutionBatchComponent), NOT 3D discrete-element (DEM) individual particle collision or blade-impact trajectory tracking.",
+    "Atkins food-coupon curve raw traces remain absent-hunt (vvreg:kitchen-absent-atkins-food-coupon-curves); gate stays honestly ungated until measured coupon datasets are admitted.",
+    "PreOperationalDesignScreen / NoRegulatoryCertification."
+  ],
+  "limits_summary": "Wave-2 [S] fs-solid::cutting (BladeCuttingComponent, GraterShredderComponent, ComminutionBatchComponent) + [F] EpochTopologicalSplit chained through KM6.2 EpochOrchestrator predicts Atkins push-vs-slice force drop, Archard edge-radius dulling, rotary-slicer fat-smearing vs chilled slicing, box-grater warm-cheese clumping, S-blade PSD d50/A/V collapse + shear Delta-T (explicitly [S] population-balance PSD, not 3D DEM individual particle collision), and 3-epoch cut->boil->hold cook-time acceleration with <1e-11 KQ0 conservation.",
+  "parameter_source_tier": "published-standard",
+  "physics_missing": [
+    "3D discrete-element (DEM) individual particle-to-particle and particle-to-blade collision tracking inside S-blade food processor bowls",
+    "Anisotropic muscle-fiber orientation fracture toughness tensor for raw/cooked meats",
+    "Published digitized force-displacement coupon traces (vvreg:kitchen-absent-atkins-food-coupon-curves)"
+  ],
+  "physics_present": [
+    "Atkins (2004, 2006) slice-push cutting force partition, Archard edge-radius dulling, cellular bruising free-moisture release, and Round-2 Physics #8 exact work/heat split W_mech = G_c*Delta_A + Q_fric + W_plast (fs-solid::cutting::blade)",
+    "High-xi commercial rotary slicer monodisperse slab emission (2 mm vs 8 mm) with Jaeger flank-friction fat-smearing onset (fs-solid::cutting::blade::RotarySlicerConfig)",
+    "Multi-tooth box grater / shredding disc monodisperse shred emission (L_c = r/2, A/V ~ 2/r) with tooth-flank friction clumping prediction (fs-solid::cutting::grater)",
+    "Population-balance Austin breakage/selection PSD comminution ODE (explicitly [S] population-balance, not 3D DEM) with exact mass closure and viscous shaft-power shear heating (fs-solid::cutting::comminution)",
+    "Feature-gated [F] planar EpochTopologicalSplit coupled 1-to-1 with KM6.2 EpochOrchestrator Merkle-chained open-boundary mass/energy/elemental/entropy conservation and downstream Fourier/Biot + Huang-Bourne pectin-softening boiling kinetics"
+  ],
+  "provenance": [
+    {
+      "parameter": "atkins_frictionless_xi_2_force_ratio",
+      "source": "vvreg:kitchen-atkins-slice-push-force-drop",
+      "source_tier": "analytic-definition",
+      "value": "0.447214 (1/sqrt(5))"
+    },
+    {
+      "parameter": "raw_carrot_fracture_toughness_gc",
+      "source": "Atkins (2009); Alvarez et al. (2000) via data/matdb/kitchen-v1/surfaces/atkins-blade-food-cutting",
+      "source_tier": "published-experiment",
+      "value": "240 J/m^2"
+    },
+    {
+      "parameter": "pectin_softening_activation_energy",
+      "source": "Huang & Bourne (1983); Sila et al. (2009) via data/matdb/kitchen-v1/kinetics/vegetable-pectin-softening",
+      "source_tier": "published-experiment",
+      "value": "105000 J/mol (A = 3.6e12 s^-1)"
+    }
+  ],
+  "reference_protocol": "Atkins (2004, 2006) analytic slice-push mechanics (vvreg:kitchen-atkins-slice-push-force-drop), Archard edge wear, Jaeger cut-face flash heating, Austin population-balance PSD mass/energy closure (explicitly non-DEM), and KM6.2 3-epoch cut->boil->hold conservation + pectin-softening cook-time shift.",
+  "rung": "S",
+  "sblade_model_disclosure": "population-balance-psd-ode-only-not-3d-dem",
+  "schema": "frankensim-kitchen-family-status-v1",
+  "wave": "Wave 2"
+}

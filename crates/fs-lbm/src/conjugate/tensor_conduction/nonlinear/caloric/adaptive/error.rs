@@ -103,7 +103,7 @@ impl Sum {
 mod tests {
     use super::*;
 
-    const GAMMA: f64 = 1.0 - std::f64::consts::FRAC_1_SQRT_2;
+    const GAMMA: f64 = fs_time::SDIRK2_GAMMA;
 
     #[test]
     fn embedded_discrepancy_is_second_order_for_decay() {

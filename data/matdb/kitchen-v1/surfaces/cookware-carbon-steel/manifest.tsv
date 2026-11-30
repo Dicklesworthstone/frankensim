@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-carbon-steel
+redistribution	permitted	Published heat-transfer, emissivity, and boiling surface parameters for rolled carbon steel cookware and flattops; attribution retained
+citation	Carbon steel cookware and griddle boiling (Rohsenow C_sf), wettability, clean vs seasoned emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976; Incropera & DeWitt Table A.11; Zorrilla & Singh (2003) J Food Eng 59:413-421
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

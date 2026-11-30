@@ -1,0 +1,13 @@
+frankensim.constitutive-source.v1
+model	maillard	kitchen-maillard-arrhenius-aw	1	1	zero	bounded
+parameter	maillard	pre_exponential_a	1.8e12	s^-1
+parameter	maillard	activation_energy_ea	118000	J/mol
+parameter	maillard	aw_peak	0.7	1
+parameter	maillard	aw_sigma	0.18	1
+parameter	maillard	delta_e_max	58	1
+parameter	maillard	delta_e_scale	1.35	1
+parameter	maillard	t_onset_k	393.15	K
+parameter	maillard	reaction_enthalpy	12000	J/mol
+validity	maillard	T	333.15	523.15	K
+validity	maillard	a_w	0	1	1
+validity	maillard	pH	4.5	8.5	1

@@ -1,0 +1,118 @@
+{
+  "ambient": {
+    "barometric_pressure_pa": 101325.0,
+    "barometric_provenance": "ISA troposphere sea-level formula at z=0.0 m",
+    "elevation_m": 0.0,
+    "rh_amb": 0.45,
+    "t_amb_k": 298.15
+  },
+  "assembly_id": "kx-airfry-01b-impingement-air-fryer-porous-v2",
+  "batches": [
+    {
+      "batch_id": "fries-porous-10mm",
+      "food_pack_id": "kitchen-food-potato-russet-fry-cut",
+      "initial_aw": 0.98,
+      "initial_temp_k": 278.15,
+      "mass_kg": 0.9,
+      "matdb_card_digest": "01cfde34949c80660472afc158de1e643316abaf1b2749bf7b32234d3370ccbb",
+      "thickness_mm": 10.0,
+      "vessel_id": "airfry-v2-basket"
+    }
+  ],
+  "carriers": [],
+  "circuits": [
+    {
+      "breaker_amps": 25.0,
+      "circuit_id": "ckt-airfry-v2-1ph-25a",
+      "phases": 1,
+      "voltage_v": 208.0
+    }
+  ],
+  "fixtures": [
+    {
+      "archetype_id": "ARCH-AIRFRY-CONV-3600W-V2",
+      "cavity_class": "ConvectionOven",
+      "cavity_depth_mm": 360.0,
+      "cavity_height_mm": 180.0,
+      "cavity_width_mm": 340.0,
+      "circuit_id": "ckt-airfry-v2-1ph-25a",
+      "depth_mm": 520.0,
+      "fixture_id": "airfryer-porous-v2",
+      "gas_header_id": null,
+      "heating_source": "ElectricResistance",
+      "height_mm": 440.0,
+      "hob_diameter_mm": null,
+      "matdb_card_digests": {
+        "gordon_taylor": "8808b8488ce8c665508a1671ce1cc4c7afdf11c6b5ded2b06ab78ace58f60b9e",
+        "liner": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+        "maillard": "dd1d40a9e2966b569081d93f7f43297dfaa74faf591599394589dcfcf2b9591a"
+      },
+      "rack_pitch_mm": 130.0,
+      "rated_power_w": 3600.0,
+      "si_parameters": {
+        "cavity_setpoint_k": 473.15,
+        "overloaded_resistance": 75000.0,
+        "single_layer_resistance": 12000.0,
+        "surface_oil_sat_init": 0.03
+      },
+      "width_mm": 460.0,
+      "x_mm": 3400.0,
+      "y_mm": 900.0
+    }
+  ],
+  "gas_headers": [],
+  "gestures": [
+    {
+      "action": {
+        "cavity_class": "ConvectionOven",
+        "fan_speed_fraction": 1.0,
+        "fixture_id": "airfryer-porous-v2",
+        "op": "SetCavity",
+        "rh_fraction": 0.06,
+        "setpoint_k": 473.15
+      },
+      "gesture_id": "g01-preheat-airfry-v2",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 0.0
+      }
+    },
+    {
+      "action": {
+        "batch_id": "fries-porous-10mm",
+        "fixture_id": "airfryer-porous-v2",
+        "op": "LoadVessel",
+        "vessel_id": "airfry-v2-basket"
+      },
+      "gesture_id": "g02-load-basket-v2",
+      "trigger": {
+        "kind": "AtTime",
+        "time_s": 60.0
+      }
+    }
+  ],
+  "hoods": [],
+  "schema_version": 1,
+  "shell": {
+    "ceiling_height_mm": 3200.0,
+    "depth_mm": 6500.0,
+    "slab_temp_k": 291.15,
+    "wall_u_value_w_m2_k": 0.45,
+    "width_mm": 9000.0
+  },
+  "vessels": [
+    {
+      "diameter_or_width_mm": 265.0,
+      "empty_mass_kg": 0.9,
+      "form": "Half4In",
+      "height_mm": 100.0,
+      "length_mm": 325.0,
+      "lidded": false,
+      "matdb_card_digest": "7a56fdecf91bdfd531046efa1aeb4bf3157bd177c1fc8e3aa52d9932b4f3f381",
+      "material": "StainlessCladMagnetic",
+      "vessel_id": "airfry-v2-basket",
+      "wall_thickness_mm": 1.0
+    }
+  ],
+  "walk_ins": []
+}

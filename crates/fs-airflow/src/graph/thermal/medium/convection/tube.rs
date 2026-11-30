@@ -132,13 +132,7 @@ fn evaluate_tube_card_from_material<'a, B: FluidTransport + ?Sized, S: FluidTran
     let inputs = CorrelationInputs::forced(reynolds, transport.prandtl())
         .with_length_ratio(length_over_diameter)
         .with_viscosity_ratio(ratio);
-    let bulk = finish(
-        correlation,
-        bulk,
-        transport,
-        diameter,
-        inputs,
-    )?;
+    let bulk = finish(correlation, bulk, transport, diameter, inputs)?;
     Ok(MaterialTubeConvection {
         bulk,
         surface,
@@ -154,28 +148,48 @@ mod tests {
     fn g1_laminar_tube_retains_bulk_state_and_only_surface_viscosity() {
         let bulk = FluidTransportState::try_new(1000.0, 4000.0, 0.5, 0.001).unwrap();
         let surface = FluidTransportState::try_new(850.0, 5100.0, 0.8, 0.0005).unwrap();
-        let result = evaluate_laminar_tube_from_material(
-            &bulk, &surface, 0.1, Length::new(0.01), 10.0,
-        ).unwrap();
+        let result =
+            evaluate_laminar_tube_from_material(&bulk, &surface, 0.1, Length::new(0.01), 10.0)
+                .unwrap();
         let nu = 1.86 * 800.0_f64.cbrt() * 2.0_f64.powf(0.14);
-        assert_eq!(result.bulk().nusselt().card().id, CorrelationId::SiederTateLaminar);
+        assert_eq!(
+            result.bulk().nusselt().card().id,
+            CorrelationId::SiederTateLaminar
+        );
         // Re = rho*u*D/mu is formed from 0.1, 0.01 and 0.001, none exactly representable, so it is
         // 1000 to rounding (1000.0000000000001 here), not bit for bit: 4 eps relative.
         assert!(
             (result.bulk().nusselt().groups()["Re"] / 1000.0 - 1.0).abs() <= 4.0 * f64::EPSILON
         );
         assert_eq!(result.bulk().nusselt().groups()["Pr"], 8.0);
-        assert_eq!(result.bulk().nusselt().groups()["mu_bulk_over_surface"], 2.0);
+        assert_eq!(
+            result.bulk().nusselt().groups()["mu_bulk_over_surface"],
+            2.0
+        );
         assert!((result.bulk().coefficient().value.value() / (50.0 * nu) - 1.0).abs() < 3e-13);
         assert!(core::ptr::eq(result.bulk().fluid(), &bulk));
         assert!(core::ptr::eq(result.surface_fluid(), &surface));
         let changed_surface = FluidTransportState::try_new(1200.0, 3000.0, 0.3, 0.0005).unwrap();
         let same = evaluate_laminar_tube_from_material(
-            &bulk, &changed_surface, 0.1, Length::new(0.01), 10.0,
-        ).unwrap();
-        assert_eq!(same.bulk().coefficient().value, result.bulk().coefficient().value);
-        let boundary = result.bulk().robin_boundary(Temperature::new(300.0)).unwrap();
-        assert_eq!(boundary.coefficient().value, result.bulk().coefficient().value);
+            &bulk,
+            &changed_surface,
+            0.1,
+            Length::new(0.01),
+            10.0,
+        )
+        .unwrap();
+        assert_eq!(
+            same.bulk().coefficient().value,
+            result.bulk().coefficient().value
+        );
+        let boundary = result
+            .bulk()
+            .robin_boundary(Temperature::new(300.0))
+            .unwrap();
+        assert_eq!(
+            boundary.coefficient().value,
+            result.bulk().coefficient().value
+        );
     }
 
     #[test]
@@ -185,17 +199,22 @@ mod tests {
             length_over_hydraulic_diameter: Some(10.0),
             ..Default::default()
         };
-        assert!(evaluate_forced_from_material(
-            CorrelationId::SiederTateLaminar, &bulk, 0.1, Length::new(0.01), settings,
-        ).is_err());
+        assert!(
+            evaluate_forced_from_material(
+                CorrelationId::SiederTateLaminar,
+                &bulk,
+                0.1,
+                Length::new(0.01),
+                settings,
+            )
+            .is_err()
+        );
         for (speed, length) in [(0.0, 10.0), (1.0, 10.0), (0.1, 10_000.0)] {
             assert!(evaluate_laminar_tube_from_material(
                 &bulk, &bulk, speed, Length::new(0.01), length,
             ).is_err());
         }
-        assert!(evaluate_tube_from_material(
-            &bulk, &bulk, 0.1, Length::new(0.01), 10.0,
-        ).is_err());
+        assert!(evaluate_tube_from_material(&bulk, &bulk, 0.1, Length::new(0.01), 10.0,).is_err());
     }
 
     #[test]

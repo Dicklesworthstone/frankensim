@@ -173,7 +173,7 @@ impl<'m> EnthalpyBackwardEuler<'m, '_> {
         let previous_storage_diagonal = storage_history_derivatives(cx, self, old_h)?;
         let primal = self.advance_sdirk2(cx, inputs, old_h, dt_s, config)?;
         let diagonal_dt = finite(SDIRK2_GAMMA * dt_s)?;
-        let carry_ratio = finite(((1.0 - SDIRK2_GAMMA) * dt_s) / diagonal_dt)?;
+        let carry_ratio = finite((fs_time::SDIRK2_A21 * dt_s) / diagonal_dt)?;
         let first = self.sdirk_stage_tangent(
             cx,
             inputs[0],

@@ -1,0 +1,39 @@
+{
+  "note": "Do not apply to kitchen-claims.json until central RCH compiles and passes crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs on ts1/ts2 and records measured host/ram_gib/cores/wall_time_s. Row citing absent-hunt corpus ref vvreg:kitchen-absent-atkins-food-coupon-curves stays ungated honestly per xtask check-kitchen-claims. S-blade food processor is explicitly disclosed as [S] population-balance PSD ODE (not 3D DEM individual particle collision).",
+  "proposed_promotions": [
+    {
+      "absent_hunt_blockers_in_claims_registry": [
+        "vvreg:kitchen-absent-atkins-food-coupon-curves"
+      ],
+      "assemblies": [
+        "data/kitchens/wave2c/assemblies/kx_cut_01_knife_push_vs_slice.fsim.json",
+        "data/kitchens/wave2c/assemblies/kx_cut_01_rotary_slicer_vs_grater.fsim.json",
+        "data/kitchens/wave2c/assemblies/kx_cut_01_sblade_processor_psd.fsim.json",
+        "data/kitchens/wave2c/assemblies/kx_cut_01_multiepoch_cut_cook_hold.fsim.json"
+      ],
+      "budget_row_template": {
+        "cores": 1,
+        "host": "PENDING_CENTRAL_RCH_MEASUREMENT",
+        "ram_gib": 0.35,
+        "receipt_ref": "data/kitchens/wave2c/receipt.jsonl",
+        "wall_time_s": 3.0
+      },
+      "proposed_evidence": [
+        "test:crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs::wave2c_catalog_assemblies_holdout_and_truth_surfaces_integrity",
+        "test:crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs::oracle_1_kx_cut_01_knife_atkins_push_vs_slice_and_wear",
+        "test:crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs::oracle_2_kx_cut_01_rotary_slicer_vs_box_grater",
+        "test:crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs::oracle_3_kx_cut_01_sblade_processor_psd_and_shear_heating",
+        "test:crates/fs-cli/tests/kitchen_wave2c_prep_chains.rs::oracle_4_kx_cut_01_multiepoch_cut_boil_hold_25mm_vs_5mm_chain",
+        "receipt:data/kitchens/wave2c/receipt.jsonl"
+      ],
+      "proposed_gate": "ungated",
+      "proposed_implementation_status": "implemented",
+      "receipt_ref": "data/kitchens/wave2c/receipt.jsonl",
+      "sblade_model_disclosure": "population-balance-psd-ode-only-not-3d-dem",
+      "scenario_id": "KX-CUT-01",
+      "subsystem": "knives-slicers-graters-and-food-processors"
+    }
+  ],
+  "schema": "frankensim-kitchen-claims-patch-v1",
+  "wave": "Wave 2c"
+}

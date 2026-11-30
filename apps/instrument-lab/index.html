@@ -306,6 +306,25 @@
           </div>
         </div>
         <div class="panel subsection" style="margin-top: 22px">
+          <h3>Where each part's behaviour comes from</h3>
+          <p class="muted small" style="margin: 8px 0 14px">Every subsystem on this page is classified honestly as a <strong>core solve</strong> (a FrankenSim crate advances it), an <strong>in-app model</strong> (this app's own reduced equations), or <strong>scripted</strong> (fixed gains or performer ramps).</p>
+          <div class="table-scroll" tabindex="0" aria-label="Subsystem origin table">
+            <table>
+              <thead>
+                <tr><th scope="col">Part</th><th scope="col">Origin</th><th scope="col">Where</th><th scope="col">Crates</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Offline percussion &amp; kit clips</td><td><strong>Core solve</strong> — sourced material cards by default; <code>--preset-heads</code> uses recording-fitted heads</td><td><code>fs-couple/examples/percussion</code>, <code>fs-vkplate</code></td><td><code>fs-couple</code>, <code>fs-plate</code>, <code>fs-vkplate</code></td></tr>
+                <tr><td>Offline grand piano &amp; native wind/string/plate renders</td><td><strong>Core solve</strong> — geometry is source-derived and approximate, not a measured specimen</td><td><code>fs-couple</code> (<code>grand_piano</code>, <code>music_render</code>, <code>material_strings</code>)</td><td><code>fs-couple</code>, <code>fs-material</code>, <code>fs-modal</code></td></tr>
+                <tr><td>Live kit (WebAssembly)</td><td><strong>Core solve</strong> on a 2.5–8× coarser grid; without imported material packs, drums use recording-fitted presets (<code>head loss: FITTED</code>) and plain fitted snare wires</td><td><code>engine-kit/src/lib.rs</code></td><td><code>fs-vkplate</code></td></tr>
+                <tr><td>Live piano (WebAssembly)</td><td><strong>In-app model</strong> — reduced re-implementation (sounding keys only unless silent bank enabled, capped partials, 1 mechanical step/sample vs 4 offline, K-point damper pad)</td><td><code>engine-piano/src/kernel.rs</code></td><td><code>fs-couple</code>, <code>fs-material</code>, <code>fs-modal</code>, <code>fs-nlmodal</code>, <code>fs-matdb</code></td></tr>
+                <tr><td>Piece gains &amp; Strandbar mix</td><td><strong>Scripted</strong> — per-piece gain matched on the 5× grid to Salamander overhead loudness; Strandbar bands balanced against the recording</td><td><code>public/live/kit/levels.js</code>, <code>tools/strandbar.py</code></td><td>—</td></tr>
+                <tr><td>Hi-hat pedal, MIDI &amp; player-piano rolls</td><td><strong>Scripted performer input</strong> — 0–80 N pull-rod force with 120 ms ramp; General MIDI interpretation, not a measured foot trajectory</td><td><code>src/player/</code>, <code>src/midi/</code></td><td>—</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="panel subsection" style="margin-top: 22px">
           <h3>Numbers behind this page</h3>
           <p class="muted small" style="margin: 8px 0 14px">Every offline clip carries its exact command, run time and energy closure in its “Run evidence” drawer. Totals:</p>
           <dl class="stats" id="method-stats"></dl>

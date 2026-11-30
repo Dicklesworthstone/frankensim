@@ -1,0 +1,17 @@
+frankensim.matdb-source.v1
+surface_a	100Cr6 chrome bearing steel	source Table 1 hardness 780 HV30; heat lot and full alloy composition unstated by source	240 mm diameter rotating disc in horizontal-lathe pin-on-disc test device; Table 1 initial roughness Ra 0.1 um	1	bougoffa-2024-100cr6-240mm-disc
+surface_b	CuZn37Pb2 leaded alpha-beta brass (source states 37 wt.% Zn, 2 wt.% Pb)	two-phase alpha + beta brass with lead inclusions; Table 1 hardness 170 +/- 0.5 HB	15 mm diameter cylindrical pin with oblique edges; Table 1 initial roughness finishes 0.32, 0.97, 1.44 um Ra without stating which finish was used for Figure 5	1	bougoffa-2024-cuzn37pb2-15mm-pin
+context	oil-lubricated-sliding-contact	Neutral-100-mineral-oil-bath-dynamic-viscosity-0.034-Pa-s	immersed-oil-bath-at-elevated-temperature-ambient-pressure	1800-second-pin-on-disc-lubricated-run
+observation	cuzn37pb2-oil-temp-endpoints	15 mm CuZn37Pb2 brass pin against a 240 mm 100Cr6 bearing-steel disc continually immersed in a Neutral 100 mineral oil bath (source Section 2.4 gives eta = 0.034 Pa*s without stating viscosity reference temperature)	horizontal-lathe pin-on-disc test device at 50 N normal load and 0.40 m/s sliding speed for 1800 s (Table 2, Section 3.2.2 and Figure 5)	Section 3.2.2 prints that under lubricated conditions (Figure 5 caption: F = 50 N, V = 0.40 m/s), the kinetic friction coefficient of CuZn37Pb2 against 100Cr6 increases from 0.24 at 50 C (323.15 K) to 0.39 at 200 C (473.15 K). Figure 5 also plots traces at 100 C and 150 C, but only the 50 C and 200 C values are printed numerically in the text; the two printed endpoints are encoded as separate temperature-qualified point claims with no interpolation across 50..200 C. Lubricant supplier, additive package, viscosity-temperature curve, oil-bath thermal control method, replicate count, scatter and pin Ra finish are unstated by the source. No static friction, wear-rate, dry-contact, watch-oil or intermediate-temperature authority.
+scalar	cof-50c	cuzn37pb2-oil-temp-endpoints	kinetic-friction-coefficient	0.24	1	constant
+scalar	cof-200c	cuzn37pb2-oil-temp-endpoints	kinetic-friction-coefficient	0.39	1	constant
+uncertainty	cof-50c	unstated	-	-	-	-
+uncertainty	cof-200c	unstated	-	-	-	-
+validity	cof-50c	T	323.15	323.15	K
+validity	cof-50c	normal_force	50	50	N
+validity	cof-50c	sliding_speed	0.40	0.40	m/s
+validity	cof-50c	test_duration	1800	1800	s
+validity	cof-200c	T	473.15	473.15	K
+validity	cof-200c	normal_force	50	50	N
+validity	cof-200c	sliding_speed	0.40	0.40	m/s
+validity	cof-200c	test_duration	1800	1800	s

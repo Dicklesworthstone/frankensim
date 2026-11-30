@@ -1,0 +1,28 @@
+frankensim.instrument-preset.v1
+section	key	value	unit	provenance_class	source	notes
+meta	instrument	voice-turbulence-stevens-shadle-1985	-	measured-with-source	Sondhi & Schroeter (1987); Oldham & Ukpoho Fig. 9; Stevens Acoustic Phonetics Fig. 2.33(a) / Shadle (1985) MIT RLE TR 506	Glottal/fricative turbulence source constants and digitized curves moved out of crates/fs-couple/src/turbulence_noise.rs.
+scalar	re_crit_sondhi_schroeter	1700.0	1	empirical-whole-instrument-law	Sondhi & Schroeter (1987) IEEE Trans. ASSP 35(7):955-967	Critical Reynolds number threshold for glottal turbulence onset.
+scalar	stevens_shadle_anchor_db	212.0	dB	measured-with-source	Stevens Acoustic Phonetics Fig. 2.33(a) caption	Printed anchor 20*log10(U^3 * A^-2.5) in cgs units for the upper obstacle-noise curve.
+scalar	stevens_shadle_band_hz	300.0	Hz	measured-with-source	Stevens Acoustic Phonetics Fig. 2.33(a) caption	Analysis bandwidth of the printed sound-pressure source spectrum.
+scalar	dyne_per_cm2_pa	0.1	Pa	derived-from-physics	Exact cgs-to-SI pressure conversion	1 dyne/cm^2 = 0.1 Pa reference pressure of Fig. 2.33(a).
+scalar	shadle_tube_radius_m	0.0127	m	measured-with-source	Shadle (1985) MIT RLE TR 506 p. 27	Half of the 2.54 cm Tygon tube inner diameter (area = pi * r^2 = 5.067 cm^2).
+oldham_ukpoho	0	0.1,62.0	1,dB	measured-with-source	Oldham & Ukpoho Fig. 9 (reprinted Guedel 2005 Fig. 10)	Digitized vertex (St, 20*log10(K)+120); ~+-1.5 dB reading error, +-6 dB data scatter.
+oldham_ukpoho	1	0.4,62.5	1,dB	measured-with-source	Oldham & Ukpoho Fig. 9 (reprinted Guedel 2005 Fig. 10)	Peak Strouhal vertex.
+oldham_ukpoho	2	3.0,57.5	1,dB	measured-with-source	Oldham & Ukpoho Fig. 9 (reprinted Guedel 2005 Fig. 10)	High-St knee vertex.
+oldham_ukpoho	3	73.0,14.0	1,dB	measured-with-source	Oldham & Ukpoho Fig. 9 (reprinted Guedel 2005 Fig. 10)	Printed curve upper endpoint.
+stevens_shadle_upper	0	550.0,32.98	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Worst tick residual 0.60% decade, 0.18 dB level.
+stevens_shadle_upper	1	600.0,33.30	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	2	800.0,33.41	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	3	1000.0,33.19	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	4	1250.0,32.53	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	5	1500.0,31.88	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	6	2000.0,29.99	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	7	2500.0,27.92	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	8	3000.0,26.11	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	9	4000.0,22.66	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	10	5000.0,19.38	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	11	6000.0,16.54	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	12	7000.0,14.18	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	13	8000.0,11.89	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	14	9000.0,9.84	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve sample.
+stevens_shadle_upper	15	10000.0,7.96	Hz,dB	measured-with-source	Stevens Fig. 2.33(a) / Shadle (1985a) digitized	Digitized upper curve endpoint.
