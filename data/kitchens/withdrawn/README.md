@@ -9,9 +9,13 @@ a measured reference. The KQ3 surge receipt was computed, but from a fixture wri
 a kitchen.
 
 They are kept here, byte for byte, so the history is easy to read. Nothing reads this folder. With them
-gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, every family
-is ungraded, which is the true state. A family gets a receipt again only when `kitchengrade` runs its
-model against a published measured reference and writes the sealed line itself.
+gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, a family is
+ungraded until `kitchengrade` runs its model against a published measured reference and writes the sealed
+line itself. The first two such receipts are the ASTM F1521 range-top grades,
+`data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl` and
+`data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl`, re-graded byte for byte by
+`tools/kitchengrade/tests/committed_receipts.rs` from the requests under
+`data/kitchens/references/astm-f1521/requests/`.
 
 The proposed claims patches (`wave1_claims_patch.json`, `wave2a_claims_patch.json`,
 `wave2b_claims_patch.json`, `wave2c_claims_patch.json`) were never applied to `kitchen-claims.json`; each
