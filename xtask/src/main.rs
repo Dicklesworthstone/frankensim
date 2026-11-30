@@ -7155,7 +7155,11 @@ fn check_goldens(root: &Path) -> Vec<Violation> {
     let mut surface_versions: Vec<(String, u32)> = Vec::new();
     let mut in_surfaces = false;
     let mut in_goldens = false;
-    let mut goldens: Vec<(String, String, String, String)> = Vec::new();
+    enum GoldenLocation<'a> {
+        RustConst(&'a str),
+        JsonKey(&'a str),
+    }
+    let mut goldens = Vec::new();
     for line in registry.lines() {
         if line.starts_with("\"surfaces\"") {
             in_surfaces = true;
@@ -7281,14 +7285,23 @@ fn check_goldens(root: &Path) -> Vec<Violation> {
         }
         if in_goldens && line.trim_start().starts_with('{') {
             seen_golden_rows += 1;
-            let (Some(g), Some(file), Some(name), Some(deps)) = (
+            let (Some(g), Some(file), Some(deps)) = (
                 field(line, "golden"),
                 field(line, "file"),
-                field(line, "const"),
                 field(line, "depends_on"),
             ) else {
                 violations.push(bail(format!("malformed golden row: {line}")));
                 continue;
+            };
+            let location = match (field(line, "const"), field(line, "json_key")) {
+                (Some(name), None) if !name.is_empty() => GoldenLocation::RustConst(name),
+                (None, Some(key)) if !key.is_empty() => GoldenLocation::JsonKey(key),
+                _ => {
+                    violations.push(bail(format!(
+                        "golden {g}: declare exactly one of const or json_key"
+                    )));
+                    continue;
+                }
             };
             if field(line, "justification").is_none_or(|j| j.len() < 20) {
                 violations.push(bail(format!(
@@ -7296,12 +7309,7 @@ fn check_goldens(root: &Path) -> Vec<Violation> {
                      committed-tree, two-mode evidence trail)"
                 )));
             }
-            goldens.push((
-                g.to_string(),
-                file.to_string(),
-                name.to_string(),
-                deps.to_string(),
-            ));
+            goldens.push((g, file, location, deps));
         }
     }
     // The reader must have SEEN every row the file declares. A shortfall means
@@ -7326,13 +7334,32 @@ fn check_goldens(root: &Path) -> Vec<Violation> {
             }
         }
     }
-    for (g, file, name, deps) in &goldens {
+    for (g, file, location, deps) in goldens {
         let src = std::fs::read_to_string(root.join(file)).unwrap_or_default();
-        if !src.contains(&format!("const {name}")) {
-            violations.push(bail(format!(
-                "golden {g}: {file} no longer declares `const {name}` — update or retire \
-                 the registry row"
-            )));
+        match location {
+            GoldenLocation::RustConst(name) if !src.contains(&format!("const {name}")) => {
+                violations.push(bail(format!(
+                    "golden {g}: {file} no longer declares `const {name}` — update or retire \
+                     the registry row"
+                )));
+            }
+            GoldenLocation::JsonKey(key) => {
+                let valid_hash = match depgraph::JsonParser::new(&src).finish() {
+                    Ok(depgraph::JsonValue::Object(fields)) => matches!(
+                        fields.get(key),
+                        Some(depgraph::JsonValue::String(hash))
+                            if hash.len() == 64
+                                && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    ),
+                    _ => false,
+                };
+                if !valid_hash {
+                    violations.push(bail(format!(
+                        "golden {g}: {file} must declare a 64-digit lowercase hexadecimal hash at {key:?}"
+                    )));
+                }
+            }
+            GoldenLocation::RustConst(_) => {}
         }
         for pair in deps.split(',') {
             let Some((sid, pinned)) = pair.split_once('=') else {

@@ -36,6 +36,10 @@ pub mod plate;
 pub mod ladder;
 mod scattering;
 pub mod player_tract;
+
+/// Bit semantics of the same-sample reed and acoustic scattering junction.
+pub const REED_JUNCTION_BIT_SEMANTICS_VERSION: u32 = 1;
+
 pub use plate::{CompactPlateVoice, PlateVoiceConfig};
 use schedule::force::coupled::{ModalCouplingError, render::{CoupledModalVoice, contact::ContactModalVoice}};
 use schedule::force::coupled::render::contact::multiple::MultiContactModalVoice;
