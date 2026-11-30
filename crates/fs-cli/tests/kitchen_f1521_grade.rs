@@ -5,9 +5,10 @@
 //! each replicate run's time, energy and efficiency. The brand-free references under
 //! `data/kitchens/references/astm-f1521/` carry those measurements. For each one, this test runs
 //! the matching component model through the same test and builds the `kitchengrade` grade request:
-//! the measured and predicted water temperature at the measured mean heat-up time, the measured
-//! and predicted energy, the null-baseline inputs, the repeatability rulers from the report's own
-//! replicates, and the model's energy audit.
+//! the measured and predicted water temperature at the measured mean heat-up time (the one graded
+//! observable), the null-baseline inputs, the repeatability ruler from the report's own
+//! replicates, the model's energy audit, and the measured and predicted time, energy and
+//! efficiency for the record.
 //!
 //! A reference with a committed request (`requests/<id>.request.json`) must match what the model
 //! computes now, number for number (relative 1e-9). The committed receipts in
@@ -209,6 +210,16 @@ fn load_reference(path: &Path) -> Reference {
         elevation_m: num(&raw, "site.elevation_m"),
         raw,
         runs,
+    }
+}
+
+/// The input rate the report measured at full input [W] (gas: at the higher heating value). The
+/// model is driven at it and the null baselines get the same rate: kitchengrade grades both on
+/// the same scenario inputs.
+fn measured_input_w(r: &Reference) -> f64 {
+    match r.appliance {
+        Appliance::GasOpenTop => num(&r.raw, "appliance.measured_input_btu_h") * BTU_J / 3_600.0,
+        Appliance::Induction => num(&r.raw, "appliance.measured_input_kw") * 1_000.0,
     }
 }
 
@@ -552,7 +563,7 @@ fn predict_gas(
 
     // Fire at the report's measured input rate (HHV) at the site's pressure. The fixed-orifice
     // law scales the sea-level rating by sqrt((p + dp_reg) / (p_sea + dp_reg)); invert it.
-    let measured_hhv_w = num(&r.raw, "appliance.measured_input_btu_h") * BTU_J / 3_600.0;
+    let measured_hhv_w = measured_input_w(r);
     let firing_lhv_w = measured_hhv_w / hhv_over_lhv;
     let dp = cfg.regulator_gauge_pressure_pa;
     cfg.rated_input_w = firing_lhv_w / ((p + dp) / (SEA_LEVEL_PRESSURE_PA + dp)).sqrt();
@@ -686,7 +697,7 @@ fn predict_induction(
     sample_s: f64,
 ) -> Prediction {
     let p = load.p_pa;
-    let input_w = num(&r.raw, "appliance.measured_input_kw") * 1_000.0;
+    let input_w = measured_input_w(r);
     let supply_v = num(&r.raw, "appliance.supply_v");
     let config = InductionCoilConfig::commercial_3500w(
         CookwareBaseSpec::tri_ply_stainless(r.vessel_d_m),
@@ -911,6 +922,7 @@ impl J {
                 out.push_str(&pad(indent));
                 out.push(']');
             }
+            J::O(fields) if fields.is_empty() => out.push_str("{}"),
             J::O(fields) => {
                 out.push_str("{\n");
                 for (i, (k, v)) in fields.iter().enumerate() {
@@ -925,10 +937,11 @@ impl J {
     }
 }
 
-/// Rule for the three null baselines: each is the spreadsheet one would build from the nameplate
-/// input and the published typical F1521 efficiency of the appliance type (the band's midpoint),
-/// never from this report. The bands are the kitchen V&V registry's F1521 rows. (The electric
-/// family's status file declares only the radiant-element band, which is not an induction hob's.)
+/// Rule for the three null baselines: each is the spreadsheet one would build from the test's
+/// input rate (the one the model is driven at, see `measured_input_w`) and the published typical
+/// F1521 efficiency of the appliance type (the band's midpoint), never this report's result. The
+/// bands are the kitchen V&V registry's F1521 rows. (The electric family's status file declares
+/// only the radiant-element band, which is not an induction hob's.)
 fn null_efficiency(appliance: Appliance) -> (f64, String) {
     let case = match appliance {
         Appliance::GasOpenTop => "kitchen-astm-f1521-gas-open-top-eff",
@@ -983,34 +996,28 @@ fn build_request(r: &Reference) -> (String, J) {
         Appliance::Induction => predict_induction(r, &load, room, t1, t_mean),
     };
 
-    // Rulers from the report's own replicates (strict) and F1521's 10% ceiling (loose). The
-    // two-point trace's RMSE is |dT_end| / sqrt(2), and dT_end ~ heating rate x time error.
+    // The one graded observable is the trace: the water temperature at the measured mean
+    // heat-up time. Rulers from the report's own replicates (strict) and F1521's 10% ceiling
+    // (loose) on that time, as a temperature: the two-point trace's RMSE is |dT_end| / sqrt(2),
+    // and dT_end ~ heating rate x time error.
     let times: Vec<f64> = r.runs.iter().map(|x| x.time_s).collect();
-    let energies: Vec<f64> = r.runs.iter().map(|x| x.energy_j / 3.6e6).collect();
     let rate_k_s = (t1 - t0) / t_mean;
-    let ruler = |strict: f64, loose: f64| {
+    let rulers = o(vec![(
+        "core_rmse_c",
         o(vec![
-            ("strict_bound", J::N(strict)),
-            ("loose_bound", J::N(loose)),
-        ])
-    };
-    let rulers = o(vec![
-        (
-            "core_rmse_c",
-            ruler(
-                rate_k_s * u95(&times) / 2f64.sqrt(),
-                rate_k_s * F1521_UNCERTAINTY_CEILING * t_mean / 2f64.sqrt(),
+            ("strict_bound", J::N(rate_k_s * u95(&times) / 2f64.sqrt())),
+            (
+                "loose_bound",
+                J::N(rate_k_s * F1521_UNCERTAINTY_CEILING * t_mean / 2f64.sqrt()),
             ),
-        ),
-        (
-            "energy_kwh",
-            ruler(u95(&energies), F1521_UNCERTAINTY_CEILING * e_mean / 3.6e6),
-        ),
-    ]);
+        ]),
+    )]);
 
-    // Null-baseline inputs (see null_efficiency). F1521's own specific heats.
+    // Null-baseline inputs (see null_efficiency): the same input rate the model is driven at,
+    // and F1521's own specific heats.
     let (eta, eta_source) = null_efficiency(r.appliance);
-    let rated_w = match r.appliance {
+    let input_w = measured_input_w(r);
+    let nameplate_w = match r.appliance {
         Appliance::GasOpenTop => num(&r.raw, "appliance.rated_input_btu_h") * BTU_J / 3_600.0,
         Appliance::Induction => num(&r.raw, "appliance.rated_input_kw") * 1_000.0,
     };
@@ -1020,13 +1027,13 @@ fn build_request(r: &Reference) -> (String, J) {
         .expect("IF97 saturation")
         .temperature()
         .value();
-    let net_w = rated_w * eta;
+    let net_w = input_w * eta;
     let bottom_area = PI * r.vessel_d_m * r.vessel_d_m / 4.0;
     let physical_inputs = o(vec![
         ("is_heating", J::B(true)),
         ("initial_temp_k", J::N(t0)),
         ("ambient_or_setpoint_k", J::N(boil_k)),
-        ("rated_power_w", J::N(rated_w)),
+        ("rated_power_w", J::N(input_w)),
         ("static_efficiency", J::N(eta)),
         ("mass_kg", J::N(mass)),
         ("specific_heat_j_per_kg_k", J::N(cp_mix)),
@@ -1062,14 +1069,17 @@ fn build_request(r: &Reference) -> (String, J) {
         .map(|(k, v)| (k.to_string(), J::N(*v)))
         .collect();
     computed.push(("site_pressure_pa".into(), J::N(p)));
+    computed.push(("measured_mean_time_s".into(), J::N(t_mean)));
+    computed.push((
+        "predicted_time_s".into(),
+        J::N(pred.heat_up.time_to_target_s),
+    ));
+    computed.push(("measured_mean_energy_j".into(), J::N(e_mean)));
+    computed.push(("predicted_energy_j".into(), J::N(pred.energy_j)));
     computed.push(("measured_f1521_efficiency".into(), J::N(f1521_eff(e_mean))));
     computed.push((
         "predicted_f1521_efficiency".into(),
         J::N(f1521_eff(pred.energy_j)),
-    ));
-    computed.push((
-        "predicted_time_s".into(),
-        J::N(pred.heat_up.time_to_target_s),
     ));
 
     let first_date = r.runs.iter().map(|x| x.date.as_str()).min().unwrap();
@@ -1090,7 +1100,7 @@ fn build_request(r: &Reference) -> (String, J) {
             "reference",
             o(vec![
                 ("core_temp_k", trace("measured mean water temperature", t1)),
-                ("scalars", o(vec![("energy_j", J::N(e_mean))])),
+                ("scalars", o(vec![])),
             ]),
         ),
         (
@@ -1100,7 +1110,7 @@ fn build_request(r: &Reference) -> (String, J) {
                     "core_temp_k",
                     trace("model water temperature", pred.heat_up.temp_at_sample_k),
                 ),
-                ("scalars", o(vec![("energy_j", J::N(pred.energy_j))])),
+                ("scalars", o(vec![])),
             ]),
         ),
         (
@@ -1138,26 +1148,31 @@ fn build_request(r: &Reference) -> (String, J) {
             "notes",
             J::A(vec![
                 J::S(format!(
-                    "Reference: means of the report's {n} replicate runs. The trace is the measured \
-                     start and end water temperature at the mean heat-up time, and energy_j is the \
-                     measured equipment energy. The heat-up time is graded through the trace (the \
-                     model's water temperature at the measured mean time), not as a scalar: no \
-                     null baseline predicts a heat-up time (the nameplate spreadsheet's recovery \
-                     time is 0 s), so a time scalar would be a free win for the model. \
-                     model.computed.predicted_time_s gives the model's time."
+                    "Reference: means of the report's {n} replicate runs. The one graded \
+                     observable is the trace: the measured start and end water temperature at the \
+                     mean heat-up time, against the model's water temperature at that time. It \
+                     carries the heat-up time error (and, at a constant input rate, the energy \
+                     error, energy being input x time). Time and energy are not graded as \
+                     scalars: no null baseline predicts a heat-up time (the nameplate \
+                     spreadsheet's recovery time is 0 s), and the nulls run on the reference's \
+                     timestamps, so their energy is input x the measured time. Either scalar \
+                     would hand one side the answer. model.computed gives the measured and \
+                     predicted time, energy and F1521 efficiency."
                 )),
                 s(
-                    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the \
-                   F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the \
-                   same bound on the heat-up time times the mean heating rate, over sqrt(2) for \
-                   the two-point RMSE.",
+                    "Rulers: strict = the report's replicate U95 (t-distribution) on the heat-up \
+                   time; loose = the F1521 10% ceiling on a reported result's uncertainty. Each \
+                   is turned into a temperature by the mean heating rate, over sqrt(2) for the \
+                   two-point RMSE.",
                 ),
                 J::S(format!(
-                    "Nulls: nameplate input x {eta} ({eta_source}); constant h sized so the \
-                     nameplate net heat flows at the start toward boiling; the FLDT stub ramps \
-                     linearly to boiling at the same nameplate rate. F1521 specific heats. The \
-                     nulls run on the reference's timestamps, so their energy uses the measured \
-                     heat-up time."
+                    "Nulls: net heat = the report's measured input rate, {:.0} W (nameplate {:.0} \
+                     W; the model is driven at the same rate, so both sides run on the same \
+                     scenario inputs), times {eta} ({eta_source}). The static null applies it \
+                     until boiling; the constant-h null sizes h so it flows at the start toward \
+                     boiling; the FLDT stub ramps linearly to boiling at the same rate. F1521 \
+                     specific heats.",
+                    input_w, nameplate_w
                 )),
                 s(
                     "mass_residual_rel is 0: the lidded load's mass is constant in this model, \
@@ -1251,7 +1266,8 @@ fn f1521_grade_requests_match_the_component_models() {
                 }
                 diffs.is_empty()
             }
-            Err(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => panic!("read {}: {e}", committed_path.display()),
         };
         if !fresh {
             println!("--- BEGIN {id}.request.json ---\n{rendered}--- END {id}.request.json ---");
