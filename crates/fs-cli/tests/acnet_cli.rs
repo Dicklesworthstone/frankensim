@@ -114,15 +114,25 @@ fn reports_write_no_negative_zero() {
 
 #[test]
 fn refusals_carry_stable_codes() {
-    let cases: [(&str, String, u8, &str); 8] = [
+    let cases: [(&str, String, u8, &str); 9] = [
         (
-            // Finite inputs and voltages, but the 1e300 V source's absorbed
-            // power (about 1e300 V x 2.7e298 A) overflows: the run refuses
-            // instead of writing `null` where a number belongs.
-            "non-finite-report",
+            // Every input and the solve are finite, but node l1 sits at the
+            // 1e16 V emf, at or above 2^53, which strict canonical JSON
+            // refuses: the run refuses instead of writing it.
+            "report-out-of-range",
+            lost_neutral("plus_j_omega_t", "rms").replace("\"emf\":[120,0]", "\"emf\":[1e16,0]"),
+            4,
+            "acnet.report_out_of_range",
+        ),
+        (
+            // A 1e300 V source: its absorbed power (about 1e300 V x 2.7e298 A)
+            // overflows, but the node voltages come first in the report and
+            // are already past 2^53, so the run refuses there, never writing
+            // `null` where a number belongs.
+            "overflowing-report",
             lost_neutral("plus_j_omega_t", "rms").replace("\"emf\":[120,0]", "\"emf\":[1e300,0]"),
             4,
-            "acnet.non_finite_report",
+            "acnet.report_out_of_range",
         ),
         (
             "time-sign",

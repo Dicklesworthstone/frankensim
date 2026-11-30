@@ -70,11 +70,20 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// `2^53`: from this magnitude up, not every integer is a binary64 value, and
+/// strict canonical JSON refuses the number in every spelling (franken-building
+/// `EmitStrict`, `canonical.number_out_of_range`; its `ReadShared` readers
+/// refuse `[2^53, 1e21)`).
+const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
+
 /// Shortest round-trip JSON number for the report field at `path`.
 ///
 /// JSON has no non-finite numbers, and `null` in a number's place would be a
 /// silent coercion, so a non-finite value refuses the whole run
 /// (`acnet.non_finite_report`, exit 4) and nothing is written to stdout.
+/// A finite value whose magnitude is at or above `2^53` refuses the run the
+/// same way (`acnet.report_out_of_range`): strict canonical-JSON readers and
+/// emitters refuse it, and rounding it to fit would change the number.
 /// Negative zero is written as `0.0`: its sign carries nothing here, and
 /// strict canonical-JSON readers refuse `-0.0`.
 fn num(v: f64, path: &str) -> Result<String, Failure> {
@@ -83,6 +92,14 @@ fn num(v: f64, path: &str) -> Result<String, Failure> {
             code: "acnet.non_finite_report".into(),
             message: format!(
                 "report field {path} is {v}, which JSON cannot carry; the run is refused"
+            ),
+        });
+    }
+    if v.abs() >= TWO_POW_53 {
+        return Err(Failure {
+            code: "acnet.report_out_of_range".into(),
+            message: format!(
+                "report field {path} is {v:?}, at or above 2^53 in magnitude; the run is refused"
             ),
         });
     }
@@ -584,6 +601,46 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
                 },
                 json_mode,
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TWO_POW_53, num};
+
+    fn written(v: f64) -> Option<String> {
+        num(v, "x").ok()
+    }
+
+    fn refusal(v: f64) -> Option<String> {
+        num(v, "x").err().map(|f| f.code)
+    }
+
+    #[test]
+    fn report_numbers_stay_below_two_pow_53() {
+        assert_eq!(
+            written(TWO_POW_53 - 1.0).as_deref(),
+            Some("9007199254740991.0")
+        );
+        assert_eq!(
+            written(1.0 - TWO_POW_53).as_deref(),
+            Some("-9007199254740991.0")
+        );
+        assert_eq!(written(-0.0).as_deref(), Some("0.0"));
+        for v in [TWO_POW_53, -TWO_POW_53, 1e16, 1e21, -1e300, f64::MAX] {
+            assert_eq!(
+                refusal(v).as_deref(),
+                Some("acnet.report_out_of_range"),
+                "{v:?}"
+            );
+        }
+        for v in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+            assert_eq!(
+                refusal(v).as_deref(),
+                Some("acnet.non_finite_report"),
+                "{v:?}"
+            );
         }
     }
 }
