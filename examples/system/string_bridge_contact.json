@@ -1,0 +1,32 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 0.04,
+  "step_s": 0.0002,
+  "sample_every_s": 0.0002,
+  "elements": {
+    "string_mode": {"kind": "mass", "mass_kg": 0.12},
+    "bridge": {"kind": "mass", "mass_kg": 0.31},
+    "body_mode": {"kind": "mass", "mass_kg": 0.7},
+    "string_support": {"kind": "spring", "stiffness_n_m": 510.0},
+    "bridge_support": {"kind": "spring", "stiffness_n_m": 180.0},
+    "body_support": {"kind": "spring", "stiffness_n_m": 650.0},
+    "string_bridge": {"kind": "spring", "stiffness_n_m": 320.0},
+    "bridge_body": {"kind": "spring", "stiffness_n_m": 440.0},
+    "body_loss": {"kind": "damper", "damping_n_s_m": 1.6},
+    "bath": {"kind": "heat_capacity", "capacity_j_k": 0.1, "temperature_k": 300.0},
+    "belt": {"kind": "velocity_source", "velocity_m_s": {"table": [[0.0, 0.0], [0.04, 0.032]]}},
+    "slider": {"kind": "slider", "normal_n": 0.55, "static_coefficient": 0.5, "kinetic_coefficient": 0.2, "prescribed_ends": ["b"]}
+  },
+  "connections": [
+    {"join": ["string_mode.p", "string_support.a", "string_bridge.a", "slider.a"]},
+    {"join": ["bridge.p", "string_bridge.b", "bridge_support.a", "bridge_body.a"]},
+    {"join": ["body_mode.p", "bridge_body.b", "body_support.a", "body_loss.a"]},
+    {"prescribe": "string_support.b", "velocity_m_s": 0},
+    {"prescribe": "bridge_support.b", "velocity_m_s": 0},
+    {"prescribe": "body_support.b", "velocity_m_s": 0},
+    {"prescribe": "body_loss.b", "velocity_m_s": 0},
+    {"join": ["bath.heat", "body_loss.heat", "slider.heat"]},
+    {"join": ["belt.p", "slider.b"]},
+    {"signal": "belt.span", "to": ["slider.span_b"]}
+  ]
+}
