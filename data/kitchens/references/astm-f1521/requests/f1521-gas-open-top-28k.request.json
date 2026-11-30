@@ -11,16 +11,16 @@
     "is_heating": true,
     "initial_temp_k": 293.9092592592592,
     "ambient_or_setpoint_k": 372.36342911947304,
-    "rated_power_w": 8205.989964822222,
+    "rated_power_w": 8585.810071765422,
     "static_efficiency": 0.385,
     "mass_kg": 11.964103548576668,
     "specific_heat_j_per_kg_k": 3397.334041678778,
-    "const_h_w_per_m2_k": 470.2530926661526,
+    "const_h_w_per_m2_k": 492.0190929552717,
     "surface_area_m2": 0.08563356396747712,
     "fldt_carrier_phi": 1.0,
     "fldt_decay_k_per_s": 0.0,
     "fldt_base_duration_s": 0.0,
-    "fldt_slope_s_per_kg": 84.36505057300224,
+    "fldt_slope_s_per_kg": 80.63289923689454,
     "fldt_static_yield_loss_pct": 0.0,
     "crew_count": 0,
     "turns": 0,
@@ -33,9 +33,7 @@
       "values": [293.9092592592592, 366.59444444444443],
       "unit": "K"
     },
-    "scalars": {
-      "energy_j": 6632081.08956932
-    }
+    "scalars": {}
   },
   "candidate": {
     "core_temp_k": {
@@ -44,9 +42,7 @@
       "values": [293.9092592592592, 357.91065549072164],
       "unit": "K"
     },
-    "scalars": {
-      "energy_j": 7497334.540309272
-    }
+    "scalars": {}
   },
   "conservation": {
     "energy_residual_rel": 5.877103358246798e-16,
@@ -58,13 +54,9 @@
     "core_rmse_c": {
       "strict_bound": 0.9231736774656207,
       "loose_bound": 5.139618733624445
-    },
-    "energy_kwh": {
-      "strict_bound": 0.008008964231212671,
-      "loose_bound": 0.1842244747102589
     }
   },
-  "render_git_sha": "95c2995ed575a303cc052f66578d4c469c50ea93",
+  "render_git_sha": "0d1261ffed28b01a991e5f8d4dbe3a0e83bb652a",
   "model": {
     "component": "fs-gas burner: GRI-Mech 3.0 equilibrium flame, Martin (1977) impinging-jet convection and Smith-Shen-Friedman WSGGM gas radiation into the pot bottom",
     "assumptions": [
@@ -87,15 +79,18 @@
       "lid_evaluations_below_correlation_range": 49.0,
       "burner_max_relative_enthalpy_residual": 5.877103358246798e-16,
       "site_pressure_pa": 98604.10835841559,
+      "measured_mean_time_s": 766.6,
+      "predicted_time_s": 873.2238982276559,
+      "measured_mean_energy_j": 6632081.08956932,
+      "predicted_energy_j": 7497334.540309272,
       "measured_f1521_efficiency": 0.44546592339237134,
-      "predicted_f1521_efficiency": 0.3940555287607869,
-      "predicted_time_s": 873.2238982276559
+      "predicted_f1521_efficiency": 0.3940555287607869
     }
   },
   "notes": [
-    "Reference: means of the report's 3 replicate runs. The trace is the measured start and end water temperature at the mean heat-up time, and energy_j is the measured equipment energy. The heat-up time is graded through the trace (the model's water temperature at the measured mean time), not as a scalar: no null baseline predicts a heat-up time (the nameplate spreadsheet's recovery time is 0 s), so a time scalar would be a free win for the model. model.computed.predicted_time_s gives the model's time.",
-    "Rulers: strict = the report's replicate U95 (t-distribution); loose = the F1521 10% ceiling on a reported result's uncertainty. The trace ruler is the same bound on the heat-up time times the mean heating rate, over sqrt(2) for the two-point RMSE.",
-    "Nulls: nameplate input x 0.385 (data/vv-corpus/kitchen/kitchen-v1.tsv kitchen-astm-f1521-gas-open-top-eff, band 0.35-0.42); constant h sized so the nameplate net heat flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same nameplate rate. F1521 specific heats. The nulls run on the reference's timestamps, so their energy uses the measured heat-up time.",
+    "Reference: means of the report's 3 replicate runs. The one graded observable is the trace: the measured start and end water temperature at the mean heat-up time, against the model's water temperature at that time. It carries the heat-up time error (and, at a constant input rate, the energy error, energy being input x time). Time and energy are not graded as scalars: no null baseline predicts a heat-up time (the nameplate spreadsheet's recovery time is 0 s), and the nulls run on the reference's timestamps, so their energy is input x the measured time. Either scalar would hand one side the answer. model.computed gives the measured and predicted time, energy and F1521 efficiency.",
+    "Rulers: strict = the report's replicate U95 (t-distribution) on the heat-up time; loose = the F1521 10% ceiling on a reported result's uncertainty. Each is turned into a temperature by the mean heating rate, over sqrt(2) for the two-point RMSE.",
+    "Nulls: net heat = the report's measured input rate, 8586 W (nameplate 8206 W; the model is driven at the same rate, so both sides run on the same scenario inputs), times 0.385 (data/vv-corpus/kitchen/kitchen-v1.tsv kitchen-astm-f1521-gas-open-top-eff, band 0.35-0.42). The static null applies it until boiling; the constant-h null sizes h so it flows at the start toward boiling; the FLDT stub ramps linearly to boiling at the same rate. F1521 specific heats.",
     "mass_residual_rel is 0: the lidded load's mass is constant in this model, which does not evaporate water."
   ]
 }
