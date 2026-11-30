@@ -4870,9 +4870,8 @@ fn terminal_quantity_canonical_len(quantity: TerminalQuantitySpec) -> usize {
                 | super::QuantityKind::IndentationHardness
                 | super::QuantityKind::Attenuation(_)
                 | super::QuantityKind::ThermalConductivity
-                | super::QuantityKind::OpticalExtinctionCoefficient => {
-                    1 + fs_qty::QUANTITY_SPEC_ENCODED_LEN
-                }
+                | super::QuantityKind::OpticalExtinctionCoefficient
+                | super::QuantityKind::Electrical(_) => 1 + fs_qty::QUANTITY_SPEC_ENCODED_LEN,
                 super::QuantityKind::AbsoluteTemperature
                 | super::QuantityKind::TemperatureDifference
                 | super::QuantityKind::Torque

@@ -28,6 +28,10 @@ const MASS_CONCENTRATION_DIMS: Dims = Dims([-3, 1, 0, 0, 0, 0]);
 const AMOUNT_CONCENTRATION_DIMS: Dims = Dims([-3, 0, 0, 0, 0, 1]);
 const ENTROPY_DIMS: Dims = Dims([2, 1, -2, -1, 0, 0]);
 const POWER_DIMS: Dims = Dims([2, 1, -3, 0, 0, 0]);
+const VOLTAGE_DIMS: Dims = Dims([2, 1, -3, 0, -1, 0]);
+const CURRENT_DIMS: Dims = Dims([0, 0, 0, 0, 1, 0]);
+const IMPEDANCE_DIMS: Dims = Dims([2, 1, -3, 0, -2, 0]);
+const ADMITTANCE_DIMS: Dims = Dims([-2, -1, 3, 0, 2, 0]);
 const COMPOSITION_SUM_TOLERANCE: f64 = 1.0e-12;
 const RADIANS_PER_SECOND_PER_RPM: f64 = core::f64::consts::TAU / 60.0;
 const RPM_PER_RADIAN_PER_SECOND: f64 = 60.0 / core::f64::consts::TAU;
@@ -127,6 +131,135 @@ pub enum AttenuationConvention {
     DecibelsPerMetre,
 }
 
+/// Electrical circuit quantity (FS-K2). The power kinds are separate because
+/// they share watts dimensionally but not meaning: active power `P` is the
+/// average of `v*i`, reactive power `Q` is the fundamental quadrature term,
+/// apparent power is `S = V_rms*I_rms`, and nonactive power is
+/// `N = sqrt(S^2 - P^2)`, which includes distortion and differs from `Q` for
+/// non-sinusoidal waveforms. True power factor `P/S` and displacement power
+/// factor `cos(phi_1)` are separate kinds for the same reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ElectricalKind {
+    /// Electric potential difference [V].
+    Voltage,
+    /// Electric current [A].
+    Current,
+    /// Complex or real impedance [ohm]. Amplitude-invariant as a phasor ratio.
+    Impedance,
+    /// Complex or real admittance [S]. Amplitude-invariant as a phasor ratio.
+    Admittance,
+    /// Average (real) power `P` [W].
+    ActivePower,
+    /// Reactive power `Q` [var]; positive for an inductive (lagging) load.
+    ReactivePower,
+    /// Apparent power `S = V_rms*I_rms` [VA]; nonnegative.
+    ApparentPower,
+    /// Nonactive power `N = sqrt(S^2 - P^2)` [var-equivalent W]; nonnegative.
+    NonactivePower,
+    /// True power factor `P/S` in `[-1, 1]`.
+    TruePowerFactor,
+    /// Displacement power factor `cos(phi_1)` in `[-1, 1]`.
+    DisplacementPowerFactor,
+}
+
+impl ElectricalKind {
+    /// Every electrical kind, in canonical encoding order.
+    pub const ALL: [Self; 10] = [
+        Self::Voltage,
+        Self::Current,
+        Self::Impedance,
+        Self::Admittance,
+        Self::ActivePower,
+        Self::ReactivePower,
+        Self::ApparentPower,
+        Self::NonactivePower,
+        Self::TruePowerFactor,
+        Self::DisplacementPowerFactor,
+    ];
+
+    /// Whether a phasor of this kind is a ratio of two phasors with the same
+    /// amplitude convention, so peak and RMS labels carry the same numbers.
+    #[must_use]
+    pub const fn is_amplitude_invariant(self) -> bool {
+        matches!(self, Self::Impedance | Self::Admittance)
+    }
+
+    const fn code(self) -> u8 {
+        match self {
+            Self::Voltage => 1,
+            Self::Current => 2,
+            Self::Impedance => 3,
+            Self::Admittance => 4,
+            Self::ActivePower => 5,
+            Self::ReactivePower => 6,
+            Self::ApparentPower => 7,
+            Self::NonactivePower => 8,
+            Self::TruePowerFactor => 9,
+            Self::DisplacementPowerFactor => 10,
+        }
+    }
+
+    const fn from_code(code: u8) -> Option<Self> {
+        Some(match code {
+            1 => Self::Voltage,
+            2 => Self::Current,
+            3 => Self::Impedance,
+            4 => Self::Admittance,
+            5 => Self::ActivePower,
+            6 => Self::ReactivePower,
+            7 => Self::ApparentPower,
+            8 => Self::NonactivePower,
+            9 => Self::TruePowerFactor,
+            10 => Self::DisplacementPowerFactor,
+            _ => return None,
+        })
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Voltage => "electrical-voltage",
+            Self::Current => "electrical-current",
+            Self::Impedance => "electrical-impedance",
+            Self::Admittance => "electrical-admittance",
+            Self::ActivePower => "electrical-active-power",
+            Self::ReactivePower => "electrical-reactive-power",
+            Self::ApparentPower => "electrical-apparent-power",
+            Self::NonactivePower => "electrical-nonactive-power",
+            Self::TruePowerFactor => "electrical-true-power-factor",
+            Self::DisplacementPowerFactor => "electrical-displacement-power-factor",
+        }
+    }
+
+    const fn expected_dims(self) -> Dims {
+        match self {
+            Self::Voltage => VOLTAGE_DIMS,
+            Self::Current => CURRENT_DIMS,
+            Self::Impedance => IMPEDANCE_DIMS,
+            Self::Admittance => ADMITTANCE_DIMS,
+            Self::ActivePower
+            | Self::ReactivePower
+            | Self::ApparentPower
+            | Self::NonactivePower => POWER_DIMS,
+            Self::TruePowerFactor | Self::DisplacementPowerFactor => Dims::NONE,
+        }
+    }
+
+    const fn form_mask(self) -> u8 {
+        match self {
+            Self::Voltage | Self::Current => WAVEFORM_FORMS,
+            // A complex Z or Y is a static complex ratio: it has no waveform
+            // scalar forms, but it is carried as a paired complex value.
+            Self::Impedance | Self::Admittance => STATIC_FORM | PHASOR_FORM,
+            Self::ActivePower
+            | Self::ReactivePower
+            | Self::ApparentPower
+            | Self::NonactivePower
+            | Self::TruePowerFactor
+            | Self::DisplacementPowerFactor => STATIC_FORM,
+        }
+    }
+}
+
 /// Physical meaning carried in addition to a dimension vector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum QuantityKind {
@@ -189,6 +322,8 @@ pub enum QuantityKind {
     ThermalConductivity,
     /// Dimensionless imaginary refractive-index coefficient, often `k`.
     OpticalExtinctionCoefficient,
+    /// Electrical circuit quantity (FS-K2).
+    Electrical(ElectricalKind),
 }
 
 impl QuantityKind {
@@ -217,6 +352,7 @@ impl QuantityKind {
             Self::Attenuation(AttenuationConvention::DecibelsPerMetre) => "attenuation-db-per-m",
             Self::ThermalConductivity => "thermal-conductivity",
             Self::OpticalExtinctionCoefficient => "optical-extinction-coefficient",
+            Self::Electrical(kind) => kind.name(),
             _ => return None,
         })
     }
@@ -245,7 +381,12 @@ impl QuantityKind {
             "attenuation-db-per-m" => Self::Attenuation(AttenuationConvention::DecibelsPerMetre),
             "thermal-conductivity" => Self::ThermalConductivity,
             "optical-extinction-coefficient" => Self::OpticalExtinctionCoefficient,
-            _ => return None,
+            _ => {
+                return ElectricalKind::ALL
+                    .into_iter()
+                    .find(|kind| kind.name() == name)
+                    .map(Self::Electrical);
+            }
         })
     }
 
@@ -274,6 +415,7 @@ impl QuantityKind {
             Self::AmountConcentration => AMOUNT_CONCENTRATION_DIMS,
             Self::Entropy | Self::HeatCapacity => ENTROPY_DIMS,
             Self::AcousticPower => POWER_DIMS,
+            Self::Electrical(kind) => kind.expected_dims(),
         }
     }
 
@@ -321,6 +463,7 @@ impl QuantityKind {
             | Self::Attenuation(_)
             | Self::ThermalConductivity
             | Self::OpticalExtinctionCoefficient => STATIC_FORM,
+            Self::Electrical(kind) => kind.form_mask(),
         }
     }
 }
@@ -497,7 +640,9 @@ impl QuantitySpec {
                 actual: bytes.len(),
             });
         }
-        let expected_version = if bytes[7] == 1 && (20..=26).contains(&bytes[8]) {
+        // Kinds 20.. (material conventions, then electrical at 27) use the
+        // newer encoding version, exactly as `canonical_bytes` writes them.
+        let expected_version = if bytes[7] == 1 && (20..=27).contains(&bytes[8]) {
             MATERIAL_QUANTITY_SPEC_ENCODING_VERSION
         } else {
             QUANTITY_SPEC_ENCODING_VERSION
@@ -730,6 +875,7 @@ const fn encode_quantity_kind(kind: QuantityKind) -> (u8, u8, u8) {
         QuantityKind::ThermalConductivity => (24, 0, 0),
         QuantityKind::OpticalExtinctionCoefficient => (25, 0, 0),
         QuantityKind::IndentationHardness => (26, 0, 0),
+        QuantityKind::Electrical(kind) => (27, kind.code(), 0),
     }
 }
 
@@ -811,6 +957,10 @@ const fn decode_quantity_kind(kind: u8, parameter_a: u8, parameter_b: u8) -> Opt
         (24, 0, 0) => Some(QuantityKind::ThermalConductivity),
         (25, 0, 0) => Some(QuantityKind::OpticalExtinctionCoefficient),
         (26, 0, 0) => Some(QuantityKind::IndentationHardness),
+        (27, code, 0) => match ElectricalKind::from_code(code) {
+            Some(kind) => Some(QuantityKind::Electrical(kind)),
+            None => None,
+        },
         _ => None,
     }
 }
@@ -836,6 +986,8 @@ pub enum ValueRequirement {
     FinitePositive,
     /// A finite component fraction in the closed interval `[0, 1]`.
     UnitFraction,
+    /// A finite value in the closed interval `[-1, 1]` (a signed power factor).
+    SignedUnitInterval,
 }
 
 /// Value-form policy named by [`SemanticError::UnsupportedForm`].
@@ -943,9 +1095,37 @@ pub enum SemanticError {
         /// Positive coherent-SI molar mass used by the conversion.
         molar_mass: f64,
     },
+    /// A time-sign-dependent phasor operation received a phasor whose time
+    /// sign was never declared.
+    PhasorTimeSignUndeclared {
+        /// Named operation or boundary.
+        operation: &'static str,
+        /// Kind of the undeclared phasor.
+        kind: QuantityKind,
+    },
+    /// Two phasors (or a phasor and a declaration) carry different time
+    /// signs where one convention is required.
+    PhasorTimeSignMismatch {
+        /// Named operation or boundary.
+        operation: &'static str,
+        /// Convention required by the first operand or existing declaration.
+        expected: PhasorTimeSign,
+        /// Conflicting convention supplied.
+        actual: PhasorTimeSign,
+    },
+    /// Two phasors carry different peak/RMS conventions where one is required.
+    PhasorAmplitudeMismatch {
+        /// Named operation or boundary.
+        operation: &'static str,
+        /// Convention of the first operand.
+        expected: PhasorAmplitude,
+        /// Conflicting convention supplied.
+        actual: PhasorAmplitude,
+    },
 }
 
 impl fmt::Display for SemanticError {
+    #[allow(clippy::too_many_lines)] // One message arm per refusal variant.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DimensionMismatch {
@@ -1027,6 +1207,26 @@ impl fmt::Display for SemanticError {
             } => write!(
                 f,
                 "unrepresentable positive basis conversion in {operation}: {source:?} value {source_value} with molar mass {molar_mass} would round {target:?} to zero"
+            ),
+            Self::PhasorTimeSignUndeclared { operation, kind } => write!(
+                f,
+                "{operation} needs a declared phasor time sign; the {kind:?} phasor has none"
+            ),
+            Self::PhasorTimeSignMismatch {
+                operation,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "phasor time-sign mismatch in {operation}: expected {expected:?}, got {actual:?}"
+            ),
+            Self::PhasorAmplitudeMismatch {
+                operation,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "phasor amplitude mismatch in {operation}: expected {expected:?}, got {actual:?}; convert explicitly"
             ),
         }
     }
@@ -1144,15 +1344,14 @@ fn validate_scalar(
         | QuantityKind::AmountConcentration
         | QuantityKind::Frequency(_)
         | QuantityKind::Moisture(MoistureBasis::DryMass | MoistureBasis::RelativeHumidity)
-            if value < 0.0 =>
-        {
-            Err(invalid_value(
-                operation,
-                semantic_type,
-                value,
-                ValueRequirement::FiniteNonnegative,
-            ))
-        }
+        | QuantityKind::Electrical(
+            ElectricalKind::ApparentPower | ElectricalKind::NonactivePower,
+        ) if value < 0.0 => Err(invalid_value(
+            operation,
+            semantic_type,
+            value,
+            ValueRequirement::FiniteNonnegative,
+        )),
         QuantityKind::MolarMass if value <= 0.0 => Err(invalid_value(
             operation,
             semantic_type,
@@ -1169,6 +1368,14 @@ fn validate_scalar(
                 ValueRequirement::UnitFraction,
             ))
         }
+        QuantityKind::Electrical(
+            ElectricalKind::TruePowerFactor | ElectricalKind::DisplacementPowerFactor,
+        ) if !(-1.0..=1.0).contains(&value) => Err(invalid_value(
+            operation,
+            semantic_type,
+            value,
+            ValueRequirement::SignedUnitInterval,
+        )),
         _ => Ok(()),
     }
 }
@@ -2043,15 +2250,151 @@ impl PhasorAmplitude {
     }
 }
 
+/// Time-dependence convention of a complex phasor `X`: the signal is
+/// `Re(X exp(+j w t))` or `Re(X exp(-i w t))`. The two are complex conjugates
+/// of each other, so mixing them silently flips the sign of every reactance and
+/// of reactive power (FS-K2). Electrical engineering practice and fs-acnet use
+/// [`PhasorTimeSign::PlusJOmegaT`]; fs-phs harmonic and the fs-em eddy harmonic
+/// outputs use [`PhasorTimeSign::MinusIOmegaT`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PhasorTimeSign {
+    /// `exp(+j w t)`.
+    PlusJOmegaT,
+    /// `exp(-i w t)`.
+    MinusIOmegaT,
+}
+
 /// Complete Cartesian complex phasor. Keeping real and imaginary components
 /// together prevents independently tagged components from drifting in kind,
-/// dimension, or peak/RMS convention.
+/// dimension, peak/RMS convention, or time-sign convention.
+///
+/// A phasor built with [`PhasorQty::new`] has an undeclared time sign, which
+/// every sign-dependent operation refuses; declare it with
+/// [`PhasorQty::declare_time_sign`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PhasorQty {
     real: QtyAny,
     imaginary: QtyAny,
     kind: QuantityKind,
     amplitude: PhasorAmplitude,
+    time_sign: Option<PhasorTimeSign>,
+}
+
+/// Average complex power of one sinusoidal component, split into its typed
+/// active (`P`, W) and reactive (`Q`, var) parts. `Q` is positive for an
+/// inductive load in either time-sign convention.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ComplexPower {
+    active: SemanticQty,
+    reactive: SemanticQty,
+}
+
+impl ComplexPower {
+    /// Active power `P = Re(S)`.
+    #[must_use]
+    pub const fn active(self) -> SemanticQty {
+        self.active
+    }
+
+    /// Reactive power `Q`, positive for an inductive load.
+    #[must_use]
+    pub const fn reactive(self) -> SemanticQty {
+        self.reactive
+    }
+}
+
+/// Complex power `S = V_rms * conj(I_rms) = (1/2) V_pk * conj(I_pk)` of one
+/// sinusoidal component, defined once for every caller (FS-K2, plan R17).
+///
+/// Both phasors must be electrical (voltage, current), share one amplitude
+/// convention and one declared time sign. An unnormalised product of peak
+/// phasors is never a power, so a peak pair is halved here rather than left
+/// to the caller.
+///
+/// # Errors
+/// [`SemanticError::KindMismatch`] for a non-voltage or non-current operand,
+/// [`SemanticError::PhasorAmplitudeMismatch`] for mixed peak/RMS operands,
+/// [`SemanticError::PhasorTimeSignUndeclared`] or
+/// [`SemanticError::PhasorTimeSignMismatch`] for time-sign problems.
+pub fn phasor_complex_power(
+    voltage: PhasorQty,
+    current: PhasorQty,
+) -> Result<ComplexPower, SemanticError> {
+    const OPERATION: &str = "complex power from voltage and current phasors";
+    for (phasor, required) in [
+        (voltage, ElectricalKind::Voltage),
+        (current, ElectricalKind::Current),
+    ] {
+        let target = QuantityKind::Electrical(required);
+        if phasor.kind != target {
+            let form = phasor.amplitude.scalar_form();
+            return Err(SemanticError::KindMismatch {
+                operation: OPERATION,
+                source: kind_type(phasor.kind, form),
+                target: kind_type(target, form),
+            });
+        }
+    }
+    if voltage.amplitude != current.amplitude {
+        return Err(SemanticError::PhasorAmplitudeMismatch {
+            operation: OPERATION,
+            expected: voltage.amplitude,
+            actual: current.amplitude,
+        });
+    }
+    let sign = match (voltage.time_sign, current.time_sign) {
+        (Some(a), Some(b)) if a == b => a,
+        (Some(a), Some(b)) => {
+            return Err(SemanticError::PhasorTimeSignMismatch {
+                operation: OPERATION,
+                expected: a,
+                actual: b,
+            });
+        }
+        (None, _) => {
+            return Err(SemanticError::PhasorTimeSignUndeclared {
+                operation: OPERATION,
+                kind: voltage.kind,
+            });
+        }
+        (Some(_), None) => {
+            return Err(SemanticError::PhasorTimeSignUndeclared {
+                operation: OPERATION,
+                kind: current.kind,
+            });
+        }
+    };
+    let (vr, vi) = (voltage.real.value, voltage.imaginary.value);
+    let (ir, ii) = (current.real.value, current.imaginary.value);
+    let scale = match voltage.amplitude {
+        PhasorAmplitude::Rms => 1.0,
+        PhasorAmplitude::Peak => 0.5,
+    };
+    // V * conj(I) = (vr + j vi)(ir - j ii)
+    let p = scale * vr.mul_add(ir, vi * ii);
+    let im = scale * vi.mul_add(ir, -(vr * ii));
+    let q = match sign {
+        PhasorTimeSign::PlusJOmegaT => im,
+        PhasorTimeSign::MinusIOmegaT => -im,
+    };
+    Ok(ComplexPower {
+        active: semantic_value(
+            p,
+            kind_type(
+                QuantityKind::Electrical(ElectricalKind::ActivePower),
+                ValueForm::Static,
+            ),
+            OPERATION,
+        )?,
+        reactive: semantic_value(
+            q,
+            kind_type(
+                QuantityKind::Electrical(ElectricalKind::ReactivePower),
+                ValueForm::Static,
+            ),
+            OPERATION,
+        )?,
+    })
 }
 
 impl PhasorQty {
@@ -2085,7 +2428,54 @@ impl PhasorQty {
             imaginary,
             kind,
             amplitude,
+            time_sign: None,
         })
+    }
+
+    /// Declared time-sign convention, or `None` when undeclared.
+    #[must_use]
+    pub const fn time_sign(self) -> Option<PhasorTimeSign> {
+        self.time_sign
+    }
+
+    /// Declare the time-sign convention of an undeclared phasor. Declaring
+    /// the sign it already carries is a no-op; declaring a different one is
+    /// refused, because relabelling is not a conversion (use
+    /// [`PhasorQty::to_time_sign`]).
+    ///
+    /// # Errors
+    /// [`SemanticError::PhasorTimeSignMismatch`] on a conflicting declaration.
+    pub fn declare_time_sign(self, sign: PhasorTimeSign) -> Result<Self, SemanticError> {
+        match self.time_sign {
+            Some(existing) if existing != sign => Err(SemanticError::PhasorTimeSignMismatch {
+                operation: "declare phasor time sign",
+                expected: existing,
+                actual: sign,
+            }),
+            _ => Ok(Self {
+                time_sign: Some(sign),
+                ..self
+            }),
+        }
+    }
+
+    /// Convert to another time-sign convention by exact complex conjugation.
+    ///
+    /// # Errors
+    /// [`SemanticError::PhasorTimeSignUndeclared`] when no sign was declared.
+    pub fn to_time_sign(self, target: PhasorTimeSign) -> Result<Self, SemanticError> {
+        match self.time_sign {
+            None => Err(SemanticError::PhasorTimeSignUndeclared {
+                operation: "convert phasor time sign",
+                kind: self.kind,
+            }),
+            Some(sign) if sign == target => Ok(self),
+            Some(_) => Ok(Self {
+                imaginary: QtyAny::new(-self.imaginary.value, self.imaginary.dims),
+                time_sign: Some(target),
+                ..self
+            }),
+        }
     }
 
     /// Real component in coherent SI units.
@@ -2114,21 +2504,31 @@ impl PhasorQty {
 
     /// Convert both Cartesian components between peak and RMS conventions.
     /// This conversion is valid because a phasor declares a harmonic signal.
+    /// An amplitude-invariant kind (impedance, admittance) is a ratio of two
+    /// phasors in the same convention, so only its label changes. The time
+    /// sign is preserved.
     pub fn to_amplitude(self, target: PhasorAmplitude) -> Result<Self, SemanticError> {
         if self.amplitude == target {
             return Ok(self);
         }
-        let factor = if self.amplitude == PhasorAmplitude::Peak {
+        let factor = if matches!(self.kind, QuantityKind::Electrical(kind) if kind.is_amplitude_invariant())
+        {
+            1.0
+        } else if self.amplitude == PhasorAmplitude::Peak {
             1.0 / core::f64::consts::SQRT_2
         } else {
             core::f64::consts::SQRT_2
         };
-        Self::new(
+        let converted = Self::new(
             QtyAny::new(self.real.value * factor, self.real.dims),
             QtyAny::new(self.imaginary.value * factor, self.imaginary.dims),
             self.kind,
             target,
-        )
+        )?;
+        Ok(Self {
+            time_sign: self.time_sign,
+            ..converted
+        })
     }
 }
 

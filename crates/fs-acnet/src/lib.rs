@@ -1,0 +1,545 @@
+//! `fs-acnet`: phase-frame multi-conductor AC phasor network solver (FS-K1).
+//!
+//! The network is a set of named nodes, one of which is the reference
+//! (0 V), and a list of elements. Every element is one configuration of a
+//! single terminal law (compose, don't enumerate):
+//!
+//! ```text
+//! I_into = Y_term * V_terminals - J
+//! ```
+//!
+//! `Y_term` is the element's terminal admittance matrix, and `J` its
+//! fixed source injection. Impedances, multi-conductor series branches with
+//! mutual coupling and shunt admittance, Thevenin sources and fixed-phasor
+//! current sources are all of this form. Ideal connections (and closed
+//! switches) are **exact**: union-find merges their terminals into one
+//! node group before assembly; they are never modelled as tiny
+//! resistances. An ideal voltage source referenced to the reference node is
+//! a Dirichlet constraint on its group.
+//!
+//! The steady state solves KCL at every unknown node group with one dense
+//! complex LU (`fs_la::eigen_complex`). The report gives node voltages,
+//! per-terminal element currents, per-element complex power, the KCL
+//! residual and power-balance closure, the assembled-matrix symmetry, the
+//! result domain and an `Estimated` evidence colour (never `Verified`).
+//!
+//! **Conventions.** RMS phasors with `exp(+j w t)` time dependence
+//! ([`PhasorConvention::ACNET`]). A request declaring any other convention
+//! is refused with [`AcNetError::ConventionMismatch`]; producers in other
+//! conventions convert through `fs_qty::semantic::PhasorQty` first.
+//!
+//! This is the W0 landing (B-W0-ACNET-01): the linear steady state only.
+//! Thevenin and fault studies, transformers, nonlinear loads, islanded and
+//! open-conductor solves are later landings; requests that need them are
+//! refused with typed errors, never approximated.
+
+mod solve;
+
+use core::fmt;
+use fs_math::c64::C64;
+use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
+
+pub use solve::{AssembledNetwork, assemble, solve};
+
+/// Crate version, for provenance stamping.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Largest dense system (unknown node groups) the `DenseLu` backend admits.
+/// Above it the request is refused with [`AcNetError::TooLarge`]; the sparse
+/// backend (FS-K7) lifts it later.
+pub const DENSE_N_MAX: usize = 2048;
+/// Largest number of declared nodes in one request.
+pub const MAX_NODES: usize = 100_000;
+/// Largest number of elements in one request.
+pub const MAX_ELEMENTS: usize = 200_000;
+/// Largest conductor count `k` of one series branch.
+pub const MAX_CONDUCTORS: usize = 16;
+
+/// Phasor convention a request declares (FS-K2 markers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PhasorConvention {
+    /// Time-dependence convention.
+    pub time_sign: PhasorTimeSign,
+    /// Peak or RMS amplitude.
+    pub amplitude: PhasorAmplitude,
+}
+
+impl PhasorConvention {
+    /// The only convention fs-acnet computes in: RMS, `exp(+j w t)`.
+    pub const ACNET: Self = Self {
+        time_sign: PhasorTimeSign::PlusJOmegaT,
+        amplitude: PhasorAmplitude::Rms,
+    };
+}
+
+/// A complete network request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkSpec {
+    /// Solve frequency [Hz]. Element impedances are given at this frequency.
+    pub frequency_hz: f64,
+    /// Declared phasor convention; must equal [`PhasorConvention::ACNET`].
+    pub convention: PhasorConvention,
+    /// Name of the reference node (0 V). Must be one of `nodes`.
+    pub reference: String,
+    /// Every node name, including the reference. Order is irrelevant.
+    pub nodes: Vec<String>,
+    /// Network elements. Order is irrelevant.
+    pub elements: Vec<Element>,
+}
+
+/// One named network element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Element {
+    /// Unique element identifier.
+    pub id: String,
+    /// What the element is.
+    pub kind: ElementKind,
+}
+
+/// Element kinds. Terminal order (used for reported currents) is given per
+/// variant. Values are RMS phasors in coherent SI units (V, A, ohm, S).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementKind {
+    /// Two-terminal impedance `z` between `a` and `b` (a load, fault, bond
+    /// or electrode resistance). Terminals: `[a, b]`. `z` must be nonzero;
+    /// a zero-impedance tie is an [`ElementKind::IdealConnection`].
+    Impedance {
+        /// First terminal.
+        a: String,
+        /// Second terminal.
+        b: String,
+        /// Complex impedance [ohm].
+        z: C64,
+    },
+    /// Multi-conductor series branch: `k` conductors from `from[i]` to
+    /// `to[i]` with a `k x k` series impedance matrix (row-major, mutual
+    /// coupling off the diagonal) and an optional `k x k` shunt admittance
+    /// `Y/2` from each end's conductors to the reference. Terminals:
+    /// `from[0..k]` then `to[0..k]`.
+    Series {
+        /// Sending-end node of each conductor.
+        from: Vec<String>,
+        /// Receiving-end node of each conductor.
+        to: Vec<String>,
+        /// Series impedance matrix [ohm], `k*k`, row-major.
+        z: Vec<C64>,
+        /// Shunt admittance at each end [S], `k*k`, row-major, if any.
+        shunt_half: Option<Vec<C64>>,
+    },
+    /// Ideal EMF `emf` behind series impedance `z`, driving current out of
+    /// `pos` into the network: `V_pos - V_neg = emf - z * I_out`.
+    /// Terminals: `[pos, neg]`.
+    TheveninSource {
+        /// Positive terminal.
+        pos: String,
+        /// Negative terminal.
+        neg: String,
+        /// Open-circuit EMF [V].
+        emf: C64,
+        /// Source impedance [ohm]; nonzero.
+        z: C64,
+    },
+    /// Ideal voltage source `V_pos - V_neg = emf`. In this landing `neg`
+    /// must be (merged with) the reference node. Terminals: `[pos, neg]`.
+    IdealSource {
+        /// Positive terminal.
+        pos: String,
+        /// Negative terminal (the reference group).
+        neg: String,
+        /// EMF [V].
+        emf: C64,
+    },
+    /// Fixed complex current phasor (linear): draws `current` from `from`
+    /// and delivers it into `to`. Not a constant-current-magnitude load.
+    /// Terminals: `[from, to]`.
+    CurrentSource {
+        /// Node the current is drawn from.
+        from: String,
+        /// Node the current is delivered into.
+        to: String,
+        /// Current phasor [A].
+        current: C64,
+    },
+    /// Exact zero-impedance tie (bond, busbar link, bolted connection).
+    /// Its terminals are merged; its own current is not computed by node
+    /// merging. Terminals: `[a, b]`.
+    IdealConnection {
+        /// First terminal.
+        a: String,
+        /// Second terminal.
+        b: String,
+    },
+    /// A switch: closed is an ideal connection, open is absent.
+    /// Terminals: `[a, b]`.
+    Switch {
+        /// First terminal.
+        a: String,
+        /// Second terminal.
+        b: String,
+        /// Whether the switch is closed.
+        closed: bool,
+    },
+}
+
+impl ElementKind {
+    /// Terminal node names in the documented order.
+    #[must_use]
+    pub fn terminals(&self) -> Vec<&str> {
+        match self {
+            Self::Impedance { a, b, .. }
+            | Self::IdealConnection { a, b }
+            | Self::Switch { a, b, .. } => vec![a.as_str(), b.as_str()],
+            Self::TheveninSource { pos, neg, .. } | Self::IdealSource { pos, neg, .. } => {
+                vec![pos.as_str(), neg.as_str()]
+            }
+            Self::CurrentSource { from, to, .. } => vec![from.as_str(), to.as_str()],
+            Self::Series { from, to, .. } => {
+                from.iter().chain(to.iter()).map(String::as_str).collect()
+            }
+        }
+    }
+}
+
+/// Node voltage phasor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeVoltage {
+    /// Node name.
+    pub node: String,
+    /// RMS voltage phasor relative to the reference [V].
+    pub voltage: C64,
+}
+
+/// Why an element's terminal currents are not reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndeterminateReason {
+    /// Ideal connection (or closed switch) eliminated by node merging; its
+    /// current needs constraint stamping, which a later landing adds.
+    MergedIdealConnection,
+    /// Several ideal constraints hold the same node group (two ideal
+    /// sources, or an ideal source across the reference group); their split
+    /// is physically undetermined.
+    ParallelIdealSources,
+}
+
+/// Terminal currents of one element.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ElementCurrents {
+    /// Current flowing INTO the element at each terminal, in terminal order
+    /// [A]. An open switch reports zeros.
+    Computed(Vec<C64>),
+    /// Not determined by this solve.
+    Indeterminate(IndeterminateReason),
+}
+
+/// Result for one element.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ElementResult {
+    /// Element identifier.
+    pub id: String,
+    /// Terminal currents.
+    pub currents: ElementCurrents,
+    /// Complex power absorbed by the element, `sum_t V_t conj(I_t)` [VA]
+    /// (P + jQ, Q > 0 inductive). Negative P means the element delivers
+    /// power. Exactly zero for a merged ideal connection (no voltage across
+    /// it, whatever its current) and an open switch; `None` for parallel
+    /// ideal sources.
+    pub power_absorbed: Option<C64>,
+}
+
+/// Integrity residuals. Small residuals say the linear algebra closed; they
+/// are never evidence that the inputs or the model are right.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Residuals {
+    /// Largest KCL mismatch over unknown node groups [A].
+    pub kcl_max_abs: f64,
+    /// `kcl_max_abs` relative to the largest element terminal current.
+    pub kcl_relative: f64,
+    /// `|sum of absorbed complex power|` over all elements [VA], `None`
+    /// when an indeterminate current prevents closure.
+    pub power_balance_abs: Option<f64>,
+    /// `power_balance_abs` relative to `sum |S|`.
+    pub power_balance_relative: Option<f64>,
+}
+
+/// Checked symmetry of the assembled admittance matrix (selects backends;
+/// never inferred from element labels).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Symmetry {
+    /// `max |Y_ij - Y_ji| <= tol * max |Y|`.
+    ComplexSymmetric {
+        /// Largest relative asymmetry.
+        max_asym_rel: f64,
+    },
+    /// The assembly is numerically nonsymmetric.
+    Nonsymmetric {
+        /// Largest relative asymmetry.
+        max_asym_rel: f64,
+        /// Row and column (unknown indices) of the worst entry.
+        worst: (usize, usize),
+    },
+}
+
+/// Factorization backend used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    /// Dense complex LU over `fs_la::eigen_complex`.
+    DenseLu,
+}
+
+/// State of one uncertainty component (plan §5.11.2). Never a non-finite
+/// number: "no spread claim" is [`UncertaintyState::Unknown`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UncertaintyState {
+    /// Not known; no claim is made.
+    Unknown,
+    /// Does not apply to this result.
+    NotApplicable,
+    /// The request stated no budget for it.
+    NotStated,
+    /// A relative a-posteriori estimate.
+    RelativeEstimate(f64),
+}
+
+/// Uncertainty components, kept separate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UncertaintyComponents {
+    /// Residual-based numerical estimate.
+    pub numerical: UncertaintyState,
+    /// Input parameter variability (no budget is accepted in this landing).
+    pub parameter_variability: UncertaintyState,
+    /// Measurement uncertainty (no measured inputs in this landing).
+    pub measurement: UncertaintyState,
+    /// Model discrepancy: unknown until measured data admit a regime.
+    pub model_discrepancy: UncertaintyState,
+}
+
+/// Domain every result carries (L-16): model, validity predicates checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResultDomain {
+    /// Model name.
+    pub model: &'static str,
+    /// Validity predicates the solver checked for this result.
+    pub predicates: Vec<&'static str>,
+    /// Uncertainty components.
+    pub uncertainty: UncertaintyComponents,
+}
+
+/// Solved network.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetworkReport {
+    /// Every node's voltage, sorted by node name.
+    pub node_voltages: Vec<NodeVoltage>,
+    /// Every element's result, sorted by element id.
+    pub elements: Vec<ElementResult>,
+    /// Integrity residuals.
+    pub residuals: Residuals,
+    /// Checked symmetry of the assembled matrix.
+    pub symmetry: Symmetry,
+    /// Node groups merged by ideal connections (only groups of two or
+    /// more nodes), each sorted, sorted by first member.
+    pub merged_groups: Vec<Vec<String>>,
+    /// Number of unknown node groups solved for.
+    pub unknowns: usize,
+    /// Backend used.
+    pub backend: BackendKind,
+    /// Evidence colour: always `Estimated`, dispersion infinite (no spread
+    /// claim; serialized as `uncertainty_state: "unknown"`).
+    pub evidence: fs_evidence::Color,
+    /// Result domain.
+    pub domain: ResultDomain,
+}
+
+/// Typed refusal. Every variant names what was wrong; none is a guess.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AcNetError {
+    /// Frequency not finite and positive.
+    InvalidFrequency {
+        /// Rejected value.
+        value: f64,
+    },
+    /// Declared convention is not [`PhasorConvention::ACNET`].
+    ConventionMismatch {
+        /// Convention fs-acnet computes in.
+        expected: PhasorConvention,
+        /// Convention the request declared.
+        actual: PhasorConvention,
+    },
+    /// An empty node name or element id.
+    EmptyName {
+        /// `"node"` or `"element"`.
+        what: &'static str,
+        /// Position in its list.
+        index: usize,
+    },
+    /// A node name declared twice.
+    DuplicateNode {
+        /// Node name.
+        node: String,
+    },
+    /// An element id declared twice.
+    DuplicateElement {
+        /// Element id.
+        id: String,
+    },
+    /// The reference node is not among the nodes.
+    UnknownReference {
+        /// Reference name.
+        reference: String,
+    },
+    /// An element names a node that is not declared.
+    UnknownNode {
+        /// Element id.
+        element: String,
+        /// Undeclared node.
+        node: String,
+    },
+    /// A non-finite numeric input.
+    NonFinite {
+        /// Element id.
+        element: String,
+        /// Field name.
+        field: &'static str,
+    },
+    /// A zero impedance where a finite one is required (use an ideal
+    /// connection or ideal source instead).
+    ZeroImpedance {
+        /// Element id.
+        element: String,
+    },
+    /// An element whose terminals coincide.
+    DegenerateElement {
+        /// Element id.
+        element: String,
+        /// Reason.
+        reason: &'static str,
+    },
+    /// A series branch whose vectors do not have the declared shape.
+    BadSeriesShape {
+        /// Element id.
+        element: String,
+        /// Reason.
+        reason: &'static str,
+    },
+    /// A series impedance matrix that cannot be inverted.
+    SingularSeriesImpedance {
+        /// Element id.
+        element: String,
+    },
+    /// A declared node (not the reference) that no element touches.
+    FloatingNode {
+        /// Node name.
+        node: String,
+    },
+    /// Ideal constraints contradict each other (a shorted ideal source, or
+    /// two ideal sources of different EMF holding one node group).
+    InconsistentIdealSource {
+        /// Element id of the contradicting source.
+        element: String,
+        /// Magnitude of the EMF contradiction [V].
+        emf_residual: f64,
+    },
+    /// A configuration this landing does not compute (a later landing
+    /// does). Refused, never approximated.
+    Unsupported {
+        /// Element id, when one element is the cause.
+        element: Option<String>,
+        /// What is unsupported.
+        what: &'static str,
+    },
+    /// Node groups with no admittance path to the reference or to an ideal
+    /// source (an ungrounded or de-energized island). Gauge fixing is a
+    /// later landing.
+    FloatingIsland {
+        /// Nodes of the island, sorted.
+        nodes: Vec<String>,
+    },
+    /// The request exceeds a declared cap.
+    TooLarge {
+        /// What was counted.
+        what: &'static str,
+        /// Count found.
+        count: usize,
+        /// Cap.
+        limit: usize,
+    },
+    /// The nodal matrix is numerically singular after structural checks
+    /// (for example a lossless path resonant at the solve frequency).
+    NumericalRankLoss {
+        /// Elimination step at which the pivot vanished.
+        pivot_index: usize,
+    },
+    /// The solve produced a non-finite voltage (overflow from extreme
+    /// admittance ratios).
+    NonFiniteSolution,
+    /// Cancelled through the execution context.
+    Cancelled,
+}
+
+impl fmt::Display for AcNetError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidFrequency { value } => {
+                write!(f, "frequency_hz must be finite and positive, got {value}")
+            }
+            Self::ConventionMismatch { expected, actual } => write!(
+                f,
+                "phasor convention mismatch: fs-acnet computes in {expected:?}, request declares {actual:?}"
+            ),
+            Self::EmptyName { what, index } => write!(f, "{what} #{index} has an empty name"),
+            Self::DuplicateNode { node } => write!(f, "node {node:?} is declared twice"),
+            Self::DuplicateElement { id } => write!(f, "element {id:?} is declared twice"),
+            Self::UnknownReference { reference } => {
+                write!(f, "reference node {reference:?} is not declared")
+            }
+            Self::UnknownNode { element, node } => {
+                write!(f, "element {element:?} names undeclared node {node:?}")
+            }
+            Self::NonFinite { element, field } => {
+                write!(f, "element {element:?} has a non-finite {field}")
+            }
+            Self::ZeroImpedance { element } => write!(
+                f,
+                "element {element:?} has zero impedance; use an ideal connection or ideal source"
+            ),
+            Self::DegenerateElement { element, reason } => {
+                write!(f, "element {element:?} is degenerate: {reason}")
+            }
+            Self::BadSeriesShape { element, reason } => {
+                write!(f, "series branch {element:?}: {reason}")
+            }
+            Self::SingularSeriesImpedance { element } => {
+                write!(
+                    f,
+                    "series branch {element:?} has a singular impedance matrix"
+                )
+            }
+            Self::FloatingNode { node } => write!(f, "node {node:?} has no element"),
+            Self::InconsistentIdealSource {
+                element,
+                emf_residual,
+            } => write!(
+                f,
+                "ideal source {element:?} contradicts another ideal constraint (EMF residual {emf_residual} V)"
+            ),
+            Self::Unsupported { element, what } => match element {
+                Some(e) => write!(f, "element {e:?}: {what} is not supported in this landing"),
+                None => write!(f, "{what} is not supported in this landing"),
+            },
+            Self::FloatingIsland { nodes } => write!(
+                f,
+                "nodes {nodes:?} have no admittance path to the reference or an ideal source"
+            ),
+            Self::TooLarge { what, count, limit } => {
+                write!(f, "{count} {what} exceeds the cap of {limit}")
+            }
+            Self::NumericalRankLoss { pivot_index } => write!(
+                f,
+                "nodal matrix is numerically singular at elimination step {pivot_index}"
+            ),
+            Self::NonFiniteSolution => f.write_str("the solve produced a non-finite voltage"),
+            Self::Cancelled => f.write_str("cancelled"),
+        }
+    }
+}
+
+impl core::error::Error for AcNetError {}

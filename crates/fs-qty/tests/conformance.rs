@@ -336,6 +336,23 @@ fn all_semantic_kinds() -> Vec<QuantityKind> {
         QuantityKind::ThermalConductivity,
         QuantityKind::OpticalExtinctionCoefficient,
     ]
+    .into_iter()
+    .chain(
+        fs_qty::semantic::ElectricalKind::ALL
+            .into_iter()
+            .map(QuantityKind::Electrical),
+    )
+    .collect()
+}
+
+/// Static complex ratios (impedance, admittance): static scalars and paired
+/// phasors, but no instantaneous/peak/RMS scalar forms.
+const fn expected_static_complex_kind(kind: QuantityKind) -> bool {
+    use fs_qty::semantic::ElectricalKind as E;
+    matches!(
+        kind,
+        QuantityKind::Electrical(E::Impedance | E::Admittance)
+    )
 }
 
 const fn expected_waveform_kind(kind: QuantityKind) -> bool {
@@ -347,7 +364,10 @@ const fn expected_waveform_kind(kind: QuantityKind) -> bool {
         | QuantityKind::Pressure
         | QuantityKind::Stress
         | QuantityKind::Strain { .. }
-        | QuantityKind::AcousticPressure => true,
+        | QuantityKind::AcousticPressure
+        | QuantityKind::Electrical(
+            fs_qty::semantic::ElectricalKind::Voltage | fs_qty::semantic::ElectricalKind::Current,
+        ) => true,
         QuantityKind::AbsoluteTemperature
         | QuantityKind::Energy
         | QuantityKind::Composition(_)
@@ -365,7 +385,8 @@ const fn expected_waveform_kind(kind: QuantityKind) -> bool {
         | QuantityKind::IndentationHardness
         | QuantityKind::Attenuation(_)
         | QuantityKind::ThermalConductivity
-        | QuantityKind::OpticalExtinctionCoefficient => false,
+        | QuantityKind::OpticalExtinctionCoefficient
+        | QuantityKind::Electrical(_) => false,
     }
 }
 
@@ -378,6 +399,7 @@ fn qty_007_semantic_kind_form_matrix_is_sealed_and_logged() {
     let mut failures = Vec::new();
     for kind in all_semantic_kinds() {
         let waveform = expected_waveform_kind(kind);
+        let phasor_admitted = waveform || expected_static_complex_kind(kind);
         for form in [
             ValueForm::Static,
             ValueForm::Instantaneous,
@@ -424,7 +446,7 @@ fn qty_007_semantic_kind_form_matrix_is_sealed_and_logged() {
             };
             let typed = match outcome {
                 Ok(phasor) => {
-                    waveform
+                    phasor_admitted
                         && phasor.real().value.to_bits() == (-1.0f64).to_bits()
                         && phasor.imaginary().value.to_bits() == 2.0f64.to_bits()
                 }
@@ -432,13 +454,14 @@ fn qty_007_semantic_kind_form_matrix_is_sealed_and_logged() {
                     source,
                     requirement: FormRequirement::StaticOnly,
                     ..
-                }) => !waveform && source == SemanticType::new(kind, requested_form),
+                }) => !phasor_admitted && source == SemanticType::new(kind, requested_form),
                 Err(_) => false,
             };
-            let pass = actual == waveform && typed && kind.admits_phasor() == waveform;
+            let pass =
+                actual == phasor_admitted && typed && kind.admits_phasor() == phasor_admitted;
             println!(
                 "{{\"suite\":\"fs-qty/conformance\",\"case\":\"qty-007/phasor-form\",\"kind\":\"{kind:?}\",\"form\":\"Phasor{amplitude:?}\",\"expected\":\"{}\",\"actual\":\"{}\",\"verdict\":\"{}\"}}",
-                if waveform { "admit" } else { "refuse" },
+                if phasor_admitted { "admit" } else { "refuse" },
                 if actual { "admit" } else { "refuse" },
                 if pass { "pass" } else { "fail" },
             );

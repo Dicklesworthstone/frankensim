@@ -2745,7 +2745,8 @@ fn write_quantity_kind(
         | QuantityKind::IndentationHardness
         | QuantityKind::Attenuation(_)
         | QuantityKind::ThermalConductivity
-        | QuantityKind::OpticalExtinctionCoefficient => {
+        | QuantityKind::OpticalExtinctionCoefficient
+        | QuantityKind::Electrical(_) => {
             // This closed v1 payload has no material-convention extension.
             // Refuse until its own versioned migration exists; never erase kind.
             return Err(PayloadError::InvalidSemanticContract {

@@ -3178,7 +3178,8 @@ fn write_quantity_kind(kind: QuantityKind) -> Node {
         | QuantityKind::IndentationHardness
         | QuantityKind::Attenuation(_)
         | QuantityKind::ThermalConductivity
-        | QuantityKind::OpticalExtinctionCoefficient => form(
+        | QuantityKind::OpticalExtinctionCoefficient
+        | QuantityKind::Electrical(_) => form(
             kind.material_convention_name().unwrap_or_default(),
             Vec::new(),
         ),

@@ -1,0 +1,38 @@
+# frankensim.property-names.v1
+# MP-0 names list (franken_electrician bead B-W0-MP-00). One row per material property name used in data/matdb cards.
+# Columns (tab-separated): name, unit_dimension, definition, aliases.
+# unit_dimension: fs-qty Dims exponents in the order [m,kg,s,K,A,mol]; [0,0,0,0,0,0] is dimensionless.
+# aliases: comma-separated spellings that mean the same quantity in the same unit dimension; empty or omitted when none.
+# Rule: majority usage in data/matdb wins (counts of scalar+curve rows on 2026-11-29, e.g. specific_heat_capacity 211 vs specific_heat 51).
+# A spelling used for two different dimensions is never an alias (cp appears as J/kg/K and as J/mol/K, so it is not listed).
+# hvac_acknowledgement: acknowledged 2026-11-29 by the franken_hvac planning session (cross-session message to FE d0, BCC thread); HVAC has no competing list and adopts these spellings; pending HVAC owner ratification (HVAC plan F section 31.11) and FE owner ratification (FE OD-10).
+# fallback: if the HVAC owner later asks for a change, HVAC renames mechanically on its side (plan section 5.9.8); the request was made on 2026-11-29 with deadline 2026-12-04.
+name	unit_dimension	definition	aliases
+density	[-3,1,0,0,0,0]	Mass per unit volume of the material (kg/m^3).	mass_density
+specific_heat_capacity	[2,0,-2,-1,0,0]	Heat per unit mass per kelvin at constant pressure (J/(kg K)).	specific_heat
+thermal_conductivity	[1,1,-3,-1,0,0]	Fourier heat-flux coefficient (W/(m K)).
+thermal_diffusivity	[2,0,-1,0,0,0]	Thermal conductivity over density times specific heat capacity (m^2/s).
+linear_thermal_expansion_coefficient	[0,0,0,-1,0,0]	Instantaneous fractional length change per kelvin (1/K).
+latent_heat_of_fusion	[2,0,-2,0,0,0]	Heat absorbed per unit mass on melting (J/kg).
+melting_point	[0,0,0,1,0,0]	Melting temperature of a pure substance (K).
+solidus_temperature	[0,0,0,1,0,0]	Temperature below which an alloy or compound is fully solid (K).
+liquidus_temperature	[0,0,0,1,0,0]	Temperature above which an alloy or compound is fully liquid (K).
+emissivity	[0,0,0,0,0,0]	Total hemispherical emissivity of a surface (dimensionless).
+solar_absorptance	[0,0,0,0,0,0]	Fraction of incident solar irradiance a surface absorbs (dimensionless).
+electrical_resistivity	[3,1,-3,0,-2,0]	Volume electrical resistivity (ohm m).	resistivity,volume_resistivity
+electrical_conductivity	[-3,-1,3,0,2,0]	Volume electrical conductivity, the reciprocal of electrical_resistivity (S/m).
+temperature_coefficient_of_resistance	[0,0,0,-1,0,0]	Fractional resistivity change per kelvin at a stated reference temperature (1/K).	tcr
+surface_resistivity	[2,1,-3,0,-2,0]	Surface resistance per square of an insulating surface (ohm).
+relative_permittivity	[0,0,0,0,0,0]	Permittivity relative to vacuum (dimensionless).	dielectric_constant
+dielectric_loss_tangent	[0,0,0,0,0,0]	Ratio of the imaginary to the real part of permittivity (dimensionless).	loss_tangent,tan_delta,dissipation_factor
+dielectric_breakdown_strength	[1,1,-3,0,-1,0]	Electric field at which the insulation breaks down under the stated test (V/m).	dielectric_strength
+relative_permeability	[0,0,0,0,0,0]	Magnetic permeability relative to vacuum (dimensionless).	mu_r
+saturation_flux_density	[0,1,-2,0,-1,0]	Magnetic flux density at saturation (T).
+intrinsic_coercive_field_strength	[-1,0,0,0,1,0]	Magnetic field that reduces the magnetization to zero (A/m).	coercivity
+dynamic_viscosity	[-1,1,-1,0,0,0]	Shear stress per unit shear rate (Pa s).
+young_modulus	[-1,1,-2,0,0,0]	Uniaxial elastic modulus (Pa).	youngs_modulus,elastic_modulus
+poisson_ratio	[0,0,0,0,0,0]	Negative transverse over axial strain under uniaxial stress (dimensionless).
+tensile_strength	[-1,1,-2,0,0,0]	Ultimate tensile stress (Pa).	ultimate_tensile_strength
+molar_mass	[0,1,0,0,0,-1]	Mass per amount of substance (kg/mol).
+heat_of_combustion	[2,0,-2,0,0,0]	Heat released per unit mass on complete combustion (J/kg).
+water_vapor_diffusion_resistance_factor	[0,0,0,0,0,0]	Vapour diffusion resistance relative to still air (dimensionless).	vapor_resistance,vapour_resistance

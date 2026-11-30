@@ -430,9 +430,11 @@ fn g0_semantic_mutation_moves_identity_and_full_u64_versions_round_trip() {
 #[test]
 fn g3_material_quantity_conventions_round_trip_machine_graphs() {
     use fs_qty::semantic::{
-        AttenuationConvention, FrequencyConvention, HardnessScale, MoistureBasis, QuantityKind,
+        AttenuationConvention, ElectricalKind, FrequencyConvention, HardnessScale, MoistureBasis,
+        QuantityKind,
     };
     let mut identities = std::collections::BTreeSet::new();
+    let electrical = ElectricalKind::ALL.map(QuantityKind::Electrical);
     for kind in [
         QuantityKind::Frequency(FrequencyConvention::Cyclic),
         QuantityKind::Frequency(FrequencyConvention::Angular),
@@ -441,7 +443,10 @@ fn g3_material_quantity_conventions_round_trip_machine_graphs() {
         QuantityKind::Attenuation(AttenuationConvention::DecibelsPerMetre),
         QuantityKind::ThermalConductivity,
         QuantityKind::OpticalExtinctionCoefficient,
-    ] {
+    ]
+    .into_iter()
+    .chain(electrical)
+    {
         let declaration = format!(
             "(semantic ({}) static)",
             kind.material_convention_name().unwrap()

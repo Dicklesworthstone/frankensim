@@ -3663,7 +3663,8 @@ fn push_quantity_kind<O: MachineCanonicalBytes + ?Sized>(out: &mut O, kind: Quan
         | QuantityKind::IndentationHardness
         | QuantityKind::Attenuation(_)
         | QuantityKind::ThermalConductivity
-        | QuantityKind::OpticalExtinctionCoefficient => {
+        | QuantityKind::OpticalExtinctionCoefficient
+        | QuantityKind::Electrical(_) => {
             out.push(20);
             out.extend_from_slice(
                 &fs_qty::QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static))

@@ -892,6 +892,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-acnet"
+version = "0.0.1"
+dependencies = [
+ "fs-alloc",
+ "fs-evidence",
+ "fs-exec",
+ "fs-la",
+ "fs-math",
+ "fs-qty",
+]
+
+[[package]]
 name = "fs-ad"
 version = "0.0.1"
 dependencies = [
@@ -1180,6 +1192,7 @@ dependencies = [
 name = "fs-cli"
 version = "0.0.1"
 dependencies = [
+ "fs-acnet",
  "fs-airflow",
  "fs-alloc",
  "fs-archive",

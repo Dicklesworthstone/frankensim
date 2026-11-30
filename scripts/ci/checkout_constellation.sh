@@ -3654,7 +3654,7 @@ directory_is_empty() {
 }
 
 materialize_checkout() { # directory expected-head remote
-    local dir="$1" expected="$2" remote="$3" status origin
+    local dir="$1" expected="$2" remote="$3" status origin empty_tree
     if [[ "$remote" == "no-remote" ]]; then
         echo "FATAL: lock declares no remote for $dir" >&2
         return 1
@@ -3678,7 +3678,14 @@ materialize_checkout() { # directory expected-head remote
         git_at "$dir" remote add origin "$remote" || return 1
     fi
     git_at "$dir" fetch --no-auto-maintenance --no-recurse-submodules --quiet --depth 1 origin "$expected" || return 1
-    git_at "$dir" checkout --no-recurse-submodules --quiet --no-overwrite-ignore --detach "$expected" || return 1
+    # verify_clean compares raw files with their committed blobs. Explicit
+    # attributes such as `*.bat text eol=crlf` transform even a fresh checkout
+    # despite core.autocrlf=false, so this one materialization reads no source
+    # attributes (as tools/bootstrap does); the tracked attributes stay intact
+    # and every later check still sees raw bytes.
+    empty_tree="$(git_at "$dir" hash-object -w -t tree --stdin </dev/null)" || return 1
+    git_at "$dir" -c core.autocrlf=false --attr-source="$empty_tree" \
+        checkout --no-recurse-submodules --quiet --no-overwrite-ignore --detach "$expected" || return 1
     verify_clean "$dir" "$expected" || return 1
     if ! git_at "$dir" config --local --unset-all "$bootstrap_marker_key" >/dev/null 2>&1; then
         echo "FATAL: verified checkout $dir retained its incomplete marker" >&2

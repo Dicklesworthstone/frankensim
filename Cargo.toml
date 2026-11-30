@@ -179,6 +179,7 @@ members = [
     "crates/fs-airflow",
     "crates/fs-multiphase",
     "crates/fs-porous",
+    "crates/fs-acnet",
     "crates/fs-project",
     "crates/fs-cli",
     "crates/fs-evidence-runner",

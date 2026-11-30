@@ -1,0 +1,540 @@
+//! `frankensim acnet <network.json>`: the linear AC phasor network solve
+//! (fs-acnet, FS-K1) behind a file-driven JSON interface.
+//!
+//! The request must declare its phasor convention; any convention other
+//! than RMS `exp(+j w t)` is refused (`acnet.convention_mismatch`), never
+//! converted silently. Complex values are `[re, im]` pairs in SI units.
+
+use std::ffi::OsString;
+use std::fmt::Write as _;
+use std::fs::File;
+use std::io::Read as _;
+
+use crate::json_read::JsonValue as J;
+use crate::{CommandOutput, exit};
+use fs_acnet::{
+    AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, NetworkReport,
+    NetworkSpec, PhasorConvention, Symmetry, UncertaintyState,
+};
+use fs_alloc::{ArenaConfig, ArenaPool};
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_math::c64::C64;
+use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
+
+const RESULT_SCHEMA: &str = "frankensim.cli.result.v1";
+const DIAGNOSTIC_SCHEMA: &str = "frankensim.acnet.diagnostic.v1";
+const REQUEST_SCHEMA: &str = "frankensim.acnet.request.v1";
+const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+const NO_CLAIM: &str = "Linear single-frequency phasor solve of the stated network. Small residuals show the linear algebra closed; they are not evidence that the impedances, topology or model match any installation, nor any code or listing finding.";
+const KINDS: [&str; 7] = [
+    "impedance",
+    "series",
+    "thevenin_source",
+    "ideal_source",
+    "current_source",
+    "ideal_connection",
+    "switch",
+];
+
+const HELP: &str = "frankensim acnet <network.json>\n\nSolves the linear sinusoidal steady state of a phasor network (fs-acnet).\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}].\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed}.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+
+struct Failure {
+    code: String,
+    message: String,
+}
+
+fn bad(message: impl Into<String>) -> Failure {
+    Failure {
+        code: "acnet.input".into(),
+        message: message.into(),
+    }
+}
+
+fn quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if u32::from(c) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Shortest round-trip JSON number; non-finite values become `null`.
+fn num(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:?}")
+    } else {
+        "null".into()
+    }
+}
+
+fn complex(z: C64) -> String {
+    format!("[{},{}]", num(z.re), num(z.im))
+}
+
+fn object<'a>(value: &'a J, allowed: &[&str], path: &str) -> Result<&'a [(String, J)], Failure> {
+    let fields = value
+        .as_object()
+        .ok_or_else(|| bad(format!("{path} must be an object")))?;
+    for (key, _) in fields {
+        if !allowed.contains(&key.as_str()) {
+            return Err(bad(format!(
+                "{path}: unknown field {key:?}; allowed: {}",
+                allowed.join(", ")
+            )));
+        }
+    }
+    Ok(fields)
+}
+
+fn field<'a>(value: &'a J, key: &str, path: &str) -> Result<&'a J, Failure> {
+    value
+        .get(key)
+        .ok_or_else(|| bad(format!("{path}: missing required field {key}")))
+}
+
+fn string(value: &J, key: &str, path: &str) -> Result<String, Failure> {
+    field(value, key, path)?
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| bad(format!("{path}.{key} must be a string")))
+}
+
+fn strings(value: &J, key: &str, path: &str) -> Result<Vec<String>, Failure> {
+    let items = field(value, key, path)?
+        .as_array()
+        .ok_or_else(|| bad(format!("{path}.{key} must be an array of strings")))?;
+    items
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| bad(format!("{path}.{key} must contain only strings")))
+        })
+        .collect()
+}
+
+fn parse_complex(value: &J, what: &str) -> Result<C64, Failure> {
+    let pair = value
+        .as_array()
+        .filter(|a| a.len() == 2)
+        .ok_or_else(|| bad(format!("{what} must be [re, im]")))?;
+    match (pair[0].as_f64(), pair[1].as_f64()) {
+        (Some(re), Some(im)) => Ok(C64::new(re, im)),
+        _ => Err(bad(format!("{what} must be [re, im] numbers"))),
+    }
+}
+
+fn complex_field(value: &J, key: &str, path: &str) -> Result<C64, Failure> {
+    parse_complex(field(value, key, path)?, &format!("{path}.{key}"))
+}
+
+fn complex_list(value: &J, key: &str, path: &str) -> Result<Vec<C64>, Failure> {
+    field(value, key, path)?
+        .as_array()
+        .ok_or_else(|| bad(format!("{path}.{key} must be an array of [re, im]")))?
+        .iter()
+        .enumerate()
+        .map(|(i, v)| parse_complex(v, &format!("{path}.{key}[{i}]")))
+        .collect()
+}
+
+/// Closest known kind by edit distance, for did-you-mean diagnostics.
+fn suggest(kind: &str) -> Option<&'static str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let b: Vec<char> = b.chars().collect();
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut cur = vec![i + 1];
+            for (j, &cb) in b.iter().enumerate() {
+                let sub = prev[j] + usize::from(ca != cb);
+                cur.push(sub.min(prev[j + 1] + 1).min(cur[j] + 1));
+            }
+            prev = cur;
+        }
+        prev[b.len()]
+    }
+    KINDS
+        .iter()
+        .map(|k| (distance(kind, k), *k))
+        .min()
+        .filter(|(d, _)| *d <= 4)
+        .map(|(_, k)| k)
+}
+
+fn parse_element(value: &J, index: usize) -> Result<Element, Failure> {
+    let path = format!("elements[{index}]");
+    let kind = string(value, "kind", &path)?;
+    let allowed: &[&str] = match kind.as_str() {
+        "impedance" => &["id", "kind", "a", "b", "z"],
+        "series" => &["id", "kind", "from", "to", "z", "shunt_half"],
+        "thevenin_source" => &["id", "kind", "pos", "neg", "emf", "z"],
+        "ideal_source" => &["id", "kind", "pos", "neg", "emf"],
+        "current_source" => &["id", "kind", "from", "to", "current"],
+        "ideal_connection" => &["id", "kind", "a", "b"],
+        "switch" => &["id", "kind", "a", "b", "closed"],
+        other => {
+            let hint =
+                suggest(other).map_or_else(String::new, |k| format!("; did you mean {k:?}?"));
+            return Err(bad(format!(
+                "{path}.kind {other:?} is not one of {}{hint}",
+                KINDS.join(", ")
+            )));
+        }
+    };
+    object(value, allowed, &path)?;
+    let id = string(value, "id", &path)?;
+    let s = |key| string(value, key, &path);
+    let kind = match kind.as_str() {
+        "impedance" => ElementKind::Impedance {
+            a: s("a")?,
+            b: s("b")?,
+            z: complex_field(value, "z", &path)?,
+        },
+        "series" => ElementKind::Series {
+            from: strings(value, "from", &path)?,
+            to: strings(value, "to", &path)?,
+            z: complex_list(value, "z", &path)?,
+            shunt_half: match value.get("shunt_half") {
+                Some(_) => Some(complex_list(value, "shunt_half", &path)?),
+                None => None,
+            },
+        },
+        "thevenin_source" => ElementKind::TheveninSource {
+            pos: s("pos")?,
+            neg: s("neg")?,
+            emf: complex_field(value, "emf", &path)?,
+            z: complex_field(value, "z", &path)?,
+        },
+        "ideal_source" => ElementKind::IdealSource {
+            pos: s("pos")?,
+            neg: s("neg")?,
+            emf: complex_field(value, "emf", &path)?,
+        },
+        "current_source" => ElementKind::CurrentSource {
+            from: s("from")?,
+            to: s("to")?,
+            current: complex_field(value, "current", &path)?,
+        },
+        "ideal_connection" => ElementKind::IdealConnection {
+            a: s("a")?,
+            b: s("b")?,
+        },
+        _ => ElementKind::Switch {
+            a: s("a")?,
+            b: s("b")?,
+            closed: match field(value, "closed", &path)? {
+                J::Bool(b) => *b,
+                _ => return Err(bad(format!("{path}.closed must be a boolean"))),
+            },
+        },
+    };
+    Ok(Element { id, kind })
+}
+
+fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
+    object(value, &["time_sign", "amplitude"], "convention")?;
+    let time_sign = match string(value, "time_sign", "convention")?.as_str() {
+        "plus_j_omega_t" => PhasorTimeSign::PlusJOmegaT,
+        "minus_i_omega_t" => PhasorTimeSign::MinusIOmegaT,
+        other => {
+            return Err(bad(format!(
+                "convention.time_sign {other:?} is not plus_j_omega_t or minus_i_omega_t"
+            )));
+        }
+    };
+    let amplitude = match string(value, "amplitude", "convention")?.as_str() {
+        "rms" => PhasorAmplitude::Rms,
+        "peak" => PhasorAmplitude::Peak,
+        other => {
+            return Err(bad(format!(
+                "convention.amplitude {other:?} is not rms or peak"
+            )));
+        }
+    };
+    Ok(PhasorConvention {
+        time_sign,
+        amplitude,
+    })
+}
+
+fn parse_request(text: &str) -> Result<NetworkSpec, Failure> {
+    let root = J::parse(text).map_err(|e| bad(e.to_string()))?;
+    object(
+        &root,
+        &[
+            "schema",
+            "frequency_hz",
+            "convention",
+            "reference",
+            "nodes",
+            "elements",
+        ],
+        "request",
+    )?;
+    let schema = string(&root, "schema", "request")?;
+    if schema != REQUEST_SCHEMA {
+        return Err(bad(format!(
+            "request.schema {schema:?} is not {REQUEST_SCHEMA:?}"
+        )));
+    }
+    let frequency_hz = field(&root, "frequency_hz", "request")?
+        .as_f64()
+        .ok_or_else(|| bad("request.frequency_hz must be a number"))?;
+    let elements = field(&root, "elements", "request")?
+        .as_array()
+        .ok_or_else(|| bad("request.elements must be an array"))?
+        .iter()
+        .enumerate()
+        .map(|(i, e)| parse_element(e, i))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(NetworkSpec {
+        frequency_hz,
+        convention: parse_convention(field(&root, "convention", "request")?)?,
+        reference: string(&root, "reference", "request")?,
+        nodes: strings(&root, "nodes", "request")?,
+        elements,
+    })
+}
+
+fn error_code(e: &AcNetError) -> &'static str {
+    match e {
+        AcNetError::InvalidFrequency { .. } => "acnet.invalid_frequency",
+        AcNetError::ConventionMismatch { .. } => "acnet.convention_mismatch",
+        AcNetError::EmptyName { .. } => "acnet.empty_name",
+        AcNetError::DuplicateNode { .. } => "acnet.duplicate_node",
+        AcNetError::DuplicateElement { .. } => "acnet.duplicate_element",
+        AcNetError::UnknownReference { .. } => "acnet.unknown_reference",
+        AcNetError::UnknownNode { .. } => "acnet.unknown_node",
+        AcNetError::NonFinite { .. } => "acnet.non_finite",
+        AcNetError::ZeroImpedance { .. } => "acnet.zero_impedance",
+        AcNetError::DegenerateElement { .. } => "acnet.degenerate_element",
+        AcNetError::BadSeriesShape { .. } => "acnet.bad_series_shape",
+        AcNetError::SingularSeriesImpedance { .. } => "acnet.singular_series_impedance",
+        AcNetError::FloatingNode { .. } => "acnet.floating_node",
+        AcNetError::InconsistentIdealSource { .. } => "acnet.inconsistent_ideal_source",
+        AcNetError::Unsupported { .. } => "acnet.unsupported",
+        AcNetError::FloatingIsland { .. } => "acnet.floating_island",
+        AcNetError::TooLarge { .. } => "acnet.too_large",
+        AcNetError::NumericalRankLoss { .. } => "acnet.numerical_rank_loss",
+        AcNetError::NonFiniteSolution => "acnet.non_finite_solution",
+        AcNetError::Cancelled => "acnet.cancelled",
+    }
+}
+
+fn uncertainty(u: UncertaintyState) -> String {
+    match u {
+        UncertaintyState::Unknown => "{\"state\":\"unknown\"}".into(),
+        UncertaintyState::NotApplicable => "{\"state\":\"not_applicable\"}".into(),
+        UncertaintyState::NotStated => "{\"state\":\"not_stated\"}".into(),
+        UncertaintyState::RelativeEstimate(v) => {
+            format!("{{\"state\":\"relative_estimate\",\"value\":{}}}", num(v))
+        }
+    }
+}
+
+fn opt(v: Option<f64>) -> String {
+    v.map_or_else(|| "null".into(), num)
+}
+
+fn render(spec: &NetworkSpec, r: &NetworkReport) -> String {
+    let mut out = format!(
+        "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":[",
+        quote(RESULT_SCHEMA),
+        num(spec.frequency_hz)
+    );
+    for (i, n) in r.node_voltages.iter().enumerate() {
+        let sep = if i == 0 { "" } else { "," };
+        let _ = write!(
+            out,
+            "{sep}{{\"node\":{},\"v\":{},\"magnitude\":{},\"angle_deg\":{}}}",
+            quote(&n.node),
+            complex(n.voltage),
+            num(n.voltage.abs()),
+            num(n.voltage.im.atan2(n.voltage.re).to_degrees())
+        );
+    }
+    out.push_str("],\"elements\":[");
+    for (i, e) in r.elements.iter().enumerate() {
+        let sep = if i == 0 { "" } else { "," };
+        let (currents, indeterminate) = match &e.currents {
+            ElementCurrents::Computed(c) => (
+                format!(
+                    "[{}]",
+                    c.iter().map(|&z| complex(z)).collect::<Vec<_>>().join(",")
+                ),
+                "null".to_string(),
+            ),
+            ElementCurrents::Indeterminate(reason) => (
+                "null".to_string(),
+                quote(match reason {
+                    IndeterminateReason::MergedIdealConnection => "merged_ideal_connection",
+                    IndeterminateReason::ParallelIdealSources => "parallel_ideal_sources",
+                }),
+            ),
+        };
+        let power = e.power_absorbed.map_or_else(
+            || "null".to_string(),
+            |s| format!("{{\"p_w\":{},\"q_var\":{}}}", num(s.re), num(s.im)),
+        );
+        let _ = write!(
+            out,
+            "{sep}{{\"id\":{},\"currents_into_terminals\":{currents},\"indeterminate\":{indeterminate},\"power_absorbed\":{power}}}",
+            quote(&e.id)
+        );
+    }
+    let (sym_class, sym_rel) = match r.symmetry {
+        Symmetry::ComplexSymmetric { max_asym_rel } => ("complex_symmetric", max_asym_rel),
+        Symmetry::Nonsymmetric { max_asym_rel, .. } => ("nonsymmetric", max_asym_rel),
+    };
+    let groups = r
+        .merged_groups
+        .iter()
+        .map(|g| {
+            format!(
+                "[{}]",
+                g.iter().map(|n| quote(n)).collect::<Vec<_>>().join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let estimator = match &r.evidence {
+        fs_evidence::Color::Estimated { estimator, .. } => estimator.as_str(),
+        _ => "unexpected",
+    };
+    let predicates = r
+        .domain
+        .predicates
+        .iter()
+        .map(|p| quote(p))
+        .collect::<Vec<_>>()
+        .join(",");
+    let u = &r.domain.uncertainty;
+    let _ = write!(
+        out,
+        "],\"residuals\":{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":[{predicates}],\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},\"no_claim\":{}}}\n",
+        num(r.residuals.kcl_max_abs),
+        num(r.residuals.kcl_relative),
+        opt(r.residuals.power_balance_abs),
+        opt(r.residuals.power_balance_relative),
+        num(sym_rel),
+        r.unknowns,
+        quote(estimator),
+        quote(r.domain.model),
+        uncertainty(u.numerical),
+        uncertainty(u.parameter_variability),
+        uncertainty(u.measurement),
+        uncertainty(u.model_discrepancy),
+        quote(NO_CLAIM),
+    );
+    out
+}
+
+fn diagnostic(exit_code: u8, failure: &Failure, json_mode: bool) -> CommandOutput {
+    let stderr = if json_mode {
+        format!(
+            "{{\"schema\":{},\"code\":{},\"message\":{}}}\n",
+            quote(DIAGNOSTIC_SCHEMA),
+            quote(&failure.code),
+            quote(&failure.message)
+        )
+    } else {
+        format!("{}: {}\n", failure.code, failure.message)
+    };
+    CommandOutput {
+        exit_code,
+        stdout: String::new(),
+        stderr,
+    }
+}
+
+pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
+    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
+        let stdout = if json_mode {
+            format!(
+                "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"help\":{}}}\n",
+                quote(RESULT_SCHEMA),
+                quote(HELP)
+            )
+        } else {
+            HELP.into()
+        };
+        return CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout,
+            stderr: String::new(),
+        };
+    }
+    if args.len() != 1 {
+        return diagnostic(
+            exit::USAGE,
+            &Failure {
+                code: "acnet.usage".into(),
+                message: HELP.into(),
+            },
+            json_mode,
+        );
+    }
+    let mut text = String::new();
+    let read = File::open(std::path::Path::new(&args[0]))
+        .and_then(|f| f.take(MAX_INPUT_BYTES + 1).read_to_string(&mut text));
+    if let Err(e) = read {
+        return diagnostic(exit::INPUT, &bad(e.to_string()), json_mode);
+    }
+    if text.len() as u64 > MAX_INPUT_BYTES {
+        return diagnostic(exit::INPUT, &bad("request exceeds 16 MiB"), json_mode);
+    }
+    let spec = match parse_request(&text) {
+        Ok(s) => s,
+        Err(f) => return diagnostic(exit::INPUT, &f, json_mode),
+    };
+    let gate = CancelGate::new();
+    let solved = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 0,
+                kernel_id: 4100,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        );
+        fs_acnet::solve(&spec, &cx)
+    });
+    match solved {
+        Ok(report) => CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: render(&spec, &report),
+            stderr: String::new(),
+        },
+        Err(e) => {
+            let code = if matches!(e, AcNetError::Cancelled) {
+                exit::CANCELLED
+            } else {
+                exit::REFUSED
+            };
+            diagnostic(
+                code,
+                &Failure {
+                    code: error_code(&e).into(),
+                    message: e.to_string(),
+                },
+                json_mode,
+            )
+        }
+    }
+}

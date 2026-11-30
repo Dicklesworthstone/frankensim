@@ -1693,7 +1693,8 @@ pub mod transport {
             | QuantityKind::IndentationHardness
             | QuantityKind::Attenuation(_)
             | QuantityKind::ThermalConductivity
-            | QuantityKind::OpticalExtinctionCoefficient => kind
+            | QuantityKind::OpticalExtinctionCoefficient
+            | QuantityKind::Electrical(_) => kind
                 .material_convention_name()
                 .unwrap_or_default()
                 .to_string(),
