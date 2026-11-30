@@ -17,7 +17,7 @@ use crate::elements::{
     ControlledSource, ControllerState, HeatCapacity, Heater, LookupSignal, Mass, SampledController,
     SignalLimiter, SourceAccount,
 };
-use crate::{NodeId, PortRef};
+use crate::{NodeId, PortRef, RouteTemperature};
 
 /// The signals a lumped rigid body publishes when a controller reads it:
 /// position and velocity, or angle and angular velocity for a rotation.
@@ -155,7 +155,7 @@ fn sensor_signal(
 #[derive(Clone, Copy)]
 enum Drive {
     Effort(PortKind),
-    Heat,
+    Heat { routed: bool },
 }
 
 /// The actuator's port, one a commanded source can drive, and the drive.
@@ -171,7 +171,12 @@ fn actuator(
         .ok_or_else(|| missing(scope, entity, port))?;
     match graph.port_meta.get(&target) {
         Some(&(Carrier::Power(kind), PortRole::EffortIn, 1)) => Ok((target, Drive::Effort(kind))),
-        Some(&(Carrier::Heat, PortRole::FlowIn, _)) => Ok((target, Drive::Heat)),
+        Some(&(Carrier::Heat, PortRole::FlowIn, _)) => Ok((
+            target,
+            Drive::Heat {
+                routed: graph.resolve_entity_port(catalog, entity, "heat") == Some(target),
+            },
+        )),
         _ => Err(refuse(
             scope,
             format!(
@@ -205,7 +210,7 @@ pub(super) fn lower_controller(
     let (target, drive) = actuator(ctrl, &scope, catalog, graph)?;
     let effort = match drive {
         Drive::Effort(kind) => kind.canonical_effort_dimensions(),
-        Drive::Heat => POWER_DIMS,
+        Drive::Heat { .. } => POWER_DIMS,
     };
 
     let mut recorder = ProvenanceRecorder::default();
@@ -279,7 +284,7 @@ fn lower_lookup(
     let (target, drive) = actuator(ctrl, &scope, catalog, graph)?;
     let output_dims = match drive {
         Drive::Effort(kind) => kind.canonical_effort_dimensions(),
-        Drive::Heat => POWER_DIMS,
+        Drive::Heat { .. } => POWER_DIMS,
     };
     let mut recorder = ProvenanceRecorder::default();
     for (index, &(input, output)) in breakpoints.iter().enumerate() {
@@ -366,7 +371,7 @@ fn wire(
             graph.connect_signal(output, graph.port(node, "command")?)?;
             graph.attach_common_flow(target, graph.port(node, "p")?, 1.0);
         }
-        Drive::Heat => {
+        Drive::Heat { routed } => {
             let limit_name = format!("{}.limit", created[0]);
             let limiter = SignalLimiter::new(vec![0.0], vec![f64::MAX]).map_err(|source| {
                 LoweringError::Element {
@@ -379,7 +384,19 @@ fn wire(
             let heater = Heater::commanded();
             let node = graph.add_with_tangent_and_residual(&drive_name, None, heater, account)?;
             graph.connect_signal(graph.port(limit, "output")?, graph.port(node, "command")?)?;
-            graph.attach_common_effort(target, graph.port(node, "heat")?, 1.0);
+            let heat = graph.port(node, "heat")?;
+            if routed {
+                // Owner cells sum incoming heat routes from contacts and
+                // dissipation. A commanded heater joins that same sum.
+                graph.add_heat_route(
+                    heat,
+                    vec![(target, 1.0)],
+                    None,
+                    RouteTemperature::SinkEquivalent,
+                );
+            } else {
+                graph.attach_common_effort(target, heat, 1.0);
+            }
             created.push(limit_name);
         }
     }

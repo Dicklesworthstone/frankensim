@@ -102,10 +102,22 @@ refuses: it cannot select an initial enthalpy or phase fraction. Density and
 geometry are held; implicit transport also holds the card's positive thermal
 conductivity. This adds no phase kinetics, moving front or expansion work.
 
+A declared PID or lookup controller can read a caloric cell's `temperature`
+signal and command its `heat` port. The signal is that named cell's temperature
+at the start of the physical step; the existing controller samples it at its
+declared rate and holds the heater command between samples. Repeated sensors
+share one published signal, including when several cells share one timeline.
+Commanded heat joins the cell's existing heat routes, so external cooling,
+radiation and dissipative heat can act alongside the heater. The caloric law
+still owns phase change: on a latent plateau the deposited energy changes
+enthalpy while temperature remains fixed. Heater commands retain their zero
+lower limit; neither material-domain refusal nor controller sampling changes.
+
 `tests/enthalpy_lowering.rs` covers sensible/latent heating and cooling, exact
 entropy, variable heat capacity, independent implicit boundary calculations,
-two-cell contact through material conductivity, and atomic refusal on domain
-exit. `examples/phase_change_calorimeter` supplies authored synthetic card
+two-cell contact through material conductivity, sampled control of the named
+cell, a thermostat sharing heat with ambient cooling, and atomic refusal on
+domain exit. `examples/phase_change_calorimeter` supplies authored synthetic card
 sources and a `.fsim` assembly with an independent temperature/energy oracle.
 
 ## Mapped thermal interfaces in monolithic composition

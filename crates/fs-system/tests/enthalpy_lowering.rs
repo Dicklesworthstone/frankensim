@@ -19,10 +19,10 @@ use fs_matdb::{
 };
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
-    DraftAssembly, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource, DraftInitialState,
-    DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind, FidelityErrorBudget,
-    FidelityPolicy, FidelityRung, PhysicsDomain, PrimitiveShape, SourceDecl, SourceTarget,
-    StepPolicy, TimeHistory, TimePlan, TimeScheme,
+    ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
+    DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
+    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, PhysicsDomain,
+    PrimitiveShape, SourceDecl, SourceTarget, StepPolicy, TimeHistory, TimePlan, TimeScheme,
 };
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
@@ -89,6 +89,7 @@ fn lower(
 enum Case {
     Isolated,
     Bath,
+    ExternalCooling,
     Contact,
     RadiationWithLoss,
 }
@@ -118,9 +119,21 @@ fn lower_case(
     scheme: TimeScheme,
     case: Case,
 ) -> Result<LoweredSystem, LoweringError> {
+    lower_calorimeter(model, initial_k, power_w, scheme, case, |_| {})
+}
+
+fn lower_calorimeter(
+    model: ConstitutiveModelCard,
+    initial_k: f64,
+    power_w: f64,
+    scheme: TimeScheme,
+    case: Case,
+    edit: impl FnOnce(&mut DraftAssemblyInput),
+) -> Result<LoweredSystem, LoweringError> {
     let (horizon, dt, ambient) = match case {
         Case::Isolated => (45.0, 1.0, 300.0),
         Case::Bath => (400.0, 100.0, 320.0),
+        Case::ExternalCooling => (45.0, 1.0, 300.0),
         Case::Contact => (2000.0, 1000.0, 300.0),
         Case::RadiationWithLoss => (1.0, 0.1, 300.0),
     };
@@ -217,7 +230,8 @@ fn lower_case(
         probes: Vec::new(),
     };
     if !matches!(case, Case::Isolated) {
-        let bath = matches!(case, Case::Bath);
+        let bath = matches!(case, Case::Bath | Case::ExternalCooling);
+        let external = matches!(case, Case::ExternalCooling);
         let radiation = matches!(case, Case::RadiationWithLoss);
         let name = if bath {
             "bath"
@@ -265,7 +279,9 @@ fn lower_case(
             },
             texture_frame: name.to_owned(),
         };
-        let interface_claims = if bath {
+        let interface_claims = if external {
+            scalar_claims(&[("thermal_conductance", 100.0, Dims([2, 1, -3, -1, 0, 0]))])
+        } else if bath {
             scalar_claims(&[
                 (
                     "convection_coefficient",
@@ -302,7 +318,9 @@ fn lower_case(
         .unwrap();
         let law_card = cards
             .insert_interface(
-                if bath {
+                if external {
+                    "thermal-conductance"
+                } else if bath {
                     THERMAL_BOUNDARY_FAMILY
                 } else if radiation {
                     THERMAL_RADIATION_FAMILY
@@ -332,6 +350,7 @@ fn lower_case(
             shared_contacts::add_bushing_heat_route(&mut input, &mut cards, sample_face);
         }
     }
+    edit(&mut input);
     let draft = DraftAssembly::admit(input, &scenario).unwrap();
     let mut registry = LoweringRegistry::with_kernel_defaults();
     register_owner_defaults(&mut registry);
@@ -365,6 +384,156 @@ fn temperature(h: f64) -> f64 {
         310.0
     } else {
         310.0 + (h - 30_000.0) / 2000.0
+    }
+}
+
+fn thermostat(entity: fs_scenario::EntityId, gain_w_k: f64, lookup: bool) -> ControllerDecl {
+    let q = QtyAny::new;
+    let law = if lookup {
+        ControllerLaw::LookupTable {
+            breakpoints: [300.0, 315.0, 320.0]
+                .into_iter()
+                .map(|t| (q(t, TEMPERATURE), q(gain_w_k * (315.0 - t), POWER)))
+                .collect(),
+        }
+    } else {
+        ControllerLaw::Pid {
+            kp: q(gain_w_k, Dims([2, 1, -3, -1, 0, 0])),
+            ki: q(0.0, Dims([2, 1, -4, -1, 0, 0])),
+            kd: q(0.0, Dims([2, 1, -2, -1, 0, 0])),
+            setpoint: q(315.0, TEMPERATURE),
+        }
+    };
+    ControllerDecl {
+        name: if lookup { "lookup" } else { "pid" }.to_owned(),
+        sensor_ports: vec![(entity, "temperature".to_owned())],
+        actuator_port: (entity, "heat".to_owned()),
+        sample_rate: q(1.0, Dims([0, 0, -1, 0, 0, 0])),
+        law,
+    }
+}
+
+#[test]
+fn controllers_read_the_named_caloric_cell_and_hold_heat_through_its_latent_plateau() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower_calorimeter(model(), 315.0, 0.0, scheme, Case::Isolated, |input| {
+            let entity = input
+                .catalog
+                .declare(EntityDeclaration::part(input.root, "controlled"))
+                .unwrap();
+            let mut cell = input.parts[0].clone();
+            cell.name = "controlled".to_owned();
+            cell.entity = entity;
+            let initial = cell.initial.as_mut().unwrap();
+            initial.position[0] = QtyAny::new(2.0, LENGTH);
+            initial.temperature = Some(QtyAny::new(305.0, TEMPERATURE));
+            input.parts.push(cell);
+            // Both laws read the second cell. The single published signal fans out,
+            // and both heaters add to the same cell's heat without claiming it twice.
+            input.controllers = vec![
+                thermostat(entity, 250.0, false),
+                thermostat(entity, 250.0, true),
+            ];
+        })
+        .unwrap();
+        run.receipt.verify_completeness().unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let (mut expected_h, mut work, mut plateau_steps) = (5000.0, 0.0, 0);
+        with_cx(|cx| {
+            for _ in 0..40 {
+                // A one-second sample, held across four quarter-second physical
+                // steps. On the plateau, heat increases phase fraction, not T.
+                let power = 500.0 * (315.0 - temperature(expected_h));
+                for _ in 0..4 {
+                    expected_h += 0.25 * power;
+                    work += 0.25 * power;
+                    run.system.step(0.25, cx).unwrap();
+                    let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                    let sim = state.simulation();
+                    let actual_h = sim.cells()[&CellId(1)].specific_h_j_kg;
+                    assert!((actual_h - expected_h).abs() < 1e-6, "{scheme:?}");
+                    assert_eq!(sim.cells()[&CellId(0)].specific_h_j_kg, 40_000.0);
+                    assert!(
+                        (sim.temperature_k(CellId(1)).unwrap() - temperature(expected_h)).abs()
+                            < 1e-9
+                    );
+                    assert!((sim.energy_j() - 45_000.0 - work).abs() < 1e-6);
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+                    plateau_steps += usize::from((10_000.0..30_000.0).contains(&expected_h));
+                }
+            }
+        });
+        assert!(plateau_steps > 8 && expected_h > 30_000.0);
+        assert!(temperature(expected_h) < 315.0);
+    }
+}
+
+/// Independent piecewise solution for a 1 kg cell exchanging with 300 K through
+/// G = 100 W/K at the mean endpoint temperature, with constant applied power.
+fn controlled_cooling_stage(h: f64, power: f64, dt: f64) -> f64 {
+    let a = 0.5 * dt * 100.0;
+    let rhs = h + dt * (power + 100.0 * 300.0) - a * temperature(h);
+    let solid = (rhs - a * 300.0) / (1.0 + a / 1000.0);
+    if solid <= 10_000.0 {
+        return solid;
+    }
+    let latent = rhs - a * 310.0;
+    if latent <= 30_000.0 {
+        return latent;
+    }
+    (rhs - a * 295.0) / (1.0 + a / 2000.0)
+}
+
+#[test]
+fn a_caloric_thermostat_shares_heat_with_external_cooling() {
+    for scheme in [
+        TimeScheme::Explicit,
+        TimeScheme::BackwardEuler,
+        TimeScheme::Sdirk2,
+    ] {
+        let mut run = lower_calorimeter(
+            model(),
+            305.0,
+            0.0,
+            scheme,
+            Case::ExternalCooling,
+            |input| {
+                input
+                    .controllers
+                    .push(thermostat(input.parts[0].entity, 500.0, false))
+            },
+        )
+        .unwrap();
+        let node = run.node_map["thermal-timeline"];
+        let mut expected_h = 5000.0;
+        with_cx(|cx| {
+            for _ in 0..40 {
+                let power = 500.0 * (315.0 - temperature(expected_h));
+                for _ in 0..4 {
+                    expected_h = controlled_cooling_stage(expected_h, power, 0.25);
+                    run.system.step(0.25, cx).unwrap();
+                    let state = run.system.state::<TimelineState<'static>>(node).unwrap();
+                    let sim = state.simulation();
+                    let actual_h = sim.cells()[&CellId(0)].specific_h_j_kg;
+                    assert!((actual_h - expected_h).abs() < 1e-5, "{scheme:?}");
+                    assert!(
+                        (sim.temperature_k(CellId(0)).unwrap() - temperature(expected_h)).abs()
+                            < 1e-8
+                    );
+                    assert!(run.system.ledger().energy_residual_j().abs() < 1e-6);
+                }
+            }
+        });
+        assert!(
+            expected_h > 30_000.0,
+            "the controlled cell passed the latent plateau"
+        );
+        // Steady heat balance: 500*(315-T) = 100*(T-300) => T = 312.5 K.
+        assert!((temperature(expected_h) - 312.5).abs() < 0.01);
     }
 }
 
