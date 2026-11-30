@@ -15,6 +15,10 @@ on:
       - crates/fs-conduction/**
       - python/frankensim/**
       - python/tests/test_assembly.py
+      - python/tests/test_gas_assembly.py
+      - examples/assemblies/**
+      - crates/fs-cli/tests/assembly_run.rs
+      - crates/fs-runtime/**
       - crates/fs-ports/**
       - crates/fs-gas/Cargo.toml
       - crates/fs-gas/src/lib.rs
@@ -37,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: composition-kernel-${{ github.ref }}
+  group: "composition-kernel-${{ github.ref }}-${{ inputs.candidate || (contains(github.event.head_commit.message, 'Validate-Candidate:') && github.sha) || 'branch' }}"
   cancel-in-progress: false
 
 jobs:
@@ -134,6 +138,23 @@ jobs:
       - name: Gas assembly lowering and controls
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test --locked -p fs-system --features slices --lib lowering::owners::gas::tests
+      - name: Open an initially zero nonlinear flux
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: cargo +nightly-2026-07-06 test --locked -p fs-system --test smooth_support nonlinear_coupling_can_open_a_wire_with_no_preceding_scale
+      - name: Native assembly runtime and FE contact
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: cargo +nightly-2026-07-06 test --locked -p fs-runtime --all-features --test runtime_core
+      - name: Published steel gallery through the assembly pipeline
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        run: cargo +nightly-2026-07-06 test --locked -p fs-cli --test assembly_run nasa_steel316_heated_bar
+      - name: Read real assembly results and check controls through Python
+        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
+        env:
+          PYTHONPATH: python
+        run: |
+          export FRANKENSIM_BIN="$PWD/target/debug/frankensim"
+          python3 -m unittest discover -s python/tests -p '*assembly*.py'
+          python3 -m unittest python.tests.test_client.TestFrankenSimClientIntegration.test_stationary_assembly_exposes_slab_heat_rate_and_verdict
       - name: Kernel and library elements
         id: kernel
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
@@ -164,9 +185,6 @@ jobs:
           path: ${{ runner.temp }}/composition-cli.log
           if-no-files-found: error
           retention-days: 7
-      - name: Read stationary assembly results through the Python client
-        if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
-        run: PYTHONPATH=python python3 -m unittest python.tests.test_assembly python.tests.test_client.TestFrankenSimClientIntegration.test_stationary_assembly_exposes_slab_heat_rate_and_verdict
       - name: Native source-backed gas Component
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test -p fs-gas --features component --test component --locked
