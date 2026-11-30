@@ -24,7 +24,14 @@ impl fs_phs::ContinuousStorageTangent for ContactStorage {
                 continue;
             }
             for i in 0..ob.n_points {
-                if ob.weights[i] == 0.0 || ob.penetration_at(self.n_modes, x, i) != 0.0 {
+                if ob.weights[i] == 0.0 {
+                    continue;
+                }
+                let signed_p = ob.signed_penetration_at(self.n_modes, x, i);
+                if !signed_p.is_finite() {
+                    return false;
+                }
+                if signed_p != 0.0 {
                     continue;
                 }
                 let row = &ob.collocation[i * self.n_modes..(i + 1) * self.n_modes];

@@ -349,14 +349,20 @@ impl Obstacle {
             .collect()
     }
 
-    // Shared scalar kernel: storage evaluation must not allocate a point vector
-    // on every Hamiltonian/gradient call in the implicit Newton solve.
-    fn penetration_at(&self, n_modes: usize, x: &[f64], i: usize) -> f64 {
+    // Unclamped signed penetration `disp - gap`: negative when separated,
+    // zero on the contact boundary, positive when penetrating.
+    fn signed_penetration_at(&self, n_modes: usize, x: &[f64], i: usize) -> f64 {
         let mut disp = 0.0;
         for k in 0..n_modes {
             disp += self.collocation[i * n_modes + k] * x[2 * k];
         }
-        let penetration = disp - self.gaps[i];
+        disp - self.gaps[i]
+    }
+
+    // Shared scalar kernel: storage evaluation must not allocate a point vector
+    // on every Hamiltonian/gradient call in the implicit Newton solve.
+    fn penetration_at(&self, n_modes: usize, x: &[f64], i: usize) -> f64 {
+        let penetration = self.signed_penetration_at(n_modes, x, i);
         if penetration.is_nan() {
             penetration
         } else {

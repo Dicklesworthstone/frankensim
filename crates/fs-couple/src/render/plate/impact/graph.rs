@@ -37,8 +37,8 @@
 //!
 //! Refused by name: a nonlinear body, more than one contact point, a contact
 //! row that does not join exactly two parts, a contact with internal loss
-//! (the interface has no heat port), and a step the kernel shortened (the
-//! clock is fixed). Not declared: viscous dampers
+//! (this image connects no contact heat port), and a step the kernel shortened
+//! (the clock is fixed). Not declared: viscous dampers
 //! ([`LinearImpactSystem::new_with_dampers`]), external generalized forces
 //! and the module's whole-system energy ceiling.
 //!
@@ -294,6 +294,11 @@ impl ImpactGraph {
                 )
                 .and_then(|clean| clean.with_internal_loss(ob.internal_loss()))
                 .map_err(owner)?;
+                if ob.internal_loss() > 0.0 {
+                    return Err(invalid(
+                        "contact loss is heat, and the kernel impact image connects no contact heat port: internal_loss must be zero",
+                    ));
+                }
                 let column = ob.collocation()[..count].to_vec();
                 let law = Obstacle::new(
                     vec![-1.0],
