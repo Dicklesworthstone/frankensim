@@ -24,6 +24,39 @@ fn geometry() -> Duct {
     }
 }
 
+#[test]
+fn adaptive_wall_search_reaches_the_fitted_order_below_its_initial_count() {
+    let gas = gas(101325.0);
+    let radius = 0.001;
+    let tau = gas.density * radius * radius / gas.dynamic_viscosity;
+    let band = [1.0 / tau, 1e8 / tau];
+    let mesh = DgMesh {
+        elements: 1,
+        order: 2,
+    };
+    let duct = DgDuct::new(
+        &geometry(),
+        &gas,
+        mesh,
+        DgBoundary::Closed,
+        DgBoundary::Closed,
+    )
+    .unwrap();
+    let resolution = DgWallResolution {
+        poles_per_field: 48,
+        quadrature_points: 3,
+        band_rad_s: band,
+        maximum_relative_error: 1e-4,
+    };
+    assert!(duct.clone().with_spatial_viscothermal(resolution).is_err());
+    let admitted = duct
+        .with_spatial_viscothermal_min_poles(resolution)
+        .unwrap();
+    let wall = admitted.spatial_viscothermal_admission().unwrap();
+    assert_eq!(wall.memory_dofs, 3 * 2 * 19);
+    assert!(wall.max_complex_error <= 1e-4 && wall.max_real_loss_error <= 1e-4);
+}
+
 fn resolution() -> DgWallResolution {
     DgWallResolution {
         poles_per_field: 8,

@@ -222,14 +222,15 @@ impl DgDuct {
     /// second at its 0.87 mm reed end; 10 poles resolve that radius). The count is found by
     /// walking from the previous point's count, down while one fewer still resolves and up while
     /// it does not, which is the smallest count when resolution is monotone in the count; every
-    /// law kept is one the exact Bessel owner accepted at its own count. The admission still
+    /// law kept is one the exact Bessel owner accepted at its own count. The fitted 19-pole order
+    /// is checked even if the walk starts above it. The admission still
     /// reports the supplied ceiling as `resolution` and the actual state as `memory_dofs`.
     ///
     /// The live gas refresh rebuilds with a fixed count and refuses a duct attached this way.
     ///
     /// # Errors
-    /// As [`Self::with_spatial_viscothermal`]; a point the ceiling itself does not resolve refuses
-    /// with the same wall-diffusion error.
+    /// As [`Self::with_spatial_viscothermal`]. If the search finds no admitted law, it reports
+    /// the wall-diffusion error from the ceiling.
     pub fn with_spatial_viscothermal_min_poles(
         self,
         resolution: DgWallResolution,
@@ -258,20 +259,28 @@ impl DgDuct {
     }
 }
 
-/// The smallest count in `1..=ceiling` at which `build` succeeds, found by walking from `start`:
-/// up from `start` until `build` succeeds (the ceiling's own error if it never does), then down
-/// while one fewer still succeeds. Returns the count and the law `build` produced at it.
+/// Find the lowest count reachable by walking down from an accepted count until the first
+/// failure. Start with the fitted wide-band order when it is below the initial count and admits
+/// the band. Otherwise walk up from the initial count until a law admits or the ceiling refuses.
 fn smallest_resolving<T, R>(
     mut build: impl FnMut(usize) -> Result<T, R>,
     start: usize,
     ceiling: usize,
 ) -> Result<(usize, T), R> {
     let mut count = start.clamp(1, ceiling);
-    let mut law = loop {
-        match build(count) {
-            Ok(law) => break law,
-            Err(reason) if count >= ceiling => return Err(reason),
-            Err(_) => count += 1,
+    let fitted_count = ZkDiffusiveBasis::FITTED_WIDE_BAND_POLES;
+    let mut law = if count > fitted_count
+        && let Ok(fitted) = build(fitted_count)
+    {
+        count = fitted_count;
+        fitted
+    } else {
+        loop {
+            match build(count) {
+                Ok(law) => break law,
+                Err(reason) if count >= ceiling => return Err(reason),
+                Err(_) => count += 1,
+            }
         }
     };
     while count > 1 {
