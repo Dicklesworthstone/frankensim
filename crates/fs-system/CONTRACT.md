@@ -288,14 +288,26 @@ constructors:
   axis, `<= 4096` cells total). `thermal-contact-resistance` interfaces joining
   abutting box faces of matching rectangle and declared `:area` lower via
   `ConductionBody::mapped_contact` onto `ConductanceMatrix` trace contacts,
-  supporting both matching and non-matching cross grids. Each body's observer
-  publishes its capacitance-weighted mean temperature `Observed::Cell`.
+  supporting both matching and non-matching cross grids. Both bodies and
+  contacts register their existing `StageResidual` tier, admitting monolithic
+  Newton-Krylov as well as interface Newton. Each body's observer publishes
+  its capacitance-weighted mean temperature `Observed::Cell`.
+  Free box faces expose scalar heat ports `x_min`, `x_max`, `y_min`, `y_max`,
+  `z_min`, and `z_max`. A declared source supplies total power [W], spread as
+  uniform flux over its named face by `PatchPort::Mean`; multiple sources on
+  one face sum through the shared thermal junction. Unconnected faces receive
+  zero heat after all declared connections, so an isolated body is admitted
+  and insulated by default. A contact face remains a field trace and refuses
+  a scalar source. Source histories retain the generic source path's units,
+  event boundaries, and provenance.
   No claim: bulk `density`, `specific_heat_capacity.held`,
   `thermal_conductivity.held`, and interface `R''` are queried once and held
   constant (initial temperatures are checked against the interface card's `T`
   domain and temperature-varying `R''(T)` is refused); order `!= 1`, non-box
-  or rotated geometry, non-abutting faces, third bodies, and external heat
-  sources on FE conduction bodies are refused.
+  or rotated geometry, non-abutting faces, third bodies, and volumetric heat
+  sources on FE conduction bodies are refused. Regression cases in
+  `tests/conduction_lowering.rs` and `tests/lowering_registry.rs` cover surface
+  heating, diffusion, pulse events, nonmatching contact, and solver parity.
 - Loss routes: a card-less `HeatRoute` interface (bookkeeping, not a material
   interface) from a part that exactly one bushing joins to a cell carries its
   declared fraction of that bushing's heat. The rest goes to a sink named
