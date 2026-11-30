@@ -29,7 +29,14 @@
   A refused partial interval advances no microphone decimator; the accepted
   mechanical prefix remains inspectable and audio rendering silences the failed
   frame and the rest of its block.
-- Probe resolution rejects unlowered quantities (`probe-unlowered`), lag-filtered thermocouples (`probe-unsupported`), ambiguous parts with multiple `Motion` or scalar `f64` nodes (`probe-ambiguous`), non-translational-mechanical scalar fallback into `position` (blocking thermal, non-mechanical, and rotational `SpiralSpring` leakage), and 3D `velocity-x` probes on 1D parts.
+- Thermocouples with a declared positive time constant start at the actual
+  target temperature and advance their first-order lag at every accepted kernel
+  step, using the endpoint temperature and elapsed kernel time. This matches the
+  CLI probe evaluator, including event-shortened steps. Repeated reads do not
+  advance the sensor; a refused call retains its accepted prefix's sensor state.
+  Omitted time constants continue to read temperature directly. No probe physics
+  feeds back into the assembly. Filter state is allocated once at load time.
+- Probe resolution rejects unlowered quantities (`probe-unlowered`), ambiguous parts with multiple `Motion` or scalar `f64` nodes (`probe-ambiguous`), non-translational-mechanical scalar fallback into `position` (blocking thermal, non-mechanical, and rotational `SpiralSpring` leakage), and 3D `velocity-x` probes on 1D parts.
 - An `angle` probe (`:dims (0 0 0 0 0 0)`) reads a `Motion` node whose port
   `p` is rotational, its turn [rad]; `position` and `velocity` read only one
   that is not. Any other pairing is `probe-unlowered` (`tests/runtime_core.rs`).
@@ -56,14 +63,17 @@ None. `fs-system` is built with `features = ["plate-slices"]`; all dependencies 
 - `draft::tests::dimensionless_constant_source_stays_static`: dimensionless `[0; 6]` constant sources are not promoted to `LiveSource`.
 - `live_source::tests`: power-port role/dimension guard, `LiveSource` vs static `Force` bit-for-bit & `BlockSolveMode::MonolithicNewtonKrylov` parity (including no-source graph mode check), and first-law work booking.
 - `probes::tests::refuses_non_mechanical_and_spiral_scalar_and_multi_motion`: guards against non-mechanical/rotational scalar fallback and multi-`Motion` ambiguity (`probe-ambiguous`).
-- `tests/no_alloc.rs`: atomic `GlobalAlloc` proof of 0 heap allocations on a 1 kg `Mass` + `ControlledSource` system after warm-up, `from_system` default-cell initialization check, and `render_f32` `f32`-overflow silence halt.
+- `tests/no_alloc.rs`: atomic `GlobalAlloc` proof of 0 heap allocations on a 1 kg `Mass` + `ControlledSource` system and a lag-filtered thermocouple after warm-up, `from_system` default-cell initialization check, and `render_f32` `f32`-overflow silence halt.
 - `tests/runtime_core.rs::scheduled_events_preserve_runtime_and_render_sample_clocks`:
   piecewise-constant-force position oracle across two events, complete runtime
   intervals, and uniformly timed rendered samples. Companion tests exercise the
   bounded-substep refusal, unrepresentable endpoints, and microphone parity with
   an explicitly split physics reference;
   the allocation counter also covers scheduled events within a runtime interval.
-- `tests/runtime_core.rs`: full 10-example `examples/assemblies/*.fsim` 0-ULP and `block_modes()` parity sweep against the shared `fs-cli` registry (9 lowered + `thermo_mech_slider` `probe-unsupported` + lag-stripped parity), `seed_override` parity, per-step latched `set_input_by_name` two-step ledger closure and work booking, `render_f32` parity and halt/silence, inline thermal/3D probe guards, and `from_system` binding guards.
+- `tests/runtime_core.rs`: full 10-example `examples/assemblies/*.fsim` 0-ULP and `block_modes()` parity sweep against the shared `fs-cli` registry (including `thermo_mech_slider` with its declared thermocouple lag and the lag-free variant), `seed_override` parity, per-step latched `set_input_by_name` two-step ledger closure and work booking, `render_f32` parity and halt/silence, inline thermal/3D probe guards, and `from_system` binding guards.
+- Thermocouple regressions check a closed-form ramp response, event-substep
+  parity, idempotent reads, unchanged state on invalid steps, and refusal of
+  nonpositive time constants.
 - Cross-target `wasm32-unknown-unknown` vs native `0-ULP` IEEE-754 parity on `forced_oscillator.fsim`: `crates/fs-runtime-wasm/tests/runtime.test.mjs`.
 
 ## No-claim boundaries

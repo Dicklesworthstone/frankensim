@@ -18,7 +18,9 @@ use fs_scenario::assembly::draft::{
 use fs_scenario::assembly::{MaterialRef, ParameterKey, ReferenceState};
 use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId, InterfacePair, Scenario};
 use fs_system::lowering::THERMAL_RADIATION_FAMILY;
-use fs_system::{CardStore, LoweringRegistry, ParameterSource};
+use fs_system::{
+    BlockSolverPolicy, CardStore, LoweringRegistry, MonolithicConfig, ParameterSource,
+};
 
 use super::{StationaryConfig, TemperatureState, coefficient, with_cx};
 
@@ -47,6 +49,28 @@ fn claims(values: &[(&str, f64, Dims)]) -> ClaimSet {
             .unwrap();
     }
     claims
+}
+
+fn temperature_emissivity(property: &str, knots: &[(f64, f64)]) -> PropertyClaim {
+    PropertyClaim {
+        key: PropertyKey::new(property, Dims::NONE),
+        value: PropertyValue::Curve {
+            abscissa: "T".into(),
+            abscissa_dims: TEMPERATURE,
+            knots: knots.to_vec(),
+            dims: Dims::NONE,
+        },
+        validity: ValidityDomain::unconstrained()
+            .with("T", knots[0].0, knots[knots.len() - 1].0),
+        uncertainty: UncertaintyModel::Unstated,
+        interpolation: InterpolationPolicy::LinearInside,
+        observations: Vec::new(),
+        provenance: Provenance {
+            source: "authored temperature-dependent emissivity fixture, not measured".into(),
+            license: "CC0-1.0".into(),
+            artifact: Some(hash_bytes(b"temperature-dependent emissivity fixture v1")),
+        },
+    }
 }
 
 fn fixture(bath: bool, emissivities: ClaimSet) -> (DraftAssemblyInput, CardStore) {
@@ -310,4 +334,304 @@ fn missing_area_and_invalid_emissivities_refuse_by_name() {
         error.to_string().contains("positive :area [m^2]"),
         "{error}"
     );
+}
+
+#[test]
+fn each_emissivity_follows_its_own_surface_in_both_solver_paths() {
+    for policy in [
+        BlockSolverPolicy::InterfaceNewton,
+        BlockSolverPolicy::MonolithicNewtonKrylov(MonolithicConfig::default()),
+    ] {
+        let mut values = ClaimSet::new();
+        values
+            .insert_claim(temperature_emissivity(
+                "emissivity_a",
+                &[(250.0, 0.45), (700.0, 0.9)],
+            ))
+            .unwrap();
+        values
+            .insert_claim(temperature_emissivity(
+                "emissivity_b",
+                &[(250.0, 0.425), (700.0, 0.65)],
+            ))
+            .unwrap();
+        let (mut input, cards) = fixture(false, values);
+        let DraftInterfaceKind::ThermalContact { state, .. } = &mut input.interfaces[0].kind
+        else {
+            unreachable!()
+        };
+        // This reference selects the sources; neither live surface is at 350 K.
+        state.push((
+            ParameterKey::new("T", TEMPERATURE),
+            QtyAny::new(350.0, TEMPERATURE),
+        ));
+        let mut lowered = LoweringRegistry::with_kernel_defaults()
+            .lower(&admit(input), &cards)
+            .unwrap();
+        lowered.system.set_solver_policy(policy);
+        lowered.receipt.verify_completeness().unwrap();
+        let receipt = &lowered.receipt.interfaces[0];
+        assert_eq!(receipt.property_receipts.len(), 2);
+        for name in ["emissivity_a.reference", "emissivity_b.reference"] {
+            assert!(receipt.parameter_sources.iter().any(|p| {
+                p.parameter == name && matches!(p.source, ParameterSource::MatDbClaim { .. })
+            }));
+        }
+        let nodes = [lowered.node_map["hot"], lowered.node_map["cold"]];
+        let capacity = [1000.0, 2000.0];
+        let mut expected = [600.0_f64, 300.0];
+        let initial_energy = capacity[0] * expected[0] + capacity[1] * expected[1];
+        // Independent affine source values and direct fourth powers, not the
+        // production curve evaluator or its factored conductance.
+        let power = |a: f64, b: f64| {
+            coefficient(0.2, [0.2 + 0.001 * a, 0.3 + 0.0005 * b])
+                * (a.powi(4) - b.powi(4))
+        };
+        with_cx(|cx| {
+            for _ in 0..64 {
+                let (mut lo, mut hi) = (0.0, power(expected[0], expected[1]));
+                for _ in 0..80 {
+                    let q = 0.5 * (lo + hi);
+                    let a = expected[0] - 0.05 * q / capacity[0];
+                    let b = expected[1] + 0.05 * q / capacity[1];
+                    if q > power(a, b) {
+                        hi = q;
+                    } else {
+                        lo = q;
+                    }
+                }
+                let heat = 0.05 * (lo + hi);
+                expected[0] -= heat / capacity[0];
+                expected[1] += heat / capacity[1];
+                lowered.system.step(0.1, cx).unwrap();
+                for (node, value) in nodes.into_iter().zip(expected) {
+                    let actual = *lowered.system.state::<f64>(node).unwrap();
+                    assert!(
+                        (actual - value).abs() < 1.0e-8,
+                        "{policy:?}: {actual} against {value} K"
+                    );
+                }
+            }
+        });
+        let energy: f64 = nodes
+            .into_iter()
+            .zip(capacity)
+            .map(|(node, c)| c * lowered.system.state::<f64>(node).unwrap())
+            .sum();
+        let allowance = 64.0 * 64.0 * f64::EPSILON * initial_energy;
+        assert!((energy - initial_energy).abs() < allowance);
+        assert!(lowered.system.ledger().energy_residual_j().abs() < allowance);
+        assert!(lowered.system.ledger().entropy_generated_j_per_k() > 0.0);
+    }
+}
+
+#[test]
+fn a_live_emissivity_and_a_held_emissivity_reach_their_heat_balance() {
+    let mut values = claims(&[("emissivity_b", 0.6, Dims::NONE)]);
+    values
+        .insert_claim(temperature_emissivity(
+            "emissivity_a",
+            &[(250.0, 0.45), (700.0, 0.9)],
+        ))
+        .unwrap();
+    let (mut input, cards) = fixture(true, values);
+    input.sources.push(SourceDecl {
+        name: "heater".into(),
+        target: SourceTarget::Port {
+            entity: input.parts[0].entity,
+            port: "thermal".into(),
+        },
+        history: TimeHistory::Constant(QtyAny::new(75.0, Dims([2, 1, -3, 0, 0, 0]))),
+    });
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&admit(input), &cards)
+        .unwrap();
+    lowered.receipt.verify_completeness().unwrap();
+    for name in ["emissivity_a.reference", "emissivity_b.held"] {
+        assert!(
+            lowered.receipt.interfaces[0]
+                .parameter_sources
+                .iter()
+                .any(|p| {
+                    p.parameter == name
+                        && matches!(p.source, ParameterSource::MatDbClaim { .. })
+                })
+        );
+    }
+    let hot = lowered.node_map["hot"];
+    let (mut lo, mut hi) = (300.0_f64, 600.0_f64);
+    for _ in 0..80 {
+        let t = 0.5 * (lo + hi);
+        let outgoing = coefficient(0.2, [0.2 + 0.001 * t, 0.6])
+            * (t.powi(4) - 300.0_f64.powi(4));
+        if outgoing > 75.0 {
+            hi = t;
+        } else {
+            lo = t;
+        }
+    }
+    let expected = 0.5 * (lo + hi);
+    with_cx(|cx| {
+        let result = lowered
+            .system
+            .solve_stationary(&TemperatureState(hot), StationaryConfig::default(), cx)
+            .unwrap();
+        assert!((result.state[0] - expected).abs() < 1.0e-7);
+    });
+    assert_eq!(*lowered.system.state::<f64>(hot).unwrap(), 600.0);
+    assert_eq!(lowered.system.time_s(), 0.0);
+}
+
+#[test]
+fn leaving_a_pinned_emissivity_domain_preserves_the_accepted_state() {
+    // The knot span and the validity box are independent restrictions. A
+    // second claim outside the selected source's validity cannot replace it.
+    for (knots, validity_high, replacement) in [
+        (vec![(250.0, 0.45), (550.0, 0.75)], 700.0, false),
+        (vec![(250.0, 0.45), (700.0, 0.9)], 550.0, false),
+        (vec![(250.0, 0.45), (700.0, 0.9)], 550.0, true),
+    ] {
+        let mut values = claims(&[("emissivity_b", 0.6, Dims::NONE)]);
+        let mut source = temperature_emissivity("emissivity_a", &knots);
+        source.validity = ValidityDomain::unconstrained().with("T", 250.0, validity_high);
+        let pinned = values.insert_claim(source).unwrap();
+        if replacement {
+            values
+                .insert_claim(temperature_emissivity(
+                    "emissivity_a",
+                    &[(550.0, 0.4), (700.0, 0.5)],
+                ))
+                .unwrap();
+        }
+        let (mut input, cards) = fixture(false, values);
+        input.parts[0].initial.as_mut().unwrap().temperature =
+            Some(QtyAny::new(548.0, TEMPERATURE));
+        input.sources.push(SourceDecl {
+            name: "heater".into(),
+            target: SourceTarget::Port {
+                entity: input.parts[0].entity,
+                port: "thermal".into(),
+            },
+            history: TimeHistory::Constant(QtyAny::new(20_000.0, Dims([2, 1, -3, 0, 0, 0]))),
+        });
+        let mut lowered = LoweringRegistry::with_kernel_defaults()
+            .lower(&admit(input), &cards)
+            .unwrap();
+        lowered
+            .system
+            .set_solver_policy(BlockSolverPolicy::InterfaceNewton);
+        let selected = lowered.receipt.interfaces[0]
+            .property_receipts
+            .iter()
+            .find(|receipt| receipt.property == "emissivity_a")
+            .unwrap()
+            .selected;
+        assert_eq!(selected, pinned);
+        let nodes = [lowered.node_map["hot"], lowered.node_map["cold"]];
+        with_cx(|cx| lowered.system.step(0.1, cx)).unwrap();
+        let hot = *lowered.system.state::<f64>(nodes[0]).unwrap();
+        assert!((548.0..550.0).contains(&hot));
+        let state = nodes.map(|node| lowered.system.state::<f64>(node).unwrap().to_bits());
+        let before = (
+            lowered.system.time_s().to_bits(),
+            lowered.system.steps(),
+            lowered.system.ledger().energy_residual_j().to_bits(),
+            lowered.system.ledger().entropy_generated_j_per_k().to_bits(),
+        );
+        // The next trial's surface temperature exceeds 550 K.
+        assert!(with_cx(|cx| lowered.system.step(0.1, cx)).is_err());
+        assert_eq!(
+            nodes.map(|node| lowered.system.state::<f64>(node).unwrap().to_bits()),
+            state
+        );
+        assert_eq!(
+            (
+                lowered.system.time_s().to_bits(),
+                lowered.system.steps(),
+                lowered.system.ledger().energy_residual_j().to_bits(),
+                lowered.system.ledger().entropy_generated_j_per_k().to_bits(),
+            ),
+            before
+        );
+    }
+}
+
+#[test]
+fn tiny_reference_emissivities_do_not_erase_finite_live_exchange() {
+    let mut values = ClaimSet::new();
+    for property in ["emissivity_a", "emissivity_b"] {
+        values
+            .insert_claim(temperature_emissivity(
+                property,
+                &[
+                    (250.0, 1.0e-320),
+                    (300.0, 1.0e-320),
+                    (600.0, 0.5),
+                    (700.0, 0.5),
+                ],
+            ))
+            .unwrap();
+    }
+    let (mut input, cards) = fixture(false, values);
+    for (part, temperature) in input.parts.iter_mut().zip([450.0, 500.0]) {
+        part.initial.as_mut().unwrap().temperature =
+            Some(QtyAny::new(temperature, TEMPERATURE));
+    }
+    let mut lowered = LoweringRegistry::with_kernel_defaults()
+        .lower(&admit(input), &cards)
+        .unwrap();
+    let nodes = [lowered.node_map["hot"], lowered.node_map["cold"]];
+    with_cx(|cx| lowered.system.step(0.1, cx)).unwrap();
+    let a = *lowered.system.state::<f64>(nodes[0]).unwrap();
+    let b = *lowered.system.state::<f64>(nodes[1]).unwrap();
+    assert!(a.is_finite() && a > 450.0);
+    assert!(b.is_finite() && b < 500.0);
+    assert!((1000.0 * a + 2000.0 * b - 1_450_000.0).abs() < 1.0e-8);
+    assert!(lowered.system.ledger().energy_residual_j().abs() < 1.0e-8);
+}
+
+#[test]
+fn unsupported_or_nonphysical_emissivity_curves_refuse_at_admission() {
+    for (dims, interpolation, knots) in [
+        (
+            LENGTH,
+            InterpolationPolicy::LinearInside,
+            vec![(250.0, 0.45), (700.0, 0.9)],
+        ),
+        (
+            TEMPERATURE,
+            InterpolationPolicy::TabulatedOnly,
+            vec![(300.0, 0.5), (700.0, 0.9)],
+        ),
+        (
+            TEMPERATURE,
+            InterpolationPolicy::LinearInside,
+            vec![(250.0, 0.0), (300.0, 0.5), (700.0, 0.9)],
+        ),
+        (
+            TEMPERATURE,
+            InterpolationPolicy::LinearInside,
+            vec![(250.0, 0.45), (300.0, 0.5), (700.0, 1.1)],
+        ),
+        (
+            TEMPERATURE,
+            InterpolationPolicy::LinearInside,
+            vec![(0.0, 0.2), (300.0, 0.5), (700.0, 0.9)],
+        ),
+    ] {
+        let mut source = temperature_emissivity("emissivity_a", &knots);
+        let PropertyValue::Curve { abscissa_dims, .. } = &mut source.value else {
+            unreachable!()
+        };
+        *abscissa_dims = dims;
+        source.interpolation = interpolation;
+        let mut values = claims(&[("emissivity_b", 0.6, Dims::NONE)]);
+        values.insert_claim(source).unwrap();
+        let (input, cards) = fixture(false, values);
+        assert!(
+            LoweringRegistry::with_kernel_defaults()
+                .lower(&admit(input), &cards)
+                .is_err()
+        );
+    }
 }

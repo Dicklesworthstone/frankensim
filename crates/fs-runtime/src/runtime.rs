@@ -56,10 +56,61 @@ pub(crate) enum ProbeTarget {
     Custom(CustomProbeFn),
 }
 
+impl ProbeTarget {
+    pub(crate) fn temperature(&self, system: &System, observers: &[Observer]) -> Option<f64> {
+        match self {
+            Self::ScalarState(node) => system.state::<f64>(*node).copied(),
+            Self::ObserverCell(index) => match (observers[*index])(system) {
+                Some(Observed::Cell(value)) => Some(value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+pub(crate) struct ThermocoupleLag {
+    pub(crate) time_constant_s: f64,
+    pub(crate) temperature_k: f64,
+}
+
 pub(crate) struct ResolvedProbe {
     pub(crate) offset: usize,
     pub(crate) len: usize,
     pub(crate) target: ProbeTarget,
+    pub(crate) lag: Option<ThermocoupleLag>,
+}
+
+fn advance_thermocouples(
+    probes: &mut [ResolvedProbe],
+    system: &System,
+    observers: &[Observer],
+    dt_s: f64,
+) -> Result<(), RuntimeRefusal> {
+    for probe in probes {
+        let Some(lag) = &mut probe.lag else {
+            continue;
+        };
+        let sample = probe
+            .target
+            .temperature(system, observers)
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| err("thermocouple-step-refused", "step", "invalid temperature"))?;
+        // Same endpoint-input, exact first-order update as the CLI probe
+        // evaluator. A sensor observes each accepted physics step, including
+        // a prefix retained after a later refusal; reading it never steps it.
+        let value = lag.temperature_k
+            + (1.0 - (-dt_s / lag.time_constant_s).exp()) * (sample - lag.temperature_k);
+        if !value.is_finite() {
+            return Err(err(
+                "thermocouple-step-refused",
+                "step",
+                "non-finite filtered temperature",
+            ));
+        }
+        lag.temperature_k = value;
+    }
+    Ok(())
 }
 
 fn err(code: &'static str, stage: &'static str, msg: impl Into<String>) -> RuntimeRefusal {
@@ -129,6 +180,7 @@ impl AssemblyRuntime {
                 offset: off,
                 len,
                 target: ProbeTarget::Custom(b.reader),
+                lag: None,
             });
             off = next;
         }
@@ -254,6 +306,7 @@ impl AssemblyRuntime {
     /// A refusal retains any already accepted substeps and halts the runtime.
     /// Microphones sample once at the completed interval's endpoint, retaining
     /// their declared uniform sampling rate across internal kernel substeps.
+    /// Thermocouple lag advances at every accepted kernel step.
     pub fn step(&mut self, dt_s: f64) -> Result<StepReport, RuntimeRefusal> {
         if self.halted {
             return Err(err("runtime-halted", "step", "runtime halted"));
@@ -305,6 +358,12 @@ impl AssemblyRuntime {
                         "accepted kernel step made no finite clock progress",
                     ));
                 }
+                advance_thermocouples(
+                    &mut self.probes,
+                    &self.system,
+                    &self.observers,
+                    report.time_s - before_s,
+                )?;
                 if (taken == 1 && report.dt_s == dt_s) || report.time_s >= end_s {
                     break;
                 }
@@ -449,6 +508,10 @@ impl AssemblyRuntime {
     }
 
     fn eval_probe(&self, p: &ResolvedProbe, dst: &mut [f64]) {
+        if let Some(lag) = &p.lag {
+            dst[0] = lag.temperature_k;
+            return;
+        }
         match &p.target {
             ProbeTarget::MotionPos(n) => {
                 dst[0] = self

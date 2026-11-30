@@ -62,6 +62,25 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
         # Build frankensim binary if needed or locate
         cls.client = FrankenSimClient()
 
+    def test_stationary_assembly_exposes_slab_heat_rate_and_verdict(self):
+        gallery = self.repo_root / "examples" / "assemblies"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ledger = Path(tmpdir) / "slab.db"
+            outcome = self.client.run(
+                gallery / "srm1453_slab.fsim", ledger,
+                materials=[gallery / "packs" / "eps-nist-srm1453-2013.fsmcdpk"],
+                analysis="stationary",
+            )
+            evidence = self.client.explain_assembly(outcome.run_id, ledger)
+        self.assertEqual((outcome.kind, outcome.analysis), ("assembly", "stationary"))
+        self.assertEqual(evidence.plan_hash, outcome.plan_hash)
+        self.assertEqual(len(evidence.stages), outcome.stages_completed)
+        rate = next(p for p in evidence.probe_series["probes"] if p["name"] == "slab_heat_rate")
+        self.assertEqual(rate["unit"], "W")
+        k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15
+        self.assertAlmostEqual(rate["final"], k * 0.25**2 * 20.0 / 0.01343, places=10)
+        self.assertEqual(evidence.qoi_budget["requirements"][0]["outcome"], "pass")
+
     def test_thermal_study_budget_stop_then_resume_from_ledger(self):
         fixture = self.repo_root / "examples" / "marquee" / "thermal-2d.fsim"
         with tempfile.TemporaryDirectory() as tmpdir:

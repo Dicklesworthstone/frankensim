@@ -19,7 +19,8 @@
 //! The timeline steps at most the time plan's step, checks energy to
 //! the cells' shared absolute tolerance, and sends boundary heat through its
 //! `environment` port to a sink of that name. A cell a `TemperatureSource`
-//! names publishes its temperature at the start of each step as a signal.
+//! or controller sensor names publishes its temperature at the start of each
+//! step as a signal; the controller owns sampling and holding that signal.
 //!
 //! Under an implicit scheme it steps on fs-thermal's implicit conduction
 //! graph, on each law's implicit form (the crate's CONTRACT.md has the rules).
@@ -535,12 +536,21 @@ fn timeline(
     ThermalTimeline::implicit(ids, graph, controls, scheme).map_err(|err| fail(&err))
 }
 
-/// The cells the draft's temperature sources name, in cell order.
+/// The cells the draft's temperature sources and controllers read, in cell order.
 fn published(ctx: &GroupLoweringContext<'_>) -> Vec<CellId> {
     let input = ctx.draft.input();
     let sources = input.interfaces.iter();
     let sources = sources.filter(|iface| iface.kind == DraftInterfaceKind::TemperatureSource);
-    let cells = sources.filter_map(|iface| slot(input, &ctx.selection.parts, iface.feature_b));
+    let controllers = input
+        .controllers
+        .iter()
+        .flat_map(|controller| &controller.sensor_ports)
+        .filter(|(_, signal)| signal == "temperature")
+        .map(|(entity, _)| *entity);
+    let cells = sources
+        .map(|iface| iface.feature_b)
+        .chain(controllers)
+        .filter_map(|entity| slot(input, &ctx.selection.parts, entity));
     let mut cells: Vec<CellId> = cells.map(|cell| CellId(cell as u64)).collect();
     cells.sort_unstable();
     cells.dedup();
