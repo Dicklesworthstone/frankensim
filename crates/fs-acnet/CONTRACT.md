@@ -279,10 +279,14 @@ execution contexts).
     one is 0).
   - The no-load member is solved first, by Newton with `l` held at 0.
   - Each step predicts along the unit tangent and corrects by Newton on the
-    bordered system `[J_x v_scale, dF/dl; t^T]`:
+    bordered system `[J_x v_scale, dF/dl; r t^T]`:
     - `J_x` is the analytic Jacobian with each law scaled by `l`;
     - `dF/dl` is the sum of each load's law current, signed by terminal;
-    - the last row holds the step's arclength constraint.
+    - the last row holds the step's arclength constraint, weighted by `r`,
+      the largest absolute entry of `J_x v_scale` at no load. Every row
+      then scales alike under both per-unit relations, so the pivot order,
+      and with it every bit of the trace, is unchanged by a power-of-two
+      transform.
     A corrector accepts an iterate when the update and the power mismatch
     meet the tolerances, as Newton does. A failed corrector halves the
     step, and an accepted step doubles it, up to `max_step`. The tangent
@@ -396,7 +400,14 @@ execution contexts).
   - Only a Newton failure is `NonConvergence`; the fixed point alone never
     ends in it. Non-convergence is a refusal, never read as voltage
     collapse or as the absence of an equilibrium.
-  - Continuation:
+  - Per-unit homogeneity (plan §6.3.5 O3): under a complete transform of
+    either relation by a power of two (every quantity of the
+    preconditions table, tolerances included), the result is bitwise the
+    mapped one, with the same stage and iteration counts, and a refusal
+    names the same load at the mapped voltage. It is tested at `2^±1`
+    and `2^±20`, so a threshold stated in absolute volts, amperes, ohms
+    or volt-amperes shows as a failure.
+- Continuation:
   - `BranchId::UpperVoltageContinuation` comes only from a trace that
     reached `l = 1` from no load with its tangent's load-factor component
     positive at every accepted point and at the landed one. Every
@@ -408,13 +419,17 @@ execution contexts).
     level, the landed point and the nose. The first of these that puts a
     load with a constant-current or constant-power share below its
     `v_min_v` is refused: the family left the law's declared domain.
-- Per-unit homogeneity (plan §6.3.5 O3): under a complete transform of
-    either relation by a power of two (every quantity of the
-    preconditions table, tolerances included), the result is bitwise the
-    mapped one, with the same stage and iteration counts, and a refusal
-    names the same load at the mapped voltage. It is tested at `2^±1`
-    and `2^±20`, so a threshold stated in absolute volts, amperes, ohms
-    or volt-amperes shows as a failure.
+  - Per-unit homogeneity holds for the trace too. The continuation
+    controls are dimensionless and unchanged by the transform, and the
+    tolerances map as for `solve_nonlinear`. Under either relation by a
+    power of two:
+    - the outcome is the same;
+    - `nose_load_factor`, `critical_node` and the trace's counts are
+      bitwise equal, and `v_scale_v`, `nose_voltage_v` and every
+      reported quantity are bitwise mapped.
+    The arclength row's weight `r` is what makes relation 2
+    (`Z x s^2`) bitwise: without it, the network rows scale by `1/s`
+    while the row does not, and partial pivoting reorders at `2^20`.
 - `line`: the partial inductance matrix is exactly symmetric (each pair is
   computed once). Every pair uses the same filament kernel, and Neumann's
   integral is bilinear, so splitting a run into coupled pieces leaves the
@@ -847,6 +862,41 @@ nose tolerance of `1e-11`.
     differences, and at `l = 1` the residual is `solve_nonlinear`'s bit
     for bit;
   - the family label names only what moved.
+
+`tests/continuation_metamorphic.rs` (B-W1-ACNET-04B slice 2) logs one
+JSONL verdict per case, with the slice-1 controls:
+- O3: both relations at `s = 2`, `1/2`, `2^20` and `2^-20`, each bitwise
+  the mapped base (Invariants). The three bases:
+  - 04A slice 3's scaling network reached at its stated loads;
+  - that network folded at eight times its loads (`v_min_v` 20 V);
+  - App. B.10 folded at 1.05 `P_max`.
+- A balanced four-wire Y of App. B.10 loads (neutral 0.2 + j0.05 ohm):
+  - at 1.05 `P_max` it folds at `1/1.05` to `1e-6` relative, with every
+    `|V_LN|` at B.10's nose to `1e-3` V and a phase bus as
+    `critical_node`;
+  - at 0.95 `P_max` it reaches B.10's upper root on every phase to
+    `1e-9` V.
+- A two-load radial 240 V feeder at ten times its loads folds at the
+  oracle's load factor to `1e-6` relative, and at its voltage to `1e-3` V,
+  naming the far bus. The oracle bisects the load multiple 60 times
+  between 1, where `solve_nonlinear` (Newton from the linear start, at
+  most 100 iterations) reaches an equilibrium, and 10, where it does not.
+  It never traces.
+- Cancellation latency, on App. B.10 at 1.2 `P_max` with a 40-rung ladder
+  hung off the source (43 unknowns), with steps of 0.02:
+  - traces capped at 2 and 8 steps are timed, and uncapped the trace runs
+    past 8 steps to its fold;
+  - a request halfway between the two capped times must end the trace
+    within the time of six steps.
+- No report says `unverified`, and none uses L-5's claim words
+  (`verified`, `compliant`, `certified`, `guaranteed`, `safe`,
+  `complete`) as a whole token, case-insensitive.
+  - The reports scanned are every kind the nonlinear and continuation
+    paths return: the linear steady state, both `solve_nonlinear` stages,
+    both trace outcomes, and every refusal kind (Debug and Display).
+  - No source file of the crate contains `unverified` in any case.
+  - The line kernels' `certified` (the range of fs-phs's certified Bessel
+    ratio) is outside these paths, and outside the scan.
 
 ## No-claim boundaries
 

@@ -22,8 +22,11 @@
 //! dimensionless variables `(x / v_scale, l)`, where `v_scale` is the
 //! largest node-group voltage magnitude at no load (1 V when every one is
 //! 0). Each step predicts along the unit tangent and corrects by Newton on
-//! the bordered system `[J_x v_scale, dF/dl; t^T]`, with the analytic
-//! Jacobian of the load's own law and `dF/dl = sum sign I(V)`. A corrector
+//! the bordered system `[J_x v_scale, dF/dl; r t^T]`, with the analytic
+//! Jacobian of the load's own law and `dF/dl = sum sign I(V)`. `r` is the
+//! largest absolute entry of `J_x v_scale` at no load, so the arclength row
+//! scales as the network's rows do under per-unit scaling (O3), and the
+//! pivot order does not change. A corrector
 //! accepts an iterate where the update (volts) and the power mismatch
 //! (volt-amperes) meet the [`NonlinearControls`] tolerances, as Newton does.
 //! A corrector that fails halves the step; growth doubles it, up to
@@ -266,6 +269,7 @@ pub fn trace_load_family(
             loads: &loads,
             controls,
             v_scale: 1.0,
+            row_scale: 1.0,
         },
         stats: TraceStats {
             accepted_steps: 0,
@@ -382,6 +386,9 @@ struct Ctx<'c, 's> {
     loads: &'c [Load<'s>],
     controls: &'c NonlinearControls,
     v_scale: f64,
+    /// The arclength row's weight: the largest absolute entry of
+    /// `J_x v_scale` at no load (1 when every entry is 0).
+    row_scale: f64,
 }
 
 /// The last corrector failure: its cause, and the worst unknown and power
@@ -422,6 +429,16 @@ impl Trace<'_, '_> {
         let largest = vg.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
         self.k.v_scale = if largest > 0.0 { largest } else { 1.0 };
         self.stats.v_scale_v = self.k.v_scale;
+        let Some(j) = jacobian_scaled(self.k.net, self.k.loads, &at.point.x, 0.0) else {
+            self.last.cause = NonConvergenceCause::SingularJacobian;
+            return Err(self.refusal(self.last.cause));
+        };
+        let entry = j.iter().fold(0.0_f64, |m, v| m.max(v.abs())) * self.k.v_scale;
+        self.k.row_scale = if entry > 0.0 && entry.is_finite() {
+            entry
+        } else {
+            1.0
+        };
         let mut along = vec![0.0; 2 * at.point.x.len() + 1];
         if let Some(l) = along.last_mut() {
             *l = 1.0;
@@ -810,9 +827,9 @@ fn load_draw(k: &Ctx<'_, '_>, x: &[C64]) -> Option<Vec<C64>> {
     Some(draw)
 }
 
-/// The LU factor of the bordered matrix `[J_x v_scale, dF/dl; row]` at
-/// `p`, in real form (`2n + 1`); `None` where a law is undefined or the
-/// matrix has no pivot.
+/// The LU factor of the bordered matrix `[J_x v_scale, dF/dl; r row]` at
+/// `p`, in real form (`2n + 1`), with `r` the context's `row_scale`; `None`
+/// where a law is undefined or the matrix has no pivot.
 fn bordered(k: &Ctx<'_, '_>, p: &Point, row: &[f64]) -> Option<fs_la::factor::Lu> {
     let m = 2 * p.x.len();
     let order = m + 1;
@@ -828,7 +845,9 @@ fn bordered(k: &Ctx<'_, '_>, p: &Point, row: &[f64]) -> Option<fs_la::factor::Lu
         a[2 * u * order + m] = d.re;
         a[(2 * u + 1) * order + m] = d.im;
     }
-    a[m * order..].copy_from_slice(row);
+    for (slot, &t) in a[m * order..].iter_mut().zip(row) {
+        *slot = t * k.row_scale;
+    }
     lu(&a, order).ok()
 }
 
@@ -838,7 +857,7 @@ fn arc_step(k: &Ctx<'_, '_>, p: &Point, f: &[C64], arc: Arc<'_>) -> Option<(Vec<
     let m = 2 * p.x.len();
     let factor = bordered(k, p, arc.tangent)?;
     let mut rhs: Vec<f64> = f.iter().flat_map(|r| [-r.re, -r.im]).collect();
-    rhs.push(arc.ds - offset(k, arc, p));
+    rhs.push((arc.ds - offset(k, arc, p)) * k.row_scale);
     factor.solve(&mut rhs);
     let dx: Vec<C64> = (0..p.x.len())
         .map(|u| C64::new(rhs[2 * u], rhs[2 * u + 1]).scale(k.v_scale))
@@ -968,6 +987,7 @@ mod tests {
                 loads: &loads,
                 controls: &controls,
                 v_scale: 120.0,
+                row_scale: 1.0,
             };
             let x = vec![C64::new(111.0, -7.0), C64::new(104.0, -12.0)];
             let at = |lambda: f64, x: &[C64]| {
