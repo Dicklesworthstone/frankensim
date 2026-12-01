@@ -2943,6 +2943,25 @@ The whole-duct entropy check covers the actual gas endpoints and the local
 ledger covers the inviscid transport leg. A refused or cancelled step leaves
 both accepted gas and pole histories available for replay.
 
+`DgDuct<GasState>::nonlinear_euler_viscothermal` also binds the thermal
+shunt of that same uniform circular law. It converts the pressure-rate
+shunt to a temperature-rate admittance at the stamped reference state.
+The interlacing zeros of the positive pole measure determine positive heat
+capacities and conductances in parallel with a fixed-temperature reservoir.
+Construction checks the reconstructed pressure shunt against the original
+at its fit-grid frequencies.
+
+The wall half-step takes viscous exchange before thermal exchange on the
+first leg and reverses that order on the second. The thermal exchange holds
+the gas at the ratio of its isochoric energy and entropy increments and
+advances each wall branch at that temperature. Gas total energy supplies
+the signed heat retained by the branches and transferred to the reservoir.
+The step reports each heat transfer, the reservoir and branch entropy
+change, and the nonnegative contact production. The combined check includes
+gas, viscous poles, thermal capacities and reservoir heat. The local
+element ledger continues to audit inviscid transport separately. Gas state,
+both wall histories, reservoir heat and the transport ledger commit together.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate

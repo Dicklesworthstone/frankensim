@@ -76,6 +76,29 @@ impl MixtureGas {
     }
 }
 
+impl MixtureGas {
+    /// Isochoric energy and entropy density increments [J/m³, J/(m³ K)] for
+    /// a fixed set of partial densities and two admitted temperatures.
+    pub fn isochoric_caloric_change(
+        &self,
+        densities: &[f64],
+        temperatures_k: [f64; 2],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<[f64; 2], Error> {
+        let law = LocalCaloric::new(self, densities)?;
+        let [before, after] = temperatures_k;
+        let energy = law.internal_energy_change(before, after, &mut cancelled)?;
+        // At fixed constituent densities pressure is proportional to T.
+        // Only its ratio enters the original entropy interval.
+        let entropy = law.entropy_change(before, before, after, after, &mut cancelled)?;
+        let values = [law.density * energy, law.density * entropy];
+        if !values.into_iter().all(f64::is_finite) {
+            return Err(Error::Invalid("unrepresentable isochoric caloric change"));
+        }
+        Ok(values)
+    }
+}
+
 /// Borrows an already admitted owner and current trace; construction and all
 /// successful evaluations allocate nothing and never rebuild a frozen owner.
 pub(super) struct LocalCaloric<'a> {

@@ -11,6 +11,8 @@ mod step;
 pub use step::{DgEulerElementEntropy, DgEulerStep, DgEulerStepControl, DgEulerStepper};
 mod viscous;
 pub use viscous::DgEulerViscousReport;
+mod thermal;
+pub use thermal::DgEulerThermalReport;
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 
@@ -75,6 +77,27 @@ impl DgDuct<GasState> {
         };
         let spatial = self.euler_geometry(gas)?;
         let wall = viscous::ViscousWall::new(&spatial, law, self.gas.density)?;
+        Ok(spatial.into_viscous_stepper(wall))
+    }
+
+    /// Start closed full-energy DG with the admitted uniform Bessel series
+    /// and thermal shunt stamped by [Self::with_viscothermal].
+    ///
+    /// The outer reservoir is held at the stamped material temperature.
+    /// The evolving wall temperatures and accumulated reservoir heat
+    /// participate in the combined energy and entropy balances.
+    pub fn nonlinear_euler_viscothermal<'a>(
+        &'a self,
+        gas: &'a MixtureGas,
+    ) -> Result<DgEulerStepper<'a>, Error> {
+        let Some(super::viscothermal::ViscothermalMemory::Uniform(law)) = &self.viscothermal else {
+            return Err(Error::Invalid(
+                "full-energy Euler DG requires uniform Bessel pole data",
+            ));
+        };
+        let spatial = self.euler_geometry(gas)?;
+        let mut wall = viscous::ViscousWall::new(&spatial, law, self.gas.density)?;
+        wall.thermal = Some(thermal::ThermalWall::new(&spatial, law)?);
         Ok(spatial.into_viscous_stepper(wall))
     }
 

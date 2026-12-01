@@ -1010,3 +1010,247 @@ fn bessel_series_one_pascal_clock_ladder_matches_independent_linear_mode_and_hea
     println!("bessel_fine_mesh_error_pa={space_error:e}");
     assert!(space_error < 0.5 * ladder[3].1);
 }
+
+fn matched_nitrogen_medium(gas: &MixtureGas) -> (GasState, f64, f64) {
+    let pressure = 101_325.0;
+    let temperature = 293.15;
+    let molar_mass = 0.0280134;
+    let density = pressure * molar_mass / (R * temperature);
+    let ambient = gas.conserved(&[density], 0.0, pressure).unwrap();
+    let sound = gas
+        .primitive(ambient.as_cell(), || false)
+        .unwrap()
+        .sound_speed;
+    let spec = GasSpec {
+        molar_mass: molar_mass * fs_material::gas::R_USSA_1976 / R,
+        gamma: density * sound * sound / pressure,
+        ..GasSpec::dry_air_ussa1976()
+    };
+    (
+        GasState::try_new(&spec, temperature, pressure).unwrap(),
+        density,
+        sound,
+    )
+}
+
+#[test]
+fn bessel_thermal_wall_closes_combined_balance_and_rolls_back() {
+    let gas = nitrogen();
+    let (medium, density, _) = matched_nitrogen_medium(&gas);
+    let duct = wall_duct(&medium, 3, 3);
+    let mut stepper = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+    let mut twin = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+    let shunt = stepper.thermal_shunt_relative_error().unwrap();
+    assert!(shunt < 1e-9);
+    let ambient = gas.conserved(&[density], 0.0, medium.pressure).unwrap();
+    let mut equilibrium = vec![ambient; duct.node_positions().len()];
+    let quiet = stepper
+        .advance(&mut equilibrium, &[], control(1e-6), || false)
+        .unwrap();
+    let quiet_thermal = quiet.thermal.unwrap();
+    assert!(quiet_thermal.storage_change_j.abs() < 1e-15);
+    assert!(quiet_thermal.reservoir_heat_j.abs() < 1e-15);
+    assert!(quiet_thermal.entropy_production_j_k.abs() < 1e-26);
+    for state in equilibrium {
+        let prim = gas.primitive(state.as_cell(), || false).unwrap();
+        assert!((prim.pressure - medium.pressure).abs() < 1e-9);
+        assert!(prim.velocity.abs() < 1e-12);
+    }
+    let mut stepper = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+    let warm_pressure = medium.pressure * (320.0 / medium.temperature);
+    let warm = gas.conserved(&[density], 0.0, warm_pressure).unwrap();
+    let mut states = vec![warm; duct.node_positions().len()];
+    let mut reference = states.clone();
+    let volumes = stepper.nodal_volumes_m3().to_vec();
+    let initial_energy = gas_energy(&states, &volumes);
+    let mut worst_energy = 0.0_f64;
+    let mut minimum_entropy = f64::INFINITY;
+    let mut bath_heat = 0.0;
+    let mut produced_entropy = 0.0;
+    let dt = 1e-6;
+    for _ in 0..24 {
+        let old_thermal = stepper.thermal_wall_energy_j().unwrap();
+        let step = stepper
+            .advance(&mut states, &[], control(dt), || false)
+            .unwrap();
+        assert_eq!(step.duration_s, dt);
+        let thermal = step.thermal.unwrap();
+        let physical_entropy = step.entropy.entropy_change_j_k + thermal.wall_entropy_change_j_k;
+        assert!(step.entropy.entropy_change_j_k < 0.0);
+        assert!(physical_entropy > 0.0 && thermal.entropy_production_j_k > 0.0);
+        assert!(
+            (physical_entropy - thermal.entropy_production_j_k).abs()
+                < 1e-7 * thermal.entropy_production_j_k,
+            "gas-plus-wall entropy={physical_entropy:e} contact production={:e}",
+            thermal.entropy_production_j_k
+        );
+        assert!(thermal.reservoir_heat_j > 0.0 && thermal.storage_change_j > 0.0);
+        bath_heat += thermal.reservoir_heat_j;
+        produced_entropy += thermal.entropy_production_j_k;
+        let new_thermal = stepper.thermal_wall_energy_j().unwrap();
+        let combined =
+            gas_energy(&states, &volumes) + stepper.viscous_wall_storage_j().unwrap() + new_thermal;
+        let residual = (combined - initial_energy).abs() / initial_energy.abs();
+        worst_energy = worst_energy.max(residual);
+        minimum_entropy = minimum_entropy.min(physical_entropy);
+        assert!(residual < 1e-12 && step.energy_residual_j.abs() < 1e-12 * initial_energy.abs());
+        let thermal_defect =
+            new_thermal - old_thermal - thermal.storage_change_j - thermal.reservoir_heat_j;
+        assert!(thermal_defect.abs() < 1e-13 * initial_energy.abs());
+        assert_eq!(
+            twin.advance(&mut reference, &[], control(dt), || false)
+                .unwrap(),
+            step
+        );
+    }
+    println!(
+        "thermal_shunt_error={shunt:e} gas_plus_wall_relative_energy={worst_energy:e} minimum_step_entropy_j_k={minimum_entropy:e} bath_heat_j={bath_heat:e} contact_entropy_j_k={produced_entropy:e}"
+    );
+    let checkpoint = states.clone();
+    let viscous = stepper.viscous_wall_storage_j();
+    let thermal = stepper.thermal_wall_energy_j();
+    let elements = stepper.last_element_entropy().to_vec();
+    let mut hot = checkpoint.clone();
+    *hot.last_mut().unwrap() = gas
+        .conserved(
+            &[density],
+            250.0,
+            medium.pressure * (999.999_999_99 / medium.temperature),
+        )
+        .unwrap();
+    let hot_checkpoint = hot.clone();
+    let error = stepper.advance(&mut hot, &[], control(dt), || false);
+    assert!(
+        matches!(&error, Err(Error::StepRetries { last, .. }) if **last == Error::EnergyDomain),
+        "{error:?}"
+    );
+    assert_eq!(hot, hot_checkpoint);
+    assert_eq!(stepper.viscous_wall_storage_j(), viscous);
+    assert_eq!(stepper.thermal_wall_energy_j(), thermal);
+    assert_eq!(stepper.last_element_entropy(), elements);
+    let mut polls = 0;
+    let replay = twin
+        .advance(&mut reference, &[], control(dt), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    let mut observed = 0;
+    assert_eq!(
+        stepper.advance(&mut states, &[], control(dt), || {
+            observed += 1;
+            observed == polls
+        }),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(states, checkpoint);
+    assert_eq!(stepper.viscous_wall_storage_j(), viscous);
+    assert_eq!(stepper.thermal_wall_energy_j(), thermal);
+    assert_eq!(stepper.last_element_entropy(), elements);
+    assert_eq!(
+        stepper
+            .advance(&mut states, &[], control(dt), || false)
+            .unwrap(),
+        replay
+    );
+    assert_eq!(states, reference);
+    assert_eq!(
+        stepper.viscous_wall_storage_j(),
+        twin.viscous_wall_storage_j()
+    );
+    assert_eq!(
+        stepper.thermal_wall_energy_j(),
+        twin.thermal_wall_energy_j()
+    );
+    assert_eq!(stepper.last_element_entropy(), twin.last_element_entropy());
+}
+
+#[test]
+fn bessel_viscothermal_one_pascal_clock_ladder_matches_linear_dg() {
+    use std::f64::consts::PI;
+
+    let gas = nitrogen();
+    let (medium, density, sound) = matched_nitrogen_medium(&gas);
+    let duct = wall_duct(&medium, 5, 4);
+    let area = PI * WALL_RADIUS.powi(2);
+    let bulk = density * sound.powi(2);
+    let duration = 240e-6;
+    let linear_dt = 2e-6;
+    let prop = duct.propagator(linear_dt, 2e-12).unwrap();
+    let mut linear = duct.project_initial_state(|x| (PI * x / LENGTH).cos(), |_| 0.0);
+    let initial_pressure = linear.pressure().to_vec();
+    for _ in 0..120 {
+        prop.step(&mut linear, &[]).unwrap();
+    }
+    prop.sync_nodal(&mut linear).unwrap();
+    let norm = |a: &[[f64; 2]], b: &[[f64; 2]]| {
+        a.iter().zip(b).fold([0.0_f64; 2], |mut out, (a, b)| {
+            for i in 0..2 {
+                out[i] = out[i].max((a[i] - b[i]).abs());
+            }
+            out
+        })
+    };
+    let expected: Vec<_> = linear
+        .pressure()
+        .iter()
+        .zip(linear.volume_flow())
+        .map(|(&p, &q)| [p, density * sound * q / area])
+        .collect();
+    let solve = |steps: usize| {
+        let dt = duration / steps as f64;
+        let [minus, plus] = [-1.0, 1.0].map(|sign| {
+            let mut stepper = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+            let mut states: Vec<_> = initial_pressure
+                .iter()
+                .map(|p| {
+                    let dp = sign * p;
+                    gas.conserved(&[density + dp / sound.powi(2)], 0.0, medium.pressure + dp)
+                        .unwrap()
+                })
+                .collect();
+            let volumes = stepper.nodal_volumes_m3().to_vec();
+            let initial_energy = gas_energy(&states, &volumes);
+            for _ in 0..steps {
+                let step = stepper
+                    .advance(&mut states, &[], control(dt), || false)
+                    .unwrap();
+                assert_eq!(step.duration_s, dt);
+                assert!(step.energy_residual_j.abs() < 1e-12 * initial_energy.abs());
+                assert!(step.thermal.unwrap().entropy_production_j_k >= 0.0);
+            }
+            let energy = gas_energy(&states, &volumes)
+                + stepper.viscous_wall_storage_j().unwrap()
+                + stepper.thermal_wall_energy_j().unwrap();
+            assert!((energy - initial_energy).abs() < 1e-12 * initial_energy.abs());
+            states
+                .iter()
+                .map(|state| {
+                    let prim = gas.primitive(state.as_cell(), || false).unwrap();
+                    [prim.pressure, density * sound * prim.velocity]
+                })
+                .collect::<Vec<_>>()
+        });
+        let field: Vec<_> = minus
+            .iter()
+            .zip(plus)
+            .map(|(a, b)| [0.5 * (b[0] - a[0]), 0.5 * (b[1] - a[1])])
+            .collect();
+        let [p, u] = norm(&field, &expected);
+        println!(
+            "thermal_clock_steps={steps} pressure_gap_pa={p:e} velocity_gap_m_s={:e} normalized_gaps={:?}",
+            u / (density * sound),
+            [p / bulk, u / bulk]
+        );
+        assert!(p / bulk < 1e-8 && u / bulk < 1e-8);
+        field
+    };
+    let ladder = [384, 768, 1536, 3072].map(solve);
+    let adjacent = [0, 1, 2].map(|i| {
+        let [p, u] = norm(&ladder[i], &ladder[i + 1]);
+        p.max(u)
+    });
+    let ratios = [adjacent[0] / adjacent[1], adjacent[1] / adjacent[2]];
+    println!("thermal_adjacent_clock_differences_pa={adjacent:?} ratios={ratios:?}");
+    assert!(ratios.into_iter().all(|r| (3.0..=5.0).contains(&r)));
+}

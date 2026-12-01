@@ -431,7 +431,23 @@ impl MixtureGas {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
         self.prepare_closed_storage_entropy(previous, volumes_m3, controls, &mut cancelled)?
-            .admit::<false>(trial, |_, _, _| {}, &mut cancelled)
+            .admit::<false>(trial, 0.0, |_, _, _| {}, &mut cancelled)
+    }
+
+    /// Admit a fixed-volume gas field together with the independently
+    /// accounted entropy change of its thermal wall and reservoir [J/K].
+    /// The report gives gas entropy. Admission checks gas plus wall.
+    pub fn admit_closed_storage_entropy_with_wall(
+        &self,
+        previous: &[Conserved],
+        trial: &[Conserved],
+        volumes_m3: &[f64],
+        wall_entropy_change_j_k: f64,
+        controls: MolecularEntropyControl,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<MolecularEntropyReport, FlowError> {
+        self.prepare_closed_storage_entropy(previous, volumes_m3, controls, &mut cancelled)?
+            .admit::<false>(trial, wall_entropy_change_j_k, |_, _, _| {}, &mut cancelled)
     }
 
     /// Bind one fixed-volume field to the original source entropy reference.
@@ -509,16 +525,17 @@ impl ClosedStorageEntropy<'_> {
         visit: impl FnMut(usize, f64, f64),
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        self.admit::<true>(trial, visit, &mut cancelled)
+        self.admit::<true>(trial, 0.0, visit, &mut cancelled)
     }
 
     fn admit<const VISIT: bool>(
         mut self,
         trial: &[Conserved],
+        wall_entropy_change_j_k: f64,
         mut visit: impl FnMut(usize, f64, f64),
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        if self.previous.len() != trial.len() {
+        if self.previous.len() != trial.len() || !wall_entropy_change_j_k.is_finite() {
             return Err(FlowError::EntropyDomain("closed gas storage dimensions"));
         }
         for (i, ((old, new), &volume)) in self
@@ -553,7 +570,18 @@ impl ClosedStorageEntropy<'_> {
                 visit(i, scalar(self.account.trial_entropy - prior)?, capacity);
             }
         }
-        self.account.admit_single_step(self.gas, cancelled)?;
+        if wall_entropy_change_j_k == 0.0 {
+            self.account.admit_single_step(self.gas, cancelled)?;
+        } else {
+            let mut report = self.account.complete_report_with_wall(
+                self.gas,
+                Dd::from_f64(wall_entropy_change_j_k),
+                cancelled,
+            )?;
+            report.minimum_step_entropy_change_j_k =
+                scalar(self.account.trial_entropy + Dd::from_f64(wall_entropy_change_j_k))?;
+            self.account.report = report;
+        }
         poll(cancelled)?;
         Ok(self.account.report())
     }
@@ -1098,9 +1126,18 @@ impl EntropyTracker {
         gas: &MixtureGas,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
+        self.complete_report_with_wall(gas, Dd::ZERO, cancelled)
+    }
+
+    fn complete_report_with_wall(
+        &self,
+        gas: &MixtureGas,
+        wall_entropy: Dd,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<MolecularEntropyReport, FlowError> {
         let relative = self.inventory(gas.species_count(), true)?;
         let input = self.boundary.as_ref().map_or(Dd::ZERO, |b| b.total.input);
-        let change = scalar(self.trial_entropy - input)?;
+        let change = scalar(self.trial_entropy - input + wall_entropy)?;
         if change < -self.controls.absolute_tolerance_j_k {
             return Err(FlowError::EntropyDecrease {
                 change_j_k: change,

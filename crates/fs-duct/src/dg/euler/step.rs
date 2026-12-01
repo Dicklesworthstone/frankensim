@@ -1,6 +1,7 @@
 //! Closed-gas SSP-RK2 with transactional source-state admission.
 
 use super::DgEulerSpatial;
+use super::thermal::DgEulerThermalReport;
 use super::viscous::{DgEulerViscousReport, ViscousWall};
 use fs_gas::multicomponent::{
     ClosedStorageEntropy, Conserved, Error, MixtureEntropyControl, MixtureEntropyReport,
@@ -35,6 +36,8 @@ pub struct DgEulerStep {
     pub minimum_element_entropy_production_relative: f64,
     /// Series work, storage and heat when a viscous wall is bound.
     pub viscous: Option<DgEulerViscousReport>,
+    /// Finite thermal storage, reservoir heat and produced entropy.
+    pub thermal: Option<DgEulerThermalReport>,
 }
 
 /// Physical entropy balance in a common source-normalized chart [J/K].
@@ -144,6 +147,24 @@ impl DgEulerStepper<'_> {
             .map(|wall| wall.storage_j(&self.spatial.volumes))
     }
 
+    /// Accepted thermal wall energy including signed reservoir heat [J].
+    pub fn thermal_wall_energy_j(&self) -> Option<f64> {
+        self.viscous
+            .as_ref()?
+            .thermal
+            .as_ref()
+            .map(|wall| wall.storage_j(&self.spatial.volumes))
+    }
+
+    /// Worst relative pressure-shunt reconstruction error on the bound band.
+    pub fn thermal_shunt_relative_error(&self) -> Option<f64> {
+        self.viscous
+            .as_ref()?
+            .thermal
+            .as_ref()
+            .map(|wall| wall.shunt_error())
+    }
+
     /// Advance the given state using fixed subcell weights in both SSP stages.
     ///
     /// The requested duration is capped by the acoustic clock and may be
@@ -216,10 +237,12 @@ impl DgEulerStepper<'_> {
                         duration_s,
                         cancelled,
                     )
-                    .map(|(entropy, energy, minimum, wall)| (entropy, energy, minimum, Some(wall))),
+                    .map(|(entropy, energy, minimum, wall, thermal)| {
+                        (entropy, energy, minimum, Some(wall), thermal)
+                    }),
                 None => self
                     .attempt(states, subcell_fractions, control, duration_s, cancelled)
-                    .map(|(entropy, energy, minimum)| (entropy, energy, minimum, None)),
+                    .map(|(entropy, energy, minimum)| (entropy, energy, minimum, None, None)),
             };
             match attempt {
                 Ok((
@@ -227,6 +250,7 @@ impl DgEulerStepper<'_> {
                     energy_residual_j,
                     minimum_element_entropy_production_relative,
                     viscous,
+                    thermal,
                 )) => {
                     if cancelled() {
                         return Err(Error::Cancelled);
@@ -244,6 +268,7 @@ impl DgEulerStepper<'_> {
                         energy_residual_j,
                         minimum_element_entropy_production_relative,
                         viscous,
+                        thermal,
                     });
                 }
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -320,8 +345,17 @@ impl DgEulerStepper<'_> {
         control: DgEulerStepControl,
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(MixtureEntropyReport, f64, f64, DgEulerViscousReport), Error> {
-        let first = wall.begin(&self.spatial, states, dt, cancelled)?;
+    ) -> Result<
+        (
+            MixtureEntropyReport,
+            f64,
+            f64,
+            DgEulerViscousReport,
+            Option<DgEulerThermalReport>,
+        ),
+        Error,
+    > {
+        let (first, thermal_first) = wall.begin(&self.spatial, states, dt, cancelled)?;
         let speed = self.prepare_transport(&wall.pre_transport, subcell_fractions, cancelled)?;
         self.check_clock(speed, dt, control.cfl)?;
         let (_, _, minimum) = self.attempt(
@@ -331,7 +365,7 @@ impl DgEulerStepper<'_> {
             dt,
             cancelled,
         )?;
-        let last = wall.end(&self.spatial, &mut self.final_trial, cancelled)?;
+        let (last, thermal_last) = wall.end(&self.spatial, &mut self.final_trial, cancelled)?;
         let viscous = DgEulerViscousReport {
             work_from_gas_j: first.work_from_gas_j + last.work_from_gas_j,
             storage_change_j: first.storage_change_j + last.storage_change_j,
@@ -340,15 +374,21 @@ impl DgEulerStepper<'_> {
                 .maximum_relative_work_residual
                 .max(last.maximum_relative_work_residual),
         };
-        let balance = self.energy_balance(states, viscous.storage_change_j)?;
-        let entropy = self.spatial.gas.admit_closed_storage_entropy(
+        let thermal = thermal_first
+            .zip(thermal_last)
+            .map(|(first, last)| first.combine(last));
+        let wall_change = viscous.storage_change_j
+            + thermal.map_or(0.0, |t| t.storage_change_j + t.reservoir_heat_j);
+        let balance = self.energy_balance(states, wall_change)?;
+        let entropy = self.spatial.gas.admit_closed_storage_entropy_with_wall(
             states,
             &self.final_trial,
             &self.spatial.volumes,
+            thermal.map_or(0.0, |t| t.wall_entropy_change_j_k),
             control.entropy,
             cancelled,
         )?;
-        Ok((entropy, balance, minimum, viscous))
+        Ok((entropy, balance, minimum, viscous, thermal))
     }
 
     fn check_clock(&self, speed: f64, dt: f64, maximum: f64) -> Result<(), Error> {

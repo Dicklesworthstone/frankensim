@@ -1,6 +1,7 @@
 //! Passive Bessel series source in the conservative gas energy chart.
 
 use super::DgEulerSpatial;
+use super::thermal::{DgEulerThermalReport, ThermalWall};
 use fs_gas::multicomponent::{Conserved, Error, MixtureGas};
 use fs_math::{dd::Dd, det};
 use fs_phs::ZkDiffusive;
@@ -42,6 +43,7 @@ pub(super) struct ViscousWall {
     accepted: Vec<f64>,
     trial: Vec<f64>,
     pub(super) pre_transport: Vec<Conserved>,
+    pub(super) thermal: Option<ThermalWall>,
 }
 
 impl ViscousWall {
@@ -88,6 +90,7 @@ impl ViscousWall {
             accepted: vec![0.0; count],
             trial: vec![0.0; count],
             pre_transport: vec![blank; spatial.volumes.len()],
+            thermal: None,
         })
     }
 
@@ -97,7 +100,7 @@ impl ViscousWall {
         states: &[Conserved],
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<DgEulerViscousReport, Error> {
+    ) -> Result<(DgEulerViscousReport, Option<DgEulerThermalReport>), Error> {
         self.series.prepare(0.5 * dt)?;
         self.trial.copy_from_slice(&self.accepted);
         for (trial, old) in self.pre_transport.iter_mut().zip(states) {
@@ -107,13 +110,22 @@ impl ViscousWall {
             trial.momentum = old.momentum;
             trial.energy = old.energy;
         }
-        self.series.apply(
+        let viscous = self.series.apply(
             spatial.gas,
             &spatial.volumes,
             &mut self.pre_transport,
             &mut self.trial,
             cancelled,
-        )
+        )?;
+        let thermal = self
+            .thermal
+            .as_mut()
+            .map(|wall| {
+                wall.begin(dt)?;
+                wall.apply(spatial, &mut self.pre_transport, cancelled)
+            })
+            .transpose()?;
+        Ok((viscous, thermal))
     }
 
     pub(super) fn end(
@@ -121,18 +133,28 @@ impl ViscousWall {
         spatial: &DgEulerSpatial<'_>,
         states: &mut [Conserved],
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<DgEulerViscousReport, Error> {
-        self.series.apply(
+    ) -> Result<(DgEulerViscousReport, Option<DgEulerThermalReport>), Error> {
+        // Reverse the source ordering around the inviscid transport step.
+        let thermal = self
+            .thermal
+            .as_mut()
+            .map(|wall| wall.apply(spatial, states, cancelled))
+            .transpose()?;
+        let viscous = self.series.apply(
             spatial.gas,
             &spatial.volumes,
             states,
             &mut self.trial,
             cancelled,
-        )
+        )?;
+        Ok((viscous, thermal))
     }
 
     pub(super) fn commit(&mut self) {
         core::mem::swap(&mut self.accepted, &mut self.trial);
+        if let Some(wall) = &mut self.thermal {
+            wall.commit();
+        }
     }
 
     pub(super) fn storage_j(&self, volumes: &[f64]) -> f64 {
