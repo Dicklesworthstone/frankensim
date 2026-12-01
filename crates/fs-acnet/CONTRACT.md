@@ -314,6 +314,13 @@ execution contexts).
   - Only a Newton failure is `NonConvergence`; the fixed point alone never
     ends in it. Non-convergence is a refusal, never read as voltage
     collapse or as the absence of an equilibrium.
+  - Per-unit homogeneity (plan §6.3.5 O3): under a complete transform of
+    either relation by a power of two (every quantity of the
+    preconditions table, tolerances included), the result is bitwise the
+    mapped one, with the same stage and iteration counts, and a refusal
+    names the same load at the mapped voltage. It is tested at `2^±1`
+    and `2^±20`, so a threshold stated in absolute volts, amperes, ohms
+    or volt-amperes shows as a failure.
 - `line`: the partial inductance matrix is exactly symmetric (each pair is
   computed once). Every pair uses the same filament kernel, and Neumann's
   integral is bilinear, so splitting a run into coupled pieces leaves the
@@ -626,6 +633,58 @@ verdict per case:
   residual on a network with line-to-neutral and line-to-line loads, and
   each load's derivative matches central differences in three
   directions.
+
+`tests/nonlinear_o3.rs` (B-W1-ACNET-04A slice 3) logs one JSONL verdict
+per case, at both stages: the fixed point (Anderson depth 3, capped at
+200, then Newton) and Newton from the linear start.
+- O3 per-unit scaling, both relations of §6.3.5. Relation 1 is `V x s,
+  Z x s`: currents unchanged, power `x s`. Relation 2 is `V x s,
+  Z x s^2`: currents `x 1/s`, power unchanged. The network has every
+  element kind but the switch: an ideal and a Thevenin source, a mesh, a
+  coupled two-conductor series branch with shunt admittance, an ideal tie
+  and a current draw, and ZIP loads that are mixed, constant-current,
+  constant-power and Z+P. The transform scales every quantity of the
+  preconditions table that 04A has: source EMFs, impedances, shunt
+  admittances, current sources, each ZIP load's `v_ref_v`, `s_ref_va` and
+  `v_min_v`, and both tolerances.
+  - At `s = 2`, `1/2`, `2^20` and `2^-20`, every voltage, current, power,
+    residual and achieved value is bitwise the mapped one, with the same
+    stage and iteration counts. The far scales expose any absolute
+    threshold.
+  - At `s = 1/120` and `13.8`, voltages, currents and powers agree to
+    `1e-10` relative.
+  - App. B.10's `v_min_v` 80 V refusal at `s = 2` names the same load, at
+    exactly twice the voltage and minimum, under both relations.
+- Negative controls, each logged "invalid transform, not a solver
+  failure": App. G's "V x s, Z x s^2, currents unchanged" (the complete
+  transform at `s = 2` halves every current); and the transform leaving
+  `v_min_v` unscaled (at `s = 2` the refusal at 73.5 V becomes an
+  accepted 147.1 V).
+- Load monotonicity, restricted (C066, R18.5). A test-side predicate is
+  asserted before the run: one ideal source at the reference, impedances
+  resistive or lagging, line-to-neutral ZIP loads that are resistive or
+  lagging with nonnegative shares, no other element kinds, and a radial
+  series network. On a radial 240 V feeder with a lateral, raising every
+  load by `k` = 0.25, 0.5, 0.75, 1 and 1.25 at fixed shares and power
+  factor lowers every `|V|` strictly. A capacitor bank, a leading load
+  and a loop are each excluded by the predicate, never failed.
+- Three-phase, 120 V phases behind App. B.10's impedance:
+  - a balanced four-wire Y of B.10 loads at 0.95 `P_max` (neutral
+    0.2 + j0.05 ohm) is B.10 per phase: each `|V_LN|` is the upper root to
+    `1e-9` V, the phases are 120 degrees apart to `1e-9` V, and the
+    neutral current is at most `1e-9` of the phase current;
+  - a balanced delta of constant-power loads at 0.9 `P_max` each is its
+    per-phase equivalent: `|V_LL|` is `sqrt(3)` times B.10's upper root
+    at that power, to `1e-9` V, and each leg absorbs `S` to `1e-9`
+    relative;
+  - with one phase loaded, the neutral current equals that phase's
+    current to `1e-9` relative;
+  - an unbalanced four-wire case (constant-power, mixed and
+    constant-current loads at 0.4, 0.25 and 0.15 `P_max`) has no closed
+    form, and none is claimed: both stages close KCL and power balance to
+    `1e-9` relative, agree on every node voltage to `1e-9` V, the neutral
+    carries the three load currents to `1e-9` relative, and the load
+    neutral shifts by more than 0.1 V.
 
 ## No-claim boundaries
 
