@@ -12,6 +12,8 @@
 #      its rounding mechanisms.
 #   4. FS-WASM STANDALONE: the nested fs-wasm workspace (native unit
 #      tests; the browser build itself stays a wasm-pack lane).
+#   5. PERCUSSION AUDIO: fast descriptor, reference and bench regression tests;
+#      physical renders remain an explicit, bounded per-piece lane.
 #
 # Every lane writes its COMPLETE log and a provisional JSONL verdict to a
 # unique run directory. The terminal seal binds all preceding rows to root +
@@ -191,6 +193,17 @@ if [[ "$CONFIRMED_HEAD" != "$HEAD_SHA" \
   exit 1
 fi
 PROVENANCE_STATE="provisional"
+
+# ---- Percussion measurements and acceptance refusals (no physical renders) ----
+PERCUSSION_TEST_LOG="$LOG_DIR/percussion-audio-tests.log"
+if bash scripts/ci/percussion_audio.sh --tests-only >"$PERCUSSION_TEST_LOG" 2>&1; then
+  row "percussion-audio-tests" "pass" \
+    "descriptor, reference and bench regressions; no acoustic qualification" "$PERCUSSION_TEST_LOG"
+else
+  row "percussion-audio-tests" "fail" \
+    "percussion benchmark tests failed or exceeded their time budget" "$PERCUSSION_TEST_LOG"
+  FAILURES=$((FAILURES + 1))
+fi
 
 # ---- Lane set derived from cargo metadata (all required-feature targets) ----
 LANES_FILE="$LOG_DIR/gated_lanes.tsv"
@@ -529,6 +542,10 @@ root = pathlib.Path(".")
 patterns = (
     ".cargo/config.toml", "Cargo.toml", "Cargo.lock", "rust-toolchain.toml",
     "constellation.lock", "scripts/ci/*.sh", "xtask/src/**/*.rs",
+    "apps/instrument-lab/tools/*percussion*.py",
+    "apps/instrument-lab/tools/instrgrade/kitdecay.py",
+    "data/instruments/percussion-*.json",
+    "crates/fs-couple/examples/percussion/estimated*",
     "tools/oracle/Cargo.toml", "tools/oracle/Cargo.lock",
     "tools/oracle/README.md", "tools/oracle/src/**/*.rs",
     "tools/cert-kernel/Cargo.toml", "tools/cert-kernel/Cargo.lock",
@@ -611,7 +628,7 @@ if [[ "$SNAPSHOT_AFTER" == "$SNAPSHOT_BEFORE" \
 fi
 
 python3 - "$HEAD_SHA" "$DIRTY" "$SNAPSHOT_BEFORE" "$SNAPSHOT_AFTER" \
-  "$CONSTELLATION_LOCK_HASH" "$((LANE_COUNT + 11))" "$FAILURES" "$LOG_DIR" <<'PY' | tee -a "$VERDICTS"
+  "$CONSTELLATION_LOCK_HASH" "$((LANE_COUNT + 12))" "$FAILURES" "$LOG_DIR" <<'PY' | tee -a "$VERDICTS"
 import json
 import sys
 

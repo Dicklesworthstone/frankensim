@@ -12,13 +12,14 @@ python3 -m venv .venv-percussion
 python3 -m pip install numpy==2.3.5 scipy==1.17.0
 cargo run --manifest-path tools/bootstrap/Cargo.toml
 cargo build --release --locked -p fs-couple --example percussion
-python3 apps/instrument-lab/tools/percussion_bench.py \
+bash scripts/ci/percussion_audio.sh \
     --renderer target/release/examples/percussion \
     --piece snare --out results/snare --budget-seconds 3100
 ```
 
-Choose a fresh output directory for each invocation. Omitting `--piece` runs
-the whole kit. Each stick or beater plays every combination of two launch
+Choose a fresh output directory and one piece for each worker invocation.
+The underlying Python CLI also accepts the whole kit when `--piece` is omitted.
+Each stick or beater plays every combination of two launch
 speeds and two strike positions. The snare shard renders both wire states at
 all four combinations. For the foot-operated hat the stick stays still and
 the same pedal force curve runs at 55% and 100% amplitude. The public kit
@@ -110,8 +111,10 @@ of nine closed-hat recordings support quiet windows. Those three controls
 therefore require a quiet window. The source and range files identify where
 both an audible centroid and a quiet window were observed across different
 takes. The acceptance result describes these drums, articulations and
-microphones. Listening and physical calibration supply separate evidence for
-instrument claims.
+microphones. All listed recordings contribute to the ranges; there is no
+separate held-out corpus. A pass is therefore a screening result against this
+corpus. Listening, held-out comparisons and physical calibration supply
+separate evidence for broader instrument claims.
 
 The ordinary bench runs offline against the checked-in ranges. To regenerate
 them, install ffmpeg and run the calibration command from the repository root.
@@ -128,15 +131,36 @@ and [measured ranges](../../../../data/instruments/percussion-reference-ranges.j
 
 ## CI and local verification
 
-The Percussion audio acceptance workflow builds one release executable, runs
-the kit in 11 shards with up to three running concurrently, and retains the
-per-shard outputs on failure.
-The same bench command above runs on a DSR worker with the appropriate kit
-and native executable. The numerical checks can be run without the renderer.
+DSR is the repository's required quality runner. Its
+`scripts/ci/quality_lanes.sh` includes the fast descriptor, reference and bench
+regressions as `percussion-audio-tests`, retaining their complete log. Run the
+same tests locally without a renderer:
 
 ```sh
-python3 -m unittest discover -s apps/instrument-lab/tools -p 'test_percussion*.py'
+bash scripts/ci/percussion_audio.sh --tests-only
 ```
+
+Physical acceptance is a separate, explicitly selected shard on a DSR worker
+with the built native executable:
+
+```sh
+bash scripts/ci/percussion_audio.sh \
+    --renderer target/release/examples/percussion \
+    --piece snare --out results/snare --budget-seconds 3000
+```
+
+The wrapper requires GNU `timeout` (`gtimeout` on hosts using that name), limits
+tests to 120 seconds, and bounds a physical shard to 3,500 seconds plus a
+10-second forced-termination grace period. It caps virtual memory at 12 GiB,
+BEM frequency workers at two, and numerical-library threads at one. A host
+unable to set the memory limit refuses the render. Set `PERCUSSION_PYTHON` or
+`PERCUSSION_TIMEOUT_BIN` to select installed executables; the wrapper never
+installs dependencies. Render errors and acoustic failures keep their nonzero
+exit status and the files already written in the fresh output directory.
+
+The retained GitHub Actions workflow documents the same 11-shard kit matrix;
+it is not the required DSR quality gate. Passing the fast tests verifies the
+bench's measurement behavior, and does not qualify any synthesized instrument.
 
 The renderer writes a native receipt to stderr after a successful WAV render.
 Its `fitted_acoustic_band_hz` and `structural_mode_count` describe that physical
