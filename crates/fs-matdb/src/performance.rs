@@ -14,6 +14,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+mod grid;
+use grid::PreparedGrid;
+
 use fs_evidence::ValidityDomain;
 use fs_qty::Dims;
 
@@ -35,6 +38,9 @@ pub enum CurveForm {
     Biquadratic,
     /// `c0 + c1*x + c2*y + c3*x*y`.
     Bilinear,
+    /// Tensor-product linear interpolation, with the last axis varying fastest.
+    /// Construct this form with [`CurveCard::grid`].
+    Grid,
 }
 
 impl CurveForm {
@@ -44,6 +50,7 @@ impl CurveForm {
             Self::Cubic => 1.0,
             Self::Biquadratic => 2.0,
             Self::Bilinear => 3.0,
+            Self::Grid => 4.0,
         }
     }
 
@@ -53,6 +60,7 @@ impl CurveForm {
             Self::Cubic => (1, 4),
             Self::Biquadratic => (2, 6),
             Self::Bilinear => (2, 4),
+            Self::Grid => (0, 0),
         }
     }
 }
@@ -113,6 +121,7 @@ pub struct CurveCard {
     axes: Vec<CurveAxis>,
     rating_point: Vec<f64>,
     divisor: f64,
+    grid: Option<PreparedGrid>,
 }
 
 fn invalid(reason: &'static str) -> MatDbError {
@@ -134,6 +143,96 @@ impl CurveCard {
         normalization: CurveNormalization,
         provenance: Provenance,
     ) -> Result<Self, MatDbError> {
+        let model = Self::definition(
+            form,
+            coefficients,
+            axes,
+            validity,
+            rating_point,
+            normalization,
+            provenance,
+        )?;
+        Self::from_model(&model)
+    }
+
+    /// Construct a rectilinear performance map with the last coordinate varying fastest.
+    ///
+    /// Each node vector uses its axis's source coordinates: a node `u` is at
+    /// `origin + scale*u` in SI. Source values are dimensionless and may be
+    /// explicitly normalized at rating. A singleton axis fixes that coordinate.
+    /// Validity may be narrower than the source grid and may never exceed it.
+    /// Extrapolation uses the nearest source cell, with the ordinary explicit
+    /// flag. At internal knots the derivative uses the right cell; at the
+    /// largest knot it uses the final cell. No smoothness across cells is implied.
+    ///
+    /// The 32-axis compiler bound and 4096-parameter model transport bound apply.
+    pub fn grid(
+        nodes: Vec<Vec<f64>>,
+        values: Vec<f64>,
+        axes: Vec<CurveAxis>,
+        validity: ValidityDomain,
+        rating_point: Vec<f64>,
+        normalization: CurveNormalization,
+        provenance: Provenance,
+    ) -> Result<Self, MatDbError> {
+        if nodes.len() != axes.len() || axes.is_empty() || axes.len() > 32 {
+            return Err(invalid("each of 1 to 32 grid axes requires a node vector"));
+        }
+        let count = nodes
+            .iter()
+            .try_fold(3 + 4 * axes.len(), |n, row| n.checked_add(row.len()))
+            .and_then(|n| n.checked_add(values.len()));
+        if count.is_none_or(|n| n > 4096) {
+            return Err(invalid(
+                "performance grid exceeds model transport parameter bound",
+            ));
+        }
+        let mut model = Self::definition(
+            CurveForm::Grid,
+            values,
+            axes,
+            validity,
+            rating_point,
+            normalization,
+            provenance,
+        )?;
+        model.parameters.insert(
+            "grid.axes".into(),
+            LawParameter {
+                value: nodes.len() as f64,
+                dims: Dims::NONE,
+            },
+        );
+        for (i, row) in nodes.iter().enumerate() {
+            model.parameters.insert(
+                format!("grid.{i}.size"),
+                LawParameter {
+                    value: row.len() as f64,
+                    dims: Dims::NONE,
+                },
+            );
+            for (j, &node) in row.iter().enumerate() {
+                model.parameters.insert(
+                    format!("grid.{i}.node.{j}"),
+                    LawParameter {
+                        value: node,
+                        dims: Dims::NONE,
+                    },
+                );
+            }
+        }
+        Self::from_model(&model)
+    }
+
+    fn definition(
+        form: CurveForm,
+        coefficients: Vec<f64>,
+        axes: Vec<CurveAxis>,
+        validity: ValidityDomain,
+        rating_point: Vec<f64>,
+        normalization: CurveNormalization,
+        provenance: Provenance,
+    ) -> Result<ConstitutiveModelCard, MatDbError> {
         if axes.len() != rating_point.len() {
             return Err(invalid(
                 "each performance axis requires a rating coordinate",
@@ -171,15 +270,17 @@ impl CurveCard {
             sources: provenance.artifact.into_iter().collect(),
             provenance,
         };
-        Self::from_model(&model)
+        Ok(model)
     }
 
     /// Admit a transported constitutive-v1 card without changing its coefficients.
     ///
     /// Law version 1 uses dimensionless `form` (0 quadratic, 1 cubic,
-    /// 2 biquadratic, 3 bilinear), `normalize` (0 or 1), and contiguous
+    /// 2 biquadratic, 3 bilinear, 4 gridded), `normalize` (0 or 1), and contiguous
     /// `coefficient.N` parameters. Axis N has `rating.N.NAME`, `origin.N` and
     /// `scale.N`, all dimensioned alike. Its validity interval is keyed by NAME.
+    /// Grid form additionally declares dimensionless integer `grid.axes`,
+    /// `grid.N.size` and contiguous `grid.N.node.J` source coordinates.
     /// Extra parameters, axes, unknown versions and stateful cards refuse.
     pub fn from_model(model: &ConstitutiveModelCard) -> Result<Self, MatDbError> {
         model.validate()?;
@@ -211,6 +312,7 @@ impl CurveCard {
             1.0 => CurveForm::Cubic,
             2.0 => CurveForm::Biquadratic,
             3.0 => CurveForm::Bilinear,
+            4.0 => CurveForm::Grid,
             _ => return Err(invalid("unknown performance polynomial form")),
         };
         let normalized = match parameter("normalize", Dims::NONE)? {
@@ -218,8 +320,43 @@ impl CurveCard {
             1.0 => true,
             _ => return Err(invalid("performance normalization must be 0 or 1")),
         };
-        let (axis_count, coefficient_count) = form.sizes();
-        if model.parameters.len() != 2 + 3 * axis_count + coefficient_count
+        let (mut axis_count, mut coefficient_count) = form.sizes();
+        let mut grid_nodes = None;
+        let mut grid_parameters = 0;
+        if form == CurveForm::Grid {
+            if model.parameters.len() > 4096 {
+                return Err(invalid(
+                    "performance grid exceeds model transport parameter bound",
+                ));
+            }
+            let count = |key: &str, limit| -> Result<usize, MatDbError> {
+                let value = parameter(key, Dims::NONE)?;
+                if value < 1.0 || value > limit as f64 || value.fract() != 0.0 {
+                    return Err(invalid("grid counts must be bounded positive integers"));
+                }
+                Ok(value as usize)
+            };
+            axis_count = count("grid.axes", 32)?;
+            coefficient_count = 1;
+            let mut nodes = Vec::with_capacity(axis_count);
+            grid_parameters = 1 + axis_count;
+            for i in 0..axis_count {
+                let size = count(&format!("grid.{i}.size"), 4096)?;
+                coefficient_count = coefficient_count
+                    .checked_mul(size)
+                    .filter(|&n| n <= 4096)
+                    .ok_or_else(|| {
+                        invalid("performance grid size exceeds model transport bound")
+                    })?;
+                let row = (0..size)
+                    .map(|j| parameter(&format!("grid.{i}.node.{j}"), Dims::NONE))
+                    .collect::<Result<Vec<_>, _>>()?;
+                grid_parameters += size;
+                nodes.push(row);
+            }
+            grid_nodes = Some(nodes);
+        }
+        if model.parameters.len() != 2 + 3 * axis_count + coefficient_count + grid_parameters
             || model.validity.bounds().len() != axis_count
             || model.validity.has_typed_axes()
         {
@@ -283,6 +420,9 @@ impl CurveCard {
         let coefficients = (0..coefficient_count)
             .map(|i| parameter(&format!("coefficient.{i}"), Dims::NONE))
             .collect::<Result<Vec<_>, _>>()?;
+        let grid = grid_nodes
+            .map(|nodes| PreparedGrid::new(nodes, &axes, &model.validity))
+            .transpose()?;
         let mut card = Self {
             model: model.clone(),
             form,
@@ -290,6 +430,7 @@ impl CurveCard {
             axes,
             rating_point,
             divisor: 1.0,
+            grid,
         };
         if normalized {
             let rating = card.eval_in_domain(&card.rating_point)?.value;
@@ -362,6 +503,10 @@ impl CurveCard {
     }
 
     fn evaluate(&self, coordinates: &[f64], flag: CurveFlag) -> Result<CurveValue, MatDbError> {
+        if let Some(grid) = &self.grid {
+            let (value, gradient) = grid.evaluate(&self.coefficients, coordinates);
+            return self.result(value, gradient, flag);
+        }
         let mut x = [0.0; 2];
         for (i, (axis, &value)) in self.axes.iter().zip(coordinates).enumerate() {
             x[i] = (value - axis.origin) / axis.scale;
@@ -388,13 +533,24 @@ impl CurveCard {
                 c[0] + c[1] * x + c[2] * y + c[3] * x * y,
                 vec![c[1] + c[3] * y, c[2] + c[3] * x],
             ),
+            CurveForm::Grid => return Err(invalid("performance grid was not prepared")),
         };
-        let value = value / self.divisor;
-        let gradient: Vec<_> = gradient
+        let gradient = gradient
             .iter()
             .zip(&self.axes)
-            .map(|(d, a)| (d / self.divisor) / a.scale)
+            .map(|(d, a)| d / a.scale)
             .collect();
+        self.result(value, gradient, flag)
+    }
+
+    fn result(
+        &self,
+        value: f64,
+        gradient: Vec<f64>,
+        flag: CurveFlag,
+    ) -> Result<CurveValue, MatDbError> {
+        let value = value / self.divisor;
+        let gradient: Vec<_> = gradient.into_iter().map(|d| d / self.divisor).collect();
         if !value.is_finite() || gradient.iter().any(|d| !d.is_finite()) {
             return Err(invalid("performance value or derivative is not finite"));
         }
