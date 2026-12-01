@@ -1,4 +1,4 @@
-//! Fixed-clock passive radiation at the isentropic duct outlet.
+//! Fixed-clock passive baffled-piston memory and its isentropic DG binding.
 
 use super::{Face, Gas, IsentropicDgError, Primitive, State, log_near_one};
 use fs_math::{det, special::semicircle_hat_weights};
@@ -10,7 +10,9 @@ const MAXIMUM_TAPS: usize = 1_048_576;
 const TRACE_REFUSAL: IsentropicDgError =
     IsentropicDgError::Unsupported("no converged subsonic radiation trace");
 
-pub(super) struct Outlet {
+/// Positive-lag convolution and storage window for a fixed-clock piston.
+/// The caller supplies a consistent normalization for flow and step work.
+pub(in crate::dg) struct PistonMemory {
     step_s: f64,
     energy_scale: f64,
     weights: Vec<f64>,
@@ -19,21 +21,18 @@ pub(super) struct Outlet {
     history: Vec<f64>,
     next: usize,
     held: f64,
-    trial_mass: f64,
 }
 
-impl Outlet {
-    pub(super) fn new(gas: Gas, area: f64, step_s: f64) -> Result<Self, IsentropicDgError> {
-        let energy_scale = step_s * gas.sound * gas.pressure_scale * area;
+impl PistonMemory {
+    pub(in crate::dg) fn new(
+        step_s: f64,
+        transit_s: f64,
+        energy_scale: f64,
+    ) -> Result<Self, &'static str> {
         if !(energy_scale.is_finite() && energy_scale > 0.0) {
-            return Err(IsentropicDgError::Unsupported(
-                "invalid radiation energy scale",
-            ));
+            return Err("invalid radiation energy scale");
         }
-        let radius = det::sqrt(area / core::f64::consts::PI);
-        let transit_s = 2.0 * radius / gas.sound;
-        let mut weights = semicircle_hat_weights(step_s / transit_s, MAXIMUM_TAPS)
-            .map_err(IsentropicDgError::Unsupported)?;
+        let mut weights = semicircle_hat_weights(step_s / transit_s, MAXIMUM_TAPS)?;
         // The unit feedthrough minus the zero-lag tap is the sum of the
         // positive-lag weights. Use this identity to preserve the DC zero.
         weights.remove(0);
@@ -52,7 +51,6 @@ impl Outlet {
             gain,
             next: 0,
             held: 0.0,
-            trial_mass: 0.0,
         })
     }
 
@@ -61,11 +59,9 @@ impl Outlet {
         older.iter().rev().chain(newer.iter().rev()).copied()
     }
 
-    pub(super) fn prepare(&mut self, step_s: f64) -> Result<(), IsentropicDgError> {
+    pub(in crate::dg) fn prepare(&mut self, step_s: f64) -> Result<(), &'static str> {
         if step_s != self.step_s {
-            return Err(IsentropicDgError::Unsupported(
-                "radiation outlet requires its bound clock",
-            ));
+            return Err("radiation outlet requires its bound clock");
         }
         self.held = self
             .weights
@@ -76,19 +72,24 @@ impl Outlet {
         Ok(())
     }
 
+    /// The normalized effort is the feedthrough times flow minus held lag.
+    pub(in crate::dg) fn coefficients(&self) -> (f64, f64) {
+        (self.gain, self.held)
+    }
+
     // For each lag, m(m - old) splits into a nonnegative square and
     // (m² - old²)/2, the change in a storage window of that length.
-    pub(super) fn dissipation(&self) -> f64 {
+    pub(in crate::dg) fn dissipation(&self, flow: f64) -> f64 {
         let sum: f64 = self
             .weights
             .iter()
             .zip(self.history_by_lag())
-            .map(|(w, old)| w * (self.trial_mass - old).powi(2))
+            .map(|(w, old)| w * (flow - old).powi(2))
             .sum();
         0.5 * self.energy_scale * sum
     }
 
-    pub(super) fn stored(&self) -> f64 {
+    pub(in crate::dg) fn stored(&self) -> f64 {
         let sum: f64 = self
             .tails
             .iter()
@@ -98,9 +99,46 @@ impl Outlet {
         0.5 * self.energy_scale * sum
     }
 
-    pub(super) fn commit(&mut self) {
-        self.history[self.next] = self.trial_mass;
+    pub(in crate::dg) fn commit(&mut self, flow: f64) {
+        self.history[self.next] = flow;
         self.next = (self.next + 1) % self.history.len();
+    }
+}
+
+pub(super) struct Outlet {
+    memory: PistonMemory,
+    trial_mass: f64,
+}
+
+impl Outlet {
+    pub(super) fn new(gas: Gas, area: f64, step_s: f64) -> Result<Self, IsentropicDgError> {
+        let energy_scale = step_s * gas.sound * gas.pressure_scale * area;
+        let radius = det::sqrt(area / core::f64::consts::PI);
+        let transit_s = 2.0 * radius / gas.sound;
+        let memory = PistonMemory::new(step_s, transit_s, energy_scale)
+            .map_err(IsentropicDgError::Unsupported)?;
+        Ok(Self {
+            memory,
+            trial_mass: 0.0,
+        })
+    }
+
+    pub(super) fn prepare(&mut self, step_s: f64) -> Result<(), IsentropicDgError> {
+        self.memory
+            .prepare(step_s)
+            .map_err(IsentropicDgError::Unsupported)
+    }
+
+    pub(super) fn dissipation(&self) -> f64 {
+        self.memory.dissipation(self.trial_mass)
+    }
+
+    pub(super) fn stored(&self) -> f64 {
+        self.memory.stored()
+    }
+
+    pub(super) fn commit(&mut self) {
+        self.memory.commit(self.trial_mass);
     }
 
     fn evaluate(&self, gas: Gas, outgoing: f64, offset: f64) -> Option<(Primitive, f64)> {
@@ -111,7 +149,8 @@ impl Outlet {
             density,
             momentum: (1.0 + density) * velocity,
         })?;
-        let residual = head(trace) - self.gain * trace.state.momentum + self.held;
+        let (gain, held) = self.memory.coefficients();
+        let residual = head(trace) - gain * trace.state.momentum + held;
         Some((trace, residual))
     }
 
@@ -123,16 +162,15 @@ impl Outlet {
         let outgoing = inner.velocity + offset;
         let (mut trace, mut residual) =
             self.evaluate(gas, outgoing, offset).ok_or(TRACE_REFUSAL)?;
+        let (gain, held) = self.memory.coefficients();
         for _ in 0..24 {
-            let scale = outgoing.abs()
-                + head(trace).abs()
-                + self.gain * trace.state.momentum.abs()
-                + self.held.abs();
+            let scale =
+                outgoing.abs() + head(trace).abs() + gain * trace.state.momentum.abs() + held.abs();
             if residual.abs() <= 16.0 * f64::EPSILON * scale {
                 return Ok(trace);
             }
             let derivative = (trace.sound - trace.velocity)
-                * (1.0 + self.gain * (1.0 + trace.state.density) / trace.sound);
+                * (1.0 + gain * (1.0 + trace.state.density) / trace.sound);
             let mut correction = residual / derivative;
             let mut improved = false;
             for _ in 0..24 {

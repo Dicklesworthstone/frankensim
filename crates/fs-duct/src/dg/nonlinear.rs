@@ -9,7 +9,7 @@
 use super::{DgDuct, DgMedium, GasState, LglRule};
 use fs_math::det;
 
-mod radiation;
+pub(super) mod radiation;
 #[cfg(test)]
 mod tests;
 mod wall;

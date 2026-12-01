@@ -174,8 +174,8 @@ fn nl_dg_radiation_wall_ledger_and_rollback() {
                 dg.radiation.as_ref().unwrap(),
                 control.radiation.as_ref().unwrap(),
             );
-            assert_eq!(a.history, b.history);
-            assert_eq!(a.next, b.next);
+            assert_eq!(a.memory.history, b.memory.history);
+            assert_eq!(a.memory.next, b.memory.next);
         }
         let step = dg.step(BASE_STEP_S, RADIATING).unwrap();
         assert_eq!(step, control.step(BASE_STEP_S, RADIATING).unwrap());
