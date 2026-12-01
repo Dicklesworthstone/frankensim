@@ -3,7 +3,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { SnapshotDigest } from "../src/kernel/engineClient.ts";
+import { EngineClient, SnapshotDigest } from "../src/kernel/engineClient.ts";
+import { type EngineMessage, type EngineRequest, K, SNAPSHOT_F64S } from "../src/kernel/protocol.ts";
 
 const words = (...values: number[]): Float64Array => Float64Array.from(values);
 
@@ -40,4 +41,70 @@ test("a digest starts over with the flight: no words, and nothing carried over",
   const fresh = new SnapshotDigest();
   assert.equal(fresh.words, 0);
   assert.equal(fresh.hex, "811c9dc59e3779b9");
+});
+
+test("queued replies from a replaced flight cannot change the new flight or its receipt", (t) => {
+  let port: QueuedWorker;
+  class QueuedWorker {
+    onmessage!: (event: { data: EngineMessage }) => void;
+    starts: number[] = [];
+    constructor() { port = this; }
+    postMessage(msg: EngineRequest): void {
+      if (msg.type === "start") this.starts.push(msg.runId);
+    }
+    terminate(): void {}
+  }
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "Worker");
+  Object.defineProperty(globalThis, "Worker", { configurable: true, value: QueuedWorker });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "Worker", previous);
+    else Reflect.deleteProperty(globalThis, "Worker");
+  });
+  const events: string[] = [];
+  const client = new EngineClient({
+    onReady: ({ first }) => events.push(`ready ${first.timeS}`),
+    onSnapshot: (snapshot) => events.push(`frame ${snapshot.timeS}`),
+    onRefusal: () => events.push("refusal"),
+    onFatal: () => events.push("fatal"),
+  });
+  // Restart the same scenario while its first ready and frame are still in transit.
+  client.start("kittyHawkDec17", 12, true);
+  client.start("kittyHawkDec17", 12, true);
+  const [oldRun, run] = port!.starts;
+  assert.equal(typeof run, "number");
+  assert.notEqual(oldRun, run);
+  const send = (data: EngineMessage) => port!.onmessage({ data });
+  const first = new Float64Array(SNAPSHOT_F64S);
+  const next = first.slice();
+  next[K.timeS] = 0.1;
+  const ready = {
+    type: "ready", scenario: 0, stepS: 0.1, trimCanardRad: 0, words: first,
+    cardJson: JSON.stringify({
+      mass_kg: 340, ixx_kg_m2: 5, iyy_kg_m2: 6, izz_kg_m2: 7, rho_kg_m3: 1.2,
+      rail_length_m: 18, rail_cg_height_m: 1, canard_stop_rad: 0.5, catapult: false,
+    }),
+  } as const;
+  send({ ...ready, runId: oldRun! });
+  send({ type: "frame", stepMs: 1, words: next, runId: oldRun! });
+  send({ type: "fatal", message: "old failure", runId: oldRun! });
+  assert.deepEqual(events, []);
+  assert.equal(client.snapshotCount(), 0);
+
+  send({ ...ready, runId: run! });
+  send({ type: "refusal", message: "old refusal", runId: oldRun! });
+  send({ type: "frame", stepMs: 1, words: next, runId: run! });
+  const expected = new SnapshotDigest();
+  expected.add(first);
+  expected.add(next);
+  assert.deepEqual(events, ["ready 0", "frame 0.1"]);
+  assert.equal(client.receipt(), expected.hex);
+  assert.equal(client.snapshotCount(), 2);
+
+  // A current-run frame that fails decoding must not alter accepted history.
+  const invalid = next.slice();
+  invalid[K.lift] = NaN;
+  send({ type: "frame", stepMs: 1, words: invalid, runId: run! });
+  assert.deepEqual(events, ["ready 0", "frame 0.1", "fatal"]);
+  assert.equal(client.receipt(), expected.hex);
+  assert.equal(client.snapshotCount(), 2);
 });

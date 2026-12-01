@@ -2,7 +2,7 @@
 // and keeps the facts of the run so far, all of them read off engine snapshots;
 // it computes nothing physical itself.
 
-import { type FlightSnapshot, type EngineReply, decodeSnapshot, type Outcome, SNAPSHOT_F64S } from "./protocol.ts";
+import { type FlightSnapshot, type EngineMessage, type EngineRequest, decodeSnapshot, type Outcome, SNAPSHOT_F64S } from "./protocol.ts";
 import { type ScenarioKey, SCENARIO } from "./protocol.ts";
 
 /** What the run has shown so far, read off the engine's snapshots. */
@@ -195,15 +195,15 @@ export class EngineClient {
   private facts: RunFacts = emptyFacts();
   /** True once the worker is gone for good: every later start fails at once. */
   private dead = false;
-  /** Set by `start` until the next `ready`: frames of the run that was dropped are ignored meanwhile. */
-  private awaitingReady = false;
+  private runId = 0;
+  private phase: "idle" | "starting" | "running" = "idle";
   /** The flight's receipt so far, from the first snapshot on. */
   private digest = new SnapshotDigest();
 
   constructor(events: EngineEvents) {
     this.events = events;
     this.worker = new Worker(new URL("./engineWorker.ts", import.meta.url), { type: "module" });
-    this.worker.onmessage = (event: MessageEvent<EngineReply & { words?: Float64Array }>) => {
+    this.worker.onmessage = (event: MessageEvent<EngineMessage>) => {
       try {
         this.receive(event.data);
       } catch (err) {
@@ -222,55 +222,61 @@ export class EngineClient {
       return;
     }
     this.dead = true;
-    this.awaitingReady = false;
     this.worker.terminate();
     this.events.onFatal(message);
   }
 
-  private receive(msg: EngineReply & { words?: Float64Array }): void {
+  private receive(msg: EngineMessage): void {
+    if (this.dead || msg.runId !== this.runId || this.phase === "idle") {
+      return;
+    }
     switch (msg.type) {
       case "fatal":
         // The worker is still alive (a start can be refused for one condition and
         // succeed for another), so only the page gives up here.
-        this.awaitingReady = false;
+        this.phase = "idle";
         this.events.onFatal(msg.message);
         return;
       case "refusal":
-        if (this.awaitingReady) {
+        if (this.phase !== "running") {
           return;
         }
+        this.phase = "idle";
         this.facts = { ...this.facts, ended: { refusal: msg.message, timeS: this.facts.last?.timeS ?? 0 } };
         this.events.onRefusal(msg.message, this.facts);
         return;
       case "ready": {
+        if (this.phase !== "starting") {
+          return;
+        }
         if (msg.words === undefined) {
-          this.events.onFatal("The engine sent a ready message without a first frame.");
+          this.fail("The engine sent a ready message without a first frame.");
           return;
         }
         const scenario = SCENARIO_KEYS[msg.scenario];
         if (scenario === undefined) {
-          this.events.onFatal(`The engine reported an unknown scenario ${msg.scenario}.`);
+          this.fail(`The engine reported an unknown scenario ${msg.scenario}.`);
           return;
         }
         // Both are read before anything is kept, so a bad card leaves the run's facts untouched.
-        this.digest.add(msg.words);
         const first = decodeSnapshot(msg.words);
         const card = parseCard(msg.cardJson);
+        this.digest.add(msg.words);
         this.facts = accumulate(emptyFacts(), first);
-        this.awaitingReady = false;
+        this.phase = "running";
         this.events.onReady({ scenario, stepS: msg.stepS, card, trimCanardRad: msg.trimCanardRad, first });
         return;
       }
       case "frame": {
-        if (this.awaitingReady) {
+        if (this.phase !== "running") {
           return;
         }
         if (msg.words === undefined) {
-          this.events.onFatal("The engine sent a frame without its snapshot.");
+          this.fail("The engine sent a frame without its snapshot.");
           return;
         }
-        this.digest.add(msg.words);
         const snapshot = decodeSnapshot(msg.words);
+        this.digest.add(msg.words);
         this.facts = accumulate(this.facts, snapshot);
         this.events.onSnapshot(snapshot, this.facts, msg.stepMs);
         return;
@@ -288,13 +294,9 @@ export class EngineClient {
     }
     this.facts = emptyFacts();
     this.digest = new SnapshotDigest();
-    this.awaitingReady = true;
-    this.worker.postMessage({ type: "start", scenario: SCENARIO[scenario], headwindMps, assist } satisfies {
-      type: "start";
-      scenario: number;
-      headwindMps: number;
-      assist: boolean;
-    });
+    this.runId += 1;
+    this.phase = "starting";
+    this.worker.postMessage({ type: "start", runId: this.runId, scenario: SCENARIO[scenario], headwindMps, assist } satisfies EngineRequest);
   }
 
   /** The receipt of every snapshot so far this flight (see `SnapshotDigest`). */

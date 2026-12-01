@@ -247,7 +247,7 @@ export const STEP_S = 1 / 30;
 
 /** Messages main thread -> worker. */
 export type EngineRequest =
-  | { type: "start"; scenario: number; headwindMps: number; assist: boolean }
+  | { type: "start"; runId: number; scenario: number; headwindMps: number; assist: boolean }
   | { type: "input"; canardOffsetRad: number; warpRad: number }
   | { type: "assist"; on: boolean }
   | { type: "pause"; on: boolean };
@@ -258,3 +258,6 @@ export type EngineReply =
   | { type: "frame"; stepMs: number }
   | { type: "refusal"; message: string }
   | { type: "fatal"; message: string };
+
+/** Run identity travels with every reply, including refusals and queued first frames. */
+export type EngineMessage = EngineReply & { runId: number; words?: Float64Array };
