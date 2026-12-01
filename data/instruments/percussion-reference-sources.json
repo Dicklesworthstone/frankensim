@@ -1,0 +1,807 @@
+{
+  "schema": "percussion-reference-sources-v1",
+  "sources": {
+    "virtuosity": {
+      "title": "Virtuosity Drums, Austin McMahon, overhead microphone",
+      "licence": "CC0-1.0",
+      "terms": "https://github.com/sfzinstruments/virtuosity_drums/blob/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/LICENSE",
+      "selection": "Single hits selected by MIDI velocity 28, 70 and 112 in Programs/mappings/oh, round-robin takes 1 and 2 where present. Center and offcenter hits labelled by the original source; other strike locations unspecified."
+    },
+    "vcsl": {
+      "title": "Versilian Community Sample Library",
+      "licence": "CC0-1.0",
+      "terms": "https://versilian-studios.com/vcsl/",
+      "selection": "Raw one-shots marked VALID in references-screened.json, matched by SHA-256. Stick toms, wires-on snares, open/closed struck hi-hat and stick-struck suspended cymbal. Concert bass drums are not mixed with kick."
+    },
+    "iowa": {
+      "title": "University of Iowa Electronic Music Studios, 2013 percussion recordings",
+      "licence": "free for any projects without restrictions",
+      "terms": "https://theremin.music.uiowa.edu/MIS.html",
+      "catalog": "https://theremin.music.uiowa.edu/MIScymbals.html",
+      "selection": "Stick-struck 17-inch crash and 21-inch ride at bell and normal positions, plus hi-hat foot closure. Use mf and ff only: in the pp crash and ride normal takes the broadband peak occurs over 4 s after the strike, confounding onset and tail measurements."
+    }
+  },
+  "groups": {
+    "kick": "kick",
+    "snare": "snare",
+    "snare-off": "snare-off",
+    "tom-10": "high-tom",
+    "tom-12": "high-tom",
+    "tom-14": "low-tom",
+    "floor-16": "low-tom",
+    "hihat-closed": "hihat-closed",
+    "hihat-open": "hihat-open",
+    "hihat-pedal": "hihat-pedal",
+    "crash": "crash",
+    "ride": "ride"
+  },
+  "recordings": [
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl1_rr1.flac",
+      "sha256": "555395b99d6ae60a6fb4edfec711586029bff1e9bdfa04da78ae68cd438ee22d",
+      "bytes": 195898
+    },
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl1_rr2.flac",
+      "sha256": "fa6fd60f864b6b6dc56b275ce89a6e67b31feae1b0ecbe090cf43094aefc31f9",
+      "bytes": 182415
+    },
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl3_rr1.flac",
+      "sha256": "d1b6c9af7a6e0e7ded503cc889c0ffdc19ab015b2d2588ed80304dd13b84b90a",
+      "bytes": 211589
+    },
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl3_rr2.flac",
+      "sha256": "69e4d4c8ccaccddd47aebe2fc2add4a1b60ca2b7161adf2c943aa0166c8b49be",
+      "bytes": 208095
+    },
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl4_rr1.flac",
+      "sha256": "f4cfd1cf04ed8ff09853dfe4550f30ca1b63b3b4fb84ccd0d91fced07b69581d",
+      "bytes": 313491
+    },
+    {
+      "group": "kick",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/kick/oh_kick_snoff_vl4_rr2.flac",
+      "sha256": "b29f8f684c676c27c139fb8eceacb6d85683c5dcef7a2a002a1f78665afa926d",
+      "bytes": 299344
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_center_vl9.flac",
+      "sha256": "aebf4c95584a300333a38c1322908b4637d33328ec82673a55649cead6f3ff68",
+      "bytes": 174373
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_center_vl20.flac",
+      "sha256": "e410828b3fd9a1a9497dc9402df4aa049938b7f527a60aa9e42e23560524a611",
+      "bytes": 202766
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_center_vl32.flac",
+      "sha256": "a11dd921b45416ab511a59953ceb70d12a5c2afd416eec2278063d725a3d0fd0",
+      "bytes": 235214
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_offcenter_vl9.flac",
+      "sha256": "95c8149aef387474f21a40f3148205ccbcc7ae913915abeba87de402df8a0efb",
+      "bytes": 208748
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_offcenter_vl20.flac",
+      "sha256": "e663ad8de9228d66cdf50f72f87188afa4393cf0811e94ffb222eb0a90a4e425",
+      "bytes": 216447
+    },
+    {
+      "group": "snare",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snare/oh_snare_offcenter_vl32.flac",
+      "sha256": "2cbb3d18a079ce316e132250c9e674057ef8d503870df04ee63a802a22ea5b9c",
+      "bytes": 266417
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_center_vl3.flac",
+      "sha256": "acabd60e74246864b03976a321ee7cbddee4a7b055bf66b5075209ee2a869e67",
+      "bytes": 170791
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_center_vl7.flac",
+      "sha256": "3f86c51593a0063fb22090a061e2586dc91c4793421f6b47c922e98c9fb9ce95",
+      "bytes": 187908
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_center_vl11.flac",
+      "sha256": "3aeb78193377e3cebfbc2499ef9c820c05d7c16bfbf5126a59ba64a7a58027b7",
+      "bytes": 216436
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_offcenter_vl3.flac",
+      "sha256": "40b559612c23f30c6344504e30ac2f77b53e45ac29f1cef56cb987bc5d3b38dd",
+      "bytes": 181487
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_offcenter_vl7.flac",
+      "sha256": "966fb9ae9ef45ebecf24a53a673b3da937c6de8d1884d0739371c1c99fc0b431",
+      "bytes": 207172
+    },
+    {
+      "group": "snare-off",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/snareoff/oh_snareoff_offcenter_vl11.flac",
+      "sha256": "71cabc842f9fc58cf40d51703289549aa58540822e0ecbc7a3816a6423280a72",
+      "bytes": 213914
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_center_vl4.flac",
+      "sha256": "b20aa5d77be540a65d1864c7e40b22792a1e26d0102cda9ad729c244a4269472",
+      "bytes": 186999
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_center_vl9.flac",
+      "sha256": "a1adef41aed23cb89b9529780df6502d1f1efd67c2303053857eebc4a9cf3af6",
+      "bytes": 172417
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_center_vl15.flac",
+      "sha256": "1d10ef0d8d32a82a67df3b6d9a174cb32c47a094c29935bc0db5edda7a828d22",
+      "bytes": 234029
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_offcenter_vl4.flac",
+      "sha256": "429b125630cfe39891ad2440e59276840b7acbf31220fa4a697b67f83feadb59",
+      "bytes": 242388
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_offcenter_vl9.flac",
+      "sha256": "4f2403f56bed044d242247f1f4c3092010fc64b841516c59780157c56d599ff9",
+      "bytes": 275993
+    },
+    {
+      "group": "high-tom",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/htom/oh_htom_offcenter_vl15.flac",
+      "sha256": "06f5e598772b717adf3cfa55817311900434c55138fbf2b07594a67c347b1e5d",
+      "bytes": 295082
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_center_vl4.flac",
+      "sha256": "7ecc42f162f825416489f080271ff83d32e5ab57d305447c8d25ae893db408ef",
+      "bytes": 240008
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_center_vl9.flac",
+      "sha256": "6eb3f8cecb5207275fc1bb5b7ffc4e86840bdeb4e523587cd86709b4b03c324e",
+      "bytes": 352181
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "center",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_center_vl15.flac",
+      "sha256": "f2bf707e734773f819f8b403c1ab1d73d99989ccfe4d3dfe726aea34d8f46c56",
+      "bytes": 482861
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_offcenter_vl3.flac",
+      "sha256": "80872cca66f8fd9fca53f43e353fa60f2949b3de804262173452d69180d75652",
+      "bytes": 373828
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_offcenter_vl7.flac",
+      "sha256": "52c3ec49fccb5934bbb734ed7b4c06743677df3a445afe3d0a0ab9adcd3faf49",
+      "bytes": 534227
+    },
+    {
+      "group": "low-tom",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "offcenter",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ltom/oh_ltom_offcenter_vl11.flac",
+      "sha256": "5750f9e34de677e22f476e1f77ebb4d79eaae79ecee65180ccaa3152a833e33c",
+      "bytes": 503640
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl1_rr1.flac",
+      "sha256": "bce174c48b9ab905bb48e36ecd5023f6f507d5210d220c7f2a00c21dca670121",
+      "bytes": 911893
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl1_rr2.flac",
+      "sha256": "15bef7db238fddb5675c1d294613970a739da9fe2346c53d0732ad4a6889cfa7",
+      "bytes": 786585
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl3_rr1.flac",
+      "sha256": "046d72bfece4891ba114e090961cde55c7a42e9805a5a2a1b8f5f57e76a190fc",
+      "bytes": 1050271
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl3_rr2.flac",
+      "sha256": "35135cc9079b7810c95cd490208a6fdbfb540784e28dc270e7a90d16b3271f75",
+      "bytes": 1124639
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl4_rr1.flac",
+      "sha256": "784687e70ed0adf17229a38f4347674ac4283a0dd85def26c556a5e9be3b1ffc",
+      "bytes": 1350021
+    },
+    {
+      "group": "hihat-open",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_open_vl4_rr2.flac",
+      "sha256": "29613222ea16060da00e33dc20624974e6a2812a397da316986d89b5b750d8d3",
+      "bytes": 1446299
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl1_rr1.flac",
+      "sha256": "8e23666927c51d04c0e70085f746778fbac0f76638bde06ff54d88c70031c0dc",
+      "bytes": 79433
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl1_rr2.flac",
+      "sha256": "c8a05ec78f11f7ac4bdc00bbbdb6df445e45106f0adb4eb882ac42fdb0606234",
+      "bytes": 60762
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl3_rr1.flac",
+      "sha256": "328a4d33daf15c72362db234312eba56eda60c1668f5c39a5527d61279793fef",
+      "bytes": 85639
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl3_rr2.flac",
+      "sha256": "53727d06a33fc153df450657aeeba08dd66fa9059825f92227b1c963fd2136b3",
+      "bytes": 85482
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl4_rr1.flac",
+      "sha256": "163b306f52ebe55017e46a7b664b8438458bd7becc01553309a2f441c0bd452b",
+      "bytes": 111711
+    },
+    {
+      "group": "hihat-closed",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_closed_vl4_rr2.flac",
+      "sha256": "32aa1fdbf7be06eb31a1665d5b6390fe3c6209d0abe4230351f07c1af9d4d0c2",
+      "bytes": 109478
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "pedal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl1_rr1.flac",
+      "sha256": "914fdab7847eacf82f016d48959ddd286c8dff9626ba9a4873a600b3d5d8f6d0",
+      "bytes": 198789
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "pedal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl1_rr2.flac",
+      "sha256": "f8f93f771893a14f292d12f7bebbcb421200d6d45e899f286517c9ce0dfc6ad0",
+      "bytes": 181345
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "pedal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl2_rr1.flac",
+      "sha256": "8e7cf653e07bb6773e835e3fa7502bc199c23ee6e94d44cf3b6fda783ac309b0",
+      "bytes": 210256
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "pedal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl2_rr2.flac",
+      "sha256": "78cc168c52d8b81caa447078dd3976476794fbf6b1073b9ab0aacfe0c55299e6",
+      "bytes": 195030
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "pedal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl3_rr1.flac",
+      "sha256": "5311c752a8852e48a05be2d5841bbccb5dedce5b606f49ad8168cc8c52b22235",
+      "bytes": 245386
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "pedal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/hh/oh_hh_pedal_vl3_rr2.flac",
+      "sha256": "ef8cb0f9ff9e9f6368a138c95a2e59a9b85e4a2eae661ae73c9500f61ca6a43b",
+      "bytes": 254347
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl1_rr1.flac",
+      "sha256": "3307ad060004db51990b81b80badc0d26c90dae87e7b0f9b9ebcf099224fd823",
+      "bytes": 1264401
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl1_rr2.flac",
+      "sha256": "5867af63074b0f80318e3c26f0164a13bdc59d56fcc2e6c799bbd5b8a8a36557",
+      "bytes": 1312381
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl2_rr1.flac",
+      "sha256": "2eb8c5bddc510bb56a48f325d9cdcc54ea52d926645df9180b206a820638fce1",
+      "bytes": 1426940
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl2_rr2.flac",
+      "sha256": "501b67c566727274f6a9567816dbe94dd66624ee924e82c5fc84df2aa5743980",
+      "bytes": 1311650
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl3_rr1.flac",
+      "sha256": "28ac4dc5c130175555ef54009f9186e418a664c544c1f996058b5acd3b85ccb9",
+      "bytes": 1628049
+    },
+    {
+      "group": "crash",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/crash/oh_crash_crash_vl3_rr2.flac",
+      "sha256": "a9a13b01c169505ade812614fbd5b929006884ac2fa9fc13be2c72028ba1779f",
+      "bytes": 1585868
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl1_rr1.flac",
+      "sha256": "df47cd9bee89a98afa6626e38a7363c36ac6091e9964f113693807d0675fd0ab",
+      "bytes": 1107361
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 28,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl1_rr2.flac",
+      "sha256": "b94e95308c3c2c88001426dc57a4f92745a3bad9021171fe6bc0c0f8992c6d7c",
+      "bytes": 862504
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl2_rr1.flac",
+      "sha256": "56481c1109ac7baba9ab4b049cacfbc5050cf29d59951c654e7316595385eeaa",
+      "bytes": 961942
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 70,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl2_rr2.flac",
+      "sha256": "5cec02ecdc875cfc5fde8d2cd7f5be23cc8e0b1ad35e4bcdef222328f6fbb6ab",
+      "bytes": 967228
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 1,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl3_rr1.flac",
+      "sha256": "855f22d2408439f7944c056dab306003b8fc172310c92b37b63a6aef21aa4f5c",
+      "bytes": 945050
+    },
+    {
+      "group": "ride",
+      "source": "virtuosity",
+      "velocity": 112,
+      "position": "normal",
+      "take": 2,
+      "url": "https://raw.githubusercontent.com/sfzinstruments/virtuosity_drums/9f04cf9a734527edfbb0a4eee1f674e45bbf71bc/Samples/oh/ride/oh_ride_ride_vl3_rr2.flac",
+      "sha256": "dc2abfafd76352382f94fe3e011315381ec324837ea2e08117f947bd2bdde694",
+      "bytes": 803470
+    },
+    {
+      "group": "ride",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/21ride.stick.normal.mf.aif",
+      "position": "normal",
+      "dynamic": "mf",
+      "sha256": "925fd060e6575170a64ab574af6be34714ef3d0b57ba743a971dffaafedff182",
+      "bytes": 5925928
+    },
+    {
+      "group": "ride",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/21ride.stick.bell.mf.aif",
+      "position": "bell",
+      "dynamic": "mf",
+      "sha256": "bb07ddebdcb14cfba9e6134daa1edcd2e306d8e9a2dd25c26474f07e134ca64f",
+      "bytes": 3763978
+    },
+    {
+      "group": "ride",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/21ride.stick.normal.ff.aif",
+      "position": "normal",
+      "dynamic": "ff",
+      "sha256": "ec8536d13e91094e179f404f3bdb5d7289e0a64f200481b603770cdfd24343a4",
+      "bytes": 5334340
+    },
+    {
+      "group": "ride",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/21ride.stick.bell.ff.aif",
+      "position": "bell",
+      "dynamic": "ff",
+      "sha256": "612d0c8db0483c055a9e92df419507f1c8f616f5c82dcff83c083939fdc4c415",
+      "bytes": 3903568
+    },
+    {
+      "group": "crash",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/17crash.stick.normal.mf.aif",
+      "position": "normal",
+      "dynamic": "mf",
+      "sha256": "5e1f2258a7b76cc6d15cec84f761dfe316ebf8ed9be5e911f6bda7be693f4d7f",
+      "bytes": 4084978
+    },
+    {
+      "group": "crash",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/17crash.stick.bell.mf.aif",
+      "position": "bell",
+      "dynamic": "mf",
+      "sha256": "d81a5026a355a9fc6f37a2ba2aaf8a3c9a7ff4523d92ccf370aadbff48d099dd",
+      "bytes": 4052980
+    },
+    {
+      "group": "crash",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/17crash.stick.normal.ff.aif",
+      "position": "normal",
+      "dynamic": "ff",
+      "sha256": "65324e467a89af035c2ba7434af4b92cdee3caed144df59c48f7a70703968aa4",
+      "bytes": 4394278
+    },
+    {
+      "group": "crash",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/suspended%20cymbals/stick/17crash.stick.bell.ff.aif",
+      "position": "bell",
+      "dynamic": "ff",
+      "sha256": "532cbfa5c7a73eff5e5838f1706f7101a663972a224c73d462d21cae3ca94f7d",
+      "bytes": 3183748
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/hihat/hihat.footclose.mf.aif",
+      "position": "pedal",
+      "dynamic": "mf",
+      "sha256": "0efdae5e3e366b94ada5b6695e7a4d659dbf8164fa8f4457345a06d9e658e4e0",
+      "bytes": 254278
+    },
+    {
+      "group": "hihat-pedal",
+      "source": "iowa",
+      "url": "https://theremin.music.uiowa.edu/sound%20files/MIS/Percussion/cymbals/hihat/hihat.footclose.ff.aif",
+      "position": "pedal",
+      "dynamic": "ff",
+      "sha256": "38d2678f0004205216ec51dde1613b424df1fe75b2d4935915237690ae09f064",
+      "bytes": 196390
+    },
+    {
+      "group": "hihat-open",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_HitO_rr1_Mid.wav",
+      "sha256": "fa492ec14cc6924b43ad5fcf9e9a0f406d926998835bde2eb5847cd15ad25be7",
+      "bytes": 1026612
+    },
+    {
+      "group": "hihat-open",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_HitO_rr2_Mid.wav",
+      "sha256": "f71f21883f6fe5466d15610ef0e9241ba3851c821858a958f8a6a75bff774760",
+      "bytes": 1086072
+    },
+    {
+      "group": "hihat-closed",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_HitC_v3_rr1_Mid.wav",
+      "sha256": "b65ca06ea4f8b5209fc8d98912094be1212911f21e01bd949cc9960db049d37c",
+      "bytes": 218792
+    },
+    {
+      "group": "hihat-closed",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_HitC_v3_rr2_Mid.wav",
+      "sha256": "fac6cf410239603afff803ea97aa78fc38ccae185b5f60217c3c8cd632c265bd",
+      "bytes": 279024
+    },
+    {
+      "group": "hihat-closed",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Hi-Hat%20Cymbal/HiHat_HitC_v4_rr2_Mid.wav",
+      "sha256": "98325d2327a7165b12840951de3fd2297e59fcdd0a6a58176a5cb4a3ed1f2958",
+      "bytes": 237564
+    },
+    {
+      "group": "snare",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Snare%20Drum%2C%20Modern%202/Snare3M_HitSN_v3_rr2_Mid.wav",
+      "sha256": "585ecadb6b06992c1da047ce12a40ae0b1868dfdeaf17d596283c43bb27efc80",
+      "bytes": 165972
+    },
+    {
+      "group": "snare",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Snare%20Drum%2C%20Modern%203/Snare4_HitSN_v5_rr1_Mid.wav",
+      "sha256": "5d3a3a632bd2da7f3edc698de86ebcb5f596d4397990312598bca36b6c75e0e7",
+      "bytes": 177824
+    },
+    {
+      "group": "high-tom",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Tom%201/Stick/TomH_HitS_v3_rr2_Mid.wav",
+      "sha256": "d7ad9e7f9faff3593a78404d867c8c214cc806d325a4751e126af18af713b799",
+      "bytes": 438836
+    },
+    {
+      "group": "low-tom",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Membranophones/Struck%20Membranophones/Tom%202/Stick/TomL_HitS_v3_rr2_Mid.wav",
+      "sha256": "c3ff68525047c8571522798132c3d0d09f32e9567313f8cefc2d1580a21d40da",
+      "bytes": 555880
+    },
+    {
+      "group": "crash",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%201/susCymb1_hit_stick_mp1.wav",
+      "sha256": "17294cefa7f50367d1d9ae885a5f63a52eab372b90aeb7c3a8b400942cc95b9f",
+      "bytes": 1399926
+    },
+    {
+      "group": "crash",
+      "source": "vcsl",
+      "url": "https://raw.githubusercontent.com/sgossner/VCSL/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e/Idiophones/Struck%20Idiophones/Suspended%20Cymbal%202/susCymb2_hit_stick_mf1.wav",
+      "sha256": "665e7cad4a0deb1931a0f26589ea8af177527a47b65926586fd0b819f3c6362b",
+      "bytes": 2399102
+    }
+  ]
+}
