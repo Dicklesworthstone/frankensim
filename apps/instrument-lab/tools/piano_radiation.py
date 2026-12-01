@@ -1,4 +1,4 @@
-"""Measure piano radiation in aligned 48 kHz mono/stereo recordings (issue #15).
+"""Measure piano radiation in aligned native-rate mono/stereo recordings (issue #15).
 
 From apps/instrument-lab:
   uv run --with numpy --with pillow python tools/piano_radiation.py hero.wav
@@ -13,6 +13,8 @@ inputs must cover the requested interval. Prefer manual acoustic onsets for
 recorded reference work. --onsets-ms lists candidate first, then each reference.
 Use --duration 8.28 and an explicit segment start for the issue's groove ratios;
 centroid and decay descriptors are meaningful only for isolated strikes.
+Rates must be at least 24 kHz. Inputs are never resampled; the comparison uses
+the lowest input Nyquist frequency as its common spectral ceiling.
 """
 
 import argparse
@@ -23,16 +25,25 @@ from pathlib import Path
 
 import numpy as np
 
-from verisim import SR, load
+from verisim import SR, read_wav
 
 
 OCTAVES = (125, 250, 500, 1000, 2000, 4000, 8000)
-WINDOW = round(0.020 * SR)
 
 
-def detect_onset(audio):
+def _analysis_band(sample_rate_hz, max_frequency_hz=None):
+    if not isinstance(sample_rate_hz, (int, np.integer)) or sample_rate_hz < 24000:
+        raise ValueError("sample rate must be an integer of at least 24000 Hz to resolve the complete 8 kHz octave")
+    ceiling = sample_rate_hz / 2 if max_frequency_hz is None else max_frequency_hz
+    if not math.isfinite(ceiling) or not 0 < ceiling <= sample_rate_hz / 2:
+        raise ValueError("max_frequency_hz must be finite, positive and at or below the input Nyquist frequency")
+    return float(ceiling)
+
+
+def detect_onset(audio, sample_rate_hz=SR):
     """First half-ms block above both the floor and -40 dB of the peak."""
-    width = max(1, round(SR * 0.0005))
+    _analysis_band(sample_rate_hz)
+    width = max(1, round(sample_rate_hz * 0.0005))
     complete = len(audio) // width
     if complete == 0:
         raise ValueError("clip too short for onset detection")
@@ -42,7 +53,7 @@ def detect_onset(audio):
     if peak <= 0:
         raise ValueError("silent clip")
     # Admit a noise baseline only for a steady head preceding the peak.
-    head = power[:40]
+    head = power[:round(0.020 * sample_rate_hz / width)]
     lo, hi = np.percentile(head, [10, 90])
     floor = hi if power.argmax() >= len(head) and hi <= 100 * lo else 0.0
     indices = np.flatnonzero(power > max(peak * 1e-4, floor * 10))
@@ -51,16 +62,17 @@ def detect_onset(audio):
     return int(indices[0] * width)
 
 
-def spectrum(frames, window):
+def spectrum(frames, window, sample_rate_hz=SR):
     """One-sided mean-square spectrum, retaining channels on the last axis."""
+    _analysis_band(sample_rate_hz)
     count = frames.shape[-2]
     tapered = frames * window[:, None]
     power = abs(np.fft.rfft(tapered, axis=-2)) ** 2 / (count * np.dot(window, window))
     power[..., 1:(-1 if count % 2 == 0 else None), :] *= 2
-    return np.fft.rfftfreq(count, 1 / SR), power
+    return np.fft.rfftfreq(count, 1 / sample_rate_hz), power
 
 
-def octave_slopes(audio):
+def octave_slopes(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
     """Post-attack decay from -5 to -25 dB, relative to each band's peak.
 
     The final 100 ms gives a conservative upper estimate of background. A fit
@@ -68,10 +80,14 @@ def octave_slopes(audio):
     support on short, noisy, unexcited or nondecaying bands. Supply held notes
     for decay grading so a key release does not determine the measured slope.
     """
-    n, hop = 2048, 240
+    ceiling = _analysis_band(sample_rate_hz, max_frequency_hz)
+    n, hop = round(2048 * sample_rate_hz / SR), round(0.005 * sample_rate_hz)
     frames = np.lib.stride_tricks.sliding_window_view(audio, n, axis=0)[::hop].swapaxes(1, 2)
-    f, power = spectrum(frames, np.hanning(n))
-    times = (np.arange(len(frames)) * hop + n / 2) / SR
+    f, power = spectrum(frames, np.hanning(n), sample_rate_hz)
+    if ceiling < sample_rate_hz / 2:
+        selected = f <= ceiling
+        f, power = f[selected], power[:, selected, :]
+    times = (np.arange(len(frames)) * hop + n / 2) / sample_rate_hz
     power = np.concatenate((power, power.sum(axis=2, keepdims=True)), axis=2)
     peak = power.sum(axis=1).max(axis=0)
     result = [{} for _ in peak]
@@ -81,6 +97,8 @@ def octave_slopes(audio):
         for j, e in enumerate(energy.T):
             key = f"decay_{center}_db_per_s"
             result[j][key] = None
+            if center * math.sqrt(2) > ceiling:
+                continue  # A partial octave cannot establish its decay.
             post = np.flatnonzero(times >= 0.05)
             if not len(post):
                 continue
@@ -108,45 +126,66 @@ def octave_slopes(audio):
     return result
 
 
-def describe(audio):
+def describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
     """Windowed attack and post-attack pitch, and full-interval energy ratios."""
-    if len(audio) < round(0.210 * SR):
+    ceiling = _analysis_band(sample_rate_hz, max_frequency_hz)
+    audio = np.asarray(audio, dtype=np.float64)
+    if audio.ndim == 1:
+        audio = audio[:, None]
+    if audio.ndim != 2 or audio.shape[1] not in (1, 2):
+        raise ValueError("expected mono or stereo audio in frames by channels")
+    if len(audio) < round(0.210 * sample_rate_hz):
         raise ValueError("analysis interval must cover the 200 ms window")
     if not np.isfinite(audio).all() or not np.any(audio):
         raise ValueError("invalid or silent analysis interval")
-    metrics = octave_slopes(audio)
+    metrics = octave_slopes(audio, sample_rate_hz, max_frequency_hz=ceiling)
+    window_samples = round(0.020 * sample_rate_hz)
     for center in (10, 50, 200, None):
         if center is None:
             x, window, label = audio, np.ones(len(audio)), "total"
         else:
-            start = round((center - 10) * 0.001 * SR)
-            x, window, label = audio[start:start + WINDOW], np.hanning(WINDOW), f"{center}ms"
-        f, p = spectrum(x, window)
+            start = round((center - 10) * 0.001 * sample_rate_hz)
+            x, window, label = audio[start:start + window_samples], np.hanning(window_samples), f"{center}ms"
+        f, p = spectrum(x, window, sample_rate_hz)
+        if ceiling < sample_rate_hz / 2:
+            selected = f <= ceiling
+            f, p = f[selected], p[selected]
         p = np.column_stack((p, p.sum(axis=1)))
         for j, power in enumerate(p.T):
             row, total = metrics[j], power.sum()
             if center is not None:
                 row[f"centroid_{label}_hz"] = float(f @ power / total) if total else None
             for cutoff in ((2000, 2400, 5000, 6000) if center is None else (2000, 5000)):
-                value = float(power[f > cutoff].sum() / total) if total else None
+                value = float(power[f > cutoff].sum() / total) if total and cutoff < ceiling else None
                 row[f"fraction_above_{cutoff}_{label}"] = value
             if center is None:
                 hi = power[(f >= 3000) & (f < 4000)].sum()
                 lo = power[(f >= 200) & (f < 400)].sum()
-                row["3_4khz_relative_to_200_400hz_db"] = float(10 * np.log10(hi / lo)) if hi and lo else None
+                row["3_4khz_relative_to_200_400hz_db"] = float(10 * np.log10(hi / lo)) if hi and lo and ceiling >= 4000 else None
     channels = ["mono"] if audio.shape[1] == 1 else ["left", "right"]
     return dict(zip([*channels, "power_sum"], metrics))
 
 
-def measure(path, count, onset_ms):
-    audio = load(path, channel=slice(None))
+def measure(path, duration_s, onset_ms, *, max_frequency_hz=None):
+    """Measure a physical interval on the file's own clock, without resampling."""
+    path = Path(path)
+    sample_rate_hz, audio = read_wav(path, channel=slice(None))
+    ceiling = _analysis_band(sample_rate_hz, max_frequency_hz)
+    if not math.isfinite(duration_s) or duration_s < 0.210:
+        raise ValueError("analysis duration must be finite and at least 0.21 s")
+    count = round(duration_s * sample_rate_hz)
     if audio.shape[1] not in (1, 2) or not np.isfinite(audio).all():
         raise ValueError(f"{path}: expected finite mono or stereo audio")
-    start = detect_onset(audio) if onset_ms is None else round(onset_ms * SR / 1000)
+    if onset_ms is not None and (not math.isfinite(onset_ms) or onset_ms < 0):
+        raise ValueError("onset must be finite and nonnegative")
+    start = detect_onset(audio, sample_rate_hz) if onset_ms is None else round(onset_ms * sample_rate_hz / 1000)
     if start < 0 or start + count > len(audio):
         raise ValueError(f"{path}: requested interval extends outside the recording")
     return {"file": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "onset_sample": start, "metrics": describe(audio[start:start + count])}
+            "sample_rate_hz": sample_rate_hz, "duration_samples": count,
+            "duration_seconds": count / sample_rate_hz, "onset_sample": start,
+            "analysis_band_hz": [0.0, ceiling],
+            "metrics": describe(audio[start:start + count], sample_rate_hz, max_frequency_hz=ceiling)}
 
 
 def compare(candidate, references):
@@ -194,14 +233,15 @@ def main():
     if len(starts) != len(paths):
         parser.error("--onsets-ms requires one value for each input")
     try:
-        count = round(args.duration * SR)
-        if count < round(0.210 * SR):
-            raise ValueError("--duration must be at least 0.21 s")
-        takes = [measure(path, count, start) for path, start in zip(paths, starts)]
+        rates = [read_wav(path)[0] for path in paths]
+        ceiling = min(_analysis_band(rate) for rate in rates)
+        takes = [measure(path, args.duration, start, max_frequency_hz=ceiling)
+                 for path, start in zip(paths, starts)]
         if args.check_range and len({take["sha256"] for take in takes}) != len(takes):
             raise ValueError("range checking requires distinct candidate and reference files")
-        report = {"format": "piano-radiation-v1", "case": args.case, "sample_rate_hz": SR,
-                  "duration_samples": count, "candidate": takes[0], "references": takes[1:]}
+        report = {"format": "piano-radiation-v2", "case": args.case, "sample_rates_hz": rates,
+                  "duration_seconds": args.duration, "analysis_band_hz": [0.0, ceiling],
+                  "candidate": takes[0], "references": takes[1:]}
         if args.check_range:
             report.update(compare(takes[0], takes[1:]))
             report["passed"] = not report["outside_or_missing"]

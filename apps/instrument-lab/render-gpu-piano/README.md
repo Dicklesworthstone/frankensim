@@ -85,8 +85,8 @@ uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.p
 
 An existing score selects **excerpt diagnostics only**: total energy shares
 above 2, 2.4, 5 and 6 kHz, and the 3–4 kHz / 200–400 Hz ratio. Overlapping notes
-are not graded as an isolated attack or decay. The benchmark does not crop,
-resample, normalize, silently shorten or pad the requested analysis interval.
+are not graded as an isolated attack or decay. The benchmark does not resample,
+normalize, silently shorten or pad an explicitly requested analysis interval.
 The whole score must fit the native render horizon; an insufficient clip
 fails. Without `--onsets-ms`, each input uses the existing acoustic onset
 detector. With it, list the control, candidate and then each reference onset
@@ -120,6 +120,50 @@ memory is not measured. A failure or timeout stops the pair, retains its
 logs, and cannot produce a completed benchmark. Use a quiet target host
 for cost conclusions.
 
+**Compare with the screened recording corpus.** The existing piano recordings
+are 44.1 kHz, so the analyzer measures each WAV at its native rate. Attack
+windows and decay slopes use physical time. All inputs use the same frequency
+ceiling, the lowest input Nyquist frequency (22.05 kHz for a 44.1/48 kHz pair),
+including the denominators of energy fractions. No resampling is needed.
+
+Select a `VALID` decaying piano clip from
+`data/instruments/references-screened.json`, using the existing local clip
+layout produced by `instrgrade/refscreen.py`:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-c6-mf \
+  --reference-id piano-uiowa-mf-C6 \
+  --reference-root /data/tmp/wa-inst/refs/u4/clips --repeats 2
+```
+
+This reads `clips/piano/piano-uiowa-mf-C6.wav`, checks its pinned hash, frame
+count and channel/rate metadata, and uses its screened acoustic onset. It
+infers C6 (`--note 84`) and the performance generator's nominal mf speed
+(`--velocity 2`). That speed is **not a measurement of the recorded hammer**;
+an explicit `--velocity` overrides it. An explicitly different `--note` is
+refused. With a screened clip and no `--analysis-duration`, the common analysis
+interval is at most two seconds and must fit the recorded post-onset tails
+and render horizon. For this C6-mf clip it is two seconds. An explicit duration
+is never shortened. The original sources and acquisition instructions remain
+in `data/instruments/fetch-references.sh`; audio is not stored in the repository.
+
+The Markdown report lists the recording's descriptors, control-minus-recording,
+candidate-minus-recording and `abs(control - recording) - abs(candidate -
+recording)` for each descriptor. Positive error reduction means closer on that
+descriptor; it is not an aggregate realism score. JSON retains these comparisons
+for each microphone and summed power, each repeat, and the selected corpus
+provenance. A raw `--reference /recordings/take.wav` also gets these diagnostic
+tables without requiring a range gate.
+
+The Iowa corpus describes a Steinway Model B, while this render uses the
+reconstructed Model D. Microphone response, pedal state and actual hammer
+speed are not matched. Its `VALID` screen establishes recording sanity, not
+Model D acoustic acceptance: `--reference-id` remains a **population diagnostic**
+and cannot be used with `--check-range`. The current corpus has only one take
+per pitch/dynamic; combining different dynamics does not create matched takes.
+
 **Acoustic acceptance requires recorded references.** The default report
 says `reference_verdict: not_evaluated`; increasing treble relative to the
 control does not establish realism. For a generated held-note case, supply
@@ -135,8 +179,9 @@ uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.p
   --check-range
 ```
 
-References must be 48 kHz PCM16, PCM24 or Float32 and cover the entire
-post-onset interval. Prefer measured manual onsets for recordings. Duplicate
+References must be PCM16, PCM24 or Float32 at a native rate of at least 24 kHz
+and cover the entire post-onset interval. Renderer output remains 48 kHz stereo
+Float32. Prefer measured manual onsets for recordings. Duplicate
 files and using a render as its own reference are refused; independent
 acquisition and matched playing/receiver conditions remain the caller's
 declaration, not something a file hash can prove. Mono recordings are

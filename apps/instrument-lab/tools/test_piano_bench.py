@@ -4,6 +4,7 @@ Run from instrument-lab: python -m unittest discover -s tools -p test_piano_benc
 """
 import contextlib
 import csv
+import hashlib
 import io
 import json
 import math
@@ -93,10 +94,12 @@ class PianoBenchTests(unittest.TestCase):
         path.chmod(0o755)
         return path
 
-    def invoke(self, renderer, name="out", extra=()):
+    def invoke(self, renderer, name="out", extra=(), short=True):
         out = self.root / name
-        argv = ["--renderer", str(renderer), "--out", str(out), "--backend", "off",
-                "--duration", "0.5", "--analysis-duration", "0.3", *extra]
+        argv = ["--renderer", str(renderer), "--out", str(out), "--backend", "off"]
+        if short:
+            argv += ["--duration", "0.5", "--analysis-duration", "0.3"]
+        argv += list(extra)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             try:
                 code = main(argv)
@@ -104,6 +107,36 @@ class PianoBenchTests(unittest.TestCase):
                 code = error.code
         report = json.loads((out / "report.json").read_text()) if (out / "report.json").exists() else None
         return code, report
+
+    def corpus(self, name="corpus", changes=None):
+        """A synthetic 44.1 kHz clip; its manifest is protocol input, not real-piano evidence."""
+        root = self.root / name
+        path = root / "piano" / "synthetic-piano-G4-mf.wav"
+        path.parent.mkdir(parents=True)
+        values = []
+        for i in range(26460):
+            t = max(0, (i - 2205) / 44100)
+            value = 2 * math.exp(-8 * t) * (math.sin(2 * math.pi * 400 * t)
+                                           + math.sin(2 * math.pi * 6000 * t))
+            values.extend((value, -value))
+        payload = struct.pack(f"<{len(values)}f", *values)
+        fmt = struct.pack("<HHIIHH", 3, 2, 44100, 352800, 8, 32)
+        body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+        body += b"data" + struct.pack("<I", len(payload)) + payload
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+        sha = hashlib.sha256(path.read_bytes()).hexdigest()
+        row = {"id": path.stem, "family": "piano", "note": "G4", "dynamic": "mf",
+               "kind": "decaying", "articulation": "synthetic held key", "status": "VALID",
+               "failed": [], "trim_start_s": 0, "trim_end_s": 0.6, "sample_rate_hz": 44100,
+               "channels": 2, "clip_frames": 26460, "clip_sha256": sha, "screen": {"onset_s": 0.05}}
+        row.update(changes or {})
+        manifest = root / "references.json"
+        manifest.write_text(json.dumps({"schema": "frankensim.instrument-references.v1",
+            "files": [{"id": "synthetic-source", "family": "piano", "path": path.name,
+                       "url": "https://example.invalid/synthetic-piano", "sha256": sha,
+                       "bytes": path.stat().st_size, "licence": "synthetic-test-only", "clips": [row]}]}))
+        return path, ["--reference-id", path.stem, "--reference-root", str(root),
+                      "--reference-manifest", str(manifest)]
 
     def test_only_board_parameters_and_output_path_change(self):
         first = render_command(Path("renderer"), Path("score.csv"), 6, Path("a.wav"), "control")
@@ -261,6 +294,77 @@ class PianoBenchTests(unittest.TestCase):
                                                    "--reference", str(refs[0]), "--reference", str(refs[0])])
         self.assertEqual(code, 2)
         self.assertEqual(binary.with_suffix(".calls").read_bytes(), before)
+
+    def test_screened_native_rate_reference_infers_case_and_reports_distances(self):
+        binary = self.renderer()
+        reference, flags = self.corpus()
+        original = reference.read_bytes()
+        code, report = self.invoke(binary, extra=[*flags, "--duration", "0.8",
+                                                  "--onsets-ms", "50", "50", "50"], short=False)
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["note_midi"], 67)
+        self.assertEqual(report["hammer_velocity_m_s"], 2.0)
+        self.assertTrue(report["velocity_basis"].startswith("nominal_mf"))
+        self.assertIn("not_measured_reference_hammer_speed", report["velocity_basis"])
+        self.assertEqual(report["analysis_band_hz"], [0, 22050])
+        self.assertLessEqual(report["analysis_frames"], round(0.55 * 48000))
+        self.assertGreaterEqual(report["analysis_frames"], round(0.21 * 48000))
+        self.assertEqual(report["references"][0]["wav"]["sample_rate_hz"], 44100)
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertEqual(reference.read_bytes(), original)
+        self.assertEqual(len(report["reference_diagnostics"]), 1)
+        diagnostic = report["reference_diagnostics"][0]
+        self.assertEqual((diagnostic["repeat"], diagnostic["reference_index"]), (1, 0))
+        key = "centroid_10ms_hz"
+        rows = {row["variant"]: row["measurement"]["metrics"]["power_sum"][key]
+                for row in report["runs"]}
+        value = report["references"][0]["metrics"]["power_sum"][key]
+        for variant in ("control", "candidate"):
+            self.assertAlmostEqual(diagnostic[variant + "_minus_reference"]["power_sum"][key],
+                                   rows[variant] - value)
+        improvement = abs(rows["control"] - value) - abs(rows["candidate"] - value)
+        self.assertAlmostEqual(diagnostic["absolute_error_reduction"]["power_sum"][key], improvement)
+        self.assertGreater(improvement, 2700)
+        markdown = (self.root / "out" / "report.md").read_text()
+        self.assertIn("synthetic-piano-G4-mf", markdown)
+        self.assertIn("| Recording | Control minus recording | Candidate minus recording |", markdown)
+
+    def test_screened_manifest_refusals_happen_before_any_render(self):
+        binary = self.renderer()
+        changes = [{"status": "INVALID"}, {"clip_sha256": "0" * 64}, {"clip_frames": 26459},
+                   {"sample_rate_hz": 48000}, {"channels": 1}, {"family": "violin"}, {"kind": "sustained"}]
+        for i, change in enumerate(changes):
+            with self.subTest(change=change):
+                _, flags = self.corpus(f"corpus-{i}", change)
+                code, _ = self.invoke(binary, f"out-{i}", flags)
+                self.assertEqual(code, 2)
+        _, flags = self.corpus("wrong-note")
+        code, _ = self.invoke(binary, "mismatch", [*flags, "--note", "68"])
+        self.assertEqual(code, 2)
+        self.assertFalse(binary.with_suffix(".calls").exists())
+
+    def test_corpus_cannot_supply_a_matched_range_or_invent_missing_tail(self):
+        binary = self.renderer()
+        _, flags = self.corpus()
+        for name, extra in (("range", ["--check-range", "--case", "synthetic-held-note"]),
+                            ("tail", ["--duration", "0.8", "--analysis-duration", "0.7"])):
+            with self.subTest(name=name):
+                code, _ = self.invoke(binary, name, [*flags, *extra])
+                self.assertEqual(code, 2)
+        self.assertFalse(binary.with_suffix(".calls").exists())
+
+    def test_raw_native_rate_reference_keeps_render_rate_fixed(self):
+        binary = self.renderer()
+        reference, _ = self.corpus()
+        code, report = self.invoke(binary, extra=["--reference", str(reference),
+                                                  "--onsets-ms", "50", "50", "50"])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["analysis_band_hz"], [0, 22050])
+        self.assertEqual(report["references"][0]["wav"]["sample_rate_hz"], 44100)
+        self.assertTrue(all(row["measurement"]["wav"]["sample_rate_hz"] == 48000
+                            for row in report["runs"]))
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertEqual(len(report["reference_diagnostics"]), 1)
 
 
 if __name__ == "__main__":
