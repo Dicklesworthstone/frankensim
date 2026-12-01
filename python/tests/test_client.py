@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from subprocess import CompletedProcess
 from unittest.mock import patch
 
 from frankensim import (
@@ -61,6 +62,46 @@ class TestReportClient(unittest.TestCase):
         self.assertEqual(qoi.surrogate_error, 0.0)
         self.assertIsNone(qoi.total_uncertainty_budget)
         self.assertEqual(qoi.source_root, "source")
+
+
+class TestSystemClient(unittest.TestCase):
+    def test_pause_and_resume_forward_native_scene_controls_and_state(self):
+        client = FrankenSimClient()
+        root = "a" * 64
+        saved = {"schema": "frankensim.system.result.v0", "time_s": 0, "steps": 0,
+                 "checkpoint": {"path": "saved scene.fssnap", "resume_root": root}}
+        completed = {"schema": saved["schema"], "time_s": 1, "steps": 100,
+                     "totals": {"mass_residual_kg": None, "energy_residual_j": 0.0},
+                     "samples": [{"time_s": 1.0, "values": {"mass.speed": 2.0}}]}
+        with patch.object(client, "_execute", side_effect=[
+            (0, saved, [], "", ""), (0, completed, [], "", ""),
+        ]) as execute:
+            prefix = client.run_system("device.json", until_s=0, whole_steps=True,
+                                       checkpoint="saved scene.fssnap")
+            execute.assert_called_with(["system", "device.json", "--until", "0", "--whole-steps",
+                                        "--checkpoint", "saved scene.fssnap"], timeout_s=None)
+            result = client.run_system("device.json", resume="saved scene.fssnap",
+                                       resume_root=prefix.resume_root, timeout_s=2)
+            execute.assert_called_with(["system", "device.json", "--resume", "saved scene.fssnap",
+                                        "--resume-root", root], timeout_s=2)
+        self.assertEqual(result.report, completed)
+        self.assertIsNone(result.resume_root)
+
+    def test_native_refusal_and_missing_result(self):
+        client = FrankenSimClient()
+        diagnostic = {"schema": "frankensim.system.diagnostic.v0", "code": "example",
+                      "message": "checkpoint does not match the scene"}
+        response = CompletedProcess([], 4, "", json.dumps(diagnostic))
+        with patch("subprocess.run", return_value=response):
+            result = client.run_system("scene.json", strict=False)
+            self.assertIsNone(result.report)
+            self.assertIsNone(result.resume_root)
+            self.assertEqual(result.diagnostics[0].code, "example")
+            with self.assertRaisesRegex(RefusalError, "does not match"):
+                client.run_system("scene.json")
+        with patch("subprocess.run", return_value=CompletedProcess([], 0, "{}", "")):
+            with self.assertRaises(InputError):
+                client.run_system("scene.json")
 
 
 class TestComparisonClient(unittest.TestCase):
@@ -119,6 +160,21 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
 
         # Build frankensim binary if needed or locate
         cls.client = FrankenSimClient()
+
+    def test_checkpointed_system_scene_matches_uninterrupted_run(self):
+        if not Path(self.client.binary_path).is_file():
+            self.skipTest("native frankensim executable unavailable")
+        scene = self.repo_root / "examples" / "system" / "adaptive_oscillator.json"
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = Path(directory) / "accepted state.fssnap"
+            full = self.client.run_system(scene)
+            prefix = self.client.run_system(scene, until_s=0.5, whole_steps=True,
+                                            checkpoint=snapshot)
+            self.assertTrue(snapshot.is_file())
+            self.assertEqual(len(prefix.resume_root), 64)
+            resumed = self.client.run_system(scene, resume=snapshot, resume_root=prefix.resume_root)
+        for field in ("time_s", "steps", "samples", "elements", "totals"):
+            self.assertEqual(resumed.report[field], full.report[field], field)
 
     def test_stationary_assembly_exposes_slab_heat_rate_and_verdict(self):
         gallery = self.repo_root / "examples" / "assemblies"

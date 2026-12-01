@@ -33,6 +33,7 @@ from .models import (
     SolveOutcome,
     SolveStageReceipt,
     StudyOutcome,
+    SystemOutcome,
     ValidationFinding,
     ValidationResult,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "SolveOutcome",
     "SolveStageReceipt",
     "StudyOutcome",
+    "SystemOutcome",
     "ValidationFinding",
     "ValidationResult",
 ]

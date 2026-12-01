@@ -247,6 +247,21 @@ class RunOutcome:
 
 
 @dataclass(frozen=True)
+class SystemOutcome:
+    """State, samples and conservation accounts from a composition-kernel scene."""
+    report: Optional[Dict[str, Any]]
+    exit_code: int
+    diagnostics: List[Diagnostic] = field(default_factory=list)
+
+    @property
+    def resume_root(self) -> Optional[str]:
+        """Root emitted after a checkpoint has been saved successfully."""
+        if self.report is None or "checkpoint" not in self.report:
+            return None
+        return self.report["checkpoint"]["resume_root"]
+
+
+@dataclass(frozen=True)
 class AssemblyStage:
     """One retained assembly stage and its content-addressed receipt."""
     stage: str
