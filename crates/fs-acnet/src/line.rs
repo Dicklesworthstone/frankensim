@@ -40,6 +40,10 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_math::det;
 
+mod bundle;
+
+pub use bundle::{BundleConductor, SegmentImpedance, bundle_current_imbalance, segment_impedance};
+
 /// Magnetic constant used by FS-K3 [H/m]: the classical `4 pi x 1e-7`, as
 /// fs-em uses. The 2019 SI value differs by 5.5e-10 relative.
 pub const MU_0_H_PER_M: f64 = 4.0e-7 * core::f64::consts::PI;

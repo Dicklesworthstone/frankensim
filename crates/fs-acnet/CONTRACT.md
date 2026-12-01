@@ -9,9 +9,10 @@ steady state of a network of named nodes and elements at one frequency:
 node voltages, per-terminal element currents and per-element complex power.
 
 The `line` module holds FS-K3, the per-unit-length impedance of
-nonmagnetic round conductors (B-W1-LINE-01). This landing has its kernels:
-partial inductances of straight segments, the skin-effect internal
-impedance, and the series impedance matrix that `Series` stamps.
+nonmagnetic round conductors (B-W1-LINE-01). It has the kernels (partial
+inductances of straight segments, the skin-effect internal impedance, and
+the series impedance matrix that `Series` stamps), and straight bundle
+segments built on them, with the bundle-current-imbalance diagnostic.
 
 Layer compliance: `layer = "L3"`. Runtime dependencies are restricted to the
 Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
@@ -66,6 +67,20 @@ execution contexts).
   - `series_impedance_matrix(&segments, &resistivity_ohm_m, frequency_hz)`
     [ohm]: `j w L + diag(l_i Z_int,i)`, row-major, ready for `Series`.
   - `MU_0_H_PER_M` is the classical `4 pi x 1e-7`.
+  - `segment_impedance(&[BundleConductor], length_m, frequency_hz)`: one
+    straight segment of a bundle. Each `BundleConductor` has a
+    cross-section `position_m`, a `radius_m`, and the
+    `resistivity_ohm_m` the caller resolved from its card at the operating
+    temperature. The result is a `SegmentImpedance` with:
+    - the `k x k` `z_ohm`;
+    - each conductor's `r_dc_ohm = rho l / (pi r^2)`;
+    - `per_metre()`;
+    - `series_element(id, from, to)`, which gives one coupled `Series`
+      element with no shunt.
+    A route is stamped as one segment per maximal straight run.
+  - `bundle_current_imbalance(&currents)`: `|sum i_k| / max |i_k|` over one
+    segment's conductor currents. It is 0 when the bundle closes, and
+    `None` when every current is zero or any is non-finite.
 
 ## Invariants
 
@@ -176,6 +191,25 @@ None.
   (Cholesky), and reactance linear in frequency.
 - Planted negatives for every `LineError` class.
 
+`tests/line_bundle.rs` logs one JSONL verdict per case:
+
+- O1: App. B.3's branch-circuit drop (12 AWG copper, 30 m one way, 20 A)
+  through an fs-acnet solve:
+  - at the DC limit, against `I 2 l rho / A` for resistivities spanning
+    the copper and aluminum conductor cards;
+  - at 60 Hz, against the skin-effect `rv^4 / 192` rise and the two-wire
+    loop inductance.
+- O3, coupled parallel conductors (two per pole):
+  - mirror- and rotation-symmetric arrangements split the current
+    equally;
+  - a grouped arrangement does not at 60 Hz, but does at the DC limit;
+  - reordering the conductors permutes the currents.
+- O0:
+  - the imbalance diagnostic equals `|I_remote| / max |i|` when a fault
+    returns partly through a remote bond;
+  - a segment equals the kernel matrix of its explicit segments;
+  - typed refusals.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -189,6 +223,12 @@ landings and are refused, never approximated.
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:
 proximity effect is not modelled (B-W1-LINE-PROX). The GMD substitution
-leaves an end correction of order `r / l`. Card-backed resistivity, cable
-arrangements, return-path labels and the `acnet` verb's `line` descriptor
-are later B-W1-LINE-01 landings.
+leaves an end correction of order `r / l`. Segments of one route are not
+coupled to each other: per-segment stamps hold for a bundle whose currents
+close inside it, and `bundle_current_imbalance` reports how far a solve is
+from that. A return outside the bundle needs inter-segment coupling
+(B-W2-LINE-REMOTE). This crate takes resistivity as a number and never
+reads a material card. Card resolution at the operating temperature
+(App. B.3 at each card point), stranding, arrangement helpers, return-path
+labels and the `acnet` verb's `line` descriptor are later B-W1-LINE-01
+landings.
