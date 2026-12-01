@@ -7,10 +7,19 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import initWasm, { PocketWatchSim } from "../src/wasm-pkg/fs_pocket_watch.js";
+import { VirtualMicrophoneAudio } from "../src/audioEngine.ts";
+import { checkMicrophonePlayback } from "../../../tests/e2e/microphone-playback.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const wasmBytes = readFileSync(join(__dirname, "../src/wasm-pkg/fs_pocket_watch_bg.wasm"));
 await initWasm({ module_or_path: wasmBytes });
+
+test("virtual microphone refills only frames consumed by the worklet", (t) => {
+  const audio = new VirtualMicrophoneAudio();
+  const sim = new PocketWatchSim();
+  return checkMicrophonePlayback(t, audio, sim, new URL("../public/mic-worklet.js", import.meta.url),
+    () => audio.pump(sim, 0));
+});
 
 const HEADER = 32;
 const STRIDE = 12;

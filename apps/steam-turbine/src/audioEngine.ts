@@ -19,9 +19,9 @@ export class TurbineAudioEngine {
   private readonly ring = new Float32Array(RING_LEN);
   private writeIdx = 0;
   private filled = 0;
-  private reportedAvailable = 0;
-  private reportedAtMs = 0;
-  private producedSinceReport = 0;
+  private queueEpoch = 0;
+  private sentFrames = 0;
+  private retiredFrames = 0;
   private readonly fftRe = new Float64Array(FFT_SIZE);
   private readonly fftIm = new Float64Array(FFT_SIZE);
   private readonly hann = new Float64Array(FFT_SIZE);
@@ -59,18 +59,16 @@ export class TurbineAudioEngine {
     if (!this.node && !this.processor) {
       if (!this.workletFailed && this.ctx.audioWorklet) {
         try {
-          await this.ctx.audioWorklet.addModule(`${import.meta.env.BASE_URL}mic-worklet.js`);
+          await this.ctx.audioWorklet.addModule(`${import.meta.env?.BASE_URL ?? "./"}mic-worklet.js`);
           this.node = new AudioWorkletNode(this.ctx, "fs-turbine-mic-ring", {
             numberOfInputs: 0,
             numberOfOutputs: 1,
             outputChannelCount: [2],
           });
           this.node.port.onmessage = (ev: MessageEvent) => {
-            const msg = ev.data as { type?: string; available?: number };
-            if (msg?.type === "level") {
-              this.reportedAvailable = msg.available ?? 0;
-              this.reportedAtMs = performance.now();
-              this.producedSinceReport = 0;
+            const msg = ev.data as { type: string; epoch: number; retired: number };
+            if (msg.type === "level" && msg.epoch === this.queueEpoch) {
+              this.retiredFrames = msg.retired;
             }
           };
           this.node.connect(this.ctx.destination);
@@ -129,10 +127,9 @@ export class TurbineAudioEngine {
   }
 
   private flush(): void {
-    this.node?.port.postMessage({ type: "flush" });
-    this.reportedAvailable = 0;
-    this.reportedAtMs = performance.now();
-    this.producedSinceReport = 0;
+    this.node?.port.postMessage({ type: "flush", epoch: ++this.queueEpoch });
+    this.sentFrames = 0;
+    this.retiredFrames = 0;
   }
 
   private pushRing(samples: Float32Array): void {
@@ -158,19 +155,14 @@ export class TurbineAudioEngine {
   public pump(sim: SteamTurbineSim, simRunning: boolean, needProbe: boolean): void {
     if (!simRunning) return;
     if (this.active && this.node) {
-      const now = performance.now();
-      const elapsedS = Math.max(0, (now - this.reportedAtMs) * 0.001);
-      const estBuffered = Math.max(
-        0,
-        this.reportedAvailable + this.producedSinceReport - elapsedS * AUDIO_SAMPLE_RATE,
-      );
-      const need = Math.min(MAX_CHUNK, Math.max(0, Math.round(TARGET_BUFFERED - estBuffered)));
+      const queued = this.sentFrames - this.retiredFrames;
+      const need = Math.min(MAX_CHUNK, TARGET_BUFFERED - queued);
       if (need >= 256) {
         const samples = sim.render_audio_block(need);
-        const copy = new Float32Array(samples);
-        this.pushRing(copy);
-        this.node.port.postMessage({ type: "chunk", samples: copy }, [copy.buffer]);
-        this.producedSinceReport += copy.length;
+        this.pushRing(samples);
+        const count = samples.length;
+        this.node.port.postMessage({ type: "chunk", samples }, [samples.buffer]);
+        this.sentFrames += count;
       }
     } else if (!this.active && needProbe) {
       // Keep oscilloscope, FFT, 3D acoustic lobes, and ISO 532-1 SPL/Sone meters live while muted
