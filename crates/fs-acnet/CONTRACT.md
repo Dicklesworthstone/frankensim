@@ -100,6 +100,21 @@ execution contexts).
   - `bundle_current_imbalance(&currents)`: `|sum i_k| / max |i_k|` over one
     segment's conductor currents. It is 0 when the bundle closes, and
     `None` when every current is zero or any is non-finite.
+  - Labels, as `(key, value)` in FE's vocabulary.
+    `SegmentImpedance::labels()` gives `proximity: not_modelled`,
+    `ac_resistance: skin_only` and `inter_segment_coupling: not_stamped`.
+    `internal_inductance_model(i)` gives `bessel_exact` (solid) or
+    `gmr_low_frequency` (stranded).
+  - `remote_return_bound(id, a, b, R)`: a declared remote return as a
+    purely resistive `Impedance`, labelled
+    `remote_return_inductance: bound_resistive_only`.
+  - `gmd_validity(&currents, tolerance)`: the GMD validity check of one
+    solved segment.
+    - `Closes` when the imbalance is at most the tolerance.
+    - `LeavesBundle` otherwise. A check that needs the loop inductance is
+      then `unsupported_configuration(remote_return_inductive_coupling)`
+      until B-W2-LINE-REMOTE.
+    - `NoCurrent` when every current is zero.
 
 ## Invariants
 
@@ -150,7 +165,9 @@ The `line` kernels refuse with a typed `LineError`:
 - more than `MAX_LINE_SEGMENTS`;
 - `InvalidStranding`: an area beyond the outer circle, or a GMR factor
   above one;
-- `UnsupportedArrangement`: `cradled_does_not_fit`.
+- `UnsupportedArrangement`: `cradled_does_not_fit`;
+- for `gmd_validity`, a non-positive tolerance or a non-finite current;
+- for `remote_return_bound`, a non-positive resistance.
 
 ## Determinism class
 
@@ -244,6 +261,14 @@ None.
   - the cradle on its circle, with touching neighbours;
   - the cradle's fit limit, and its refusal below it.
 - Planted negatives for the stranding and arrangement refusals.
+- Labels and the GMD validity check:
+  - every segment's labels, and each conductor's internal-inductance
+    model;
+  - the remote-return bound is purely resistive and labelled;
+  - App. B.3's closing pair passes the check;
+  - a fault returning partly through a remote bond stamped as the bound
+    fails it, with the imbalance equal to `|I_remote| / max |i|`;
+  - zero currents give `NoCurrent`, and the refusals are typed.
 
 ## No-claim boundaries
 
@@ -264,10 +289,9 @@ close inside it, and `bundle_current_imbalance` reports how far a solve is
 from that. A return outside the bundle needs inter-segment coupling
 (B-W2-LINE-REMOTE). This crate takes resistivity as a number and never
 reads a material card. Stranding factors and arrangements are the
-caller's statements, never defaults. Card resolution at the operating
-temperature (App. B.3 at each card point, refused outside each card's
-span), the per-segment labels (`proximity: not_modelled`,
-`remote_return_inductance: bound_resistive_only`), the GMD validity
-check, the descriptor-level refusals (magnetic raceway, random in
-conduit, undeclared remote-return geometry) and the `acnet` verb's `line`
-descriptor are later B-W1-LINE-01 landings.
+caller's statements, never defaults. The GMD validity tolerance is the
+caller's too. Card resolution at the operating temperature (App. B.3 at
+each card point, refused outside each card's span), the descriptor-level
+refusals (magnetic raceway, random in conduit, undeclared remote-return
+geometry) and the `acnet` verb's `line` descriptor are the last
+B-W1-LINE-01 landing.

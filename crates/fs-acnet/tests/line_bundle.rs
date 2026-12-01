@@ -20,6 +20,13 @@
 //!   - a triplexed balanced set has the three-wire form.
 //! - Arrangement helpers (slice 3): flat, triplexed and cradled positions
 //!   have the stated spacings. A cradle that does not fit is refused.
+//! - Labels and the GMD validity check (slice 3):
+//!   - every segment carries proximity `not_modelled`, AC resistance
+//!     `skin_only` and inter-segment coupling `not_stamped`;
+//!   - a remote return is a purely resistive stamp labelled
+//!     `bound_resistive_only`;
+//!   - a closing bundle passes the GMD check, and a fault returning
+//!     partly outside it does not.
 //!
 //! The card-backed form of App. B.3, at each temperature point of the
 //! compiled copper and aluminum cards, runs through the `acnet` verb, which
@@ -30,9 +37,10 @@
 
 use core::f64::consts::PI;
 use fs_acnet::line::{
-    BundleConductor, Filament, LineError, MU_0_H_PER_M, RoundSegment, Stranding,
-    bundle_current_imbalance, cradled_positions, flat_positions, internal_impedance_per_metre,
-    segment_impedance, series_impedance_matrix, touching_pitch, triplexed_positions,
+    BundleConductor, Filament, GmdValidity, LineError, MU_0_H_PER_M, RoundSegment, Stranding,
+    bundle_current_imbalance, cradled_positions, flat_positions, gmd_validity,
+    internal_impedance_per_metre, remote_return_bound, segment_impedance, series_impedance_matrix,
+    touching_pitch, triplexed_positions,
 };
 use fs_acnet::{
     Element, ElementCurrents, ElementKind, NetworkReport, NetworkSpec, PhasorConvention, solve,
@@ -780,4 +788,114 @@ fn refusals_of_stranding_and_arrangements() {
             &format!("{got:?}"),
         );
     }
+}
+
+#[test]
+fn labels_and_gmd_validity() {
+    let segment = segment_impedance(
+        &[
+            conductor(0.0, 0.0, RHO_20),
+            stranded(SPACING, 0.0, AREA, STRANDED_GMR_FACTOR),
+        ],
+        ONE_WAY,
+        60.0,
+    )
+    .unwrap();
+    let labels = segment.labels();
+    let models = [0, 1, 2].map(|i| segment.internal_inductance_model(i));
+    verdict(
+        "labels_segment",
+        labels
+            == [
+                ("proximity", "not_modelled"),
+                ("ac_resistance", "skin_only"),
+                ("inter_segment_coupling", "not_stamped"),
+            ]
+            && models == [Some("bessel_exact"), Some("gmr_low_frequency"), None],
+        &format!("labels {labels:?}; internal inductance models {models:?}"),
+    );
+
+    // A closing bundle: App. B.3's pair feeding its load.
+    let (_, closing) = branch_circuit(&pair(RHO_20), &["src", "gnd"], &["ld_l", "ld_n"], 60.0);
+    let closes = gmd_validity(&closing, 1e-9).unwrap();
+    verdict(
+        "gmd_validity_closing",
+        matches!(closes, GmdValidity::Closes { imbalance } if imbalance <= 1e-12),
+        &format!("{closes:?}"),
+    );
+
+    // A bolted line-to-EGC fault whose current returns partly through a
+    // remote bond, stamped as the labelled resistive bound.
+    let line = segment_impedance(&pair(RHO_20), ONE_WAY, 60.0)
+        .unwrap()
+        .series_element("line", names(&["src", "gnd"]), names(&["fault", "fault"]))
+        .unwrap();
+    let (remote, label) = remote_return_bound("remote", "fault", "gnd", 0.5).unwrap();
+    let resistive = matches!(
+        &remote.kind,
+        ElementKind::Impedance { a, b, z } if a == "fault" && b == "gnd" && z.re.to_bits() == 0.5_f64.to_bits() && z.im.to_bits() == 0.0_f64.to_bits()
+    );
+    verdict(
+        "remote_return_bound",
+        resistive && label == ("remote_return_inductance", "bound_resistive_only"),
+        &format!("{remote:?} labelled {label:?}"),
+    );
+    let spec = NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: names(&["src", "gnd", "fault"]),
+        elements: vec![
+            Element {
+                id: "source".into(),
+                kind: ElementKind::IdealSource {
+                    pos: "src".into(),
+                    neg: "gnd".into(),
+                    emf: C64::new(120.0, 0.0),
+                },
+            },
+            line,
+            remote,
+        ],
+    };
+    let report = run(&spec);
+    let i = currents(&report, "line");
+    let expected = currents(&report, "remote")[0].abs() / i[0].abs().max(i[1].abs());
+    let leaves = gmd_validity(&i[..2], 1e-9).unwrap();
+    verdict(
+        "gmd_validity_leaving",
+        matches!(
+            leaves,
+            GmdValidity::LeavesBundle { imbalance, tolerance }
+                if (imbalance - expected).abs() <= 1e-12 && tolerance.to_bits() == 1e-9_f64.to_bits()
+        ),
+        &format!("{leaves:?}; |I_remote| / max |i| {expected}"),
+    );
+
+    let none = gmd_validity(&[C64::ZERO, C64::ZERO], 1e-9);
+    let zero_tolerance = gmd_validity(&closing, 0.0);
+    let nan = gmd_validity(&[C64::ONE, C64::new(f64::NAN, 0.0)], 1e-9);
+    let free = remote_return_bound("remote", "a", "b", 0.0).map(|_| ());
+    verdict(
+        "gmd_validity_edges_and_refusals",
+        none == Ok(GmdValidity::NoCurrent)
+            && zero_tolerance
+                == Err(LineError::NotPositive {
+                    field: "tolerance",
+                    segment: None,
+                    value: 0.0,
+                })
+            && nan
+                == Err(LineError::NonFinite {
+                    field: "currents",
+                    segment: Some(1),
+                })
+            && free
+                == Err(LineError::NotPositive {
+                    field: "resistance_ohm",
+                    segment: None,
+                    value: 0.0,
+                }),
+        &format!("{none:?}; {zero_tolerance:?}; {nan:?}; {free:?}"),
+    );
 }

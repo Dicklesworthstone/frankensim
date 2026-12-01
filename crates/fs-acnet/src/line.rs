@@ -43,8 +43,10 @@ use fs_math::det;
 mod bundle;
 
 pub use bundle::{
-    BundleConductor, SegmentImpedance, Stranding, bundle_current_imbalance, cradled_positions,
-    flat_positions, segment_impedance, touching_pitch, triplexed_positions,
+    AC_RESISTANCE_SKIN_ONLY, BundleConductor, GmdValidity, INTER_SEGMENT_COUPLING_NOT_STAMPED,
+    Label, PROXIMITY_NOT_MODELLED, REMOTE_RETURN_BOUND_RESISTIVE_ONLY, SegmentImpedance, Stranding,
+    bundle_current_imbalance, cradled_positions, flat_positions, gmd_validity, remote_return_bound,
+    segment_impedance, touching_pitch, triplexed_positions,
 };
 
 /// Magnetic constant used by FS-K3 [H/m]: the classical `4 pi x 1e-7`, as

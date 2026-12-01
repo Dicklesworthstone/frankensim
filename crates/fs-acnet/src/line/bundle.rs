@@ -286,6 +286,128 @@ pub fn bundle_current_imbalance(currents: &[C64]) -> Option<f64> {
     Some(sum.abs() / largest)
 }
 
+/// A model statement carried on a result, as `(key, value)` in FE's
+/// vocabulary.
+pub type Label = (&'static str, &'static str);
+
+/// Proximity effect is not in any FS-K3 nonmagnetic result
+/// (B-W1-LINE-PROX).
+pub const PROXIMITY_NOT_MODELLED: Label = ("proximity", "not_modelled");
+
+/// AC resistance is the skin effect alone.
+pub const AC_RESISTANCE_SKIN_ONLY: Label = ("ac_resistance", "skin_only");
+
+/// Each straight segment is stamped alone: no mutual coupling to the
+/// route's other segments.
+pub const INTER_SEGMENT_COUPLING_NOT_STAMPED: Label = ("inter_segment_coupling", "not_stamped");
+
+/// A remote return stamped by [`remote_return_bound`]: its resistance, with
+/// zero mutual coupling to anything, until B-W2-LINE-REMOTE.
+pub const REMOTE_RETURN_BOUND_RESISTIVE_ONLY: Label =
+    ("remote_return_inductance", "bound_resistive_only");
+
+impl SegmentImpedance {
+    /// The labels every bundle segment carries.
+    #[must_use]
+    pub fn labels(&self) -> [Label; 3] {
+        [
+            PROXIMITY_NOT_MODELLED,
+            AC_RESISTANCE_SKIN_ONLY,
+            INTER_SEGMENT_COUPLING_NOT_STAMPED,
+        ]
+    }
+
+    /// How conductor `i`'s internal inductance is modelled:
+    /// `"bessel_exact"` for a solid conductor, `"gmr_low_frequency"` for a
+    /// stranded one. `None` past the last conductor.
+    #[must_use]
+    pub fn internal_inductance_model(&self, i: usize) -> Option<&'static str> {
+        self.stranding.get(i).map(|stranding| match stranding {
+            None => "bessel_exact",
+            Some(_) => "gmr_low_frequency",
+        })
+    }
+}
+
+/// A declared remote return (a bonded water pipe, building steel, another
+/// raceway, the earth path) from `a` to `b` as a labelled resistive bound:
+/// an `Impedance` of `resistance_ohm` with no reactance and no mutual
+/// coupling, carrying [`REMOTE_RETURN_BOUND_RESISTIVE_ONLY`].
+///
+/// # Errors
+/// [`LineError::NotPositive`] or [`LineError::NonFinite`] for the
+/// resistance.
+pub fn remote_return_bound(
+    id: &str,
+    a: &str,
+    b: &str,
+    resistance_ohm: f64,
+) -> Result<(Element, Label), LineError> {
+    check_positive("resistance_ohm", resistance_ohm, None)?;
+    Ok((
+        Element {
+            id: id.to_string(),
+            kind: ElementKind::Impedance {
+                a: a.to_string(),
+                b: b.to_string(),
+                z: C64::from_re(resistance_ohm),
+            },
+        },
+        REMOTE_RETURN_BOUND_RESISTIVE_ONLY,
+    ))
+}
+
+/// Whether a solved segment's currents close inside its bundle, which the
+/// per-segment stamps and the GMD loop forms need.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GmdValidity {
+    /// `bundle_current_imbalance <= tolerance`.
+    Closes {
+        /// The imbalance.
+        imbalance: f64,
+    },
+    /// Current leaves the bundle beyond `tolerance`. The loop inductance
+    /// then depends on the return's geometry outside the segment. A check
+    /// that needs it is `unsupported_configuration(remote_return_inductive_coupling)`
+    /// until B-W2-LINE-REMOTE.
+    LeavesBundle {
+        /// The imbalance.
+        imbalance: f64,
+        /// The tolerance it exceeds.
+        tolerance: f64,
+    },
+    /// Every current is zero: nothing to check.
+    NoCurrent,
+}
+
+/// The GMD validity check of one solved segment: its conductor currents
+/// (positive from `from` to `to`) against the caller's `tolerance` on
+/// [`bundle_current_imbalance`].
+///
+/// # Errors
+/// [`LineError::NonFinite`] for a non-finite current or tolerance, and
+/// [`LineError::NotPositive`] for a non-positive tolerance.
+pub fn gmd_validity(currents: &[C64], tolerance: f64) -> Result<GmdValidity, LineError> {
+    check_positive("tolerance", tolerance, None)?;
+    if let Some(index) = currents
+        .iter()
+        .position(|i| !(i.re.is_finite() && i.im.is_finite()))
+    {
+        return Err(LineError::NonFinite {
+            field: "currents",
+            segment: Some(index),
+        });
+    }
+    Ok(match bundle_current_imbalance(currents) {
+        None => GmdValidity::NoCurrent,
+        Some(imbalance) if imbalance <= tolerance => GmdValidity::Closes { imbalance },
+        Some(imbalance) => GmdValidity::LeavesBundle {
+            imbalance,
+            tolerance,
+        },
+    })
+}
+
 /// Centre spacing of two touching insulated conductors [m]: the metal
 /// diameter plus twice the insulation thickness (zero for bare conductors).
 ///
