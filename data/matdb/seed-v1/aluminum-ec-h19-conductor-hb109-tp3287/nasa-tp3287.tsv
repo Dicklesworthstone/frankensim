@@ -1,0 +1,6 @@
+frankensim.matdb-source.v1
+observation	tp3287-al-crystal-cp	pure cubic crystalline Al in the thermodynamic standard state at 1 bar; evaluated element, no manufactured specimen or purity assay identified	NASA/TP-3287/REV1 Table III.2 selected thermodynamic functions, crystal rows at 200, 298.15, 300 and 400 K; Al attribution is CODATA 1989 in Table I	The same rows and conversion as aluminum-solid-nasa-tp3287: printed cp 21.340, 24.200, 24.234 and 25.735 J/mol/K divided by the source molar mass 0.026981539 kg/mol. Engineering piecewise-linear interpolation of the printed rows, not the separate NASA polynomial fit; these four rows are the ones that bracket 0..100 C. The specimen differs from the HB109 claims in this card: an evaluated pure crystal, not EC-H19 commercial conductor aluminum. Composing them assumes the heat capacity of EC-H19 conductor equals the pure crystal's, which neither source states. Source uncertainty and interpolation error bounds are unstated.
+curve	cp-200-400k	tp3287-al-crystal-cp	specific_heat_capacity	temperature	K	J/kg/K	200:790.91114854494,298.15:896.90954989632,300:898.16967075155,400:953.80030027197	linear
+uncertainty	cp-200-400k	unstated	-	-	-	-
+validity	cp-200-400k	temperature	200	400	K
+validity	cp-200-400k	pressure	100000	100000	Pa

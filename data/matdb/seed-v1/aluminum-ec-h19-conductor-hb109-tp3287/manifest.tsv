@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-ec-h19-conductor-hb109-tp3287
+redistribution	permitted	Attributed numerical reference values and derived curves from two US Government works, NBS Handbook 109 and NASA/TP-3287/REV1 (NTRS declares PUBLIC distribution and GOV_PUBLIC_USE_PERMITTED); retain both source identities, NBS and Aluminum Association attribution, the derivation notes and the composition limits
+citation	C. Peterson, J. L. Thomas and H. Cook, Aluminum Wire Tables, National Bureau of Standards Handbook 109 (1972), Abstract, printed pp.2-3, Table 1 p.5 (EC-H19 column) and the EC-H19 wire Tables 14-17 and 19-22 at 0 to 100 C; https://nvlpubs.nist.gov/nistpubs/Legacy/hb/nbshandbook109.pdf. McBride, B. J., Gordon, S., and Reno, M. A. (2001), Thermodynamic Data for Fifty Reference Elements, NASA/TP-3287/REV1, Table III.2 p.15 and Table I p.7; https://ntrs.nasa.gov/citations/20010021116
+license	US-Government-NBS-Publication+NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nbs-hb109	properties.tsv	material-tsv-v1
+source	nasa-tp3287	nasa-tp3287.tsv	material-tsv-v1
+axis	temperature	temperature	absolute-temperature
+axis	pressure	pressure	pressure
+axis	source-pressure-known	source-pressure-known	dimensional

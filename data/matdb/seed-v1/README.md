@@ -1618,12 +1618,18 @@ standard annealed 100% IACS copper and EC-H19 aluminum respectively. Copper
 retains the handbook's rounded 20 °C reference and published volume-resistivity
 slope over 10–100 °C, the interval of the NBS measurements behind the IEC
 coefficient, over which the handbook reports the curve linear; its tables'
-further assumption of linearity to 200 °C is not admitted. Aluminum retains five literal tabulated
-values over 0–30 °C with linear interpolation and the source's approximation
-neglecting volume expansion. Neither pack substitutes a wire-resistance
-temperature coefficient for a volume-resistivity coefficient, or infers a
-modern UNS/alloy specification from a historical conductivity designation.
-Both retain unknown pressure and unstated statistical uncertainty.
+further assumption of linearity to 200 °C is not admitted. Aluminum retains
+the five literal Table 1 values over 0–30 °C and extends them over 40–100 °C
+with the exact values of the handbook's own volume-resistivity equation
+rho20 [1 + a20 (T − 20)], the relation from which HB109 computes its values
+over its stated 0–100 °C and prints its EC-H19 wire tables; the card
+reproduces those printed wire resistances. It keeps the source's
+approximation neglecting volume expansion. Neither pack substitutes a
+wire-resistance temperature coefficient for a volume-resistivity coefficient
+on its own authority (aluminum uses a20 only inside the handbook's stated
+equation), or infers a modern UNS/alloy specification from a historical
+conductivity designation. Both retain unknown pressure and unstated
+statistical uncertainty.
 
 `copper-annealed-iacs-conductor-hb100-tp3287` composes one copper card for
 consumers that need resistivity, specific heat capacity and density together,
@@ -1634,6 +1640,15 @@ carried over 10–100 °C with the handbook's own linear expansion coefficient
 (1 bar standard state). All three answer on 10–100 °C. The heat capacity is
 the pure crystal's, not a value measured on conductor copper, and the card says
 so.
+
+`aluminum-ec-h19-conductor-hb109-tp3287` is the matching EC-H19 aluminum card
+over 0–100 °C. It carries the same HB109 resistivity; HB109's 2.703 g/cm³
+density at 20 °C, held constant over the range as the handbook holds it (it
+states that volume expansion is insignificant there and gives no expansion
+coefficient); and the NASA TP-3287 aluminum crystal heat-capacity rows at
+200–400 K. The heat capacity is the pure crystal's, not EC-H19 conductor's,
+and the name keeps the handbook's EC-H19 designation rather than a modern 1350
+specification.
 
 The `fs-material::conductor` adapter resolves the selected claim and its receipt
 to uniform DC resistance using caller-supplied **actual geometry at the queried

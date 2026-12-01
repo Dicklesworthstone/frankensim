@@ -7,7 +7,8 @@
 //! an `enthalpy_body`, runs on copper at a conductor operating temperature. The
 //! scene is checked against the adiabatic quadrature of the card's own tables.
 //! Source transport and consumer wiring only: not a wire, cable, ampacity or
-//! short-circuit model.
+//! short-circuit model. The scene helpers take a [`Wire`] and also drive the
+//! aluminum card in `aluminum_conductor.rs`.
 
 use super::common_material_acquisition::{close, compile, point};
 use super::{fixture_dir, workspace_path};
@@ -18,9 +19,9 @@ use std::process::Command;
 const IACS: &str = "copper-annealed-iacs-nbs-hb100";
 const COMPOSED: &str = "copper-annealed-iacs-conductor-hb100-tp3287";
 const CRYSTAL: &str = "copper-solid-nasa-tp3287";
-const RESISTIVITY: &str = "electrical_resistivity";
-const DENSITY: &str = "density";
-const HEAT_CAPACITY: &str = "specific_heat_capacity";
+pub(super) const RESISTIVITY: &str = "electrical_resistivity";
+pub(super) const DENSITY: &str = "density";
+pub(super) const HEAT_CAPACITY: &str = "specific_heat_capacity";
 
 /// NBS Handbook 100: rho20 0.017241 ohm mm2/m and 0.0000681 ohm mm2/m per C
 /// (printed p.4, Appendix 2 p.35); 8.89 g/cm3 at 20 C and the coefficient of
@@ -29,7 +30,7 @@ const RHO_20_OHM_M: f64 = 1.7241e-8;
 const RHO_SLOPE_OHM_M_K: f64 = 6.81e-11;
 const DENSITY_20_KG_M3: f64 = 8890.0;
 const LINEAR_EXPANSION_PER_K: f64 = 1.7e-5;
-const T20_K: f64 = 293.15;
+pub(super) const T20_K: f64 = 293.15;
 const SPAN_K: (f64, f64) = (283.15, 373.15);
 /// NASA TP-3287/REV1 Table III.15 crystal rows [K, J/(mol K)] and molar mass.
 const TP3287_CP: [(f64, f64); 4] = [
@@ -43,22 +44,41 @@ const MOLAR_MASS_KG_MOL: f64 = 0.063_546;
 // Scene inputs, not material claims: 1 m of 2e-7 m^2 wire on a fixed voltage
 // heating a body of the wire's own mass (the card's 20 C density times its
 // volume), 120 steps of 0.5 s, as in examples/system/nickel_wire_heater.json.
-const LENGTH_M: f64 = 1.0;
-const AREA_M2: f64 = 2.0e-7;
-const MASS_KG: f64 = 1.778e-3;
-const VOLTAGE_V: f64 = 0.28;
+pub(super) const LENGTH_M: f64 = 1.0;
+pub(super) const AREA_M2: f64 = 2.0e-7;
 const DURATION_S: f64 = 60.0;
 const STEP_S: f64 = 0.5;
-/// The adiabatic quadrature's end temperature, recorded before the first
-/// scene run: t = integral of m cp(T) R(T) / V^2 dT from 293.15 K over the
-/// card's piecewise-linear tables (89.4 C, a conductor operating temperature).
-const ORACLE_END_K: f64 = 362.547_610_252;
+
+/// One composed conductor card driving the wire heater scene from 293.15 K.
+pub(super) struct Wire {
+    /// The scene's material key; the card is compiled to `{material}.fsmcdpk`.
+    pub(super) material: &'static str,
+    /// The card's common temperature span [K].
+    pub(super) span_k: (f64, f64),
+    /// The body: the card's 20 C density times the wire's volume.
+    pub(super) mass_kg: f64,
+    pub(super) volts: f64,
+    /// The adiabatic quadrature's end temperature after 60 s, recorded before
+    /// the first scene run.
+    pub(super) oracle_end_k: f64,
+}
+
+/// t = integral of m cp(T) R(T) / V^2 dT from 293.15 K over the card's
+/// piecewise-linear tables ends at 362.55 K (89.4 C, a conductor operating
+/// temperature).
+const COPPER: Wire = Wire {
+    material: "copper",
+    span_k: SPAN_K,
+    mass_kg: 1.778e-3,
+    volts: 0.28,
+    oracle_end_k: 362.547_610_252,
+};
 
 /// A compiled curve's knots, [K, value].
-type Table = Vec<(f64, f64)>;
+pub(super) type Table = Vec<(f64, f64)>;
 
 /// The one curve claim for `name`, as compiled.
-fn curve(claims: &ClaimSet, name: &str) -> Table {
+pub(super) fn curve(claims: &ClaimSet, name: &str) -> Table {
     let found = claims.claims_for(name);
     assert_eq!(found.len(), 1, "{name}: exactly one claim");
     let PropertyValue::Curve { knots, .. } = &found[0].1.value else {
@@ -68,7 +88,7 @@ fn curve(claims: &ClaimSet, name: &str) -> Table {
 }
 
 /// The table's linear interpolant inside its knots.
-fn linear(knots: &[(f64, f64)], kelvin: f64) -> f64 {
+pub(super) fn linear(knots: &[(f64, f64)], kelvin: f64) -> f64 {
     let segment = knots
         .iter()
         .rposition(|&(knot, _)| knot <= kelvin)
@@ -82,7 +102,7 @@ fn linear(knots: &[(f64, f64)], kelvin: f64) -> f64 {
 /// the integral of m cp(T) R(T) / V^2, by Simpson's rule on every piece
 /// between knots, exact there because the integrand is a product of two
 /// linear functions.
-fn seconds_to(rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, end: f64) -> f64 {
+fn seconds_to(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, end: f64) -> f64 {
     let mut breaks: Vec<f64> = rho
         .iter()
         .chain(cp)
@@ -93,7 +113,7 @@ fn seconds_to(rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, end: f64) -> f6
     breaks.sort_by(f64::total_cmp);
     breaks.dedup();
     let rate =
-        |t: f64| MASS_KG * linear(cp, t) * linear(rho, t) * LENGTH_M / AREA_M2 / volts / volts;
+        |t: f64| wire.mass_kg * linear(cp, t) * linear(rho, t) * LENGTH_M / AREA_M2 / volts / volts;
     breaks
         .windows(2)
         .map(|w| (w[1] - w[0]) / 6.0 * (rate(w[0]) + 4.0 * rate(0.5 * (w[0] + w[1])) + rate(w[1])))
@@ -101,11 +121,11 @@ fn seconds_to(rho: &[(f64, f64)], cp: &[(f64, f64)], volts: f64, end: f64) -> f6
 }
 
 /// The end temperature after `seconds`, by bisection of [`seconds_to`].
-fn quadrature_end(rho: &[(f64, f64)], cp: &[(f64, f64)], seconds: f64) -> f64 {
-    let (mut lower, mut upper) = (T20_K, SPAN_K.1);
+fn quadrature_end(wire: &Wire, rho: &[(f64, f64)], cp: &[(f64, f64)], seconds: f64) -> f64 {
+    let (mut lower, mut upper) = (T20_K, wire.span_k.1);
     for _ in 0..200 {
         let middle = 0.5 * (lower + upper);
-        if seconds_to(rho, cp, VOLTAGE_V, middle) < seconds {
+        if seconds_to(wire, rho, cp, wire.volts, middle) < seconds {
             lower = middle;
         } else {
             upper = middle;
@@ -129,16 +149,18 @@ fn enthalpy_rise(cp: &[(f64, f64)], end: f64) -> f64 {
         .sum()
 }
 
-/// The `nickel_wire_heater` structure on the composed copper card.
-fn scene(volts: f64, min_k: f64, max_k: f64) -> String {
+/// The `nickel_wire_heater` structure on a composed conductor card.
+fn scene(wire: &Wire, volts: f64, min_k: f64, max_k: f64) -> String {
+    let material = wire.material;
+    let mass_kg = wire.mass_kg;
     format!(
         r#"{{
   "schema": "frankensim.system.v0",
   "duration_s": {DURATION_S:?},
   "step_s": {STEP_S:?},
   "materials": {{
-    "copper": {{
-      "pack": "copper.fsmcdpk",
+    "{material}": {{
+      "pack": "{material}.fsmcdpk",
       "phase": "solid",
       "temperature_axis": "temperature",
       "temperature_kind": "absolute-temperature",
@@ -155,8 +177,8 @@ fn scene(volts: f64, min_k: f64, max_k: f64) -> String {
     }}
   }},
   "elements": {{
-    "wire": {{"kind": "resistor_branch", "material": "copper", "length_m": {LENGTH_M:?}, "area_m2": {AREA_M2:?}}},
-    "body": {{"kind": "enthalpy_body", "material": "copper", "mass_kg": {MASS_KG:?}, "specific_enthalpy_j_kg": 0.0}}
+    "wire": {{"kind": "resistor_branch", "material": "{material}", "length_m": {LENGTH_M:?}, "area_m2": {AREA_M2:?}}},
+    "body": {{"kind": "enthalpy_body", "material": "{material}", "mass_kg": {mass_kg:?}, "specific_enthalpy_j_kg": 0.0}}
   }},
   "connections": [
     {{"prescribe": "wire.a", "voltage_v": {volts:?}}},
@@ -238,25 +260,25 @@ fn check_iacs() -> Vec<(f64, f64)> {
     rho
 }
 
-/// The composed card, compiled by the xtask binary as a named material state;
-/// its tables are HB100's and TP-3287's, and it answers on the common span.
-fn composed_card(directory: &std::path::Path, iacs_rho: &[(f64, f64)]) -> (Table, Table) {
-    let pack_path = directory.join("copper.fsmcdpk");
+/// A composed card compiled by the xtask binary as the named material state
+/// `chemistry, phase, process, revision` into `directory/{material}.fsmcdpk`.
+pub(super) fn compile_card(
+    directory: &std::path::Path,
+    wire: &Wire,
+    slug: &str,
+    state: [&str; 4],
+) -> NormalizedMaterialCardPack {
+    let pack_path = directory.join(format!("{}.fsmcdpk", wire.material));
     let run = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .arg("matdb-pack")
         .arg("--manifest")
         .arg(workspace_path(&format!(
-            "data/matdb/seed-v1/{COMPOSED}/manifest.tsv"
+            "data/matdb/seed-v1/{slug}/manifest.tsv"
         )))
         .arg("--out")
         .arg(&pack_path)
         .arg("--material-state")
-        .args([
-            "copper, standard annealed IACS conductor",
-            "solid",
-            "annealed",
-            "0",
-        ])
+        .args(state)
         .env("CARGO_WORKSPACE_DIR", workspace_path(""))
         .output()
         .expect("run xtask matdb-pack");
@@ -265,7 +287,52 @@ fn composed_card(directory: &std::path::Path, iacs_rho: &[(f64, f64)]) -> (Table
         "{}",
         String::from_utf8_lossy(&run.stderr)
     );
-    let card = NormalizedMaterialCardPack::from_bytes(&std::fs::read(&pack_path).unwrap()).unwrap();
+    NormalizedMaterialCardPack::from_bytes(&std::fs::read(&pack_path).unwrap()).unwrap()
+}
+
+/// Each claim's temperature validity is the card's span (cp is TP-3287's
+/// 200..400 K), and each answers on the span and refuses just past its top.
+/// Both cards' spans end at 373.15 K.
+pub(super) fn check_span(claims: &ClaimSet, span: (f64, f64)) {
+    for (name, past, admitted) in [
+        (RESISTIVITY, 0.5, span),
+        (DENSITY, 0.5, span),
+        (HEAT_CAPACITY, 27.5, (200.0, 400.0)),
+    ] {
+        let claim = claims.claims_for(name)[0].1;
+        assert_eq!(
+            claim.validity.bound("temperature"),
+            Some(admitted),
+            "{name} validity"
+        );
+        let query = |kelvin: f64| {
+            claims.query_typed(
+                &claim.key,
+                &point(claim, &[("temperature", kelvin)]),
+                SelectionPolicy::SingleClaimOnly,
+            )
+        };
+        for kelvin in [span.0, T20_K, 333.15, span.1] {
+            assert!(query(kelvin).is_ok(), "{name} at {kelvin} K");
+        }
+        assert!(query(span.1 + past).is_err(), "{name} past its span");
+    }
+}
+
+/// The composed card, compiled by the xtask binary as a named material state;
+/// its tables are HB100's and TP-3287's, and it answers on the common span.
+fn composed_card(directory: &std::path::Path, iacs_rho: &[(f64, f64)]) -> (Table, Table) {
+    let card = compile_card(
+        directory,
+        &COPPER,
+        COMPOSED,
+        [
+            "copper, standard annealed IACS conductor",
+            "solid",
+            "annealed",
+            "0",
+        ],
+    );
     let claims = card.card().claims();
     let rho = curve(claims, RESISTIVITY);
     assert_eq!(rho, iacs_rho, "the composed resistivity is the IACS card's");
@@ -293,55 +360,41 @@ fn composed_card(directory: &std::path::Path, iacs_rho: &[(f64, f64)]) -> (Table
             "{kelvin} K differs from {CRYSTAL}"
         );
     }
-    for (name, past, admitted) in [
-        (RESISTIVITY, 0.5, SPAN_K),
-        (DENSITY, 0.5, SPAN_K),
-        (HEAT_CAPACITY, 27.5, (200.0, 400.0)),
-    ] {
-        let claim = claims.claims_for(name)[0].1;
-        assert_eq!(
-            claim.validity.bound("temperature"),
-            Some(admitted),
-            "{name} validity"
-        );
-        let query = |kelvin: f64| {
-            claims.query_typed(
-                &claim.key,
-                &point(claim, &[("temperature", kelvin)]),
-                SelectionPolicy::SingleClaimOnly,
-            )
-        };
-        for kelvin in [SPAN_K.0, T20_K, 333.15, SPAN_K.1] {
-            assert!(query(kelvin).is_ok(), "{name} at {kelvin} K");
-        }
-        assert!(query(SPAN_K.1 + past).is_err(), "{name} past its span");
-    }
+    check_span(claims, SPAN_K);
     (rho, cp)
 }
 
 /// Past the card on either side the scene refuses at admission, and a wire
-/// driven past 100 C is refused at the step that would leave the span.
-fn check_refusals(rho: &[(f64, f64)], cp: &[(f64, f64)], scene_path: &std::path::Path) {
+/// driven at 1 V is refused at the step that would leave the span.
+fn check_refusals(
+    wire: &Wire,
+    rho: &[(f64, f64)],
+    cp: &[(f64, f64)],
+    scene_path: &std::path::Path,
+) {
+    let material = wire.material;
     for (case, min_k, max_k) in [
-        ("below 10 C", 273.15, SPAN_K.1),
-        ("past 100 C", T20_K, 383.15),
+        ("below the span", wire.span_k.0 - 10.0, wire.span_k.1),
+        ("past the span", T20_K, wire.span_k.1 + 10.0),
     ] {
-        let Err(error) = SystemScene::from_text(&scene(VOLTAGE_V, min_k, max_k), scene_path) else {
-            panic!("{case}: admitted");
+        let Err(error) = SystemScene::from_text(&scene(wire, wire.volts, min_k, max_k), scene_path)
+        else {
+            panic!("{material} {case}: admitted");
         };
         eprintln!(
-            "MP01 refusal {case}: exit {}: {}",
+            "{material} refusal {case}: exit {}: {}",
             error.exit_code, error.message
         );
         assert!(error.message.contains(DENSITY), "{case}: {}", error.message);
     }
-    let crossing_s = seconds_to(rho, cp, 1.0, SPAN_K.1);
+    let crossing_s = seconds_to(wire, rho, cp, 1.0, wire.span_k.1);
     let mut accepted = 0_u32;
     while f64::from(accepted + 1) * STEP_S < crossing_s {
         accepted += 1;
     }
     scene_context(|cx| {
-        let mut hot = SystemScene::from_text(&scene(1.0, T20_K, SPAN_K.1), scene_path).unwrap();
+        let text = scene(wire, 1.0, T20_K, wire.span_k.1);
+        let mut hot = SystemScene::from_text(&text, scene_path).unwrap();
         let error = loop {
             match hot.advance(f64::MAX, cx) {
                 Ok(true) => {}
@@ -350,26 +403,28 @@ fn check_refusals(rho: &[(f64, f64)], cp: &[(f64, f64)], scene_path: &std::path:
             }
         };
         eprintln!(
-            "MP01 refusal 1 V: exit {} after {} steps, quadrature leaves the span at {crossing_s} s: {}",
+            "{material} refusal 1 V: exit {} after {} steps, quadrature leaves the span at {crossing_s} s: {}",
             error.exit_code,
             hot.steps(),
             error.message
         );
         assert_eq!(error.exit_code, fs_cli::exit::REFUSED);
         assert_eq!(hot.steps(), u64::from(accepted));
-        assert!(probe(&hot, "body.temperature_k") < SPAN_K.1);
+        assert!(probe(&hot, "body.temperature_k") < wire.span_k.1);
     });
 }
 
 /// The scene in process: 120 steps against the quadrature, and the wire's
 /// reported resistance, current and stored energy against the card.
 fn run_scene(
+    wire: &Wire,
     rho: &[(f64, f64)],
     cp: &[(f64, f64)],
     text: &str,
     scene_path: &std::path::Path,
 ) -> f64 {
-    let tolerance = 0.1_f64.max(1e-3 * (ORACLE_END_K - T20_K));
+    let oracle = wire.oracle_end_k;
+    let tolerance = 0.1_f64.max(1e-3 * (oracle - T20_K));
     let mut end = f64::NAN;
     scene_context(|cx| {
         let mut scene = SystemScene::from_text(text, scene_path).unwrap();
@@ -382,13 +437,14 @@ fn run_scene(
         let ledger = scene.ledger();
         let (stored, residual) = (ledger.stored_change_j(), ledger.energy_residual_j());
         println!(
-            "{{\"suite\":\"xtask/matdb_pack_cli/copper_conductor\",\"case\":\"scene\",\"steps\":{},\"end_k\":{end},\"oracle_k\":{ORACLE_END_K},\"difference_k\":{},\"tolerance_k\":{tolerance},\"wire_read_k\":{read},\"resistance_ohm\":{resistance},\"current_a\":{current},\"stored_j\":{stored},\"residual_j\":{residual}}}",
+            "{{\"suite\":\"xtask/matdb_pack_cli/{}_conductor\",\"case\":\"scene\",\"steps\":{},\"end_k\":{end},\"oracle_k\":{oracle},\"difference_k\":{},\"tolerance_k\":{tolerance},\"wire_read_k\":{read},\"resistance_ohm\":{resistance},\"current_a\":{current},\"stored_j\":{stored},\"residual_j\":{residual}}}",
+            wire.material,
             scene.steps(),
-            end - ORACLE_END_K
+            end - oracle
         );
         assert!(
-            (end - ORACLE_END_K).abs() <= tolerance,
-            "end {end} K against the quadrature's {ORACLE_END_K} K (allowed {tolerance} K)"
+            (end - oracle).abs() <= tolerance,
+            "end {end} K against the quadrature's {oracle} K (allowed {tolerance} K)"
         );
         let expected = linear(rho, read) * LENGTH_M / AREA_M2;
         assert!(
@@ -396,10 +452,10 @@ fn run_scene(
             "{resistance} ohm against {expected}"
         );
         assert!(
-            (current * resistance / VOLTAGE_V - 1.0).abs() <= 1e-12,
+            (current * resistance / wire.volts - 1.0).abs() <= 1e-12,
             "{current} A"
         );
-        let gained = MASS_KG * enthalpy_rise(cp, end);
+        let gained = wire.mass_kg * enthalpy_rise(cp, end);
         assert!(
             (stored - gained).abs() <= 1e-7,
             "stored {stored} J against {gained} J"
@@ -409,23 +465,29 @@ fn run_scene(
     end
 }
 
-#[test]
-fn g1_g3_copper_card_heats_a_system_wire_to_its_own_quadrature() {
-    let directory = fixture_dir();
-    let (rho, cp) = composed_card(&directory, &check_iacs());
-    close(DENSITY_20_KG_M3 * LENGTH_M * AREA_M2, MASS_KG);
-    let oracle = quadrature_end(&rho, &cp, DURATION_S);
+/// The composed card in `directory` heats the wire scene to the quadrature of
+/// its own tables, in process and through the verb's command surface, and is
+/// refused outside its span.
+pub(super) fn heat_wire(
+    wire: &Wire,
+    directory: &std::path::Path,
+    rho: &[(f64, f64)],
+    cp: &[(f64, f64)],
+) {
+    let material = wire.material;
+    let oracle = quadrature_end(wire, rho, cp, DURATION_S);
     println!(
-        "{{\"suite\":\"xtask/matdb_pack_cli/copper_conductor\",\"case\":\"oracle\",\"voltage_v\":{VOLTAGE_V},\"duration_s\":{DURATION_S},\"end_k\":{oracle}}}"
+        "{{\"suite\":\"xtask/matdb_pack_cli/{material}_conductor\",\"case\":\"oracle\",\"voltage_v\":{},\"duration_s\":{DURATION_S},\"end_k\":{oracle}}}",
+        wire.volts
     );
     assert!(
-        (oracle - ORACLE_END_K).abs() <= 1e-6,
+        (oracle - wire.oracle_end_k).abs() <= 1e-6,
         "quadrature {oracle} K moved"
     );
-    let scene_path = directory.join("copper_wire_heater.json");
-    let text = scene(VOLTAGE_V, T20_K, SPAN_K.1);
+    let scene_path = directory.join(format!("{material}_wire_heater.json"));
+    let text = scene(wire, wire.volts, T20_K, wire.span_k.1);
     std::fs::write(&scene_path, &text).unwrap();
-    let end = run_scene(&rho, &cp, &text, &scene_path);
+    let end = run_scene(wire, rho, cp, &text, &scene_path);
 
     // The verb's own command surface runs the same scene file and binds the card.
     let path = scene_path.to_str().unwrap();
@@ -437,15 +499,23 @@ fn g1_g3_copper_card_heats_a_system_wire_to_its_own_quadrature() {
         "the verb reported {reported} K"
     );
     for member in [
-        "\"wire\":[\"copper\"]",
-        "\"body\":[\"copper\"]",
-        "\"property\":\"electrical_resistivity\"",
+        format!("\"wire\":[\"{material}\"]"),
+        format!("\"body\":[\"{material}\"]"),
+        "\"property\":\"electrical_resistivity\"".to_string(),
     ] {
         assert!(
-            output.stdout.contains(member),
+            output.stdout.contains(&member),
             "{member} not in {}",
             output.stdout
         );
     }
-    check_refusals(&rho, &cp, &scene_path);
+    check_refusals(wire, rho, cp, &scene_path);
+}
+
+#[test]
+fn g1_g3_copper_card_heats_a_system_wire_to_its_own_quadrature() {
+    let directory = fixture_dir();
+    let (rho, cp) = composed_card(&directory, &check_iacs());
+    close(DENSITY_20_KG_M3 * LENGTH_M * AREA_M2, COPPER.mass_kg);
+    heat_wire(&COPPER, &directory, &rho, &cp);
 }

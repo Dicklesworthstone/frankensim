@@ -32,6 +32,9 @@ mod surface_emissivity;
 #[path = "matdb_pack_cli/copper_conductor.rs"]
 mod copper_conductor;
 
+#[path = "matdb_pack_cli/aluminum_conductor.rs"]
+mod aluminum_conductor;
+
 #[test]
 fn g2_g3_redigitized_metal_source_bounds_reach_consumers() {
     digitization::source_bounds_reach_consumers();
@@ -5268,10 +5271,29 @@ mod common_material_acquisition {
                     2.1327e-8, 2.2008e-8, 2.2689e-8,
                 ],
             ),
+            // HB-109 Table 1's five printed EC-H19 entries at 0..30 C, then
+            // the handbook's own equation rho20 [1 + a20 (T - 20)] at
+            // 40..100 C, the range it states.
             (
                 ALUMINUM,
-                &[273.15, 288.15, 293.15, 298.15, 303.15],
-                &[2.5986e-8, 2.7695e-8, 2.8264e-8, 2.8834e-8, 2.9403e-8],
+                &[
+                    273.15, 288.15, 293.15, 298.15, 303.15, 313.15, 323.15, 333.15, 343.15, 353.15,
+                    363.15, 373.15,
+                ],
+                &[
+                    2.5986e-8,
+                    2.7695e-8,
+                    2.8264e-8,
+                    2.8834e-8,
+                    2.9403e-8,
+                    3.054_207_84e-8,
+                    3.168_111_76e-8,
+                    3.282_015_68e-8,
+                    3.395_919_6e-8,
+                    3.509_823_52e-8,
+                    3.623_727_44e-8,
+                    3.737_631_36e-8,
+                ],
             ),
         ];
         let absolute_temperature = QuantitySpec::semantic(SemanticType::new(
