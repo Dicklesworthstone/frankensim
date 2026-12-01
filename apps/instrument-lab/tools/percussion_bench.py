@@ -8,13 +8,16 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 import time
+import warnings
 import wave
 
 import numpy as np
+from scipy.io import wavfile
 
 from percussion_cases import EXAMPLE, KIT_IDS, PIECES, SAMPLE_RATE, analysis_frames, cases, public_piece
 from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, describe
@@ -105,6 +108,39 @@ def read_pcm_shot(path, piece, *, frames=None, channels=None):
             checked_pcm(audio.readframes(chunk), chunk, "tail")
             remaining -= chunk
     return count, samples
+
+
+def convert_pressure_wav(source, destination, full_scale_pa):
+    """Export float pressure with the native PCM scale, preserving every frame."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", wavfile.WavFileWarning)
+            rate, pressure = wavfile.read(source, mmap=True)
+    except (ValueError, EOFError, struct.error, wavfile.WavFileWarning) as error:
+        raise ValueError(f"invalid or truncated pressure WAV: {error}") from error
+    channels = 1 if pressure.ndim == 1 else pressure.shape[1] if pressure.ndim == 2 else 0
+    if (rate != SAMPLE_RATE or pressure.dtype.kind != "f" or pressure.dtype.itemsize not in (4, 8)
+            or channels not in (1, 2)):
+        raise ValueError("expected a 48 kHz float32 or float64 pressure mono or stereo WAV")
+    partial = destination.with_suffix(destination.suffix + ".partial")
+    with partial.open("xb") as stream, wave.open(stream, "wb") as audio:
+        audio.setparams((channels, 2, SAMPLE_RATE, len(pressure), "NONE", "not compressed"))
+        for start in range(0, len(pressure), 65536):
+            values = np.asarray(pressure[start:start + 65536], dtype=np.float64)
+            if not np.all(np.isfinite(values)):
+                raise ValueError("pressure WAV contains nonfinite samples")
+            # Match fs-couple::pcm_wav: division precedes multiplication, and
+            # Rust rounds ties away from zero (NumPy's rint uses ties to even).
+            with np.errstate(over="ignore"):
+                scaled = values / full_scale_pa * 32767.0
+            if not np.all(np.isfinite(scaled)):
+                raise ValueError("pressure exceeds PCM headroom at the requested full scale")
+            rounded = np.trunc(scaled)
+            rounded += np.copysign(np.abs(scaled - rounded) >= 0.5, scaled)
+            if np.any((rounded <= -32768) | (rounded >= 32767)):
+                raise ValueError("PCM reaches full scale; increase --pressure-full-scale-pa")
+            audio.writeframesraw(rounded.astype("<i2").tobytes())
+    partial.rename(destination)
 
 
 def shot_metrics(samples):
@@ -272,7 +308,10 @@ def check_wire_pair(on, off, ref):
     return {"on": on["id"], "off": off["id"], "value": value, "reference_range": bounds}
 
 
-def grade_wavs(piece, wav, off_wav, out):
+def grade_wavs(piece, wav, off_wav, out, pressure_full_scale_pa=None):
+    if pressure_full_scale_pa is not None and (not math.isfinite(pressure_full_scale_pa)
+                                               or pressure_full_scale_pa <= 0):
+        raise ValueError("pressure full scale must be positive and finite")
     ref = json.loads(RANGES.read_text())
     validate_reference(ref)
     out.mkdir(parents=True, exist_ok=False)
@@ -286,6 +325,13 @@ def grade_wavs(piece, wav, off_wav, out):
         shot = {"id": label, "file": str(path), "errors": []}
         shots.append(shot)
         try:
+            if pressure_full_scale_pa is not None:
+                shot.update(source_file=str(path), source_sha256=digest(path),
+                            pressure_full_scale_pa=pressure_full_scale_pa)
+                converted = out / (label + ".pcm16.wav")
+                shot["file"] = str(converted)
+                convert_pressure_wav(path, converted, pressure_full_scale_pa)
+                path = converted
             shot["wav_sha256"] = digest(path)
             shot["frames"], samples = read_pcm_shot(path, label)
             shot.update(shot_metrics(samples))
@@ -391,6 +437,8 @@ def main():
     parser.add_argument("--resume-from", type=Path, help="reuse verified shot checkpoints from a public-kit run")
     parser.add_argument("--kit", type=Path, help="optional production kit.json with adjacent native input cards")
     parser.add_argument("--snare-off-wav", type=Path, help="matched wires-off WAV for --wav --piece snare")
+    parser.add_argument("--pressure-full-scale-pa", type=float,
+                        help="fixed pressure scale for float32/64 --wav inputs, including the wires-off WAV")
     parser.add_argument("--budget-seconds", type=int, default=3000)
     args = parser.parse_args()
     if not 1 <= args.budget_seconds <= 3300:
@@ -399,12 +447,17 @@ def main():
         parser.error("--out must be a fresh directory")
     if args.resume_from is not None and (args.wav or args.kit or not args.resume_from.is_dir()):
         parser.error("--resume-from requires a previous directory and the public-kit --renderer path")
+    if args.pressure_full_scale_pa is not None:
+        if not args.wav:
+            parser.error("--pressure-full-scale-pa requires --wav")
+        if not math.isfinite(args.pressure_full_scale_pa) or args.pressure_full_scale_pa <= 0:
+            parser.error("--pressure-full-scale-pa must be positive and finite")
     if args.wav:
         if not args.piece or args.kit:
             parser.error("--wav requires --piece and cannot use a render kit")
         if args.snare_off_wav and args.piece != "snare":
             parser.error("--snare-off-wav requires a wires-on --wav and --piece snare")
-        report = grade_wavs(args.piece, args.wav, args.snare_off_wav, args.out)
+        report = grade_wavs(args.piece, args.wav, args.snare_off_wav, args.out, args.pressure_full_scale_pa)
         print(f"{args.piece}: {report['audio_verdict']}", file=sys.stderr)
         print(args.out / "wav-check.json")
         return int(report["audio_verdict"] != "pass")

@@ -72,6 +72,24 @@ analysis horizon and recording limits as a newly rendered shot. A short file
 contributes only its observed audio. The full render grid and its native
 receipts are required to establish a passing instrument claim.
 
+For a 48 kHz floating-point WAV whose samples are pressure in pascals, such as
+the standalone `fs-vkplate` kit's output, declare the PCM export scale explicitly:
+
+```sh
+python3 apps/instrument-lab/tools/percussion_bench.py \
+    --piece kick --wav exports/kick-pressure.wav --pressure-full-scale-pa 200 \
+    --out results/exported-kick
+```
+
+The scale is a fixed pressure gain shared by all channels and, when supplied,
+both snare files. The bench retains a PCM16 copy using the native pressure
+quantizer, with the original clock, channel order and frame count. The report
+records the source file and its digest, the declared scale, and the converted
+file and its digest. Measurements use that PCM16 copy, matching the format of
+the recorded references. The input must contain finite float32 or float64
+samples; invalid pressure or conversion to either PCM rail fails the check,
+including when it occurs beyond the descriptor analysis horizon.
+
 Every channel must retain digital headroom throughout the delivered WAV,
 including samples beyond the descriptor analysis horizon. Either PCM16 rail
 (`-32768` or `32767`) causes a refusal: a quantized full-scale peak cannot
