@@ -59,6 +59,31 @@ execution contexts).
     fixed phasor (`CurrentSource`) [R17]. Only `solve_nonlinear` admits
     it; `assemble`, `factor`, `solve` and `solve_constraint_stamped`
     refuse it as `NonlinearElement`.
+  - `CoupledUnit(CoupledUnit { s_rated_va, windings, leakage,
+    magnetizing })` (B-W1-ACNET-03 slice 1): the windings of one magnetic
+    core. Each `Winding { id, pos, neg, v_rated_v, tap }` is a two-terminal
+    port whose per-unit base is `V_k = v_rated_v * tap`. Each pair of
+    windings has exactly one `LeakagePair { windings, r_pct, x_pct, base:
+    TestBase { s_va, taps, reference_temperature_c } }`: the short-circuit
+    `%Z` measured on `base.s_va` at `base.taps`, converted exactly to the
+    unit's rating (`z = (r + jx) / 100 * s_rated_va / s_va`).
+    `magnetizing: Option<Magnetizing { winding, g_pct, b_pct }>` adds the
+    shunt `(g - jb) / 100` per unit on that winding. The stamp is
+    `Y = S C^T (A^T Zb^-1 A + Y_m) C` with `Zb_ij = (z_0i + z_0j - z_ij) / 2`,
+    `A = [-1 | I]` and `C_k,pos = +1 / V_k`, `C_k,neg = -1 / V_k`. It is
+    symmetric bit for bit (`Zb^-1` is symmetrized after the inverse).
+    Terminals are each winding's `[pos, neg]` in declaration order, at most
+    `MAX_WINDINGS` (16) windings. Windings connect only magnetically: an
+    island check treats each winding as its own galvanic block, so a
+    winding group with no path to the reference is `FloatingIsland`.
+    `passivity(element)` reports `LeakagePassivity { resistance,
+    reactance, negative_pairs }`: the minimum eigenvalue of `Re Zb` and of
+    `Im Zb` (cyclic Jacobi) against `LEAKAGE_PSD_REL_TOL * max|Zb|`, and
+    each pair whose real or imaginary per-unit value is negative.
+    `stamped_pairs(element)` returns the per-unit pair set as stamped.
+    `assemble`, `factor`, `solve`, `thevenin`, `fault`, `x_over_r` and
+    `peak_equivalent_xr` admit a non-passive unit; `solve_nonlinear` and
+    `trace_load_family` refuse it (`NonPassiveLeakage`).
 - `assemble(&NetworkSpec) -> Result<AssembledNetwork, AcNetError>`: the
   validated, merged, reduced nodal system (`matrix()`, `rhs()`,
   `unknowns()`, `unknown_nodes(u)`), exposed for conformance inspection.
@@ -613,6 +638,26 @@ branches is `TooLarge`. A bolted branch between held voltages that differ
 `InconsistentIdealSource` naming the branch. `Z_F + A^T Z_bus A`
 singular after canonicalization is `FaultRankLoss`, never read as a
 short.
+
+A coupled unit refuses with:
+- `BadCoupledUnit { element, reason, windings }`: fewer than two windings,
+  an empty or repeated winding id, a winding whose two terminals are one
+  node, a non-positive `s_rated_va`, `v_rated_v`, `tap`, `base.s_va` or
+  base tap, a pair naming an unknown winding or one winding twice, two
+  entries for one pair, a pair with no entry (naming the two windings),
+  or a magnetizing branch that names an unknown winding or is negative or
+  zero in both parts;
+- `LeakageOffTestTap { element, windings, operating, test }`: a pair whose
+  windings do not operate at the taps its `%Z` was measured on. No tap
+  correction is applied;
+- `SingularLeakage { element }`: `Zb` has no inverse (for example every
+  pair at zero `%Z`);
+- `NonFinite`, `UnknownNode`, `TooLarge` (past `MAX_WINDINGS`), as for
+  every element;
+- `NonPassiveLeakage { element, part, min_eigenvalue, negative_pairs }`:
+  from `solve_nonlinear` and `trace_load_family` only, for a unit whose
+  `Re Zb` or `Im Zb` has an eigenvalue below `-LEAKAGE_PSD_REL_TOL *
+  max|Zb|`. `part` is the first failing part (resistance first).
 
 The nonlinear steady state refuses with:
 - `NonlinearElement`: a ZIP load given to a linear entry point;
@@ -1209,6 +1254,46 @@ JSONL verdict per case, with the slice-1 controls:
   a cancelled context (`Cancelled`). The domain string, both labels and
   three results contain no `unverified` and none of L-5's claim words.
 
+`tests/coupled.rs` logs one JSONL verdict per case (B-W1-ACNET-03 slice 1):
+- O1, a two-winding 25 kVA 7,200/240 V unit at 2 % and X/R 3 on an
+  infinite bus: the open secondary is at 240 V and a bolted secondary
+  fault is `240 / Z` (5,208.33 A) to `1e-12`;
+- App. B.2b on the centre-tapped model (H, X1-X2, X2-X3, X2 bonded), the
+  half-to-half pair from the nameplate (`Z_ab = 2 (Z_Ha + Z_Hb) - 4
+  Z_full`): at the point-to-point factors (R x 1.5, X x 1.2) and X/R 0.5,
+  1, 1.5, 2, 3, 5, `I_LL` is 5,208.33 A, `I_LN` its closed form to `1e-12`,
+  and `Z_LN` and `I_LN / I_LL` match the table (1.384, 1.472, 1.539, 1.580,
+  1.622, 1.649); 8,015 A at X/R 1.5; `I_LN` is `2 I_LN / I_LL` times the
+  full-winding method's 2,604 A; halves at X x 0.90 and X x 1.20 give their
+  own L1-N and L2-N (11,177.7 A and 9,119.8 A); halves at 1.0/0.90 give
+  `I_LN / I_LL = 2 / 0.9`, 11,574 A, and at the -10 % `%Z`, 1.05 pu corner
+  6,076 A and 13,503 A;
+- passivity: halves at 1.0/0.90 fail in the reactance part (minimum
+  eigenvalue `-0.2 X`, half-to-half pair `-0.4 X`) and pass on the singular
+  boundary in the resistance part; point-to-point halves pass; bifilar
+  halves (1.0/1.0) pass at the boundary. `solve_nonlinear` and
+  `trace_load_family` refuse the 1.0/0.90 unit, naming the pair; the
+  point-to-point unit solves;
+- the stamp: no asymmetric entry in a three-winding unit with taps and
+  magnetizing (`ComplexSymmetric { max_asym_rel: 0 }`); the same `%Z` on
+  twice the test power and twice the `%Z` gives every node voltage bit for
+  bit; ampere-turn balance `sum I_k V_k` equals the magnetizing current
+  times `V_H`, and each winding's two terminal currents cancel;
+- taps and magnetizing: an open secondary at tap 1.025 is at 246 V, the
+  primary draws `S (g - jb) / (100 V)`, and the pair measured at tap 1.0
+  is `LeakageOffTestTap` naming both windings and both tap pairs;
+- a secondary with no path to the reference is `FloatingIsland` naming
+  its two nodes;
+- X/R and the peak: a two-winding unit is X/R 3 both ways and
+  `exact(single_rl)`; with magnetizing on the faulted side it is
+  `ShuntAdmittance{t1}`, the complex ratio moves (3.0003) and the separate
+  ratio is the unmagnetized one bit for bit; three
+  pairs of different X/R give `SeveralRatios{t1, t1}`; the 1.0/0.90 unit
+  and a zero-R unit are `not_separable` in the resistance network, naming
+  the unit;
+- sixteen malformed units, each refused with its typed error, and no
+  refusal text holds an L-5 claim word.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -1218,9 +1303,14 @@ harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault-model preparation
 (time regimes, each source's and load's fault representation, frozen or
 solved controls, the recorded prefault state: B-W1-ACNET-13), the
-nonlinear fault solve, transformer, motor, continuation, islanded and
+nonlinear fault solve, three-phase transformer banks, motor, islanded and
 open-conductor studies are later landings and are refused, never
-approximated. A nonlinear steady state is an equilibrium that meets the
+approximated. A coupled unit is the declared pairwise `%Z` stamped at one
+frequency: no saturation, inrush, core loss beyond the stated linear
+shunt, zero-sequence magnetizing path or temperature correction of
+resistance (it is used at its stated reference temperature). It chooses
+no half-winding factors, tolerance corners or taps; those are the
+caller's. A nonlinear steady state is an equilibrium that meets the
 stated tolerances (`equilibrium_found`). It says whether it lies on a
 traced branch (`branch_id: undetermined` from `solve_nonlinear`), and
 nothing about whether it is dynamically stable (`dynamic_stability:

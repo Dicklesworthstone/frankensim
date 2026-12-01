@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// The domain of [`peak_equivalent_xr`].
-pub const PEAK_EQUIVALENT_XR_DOMAIN: &str = "peak_equivalent_xr: the first-peak factor of a single R-L branch with the reported X/R, at the worst closing angle from zero prefault current, times sqrt(2) I_sym of a bolted fault at the driving point; exact(single_rl) only for a network of one R/L ratio with no line shunt admittance, no current source and zero prefault current, estimate(single_rl_equivalent) otherwise";
+pub const PEAK_EQUIVALENT_XR_DOMAIN: &str = "peak_equivalent_xr: the first-peak factor of a single R-L branch with the reported X/R, at the worst closing angle from zero prefault current, times sqrt(2) I_sym of a bolted fault at the driving point; exact(single_rl) only for a network of one R/L ratio with no shunt admittance (line or magnetizing), no current source and zero prefault current, estimate(single_rl_equivalent) otherwise";
 
 /// The relative bound within which two impedance entries share one X/R:
 /// `|X_i·R_j − X_j·R_i| ≤ 1e-12·max(|X_i·R_j|, |X_j·R_i|)`.
@@ -271,6 +271,7 @@ fn is_impedance(kind: &ElementKind) -> bool {
         ElementKind::Impedance { .. }
             | ElementKind::Series { .. }
             | ElementKind::TheveninSource { .. }
+            | ElementKind::CoupledUnit(_)
     )
 }
 
@@ -282,9 +283,13 @@ fn structural_reason(
     cx: &Cx<'_>,
 ) -> Result<Option<EstimateReason>, AcNetError> {
     let in_order = || sorted.iter().map(|&i| &spec.elements[i]);
-    if let Some(e) = in_order().find(|e| {
-        matches!(&e.kind, ElementKind::Series { shunt_half: Some(y), .. }
-            if y.iter().any(|v| v.re != 0.0 || v.im != 0.0))
+    if let Some(e) = in_order().find(|e| match &e.kind {
+        ElementKind::Series {
+            shunt_half: Some(y),
+            ..
+        } => y.iter().any(|v| v.re != 0.0 || v.im != 0.0),
+        ElementKind::CoupledUnit(unit) => unit.magnetizing.is_some(),
+        _ => false,
     }) {
         return Ok(Some(EstimateReason::ShuntAdmittance {
             element: e.id.clone(),
@@ -305,6 +310,13 @@ fn structural_reason(
                 entries.push((id, *z));
             }
             ElementKind::Series { z, .. } => entries.extend(z.iter().map(|&v| (id, v))),
+            // Each pair's leakage; the base conversion scales R and X alike,
+            // so the declared %Z carries the pair's X/R.
+            ElementKind::CoupledUnit(unit) => entries.extend(
+                unit.leakage
+                    .iter()
+                    .map(|p| (id, C64::new(p.r_pct, p.x_pct))),
+            ),
             _ => {}
         }
     }

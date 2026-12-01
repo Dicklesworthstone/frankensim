@@ -82,14 +82,26 @@
 //! a network that is one R–L model from zero prefault current and
 //! `estimate(single_rl_equivalent)` otherwise ([`PeakLabel`]).
 //!
+//! [`ElementKind::CoupledUnit`] (B-W1-ACNET-03) is the general multi-winding
+//! coupled unit: one core's windings with every pair's leakage `%Z` on its
+//! test base and an optional magnetizing branch, stamped as
+//! `S C^T Y_w C` ([`CoupledUnit`]). Its windings couple magnetically, so a
+//! node group that reaches the reference only through a winding is a
+//! floating island ([`AcNetError::FloatingIsland`]). A pairwise set whose
+//! reduced leakage matrix is not positive semidefinite is admitted by the
+//! linear entry points (a fault at one pair is exact on it) and reported by
+//! [`CoupledUnit::passivity`]; the nonlinear steady state and continuation
+//! refuse it ([`AcNetError::NonPassiveLeakage`]).
+//!
 //! Fault-model preparation (time regimes, source fault representations),
-//! transformers, motors, islanded and open-conductor solves are later
+//! three-phase transformer banks, motors, islanded and open-conductor solves are later
 //! landings; requests that need them are refused with typed errors, never
 //! approximated.
 
 mod anderson;
 mod constraint;
 mod continuation;
+mod coupled;
 mod fault;
 pub mod line;
 mod nonlinear;
@@ -107,6 +119,10 @@ use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 pub use continuation::{
     ContinuationControls, ContinuationOutcome, ContinuationReport, FoldIndicated, LoadFamily,
     MAX_CONTINUATION_STEPS, TraceStats, trace_load_family,
+};
+pub use coupled::{
+    CoupledUnit, LEAKAGE_PSD_REL_TOL, LeakagePair, LeakagePassivity, MAX_WINDINGS, Magnetizing,
+    NegativePair, PartCheck, StampedPair, TestBase, Winding,
 };
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
@@ -314,6 +330,10 @@ pub enum ElementKind {
         /// ([`AcNetError::ConstantPowerBelowMinimumVoltage`]).
         v_min_v: f64,
     },
+    /// The general multi-winding coupled unit (one core; every transformer
+    /// form is a configuration of it). Terminals: each winding's
+    /// `[pos, neg]`, in winding order. Linear; see [`CoupledUnit`].
+    CoupledUnit(CoupledUnit),
 }
 
 impl ElementKind {
@@ -332,6 +352,7 @@ impl ElementKind {
             Self::Series { from, to, .. } => {
                 from.iter().chain(to.iter()).map(String::as_str).collect()
             }
+            Self::CoupledUnit(unit) => unit.terminals(),
         }
     }
 }
@@ -686,11 +707,55 @@ pub enum AcNetError {
         /// Its declared minimum, in volts.
         v_min_v: f64,
     },
+    /// A coupled unit whose description is malformed.
+    BadCoupledUnit {
+        /// Element id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+        /// The windings concerned, by id (empty when none is).
+        windings: Vec<String>,
+    },
+    /// A winding pair's `%Z` was measured at other taps than the unit
+    /// operates at. No tap conversion rule is declared, so it is not
+    /// applied (a `%Z` measured at the operating taps is missing).
+    LeakageOffTestTap {
+        /// Element id.
+        element: String,
+        /// The pair, by winding id.
+        windings: [String; 2],
+        /// The two windings' operating taps.
+        operating: [f64; 2],
+        /// The taps the pair's `%Z` was measured at.
+        test: [f64; 2],
+    },
+    /// A coupled unit's reduced leakage matrix cannot be inverted (for
+    /// example a pair with zero leakage).
+    SingularLeakage {
+        /// Element id.
+        element: String,
+    },
+    /// A coupled unit whose leakage is not passive, given to a solve that
+    /// loads every winding at once (the nonlinear steady state, or
+    /// continuation).
+    NonPassiveLeakage {
+        /// Element id.
+        element: String,
+        /// The first part of the reduced leakage matrix that is not
+        /// positive semidefinite.
+        part: SplitPart,
+        /// That part's smallest eigenvalue, per unit.
+        min_eigenvalue: f64,
+        /// The pairs with a negative stamped part, by winding id.
+        negative_pairs: Vec<[String; 2]>,
+    },
     /// Cancelled through the execution context.
     Cancelled,
 }
 
 impl fmt::Display for AcNetError {
+    // One arm per variant: the length is the error set's.
+    #[allow(clippy::too_many_lines)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidFrequency { value } => {
@@ -785,6 +850,39 @@ impl fmt::Display for AcNetError {
             } => write!(
                 f,
                 "the steady state puts ZIP load {element:?} at {voltage_v} V, below its v_min_v of {v_min_v} V, where its constant-current and constant-power law does not apply; nothing is reported"
+            ),
+            Self::BadCoupledUnit {
+                element,
+                reason,
+                windings,
+            } => {
+                if windings.is_empty() {
+                    write!(f, "coupled unit {element:?}: {reason}")
+                } else {
+                    write!(f, "coupled unit {element:?}: {reason} ({windings:?})")
+                }
+            }
+            Self::LeakageOffTestTap {
+                element,
+                windings,
+                operating,
+                test,
+            } => write!(
+                f,
+                "coupled unit {element:?}: the %Z of pair {windings:?} was measured at taps {test:?}, and the unit operates at {operating:?}; no tap conversion rule is declared, so a %Z measured at the operating taps is needed"
+            ),
+            Self::SingularLeakage { element } => write!(
+                f,
+                "coupled unit {element:?} has a singular reduced leakage matrix"
+            ),
+            Self::NonPassiveLeakage {
+                element,
+                part,
+                min_eigenvalue,
+                negative_pairs,
+            } => write!(
+                f,
+                "coupled unit {element:?} has a leakage set that is not passive ({part:?} part, smallest eigenvalue {min_eigenvalue} per unit, negative pairs {negative_pairs:?}); a fault at one pair is exact on it, but a steady state that loads every winding at once is not computed"
             ),
             Self::Cancelled => f.write_str("cancelled"),
         }

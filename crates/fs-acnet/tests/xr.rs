@@ -374,8 +374,10 @@ fn shunt_admittance_enters_only_the_complex_ratio() {
     );
     verdict(
         "shunt-half/domains-say-so",
-        COMPLEX_THEVENIN_DOMAIN.contains("shunt_half) included")
-            && SEPARATE_RX_DOMAIN.contains("shunt_half) excluded"),
+        COMPLEX_THEVENIN_DOMAIN
+            .contains("shunt admittance (line shunt_half, coupled-unit magnetizing) included")
+            && SEPARATE_RX_DOMAIN
+                .contains("shunt admittance (line shunt_half, coupled-unit magnetizing) excluded"),
         &format!("{COMPLEX_THEVENIN_DOMAIN} | {SEPARATE_RX_DOMAIN}"),
     );
 }

@@ -44,10 +44,10 @@ use crate::solve::{AssembledNetwork, FactoredNetwork};
 use crate::{AcNetError, ElementKind, NetworkSpec, assemble, factor};
 
 /// The domain of the complex Thevenin X/R.
-pub const COMPLEX_THEVENIN_DOMAIN: &str = "complex_thevenin: X_th / R_th of the declared linear network's driving-point impedance at its one frequency, line shunt admittance (shunt_half) included";
+pub const COMPLEX_THEVENIN_DOMAIN: &str = "complex_thevenin: X_th / R_th of the declared linear network's driving-point impedance at its one frequency, shunt admittance (line shunt_half, coupled-unit magnetizing) included";
 
 /// The domain of the separate-R/separate-X X/R.
-pub const SEPARATE_RX_DOMAIN: &str = "separate_rx: R_sep with every element's reactance set to zero, X_sep with every element's resistance set to zero, an exactly zero part an ideal connection; line shunt admittance (shunt_half) excluded";
+pub const SEPARATE_RX_DOMAIN: &str = "separate_rx: R_sep with every element's reactance set to zero, X_sep with every element's resistance set to zero, an exactly zero part an ideal connection; shunt admittance (line shunt_half, coupled-unit magnetizing) excluded; a coupled unit keeps its ideal coupling and the kept part of each pair's leakage";
 
 /// Where the X/R is taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -302,6 +302,21 @@ fn split_network(spec: &NetworkSpec, part: SplitPart) -> Result<(NetworkSpec, Ve
                     }
                 }
             }
+            ElementKind::CoupledUnit(unit) => {
+                // The ideal coupling stays; each pair keeps one part and the
+                // magnetizing branch (a shunt) is excluded. A kept part that
+                // leaves the leakage singular refuses at assembly
+                // (SingularLeakage), which is not_separable.
+                let mut kept = unit.clone();
+                kept.magnetizing = None;
+                for p in &mut kept.leakage {
+                    match part {
+                        SplitPart::Resistance => p.x_pct = 0.0,
+                        SplitPart::Reactance => p.r_pct = 0.0,
+                    }
+                }
+                ElementKind::CoupledUnit(kept)
+            }
             other => other.clone(),
         };
         elements.push(crate::Element {
@@ -341,7 +356,10 @@ fn reduced(
     let z = match solved {
         Ok((_, z)) => z,
         Err(AcNetError::Cancelled) => return Err(AcNetError::Cancelled),
-        Err(AcNetError::SingularSeriesImpedance { element }) => {
+        Err(
+            AcNetError::SingularSeriesImpedance { element }
+            | AcNetError::SingularLeakage { element },
+        ) => {
             return undefined(SplitCause::NotSeparable, SplitCulprit::Element(element));
         }
         Err(e) => {

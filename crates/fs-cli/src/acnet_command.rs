@@ -479,6 +479,10 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::ConstantPowerBelowMinimumVoltage { .. } => {
             "acnet.constant_power_below_minimum_voltage"
         }
+        AcNetError::BadCoupledUnit { .. } => "acnet.bad_coupled_unit",
+        AcNetError::LeakageOffTestTap { .. } => "acnet.leakage_off_test_tap",
+        AcNetError::SingularLeakage { .. } => "acnet.singular_leakage",
+        AcNetError::NonPassiveLeakage { .. } => "acnet.non_passive_leakage",
         AcNetError::Cancelled => "acnet.cancelled",
     }
 }

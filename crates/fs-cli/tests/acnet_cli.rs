@@ -3579,11 +3579,14 @@ fn unbalance_reads_the_nonlinear_and_traced_steady_states_and_no_fold() {
 
 /// The derived receipts' bytes, pinned from the verb at slice 4: App. B.16's
 /// `xr` with its peak, and the 480/470/460 V unbalance read both ways.
+/// ACNET-03 slice 1 repinned `b16-xr`: its three domain strings now name
+/// the coupled unit's magnetizing branch; with the old strings put back the
+/// masked bytes hash to the slice-4 pin `a6869d3e…0c72`.
 const DERIVED_PINS: [Pin; 2] = [
     (
         "b16-xr",
         0,
-        "a6869d3e8a30c20b84b3180efaaf270632e2fce5ceae8b13d1bf9a369a100c72",
+        "df298799e1980b357feac883def7636e45fafd5bd6ae570eed2d0e1384224f0c",
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
     ),
     (

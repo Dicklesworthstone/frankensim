@@ -81,6 +81,11 @@ struct Stamp {
     j: Vec<C64>,
     /// Terminal `t` has an admittance path to the reference inside the element.
     grounded: Vec<bool>,
+    /// The galvanic block of each terminal: an admittance between two
+    /// terminals connects their groups only inside one block. A coupled
+    /// unit's windings are separate blocks (they couple magnetically, which
+    /// fixes no common-mode voltage); every other element is one block.
+    galvanic: Vec<usize>,
 }
 
 /// An element after merging. Ideal constraints keep their terminal nodes.
@@ -291,7 +296,7 @@ fn union(parent: &mut [usize], a: usize, b: usize) {
 
 /// Inverse of a `k x k` row-major complex matrix, or `None` when singular
 /// or when the inverse is not finite.
-fn invert(z: &[C64], k: usize) -> Option<Vec<C64>> {
+pub(crate) fn invert(z: &[C64], k: usize) -> Option<Vec<C64>> {
     let lu = lu_complex_with_cancel(z, k, || false).ok()?;
     let mut inv = vec![C64::ZERO; k * k];
     let mut col = vec![C64::ZERO; k];
@@ -318,6 +323,7 @@ enum Resolved {
         nodes: Vec<usize>,
         y: Vec<C64>,
         grounded: Vec<bool>,
+        galvanic: Vec<usize>,
     },
     Ideal {
         pos: usize,
@@ -433,6 +439,20 @@ fn resolve(
             z,
             shunt_half,
         } => resolve_series(id, from, to, z, shunt_half.as_deref(), &node)?,
+        ElementKind::CoupledUnit(unit) => {
+            let y = unit.terminal_admittance(id)?;
+            let nodes = unit
+                .terminals()
+                .into_iter()
+                .map(node)
+                .collect::<Result<Vec<_>, _>>()?;
+            Resolved::Series {
+                grounded: vec![false; nodes.len()],
+                galvanic: (0..nodes.len()).map(|t| t / 2).collect(),
+                nodes,
+                y,
+            }
+        }
         ElementKind::ZipLoad {
             a,
             b,
@@ -535,7 +555,12 @@ fn resolve_series(
         grounded[r] = row_grounded;
         grounded[k + r] = row_grounded;
     }
-    Ok(Resolved::Series { nodes, y, grounded })
+    Ok(Resolved::Series {
+        nodes,
+        y,
+        grounded,
+        galvanic: vec![0; t],
+    })
 }
 
 fn check_names(spec: &NetworkSpec) -> Result<(Vec<String>, BTreeMap<&str, usize>), AcNetError> {
@@ -633,6 +658,11 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
             });
         }
         let r = resolve(&e.id, &e.kind, &index)?;
+        // The nonlinear steady state loads every winding at once, where a
+        // non-passive leakage set is not a model of a unit.
+        if let (true, ElementKind::CoupledUnit(unit)) = (nonlinear, &e.kind) {
+            unit.require_passive(&e.id)?;
+        }
         for name in e.kind.terminals() {
             touched[index[name]] = true;
         }
@@ -720,13 +750,20 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
                     y: vec![y, -y, -y, y],
                     j: vec![j, -j],
                     grounded: vec![false, false],
+                    galvanic: vec![0, 0],
                 }),
-                Resolved::Series { nodes, y, grounded } => Prepared::Stamped(Stamp {
+                Resolved::Series {
+                    nodes,
+                    y,
+                    grounded,
+                    galvanic,
+                } => Prepared::Stamped(Stamp {
                     groups: nodes.iter().map(|&n| node_group[n]).collect(),
                     j: vec![C64::ZERO; nodes.len()],
                     nodes,
                     y,
                     grounded,
+                    galvanic,
                 }),
                 Resolved::Ideal { pos, neg, emf } => Prepared::Ideal { pos, neg, emf },
                 Resolved::Tie { a, b } => Prepared::Tie { a, b },
@@ -797,7 +834,11 @@ fn check_islands(
                 adj[ref_group].push(s.groups[r]);
             }
             for c in 0..t {
-                if r != c && !is_zero(s.y[r * t + c]) && s.groups[r] != s.groups[c] {
+                if r != c
+                    && s.galvanic[r] == s.galvanic[c]
+                    && !is_zero(s.y[r * t + c])
+                    && s.groups[r] != s.groups[c]
+                {
                     adj[s.groups[r]].push(s.groups[c]);
                 }
             }

@@ -298,6 +298,16 @@ fn transform(spec: &NetworkSpec, f: Factors, scale_v_min: bool) -> NetworkSpec {
                     *v_min_v *= f.v;
                 }
             }
+            // Ohms on V^2 / S scale by v^2 / p = z; %Z and taps are unchanged.
+            ElementKind::CoupledUnit(u) => {
+                u.s_rated_va *= f.p;
+                for w in &mut u.windings {
+                    w.v_rated_v *= f.v;
+                }
+                for pair in &mut u.leakage {
+                    pair.base.s_va *= f.p;
+                }
+            }
             ElementKind::IdealConnection { .. } | ElementKind::Switch { .. } => {}
         }
     }
