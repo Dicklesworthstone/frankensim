@@ -10,7 +10,10 @@ bit-accurately without loss or laundering.
 from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple
+import json
+from math import isfinite
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 
 class ExitCode(int, Enum):
@@ -169,7 +172,7 @@ class StudyOutcome:
 
 @dataclass(frozen=True)
 class QoiItem:
-    """Quantity of Interest report record."""
+    """Quantity of Interest report record; unavailable magnitudes remain None."""
     name: str
     description: str
     nominal_value: Optional[float]
@@ -180,6 +183,41 @@ class QoiItem:
     surrogate_error: Optional[float]
     total_uncertainty_budget: Optional[float]
     source_root: str
+
+    @classmethod
+    def from_report_dict(cls, data: Dict[str, Any]) -> QoiItem:
+        """Read the engineering twin's values and evidence label without inventing bounds.
+
+        This producer publishes only the color's name. Detailed verified
+        intervals, validation regimes and estimator dispersions remain absent.
+        """
+        def text(key: str) -> str:
+            value = data[key]
+            if not isinstance(value, str):
+                raise ValueError(f"QoI {key} must be a string")
+            return value
+
+        def magnitude(key: str) -> Optional[float]:
+            value = data[key]
+            if value is not None and (
+                type(value) not in (int, float)
+                or (isinstance(value, float) and not isfinite(value))
+            ):
+                raise ValueError(f"QoI {key} must be a finite number or null")
+            return value
+
+        return cls(
+            name=text("name"),
+            description=data.get("description", ""),
+            nominal_value=magnitude("value"),
+            unit=text("unit"),
+            color=EvidenceColor(kind=EvidenceColorKind(text("color").lower())),
+            discretization_error=magnitude("discretization_error"),
+            parameter_uncertainty=magnitude("parameter_uncertainty"),
+            surrogate_error=magnitude("surrogate_error"),
+            total_uncertainty_budget=magnitude("total_budget"),
+            source_root=text("source_root"),
+        )
 
 
 @dataclass(frozen=True)
@@ -196,8 +234,65 @@ class EngineeringReport:
     qois: List[QoiItem] = field(default_factory=list)
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
-    # The exported JSON, including requirement verdicts, budget terms and provenance.
-    twin: Optional[Dict[str, Any]] = None
+    requirements: List[Dict[str, Any]] = field(default_factory=list)
+    budget_terms: List[Dict[str, Any]] = field(default_factory=list)
+    provenance: Dict[str, Any] = field(default_factory=dict)
+    no_claims: List[Dict[str, Any]] = field(default_factory=list)
+    # Preserve all producer sections, including convergence, uncertainty,
+    # materials, stage receipts and future additions, without reinterpreting them.
+    raw: Dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_json_file(cls, path: Union[str, Path]) -> EngineeringReport:
+        """Read an exported engineering report without invoking the engine.
+
+        Units, requirement decisions, unknown budgets and no-claims come from
+        the retained JSON. Reading does not rerun physics or verify a package;
+        it cannot recover the HTML content hash, so content_hash and html_path
+        remain empty. client.report() supplies its native export metadata.
+
+        Raises InputError for unreadable, malformed or unsupported reports.
+        """
+        from .exceptions import InputError
+
+        def reject_constant(value: str) -> None:
+            raise ValueError(f"non-JSON numeric constant {value}")
+
+        def finite_float(value: str) -> float:
+            parsed = float(value)
+            if not isfinite(parsed):
+                raise ValueError(f"report magnitude overflows a finite float: {value}")
+            return parsed
+
+        try:
+            with Path(path).open(encoding="utf-8") as source:
+                data = json.load(source, parse_constant=reject_constant, parse_float=finite_float)
+            if not isinstance(data, dict) or data.get("schema") != "frankensim.report.engineering.v1":
+                raise ValueError("expected frankensim.report.engineering.v1")
+            for key in ("run_id", "project_name"):
+                if not isinstance(data.get(key), str):
+                    raise ValueError(f"report {key} must be a string")
+            for key in ("qois", "requirements", "budget_terms", "no_claims"):
+                rows = data.get(key)
+                if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                    raise ValueError(f"report {key} must be a list of records")
+            if not isinstance(data.get("provenance"), dict):
+                raise ValueError("report provenance must be a record")
+            return cls(
+                run_id=data["run_id"],
+                project_name=data["project_name"],
+                content_hash="",
+                html_path="",
+                json_path=str(path),
+                qois=[QoiItem.from_report_dict(row) for row in data["qois"]],
+                requirements=data["requirements"],
+                budget_terms=data["budget_terms"],
+                provenance=data["provenance"],
+                no_claims=data["no_claims"],
+                raw=data,
+            )
+        except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+            raise InputError(f"Cannot read engineering report {path}: {exc}") from exc
 
 
 @dataclass(frozen=True)
@@ -247,21 +342,6 @@ class RunOutcome:
 
 
 @dataclass(frozen=True)
-class SystemOutcome:
-    """State, samples and conservation accounts from a composition-kernel scene."""
-    report: Optional[Dict[str, Any]]
-    exit_code: int
-    diagnostics: List[Diagnostic] = field(default_factory=list)
-
-    @property
-    def resume_root(self) -> Optional[str]:
-        """Root emitted after a checkpoint has been saved successfully."""
-        if self.report is None or "checkpoint" not in self.report:
-            return None
-        return self.report["checkpoint"]["resume_root"]
-
-
-@dataclass(frozen=True)
 class AssemblyStage:
     """One retained assembly stage and its content-addressed receipt."""
     stage: str
@@ -291,19 +371,16 @@ class AssemblyExplanation:
 class QoiDiffItem:
     """Semantic comparison record for a single QoI."""
     name: str
-    unit_left: Optional[str]
-    unit_right: Optional[str]
-    nominal_left: Optional[float]
-    nominal_right: Optional[float]
-    delta: Optional[float]
-    rel_delta: Optional[float]
-    color_left: Optional[str]
-    color_right: Optional[str]
+    unit_left: str
+    unit_right: str
+    nominal_left: float
+    nominal_right: float
+    delta: float
+    rel_delta: float
+    color_left: str
+    color_right: str
     color_evolution: str
     classification: str
-    delta_unit: Optional[str] = None
-    comparison_reason: Optional[str] = None
-    identity_same: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -322,10 +399,8 @@ class CompareResult:
     #: different project hash, so they may differ.
     project_hash_left: str = ""
     project_hash_right: str = ""
-    same_project: Optional[bool] = None
+    same_project: bool = True
     authority: str = "projection-of-retained-receipts"
     no_claim: str = ""
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
-    # Full native comparison, including material, budget, requirement and system-state changes.
-    receipt: Dict[str, Any] = field(default_factory=dict)
