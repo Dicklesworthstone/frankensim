@@ -11,11 +11,13 @@ a kitchen.
 They are kept here, byte for byte, so the history is easy to read. Nothing reads this folder. With them
 gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, a family is
 ungraded until `kitchengrade` runs its model against a published measured reference and writes the sealed
-line itself. The first two such receipts are the ASTM F1521 range-top grades,
+line itself. The first such receipts are the ASTM F1521 range-top grades,
 `data/kitchens/grades/gas-ranges-and-woks/receipt.jsonl` and
-`data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl`, re-graded byte for byte by
-`tools/kitchengrade/tests/committed_receipts.rs` from the requests under
-`data/kitchens/references/astm-f1521/requests/`.
+`data/kitchens/grades/electric-and-induction-ranges/receipt.jsonl`, and the ASTM F1361 fryer preheat
+grade, `data/kitchens/grades/commercial-deep-fryers/receipt.jsonl`. Each sits at the path its withdrawn
+predecessor had (the table below), and `tools/kitchengrade/tests/committed_receipts.rs` re-grades it byte
+for byte from the request it names, under `data/kitchens/references/astm-f1521/requests/` or
+`data/kitchens/references/astm-f1361/requests/`.
 
 The proposed claims patches (`wave1_claims_patch.json`, `wave2a_claims_patch.json`,
 `wave2b_claims_patch.json`, `wave2c_claims_patch.json`) were never applied to `kitchen-claims.json`; each
