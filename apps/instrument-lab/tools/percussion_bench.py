@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render fs-couple percussion one-shots and gate them against measured recordings."""
+"""Gate newly rendered or existing percussion one-shots against measured recordings."""
 import argparse
 import hashlib
 import json
@@ -11,8 +11,10 @@ import sys
 import time
 import wave
 
+import numpy as np
+
 from percussion_cases import EXAMPLE, KIT_IDS, PIECES, SAMPLE_RATE, analysis_frames, cases, public_piece
-from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, measure_wav
+from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, describe
 from percussion_receipt import read_receipt
 
 ROOT = EXAMPLE.parents[3]
@@ -70,6 +72,33 @@ def compare(errors, name, value, bounds):
         errors.append({"metric": name, "value": value, "reference_range": bounds})
 
 
+def read_pcm_shot(path, piece, *, frames=None, channels=None):
+    """Read the native PCM format and verify that even an unanalysed tail exists."""
+    with wave.open(str(path), "rb") as audio:
+        count, mics = audio.getnframes(), audio.getnchannels()
+        if (audio.getframerate() != SAMPLE_RATE or audio.getsampwidth() != 2
+                or audio.getcomptype() != "NONE" or mics not in (1, 2)):
+            raise ValueError("expected a 48 kHz signed 16-bit PCM mono or stereo WAV")
+        if (frames is not None and count != frames) or (channels is not None and mics != channels):
+            raise ValueError("WAV payload and native receipt do not match the requested render")
+        limit = min(count, analysis_frames(piece))
+        data = audio.readframes(limit)
+        if len(data) != limit * mics * 2:
+            raise ValueError("truncated WAV payload")
+        if count > limit:
+            audio.setpos(count - 1)
+            if len(audio.readframes(1)) != mics * 2:
+                raise ValueError("truncated WAV tail")
+    return count, np.frombuffer(data, dtype="<i2").reshape(limit, mics)
+
+
+def shot_metrics(samples):
+    states = {}
+    metrics = describe(samples, SAMPLE_RATE, centroid_states=states)
+    return {"analysis_frames": len(samples), "channels": samples.shape[1], "sample_rate_hz": SAMPLE_RATE,
+            "centroid_states": states, "metrics": metrics}
+
+
 def render(binary, shot, cwd, out, deadline):
     stem = "{piece}-v{velocity}-p{position}".format(**shot)
     wav = out / (stem + ".wav")
@@ -91,23 +120,17 @@ def render(binary, shot, cwd, out, deadline):
         diagnostics = log.read_text()
         native = read_receipt(diagnostics, shot["args"][0])
         row["native_receipt"] = native
-        with wave.open(str(partial), "rb") as audio:
-            if (audio.getframerate() != SAMPLE_RATE or audio.getnframes() != shot["frames"]
-                    or native["frames"] != audio.getnframes() or native["command"] != shot["args"][0]
-                    or native.get("channels", audio.getnchannels()) != audio.getnchannels()
-                    or audio.getsampwidth() != 2 or audio.getnchannels() not in (1, 2)
-                    or len(audio.readframes(audio.getnframes())) !=
-                    audio.getnframes() * audio.getnchannels() * audio.getsampwidth()):
-                raise ValueError("WAV payload and native receipt do not match the requested render")
+        if native["frames"] != shot["frames"] or native["command"] != shot["args"][0]:
+            raise ValueError("native receipt does not match the requested render")
+        _, samples = read_pcm_shot(partial, shot["piece"], frames=shot["frames"],
+                                   channels=native.get("channels"))
         partial.rename(wav)
         row["wav_sha256"] = digest(wav)
         row["wall_seconds_per_audio_second"] = row["wall_seconds"] / (native["frames"] / SAMPLE_RATE)
         clips = re.search(r"^pressure WAV: .*?\bclips=(\d+),", diagnostics, re.MULTILINE)
         if clips and int(clips[1]):
             row["errors"].append(f"{clips[1]} clipped samples in the renderer's PCM export")
-        row["centroid_states"] = {}
-        row["metrics"] = measure_wav(wav, centroid_states=row["centroid_states"],
-                                     max_frames=analysis_frames(shot["piece"]))
+        row.update(shot_metrics(samples))
     except subprocess.TimeoutExpired:
         row["errors"].append("renderer timed out")
     except (ValueError, OSError, EOFError, wave.Error) as error:
@@ -116,24 +139,28 @@ def render(binary, shot, cwd, out, deadline):
     return row
 
 
+def check_shot(shot, ref):
+    # Some short articulations have finished sounding at a later checkpoint.
+    # Accept silence there only if it was observed in at least two recordings.
+    # A missing window (e.g. a short file) is never evidence of silence.
+    states = shot.get("centroid_states", {})
+    quiet_counts = ref["centroid_quiet_counts"]
+    for metric, bounds in ref["ranges"].items():
+        if states.get(metric) == "quiet" and quiet_counts.get(metric, 0) >= 2:
+            continue
+        compare(shot["errors"], metric, shot["metrics"][metric], bounds)
+    for metric in ref["unavailable"]:
+        if quiet_counts.get(metric, 0) >= 2 and states.get(metric) != "quiet":
+            shot["errors"].append({"metric": metric, "state": states.get(metric), "expected": "quiet"})
+
+
 def check_piece(shots, ref, spread_metric):
     grouped = {(s["velocity"], s["position"]): s for s in shots}
     comparisons = []
     for a in shots:
         if "metrics" not in a:
             continue
-        # Some short articulations have finished sounding at a later checkpoint.
-        # Accept silence there only if it was observed in at least two recordings.
-        # A missing window (e.g. a short file) is never evidence of silence.
-        states = a.get("centroid_states", {})
-        quiet_counts = ref["centroid_quiet_counts"]
-        for metric, bounds in ref["ranges"].items():
-            if states.get(metric) == "quiet" and quiet_counts.get(metric, 0) >= 2:
-                continue
-            compare(a["errors"], metric, a["metrics"][metric], bounds)
-        for metric in ref["unavailable"]:
-            if quiet_counts.get(metric, 0) >= 2 and states.get(metric) != "quiet":
-                a["errors"].append({"metric": metric, "state": states.get(metric), "expected": "quiet"})
+        check_shot(a, ref)
         for axis, bounds in ref["spread"].items():
             key = ((1, a["position"]) if axis == "velocity" else (a["velocity"], 1))
             if a[axis] != 0:
@@ -150,6 +177,44 @@ def check_piece(shots, ref, spread_metric):
             for shot in (a, b):
                 shot["errors"].extend(errors)
     return comparisons
+
+
+def check_wire_pair(on, off, ref):
+    value = None
+    if "metrics" in on and "metrics" in off:
+        metric = ref["snare_wire_metric"]
+        value = on["metrics"][metric] - off["metrics"][metric]
+    bounds = ref["snare_wire_delta"]
+    for shot in (on, off):
+        compare(shot["errors"], "snare_wire_delta", value, bounds)
+    return {"on": on["id"], "off": off["id"], "value": value, "reference_range": bounds}
+
+
+def grade_wavs(piece, wav, off_wav, out):
+    ref = json.loads(RANGES.read_text())
+    validate_reference(ref)
+    out.mkdir(parents=True, exist_ok=False)
+    shots = []
+    report = {"schema": "frankensim-percussion-wav-check-v1", "reference_sha256": digest(RANGES),
+              "shots": shots}
+    files = [(piece, wav)]
+    if off_wav is not None:
+        files.append(("snare-off", off_wav))
+    for label, path in files:
+        shot = {"id": label, "file": str(path), "errors": []}
+        shots.append(shot)
+        try:
+            shot["wav_sha256"] = digest(path)
+            shot["frames"], samples = read_pcm_shot(path, label)
+            shot.update(shot_metrics(samples))
+            check_shot(shot, ref["pieces"][label])
+        except (ValueError, OSError, EOFError, wave.Error) as error:
+            shot["errors"].append(str(error) or "incomplete WAV header")
+    if off_wav is not None:
+        report["snare_wire_comparison"] = check_wire_pair(shots[0], shots[1], ref)
+    report["audio_verdict"] = "fail" if any(s["errors"] for s in shots) else "pass"
+    save(out / "wav-check.json", report)
+    return report
 
 
 def bench(binary, out, budget, selected, kit=None):
@@ -178,16 +243,7 @@ def bench(binary, out, budget, selected, kit=None):
             result["error"] = f"{piece}: {error}"
     if "snare" in selected:
         on, off = [report["pieces"][p]["shots"] for p in ("snare", "snare-off")]
-        pairs = []
-        for a, b in zip(on, off):
-            value = None
-            if "metrics" in a and "metrics" in b:
-                metric = ref["snare_wire_metric"]
-                value = a["metrics"][metric] - b["metrics"][metric]
-            bounds = ref["snare_wire_delta"]
-            pairs.append({"on": a["id"], "off": b["id"], "value": value, "reference_range": bounds})
-            for shot in (a, b):
-                compare(shot["errors"], "snare_wire_delta", value, bounds)
+        pairs = [check_wire_pair(a, b, ref) for a, b in zip(on, off)]
         report["snare_wire_comparisons"] = pairs
         if len(pairs) != 4:
             for piece in ("snare", "snare-off"):
@@ -211,16 +267,30 @@ def bench(binary, out, budget, selected, kit=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--renderer", required=True, type=Path, help="compiled percussion example")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--wav", type=Path, help="check an existing native-format WAV for --piece")
+    source.add_argument("--renderer", type=Path, help="compiled percussion example")
     parser.add_argument("--out", required=True, type=Path, help="fresh directory for WAVs, timings and verdicts")
-    parser.add_argument("--piece", choices=PIECES, help="one kit piece (both snare states run together)")
+    parser.add_argument("--piece", choices=PIECES, help="kit piece to score (the renderer pairs snare states)")
     parser.add_argument("--kit", type=Path, help="optional production kit.json with adjacent native input cards")
+    parser.add_argument("--snare-off-wav", type=Path, help="matched wires-off WAV for --wav --piece snare")
     parser.add_argument("--budget-seconds", type=int, default=3000)
     args = parser.parse_args()
     if not 1 <= args.budget_seconds <= 3300:
         parser.error("render budget must be 1..3300 seconds")
     if args.out.exists():
         parser.error("--out must be a fresh directory")
+    if args.wav:
+        if not args.piece or args.kit:
+            parser.error("--wav requires --piece and cannot use a render kit")
+        if args.snare_off_wav and args.piece != "snare":
+            parser.error("--snare-off-wav requires a wires-on --wav and --piece snare")
+        report = grade_wavs(args.piece, args.wav, args.snare_off_wav, args.out)
+        print(f"{args.piece}: {report['audio_verdict']}", file=sys.stderr)
+        print(args.out / "wav-check.json")
+        return int(report["audio_verdict"] != "pass")
+    if args.snare_off_wav:
+        parser.error("--snare-off-wav requires --wav")
     selected = (("snare", "snare-off") if args.piece in ("snare", "snare-off")
                 else (args.piece,) if args.piece else PIECES)
     report = bench(args.renderer.resolve(strict=True), args.out.resolve(), args.budget_seconds,
