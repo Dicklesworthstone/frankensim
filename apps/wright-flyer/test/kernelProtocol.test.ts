@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { K, SCENARIO, SCENARIO_INFO, SNAPSHOT_F64S, STEP_S, decodeSnapshot } from "../src/kernel/protocol.ts";
+import { K, SCENARIO, SCENARIO_INFO, SNAPSHOT_F64S, STEP_S, configureGusts, decodeSnapshot, launchFromParams } from "../src/kernel/protocol.ts";
 
 /**
  * The engine's word order (`FlyerFlightSystem::snapshot_into`), written out by
@@ -136,4 +136,18 @@ test("scenario numbering matches the engine and the recorded winds are restated"
 
 test("the page steps at 1/30 s", () => {
   assert.equal(STEP_S, 1 / 30);
+});
+
+test("a shared launch passes the full seed and the coastal preset to the WASM gust setter", () => {
+  const calls: [bigint, ...number[]][] = [];
+  const aircraft = { set_gusts: (seed: bigint, ...params: number[]) => calls.push([seed, ...params]) };
+  for (const seed of [0n, 19031217n, 18446744073709551615n]) {
+    const launch = launchFromParams(new URLSearchParams({ gust: String(seed) }));
+    configureGusts(aircraft, launch.gustSeed);
+    assert.deepEqual(calls.at(-1), [seed, 1.8, 1.2, 0.4, 2.5, 2.0, 1.0]);
+  }
+  for (const query of ["", "gust=", "gust=-1", "gust=1.2", "gust=18446744073709551616"]) {
+    configureGusts(aircraft, launchFromParams(new URLSearchParams(query)).gustSeed);
+  }
+  assert.equal(calls.length, 3, "steady launches leave the fresh engine's wind alone");
 });

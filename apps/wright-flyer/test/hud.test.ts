@@ -41,6 +41,7 @@ const CARD: CardInfo = {
   railCgHeightM: 2.4,
   canardStopRad: Math.PI / 6,
   catapult: false,
+  groundEffect: true,
 };
 
 test("a touched pad owns its axis and clamps to its travel", () => {
@@ -172,7 +173,7 @@ test("a run that never leaves the ground says so with the measured shortfall", (
   assert.match(text, /full 60 ft of rail/);
   assert.match(text, /34 mph through the air, 156 N short of its 3336 N weight/);
   assert.match(text, /sinking at 2\.1 m\/s, and slid 3 ft to rest/);
-  assert.match(text, /two lift aids this model lacks: ground effect/);
+  assert.match(text, /repeatable gust sequence under Conditions/);
   assert.match(text, /120, 175, 200 and 852 ft/);
 });
 
@@ -236,6 +237,7 @@ test("a launch can be shared through the address", () => {
     scenario: "kittyHawkDec17",
     headwindMps: 12.07,
     assist: true,
+    gustSeed: null,
   });
   const shared = launchFromParams(new URLSearchParams("?launch=huffman1904Catapult&wind=24.6&assist=0"));
   assert.equal(shared.scenario, "huffman1904Catapult");

@@ -3,7 +3,7 @@
 // off snapshots (`RunFacts`); the HUD formats them and computes no physics.
 import type { CameraMode } from "./flyerScene.ts";
 import { type CardInfo, type RunFacts } from "./kernel/engineClient.ts";
-import { type FlightSnapshot, type ScenarioKey, SCENARIO_INFO } from "./kernel/protocol.ts";
+import { type FlightSnapshot, type Launch, type ScenarioKey, parseGustSeed, SCENARIO_INFO } from "./kernel/protocol.ts";
 import { type KeyState, type PilotCommand, keysFrom, sampleGamepad, stepCommand } from "./input.ts";
 
 const MPS_TO_MPH = 2.2369362920544;
@@ -249,7 +249,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
           : onRail
             ? `Its skids came down ${ft(Math.max(0, touchdown.xM - card.railLengthM))} past the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`
             : `Its skids came down ${ft(touchdown.xM)} out, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`,
-        "The real machine had two lift aids this model lacks: ground effect, flying 2.4 m over the sand, and a gusting wind. Change the wind or the launch under Conditions to see what it takes.",
+        "Change the mean headwind or try a repeatable gust sequence under Conditions to compare launches.",
         context,
       ].filter((line) => line !== ""),
     };
@@ -298,7 +298,7 @@ export interface HudHandlers {
   onCamera(mode: CameraMode): void;
   onPause(on: boolean): void;
   onRestart(): void;
-  onConditions(change: { scenario: ScenarioKey; headwindMps: number }): void;
+  onConditions(change: Omit<Launch, "assist">): void;
   onToggleSound(): boolean;
 }
 
@@ -324,7 +324,7 @@ const LAUNCH_LABEL: Record<ScenarioKey, [string, string]> = {
 /** What to tell a first-time pilot to expect from each launch, on the model's own numbers. */
 const EXPECT: Record<ScenarioKey, string> = {
   kittyHawkDec17:
-    "Left alone, the Flyer leaves the rail at about 34 mph and is back on the sand within seconds, the assist or not: the real machine was flown every moment of the way. Keep the nose up and see how far you get.",
+    "The Flyer starts on the 60 ft launch rail. The wind and your canard input affect where it lifts off and touches down.",
   huffman1904Catapult:
     "The catapult hands the Flyer about 36 mph at the end of a 30 m rail, in the near-calm air the Wrights had at Huffman Prairie. Left alone it flies a few seconds; held, further.",
   airborneTrim: "You start already flying, at the speed the design trims to. Keeping it there is the exercise.",
@@ -335,7 +335,8 @@ const ABOUT_HTML = `
 <p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd) sealed with the wing, canard and propeller loads (a vortex lattice over fs-wing, blade-element propellers over fs-airscrew and the engine drive) and the launch-rail and sand contact into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
 <p><b>Declared in the card, not computed:</b> air density, the inertia tensor, rail and sand stiffness and friction, the steady wind, the Oswald efficiency behind induced drag.</p>
 <p><b>Fixed formulas, not the lattice:</b> side force, roll from wing warp and its damping, and every yaw term; and the whole load set below about 2.4 m/s or past 30 degrees of angle of attack.</p>
-<p><b>Not modelled:</b> ground effect, added mass, gusts, and structural impact: an arrival on the canard or a wingtip is not caught.</p>
+<p><b>Near the sand</b> the vortex lattice includes ground effect when enabled by the engine card. Conditions can add repeatable gusts using an estimated coastal wind model. The Lab shows the applied wind in all three directions.</p>
+<p><b>Model limits.</b> Added mass and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
 <p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>`;
 
 export interface Hud {
@@ -343,7 +344,7 @@ export interface Hud {
   frame(dtS: number, appliedCanardRad: number | null, trimCanardRad: number): void;
   setCard(card: CardInfo, scenario: ScenarioKey): void;
   /** Show the launch's headwind in the Conditions panel [m/s]. */
-  setWind(headwindMps: number): void;
+  setWind(headwindMps: number, gustSeed: bigint | null): void;
   update(snapshot: FlightSnapshot, stepMs: number): void;
   showWelcome(): void;
   showRun(scenario: ScenarioKey): void;
@@ -651,6 +652,8 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   const labFields = new Map<string, HTMLElement>();
   const labList = h("dl", { class: "facts" });
   for (const [key, label] of [
+    ["wind", "Wind · north, east, down"],
+    ["ground", "Lattice ground effect"],
     ["lift", "Wing and canard lift"],
     ["drag", "Drag"],
     ["thrust", "Propeller thrust"],
@@ -693,6 +696,10 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   windInput.addEventListener("input", () => {
     windValue.textContent = `${windInput.value} mph`;
   });
+  const gustInput = h("input", {
+    type: "text", inputmode: "numeric", maxlength: "20", placeholder: "Steady wind",
+  });
+  gustInput.addEventListener("input", () => gustInput.setCustomValidity(""));
   const launchRadios = new Map<ScenarioKey, HTMLInputElement>();
   const launchSet = h("fieldset", { class: "fieldset" }, h("legend", {}, "Launch"));
   for (const key of Object.keys(LAUNCH_LABEL) as ScenarioKey[]) {
@@ -704,18 +711,26 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   }
   const applyButton = h("button", { type: "button", class: "primary" }, "Apply and fly");
   applyButton.addEventListener("click", () => {
+    const seedText = gustInput.value.trim();
+    const gustSeed = parseGustSeed(seedText);
+    if (seedText !== "" && gustSeed === null) {
+      gustInput.setCustomValidity("Enter a whole number from 0 to 18446744073709551615, or leave the seed empty.");
+      gustInput.reportValidity();
+      return;
+    }
     const chosen = [...launchRadios.entries()].find(([, input]) => input.checked)?.[0] ?? "kittyHawkDec17";
     const headwindMps = Number(windInput.value) / MPS_TO_MPH;
     dismissPanels();
-    handlers.onConditions({ scenario: chosen, headwindMps });
+    handlers.onConditions({ scenario: chosen, headwindMps, gustSeed });
   });
   const conditionsPanel = h(
     "aside",
     { class: "panel", hidden: true, "aria-label": "Conditions" },
     h("h3", {}, "Conditions"),
-    h("p", {}, "The wind blows straight down the launch rail."),
-    h("label", {}, "Headwind: ", windValue),
+    h("label", {}, "Mean headwind: ", windValue),
     windInput,
+    h("label", {}, "Coastal gust seed (optional)", gustInput),
+    h("p", {}, "Enter a seed such as 19031217 for repeatable gusts from the estimated Kitty Hawk wind model. Leave it empty for steady wind."),
     launchSet,
     h("p", {}, "Applying builds a new aircraft and starts it at once."),
     applyButton,
@@ -819,6 +834,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     if (e.metaKey || e.ctrlKey || e.altKey) {
       return;
     }
+    if (e.target === gustInput && e.code !== "Escape") return;
     const onControl = e.target instanceof Element && e.target.closest(FORM_CONTROL) !== null;
     if (CONTROL_KEYS.has(e.code)) {
       // Arrows and Space belong to a focused slider, radio or button; the aircraft does not take them.
@@ -923,7 +939,8 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       scenario = key;
       put(brandPlace, SCENARIO_INFO[key].title);
     },
-    setWind(headwindMps) {
+    setWind(headwindMps, gustSeed) {
+      gustInput.value = gustSeed?.toString() ?? "";
       const mphText = (headwindMps * MPS_TO_MPH).toFixed(1).replace(/\.0$/, "");
       windInput.value = mphText;
       // The slider steps by half a mile an hour and rounds what it is given, as a link's wind may not be: the
@@ -971,6 +988,8 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
         }
       };
       f("lift", `${s.lift.toFixed(0)} N`);
+      f("wind", `${s.windNed.map((v) => v.toFixed(2)).join(", ")} m/s`);
+      f("ground", card?.groundEffect == null ? "Unreported" : card.groundEffect ? "On" : "Off");
       f("drag", `${s.drag.toFixed(0)} N`);
       f("thrust", `${s.thrust.toFixed(0)} N`);
       f("propTorque", `${s.propTorque.toFixed(1)} N·m`);

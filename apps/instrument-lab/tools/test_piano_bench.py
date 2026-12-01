@@ -1,0 +1,267 @@
+"""G2/G3 benchmark protocol tests; synthetic tones are not native piano evidence.
+
+Run from instrument-lab: python -m unittest discover -s tools -p test_piano_bench.py
+"""
+import contextlib
+import csv
+import io
+import json
+import math
+import os
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from piano_bench import inspect_wav, main, render_command
+
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRATCH = ROOT / "target" / "piano-bench-tests"
+
+# A real child process exercises argv, environment, WAV admission and accounting.
+# Its invented native receipts are deliberately confined to this test fixture.
+FAKE_RENDERER = r'''
+import array, json, math, os, struct, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+def option(name):
+    return args[args.index(name) + 1]
+score = Path(option("--performance")).read_text()
+with Path(__file__).with_suffix(".calls").open("a") as stream:
+    stream.write(json.dumps({"args": args, "score": score, "env": {
+        key: os.environ.get(key) for key in ("FS_PIANO_GPU", "FS_PIANO_GPU_SKIP",
+        "FS_PIANO_GPU_BENCH", "FS_PIANO_GPU_CHECK", "FS_PIANO_GPU_REAL",
+        "FS_PIANO_CPU_THREADS", "FS_PIANO_CONTACT_TRACE")}}) + "\n")
+if MODE == "exit":
+    print("synthetic renderer failure", file=sys.stderr)
+    sys.exit(7)
+if MODE == "sleep":
+    time.sleep(3)
+duration = float(option("--duration"))
+band = int(option("--board-band-hz"))
+frames = round(duration * 48000)
+samples = array.array("f")
+for i in range(frames):
+    t = max(0, (i - 2400) / 48000)
+    value = 2 * math.exp(-8 * t) * math.sin(2 * math.pi * 400 * t)
+    if band == 8000:
+        value += 2 * math.exp(-8 * t) * math.sin(2 * math.pi * 6000 * t)
+    samples.extend((value, -value))
+if MODE == "nonfinite":
+    samples[-1] = float("nan")
+if sys.byteorder != "little":
+    samples.byteswap()
+rate = 44100 if MODE == "wrong_rate" else 48000
+payload = samples.tobytes()
+fmt = struct.pack("<HHIIHH", 3, 2, rate, rate * 8, 8, 32)
+if MODE == "extensible":
+    # Match the native high_resolution.rs Float32 container, including fact.
+    fmt = struct.pack("<HHIIHHHHI", 0xfffe, 2, rate, rate * 8, 8, 32, 22, 32, 3)
+    fmt += bytes.fromhex("0300000000001000800000aa00389b71")
+body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+if MODE == "extensible":
+    body += b"fact" + struct.pack("<II", 4, frames)
+body += b"data" + struct.pack("<I", len(payload)) + payload
+wav = b"RIFF" + struct.pack("<I", len(body)) + body
+if MODE == "truncated":
+    wav = wav[:-8]
+Path(option("--render")).write_bytes(wav)
+print(f"Flat plate 1.000000 m^2, 1.000000 kg (panel+ribs/bridges), 200 free DOFs, 128 retained modes; source band (0,{band}] Hz; preparation 0.010000 s.")
+print("Bridge-informed reduction: 166 certified source modes -> 128 retained coordinates; 64 exact low modes; 10 normalized static/harmonic snapshots; requested seeds [] Hz; maximum displacement projection residual 1.000000000e-6. This residual does not certify transfer, acoustic or mesh convergence.")
+print("Computed half-space microphone output; Float32 full scale 2 Pa, no peak normalization. Infinite baffle; no room/lid scattering or measured-SPL calibration. Air backreaction: absent.")
+print(f"{duration:.6f} s, 2 channel(s) rendered in 0.010000 s; wall/audio ratio 0.0200; peak 4.000000 Pa-equivalent; Float32 output, no clipped samples.")
+print("Input 1.000000000 J; stored 0.100000000 J; component losses 0.900000000 J; closure 0.000e0 J; worst substep defect 0.000e0 J.")
+if MODE in ("fallback", "cuda"):
+    name = "CPU (one core, phase emulator)" if MODE == "fallback" else "Synthetic device (CUDA, double, 1 blocks x 256)"
+    print(f"render-gpu-piano: contact-free stretches on {name}; 100 string modes in 20 bridge groups, 128 board coordinates, 10 damper pads (20 stations), 10 contacts.")
+    print(f"render-gpu-piano: 100 steps in 2 stretches on {name} (1.0 us/step, 0.1 s); 0 rollbacks; 0 reruns after a GPU stall; 1 damper rebuilds (0.01 s); hammer replay 0.01 s; 0.1 s since start.")
+'''
+
+
+class PianoBenchTests(unittest.TestCase):
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        # Retain bounded test artifacts under ignored target/ for inspection.
+        self.root = Path(tempfile.mkdtemp(dir=SCRATCH))
+
+    def renderer(self, mode="ok"):
+        path = self.root / (mode + ".py")
+        path.write_text(f"#!{sys.executable}\nMODE = {mode!r}\n" + FAKE_RENDERER)
+        path.chmod(0o755)
+        return path
+
+    def invoke(self, renderer, name="out", extra=()):
+        out = self.root / name
+        argv = ["--renderer", str(renderer), "--out", str(out), "--backend", "off",
+                "--duration", "0.5", "--analysis-duration", "0.3", *extra]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            try:
+                code = main(argv)
+            except SystemExit as error:
+                code = error.code
+        report = json.loads((out / "report.json").read_text()) if (out / "report.json").exists() else None
+        return code, report
+
+    def test_only_board_parameters_and_output_path_change(self):
+        first = render_command(Path("renderer"), Path("score.csv"), 6, Path("a.wav"), "control")
+        second = render_command(Path("renderer"), Path("score.csv"), 6, Path("b.wav"), "candidate")
+
+        def common(argv):
+            argv = list(map(str, argv))
+            for flag in ("--board-band-hz", "--board-reduction", "--render"):
+                offset = argv.index(flag)
+                del argv[offset:offset + 2]
+            return argv
+
+        self.assertEqual(common(first), common(second))
+        self.assertIn("128,64,200,400,800,1600,2300", first)
+        self.assertIn("octave-pod,128,64,16,8000", second)
+        for flag, value in (("--sample-rate", "48000"), ("--substeps", "4"),
+                            ("--wav-format", "float32"), ("--modes", "auto"),
+                            ("--acoustic-refinement-levels", "2"),
+                            ("--microphone", "0.2,0.8,1.0"),
+                            ("--microphone-right", "1.2,0.8,1.0")):
+            self.assertEqual(first[first.index(flag) + 1], value)
+
+    def test_matched_processes_measure_spectra_and_alternate_order(self):
+        binary = self.renderer()
+        dirty = {"FS_PIANO_GPU_SKIP": "7", "FS_PIANO_GPU_BENCH": "1",
+                 "FS_PIANO_GPU_CHECK": "32", "FS_PIANO_GPU_REAL": "df64", "FS_PIANO_CONTACT_TRACE": "1"}
+        with patch.dict(os.environ, dirty):
+            code, report = self.invoke(binary, extra=["--repeats", "2"])
+        self.assertEqual(code, 0, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["reference_verdict"], "not_evaluated")
+        self.assertEqual([row["variant"] for row in report["runs"]],
+                         ["control", "candidate", "candidate", "control"])
+        calls = [json.loads(line) for line in binary.with_suffix(".calls").read_text().splitlines()]
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(len({call["score"] for call in calls}), 1)
+        score = list(csv.DictReader(io.StringIO(calls[0]["score"])))
+        self.assertEqual(len(score), 1)
+        self.assertEqual((int(score[0]["sample"]), score[0]["event"], int(score[0]["key"])),
+                         (2400, "note_on", 57))
+        self.assertEqual(float(score[0]["value"]), 2.0)
+        for call in calls:
+            env = call["env"]
+            self.assertIn(env["FS_PIANO_GPU_SKIP"], (None, "0"))
+            self.assertIsNone(env["FS_PIANO_GPU_BENCH"])
+            self.assertIn(env["FS_PIANO_GPU_CHECK"], (None, "0"))
+            self.assertEqual(env["FS_PIANO_GPU_REAL"], "double")
+            self.assertIsNone(env["FS_PIANO_CONTACT_TRACE"])
+            self.assertLessEqual(int(env["FS_PIANO_CPU_THREADS"]), 8)
+        for row in report["runs"]:
+            self.assertFalse(row["errors"])
+            self.assertGreater(row["wall_seconds"], 0)
+            self.assertGreater(row["peak_rss_bytes"], 0)
+        for pair in report["comparisons"]:
+            delta = pair["candidate_minus_control"]["power_sum"]
+            self.assertGreater(delta["centroid_10ms_hz"], 2700)
+            self.assertGreater(delta["fraction_above_5000_10ms"], 0.49)
+
+    def test_invalid_payload_is_failure_even_after_successful_process_exit(self):
+        for mode in ("truncated", "nonfinite", "wrong_rate"):
+            with self.subTest(mode=mode):
+                code, report = self.invoke(self.renderer(mode), mode)
+                self.assertEqual(code, 1, report)
+                self.assertEqual(report["status"], "failed")
+                self.assertTrue(any(row["errors"] for row in report["runs"]))
+
+    def test_failed_timed_out_and_wrong_backend_runs_cannot_be_comparisons(self):
+        for mode, extra in (("exit", []), ("sleep", ["--timeout-seconds", "0.2"]),
+                            ("fallback", ["--backend", "cuda"])):
+            with self.subTest(mode=mode):
+                code, report = self.invoke(self.renderer(mode), mode, extra)
+                self.assertEqual(code, 1, report)
+                self.assertEqual(report["status"], "failed")
+                self.assertFalse(report["comparisons"])
+
+    def test_existing_results_and_invalid_controls_are_refused_before_launch(self):
+        binary = self.renderer()
+        out = self.root / "existing"
+        out.mkdir()
+        marker = out / "keep.txt"
+        marker.write_bytes(b"previous evidence\n")
+        code, _ = self.invoke(binary, "existing")
+        self.assertEqual(code, 2)
+        self.assertEqual(marker.read_bytes(), b"previous evidence\n")
+        for i, extra in enumerate((["--threads", "9"], ["--duration", "nan"],
+                                   ["--check-range"], ["--onsets-ms", "50"])):
+            with self.subTest(extra=extra):
+                code, _ = self.invoke(binary, str(i), extra)
+                self.assertEqual(code, 2)
+        self.assertFalse(binary.with_suffix(".calls").exists())
+
+    def test_music_excerpt_preserves_score_and_omits_isolated_decay_grades(self):
+        binary = self.renderer()
+        score = self.root / "groove.csv"
+        content = "sample,event,key,value\n0,note_on,57,2\n4800,note_on,64,1\n"
+        score.write_text(content)
+        code, report = self.invoke(binary, extra=["--performance", str(score), "--onsets-ms", "0", "0"])
+        self.assertEqual(code, 0, report)
+        for row in report["runs"]:
+            metrics = row["measurement"]["metrics"]["power_sum"]
+            self.assertIn("fraction_above_5000_total", metrics)
+            self.assertFalse(any(key.startswith(("centroid_", "decay_")) for key in metrics))
+        for call in map(json.loads, binary.with_suffix(".calls").read_text().splitlines()):
+            self.assertEqual(call["score"], content)
+
+    def test_declared_frame_count_is_checked_independently_of_metrics(self):
+        binary = self.renderer()
+        code, report = self.invoke(binary)
+        self.assertEqual(code, 0, report)
+        command = report["runs"][0]["command"]
+        wav = Path(command[command.index("--render") + 1])
+        with self.assertRaises(ValueError):
+            inspect_wav(wav, expected_frames=24001)
+
+    def test_native_extensible_float_container_and_matching_gpu_receipts(self):
+        for mode, extra in (("extensible", []), ("cuda", ["--backend", "cuda"])):
+            with self.subTest(mode=mode):
+                code, report = self.invoke(self.renderer(mode), mode, extra)
+                self.assertEqual(code, 0, report)
+                self.assertEqual(report["status"], "complete")
+                if mode == "cuda":
+                    self.assertTrue(all("CUDA, double" in row["native"]["backend"] for row in report["runs"]))
+
+    def test_reference_ranges_gate_candidate_without_promoting_the_control(self):
+        binary = self.renderer()
+
+        def reference(name, high, decay):
+            values = []
+            for i in range(57600):
+                t = max(0, (i - 2400) / 48000)
+                value = 2 * math.exp(-decay * t) * (math.sin(2 * math.pi * 400 * t)
+                                                  + high * math.sin(2 * math.pi * 6000 * t))
+                values.extend((value, -value))
+            payload = struct.pack(f"<{len(values)}f", *values)
+            fmt = struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32)
+            body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+            body += b"data" + struct.pack("<I", len(payload)) + payload
+            path = self.root / name
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+            return path
+
+        for name, high, expected in (("bracket", 1.0, "pass"), ("too_dull", 0.2, "fail")):
+            refs = [reference(name + "-a.wav", high * 0.9, 7.5),
+                    reference(name + "-b.wav", high * 1.1, 8.5)]
+            extra = ["--duration", "1.2", "--analysis-duration", "1.0", "--check-range",
+                     "--case", "synthetic-held-note", "--reference", str(refs[0]),
+                     "--reference", str(refs[1]), "--onsets-ms", "50", "50", "50", "50"]
+            code, report = self.invoke(binary, name, extra)
+            self.assertEqual(code, int(expected == "fail"), report)
+            self.assertEqual(report["status"], "complete")
+            self.assertEqual(report["reference_verdict"], expected)
+            self.assertEqual(report["reference_verdict_by_variant"]["control"], "fail")
+        before = binary.with_suffix(".calls").read_bytes()
+        code, _ = self.invoke(binary, "duplicate", ["--check-range", "--case", "synthetic-held-note",
+                                                   "--reference", str(refs[0]), "--reference", str(refs[0])])
+        self.assertEqual(code, 2)
+        self.assertEqual(binary.with_suffix(".calls").read_bytes(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

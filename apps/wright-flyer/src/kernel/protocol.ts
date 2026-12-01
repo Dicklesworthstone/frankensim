@@ -107,6 +107,27 @@ export interface Launch {
   scenario: ScenarioKey;
   headwindMps: number;
   assist: boolean;
+  gustSeed: bigint | null;
+}
+
+/** An unsigned 64-bit seed for the engine; null denotes steady wind. */
+export function parseGustSeed(text: string | null): bigint | null {
+  if (text === null || !/^\d{1,20}$/.test(text)) return null;
+  const seed = BigInt(text);
+  return seed <= 0xffff_ffff_ffff_ffffn ? seed : null;
+}
+
+/** Estimated coastal preset from FlyerGustSpec::kitty_hawk_dec17_estimated.
+ * Each launch owns a fresh engine; steady wind needs no gust setter. */
+export function configureGusts(
+  aircraft: Pick<import("../wasm-pkg/fs_flyer_wasm.js").FlyerDynamicAircraft, "set_gusts">,
+  seed: bigint | null,
+): void {
+  if (seed === null) return;
+  if (typeof aircraft.set_gusts !== "function") {
+    throw new Error("This engine package does not support seeded gusts. Choose steady wind or rebuild the WASM package.");
+  }
+  aircraft.set_gusts(seed, 1.8, 1.2, 0.4, 2.5, 2.0, 1.0);
 }
 
 /** The most wind a launch may be given, in miles per hour: the top of the Conditions panel's slider, which a link must not exceed. */
@@ -126,7 +147,7 @@ export function launchFromParams(params: URLSearchParams): Launch {
     Number.isFinite(wind) && wind >= 0 && wind <= MAX_WIND_MPH
       ? wind / MPS_TO_MPH
       : SCENARIO_INFO[scenario].headwindMps;
-  return { scenario, headwindMps, assist: params.get("assist") !== "0" };
+  return { scenario, headwindMps, assist: params.get("assist") !== "0", gustSeed: parseGustSeed(params.get("gust")) };
 }
 
 const OUTCOMES: readonly Outcome[] = ["on-rail", "airborne", "on-skids", "stopped"];
@@ -247,7 +268,7 @@ export const STEP_S = 1 / 30;
 
 /** Messages main thread -> worker. */
 export type EngineRequest =
-  | { type: "start"; scenario: number; headwindMps: number; assist: boolean }
+  | { type: "start"; runId: number; scenario: number; headwindMps: number; assist: boolean; gustSeed: bigint | null }
   | { type: "input"; canardOffsetRad: number; warpRad: number }
   | { type: "assist"; on: boolean }
   | { type: "pause"; on: boolean };
@@ -258,3 +279,6 @@ export type EngineReply =
   | { type: "frame"; stepMs: number }
   | { type: "refusal"; message: string }
   | { type: "fatal"; message: string };
+
+/** Run identity travels with every reply, including refusals and queued first frames. */
+export type EngineMessage = EngineReply & { runId: number; words?: Float64Array };

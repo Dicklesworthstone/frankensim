@@ -48,6 +48,34 @@ test('PVD sorts explicit times and keeps entity values without interpolation',as
   assert.ok(result.source.notes.some(n=>n.includes('ms')&&n.includes('without interpolation')));
   assert.ok(result.source.notes.every(n=>!n.startsWith('Static snapshot:')));
 });
+test('system reports retain step times, units and only the recorded part of a channel',async()=>{
+  const report = {schema:'frankensim.system.result.v0', no_claim:'Lumped elements only.',
+    samples:[{time_s:0, values:{'body.temperature_k':300,'link.heat_w':null}},
+      {time_s:.01, values:{'body.temperature_k':302,'link.heat_w':-8}},
+      {time_s:.013, values:{'body.temperature_k':301,'link.heat_w':2}}]};
+  const imported = async chooseChannel => readImport(
+    [file('scene.json',JSON.stringify(report))], {chooseChannel});
+  const result = await imported(names => {
+    assert.deepEqual(names, ['body.temperature_k','link.heat_w']); return 'link.heat_w';
+  });
+  assert.deepEqual(result.traces.time_s,[.01,.013]);
+  assert.deepEqual(result.traces.series[0],{id:'s0',label:'link.heat_w',unit:'W',values:[-8,2]});
+  assert.ok(result.source.notes.includes(report.no_claim));
+  assert.equal(await imported(() => null),null);
+  await assert.rejects(imported(() => 'missing'),/selected channel/);
+  report.samples[1].values['body.temperature_k'] = null;
+  await assert.rejects(imported(() => 'body.temperature_k'),/internal gap/);
+  report.samples[1].time_s = .015;
+  await assert.rejects(imported(() => 'link.heat_w'),/strictly increasing/);
+});
+test('unknown system coordinates remain separately labelled and unsampled runs refuse',async()=>{
+  const input = {schema:'frankensim.system.result.v0',samples:[0,1].map(time_s =>
+    ({time_s,values:{'motor.controller_output':time_s}}))};
+  const imported = () => readImport([file('unknown.json', JSON.stringify(input))]);
+  assert.equal((await imported()).traces.series[0].unit,'unspecified');
+  input.samples = [];
+  await assert.rejects(imported(),/sample_every_s/);
+});
 test('folder selection resolves exact relative names including nested duplicate basenames',async()=>{
   const pvd=collection(entry(0,'cold/frame.vtr')+entry(1,'hot/frame.vtr'));
   const result=await readImport([file('series.pvd',pvd,'results/series.pvd'),

@@ -344,7 +344,8 @@ async function importSelected(files) {
     const units = kind === 'signal' ? {} : await coordinateUnits(kind === 'collection');
     if (units == null) return;
     notify(kind === 'collection' ? 'Reading the recorded collection…' : 'Reading the selected result…');
-    const snapshot = await readImport(selected, units);
+    const snapshot = await readImport(selected, {...units, chooseChannel});
+    if (snapshot == null) return;
     if (job) throw new Error('An experiment started during import. Cancel it before importing.');
     addRun(snapshot, 'Imported'); notify(`Imported ${snapshot.title}. Source claims remain unverified.`);
   } catch (e) {notify(`Import refused: ${e.message} Previous result retained.`, true);}
@@ -352,6 +353,23 @@ async function importSelected(files) {
     importing = false; controls.forEach(id => {$(id).disabled = false;});
     $('run').disabled = !engine.ready || !!job;
   }
+}
+function chooseChannel(names) {
+  return new Promise(resolve => {
+    const box = modal('Choose a recorded channel');
+    const label = element('label', 'Channel'); label.htmlFor = 'import-channel';
+    const select = element('select'); select.id = 'import-channel';
+    for (const name of names) select.append(new Option(name, name));
+    const button = element('button', 'Import channel', 'button primary');
+    const close = () => resolve(null);
+    $('dialog').addEventListener('close', close, {once:true});
+    button.addEventListener('click', () => {
+      $('dialog').removeEventListener('close', close);
+      resolve(select.value);
+      $('dialog').close();
+    });
+    box.append(label, select, button); select.focus();
+  });
 }
 function coordinateUnits(collection = false) {
   return new Promise(resolve => {

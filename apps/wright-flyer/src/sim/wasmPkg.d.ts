@@ -3,6 +3,25 @@
 // declaration is the typed boundary the worker compiles against.
 declare module "*/wasm-pkg/fs_flyer_wasm.js" {
   export default function init(input?: unknown): Promise<unknown>;
+  // The 6-DOF worker's surface in crates/fs-flyer-wasm/src/lib.rs.
+  export enum FlyerScenario {
+    KittyHawkDec17 = 0,
+    Huffman1904Catapult = 1,
+    AirborneTrim = 2,
+  }
+  export class FlyerDynamicAircraft {
+    constructor(scenario: FlyerScenario, headwind_mps: number);
+    readonly trim_canard_rad: number;
+    advance(dt_s: number, steps: number): number;
+    snapshot_into(out: Float64Array): void;
+    card_json(): string;
+    set_assist(on: boolean): void;
+    set_controls(canard_offset_rad: number, warp_cmd_rad: number, throttle: number,
+      wind_x_mps: number, wind_y_mps: number, wind_z_mps: number): void;
+    set_gusts(seed: bigint, sigma_x_mps: number, sigma_y_mps: number, sigma_z_mps: number,
+      tau_x_s: number, tau_y_s: number, tau_z_s: number): void;
+    free(): void;
+  }
   export function flyer_engine_init(
     seed: bigint,
     rho_kg_m3: number,

@@ -24,10 +24,9 @@ export class VirtualMicrophoneAudio {
   private scopeFill = 0;
   private triggerAt = -1;
   private scopePeak = 0.05;
-  // Producer-side estimate of how much audio the worklet still has queued.
-  private reportedAvailable = 0;
-  private reportedAtMs = 0;
-  private producedSinceReport = 0;
+  private queueEpoch = 0;
+  private sentFrames = 0;
+  private retiredFrames = 0;
   private underruns = 0;
   private scopeCtx: CanvasRenderingContext2D | null = null;
   private scopeCssW = 0;
@@ -70,18 +69,16 @@ export class VirtualMicrophoneAudio {
     if (!this.node && !this.processor) {
       if (!this.workletFailed && this.ctx.audioWorklet) {
         try {
-          await this.ctx.audioWorklet.addModule(`${import.meta.env.BASE_URL}mic-worklet.js`);
+          await this.ctx.audioWorklet.addModule(`${import.meta.env?.BASE_URL ?? "./"}mic-worklet.js`);
           this.node = new AudioWorkletNode(this.ctx, "fs-mic-ring", {
             numberOfInputs: 0,
             numberOfOutputs: 1,
             outputChannelCount: [2],
           });
           this.node.port.onmessage = (ev: MessageEvent) => {
-            const msg = ev.data as { type?: string; available?: number; underruns?: number };
-            if (msg.type === "level") {
-              this.reportedAvailable = msg.available ?? 0;
-              this.reportedAtMs = performance.now();
-              this.producedSinceReport = 0;
+            const msg = ev.data as { type: string; epoch: number; retired: number; underruns: number };
+            if (msg.type === "level" && msg.epoch === this.queueEpoch) {
+              this.retiredFrames = msg.retired;
               this.underruns = msg.underruns ?? this.underruns;
             }
           };
@@ -150,10 +147,9 @@ export class VirtualMicrophoneAudio {
   }
 
   private flushQueue(): void {
-    this.node?.port.postMessage({ type: "flush" });
-    this.reportedAvailable = 0;
-    this.reportedAtMs = performance.now();
-    this.producedSinceReport = 0;
+    this.node?.port.postMessage({ type: "flush", epoch: ++this.queueEpoch });
+    this.sentFrames = 0;
+    this.retiredFrames = 0;
   }
 
   /**
@@ -166,8 +162,7 @@ export class VirtualMicrophoneAudio {
     if (this.active && this.outputMode === "script") return;
     let frames: number;
     if (this.active && this.node) {
-      const elapsed = ((performance.now() - this.reportedAtMs) / 1000) * AUDIO_SAMPLE_RATE;
-      const queued = Math.max(0, this.reportedAvailable + this.producedSinceReport - elapsed);
+      const queued = this.sentFrames - this.retiredFrames;
       const lead = dtRealS * AUDIO_SAMPLE_RATE; // cover until the next frame arrives
       frames = Math.round(TARGET_BUFFERED + lead - queued);
     } else {
@@ -178,9 +173,9 @@ export class VirtualMicrophoneAudio {
     const samples = sim.render_audio_block(frames);
     this.feedScope(samples);
     if (this.active && this.node) {
-      // Transfer a copy: the wasm-bindgen array is already a fresh JS copy, so move it.
+      const count = samples.length;
       this.node.port.postMessage({ type: "chunk", samples }, [samples.buffer]);
-      this.producedSinceReport += samples.length;
+      this.sentFrames += count;
     }
   }
 

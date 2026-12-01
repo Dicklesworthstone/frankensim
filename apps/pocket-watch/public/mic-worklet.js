@@ -11,6 +11,8 @@ class MicRingProcessor extends AudioWorkletProcessor {
     this.readIdx = 0;
     this.writeIdx = 0;
     this.available = 0;
+    this.epoch = 0;
+    this.retired = 0;
     this.underruns = 0;
     this.quanta = 0;
     this.lastSample = 0;
@@ -19,6 +21,9 @@ class MicRingProcessor extends AudioWorkletProcessor {
       if (msg && msg.type === "chunk" && msg.samples) {
         this.push(msg.samples);
       } else if (msg && msg.type === "flush") {
+        this.epoch = msg.epoch;
+        this.retired = 0;
+        this.lastSample = 0;
         this.readIdx = 0;
         this.writeIdx = 0;
         this.available = 0;
@@ -36,6 +41,7 @@ class MicRingProcessor extends AudioWorkletProcessor {
     if (this.available > this.capacity) {
       // Overflow: drop the oldest audio, keep the freshest.
       const drop = this.available - this.capacity;
+      this.retired += drop;
       this.readIdx = (this.readIdx + drop) % this.capacity;
       this.available = this.capacity;
     }
@@ -46,6 +52,7 @@ class MicRingProcessor extends AudioWorkletProcessor {
     if (!out || out.length === 0) return true;
     const ch0 = out[0];
     const n = ch0.length;
+    this.retired += Math.min(n, this.available);
     let underrun = false;
     for (let i = 0; i < n; i++) {
       let s;
@@ -65,7 +72,10 @@ class MicRingProcessor extends AudioWorkletProcessor {
     for (let c = 1; c < out.length; c++) out[c].set(ch0);
     if (underrun) this.underruns++;
     if (++this.quanta % 4 === 0) {
-      this.port.postMessage({ type: "level", available: this.available, underruns: this.underruns });
+      this.port.postMessage({
+        type: "level", epoch: this.epoch, retired: this.retired,
+        available: this.available, underruns: this.underruns,
+      });
     }
     return true;
   }

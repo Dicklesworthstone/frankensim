@@ -9,18 +9,10 @@
 // then reported below, instead of failing this whole module before it runs.
 import init, * as pkg from "../wasm-pkg/fs_flyer_wasm.js";
 import type { FlyerDynamicAircraft, FlyerScenario } from "../wasm-pkg/fs_flyer_wasm.js";
-import { type EngineReply, type EngineRequest, SNAPSHOT_F64S, STEP_S } from "./protocol.ts";
-
-interface StartMessage {
-  type: "start";
-  scenario: number;
-  headwindMps: number;
-  assist: boolean;
-}
-type EngineFrame = EngineReply & { words?: Float64Array };
+import { configureGusts, type EngineMessage, type EngineReply, type EngineRequest, SNAPSHOT_F64S, STEP_S } from "./protocol.ts";
 type AircraftCtor = new (scenario: FlyerScenario, headwindMps: number) => FlyerDynamicAircraft;
 
-const AIRCRAFT_METHODS: readonly (keyof FlyerDynamicAircraft)[] = [
+const AIRCRAFT_METHODS: readonly Extract<keyof FlyerDynamicAircraft, string>[] = [
   "advance",
   "snapshot_into",
   "set_controls",
@@ -29,7 +21,7 @@ const AIRCRAFT_METHODS: readonly (keyof FlyerDynamicAircraft)[] = [
 ];
 
 function post(reply: EngineReply, words?: Float64Array): void {
-  const message: EngineFrame = words === undefined ? reply : { ...reply, words };
+  const message: EngineMessage = { ...reply, runId, words };
   (self as unknown as Worker).postMessage(message, words === undefined ? [] : [words.buffer]);
 }
 
@@ -57,8 +49,8 @@ let timer: number | null = null;
 let paused = false;
 /** Smoothed wall time of one engine step [ms]; starts at the measured V8 figure. */
 let stepMs = 35;
-/** Counts the starts requested. A start still waiting for the wasm package is dropped when a newer one arrives. */
-let generation = 0;
+/** Assigned by the page, which can restart before it receives this worker's queued replies. */
+let runId = 0;
 /** The package load, shared by every start: `init` does not join concurrent calls. Null again after a failure, so a later start can retry. */
 let wasmReady: Promise<unknown> | null = null;
 /** Pause and assist requests that arrive while an aircraft is being built; applied when it exists. */
@@ -132,8 +124,8 @@ function setPaused(on: boolean): void {
 
 const SCENARIOS: readonly number[] = [0, 1, 2];
 
-async function start(msg: StartMessage): Promise<void> {
-  const gen = ++generation;
+async function start(msg: Extract<EngineRequest, { type: "start" }>): Promise<void> {
+  runId = msg.runId;
   stop();
   // From here every message is for the new run, and the new aircraft opens with neutral controls.
   canardOffsetRad = 0;
@@ -150,7 +142,7 @@ async function start(msg: StartMessage): Promise<void> {
     }
     await wasmReady;
     // A newer start came in while the package loaded: this one builds nothing.
-    if (gen !== generation) {
+    if (msg.runId !== runId) {
       return;
     }
     const found = aircraftClass();
@@ -163,11 +155,12 @@ async function start(msg: StartMessage): Promise<void> {
       return;
     }
     const sim = new found(msg.scenario as FlyerScenario, msg.headwindMps);
+    aircraft = sim;
+    configureGusts(sim, msg.gustSeed);
     sim.set_assist(pendingAssist ?? msg.assist);
     windX = -msg.headwindMps;
     windY = 0;
     windZ = 0;
-    aircraft = sim;
     paused = pendingPause ?? false;
     const words = new Float64Array(SNAPSHOT_F64S);
     sim.snapshot_into(words);
@@ -183,7 +176,7 @@ async function start(msg: StartMessage): Promise<void> {
     );
     schedule(0);
   } catch (err) {
-    if (gen !== generation) {
+    if (msg.runId !== runId) {
       return;
     }
     stop();

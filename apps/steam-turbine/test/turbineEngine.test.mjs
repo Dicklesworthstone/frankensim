@@ -10,10 +10,19 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import initWasm, { SteamTurbineSim } from "../src/wasm-pkg/fs_steam_turbine.js";
+import { TurbineAudioEngine } from "../src/audioEngine.ts";
+import { checkMicrophonePlayback } from "../../../tests/e2e/microphone-playback.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const wasmBytes = readFileSync(resolve(here, "../src/wasm-pkg/fs_steam_turbine_bg.wasm"));
 await initWasm({ module_or_path: wasmBytes });
+
+test("virtual microphone refills only frames consumed by the worklet", (t) => {
+  const audio = new TurbineAudioEngine();
+  const sim = new SteamTurbineSim();
+  return checkMicrophonePlayback(t, audio, sim, new URL("../public/mic-worklet.js", import.meta.url),
+    () => audio.pump(sim, true, false));
+});
 
 test("L2 MORPH geometry catalog exports 24 valid FrankenSim meshes and watertight certified rotor", () => {
   const sim = new SteamTurbineSim();
