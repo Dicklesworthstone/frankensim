@@ -31,8 +31,8 @@ def r(v, d=5):
     return None if v is None or not np.isfinite(v) else float(f"{v:.{d}g}")
 
 
-def load(path: Path, channel=0):
-    """RIFF/WAVE reader for the encodings used here (16- and 24-bit PCM, 32-bit float); anything else refuses."""
+def read_wav(path: Path, channel=0):
+    """Return native rate and samples (PCM16, PCM24 or Float32), without resampling."""
     b = path.read_bytes()
     assert b[:4] == b"RIFF" and b[8:12] == b"WAVE", path
     fmt = data = None
@@ -58,9 +58,15 @@ def load(path: Path, channel=0):
         x = np.frombuffer(data, "<f4").astype(np.float64)
     else:
         raise SystemExit(f"{path}: unsupported WAV encoding tag={tag} bits={bits}")
-    assert sr == SR, path
     # One channel only: averaging spaced microphones can cancel partials.
-    return x[: len(x) // ch * ch].reshape(-1, ch)[:, channel]
+    return sr, x[: len(x) // ch * ch].reshape(-1, ch)[:, channel]
+
+
+def load(path: Path, channel=0):
+    """Read the scorecard's 48 kHz WAV inputs; other rates still refuse."""
+    sr, samples = read_wav(path, channel)
+    assert sr == SR, path
+    return samples
 
 
 def highpass(x, f0=40.0, f1=70.0):

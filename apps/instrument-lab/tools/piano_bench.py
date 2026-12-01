@@ -26,6 +26,9 @@ from piano_radiation import SR, compare, measure
 
 
 ROOT = Path(__file__).resolve().parents[3]
+SCREENED_REFERENCES = ROOT / "data/instruments/references-screened.json"
+NOTE_NAMES = ("C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B")
+NOMINAL_VELOCITIES = {"pp": 0.6, "mf": 2.0, "ff": 4.5}
 VARIANTS = {
     "control": (2400, "128,64,200,400,800,1600,2300"),
     "candidate": (8000, "octave-pod,128,64,16,8000"),
@@ -56,8 +59,8 @@ def render_command(renderer, performance, duration, wav, variant):
 def inspect_wav(path, expected_frames=None):
     """Validate the complete RIFF, including chunks the shared reader skips.
 
-References may be mono/stereo PCM16, PCM24 or Float32. Renderer output must
-have exactly the requested number of stereo Float32 frames. Float excursions
+References may be native-rate mono/stereo PCM16, PCM24 or Float32. Renderer output must
+have exactly the requested number of 48 kHz stereo Float32 frames. Float excursions
 beyond +/-1 are pressure samples, not evidence of clipping.
     """
     data = Path(path).read_bytes()
@@ -87,16 +90,81 @@ beyond +/-1 are pressure samples, not evidence of clipping.
                 or fmt[26:40] != bytes.fromhex("000000001000800000aa00389b71")):
             raise ValueError(f"{path}: unsupported extensible WAV format")
         tag = struct.unpack_from("<H", fmt, 24)[0]
-    if ((tag, bits) not in ((1, 16), (1, 24), (3, 32)) or rate != SR
+    if ((tag, bits) not in ((1, 16), (1, 24), (3, 32)) or rate < 24000
             or channels not in (1, 2) or block != channels * (bits // 8)
             or byte_rate != rate * block or len(payload) % block):
-        raise ValueError(f"{path}: expected intact 48 kHz PCM16/PCM24/Float32 mono/stereo WAV")
+        raise ValueError(f"{path}: expected intact PCM16/PCM24/Float32 mono/stereo WAV at >=24 kHz")
     frames = len(payload) // block
-    if expected_frames is not None and ((tag, bits, channels) != (3, 32, 2) or frames != expected_frames):
-        raise ValueError(f"{path}: expected {expected_frames} stereo Float32 frames, got {frames}")
+    if expected_frames is not None and ((tag, bits, channels, rate) != (3, 32, 2, SR) or frames != expected_frames):
+        raise ValueError(f"{path}: expected {expected_frames} 48 kHz stereo Float32 frames, got {frames} at {rate} Hz")
     if tag == 3 and not np.isfinite(np.frombuffer(payload, dtype="<f4")).all():
         raise ValueError(f"{path}: nonfinite WAV sample")
     return {"frames": frames, "channels": channels, "sample_rate_hz": rate, "bits": bits, "format_tag": tag}
+
+
+def reference_inputs(args):
+    """Resolve the existing screened corpus; its sanity screen is not acceptance."""
+    refs = [{"path": p.resolve(), "onset_ms": None, "wav": inspect_wav(p)} for p in args.reference]
+    args.velocity_basis = "caller_supplied" if args.velocity is not None else "default_2_m_s"
+    if args.reference_id:
+        if not args.reference_root or args.performance or args.check_range:
+            raise ValueError("--reference-id needs --reference-root and a generated held note; screened population recordings are diagnostic only, not --check-range references")
+        manifest = json.loads(args.reference_manifest.read_text())
+        if manifest.get("schema") != "frankensim.instrument-references.v1":
+            raise ValueError("expected the existing instrument-references.v1 screened manifest")
+        selected = []
+        for identity in args.reference_id:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", identity):
+                raise ValueError("invalid screened clip ID")
+            matches = [(source, clip) for source in manifest["files"] for clip in source.get("clips", [])
+                       if clip.get("id") == identity]
+            if len(matches) != 1:
+                raise ValueError(f"{identity}: expected exactly one screened clip")
+            source, clip = matches[0]
+            if clip.get("family") != "piano" or clip.get("kind") != "decaying" or clip.get("status") != "VALID":
+                raise ValueError(f"{identity}: requires a VALID decaying piano clip; status={clip.get('status')}, failed={clip.get('failed')}")
+            note = next((n for n in range(21, 109) if f"{NOTE_NAMES[n % 12]}{n // 12 - 1}" == clip.get("note")), None)
+            if note is None or (args.note is not None and args.note != note):
+                raise ValueError(f"{identity}: recorded note {clip.get('note')} does not match --note {args.note}; use --note {note}")
+            args.note = note
+            path = args.reference_root.resolve() / "piano" / f"{identity}.wav"
+            info = inspect_wav(path)
+            if (digest(path) != clip.get("clip_sha256") or info["frames"] != clip.get("clip_frames")
+                    or info["channels"] != clip.get("channels") or info["sample_rate_hz"] != clip.get("sample_rate_hz")):
+                raise ValueError(f"{identity}: clip bytes, frame count or native layout differ from the screened manifest")
+            onset = clip.get("screen", {}).get("onset_s")
+            if not isinstance(onset, (int, float)) or not math.isfinite(onset) or onset < 0:
+                raise ValueError(f"{identity}: missing measured acoustic onset")
+            selected.append(clip)
+            refs.append({"path": path, "onset_ms": onset * 1000, "wav": info,
+                         "provenance": {"clip": clip, "source": {k: source.get(k) for k in
+                             ("id", "instrument", "url", "sha256", "licence")},
+                             "manifest": str(args.reference_manifest.resolve()),
+                             "interpretation": "population diagnostic; specimen, microphone response, pedal state and measured hammer speed are not matched to the Model D render"}})
+        if len({c["id"] for c in selected}) != len(selected) or len({c["dynamic"] for c in selected}) != 1:
+            raise ValueError("select distinct screened takes of one note and one named dynamic per comparison")
+        if args.velocity is None:
+            dynamic = selected[0]["dynamic"]
+            if dynamic not in NOMINAL_VELOCITIES:
+                raise ValueError("--velocity is required for a dynamic without a nominal piano performance setting")
+            args.velocity = NOMINAL_VELOCITIES[dynamic]
+            args.velocity_basis = f"nominal_{dynamic}_performance_setting_not_measured_reference_hammer_speed"
+    elif args.reference_root:
+        raise ValueError("--reference-root requires --reference-id")
+    args.note = 57 if args.note is None else args.note
+    args.velocity = 2.0 if args.velocity is None else args.velocity
+    starts = args.onsets_ms
+    if starts is not None and (len(starts) != 2 + len(refs) or any(not math.isfinite(v) or v < 0 for v in starts)):
+        raise ValueError("--onsets-ms needs one finite nonnegative value for control, candidate, each --reference and then each --reference-id")
+    args.resolved_onsets = starts if starts is not None else [None, None, *[r["onset_ms"] for r in refs]]
+    if args.analysis_duration is None:
+        args.analysis_duration = 5.5
+        if args.reference_id:
+            available = [(r["wav"]["frames"] - round(onset * r["wav"]["sample_rate_hz"] / 1000)) / r["wav"]["sample_rate_hz"]
+                         for r, onset in zip(refs, args.resolved_onsets[2:]) if onset is not None]
+            args.analysis_duration = min(2.0, args.duration - 0.25, *available)
+    args.resolved_references = refs
+    args.analysis_top_hz = min([SR, *[r["wav"]["sample_rate_hz"] for r in refs]]) / 2
 
 
 def parse_native(log, variant, backend, frames):
@@ -198,30 +266,47 @@ wait4 supplies this child's peak (RUSAGE_CHILDREN is a cumulative maximum).
     return result
 
 
-def measured(path, count, onset, excerpt=False, frames=None):
+def measured(path, duration_s, onset, excerpt=False, frames=None, *, max_frequency_hz=None):
     info = inspect_wav(path, frames)
-    result = measure(path, count, onset)
+    result = measure(path, duration_s, onset, max_frequency_hz=max_frequency_hz)
     if excerpt:
         # A polyphonic excerpt has no isolated-note attack or decay envelope.
         result["metrics"] = {ch: {k: v for k, v in row.items() if k.endswith("_total")
                                   or k == "3_4khz_relative_to_200_400hz_db"}
                              for ch, row in result["metrics"].items()}
+        if "measurement_support" in result:
+            reasons = result["measurement_support"]["unavailable_metrics"]
+            result["measurement_support"]["unavailable_metrics"] = {
+                ch: {k: v for k, v in row.items() if k in result["metrics"][ch]}
+                for ch, row in reasons.items()}
     return {**result, "wav": info}
+
+
+def metric_difference(first, second):
+    return {channel: {key: None if value is None or second[channel].get(key) is None
+                      else value - second[channel][key] for key, value in metrics.items()}
+            for channel, metrics in first.items() if channel in second}
 
 
 def summarize(report):
     report["comparisons"] = []
+    report["reference_diagnostics"] = []
     for repeat in range(1, report["repeats"] + 1):
         pair = {r["variant"]: r for r in report["runs"] if r["repeat"] == repeat and not r["errors"]}
         if len(pair) != 2:
             continue
         a, b = pair["control"], pair["candidate"]
-        delta = {channel: {key: (None if value is None or b["measurement"]["metrics"][channel][key] is None
-                                else b["measurement"]["metrics"][channel][key] - value)
-                           for key, value in metrics.items()}
-                 for channel, metrics in a["measurement"]["metrics"].items()}
+        delta = metric_difference(b["measurement"]["metrics"], a["measurement"]["metrics"])
         report["comparisons"].append({"repeat": repeat, "candidate_minus_control": delta,
                                       "candidate_over_control_wall": b["wall_seconds"] / a["wall_seconds"]})
+        for index, reference in enumerate(report["references"]):
+            control = metric_difference(a["measurement"]["metrics"], reference["metrics"])
+            candidate = metric_difference(b["measurement"]["metrics"], reference["metrics"])
+            improvement = {ch: {k: None if v is None or candidate[ch][k] is None else abs(v) - abs(candidate[ch][k])
+                                for k, v in row.items()} for ch, row in control.items()}
+            report["reference_diagnostics"].append({"repeat": repeat, "reference_index": index,
+                "control_minus_reference": control, "candidate_minus_reference": candidate,
+                "absolute_error_reduction": improvement})
     report["timing"] = {}
     for variant in VARIANTS:
         rows = [r for r in report["runs"] if r["variant"] == variant and not r["errors"]]
@@ -245,6 +330,8 @@ def save_report(out, report):
              f"Status: **{report['status']}**. Candidate reference verdict: **{report['reference_verdict']}**.", "",
              "A completed pair measures the configuration change. It does not establish real-grand fidelity,",
              "mesh convergence, or a validated 8 kHz acoustic response. No reference means no acoustic pass.", "",
+             f"Analysis band: 0–{report['analysis_band_hz'][1]:g} Hz, shared across all inputs at their native rates.",
+             f"Common requested post-onset interval: {report['analysis_duration_seconds']:g} s; no resampling or padding.", "",
              "## Cost", "", "Total process wall includes preparation, backend initialization and WAV output.",
              "Native preparation and audio-loop times are reported separately. Repeats alternate A/B then B/A;",
              "they do not flush OS or CUDA caches. Peak RSS is per process, not a cumulative child maximum.",
@@ -266,6 +353,50 @@ def save_report(out, report):
         for key, delta in pair["candidate_minus_control"]["power_sum"].items():
             values = [rows["control"][key], rows["candidate"][key], delta]
             lines.append(f"| {key} | " + " | ".join("unavailable" if v is None else f"{v:.6g}" for v in values) + " |")
+    for row in report["reference_diagnostics"]:
+        reference = report["references"][row["reference_index"]]
+        provenance = reference.get("provenance")
+        label = provenance["clip"]["id"] if provenance else Path(reference["file"]).name
+        lines += ["", f"## Repeat {row['repeat']}: recording `{label}`", "",
+                  f"Native recording rate: {reference['sample_rate_hz']} Hz. Values below use summed microphone power.",
+                  "Positive absolute-error reduction means the candidate is closer on that descriptor; it is not an acceptance verdict.", ""]
+        if provenance:
+            lines += [provenance["interpretation"],
+                      f"Recorded dynamic: {provenance['clip']['dynamic']}; rendered hammer speed: {report['hammer_velocity_m_s']:g} m/s ({report['velocity_basis']}).", ""]
+        lines += ["| Metric | Recording | Control minus recording | Candidate minus recording | Absolute-error reduction |",
+                  "|---|---:|---:|---:|---:|"]
+        for key, improvement in row["absolute_error_reduction"]["power_sum"].items():
+            values = [reference["metrics"]["power_sum"][key], row["control_minus_reference"]["power_sum"][key],
+                      row["candidate_minus_reference"]["power_sum"][key], improvement]
+            lines.append(f"| {key} | " + " | ".join("unavailable" if v is None else f"{v:.6g}" for v in values) + " |")
+    inputs = [(f"Recording `{Path(r['file']).name}`", r) for r in report["references"]]
+    inputs += [(f"{r['variant'].capitalize()}, repeat {r['repeat']}", r["measurement"])
+               for r in report["runs"] if "measurement" in r]
+    if any("measurement_support" in measurement for _, measurement in inputs):
+        lines += ["", "## Measurement support", "",
+                  "Noise-dominated or quiet descriptors are unavailable, not zero. Required unavailable descriptors cannot pass a reference range.",
+                  "These checks identify measurable descriptors; they do not establish acoustic acceptance. Reasons below describe summed power; JSON also retains each microphone."]
+        methods = {"pre_onset_noise": "measured pre-onset background",
+                   "pre_onset_silence": "measured silent pre-onset background",
+                   "relative_peak_fallback": "relative-peak check only; insufficient pre-onset background"}
+        for label, measurement in inputs:
+            support = measurement.get("measurement_support")
+            if support is None:
+                continue
+            duration = support["background_samples"] / measurement["sample_rate_hz"]
+            policy = (f"Quiet windows at or below {support['relative_floor_db']:g} dB relative to peak power are unavailable; band noise is not measured."
+                      if support["method"] == "relative_peak_fallback" else
+                      f"Positive measured background requires a {support['minimum_snr_db']:g} dB margin; an exactly silent background preserves measurable zero band fractions.")
+            lines += ["", f"### {label}", "",
+                      f"Method: {methods.get(support['method'], support['method'])}; baseline {duration:g} s.",
+                      policy]
+            grouped = {}
+            for key, reason in support["unavailable_metrics"].get("power_sum", {}).items():
+                grouped.setdefault(reason, []).append(key)
+            if grouped:
+                lines.append("")
+                for reason, metrics in grouped.items():
+                    lines.append(f"- {reason}: " + ", ".join(f"`{key}`" for key in metrics))
     errors = [e for r in report["runs"] for e in r["errors"]]
     if errors:
         lines += ["", "## Failures", "", *[f"- {e}" for e in errors]]
@@ -279,9 +410,16 @@ def run_benchmark(args):
     out, renderer = args.out.resolve(), args.renderer.resolve()
     frames = int(args.duration * SR + 0.5)
     count = int(args.analysis_duration * SR + 0.5)
-    starts = args.onsets_ms if args.onsets_ms is not None else [None] * (2 + len(args.reference))
+    starts = args.resolved_onsets
     excerpt = args.performance is not None
-    references = [measured(p.resolve(), count, onset, excerpt) for p, onset in zip(args.reference, starts[2:])]
+    references = []
+    for spec, onset in zip(args.resolved_references, starts[2:]):
+        reference = measured(spec["path"], args.analysis_duration, onset, excerpt, max_frequency_hz=args.analysis_top_hz)
+        if "provenance" in spec:
+            if reference["sha256"] != spec["provenance"]["clip"]["clip_sha256"]:
+                raise ValueError("screened clip changed before measurement")
+            reference["provenance"] = spec["provenance"]
+        references.append(reference)
     if args.check_range and len({r["sha256"] for r in references}) != len(references):
         raise ValueError("range checking requires distinct independent reference files")
     if args.check_range and any(r["wav"]["channels"] != 2 for r in references):
@@ -301,12 +439,14 @@ def run_benchmark(args):
     for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
         env[key] = str(args.threads)
     report = {
-        "format": "piano-matched-render-v1", "status": "running", "reference_verdict": "not_evaluated",
+        "format": "piano-matched-render-v2", "status": "running", "reference_verdict": "not_evaluated",
         "case": args.case or (args.performance.stem if excerpt else f"midi{args.note}-v{args.velocity:g}-held-pedal-up"),
         "analysis_kind": "excerpt_total_ratios" if excerpt else "isolated_held_note",
         "note_midi": None if excerpt else args.note, "hammer_velocity_m_s": None if excerpt else args.velocity,
+        "velocity_basis": args.velocity_basis,
         "renderer": str(renderer), "renderer_sha256": renderer_sha, "performance_sha256": score_sha,
         "sample_rate_hz": SR, "render_frames": frames, "analysis_frames": count,
+        "analysis_duration_seconds": args.analysis_duration, "analysis_band_hz": [0.0, args.analysis_top_hz],
         "render_duration_seconds": frames / SR, "repeats": args.repeats, "environment": settings,
         "disabled_environment": sorted(disabled - settings.keys()),
         "host": {"platform": platform.platform(), "machine": platform.machine(), "processor": platform.processor(),
@@ -336,7 +476,8 @@ def run_benchmark(args):
                 if digest(renderer) != renderer_sha or digest(performance) != score_sha:
                     raise ValueError("renderer or performance changed during the matched benchmark")
                 row["native"] = parse_native(log.read_text(), variant, args.backend, frames)
-                row["measurement"] = measured(wav, count, starts[list(VARIANTS).index(variant)], excerpt, frames)
+                row["measurement"] = measured(wav, args.analysis_duration, starts[list(VARIANTS).index(variant)], excerpt, frames,
+                                              max_frequency_hz=args.analysis_top_hz)
                 if args.check_range:
                     if row["measurement"]["sha256"] in {r["sha256"] for r in references}:
                         raise ValueError("a rendered candidate/control cannot be its own recorded reference")
@@ -368,17 +509,20 @@ def build_parser():
     parser.add_argument("--out", type=Path, required=True, help="new output directory (never overwrites a previous run)")
     parser.add_argument("--backend", choices=("cuda", "metal", "cores", "cpu", "off"), required=True)
     score = parser.add_mutually_exclusive_group()
-    score.add_argument("--note", type=int, default=57, help="MIDI note of generated held strike (default A3)")
+    score.add_argument("--note", type=int, help="MIDI note of held strike (default A3, or the selected screened reference note)")
     score.add_argument("--performance", type=Path, help="existing 48 kHz performance CSV; reports excerpt ratios only")
     parser.add_argument("--velocity", type=float, help="post-escapement hammer speed in m/s, not MIDI velocity (default 2)")
     parser.add_argument("--case", help="name declaring the matched note, dynamic, hold and receiver setup")
     parser.add_argument("--duration", type=float, default=6.0, help="render duration in seconds, including onset headroom")
-    parser.add_argument("--analysis-duration", type=float, default=5.5, help="common interval after acoustic onset, seconds")
+    parser.add_argument("--analysis-duration", type=float, help="common post-onset interval; default 5.5 s, or up to 2 s within screened-clip support")
     parser.add_argument("--repeats", type=int, default=1, help="paired repeats; odd A/B, even B/A")
     parser.add_argument("--timeout-seconds", type=float, default=3600, help="shared wall budget for the whole benchmark, at most 3600")
     parser.add_argument("--threads", type=int, default=4, help="CPU worker budget, 1..8")
     parser.add_argument("--device", type=int, default=0, help="CUDA device index")
     parser.add_argument("--reference", action="append", type=Path, default=[], help="matched recorded take (repeatable)")
+    parser.add_argument("--reference-id", action="append", default=[], help="VALID screened piano clip ID; population diagnostic only")
+    parser.add_argument("--reference-root", type=Path, help="screened clips root containing piano/<clip-id>.wav")
+    parser.add_argument("--reference-manifest", type=Path, default=SCREENED_REFERENCES, help="existing screened instrument-references manifest")
     parser.add_argument("--onsets-ms", nargs="+", type=float, help="control, candidate, then each reference's acoustic onset in ms")
     parser.add_argument("--check-range", action="store_true", help="fail when the candidate is outside the measured held-note reference range")
     return parser
@@ -390,14 +534,15 @@ def main(argv=None):
     try:
         if args.performance is not None and args.velocity is not None:
             raise ValueError("--velocity cannot override controls in --performance")
-        if args.velocity is None:
-            args.velocity = 2.0
         if not hasattr(os, "wait4") or not (sys.platform.startswith("linux") or sys.platform == "darwin"):
             raise ValueError("the native cost runner requires Linux or macOS wait4")
         if not args.renderer.is_file() or not os.access(args.renderer, os.X_OK):
             raise ValueError("--renderer must name an executable built binary")
         if args.out.exists():
             raise ValueError("--out already exists; use a fresh directory")
+        if not math.isfinite(args.duration) or not 0.21 <= args.duration <= 120:
+            raise ValueError("--duration must be finite and in [0.21,120] seconds")
+        reference_inputs(args)
         if not (21 <= args.note <= 108 and math.isfinite(args.velocity) and 0 < args.velocity <= 8):
             raise ValueError("--note must be 21..108 and --velocity finite in (0,8] m/s")
         if not (math.isfinite(args.duration) and math.isfinite(args.analysis_duration)
@@ -406,9 +551,6 @@ def main(argv=None):
         if not (math.isfinite(args.timeout_seconds) and 0 < args.timeout_seconds <= 3600
                 and 1 <= args.threads <= 8 and 1 <= args.repeats <= 10 and args.device >= 0):
             raise ValueError("require wall budget (0,3600], 1..8 threads, 1..10 repeats and nonnegative device")
-        if args.onsets_ms is not None and (len(args.onsets_ms) != 2 + len(args.reference)
-                or any(not math.isfinite(v) or v < 0 for v in args.onsets_ms)):
-            raise ValueError("--onsets-ms needs one finite nonnegative value for control, candidate and every reference")
         if args.check_range and (args.performance or len(args.reference) < 2 or not args.case or not args.case.strip()):
             raise ValueError("--check-range needs a named generated held-note case and at least two independent matched references")
         report = run_benchmark(args)
