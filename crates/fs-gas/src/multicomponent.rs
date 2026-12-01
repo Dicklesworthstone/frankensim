@@ -70,7 +70,7 @@ pub use eos::MixtureGas;
 pub use evolve::{
     IsothermalMixtureGravity, MixtureEuler1d, MixtureGravityStep, StepReport, Totals,
 };
-pub use flux::{EntropyFaceReport, FaceFlux, Quasi1dEntropyFaceReport};
+pub use flux::{EntropyFaceReport, FaceFlux, PreparedEntropyFluxState, Quasi1dEntropyFaceReport};
 pub use normal::{NormalCell, NormalPrimitive, SpatialCell, SpatialPrimitive};
 pub use piston::{
     SharedPistonGasReport, SharedPistonHeatReport, SharedPistonThermal, SharedPistonThermalError,

@@ -65,6 +65,30 @@ pub struct Quasi1dEntropyFaceReport {
     pub entropy_conservative_residual_w_k: f64,
 }
 
+/// Conservative and primitive components admitted by a single caloric owner.
+///
+/// Reuse a state through every volume pair in the same residual evaluation.
+#[derive(Clone, Copy)]
+pub struct PreparedEntropyFluxState<'a> {
+    owner: &'a MixtureGas,
+    components: [f64; MAX_COMPONENTS],
+    primitive: Primitive,
+}
+
+fn check_volume_outputs(
+    m: usize,
+    areas_m2: [f64; 2],
+    left_flux: &[f64],
+    right_flux: &[f64],
+) -> Result<(), Error> {
+    if left_flux.len() != m || right_flux.len() != m || !areas_m2.into_iter().all(positive) {
+        return Err(Error::Invalid(
+            "quasi-1D entropy face area or output dimension",
+        ));
+    }
+    Ok(())
+}
+
 impl MixtureGas {
     /// Evaluate the source-derived entropy-conservative axial mixture flux.
     ///
@@ -130,16 +154,99 @@ impl MixtureGas {
         right_flux: &mut [f64],
         cancelled: impl FnMut() -> bool,
     ) -> Result<Quasi1dEntropyFaceReport, Error> {
+        let m = self.species_count() + 2;
+        check_volume_outputs(m, areas_m2, left_flux, right_flux)?;
+        let mut cancelled = cancelled;
+        let left = self.prepare_entropy_flux_state(left, &mut cancelled)?;
+        let right = self.prepare_entropy_flux_state(right, &mut cancelled)?;
+        self.volume_pair(
+            [&left, &right],
+            areas_m2,
+            left_flux,
+            right_flux,
+            &mut cancelled,
+        )
+    }
+
+    /// Invert and pack one source state for repeated volume evaluations.
+    pub fn prepare_entropy_flux_state(
+        &self,
+        state: Cell<'_>,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<PreparedEntropyFluxState<'_>, Error> {
+        let primitive = self.primitive(state, cancelled)?;
+        let n = self.species_count();
+        let mut components = [0.0; MAX_COMPONENTS];
+        components[..n].copy_from_slice(state.partial_densities);
+        components[n] = state.momentum;
+        components[n + 1] = state.energy;
+        Ok(PreparedEntropyFluxState {
+            owner: self,
+            components,
+            primitive,
+        })
+    }
+
+    /// Compute a physical diagonal with the same closure as the equal-state
+    /// entropy-conservative flux, reusing its exact admitted EOS state.
+    pub fn entropy_flux_diagonal(
+        &self,
+        state: &PreparedEntropyFluxState<'_>,
+        out: &mut [f64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<EntropyFaceReport, Error> {
+        if !core::ptr::eq(self, state.owner) {
+            return Err(Error::Invalid("entropy flux state belongs to another gas"));
+        }
+        let q = &state.components[..self.species_count() + 2];
+        self.interface_entropy_pair::<false, true, false>(
+            q,
+            state.primitive,
+            q,
+            state.primitive,
+            [1.0; 2],
+            out,
+            &mut cancelled,
+        )
+        .map(|(report, _)| report)
+    }
+
+    /// Compute the original quasi-1-D volume flux with admitted endpoints.
+    pub fn quasi_1d_entropy_conservative_flux_prepared(
+        &self,
+        states: [&PreparedEntropyFluxState<'_>; 2],
+        areas_m2: [f64; 2],
+        left_flux: &mut [f64],
+        right_flux: &mut [f64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Quasi1dEntropyFaceReport, Error> {
+        if states.iter().any(|state| !core::ptr::eq(self, state.owner)) {
+            return Err(Error::Invalid("entropy flux state belongs to another gas"));
+        }
+        check_volume_outputs(self.species_count() + 2, areas_m2, left_flux, right_flux)?;
+        self.volume_pair(states, areas_m2, left_flux, right_flux, &mut cancelled)
+    }
+
+    fn volume_pair(
+        &self,
+        [left, right]: [&PreparedEntropyFluxState<'_>; 2],
+        areas_m2: [f64; 2],
+        left_flux: &mut [f64],
+        right_flux: &mut [f64],
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<Quasi1dEntropyFaceReport, Error> {
         let n = self.species_count();
         let m = n + 2;
-        if left_flux.len() != m || right_flux.len() != m || !areas_m2.into_iter().all(positive) {
-            return Err(Error::Invalid(
-                "quasi-1D entropy face area or output dimension",
-            ));
-        }
         let mut flux = [0.0; MAX_COMPONENTS];
-        let (report, right_momentum) =
-            self.entropy_flux::<false, true>(left, right, areas_m2, &mut flux[..m], cancelled)?;
+        let (report, right_momentum) = self.interface_entropy_pair::<false, true, true>(
+            &left.components[..m],
+            left.primitive,
+            &right.components[..m],
+            right.primitive,
+            areas_m2,
+            &mut flux[..m],
+            cancelled,
+        )?;
         left_flux.copy_from_slice(&flux[..m]);
         flux[n] = right_momentum;
         right_flux.copy_from_slice(&flux[..m]);

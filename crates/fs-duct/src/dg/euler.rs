@@ -354,14 +354,14 @@ fn dg_rates(
     let m = gas.species_count() + 2;
     let mut speed: f64 = 0.0;
     let mut defect = 0.0;
+    let first = gas.prepare_entropy_flux_state(states[0].as_cell(), &mut *cancelled)?;
+    let mut prepared = [first; MAX_DG_ORDER + 1];
+    for (slot, state) in prepared[1..n].iter_mut().zip(&states[1..]) {
+        *slot = gas.prepare_entropy_flux_state(state.as_cell(), &mut *cancelled)?;
+    }
     let mut diagonal = [[0.0; MAX_COMPONENTS]; MAX_DG_ORDER + 1];
-    for (i, state) in states.iter().enumerate() {
-        let physical = gas.entropy_conservative_flux(
-            state.as_cell(),
-            state.as_cell(),
-            &mut diagonal[i][..m],
-            &mut *cancelled,
-        )?;
+    for (i, state) in prepared[..n].iter().enumerate() {
+        let physical = gas.entropy_flux_diagonal(state, &mut diagonal[i][..m], &mut *cancelled)?;
         speed = speed.max(physical.signal_speed);
         for value in &mut diagonal[i][..m] {
             *value *= areas[i];
@@ -371,9 +371,8 @@ fn dg_rates(
     let mut flux_j = [0.0; MAX_COMPONENTS];
     for i in 0..n {
         for j in i + 1..n {
-            let pair = gas.quasi_1d_entropy_conservative_flux(
-                states[i].as_cell(),
-                states[j].as_cell(),
+            let pair = gas.quasi_1d_entropy_conservative_flux_prepared(
+                [&prepared[i], &prepared[j]],
                 [areas[i], areas[j]],
                 &mut flux_i[..m],
                 &mut flux_j[..m],
