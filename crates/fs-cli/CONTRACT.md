@@ -8,6 +8,12 @@ through the same `CardPackSet` admission as `solve --materials`: canonical
 decoding, read caps, and conflicts refused. Two element kinds come from
 FS-K3.
 
+Ideal connections, closed switches and ideal sources report their
+`currents_into_terminals` whenever KCL fixes them (B-W1-ACNET-02 slice 1).
+One on a loop of ideal connections has `indeterminate: "ideal_loop"`, and
+one on a loop through an ideal source has
+`indeterminate: "parallel_ideal_sources"`.
+
 - `line`: one straight bundle segment. It has `from` and `to` (one node per
   conductor, in conductor order), `length_m` and `raceway`, plus:
   - `arrangement`:

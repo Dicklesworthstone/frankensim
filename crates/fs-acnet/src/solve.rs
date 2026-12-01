@@ -1,11 +1,13 @@
 //! Validation, exact ideal-connection merging, nodal assembly and the dense
-//! complex-LU solve.
+//! complex-LU solve, plus the constraint-stamped formulation of the same
+//! network.
 //!
 //! Every element reduces to one terminal law over its terminal node groups,
 //! `I_into = Y_term * V - J`. Kirchhoff's current law at a node group is
 //! `sum I_into = 0`, so the assembled system is `Y V = J`; known group
 //! voltages (the reference and ideal-source groups) move to the right-hand
-//! side.
+//! side. The currents of the ideal constraints follow from KCL over their
+//! graph ([`crate::constraint`]).
 
 use std::collections::BTreeMap;
 
@@ -14,6 +16,7 @@ use fs_exec::Cx;
 use fs_la::eigen_complex::{LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
+use crate::constraint::{Edge, Forest, independent_edges};
 use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult,
     IndeterminateReason, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport, NetworkSpec,
@@ -25,10 +28,14 @@ use crate::{
 const SYMMETRY_REL_TOL: f64 = 1e-12;
 /// Relative EMF difference below which two ideal constraints on one group agree.
 const EMF_REL_TOL: f64 = 1e-12;
-/// Evidence estimator identity.
+/// Evidence estimator identity of the node-merging solve.
 const ESTIMATOR: &str = "fs-acnet/dense-lu-nodal-v1";
-/// Result-domain model name.
+/// Result-domain model name of the node-merging solve.
 const MODEL: &str = "linear-phasor-nodal-v1";
+/// Evidence estimator identity of the constraint-stamped solve.
+const STAMPED_ESTIMATOR: &str = "fs-acnet/dense-lu-mna-v1";
+/// Result-domain model name of the constraint-stamped solve.
+const STAMPED_MODEL: &str = "linear-phasor-mna-v1";
 /// Validity predicates every successful solve has checked.
 const PREDICATES: [&str; 5] = [
     "convention.rms_plus_jwt",
@@ -43,6 +50,8 @@ const PREDICATES: [&str; 5] = [
 #[derive(Debug, Clone)]
 struct Stamp {
     groups: Vec<usize>,
+    /// The node of each terminal.
+    nodes: Vec<usize>,
     /// `t x t`, row-major.
     y: Vec<C64>,
     j: Vec<C64>,
@@ -50,11 +59,12 @@ struct Stamp {
     grounded: Vec<bool>,
 }
 
+/// An element after merging. Ideal constraints keep their terminal nodes.
 #[derive(Debug, Clone)]
 enum Prepared {
     Stamped(Stamp),
-    Ideal { pos: usize, neg: usize },
-    Merged,
+    Ideal { pos: usize, neg: usize, emf: C64 },
+    Tie { a: usize, b: usize },
     Open,
 }
 
@@ -69,10 +79,11 @@ struct PreparedElement {
 #[derive(Debug, Clone)]
 pub struct AssembledNetwork {
     nodes: Vec<String>,
+    /// Index of the reference node.
+    reference: usize,
     node_group: Vec<usize>,
     group_nodes: Vec<Vec<usize>>,
     known: Vec<Option<C64>>,
-    holders: Vec<usize>,
     unknown_of_group: Vec<Option<usize>>,
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
@@ -108,6 +119,50 @@ impl AssembledNetwork {
         self.group_nodes[group]
             .iter()
             .map(|&n| self.nodes[n].as_str())
+            .collect()
+    }
+
+    /// The ideal constraints as graph edges, with the element of each.
+    fn constraint_edges(&self) -> (Vec<Edge>, Vec<usize>) {
+        let mut edges = Vec::new();
+        let mut owner = Vec::new();
+        for (i, e) in self.elements.iter().enumerate() {
+            let edge = match e.prepared {
+                Prepared::Tie { a, b } => Edge {
+                    a,
+                    b,
+                    source: false,
+                },
+                Prepared::Ideal { pos, neg, .. } => Edge {
+                    a: pos,
+                    b: neg,
+                    source: true,
+                },
+                Prepared::Stamped(_) | Prepared::Open => continue,
+            };
+            edges.push(edge);
+            owner.push(i);
+        }
+        (edges, owner)
+    }
+
+    /// Each stamped element's terminal currents at the node voltages `v`.
+    fn stamped_currents(&self, v: &[C64]) -> Vec<Option<Vec<C64>>> {
+        self.elements
+            .iter()
+            .map(|e| match &e.prepared {
+                Prepared::Stamped(s) => {
+                    let t = s.nodes.len();
+                    Some(
+                        (0..t)
+                            .map(|r| {
+                                (0..t).fold(-s.j[r], |acc, c| acc + s.y[r * t + c] * v[s.nodes[c]])
+                            })
+                            .collect(),
+                    )
+                }
+                Prepared::Ideal { .. } | Prepared::Tie { .. } | Prepared::Open => None,
+            })
             .collect()
     }
 }
@@ -495,12 +550,10 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
     let groups = group_nodes.len();
     let ref_group = node_group[reference];
 
-    // Known voltages: the reference holds its group at 0 V and counts as one
-    // ideal holder; each ideal source holds its positive group.
+    // Known voltages: the reference holds its group at 0 V; each ideal
+    // source holds its positive group.
     let mut known: Vec<Option<C64>> = vec![None; groups];
-    let mut holders = vec![0usize; groups];
     known[ref_group] = Some(C64::ZERO);
-    holders[ref_group] = 1;
     for (id, r) in &resolved {
         let Resolved::Ideal { pos, neg, emf } = r else {
             continue;
@@ -523,7 +576,6 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
         } else {
             known[g] = Some(*emf);
         }
-        holders[g] += 1;
     }
 
     let mut unknown_of_group = vec![None; groups];
@@ -548,6 +600,7 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
             let prepared = match r {
                 Resolved::TwoTerminal { a, b, y, j } => Prepared::Stamped(Stamp {
                     groups: vec![node_group[a], node_group[b]],
+                    nodes: vec![a, b],
                     y: vec![y, -y, -y, y],
                     j: vec![j, -j],
                     grounded: vec![false, false],
@@ -555,14 +608,12 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
                 Resolved::Series { nodes, y, grounded } => Prepared::Stamped(Stamp {
                     groups: nodes.iter().map(|&n| node_group[n]).collect(),
                     j: vec![C64::ZERO; nodes.len()],
+                    nodes,
                     y,
                     grounded,
                 }),
-                Resolved::Ideal { pos, neg, .. } => Prepared::Ideal {
-                    pos: node_group[pos],
-                    neg: node_group[neg],
-                },
-                Resolved::Tie { .. } => Prepared::Merged,
+                Resolved::Ideal { pos, neg, emf } => Prepared::Ideal { pos, neg, emf },
+                Resolved::Tie { a, b } => Prepared::Tie { a, b },
                 Resolved::Open => Prepared::Open,
             };
             PreparedElement { id, prepared }
@@ -598,10 +649,10 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
 
     Ok(AssembledNetwork {
         nodes,
+        reference,
         node_group,
         group_nodes,
         known,
-        holders,
         unknown_of_group,
         elements,
         y_uu,
@@ -691,27 +742,36 @@ fn symmetry(y: &[C64], n: usize) -> Symmetry {
     }
 }
 
-/// Solve the linear steady state of `spec`.
-///
-/// # Errors
-/// Any [`AcNetError`]. Cancellation is polled before assembly, inside the
-/// factorization and solve, and before the report is built.
-#[allow(clippy::too_many_lines)]
-pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetError> {
-    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-    let asm = assemble(spec)?;
-    let n = asm.unknowns();
-    let mut x = asm.rhs.clone();
+/// Factor `matrix` and solve it for `x` in place, with cancellation.
+fn factor_and_solve(matrix: &[C64], x: &mut [C64], cx: &Cx<'_>) -> Result<(), AcNetError> {
+    let n = x.len();
     if n > 0 {
         let lu =
-            lu_complex_with_cancel(&asm.y_uu, n, || cx.is_cancel_requested()).map_err(lu_error)?;
-        lu.solve_with_cancel(&mut x, || cx.is_cancel_requested())
+            lu_complex_with_cancel(matrix, n, || cx.is_cancel_requested()).map_err(lu_error)?;
+        lu.solve_with_cancel(x, || cx.is_cancel_requested())
             .map_err(lu_error)?;
     }
     if !x.iter().all(|&v| finite(v)) {
         return Err(AcNetError::NonFiniteSolution);
     }
+    cx.checkpoint().map_err(|_| AcNetError::Cancelled)
+}
+
+/// Solve the linear steady state of `spec`.
+///
+/// Ideal connections and closed switches are merged into node groups. Their
+/// currents, and the ideal sources', come from KCL over the constraint
+/// graph: an edge that is a bridge carries what the far side draws; an edge
+/// on a loop is `Indeterminate`.
+///
+/// # Errors
+/// Any [`AcNetError`]. Cancellation is polled before assembly, inside the
+/// factorization and solve, and before the report is built.
+pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetError> {
     cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+    let asm = assemble(spec)?;
+    let mut x = asm.rhs.clone();
+    factor_and_solve(&asm.y_uu, &mut x, cx)?;
 
     let groups = asm.known.len();
     let vg: Vec<C64> = (0..groups)
@@ -720,68 +780,251 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
             None => asm.known[g].unwrap_or(C64::ZERO),
         })
         .collect();
+    let voltages: Vec<C64> = asm.node_group.iter().map(|&g| vg[g]).collect();
+    let stamped = asm.stamped_currents(&voltages);
 
-    // Stamped terminal currents and per-group KCL sums.
+    // Per-group KCL sums over unknown groups, and each node's draw into
+    // ordinary elements.
     let mut group_sum = vec![C64::ZERO; groups];
-    let mut stamped: Vec<Option<Vec<C64>>> = Vec::with_capacity(asm.elements.len());
+    let mut injection = vec![C64::ZERO; asm.nodes.len()];
+    for (e, currents) in asm.elements.iter().zip(&stamped) {
+        if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
+            for (r, &i) in c.iter().enumerate() {
+                group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
+                injection[s.nodes[r]] = injection[s.nodes[r]] + i;
+            }
+        }
+    }
+    let kcl_max_abs = (0..groups)
+        .filter(|&g| asm.unknown_of_group[g].is_some())
+        .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
+
+    let (edges, owner) = asm.constraint_edges();
+    let forest = Forest::new(asm.nodes.len(), &edges, asm.reference);
+    let edge_current = forest.tree_currents(&edges, &injection);
+    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+    Ok(report(
+        &asm,
+        &Solution {
+            voltages,
+            stamped,
+            edges: &edges,
+            owner: &owner,
+            edge_current,
+            indeterminate: forest.indeterminate(),
+            kcl_max_abs,
+            matrix: &asm.y_uu,
+            unknowns: asm.unknowns(),
+            model: MODEL,
+            estimator: ESTIMATOR,
+        },
+    ))
+}
+
+/// Solve `spec` with every ideal constraint stamped as a row of its own:
+/// the modified nodal system
+///
+/// ```text
+/// [ Y   B ] [ V ]   [ J ]
+/// [ B^T 0 ] [ I ] = [ d ]
+/// ```
+///
+/// over every node voltage but the reference's and one current per
+/// constraint of a spanning forest of the constraint graph (`d` is the EMF
+/// of a source, zero for a tie). Nothing is merged. A constraint outside the
+/// forest closes a loop; its row would repeat the others, so it is dropped
+/// and its current is `Indeterminate`, as in [`solve`].
+///
+/// It refuses exactly what [`solve`] refuses, and on the same network gives
+/// the same voltages and currents to rounding: an independent formulation,
+/// for cross-checking and for callers that want the stamped system.
+///
+/// # Errors
+/// Any [`AcNetError`]; [`AcNetError::TooLarge`] when the stamped system
+/// exceeds [`DENSE_N_MAX`].
+pub fn solve_constraint_stamped(
+    spec: &NetworkSpec,
+    cx: &Cx<'_>,
+) -> Result<NetworkReport, AcNetError> {
+    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+    let asm = assemble(spec)?;
+    let nodes = asm.nodes.len();
+    let (edges, owner) = asm.constraint_edges();
+    let kept = independent_edges(nodes, &edges);
+    let m = nodes - 1 + kept.len();
+    if m > DENSE_N_MAX {
+        return Err(AcNetError::TooLarge {
+            what: "unknowns of the constraint-stamped system",
+            count: m,
+            limit: DENSE_N_MAX,
+        });
+    }
+    // Every node but the reference is an unknown.
+    let column = |n: usize| match n.cmp(&asm.reference) {
+        core::cmp::Ordering::Less => Some(n),
+        core::cmp::Ordering::Equal => None,
+        core::cmp::Ordering::Greater => Some(n - 1),
+    };
+    let mut matrix = vec![C64::ZERO; m * m];
+    let mut x = vec![C64::ZERO; m];
     for e in &asm.elements {
         let Prepared::Stamped(s) = &e.prepared else {
-            stamped.push(None);
             continue;
         };
-        let t = s.groups.len();
-        let currents: Vec<C64> = (0..t)
-            .map(|r| (0..t).fold(-s.j[r], |acc, c| acc + s.y[r * t + c] * vg[s.groups[c]]))
-            .collect();
-        for (r, &i) in currents.iter().enumerate() {
-            group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
+        let t = s.nodes.len();
+        for r in 0..t {
+            let Some(ur) = column(s.nodes[r]) else {
+                continue;
+            };
+            x[ur] = x[ur] + s.j[r];
+            for c in 0..t {
+                if let Some(uc) = column(s.nodes[c]) {
+                    matrix[ur * m + uc] = matrix[ur * m + uc] + s.y[r * t + c];
+                }
+            }
         }
-        stamped.push(Some(currents));
     }
+    for (k, &e) in kept.iter().enumerate() {
+        let row = nodes - 1 + k;
+        for (node, sign) in [(edges[e].a, 1.0), (edges[e].b, -1.0)] {
+            if let Some(u) = column(node) {
+                matrix[u * m + row] = C64::from_re(sign);
+                matrix[row * m + u] = C64::from_re(sign);
+            }
+        }
+        if let Prepared::Ideal { emf, .. } = asm.elements[owner[e]].prepared {
+            x[row] = emf;
+        }
+    }
+    factor_and_solve(&matrix, &mut x, cx)?;
 
+    let voltages: Vec<C64> = (0..nodes)
+        .map(|n| column(n).map_or(C64::ZERO, |u| x[u]))
+        .collect();
+    let stamped = asm.stamped_currents(&voltages);
+    let mut edge_current = vec![C64::ZERO; edges.len()];
+    for (k, &e) in kept.iter().enumerate() {
+        edge_current[e] = x[nodes - 1 + k];
+    }
+    // KCL at every node but the reference, constraint currents included.
+    let mut node_sum = vec![C64::ZERO; nodes];
+    for (e, currents) in asm.elements.iter().zip(&stamped) {
+        if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
+            for (r, &i) in c.iter().enumerate() {
+                node_sum[s.nodes[r]] = node_sum[s.nodes[r]] + i;
+            }
+        }
+    }
+    for &e in &kept {
+        node_sum[edges[e].a] = node_sum[edges[e].a] + edge_current[e];
+        node_sum[edges[e].b] = node_sum[edges[e].b] - edge_current[e];
+    }
+    let kcl_max_abs = (0..nodes)
+        .filter(|&n| n != asm.reference)
+        .fold(0.0_f64, |acc, n| acc.max(node_sum[n].abs()));
+
+    let forest = Forest::new(nodes, &edges, asm.reference);
+    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+    Ok(report(
+        &asm,
+        &Solution {
+            voltages,
+            stamped,
+            edges: &edges,
+            owner: &owner,
+            edge_current,
+            indeterminate: forest.indeterminate(),
+            kcl_max_abs,
+            matrix: &matrix,
+            unknowns: m,
+            model: STAMPED_MODEL,
+            estimator: STAMPED_ESTIMATOR,
+        },
+    ))
+}
+
+/// What one solve path found, before the report is built.
+struct Solution<'a> {
+    /// Every node's voltage.
+    voltages: Vec<C64>,
+    /// Each stamped element's terminal currents (`None` for the others).
+    stamped: Vec<Option<Vec<C64>>>,
+    edges: &'a [Edge],
+    /// The element of each edge.
+    owner: &'a [usize],
+    /// Each edge's current into its `a` terminal (physical for bridges).
+    edge_current: Vec<C64>,
+    indeterminate: &'a [Option<IndeterminateReason>],
+    kcl_max_abs: f64,
+    /// The factored matrix, for the symmetry check.
+    matrix: &'a [C64],
+    unknowns: usize,
+    model: &'static str,
+    estimator: &'static str,
+}
+
+/// Each element's currents and absorbed power, in element order.
+fn element_results(asm: &AssembledNetwork, s: &Solution<'_>) -> Vec<ElementResult> {
+    let v = &s.voltages;
+    let mut edge_of = vec![None; asm.elements.len()];
+    for (edge, &element) in s.owner.iter().enumerate() {
+        edge_of[element] = Some(edge);
+    }
     let mut results = Vec::with_capacity(asm.elements.len());
-    let mut current_scale = 0.0_f64;
-    for (e, st) in asm.elements.iter().zip(stamped) {
-        let (currents, power) = match (&e.prepared, st) {
-            (Prepared::Stamped(s), Some(c)) => {
-                let p = s
-                    .groups
+    for (i, e) in asm.elements.iter().enumerate() {
+        let constraint = edge_of[i].map(|edge| {
+            let current = s.edge_current[edge];
+            (s.indeterminate[edge], current, s.edges[edge])
+        });
+        let (currents, power) = match (&e.prepared, &s.stamped[i], constraint) {
+            (Prepared::Stamped(st), Some(c), _) => {
+                let p = st
+                    .nodes
                     .iter()
-                    .zip(&c)
-                    .fold(C64::ZERO, |acc, (&g, &i)| acc + vg[g] * i.conj());
-                (ElementCurrents::Computed(c), Some(p))
+                    .zip(c)
+                    .fold(C64::ZERO, |acc, (&n, &i)| acc + v[n] * i.conj());
+                (ElementCurrents::Computed(c.clone()), Some(p))
             }
-            (Prepared::Ideal { pos, neg }, _) if asm.holders[*pos] == 1 => {
-                let i_pos = -group_sum[*pos];
-                let p = vg[*pos] * i_pos.conj() + vg[*neg] * (-i_pos).conj();
-                (ElementCurrents::Computed(vec![i_pos, -i_pos]), Some(p))
-            }
-            (Prepared::Ideal { .. }, _) => (
-                ElementCurrents::Indeterminate(IndeterminateReason::ParallelIdealSources),
-                None,
-            ),
-            (Prepared::Merged, _) => (
-                ElementCurrents::Indeterminate(IndeterminateReason::MergedIdealConnection),
+            // A tie has no voltage across it, whatever its current.
+            (Prepared::Tie { .. }, _, Some((None, current, _))) => (
+                ElementCurrents::Computed(vec![current, -current]),
                 Some(C64::ZERO),
             ),
-            (Prepared::Open | Prepared::Stamped(_), _) => (
+            (Prepared::Tie { .. }, _, Some((Some(reason), ..))) => {
+                (ElementCurrents::Indeterminate(reason), Some(C64::ZERO))
+            }
+            (Prepared::Ideal { .. }, _, Some((None, current, edge))) => {
+                let p = v[edge.a] * current.conj() + v[edge.b] * (-current).conj();
+                (ElementCurrents::Computed(vec![current, -current]), Some(p))
+            }
+            (Prepared::Ideal { .. }, _, Some((Some(reason), ..))) => {
+                (ElementCurrents::Indeterminate(reason), None)
+            }
+            _ => (
                 ElementCurrents::Computed(vec![C64::ZERO, C64::ZERO]),
                 Some(C64::ZERO),
             ),
         };
-        if let ElementCurrents::Computed(c) = &currents {
-            current_scale = c.iter().fold(current_scale, |m, v| m.max(v.abs()));
-        }
         results.push(ElementResult {
             id: e.id.clone(),
             currents,
             power_absorbed: power,
         });
     }
+    results
+}
 
-    let kcl_max_abs = (0..groups)
-        .filter(|&g| asm.unknown_of_group[g].is_some())
-        .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
+fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport {
+    let results = element_results(asm, s);
+    let current_scale = results
+        .iter()
+        .filter_map(|r| match &r.currents {
+            ElementCurrents::Computed(c) => Some(c),
+            ElementCurrents::Indeterminate(_) => None,
+        })
+        .flatten()
+        .fold(0.0_f64, |m, i| m.max(i.abs()));
+    let kcl_max_abs = s.kcl_max_abs;
     let kcl_relative = if current_scale > 0.0 {
         kcl_max_abs / current_scale
     } else {
@@ -802,10 +1045,10 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
     let node_voltages = asm
         .nodes
         .iter()
-        .enumerate()
-        .map(|(i, name)| NodeVoltage {
+        .zip(&s.voltages)
+        .map(|(name, &voltage)| NodeVoltage {
             node: name.clone(),
-            voltage: vg[asm.node_group[i]],
+            voltage,
         })
         .collect();
     let merged_groups = asm
@@ -814,9 +1057,8 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
         .filter(|g| g.len() > 1)
         .map(|g| g.iter().map(|&n| asm.nodes[n].clone()).collect())
         .collect();
-    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
 
-    Ok(NetworkReport {
+    NetworkReport {
         node_voltages,
         elements: results,
         residuals: Residuals {
@@ -825,16 +1067,16 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
             power_balance_abs,
             power_balance_relative,
         },
-        symmetry: symmetry(&asm.y_uu, n),
+        symmetry: symmetry(s.matrix, s.unknowns),
         merged_groups,
-        unknowns: n,
+        unknowns: s.unknowns,
         backend: BackendKind::DenseLu,
         evidence: Color::Estimated {
-            estimator: ESTIMATOR.to_string(),
+            estimator: s.estimator.to_string(),
             dispersion: f64::INFINITY,
         },
         domain: ResultDomain {
-            model: MODEL,
+            model: s.model,
             predicates: PREDICATES.to_vec(),
             uncertainty: UncertaintyComponents {
                 numerical: UncertaintyState::RelativeEstimate(kcl_relative),
@@ -843,5 +1085,5 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
                 model_discrepancy: UncertaintyState::Unknown,
             },
         },
-    })
+    }
 }

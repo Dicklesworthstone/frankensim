@@ -1,6 +1,8 @@
-//! fs-acnet conformance (B-W0-ACNET-01): O0 structural invariants, O1
-//! closed-form oracles computed independently of the nodal solve, and
-//! planted negatives for every refusal class. One JSONL verdict per case.
+//! fs-acnet conformance (B-W0-ACNET-01, B-W1-ACNET-02 slice 1): O0
+//! structural invariants, O1 closed-form oracles computed independently of
+//! the nodal solve, and planted negatives for every refusal class. The
+//! constraint-stamped solve is held to the node-merging one on the same
+//! networks, and to the same refusals. One JSONL verdict per case.
 //!
 //! No-claim boundary: these cases show the linear algebra and the merging
 //! close on small networks with known answers. They are not evidence that
@@ -8,16 +10,18 @@
 
 use fs_acnet::{
     AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, NetworkReport,
-    NetworkSpec, PhasorConvention, Symmetry, assemble, solve,
+    NetworkSpec, PhasorConvention, Symmetry, assemble, solve, solve_constraint_stamped,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
+/// One JSONL verdict. The detail is written escaped, since Debug text of
+/// reports and errors carries quotes.
 fn verdict(case: &str, pass: bool, detail: &str) {
     println!(
-        "{{\"suite\":\"fs-acnet/conformance\",\"case\":\"{case}\",\"verdict\":\"{}\",\"detail\":\"{detail}\"}}",
+        "{{\"suite\":\"fs-acnet/conformance\",\"case\":\"{case}\",\"verdict\":\"{}\",\"detail\":{detail:?}}}",
         if pass { "pass" } else { "fail" }
     );
     assert!(pass, "case {case}: {detail}");
@@ -97,6 +101,13 @@ fn spec(nodes: &[&str], elements: Vec<Element>) -> NetworkSpec {
 }
 
 fn run(spec: &NetworkSpec) -> Result<NetworkReport, AcNetError> {
+    run_by(spec, solve)
+}
+
+/// A solve entry point: [`solve`] or [`solve_constraint_stamped`].
+type Solver = fn(&NetworkSpec, &Cx<'_>) -> Result<NetworkReport, AcNetError>;
+
+fn run_by(spec: &NetworkSpec, solver: Solver) -> Result<NetworkReport, AcNetError> {
     let gate = CancelGate::new();
     ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
@@ -111,7 +122,7 @@ fn run(spec: &NetworkSpec) -> Result<NetworkReport, AcNetError> {
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        solve(spec, &cx)
+        solver(spec, &cx)
     })
 }
 
@@ -533,10 +544,23 @@ fn o0_permutation_invariance() {
     let r1 = run(&spec(&["gnd", "a", "b", "c", "d"], base())).unwrap();
     let mut rev = base();
     rev.reverse();
-    let r2 = run(&spec(&["d", "c", "b", "a", "gnd"], rev)).unwrap();
+    let r2 = run(&spec(&["d", "c", "b", "a", "gnd"], rev.clone())).unwrap();
     verdict(
         "o0-permutation/bitwise-identical",
         r1 == r2,
+        "reordered nodes and elements",
+    );
+    let r3 = run_by(
+        &spec(&["gnd", "a", "b", "c", "d"], base()),
+        solve_constraint_stamped,
+    );
+    let r4 = run_by(
+        &spec(&["d", "c", "b", "a", "gnd"], rev),
+        solve_constraint_stamped,
+    );
+    verdict(
+        "o0-permutation/stamped-bitwise-identical",
+        r3.is_ok() && r3 == r4,
         "reordered nodes and elements",
     );
 }
@@ -576,13 +600,12 @@ fn o0_exact_ideal_merging() {
         r.merged_groups == vec![vec!["b".to_string(), "c".to_string()]],
         &format!("{:?}", r.merged_groups),
     );
+    // The tie feeds cg alone: 90 V / 3 ohm, from b into c.
+    let bus = computed(&r, "bus");
     verdict(
-        "o0-merge/tie-current-indeterminate",
-        matches!(
-            currents(&r, "bus"),
-            ElementCurrents::Indeterminate(IndeterminateReason::MergedIdealConnection)
-        ),
-        "not a tiny resistor",
+        "o0-merge/tie-current-by-kcl",
+        close(bus[0], c(30.0, 0.0), 1e-13) && bus[1] == -bus[0],
+        &format!("{bus:?}"),
     );
     verdict(
         "o0-merge/open-switch-carries-nothing",
@@ -623,6 +646,334 @@ fn o0_parallel_ideal_sources() {
             ElementCurrents::Indeterminate(IndeterminateReason::ParallelIdealSources)
         ) && r.residuals.power_balance_abs.is_none(),
         "split undetermined; balance not claimed",
+    );
+    verdict(
+        "o0-parallel/tie-on-the-source-loop",
+        matches!(
+            currents(&r, "t"),
+            ElementCurrents::Indeterminate(IndeterminateReason::ParallelIdealSources)
+        ),
+        &format!("{:?}", currents(&r, "t")),
+    );
+}
+
+/// An ideal source from `pos` to `neg` (`src` fixes `neg` at gnd).
+fn src_on(id: &str, pos: &str, neg: &str, emf: C64) -> Element {
+    el(
+        id,
+        ElementKind::IdealSource {
+            pos: pos.into(),
+            neg: neg.into(),
+            emf,
+        },
+    )
+}
+
+#[test]
+fn o1_tie_currents_by_kcl() {
+    // A tie chain b - c - d - e behind z_ab, a load to gnd at each node.
+    // The group voltage is the divider over the parallel loads, and each
+    // tie carries the loads beyond it. "ed" runs against the chain, so
+    // the current into it at e is negative.
+    let (rb, rc, rd, re) = (2.0, 4.0, 5.0, 10.0);
+    let s = spec(
+        &["gnd", "a", "b", "c", "d", "e"],
+        vec![
+            src("vs", "a", c(100.0, 0.0)),
+            imp("ab", "a", "b", c(1.0, 0.0)),
+            tie("bc", "b", "c"),
+            tie("cd", "c", "d"),
+            tie("ed", "e", "d"),
+            imp("bg", "b", "gnd", c(rb, 0.0)),
+            imp("cg", "c", "gnd", c(rc, 0.0)),
+            imp("dg", "d", "gnd", c(rd, 0.0)),
+            imp("eg", "e", "gnd", c(re, 0.0)),
+        ],
+    );
+    let r = run(&s).unwrap();
+    let g = 1.0 / rb + 1.0 / rc + 1.0 / rd + 1.0 / re;
+    let vg = 100.0 * (1.0 / g) / (1.0 + 1.0 / g);
+    let want = [
+        ("bc", vg * (1.0 / rc + 1.0 / rd + 1.0 / re)),
+        ("cd", vg * (1.0 / rd + 1.0 / re)),
+        ("ed", -vg / re),
+    ];
+    for (id, i) in want {
+        let got = computed(&r, id);
+        verdict(
+            &format!("o1-tie-chain/{id}"),
+            close(got[0], c(i, 0.0), 1e-13) && got[1] == -got[0],
+            &format!("{got:?} vs {i}"),
+        );
+    }
+    integrity("o1-tie-chain", &r);
+
+    // An ideal source whose negative terminal is bonded to the reference
+    // through a tie: the load current comes back through the bond, so the
+    // bond's current at n equals the source's at pos.
+    let z = c(8.0, 6.0);
+    let s = spec(
+        &["gnd", "a", "n"],
+        vec![
+            src_on("vs", "a", "n", c(120.0, 0.0)),
+            tie("bond", "n", "gnd"),
+            imp("ld", "a", "gnd", z),
+        ],
+    );
+    let r = run(&s).unwrap();
+    let (bond, vs) = (computed(&r, "bond"), computed(&r, "vs"));
+    verdict(
+        "o1-bonded-neg/bond-returns-the-load",
+        close(bond[0], -(c(120.0, 0.0) / z), 1e-13) && close(bond[0], vs[0], 1e-13),
+        &format!("bond {bond:?}, vs {vs:?}"),
+    );
+    integrity("o1-bonded-neg", &r);
+}
+
+#[test]
+fn o1_tie_loops_are_indeterminate_and_their_bridges_are_not() {
+    // Two parallel bonds x = y, and the tail y - z beyond them.
+    let s = spec(
+        &["gnd", "a", "x", "y", "z"],
+        vec![
+            src("vs", "a", c(120.0, 0.0)),
+            imp("ax", "a", "x", c(1.0, 0.0)),
+            tie("p1", "x", "y"),
+            tie("p2", "y", "x"),
+            imp("yg", "y", "gnd", c(5.0, 0.0)),
+            tie("tail", "y", "z"),
+            imp("zg", "z", "gnd", c(7.0, 0.0)),
+        ],
+    );
+    let r = run(&s).unwrap();
+    let element = |id: &str| r.elements.iter().find(|e| e.id == id).unwrap();
+    for id in ["p1", "p2"] {
+        verdict(
+            &format!("o1-bond-loop/{id}-indeterminate"),
+            matches!(
+                currents(&r, id),
+                ElementCurrents::Indeterminate(IndeterminateReason::IdealLoop)
+            ) && element(id).power_absorbed == Some(C64::ZERO),
+            &format!("{:?}", element(id)),
+        );
+    }
+    let tail = computed(&r, "tail");
+    verdict(
+        "o1-bond-loop/tail-by-kcl",
+        close(tail[0], v(&r, "z") / c(7.0, 0.0), 1e-13),
+        &format!("{tail:?}"),
+    );
+    integrity("o1-bond-loop", &r);
+}
+
+/// The largest deviation between two solves of one network, relative to
+/// each value's scale (at least 1).
+fn deviation(a: &NetworkReport, b: &NetworkReport) -> Option<f64> {
+    let rel = |x: C64, y: C64| (x - y).abs() / x.abs().max(y.abs()).max(1.0);
+    let mut worst = 0.0_f64;
+    for (p, q) in a.node_voltages.iter().zip(&b.node_voltages) {
+        if p.node != q.node {
+            return None;
+        }
+        worst = worst.max(rel(p.voltage, q.voltage));
+    }
+    for (p, q) in a.elements.iter().zip(&b.elements) {
+        if p.id != q.id {
+            return None;
+        }
+        match (&p.currents, &q.currents) {
+            (ElementCurrents::Computed(x), ElementCurrents::Computed(y)) if x.len() == y.len() => {
+                for (&i, &j) in x.iter().zip(y) {
+                    worst = worst.max(rel(i, j));
+                }
+            }
+            (ElementCurrents::Indeterminate(x), ElementCurrents::Indeterminate(y)) if x == y => {}
+            _ => return None,
+        }
+        match (p.power_absorbed, q.power_absorbed) {
+            (Some(x), Some(y)) => worst = worst.max(rel(x, y)),
+            (None, None) => {}
+            _ => return None,
+        }
+    }
+    (a.node_voltages.len() == b.node_voltages.len() && a.elements.len() == b.elements.len())
+        .then_some(worst)
+}
+
+/// O0: node merging and constraint stamping agree on `s`: every voltage,
+/// every element's currents (or the same reason) and power, to rounding.
+fn merging_equals_stamping(case: &str, s: &NetworkSpec) -> NetworkReport {
+    let merged = run(s).unwrap();
+    let stamped = run_by(s, solve_constraint_stamped).unwrap();
+    let worst = deviation(&merged, &stamped);
+    verdict(
+        &format!("o0-stamping/{case}/agrees"),
+        worst.is_some_and(|w| w <= 1e-11),
+        &format!("{worst:?}"),
+    );
+    verdict(
+        &format!("o0-stamping/{case}/models"),
+        merged.domain.model == "linear-phasor-nodal-v1"
+            && stamped.domain.model == "linear-phasor-mna-v1",
+        stamped.domain.model,
+    );
+    integrity(&format!("o0-stamping/{case}/merged"), &merged);
+    integrity(&format!("o0-stamping/{case}/stamped"), &stamped);
+    merged
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One network per constraint pattern.
+fn o0_merging_equals_stamping() {
+    // A 120/240 service: the neutral n bonded to gnd by the main bonding
+    // jumper, feeders to a subpanel whose neutral sn and ground bar sg are
+    // kept apart, and a 1 kohm insulation fault from s1 to the subpanel
+    // enclosure. The fault current comes home over the EGC and the MBJ.
+    let feeder = c(0.05, 0.02);
+    let service = spec(
+        &["gnd", "n", "l1", "l2", "s1", "s2", "sn", "sg", "encl"],
+        vec![
+            tie("mbj", "n", "gnd"),
+            src_on("leg1", "l1", "n", c(120.0, 0.0)),
+            src_on("leg2", "l2", "n", c(-120.0, 0.0)),
+            imp("f1", "l1", "s1", feeder),
+            imp("f2", "l2", "s2", feeder),
+            imp("fn", "n", "sn", feeder),
+            imp("egc", "gnd", "sg", c(0.08, 0.02)),
+            tie("bar", "sg", "encl"),
+            imp("la", "s1", "sn", c(14.4, 2.0)),
+            imp("lb", "s2", "sn", c(28.8, 0.0)),
+            imp("lc", "s1", "s2", c(9.6, 4.0)),
+            imp("leak", "s1", "encl", c(1000.0, 0.0)),
+        ],
+    );
+    let r = merging_equals_stamping("service", &service);
+    let (mbj, egc, bar, leak) = (
+        computed(&r, "mbj"),
+        computed(&r, "egc"),
+        computed(&r, "bar"),
+        computed(&r, "leak"),
+    );
+    // The fault current leaves leak into encl and enters bar there (KCL at
+    // encl); the MBJ current is a KCL difference of leg currents near 25 A,
+    // hence the absolute 1e-11 A.
+    verdict(
+        "o0-stamping/service/fault-path",
+        close(mbj[0], egc[0], 1e-11) && close(bar[1], -leak[1], 1e-12),
+        &format!("mbj {mbj:?} egc {egc:?} bar {bar:?} leak {leak:?}"),
+    );
+
+    // A line with shunt admittance at both ends; the source's negative is
+    // bonded to gnd, so the bond returns exactly the line's charging current.
+    let line = spec(
+        &["gnd", "n", "a", "b"],
+        vec![
+            src_on("vs", "a", "n", c(240.0, 0.0)),
+            tie("bond", "n", "gnd"),
+            el(
+                "line",
+                ElementKind::Series {
+                    from: vec!["a".into()],
+                    to: vec!["b".into()],
+                    z: vec![c(0.2, 0.5)],
+                    shunt_half: Some(vec![c(0.0, 1e-3)]),
+                },
+            ),
+            imp("ld", "b", "n", c(10.0, 3.0)),
+        ],
+    );
+    let r = merging_equals_stamping("line-shunt", &line);
+    let (bond, ln) = (computed(&r, "bond"), computed(&r, "line"));
+    verdict(
+        "o0-stamping/line-shunt/bond-returns-charging",
+        close(bond[1], ln[0] + ln[1], 1e-12),
+        &format!("bond {bond:?} line {ln:?}"),
+    );
+
+    // Two parallel bonds and a tie triangle: loops, with a bridge between.
+    let loops = spec(
+        &["gnd", "a", "x", "y", "p", "q", "r"],
+        vec![
+            src("vs", "a", c(120.0, 0.0)),
+            imp("ax", "a", "x", c(1.0, 0.5)),
+            tie("p1", "x", "y"),
+            tie("p2", "y", "x"),
+            imp("yg", "y", "gnd", c(5.0, 0.0)),
+            tie("yp", "y", "p"),
+            tie("pq", "p", "q"),
+            tie("qr", "q", "r"),
+            tie("rp", "r", "p"),
+            imp("qg", "q", "gnd", c(7.0, 1.0)),
+        ],
+    );
+    let r = merging_equals_stamping("loops", &loops);
+    verdict(
+        "o0-stamping/loops/bridge-between-loops",
+        close(computed(&r, "yp")[0], v(&r, "q") / c(7.0, 1.0), 1e-12),
+        &format!("{:?}", currents(&r, "yp")),
+    );
+
+    // Parallel ideal sources, and a three-terminal Series with mutual
+    // coupling, both solved by each path.
+    let parallel = spec(
+        &["gnd", "a", "b"],
+        vec![
+            src("v1", "a", c(120.0, 0.0)),
+            src("v2", "b", c(120.0, 0.0)),
+            tie("t", "a", "b"),
+            imp("load", "a", "gnd", c(10.0, 0.0)),
+        ],
+    );
+    merging_equals_stamping("parallel-sources", &parallel);
+    let coupled = spec(
+        &["gnd", "a1", "a2", "b1", "b2", "m"],
+        vec![
+            src("v1", "a1", polar(120.0, 0.0)),
+            src("v2", "a2", polar(120.0, -120.0)),
+            el(
+                "pair",
+                ElementKind::Series {
+                    from: vec!["a1".into(), "a2".into()],
+                    to: vec!["b1".into(), "b2".into()],
+                    z: vec![c(0.3, 0.8), c(0.0, 0.3), c(0.0, 0.3), c(0.3, 0.8)],
+                    shunt_half: None,
+                },
+            ),
+            tie("b2m", "b2", "m"),
+            imp("l1", "b1", "gnd", c(12.0, 4.0)),
+            imp("l2", "m", "gnd", c(9.0, 0.0)),
+            imp("l12", "b1", "m", c(30.0, -5.0)),
+        ],
+    );
+    merging_equals_stamping("coupled", &coupled);
+}
+
+#[test]
+fn o0_stamping_refuses_a_system_past_the_dense_limit() {
+    // 2050 nodes in one tie chain: one unknown group when merged, but
+    // 2051 voltages (every node but gnd) and 2050 constraint currents (the
+    // source and 2049 ties) when stamped.
+    let names: Vec<String> = (0..2050).map(|i| format!("n{i:04}")).collect();
+    let mut nodes: Vec<&str> = vec!["gnd", "a"];
+    nodes.extend(names.iter().map(String::as_str));
+    let mut elements = vec![
+        src("vs", "a", c(10.0, 0.0)),
+        imp("feed", "a", "n0000", c(1.0, 0.0)),
+        imp("load", "n2049", "gnd", c(1.0, 0.0)),
+    ];
+    elements.extend(
+        names
+            .windows(2)
+            .map(|w| tie(&format!("t{}", &w[0][1..]), &w[0], &w[1])),
+    );
+    let s = spec(&nodes, elements);
+    let merged = run(&s);
+    let stamped = run_by(&s, solve_constraint_stamped);
+    verdict(
+        "o0-stamping/too-large",
+        merged.is_ok()
+            && matches!(stamped, Err(AcNetError::TooLarge { count, .. }) if count == 2051 + 2050),
+        &format!("{:?}", stamped.err()),
     );
 }
 
@@ -767,6 +1118,13 @@ fn refusals_are_typed() {
         let got = run(&s);
         let pass = got.as_ref().err().is_some_and(check);
         verdict(&format!("refuse/{name}"), pass, &format!("{got:?}"));
+        // The constraint-stamped solve refuses the same input the same way.
+        let stamped = run_by(&s, solve_constraint_stamped);
+        verdict(
+            &format!("refuse/{name}/stamped"),
+            stamped.as_ref().err().is_some_and(check),
+            &format!("{stamped:?}"),
+        );
     }
 }
 
@@ -794,11 +1152,11 @@ fn cancellation_is_honoured() {
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        solve(&s, &cx)
+        (solve(&s, &cx), solve_constraint_stamped(&s, &cx))
     });
     verdict(
         "cancel/requested-before-solve",
-        got == Err(AcNetError::Cancelled),
+        got == (Err(AcNetError::Cancelled), Err(AcNetError::Cancelled)),
         &format!("{got:?}"),
     );
 }

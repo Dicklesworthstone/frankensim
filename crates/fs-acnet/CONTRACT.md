@@ -43,14 +43,26 @@ execution contexts).
 - `assemble(&NetworkSpec) -> Result<AssembledNetwork, AcNetError>`: the
   validated, merged, reduced nodal system (`matrix()`, `rhs()`,
   `unknowns()`, `unknown_nodes(u)`), exposed for conformance inspection.
-- `solve(&NetworkSpec, &Cx) -> Result<NetworkReport, AcNetError>`: the one
-  entry point. `NetworkReport` carries node voltages, `ElementResult`s
-  (`ElementCurrents::Computed` currents INTO the element per terminal, or
-  `Indeterminate(reason)`), `power_absorbed = sum_t V_t conj(I_t)` (P + jQ,
-  Q > 0 inductive), `Residuals` (KCL, power balance), checked `Symmetry`,
-  `merged_groups`, `unknowns`, `BackendKind::DenseLu`, an evidence `Color`
-  and a `ResultDomain` (model, checked predicates, separate uncertainty
+- `solve(&NetworkSpec, &Cx) -> Result<NetworkReport, AcNetError>`: the
+  node-merging solve (model `linear-phasor-nodal-v1`). `NetworkReport`
+  carries node voltages, `ElementResult`s (`ElementCurrents::Computed`
+  currents INTO the element per terminal, or `Indeterminate(reason)`),
+  `power_absorbed = sum_t V_t conj(I_t)` (P + jQ, Q > 0 inductive),
+  `Residuals` (KCL, power balance), checked `Symmetry`, `merged_groups`,
+  `unknowns`, `BackendKind::DenseLu`, an evidence `Color` and a
+  `ResultDomain` (model, checked predicates, separate uncertainty
   components).
+- `solve_constraint_stamped(&NetworkSpec, &Cx)`: the same network with
+  nothing merged (B-W1-ACNET-02 slice 1, model `linear-phasor-mna-v1`).
+  The unknowns are every node voltage but the reference's, plus one current
+  per ideal constraint of a spanning forest of the constraint graph, in the
+  modified nodal system `[[Y, B], [B^T, 0]] [V; I] = [J; d]` (`d` is a
+  source's EMF, zero for a tie). It runs `assemble` first, so it refuses
+  exactly what `solve` refuses, plus `TooLarge` when the stamped system
+  exceeds `DENSE_N_MAX`.
+- `IndeterminateReason`: `IdealLoop` (a tie on a loop of ties) and
+  `ParallelIdealSources` (an ideal constraint on a loop through an ideal
+  source).
 - `line` (FS-K3 kernels), SI units throughout:
   - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
     round conductor; positive current flows from `start` to `end`.
@@ -120,12 +132,20 @@ execution contexts).
 
 - Ideal connections are exact: merged nodes share one unknown and report
   bitwise-identical voltages. They are never modelled as small resistances.
-- A merged tie's own current is `Indeterminate(MergedIdealConnection)`; its
-  absorbed power is exactly zero (no voltage across it).
-- An ideal source holding a group alone reports its current from KCL at that
-  group; ideal constraints sharing a group (including a source across the
-  reference group) report `Indeterminate(ParallelIdealSources)` and the
-  power balance is not claimed.
+- Ideal connections, closed switches and ideal sources are the edges of
+  one constraint graph over the nodes. KCL fixes an edge's current exactly
+  when the edge is a bridge of that graph: it then carries the total that
+  the far side draws into ordinary elements, and is reported `Computed`.
+  An edge on a loop is `Indeterminate`: `IdealLoop` when the loop holds
+  only ties, `ParallelIdealSources` when it holds an ideal source (two
+  sources on one group, or a source across the reference group). The
+  classification depends on the graph alone, so both solves report the
+  same edges as determined.
+- A tie's absorbed power is exactly zero (no voltage across it), whether
+  its current is determined or not. An ideal source with an indeterminate
+  current has no power, and the power balance is not claimed.
+- Both solves give the same voltages, currents and powers on the same
+  network to rounding (held at `1e-11` relative in conformance).
 - An exactly symmetric series `Z` yields an exactly symmetric stamp (the
   inverse is symmetrized), so reciprocal networks assemble to a bitwise
   symmetric matrix. Symmetry is checked from the assembly, never inferred
@@ -178,8 +198,8 @@ threading or time source affects the numbers.
 
 ## Cancellation behavior
 
-`solve` polls `Cx::checkpoint` before assembly and before building the
-report, and passes `Cx::is_cancel_requested` into the `fs-la` factorization
+`solve` and `solve_constraint_stamped` poll `Cx::checkpoint` before
+assembly, after the solve and before building the report, and pass `Cx::is_cancel_requested` into the `fs-la` factorization
 and solve, which poll at every pivot and solve row. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result.
 
@@ -201,12 +221,24 @@ None.
   an open conductor; 120/240 split-phase leg and neutral currents; lost
   neutral shift by Millman's theorem (sound and failing neutral); unbalanced
   three-phase wye star point, line and neutral currents, and the balanced
-  star point at the neutral; Thevenin terminal voltage and source power.
+  star point at the neutral; Thevenin terminal voltage and source power;
+  the currents of a tie chain (each tie carries the loads beyond it, with
+  the sign of a tie laid against the chain); a source whose negative is
+  bonded to the reference returning its load through the bond; parallel
+  bonds `IdealLoop` with the tie beyond them computed.
 - O0 structural invariants: passivity (every impedance absorbs P >= 0), KCL
   and power-balance closure, bitwise symmetry of a reciprocal assembly and
-  detection of a nonreciprocal one, permutation invariance, exact merging,
-  open and closed switches, parallel ideal sources.
-- Planted negatives for every refusal class, and cancellation.
+  detection of a nonreciprocal one, permutation invariance (both solves),
+  exact merging, open and closed switches, parallel ideal sources.
+- O0 merging equals stamping on five networks: a 120/240 service with its
+  main bonding jumper and a subpanel with separate neutral and ground bar
+  under an insulation fault (the MBJ carries exactly the EGC current), a
+  line with shunt admittance and a bonded source (the bond returns the
+  charging current), parallel bonds and a tie triangle joined by a bridge,
+  parallel ideal sources, and a mutually coupled pair.
+- Planted negatives for every refusal class, each refused the same way by
+  both solves; the stamped system past `DENSE_N_MAX` where the merged one
+  fits; and cancellation of both.
 
 `tests/line_kernels.rs` logs one JSONL verdict per case:
 
@@ -278,7 +310,11 @@ right, that the linear single-frequency model applies (no saturation,
 harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault, Thevenin-equivalent,
 transformer, nonlinear-load, islanded and open-conductor studies are later
-landings and are refused, never approximated.
+landings and are refused, never approximated. An ideal constraint's
+`Computed` current is what KCL forces through an ideal element; a real
+bond, jumper or switch has impedance, and how current divides around a
+loop of real bonds is a question for their impedances, which this crate
+answers only when they are stated as elements.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:

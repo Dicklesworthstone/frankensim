@@ -468,7 +468,7 @@ fn render(
             ElementCurrents::Indeterminate(reason) => (
                 "null".to_string(),
                 quote(match reason {
-                    IndeterminateReason::MergedIdealConnection => "merged_ideal_connection",
+                    IndeterminateReason::IdealLoop => "ideal_loop",
                     IndeterminateReason::ParallelIdealSources => "parallel_ideal_sources",
                 }),
             ),

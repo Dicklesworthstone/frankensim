@@ -15,7 +15,11 @@
 //! switches) are **exact**: union-find merges their terminals into one
 //! node group before assembly; they are never modelled as tiny
 //! resistances. An ideal voltage source referenced to the reference node is
-//! a Dirichlet constraint on its group.
+//! a Dirichlet constraint on its group. The currents of these ideal
+//! constraints come from KCL over their graph: a constraint that is a bridge
+//! carries what the far side draws, and one on a loop is reported
+//! indeterminate. [`solve_constraint_stamped`] solves the same network with
+//! each constraint stamped as a row of the modified nodal system instead.
 //!
 //! The steady state solves KCL at every unknown node group with one dense
 //! complex LU (`fs_la::eigen_complex`). The report gives node voltages,
@@ -28,11 +32,13 @@
 //! is refused with [`AcNetError::ConventionMismatch`]; producers in other
 //! conventions convert through `fs_qty::semantic::PhasorQty` first.
 //!
-//! This is the W0 landing (B-W0-ACNET-01): the linear steady state only.
-//! Thevenin and fault studies, transformers, nonlinear loads, islanded and
-//! open-conductor solves are later landings; requests that need them are
-//! refused with typed errors, never approximated.
+//! This is the linear steady state (B-W0-ACNET-01), with the currents of
+//! ideal constraints and the constraint-stamped formulation (B-W1-ACNET-02
+//! slice 1). Thevenin and fault studies, transformers, nonlinear loads,
+//! islanded and open-conductor solves are later landings; requests that
+//! need them are refused with typed errors, never approximated.
 
+mod constraint;
 pub mod line;
 mod solve;
 
@@ -40,7 +46,7 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
-pub use solve::{AssembledNetwork, assemble, solve};
+pub use solve::{AssembledNetwork, assemble, solve, solve_constraint_stamped};
 
 /// Crate version, for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -213,12 +219,13 @@ pub struct NodeVoltage {
 /// Why an element's terminal currents are not reported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndeterminateReason {
-    /// Ideal connection (or closed switch) eliminated by node merging; its
-    /// current needs constraint stamping, which a later landing adds.
-    MergedIdealConnection,
-    /// Several ideal constraints hold the same node group (two ideal
-    /// sources, or an ideal source across the reference group); their split
-    /// is physically undetermined.
+    /// The ideal connection (or closed switch) lies on a loop of ideal
+    /// connections. The loop's total is fixed, but how current circulates
+    /// around it is physically undetermined.
+    IdealLoop,
+    /// The ideal constraint lies on a loop that holds an ideal source: two
+    /// ideal sources on one node group, or an ideal source across the
+    /// reference group. Their split is physically undetermined.
     ParallelIdealSources,
 }
 
@@ -241,9 +248,9 @@ pub struct ElementResult {
     pub currents: ElementCurrents,
     /// Complex power absorbed by the element, `sum_t V_t conj(I_t)` [VA]
     /// (P + jQ, Q > 0 inductive). Negative P means the element delivers
-    /// power. Exactly zero for a merged ideal connection (no voltage across
-    /// it, whatever its current) and an open switch; `None` for parallel
-    /// ideal sources.
+    /// power. Exactly zero for an ideal connection or closed switch (no
+    /// voltage across it, whatever its current) and an open switch; `None`
+    /// for an ideal source whose current is indeterminate.
     pub power_absorbed: Option<C64>,
 }
 
@@ -251,7 +258,9 @@ pub struct ElementResult {
 /// are never evidence that the inputs or the model are right.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Residuals {
-    /// Largest KCL mismatch over unknown node groups [A].
+    /// Largest KCL mismatch [A]: over unknown node groups for [`solve`],
+    /// and over every node but the reference, constraint currents
+    /// included, for [`solve_constraint_stamped`].
     pub kcl_max_abs: f64,
     /// `kcl_max_abs` relative to the largest element terminal current.
     pub kcl_relative: f64,
@@ -334,12 +343,13 @@ pub struct NetworkReport {
     pub elements: Vec<ElementResult>,
     /// Integrity residuals.
     pub residuals: Residuals,
-    /// Checked symmetry of the assembled matrix.
+    /// Checked symmetry of the factored matrix.
     pub symmetry: Symmetry,
-    /// Node groups merged by ideal connections (only groups of two or
+    /// Node groups joined by ideal connections (only groups of two or
     /// more nodes), each sorted, sorted by first member.
     pub merged_groups: Vec<Vec<String>>,
-    /// Number of unknown node groups solved for.
+    /// Number of unknowns solved for: node groups for [`solve`]; node
+    /// voltages and constraint currents for [`solve_constraint_stamped`].
     pub unknowns: usize,
     /// Backend used.
     pub backend: BackendKind,

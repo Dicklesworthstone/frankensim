@@ -1,5 +1,7 @@
 //! `frankensim acnet` (B-W0-ACNET-01): file-driven phasor network solves,
-//! library/binary parity, and typed refusals with stable codes.
+//! library/binary parity, and typed refusals with stable codes. Ideal
+//! connections report their KCL currents or `ideal_loop` (B-W1-ACNET-02
+//! slice 1).
 //!
 //! The `line` and `remote_return` kinds (B-W1-LINE-01 slice 4) run on a
 //! synthetic linear-resistivity card, authored for these tests and not
@@ -127,6 +129,41 @@ fn reports_write_no_negative_zero() {
         "negative-zero",
         out.exit_code == 0 && out.stdout.contains("\"v\":[-120.0,0.0]") && !negative_zero,
         &format!("exit {} {}", out.exit_code, out.stdout.trim()),
+    );
+}
+
+/// Ideal connections report what KCL forces through them (B-W1-ACNET-02
+/// slice 1). The 10 A load returns over two jumpers in parallel, a loop
+/// whose split is `ideal_loop`, then over the bond to gnd, a bridge that
+/// carries all of it.
+#[test]
+fn ideal_connections_report_bridge_currents_and_loops() {
+    let body = r#"{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{"time_sign":"plus_j_omega_t","amplitude":"rms"},
+  "reference":"gnd","nodes":["gnd","l1","m","x"],
+  "elements":[
+    {"id":"leg1","kind":"ideal_source","pos":"l1","neg":"gnd","emf":[120,0]},
+    {"id":"load","kind":"impedance","a":"l1","b":"m","z":[12,0]},
+    {"id":"j1","kind":"ideal_connection","a":"m","b":"x"},
+    {"id":"j2","kind":"switch","a":"x","b":"m","closed":true},
+    {"id":"bond","kind":"ideal_connection","a":"x","b":"gnd"}
+  ]}"#;
+    let out = run(&write("ideal_constraints", body));
+    let s = &out.stdout;
+    let bond = number_after(s, "\"id\":\"bond\",\"currents_into_terminals\":[[");
+    verdict(
+        "ideal/bond-carries-the-return",
+        out.exit_code == 0 && (bond - 10.0).abs() <= 1e-12,
+        &format!("{bond} vs 10 A; {}", out.stderr),
+    );
+    verdict(
+        "ideal/parallel-jumpers-are-a-loop",
+        ["j1", "j2"].iter().all(|id| {
+            s.contains(&format!(
+                "{{\"id\":\"{id}\",\"currents_into_terminals\":null,\"indeterminate\":\"ideal_loop\",\"power_absorbed\":{{\"p_w\":0.0,\"q_var\":0.0}}}}"
+            ))
+        }),
+        s,
     );
 }
 
