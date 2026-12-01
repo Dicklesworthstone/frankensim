@@ -92,6 +92,54 @@ pub(crate) fn outlet<L: CaloricLaw>(
     Ok((face, signal.max(velocity + face.sound_speed)))
 }
 
+/// Continue the outgoing wave and impose an incoming simple wave on the
+/// interior isentrope. Velocity uses the outward normal on either duct end.
+pub(crate) fn driven_subsonic<L: CaloricLaw>(
+    gas: &L,
+    inside: Primitive,
+    ambient_pressure: f64,
+    incident_pressure: f64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<[f64; 3], Error<L::Error>> {
+    let source_pressure = ambient_pressure + incident_pressure;
+    if !positive(ambient_pressure)
+        || !positive(source_pressure)
+        || inside.velocity.abs() >= inside.sound_speed
+    {
+        return Err(Error::Invalid(
+            "driven acoustic trace requires subsonic gas and positive source pressure",
+        ));
+    }
+    let scale = inside.sound_speed;
+    let tolerance = gas.domain().absolute_energy_tolerance / scale
+        + (gas.domain().relative_energy_tolerance + 64.0 * f64::EPSILON) * scale;
+    let base = isentropic_temperature(gas, inside, ambient_pressure, cancelled)?;
+    let incident = isentropic_temperature(gas, inside, source_pressure, cancelled)?;
+    let reference = integral(gas, inside.temperature, base, 0.125 * tolerance, cancelled)?;
+    let drive = integral(gas, base, incident, 0.125 * tolerance, cancelled)?;
+    let displacement = 0.5 * (inside.velocity + reference) + drive;
+    if displacement.abs() <= 0.5 * tolerance {
+        return Ok([inside.density, inside.velocity, inside.pressure]);
+    }
+    let temperature = characteristic_temperature(gas, inside, displacement, tolerance, cancelled)?;
+    let entropy = gas
+        .entropy_change(
+            inside.temperature,
+            inside.pressure,
+            temperature,
+            inside.pressure,
+            cancelled,
+        )
+        .map_err(Error::Source)?;
+    let pressure = inside.pressure + inside.pressure * det::expm1(entropy / gas.gas_constant());
+    let density = (pressure / gas.gas_constant()) / temperature;
+    let velocity = inside.velocity - displacement;
+    if !positive(density) || !positive(pressure) || !velocity.is_finite() {
+        return Err(Error::Invalid("unrepresentable driven acoustic trace"));
+    }
+    Ok([density, velocity, pressure])
+}
+
 fn isentropic_temperature<L: CaloricLaw>(
     gas: &L,
     inside: Primitive,

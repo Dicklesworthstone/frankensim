@@ -14,6 +14,52 @@ use fs_qty::Temperature;
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R;
 
 impl MixtureGas {
+    /// Resolve a driven subsonic acoustic face in the original caloric chart.
+    /// The incident pressure is the signed departure of the incoming simple
+    /// wave from ambient. The trace continues the local entropy and species.
+    /// Use outward normal -1 at the left face and +1 at the right face.
+    pub fn driven_acoustic_trace(
+        &self,
+        interior: Cell<'_>,
+        outward_normal: f64,
+        [ambient_pressure_pa, incident_pressure_pa]: [f64; 2],
+        trace: &mut [f64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Primitive, Error> {
+        if !matches!(outward_normal, -1.0 | 1.0) || trace.len() != self.species_count() + 2 {
+            return Err(Error::Invalid("driven acoustic trace normal or workspace"));
+        }
+        let inside = self.decode_cell(interior, None, &mut cancelled)?;
+        let law = LocalCaloric::new(self, interior.partial_densities)?;
+        let [density, normal_velocity, pressure] =
+            crate::dynamics::characteristic::acoustic::driven_subsonic(
+                &law,
+                Primitive {
+                    velocity: outward_normal * inside.velocity,
+                    ..inside
+                },
+                ambient_pressure_pa,
+                incident_pressure_pa,
+                &mut cancelled,
+            )
+            .map_err(wall_error)?;
+        let mut candidate = [0.0; MAX_COMPONENTS];
+        let face = law.state_at(
+            density,
+            outward_normal * normal_velocity,
+            pressure,
+            &mut candidate[..trace.len()],
+        )?;
+        if face.velocity.abs() >= face.sound_speed {
+            return Err(Error::Invalid(
+                "driven acoustic trace crossed the sonic limit",
+            ));
+        }
+        poll(&mut cancelled)?;
+        trace.copy_from_slice(&candidate[..trace.len()]);
+        Ok(face)
+    }
+
     /// Solve the right subsonic trace against a stationary reference gas and
     /// an affine flow-availability law. The coefficients multiply outward
     /// mass flux per area [kg/(m² s)] and subtract the held head [J/kg].
