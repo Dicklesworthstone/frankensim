@@ -14,6 +14,11 @@
 //! network, all from one factorization, and a `subtransient_source` is a
 //! machine's X''d on its own basis (see [`study`]).
 //!
+//! `xr` asks for X/R and the single R-L peak at driving points, and
+//! `unbalance` for the voltage unbalance of three line voltages in the
+//! receipt's steady state (see [`derived`]). A request without either
+//! block keeps its receipt byte for byte.
+//!
 //! A `zip_load` element and the request's `nonlinear` block of solver
 //! controls give the nonlinear steady state (see [`nonlinear`]). A request
 //! without the block keeps the v1 receipt and diagnostics byte for byte.
@@ -22,6 +27,7 @@
 //! byte for byte.
 
 mod continuation;
+mod derived;
 mod line;
 mod nonlinear;
 mod study;
@@ -62,7 +68,7 @@ const KINDS: [&str; 11] = [
     "zip_load",
 ];
 
-const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, nonlinear?,\ncontinuation?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load, nothing defaulted; the fixed point\n  (Anderson), then Newton (Armijo); the receipt adds nonlinear {stage, iteration counts,\n  controls, achieved values, equilibrium_found, branch_id, dynamic_stability}. It cannot be\n  combined with thevenin, faults or a subtransient_source (ACNET-13).\ncontinuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the\n  nonlinear block, nothing defaulted; traces the load family from no load (every zip_load\n  scaled, current sources held) instead of solving directly. Exit 0 for both outcomes, named\n  by continuation.outcome: reached (the nonlinear receipt with stage continuation and\n  branch_id upper_voltage_continuation, plus continuation {family, trace, controls}), or\n  fold_indicated (no steady state of the stated network: continuation {nose_load_factor,\n  nose_voltage_v, critical_node, ..., nose_network}, the family member at the nose).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, xr?,\nunbalance?, nonlinear?, continuation?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load, nothing defaulted; the fixed point\n  (Anderson), then Newton (Armijo); the receipt adds nonlinear {stage, iteration counts,\n  controls, achieved values, equilibrium_found, branch_id, dynamic_stability}. It cannot be\n  combined with thevenin, faults or a subtransient_source (ACNET-13), nor with xr.\ncontinuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the\n  nonlinear block, nothing defaulted; traces the load family from no load (every zip_load\n  scaled, current sources held) instead of solving directly. Exit 0 for both outcomes, named\n  by continuation.outcome: reached (the nonlinear receipt with stage continuation and\n  branch_id upper_voltage_continuation, plus continuation {family, trace, controls}), or\n  fold_indicated (no steady state of the stated network: continuation {nose_load_factor,\n  nose_voltage_v, critical_node, ..., nose_network}, the family member at the nose).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nxr [{id, at [p] | [p, q]}]: X/R at the driving point (p to the reference, or p to q) both\n  ways, complex_thevenin (X_th / R_th) and separate_rx (X_sep / R_sep, with the elements each\n  reduction shorted), and peak_equivalent_xr: each ratio's single R-L first-peak factor and\n  peak_a = factor sqrt(2) i_sym_a of a bolted fault there, labelled exact(single_rl) or\n  estimate(single_rl_equivalent) with its reason. A ratio or factor that does not exist is\n  {not_computed: <why>}, exit 0; each entry factors the network again.\nunbalance [{id, lines [a, b, c], rotation: abc | acb}]: the line-to-line set of the three line\n  voltages in the receipt's steady state, its magnitudes, max_deviation_ratio,\n  negative_sequence_ratio and sequences; {not_computed: no_steady_state} on a fold.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
 
 struct Failure {
     exit_code: u8,
@@ -358,12 +364,14 @@ fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
     })
 }
 
-/// A parsed request: the network, its lines, its studies, and the
-/// nonlinear and continuation controls when the request has the blocks.
+/// A parsed request: the network, its lines, its studies, its derived
+/// outputs, and the nonlinear and continuation controls when the request
+/// has the blocks.
 type Request = (
     NetworkSpec,
     line::Lines,
     study::Studies,
+    derived::Derived,
     Option<NonlinearControls>,
     Option<ContinuationControls>,
 );
@@ -382,6 +390,8 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
             "tolerances",
             "thevenin",
             "faults",
+            "xr",
+            "unbalance",
             "nonlinear",
             "continuation",
         ],
@@ -418,7 +428,14 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
     }
     line::check(&lines)?;
     study::parse_studies(&root, &mut studies)?;
+    let derived = derived::parse(&root)?;
     let controls = nonlinear::parse_controls(&root, &elements, &studies.requested())?;
+    if controls.is_some() && derived.has_xr() {
+        return Err(refused(
+            "acnet.unsupported",
+            "xr with the nonlinear block: X/R and peak_equivalent_xr are of the linear network's driving-point impedance, and fs-acnet refuses a zip_load there; this verb does not linearize a nonlinear steady state",
+        ));
+    }
     let continuation = continuation::parse(&root, controls.is_some())?;
     let spec = NetworkSpec {
         frequency_hz,
@@ -427,7 +444,8 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
         nodes: strings(&root, "nodes", "request")?,
         elements,
     };
-    Ok((spec, lines, studies, controls, continuation))
+    derived::check_nodes(&derived, &spec.nodes)?;
+    Ok((spec, lines, studies, derived, controls, continuation))
 }
 
 fn error_code(e: &AcNetError) -> &'static str {
@@ -587,7 +605,7 @@ fn residuals_json(r: &NetworkReport, path: &str) -> Result<String, Failure> {
 
 /// The receipt. `studies` is the rendered `subtransient_sources`,
 /// `thevenin` and `faults` fields (and the `nonlinear` and `continuation`
-/// objects), each followed by a comma.
+/// objects), then any `xr` and `unbalance` arrays, each followed by a comma.
 fn render(
     spec: &NetworkSpec,
     r: &NetworkReport,
@@ -753,20 +771,33 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         Ok(cards) => cards,
         Err(f) => return diagnostic(&f, json_mode),
     };
-    let (spec, lines, studies, controls, continuation) = match parse_request(&text, &cards) {
+    let (spec, lines, studies, derived, controls, continuation) = match parse_request(&text, &cards)
+    {
         Ok(parsed) => parsed,
         Err(f) => return diagnostic(&f, json_mode),
     };
     if let Some(controls) = controls {
+        let derived = &derived;
         return match continuation {
-            Some(c) => continuation_receipt(&spec, &controls, &c, &lines, &cards, json_mode),
-            None => nonlinear_receipt(&spec, &controls, &lines, &cards, json_mode),
+            Some(c) => {
+                continuation_receipt(&spec, &controls, &c, &lines, &cards, derived, json_mode)
+            }
+            None => nonlinear_receipt(&spec, &controls, &lines, &cards, derived, json_mode),
         };
     }
-    let solved = in_cx(|cx| study::solve(spec, &studies, cx));
-    let receipt = solved.and_then(|s| {
+    let receipt = in_cx(|cx| {
+        let s = study::solve(spec, &studies, cx)?;
         let fields = study::render(&studies, &s)?;
-        render(&s.spec, &s.report, &lines, &cards, &fields, NO_CLAIM)
+        let xr = derived::xr_fields(&derived, &s.spec, cx)?;
+        let unbalance = derived::unbalance_fields(&derived, Some(&s.report))?;
+        render(
+            &s.spec,
+            &s.report,
+            &lines,
+            &cards,
+            &format!("{fields}{xr}{unbalance}"),
+            NO_CLAIM,
+        )
     });
     respond(receipt, json_mode)
 }
@@ -823,6 +854,7 @@ fn nonlinear_receipt(
     controls: &NonlinearControls,
     lines: &line::Lines,
     cards: &line::Cards,
+    derived: &derived::Derived,
     json_mode: bool,
 ) -> CommandOutput {
     let report = match in_cx(|cx| fs_acnet::solve_nonlinear(spec, controls, cx)) {
@@ -830,12 +862,13 @@ fn nonlinear_receipt(
         Err(e) => return nonlinear_diagnostic(&e, json_mode),
     };
     let receipt = nonlinear::render(&report).and_then(|fields| {
+        let unbalance = derived::unbalance_fields(derived, Some(&report.network))?;
         render(
             spec,
             &report.network,
             lines,
             cards,
-            &fields,
+            &format!("{fields}{unbalance}"),
             nonlinear::NO_CLAIM,
         )
     });
@@ -850,6 +883,7 @@ fn continuation_receipt(
     c: &ContinuationControls,
     lines: &line::Lines,
     cards: &line::Cards,
+    derived: &derived::Derived,
     json_mode: bool,
 ) -> CommandOutput {
     let outcome = match in_cx(|cx| fs_acnet::trace_load_family(spec, controls, c, cx)) {
@@ -859,23 +893,25 @@ fn continuation_receipt(
     let receipt = match &outcome {
         ContinuationOutcome::Reached(r) => nonlinear::render(&r.steady_state).and_then(|fields| {
             let traced = continuation::render_reached(r, c)?;
+            let unbalance = derived::unbalance_fields(derived, Some(&r.steady_state.network))?;
             render(
                 spec,
                 &r.steady_state.network,
                 lines,
                 cards,
-                &format!("{fields}{traced}"),
+                &format!("{fields}{traced}{unbalance}"),
                 continuation::REACHED_NO_CLAIM,
             )
         }),
-        ContinuationOutcome::Fold(f) => fold_receipt(spec, f, controls, c, lines, cards),
+        ContinuationOutcome::Fold(f) => fold_receipt(spec, f, controls, c, lines, cards, derived),
     };
     respond(receipt, json_mode)
 }
 
 /// A fold's receipt: no steady state of the stated network at its top
 /// level, and the nose member's solve fields under
-/// `continuation.nose_network`.
+/// `continuation.nose_network`. Each `unbalance` entry is `not_computed`
+/// `no_steady_state`; none is read from the nose member.
 fn fold_receipt(
     spec: &NetworkSpec,
     f: &FoldIndicated,
@@ -883,13 +919,15 @@ fn fold_receipt(
     c: &ContinuationControls,
     lines: &line::Lines,
     cards: &line::Cards,
+    derived: &derived::Derived,
 ) -> Result<String, Failure> {
     let network = network_fields(&f.network, lines, cards, "continuation.nose_network.")?;
     let nose = network.strip_suffix(',').unwrap_or(&network);
     Ok(format!(
-        "{}{}\"no_claim\":{}}}\n",
+        "{}{}{}\"no_claim\":{}}}\n",
         head(spec)?,
         continuation::render_fold(f, controls, c, nose)?,
+        derived::unbalance_fields(derived, None)?,
         quote(continuation::FOLD_NO_CLAIM),
     ))
 }

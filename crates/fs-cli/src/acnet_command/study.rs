@@ -3,7 +3,8 @@
 //!
 //! The network is factored once. The steady state, every `thevenin[]`
 //! entry and every `faults[]` entry come from that one factor
-//! (`fs_acnet::FactoredNetwork`).
+//! (`fs_acnet::FactoredNetwork`). The `xr[]` entries (`derived.rs`) are
+//! not studies of that factor: each factors the network again.
 //!
 //! A `subtransient_source` is a machine's X''d on its own basis. The verb
 //! converts it to ohms, `z = j x_d_pp_pu base_v^2 / (1000 base_kva)`, and
@@ -191,7 +192,7 @@ fn parse_fault(value: &J, index: usize) -> Result<FaultStudy, Failure> {
     Ok(FaultStudy { id, branches })
 }
 
-fn unique<'a>(ids: impl Iterator<Item = &'a String>, what: &str) -> Result<(), Failure> {
+pub(super) fn unique<'a>(ids: impl Iterator<Item = &'a String>, what: &str) -> Result<(), Failure> {
     let mut seen = BTreeSet::new();
     for id in ids {
         if !seen.insert(id) {

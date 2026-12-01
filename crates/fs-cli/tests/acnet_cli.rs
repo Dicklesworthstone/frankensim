@@ -21,8 +21,16 @@
 //! upper root and to its nose through the verb, bitwise against fs-acnet,
 //! with a fold as a receipt that has no top-level steady state. Requests
 //! with the `nonlinear` block alone keep their bytes, pinned from the verb
-//! before that slice. Every receipt, diagnostic and help text the suite
-//! writes is scanned for L-5's claim words and `unverified` (see [`cli`]).
+//! before that slice.
+//!
+//! The `xr` and `unbalance` blocks (B-W1-ACNET-06 slice 4) run App. B.16,
+//! single R-L models and the sizing's 480/470/460 V set through the verb,
+//! number for number against fs-acnet, with values that do not exist as
+//! exit-0 `not_computed` entries, `unbalance` read from the linear,
+//! nonlinear and traced steady states and never from a fold's nose, and two
+//! receipts pinned by BLAKE3 from the verb at that slice. Every receipt,
+//! diagnostic and help text the suite writes is scanned for L-5's claim
+//! words and `unverified` (see [`cli`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2718,4 +2726,885 @@ fn continuation_refusals_carry_stable_codes() {
         ) && help.stdout.contains("fold_indicated (no steady state of the stated network"),
         "documents the continuation block and both outcomes",
     );
+}
+
+// X/R, peak_equivalent_xr and voltage unbalance through the verb
+// (B-W1-ACNET-06 slice 4). Each network is written once, as the
+// NetworkSpec fs-acnet takes, and its request is written from it.
+
+/// `v` as the receipt writes it (a zero of either sign as `0.0`).
+fn jnum(v: f64) -> String {
+    format!("{:?}", if v == 0.0 { 0.0 } else { v })
+}
+
+fn jpair(z: C64) -> String {
+    format!("[{},{}]", jnum(z.re), jnum(z.im))
+}
+
+fn jlist<T>(items: &[T], each: impl Fn(&T) -> String) -> String {
+    format!("[{}]", items.iter().map(each).collect::<Vec<_>>().join(","))
+}
+
+fn jnames<S: AsRef<str>>(names: &[S]) -> String {
+    jlist(names, |s| format!("{:?}", s.as_ref()))
+}
+
+/// `e` as a request element (the kinds these tests use).
+fn element_json(e: &Element) -> String {
+    let id = &e.id;
+    match &e.kind {
+        ElementKind::Impedance { a, b, z } => format!(
+            r#"{{"id":"{id}","kind":"impedance","a":"{a}","b":"{b}","z":{}}}"#,
+            jpair(*z)
+        ),
+        ElementKind::IdealSource { pos, neg, emf } => format!(
+            r#"{{"id":"{id}","kind":"ideal_source","pos":"{pos}","neg":"{neg}","emf":{}}}"#,
+            jpair(*emf)
+        ),
+        ElementKind::TheveninSource { pos, neg, emf, z } => format!(
+            r#"{{"id":"{id}","kind":"thevenin_source","pos":"{pos}","neg":"{neg}","emf":{},"z":{}}}"#,
+            jpair(*emf),
+            jpair(*z)
+        ),
+        ElementKind::Series {
+            from,
+            to,
+            z,
+            shunt_half,
+        } => format!(
+            r#"{{"id":"{id}","kind":"series","from":{},"to":{},"z":{}{}}}"#,
+            jnames(from),
+            jnames(to),
+            jlist(z, |&v| jpair(v)),
+            shunt_half.as_ref().map_or_else(String::new, |y| format!(
+                ",\"shunt_half\":{}",
+                jlist(y, |&v| jpair(v))
+            ))
+        ),
+        ElementKind::CurrentSource { from, to, current } => format!(
+            r#"{{"id":"{id}","kind":"current_source","from":"{from}","to":"{to}","current":{}}}"#,
+            jpair(*current)
+        ),
+        ElementKind::IdealConnection { a, b } => {
+            format!(r#"{{"id":"{id}","kind":"ideal_connection","a":"{a}","b":"{b}"}}"#)
+        }
+        _ => format!("{{\"id\":\"{id}\",\"kind\":\"no request form in these tests\"}}"),
+    }
+}
+
+/// The request of `spec`, followed by `tail`.
+fn request_of(spec: &NetworkSpec, tail: &str) -> String {
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":{:?},
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":{:?},"nodes":{},
+  "elements":[{}]{tail}}}"#,
+        spec.frequency_hz,
+        spec.reference,
+        jnames(&spec.nodes),
+        spec.elements
+            .iter()
+            .map(element_json)
+            .collect::<Vec<_>>()
+            .join(","),
+    )
+}
+
+fn el_named(id: &str, kind: ElementKind) -> Element {
+    Element {
+        id: id.into(),
+        kind,
+    }
+}
+
+fn el_z(id: &str, a: &str, b: &str, re: f64, im: f64) -> Element {
+    el_named(
+        id,
+        ElementKind::Impedance {
+            a: a.into(),
+            b: b.into(),
+            z: C64::new(re, im),
+        },
+    )
+}
+
+fn el_e(id: &str, pos: &str, re: f64, im: f64) -> Element {
+    el_named(
+        id,
+        ElementKind::IdealSource {
+            pos: pos.into(),
+            neg: "gnd".into(),
+            emf: C64::new(re, im),
+        },
+    )
+}
+
+fn el_series(id: &str, from: &[&str], to: &[&str], z: Vec<C64>) -> Element {
+    el_named(
+        id,
+        ElementKind::Series {
+            from: from.iter().map(|n| (*n).to_string()).collect(),
+            to: to.iter().map(|n| (*n).to_string()).collect(),
+            z,
+            shunt_half: None,
+        },
+    )
+}
+
+fn net(nodes: &[&str], elements: Vec<Element>) -> NetworkSpec {
+    NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: nodes.iter().map(|n| (*n).to_string()).collect(),
+        elements,
+    }
+}
+
+/// App. B.16: in-phase 1 V sources feed `f` through 1 + j0.1 and
+/// 0.1 + j2 ohm.
+fn b16_network() -> NetworkSpec {
+    net(
+        &["gnd", "s1", "s2", "f"],
+        vec![
+            el_e("e1", "s1", 1.0, 0.0),
+            el_e("e2", "s2", 1.0, 0.0),
+            el_z("z1", "s1", "f", 1.0, 0.1),
+            el_z("z2", "s2", "f", 0.1, 2.0),
+        ],
+    )
+}
+
+/// One R-L model, every impedance at X/R 4: a 277 V Thevenin source, a
+/// feeder to `u` and a line on to `f`, unloaded.
+fn rl_network() -> NetworkSpec {
+    net(
+        &["gnd", "s", "u", "f"],
+        vec![
+            el_named(
+                "src",
+                ElementKind::TheveninSource {
+                    pos: "s".into(),
+                    neg: "gnd".into(),
+                    emf: C64::new(277.0, 0.0),
+                    z: C64::new(0.02, 0.08),
+                },
+            ),
+            el_z("feed", "s", "u", 0.1, 0.4),
+            el_series("line", &["u"], &["f"], vec![C64::new(0.05, 0.2)]),
+        ],
+    )
+}
+
+/// Two sources 30 degrees apart feeding `p` and `q` at X/R 4, which only a
+/// fault between them connects.
+fn two_phases_network() -> NetworkSpec {
+    net(
+        &["gnd", "s1", "s2", "p", "q"],
+        vec![
+            el_e("e1", "s1", 1.0, 0.0),
+            el_e("e2", "s2", 0.866_025_403_784_438_6, 0.5),
+            el_z("z1", "s1", "p", 1.0, 4.0),
+            el_z("z2", "s2", "q", 0.5, 2.0),
+        ],
+    )
+}
+
+/// A feeder and a line to `f`, with two resistive loads and a reactor at
+/// `u`: the R network shorts the reactor, the X network both loads.
+fn shorted_upstream_network() -> NetworkSpec {
+    net(
+        &["gnd", "s", "u", "f"],
+        vec![
+            el_e("e", "s", 1.0, 0.0),
+            el_z("feed", "s", "u", 0.1, 0.5),
+            el_z("line", "u", "f", 0.05, 0.2),
+            el_z("m_load", "u", "gnd", 5.0, 0.0),
+            el_z("c_load", "u", "gnd", 3.0, 0.0),
+            el_z("a_reactor", "u", "gnd", 0.0, 8.0),
+        ],
+    )
+}
+
+fn xr_tail(id: &str, at: &[&str]) -> String {
+    format!(r#","xr":[{{"id":{id:?},"at":{}}}]"#, jnames(at))
+}
+
+/// fs-acnet's `peak_equivalent_xr` of `spec` at `at` (one or two nodes).
+fn library_peak(
+    spec: &NetworkSpec,
+    at: &[&str],
+) -> Result<fs_acnet::PeakEquivalentXr, fs_acnet::AcNetError> {
+    let dp = match at {
+        [p, q] => fs_acnet::DrivingPoint::Between((*p).into(), (*q).into()),
+        _ => fs_acnet::DrivingPoint::ToReference(
+            at.first().map_or_else(String::new, |p| (*p).into()),
+        ),
+    };
+    with_cx(|cx| fs_acnet::peak_equivalent_xr(spec, &dp, cx))
+}
+
+/// The receipt's `xr` entry for `id` at `at`, written from fs-acnet's
+/// result `p` and the reason's text, when both ratios, the separate
+/// reduction and both factors exist.
+fn xr_entry(id: &str, at: &[&str], p: &fs_acnet::PeakEquivalentXr, reason: &str) -> Option<String> {
+    let ratio = p.xr.complex_thevenin.ok()?;
+    let s = p.xr.separate_rx.as_ref().ok()?;
+    let factor = |f: &Result<fs_acnet::PeakFactor, fs_acnet::PeakFactorUndefined>| {
+        f.as_ref().ok().map(|f| {
+            format!(
+                "{{\"x_over_r\":{},\"factor\":{},\"peak_a\":{}}}",
+                jnum(f.x_over_r),
+                jnum(f.factor),
+                jnum(f.peak_a)
+            )
+        })
+    };
+    Some(format!(
+        "{{\"id\":{id:?},\"at\":{},\"z_ohm\":{},\"i_sym_a\":{},\"complex_thevenin\":{{\"x_over_r\":{}}},\"separate_rx\":{{\"r_sep_ohm\":{},\"x_sep_ohm\":{},\"x_over_r\":{},\"shorted_in_r_network\":{},\"shorted_in_x_network\":{}}},\"peak_equivalent_xr\":{{\"label\":{:?},\"reason\":{reason},\"complex_thevenin\":{},\"separate_rx\":{}}},\"domains\":{{\"complex_thevenin\":{:?},\"separate_rx\":{:?},\"peak_equivalent_xr\":{:?}}}}}",
+        jnames(at),
+        jpair(p.xr.z_ohm),
+        jnum(p.i_sym_a?),
+        jnum(ratio),
+        jnum(s.r_sep_ohm),
+        jnum(s.x_sep_ohm),
+        jnum(s.x_over_r),
+        jnames(&s.shorted_in_r_network),
+        jnames(&s.shorted_in_x_network),
+        p.label.label(),
+        factor(&p.complex_thevenin)?,
+        factor(&p.separate_rx)?,
+        fs_acnet::COMPLEX_THEVENIN_DOMAIN,
+        fs_acnet::SEPARATE_RX_DOMAIN,
+        fs_acnet::PEAK_EQUIVALENT_XR_DOMAIN,
+    ))
+}
+
+/// A network whose ratios and factors all exist: name, network, driving
+/// point, and the receipt text of the label's reason.
+type XrCase = (&'static str, NetworkSpec, Vec<&'static str>, &'static str);
+
+fn xr_cases() -> Vec<XrCase> {
+    let mut shunted = rl_network();
+    if let ElementKind::Series { shunt_half, .. } = &mut shunted.elements[2].kind {
+        *shunt_half = Some(vec![C64::new(0.0, 1e-4)]);
+    }
+    let mut injected = rl_network();
+    injected.elements.push(el_named(
+        "inj",
+        ElementKind::CurrentSource {
+            from: "gnd".into(),
+            to: "u".into(),
+            current: C64::new(1.0, 0.0),
+        },
+    ));
+    let mut loaded = rl_network();
+    loaded.elements.push(el_z("load", "u", "gnd", 2.0, 8.0));
+    vec![
+        (
+            "b16",
+            b16_network(),
+            vec!["f"],
+            r#"{"kind":"several_ratios","first":"z1","second":"z2"}"#,
+        ),
+        ("one-rl", rl_network(), vec!["f"], "null"),
+        ("two-phases", two_phases_network(), vec!["p", "q"], "null"),
+        (
+            "shorted-upstream",
+            shorted_upstream_network(),
+            vec!["f"],
+            r#"{"kind":"several_ratios","first":"a_reactor","second":"c_load"}"#,
+        ),
+        (
+            "line-shunt",
+            shunted,
+            vec!["f"],
+            r#"{"kind":"shunt_admittance","element":"line"}"#,
+        ),
+        (
+            "current-source",
+            injected,
+            vec!["f"],
+            r#"{"kind":"current_source","element":"inj"}"#,
+        ),
+        (
+            "prefault-load",
+            loaded,
+            vec!["f"],
+            r#"{"kind":"prefault_current","element":"feed"}"#,
+        ),
+    ]
+}
+
+/// `i_sym_a` and both peak factors of the first `xr` entry in `receipt`.
+fn peak_numbers(receipt: &str) -> (f64, f64, f64) {
+    let peak = &receipt[receipt.find("\"peak_equivalent_xr\":").unwrap_or(0)..];
+    let separate = &peak[peak.find("\"separate_rx\":").unwrap_or(0)..];
+    (
+        number_after(receipt, "\"i_sym_a\":"),
+        number_after(peak, "\"factor\":"),
+        number_after(separate, "\"factor\":"),
+    )
+}
+
+#[test]
+fn xr_through_the_verb_is_fs_acnet_peak_equivalent_xr() {
+    let mut receipts = Vec::new();
+    for (name, spec, at, reason) in xr_cases() {
+        let path = write(
+            &format!("xr_{name}"),
+            &request_of(&spec, &xr_tail(name, &at)),
+        );
+        let out = run(&path);
+        let library = library_peak(&spec, &at);
+        let want = library
+            .as_ref()
+            .ok()
+            .and_then(|p| xr_entry(name, &at, p, reason));
+        verdict(
+            &format!("xr/{name}-library-parity"),
+            out.exit_code == 0
+                && out.stderr.is_empty()
+                && want.as_ref().is_some_and(|w| {
+                    out.stdout
+                        .contains(&format!("\"faults\":[],\"xr\":[{w}],\"no_claim\":"))
+                }),
+            &format!(
+                "expected {want:?} from {library:?}; {}{}",
+                out.stdout, out.stderr
+            ),
+        );
+        if name == "b16" {
+            binary_parity("xr/b16-library-binary-parity", &path, &out);
+        }
+        receipts.push((name, out.stdout));
+    }
+    let receipt = |name: &str| {
+        receipts
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or("", |(_, s)| s.as_str())
+    };
+    let rel = |a: f64, b: f64| ((a - b) / b).abs();
+    // O1 (App. B.16) and Counterexample E: the complex ratio's factor
+    // 1.014579196, and the separate ratio 22/21's 1.077364446547285.
+    let (_, complex, separate) = peak_numbers(receipt("b16"));
+    verdict(
+        "xr/b16-factors",
+        (complex - 1.014_579_196).abs() <= 1e-9
+            && (separate - 1.077_364_446_547_285).abs() <= 1e-15
+            && receipt("b16").contains("\"label\":\"estimate(single_rl_equivalent)\""),
+        &format!("{complex} and {separate}"),
+    );
+    // One R-L model: I_sym = 277 / (0.17 sqrt(17)), both factors kappa(4).
+    let one = receipt("one-rl");
+    let (i_sym, complex, separate) = peak_numbers(one);
+    let peak_a = number_after(&one[one.find("\"factor\":").unwrap_or(0)..], "\"peak_a\":");
+    verdict(
+        "xr/one-rl-exact",
+        rel(i_sym, 277.0 / (0.17 * 17f64.sqrt())) <= 1e-14
+            && (complex - 1.477_393_063_716_972_8).abs() <= 1e-15
+            && complex.to_bits() == separate.to_bits()
+            && rel(peak_a, 825.690_790_295_628) <= 1e-14
+            && one.contains("\"label\":\"exact(single_rl)\",\"reason\":null,"),
+        &format!("I_sym {i_sym}, factors {complex} and {separate}, peak {peak_a} A"),
+    );
+    // Between p and q: I_sym = |E1 - E2| / |Z1 + Z2| = 2 sin 15 / (1.5 sqrt(17)).
+    let (i_sym, _, _) = peak_numbers(receipt("two-phases"));
+    let want = (2.0 - 3f64.sqrt()).sqrt() / (1.5 * 17f64.sqrt());
+    verdict(
+        "xr/two-phases-between",
+        rel(i_sym, want) <= 1e-14 && receipt("two-phases").contains("\"at\":[\"p\",\"q\"],"),
+        &format!("I_sym {i_sym} vs {want}"),
+    );
+    let shorted = receipt("shorted-upstream");
+    let (r_sep, x_sep) = (
+        number_after(shorted, "\"r_sep_ohm\":"),
+        number_after(shorted, "\"x_sep_ohm\":"),
+    );
+    verdict(
+        "xr/shorted-lists",
+        shorted.contains(
+            "\"shorted_in_r_network\":[\"a_reactor\"],\"shorted_in_x_network\":[\"c_load\",\"m_load\"]}",
+        ) && rel(r_sep, 0.05) <= 1e-14
+            && rel(x_sep, 0.2) <= 1e-14,
+        &format!("R_sep {r_sep}, X_sep {x_sep}"),
+    );
+}
+
+#[test]
+fn xr_values_that_do_not_exist_are_not_computed() {
+    let source = || el_e("e", "s", 1.0, 0.0);
+    let mut bolted = rl_network();
+    bolted.elements.push(el_named(
+        "bolt",
+        ElementKind::IdealConnection {
+            a: "f".into(),
+            b: "gnd".into(),
+        },
+    ));
+    let pure_x = |x: f64| C64::new(0.0, x);
+    let cases: [(&str, NetworkSpec, &str, [&str; 2]); 5] = [
+        (
+            "lossless",
+            net(
+                &["gnd", "s", "f"],
+                vec![source(), el_z("reactor", "s", "f", 0.0, 0.5)],
+            ),
+            "f",
+            [
+                r#""complex_thevenin":{"not_computed":"zero_resistance"},"separate_rx":{"not_computed":"separate_rx_undefined","part":"resistance","cause":"shorted_at_driving_point","element":"reactor","error":null},"#,
+                r#""complex_thevenin":{"not_computed":"ratio_not_computed"},"separate_rx":{"not_computed":"ratio_not_computed"}},"#,
+            ],
+        ),
+        (
+            "capacitive",
+            net(
+                &["gnd", "s", "f"],
+                vec![source(), el_z("cap", "s", "f", 1.0, -2.0)],
+            ),
+            "f",
+            [
+                r#""complex_thevenin":{"x_over_r":-2.0},"#,
+                r#""complex_thevenin":{"not_computed":"negative_ratio"},"separate_rx":{"not_computed":"negative_ratio"}},"#,
+            ],
+        ),
+        (
+            "bolted",
+            bolted,
+            "f",
+            [
+                r#""i_sym_a":null,"complex_thevenin":{"not_computed":"zero_resistance"},"separate_rx":{"not_computed":"separate_rx_undefined","part":"resistance","cause":"shorted_at_driving_point","element":null,"error":null},"#,
+                r#""complex_thevenin":{"not_computed":"ratio_not_computed"},"separate_rx":{"not_computed":"ratio_not_computed"}},"#,
+            ],
+        ),
+        (
+            "resistor-across-a-source",
+            net(
+                &["gnd", "s", "f"],
+                vec![
+                    source(),
+                    el_z("r_across", "s", "gnd", 10.0, 0.0),
+                    el_z("feed", "s", "f", 0.1, 0.3),
+                    el_z("load", "f", "gnd", 3.0, 1.0),
+                ],
+            ),
+            "f",
+            [
+                r#""separate_rx":{"not_computed":"separate_rx_undefined","part":"reactance","cause":"refused","element":"r_across","error":"acnet.inconsistent_ideal_source"},"#,
+                r#""separate_rx":{"not_computed":"ratio_not_computed"}},"#,
+            ],
+        ),
+        (
+            "not-separable",
+            net(
+                &["gnd", "s", "a", "b"],
+                vec![
+                    source(),
+                    el_series(
+                        "cable2",
+                        &["s", "s"],
+                        &["a", "b"],
+                        vec![pure_x(0.5), pure_x(0.1), pure_x(0.1), pure_x(0.6)],
+                    ),
+                    el_z("la", "a", "gnd", 1.0, 0.5),
+                    el_z("lb", "b", "gnd", 1.0, 0.5),
+                ],
+            ),
+            "a",
+            [
+                r#""separate_rx":{"not_computed":"separate_rx_undefined","part":"resistance","cause":"not_separable","element":"cable2","error":null},"#,
+                r#""separate_rx":{"not_computed":"ratio_not_computed"}},"#,
+            ],
+        ),
+    ];
+    for (name, spec, at, needles) in cases {
+        let out = run(&write(
+            &format!("xr_undefined_{name}"),
+            &request_of(&spec, &xr_tail(name, &[at])),
+        ));
+        verdict(
+            &format!("xr-not-computed/{name}"),
+            out.exit_code == 0
+                && out.stderr.is_empty()
+                && needles.iter().all(|n| out.stdout.contains(n)),
+            &format!("{}{}", out.stdout, out.stderr),
+        );
+    }
+}
+
+/// The `xr` refusals.
+fn xr_refusals() -> Vec<StudyRefusal> {
+    let b16 = |tail: &str| request_of(&b16_network(), tail);
+    vec![
+        (
+            "xr-with-the-nonlinear-block",
+            b10_request(
+                0.95,
+                30.0,
+                &format!("{}{}", nonlinear_block(0, 0, 30), xr_tail("x", &["bus"])),
+            ),
+            4,
+            ["acnet.unsupported", "xr with the nonlinear block"],
+        ),
+        (
+            "xr-with-continuation",
+            b10_request(
+                0.95,
+                30.0,
+                &format!("{}{}", traced_tail(), xr_tail("x", &["bus"])),
+            ),
+            4,
+            ["acnet.unsupported", "xr with the nonlinear block"],
+        ),
+        (
+            "xr-unknown-node",
+            b16(&xr_tail("x", &["nowhere"])),
+            4,
+            [
+                "acnet.unknown_terminal",
+                r#"xr[0] \"x\": Thevenin terminal \"nowhere\""#,
+            ],
+        ),
+        (
+            "xr-three-nodes",
+            b16(&xr_tail("x", &["f", "s1", "s2"])),
+            3,
+            ["acnet.input", "xr[0].at names 3 nodes"],
+        ),
+        (
+            "xr-no-node",
+            b16(&xr_tail("x", &[])),
+            3,
+            ["acnet.input", "xr[0].at names 0 nodes"],
+        ),
+        (
+            "xr-duplicate-id",
+            b16(r#","xr":[{"id":"x","at":["f"]},{"id":"x","at":["s1"]}]"#),
+            3,
+            ["acnet.input", r#"request.xr: duplicate id \"x\""#],
+        ),
+        (
+            "xr-unknown-field",
+            b16(r#","xr":[{"id":"x","at":["f"],"peak":false}]"#),
+            3,
+            ["acnet.input", r#"xr[0]: unknown field \"peak\""#],
+        ),
+        (
+            "xr-not-an-array",
+            b16(r#","xr":{"id":"x","at":["f"]}"#),
+            3,
+            ["acnet.input", "request.xr must be an array"],
+        ),
+    ]
+}
+
+/// The `unbalance` refusals.
+fn unbalance_refusals() -> Vec<StudyRefusal> {
+    let unbalance =
+        |entries: &str| request_of(&b16_network(), &format!(",\"unbalance\":[{entries}]"));
+    let entry = r#"{"id":"u","lines":["s1","s2","f"],"rotation":"abc"}"#;
+    vec![
+        (
+            "unbalance-two-lines",
+            unbalance(r#"{"id":"u","lines":["s1","s2"],"rotation":"abc"}"#),
+            3,
+            ["acnet.input", "unbalance[0].lines names 2 nodes"],
+        ),
+        (
+            "unbalance-rotation-missing",
+            unbalance(r#"{"id":"u","lines":["s1","s2","f"]}"#),
+            3,
+            [
+                "acnet.input",
+                "unbalance[0]: missing required field rotation",
+            ],
+        ),
+        (
+            "unbalance-rotation-unknown",
+            unbalance(r#"{"id":"u","lines":["s1","s2","f"],"rotation":"cba"}"#),
+            3,
+            ["acnet.input", "unbalance[0].rotation must be"],
+        ),
+        (
+            "unbalance-unknown-node",
+            unbalance(r#"{"id":"u","lines":["s1","s2","nowhere"],"rotation":"abc"}"#),
+            3,
+            [
+                "acnet.input",
+                r#"unbalance[0].lines[2] \"nowhere\" is not in request.nodes"#,
+            ],
+        ),
+        (
+            "unbalance-node-twice",
+            unbalance(r#"{"id":"u","lines":["s1","f","s1"],"rotation":"abc"}"#),
+            3,
+            ["acnet.input", r#"unbalance[0].lines names \"s1\" twice"#],
+        ),
+        (
+            "unbalance-duplicate-id",
+            unbalance(&format!("{entry},{entry}")),
+            3,
+            ["acnet.input", r#"request.unbalance: duplicate id \"u\""#],
+        ),
+    ]
+}
+
+#[test]
+fn xr_and_unbalance_refusals_carry_stable_codes() {
+    for (name, body, code, needles) in xr_refusals().into_iter().chain(unbalance_refusals()) {
+        let out = run(&write(&format!("derived_{name}"), &body));
+        verdict(
+            &format!("derived-refuse/{name}"),
+            out.exit_code == code
+                && out.stdout.is_empty()
+                && needles.iter().all(|n| out.stderr.contains(n)),
+            &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+        );
+    }
+    let help = cli("derived-help", ["acnet".to_string(), "--help".to_string()]);
+    verdict(
+        "derived-help",
+        help.stdout
+            .contains("xr [{id, at [p] | [p, q]}]: X/R at the driving point")
+            && help
+                .stdout
+                .contains("unbalance [{id, lines [a, b, c], rotation: abc | acb}]")
+            && help.stdout.contains("nor with xr."),
+        "documents the xr and unbalance blocks",
+    );
+}
+
+/// Line-to-line 480, 470 and 460 V (the ACNET-06 sizing's example): the
+/// lines held at 0, -480 and (x, y) V behind delta loads.
+fn unbalanced_network() -> NetworkSpec {
+    let x = -230.3125_f64;
+    let y = (460.0_f64 * 460.0 - x * x).sqrt();
+    net(
+        &["gnd", "a", "b", "c"],
+        vec![
+            el_e("va", "a", 0.0, 0.0),
+            el_e("vb", "b", -480.0, 0.0),
+            el_e("vc", "c", x, y),
+            el_z("zab", "a", "b", 10.0, 2.0),
+            el_z("zbc", "b", "c", 12.0, 3.0),
+            el_z("zca", "c", "a", 9.0, 1.0),
+        ],
+    )
+}
+
+/// An `unbalance` block of `lines` read both ways, as entries `abc` and
+/// `acb`.
+fn unbalance_tail(lines: [&str; 3]) -> String {
+    format!(
+        r#","unbalance":[{{"id":"abc","lines":{l},"rotation":"abc"}},{{"id":"acb","lines":{l},"rotation":"acb"}}]"#,
+        l = jnames(&lines)
+    )
+}
+
+/// One `unbalance_tail` entry's receipt text from fs-acnet, through its
+/// `definitions` key: the voltages of `lines` in `report`, read under
+/// `rotation`.
+fn unbalance_entry(
+    report: &fs_acnet::NetworkReport,
+    lines: [&str; 3],
+    id: &str,
+    rotation: fs_acnet::Rotation,
+) -> Option<String> {
+    let mut v = [C64::ZERO; 3];
+    for (slot, node) in v.iter_mut().zip(lines) {
+        *slot = report
+            .node_voltages
+            .iter()
+            .find(|x| x.node == node)?
+            .voltage;
+    }
+    let u = fs_acnet::voltage_unbalance(v, rotation).ok()?;
+    let s = &u.sequences;
+    Some(format!(
+        "{{\"id\":\"{id}\",\"lines\":{},\"rotation\":\"{id}\",\"line_to_line_v\":{},\"magnitudes_v\":{},\"average_v\":{},\"max_deviation_ratio\":{},\"negative_sequence_ratio\":{},\"sequences\":{{\"zero\":{},\"positive\":{},\"negative\":{}}},\"definitions\":",
+        jnames(&lines),
+        jlist(&u.line_to_line_v, |&z| jpair(z)),
+        jlist(&u.magnitudes_v, |&m| jnum(m)),
+        jnum(u.average_v),
+        jnum(u.max_deviation_ratio),
+        jnum(u.negative_sequence_ratio),
+        jpair(s.zero),
+        jpair(s.positive),
+        jpair(s.negative),
+    ))
+}
+
+/// One verdict: both of `out`'s `unbalance` entries are fs-acnet's, read
+/// from `report`, number for number.
+fn unbalance_parity(
+    case: &str,
+    out: &fs_cli::CommandOutput,
+    report: Option<&fs_acnet::NetworkReport>,
+    lines: [&str; 3],
+) {
+    let want = report.and_then(|r| {
+        [
+            ("abc", fs_acnet::Rotation::Abc),
+            ("acb", fs_acnet::Rotation::Acb),
+        ]
+        .into_iter()
+        .map(|(id, rotation)| unbalance_entry(r, lines, id, rotation))
+        .collect::<Option<Vec<_>>>()
+    });
+    verdict(
+        case,
+        out.exit_code == 0
+            && out.stderr.is_empty()
+            && want
+                .as_ref()
+                .is_some_and(|w| w.iter().all(|e| out.stdout.contains(e.as_str()))),
+        &format!("expected {want:?}; {}{}", out.stdout, out.stderr),
+    );
+}
+
+#[test]
+fn unbalance_reads_the_linear_steady_state() {
+    let lines = ["a", "b", "c"];
+    let spec = unbalanced_network();
+    let path = write(
+        "unbalance_480_470_460",
+        &request_of(&spec, &unbalance_tail(lines)),
+    );
+    let out = run(&path);
+    let report = with_cx(|cx| fs_acnet::factor(&spec, cx).and_then(|f| f.solve(cx)));
+    unbalance_parity(
+        "unbalance/linear-library-parity",
+        &out,
+        report.as_ref().ok(),
+        lines,
+    );
+    binary_parity("unbalance/library-binary-parity", &path, &out);
+    let s = &out.stdout;
+    let abc = object_from(s, "abc", "lines");
+    let deviation = number_after(abc, "\"max_deviation_ratio\":");
+    let negative = number_after(abc, "\"negative_sequence_ratio\":");
+    let reverse = number_after(
+        object_from(s, "acb", "lines"),
+        "\"negative_sequence_ratio\":",
+    );
+    let magnitudes = numbers_after(abc, "\"magnitudes_v\":", 3);
+    verdict(
+        "unbalance/480-470-460-hand-values",
+        (100.0 * deviation - 2.1277).abs() <= 5e-5
+            && (100.0 * negative - 2.4576).abs() <= 5e-5
+            && (negative * reverse - 1.0).abs() <= 1e-12
+            && magnitudes
+                .iter()
+                .zip([480.0, 470.0, 460.0])
+                .all(|(m, w)| (m - w).abs() <= 1e-9 * w),
+        &format!("magnitudes {magnitudes:?}; {deviation} and {negative} (acb {reverse})"),
+    );
+    // Three lines at one potential: no deviation ratio exists.
+    let mut dead = b16_network();
+    dead.nodes.extend(["x", "y", "z"].map(String::from));
+    for n in ["x", "y", "z"] {
+        dead.elements
+            .push(el_z(&format!("r{n}"), n, "gnd", 1.0, 0.0));
+    }
+    let out = run(&write(
+        "unbalance_dead_lines",
+        &request_of(
+            &dead,
+            r#","unbalance":[{"id":"dead","lines":["x","y","z"],"rotation":"abc"}]"#,
+        ),
+    ));
+    verdict(
+        "unbalance/zero-average-not-computed",
+        out.exit_code == 0
+            && out.stdout.contains(
+                r#""unbalance":[{"id":"dead","lines":["x","y","z"],"rotation":"abc","not_computed":"zero_average","definitions":"#,
+            ),
+        &format!("{}{}", out.stdout, out.stderr),
+    );
+}
+
+#[test]
+fn unbalance_reads_the_nonlinear_and_traced_steady_states_and_no_fold() {
+    // The nonlinear steady state, and the traced one at the same load.
+    let b10_lines = ["s", "bus", "gnd"];
+    let tail = |block: String| format!("{block}{}", unbalance_tail(b10_lines));
+    let out = run(&write(
+        "unbalance_b10_newton",
+        &b10_request(0.95, 30.0, &tail(nonlinear_block(0, 0, 30))),
+    ));
+    let library = with_cx(|cx| fs_acnet::solve_nonlinear(&b10_spec(0.95, 30.0), &NEWTON, cx));
+    unbalance_parity(
+        "unbalance/nonlinear-library-parity",
+        &out,
+        library.as_ref().ok().map(|r| &r.network),
+        b10_lines,
+    );
+    let out = run(&write(
+        "unbalance_b10_reached",
+        &b10_request(0.95, 30.0, &tail(traced_tail())),
+    ));
+    let library =
+        with_cx(|cx| fs_acnet::trace_load_family(&b10_spec(0.95, 30.0), &NEWTON, &TRACE, cx));
+    let reached = match &library {
+        Ok(fs_acnet::ContinuationOutcome::Reached(r)) => Some(&r.steady_state.network),
+        _ => None,
+    };
+    unbalance_parity("unbalance/reached-library-parity", &out, reached, b10_lines);
+    // A fold has no steady state of the stated network: each entry is
+    // not computed, and none is read from the nose member.
+    let out = run(&write(
+        "unbalance_b10_fold",
+        &b10_request(1.05, 30.0, &tail(traced_tail())),
+    ));
+    let s = &out.stdout;
+    let block = s
+        .find("\"unbalance\":[")
+        .zip(s.find("],\"no_claim\":"))
+        .map_or("", |(a, b)| s.get(a..b).unwrap_or(""));
+    verdict(
+        "unbalance/fold-has-no-steady-state",
+        out.exit_code == 0
+            && s.contains("\"outcome\":\"fold_indicated\",")
+            && block.contains(
+                r#"{"id":"abc","lines":["s","bus","gnd"],"rotation":"abc","not_computed":"no_steady_state","definitions":"#,
+            )
+            && block.contains(
+                r#"{"id":"acb","lines":["s","bus","gnd"],"rotation":"acb","not_computed":"no_steady_state","definitions":"#,
+            )
+            && !block.contains("\"line_to_line_v\":"),
+        &format!("{}{}", out.stdout, out.stderr),
+    );
+}
+
+/// The derived receipts' bytes, pinned from the verb at slice 4: App. B.16's
+/// `xr` with its peak, and the 480/470/460 V unbalance read both ways.
+const DERIVED_PINS: [Pin; 2] = [
+    (
+        "b16-xr",
+        0,
+        "a6869d3e8a30c20b84b3180efaaf270632e2fce5ceae8b13d1bf9a369a100c72",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "unbalance-480-470-460",
+        0,
+        "fb812bd89405275e2e25dbafd05353a73f6b20218028392a837bab68127998a3",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+];
+
+#[test]
+fn xr_and_unbalance_receipts_keep_their_bytes() {
+    let outputs = [
+        run(&write(
+            "pin_b16_xr",
+            &request_of(&b16_network(), &xr_tail("f", &["f"])),
+        )),
+        run(&write(
+            "pin_unbalance",
+            &request_of(&unbalanced_network(), &unbalance_tail(["a", "b", "c"])),
+        )),
+    ];
+    check_pins("derived-bytes", &DERIVED_PINS, outputs);
 }

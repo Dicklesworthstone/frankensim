@@ -285,8 +285,9 @@ nothing falls back to it.
     `continuation {outcome, nose_load_factor, nose_voltage_v,
     critical_node, achieved_voltage_update_v, achieved_power_mismatch_va,
     dynamic_stability: "not_assessed", family, trace, controls,
-    nonlinear_controls, nose_network}` and the fold `no_claim`.
-    `nose_network` holds the nose member's solve fields (node voltages,
+    nonlinear_controls, nose_network}` and the fold `no_claim` (and an
+    `unbalance` array of `no_steady_state` entries when the request has
+    that block, ACNET-06 slice 4). `nose_network` holds the nose member's solve fields (node voltages,
     elements through domain, and the line fields), with each ZIP load
     drawing `nose_load_factor` times its law. It is not the stated
     network.
@@ -347,6 +348,113 @@ No claim: `reached` is an equilibrium on the branch the trace followed,
 with its dynamic stability not assessed. `fold_indicated` claims neither a
 dynamic collapse nor that no other admissible operating state serves the
 stated load.
+
+## `acnet` verb: X/R, the single R-L peak and voltage unbalance (FE B-W1-ACNET-06 slice 4)
+
+Two optional top-level blocks. Each receipt array appears only when the
+request has its block, so a request without either keeps its receipt and
+diagnostics byte for byte (the linear and nonlinear pins above still
+hold). Two texts change, neither of them in a receipt: the help (also the
+usage diagnostic's message), and the unknown-request-field message, which
+now lists `xr` and `unbalance`.
+
+- `xr [{id, at}]`, with `at` `[p]` (p to the reference) or `[p, q]` (p to
+  q): fs-acnet's `peak_equivalent_xr`, which carries `x_over_r`'s result.
+  The array follows the study arrays. Each entry is `{id, at, z_ohm,
+  i_sym_a, complex_thevenin, separate_rx, peak_equivalent_xr {label,
+  reason, complex_thevenin, separate_rx}, domains {complex_thevenin,
+  separate_rx, peak_equivalent_xr}}`:
+  - `z_ohm` is the driving-point impedance, and `i_sym_a` is
+    `|V_open| / |Z|` of a bolted fault there, or `null` where that is not
+    finite;
+  - `complex_thevenin {x_over_r}`, and `separate_rx {r_sep_ohm, x_sep_ohm,
+    x_over_r, shorted_in_r_network, shorted_in_x_network}` with both lists
+    sorted;
+  - `label` is `exact(single_rl)` with `reason` `null`, or
+    `estimate(single_rl_equivalent)` with `reason {kind:
+    shunt_admittance | current_source | prefault_current, element}` or
+    `{kind: several_ratios, first, second}`;
+  - each of the two factors is `{x_over_r, factor, peak_a}`, with `peak_a`
+    = `factor` √2 `i_sym_a`. The peak is always computed; there is no
+    opt-in.
+- A value that does not exist is exit 0, written in its place:
+  - `{"not_computed":"zero_resistance"}` for the complex ratio;
+  - `{"not_computed":"separate_rx_undefined","part":"resistance"|"reactance","cause":"shorted_at_driving_point"|"not_separable"|"refused"|"ratio_overflow","element":<id>|null,"error":<code>|null}`
+    for the separate reduction, where `error` is the refusal's code when
+    `cause` is `refused`;
+  - `{"not_computed":"ratio_not_computed"|"non_finite_ratio"|"negative_ratio"|"no_finite_current"}`
+    for a factor.
+- Each `xr` entry factors the stated network again (each subtransient
+  source carrying its E''), and the separate reduction factors its two
+  reduced networks. The one-factor rule of the Thevenin and fault studies
+  does not cover `xr`.
+- `unbalance [{id, lines [a, b, c], rotation: abc | acb}]`: fs-acnet's
+  `voltage_unbalance` of the three line nodes' voltages in the receipt's
+  top-level steady state (linear, nonlinear, or continuation `reached`).
+  The array follows the study arrays, `xr`, `nonlinear` and
+  `continuation`, whichever the receipt has. Each entry is `{id, lines,
+  rotation, line_to_line_v, magnitudes_v, average_v, max_deviation_ratio,
+  negative_sequence_ratio, sequences {zero, positive, negative},
+  definitions}`, all from the line-to-line set; no line-to-neutral
+  sequences are written (W1's consumer, S2.motor_unbalance, reads
+  line-to-line).
+  - On `fold_indicated` each entry is `{id, lines, rotation,
+    "not_computed":"no_steady_state", definitions}`; nothing is read from
+    `nose_network`.
+  - A set without a ratio is exit 0, with `not_computed` `zero_average` or
+    `no_positive_sequence`. fs-acnet's other two `SequenceError` causes are
+    written the same way, as `non_finite` and `non_finite_result`.
+
+Refusals:
+- `acnet.unsupported` (exit 4): `xr` with the `nonlinear` block, and so
+  with `continuation`. X/R is of the linear network, fs-acnet refuses a
+  ZIP load there, and the verb does not linearize a nonlinear steady
+  state.
+- An fs-acnet refusal in an `xr` entry names it, as `xr[i] "id": ...`, and
+  refuses the whole run (exit 4), for example `acnet.unknown_terminal`.
+- `acnet.input` (exit 3): an `at` of other than one or two nodes; `lines`
+  of other than three nodes, with an undeclared node, or naming one twice;
+  a missing or unknown `rotation`; duplicate ids; an unknown field; a block
+  that is not an array.
+
+Tests (`tests/acnet_cli.rs`). Each network is written once as an
+fs-acnet `NetworkSpec`, and its request is written from it:
+- Seven networks through `xr`, each entry equal to fs-acnet's
+  `peak_equivalent_xr`, number for number:
+  - App. B.16: `estimate`, `several_ratios` z1/z2, factors 1.014579196 (to
+    1e-9) and 1.077364446547285;
+  - one R-L model at X/R 4: `exact`, `I_sym` 277 / (0.17 √17) and
+    `peak_a` 825.690790295628 A to 1e-14, both factors κ(4);
+  - two sources 30° apart, between p and q: `exact`, `I_sym`
+    2 sin 15° / (1.5 √17) to 1e-14;
+  - a network whose reductions short `["a_reactor"]` and
+    `["c_load","m_load"]`;
+  - one network for each other reason: `shunt_admittance`,
+    `current_source` and `prefault_current`.
+  The B.16 receipt from the built binary is the same bytes.
+- `not_computed`: a lossless path, a capacitive path, a bolted driving
+  point (`i_sym_a` and `element` null), a resistor across an ideal source
+  (`refused`, `acnet.inconsistent_ideal_source`), and a two-conductor
+  branch without resistance (`not_separable`).
+- `unbalance`:
+  - the 480/470/460 V set at 2.1277 % and 2.4576 % (to 5e-5 percentage
+    points), `acb` the reciprocal ratio to 1e-12, equal to fs-acnet's on
+    the linear solve and the binary's bytes;
+  - three lines at one potential give `zero_average`;
+  - App. B.10 at 0.95 `P_max` through `nonlinear` and through
+    `continuation` (`reached`), each equal to fs-acnet's on that steady
+    state;
+  - at 1.05 `P_max`, the fold gives `no_steady_state` for both entries.
+- Every refusal above, and the help text.
+- BLAKE3 of two receipts, pinned from the verb at this slice: B.16's `xr`,
+  and the 480/470/460 V `unbalance` read both ways.
+- Claim words, as above, for every new receipt and diagnostic.
+
+No claim: `peak_a` is the first peak of a single R-L branch at the worst
+closing angle from zero prefault current. An `estimate` label says the
+network is not one R-L model. No multimode peak (B-W1-ACNET-14),
+decrement, equipment duty or code finding is claimed. The unbalance
+figures are of the stated steady state's line-to-line voltages.
 
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
