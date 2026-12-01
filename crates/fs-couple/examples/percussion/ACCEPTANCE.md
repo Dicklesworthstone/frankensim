@@ -29,6 +29,34 @@ refusal, exhausted budget or failed required audio comparison fails the lane.
 Current narrow-band or slow configurations can fail. Retain the output from
 the failed run to identify the offending strike and measurement.
 
+The public kit requests specimen-specific acoustic fits with a 40 Hz lower
+endpoint. The upper endpoints are 350 Hz for kick, 1,000 Hz for both snares,
+700 Hz for the 10- and 12-inch toms, 550 Hz for the 14-inch tom, 400 Hz for
+floor tom, 650 Hz for all hat states, and 600 Hz for crash and ride. The ride
+uses an estimated crash-derived fit with a finite receiver. These settings
+keep the meshes within the solver's wavelength limit. The native fit audit
+still has to succeed, and the recording-based gates still measure the WAV
+through 10 kHz. A narrow fitted band can therefore yield a failing audio score.
+
+## Check an existing one-shot
+
+To check audio before using it in a production, pass a 48 kHz signed 16-bit
+PCM WAV and its piece name. For a snare pair, use takes with the same strike
+position and velocity. Omit `--snare-off-wav` to check one hit on its own.
+
+```sh
+python3 apps/instrument-lab/tools/percussion_bench.py \
+    --piece snare --wav exports/snare-on.wav --snare-off-wav exports/snare-off.wav \
+    --out results/exported-snares
+```
+
+The command returns a nonzero exit status if an input is invalid or a measured
+gate fails. `wav-check.json` records each file's digest, frame count, measured
+values, failed intervals and the optional wire comparison. It uses the same
+analysis horizon and recording limits as a newly rendered shot. A short file
+contributes only its observed audio. The full render grid and its native
+receipts are required to establish a passing instrument claim.
+
 ## What is measured
 
 The bench aligns at the first crossing of −40 dB relative to the peak of a
