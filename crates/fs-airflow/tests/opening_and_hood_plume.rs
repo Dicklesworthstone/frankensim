@@ -556,3 +556,50 @@ fn planted_negative_domain_refusals_for_opening_and_hood_plume() {
         })
     ));
 }
+
+#[cfg(feature = "psychrometrics")]
+#[test]
+fn mixed_psychrometric_observations_drive_doorway_exchange_on_a_moist_mass_basis() {
+    use fs_airflow::opening::solve_gosney_olama_with_psychrometrics;
+    use fs_thermochem::psychrometrics::{Mode, Spec, state};
+
+    let pressure = 82_000.0;
+    let door = DoorwaySpec::gosney_olama(1.0, 2.1).with_barometric_pressure_pa(pressure);
+    let warm = state(Mode::IdealGasHw, pressure, 303.15, 293.15, Spec::TTwb).unwrap();
+    let cold = state(Mode::IdealGasHw, pressure, 263.15, 0.65, Spec::TPhi).unwrap();
+    let solution = solve_gosney_olama_with_psychrometrics(
+        door,
+        (Spec::TTwb, 303.15, 293.15),
+        (Spec::TW, cold.temperature_k, cold.humidity_ratio),
+    )
+    .unwrap();
+    assert_eq!(solution.mode, Mode::IdealGasHw);
+    let sol = solution.exchange;
+    let rho_warm = (1.0 + warm.humidity_ratio) / warm.specific_volume_m3_per_kg_dry_air;
+    let rho_cold = (1.0 + cold.humidity_ratio) / cold.specific_volume_m3_per_kg_dry_air;
+    let mass_flow = sol.mass_flow_in_kg_s;
+    assert!(mass_flow > 0.0);
+    assert_eq!(mass_flow, sol.mass_flow_out_kg_s);
+    assert!((sol.volume_flow_in_m3_s * rho_warm - mass_flow).abs() < 1.0e-10);
+    assert!((sol.volume_flow_out_m3_s * rho_cold - mass_flow).abs() < 1.0e-10);
+    let heat = mass_flow * (warm.enthalpy_j_per_kg_dry_air / (1.0 + warm.humidity_ratio)
+        - cold.enthalpy_j_per_kg_dry_air / (1.0 + cold.humidity_ratio));
+    assert!((sol.total_infiltration_power_w - heat).abs() < 1.0e-6);
+    assert!((sol.sensible_infiltration_power_w + sol.latent_infiltration_power_w - heat).abs() < 1.0e-6);
+    assert!(sol.frost_fusion_power_w > 0.0);
+}
+
+#[cfg(feature = "psychrometrics")]
+#[test]
+fn psychrometric_doorway_names_the_side_of_an_inconsistent_measurement() {
+    use fs_airflow::opening::{PsychrometricOpeningError, solve_gosney_olama_with_psychrometrics};
+    use fs_thermochem::psychrometrics::Spec;
+
+    let error = solve_gosney_olama_with_psychrometrics(
+        DoorwaySpec::gosney_olama(1.0, 2.1),
+        (Spec::TPhi, 298.15, 0.4),
+        (Spec::TTdp, 278.15, 290.15),
+    )
+    .unwrap_err();
+    assert!(matches!(error, PsychrometricOpeningError::AirState { side: "enclosure", .. }));
+}

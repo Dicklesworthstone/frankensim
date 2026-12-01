@@ -449,6 +449,121 @@ pub fn solve_gosney_olama_infiltration(
     let amb = evaluate_moist_air("ambient", ambient, doorway.barometric_pressure_pa)?;
     let enc = evaluate_moist_air("enclosure", enclosure, doorway.barometric_pressure_pa)?;
 
+    solve_resolved_opening(doorway, amb, enc)
+}
+
+/// Failure to resolve either side's air properties or evaluate the doorway exchange.
+#[cfg(feature = "psychrometrics")]
+#[derive(Debug)]
+pub enum PsychrometricOpeningError {
+    /// The observation pair for the named side does not define an admitted air state.
+    AirState {
+        /// Doorway side, either `ambient` or `enclosure`.
+        side: &'static str,
+        /// Thermochemical refusal for these measurements.
+        source: fs_thermochem::psychrometrics::PsyError,
+    },
+    /// Invalid doorway geometry or a failure in the counterflow solve.
+    Opening(OpeningError),
+}
+
+#[cfg(feature = "psychrometrics")]
+impl fmt::Display for PsychrometricOpeningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AirState { side, source } => write!(f, "{side} air state: {source}"),
+            Self::Opening(error) => error.fmt(f),
+        }
+    }
+}
+
+#[cfg(feature = "psychrometrics")]
+impl std::error::Error for PsychrometricOpeningError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::AirState { source, .. } => Some(source),
+            Self::Opening(error) => Some(error),
+        }
+    }
+}
+
+/// A doorway exchange retaining the property model used to resolve both air states.
+#[cfg(feature = "psychrometrics")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PsychrometricOpeningSolution {
+    /// Thermodynamic model used for both sides of the doorway.
+    pub mode: fs_thermochem::psychrometrics::Mode,
+    /// Counterflow, heat loads, and resolved ambient and enclosure properties.
+    pub exchange: GosneyOlamaSolution,
+}
+
+/// Run the doorway exchange from two independently specified psychrometric
+/// observation pairs at the doorway's common barometric pressure. The tuple
+/// contains the [specification](fs_thermochem::psychrometrics::Spec) and its
+/// two SI coordinates in the declared order. For example, the kitchen side
+/// can use dry-bulb and wet-bulb temperatures while the cooler uses dry-bulb
+/// temperature and humidity ratio.
+///
+/// Uses the ideal-gas Hyland–Wexler state model. The existing
+/// [temperature/RH solver](solve_gosney_olama_infiltration) uses IAPWS
+/// saturation curves. Both paths use the same Gosney–Olama counterflow law.
+///
+/// Enable the `psychrometrics` feature to supply measured coordinate pairs.
+/// The temperatures in this example are kelvin and the cooler humidity ratio
+/// is kg water vapor per kg dry air.
+///
+/// ```
+/// use fs_airflow::opening::{DoorwaySpec, solve_gosney_olama_with_psychrometrics};
+/// use fs_thermochem::psychrometrics::{Mode, Spec};
+///
+/// let door = DoorwaySpec::gosney_olama(1.0, 2.1);
+/// let solution = solve_gosney_olama_with_psychrometrics(
+///     door,
+///     (Spec::TTwb, 303.15, 293.15),
+///     (Spec::TW, 277.15, 0.003),
+/// )?;
+/// assert_eq!(solution.mode, Mode::IdealGasHw);
+/// assert!(solution.exchange.total_refrigeration_load_w > 0.0);
+/// # Ok::<(), fs_airflow::opening::PsychrometricOpeningError>(())
+/// ```
+#[cfg(feature = "psychrometrics")]
+pub fn solve_gosney_olama_with_psychrometrics(
+    doorway: DoorwaySpec,
+    ambient: (fs_thermochem::psychrometrics::Spec, f64, f64),
+    enclosure: (fs_thermochem::psychrometrics::Spec, f64, f64),
+) -> Result<PsychrometricOpeningSolution, PsychrometricOpeningError> {
+    use fs_thermochem::psychrometrics::{Mode, state};
+
+    validate_doorway(doorway).map_err(PsychrometricOpeningError::Opening)?;
+    let mode = Mode::IdealGasHw;
+    let resolve = |side, (spec, a, b)| -> Result<MoistAirProperties, PsychrometricOpeningError> {
+        let air = state(mode, doorway.barometric_pressure_pa, a, b, spec)
+            .map_err(|source| PsychrometricOpeningError::AirState { side, source })?;
+        // Properties from the canonical solver use a kg-dry-air basis. The
+        // counterflow law transports kg of the complete moist-air mixture.
+        let moist_mass_per_kg_dry = 1.0 + air.humidity_ratio;
+        Ok(MoistAirProperties {
+            temperature_k: air.temperature_k,
+            relative_humidity: air.relative_humidity,
+            vapor_pressure_pa: air.vapor_pressure_pa,
+            humidity_ratio_kg_kg_da: air.humidity_ratio,
+            vapor_mass_fraction: air.humidity_ratio / moist_mass_per_kg_dry,
+            density_kg_m3: moist_mass_per_kg_dry / air.specific_volume_m3_per_kg_dry_air,
+            enthalpy_j_kg_dry_air: air.enthalpy_j_per_kg_dry_air,
+            enthalpy_j_kg_moist_air: air.enthalpy_j_per_kg_dry_air / moist_mass_per_kg_dry,
+        })
+    };
+    let amb = resolve("ambient", ambient)?;
+    let enc = resolve("enclosure", enclosure)?;
+    let exchange = solve_resolved_opening(doorway, amb, enc).map_err(PsychrometricOpeningError::Opening)?;
+    Ok(PsychrometricOpeningSolution { mode, exchange })
+}
+
+fn solve_resolved_opening(
+    doorway: DoorwaySpec,
+    amb: MoistAirProperties,
+    enc: MoistAirProperties,
+) -> Result<GosneyOlamaSolution, OpeningError> {
     let geometric_area_m2 = doorway.width_m * doorway.height_m;
     let effective_area_m2 = geometric_area_m2
         * doorway.open_fraction
