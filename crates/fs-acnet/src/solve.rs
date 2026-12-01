@@ -598,6 +598,23 @@ fn resolve(
                 j: C64::ZERO,
             }
         }
+        ElementKind::CurrentLimitedSource {
+            pos,
+            neg,
+            s_va,
+            i_limit_a,
+        } => {
+            let (a, b) = pair(pos, neg)?;
+            let law = ZipLaw::limited_source(id, *s_va, *i_limit_a)?;
+            // Nothing in the iteration matrix: the nonlinear solve injects
+            // the whole current.
+            Resolved::TwoTerminal {
+                a,
+                b,
+                y: law.y_ref(),
+                j: C64::ZERO,
+            }
+        }
     })
 }
 
@@ -777,7 +794,7 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
     let mut touched = vec![false; nodes.len()];
     for &i in &order {
         let e = &spec.elements[i];
-        if !nonlinear && matches!(e.kind, ElementKind::ZipLoad { .. }) {
+        if !nonlinear && e.kind.is_nonlinear() {
             return Err(AcNetError::NonlinearElement {
                 element: e.id.clone(),
             });

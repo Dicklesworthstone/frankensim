@@ -59,6 +59,21 @@ execution contexts).
     fixed phasor (`CurrentSource`) [R17]. Only `solve_nonlinear` admits
     it; `assemble`, `factor`, `solve` and `solve_constraint_stamped`
     refuse it as `NonlinearElement`.
+  - `CurrentLimitedSource { pos, neg, s_va, i_limit_a }` (B-W1-ACNET-13
+    slice 3, GO (c)): with `V = V_pos - V_neg` it delivers `I =
+    conj(s_va / V)` out of `pos` (constant PQ) while `|I| <= i_limit_a`,
+    and `I` scaled to `i_limit_a` with its angle kept beyond (proportional
+    limiting; no reactive priority). The limit is active when `|s_va| /
+    |V| > i_limit_a`, below the knee `|s_va| / i_limit_a`. `s_va` is
+    finite and nonzero, `i_limit_a` finite and positive. At 0 V the
+    limited current's angle is undefined
+    (`CurrentLimitedSourceAngleUndefined`). It is a source law, not an
+    inverter response envelope (B-W2-INV-ENV). Only `solve_nonlinear`
+    admits it, which stamps no admittance for it and injects its whole
+    current; the linear entry points refuse it as `NonlinearElement`, and
+    `trace_load_family` as `Unsupported` (the family scales ZIP loads
+    alone). `ElementKind::is_nonlinear()` is true for it and for
+    `ZipLoad`.
   - `CoupledUnit(CoupledUnit { s_rated_va, windings, leakage,
     magnetizing })` (B-W1-ACNET-03 slice 1): the windings of one magnetic
     core. Each `Winding { id, pos, neg, v_rated_v, tap }` is a two-terminal
@@ -245,24 +260,30 @@ execution contexts).
       power balance. Its model is `linear-phasor-fault-compensation-v1`,
       and its predicates add `fault.fixed_linear_as_declared`.
   - `FactoredNetwork::assembled()`: the system it factored.
-- Fault-model preparation (FE B-W1-ACNET-13 slice 2, plan §6.3.1 [R04]):
-  `prepare_fault(&NetworkSpec, &FaultPreparation, &Cx) ->
+- Fault-model preparation (FE B-W1-ACNET-13 slices 2 and 3, plan §6.3.1
+  [R04]): `prepare_fault(&NetworkSpec, &FaultPreparation, &Cx) ->
   Result<PreparedFault, AcNetError>`. The caller declares
-  `FaultPreparation { regime, prefault, loads, motors }`:
+  `FaultPreparation { regime, prefault, loads, motors, controls }`:
   - `regime: FaultRegime` (`FirstCycle`, `Interrupting`, `TimeDelayed`,
     `Steady`; `name()` gives `first_cycle` and so on);
   - `prefault: Prefault`: `Solved(NonlinearControls)` is the declared
-    network's steady state (`solve_nonlinear` when it holds a ZIP load,
-    `solve` otherwise); `NoLoad` is the network with every ZIP load
-    removed, at the voltages its sources' EMFs state;
+    network's steady state (`solve_nonlinear` when it holds a ZIP load or
+    a current-limited source, `solve` otherwise); `NoLoad` is the network
+    with every ZIP load and current-limited source removed, at the
+    voltages its other sources' EMFs state;
   - `loads`: each ZIP load that is not a motor, as
     `LoadFaultModel { element, representation }` with
     `LoadRepresentation` `ConstantImpedanceAtPrefault`, `Omitted` or
     `Kept`;
   - `motors`: `MotorFaultModel { element, z_subtransient_ohm }`, the
-    element being the ZIP load that is the motor's running load.
+    element being the ZIP load that is the motor's running load;
+  - `controls`: each current-limited source's limit, as
+    `ControlFaultModel { element, state, justification }` with
+    `ControlState` `Frozen` or `Solved` (GO (a)). A current limit acts
+    inside every regime, so `Frozen` is refused.
 
-  Every ZIP load takes exactly one declaration; nothing is defaulted.
+  Every ZIP load and current-limited source takes exactly one
+  declaration; nothing is defaulted.
   `PreparedFault { regime, prefault, prefault_state, elements, network }`
   records, for each declared element in order, a `PreparedElement
   { element, representation, justification }`:
@@ -278,14 +299,44 @@ execution contexts).
     `i_pre = -I(v_pre)` is the current it delivers out of `a` (zero under
     `NoLoad`), `emf = v_pre + z_ohm i_pre`, stamped as a `TheveninSource`
     from `a` to `b` with the load's id. The prepared network therefore
-    holds the prefault state at the motor's terminals.
+    holds the prefault state at the motor's terminals;
+  - a current-limited source is `CurrentLimited { v_pre, i_pre,
+    limit_active_at_prefault, state, declared_justification }`, stamped
+    as declared: `i_pre` is the current it delivers out of `pos` (zero,
+    and the limit inactive, under `NoLoad`, which removed it), and the
+    limit is active at prefault when `|s_va| / |v_pre| > i_limit_a`.
 
-  `PreparedFault::kept_loads()` lists the kept loads, and
-  `PreparedFault::factor(&Cx)` is `factor` of the prepared network, from
-  which `FactoredNetwork::fault` computes one-shot compensation. It
-  refuses a network with a kept load (`OutsideCompensationDomain`):
-  compensation is exact only on a fixed linear network, and such a fault
-  needs the nonlinear fault solve (slice 3).
+  `PreparedFault::nonlinear_elements()` lists the kept loads and the
+  current-limited sources, and `PreparedFault::factor(&Cx)` is `factor`
+  of the prepared network, from which `FactoredNetwork::fault` computes
+  one-shot compensation. It refuses a network with any of them
+  (`OutsideCompensationDomain`): compensation is exact only on a fixed
+  linear network.
+- The nonlinear fault solve (FE B-W1-ACNET-13 slice 3, GO (c)):
+  `PreparedFault::solve_fault(&[FaultBranch], &NonlinearControls, &Cx) ->
+  Result<NonlinearFaultReport, AcNetError>` inserts each branch (at most
+  `MAX_CONDUCTORS`) into the prepared network as an element with its id,
+  an `Impedance` or, when `z_ohm` is exactly zero, an `IdealConnection`,
+  and solves the faulted steady state with `solve_nonlinear` under the
+  controls. It is exact for every element of the prepared network, linear
+  or not, to the stated tolerances, and is never reported as one-shot
+  compensation. On a linear prepared network it equals compensation.
+  `NonlinearFaultReport` holds:
+  - `method`: `NONLINEAR_FAULT_METHOD`,
+    `nonlinear_fault(direct_insertion; fixed_point_anderson,
+    newton_armijo)`; `regime`; and `no_claim`:
+    `NONLINEAR_FAULT_NO_CLAIM`, which states the current-limited source's
+    domain (constant-PQ, proportional limiting; not an inverter response
+    envelope, and never the current available to operate a protective
+    device) and that dynamic stability is not assessed;
+  - `branches`: each fault branch as an `ElementResult`, in the order
+    given;
+  - `limits`: each current-limited source's `LimitState { element,
+    voltage, current, unlimited_a, limit_a, active }` in declaration
+    order: `current` is delivered out of `pos`, `unlimited_a = |s_va| /
+    |V|`, and `active` is `unlimited_a > limit_a`;
+  - `steady_state`: the `NonlinearReport`, with the stage and the
+    fixed-point and Newton iteration counts that reached it.
 - `line` (FS-K3 kernels), SI units throughout:
   - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
     round conductor; positive current flows from `start` to `end`.
@@ -564,10 +615,11 @@ execution contexts).
       structural (a numerical zero or rank loss), several elements
       together, or a driving point already shorted in the declared
       network. `NotSeparable` names its series branch.
-  - A ZIP load makes the declared network nonlinear: the call is refused
-    (`NonlinearElement`) before either ratio, since its Thevenin network
-    needs fault-model preparation (B-W1-ACNET-13): `prepare_fault`'s
-    network, with no load kept, is linear and is taken.
+  - A ZIP load or a current-limited source makes the declared network
+    nonlinear: the call is refused (`NonlinearElement`) before either
+    ratio, since its Thevenin network needs fault-model preparation
+    (B-W1-ACNET-13): `prepare_fault`'s network, with no load kept and no
+    current-limited source, is linear and is taken.
 - The equivalent-X/R peak factor `peak_equivalent_xr` (B-W1-ACNET-06
   slice 3):
   - `single_rl_peak_factor(x_over_r) -> Result<f64, PeakFactorUndefined>`
@@ -811,24 +863,43 @@ own description (pair values, operating taps against test taps,
 magnetizing) is checked where it is stamped.
 
 `prepare_fault` refuses with `BadFaultPreparation { element, reason }`
-for a declaration naming no element or an element that is not a ZIP
-load, an element declared twice (as a load or a motor), or a motor whose
-`z_subtransient_ohm` is not finite, is zero or has negative resistance;
-`MissingInput { input: "fault_representation" }` for a ZIP load with no
-declaration; `MissingInput { input: "decrement_data" }` for a motor in
+for a declaration naming no element, a load or motor declaration naming
+an element that is not a ZIP load, a control declaration naming one that
+is not a current-limited source, an element declared twice, a motor whose
+`z_subtransient_ohm` is not finite, is zero or has negative resistance,
+or a current limit declared `Frozen`; `MissingInput { input:
+"fault_representation" }` for a ZIP load or current-limited source with
+no declaration; `MissingInput { input: "decrement_data" }` for a motor in
 any regime but `FirstCycle`, before the prefault solve (no multiplier
-stands in for the machine's decrement); `ConstantPowerBelowMinimumVoltage` for a load with a
+stands in for the machine's decrement); `BadZipLoad` or
+`BadCurrentLimitedSource` for an invalid law, even one omitted;
+`ConstantPowerBelowMinimumVoltage` for a load with a
 constant-current or constant-power share whose prefault voltage is below
 its `v_min_v` (only `NoLoad` can put it there); and with the prefault
 solve's own errors, including `Cancelled`. `PreparedFault::factor`
 refuses with `OutsideCompensationDomain { elements }`, naming the kept
-loads, and otherwise with `factor`'s errors.
+loads and current-limited sources, and otherwise with `factor`'s errors.
+`PreparedFault::solve_fault` refuses more than `MAX_CONDUCTORS` branches
+(`TooLarge`), and otherwise with `solve_nonlinear`'s errors on the
+faulted network: a branch id already used (`DuplicateElement`), an
+unknown node, a self-loop, a non-finite impedance, non-convergence, a
+kept load below its minimum, a current-limited source at 0 V
+(`CurrentLimitedSourceAngleUndefined`, a bolted fault at its
+terminals) and `Cancelled`.
 
 The nonlinear steady state refuses with:
-- `NonlinearElement`: a ZIP load given to a linear entry point;
+- `NonlinearElement`: a ZIP load or current-limited source given to a
+  linear entry point;
 - `BadZipLoad`: a non-positive `v_ref_v`, `v_min_v` outside
   `(0, v_ref_v)`, or a share triple that is non-finite or does not sum to
   1;
+- `BadCurrentLimitedSource { element, reason }`: an `i_limit_a` that is
+  not finite and positive, a zero `s_va`, or a knee `|s_va| / i_limit_a`
+  that is not a finite positive voltage (`NonFinite { field: "s_va" }`
+  for a non-finite `s_va`);
+- `CurrentLimitedSourceAngleUndefined { element, voltage_v }`: a
+  current-limited source at 0 V (below `1e-9` times its knee), where its
+  limited current's angle is undefined. Nothing is reported;
 - `NonFinite { field: "s_ref_va" }`, `DegenerateElement`, `UnknownNode`:
   as for every two-terminal element;
 - `BadNonlinearControls`: a control out of range;
@@ -852,6 +923,8 @@ The trace (`trace_load_family`) refuses with:
 - `Unsupported { element: None, .. }`: a node or node group that only ZIP
   loads connect. The network without its ZIP loads leaves it unconnected,
   so the family has no state at load factor 0;
+- `Unsupported { element: Some(id), .. }`: a current-limited source (the
+  family scales ZIP loads alone);
 - `ConstantPowerBelowMinimumVoltage`: the first checked point below a
   load's `v_min_v` (see Invariants);
 - `NonConvergence { stage: Continuation, cause, fixed_point_iterations: 0,
@@ -944,6 +1017,7 @@ including the fault's small dense solve. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result. `prepare_fault`
 polls through its prefault solve (`solve` or `solve_nonlinear`); the
 preparation after it is one pass over the elements.
+`PreparedFault::solve_fault` polls through its `solve_nonlinear`.
 
 The sequence functions take no `Cx`: each is a fixed number of operations
 on three phasors.
@@ -1566,6 +1640,45 @@ as a motor on a 500 kVA, 0.85 PF constant-impedance running load:
   load below its minimum under `NoLoad`; cancellation before the
   prefault solve;
 - no justification or refusal text holds an L-5 claim word (14 texts).
+
+`tests/nonlinear_fault.rs` (B-W1-ACNET-13 slice 3) logs one JSONL verdict
+per case, on B.1's phase a with a 100 kW + 20 kvar current-limited source
+limited to 400 A at the bus (knee 254.95 V):
+- R04: the solved prefault records the source delivering `S` at `v_pre`
+  (`1e-9`), its limit inactive (367.37 A). A fault through 0.002 ohm at
+  the bus activates the limit (unlimited current over three times the
+  limit), and the bus voltage equals the closed form of KCL with the
+  limited current `k V / |V|`, `k = i_limit_a conj(s_va) / |s_va|`
+  (`1e-9`): `r = |V|` solves `|r Y - k| = |E / z_T|`. The branch current
+  is `V / z_f`. The same source as a linear Thevenin equivalent (same
+  prefault state, `j0.2` ohm) by one-shot compensation delivers
+  1,535.30 A, above the limit, at a different bus voltage;
+  compensation on the prepared network is `OutsideCompensationDomain`
+  naming the source;
+- an inactive limit (a bolted fault behind `0.1 + j0.05` ohm) delivers
+  `S` (`1e-9`), and KCL at the bus closes;
+- the kink: behind `0.03 + j0.015` ohm the limit is active, 1.1 % over
+  the knee, and behind `0.035 + j0.0175` ohm inactive, 0.4 % under it
+  (both chosen with an independent scalar iteration). Each is solved by
+  the fixed point and by Newton alone (`fixed_point_max_iterations` 0),
+  which must report its own stage and a nonzero count (Newton at most 4:
+  quadratic convergence on the limited law's exact Jacobian takes 3 on
+  each side, where a wrong one took 6 or 7), and each meets the law: the
+  closed form on the active side, `S` on the other;
+- a kept constant-power load absorbs its declared `S` at its faulted
+  voltage (`1e-9`); as a constant impedance at prefault it absorbs over
+  1 % less; on that linear prepared network the nonlinear fault solve
+  equals compensation, voltage and branch current (`1e-9`, O0);
+- under `NoLoad` the source's record has `v_pre` the source EMF and
+  `i_pre` zero, and the same fault meets the closed form;
+- refusals, each typed: a bolted fault at the source's terminals
+  (`CurrentLimitedSourceAngleUndefined`); a frozen limit; an undeclared
+  source; the source declared as a load, as a motor, or twice; a control
+  on an impedance; a zero or NaN limit and a zero `s_va`; `solve` and
+  `trace_load_family` given the source; more than `MAX_CONDUCTORS`
+  branches; a branch id already used; cancellation;
+- the method and domain labels, and no label, justification or refusal
+  text holds an L-5 claim word (10 texts).
 
 ## No-claim boundaries
 

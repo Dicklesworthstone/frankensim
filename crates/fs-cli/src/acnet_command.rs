@@ -498,11 +498,15 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::NonFiniteSolution => "acnet.non_finite_solution",
         AcNetError::UnknownTerminal { .. } => "acnet.unknown_terminal",
         AcNetError::BadZipLoad { .. } => "acnet.bad_zip_load",
+        AcNetError::BadCurrentLimitedSource { .. } => "acnet.bad_current_limited_source",
         AcNetError::NonlinearElement { .. } => "acnet.nonlinear_element",
         AcNetError::BadNonlinearControls { .. } => "acnet.bad_nonlinear_controls",
         AcNetError::NonConvergence { .. } => "acnet.non_convergence",
         AcNetError::ConstantPowerBelowMinimumVoltage { .. } => {
             "acnet.constant_power_below_minimum_voltage"
+        }
+        AcNetError::CurrentLimitedSourceAngleUndefined { .. } => {
+            "acnet.current_limited_source_angle_undefined"
         }
         AcNetError::BadCoupledUnit { .. } => "acnet.bad_coupled_unit",
         AcNetError::LeakageOffTestTap { .. } => "acnet.leakage_off_test_tap",

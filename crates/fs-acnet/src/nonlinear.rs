@@ -215,38 +215,41 @@ pub(crate) fn check_controls(c: &NonlinearControls) -> Result<(), AcNetError> {
     Ok(())
 }
 
-/// One ZIP load: its id, place and law.
+/// One ZIP load or current-limited source: its id, place and law.
 pub(crate) struct Load<'a> {
     pub(crate) id: &'a str,
     pub(crate) site: ZipSite,
     pub(crate) law: ZipLaw,
 }
 
-/// Every ZIP load of `spec`, in assembled (sorted id) order.
+/// Every ZIP load and current-limited source of `spec`, in assembled
+/// (sorted id) order.
 pub(crate) fn loads<'a>(
     spec: &'a NetworkSpec,
     net: &FactoredNetwork,
 ) -> Result<Vec<Load<'a>>, AcNetError> {
     let mut out = Vec::new();
     for e in &spec.elements {
-        let ElementKind::ZipLoad {
-            v_ref_v,
-            s_ref_va,
-            zip_p,
-            zip_q,
-            v_min_v,
-            ..
-        } = &e.kind
-        else {
-            continue;
+        let law = match &e.kind {
+            ElementKind::ZipLoad {
+                v_ref_v,
+                s_ref_va,
+                zip_p,
+                zip_q,
+                v_min_v,
+                ..
+            } => ZipLaw::new(&e.id, *v_ref_v, *s_ref_va, *zip_p, *zip_q, *v_min_v)?,
+            ElementKind::CurrentLimitedSource {
+                s_va, i_limit_a, ..
+            } => ZipLaw::limited_source(&e.id, *s_va, *i_limit_a)?,
+            _ => continue,
         };
-        let law = ZipLaw::new(&e.id, *v_ref_v, *s_ref_va, *zip_p, *zip_q, *v_min_v)?;
         let site = net
             .assembled()
             .zip_site(&e.id)
             .ok_or(AcNetError::Unsupported {
                 element: Some(e.id.clone()),
-                what: "a ZIP load the assembly did not stamp",
+                what: "a ZIP load or current-limited source the assembly did not stamp",
             })?;
         out.push(Load {
             id: &e.id,
@@ -345,6 +348,9 @@ pub(crate) fn max_abs(v: &[C64]) -> f64 {
 ///   point puts a load with a constant-current or constant-power share
 ///   below its `v_min_v`, or when Newton would start with such a load at
 ///   0 V, where its law is undefined;
+/// - [`AcNetError::CurrentLimitedSourceAngleUndefined`] in the same two
+///   cases for a current-limited source (at 0 V, below `1e-9` of its
+///   knee);
 /// - [`AcNetError::Cancelled`], polled in every solve, every Newton
 ///   iteration and every line-search trial.
 pub fn solve_nonlinear(
@@ -441,6 +447,12 @@ pub(crate) fn below_floor(
 }
 
 pub(crate) fn below_minimum(load: &Load<'_>, voltage_v: f64) -> AcNetError {
+    if load.law.limit_a().is_some() {
+        return AcNetError::CurrentLimitedSourceAngleUndefined {
+            element: load.id.to_string(),
+            voltage_v,
+        };
+    }
     AcNetError::ConstantPowerBelowMinimumVoltage {
         element: load.id.to_string(),
         voltage_v,

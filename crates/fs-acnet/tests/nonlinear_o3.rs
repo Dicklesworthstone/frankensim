@@ -298,6 +298,13 @@ fn transform(spec: &NetworkSpec, f: Factors, scale_v_min: bool) -> NetworkSpec {
                     *v_min_v *= f.v;
                 }
             }
+            // Its knee |S| / I_lim scales by p / i = v.
+            ElementKind::CurrentLimitedSource {
+                s_va, i_limit_a, ..
+            } => {
+                *s_va = s_va.scale(f.p);
+                *i_limit_a *= f.i;
+            }
             // Ohms on V^2 / S scale by v^2 / p = z; %Z and taps are unchanged.
             ElementKind::CoupledUnit(u) => {
                 u.s_rated_va *= f.p;

@@ -246,7 +246,8 @@ pub enum ContinuationOutcome {
 /// - any [`AcNetError`] of the assembly and factorization of
 ///   [`crate::solve_nonlinear`];
 /// - [`AcNetError::Unsupported`] when a node group that only ZIP loads
-///   connect has no no-load state;
+///   connect has no no-load state, or for a current-limited source (the
+///   family scales ZIP loads alone);
 /// - [`AcNetError::ConstantPowerBelowMinimumVoltage`] at the first checked
 ///   point (module docs) that puts a load below its `v_min_v`;
 /// - [`AcNetError::NonConvergence`] with stage
@@ -262,6 +263,16 @@ pub fn trace_load_family(
 ) -> Result<ContinuationOutcome, AcNetError> {
     check_controls(controls)?;
     check_continuation(continuation)?;
+    if let Some(e) = spec
+        .elements
+        .iter()
+        .find(|e| matches!(e.kind, ElementKind::CurrentLimitedSource { .. }))
+    {
+        return Err(AcNetError::Unsupported {
+            element: Some(e.id.clone()),
+            what: "a current-limited source in a traced load family (the family scales ZIP loads alone)",
+        });
+    }
     let net = factor_nonlinear(spec, cx)?;
     let loads = loads(spec, &net)?;
     no_load_structure(spec)?;

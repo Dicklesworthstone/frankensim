@@ -174,8 +174,10 @@ pub use peak::{
     single_rl_peak_factor,
 };
 pub use prepare::{
-    FaultPreparation, FaultRegime, FaultRepresentation, LoadFaultModel, LoadRepresentation,
-    MotorFaultModel, Prefault, PreparedElement, PreparedFault, prepare_fault,
+    ControlFaultModel, ControlState, FaultPreparation, FaultRegime, FaultRepresentation,
+    LimitState, LoadFaultModel, LoadRepresentation, MotorFaultModel, NONLINEAR_FAULT_METHOD,
+    NONLINEAR_FAULT_NO_CLAIM, NonlinearFaultReport, Prefault, PreparedElement, PreparedFault,
+    prepare_fault,
 };
 pub use rank::{CONDITION_LIMIT, ConditionMethod, RankLoss};
 pub use sequence::{
@@ -372,6 +374,32 @@ pub enum ElementKind {
         /// ([`AcNetError::ConstantPowerBelowMinimumVoltage`]).
         v_min_v: f64,
     },
+    /// A current-limited constant-PQ source from `pos` to `neg` (FE
+    /// B-W1-ACNET-13 slice 3). With `V = V_pos - V_neg` it delivers `s_va`
+    /// out of `pos`, a current `conj(s_va / V)`, until that current's
+    /// magnitude would exceed `i_limit_a`; past the knee
+    /// `|V| = |s_va| / i_limit_a` it delivers `i_limit_a` at the same
+    /// angle from `V` (`-arg s_va`: proportional limiting, no reactive
+    /// priority). Nonlinear like a ZIP load: only [`solve_nonlinear`]
+    /// computes it. A steady state at which its voltage is 0 V (below
+    /// `1e-9` of its knee), where the limited current's angle is
+    /// undefined, is refused
+    /// ([`AcNetError::CurrentLimitedSourceAngleUndefined`]). It is not an
+    /// inverter response envelope (B-W2-INV-ENV), and its current is never
+    /// the current available to operate a protective device. Terminals:
+    /// `[pos, neg]`.
+    CurrentLimitedSource {
+        /// Terminal the delivered current leaves the source from.
+        pos: String,
+        /// Return terminal.
+        neg: String,
+        /// Power delivered out of `pos`, `P + j Q`, in volt-amperes
+        /// (Q > 0 delivers lagging vars); finite and nonzero.
+        s_va: C64,
+        /// The limit on the current's magnitude, in amperes; finite and
+        /// positive.
+        i_limit_a: f64,
+    },
     /// The general multi-winding coupled unit (one core; every transformer
     /// form is a configuration of it). Terminals: each winding's
     /// `[pos, neg]`, in winding order. Linear; see [`CoupledUnit`].
@@ -379,6 +407,17 @@ pub enum ElementKind {
 }
 
 impl ElementKind {
+    /// Whether the element's current depends on its voltage (a ZIP load or
+    /// a current-limited source), so that only [`solve_nonlinear`]
+    /// computes it.
+    #[must_use]
+    pub fn is_nonlinear(&self) -> bool {
+        matches!(
+            self,
+            Self::ZipLoad { .. } | Self::CurrentLimitedSource { .. }
+        )
+    }
+
     /// Terminal node names in the documented order.
     #[must_use]
     pub fn terminals(&self) -> Vec<&str> {
@@ -387,9 +426,9 @@ impl ElementKind {
             | Self::IdealConnection { a, b }
             | Self::Switch { a, b, .. }
             | Self::ZipLoad { a, b, .. } => vec![a.as_str(), b.as_str()],
-            Self::TheveninSource { pos, neg, .. } | Self::IdealSource { pos, neg, .. } => {
-                vec![pos.as_str(), neg.as_str()]
-            }
+            Self::TheveninSource { pos, neg, .. }
+            | Self::IdealSource { pos, neg, .. }
+            | Self::CurrentLimitedSource { pos, neg, .. } => vec![pos.as_str(), neg.as_str()],
             Self::CurrentSource { from, to, .. } => vec![from.as_str(), to.as_str()],
             Self::Series { from, to, .. } => {
                 from.iter().chain(to.iter()).map(String::as_str).collect()
@@ -733,6 +772,22 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A current-limited source whose model is invalid.
+    BadCurrentLimitedSource {
+        /// Element id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A steady state that puts a current-limited source at 0 V (below
+    /// `1e-9` of its knee voltage), where the angle of its limited current
+    /// is undefined: a bolted fault at its terminals, for example.
+    CurrentLimitedSourceAngleUndefined {
+        /// Element id.
+        element: String,
+        /// Its voltage magnitude there, in volts.
+        voltage_v: f64,
+    },
     /// A voltage-dependent element given to a linear entry point
     /// ([`solve`], [`factor`], [`solve_constraint_stamped`]); only
     /// [`solve_nonlinear`] computes it.
@@ -839,11 +894,12 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
-    /// A one-shot compensation fault on a prepared network that keeps
-    /// loads as their law: compensation is exact only on a fixed linear
-    /// network, so these need the nonlinear fault solve.
+    /// A one-shot compensation fault on a prepared network with elements
+    /// whose law depends on the fault state (a load kept as its law, a
+    /// current-limited source): compensation is exact only on a fixed
+    /// linear network, so these need the nonlinear fault solve.
     OutsideCompensationDomain {
-        /// The loads kept as their law.
+        /// Those elements.
         elements: Vec<String>,
     },
     /// A quantity at a node of a [`GaugeIsland`] (either link) that depends
@@ -930,7 +986,14 @@ impl fmt::Display for AcNetError {
             Self::BadZipLoad { element, reason } => write!(f, "ZIP load {element:?}: {reason}"),
             Self::NonlinearElement { element } => write!(
                 f,
-                "element {element:?} is a ZIP load, whose current depends on its voltage; only the nonlinear steady state computes it"
+                "element {element:?} is a ZIP load or a current-limited source, whose current depends on its voltage; only the nonlinear steady state computes it"
+            ),
+            Self::BadCurrentLimitedSource { element, reason } => {
+                write!(f, "current-limited source {element:?}: {reason}")
+            }
+            Self::CurrentLimitedSourceAngleUndefined { element, voltage_v } => write!(
+                f,
+                "the steady state puts current-limited source {element:?} at {voltage_v} V, where the angle of its limited current is undefined; nothing is reported (a bolted fault at its terminals needs a fault impedance or its response envelope, B-W2-INV-ENV)"
             ),
             Self::BadNonlinearControls { reason } => {
                 write!(f, "nonlinear steady-state controls: {reason}")
@@ -996,7 +1059,7 @@ impl fmt::Display for AcNetError {
             }
             Self::OutsideCompensationDomain { elements } => write!(
                 f,
-                "one-shot compensation is exact only on a fixed linear network, and loads {elements:?} are kept as their law: the nonlinear fault solve computes that fault"
+                "one-shot compensation is exact only on a fixed linear network, and the laws of {elements:?} depend on the fault state: the nonlinear fault solve computes that fault"
             ),
             Self::IslandCommonMode { node, gauge } => write!(
                 f,

@@ -186,6 +186,7 @@ fn preparation(prefault: Prefault, loads: Vec<LoadFaultModel>) -> FaultPreparati
         prefault,
         loads,
         motors: vec![motor()],
+        controls: vec![],
     }
 }
 
@@ -382,7 +383,7 @@ fn load_representations_are_applied_and_recorded() {
     let refused = with_cx(&CancelGate::new(), |cx| kept.factor(cx)).err();
     verdict(
         "loads/kept-outside-compensation-domain",
-        kept.kept_loads() == ["l"]
+        kept.nonlinear_elements() == ["l"]
             && kept
                 .network
                 .elements
@@ -627,7 +628,7 @@ fn records_are_labelled_without_claim_words() {
     texts.push(
         AcNetError::BadFaultPreparation {
             element: "l".into(),
-            reason: "declared more than once (as a load or a motor)",
+            reason: "declared more than once",
         }
         .to_string(),
     );

@@ -33,9 +33,10 @@
 //!   id order, whose zeroed part causes it, and otherwise the driving
 //!   point.
 //!
-//! A ZIP load makes the declared network nonlinear, and the call is
-//! refused ([`AcNetError::NonlinearElement`]) before either ratio: its
-//! Thevenin network needs fault-model preparation (B-W1-ACNET-13).
+//! A ZIP load or a current-limited source makes the declared network
+//! nonlinear, and the call is refused ([`AcNetError::NonlinearElement`])
+//! before either ratio: its Thevenin network needs fault-model preparation
+//! (B-W1-ACNET-13).
 
 use fs_exec::Cx;
 use fs_math::c64::C64;
@@ -155,7 +156,8 @@ pub struct DrivingPointXr {
 ///
 /// # Errors
 /// Any error of [`factor`] or [`FactoredNetwork::thevenin`] on the declared
-/// network ([`AcNetError::NonlinearElement`] for a ZIP load,
+/// network ([`AcNetError::NonlinearElement`] for a ZIP load or a
+/// current-limited source,
 /// [`AcNetError::UnknownTerminal`] for an undeclared driving-point node),
 /// and [`AcNetError::Cancelled`], polled in every factorization and solve
 /// and before each element the refusal search restores.

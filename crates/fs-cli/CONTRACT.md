@@ -530,9 +530,11 @@ Refusals:
   `thevenin[i]`), for example a line-to-ground fault on an ungrounded
   secondary.
 - `acnet.bad_fault_preparation` and `acnet.outside_compensation_domain`
-  are fs-acnet's fault-preparation refusals (FE B-W1-ACNET-13 slice 2).
-  The verb does not prepare faults yet (slice 5), so no request reaches
-  them.
+  are fs-acnet's fault-preparation refusals (FE B-W1-ACNET-13 slice 2),
+  and `acnet.bad_current_limited_source` and
+  `acnet.current_limited_source_angle_undefined` its current-limited
+  source's (slice 3). The verb does not prepare faults or declare such a
+  source yet (slice 5), so no request reaches them.
 - `acnet.input` (exit 3):
   - a `connection` other than `wye` or `delta`, a `wye` side without a
     `neutral`, or a `delta` side with one;
