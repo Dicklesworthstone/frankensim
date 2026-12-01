@@ -15,7 +15,7 @@
 //! Induction is supplied by the caller, separately from this blade-load law.
 
 use super::dynamic_inflow::first_harmonic::HarmonicInduction;
-use super::{MAX_BRAKING_INDUCTION, Refusal, Rotor, StationProblem, refuse};
+use super::{MAX_BRAKING_INDUCTION, Refusal, RotorInput, StationProblem, refuse};
 use fs_math::det;
 
 /// Hard work cap; construction requires 8–512 points in multiples of four.
@@ -232,9 +232,10 @@ impl AzimuthQuadrature {
     /// Native rotor admission, or `oblique-rotor-invalid` for offset overflow.
     pub fn section_offsets(
         &self,
-        rotor: &Rotor,
+        input: &dyn RotorInput,
         frame: DiskFrame,
     ) -> Result<Vec<[f64; 3]>, Refusal> {
+        let rotor = input.geometry();
         rotor.admit()?;
         let mut offsets = Vec::with_capacity(rotor.stations.len() * self.points());
         for station in &rotor.stations {
@@ -256,6 +257,8 @@ impl AzimuthQuadrature {
     /// spin axis. The carrier's axial rate is already included in that speed;
     /// only its transverse angular rate contributes additional section motion.
     /// Hub velocity is rotor material velocity relative to incident air.
+    /// Prepared section tables use each local two-dimensional strip speed for
+    /// Reynolds number; the reported ignored spanwise speed is excluded.
     ///
     /// # Errors
     /// Native rotor/section admission; `oblique-rotor-invalid` for invalid
@@ -264,7 +267,7 @@ impl AzimuthQuadrature {
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate(
         &self,
-        rotor: &Rotor,
+        rotor: &dyn RotorInput,
         density_kg_m3: f64,
         frame: DiskFrame,
         hub_velocity_mps: [f64; 3],
@@ -295,7 +298,7 @@ impl AzimuthQuadrature {
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_first_harmonic(
         &self,
-        rotor: &Rotor,
+        rotor: &dyn RotorInput,
         density_kg_m3: f64,
         frame: DiskFrame,
         hub_velocity_mps: [f64; 3],
@@ -332,7 +335,7 @@ impl AzimuthQuadrature {
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_with_incident_variation<F>(
         &self,
-        rotor: &Rotor,
+        rotor: &dyn RotorInput,
         density_kg_m3: f64,
         frame: DiskFrame,
         hub_velocity_mps: [f64; 3],
@@ -368,7 +371,7 @@ impl AzimuthQuadrature {
     #[allow(clippy::too_many_arguments)]
     fn evaluate_modes<F>(
         &self,
-        rotor: &Rotor,
+        input: &dyn RotorInput,
         density_kg_m3: f64,
         frame: DiskFrame,
         hub_velocity_mps: [f64; 3],
@@ -381,6 +384,7 @@ impl AzimuthQuadrature {
     where
         F: FnMut(usize, [f64; 3]) -> Result<[f64; 3], Refusal>,
     {
+        let rotor = input.geometry();
         rotor.admit()?;
         let induced_mps = induction.mean_mps;
         let axial = dot(hub_velocity_mps, frame.axis);
@@ -455,7 +459,7 @@ impl AzimuthQuadrature {
                     ));
                 }
                 let loads = StationProblem {
-                    rotor,
+                    rotor: input,
                     station,
                     index,
                     rho: density_kg_m3,

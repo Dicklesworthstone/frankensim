@@ -1,4 +1,6 @@
 """Regression checks for grading exported one-shots without the renderer."""
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -7,8 +9,9 @@ from unittest.mock import patch
 import wave
 
 import numpy as np
+from scipy.io import wavfile
 
-from percussion_bench import RANGES, grade_wavs, read_pcm_shot, shot_metrics
+from percussion_bench import RANGES, convert_pressure_wav, digest, grade_wavs, main, read_pcm_shot, shot_metrics
 from percussion_cases import SAMPLE_RATE, analysis_frames
 from percussion_metrics import measure_wav
 
@@ -20,6 +23,116 @@ def write_wav(path, samples, rate=SAMPLE_RATE):
 
 
 class ExportedShots(unittest.TestCase):
+    def test_pressure_pair_matches_direct_pcm_grading_and_binds_originals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pressure, pcm = [], []
+            t = np.arange(SAMPLE_RATE * 2) / SAMPLE_RATE
+            for index, frequency in enumerate((3600, 900)):
+                x = np.rint(np.cos(2 * np.pi * frequency * t) * np.exp(-12 * t) * 16000).astype(np.int16)
+                samples = np.column_stack((x, -x))
+                pressure.append(root / f"pressure-{index}.wav")
+                pcm.append(root / f"pcm-{index}.wav")
+                wavfile.write(pressure[-1], SAMPLE_RATE, samples.astype(np.float32))
+                write_wav(pcm[-1], samples)
+            original_hashes = [digest(path) for path in pressure]
+            direct = grade_wavs("snare", *pcm, root / "direct")
+            converted = grade_wavs("snare", *pressure, root / "converted", pressure_full_scale_pa=32767.0)
+            self.assertEqual(converted["audio_verdict"], direct["audio_verdict"])
+            self.assertEqual(converted["snare_wire_comparison"], direct["snare_wire_comparison"])
+            for index, (expected, shot) in enumerate(zip(direct["shots"], converted["shots"])):
+                for field in ("frames", "channels", "sample_rate_hz", "analysis_frames", "metrics",
+                              "centroid_states", "errors", "wav_sha256"):
+                    self.assertEqual(shot[field], expected[field])
+                self.assertEqual(shot["source_file"], str(pressure[index]))
+                self.assertEqual(shot["source_sha256"], original_hashes[index])
+                self.assertEqual(shot["pressure_full_scale_pa"], 32767.0)
+                self.assertEqual(Path(shot["file"]).read_bytes(), pcm[index].read_bytes())
+                self.assertFalse(Path(shot["file"] + ".partial").exists())
+            self.assertEqual([digest(path) for path in pressure], original_hashes)
+            unscaled = grade_wavs("snare", pressure[0], None, root / "unscaled")
+            self.assertEqual(unscaled["audio_verdict"], "fail")
+            self.assertNotIn("metrics", unscaled["shots"][0])
+
+    def test_pressure_quantization_uses_native_rounding_and_operation_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for dtype in (np.float32, np.float64):
+                with self.subTest(dtype=dtype):
+                    source, output = root / f"{dtype.__name__}.wav", root / f"{dtype.__name__}-pcm.wav"
+                    wavfile.write(source, SAMPLE_RATE, np.array([-2.5, -1.5, -0.5, 0, 0.5, 1.5, 2.5], dtype=dtype))
+                    convert_pressure_wav(source, output, 32767.0)
+                    frames, samples = read_pcm_shot(output, "kick")
+                    self.assertEqual(frames, 7)
+                    np.testing.assert_array_equal(samples, np.array([[-3], [-2], [-1], [0], [1], [2], [3]]))
+            # The first value divides to exactly 0.5 after multiplication;
+            # the second divides to just below 1.5. Multiplying by a precomputed
+            # 32767/scale factor changes the rounding outcome in both cases.
+            for index, (scale, value) in enumerate(((1.1, "0x1.199bccd1333c0p-16"),
+                                                     (0.3, "0x1.ccd0666d99a7fp-17"))):
+                source, output = root / f"order-{index}.wav", root / f"order-{index}-pcm.wav"
+                p = float.fromhex(value)
+                wavfile.write(source, SAMPLE_RATE, np.array([[p, -p]], dtype=np.float64))
+                convert_pressure_wav(source, output, scale)
+                frames, samples = read_pcm_shot(output, "kick")
+                self.assertEqual(frames, 1)
+                np.testing.assert_array_equal(samples, [[1, -1]])
+
+    def test_pressure_checks_nonfinite_values_and_rounded_rails_in_the_whole_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pressure.wav"
+            horizon = analysis_frames("kick")
+            samples = np.full((horizon + 65536 + 480, 2), 0.1, dtype=np.float64)
+            for index, (value, message) in enumerate(((np.nan, "nonfinite"), (np.inf, "nonfinite"),
+                    (-np.inf, "nonfinite"), (32766.5 / 32767, "full scale"), (-32767.5 / 32767, "full scale"))):
+                with self.subTest(value=value):
+                    frame = horizon + 1 if index % 2 else len(samples) - 1
+                    samples[frame, 1] = value
+                    wavfile.write(source, SAMPLE_RATE, samples)
+                    samples[frame, 1] = 0.1
+                    out = root / f"refused-{index}"
+                    report = grade_wavs("kick", source, None, out, pressure_full_scale_pa=1.0)
+                    self.assertEqual(report["audio_verdict"], "fail")
+                    self.assertIn(message, report["shots"][0]["errors"][0])
+                    self.assertNotIn("metrics", report["shots"][0])
+                    self.assertFalse((out / "kick.pcm16.wav").exists())
+                    self.assertTrue((out / "kick.pcm16.wav.partial").exists())
+
+    def test_pressure_rejects_wrong_formats_and_truncated_payloads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "pressure.wav"
+            for index, (rate, samples) in enumerate(((44100, np.zeros(480, np.float32)),
+                    (SAMPLE_RATE, np.zeros((480, 3), np.float32)), (SAMPLE_RATE, np.zeros(480, np.int16)))):
+                wavfile.write(source, rate, samples)
+                report = grade_wavs("kick", source, None, root / f"format-{index}", pressure_full_scale_pa=1.0)
+                self.assertEqual(report["audio_verdict"], "fail")
+                self.assertIn("48 kHz float32 or float64", report["shots"][0]["errors"][0])
+            wavfile.write(source, SAMPLE_RATE, np.zeros(analysis_frames("kick") + 480, np.float32))
+            for index, length in enumerate((source.stat().st_size - 4, 12)):
+                with source.open("r+b") as stream:
+                    stream.truncate(length)
+                report = grade_wavs("kick", source, None, root / f"truncated-{index}", pressure_full_scale_pa=1.0)
+                self.assertEqual(report["audio_verdict"], "fail")
+                self.assertIn("truncated pressure WAV", report["shots"][0]["errors"][0])
+                self.assertNotIn("metrics", report["shots"][0])
+
+    def test_pressure_cli_refuses_render_mode_and_invalid_scales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "out"
+            inputs = [["--renderer", "renderer", "--pressure-full-scale-pa=1"]]
+            inputs.extend(["--wav", "pressure.wav", f"--pressure-full-scale-pa={scale}"]
+                          for scale in ("0", "-1", "nan", "inf"))
+            for arguments in inputs:
+                with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as errors:
+                    with patch("sys.argv", ["percussion_bench.py", "--piece", "kick", "--out", str(out), *arguments]):
+                        with self.assertRaises(SystemExit) as refused:
+                            main()
+                    self.assertEqual(refused.exception.code, 2)
+                    self.assertIn("--pressure-full-scale-pa", errors.getvalue())
+                    self.assertFalse(out.exists())
+
     def test_stereo_pcm_uses_same_measurements_and_catches_identical_wires(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

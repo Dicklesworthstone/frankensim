@@ -17,7 +17,7 @@
 //! unsteadiness, azimuthal harmonics, skew wake, swirl, reverse throughflow,
 //! moving-wake geometry or historical validation is supplied.
 
-use super::{MAX_BRAKING_INDUCTION, Refusal, Rotor, StationProblem, refuse};
+use super::{MAX_BRAKING_INDUCTION, Refusal, RotorInput, StationProblem, refuse};
 
 /// Mean and first spatial harmonics with physical modal air inertia.
 pub mod first_harmonic;
@@ -165,17 +165,20 @@ impl UniformAxialInflow {
 
     /// Integrate the SAME blade section force law used by `bemt_solve` at a
     /// stored, spatially uniform induction. No annular equilibrium is imposed.
+    /// Prepared source tables use the actual induced section speed for Reynolds
+    /// number, together with this wake's fixed density.
     ///
     /// # Errors
     /// Native rotor/section admission, `dynamic-inflow-invalid`, or
     /// `dynamic-inflow-wake-domain`. Positive physical blade speed is required.
     pub fn evaluate(
         self,
-        rotor: &Rotor,
+        input: &dyn RotorInput,
         axial_mps: f64,
         induced_mps: f64,
         omega_rad_s: f64,
     ) -> Result<RotorEvaluation, Refusal> {
+        let rotor = input.geometry();
         rotor.admit()?;
         self.admit_flow(axial_mps, induced_mps)?;
         if rotor.radius_m != self.radius_m || !omega_rad_s.is_finite() || omega_rad_s <= 0.0 {
@@ -187,7 +190,7 @@ impl UniformAxialInflow {
         for (index, station) in rotor.stations.iter().enumerate() {
             let radius = station.r_over_r * rotor.radius_m;
             let loads = StationProblem {
-                rotor,
+                rotor: input,
                 station,
                 index,
                 rho: self.density_kg_m3,

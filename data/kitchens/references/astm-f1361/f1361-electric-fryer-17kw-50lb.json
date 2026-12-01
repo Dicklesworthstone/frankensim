@@ -1,0 +1,58 @@
+{
+  "schema": "frankensim-kitchen-reference-v1",
+  "id": "f1361-electric-fryer-17kw-50lb",
+  "family": "commercial-deep-fryers",
+  "standard": "ASTM F1361-07, preheat test: the fryer heats its frying medium at full input from room temperature to the calibrated thermostat set point",
+  "source": {
+    "lab": "Fisher-Nickel, Inc. (PG&E Food Service Technology Center)",
+    "report": "501311541-R0",
+    "issued": "2016-10",
+    "library": "https://www.caenergywise.com/report-library/fryers/",
+    "pdf_sha256": "f6a8c36b283ccb85e9324d2cac67c61122dd907e4da1a4b25c28b4eb9e15983d",
+    "pdf_bytes": 1747872,
+    "pages": "4-7"
+  },
+  "appliance": {
+    "kind": "open deep-fat fryer, electric, stainless steel, 50 lb oil capacity",
+    "rated_input_kw": 17.0,
+    "measured_input_kw": 17.4,
+    "input_test_v": 206,
+    "oil_capacity_lb": 50,
+    "vat_width_in": 14,
+    "vat_depth_in": 18,
+    "vat_height_in": 7.5,
+    "thermostat": "set at 335 F to hold a 350 F average oil temperature (report p.4)"
+  },
+  "site": {
+    "place": "FSTC laboratory, San Ramon, CA (report p.4)",
+    "elevation_m": 148,
+    "elevation_source": "San Ramon city elevation, about 486 ft; the lab's own altitude is not stated"
+  },
+  "preheat": {
+    "ambient_f": 72.5,
+    "final_f": 342,
+    "duration_min": 6.42,
+    "test_v": 205,
+    "energy_kwh": 1.75,
+    "rate_f_per_min": 42
+  },
+  "idle": {
+    "ambient_f": 74.9,
+    "oil_f": 351,
+    "test_v": 208,
+    "energy_rate_kw": 0.74
+  },
+  "heavy_load": {
+    "first_test_date": "2016-10-05",
+    "replicates": 4,
+    "food": "frozen french fries, 3 lb loads",
+    "efficiency_pct": 86.1,
+    "efficiency_u95_abs_pct": 3.5,
+    "production_capacity_lb_h": 57.7,
+    "production_capacity_u95_lb_h": 5.1
+  },
+  "notes": [
+    "The report runs the preheat once, starting from room temperature, and does not say on which day; the earliest test date it gives is the heavy-load test's, 2016-10-05.",
+    "The idle and heavy-load results are recorded for reference; only the preheat is graded."
+  ]
+}

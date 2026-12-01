@@ -1,0 +1,15 @@
+{
+  "schema": "frankensim-kitchen-holdout-manifest-v1",
+  "family": "commercial-deep-fryers",
+  "calibration_window_end_utc_s": 0,
+  "note": "No scenario was used to calibrate the model: every parameter is a component or scenario preset or comes from the scenario's own inputs, so each measured reference is a locked holdout and the calibration window is empty.",
+  "scenarios": [
+    {
+      "id": "f1361-electric-fryer-17kw-50lb",
+      "partition": "holdout",
+      "timestamp_utc_s": 1475625600,
+      "dataset_sha256": "6cdb812817186e4cc227b5756fa550d34dcbeda386d424fe63a347aabf5950b0",
+      "unseen_menu": false
+    }
+  ]
+}

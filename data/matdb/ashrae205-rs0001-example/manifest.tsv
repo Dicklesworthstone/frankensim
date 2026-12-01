@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	ashrae205-rs0001-appj-aa-example
+redistribution	permitted	Apache-2.0 with source attribution and retained LICENSE.txt; synthetic example, not product certification
+citation	ASHRAE open205/schema-205 examples/RS0001/ASHRAE90-1-2022-AppJ-Curve-Set-AA.RS0001.a205.json; original git blob 7217be23cc9c7d2edf197f1f40b54bd051bc84c3
+license	Apache-2.0
+source	chiller	chiller-aa.rs0001.json	ashrae205-rs0001-v1

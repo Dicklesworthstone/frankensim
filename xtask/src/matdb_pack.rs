@@ -72,6 +72,7 @@ use fs_qty::{Dims, QuantitySpec};
 
 mod catalog;
 pub(super) use catalog::cmd_matdb_catalog;
+mod ashrae205;
 mod constitutive;
 mod surface;
 #[cfg(test)]
@@ -404,6 +405,7 @@ enum SourceProfile {
     Kinetics,
     Species,
     Constitutive,
+    Ashrae205,
 }
 
 impl SourceProfile {
@@ -415,6 +417,7 @@ impl SourceProfile {
             Self::Kinetics => KINETICS_COMPILER_ID,
             Self::Species => SPECIES_COMPILER_ID,
             Self::Constitutive => constitutive::COMPILER_ID,
+            Self::Ashrae205 => ashrae205::COMPILER_ID,
         }
     }
 }
@@ -1702,11 +1705,12 @@ fn source_profile(manifest: &Manifest) -> Result<SourceProfile, CompileError> {
         KINETICS_PROFILE => Ok(SourceProfile::Kinetics),
         SPECIES_PROFILE => Ok(SourceProfile::Species),
         constitutive::PROFILE => Ok(SourceProfile::Constitutive),
+        ashrae205::PROFILE => Ok(SourceProfile::Ashrae205),
         _ => Err(CompileError::new(
             "unsupported_source_profile",
             format!("source:{}", first.id),
             format!(
-                "profile {:?} has no runtime-loadable compiler path; supported profiles are {MATERIAL_PROFILE:?}, {INTERFACE_PROFILE:?}, {NASA9_PROFILE:?}, {KINETICS_PROFILE:?}, {SPECIES_PROFILE:?}, and constitutive-v1",
+                "profile {:?} has no runtime-loadable compiler path; supported profiles are {MATERIAL_PROFILE:?}, {INTERFACE_PROFILE:?}, {NASA9_PROFILE:?}, {KINETICS_PROFILE:?}, {SPECIES_PROFILE:?}, constitutive-v1, and ashrae205-rs0001-v1",
                 first.profile
             ),
         )),
@@ -2493,7 +2497,8 @@ fn parse_source(
             SourceProfile::Nasa9
             | SourceProfile::Kinetics
             | SourceProfile::Species
-            | SourceProfile::Constitutive => {
+            | SourceProfile::Constitutive
+            | SourceProfile::Ashrae205 => {
                 unreachable!("specialized profiles use dedicated parsers")
             }
         },
@@ -4461,6 +4466,13 @@ fn compile_manifest(manifest_path: &Path) -> Result<CompileOutput, CompileError>
             return compile_species_manifest(manifest, &sources, source_artifact)
                 .map_err(|error| error.with_compiler_id(compiler_id));
         }
+        SourceProfile::Ashrae205 => {
+            return ashrae205::compile(manifest, &sources, source_artifact).map_err(|error| {
+                error
+                    .with_compiler_id(compiler_id)
+                    .with_input_hash(source_artifact)
+            });
+        }
         SourceProfile::Constitutive => {
             return constitutive::compile(manifest, &sources, source_artifact).map_err(|error| {
                 error.with_compiler_id(compiler_id).with_input_hash(source_artifact)
@@ -4913,7 +4925,8 @@ fn compile_manifest(manifest_path: &Path) -> Result<CompileOutput, CompileError>
             SourceProfile::Nasa9
             | SourceProfile::Kinetics
             | SourceProfile::Species
-            | SourceProfile::Constitutive => {
+            | SourceProfile::Constitutive
+            | SourceProfile::Ashrae205 => {
                 unreachable!("specialized profiles return before material claim compilation")
             }
         };
@@ -4941,7 +4954,8 @@ fn compile_manifest(manifest_path: &Path) -> Result<CompileOutput, CompileError>
                 SourceProfile::Nasa9
                 | SourceProfile::Kinetics
                 | SourceProfile::Species
-                | SourceProfile::Constitutive => {
+                | SourceProfile::Constitutive
+                | SourceProfile::Ashrae205 => {
                     unreachable!("specialized profiles return before material claim compilation")
                 }
             },
@@ -4955,7 +4969,8 @@ fn compile_manifest(manifest_path: &Path) -> Result<CompileOutput, CompileError>
                 SourceProfile::Nasa9
                 | SourceProfile::Kinetics
                 | SourceProfile::Species
-                | SourceProfile::Constitutive => {
+                | SourceProfile::Constitutive
+                | SourceProfile::Ashrae205 => {
                     unreachable!("specialized profiles return before material claim compilation")
                 }
             },
