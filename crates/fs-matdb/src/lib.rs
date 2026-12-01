@@ -39,6 +39,7 @@ mod material_pack;
 mod model_pack;
 mod pack;
 mod pcb;
+pub mod performance;
 mod query;
 mod species_pack;
 mod surface;
