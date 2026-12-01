@@ -969,6 +969,12 @@ JSONL verdict per case, with the slice-1 controls:
     exact integers (`1e-13`), and the two readings are reciprocals;
   - on the same 25 sets (ratios 0.0149 and above) the ratio equals that
     closed form within its own rounding, `1e-15 / ratio^2` relative;
+- the sizing's hand examples: line-to-line magnitudes 480, 470 and
+  460 V give `max_deviation_ratio` 10/470 (`1e-13`) and the closed-form
+  `negative_sequence_ratio` (`1e-12`): 2.1277 % and 2.4576 %, with
+  `|V_1|` 469.929 V and `|V_2|` 11.549 V. The set `277∠0`, `260∠-120`,
+  `277∠120` has `X_0 = 17/3∠60`, `X_1 = 814/3` and `X_2 = 17/3∠-60`
+  (`1e-12` V);
 - the bitwise relations under Invariants on 25 sets and both rotations (350
   relations) and an exact neutral shift; the rounding relations on the
   same sets (`1e-13`);

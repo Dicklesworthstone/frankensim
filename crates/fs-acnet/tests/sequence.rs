@@ -277,6 +277,65 @@ fn a_13_14_15_triangle_has_its_exact_deviation_and_closed_form_ratio() {
 }
 
 #[test]
+fn the_sizing_examples_give_their_hand_values() {
+    // Line-to-line magnitudes 480, 470 and 460 V: lines at (0, 0),
+    // (-480, 0) and (x, y), with 960 x + 480^2 = 470^2 - 460^2 (x exact)
+    // and y > 0, so that abc reads the set forward.
+    let x = -230.3125;
+    let lines = [
+        c(0.0, 0.0),
+        c(-480.0, 0.0),
+        c(x, (460.0_f64 * 460.0 - x * x).sqrt()),
+    ];
+    let u = voltage_unbalance(lines, Rotation::Abc).unwrap();
+    let oracle = closed_form([480.0, 470.0, 460.0]);
+    let pass = u
+        .magnitudes_v
+        .iter()
+        .zip([480.0, 470.0, 460.0])
+        .all(|(m, w)| rel(*m, w) <= 1e-15)
+        && rel(u.max_deviation_ratio, 10.0 / 470.0) <= 1e-13
+        && (100.0 * u.max_deviation_ratio - 2.1277).abs() <= 5e-5
+        && rel(u.negative_sequence_ratio, oracle) <= 1e-12
+        && (100.0 * u.negative_sequence_ratio - 2.4576).abs() <= 5e-5
+        && (u.sequences.positive.abs() - 469.929).abs() <= 5e-4
+        && (u.sequences.negative.abs() - 11.549).abs() <= 5e-4;
+    verdict(
+        "sizing/480-470-460",
+        pass,
+        &format!(
+            "magnitudes {:?}; deviation ratio {} vs 10/470 = {}; |V2|/|V1| {} vs closed form {oracle}; |V1| {}, |V2| {}",
+            u.magnitudes_v,
+            u.max_deviation_ratio,
+            10.0 / 470.0,
+            u.negative_sequence_ratio,
+            u.sequences.positive.abs(),
+            u.sequences.negative.abs()
+        ),
+    );
+    // 277∠0, 260∠-120, 277∠120 (abc): the sum is 17∠60, so X0 = 17/3∠60,
+    // X1 = (277 + 260 + 277)/3 = 814/3 and X2 = 17/3∠-60, exactly.
+    let set = [polar(277.0, 0.0), polar(260.0, -120.0), polar(277.0, 120.0)];
+    let s = sequence_components(set, Rotation::Abc).unwrap();
+    let want = [
+        polar(17.0 / 3.0, 60.0),
+        c(814.0 / 3.0, 0.0),
+        polar(17.0 / 3.0, -60.0),
+    ];
+    let e = dist(s.zero, want[0])
+        .max(dist(s.positive, want[1]))
+        .max(dist(s.negative, want[2]));
+    verdict(
+        "sizing/277-260-277",
+        e <= 1e-12,
+        &format!(
+            "X0 {:?}, X1 {:?}, X2 {:?}; largest error {e:e} V",
+            s.zero, s.positive, s.negative
+        ),
+    );
+}
+
+#[test]
 fn the_negative_sequence_ratio_equals_its_magnitude_only_closed_form() {
     let mut worst = 0.0_f64;
     let mut least = f64::INFINITY;
