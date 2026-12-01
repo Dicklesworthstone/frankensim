@@ -87,6 +87,9 @@ fn elastic_contact(weights:Vec<f64>)->Result<Obstacle,Error> {
         "estimated isotropic Hertz tip: E_eff=0.8GPa, R=3mm; not identified hickory-shell contact".into())?)
 }
 struct Experiment {flexible_sticks:[Option<fs_couple::render::plate::impact::striker::flexible::StrikerPorts>;2],mute:Option<compliant_mute::Attachment>,system:Mechanics,force:Vec<f64>,stick_weight:f64,second_stick:Option<sticks::Port>,observer_a:Vec<f64>,observer_b:Vec<f64>,pressure:Option<VolumeSpring>,acoustics:Option<acoustics::Boundary>,air:Option<cavity::InteriorPressure>,
+    /// Retained elastic modes of the instrument (heads, shells, barrel and snare wires).
+    /// Excludes rigid motion, strikers, supports and the air state.
+    structural_mode_count: usize,
     /// The gas the instrument compresses and radiates into; see `ambient`.
     ambient:ambient::Ambient,
     /// Complete immutable head sources survive preparation and rendering.
@@ -256,7 +259,8 @@ fn splash_with_mount(steps:u64,dt_s:f64,audio:bool,stroke:Stroke,supplied:Option
     let system=ImpactSystem::new_with_dampers(bodies,contacts,pads,vec![],dampers,config(steps,dt_s))?;
     let system=match material {Some(material)=>material.attach(system)?,None=>system};
     let mut a=vec![0.0];a.extend(port);a.resize(total,0.0);let mut b=shaft.tip_row(0,stick_weight)?;b.resize(total,0.0);
-    Ok(Experiment{flexible_sticks:shaft.ports,mute,system:Mechanics::Reference(system),force:vec![0.0;total],stick_weight,second_stick,observer_a:a,observer_b:b,pressure:None,acoustics,air:None,ambient,head_materials:[None,None]})
+    let structural_mode_count = omegas.iter().filter(|&&omega| omega > 0.0).count();
+    Ok(Experiment{structural_mode_count,flexible_sticks:shaft.ports,mute,system:Mechanics::Reference(system),force:vec![0.0;total],stick_weight,second_stick,observer_a:a,observer_b:b,pressure:None,acoustics,air:None,ambient,head_materials:[None,None]})
 }
 fn drum(steps:u64,dt_s:f64,audio:bool,prepared:bool)->Result<Experiment,Error> {
     drum_with_wires(steps,dt_s,audio,prepared,None)
@@ -380,16 +384,18 @@ fn drum_with_chamber(steps:u64,dt_s:f64,audio:bool,prepared:bool,snares:Option<s
         if imported {"supplied SI specification"}else{"estimated 14x6.5in reference"},
         spec.outer_radius_m,spec.band_hz,spec.radial_intervals,spec.azimuths,
         if barrel.is_some(){"elastic shell"}else{"rigid"});
-    let structural=1+mode_sets.iter().map(Vec::len).sum::<usize>()+extra_modes+usize::from(second.is_some());
+    let head_modes = mode_sets.iter().map(Vec::len).sum::<usize>();
+    let barrel_modes = barrel.as_ref().map_or(0, barrel::Prepared::mode_count);
+    let structural=1+head_modes+extra_modes+usize::from(second.is_some());
     let attachment=mute.map(|spec|spec.head(&films,&mode_sets,structural)).transpose()?;
     let barrel_start=structural+attachment.as_ref().map_or(0,|a|a.bodies.len());
-    let base=barrel_start+barrel.as_ref().map_or(0,barrel::Prepared::mode_count);
+    let base=barrel_start+barrel_modes;
     let barrel_port=barrel.as_ref().map(|b|(barrel_start,b));
     let acoustics=if audio {Some(match chamber {
         Some(profile)=>acoustics::Boundary::profiled_heads(&films,&mode_sets,profile)?,
         None=>acoustics::Boundary::drum_with_barrel(&films,&mode_sets,depth,spec.outer_radius_m,barrel_port)?,
     })}else{None};
-    let second_coordinate=1+mode_sets.iter().map(Vec::len).sum::<usize>();
+    let second_coordinate=1+head_modes;
     let mut shaft=shafts.build_with_mallets(base,second_coordinate,stroke,second,dt_s,mallets)?;
     let n=shaft.total;
     let mut mallet_pads=Vec::new();
@@ -542,7 +548,9 @@ fn drum_with_chamber(steps:u64,dt_s:f64,audio:bool,prepared:bool,snares:Option<s
         Some(acoustics.ok_or("missing exterior boundary")?.with_sidewall_aperture(
             port,neck.azimuth_rad,neck.axial_position_m,depth,ambient.medium())?)
     } else {acoustics};
-    Ok(Experiment{flexible_sticks:shaft.ports,mute,system,force:vec![0.0;count],stick_weight,second_stick,observer_a:top,observer_b:bottom,pressure:Some(volume),acoustics,air,ambient,head_materials:spec.head_materials})
+    let structural_mode_count = head_modes + barrel_modes
+        + snares.map_or(0, |wires| wires.strands * wires.modes_per_strand);
+    Ok(Experiment{structural_mode_count,flexible_sticks:shaft.ports,mute,system,force:vec![0.0;count],stick_weight,second_stick,observer_a:top,observer_b:bottom,pressure:Some(volume),acoustics,air,ambient,head_materials:spec.head_materials})
 }
 // The stored drum areas encode compression, so positive contraction means
 // positive internal pressure. The volume-spring Hamiltonian is unchanged.
@@ -550,6 +558,20 @@ fn cavity_pressure(volume:&VolumeSpring,state:&[f64])->f64 {
     (volume.bulk_modulus_pa/volume.volume_m3)*volume.areas.iter().enumerate()
         .map(|(i,a)|a*state[2*i]).sum::<f64>()
 }
+/// The WAV stream remains binary-only. Emit a single JSON record on stderr
+/// after the successfully flushed WAV; only the reference bench can award a pass.
+fn wav_receipt(command: &str, frames: u64, band: [f64; 2], structural_modes: usize) {
+    eprintln!(
+        concat!(
+            "percussion_wav_receipt {{\"schema\":\"frankensim-percussion-wav-receipt-v1\",",
+            "\"command\":{},\"frames\":{},\"sample_rate_hz\":{},",
+            "\"fitted_acoustic_band_hz\":[{},{}],\"structural_mode_count\":{},",
+            "\"bench_verdict\":\"not_run\"}}"
+        ),
+        json_string(command), frames, acoustics::OUTPUT_RATE, band[0], band[1], structural_modes
+    );
+}
+
 fn run()->Result<(),Error> {
     run_args(std::env::args().skip(1).collect())
 }
@@ -726,7 +748,9 @@ fn run_args(raw_args:Vec<String>)->Result<(),Error> {
             None=>acoustics::stereo::render_receivers_with_spec(&mut experiment,usize::try_from(count)?,
                 full_scale_pa,&receivers,radiation_spec.unwrap_or_default(),&CancelGate::new_clock_free())?,
         };
-        out.write_all(&wav)?;out.flush()?;return Ok(());
+        out.write_all(&wav)?;out.flush()?;
+        wav_receipt(&args[0],count,radiation_spec.unwrap_or_default().band_hz,experiment.structural_mode_count);
+        return Ok(());
     }
     let gate=CancelGate::new_clock_free();
     let extra=if stretching {",batter_slope,resonant_slope,head_stretching_energy_j"}else{""};
