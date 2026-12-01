@@ -154,7 +154,7 @@ jobs:
         run: cargo +nightly-2026-07-06 test --locked -p fs-system --test smooth_support nonlinear_coupling_can_open_a_wire_with_no_preceding_scale
       - name: Native assembly runtime and FE contact
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
-        run: cargo +nightly-2026-07-06 test --locked -p fs-runtime --all-features --test runtime_core
+        run: cargo +nightly-2026-07-06 test --locked --no-fail-fast -p fs-runtime --all-features --lib --test runtime_core --test no_alloc
       - name: Published steel gallery through the assembly pipeline
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test --locked -p fs-cli --test assembly_run nasa_steel316_heated_bar
@@ -226,4 +226,4 @@ jobs:
           retention-days: 7
       - name: Native mechanical and thermal slices
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
-        run: cargo +nightly-2026-07-06 test -p fs-system --features slices --test thermal_timeline_slice --test rigid_body_slice --test viscous_network_slice --locked
+        run: cargo +nightly-2026-07-06 test -p fs-system --features slices --test thermal_timeline_slice --test rigid_body_slice --test viscous_network_slice --test gas_cavity_slice --test pawl_catch --locked --no-fail-fast
