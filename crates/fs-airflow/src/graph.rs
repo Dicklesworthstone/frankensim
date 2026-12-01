@@ -1,4 +1,4 @@
-//! Steady passive linear, quadratic and source-backed turbulent pipe networks.
+//! Steady passive linear, quadratic, crack leakage and source-backed pipe networks.
 //!
 //! An edge directed from `u` to `v` obeys
 //! `p[u] - p[v] + rho g·(x[v]-x[u]) = A Q + B Q |Q|` when gravity is bound.
@@ -31,11 +31,13 @@ mod fan;
 pub use fan::{GraphFanConfig, GraphFanError, GraphOperatingPoint};
 pub mod inertial;
 pub mod porous;
+pub mod power_law;
 /// Steady junction-balanced flow of the original shear-thinning pipe material.
 pub mod rheology;
 pub mod sensitivity;
 pub mod thermal;
 pub use porous::{LinearLossElement, LinearLossResistance, PassiveBranch};
+pub use power_law::PowerLawLossElement;
 mod turbulent;
 pub use turbulent::TurbulentPipeLoss;
 /// Material-derived hydrostatic heads and bounded Boussinesq circulation.
@@ -115,13 +117,15 @@ pub struct GraphBranchFlow {
     pub from: usize,
     /// Positive-flow destination.
     pub to: usize,
-    /// Original quadratic coefficient and metadata; zero for pure Darcy or
-    /// turbulent branches, whose physical laws are retained separately.
+    /// Original quadratic coefficient and metadata; zero for pure Darcy,
+    /// turbulent or power-law branches, whose laws are retained separately.
     pub loss: LossElement,
     /// Additional linear loss and its original physical metadata, when present.
     pub linear_loss: Option<Arc<LinearLossElement>>,
     /// Original Reynolds-dependent pipe and coherent material snapshot, if present.
     pub turbulent_loss: Option<Arc<TurbulentPipeLoss>>,
+    /// Original leakage law, regularization and source authority, if present.
+    pub power_law_loss: Option<Arc<PowerLawLossElement>>,
     /// Signed `pressure[from] - pressure[to]` in Pa.
     pub pressure_drop: Pressure,
     /// Signed gravitational pressure supply `rho g·(x[to]-x[from])` in Pa.
@@ -173,6 +177,8 @@ pub enum GraphError {
     Interrupted,
     /// The source material refused its gas state, geometry or constitutive regime.
     Material(fs_material::MaterialError),
+    /// The original leakage law refused parameters or unrepresentable arithmetic.
+    PowerLaw(crate::leakage::PowerLawError),
     /// The original source-backed pipe refused flow, power, tangent or Reynolds support.
     Resistance {
         /// Input branch index.
@@ -210,6 +216,7 @@ pub struct LossGraph {
     linear_resistance: Vec<f64>,
     linear_losses: Vec<Option<Arc<LinearLossElement>>>,
     turbulent_losses: Vec<Option<Arc<TurbulentPipeLoss>>>,
+    power_law_losses: Vec<Option<Arc<PowerLawLossElement>>>,
     gravity: Option<Arc<GraphGravity>>,
 }
 
@@ -218,10 +225,11 @@ impl LossGraph {
     pub fn new(node_count: usize, branches: Vec<GraphBranch>) -> Result<Self, GraphError> {
         let linear_losses = vec![None; branches.len()];
         let turbulent_losses = vec![None; branches.len()];
-        Self::from_parts(node_count, branches, linear_losses, turbulent_losses)
+        let power_law_losses = vec![None; branches.len()];
+        Self::from_parts(node_count, branches, linear_losses, turbulent_losses, power_law_losses)
     }
 
-    /// Build a graph containing Darcy, quadratic, combined or Colebrook losses.
+    /// Build a graph containing Darcy, quadratic, combined, Colebrook or crack losses.
     ///
     /// Constant-coefficient edges obey `dp = A Q + B Q |Q|`. Turbulent pipes
     /// retain the original material law, including its Reynolds support and
@@ -233,13 +241,15 @@ impl LossGraph {
         let mut topology = Vec::with_capacity(branches.len());
         let mut linear_losses = Vec::with_capacity(branches.len());
         let mut turbulent_losses = Vec::with_capacity(branches.len());
+        let mut power_law_losses = Vec::with_capacity(branches.len());
         for branch in branches {
-            let (branch, linear, turbulent) = branch.into_parts();
+            let (branch, linear, turbulent, power_law) = branch.into_parts();
             topology.push(branch);
             linear_losses.push(linear.map(Arc::new));
             turbulent_losses.push(turbulent.map(Arc::new));
+            power_law_losses.push(power_law.map(Arc::new));
         }
-        Self::from_parts(node_count, topology, linear_losses, turbulent_losses)
+        Self::from_parts(node_count, topology, linear_losses, turbulent_losses, power_law_losses)
     }
 
     fn from_parts(
@@ -247,6 +257,7 @@ impl LossGraph {
         branches: Vec<GraphBranch>,
         linear_losses: Vec<Option<Arc<LinearLossElement>>>,
         turbulent_losses: Vec<Option<Arc<TurbulentPipeLoss>>>,
+        power_law_losses: Vec<Option<Arc<PowerLawLossElement>>>,
     ) -> Result<Self, GraphError> {
         if node_count == 0 {
             return Err(GraphError::InvalidInput("node count must be positive"));
@@ -270,6 +281,13 @@ impl LossGraph {
             let resistance = branch.loss.resistance.value();
             let linear = linear_losses[index].as_ref();
             let turbulent = turbulent_losses[index].as_ref();
+            let power_law = power_law_losses[index].as_ref();
+            if let Some(loss) = power_law {
+                loss.validate().map_err(invalid)?;
+                if linear.is_some() || turbulent.is_some() || resistance != 0.0 {
+                    return Err(invalid("power-law branches must retain their original leakage law"));
+                }
+            }
             if turbulent.is_some() && (linear.is_some() || resistance != 0.0) {
                 return Err(invalid(
                     "a turbulent branch must retain its original law without fitted coefficients",
@@ -305,7 +323,7 @@ impl LossGraph {
             linear_resistance.push(linear.map_or(0.0, |loss| loss.resistance.value()));
             if !(resistance.is_finite()
                 && resistance >= 0.0
-                && (resistance > 0.0 || linear.is_some() || turbulent.is_some()))
+                && (resistance > 0.0 || linear.is_some() || turbulent.is_some() || power_law.is_some()))
             {
                 return Err(invalid(
                     "nonnegative quadratic and positive total resistance required",
@@ -316,7 +334,8 @@ impl LossGraph {
                 return Err(invalid("resistance uncertainty must be in [0, 1)"));
             }
             let root = det::sqrt(resistance);
-            if !(root.is_finite() && (root > 0.0 || linear.is_some() || turbulent.is_some())) {
+            if !(root.is_finite()
+                && (root > 0.0 || linear.is_some() || turbulent.is_some() || power_law.is_some())) {
                 return Err(invalid("resistance square root is not representable"));
             }
             sqrt_resistance.push(root);
@@ -333,6 +352,7 @@ impl LossGraph {
             linear_resistance,
             linear_losses,
             turbulent_losses,
+            power_law_losses,
             gravity: None,
         })
     }
@@ -345,9 +365,9 @@ impl LossGraph {
 
     /// Input endpoints and quadratic metadata in edge order.
     ///
-    /// The quadratic coefficient is zero for a pure Darcy or turbulent edge;
-    /// its physical law is retained by [`Self::linear_losses`] or
-    /// [`Self::turbulent_losses`].
+    /// The quadratic coefficient is zero for a pure Darcy, turbulent or crack
+    /// edge; its law is retained by [`Self::linear_losses`],
+    /// [`Self::turbulent_losses`] or [`Self::power_law_losses`].
     #[must_use]
     pub fn branches(&self) -> &[GraphBranch] {
         &self.branches
@@ -365,6 +385,15 @@ impl LossGraph {
         &self.turbulent_losses
     }
 
+    /// Original power-law coefficients and source declarations in edge order.
+    #[must_use]
+    pub fn power_law_losses(&self) -> &[Option<Arc<PowerLawLossElement>>] {
+        &self.power_law_losses
+    }
+
+    fn has_power_law_losses(&self) -> bool {
+        self.power_law_losses.iter().any(Option::is_some)
+    }
     fn has_linear_losses(&self) -> bool {
         self.linear_losses.iter().any(Option::is_some)
     }
@@ -557,6 +586,11 @@ impl LossGraph {
     }
 
     fn flow_from_difference(&self, edge: usize, difference: f64) -> Result<f64, GraphError> {
+        if let Some(loss) = &self.power_law_losses[edge] {
+            return loss.law.evaluate(difference)
+                .map(|flow| flow.q_m3_s)
+                .map_err(GraphError::PowerLaw);
+        }
         if let Some(loss) = &self.turbulent_losses[edge] {
             return loss
                 .numerical_flow(difference)
@@ -867,6 +901,7 @@ impl LossGraph {
                 loss: branch.loss.clone(),
                 linear_loss: self.linear_losses[edge].clone(),
                 turbulent_loss: self.turbulent_losses[edge].clone(),
+                power_law_loss: self.power_law_losses[edge].clone(),
                 pressure_drop: Pressure::new(finite(
                     physical[branch.from] - physical[branch.to],
                     "static branch pressure drop",

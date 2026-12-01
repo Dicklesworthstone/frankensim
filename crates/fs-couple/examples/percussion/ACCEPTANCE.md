@@ -45,7 +45,11 @@ Each completed render has a checkpoint. The bench checks the renderer, command,
 input cards (including nested hi-hat profiles), WAV and log, then remeasures
 the audio and repeats the comparisons. A changed or incomplete shot runs again.
 The report counts reused shots and includes their original render times in the
-shard budget. A shot interrupted during its solve starts from the beginning.
+shard budget. Before starting any new render, the bench verifies reusable shots
+across every selected piece and reserves their original elapsed time. Missing
+shots receive only the remaining shared allowance. If the reused work already
+exhausts the budget, missing shots receive failed receipts without launching a
+renderer. A shot interrupted during its solve starts from the beginning.
 Custom production kits can reference external inputs and run without checkpoint
 reuse.
 
@@ -210,6 +214,16 @@ run and the initial `bench_verdict` is `not_run`. The bench writes a
 Inspect `errors` for missing metrics or the observed value and allowed interval.
 `wall_seconds_per_audio_second` reports the cost of successful renders.
 A passed piece requires both the single-hit and cross-hit comparisons.
+
+Before accepting a green `objective-audio-acceptance` claim,
+`xtask check-instrument-claims` checks the receipt's complete strike grid,
+native render metadata and descriptor inventory against the current checked-in
+reference ranges. It recomputes velocity, position and matched snare-wire
+differences from the reported measurements and requires every expected
+comparison. A summary marked `pass` cannot substitute for these results, and
+an unobserved tail cannot substitute for a reference-supported quiet window.
+This checks the reported measurements; running the native bench supplies the
+WAV measurements themselves.
 
 For a renderer built before the structured receipt, the bench can recover the
 same fields from its successful pressure-WAV summary, an audited bake for every

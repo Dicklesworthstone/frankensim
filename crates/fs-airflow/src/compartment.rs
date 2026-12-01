@@ -35,12 +35,15 @@ pub mod pyrolysis;
 /// Pressure-dependent fan curves, density-aware duct flow and gas work.
 pub mod mechanical;
 
+/// Signed power-law crack leakage in the original implicit pressure solve.
+pub mod leakage;
+
 #[cfg(test)]
 mod tests;
 
 /// Maximum number of coupled rooms in the bounded dense pressure solve.
 pub const MAX_ROOMS: usize = 32;
-/// Maximum number of authored wall, ceiling and mechanical connections in total.
+/// Maximum number of authored passive and mechanical connections in total.
 pub const MAX_CONNECTIONS: usize = 512;
 
 /// One room and its floor elevation in the shared vertical coordinate system.
@@ -204,6 +207,8 @@ pub enum NetworkError {
     Pyrolysis(pyrolysis::VolatileGasError),
     /// An original fan source, operating point or applicability gate refused.
     Fan(mechanical::FanError),
+    /// A source-bound leakage law refused unrepresentable pressure/flow arithmetic.
+    Leakage(crate::leakage::PowerLawError),
     /// The original inventory-limited reaction adapter refused a split source.
     Burning(fs_gas::multicomponent::compartment::burning::BurningError),
     /// Original finite-rate chemistry refused a source-bound zone candidate.
@@ -349,6 +354,9 @@ pub struct ZoneNetwork {
     fans: Vec<mechanical::FanVent>,
     fan_flows: Vec<Option<mechanical::FanTransfer>>,
     fan_trials: Vec<Option<mechanical::FanTransfer>>,
+    leakage: Vec<leakage::LeakageVent>,
+    leakage_flows: Vec<Option<leakage::LeakageTransfer>>,
+    leakage_trials: Vec<Option<leakage::LeakageTransfer>>,
     gravity: Acceleration,
     rates: Vec<[LayerRates; 2]>,
     external: LayerRates,
@@ -475,6 +483,9 @@ impl ZoneNetwork {
             fans: Vec::new(),
             fan_flows: Vec::new(),
             fan_trials: Vec::new(),
+            leakage: Vec::new(),
+            leakage_flows: Vec::new(),
+            leakage_trials: Vec::new(),
             external: LayerRates::default(),
             pressures: vec![0.0; n],
             perturbation: vec![0.0; n],
@@ -768,6 +779,7 @@ impl ZoneNetwork {
         poll(cancelled)?;
         core::mem::swap(&mut self.rooms, &mut self.trial);
         self.fan_flows.copy_from_slice(&self.fan_trials);
+        self.leakage_flows.copy_from_slice(&self.leakage_trials);
         Ok(NetworkStepReport {
             elapsed: Time::new(dt),
             halvings: halving,
@@ -1027,6 +1039,7 @@ impl ZoneNetwork {
             }
         }
         self.evaluate_fans(cancelled)?;
+        self.evaluate_leakage(cancelled)?;
         for i in 0..self.rooms.len() {
             poll(cancelled)?;
             self.trial[i].gas.copy_state_from(&self.rooms[i].gas)?;
@@ -1036,6 +1049,29 @@ impl ZoneNetwork {
             self.evaluated[i] = self.trial[i].gas.pressure().value() - self.perturbation[i];
         }
         Ok(())
+    }
+}
+
+// Select the physical layer at a point, including completely empty layers.
+// Mechanical and passive point ports must agree on this inventory owner.
+fn point_layer(rooms: &[Room], endpoint: Endpoint, height: Length) -> Layer {
+    match endpoint {
+        Endpoint::Ambient => Layer::Lower,
+        Endpoint::Room(i) => {
+            let room = &rooms[i];
+            let gas = &room.gas;
+            if gas.layer(Layer::Lower).mass_kg() == 0.0 {
+                Layer::Upper
+            } else if gas.layer(Layer::Upper).mass_kg() == 0.0 {
+                Layer::Lower
+            } else if height.value()
+                < room.floor_elevation.value() + gas.interface_height().value()
+            {
+                Layer::Lower
+            } else {
+                Layer::Upper
+            }
+        }
     }
 }
 

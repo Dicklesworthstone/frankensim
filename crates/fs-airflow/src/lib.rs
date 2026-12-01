@@ -15,6 +15,9 @@ pub mod stratified;
 /// Gosney–Olama (1975) bi-directional doorway and walk-in infiltration kernel.
 pub mod opening;
 
+/// Envelope and duct leakage inferred from signed blower-door measurements.
+pub mod leakage;
+
 /// Type I / Type II commercial kitchen exhaust hood plume, C&C, MUA, and baffle-grease physics.
 pub mod hood_plume;
 

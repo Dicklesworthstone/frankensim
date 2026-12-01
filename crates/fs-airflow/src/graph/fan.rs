@@ -112,7 +112,7 @@ impl LossGraph {
     /// pressure scaling is at most one, so it cannot amplify the reference
     /// graph's absolute conservation tolerance. Final flows, conservation, and
     /// fan mismatch are nevertheless recomputed and checked before returning.
-    /// Graphs containing linear Darcy drag or gravity instead solve the actual
+    /// Graphs containing Darcy drag, crack leakage or gravity solve the actual
     /// pressure graph at each bracketed trial: quadratic homogeneity does not apply.
     ///
     /// This numerical reduction is NOT a certified equivalent resistance or
@@ -192,7 +192,7 @@ impl LossGraph {
             let network = self.solve(&[fixed(inlet, 0.0), fixed(outlet, 0.0)], graph_config, cx)?;
             return checked_operating_point(network, inlet, outlet, fan, 0.0, 0, fan_config, cx);
         }
-        if self.has_linear_losses() || self.has_turbulent_losses() {
+        if self.has_linear_losses() || self.has_turbulent_losses() || self.has_power_law_losses() {
             return self.solve_mixed_with_fan(
                 inlet,
                 outlet,

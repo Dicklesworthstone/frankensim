@@ -96,3 +96,60 @@ print("percussion_wav_receipt "+json.dumps(dict(schema="frankensim-percussion-wa
         self.assertEqual(report["reused_shots"], 4)
         self.assertEqual(report["native_render_seconds"], 100)
         self.assertIn("exceeds shard budget", report["pieces"]["kick"]["error"])
+
+    def test_later_cached_shots_exhaust_budget_before_any_new_process(self):
+        previous = self.root / "first"
+        bench.bench(self.binary, previous, 60, ["kick"])
+        for path in previous.glob("*.checkpoint.json"):
+            receipt = json.loads(path.read_text())
+            receipt["wall_seconds"] = 25
+            path.write_text(json.dumps(receipt))
+        # The earliest shot needs rendering, but the three later valid shots
+        # already cost 75 seconds. Their ordering must not buy a fresh budget.
+        (previous / "kick-v0-p0.wav").write_bytes(b"truncated")
+        retry = self.root / "again"
+        with patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected renderer launch")) as run:
+            report = bench.bench(self.binary, retry, 60, ["kick"], resume_from=previous)
+        run.assert_not_called()
+        self.assertEqual(report["reused_shots"], 3)
+        self.assertEqual(report["native_render_seconds"], 75)
+        shots = report["pieces"]["kick"]["shots"]
+        self.assertEqual([s["id"] for s in shots],
+                         [f"kick-v{v}-p{p}" for v in range(2) for p in range(2)])
+        self.assertIn("budget exhausted before launch", shots[0]["errors"][0])
+        self.assertEqual(len(list(retry.glob("*.receipt.json"))), 4)
+        self.assertEqual(report["bench_verdict"], "fail")
+
+    def test_new_process_gets_only_budget_remaining_after_later_cached_shots(self):
+        previous = self.root / "first"
+        bench.bench(self.binary, previous, 60, ["kick"])
+        for path in previous.glob("*.checkpoint.json"):
+            receipt = json.loads(path.read_text())
+            receipt["wall_seconds"] = 50 / 3
+            path.write_text(json.dumps(receipt))
+        (previous / "kick-v0-p0.wav").write_bytes(b"truncated")
+        with patch.object(bench.subprocess, "run", wraps=bench.subprocess.run) as run:
+            report = bench.bench(self.binary, self.root / "again", 60, ["kick"], resume_from=previous)
+        run.assert_called_once()
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(run.call_args.kwargs["timeout"], 10)
+        self.assertEqual(report["reused_shots"], 3)
+
+    def test_later_piece_cached_cost_is_charged_before_earlier_piece_launch(self):
+        previous = self.root / "first"
+        selected = ["kick", "snare-off"]
+        bench.bench(self.binary, previous, 60, selected)
+        for path in previous.glob("snare-off-*.checkpoint.json"):
+            receipt = json.loads(path.read_text())
+            receipt["wall_seconds"] = 20
+            path.write_text(json.dumps(receipt))
+        for path in previous.glob("kick-*.wav"):
+            path.write_bytes(b"truncated")
+        with patch.object(bench.subprocess, "run", side_effect=AssertionError("unexpected renderer launch")) as run:
+            report = bench.bench(self.binary, self.root / "again", 60, selected, resume_from=previous)
+        run.assert_not_called()
+        self.assertEqual(report["reused_shots"], 4)
+        self.assertEqual(report["native_render_seconds"], 80)
+        self.assertEqual(report["scope"], selected)
+        self.assertTrue(all(len(piece["shots"]) == 4 for piece in report["pieces"].values()))
+        self.assertEqual(report["bench_verdict"], "fail")

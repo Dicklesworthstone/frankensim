@@ -55,6 +55,7 @@ import { createNativeMaterialManifests } from "./native-material-manifests";
 import tractMeasurements from "../../../data/instruments/descriptions/players/kaburagi2021-saxophonists-tract-area-functions.tsv?raw";
 import { applyMeasuredTract, measuredTracts, supportsMeasuredTract } from "./native-player-tract.mjs";
 import { createNativeAtmosphereControls } from "./native-atmosphere";
+import { createNativeGestureControls } from "./native-gestures";
 import { createNativeStringProfiles } from "./native-string-profiles";
 import { createNativeFiniteGasStringControls } from "./native-finite-gas-string";
 import { createNativeComparisonPanel } from "./native-comparison";
@@ -611,6 +612,7 @@ export function createNativeWindPanel(): HTMLElement {
     edited();
   };
   const atmosphere = createNativeAtmosphereControls(currentSource, writeSource, () => controls());
+  const gestures = createNativeGestureControls(currentSource, writeSource, () => controls());
   const tracts = measuredTracts(tractMeasurements);
   const posture = el("select", {"aria-label":"Measured player posture"}, ...tracts.map(p => {
     const [participant, tube, register] = p.name.split("_");
@@ -699,7 +701,7 @@ export function createNativeWindPanel(): HTMLElement {
   const controls = (): void => {
     const active = rendering !== null;
     const otherEdit = active || loadingFile || editingAttachment !== null;
-    const locked = otherEdit || atmosphere.hasDraft();
+    const locked = otherEdit || atmosphere.hasDraft() || gestures.hasDraft();
     render.disabled = locked || checking !== null || !rendererAvailable(status) || Boolean(status?.busy) || !source.value.trim();
     cancel.hidden = !active;
     check.disabled = active || checking !== null;
@@ -720,7 +722,8 @@ export function createNativeWindPanel(): HTMLElement {
     materials.setAvailable(status?.supportsMaterialManifests === true);
     tractInputs.hidden = selectedRenderer() !== "wind" || !supportsMeasuredTract(currentSource());
     tractInputs.disabled = locked;
-    atmosphere.setDisabled(otherEdit);
+    atmosphere.setDisabled(otherEdit || gestures.hasDraft());
+    gestures.setDisabled(otherEdit || atmosphere.hasDraft());
     atmosphere.element.hidden = heated;
     profiles.element.hidden = selectedRenderer() !== "strings";
     profiles.setDisabled(locked || selectedRenderer() !== "strings");
@@ -743,6 +746,7 @@ export function createNativeWindPanel(): HTMLElement {
     else if (!existingReference.disabled && !pressureSite.value) pressureSite.value = "existing";
     refreshTractChoice();
     atmosphere.refresh(currentSource());
+    gestures.refresh(currentSource());
     sourceInfo.textContent = `${sourceName} · ${new TextEncoder().encode(currentSource()).byteLength.toLocaleString()} bytes`;
     if (renderedSource !== null) {
       renderedFrom.textContent = currentSource() === renderedSource && attachmentIdentity() === renderedAttachmentIdentity && decimate.checked === renderedDecimate && gas.identity() === renderedGasIdentity && selectedRenderer() === renderedRenderer && profiles.identity() === renderedProfileIdentity && finiteGasString.identity() === renderedFiniteGasIdentity && materials.identity() === renderedMaterialIdentity
@@ -920,7 +924,7 @@ export function createNativeWindPanel(): HTMLElement {
   source.addEventListener("input", edited);
   open.addEventListener("click", () => file.click());
   const loadExample = async (example: typeof EXAMPLES[number]): Promise<void> => {
-    if (rendering || loadingFile || editingAttachment || atmosphere.hasDraft()) return;
+    if (rendering || loadingFile || editingAttachment || atmosphere.hasDraft() || gestures.hasDraft()) return;
     const previousStarter = canonical.hidden ? "" : selectedExample.name;
     loadingFile = true; controls();
     showResult("Loading the original performance and its physical sources…");
@@ -1028,7 +1032,7 @@ export function createNativeWindPanel(): HTMLElement {
     controls();
   };
   addGasSource.addEventListener("click", () => {
-    if (rendering || loadingFile || editingAttachment || atmosphere.hasDraft()) return;
+    if (rendering || loadingFile || editingAttachment || atmosphere.hasDraft() || gestures.hasDraft()) return;
     const id = gasSourceChoice.value;
     const entry = NATIVE_GAS_LIBRARY.find(item => item.id === id);
     if (!entry) return;
@@ -1280,7 +1284,7 @@ export function createNativeWindPanel(): HTMLElement {
         " · ", el("a", {href: "https://github.com/Dicklesworthstone/frankensim/blob/main/crates/fs-couple/examples/material_strings/MEASURED_STRINGS.md", target: "_blank", rel: "noopener"}, "Measured string source recipe"),
         " · ", el("a", {href: "https://github.com/Dicklesworthstone/frankensim/tree/main/crates/fs-couple/examples/finite_gas_string", target: "_blank", rel: "noopener"}, "Heated string source-pack instructions"),
         " · ", el("a", { href: "https://github.com/Dicklesworthstone/frankensim/tree/main/apps/instrument-lab#native-wind-and-string-renderer", target: "_blank", rel: "noopener" }, "Local renderer setup"))),
-    atmosphere.element, tractInputs,
+    atmosphere.element, tractInputs, gestures.element,
     el("div", { class: "nw-source-head" }, el("label", { for: "native-wind-source" }, "Performance source"),
       sourceInfo),
     source, attachmentPanel, attachmentEditor, materials.element, profiles.element, finiteGasString.element, gasLibrary, gas.element, decimation,

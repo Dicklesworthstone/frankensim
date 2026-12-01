@@ -109,6 +109,34 @@ persistence.
 
 ## Public types and semantics
 
+### Dimensioned equipment performance maps
+
+`performance::CurveCard::quantity_grid` carries absolute equipment outputs,
+including capacity in watts, electrical power and volumetric flow, through the
+existing rectilinear-map evaluator. Its input node vectors keep their declared
+source-coordinate convention; each `CurveAxis` maps them to coherent SI.
+Output samples are authored in coherent SI and carry one explicit `Dims` value.
+They are not silently reinterpreted as dimensionless correction factors.
+
+The existing `grid` constructor and all version-1 performance model cards retain
+their original bytes and behavior. A dimensioned grid uses version 2 of the
+existing `equipment-performance-curve` law, with the output dimensions on every
+`coefficient.N` parameter. The loader requires consistent dimensions and admits
+version 2 only for grids. The existing `NormalizedModelPack` transports these
+ordinary law parameters without a container-schema change; a version-1-only
+law evaluator refuses version 2 rather than guessing its units.
+
+`output_dims()` reports the evaluated result's dimensions. With `AsAuthored`,
+values are absolute SI outputs and derivatives have output/axis dimensions.
+With explicit `AtRating`, the result is a dimensionless ratio and the model
+still retains the original dimensioned samples. Exact source knots, last-axis-
+fastest ordering, finite-domain admission and extrapolation refusal reuse the
+same prepared grid. This adds no equipment balance or separate interpolator.
+Physical multi-affine fixtures and a normalized-pack round trip test watts,
+flow, analytical SI derivatives, mixed-unit refusal and rating normalization.
+ASHRAE 205 representation parsing and the external EnergyPlus oracle campaign
+remain separate from this typed numerical map capability (bead `frankensim-ydxss`).
+
 - `PropertyKey` — (name, `fs_qty::Dims`) pair. The dims are registered
   on first insertion; reusing a name with different dims is a refusal,
   so one vocabulary name can never quietly alias two physical

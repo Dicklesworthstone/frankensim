@@ -250,6 +250,15 @@ pub enum PassiveBranch {
         /// Original pipe geometry, material state, tangent and support.
         loss: super::TurbulentPipeLoss,
     },
+    /// Source-retaining crack leakage with a finite C1 tangent at zero pressure.
+    PowerLaw {
+        /// Positive-flow origin.
+        from: usize,
+        /// Positive-flow destination.
+        to: usize,
+        /// Original C, n, regularization and coefficient authority.
+        loss: super::PowerLawLossElement,
+    },
     /// Independent linear and quadratic losses on the same flow path.
     ///
     /// A Forchheimer interpretation requires a source-backed quadratic
@@ -275,9 +284,10 @@ impl PassiveBranch {
         GraphBranch,
         Option<LinearLossElement>,
         Option<super::TurbulentPipeLoss>,
+        Option<super::PowerLawLossElement>,
     ) {
         match self {
-            Self::Quadratic(branch) => (branch, None, None),
+            Self::Quadratic(branch) => (branch, None, None, None),
             Self::Linear { from, to, loss } => (
                 GraphBranch {
                     from,
@@ -286,17 +296,29 @@ impl PassiveBranch {
                 },
                 Some(loss),
                 None,
+                None,
             ),
             Self::LinearQuadratic {
                 branch,
                 linear_loss,
-            } => (branch, Some(linear_loss), None),
+            } => (branch, Some(linear_loss), None, None),
             Self::Turbulent { from, to, loss } => (
                 GraphBranch {
                     from,
                     to,
                     loss: loss.zero_quadratic_metadata(),
                 },
+                None,
+                Some(loss),
+                None,
+            ),
+            Self::PowerLaw { from, to, loss } => (
+                GraphBranch {
+                    from,
+                    to,
+                    loss: loss.zero_quadratic_metadata(),
+                },
+                None,
                 None,
                 Some(loss),
             ),
