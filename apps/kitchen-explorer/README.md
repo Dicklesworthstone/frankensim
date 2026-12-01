@@ -19,7 +19,8 @@ appliance and process families plus coupled full-kitchen shift benchmarks.
 - `tools/build.py`: reads strictly committed git state (`git show origin/main:<path>` by
   default, `--ref <ref>` for another commit, or `--fixture-dir <dir>` for isolated tests)
   and recomputes every family/shift badge (`inside | mixed | off | ungraded`) purely from
-  raw `kitchengrade` receipt numbers via the weakest-ruler rule.
+  raw `kitchengrade` receipt numbers: the loose ruler decides pass or fail, the strict ruler
+  separates inside from mixed (`judge_family` in `tools/build.py`).
 - `tools/publish.py`: stages the public bundle, strips designated internal /
   non-redistributable clip refs, and hard-fails (exit code `!= 0`) if any private-name
   regex, local host path (`/Users/...`, `/home/...`, `C:\...`), PII, API token, or

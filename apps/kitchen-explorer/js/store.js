@@ -109,7 +109,7 @@ export const fmt = {
 
 export const BADGE_TEXT = {
   inside: 'Inside rulers',
-  mixed: 'Mixed (weakest-ruler)',
+  mixed: 'Mixed (loose ruler only)',
   off: 'Off / Refused',
   ungraded: 'Ungraded',
 };
