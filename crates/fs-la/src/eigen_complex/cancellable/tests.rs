@@ -352,3 +352,146 @@ fn lu_complex_is_the_original_graph_under_any_declared_worker_count() {
     assert_eq!(with_lu_workers(4, || with_lu_workers(2, || super::super::LU_WORKERS.with(core::cell::Cell::get))), 2);
     assert_eq!(lu_complex(&[C64::ZERO], 1).unwrap_err().window_hi, 0);
 }
+
+/// The conjugate-transpose product Aᴴ·x.
+fn adjoint_times(a: &[C64], n: usize, x: &[C64]) -> Vec<C64> {
+    (0..n)
+        .map(|j| (0..n).fold(C64::ZERO, |s, i| s + a[i * n + j].conj() * x[i]))
+        .collect()
+}
+
+#[test]
+fn adjoint_solves_invert_the_conjugate_transpose_and_publish_atomically() {
+    for (n, a) in [
+        (1, matrix(1)),
+        (2, random(4, 3)),
+        (7, matrix(7)),
+        (17, random(289, 11)),
+        (40, bem_like(40)),
+    ] {
+        let factor = lu_complex(&a, n).unwrap();
+        let rhs = random(n, 29);
+        let mut x = rhs.clone();
+        factor.solve_adjoint(&mut x, || false).unwrap();
+        let back = adjoint_times(&a, n, &x);
+        let scale = x.iter().chain(&rhs).fold(0.0_f64, |m, v| m.max(v.abs()));
+        let worst = back
+            .iter()
+            .zip(&rhs)
+            .fold(0.0_f64, |m, (p, q)| m.max((*p - *q).abs()));
+        assert!(
+            worst <= 1e-12 * n as f64 * scale,
+            "n {n}: residual {worst:e} at scale {scale:e}"
+        );
+        // Cancelled at any checkpoint, `b` is unchanged.
+        let mut total = 0;
+        factor
+            .solve_adjoint(&mut rhs.clone(), || {
+                total += 1;
+                false
+            })
+            .unwrap();
+        assert_eq!(total, 2 + 2 * n);
+        for stop in 1..=total {
+            let mut actual = rhs.clone();
+            let mut polls = 0;
+            let error = factor
+                .solve_adjoint(&mut actual, || {
+                    polls += 1;
+                    polls == stop
+                })
+                .unwrap_err();
+            assert_eq!(error, LuComplexError::Cancelled);
+            assert_eq!(bits(&actual), bits(&rhs));
+        }
+    }
+}
+
+/// κ₁ from the explicit inverse: ‖A‖₁·‖A⁻¹‖₁, one solve per column.
+fn exact_condition_1(a: &[C64], n: usize) -> f64 {
+    let factor = lu_complex(a, n).unwrap();
+    let column_sum_max = |col: &dyn Fn(usize) -> Vec<C64>| {
+        (0..n)
+            .map(|j| col(j).iter().map(|v| v.abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max)
+    };
+    let norm_a = column_sum_max(&|j| (0..n).map(|i| a[i * n + j]).collect());
+    let norm_inv = column_sum_max(&|j| {
+        let mut e = vec![C64::ZERO; n];
+        e[j] = C64::ONE;
+        factor.solve(&mut e);
+        e
+    });
+    norm_a * norm_inv
+}
+
+#[test]
+fn the_condition_estimate_is_a_lower_bound_near_the_explicit_one_norm_condition() {
+    let diagonal = |d: &[f64]| -> Vec<C64> {
+        let n = d.len();
+        (0..n * n)
+            .map(|k| {
+                if k / n == k % n {
+                    C64::new(d[k / n], 0.5 * d[k / n])
+                } else {
+                    C64::ZERO
+                }
+            })
+            .collect()
+    };
+    // Nearly dependent rows: the last is the first plus 1e-9 of a random row.
+    let near_singular = |n: usize| {
+        let mut a = random(n * n, 41);
+        let nudge = random(n, 43);
+        for j in 0..n {
+            a[(n - 1) * n + j] = a[j] + nudge[j].scale(1e-9);
+        }
+        a
+    };
+    let cases: Vec<(&str, usize, Vec<C64>)> = vec![
+        ("diagonal", 4, diagonal(&[3.0, -1e-6, 7.0, 0.25])),
+        ("dominant", 9, matrix(9)),
+        ("random-12", 12, random(144, 7)),
+        ("random-30", 30, random(900, 19)),
+        ("bem-like", 60, bem_like(60)),
+        ("near-singular", 10, near_singular(10)),
+    ];
+    for (name, n, a) in cases {
+        let exact = exact_condition_1(&a, n);
+        let est = lu_complex(&a, n)
+            .unwrap()
+            .condition_1(&a, || false)
+            .unwrap();
+        assert!(
+            est <= exact * (1.0 + 1e-9),
+            "{name}: estimate {est:e} above the exact {exact:e}"
+        );
+        assert!(
+            est >= exact / 3.0,
+            "{name}: estimate {est:e} below a third of the exact {exact:e}"
+        );
+        if name == "diagonal" {
+            assert!(
+                (est - exact).abs() <= 1e-14 * exact,
+                "{name}: {est:e} vs {exact:e}"
+            );
+        }
+        if name == "near-singular" {
+            assert!(est > 1e8, "{name}: {est:e}");
+        }
+    }
+    let a = matrix(5);
+    let factor = lu_complex(&a, 5).unwrap();
+    assert_eq!(
+        factor.condition_1(&a, || true).unwrap_err(),
+        LuComplexError::Cancelled
+    );
+    assert_eq!(
+        lu_complex(&[], 0)
+            .unwrap()
+            .condition_1(&[], || false)
+            .unwrap()
+            .to_bits(),
+        0.0_f64.to_bits()
+    );
+}

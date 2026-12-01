@@ -41,11 +41,11 @@
 use std::collections::BTreeSet;
 
 use fs_exec::Cx;
-use fs_la::eigen_complex::{LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
 use crate::constraint::{Edge, EdgeKind, Forest};
-use crate::solve::{EMF_REL_TOL, PREDICATES, Solution, find, report};
+use crate::rank::{self, Singular};
+use crate::solve::{EMF_REL_TOL, PREDICATES, Solution, cancelled, find, report};
 use crate::{
     AcNetError, ElementCurrents, ElementResult, FactoredNetwork, IndeterminateReason,
     MAX_CONDUCTORS, NetworkReport,
@@ -271,11 +271,42 @@ fn canonicalize(
     Ok((roles, diagnoses))
 }
 
-fn rank_error(e: LuComplexError) -> AcNetError {
-    match e {
-        LuComplexError::Cancelled => AcNetError::Cancelled,
-        LuComplexError::Singular { index } => AcNetError::FaultRankLoss { pivot_index: index },
-    }
+/// [`AcNetError::FaultRankLoss`] for the singular `matrix` = `Z_F + A^T
+/// Z_bus A` over the `kept` branches: its near-null fault currents name
+/// their branches' terminals, and its parts are each branch's fault
+/// impedance `|w_k|² z_k` and the network the fault sees, `wᴴ (A^T Z_bus A)
+/// w`.
+fn fault_rank_loss(
+    net: &crate::AssembledNetwork,
+    kept: &[&Branch],
+    matrix: &[C64],
+    s: Singular,
+) -> AcNetError {
+    let m = kept.len();
+    let w: Vec<C64> = (0..m)
+        .map(|k| s.mode.get(k).copied().unwrap_or(C64::ZERO))
+        .collect();
+    let impedances: Vec<C64> = kept
+        .iter()
+        .zip(&w)
+        .map(|(b, &wk)| b.z.scale(wk.norm_sq()))
+        .collect();
+    let whole = (0..m * m).fold(C64::ZERO, |q, k| q + w[k / m].conj() * matrix[k] * w[k % m]);
+    let network = impedances.iter().fold(whole, |q, &z| q - z);
+    let names: Vec<(&str, C64)> = kept
+        .iter()
+        .zip(&w)
+        .flat_map(|(b, &wk)| {
+            [
+                (net.nodes[b.from].as_str(), wk),
+                (net.nodes[b.to].as_str(), wk),
+            ]
+        })
+        .collect();
+    AcNetError::FaultRankLoss(s.diagnose(
+        names.into_iter(),
+        impedances.into_iter().chain(core::iter::once(network)),
+    ))
 }
 
 impl FactoredNetwork {
@@ -327,10 +358,11 @@ impl FactoredNetwork {
             i_f[i] = v_pre[net.node_group[b.from]] - v_pre[net.node_group[b.to]];
         }
         if m > 0 {
-            let lu = lu_complex_with_cancel(&matrix, m, || cx.is_cancel_requested())
-                .map_err(rank_error)?;
+            let lu = rank::factor(&matrix, m, &mut || cx.is_cancel_requested())
+                .map_err(cancelled)?
+                .map_err(|s| fault_rank_loss(net, kept, &matrix, s))?;
             lu.solve_with_cancel(&mut i_f, || cx.is_cancel_requested())
-                .map_err(rank_error)?;
+                .map_err(cancelled)?;
         }
         if !i_f.iter().all(|i| i.re.is_finite() && i.im.is_finite()) {
             return Err(AcNetError::NonFiniteSolution);
@@ -361,7 +393,8 @@ impl FactoredNetwork {
     ///   ungrounded delta: add the branch as a network element and solve
     ///   again, which grounds the island);
     /// - [`AcNetError::FaultRankLoss`] when `Z_F + A^T Z_bus A` is
-    ///   numerically singular after canonicalization;
+    ///   singular after canonicalization, exactly or to working precision
+    ///   (its 1-norm condition estimate above [`crate::CONDITION_LIMIT`]);
     /// - [`AcNetError::NonFiniteSolution`] or [`AcNetError::Cancelled`]
     ///   (polled in every solve and before the report is built).
     pub fn fault(&self, branches: &[FaultBranch], cx: &Cx<'_>) -> Result<FaultReport, AcNetError> {

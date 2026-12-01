@@ -141,7 +141,11 @@ Refusals:
   - `acnet.inconsistent_ideal_source`, for a bolted branch between
     different held voltages;
   - `acnet.numerical_rank_loss`, for a fault matrix that is singular
-    after canonicalization.
+    after canonicalization, exactly or to working precision. Its message
+    is fs-acnet's `RankLoss`: the condition estimate and its method, the
+    terminals of the near-null vector, and the lossless-resonance hint
+    when it holds (FE B-W1-ACNET-13 slice 1; structured fields are the
+    verb slice's).
 - A network that cannot be solved without its subtransient sources is
   refused with that solve's code, under `subtransient_source prefault solve
   (E'' = V_pre)`.
@@ -238,12 +242,15 @@ Tests (`tests/acnet_cli.rs`):
   fs-acnet's), and the 1.05 `P_max` `line_search_stall` naming `bus`, each
   with its typed fields; text mode without them.
 - Every refusal above, and the help text.
-- Linear v1 bytes: BLAKE3 of the stdout and stderr of eight linear runs,
+- Linear v1 bytes: BLAKE3 of the stdout and stderr of seven linear runs,
   pinned from the verb before this slice (main 0a8fc2d41c):
   - receipts: the lost neutral, ideal constraints, a three-phase
     switchboard with subtransient motors, a Thevenin study and two faults,
     and a `line` loop;
   - refusal diagnostics in JSON and text.
+
+  An eighth, the `acnet.floating_island` refusal, was retired by FE
+  B-W1-ACNET-13 slice 1, since that request now solves.
 
   Each `angle_deg` is the platform's `atan2`, the receipt's one libm value.
   It is checked against the `v` it follows and masked before hashing.
@@ -497,9 +504,15 @@ the line fields. The domain's predicates already name
   - `leakage_passive` is `CoupledUnit::passivity(..).passive()`.
 - `banks [{id, cores, notes}]`: each bank's core ids and fs-acnet's model
   notes for its core type.
-- `gauge_islands [{gauge, nodes, voltages: "relative_to_gauge"}]`: node
-  sets that only windings link to the energized network. Their voltages
-  are solved relative to the gauge node.
+- `gauge_islands [{gauge, nodes, link, voltages: "relative_to_gauge"}]`:
+  node sets with no path to the reference or an ideal source, `link`
+  `windings` (windings link them to the energized network) or `isolated`
+  (nothing does; FE B-W1-ACNET-13 slice 1). Their voltages are solved
+  relative to the gauge node. A receipt without a coupled unit whose
+  network has an isolated island adds `gauge_islands` alone, after the
+  line fields. That request was refused as `acnet.floating_island`
+  before, a code no longer issued. A receipt with no island and no
+  coupled unit keeps its bytes.
 
 Refusals:
 - A bank's or a centre-tapped unit's builder refuses the whole request

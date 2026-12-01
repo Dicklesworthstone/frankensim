@@ -295,6 +295,20 @@ Dense linear algebra: GEMM, batched small dense, factorizations, eigensolvers. L
     `with_lu_workers` declares, one by default.
   - `eigen_complex::declared_workers()` returns this thread's declared count,
     one when undeclared. fs-phs's dense matrix products read it.
+  - `LuComplex::solve_adjoint(b, cancelled)` solves Aᴴ·x = b with the same
+    factor (forward with Uᴴ, back with the unit Lᴴ, then the inverse
+    permutation), with `solve_with_cancel`'s polling and atomic
+    publication. `LuComplex::condition_1(a, cancelled)` is Higham's 1-norm
+    condition estimate κ₁ = ‖A‖₁·‖A⁻¹‖₁ (Hager's method in its complex
+    form, ACM TOMS 14 (1988) Algorithm 4.1, as LAPACK ZLACON): at most
+    five rounds of a solve and an adjoint solve, then the alternating-sign
+    vector, keeping the largest candidate. It is a lower bound on κ₁. Tests:
+    the adjoint residual on dominant, random and Helmholtz-like matrices of
+    1 to 40 unknowns, with `b` unchanged at every cancelled checkpoint; and
+    the estimate against κ₁ from the explicit inverse on six matrices
+    (diagonal, where it is exact; dominant; random of 12 and 30 unknowns;
+    Helmholtz-like; nearly dependent rows), never above it and never below
+    a third of it. fs-acnet's rank-loss refusal reads it.
   - `eigen_complex::solve_tridiagonal_complex(lower, diag, upper, rhs,
     columns)` solves a complex TRIDIAGONAL system for several right-hand
     sides with the same operation graph as `lu_complex` plus `solve`, minus

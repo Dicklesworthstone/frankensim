@@ -245,7 +245,7 @@ fn ideal_connections_report_bridge_currents_and_loops() {
 
 #[test]
 fn refusals_carry_stable_codes() {
-    let cases: [(&str, String, u8, &str); 9] = [
+    let cases: [(&str, String, u8, &str); 8] = [
         (
             // Every input and the solve are finite, but node l1 sits at the
             // 1e16 V emf, at or above 2^53, which strict canonical JSON
@@ -288,13 +288,17 @@ fn refusals_carry_stable_codes() {
         ),
         (
             "kind-typo",
-            lost_neutral("plus_j_omega_t", "rms").replace("\"kind\":\"impedance\",\"a\":\"m\"", "\"kind\":\"impedence\",\"a\":\"m\""),
+            lost_neutral("plus_j_omega_t", "rms").replace(
+                "\"kind\":\"impedance\",\"a\":\"m\"",
+                "\"kind\":\"impedence\",\"a\":\"m\"",
+            ),
             3,
             "did you mean \\\"impedance\\\"",
         ),
         (
             "unknown-field",
-            lost_neutral("plus_j_omega_t", "rms").replace("\"z\":[50,0]", "\"z\":[50,0],\"length_m\":30"),
+            lost_neutral("plus_j_omega_t", "rms")
+                .replace("\"z\":[50,0]", "\"z\":[50,0],\"length_m\":30"),
             3,
             "unknown field",
         ),
@@ -303,14 +307,6 @@ fn refusals_carry_stable_codes() {
             lost_neutral("plus_j_omega_t", "rms").replace("acnet.request.v1", "acnet.request.v9"),
             3,
             "request.schema",
-        ),
-        (
-            "floating-island",
-            lost_neutral("plus_j_omega_t", "rms")
-                .replace("\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\"]", "\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\",\"p\",\"q\"]")
-                .replace("\"z\":[50,0]}", "\"z\":[50,0]},{\"id\":\"pq\",\"kind\":\"impedance\",\"a\":\"p\",\"b\":\"q\",\"z\":[1,0]}"),
-            4,
-            "acnet.floating_island",
         ),
     ];
     for (name, body, code, needle) in cases {
@@ -1598,7 +1594,11 @@ type Pin = (&'static str, u8, &'static str, &'static str);
 /// diagnostics in JSON and in text. Each `angle_deg` is the platform's
 /// `atan2` (the receipt's one libm value), so it is checked against the
 /// `v` it follows and masked before hashing; every other byte is pinned.
-const LINEAR_PINS: [Pin; 8] = [
+/// The ninth pin, a node set linked to nothing refused as
+/// `acnet.floating_island`, was retired by FE B-W1-ACNET-13 slice 1: that
+/// request now solves, and its receipt is checked by
+/// `an_isolated_island_is_reported_without_a_coupled_unit`.
+const LINEAR_PINS: [Pin; 7] = [
     (
         "lost-neutral",
         0,
@@ -1622,12 +1622,6 @@ const LINEAR_PINS: [Pin; 8] = [
         0,
         "a69a459a363abf90dae96cb83eb826e7a75f4e97592c8b399c87447d82170e4f",
         "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-    ),
-    (
-        "refuse-floating-island",
-        4,
-        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
-        "025cf63fff92956f38c70f5f5845c8b699aa9dc07bd6ee9e522eda34f164dafe",
     ),
     (
         "refuse-convention",
@@ -1718,9 +1712,6 @@ fn linear_requests_keep_their_v1_bytes() {
     {"id":"j2","kind":"switch","a":"x","b":"m","closed":true},
     {"id":"bond","kind":"ideal_connection","a":"x","b":"gnd"}
   ]}"#;
-    let island = lost_neutral("plus_j_omega_t", "rms")
-        .replace("\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\"]", "\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\",\"p\",\"q\"]")
-        .replace("\"z\":[50,0]}", "\"z\":[50,0]},{\"id\":\"pq\",\"kind\":\"impedance\",\"a\":\"p\",\"b\":\"q\",\"z\":[1,0]}");
     let thevenin = pin_three_phase_request()
         .replace(B1_STUDIES, r#","thevenin":[{"id":"t","terminals":["q"]}]"#);
     let (pack, card) = card_pack();
@@ -1744,7 +1735,6 @@ fn linear_requests_keep_their_v1_bytes() {
         run(&write("pin_ideal", ideal)),
         run(&write("pin_three_phase", &pin_three_phase_request())),
         run_line(&write("pin_line", &loop_request(&card, 293.15)), &[&pack]),
-        run(&write("pin_island", &island)),
         run(&write(
             "pin_convention",
             &lost_neutral("minus_i_omega_t", "rms"),
@@ -4026,11 +4016,48 @@ fn an_ungrounded_secondary_is_reported_as_a_gauge_island() {
         "bank-verb/gauge-island",
         out.exit_code == 0
             && s.contains(
-                r#""gauge_islands":[{"gauge":"X1","nodes":["X1","X2","X3","n"],"voltages":"relative_to_gauge"}],"#,
+                r#""gauge_islands":[{"gauge":"X1","nodes":["X1","X2","X3","n"],"link":"windings","voltages":"relative_to_gauge"}],"#,
             )
             && v("X1") == C64::ZERO
             && ll.iter().all(|m| (m - 480.0).abs() <= 1e-9 * 480.0),
         &format!("exit {} {}; |V_LL| {ll:?}", out.exit_code, out.stderr),
+    );
+}
+
+/// A node set with no path to the reference or an ideal source (FE
+/// B-W1-ACNET-13, the plan's `floating_gauge`; refused as
+/// `acnet.floating_island` before): solved with its first node by name held
+/// at 0 V, listed in `gauge_islands` with link `isolated` although the
+/// network holds no coupled unit, and named by the domain predicate. The
+/// current source inside it, drawn from p into q, sets `V_q - V_p = I Z`.
+#[test]
+fn an_isolated_island_is_reported_without_a_coupled_unit() {
+    let body = lost_neutral("plus_j_omega_t", "rms")
+        .replace(
+            "\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\"]",
+            "\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\",\"p\",\"q\"]",
+        )
+        .replace(
+            "\"z\":[50,0]}",
+            "\"z\":[50,0]},{\"id\":\"pq\",\"kind\":\"impedance\",\"a\":\"p\",\"b\":\"q\",\"z\":[3,4]},{\"id\":\"loop\",\"kind\":\"current_source\",\"from\":\"p\",\"to\":\"q\",\"current\":[2,-1]}",
+        );
+    let out = run(&write("isolated_island", &body));
+    let s = &out.stdout;
+    let v = |node: &str| complex_after(s, &format!("{{\"node\":\"{node}\",\"v\":"));
+    let lv = v("q") - v("p");
+    let iz = C64::new(2.0, -1.0) * C64::new(3.0, 4.0);
+    verdict(
+        "isolated-verb/island",
+        out.exit_code == 0
+            && s.contains(
+                r#""gauge_islands":[{"gauge":"p","nodes":["p","q"],"link":"isolated","voltages":"relative_to_gauge"}],"#,
+            )
+            && !s.contains("\"coupled_units\"")
+            && s.contains("\"topology.floating_island_gauge_fixed\"")
+            && !s.contains("\"topology.no_floating_island\"")
+            && v("p") == C64::ZERO
+            && (lv - iz).abs() <= 1e-12 * iz.abs(),
+        &format!("exit {} {}; V_q - V_p {lv:?}", out.exit_code, out.stderr),
     );
 }
 

@@ -14,10 +14,11 @@
 //! any real installation's impedances, or the linear model, are right.
 
 use fs_acnet::{
-    AcNetError, Element, ElementCurrents, ElementKind, FaultBranch, FaultReport,
-    IndeterminateReason, MAX_CONDUCTORS, NetworkReport, NetworkSpec, PhasorConvention,
-    RedundantConstraint, RedundantKind, Symmetry, TerminalCurrent, TheveninAtBus, assemble, factor,
-    solve, solve_constraint_stamped,
+    AcNetError, CONDITION_LIMIT, ConditionMethod, Element, ElementCurrents, ElementKind,
+    FLOATING_GAUGE_PREDICATE, FaultBranch, FaultReport, GaugeIsland, IndeterminateReason,
+    IslandLink, MAX_CONDUCTORS, NetworkReport, NetworkSpec, PhasorConvention, RedundantConstraint,
+    RedundantKind, Symmetry, TerminalCurrent, TheveninAtBus, assemble, factor, solve,
+    solve_constraint_stamped,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -1861,10 +1862,35 @@ fn fault_refusals_and_cancellation() {
             imp("z2", "mid", "gnd", c(1.0, 0.0)),
         ],
     );
+    // A negative resistance cancels a positive one: both dissipate, with
+    // opposite signs, so the mode is not lossless.
     let got = fault_on(&divider, &[through("F", "mid", "gnd", c(-0.5, 0.0))]);
     verdict(
         "fault-refuse/rank-loss",
-        matches!(got, Err(AcNetError::FaultRankLoss { .. })),
+        matches!(&got, Err(AcNetError::FaultRankLoss(r))
+            if r.method == ConditionMethod::ExactZeroPivot
+                && r.terminals == ["gnd", "mid"]
+                && !r.lossless_resonance_suspected),
+        &format!("{got:?}"),
+    );
+    // A lossless LC path resonant at the solve frequency, no ideal source
+    // anywhere (plan §6.3.5, R04): the inductor's Thevenin j2 ohm against
+    // a -j2 ohm fault. Rank loss with the hint, never an inconsistent
+    // ideal source.
+    let tank = spec(
+        &["gnd", "mid"],
+        vec![
+            imp("l", "mid", "gnd", c(0.0, 2.0)),
+            draw("drive", "mid", c(1.0, 0.0)),
+        ],
+    );
+    let got = fault_on(&tank, &[through("F", "mid", "gnd", c(0.0, -2.0))]);
+    verdict(
+        "fault-refuse/lossless-resonance",
+        matches!(&got, Err(AcNetError::FaultRankLoss(r))
+            if r.method == ConditionMethod::ExactZeroPivot
+                && r.terminals == ["gnd", "mid"]
+                && r.lossless_resonance_suspected),
         &format!("{got:?}"),
     );
 
@@ -1977,11 +2003,6 @@ fn refusals_are_typed() {
         matches!(e, AcNetError::DegenerateElement { .. })
     }));
     let mut e = ok();
-    e.push(imp("pq", "p", "q", c(1.0, 0.0)));
-    cases.push(("floating-island", spec(&["gnd", "a", "p", "q"], e), |e| {
-        matches!(e, AcNetError::FloatingIsland { nodes } if nodes == &["p".to_string(), "q".to_string()])
-    }));
-    let mut e = ok();
     e.push(src("vs2", "b", c(100.0, 0.0)));
     e.push(tie("ab", "a", "b"));
     cases.push(("inconsistent-ideal", spec(&["gnd", "a", "b"], e), |e| {
@@ -2044,7 +2065,38 @@ fn refusals_are_typed() {
                 draw("drive", "a", c(1.0, 0.0)),
             ],
         ),
-        |e| matches!(e, AcNetError::NumericalRankLoss { .. }),
+        |e| {
+            matches!(e, AcNetError::NumericalRankLoss(r)
+                if r.method == ConditionMethod::ExactZeroPivot
+                    && r.condition_estimate.is_infinite()
+                    && r.terminals == ["a"]
+                    && r.lossless_resonance_suspected)
+        },
+    ));
+    // The same tank between a and b, one ulp off resonance (y = -j 2^-53
+    // S), with b held near the reference by 100 S: no pivot is zero, but
+    // κ₁ ≈ 100 / 2^-53, about 9e17, is past the limit of 2^53. The
+    // near-null vector is a alone (b carries y/100 of it).
+    cases.push((
+        "near-resonant-rank-loss",
+        spec(
+            &["gnd", "a", "b"],
+            vec![
+                imp("l", "a", "b", c(0.0, 2.0)),
+                // 2 + 2^-51, one ulp above 2.
+                imp("c", "a", "b", c(0.0, -(2.0 + 2.0 * f64::EPSILON))),
+                imp("bg", "b", "gnd", c(0.01, 0.0)),
+                draw("drive", "a", c(1.0, 0.0)),
+            ],
+        ),
+        |e| {
+            matches!(e, AcNetError::NumericalRankLoss(r)
+                if r.method == ConditionMethod::HagerHigham1Norm
+                    && r.condition_estimate > CONDITION_LIMIT
+                    && r.condition_estimate.is_finite()
+                    && r.terminals == ["a"]
+                    && r.lossless_resonance_suspected)
+        },
     ));
 
     for (name, s, check) in cases {
@@ -2091,5 +2143,154 @@ fn cancellation_is_honoured() {
         "cancel/requested-before-solve",
         got == (Err(AcNetError::Cancelled), Err(AcNetError::Cancelled)),
         &format!("{got:?}"),
+    );
+}
+
+/// A node set with no admittance path to the reference or an ideal source,
+/// and no winding linking it to one (plan §6.3.1 `floating_gauge`, R07): it
+/// is solved with its first node by name held at 0 V, never refused and
+/// never reported singular, and every quantity that would depend on its
+/// common-mode voltage is refused.
+#[test]
+#[allow(clippy::too_many_lines)] // One network, its gauge shift and its guards.
+fn an_isolated_island_is_gauge_fixed_and_guarded() {
+    let (z, i) = (c(3.0, 4.0), c(2.0, -1.0));
+    // The energized part, and an island p-q that a current source inside
+    // it drives: drawn from p, delivered into q, so V_q - V_p = I Z.
+    let island = |p: &str, q: &str| {
+        spec(
+            &["gnd", "a", p, q],
+            vec![
+                src("vs", "a", c(120.0, 0.0)),
+                imp("ag", "a", "gnd", c(10.0, 0.0)),
+                imp("pq", p, q, z),
+                el(
+                    "loop",
+                    ElementKind::CurrentSource {
+                        from: p.into(),
+                        to: q.into(),
+                        current: i,
+                    },
+                ),
+            ],
+        )
+    };
+    let s = island("p", "q");
+    let r = run(&s).expect("an isolated island solves");
+    integrity("isolated", &r);
+    verdict(
+        "isolated/island",
+        r.gauge_islands
+            == [GaugeIsland {
+                gauge: "p".into(),
+                nodes: vec!["p".into(), "q".into()],
+                link: IslandLink::Isolated,
+            }],
+        &format!("{:?}", r.gauge_islands),
+    );
+    let lv = v(&r, "q") - v(&r, "p");
+    verdict(
+        "isolated/voltages",
+        v(&r, "p") == C64::ZERO && close(lv, i * z, 1e-12) && v(&r, "a") == c(120.0, 0.0),
+        &format!(
+            "p {:?} q-p {lv:?} (I Z {:?}) a {:?}",
+            v(&r, "p"),
+            i * z,
+            v(&r, "a")
+        ),
+    );
+    let predicates = &r.domain.predicates;
+    verdict(
+        "isolated/predicate",
+        predicates.contains(&FLOATING_GAUGE_PREDICATE)
+            && !predicates.contains(&"topology.no_floating_island"),
+        &format!("{predicates:?}"),
+    );
+    // The constraint-stamped solve holds the same gauge node.
+    let stamped = run_by(&s, solve_constraint_stamped).expect("stamped solve");
+    verdict(
+        "isolated/stamped",
+        ["a", "p", "q"]
+            .iter()
+            .all(|n| close(v(&stamped, n), v(&r, n), 1e-12))
+            && stamped.gauge_islands == r.gauge_islands,
+        &format!("{:?}", stamped.node_voltages),
+    );
+
+    // R07: the same island with its other node first by name (s after q)
+    // is gauged at q. Shifting every potential by a constant changes no
+    // line-to-line voltage, branch current or power.
+    let shifted = run(&island("s", "q")).expect("the shifted island solves");
+    let same = |id: &str| {
+        let (a, b) = (
+            r.elements.iter().find(|e| e.id == id).expect("element"),
+            shifted
+                .elements
+                .iter()
+                .find(|e| e.id == id)
+                .expect("element"),
+        );
+        let currents = computed(&r, id)
+            .iter()
+            .zip(computed(&shifted, id))
+            .all(|(x, y)| close(*x, y, 1e-12));
+        let power = match (a.power_absorbed, b.power_absorbed) {
+            (Some(x), Some(y)) => close(x, y, 1e-12),
+            (x, y) => x == y,
+        };
+        currents && power
+    };
+    verdict(
+        "isolated/gauge-shift",
+        v(&shifted, "q") == C64::ZERO
+            && close(v(&shifted, "q") - v(&shifted, "s"), lv, 1e-12)
+            && same("pq")
+            && same("loop")
+            && shifted.gauge_islands[0].gauge == "q",
+        &format!("{:?}", shifted.node_voltages),
+    );
+
+    // The guards: a quantity against the reference or across the
+    // boundary is refused; one inside the island is computed.
+    let refused = |got: Result<(), AcNetError>, node: &str| matches!(&got, Err(AcNetError::IslandCommonMode { node: n, gauge }) if n == node && gauge == "p");
+    verdict(
+        "isolated/guard-thevenin",
+        refused(thevenin_at(&s, &["q"]).map(|_| ()), "q"),
+        "thevenin at q",
+    );
+    verdict(
+        "isolated/guard-ground-fault",
+        refused(fault_on(&s, &[bolted("F", "q", "gnd")]).map(|_| ()), "q"),
+        "q to the reference",
+    );
+    verdict(
+        "isolated/guard-boundary-fault",
+        refused(fault_on(&s, &[bolted("F", "p", "a")]).map(|_| ()), "p"),
+        "p to a",
+    );
+    let mut feed = island("p", "q");
+    feed.elements.push(el(
+        "feed",
+        ElementKind::CurrentSource {
+            from: "gnd".into(),
+            to: "q".into(),
+            current: c(1.0, 0.0),
+        },
+    ));
+    verdict(
+        "isolated/guard-injection",
+        refused(run(&feed).map(|_| ()), "q"),
+        "a current source from the reference into q",
+    );
+    // A bolted fault across the island's impedance carries the loop's
+    // whole current: the source delivers I into q, the shorted impedance
+    // carries none, so I enters the fault at q and leaves it at p.
+    let inside = fault_on(&s, &[bolted("F", "p", "q")]);
+    verdict(
+        "isolated/fault-inside",
+        inside
+            .as_ref()
+            .is_ok_and(|f| close(terminal(f, "q"), i, 1e-12) && close(terminal(f, "p"), -i, 1e-12)),
+        &format!("{inside:?}"),
     );
 }

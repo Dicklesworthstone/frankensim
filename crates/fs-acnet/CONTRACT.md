@@ -140,8 +140,42 @@ execution contexts).
   boundary (`IslandCommonMode { node, gauge }`); a driving point or fault
   branch between two nodes of one island is computed. A current source
   across a boundary is refused at assembly (`IslandCommonMode`), since
-  nothing returns its current. A component linked to nothing energized is
-  `FloatingIsland`.
+  nothing returns its current. A component linked to nothing energized,
+  not even magnetically, is solved the same way (FE B-W1-ACNET-13, the
+  plan's `floating_gauge{island}`; it was the `FloatingIsland` refusal
+  before): `GaugeIsland::link` is `IslandLink::Isolated` (`Windings` for
+  one that windings link), every refusal above guards it alike, and the
+  report names `FLOATING_GAUGE_PREDICATE`
+  (`topology.floating_island_gauge_fixed`) in place of
+  `topology.no_floating_island`. With no source inside it, every voltage
+  and current in it is exactly zero. The nonlinear trace from no load
+  refuses an isolated island of the no-load network that a ZIP load joins
+  to a node outside it (`Unsupported`), since that island has no state at
+  load factor 0.
+- Rank loss (FE B-W1-ACNET-13, plan §6.3.1 step 3): after
+  canonicalization and gauge fixing, the nodal matrix (`solve`, `factor`,
+  `solve_constraint_stamped`) or a fault's `Z_F + A^T Z_bus A` that is
+  singular is refused as `NumericalRankLoss(RankLoss)` or
+  `FaultRankLoss(RankLoss)`. Singular means a pivot exactly zero
+  (`ConditionMethod::ExactZeroPivot`, `condition_estimate` infinite) or a
+  1-norm condition estimate above `CONDITION_LIMIT` = 2^53, the
+  reciprocal of the unit roundoff (`ConditionMethod::HagerHigham1Norm`:
+  Higham's estimate on the matrix's own LU factor, fs-la
+  `LuComplex::condition_1`, a lower bound on κ₁; LAPACK xGESVX's
+  singular-to-working-precision test). The matrix is not equilibrated
+  first, so rows whose scales differ by about 2^53 are refused too.
+  `RankLoss::terminals` are the nodes (for a fault, its branches'
+  terminals) on which the near-null vector carries at least 1e-6 of its
+  largest magnitude. That vector comes from three steps of inverse
+  iteration on the factor, or on the factor of the matrix shifted by
+  `u·‖A‖₁` when a pivot was exactly zero.
+  `lossless_resonance_suspected` holds when no part dissipates in that
+  mode: the parts are each element's stamp (`Re uᴴYu`), or each fault
+  impedance and the network the fault sees. Their summed |Re| must be at
+  most 1e-9 of their summed magnitude. Parts are taken one by one, so a
+  negative resistance cancelling a positive one is not read as lossless.
+  The estimate is computed on every factor, a few extra solves; it changes
+  no solution bit.
 - `assemble(&NetworkSpec) -> Result<AssembledNetwork, AcNetError>`: the
   validated, merged, reduced nodal system (`matrix()`, `rhs()`,
   `unknowns()`, `unknown_nodes(u)`), exposed for conformance inspection.
@@ -680,14 +714,13 @@ Every refusal is a typed `AcNetError` variant; no input is approximated or
 silently repaired: invalid frequency, convention mismatch (time sign or
 amplitude), empty or duplicate names, unknown reference or node, non-finite
 values, zero impedance, degenerate elements (self-loops), bad series shape,
-singular series impedance, floating (untouched) node, floating island (no
-admittance path to a known voltage and no magnetic link to a set that has
-one), a quantity on a gauge island that depends on its common-mode
-voltage (`IslandCommonMode`), inconsistent or shorted ideal sources,
-unsupported configurations (ideal source not referenced to the reference
-group), size caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`,
-`DENSE_N_MAX`), numerical rank loss (for example an exactly resonant
-lossless path), non-finite solution, and cancellation. A Thevenin request
+singular series impedance, floating (untouched) node, a quantity on a
+gauge island (either link) that depends on its common-mode voltage
+(`IslandCommonMode`), inconsistent or shorted ideal sources, unsupported
+configurations (ideal source not referenced to the reference group), size
+caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`, `DENSE_N_MAX`),
+numerical rank loss with its `RankLoss` (for example an exactly or
+nearly resonant lossless path), non-finite solution, and cancellation. A Thevenin request
 naming an undeclared node is `UnknownTerminal`, and one past
 `MAX_CONDUCTORS` terminals is `TooLarge`. A fault branch with an empty or
 repeated id, an undeclared or coincident terminal, or a non-finite
@@ -696,8 +729,8 @@ impedance is refused (`EmptyName`, `DuplicateElement`, `UnknownNode`,
 branches is `TooLarge`. A bolted branch between held voltages that differ
 (across an ideal source, or between two of different EMF) is
 `InconsistentIdealSource` naming the branch. `Z_F + A^T Z_bus A`
-singular after canonicalization is `FaultRankLoss`, never read as a
-short.
+singular after canonicalization, exactly or to working precision, is
+`FaultRankLoss`, never read as a short.
 
 A coupled unit refuses with:
 - `BadCoupledUnit { element, reason, windings }`: fewer than two windings,
@@ -942,6 +975,27 @@ None.
   of different EMF, a fault impedance that cancels the driving point
   (`FaultRankLoss`); and cancellation of both solves, of Thevenin columns
   and of a fault after the factor exists.
+- Rank loss (FE B-W1-ACNET-13 slice 1), each case's `RankLoss` checked
+  field by field:
+  - an exactly resonant LC tank is `NumericalRankLoss` by
+    `ExactZeroPivot` on `[a]`, lossless, in both solves;
+  - the same tank one ulp off resonance (`y = -j 2^-53` S) against
+    100 S is `HagerHigham1Norm` past `CONDITION_LIMIT`, on `[a]` and
+    lossless, in both solves;
+  - a negative-resistance fault cancelling a resistive driving point is
+    `FaultRankLoss` on `[gnd, mid]`, not lossless;
+  - an inductor's `j2` ohm against a `-j2` ohm fault, with no ideal source
+    anywhere (plan §6.3.5 R04), is `FaultRankLoss` on `[gnd, mid]` with
+    the lossless hint, never `InconsistentIdealSource`.
+- An isolated island (R07 gauge): the island `p-q` driven by a current
+  source inside it solves with `p` at 0 V and `V_q - V_p = I Z` (`1e-12`),
+  `IslandLink::Isolated` and `FLOATING_GAUGE_PREDICATE`, and the stamped
+  solve agrees. The same island gauged at its other node (renamed to sort
+  last) gives the same line-to-line voltage, currents and powers to
+  `1e-12`. Thevenin at `q`, a fault from `q` to the reference or from `p`
+  to the energized part, and a current source from the reference into `q`
+  are `IslandCommonMode`. A bolted fault from `p` to `q` carries `I` in at
+  `q` and out at `p`.
 
 `tests/line_kernels.rs` logs one JSONL verdict per case:
 
@@ -1367,8 +1421,11 @@ JSONL verdict per case, with the slice-1 controls:
   from `X2` to the reference and a current source from the reference into
   `X2` are `IslandCommonMode`; across `X1-X2` the driving point is `Z_leak
   || Z_load` and a bolted fault is `240 / Z_leak`, each to `1e-12`; a unit
-  with both windings ungrounded and no source is `FloatingIsland` naming
-  all four nodes;
+  with both windings ungrounded and no source is two isolated islands
+  (gauges `H1` and `X1`) with every voltage and current exactly zero when
+  it has a magnetizing branch, and `NumericalRankLoss` on `H2` and `X2`
+  (not lossless) without one, since leakage alone is rank one over the
+  two gauged windings;
 - App. B.1 on a 2,000 kVA, 13.8 kV delta / 480 V grounded-wye Dyn1 bank of
   single-phase cores on an infinite bus, reactive `%Z`: the three-phase
   bolted fault is 41,837 A at 5.75 %, 45,229 A at 5.319 %, 47,491 A at
@@ -1444,8 +1501,15 @@ impedances. A three-phase bank is three independent cores: a three-limb
 unit with a delta, a five-limb or a shell unit is stamped that way with
 a note, which models no coupling between its limbs. A gauge island's voltages are relative to its gauge node; no
 ground-referenced quantity is reported for it. A gauge island is a set
-of nodes that only windings link to the energized network, not an
-islanded study (a network section on its own sources). A nonlinear
+of nodes with no path to the reference or an ideal source, linked by
+windings or by nothing, not an islanded study (a network section on its
+own sources). An isolated island with no source inside it is reported at
+zero: charge stored in it before (a capacitor's prefault state) and an
+earth reference through a declared measurement path are B-W1-ACNET-05's.
+`RankLoss` is a numerical refusal, not a physical diagnosis: its
+condition estimate is a lower bound (never a certified one), its
+terminals are where the computed near-null vector is large, and
+`lossless_resonance_suspected` is a hint. A nonlinear
 steady state is an equilibrium that meets the stated tolerances
 (`equilibrium_found`). It says whether it lies on a traced branch
 (`branch_id: undetermined` from `solve_nonlinear`), and

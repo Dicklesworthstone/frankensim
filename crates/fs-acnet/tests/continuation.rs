@@ -560,6 +560,27 @@ fn a_node_only_zip_loads_connect_has_no_no_load_state() {
         matches!(out, Err(AcNetError::Unsupported { element: None, .. })),
         &format!("{out:?}"),
     );
+    // Two nodes joined by an impedance that only ZIP loads connect to the
+    // rest: without the loads they are an isolated island, which the ZIP
+    // loads join to nodes outside it, so it has no state at load factor 0
+    // either (FE B-W1-ACNET-13: such an island is solved, gauge-fixed, by
+    // the linear solve, but not by the trace from no load).
+    let s = spec(
+        &["gnd", "s", "bus", "mid", "mid2"],
+        vec![
+            src("vs", "s", c(VS, 0.0)),
+            imp("line", "s", "bus", ZL),
+            p_load("upper", "bus", "mid", c(p, 0.0), 10.0),
+            imp("link", "mid", "mid2", ZL),
+            p_load("lower", "mid2", "gnd", c(p, 0.0), 10.0),
+        ],
+    );
+    let out = trace(&s, &TRACE);
+    verdict(
+        "no-load-isolated-island-refused",
+        matches!(out, Err(AcNetError::Unsupported { element: None, .. })),
+        &format!("{out:?}"),
+    );
 }
 
 #[test]

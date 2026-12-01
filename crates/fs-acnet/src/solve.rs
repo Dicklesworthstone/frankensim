@@ -17,12 +17,13 @@ use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
 use crate::constraint::{Edge, EdgeKind, Forest, independent_edges};
+use crate::rank::{self, Singular};
 use crate::zip::ZipLaw;
 use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult, GaugeIsland,
-    IndeterminateReason, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport, NetworkSpec,
-    NodeVoltage, PhasorConvention, Residuals, ResultDomain, Symmetry, UncertaintyComponents,
-    UncertaintyState,
+    IndeterminateReason, IslandLink, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport,
+    NetworkSpec, NodeVoltage, PhasorConvention, Residuals, ResultDomain, Symmetry,
+    UncertaintyComponents, UncertaintyState,
 };
 
 /// Relative asymmetry below which the assembled matrix is complex symmetric.
@@ -42,9 +43,18 @@ pub(crate) const PREDICATES: [&str; 5] = [
     "convention.rms_plus_jwt",
     "elements.linear_single_frequency",
     "topology.every_node_connected",
-    "topology.no_floating_island",
+    NO_FLOATING_ISLAND,
     "ideal.constraints_consistent",
 ];
+
+/// The predicate of a network with no [`IslandLink::Isolated`] island.
+const NO_FLOATING_ISLAND: &str = "topology.no_floating_island";
+
+/// The predicate a result names in place of `topology.no_floating_island`
+/// when its network holds an [`IslandLink::Isolated`] island: that island
+/// was solved with its gauge node held at 0 V, so only differences of its
+/// voltages, and its currents, are determined.
+pub const FLOATING_GAUGE_PREDICATE: &str = "topology.floating_island_gauge_fixed";
 
 /// The domain predicate of a result with a coupled unit in its network:
 /// each pair's resistance holds at the reference temperature its test base
@@ -127,6 +137,8 @@ pub struct AssembledNetwork {
     /// The gauge islands, each as its sorted node indices (the first is
     /// its gauge node), sorted by gauge node.
     islands: Vec<Vec<usize>>,
+    /// What links each island to the energized network.
+    island_links: Vec<IslandLink>,
     /// The gauge island of each group, if it is in one.
     island_of_group: Vec<Option<usize>>,
     /// Whether any element is a coupled unit (its resistances hold at their
@@ -239,11 +251,51 @@ impl AssembledNetwork {
     pub fn gauge_islands(&self) -> Vec<GaugeIsland> {
         self.islands
             .iter()
-            .map(|island| GaugeIsland {
+            .zip(&self.island_links)
+            .map(|(island, &link)| GaugeIsland {
                 gauge: self.nodes[island[0]].clone(),
                 nodes: island.iter().map(|&n| self.nodes[n].clone()).collect(),
+                link,
             })
             .collect()
+    }
+
+    /// The `NumericalRankLoss` of a matrix over this network's nodes from
+    /// `s`, where `unknown(n)` is node `n`'s unknown in that matrix (`None`
+    /// at a held node, where the mode is zero): the nodes the near-null
+    /// mode lives on, and each stamped element's quadratic form `uᴴ·Y·u`
+    /// on it.
+    fn rank_loss(&self, s: Singular, unknown: impl Fn(usize) -> Option<usize>) -> AcNetError {
+        let at: Vec<C64> = (0..self.nodes.len())
+            .map(|n| {
+                unknown(n)
+                    .and_then(|u| s.mode.get(u).copied())
+                    .unwrap_or(C64::ZERO)
+            })
+            .collect();
+        let parts: Vec<C64> = self
+            .elements
+            .iter()
+            .filter_map(|e| match &e.prepared {
+                Prepared::Stamped(stamp) => {
+                    let t = stamp.nodes.len();
+                    let u: Vec<C64> = stamp.nodes.iter().map(|&n| at[n]).collect();
+                    Some((0..t * t).fold(C64::ZERO, |q, k| {
+                        q + u[k / t].conj() * stamp.y[k] * u[k % t]
+                    }))
+                }
+                _ => None,
+            })
+            .collect();
+        AcNetError::NumericalRankLoss(
+            s.diagnose(
+                self.nodes
+                    .iter()
+                    .map(String::as_str)
+                    .zip(at.iter().copied()),
+                parts.into_iter(),
+            ),
+        )
     }
 
     /// The first sorted node name of the group unknown `u` holds.
@@ -831,7 +883,10 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         .collect();
 
     // Each gauge island's first node holds its group at 0 V.
-    let islands = gauge_islands(&elements, &known, &group_nodes, &nodes, ref_group)?;
+    let (islands, island_links): (Vec<Vec<usize>>, Vec<IslandLink>) =
+        gauge_islands(&elements, &known, &group_nodes, ref_group)
+            .into_iter()
+            .unzip();
     let mut island_of_group = vec![None; groups];
     for (i, island) in islands.iter().enumerate() {
         for &n in island {
@@ -890,6 +945,7 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         known,
         unknown_of_group,
         islands,
+        island_links,
         island_of_group,
         coupled_units: spec
             .elements
@@ -901,11 +957,11 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
     })
 }
 
-/// The galvanic components that hold no known group, sorted by first node.
-/// Each is a gauge island (returned as its sorted node indices) when
-/// windings link it, directly or through other such components, to a
-/// component that holds one; a component linked to none is refused
-/// ([`AcNetError::FloatingIsland`], naming every such node).
+/// The galvanic components that hold no known group, each a gauge island
+/// (its sorted node indices, the first its gauge node), sorted by gauge
+/// node. Its link is [`IslandLink::Windings`] when windings link it,
+/// directly or through other such components, to a component that holds a
+/// known group, and [`IslandLink::Isolated`] otherwise.
 ///
 /// Admittance between two terminals of one galvanic block joins their
 /// groups; between two blocks of one element (two windings of a coupled
@@ -914,9 +970,8 @@ fn gauge_islands(
     elements: &[PreparedElement],
     known: &[Option<C64>],
     group_nodes: &[Vec<usize>],
-    nodes: &[String],
     ref_group: usize,
-) -> Result<Vec<Vec<usize>>, AcNetError> {
+) -> Vec<(Vec<usize>, IslandLink)> {
     let groups = known.len();
     let mut parent: Vec<usize> = (0..groups).collect();
     let mut magnetic: Vec<(usize, usize)> = Vec::new();
@@ -964,35 +1019,31 @@ fn gauge_islands(
             }
         }
     }
-    let mut floating: Vec<String> = Vec::new();
     let mut island_of_root: Vec<Option<usize>> = vec![None; groups];
-    let mut islands: Vec<Vec<usize>> = Vec::new();
+    let mut islands: Vec<(Vec<usize>, IslandLink)> = Vec::new();
     for g in 0..groups {
         let r = root[g];
         if energized[r] {
             continue;
         }
-        if !linked[r] {
-            floating.extend(group_nodes[g].iter().map(|&n| nodes[n].clone()));
-            continue;
-        }
         let i = *island_of_root[r].get_or_insert_with(|| {
-            islands.push(Vec::new());
+            let link = if linked[r] {
+                IslandLink::Windings
+            } else {
+                IslandLink::Isolated
+            };
+            islands.push((Vec::new(), link));
             islands.len() - 1
         });
-        islands[i].extend_from_slice(&group_nodes[g]);
-    }
-    if !floating.is_empty() {
-        floating.sort_unstable();
-        return Err(AcNetError::FloatingIsland { nodes: floating });
+        islands[i].0.extend_from_slice(&group_nodes[g]);
     }
     // Node indices follow the sorted names, so the smallest is the first
     // node by name.
-    for island in &mut islands {
+    for (island, _) in &mut islands {
         island.sort_unstable();
     }
-    islands.sort_unstable_by_key(|island| island[0]);
-    Ok(islands)
+    islands.sort_unstable_by_key(|(island, _)| island[0]);
+    islands
 }
 
 /// Refuses an element that injects a net current into a gauge island (a
@@ -1034,11 +1085,10 @@ fn island_injections(
     Ok(())
 }
 
-fn lu_error(e: LuComplexError) -> AcNetError {
-    match e {
-        LuComplexError::Cancelled => AcNetError::Cancelled,
-        LuComplexError::Singular { index } => AcNetError::NumericalRankLoss { pivot_index: index },
-    }
+/// A solve with a published factor, and [`rank::factor`], fail only by
+/// cancellation: a singular factor is diagnosed inside [`rank::factor`].
+pub(crate) fn cancelled(_: LuComplexError) -> AcNetError {
+    AcNetError::Cancelled
 }
 
 fn symmetry(y: &[C64], n: usize) -> Symmetry {
@@ -1065,14 +1115,21 @@ fn symmetry(y: &[C64], n: usize) -> Symmetry {
     }
 }
 
-/// Factor `matrix` and solve it for `x` in place, with cancellation.
-fn factor_and_solve(matrix: &[C64], x: &mut [C64], cx: &Cx<'_>) -> Result<(), AcNetError> {
+/// Factor `matrix` and solve it for `x` in place, with cancellation; a
+/// singular matrix is refused with `diagnose`'s error.
+fn factor_and_solve(
+    matrix: &[C64],
+    x: &mut [C64],
+    cx: &Cx<'_>,
+    diagnose: impl FnOnce(Singular) -> AcNetError,
+) -> Result<(), AcNetError> {
     let n = x.len();
     if n > 0 {
-        let lu =
-            lu_complex_with_cancel(matrix, n, || cx.is_cancel_requested()).map_err(lu_error)?;
+        let lu = rank::factor(matrix, n, &mut || cx.is_cancel_requested())
+            .map_err(cancelled)?
+            .map_err(diagnose)?;
         lu.solve_with_cancel(x, || cx.is_cancel_requested())
-            .map_err(lu_error)?;
+            .map_err(cancelled)?;
     }
     if !x.iter().all(|&v| finite(v)) {
         return Err(AcNetError::NonFiniteSolution);
@@ -1099,8 +1156,10 @@ pub struct FactoredNetwork {
 ///
 /// # Errors
 /// Any [`AcNetError`] of [`assemble`], [`AcNetError::NumericalRankLoss`]
-/// from the factorization, or [`AcNetError::Cancelled`] (polled before
-/// assembly and at every pivot).
+/// when the matrix is singular, exactly or to working precision (its
+/// 1-norm condition estimate above [`crate::CONDITION_LIMIT`]), or
+/// [`AcNetError::Cancelled`] (polled before assembly, at every pivot and in
+/// the estimate's solves).
 pub fn factor(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<FactoredNetwork, AcNetError> {
     factor_network(spec, cx, false)
 }
@@ -1123,7 +1182,10 @@ fn factor_network(
     let asm = assemble_network(spec, nonlinear)?;
     let n = asm.unknowns();
     let lu = if n > 0 {
-        Some(lu_complex_with_cancel(&asm.y_uu, n, || cx.is_cancel_requested()).map_err(lu_error)?)
+        match rank::factor(&asm.y_uu, n, &mut || cx.is_cancel_requested()).map_err(cancelled)? {
+            Ok(lu) => Some(lu),
+            Err(s) => return Err(asm.rank_loss(s, |n| asm.unknown_of_group[asm.node_group[n]])),
+        }
     } else {
         None
     };
@@ -1141,7 +1203,7 @@ impl FactoredNetwork {
     pub(crate) fn solve_in_place(&self, b: &mut [C64], cx: &Cx<'_>) -> Result<(), AcNetError> {
         if let Some(lu) = &self.lu {
             lu.solve_with_cancel(b, || cx.is_cancel_requested())
-                .map_err(lu_error)?;
+                .map_err(cancelled)?;
         }
         if !b.iter().all(|&v| finite(v)) {
             return Err(AcNetError::NonFiniteSolution);
@@ -1338,7 +1400,7 @@ pub fn solve_constraint_stamped(
             x[row] = emf;
         }
     }
-    factor_and_solve(&matrix, &mut x, cx)?;
+    factor_and_solve(&matrix, &mut x, cx, |s| asm.rank_loss(s, column))?;
 
     let voltages: Vec<C64> = (0..nodes)
         .map(|n| column(n).map_or(C64::ZERO, |u| x[u]))
@@ -1537,7 +1599,14 @@ pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport 
             predicates: s
                 .predicates
                 .iter()
-                .copied()
+                .map(|&p| {
+                    let isolated = asm.island_links.contains(&IslandLink::Isolated);
+                    if p == NO_FLOATING_ISLAND && isolated {
+                        FLOATING_GAUGE_PREDICATE
+                    } else {
+                        p
+                    }
+                })
                 .chain(asm.coupled_units.then_some(COUPLED_UNIT_PREDICATE))
                 .collect(),
             uncertainty: UncertaintyComponents {

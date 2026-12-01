@@ -77,7 +77,9 @@ use crate::nonlinear::{
     power_mismatch,
 };
 use crate::solve::{FactoredNetwork, ModelLabels, factor_nonlinear};
-use crate::{AcNetError, ElementKind, NetworkReport, NetworkSpec, assemble};
+use crate::{
+    AcNetError, ElementKind, GaugeIsland, IslandLink, NetworkReport, NetworkSpec, assemble,
+};
 
 /// Largest `max_steps` a request may set.
 pub const MAX_CONTINUATION_STEPS: usize = 10_000;
@@ -311,21 +313,42 @@ fn check_continuation(c: &ContinuationControls) -> Result<(), AcNetError> {
 }
 
 /// Refuse a network whose no-load member (without its ZIP loads) leaves a
-/// node or node group unconnected: its state at load factor 0 does not
-/// exist.
+/// node unconnected, or leaves an isolated island that a ZIP load joins to
+/// a node outside it: the ZIP load carries no current at load factor 0, so
+/// that island's voltage there is not the one the loaded network fixes,
+/// and its state at load factor 0 does not exist. An island isolated with
+/// or without the ZIP loads is gauge-fixed at every load factor alike.
 fn no_load_structure(spec: &NetworkSpec) -> Result<(), AcNetError> {
     let mut no_load = spec.clone();
     no_load
         .elements
         .retain(|e| !matches!(e.kind, ElementKind::ZipLoad { .. }));
+    let refusal = Err(AcNetError::Unsupported {
+        element: None,
+        what: "continuation from no load across a node group that only ZIP loads connect (it has no state at load factor 0)",
+    });
     match assemble(&no_load) {
-        Err(AcNetError::FloatingNode { .. } | AcNetError::FloatingIsland { .. }) => {
-            Err(AcNetError::Unsupported {
-                element: None,
-                what: "continuation from no load across a node group that only ZIP loads connect (it has no state at load factor 0)",
-            })
+        Err(AcNetError::FloatingNode { .. }) => refusal,
+        Ok(asm) => {
+            let joined = |island: &GaugeIsland| {
+                spec.elements.iter().any(|e| match &e.kind {
+                    ElementKind::ZipLoad { a, b, .. } => {
+                        island.nodes.contains(a) != island.nodes.contains(b)
+                    }
+                    _ => false,
+                })
+            };
+            if asm
+                .gauge_islands()
+                .iter()
+                .any(|i| i.link == IslandLink::Isolated && joined(i))
+            {
+                refusal
+            } else {
+                Ok(())
+            }
         }
-        _ => Ok(()),
+        Err(_) => Ok(()),
     }
 }
 

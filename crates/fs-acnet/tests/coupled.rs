@@ -16,8 +16,8 @@
 //! - Gauge islands: an ungrounded secondary solved relative to its first
 //!   node, exact for differences and currents (closed forms, the
 //!   constraint-stamped cross-check); quantities against the reference or
-//!   across the island's boundary refused; a set linked to nothing
-//!   energized still a floating island.
+//!   across the island's boundary refused; a unit linked to nothing
+//!   energized solved as two isolated islands at zero.
 //! - Three-phase banks: FE App. B.1 on a Dyn1 bank (41,837 / 45,229 /
 //!   47,491 A in the C57.12.00 regime, 46,486 / 48,810 A in UL 1561's,
 //!   52,450 / 55,842 / 58,634 A with the motor group; L-G = three-phase);
@@ -45,11 +45,11 @@
 use fs_acnet::{
     AcNetError, BankSide, COUPLED_UNIT_PREDICATE, CentreTappedUnit, Connection,
     ContinuationControls, CoreType, CoupledUnit, DrivingPoint, Element, ElementCurrents,
-    ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch, HalfFactors, HalfPair, HalfWinding,
-    LeakagePair, Magnetizing, NetworkReport, NetworkSpec, NonlinearControls, PeakLabel,
-    PhasorConvention, SHELL_NOTE, SplitCause, SplitCulprit, SplitPart, Symmetry, THREE_LIMB_NOTE,
-    TerminalCurrent, TestBase, ThreePhaseBank, Winding, assemble, factor, peak_equivalent_xr,
-    solve, solve_nonlinear, trace_load_family, x_over_r,
+    ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch, GaugeIsland, HalfFactors, HalfPair,
+    HalfWinding, IslandLink, LeakagePair, Magnetizing, NetworkReport, NetworkSpec,
+    NonlinearControls, PeakLabel, PhasorConvention, SHELL_NOTE, SplitCause, SplitCulprit,
+    SplitPart, Symmetry, THREE_LIMB_NOTE, TerminalCurrent, TestBase, ThreePhaseBank, Winding,
+    assemble, factor, peak_equivalent_xr, solve, solve_nonlinear, trace_load_family, x_over_r,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -882,27 +882,64 @@ fn differential_quantities_inside_a_gauge_island_are_exact() {
 }
 
 #[test]
-fn a_node_set_linked_to_nothing_energized_is_a_floating_island() {
+fn a_unit_linked_to_nothing_energized_is_two_isolated_islands() {
     // Both windings float: magnetic coupling links the two sets to each
-    // other but neither to a known voltage.
-    let unit = CoupledUnit {
+    // other but neither to a known voltage. Each winding is a galvanic set
+    // of its own, gauge-fixed at its first node (H1, X1).
+    let unit = |magnetizing: Option<Magnetizing>| CoupledUnit {
         s_rated_va: S_B2B,
         windings: vec![
             winding("H", "H1", "H2", V_H, 1.0),
             winding("X", "X1", "X2", 240.0, 1.0),
         ],
         leakage: vec![pair("H", "X", 0.6, 1.9, S_B2B)],
-        magnetizing: None,
+        magnetizing,
     };
-    let net = spec(
-        &["gnd", "H1", "H2", "X1", "X2"],
-        vec![el("t1", ElementKind::CoupledUnit(unit))],
-    );
-    let e = with_cx(|cx| solve(&net, cx)).err();
+    let net = |magnetizing| {
+        spec(
+            &["gnd", "H1", "H2", "X1", "X2"],
+            vec![el("t1", ElementKind::CoupledUnit(unit(magnetizing)))],
+        )
+    };
+    // With a magnetizing branch and no source anywhere, the state is
+    // unique: every voltage and current exactly zero.
+    let r = with_cx(|cx| {
+        solve(
+            &net(Some(Magnetizing {
+                winding: "H".into(),
+                g_pct: 0.2,
+                b_pct: 1.1,
+            })),
+            cx,
+        )
+    });
+    let island = |gauge: &str, nodes: [&str; 2]| GaugeIsland {
+        gauge: gauge.into(),
+        nodes: nodes.iter().map(|n| (*n).to_string()).collect(),
+        link: IslandLink::Isolated,
+    };
     verdict(
         "topology/de-energized-unit",
-        matches!(&e, Some(AcNetError::FloatingIsland { nodes })
-            if nodes == &["H1", "H2", "X1", "X2"]),
+        r.as_ref().is_ok_and(|r| {
+            r.gauge_islands == [island("H1", ["H1", "H2"]), island("X1", ["X1", "X2"])]
+                && r.node_voltages.iter().all(|n| n.voltage == C64::ZERO)
+                && r.elements.iter().all(|e| match &e.currents {
+                    ElementCurrents::Computed(c) => c.iter().all(|i| *i == C64::ZERO),
+                    ElementCurrents::Indeterminate(_) => false,
+                })
+        }),
+        &format!("{r:?}"),
+    );
+    // Without one, leakage alone is rank one over the two gauged
+    // windings: any pair of winding voltages in the turns ratio carries no
+    // current, so the state is not unique. After gauge fixing that is rank
+    // loss on H2 and X2 (plan §6.3.1 step 3), not lossless: no element
+    // carries current in that mode, so none exchanges anything.
+    let e = with_cx(|cx| solve(&net(None), cx)).err();
+    verdict(
+        "topology/de-energized-unit-without-magnetizing",
+        matches!(&e, Some(AcNetError::NumericalRankLoss(r))
+            if r.terminals == ["H2", "X2"] && !r.lossless_resonance_suspected),
         &format!("{e:?}"),
     );
 }

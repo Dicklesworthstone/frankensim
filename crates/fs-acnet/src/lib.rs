@@ -108,8 +108,18 @@
 //! are relative to that node. A quantity against the reference or across
 //! two such sets at one of its nodes is refused
 //! ([`AcNetError::IslandCommonMode`]). A node set linked to nothing
-//! energized, even magnetically, is a floating island
-//! ([`AcNetError::FloatingIsland`]).
+//! energized, even magnetically, is solved the same way, as an island
+//! whose link is [`IslandLink::Isolated`] (the plan's `floating_gauge`
+//! diagnosis): the same refusals guard it, and the report names
+//! [`FLOATING_GAUGE_PREDICATE`] in place of `topology.no_floating_island`.
+//!
+//! A matrix still singular after all that, exactly or to working precision
+//! (a 1-norm condition estimate above [`CONDITION_LIMIT`]), is refused as
+//! [`AcNetError::NumericalRankLoss`] (the nodal matrix) or
+//! [`AcNetError::FaultRankLoss`] (`Z_F + A^T Z_bus A`), carrying a
+//! [`RankLoss`]: the estimate and its [`ConditionMethod`], the terminals of
+//! the near-null vector, and whether that mode is lossless (a suspected
+//! resonance).
 //!
 //! Fault-model preparation (time regimes, source fault representations),
 //! motors and open-conductor solves are later landings; requests that need
@@ -125,6 +135,7 @@ mod fault;
 pub mod line;
 mod nonlinear;
 mod peak;
+mod rank;
 mod sequence;
 mod solve;
 mod thevenin;
@@ -161,13 +172,14 @@ pub use peak::{
     PeakLabel, SINGLE_RL_PREFAULT_TOLERANCE, SINGLE_RL_RATIO_TOLERANCE, peak_equivalent_xr,
     single_rl_peak_factor,
 };
+pub use rank::{CONDITION_LIMIT, ConditionMethod, RankLoss};
 pub use sequence::{
     Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
     voltage_unbalance,
 };
 pub use solve::{
-    AssembledNetwork, COUPLED_UNIT_PREDICATE, FactoredNetwork, assemble, factor, solve,
-    solve_constraint_stamped,
+    AssembledNetwork, COUPLED_UNIT_PREDICATE, FLOATING_GAUGE_PREDICATE, FactoredNetwork, assemble,
+    factor, solve, solve_constraint_stamped,
 };
 pub use thevenin::TheveninAtBus;
 pub use xr::{
@@ -392,17 +404,43 @@ pub struct NodeVoltage {
     pub voltage: C64,
 }
 
-/// A node set that only magnetic coupling (windings) links to the
-/// energized network: its common-mode voltage is not determined. It is
-/// solved with its gauge node held at 0 V, which is exact for every voltage
-/// difference inside it and every current; its voltages are reported
-/// relative to that node.
+/// A galvanic node set with no admittance path to the reference or to an
+/// ideal source (the plan's `floating_gauge{island}`): its common-mode
+/// voltage is not determined. It is solved with its gauge node held at
+/// 0 V, which is exact for every voltage difference inside it and every
+/// current; its voltages are reported relative to that node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GaugeIsland {
     /// The island's first node by name.
     pub gauge: String,
     /// Every node of the island, sorted.
     pub nodes: Vec<String>,
+    /// What links it to the energized network.
+    pub link: IslandLink,
+}
+
+/// What links a [`GaugeIsland`] to the energized network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IslandLink {
+    /// Windings, directly or through other islands: an ungrounded delta or
+    /// wye is energized through them.
+    Windings,
+    /// Nothing: no winding links it to a node set that holds a known
+    /// voltage. Only a source inside it (a current source with both
+    /// terminals in it) drives it; with none, every voltage and current in
+    /// it is zero.
+    Isolated,
+}
+
+impl IslandLink {
+    /// The link's stable name.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Windings => "windings",
+            Self::Isolated => "isolated",
+        }
+    }
 }
 
 /// Why an element's terminal currents are not reported.
@@ -658,14 +696,6 @@ pub enum AcNetError {
         /// What is unsupported.
         what: &'static str,
     },
-    /// Node groups with no admittance path to the reference or to an ideal
-    /// source, and no magnetic link to a node set that has one (a
-    /// de-energized island). An island that windings link to the energized
-    /// network is solved with a gauge node instead ([`GaugeIsland`]).
-    FloatingIsland {
-        /// Nodes of the island, sorted.
-        nodes: Vec<String>,
-    },
     /// The request exceeds a declared cap.
     TooLarge {
         /// What was counted.
@@ -675,12 +705,10 @@ pub enum AcNetError {
         /// Cap.
         limit: usize,
     },
-    /// The nodal matrix is numerically singular after structural checks
-    /// (for example a lossless path resonant at the solve frequency).
-    NumericalRankLoss {
-        /// Elimination step at which the pivot vanished.
-        pivot_index: usize,
-    },
+    /// The nodal matrix is singular, exactly or to working precision, after
+    /// structural checks and gauge fixing (for example a lossless path
+    /// resonant at the solve frequency).
+    NumericalRankLoss(RankLoss),
     /// The solve produced a non-finite voltage (overflow from extreme
     /// admittance ratios).
     NonFiniteSolution,
@@ -689,12 +717,10 @@ pub enum AcNetError {
         /// The terminal as asked.
         node: String,
     },
-    /// The fault compensation matrix `Z_F + A^T Z_bus A` is numerically
-    /// singular after canonicalization (never read as a short).
-    FaultRankLoss {
-        /// Elimination step at which the pivot vanished.
-        pivot_index: usize,
-    },
+    /// The fault compensation matrix `Z_F + A^T Z_bus A` is singular,
+    /// exactly or to working precision, after canonicalization (never read
+    /// as a short).
+    FaultRankLoss(RankLoss),
     /// A ZIP load whose model is invalid.
     BadZipLoad {
         /// Element id.
@@ -800,8 +826,8 @@ pub enum AcNetError {
         /// The missing input, for example `zero_sequence_magnetizing`.
         input: &'static str,
     },
-    /// A quantity at a node of a [`GaugeIsland`] that depends on the
-    /// island's undetermined common-mode voltage: one against the
+    /// A quantity at a node of a [`GaugeIsland`] (either link) that depends
+    /// on the island's undetermined common-mode voltage: one against the
     /// reference, or across the island's boundary (to the reference, to
     /// the rest of the network or to another island). Also a current
     /// source across that boundary, whose current nothing returns.
@@ -867,24 +893,19 @@ impl fmt::Display for AcNetError {
                 Some(e) => write!(f, "element {e:?}: {what} is not supported in this landing"),
                 None => write!(f, "{what} is not supported in this landing"),
             },
-            Self::FloatingIsland { nodes } => write!(
-                f,
-                "nodes {nodes:?} have no admittance path to the reference or an ideal source"
-            ),
             Self::TooLarge { what, count, limit } => {
                 write!(f, "{count} {what} exceeds the cap of {limit}")
             }
-            Self::NumericalRankLoss { pivot_index } => write!(
-                f,
-                "nodal matrix is numerically singular at elimination step {pivot_index}"
-            ),
+            Self::NumericalRankLoss(r) => {
+                write!(f, "the nodal matrix is numerically singular ({r})")
+            }
             Self::NonFiniteSolution => f.write_str("the solve produced a non-finite voltage"),
             Self::UnknownTerminal { node } => {
                 write!(f, "Thevenin terminal {node:?} is not a declared node")
             }
-            Self::FaultRankLoss { pivot_index } => write!(
+            Self::FaultRankLoss(r) => write!(
                 f,
-                "the fault compensation matrix is numerically singular at elimination step {pivot_index}"
+                "the fault compensation matrix is numerically singular ({r})"
             ),
             Self::BadZipLoad { element, reason } => write!(f, "ZIP load {element:?}: {reason}"),
             Self::NonlinearElement { element } => write!(
@@ -952,7 +973,7 @@ impl fmt::Display for AcNetError {
             ),
             Self::IslandCommonMode { node, gauge } => write!(
                 f,
-                "node {node:?} is in an island that only windings link to the energized network, solved relative to its gauge node {gauge:?}; a quantity against the reference or across the island's boundary there depends on its undetermined common-mode voltage and is not computed"
+                "node {node:?} is in an island with no admittance path to the reference or an ideal source, solved relative to its gauge node {gauge:?}; a quantity against the reference or across the island's boundary there depends on its undetermined common-mode voltage and is not computed"
             ),
             Self::Cancelled => f.write_str("cancelled"),
         }

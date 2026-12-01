@@ -12,8 +12,10 @@
 //! unit's pairs as stamped, per unit on its rating, beside the declared
 //! `%R`, `%X` and test base, and whether its leakage set is passive),
 //! `banks` (each bank's cores and model notes) and `gauge_islands` (node
-//! sets solved relative to a gauge node). A receipt without one keeps its
-//! bytes.
+//! sets solved relative to a gauge node, each with its link: `windings` or
+//! `isolated`). A receipt without one keeps its bytes, unless its network
+//! has an isolated island (FE B-W1-ACNET-13): then it adds `gauge_islands`
+//! alone.
 
 use std::fmt::Write as _;
 
@@ -422,8 +424,9 @@ fn join_quoted<'a>(items: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// `coupled_units`, `banks` and `gauge_islands`, each followed by a comma,
-/// when `spec` holds a coupled unit; nothing otherwise. `prefix` leads each
-/// field path a refusal names.
+/// when `spec` holds a coupled unit; `gauge_islands` alone when it holds
+/// none but the network has an island (an isolated one); nothing otherwise.
+/// `prefix` leads each field path a refusal names.
 pub(super) fn render(
     banks: &Banks,
     spec: &NetworkSpec,
@@ -438,8 +441,25 @@ pub(super) fn render(
             _ => None,
         })
         .collect();
+    let islands = report
+        .gauge_islands
+        .iter()
+        .map(|g| {
+            format!(
+                "{{\"gauge\":{},\"nodes\":[{}],\"link\":{},\"voltages\":\"relative_to_gauge\"}}",
+                quote(&g.gauge),
+                join_quoted(g.nodes.iter().map(String::as_str)),
+                quote(g.link.name()),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
     if units.is_empty() {
-        return Ok(String::new());
+        return Ok(if islands.is_empty() {
+            String::new()
+        } else {
+            format!("\"gauge_islands\":[{islands}],")
+        });
     }
     let units = units
         .iter()
@@ -456,18 +476,6 @@ pub(super) fn render(
                 quote(&b.id),
                 join_quoted(b.cores.iter().map(String::as_str)),
                 join_quoted(b.notes.iter().copied()),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(",");
-    let islands = report
-        .gauge_islands
-        .iter()
-        .map(|g| {
-            format!(
-                "{{\"gauge\":{},\"nodes\":[{}],\"voltages\":\"relative_to_gauge\"}}",
-                quote(&g.gauge),
-                join_quoted(g.nodes.iter().map(String::as_str)),
             )
         })
         .collect::<Vec<_>>()

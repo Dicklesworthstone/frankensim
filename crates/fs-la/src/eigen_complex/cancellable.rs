@@ -244,6 +244,142 @@ impl LuComplex {
         b.copy_from_slice(&x);
         Ok(())
     }
+
+    /// Solve Aᴴ·x = b (the conjugate transpose of the factored matrix) with
+    /// the same polling and atomic publication as
+    /// [`LuComplex::solve_with_cancel`]. From P·A = L·U, Aᴴ = Uᴴ·Lᴴ·P:
+    /// forward substitution with Uᴴ, back substitution with the unit Lᴴ,
+    /// then the inverse row permutation.
+    ///
+    /// # Errors
+    /// [`LuComplexError::Cancelled`]; no partial solution is published.
+    /// # Panics
+    /// If `b` does not have the factor's dimension.
+    pub fn solve_adjoint(
+        &self,
+        b: &mut [C64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(), LuComplexError> {
+        let n = self.n;
+        assert_eq!(b.len(), n, "b must have length {n}");
+        poll(&mut cancelled)?;
+        let mut y = b.to_vec();
+        for i in 0..n {
+            poll(&mut cancelled)?;
+            let mut v = y[i];
+            for (k, &yk) in y.iter().enumerate().take(i) {
+                v = v - self.data[k * n + i].conj() * yk;
+            }
+            y[i] = v / self.data[i * n + i].conj();
+        }
+        for i in (0..n).rev() {
+            poll(&mut cancelled)?;
+            let mut v = y[i];
+            for (k, &yk) in y.iter().enumerate().skip(i + 1) {
+                v = v - self.data[k * n + i].conj() * yk;
+            }
+            y[i] = v;
+        }
+        poll(&mut cancelled)?;
+        for (&p, &yi) in self.perm.iter().zip(&y) {
+            b[p] = yi;
+        }
+        Ok(())
+    }
+
+    /// The Hager–Higham estimate of the 1-norm condition number
+    /// κ₁(A) = ‖A‖₁·‖A⁻¹‖₁ of `a`, the matrix this factor was made from.
+    ///
+    /// ‖A⁻¹‖₁ comes from Higham's complex form of Hager's method (N. J.
+    /// Higham, ACM TOMS 14 (1988) 381–396, Algorithm 4.1; LAPACK ZLACON): a
+    /// solve with the uniform vector, then at most four rounds of an adjoint
+    /// solve with the sign vector and a solve with the unit vector it
+    /// selects, then the alternating-sign vector. Every candidate is
+    /// ‖A⁻¹x‖₁/‖x‖₁ for some x, and the largest is kept, so the estimate is a
+    /// lower bound on κ₁ (exact for a diagonal matrix, usually within a
+    /// small factor otherwise). It is never a certified bound. Solves poll
+    /// `cancelled` as [`LuComplex::solve_with_cancel`] does. `0.0` for an
+    /// empty factor.
+    ///
+    /// # Errors
+    /// [`LuComplexError::Cancelled`].
+    /// # Panics
+    /// If `a` is not n x n for the factor's n.
+    pub fn condition_1(
+        &self,
+        a: &[C64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<f64, LuComplexError> {
+        let n = self.n;
+        assert_eq!(a.len(), n * n, "a must be n*n = {}", n * n);
+        if n == 0 {
+            return Ok(0.0);
+        }
+        let norm_a = (0..n)
+            .map(|j| (0..n).map(|i| a[i * n + j].abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max);
+        Ok(norm_a * self.inverse_norm_1(&mut cancelled)?)
+    }
+
+    /// Higham's estimate of ‖A⁻¹‖₁ ([`LuComplex::condition_1`]).
+    fn inverse_norm_1(&self, cancelled: &mut impl FnMut() -> bool) -> Result<f64, LuComplexError> {
+        let n = self.n;
+        let norm = |v: &[C64]| v.iter().map(|z| z.abs()).sum::<f64>();
+        let signs = |v: &[C64]| -> Vec<C64> {
+            v.iter()
+                .map(|&z| {
+                    let m = z.abs();
+                    if m > 0.0 { z.scale(1.0 / m) } else { C64::ONE }
+                })
+                .collect()
+        };
+        // The largest magnitude, lowest index on ties.
+        let peak = |v: &[C64]| {
+            let mut best = 0;
+            for (i, z) in v.iter().enumerate() {
+                if z.abs() > v[best].abs() {
+                    best = i;
+                }
+            }
+            best
+        };
+        let mut x = vec![C64::from_re(1.0 / n as f64); n];
+        self.solve_with_cancel(&mut x, &mut *cancelled)?;
+        if n == 1 {
+            return Ok(x[0].abs());
+        }
+        let mut est = norm(&x);
+        let mut z = signs(&x);
+        self.solve_adjoint(&mut z, &mut *cancelled)?;
+        let mut j = peak(&z);
+        for _ in 1..5 {
+            let mut y = vec![C64::ZERO; n];
+            y[j] = C64::ONE;
+            self.solve_with_cancel(&mut y, &mut *cancelled)?;
+            let candidate = norm(&y);
+            if candidate <= est {
+                break;
+            }
+            est = candidate;
+            let mut z = signs(&y);
+            self.solve_adjoint(&mut z, &mut *cancelled)?;
+            let next = peak(&z);
+            // The selected column no longer grows: converged.
+            if z[next].abs() <= z[j].abs() {
+                break;
+            }
+            j = next;
+        }
+        let last = (n - 1) as f64;
+        let mut alt: Vec<C64> = (0..n)
+            .map(|i| {
+                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+                C64::from_re(sign * (1.0 + i as f64 / last))
+            })
+            .collect();
+        self.solve_with_cancel(&mut alt, &mut *cancelled)?;
+        Ok(est.max(2.0 * norm(&alt) / (3.0 * n as f64)))
+    }
 }
 
 #[cfg(test)]
