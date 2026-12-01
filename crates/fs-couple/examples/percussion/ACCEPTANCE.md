@@ -68,6 +68,30 @@ analysis horizon and recording limits as a newly rendered shot. A short file
 contributes only its observed audio. The full render grid and its native
 receipts are required to establish a passing instrument claim.
 
+## Check the one-shots used in an mtdt mix
+
+The downstream renderer's work directory contains `plan.json`, `binaries.json`,
+`drums/*.wav` and `logs/*.json`. Run the following command before mixing a
+draft or final performance made with the native `percussion` renderer.
+
+```sh
+python3 apps/instrument-lab/tools/percussion_bank.py \
+    --work production/render-work --out results/production-bank
+```
+
+The checker locates the WAVs from the plan's velocity layers and position
+slots. It also works after moving the entire render directory. It checks each
+WAV's SHA-256 and format against its accepted render record and its planned
+length and channel count. It scores the original PCM, compares all available
+velocity and position pairs, and checks the wire contrast when both snare
+states have matching strike and receiver arguments. A missing file, incomplete
+receipt, clipped render or failed observed comparison returns a nonzero exit.
+
+`bank-check.json` names absent pieces, unobserved variation axes and unpaired
+snare strikes. Its `audio_verdict` applies to this performance's available
+layers. A score that uses only one kick velocity provides no kick velocity
+comparison. Instrument claims still require the separate full native bench.
+
 ## What is measured
 
 The bench aligns at the first crossing of −40 dB relative to the peak of a
