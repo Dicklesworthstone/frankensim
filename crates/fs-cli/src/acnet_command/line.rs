@@ -185,7 +185,7 @@ fn number(value: &J, key: &str, path: &str) -> Result<f64, Failure> {
         .ok_or_else(|| bad(format!("{path}.{key} must be a number")))
 }
 
-fn positive(value: &J, key: &str, path: &str) -> Result<f64, Failure> {
+pub(super) fn positive(value: &J, key: &str, path: &str) -> Result<f64, Failure> {
     let v = number(value, key, path)?;
     if v.is_finite() && v > 0.0 {
         Ok(v)

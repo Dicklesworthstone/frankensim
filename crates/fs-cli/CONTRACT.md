@@ -90,6 +90,87 @@ No claim: proximity effect, coupling between segments, magnetic or metallic
 raceways and lay are not modelled. No result is a code, listing or table
 finding.
 
+## `acnet` verb: Thevenin and fault studies, `subtransient_source` (FE B-W1-ACNET-02 slice 4)
+
+A request may add `thevenin[]` and `faults[]`. The network is factored once
+(`fs_acnet::factor`). The steady state, every Thevenin study and every fault
+come from that factor, so a request without studies gets the receipt it got
+before, plus three empty arrays.
+
+- `subtransient_source {id, pos, neg, x_d_pp_pu, base_kva, base_v}`: a
+  machine's X''d on its own basis (FE L-1: FE does not compute impedance).
+  - The verb converts it to `z = j x_d_pp_pu base_v^2 / (1000 base_kva)` ohms
+    (no resistance) and fs-acnet stamps a plain Thevenin source.
+  - Its E'' is the voltage across it in the network without any
+    subtransient source: the no-load prefault voltage. No subtransient
+    source carries prefault current, and the prefault state is unchanged.
+  - Every number must be positive and finite.
+  - The receipt's `subtransient_sources[]` echoes the basis and gives
+    `z_ohm`, `e_pp {v, label: "as_declared(v_pre)"}` and a `no_claim`.
+    Preparing a machine's fault model (loading, X/R, decrement) is ACNET-13.
+- `thevenin [{id, terminals}]`: at most 16 terminals, the reference allowed.
+  Each entry of `thevenin[]` gives:
+  - `terminals`;
+  - `v_open`, the steady state there;
+  - `z_ohm`, as `k` rows of `k` (row `i`, column `j` is the voltage at `i`
+    per ampere into `j`); a held terminal has a zero row and column.
+- `faults [{id, branches [{id, from, to, z_ohm?}]}]`: each fault is solved
+  by `FactoredNetwork::fault`.
+  - A branch whose `z_ohm` is omitted is bolted. An explicit `[0, 0]` of
+    either sign is the same branch, bit for bit: one path for one fault.
+  - Each entry of `faults[]` carries:
+    - `method: "compensation_incidence"` and
+      `fault_model: "as_declared(fixed_linear)"`;
+    - `columns` and `branch_law_max_abs_v`;
+    - `terminals[]`: `current_into_fault`, `magnitude_a`, `indeterminate`;
+    - `branches[]`: `from`, `to`, `z_ohm` and currents. A bolted loop's
+      members have `indeterminate: "bolted_loop"`; a branch across one node
+      group has `indeterminate: "fault_across_ideal_connection"`;
+    - `diagnoses[]`: `{code: "redundant_constraint", kind: "loop" |
+      "fault_across_ideal_connection", branch, terminals}`;
+    - the post-fault `node_voltages`, `elements` (the return-path split),
+      `residuals`, `evidence`, `domain` (model
+      `linear-phasor-fault-compensation-v1`, predicates with
+      `fault.fixed_linear_as_declared`) and fs-acnet's `no_claim`.
+
+Refusals:
+- A refusal from a study names it, as `thevenin[i] "id": ...` or
+  `faults[i] "id": ...`, and refuses the whole run (exit 4):
+  - `acnet.unknown_terminal`, `acnet.unknown_node`,
+    `acnet.duplicate_element` and `acnet.too_large`;
+  - `acnet.inconsistent_ideal_source`, for a bolted branch between
+    different held voltages;
+  - `acnet.numerical_rank_loss`, for a fault matrix that is singular
+    after canonicalization.
+- A network that cannot be solved without its subtransient sources is
+  refused with that solve's code, under `subtransient_source prefault solve
+  (E'' = V_pre)`.
+- `acnet.input` (exit 3): empty `terminals` or `branches`, duplicate study
+  ids, a malformed `z_ohm`, a non-positive basis, or an unknown field.
+
+Tests (`tests/acnet_cli.rs`):
+- App. B.1 at all eight corners through the verb, each motor group a
+  `subtransient_source`:
+  - the pairwise three-phase fault (with its `loop` diagnosis) and phase a
+    to ground, against the closed form to 1e-12 and B.1's printed values
+    to 1 A;
+  - the fault against `|V_open / Z_aa|` of the same receipt;
+  - fs-acnet called directly with the receipt's E'', bitwise except for
+    the sign of zero, which receipts write as `0.0`.
+- The basis conversion, E'' against the no-load prefault voltage, and no
+  prefault current.
+- Omitted, `[0, 0]` and `[-0.0, ±0]` fault impedances give byte-identical
+  receipts, and 1 mohm does not.
+- A nonreciprocal Thevenin matrix, row by row, against fs-acnet.
+- A bolted branch across two jumpered nodes: the
+  `fault_across_ideal_connection` diagnosis, no column, and the steady
+  state's voltages byte for byte.
+- Every refusal above.
+
+No claim: every fault is one linear solve of the stated network, with fixed
+EMFs and impedances. No time regime, decrement, arcing, equipment duty or
+code finding is claimed.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and

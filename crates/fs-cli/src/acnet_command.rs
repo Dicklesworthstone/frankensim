@@ -9,8 +9,13 @@
 //! the `--materials` card packs at each conductor's stated material state.
 //! A `remote_return` element is a declared return outside the bundle,
 //! stamped as a labelled resistive bound (see [`line`]).
+//!
+//! `thevenin` and `faults` ask for Thevenin equivalents and faults on the
+//! network, all from one factorization, and a `subtransient_source` is a
+//! machine's X''d on its own basis (see [`study`]).
 
 mod line;
+mod study;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -20,8 +25,8 @@ use std::io::Read as _;
 use crate::json_read::JsonValue as J;
 use crate::{CommandOutput, exit};
 use fs_acnet::{
-    AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, NetworkReport,
-    NetworkSpec, PhasorConvention, Symmetry, UncertaintyState,
+    AcNetError, Element, ElementCurrents, ElementKind, ElementResult, IndeterminateReason,
+    NetworkReport, NetworkSpec, PhasorConvention, Symmetry, UncertaintyState,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -33,19 +38,20 @@ const DIAGNOSTIC_SCHEMA: &str = "frankensim.acnet.diagnostic.v1";
 const REQUEST_SCHEMA: &str = "frankensim.acnet.request.v1";
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const NO_CLAIM: &str = "Linear single-frequency phasor solve of the stated network. Small residuals show the linear algebra closed; they are not evidence that the impedances, topology or model match any installation, nor any code or listing finding.";
-const KINDS: [&str; 9] = [
+const KINDS: [&str; 10] = [
     "impedance",
     "series",
     "line",
     "remote_return",
     "thevenin_source",
+    "subtransient_source",
     "ideal_source",
     "current_source",
     "ideal_connection",
     "switch",
 ];
 
-const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the linear sinusoidal steady state of a phasor network (fs-acnet).\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed}.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the linear sinusoidal steady state of a phasor network (fs-acnet).\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed}.\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
 
 struct Failure {
     exit_code: u8,
@@ -341,7 +347,10 @@ fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
     })
 }
 
-fn parse_request(text: &str, cards: &line::Cards) -> Result<(NetworkSpec, line::Lines), Failure> {
+fn parse_request(
+    text: &str,
+    cards: &line::Cards,
+) -> Result<(NetworkSpec, line::Lines, study::Studies), Failure> {
     let root = J::parse(text).map_err(|e| bad(e.to_string()))?;
     object(
         &root,
@@ -353,6 +362,8 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<(NetworkSpec, line::
             "nodes",
             "elements",
             "tolerances",
+            "thevenin",
+            "faults",
         ],
         "request",
     )?;
@@ -371,14 +382,21 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<(NetworkSpec, line::
         .as_array()
         .ok_or_else(|| bad("request.elements must be an array"))?;
     let mut elements = Vec::with_capacity(items.len());
+    let mut studies = study::Studies::default();
     for (i, e) in items.iter().enumerate() {
         elements.push(match e.get("kind").and_then(J::as_str) {
             Some("line") => line::parse_line(e, i, frequency_hz, cards, &mut lines)?,
             Some("remote_return") => line::parse_remote_return(e, i, &mut lines)?,
+            Some("subtransient_source") => {
+                let (element, source) = study::parse_subtransient(e, i)?;
+                studies.subtransient.push(source);
+                element
+            }
             _ => parse_element(e, i)?,
         });
     }
     line::check(&lines)?;
+    study::parse_studies(&root, &mut studies)?;
     let spec = NetworkSpec {
         frequency_hz,
         convention: parse_convention(field(&root, "convention", "request")?)?,
@@ -386,7 +404,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<(NetworkSpec, line::
         nodes: strings(&root, "nodes", "request")?,
         elements,
     };
-    Ok((spec, lines))
+    Ok((spec, lines, studies))
 }
 
 fn error_code(e: &AcNetError) -> &'static str {
@@ -444,20 +462,12 @@ fn opt(v: Option<f64>, path: &str) -> Result<String, Failure> {
     v.map_or_else(|| Ok("null".into()), |x| num(x, path))
 }
 
-fn render(
-    spec: &NetworkSpec,
-    r: &NetworkReport,
-    lines: &line::Lines,
-    cards: &line::Cards,
-) -> Result<String, Failure> {
-    let mut out = format!(
-        "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":[",
-        quote(RESULT_SCHEMA),
-        num(spec.frequency_hz, "frequency_hz")?
-    );
+/// `[{node, v, magnitude, angle_deg}, ...]`, every node of `r`.
+fn voltages_json(r: &NetworkReport, path: &str) -> Result<String, Failure> {
+    let mut out = String::from("[");
     for (i, n) in r.node_voltages.iter().enumerate() {
         let sep = if i == 0 { "" } else { "," };
-        let path = format!("node_voltages[{i}]");
+        let path = format!("{path}[{i}]");
         let _ = write!(
             out,
             "{sep}{{\"node\":{},\"v\":{},\"magnitude\":{},\"angle_deg\":{}}}",
@@ -470,25 +480,97 @@ fn render(
             )?
         );
     }
-    out.push_str("],\"elements\":[");
-    for (i, e) in r.elements.iter().enumerate() {
+    out.push(']');
+    Ok(out)
+}
+
+/// `"currents_into_terminals":..,"indeterminate":..,"power_absorbed":..` of
+/// the element result at `path`.
+fn element_fields(e: &ElementResult, path: &str) -> Result<String, Failure> {
+    let (currents, indeterminate) = match &e.currents {
+        ElementCurrents::Computed(c) => (
+            complex_array(c, &format!("{path}.currents_into_terminals"))?,
+            "null".to_string(),
+        ),
+        ElementCurrents::Indeterminate(reason) => {
+            ("null".to_string(), quote(indeterminate_code(*reason)))
+        }
+    };
+    let power = absorbed_power(e.power_absorbed, &format!("{path}.power_absorbed"))?;
+    Ok(format!(
+        "\"currents_into_terminals\":{currents},\"indeterminate\":{indeterminate},\"power_absorbed\":{power}"
+    ))
+}
+
+/// `[{id, currents_into_terminals, indeterminate, power_absorbed}, ...]`.
+fn elements_json(elements: &[ElementResult], path: &str) -> Result<String, Failure> {
+    let mut out = String::from("[");
+    for (i, e) in elements.iter().enumerate() {
         let sep = if i == 0 { "" } else { "," };
-        let (currents, indeterminate) = match &e.currents {
-            ElementCurrents::Computed(c) => (
-                complex_array(c, &format!("elements[{i}].currents_into_terminals"))?,
-                "null".to_string(),
-            ),
-            ElementCurrents::Indeterminate(reason) => {
-                ("null".to_string(), quote(indeterminate_code(*reason)))
-            }
-        };
-        let power = absorbed_power(e.power_absorbed, &format!("elements[{i}].power_absorbed"))?;
         let _ = write!(
             out,
-            "{sep}{{\"id\":{},\"currents_into_terminals\":{currents},\"indeterminate\":{indeterminate},\"power_absorbed\":{power}}}",
-            quote(&e.id)
+            "{sep}{{\"id\":{},{}}}",
+            quote(&e.id),
+            element_fields(e, &format!("{path}[{i}]"))?
         );
     }
+    out.push(']');
+    Ok(out)
+}
+
+/// The evidence estimator of `r` (always `Estimated`).
+fn estimator(r: &NetworkReport) -> &str {
+    match &r.evidence {
+        fs_evidence::Color::Estimated { estimator, .. } => estimator.as_str(),
+        _ => "unexpected",
+    }
+}
+
+/// The result-domain predicates of `r`, as a JSON array.
+fn predicates_json(r: &NetworkReport) -> String {
+    let items = r
+        .domain
+        .predicates
+        .iter()
+        .map(|p| quote(p))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("[{items}]")
+}
+
+/// `{kcl_max_abs_a, kcl_relative, power_balance_abs_va, power_balance_relative}`.
+fn residuals_json(r: &NetworkReport, path: &str) -> Result<String, Failure> {
+    Ok(format!(
+        "{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}}",
+        num(r.residuals.kcl_max_abs, &format!("{path}.kcl_max_abs_a"))?,
+        num(r.residuals.kcl_relative, &format!("{path}.kcl_relative"))?,
+        opt(
+            r.residuals.power_balance_abs,
+            &format!("{path}.power_balance_abs_va")
+        )?,
+        opt(
+            r.residuals.power_balance_relative,
+            &format!("{path}.power_balance_relative")
+        )?,
+    ))
+}
+
+/// The receipt. `studies` is the rendered `subtransient_sources`,
+/// `thevenin` and `faults` fields, each followed by a comma.
+fn render(
+    spec: &NetworkSpec,
+    r: &NetworkReport,
+    lines: &line::Lines,
+    cards: &line::Cards,
+    studies: &str,
+) -> Result<String, Failure> {
+    let mut out = format!(
+        "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":{},\"elements\":{}",
+        quote(RESULT_SCHEMA),
+        num(spec.frequency_hz, "frequency_hz")?,
+        voltages_json(r, "node_voltages")?,
+        elements_json(&r.elements, "elements")?,
+    );
     let (sym_class, sym_rel) = match r.symmetry {
         Symmetry::ComplexSymmetric { max_asym_rel } => ("complex_symmetric", max_asym_rel),
         Symmetry::Nonsymmetric { max_asym_rel, .. } => ("nonsymmetric", max_asym_rel),
@@ -504,36 +586,17 @@ fn render(
         })
         .collect::<Vec<_>>()
         .join(",");
-    let estimator = match &r.evidence {
-        fs_evidence::Color::Estimated { estimator, .. } => estimator.as_str(),
-        _ => "unexpected",
-    };
-    let predicates = r
-        .domain
-        .predicates
-        .iter()
-        .map(|p| quote(p))
-        .collect::<Vec<_>>()
-        .join(",");
     let u = &r.domain.uncertainty;
     let line_fields = line::render(lines, r, cards)?;
     let _ = writeln!(
         out,
-        "],\"residuals\":{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":[{predicates}],\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}\"no_claim\":{}}}",
-        num(r.residuals.kcl_max_abs, "residuals.kcl_max_abs_a")?,
-        num(r.residuals.kcl_relative, "residuals.kcl_relative")?,
-        opt(
-            r.residuals.power_balance_abs,
-            "residuals.power_balance_abs_va"
-        )?,
-        opt(
-            r.residuals.power_balance_relative,
-            "residuals.power_balance_relative"
-        )?,
+        ",\"residuals\":{},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":{},\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}{studies}\"no_claim\":{}}}",
+        residuals_json(r, "residuals")?,
         num(sym_rel, "symmetry.max_asym_rel")?,
         r.unknowns,
-        quote(estimator),
+        quote(estimator(r)),
         quote(r.domain.model),
+        predicates_json(r),
         uncertainty(u.numerical, "domain.uncertainty.numerical")?,
         uncertainty(
             u.parameter_variability,
@@ -620,7 +683,7 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         Ok(cards) => cards,
         Err(f) => return diagnostic(&f, json_mode),
     };
-    let (spec, lines) = match parse_request(&text, &cards) {
+    let (spec, lines, studies) = match parse_request(&text, &cards) {
         Ok(parsed) => parsed,
         Err(f) => return diagnostic(&f, json_mode),
     };
@@ -638,29 +701,33 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        fs_acnet::solve(&spec, &cx)
+        study::solve(spec, &studies, &cx)
     });
-    match solved {
-        Ok(report) => match render(&spec, &report, &lines, &cards) {
-            Ok(stdout) => CommandOutput {
-                exit_code: exit::SUCCESS,
-                stdout,
-                stderr: String::new(),
-            },
-            Err(failure) => diagnostic(&failure, json_mode),
+    let receipt = solved.and_then(|s| {
+        let fields = study::render(&studies, &s)?;
+        render(&s.spec, &s.report, &lines, &cards, &fields)
+    });
+    match receipt {
+        Ok(stdout) => CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout,
+            stderr: String::new(),
         },
-        Err(e) => diagnostic(
-            &Failure {
-                exit_code: if matches!(e, AcNetError::Cancelled) {
-                    exit::CANCELLED
-                } else {
-                    exit::REFUSED
-                },
-                code: error_code(&e).into(),
-                message: e.to_string(),
-            },
-            json_mode,
-        ),
+        Err(failure) => diagnostic(&failure, json_mode),
+    }
+}
+
+/// The diagnostic for an fs-acnet refusal; `context` names the study or
+/// step it came from.
+fn solve_failure(e: &AcNetError, context: Option<&str>) -> Failure {
+    Failure {
+        exit_code: if matches!(e, AcNetError::Cancelled) {
+            exit::CANCELLED
+        } else {
+            exit::REFUSED
+        },
+        code: error_code(e).into(),
+        message: context.map_or_else(|| e.to_string(), |c| format!("{c}: {e}")),
     }
 }
 
