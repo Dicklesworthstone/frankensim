@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	copper-polished-emissivity-nyman-2022
+redistribution	permitted	Creative Commons Attribution 4.0 (CC BY) open-access article (the article states: open access under the CC BY license, http://creativecommons.org/licenses/by/4.0/); attributed numerical fact with its measurement conditions; retain the authors, title, journal, DOI and license; no page, figure or table layout is redistributed
+citation	Nyman, L., Frolec, J., Pudas, M., Kralik, T., Musilova, V., and Kallio, E., Low-emittance copper-coating system using atomic-layer-deposited aluminum oxide, Thin Solid Films 749 (2022) 139179, Table 2 (printed p. 5) and sections 2.2 and 2.4; https://doi.org/10.1016/j.tsf.2022.139179 ; publisher's PDF (version of record) reprint whose cover states the CC BY licence, sha256 94d2e7f287609f43779ec7c27252323dfa104ccab7a5416cd84ff2aa5c888ede ; accessed 2026-12-01
+license	CC-BY-4.0
+source	nyman-2022-table-2	properties.tsv	material-tsv-v1
+property	hemispherical_total_emissivity	hemispherical-total-emissivity	dimensional
+axis	temperature	temperature	absolute-temperature

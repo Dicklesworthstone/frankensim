@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	copper-buffed-normal-emittance-nasa-rp1121
+redistribution	permitted	NASA NTRS record 19840015630 declares distribution PUBLIC and copyright determination GOV_PUBLIC_USE_PERMITTED; retain NASA RP-1121, the table name, the surface description and NASA attribution
+citation	Henninger, J. H., Solar Absorptance and Thermal Emittance of Some Common Spacecraft Thermal-Control Coatings, NASA Reference Publication 1121, Goddard Space Flight Center, April 1984, NTRS 19840015630; table Metals and Conversion Coatings (printed p. 11), normal-emittance text (printed pp. 3-4) and Conclusions (printed p. 5); https://ntrs.nasa.gov/citations/19840015630 ; PDF sha256 03282ed76b9b25fad264631ef9d4a80807840490f39de37a843c6d9dcfd2bcf1 ; accessed 2026-12-01
+license	NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nasa-rp1121-metals	properties.tsv	material-tsv-v1
+property	normal_total_emittance	normal-total-emissivity	dimensional
+axis	room_temperature_sample	source-sample-at-room-temperature	dimensional
+axis	band_short	spectral-band-short-wavelength	dimensional
+axis	band_long	spectral-band-long-wavelength	dimensional

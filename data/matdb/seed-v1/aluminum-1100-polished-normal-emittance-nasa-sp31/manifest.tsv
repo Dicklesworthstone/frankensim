@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-1100-polished-normal-emittance-nasa-sp31
+redistribution	permitted	NASA NTRS record 19640001028 declares distribution PUBLIC and copyright determination GOV_PUBLIC_USE_PERMITTED; paper 29 is by a NASA Marshall Space Flight Center author; retain NASA SP-31, paper 29, Table 29-II, the surface description and NASA attribution
+citation	Zerlaut, G. A. (NASA George C. Marshall Space Flight Center), An Apparatus for the Measurement of the Total Normal Emittance of Surfaces at Satellite Temperatures, paper 29 in Richmond, J. C., ed., Measurement of Thermal Radiation Properties of Solids, NASA SP-31, 1963, pp. 275-285, Table 29-II (printed p. 283) and Table 29-I (printed p. 282); NTRS 19640001028, https://ntrs.nasa.gov/citations/19640001028 ; PDF sha256 3fcd05e6106c3cd11dec67b7f0d5f90b60f8a009aae1f28b8ea4ddc4cdd68372 ; accessed 2026-12-01
+license	NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nasa-sp31-table-29-ii	properties.tsv	material-tsv-v1
+property	normal_total_emittance	normal-total-emissivity	dimensional
+axis	temperature	temperature	absolute-temperature
