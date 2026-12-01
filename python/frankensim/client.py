@@ -42,6 +42,7 @@ from .models import (
     ValidationFinding,
     ValidationResult,
 )
+from .study_report import StudyReport
 
 
 class FrankenSimClient:
@@ -423,6 +424,45 @@ class FrankenSimClient:
                 raise
         return result
 
+    def report_study(
+        self,
+        run_id: str,
+        ledger_path: Union[str, Path],
+        *,
+        strict: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> StudyReport:
+        """Export a retained study's native result and selected design artifacts.
+
+        Successful export does not imply a completed study: inspect
+        study_status, raw["termination"] or raw["stop"] and the native no_claim.
+        Budget-stopped incumbents and unfinished operating-case candidates
+        retain their producer meaning. This does not run an optimizer.
+        """
+        exit_code, data, diagnostics, _, stderr = self._execute(
+            ["report", run_id, str(ledger_path)], timeout_s=timeout_s
+        )
+        if exit_code != ExitCode.SUCCESS:
+            if strict:
+                self._raise_for_exit_code(exit_code, diagnostics, stderr)
+            return StudyReport(
+                run_id=run_id, export=data, exit_code=exit_code, diagnostics=diagnostics,
+            )
+        if data.get("run") != run_id:
+            raise InputError("Study report export does not match requested run", diagnostics)
+        json_path = data.get("report_json")
+        if not isinstance(json_path, str) or not json_path:
+            raise InputError("Study report export did not name its JSON summary", diagnostics)
+        result = StudyReport.from_json_file(json_path)
+        if data.get("study_status") != result.study_status:
+            raise InputError("Study report status does not match its export receipt", diagnostics)
+        return replace(
+            result, run_id=run_id, html_path=data.get("report_html"),
+            selected_project_path=data.get("selected_project"),
+            design_path=data.get("design"), iterations_path=data.get("iterations"),
+            field_vtu_path=data.get("field_vtu"), export=data,
+            exit_code=exit_code, diagnostics=diagnostics,
+        )
 
     def report(
         self,

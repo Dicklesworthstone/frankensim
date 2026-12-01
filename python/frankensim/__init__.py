@@ -37,6 +37,7 @@ from .models import (
     ValidationFinding,
     ValidationResult,
 )
+from .study_report import StudyReport
 
 __all__ = [
     "FrankenSimClient",
@@ -63,6 +64,7 @@ __all__ = [
     "SolveOutcome",
     "SolveStageReceipt",
     "StudyOutcome",
+    "StudyReport",
     "SystemDiffItem",
     "ValidationFinding",
     "ValidationResult",
