@@ -148,11 +148,13 @@ class SolveOutcome:
     command: str
     subject: str
     run_id: str
-    stages_completed: int
+    stages_completed: Optional[int]
     run_receipt: Optional[str] = None
     stages: List[SolveStageReceipt] = field(default_factory=list)
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    stage: Optional[str] = None
+    dependency: Optional[str] = None
 
     @property
     def is_completed(self) -> bool:

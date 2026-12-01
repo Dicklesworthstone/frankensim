@@ -7,7 +7,7 @@ actionable Python exception classes.
 
 from __future__ import annotations
 from typing import List, Optional
-from .models import Diagnostic, ExitCode, RunOutcome, StudyOutcome
+from .models import Diagnostic, ExitCode, RunOutcome, SolveOutcome, StudyOutcome
 
 
 class FrankenSimError(Exception):
@@ -23,6 +23,7 @@ class FrankenSimError(Exception):
         self.exit_code = exit_code
         self.diagnostics = diagnostics or []
         self.run_outcome: Optional[RunOutcome] = None
+        self.solve_outcome: Optional[SolveOutcome] = None
         self.study_outcome: Optional[StudyOutcome] = None
 
     def __repr__(self) -> str:
@@ -69,8 +70,9 @@ class FrankenSimTimeoutError(FrankenSimError):
     """The CLIENT-imposed wall-clock timeout killed the engine (SIGKILL).
 
     Distinct from :class:`BudgetExceededError`, which is the ENGINE's honest
-    exit-6 budget stop with a durable prefix. A killed child produced no
-    durable prefix, so resuming from receipts would be a lie.
+    exit-6 budget stop with a durable prefix. Earlier stages may already be
+    durable, but the client has no validated terminal outcome or resume
+    pointer from this invocation.
     """
 
     def __init__(self, message: str, diagnostics: Optional[List[Diagnostic]] = None):

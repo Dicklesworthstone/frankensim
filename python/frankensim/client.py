@@ -117,8 +117,8 @@ class FrankenSimClient:
             )
         except subprocess.TimeoutExpired as exc:
             # A client-side wall-clock kill is NOT the engine's honest exit-6
-            # budget stop (no durable prefix exists); conflating them would
-            # make callers resume from receipts that were never written.
+            # budget stop. Prior stages may be durable, but this invocation
+            # supplies no validated terminal outcome or resume pointer.
             raise FrankenSimTimeoutError(
                 f"Client timeout killed execution after {timeout}s: {' '.join(cmd)}"
             ) from exc
@@ -310,7 +310,11 @@ class FrankenSimClient:
         strict: bool = True,
         timeout_s: Optional[float] = None,
     ) -> SolveOutcome:
-        """Execute solve orchestration for a project and durable ledger."""
+        """Solve a project, retaining its source and admitted cards in the ledger.
+
+        Native failures carry their outcome on the typed exception as
+        solve_outcome in strict mode, including an honest budget-stop prefix.
+        """
         args = ["solve", str(project_path), str(ledger_path)]
         if materials:
             for mat in materials:
@@ -319,21 +323,49 @@ class FrankenSimClient:
             for iface in interfaces:
                 args.extend(["--interfaces", str(iface)])
 
+        return self._execute_solve(args, str(project_path), strict, timeout_s)
+
+    def resume_solve(
+        self,
+        run_id: str,
+        ledger_path: Union[str, Path],
+        *,
+        strict: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> SolveOutcome:
+        """Resume a retained solve using its original source, cards and budgets.
+
+        Prior consumption is recharged; an exhausted budget can refuse resume.
+        Raising project budgets requires a fresh solve with a new run identity.
+        """
+        return self._execute_solve(
+            ["solve", "--resume", run_id, str(ledger_path)], run_id, strict, timeout_s
+        )
+
+    def _execute_solve(
+        self, args: List[str], subject: str, strict: bool, timeout_s: Optional[float]
+    ) -> SolveOutcome:
         exit_code, data, diagnostics, _, stderr_raw = self._execute(args, timeout_s=timeout_s)
 
         result = SolveOutcome(
             status=data.get("status", "unknown"),
             command="solve",
-            subject=data.get("subject", str(project_path)),
+            subject=data.get("subject", subject),
             run_id=data.get("run", ""),
-            stages_completed=int(data.get("stages_completed", 0)),
+            stages_completed=data.get("stages_completed"),
             run_receipt=data.get("run_receipt"),
             exit_code=exit_code,
             diagnostics=diagnostics,
+            stage=data.get("stage"),
+            dependency=data.get("dependency"),
         )
 
         if strict and exit_code != ExitCode.SUCCESS:
-            self._raise_for_exit_code(exit_code, diagnostics, stderr_raw)
+            try:
+                self._raise_for_exit_code(exit_code, diagnostics, stderr_raw or result.status)
+            except FrankenSimError as exc:
+                exc.solve_outcome = result
+                raise
 
         return result
 
@@ -390,6 +422,7 @@ class FrankenSimClient:
                 exc.study_outcome = result
                 raise
         return result
+
 
     def report(
         self,
