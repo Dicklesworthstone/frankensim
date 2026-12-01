@@ -15,8 +15,12 @@
 //!   budget row is a policy violation this check refuses. Real-time claims
 //!   are measured headroom, never vibes.
 //!
-//! What this check does NOT do: judge whether cited evidence actually earns
-//! a gate (that is the per-track gates beads' review job), or resolve
+//! Percussion audio rows additionally recheck reported descriptors and paired
+//! comparisons against the current recorded reference ranges. This verifies the
+//! reported measurements; it does not render or remeasure their WAV artifacts.
+//!
+//! Other evidence is not adjudicated here (that is the per-track gates beads'
+//! review job), nor does this check generally resolve
 //! receipt/bake-off/listening/corpus references whose stores are later
 //! beads (recorded-only, exactly like maturity's `corpus` kind). It proves
 //! the paperwork is present, internally consistent, and never silently
@@ -764,15 +768,89 @@ fn sha256(value: Option<&JsonValue>) -> bool {
         .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+fn finite_number(value: Option<&JsonValue>) -> Option<f64> {
+    let JsonValue::Number(number) = value? else {
+        return None;
+    };
+    number.parse::<f64>().ok().filter(|value| value.is_finite())
+}
+
+fn measured_interval(value: f64, interval: &JsonValue) -> bool {
+    let Some([lower, upper]) = arr(interval) else {
+        return false;
+    };
+    matches!((finite_number(Some(lower)), finite_number(Some(upper))),
+        (Some(lower), Some(upper)) if lower <= value && value <= upper)
+}
+
+fn percussion_metrics() -> BTreeSet<String> {
+    [
+        "attack_ms",
+        "fraction_above_2000",
+        "fraction_above_5000",
+        "fraction_below_120",
+        "fraction_3000_10000",
+        "first_10ms_fraction_above_5000",
+        "first_10ms_above_5000_fraction_of_total",
+        "time_to_minus40_s",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .chain([10, 50, 200, 1000].map(|time| format!("centroid_{time}ms_hz")))
+    .chain(["edt", "t20"].into_iter().flat_map(|name| {
+        [63, 125, 250, 500, 1000, 2000, 4000, 8000].map(move |hz| format!("{name}_{hz}_s"))
+    }))
+    .collect()
+}
+
+fn percussion_comparison(
+    row: &BTreeMap<String, JsonValue>,
+    expected: f64,
+    bounds: &JsonValue,
+) -> bool {
+    let (Some(recorded), Some(allowed)) = (row.get("reference_range").and_then(arr), arr(bounds))
+    else {
+        return false;
+    };
+    finite_number(row.get("value")) == Some(expected)
+        && measured_interval(expected, bounds)
+        && recorded.len() == 2
+        && allowed.len() == 2
+        && recorded
+            .iter()
+            .zip(allowed)
+            .all(|(a, b)| finite_number(Some(a)) == finite_number(Some(b)))
+}
+
 // Index the measured strikes by the physical grid. Missing, repeated, mislabeled
-// or failed cells invalidate the piece, even when the summary says "pass".
-fn percussion_grid(pieces: &BTreeMap<String, JsonValue>, piece: &str) -> Option<BTreeSet<String>> {
+// or failed cells invalidate the piece, even when the summary says "pass". Recheck
+// scalar measurements against the current recorded ranges; never trust a verdict
+// string after its descriptors, comparison values or calibration have changed.
+fn percussion_grid<'a>(
+    pieces: &'a BTreeMap<String, JsonValue>,
+    piece: &str,
+    reference: &BTreeMap<String, JsonValue>,
+) -> Option<BTreeMap<String, &'a BTreeMap<String, JsonValue>>> {
     let result = pieces.get(piece).and_then(obj)?;
+    let ranges = reference.get("ranges").and_then(obj)?;
+    let unavailable = reference.get("unavailable").and_then(obj)?;
+    let quiet = reference.get("centroid_quiet_counts").and_then(obj)?;
+    let spread = reference.get("spread").and_then(obj)?;
+    let names = percussion_metrics();
+    if ranges
+        .keys()
+        .chain(unavailable.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        != names
+    {
+        return None;
+    }
     if result.get("bench_verdict").and_then(text) != Some("pass") || result.contains_key("error") {
         return None;
     }
     let positions = if piece == "hihat-pedal" { 1 } else { 2 };
-    let mut grid = BTreeSet::new();
+    let mut grid = BTreeMap::new();
     for shot in result.get("shots").and_then(arr)? {
         let shot = obj(shot)?;
         let index = |key| match shot.get(key)? {
@@ -782,6 +860,27 @@ fn percussion_grid(pieces: &BTreeMap<String, JsonValue>, piece: &str) -> Option<
         let (velocity, position) = (index("velocity")?, index("position")?);
         let id = format!("{piece}-v{velocity}-p{position}");
         let metrics = shot.get("metrics").and_then(obj)?;
+        let states = shot.get("centroid_states").and_then(obj)?;
+        let native = shot.get("native_receipt").and_then(obj)?;
+        let frames = finite_number(native.get("frames"))?;
+        let modes = finite_number(native.get("structural_mode_count"))?;
+        let band = native.get("fitted_acoustic_band_hz").and_then(arr)?;
+        for required in [
+            "attack_ms",
+            "fraction_above_2000",
+            "fraction_above_5000",
+            "first_10ms_fraction_above_5000",
+            "centroid_10ms_hz",
+        ] {
+            finite_number(metrics.get(required))?;
+        }
+        if !["edt_", "t20_"].iter().all(|prefix| {
+            metrics.iter().any(|(name, value)| {
+                name.starts_with(prefix) && finite_number(Some(value)).is_some()
+            })
+        }) {
+            return None;
+        }
         if velocity >= 2
             || position >= positions
             || shot.get("id").and_then(text)? != id
@@ -789,25 +888,107 @@ fn percussion_grid(pieces: &BTreeMap<String, JsonValue>, piece: &str) -> Option<
             || shot.get("bench_verdict").and_then(text)? != "pass"
             || !shot.get("errors").and_then(arr)?.is_empty()
             || !sha256(shot.get("wav_sha256"))
-            || metrics.is_empty()
-            || !grid.insert(id)
+            || metrics.keys().cloned().collect::<BTreeSet<_>>() != names
+            || native.get("schema").and_then(text)? != "frankensim-percussion-wav-receipt-v1"
+            || native.get("bench_verdict").and_then(text)? != "not_run"
+            || !matches!(native.get("command").and_then(text), Some(command) if !command.is_empty())
+            || finite_number(native.get("sample_rate_hz"))? != 48000.0
+            || finite_number(shot.get("sample_rate_hz"))? != 48000.0
+            || !(1.0..=480000.0).contains(&frames)
+            || frames.fract() != 0.0
+            || finite_number(shot.get("frames"))? != frames
+            || modes < 0.0
+            || modes.fract() != 0.0
+            || band.len() != 2
+            || finite_number(band.first())? <= 0.0
+            || finite_number(band.first())? >= finite_number(band.get(1))?
+            || finite_number(band.get(1))? >= 24000.0
+            || finite_number(shot.get("wall_seconds"))? <= 0.0
+            || finite_number(shot.get("wall_seconds_per_audio_second"))? <= 0.0
+            || grid.insert(id, shot).is_some()
+        {
+            return None;
+        }
+        for (name, value) in metrics {
+            let quiet_supported = name.starts_with("centroid_")
+                && states.get(name).and_then(text) == Some("quiet")
+                && finite_number(quiet.get(name)).is_some_and(|count| count >= 2.0);
+            if quiet_supported {
+                if !matches!(value, JsonValue::Null) {
+                    return None;
+                }
+            } else if let Some(bounds) = ranges.get(name) {
+                if !measured_interval(finite_number(Some(value))?, bounds)
+                    || (name.starts_with("centroid_")
+                        && states.get(name).and_then(text) != Some("observed"))
+                {
+                    return None;
+                }
+            } else if !unavailable.contains_key(name)
+                || finite_number(quiet.get(name)).is_some_and(|count| count >= 2.0)
+                || (!matches!(value, JsonValue::Null) && finite_number(Some(value)).is_none())
+            {
+                return None;
+            }
+        }
+    }
+    if grid.len() != 2 * usize::from(positions) {
+        return None;
+    }
+    let mut expected_pairs = BTreeSet::new();
+    for velocity in 0..2 {
+        for position in 0..positions {
+            let id = format!("{piece}-v{velocity}-p{position}");
+            if velocity == 0 {
+                expected_pairs.insert(("velocity", id.clone(), format!("{piece}-v1-p{position}")));
+            }
+            if position == 0 && positions == 2 {
+                expected_pairs.insert(("position", id, format!("{piece}-v{velocity}-p1")));
+            }
+        }
+    }
+    for comparison in result.get("variation").and_then(arr)? {
+        let comparison = obj(comparison)?;
+        let axis = comparison.get("axis").and_then(text)?;
+        let [a, b] = comparison.get("shots").and_then(arr)? else {
+            return None;
+        };
+        let (a, b) = (text(a)?, text(b)?);
+        let value = |id: &str| {
+            finite_number(
+                grid.get(id)?
+                    .get("metrics")
+                    .and_then(obj)?
+                    .get("fraction_above_2000"),
+            )
+        };
+        if comparison.get("metric").and_then(text)? != "fraction_above_2000"
+            || !expected_pairs.remove(&(axis, a.to_string(), b.to_string()))
+            || !percussion_comparison(comparison, (value(a)? - value(b)?).abs(), spread.get(axis)?)
         {
             return None;
         }
     }
-    (grid.len() == 2 * usize::from(positions)).then_some(grid)
+    expected_pairs.is_empty().then_some(grid)
 }
 
 // A green percussion claim cites a measured run for its piece. On/off snare
 // claims share the four paired comparisons from that same run.
-fn passing_percussion_receipt(source: &str, piece: &str) -> bool {
-    let Ok(receipt) = JsonParser::new(source).finish() else {
+fn passing_percussion_receipt(source: &str, piece: &str, reference: &str) -> bool {
+    let (Ok(receipt), Ok(reference)) = (
+        JsonParser::new(source).finish(),
+        JsonParser::new(reference).finish(),
+    ) else {
         return false;
     };
-    let Some(run) = obj(&receipt) else {
+    let (Some(run), Some(reference)) = (obj(&receipt), obj(&reference)) else {
+        return false;
+    };
+    let Some(reference_pieces) = reference.get("pieces").and_then(obj) else {
         return false;
     };
     if run.get("schema").and_then(text) != Some("frankensim-percussion-bench-v1")
+        || reference.get("schema").and_then(text) != Some("percussion-reference-ranges-v1")
         || !sha256(run.get("renderer_sha256"))
         || !sha256(run.get("reference_sha256"))
     {
@@ -816,12 +997,13 @@ fn passing_percussion_receipt(source: &str, piece: &str) -> bool {
     let Some(pieces) = run.get("pieces").and_then(obj) else {
         return false;
     };
+    let grid = |piece| percussion_grid(pieces, piece, reference_pieces.get(piece).and_then(obj)?);
     if !matches!(piece, "snare" | "snare-off") {
-        return percussion_grid(pieces, piece).is_some();
+        return grid(piece).is_some();
     }
     let (Some(mut on), Some(mut off), Some(pairs)) = (
-        percussion_grid(pieces, "snare"),
-        percussion_grid(pieces, "snare-off"),
+        grid("snare"),
+        grid("snare-off"),
         run.get("snare_wire_comparisons").and_then(arr),
     ) else {
         return false;
@@ -835,15 +1017,29 @@ fn passing_percussion_receipt(source: &str, piece: &str) -> bool {
             ) else {
                 return false;
             };
+            let share = |shot: &BTreeMap<String, JsonValue>| {
+                finite_number(
+                    shot.get("metrics")
+                        .and_then(obj)?
+                        .get("fraction_3000_10000"),
+                )
+            };
+            let (Some(on), Some(off), Some(bounds)) = (
+                on.remove(a).and_then(share),
+                off.remove(b).and_then(share),
+                reference.get("snare_wire_delta"),
+            ) else {
+                return false;
+            };
             a.strip_prefix("snare-") == b.strip_prefix("snare-off-")
-                && on.remove(a)
-                && off.remove(b)
-                && matches!(pair.get("value"), Some(JsonValue::Number(_)))
+                && percussion_comparison(pair, on - off, bounds)
         })
 }
 
 fn check_percussion_receipts(root: &Path, rows: &[Row]) -> Vec<Violation> {
     let mut violations = Vec::new();
+    let calibration =
+        std::fs::read_to_string(root.join("data/instruments/percussion-reference-ranges.json"));
     for row in rows.iter().filter(|row| row.gate == "green") {
         let Some(piece) = row
             .key
@@ -858,8 +1054,11 @@ fn check_percussion_receipts(root: &Path, rows: &[Row]) -> Vec<Violation> {
                 && path
                     .components()
                     .all(|part| matches!(part, std::path::Component::Normal(_)))
-                && std::fs::read_to_string(root.join(path))
-                    .is_ok_and(|source| passing_percussion_receipt(&source, piece))
+                && std::fs::read_to_string(root.join(path)).is_ok_and(|source| {
+                    calibration.as_ref().is_ok_and(|reference| {
+                        passing_percussion_receipt(&source, piece, reference)
+                    })
+                })
         });
         if !passed {
             violations.push(violation(&row.key, format!(
@@ -1079,18 +1278,80 @@ mod tests {
     #[test]
     fn percussion_claim_requires_the_complete_measured_grid_and_matched_wires() {
         let digest = "a".repeat(64);
+        let metric_names = [
+            "attack_ms",
+            "fraction_above_2000",
+            "fraction_above_5000",
+            "fraction_below_120",
+            "fraction_3000_10000",
+            "first_10ms_fraction_above_5000",
+            "first_10ms_above_5000_fraction_of_total",
+            "time_to_minus40_s",
+            "centroid_10ms_hz",
+            "centroid_50ms_hz",
+            "centroid_200ms_hz",
+            "centroid_1000ms_hz",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .chain(
+            [63, 125, 250, 500, 1000, 2000, 4000, 8000]
+                .into_iter()
+                .flat_map(|hz| [format!("edt_{hz}_s"), format!("t20_{hz}_s")]),
+        )
+        .collect::<Vec<_>>();
+        let states = r#""centroid_10ms_hz":"observed","centroid_50ms_hz":"observed","centroid_200ms_hz":"observed","centroid_1000ms_hz":"observed""#;
+        let ranges = metric_names
+            .iter()
+            .map(|name| format!("\"{name}\":[0,1]"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let reference_piece = format!(
+            r#"{{"ranges":{{{ranges}}},"unavailable":{{}},"centroid_quiet_counts":{{}},"spread":{{"velocity":[0,1],"position":[0,1]}}}}"#
+        );
+        let reference = format!(
+            r#"{{"schema":"percussion-reference-ranges-v1","snare_wire_delta":[0.1,0.2],"pieces":{{"snare":{reference_piece},"snare-off":{reference_piece},"hihat-pedal":{reference_piece}}}}}"#
+        );
         let grid = |piece: &str, positions: u8| {
             let mut shots = Vec::new();
+            let mut variations = Vec::new();
+            let metrics = metric_names
+                .iter()
+                .map(|name| {
+                    format!(
+                        "\"{name}\":{}",
+                        if piece == "snare" && name == "fraction_3000_10000" {
+                            0.625
+                        } else {
+                            0.5
+                        }
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
             for v in 0..2 {
                 for p in 0..positions {
                     shots.push(format!(r#"{{"id":"{piece}-v{v}-p{p}","piece":"{piece}","position":{p},"velocity":{v},
                         "wav_sha256":"{digest}","errors":[],"bench_verdict":"pass",
-                        "metrics":{{"fraction_above_2000":0.5}}}}"#));
+                        "frames":48000,"sample_rate_hz":48000,"wall_seconds":1.25,"wall_seconds_per_audio_second":1.25,
+                        "native_receipt":{{"schema":"frankensim-percussion-wav-receipt-v1","command":"snare-wav",
+                            "frames":48000,"sample_rate_hz":48000,"structural_mode_count":12,
+                            "fitted_acoustic_band_hz":[40,960],"bench_verdict":"not_run"}},
+                        "centroid_states":{{{states}}},"metrics":{{{metrics}}}}}"#));
+                    for (axis, target, applies) in [
+                        ("velocity", format!("v1-p{p}"), v == 0),
+                        ("position", format!("v{v}-p1"), p == 0 && positions == 2),
+                    ] {
+                        if applies {
+                            variations.push(format!(r#"{{"axis":"{axis}","metric":"fraction_above_2000","shots":["{piece}-v{v}-p{p}","{piece}-{target}"],"value":0,"reference_range":[0,1]}}"#));
+                        }
+                    }
                 }
             }
             format!(
-                r#""{piece}":{{"bench_verdict":"pass","shots":[{}]}}"#,
-                shots.join(",")
+                r#""{piece}":{{"bench_verdict":"pass","shots":[{}],"variation":[{}]}}"#,
+                shots.join(","),
+                variations.join(",")
             )
         };
         let pieces = [
@@ -1111,9 +1372,9 @@ mod tests {
             pairs.join(",")
         );
         for piece in ["snare", "snare-off", "hihat-pedal"] {
-            assert!(passing_percussion_receipt(&receipt, piece));
+            assert!(passing_percussion_receipt(&receipt, piece, &reference));
         }
-        assert!(!passing_percussion_receipt(&receipt, "kick"));
+        assert!(!passing_percussion_receipt(&receipt, "kick", &reference));
         for (before, after) in [
             ("renderer_sha256", "missing"),
             ("reference_sha256", "missing"),
@@ -1124,16 +1385,64 @@ mod tests {
             (r#""bench_verdict":"pass""#, r#""bench_verdict":"fail""#),
             ("snare_wire_comparisons", "missing"),
             ("0.125", "null"),
+            ("0.125", "0.8"),
+            ("0.125", "1e999"),
+            ("0.625", "0.75"),
+            ("[0.1,0.2]", "[0,1]"),
+            ("[0.1,0.2]", "[0.2,0.1]"),
+            ("wall_seconds", "missing"),
+            ("structural_mode_count", "missing"),
+            ("fitted_acoustic_band_hz", "missing"),
+            (r#""frames":48000"#, r#""frames":24000"#),
+            ("variation", "missing"),
+            (r#""value":0,"#, r#""value":0.1,"#),
+            ("observed", "short"),
             (r#""off":"snare-off-v1-p1""#, r#""off":"snare-off-v1-p0""#),
         ] {
             assert!(
-                !passing_percussion_receipt(&receipt.replacen(before, after, 1), "snare"),
+                !passing_percussion_receipt(
+                    &receipt.replacen(before, after, 1),
+                    "snare",
+                    &reference
+                ),
                 "accepted {before} -> {after}"
             );
         }
+        for name in &metric_names {
+            assert!(
+                !passing_percussion_receipt(
+                    &receipt.replacen(&format!("\"{name}\":0.5"), "\"missing\":0.5", 1),
+                    "snare",
+                    &reference
+                ),
+                "accepted missing {name}"
+            );
+        }
+        let quiet = receipt
+            .replacen(
+                "\"centroid_1000ms_hz\":0.5",
+                "\"centroid_1000ms_hz\":null",
+                1,
+            )
+            .replacen(
+                "\"centroid_1000ms_hz\":\"observed\"",
+                "\"centroid_1000ms_hz\":\"quiet\"",
+                1,
+            );
+        assert!(!passing_percussion_receipt(&quiet, "snare", &reference));
+        assert!(passing_percussion_receipt(
+            &quiet,
+            "snare",
+            &reference.replacen(
+                "\"centroid_quiet_counts\":{}",
+                "\"centroid_quiet_counts\":{\"centroid_1000ms_hz\":3}",
+                1
+            )
+        ));
         assert!(!passing_percussion_receipt(
             r#"{"schema":"frankensim-percussion-bench-v1","pieces":{"kick":{"bench_verdict":"pass"}}}"#,
-            "kick"
+            "kick",
+            &reference
         ));
     }
 

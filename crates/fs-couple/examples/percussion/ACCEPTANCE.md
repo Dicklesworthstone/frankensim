@@ -211,6 +211,16 @@ Inspect `errors` for missing metrics or the observed value and allowed interval.
 `wall_seconds_per_audio_second` reports the cost of successful renders.
 A passed piece requires both the single-hit and cross-hit comparisons.
 
+Before accepting a green `objective-audio-acceptance` claim,
+`xtask check-instrument-claims` checks the receipt's complete strike grid,
+native render metadata and descriptor inventory against the current checked-in
+reference ranges. It recomputes velocity, position and matched snare-wire
+differences from the reported measurements and requires every expected
+comparison. A summary marked `pass` cannot substitute for these results, and
+an unobserved tail cannot substitute for a reference-supported quiet window.
+This checks the reported measurements; running the native bench supplies the
+WAV measurements themselves.
+
 For a renderer built before the structured receipt, the bench can recover the
 same fields from its successful pressure-WAV summary, an audited bake for every
 receiver and the retained instrument modes. Such receipts carry
