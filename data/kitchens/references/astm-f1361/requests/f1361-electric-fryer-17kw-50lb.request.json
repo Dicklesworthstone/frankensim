@@ -1,0 +1,99 @@
+{
+  "schema": "frankensim-kitchen-grade-request-v1",
+  "family": "commercial-deep-fryers",
+  "scenario_id": "f1361-electric-fryer-17kw-50lb",
+  "scenario_timestamp_utc_s": 1475625600,
+  "qualification_tier": "KQ1",
+  "holdout_manifest": "../manifests/commercial-deep-fryers.json",
+  "reference_path": "../f1361-electric-fryer-17kw-50lb.json",
+  "calibration_used_ids": [],
+  "physical_inputs": {
+    "is_heating": true,
+    "initial_temp_k": 295.65,
+    "ambient_or_setpoint_k": 449.82,
+    "rated_power_w": 16355.140186915889,
+    "static_efficiency": 1.0,
+    "mass_kg": 22.6796185,
+    "specific_heat_j_per_kg_k": 2152.81625,
+    "const_h_w_per_m2_k": 652.5088773049853,
+    "surface_area_m2": 0.16258031999999997,
+    "fldt_carrier_phi": 1.0,
+    "fldt_decay_k_per_s": 0.0,
+    "fldt_base_duration_s": 0.0,
+    "fldt_slope_s_per_kg": 20.293294797192857,
+    "fldt_static_yield_loss_pct": 0.0,
+    "crew_count": 0,
+    "turns": 0,
+    "base_dock_out_min": 0.0
+  },
+  "reference": {
+    "core_temp_k": {
+      "label": "measured oil temperature",
+      "timestamps_s": [0.0, 385.2],
+      "values": [295.65, 445.3722222222222],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "candidate": {
+    "core_temp_k": {
+      "label": "model fry-zone oil temperature",
+      "timestamps_s": [0.0, 385.2],
+      "values": [295.65, 447.6227520305988],
+      "unit": "K"
+    },
+    "scalars": {}
+  },
+  "conservation": {
+    "energy_residual_rel": 6.818788408833954e-13,
+    "mass_residual_rel": 2.9956458263564244e-17,
+    "elemental_residual_rel": null,
+    "kq0_limit": 1e-9
+  },
+  "rulers": {
+    "core_rmse_c": {
+      "strict_bound": 0.21392648208445128,
+      "loose_bound": 10.586959862765255
+    }
+  },
+  "render_git_sha": "e424808c8fe313f1db7ee3657d137f5d17cd796b",
+  "model": {
+    "component": "fs-multiphase deep-fryer vat: fry-zone oil with trace moisture, hydrolysis and venting, over a stably stratified cold zone, on the janaf-298.15K-formation enthalpy datum",
+    "assumptions": [
+      "The oil charge splits as the scenario's ARCH-FRYER-ELEC-50LB preset splits it (data/kitchens/appliances/wave2a/kx_fryer_01_commercial_fryers.fsim.json): 18 kg in the fry zone above the elements and 4.7 kg in the cold zone below them, 50.0 lb in all, the report's capacity. The report does not give the split.",
+      "The vat is the fs-multiphase deep-fryer preset: the two zones exchange heat through a stratified conductance of 0.2 W/K, and the oil is its refined canola card (the report does not name the frying medium).",
+      "The elements put the whole input into the fry-zone oil; their own metal is not modelled. The frypot side walls beside the fry-zone oil, 3.08 kg of 14-gauge (0.0781 in) AISI 304 over the report's 14 x 18 in vat, follow the oil temperature (specific heat 504.6 J/(kg K), Incropera Table A.1 at the preheat's mid-span 372.7 K). The sheet gauge is an assumption; the report says only stainless steel.",
+      "Heat lost to room air: the oil's free surface by natural convection (ASHRAE horizontal-plate cards) and radiation (emissivity 0.96, water's, Incropera Table A.11); the frypot side walls beside the fry-zone oil by natural convection (Churchill-Chu vertical plate) and radiation (polished stainless, 0.17). The cabinet is not modelled (the walls see room air); the cold-zone walls and the frypot above the oil line are not counted.",
+      "The input is held constant at the preheat's mean electrical power, the report's preheat energy over its duration: the report gives no power trace, and the thermostat may open shortly before the preheat ends."
+    ],
+    "computed": {
+      "preheat_mean_input_w": 16355.140186915889,
+      "measured_full_input_w": 17400.0,
+      "active_oil_kg": 18.0,
+      "coldzone_oil_kg": 4.7,
+      "active_oil_depth_m": 0.12091356647550923,
+      "frypot_steel_kg": 3.0803535349595528,
+      "frypot_heat_capacity_j_k": 1554.4674516345142,
+      "coldzone_temp_k_at_sample": 296.29661449375965,
+      "vat_loss_w_at_sample": 785.62854450463,
+      "trace_water_start_kg": 0.018000000000000002,
+      "trace_water_end_kg": 0.0,
+      "steps": 386.0,
+      "shortened_steps": 0.0,
+      "loss_evaluations_below_correlation_range": 0.0,
+      "predicted_idle_loss_w": 799.5944762974658,
+      "measured_idle_rate_w": 740.0,
+      "site_pressure_pa": 99559.67079683281,
+      "measured_time_s": 385.2,
+      "predicted_time_s": 378.9400026035836,
+      "measured_energy_j": 6300000.0,
+      "predicted_energy_j": 6197616.865011882
+    }
+  },
+  "notes": [
+    "Reference: the report's single preheat run, from room temperature to the final preheat temperature it prints. The one graded observable is the trace: the measured start and end oil temperature at the measured preheat time, against the model's fry-zone oil temperature at that time. Time and energy are not graded as scalars: no null baseline predicts a preheat time, and the nulls run on the reference's timestamps, so their energy is input x the measured time. model.computed gives the measured and predicted time and energy, and the model's heat loss at the report's idle temperature against its measured idle rate (not graded).",
+    "Rulers: one run gives no replicate spread. Strict = the precision of the printed numbers (start 0.1 F, end 1 F, duration 0.01 min, each +/- half a unit, in quadrature, the time through the mean heating rate); loose = 10% of the preheat time, the ceiling ASTM F1521 puts on a reported result's uncertainty and the range-top grades use. Both over sqrt(2) for the two-point RMSE.",
+    "Nulls: the preheat spreadsheet. The preheat's mean electrical power, 16355 W (the report's 1.75 kWh over 6.42 min; the model is driven at the same power), heats the whole 50 lb charge at efficiency 1 (immersed elements; no published preheat efficiency exists), with the canola card's specific heat at 372.7 K, 2152.8 J/(kg K), toward the preset's 449.82 K set point. The static null applies it until the set point; the constant-h null sizes h so it flows at the start toward the set point; the FLDT stub ramps linearly to the set point at the same rate.",
+    "elemental_residual_rel is null: the vat's hydrolysis is checked step by step (C/H/O and mass, fs-ports audit_carried_reactions), which reports pass or fail, not a residual."
+  ]
+}
