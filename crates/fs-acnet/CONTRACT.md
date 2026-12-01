@@ -12,7 +12,8 @@ The `line` module holds FS-K3, the per-unit-length impedance of
 nonmagnetic round conductors (B-W1-LINE-01). It has the kernels (partial
 inductances of straight segments, the skin-effect internal impedance, and
 the series impedance matrix that `Series` stamps), and straight bundle
-segments built on them, with the bundle-current-imbalance diagnostic.
+segments built on them, with caller-stated stranding, arrangement helpers
+and the bundle-current-imbalance diagnostic.
 
 Layer compliance: `layer = "L3"`. Runtime dependencies are restricted to the
 Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
@@ -69,15 +70,33 @@ execution contexts).
   - `MU_0_H_PER_M` is the classical `4 pi x 1e-7`.
   - `segment_impedance(&[BundleConductor], length_m, frequency_hz)`: one
     straight segment of a bundle. Each `BundleConductor` has a
-    cross-section `position_m`, a `radius_m`, and the
+    cross-section `position_m`, an outer metal `radius_m`, the
     `resistivity_ohm_m` the caller resolved from its card at the operating
-    temperature. The result is a `SegmentImpedance` with:
+    temperature, and an optional `Stranding { area_eff_m2, gmr_factor }`.
+    The result is a `SegmentImpedance` with:
     - the `k x k` `z_ohm`;
-    - each conductor's `r_dc_ohm = rho l / (pi r^2)`;
+    - each conductor's `r_dc_ohm`: `rho l / (pi r^2)` when solid, and
+      `rho l / A_eff` when stranded;
+    - the stranding each conductor was computed with;
     - `per_metre()`;
     - `series_element(id, from, to)`, which gives one coupled `Series`
       element with no shunt.
     A route is stamped as one segment per maximal straight run.
+  - A solid conductor gets the exact Bessel internal impedance. A
+    stranded conductor gets:
+    - its self term at the GMR `k r`, which holds the low-frequency
+      internal inductance;
+    - the skin-effect resistance of the equal-area solid conductor.
+    The frequency dependence of the stranded conductor's internal
+    inductance is not modelled.
+  - Arrangement helpers. They give positions only; there is no default
+    arrangement, and twisting (lay) is not modelled.
+    - `touching_pitch(d, t) = d + 2t`;
+    - `flat_positions(n, s)`;
+    - `triplexed_positions(s)`: an equilateral triangle;
+    - `cradled_positions(s, D)`: three conductors on the bottom of a
+      round raceway, touching the wall and each other. It is refused
+      when `D < s (1 + 2/sqrt 3)`.
   - `bundle_current_imbalance(&currents)`: `|sum i_k| / max |i_k|` over one
     segment's conductor currents. It is 0 when the bundle closes, and
     `None` when every current is zero or any is non-finite.
@@ -128,7 +147,10 @@ The `line` kernels refuse with a typed `LineError`:
   the sum of the radii, without axial overlap);
 - intersecting conductors;
 - a skin-effect argument outside the certified range;
-- more than `MAX_LINE_SEGMENTS`.
+- more than `MAX_LINE_SEGMENTS`;
+- `InvalidStranding`: an area beyond the outer circle, or a GMR factor
+  above one;
+- `UnsupportedArrangement`: `cradled_does_not_fit`.
 
 ## Determinism class
 
@@ -209,6 +231,19 @@ None.
     returns partly through a remote bond;
   - a segment equals the kernel matrix of its explicit segments;
   - typed refusals.
+- Stranding:
+  - stated as the solid conductor (`A_eff = pi r^2`,
+    `GMR = e^(-1/4) r`), it reproduces the Bessel path up to
+    `(mu0/2 pi)(g - r)` and the skin change of internal inductance;
+  - a stranded pair's resistance is `rho l / A_eff`, also through a
+    solve;
+  - its loop inductance is the two-wire form at the GMR;
+  - a triplexed balanced set has the three-wire form.
+- Arrangement helpers:
+  - flat spacings;
+  - the cradle on its circle, with touching neighbours;
+  - the cradle's fit limit, and its refusal below it.
+- Planted negatives for the stranding and arrangement refusals.
 
 ## No-claim boundaries
 
@@ -228,7 +263,11 @@ coupled to each other: per-segment stamps hold for a bundle whose currents
 close inside it, and `bundle_current_imbalance` reports how far a solve is
 from that. A return outside the bundle needs inter-segment coupling
 (B-W2-LINE-REMOTE). This crate takes resistivity as a number and never
-reads a material card. Card resolution at the operating temperature
-(App. B.3 at each card point), stranding, arrangement helpers, return-path
-labels and the `acnet` verb's `line` descriptor are later B-W1-LINE-01
-landings.
+reads a material card. Stranding factors and arrangements are the
+caller's statements, never defaults. Card resolution at the operating
+temperature (App. B.3 at each card point, refused outside each card's
+span), the per-segment labels (`proximity: not_modelled`,
+`remote_return_inductance: bound_resistive_only`), the GMD validity
+check, the descriptor-level refusals (magnetic raceway, random in
+conduit, undeclared remote-return geometry) and the `acnet` verb's `line`
+descriptor are later B-W1-LINE-01 landings.

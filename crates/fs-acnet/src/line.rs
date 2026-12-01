@@ -42,7 +42,10 @@ use fs_math::det;
 
 mod bundle;
 
-pub use bundle::{BundleConductor, SegmentImpedance, bundle_current_imbalance, segment_impedance};
+pub use bundle::{
+    BundleConductor, SegmentImpedance, Stranding, bundle_current_imbalance, cradled_positions,
+    flat_positions, segment_impedance, touching_pitch, triplexed_positions,
+};
 
 /// Magnetic constant used by FS-K3 [H/m]: the classical `4 pi x 1e-7`, as
 /// fs-em uses. The 2019 SI value differs by 5.5e-10 relative.
@@ -144,6 +147,21 @@ pub enum LineError {
         /// Cap.
         limit: usize,
     },
+    /// A stranding statement no conductor can have: `what` is
+    /// `"area_exceeds_outer_circle"` or `"gmr_factor_above_one"`.
+    InvalidStranding {
+        /// Conductor index.
+        segment: usize,
+        /// Which bound is broken.
+        what: &'static str,
+    },
+    /// An arrangement helper's geometry cannot be built (FE vocabulary:
+    /// `unsupported_configuration(what)`), for example
+    /// `"cradled_does_not_fit"`.
+    UnsupportedArrangement {
+        /// Which arrangement and why.
+        what: &'static str,
+    },
 }
 
 impl fmt::Display for LineError {
@@ -182,6 +200,12 @@ impl fmt::Display for LineError {
             ),
             Self::TooMany { count, limit } => {
                 write!(f, "{count} segments exceeds the cap of {limit}")
+            }
+            Self::InvalidStranding { segment, what } => {
+                write!(f, "stranding of conductor {segment}: {what}")
+            }
+            Self::UnsupportedArrangement { what } => {
+                write!(f, "unsupported_configuration({what})")
             }
         }
     }

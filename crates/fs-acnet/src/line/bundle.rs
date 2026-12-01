@@ -13,13 +13,59 @@
 //! kernel test `o1_segmentation_without_mutuals`). [`bundle_current_imbalance`]
 //! reports, per segment, how far a solved bundle is from closing.
 //!
+//! **Stranding** is the caller's geometric statement, never chosen here
+//! ([`Stranding`]): the conducting area `A_eff` sets the DC resistance, and
+//! the geometric mean radius `GMR = k r` sets the self term. A solid round
+//! conductor (no stranding) uses the exact Bessel internal impedance
+//! instead.
+//!
+//! **Arrangements.** [`flat_positions`], [`triplexed_positions`] and
+//! [`cradled_positions`] place touching insulated conductors from their
+//! centre spacing ([`touching_pitch`]). Twisting (lay) is not modelled: the
+//! conductors are straight and parallel. There is no default arrangement:
+//! the caller chooses one, or gives positions.
+//!
 //! Resistivity is an input. The caller resolves each conductor's material
 //! card at the operating temperature. This module never chooses a metal, a
 //! temperature or an arrangement.
 
-use super::{Filament, LineError, RoundSegment, check_positive, series_impedance_matrix};
+use super::{
+    Filament, LineError, RoundSegment, check_positive, internal_impedance,
+    partial_inductance_matrix, self_inductance,
+};
 use crate::{Element, ElementKind};
+use core::f64::consts::PI;
 use fs_math::c64::C64;
+use fs_math::det;
+
+/// A stranded conductor's geometry, as the caller states it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stranding {
+    /// Conducting cross-section `A_eff` [m^2]: `R_dc = rho l / A_eff`. At
+    /// most the outer circle's area.
+    pub area_eff_m2: f64,
+    /// Geometric mean radius over the outer radius, `0 < k <= 1` (`e^(-1/4)`
+    /// for a solid round conductor).
+    pub gmr_factor: f64,
+}
+
+impl Stranding {
+    fn check(&self, radius_m: f64, conductor: usize) -> Result<(), LineError> {
+        check_positive("area_eff_m2", self.area_eff_m2, Some(conductor))?;
+        check_positive("gmr_factor", self.gmr_factor, Some(conductor))?;
+        let what = if self.area_eff_m2 > PI * radius_m * radius_m {
+            "area_exceeds_outer_circle"
+        } else if self.gmr_factor > 1.0 {
+            "gmr_factor_above_one"
+        } else {
+            return Ok(());
+        };
+        Err(LineError::InvalidStranding {
+            segment: conductor,
+            what,
+        })
+    }
+}
 
 /// One conductor of a straight bundle segment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,11 +73,14 @@ pub struct BundleConductor {
     /// Axis position in the cross-section, `[u, v]` [m]. The segment runs
     /// perpendicular to it.
     pub position_m: [f64; 2],
-    /// Conductor radius [m].
+    /// Outer radius of the metal [m]: spacing checks, side-by-side
+    /// distances, and the solid conductor's skin effect.
     pub radius_m: f64,
     /// Resistivity at the operating temperature [ohm m], resolved by the
     /// caller from the conductor's material card.
     pub resistivity_ohm_m: f64,
+    /// `None` for a solid round conductor; otherwise the caller's stranding.
+    pub stranding: Option<Stranding>,
 }
 
 /// Series impedance of one straight bundle segment, in the caller's
@@ -43,10 +92,13 @@ pub struct SegmentImpedance {
     /// Frequency [Hz].
     pub frequency_hz: f64,
     /// `k x k` series impedance [ohm], row-major: `j w L` plus each
-    /// conductor's skin-effect internal impedance on the diagonal.
+    /// conductor's internal impedance on the diagonal.
     pub z_ohm: Vec<C64>,
-    /// Each conductor's DC resistance `rho l / (pi r^2)` [ohm].
+    /// Each conductor's DC resistance [ohm]: `rho l / (pi r^2)` when solid,
+    /// `rho l / A_eff` when stranded.
     pub r_dc_ohm: Vec<f64>,
+    /// The stranding each conductor was computed with, as given.
+    pub stranding: Vec<Option<Stranding>>,
 }
 
 impl SegmentImpedance {
@@ -104,13 +156,26 @@ impl SegmentImpedance {
 /// Series impedance of a straight segment of `length_m` carrying
 /// `conductors` side by side, at `frequency_hz`.
 ///
+/// A solid conductor is [`super::series_impedance_matrix`]'s: its external
+/// self term at its radius, and the exact Bessel internal impedance. A
+/// stranded conductor's self term is taken at its geometric mean radius,
+/// which already holds its low-frequency internal inductance. Its internal
+/// impedance then adds only the skin-effect resistance of the solid round
+/// conductor of equal area, `Re(R_dc / F)`. The frequency dependence of
+/// its internal inductance is not modelled. For the equal-area solid
+/// conductor that dependence is below `rv^4 / 300` of the internal
+/// reactance.
+///
 /// # Errors
-/// [`LineError::NotPositive`] for an empty bundle (`conductors`) and for a
-/// non-positive length, radius, resistivity or frequency;
-/// [`LineError::NonFinite`] for any non-finite input;
-/// [`LineError::IntersectingConductors`] when two conductors overlap in the
-/// cross-section (their axes closer than the sum of their radii); and the
-/// other refusals of [`series_impedance_matrix`].
+/// - [`LineError::NotPositive`] for an empty bundle (`conductors`), and
+///   for a non-positive length, radius, resistivity, frequency, stranding
+///   area or GMR factor.
+/// - [`LineError::NonFinite`] for any non-finite input.
+/// - [`LineError::InvalidStranding`] for an area beyond the outer circle or
+///   a GMR factor above one.
+/// - [`LineError::IntersectingConductors`] when two conductors overlap in
+///   the cross-section (their axes are closer than the sum of their radii).
+/// - The other refusals of [`partial_inductance_matrix`].
 pub fn segment_impedance(
     conductors: &[BundleConductor],
     length_m: f64,
@@ -124,12 +189,22 @@ pub fn segment_impedance(
         });
     }
     check_positive("length_m", length_m, None)?;
+    check_positive("frequency_hz", frequency_hz, None)?;
     for (index, conductor) in conductors.iter().enumerate() {
         if !conductor.position_m.iter().all(|v| v.is_finite()) {
             return Err(LineError::NonFinite {
                 field: "position_m",
                 segment: Some(index),
             });
+        }
+        check_positive("radius_m", conductor.radius_m, Some(index))?;
+        check_positive(
+            "resistivity_ohm_m",
+            conductor.resistivity_ohm_m,
+            Some(index),
+        )?;
+        if let Some(stranding) = conductor.stranding {
+            stranding.check(conductor.radius_m, index)?;
         }
     }
     let segments: Vec<RoundSegment> = conductors
@@ -145,17 +220,47 @@ pub fn segment_impedance(
             }
         })
         .collect();
-    let resistivity: Vec<f64> = conductors.iter().map(|c| c.resistivity_ohm_m).collect();
-    let z_ohm = series_impedance_matrix(&segments, &resistivity, frequency_hz)?;
+    let k = segments.len();
+    let mut inductance = partial_inductance_matrix(&segments)?;
+    for (i, (segment, conductor)) in segments.iter().zip(conductors).enumerate() {
+        if let Some(stranding) = conductor.stranding {
+            inductance[i * k + i] = self_inductance(
+                segment.axis.length(),
+                stranding.gmr_factor * conductor.radius_m,
+            );
+        }
+    }
+    let omega = 2.0 * PI * frequency_hz;
+    let mut z_ohm: Vec<C64> = inductance
+        .iter()
+        .map(|&l| C64::new(0.0, omega * l))
+        .collect();
+    for (i, (segment, conductor)) in segments.iter().zip(conductors).enumerate() {
+        let rho = conductor.resistivity_ohm_m;
+        let internal = match conductor.stranding {
+            None => internal_impedance(segment.radius_m, rho, omega, i)?,
+            Some(stranding) => {
+                let equal_area_radius = det::sqrt(stranding.area_eff_m2 / PI);
+                C64::from_re(internal_impedance(equal_area_radius, rho, omega, i)?.re)
+            }
+        };
+        z_ohm[i * k + i] = z_ohm[i * k + i] + internal.scale(segment.axis.length());
+    }
     let r_dc_ohm = conductors
         .iter()
-        .map(|c| c.resistivity_ohm_m * length_m / (core::f64::consts::PI * c.radius_m * c.radius_m))
+        .map(|c| {
+            let area = c
+                .stranding
+                .map_or(PI * c.radius_m * c.radius_m, |s| s.area_eff_m2);
+            c.resistivity_ohm_m * length_m / area
+        })
         .collect();
     Ok(SegmentImpedance {
         length_m,
         frequency_hz,
         z_ohm,
         r_dc_ohm,
+        stranding: conductors.iter().map(|c| c.stranding).collect(),
     })
 }
 
@@ -179,4 +284,100 @@ pub fn bundle_current_imbalance(currents: &[C64]) -> Option<f64> {
     }
     let sum = currents.iter().fold(C64::ZERO, |sum, &i| sum + i);
     Some(sum.abs() / largest)
+}
+
+/// Centre spacing of two touching insulated conductors [m]: the metal
+/// diameter plus twice the insulation thickness (zero for bare conductors).
+///
+/// # Errors
+/// [`LineError::NotPositive`] for a non-positive diameter or a negative
+/// thickness, and [`LineError::NonFinite`].
+pub fn touching_pitch(
+    conductor_diameter_m: f64,
+    insulation_thickness_m: f64,
+) -> Result<f64, LineError> {
+    check_positive("conductor_diameter_m", conductor_diameter_m, None)?;
+    if !insulation_thickness_m.is_finite() {
+        return Err(LineError::NonFinite {
+            field: "insulation_thickness_m",
+            segment: None,
+        });
+    }
+    if insulation_thickness_m < 0.0 {
+        return Err(LineError::NotPositive {
+            field: "insulation_thickness_m",
+            segment: None,
+            value: insulation_thickness_m,
+        });
+    }
+    Ok(conductor_diameter_m + 2.0 * insulation_thickness_m)
+}
+
+/// `count` conductors in a row at centre spacing `pitch_m`: `[i s, 0]`.
+///
+/// # Errors
+/// [`LineError::NotPositive`] for no conductors or a non-positive pitch,
+/// [`LineError::NonFinite`], and [`LineError::TooMany`] beyond
+/// [`super::MAX_LINE_SEGMENTS`].
+pub fn flat_positions(count: usize, pitch_m: f64) -> Result<Vec<[f64; 2]>, LineError> {
+    if count == 0 {
+        return Err(LineError::NotPositive {
+            field: "count",
+            segment: None,
+            value: 0.0,
+        });
+    }
+    if count > super::MAX_LINE_SEGMENTS {
+        return Err(LineError::TooMany {
+            count,
+            limit: super::MAX_LINE_SEGMENTS,
+        });
+    }
+    check_positive("pitch_m", pitch_m, None)?;
+    Ok((0..count).map(|i| [i as f64 * pitch_m, 0.0]).collect())
+}
+
+/// Three conductors touching in a triangle (a triplexed cable, or the
+/// triangular configuration in a raceway): an equilateral triangle of side
+/// `pitch_m`, two at the bottom, `[0, 0]`, `[s, 0]`, `[s/2, s sqrt(3)/2]`.
+///
+/// # Errors
+/// [`LineError::NotPositive`] or [`LineError::NonFinite`] for the pitch.
+pub fn triplexed_positions(pitch_m: f64) -> Result<[[f64; 2]; 3], LineError> {
+    check_positive("pitch_m", pitch_m, None)?;
+    Ok([
+        [0.0, 0.0],
+        [pitch_m, 0.0],
+        [0.5 * pitch_m, 0.5 * pitch_m * det::sqrt(3.0)],
+    ])
+}
+
+/// Three conductors cradled side by side on the bottom of a round raceway
+/// of inner diameter `raceway_inner_diameter_m`, each touching the wall and
+/// its neighbour. Their centres lie on a circle of radius `R = (D - s)/2`
+/// about the raceway's centre (the origin): the middle conductor at the
+/// bottom, the others `2 asin(s / (2R))` to either side.
+///
+/// # Errors
+/// [`LineError::NotPositive`] or [`LineError::NonFinite`] for either input,
+/// and [`LineError::UnsupportedArrangement`] (`cradled_does_not_fit`) when
+/// the outer pair would overlap, which happens for `D < s (1 + 2/sqrt(3))`.
+pub fn cradled_positions(
+    pitch_m: f64,
+    raceway_inner_diameter_m: f64,
+) -> Result<[[f64; 2]; 3], LineError> {
+    check_positive("pitch_m", pitch_m, None)?;
+    check_positive("raceway_inner_diameter_m", raceway_inner_diameter_m, None)?;
+    let radius = 0.5 * (raceway_inner_diameter_m - pitch_m);
+    if radius * det::sqrt(3.0) < pitch_m {
+        return Err(LineError::UnsupportedArrangement {
+            what: "cradled_does_not_fit",
+        });
+    }
+    let (sin, cos) = det::sin_cos(2.0 * det::asin(pitch_m / (2.0 * radius)));
+    Ok([
+        [-radius * sin, -radius * cos],
+        [0.0, -radius],
+        [radius * sin, -radius * cos],
+    ])
 }

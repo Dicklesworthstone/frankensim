@@ -11,6 +11,15 @@
 //!   the DC limit. Reordering the conductors permutes the currents.
 //! - O0: the bundle-current-imbalance diagnostic, zero for a closing bundle
 //!   and `|I_remote| / |I_line|` when a fault returns partly outside it.
+//! - Stranding (slice 3):
+//!   - stated as the solid conductor (`A_eff = pi r^2`, `GMR = e^(-1/4) r`),
+//!     it reproduces the exact Bessel path up to the stated bounds;
+//!   - a stranded pair's resistance is `rho l / A_eff`;
+//!   - its loop inductance is the two-wire form at the geometric mean
+//!     radius;
+//!   - a triplexed balanced set has the three-wire form.
+//! - Arrangement helpers (slice 3): flat, triplexed and cradled positions
+//!   have the stated spacings. A cradle that does not fit is refused.
 //!
 //! The card-backed form of App. B.3, at each temperature point of the
 //! compiled copper and aluminum cards, runs through the `acnet` verb, which
@@ -21,8 +30,9 @@
 
 use core::f64::consts::PI;
 use fs_acnet::line::{
-    BundleConductor, Filament, LineError, MU_0_H_PER_M, RoundSegment, bundle_current_imbalance,
-    internal_impedance_per_metre, segment_impedance, series_impedance_matrix,
+    BundleConductor, Filament, LineError, MU_0_H_PER_M, RoundSegment, Stranding,
+    bundle_current_imbalance, cradled_positions, flat_positions, internal_impedance_per_metre,
+    segment_impedance, series_impedance_matrix, touching_pitch, triplexed_positions,
 };
 use fs_acnet::{
     Element, ElementCurrents, ElementKind, NetworkReport, NetworkSpec, PhasorConvention, solve,
@@ -62,6 +72,7 @@ fn conductor(u: f64, v: f64, resistivity_ohm_m: f64) -> BundleConductor {
         position_m: [u, v],
         radius_m: radius(),
         resistivity_ohm_m,
+        stranding: None,
     }
 }
 
@@ -487,4 +498,286 @@ fn refusals_are_typed() {
                 }),
         &format!("{short_from:?}; {short_to:?}"),
     );
+}
+
+/// A declared stranded 12 AWG conductor: `A_eff` 3.31 mm2 inside a larger
+/// outer radius, with a declared GMR factor (no product's values claimed).
+const STRANDED_OUTER_RADIUS: f64 = 1.17e-3;
+const STRANDED_GMR_FACTOR: f64 = 0.726;
+
+fn stranded(u: f64, v: f64, area_eff_m2: f64, gmr_factor: f64) -> BundleConductor {
+    BundleConductor {
+        position_m: [u, v],
+        radius_m: STRANDED_OUTER_RADIUS,
+        resistivity_ohm_m: RHO_20,
+        stranding: Some(Stranding {
+            area_eff_m2,
+            gmr_factor,
+        }),
+    }
+}
+
+/// `w`-scaled loop impedance of conductors 0 and 1 carrying `+I` and `-I`.
+fn loop_impedance(z: &[C64]) -> C64 {
+    z[0] - z[1] - z[2] + z[3]
+}
+
+#[test]
+fn o1_stranding_reduces_to_the_solid_conductor() {
+    // The solid conductor stated as stranding: A_eff = pi r^2 and
+    // GMR = e^(-1/4) r. The self term at the GMR differs from the solid
+    // path's external self term plus its internal mu0 l / (8 pi) by
+    // (mu0 / 2 pi)(g - r) + O(r^2 / l), and by the solid path's skin change
+    // of internal inductance, below rv^4 / 300 of it.
+    let r = radius();
+    let frequency = 60.0;
+    let omega = 2.0 * PI * frequency;
+    let as_stranding = |u: f64| BundleConductor {
+        stranding: Some(Stranding {
+            area_eff_m2: PI * r * r,
+            gmr_factor: (-0.25_f64).exp(),
+        }),
+        ..conductor(u, 0.0, RHO_20)
+    };
+    let solid = segment_impedance(&pair(RHO_20), ONE_WAY, frequency).unwrap();
+    let declared = segment_impedance(
+        &[as_stranding(0.0), as_stranding(SPACING)],
+        ONE_WAY,
+        frequency,
+    )
+    .unwrap();
+    let g = (-0.25_f64).exp() * r;
+    let rv = r * (omega * MU_0_H_PER_M / RHO_20).sqrt();
+    let resistance = (declared.z_ohm[0].re - solid.z_ohm[0].re).abs() / solid.z_ohm[0].re;
+    let reactance = declared.z_ohm[0].im - solid.z_ohm[0].im;
+    let end = omega * MU_0_H_PER_M / (2.0 * PI) * (g - r);
+    let bound = omega * MU_0_H_PER_M * ONE_WAY / (8.0 * PI) * rv.powi(4) / 300.0
+        + omega * MU_0_H_PER_M / (2.0 * PI) * r * r / (4.0 * ONE_WAY);
+    let mutual_same = declared.z_ohm[1] == solid.z_ohm[1];
+    verdict(
+        "o1_stranding_as_solid",
+        resistance <= 1e-14 && (reactance - end).abs() <= bound && mutual_same,
+        &format!(
+            "R relative {resistance:e}; X difference {reactance:e} ohm vs w mu0/2pi (g - r) {end:e} ohm, residual {:e} (allowed {bound:e}); mutual bitwise equal {mutual_same}; the solid path's internal reactance {:e} ohm",
+            reactance - end,
+            ONE_WAY
+                * internal_impedance_per_metre(r, RHO_20, frequency)
+                    .unwrap()
+                    .im
+        ),
+    );
+}
+
+#[test]
+fn o1_stranded_pair_resistance_and_gmr_loop() {
+    let (d, l) = (6e-3, ONE_WAY);
+    let bundle = [
+        stranded(0.0, 0.0, AREA, STRANDED_GMR_FACTOR),
+        stranded(d, 0.0, AREA, STRANDED_GMR_FACTOR),
+    ];
+    // DC: R = rho l / A_eff, also through a solve.
+    let expected = LOAD * 2.0 * l * RHO_20 / AREA;
+    let segment = segment_impedance(&bundle, l, DC_LIMIT_HZ).unwrap();
+    let r_dc_ok = segment
+        .r_dc_ohm
+        .iter()
+        .all(|&r| (r - RHO_20 * l / AREA).abs() <= 1e-15 * r);
+    let (drop, _) = branch_circuit(&bundle, &["src", "gnd"], &["ld_l", "ld_n"], DC_LIMIT_HZ);
+    let dc_error = (drop.re - expected).abs() / expected;
+    verdict(
+        "o1_stranded_dc_resistance",
+        r_dc_ok && dc_error <= 1e-12 && segment.stranding[0].is_some(),
+        &format!(
+            "R_dc {} ohm each (rho l / A_eff {} ohm); drop {} V vs I 2 l rho / A_eff {expected} V, relative {dc_error:e}",
+            segment.r_dc_ohm[0],
+            RHO_20 * l / AREA,
+            drop.re
+        ),
+    );
+    // 60 Hz: the loop's inductance is the two-wire form at the GMR, and its
+    // resistance rises by the equal-area solid conductor's rv^4 / 192.
+    let frequency = 60.0;
+    let omega = 2.0 * PI * frequency;
+    let z = segment_impedance(&bundle, l, frequency).unwrap().z_ohm;
+    let loop_z = loop_impedance(&z);
+    let g = STRANDED_GMR_FACTOR * STRANDED_OUTER_RADIUS;
+    let gmr_form =
+        MU_0_H_PER_M / PI * l * ((d / g).ln() + (g - d) / l + (d * d - g * g) / (4.0 * l * l));
+    let tolerance = MU_0_H_PER_M / PI * d * d / (2.0 * l);
+    let inductance = loop_z.im / omega;
+    let rv_eq = radius() * (omega * MU_0_H_PER_M / RHO_20).sqrt();
+    let excess = loop_z.re / (2.0 * RHO_20 * l / AREA) - 1.0;
+    let skin = rv_eq.powi(4) / 192.0;
+    verdict(
+        "o1_stranded_gmr_loop",
+        (inductance - gmr_form).abs() <= tolerance && (excess - skin).abs() <= 1e-2 * skin,
+        &format!(
+            "loop L {inductance:e} H vs mu0/pi l ln(D/GMR) form {gmr_form:e} H, residual {:e} (allowed {tolerance:e}); R rise {excess:e} vs rv^4/192 {skin:e}",
+            inductance - gmr_form
+        ),
+    );
+}
+
+#[test]
+fn o1_triplexed_balanced_set() {
+    // Three stranded conductors triplexed at their touching pitch, carrying
+    // a balanced set: per phase L - M -> mu0/(2 pi) l [ln(s/g) + (g - s)/l].
+    let pitch = touching_pitch(2.0 * STRANDED_OUTER_RADIUS, 0.38e-3).unwrap();
+    let positions = triplexed_positions(pitch).unwrap();
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let sides = [
+        distance(positions[0], positions[1]),
+        distance(positions[1], positions[2]),
+        distance(positions[2], positions[0]),
+    ];
+    let equilateral = sides.iter().all(|&s| (s - pitch).abs() <= 1e-15 * pitch);
+    let bundle: Vec<BundleConductor> = positions
+        .iter()
+        .map(|&[u, v]| stranded(u, v, AREA, STRANDED_GMR_FACTOR))
+        .collect();
+    let frequency = 60.0;
+    let omega = 2.0 * PI * frequency;
+    let z = segment_impedance(&bundle, ONE_WAY, frequency)
+        .unwrap()
+        .z_ohm;
+    let positive = (z[0].im - z[1].im) / omega;
+    let g = STRANDED_GMR_FACTOR * STRANDED_OUTER_RADIUS;
+    let l = ONE_WAY;
+    let form = MU_0_H_PER_M / (2.0 * PI) * l * ((pitch / g).ln() + (g - pitch) / l);
+    let tolerance = MU_0_H_PER_M / (2.0 * PI) * pitch * pitch / (2.0 * l);
+    verdict(
+        "o1_triplexed_balanced",
+        equilateral && (positive - form).abs() <= tolerance,
+        &format!(
+            "pitch {pitch} m, sides {sides:?}; L - M {positive:e} H vs mu0/2pi l ln(s/GMR) form {form:e} H, residual {:e} (allowed {tolerance:e})",
+            positive - form
+        ),
+    );
+}
+
+#[test]
+fn o0_arrangement_helpers() {
+    let pitch = touching_pitch(2.05e-3, 0.38e-3).unwrap();
+    let distance = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let row = flat_positions(4, pitch).unwrap();
+    let flat_ok = (0..4).all(|i| {
+        (0..4).all(|j| {
+            let expected = (i as f64 - j as f64).abs() * pitch;
+            (distance(row[i], row[j]) - expected).abs() <= 1e-15 * pitch
+        })
+    });
+    verdict(
+        "o0_flat_positions",
+        (pitch - 2.81e-3).abs() <= 1e-18 && flat_ok,
+        &format!("pitch {pitch} m (2.05 mm + 2 x 0.38 mm); row {row:?}"),
+    );
+    // Cradled in a raceway of 2.6 pitches: every centre on the circle of
+    // radius (D - s)/2, neighbours touching, the middle one at the bottom,
+    // the outer pair apart by more than one pitch.
+    let raceway = 2.6 * pitch;
+    let cradle = cradled_positions(pitch, raceway).unwrap();
+    let ring = 0.5 * (raceway - pitch);
+    let on_ring = cradle
+        .iter()
+        .all(|&p| (distance(p, [0.0, 0.0]) - ring).abs() <= 1e-15 * ring);
+    let touching = (distance(cradle[0], cradle[1]) - pitch).abs() <= 1e-14 * pitch
+        && (distance(cradle[1], cradle[2]) - pitch).abs() <= 1e-14 * pitch;
+    let outer = distance(cradle[0], cradle[2]);
+    verdict(
+        "o0_cradled_positions",
+        on_ring
+            && touching
+            && cradle[1].map(f64::to_bits) == [0.0, -ring].map(f64::to_bits)
+            && cradle[0][0].to_bits() == (-cradle[2][0]).to_bits()
+            && outer > pitch,
+        &format!("raceway {raceway} m: {cradle:?}; outer pair {outer} m"),
+    );
+    // At the fitting limit D = s (1 + 2/sqrt 3) the outer pair touch.
+    let limit = pitch * (1.0 + 2.0 / 3.0_f64.sqrt()) * (1.0 + 1e-12);
+    let tight = cradled_positions(pitch, limit).unwrap();
+    let tight_outer = distance(tight[0], tight[2]);
+    let refused = cradled_positions(pitch, 2.1 * pitch);
+    verdict(
+        "o0_cradled_fit_limit",
+        (tight_outer - pitch).abs() <= 1e-9 * pitch
+            && refused
+                == Err(LineError::UnsupportedArrangement {
+                    what: "cradled_does_not_fit",
+                }),
+        &format!(
+            "at the limit the outer pair are {tight_outer} m apart (pitch {pitch} m); at 2.1 pitches: {refused:?}"
+        ),
+    );
+}
+
+#[test]
+fn refusals_of_stranding_and_arrangements() {
+    let outer_area = PI * STRANDED_OUTER_RADIUS * STRANDED_OUTER_RADIUS;
+    let cases: [(&str, Result<(), LineError>, LineError); 6] = [
+        (
+            "area_beyond_outer_circle",
+            segment_impedance(
+                &[
+                    stranded(0.0, 0.0, AREA, STRANDED_GMR_FACTOR),
+                    stranded(SPACING, 0.0, 1.01 * outer_area, STRANDED_GMR_FACTOR),
+                ],
+                ONE_WAY,
+                60.0,
+            )
+            .map(|_| ()),
+            LineError::InvalidStranding {
+                segment: 1,
+                what: "area_exceeds_outer_circle",
+            },
+        ),
+        (
+            "gmr_factor_above_one",
+            segment_impedance(&[stranded(0.0, 0.0, AREA, 1.2)], ONE_WAY, 60.0).map(|_| ()),
+            LineError::InvalidStranding {
+                segment: 0,
+                what: "gmr_factor_above_one",
+            },
+        ),
+        (
+            "gmr_factor_zero",
+            segment_impedance(&[stranded(0.0, 0.0, AREA, 0.0)], ONE_WAY, 60.0).map(|_| ()),
+            LineError::NotPositive {
+                field: "gmr_factor",
+                segment: Some(0),
+                value: 0.0,
+            },
+        ),
+        (
+            "negative_insulation",
+            touching_pitch(2e-3, -1e-4).map(|_| ()),
+            LineError::NotPositive {
+                field: "insulation_thickness_m",
+                segment: None,
+                value: -1e-4,
+            },
+        ),
+        (
+            "empty_row",
+            flat_positions(0, 1e-3).map(|_| ()),
+            LineError::NotPositive {
+                field: "count",
+                segment: None,
+                value: 0.0,
+            },
+        ),
+        (
+            "cradle_in_too_small_a_raceway",
+            cradled_positions(3e-3, 6e-3).map(|_| ()),
+            LineError::UnsupportedArrangement {
+                what: "cradled_does_not_fit",
+            },
+        ),
+    ];
+    for (case, got, want) in cases {
+        verdict(
+            &format!("refusal_{case}"),
+            got.as_ref().err() == Some(&want),
+            &format!("{got:?}"),
+        );
+    }
 }
