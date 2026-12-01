@@ -1,0 +1,49 @@
+frankensim.matdb-source.v1
+observation	identity	NIST SP 1013-1 XLP cable material (Table A-2 'Properties of the XLP Cable')	SP 1013-1 section A.1, Table A-1 p. 143 and Table A-2 p. 145	Table A-1 lists two XPE cables, insulation footnoted as flame retarded crosslinked polyethylene, both with a Hypalon (chlorosulfonated polyethylene, CSPE) jacket: cable 1 (7 conductors, 14 AWG, nominal OD 1 cm) and cable 3 (3 conductors, 6 AWG, nominal OD 1.9 cm). Section A.1 calls the measured material XPE cable insulation and Table A-2 heads it Properties of the XLP Cable. Which cable supplied the specimens, and whether any CSPE jacket material is included, is unstated. Flame-retardant and filler content, crosslinking chemistry, moisture state, specimen preparation and test atmosphere are unstated. This is a flame-retarded XLP cable compound, usable as an XLPE proxy only when a consumer accepts this identity.
+observation	thermal-table	NIST SP 1013-1 XLP cable material (Table A-2 'Properties of the XLP Cable')	Table A-2 thermal columns, from TPRL Report 2958 by ASTM E1269 (DSC specific heat) and ASTM E1461 (flash thermal diffusivity)	Values printed at 23, 50, 75, 100, 125 and 150 C, converted here to kelvin by adding 273.15. Neither named standard measures conductivity: SP 1013-1 does not state how the printed k was obtained or which density it used, and no density is printed. Numerical uncertainty is unstated. Piecewise-linear interpolation between the six printed temperatures is a FrankenSim engineering choice, not a source claim; nothing is extrapolated outside 296.15 to 423.15 K. The printed rows are 25 K apart and cannot resolve any crystallite-melting peak in the specific heat between 100 and 125 C; linear interpolation does not represent one.
+observation	density-reduction	NIST SP 1013-1 XLP cable material (Table A-2 'Properties of the XLP Cable')	FrankenSim arithmetic reduction rho = k / (alpha * cp) on each printed Table A-2 row	SP 1013-1 prints no density. Each value is the printed k divided by the printed alpha and cp of the same row; it recovers the density implied by those three columns, not a measured density. Rounding of the printed digits alone bounds each row to roughly 0.7 to 1.2 percent, and the six values agree within those bounds, so their row-to-row changes are not thermal expansion. Only the printed temperatures are tabulated; no interpolation is claimed.
+observation	emissivity	NIST SP 1013-1 XLP cable material (Table A-2 'Properties of the XLP Cable')	Table A-2 emissivity column and SP 1013-1 p. 143, from Hanssen, NIST Optical Physics Division (March 2003)	Spectral hemispherical reflectance measured at ambient temperature from 1.5 to 19.2 um, normalized with the Planck function at 1200 K (per SP 1013-1 the band holds about 95 percent of a 1200 K blackbody's intensity), printed as 0.95+-0.01 at 23 C with no confidence level. This is a band emissivity weighted for a 1200 K source spectrum, not the total hemispherical emissivity of the surface at its own temperature; it is held under its own property key so that no emissivity consumer selects it.
+curve	conductivity	identity,thermal-table	thermal_conductivity	temperature	K	W/m/K	296.15:0.235,323.15:0.232,348.15:0.223,373.15:0.210,398.15:0.190,423.15:0.192	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	grade	1	1	1
+validity	conductivity	layer_identified	0	0	1
+validity	conductivity	moisture_known	0	0	1
+validity	conductivity	pressure_known	0	0	1
+validity	conductivity	specimens_matched	0	0	1
+validity	conductivity	temperature	296.15	423.15	K
+validity	conductivity	conductivity_independently_measured	0	0	1
+curve	diffusivity	identity,thermal-table	thermal_diffusivity	temperature	K	m2/s	296.15:1.23e-7,323.15:1.14e-7,348.15:1.06e-7,373.15:9.8e-8,398.15:8.7e-8,423.15:8.7e-8	linear
+uncertainty	diffusivity	unstated	-	-	-	-
+validity	diffusivity	grade	1	1	1
+validity	diffusivity	layer_identified	0	0	1
+validity	diffusivity	moisture_known	0	0	1
+validity	diffusivity	pressure_known	0	0	1
+validity	diffusivity	specimens_matched	0	0	1
+validity	diffusivity	temperature	296.15	423.15	K
+curve	specific-heat	identity,thermal-table	specific_heat_capacity	temperature	K	J/kg/K	296.15:1390,323.15:1476,348.15:1526,373.15:1560,398.15:1585,423.15:1607	linear
+uncertainty	specific-heat	unstated	-	-	-	-
+validity	specific-heat	grade	1	1	1
+validity	specific-heat	layer_identified	0	0	1
+validity	specific-heat	moisture_known	0	0	1
+validity	specific-heat	pressure_known	0	0	1
+validity	specific-heat	specimens_matched	0	0	1
+validity	specific-heat	temperature	296.15	423.15	K
+curve	density-reduced	identity,thermal-table,density-reduction	density	temperature	K	kg/m3	296.15:1374.5101479791776,323.15:1378.7857176817383,348.15:1378.6196493484015,373.15:1373.6263736263734,398.15:1377.8599659160957,423.15:1373.302147930391	tabulated
+uncertainty	density-reduced	unstated	-	-	-	-
+validity	density-reduced	grade	1	1	1
+validity	density-reduced	layer_identified	0	0	1
+validity	density-reduced	moisture_known	0	0	1
+validity	density-reduced	pressure_known	0	0	1
+validity	density-reduced	specimens_matched	0	0	1
+validity	density-reduced	temperature	296.15	423.15	K
+validity	density-reduced	density_reduction	1	1	1
+scalar	planck-weighted-emissivity	identity,emissivity	planck_weighted_band_emissivity	0.95	1	constant
+uncertainty	planck-weighted-emissivity	unstated	-	-	-	-
+validity	planck-weighted-emissivity	grade	1	1	1
+validity	planck-weighted-emissivity	layer_identified	0	0	1
+validity	planck-weighted-emissivity	moisture_known	0	0	1
+validity	planck-weighted-emissivity	pressure_known	0	0	1
+validity	planck-weighted-emissivity	planck_temperature	1200	1200	K
+validity	planck-weighted-emissivity	band_short	1.5e-6	1.5e-6	m
+validity	planck-weighted-emissivity	band_long	19.2e-6	19.2e-6	m
+validity	planck-weighted-emissivity	reflectance_temperature_known	0	0	1

@@ -1,0 +1,23 @@
+frankensim.matdb-manifest.v3
+pack_id	pvc-cable-insulation-nist-sp1013-1
+redistribution	permitted	Work of the US Government (NIST Special Publication 1013-1, US Government Printing Office); attributed numerical facts with original conditions, a Celsius-to-kelvin conversion and one identified arithmetic reduction; no source page, figure or table layout is redistributed
+citation	Hamins, A., Maranghides, A., Johnsson, R., Donnelly, M., Yang, J., Mulholland, G., and Anleitner, R. L., Report of Experimental Results for the International Fire Model Benchmarking and Validation Exercise #3, NIST Special Publication 1013-1 (also NUREG/CR-6905), National Institute of Standards and Technology, November 2003, revised June 2005, Appendix A: section A.1 and Table A-1 p. 143, Table A-2 p. 145; Table A-2 thermal columns from Taylor, R. E., Groot, H., and Ferrier, J., Thermophysical Properties of PVC, PE and Marinite, TPRL Report 2958 (April 2003), emissivity column from Hanssen, L., Report of Optical Test Data, NIST Optical Physics Division (March 2003); https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication1013-1.pdf ; PDF sha256 83267c20ea870288f55628d77825effe52db44e9e6a2e250b4a34e7d5f8ebdcd ; accessed 2026-12-01
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nist-sp1013-1-appendix-a	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	thermal_diffusivity	thermal-diffusivity	dimensional
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+property	planck_weighted_band_emissivity	planck-weighted-band-hemispherical-emissivity	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	grade	source-identity-nist-sp1013-1-pvc-cable	dimensional
+axis	layer_identified	source-cable-layer-identified	dimensional
+axis	moisture_known	source-moisture-condition-known	dimensional
+axis	pressure_known	source-pressure-known	dimensional
+axis	specimens_matched	source-specimens-matched	dimensional
+axis	conductivity_independently_measured	source-conductivity-independently-measured	dimensional
+axis	density_reduction	density-reduced-from-k-alpha-cp	dimensional
+axis	planck_temperature	planck-weighting-temperature	absolute-temperature
+axis	band_short	spectral-band-short-wavelength	dimensional
+axis	band_long	spectral-band-long-wavelength	dimensional
+axis	reflectance_temperature_known	source-reflectance-temperature-known	dimensional

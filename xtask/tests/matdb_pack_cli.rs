@@ -23,6 +23,9 @@ mod digitization;
 #[path = "matdb_pack_cli/liquid_buoyancy.rs"]
 mod liquid_buoyancy;
 
+#[path = "matdb_pack_cli/cable_insulation.rs"]
+mod cable_insulation;
+
 #[test]
 fn g2_g3_redigitized_metal_source_bounds_reach_consumers() {
     digitization::source_bounds_reach_consumers();
