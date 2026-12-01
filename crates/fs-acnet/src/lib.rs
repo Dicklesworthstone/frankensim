@@ -33,6 +33,7 @@
 //! open-conductor solves are later landings; requests that need them are
 //! refused with typed errors, never approximated.
 
+pub mod line;
 mod solve;
 
 use core::fmt;

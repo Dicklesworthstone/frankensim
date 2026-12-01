@@ -15,6 +15,7 @@ fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
 fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
+fs-phs = { path = "../fs-phs" }
 fs-qty = { path = "../fs-qty" }
 
 [dev-dependencies]

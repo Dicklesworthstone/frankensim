@@ -8,10 +8,16 @@ franken_electrician bead B-W0-ACNET-01). It solves the linear sinusoidal
 steady state of a network of named nodes and elements at one frequency:
 node voltages, per-terminal element currents and per-element complex power.
 
+The `line` module holds FS-K3, the per-unit-length impedance of
+nonmagnetic round conductors (B-W1-LINE-01). This landing has its kernels:
+partial inductances of straight segments, the skin-effect internal
+impedance, and the series impedance matrix that `Series` stamps.
+
 Layer compliance: `layer = "L3"`. Runtime dependencies are restricted to the
 Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
-`fs-evidence`), with zero external runtime crates. Dev-only: `fs-alloc`
-(test execution contexts).
+`fs-evidence`, and `fs-phs` (L2) for the certified Bessel ratio of the skin
+effect), with zero external runtime crates. Dev-only: `fs-alloc` (test
+execution contexts).
 
 ## Public types and semantics
 
@@ -43,6 +49,23 @@ Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
   `merged_groups`, `unknowns`, `BackendKind::DenseLu`, an evidence `Color`
   and a `ResultDomain` (model, checked predicates, separate uncertainty
   components).
+- `line` (FS-K3 kernels), SI units throughout:
+  - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
+    round conductor; positive current flows from `start` to `end`.
+  - `partial_self_inductance(length_m, radius_m)`,
+    `partial_mutual_inductance(&a, &b)` and
+    `partial_inductance_matrix(&[RoundSegment])` [H]: Neumann's formula for
+    straight parallel filaments at the geometric mean distance of the two
+    current sheets. That is the axis distance for side-by-side conductors
+    (`d >= r_a + r_b`), and `max(r_a, r_b)` for a conductor with itself and
+    for coaxial pieces. Perpendicular segments have zero mutual inductance.
+  - `internal_impedance_per_metre(radius_m, resistivity_ohm_m, frequency_hz)`
+    [ohm/m]: `R_dc / F(a sqrt(w mu0 / rho))`, with `F` from
+    `fs_phs::zwikker_kosten_f` (the exact Bessel solution of a round solid
+    conductor, certified for arguments in `[1e-6, 1e6]`).
+  - `series_impedance_matrix(&segments, &resistivity_ohm_m, frequency_hz)`
+    [ohm]: `j w L + diag(l_i Z_int,i)`, row-major, ready for `Series`.
+  - `MU_0_H_PER_M` is the classical `4 pi x 1e-7`.
 
 ## Invariants
 
@@ -62,6 +85,11 @@ Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
   (bitwise-identical report).
 - Every successful result is `Color::Estimated` with infinite dispersion
   (no spread claim); it is never `Verified`.
+- `line`: the partial inductance matrix is exactly symmetric (each pair is
+  computed once). Every pair uses the same filament kernel, and Neumann's
+  integral is bilinear, so splitting a run into coupled pieces leaves the
+  total unchanged to round-off. A segment pair that is neither parallel nor
+  perpendicular is refused, never approximated.
 
 ## Error model
 
@@ -75,6 +103,17 @@ unsupported configurations (ideal source not referenced to the reference
 group), size caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`,
 `DENSE_N_MAX`), numerical rank loss (for example an exactly resonant
 lossless path), non-finite solution, and cancellation.
+
+The `line` kernels refuse with a typed `LineError`:
+- non-finite or non-positive input;
+- mismatched list lengths;
+- `UnsupportedConfiguration`, in FE's vocabulary
+  `unsupported_configuration(what)`: `segment_angle` (neither parallel nor
+  perpendicular), or `axis_offset_below_radii` (parallel axes closer than
+  the sum of the radii, without axial overlap);
+- intersecting conductors;
+- a skin-effect argument outside the certified range;
+- more than `MAX_LINE_SEGMENTS`.
 
 ## Determinism class
 
@@ -115,6 +154,28 @@ None.
   open and closed switches, parallel ideal sources.
 - Planted negatives for every refusal class, and cancellation.
 
+`tests/line_kernels.rs` logs one JSONL verdict per case:
+
+- O1 oracles independent of the kernel code:
+  - Neumann's double integral for parallel filaments (inner integral in
+    closed form, outer by composite Gauss-Legendre), including antiparallel
+    pairs and exact zero for perpendicular pairs;
+  - Grover's straight round wire at low frequency;
+  - an independent power series of `J0` and `J1` of complex argument, the
+    low-frequency `rv^4 / 192` and `mu0 / (8 pi)` limits, and the
+    third-order Hankel asymptote at high frequency;
+  - GMD loop forms for symmetric two- and three-wire bundles whose
+    currents close;
+  - Grover's rectangle from four separately stamped sides, through an
+    fs-acnet solve. A planted negative drops the opposite sides' mutuals
+    and must fail.
+  - Segmentation invariance at 1, 3 and 10 coupled pieces, and through
+    `Series` solves at 1, 3 and 8 pieces. Dropping the inter-piece mutuals
+    drifts by the predicted `(n - 1)(D - r) mu0 / pi`.
+- O3: exact symmetry, homogeneity in length, positive definiteness
+  (Cholesky), and reactance linear in frequency.
+- Planted negatives for every `LineError` class.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -124,3 +185,10 @@ harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault, Thevenin-equivalent,
 transformer, nonlinear-load, islanded and open-conductor studies are later
 landings and are refused, never approximated.
+
+The `line` kernels assume straight, round, nonmagnetic conductors with
+current uniform along each segment. Their AC resistance is skin-only:
+proximity effect is not modelled (B-W1-LINE-PROX). The GMD substitution
+leaves an end correction of order `r / l`. Card-backed resistivity, cable
+arrangements, return-path labels and the `acnet` verb's `line` descriptor
+are later B-W1-LINE-01 landings.
