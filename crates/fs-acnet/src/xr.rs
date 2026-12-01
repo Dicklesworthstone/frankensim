@@ -59,7 +59,8 @@ pub enum DrivingPoint {
 }
 
 impl DrivingPoint {
-    fn terminals(&self) -> Vec<String> {
+    /// Its one or two nodes.
+    pub(crate) fn terminals(&self) -> Vec<String> {
         match self {
             Self::ToReference(p) => vec![p.clone()],
             Self::Between(p, q) => vec![p.clone(), q.clone()],
@@ -164,7 +165,19 @@ pub fn x_over_r(
     cx: &Cx<'_>,
 ) -> Result<DrivingPointXr, AcNetError> {
     let terminals = at.terminals();
-    let z_ohm = driving_point_z(&factor(spec, cx)?, &terminals, cx)?;
+    let (_, z_ohm) = driving_point(&factor(spec, cx)?, &terminals, cx)?;
+    xr_at(spec, at, z_ohm, cx)
+}
+
+/// Both ratios at `at`, given the declared network's driving-point
+/// impedance there.
+pub(crate) fn xr_at(
+    spec: &NetworkSpec,
+    at: &DrivingPoint,
+    z_ohm: C64,
+    cx: &Cx<'_>,
+) -> Result<DrivingPointXr, AcNetError> {
+    let terminals = at.terminals();
     // R_th = 0 gives an infinite or NaN ratio.
     let ratio = z_ohm.im / z_ohm.re;
     let complex_thevenin = if ratio.is_finite() {
@@ -206,18 +219,19 @@ pub fn x_over_r(
     })
 }
 
-/// The driving-point impedance of a factored network at `terminals` (one
-/// node, or two).
-fn driving_point_z(
+/// The open-circuit voltage and the driving-point impedance of a factored
+/// network at `terminals` (one node, or two).
+pub(crate) fn driving_point(
     network: &FactoredNetwork,
     terminals: &[String],
     cx: &Cx<'_>,
-) -> Result<C64, AcNetError> {
-    let z = network.thevenin(terminals, cx)?.z_ohm;
+) -> Result<(C64, C64), AcNetError> {
+    let th = network.thevenin(terminals, cx)?;
+    let (v, z) = (th.v_open, th.z_ohm);
     Ok(if terminals.len() == 1 {
-        z[0]
+        (v[0], z[0])
     } else {
-        (z[0] + z[3]) - (z[1] + z[2])
+        (v[0] - v[1], (z[0] + z[3]) - (z[1] + z[2]))
     })
 }
 
@@ -323,8 +337,9 @@ fn reduced(
         Ok(split) => split,
         Err(element) => return undefined(SplitCause::NotSeparable, SplitCulprit::Element(element)),
     };
-    let z = match factor(&network, cx).and_then(|f| driving_point_z(&f, terminals, cx)) {
-        Ok(z) => z,
+    let solved = factor(&network, cx).and_then(|f| driving_point(&f, terminals, cx));
+    let z = match solved {
+        Ok((_, z)) => z,
         Err(AcNetError::Cancelled) => return Err(AcNetError::Cancelled),
         Err(AcNetError::SingularSeriesImpedance { element }) => {
             return undefined(SplitCause::NotSeparable, SplitCulprit::Element(element));

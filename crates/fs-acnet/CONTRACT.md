@@ -409,6 +409,62 @@ execution contexts).
   - A ZIP load makes the declared network nonlinear: the call is refused
     (`NonlinearElement`) before either ratio, since its Thevenin network
     needs fault-model preparation (B-W1-ACNET-13).
+- The equivalent-X/R peak factor `peak_equivalent_xr` (B-W1-ACNET-06
+  slice 3):
+  - `single_rl_peak_factor(x_over_r) -> Result<f64, PeakFactorUndefined>`
+    is `κ(ρ)`, the first-peak factor of a single R–L branch with X/R `ρ`,
+    at the worst closing angle and from zero initial current, per unit of
+    its steady peak `√2·I_sym`. It is the maximum over `x = ωt > 0` of the
+    closing-angle-reduced amplitude
+    `√(1 − 2·cos x·e^(−x/ρ) + e^(−2x/ρ))`, reached at the one root `x*`
+    in `(φ, φ + π/2)` (`φ = atan ρ`) of `ρ·sin x + cos x = e^(−x/ρ)`. It
+    is found by bisection on `u = x − φ` to adjacent doubles (at most 200
+    halvings) and returned as `sin(x* − φ) + sin φ·e^(−x*/ρ)`.
+    - `κ(0) = 1`, and `1 + e^(−π/ρ) ≤ κ < 2`. The lower bound is the
+      half-cycle approximation. In double precision κ rounds to 1 at very
+      small X/R (0.01 and below) and to 2 at very large X/R (1e300).
+    - It refuses a non-finite ratio (`NonFiniteRatio`) and a negative one
+      (`NegativeRatio`: a capacitive driving point, outside the R–L
+      model).
+  - `peak_equivalent_xr(spec, &DrivingPoint, cx) -> PeakEquivalentXr
+    {xr, i_sym_a, label, complex_thevenin, separate_rx}`:
+    - `xr` is `x_over_r`'s result, from the same factorization;
+    - `i_sym_a` is `|V_open| / |Z|` of a bolted fault at the driving point
+      (`V_p − V_q` and `(Z_pp + Z_qq) − (Z_pq + Z_qp)` between two nodes),
+      `None` where it is not finite;
+    - each of `complex_thevenin` and `separate_rx` (AmberCedar's (e): both
+      computed definitions, each labelled) is `PeakFactor {x_over_r,
+      factor, peak_a}`, with `peak_a = κ·√2·I_sym`. It is
+      `Err(PeakFactorUndefined)` where its X/R is not computed
+      (`RatioNotComputed`), the X/R is negative (`NegativeRatio`), or the
+      current is not finite (`NoFiniteCurrent`).
+  - `label` (one for both factors; it says nothing where no factor is
+    computed):
+    - `PeakLabel::ExactSingleRl`, `label()` `"exact(single_rl)"`: the
+      network is one R–L model with that initialization. Every current in
+      it then decays with the one time constant from zero, so `κ` is its
+      fault current's first-peak factor. The conditions:
+      - no series branch with nonzero line shunt admittance;
+      - no current source;
+      - every nonzero impedance entry has one X/R: each impedance, each
+        Thevenin source's impedance and every entry of a series matrix,
+        mutual terms included. For every pair,
+        `|X_i·R_j − X_j·R_i| ≤ 1e-12·max(|X_i·R_j|, |X_j·R_i|)`
+        (`SINGLE_RL_RATIO_TOLERANCE`, AmberCedar's (d));
+      - zero prefault current: every current of every impedance element in
+        the declared network's steady state is at most `1e-12·I_sym`
+        (`SINGLE_RL_PREFAULT_TOLERANCE`).
+    - `PeakLabel::EstimateSingleRlEquivalent(reason)`, `label()`
+      `"estimate(single_rl_equivalent)"`: otherwise. `reason` is the first
+      condition, in the order above, that fails, naming the first element
+      that fails it in sorted id order: `ShuntAdmittance{element}`,
+      `CurrentSource{element}`, `SeveralRatios{first, second}` (the first
+      failing pair over entries in sorted id order, a matrix's entries in
+      row-major order; one series matrix can be named twice), or
+      `PrefaultCurrent{element}` (also where a current is not determined).
+  - The multimode peak `peak_multimode` is B-W1-ACNET-14's. This is
+    `peak_equivalent_xr` alone, which App. B.16 shows can be 26.6 % low on
+    a network of two ratios. That is why it is labelled an estimate there.
 
 ## Invariants
 
@@ -529,6 +585,11 @@ execution contexts).
   `ToReference(p)`. Scaling every impedance by a power of two (and every
   shunt admittance by its inverse) scales `z_ohm`, `R_sep` and `X_sep`
   bitwise and leaves both ratios bitwise unchanged.
+- `peak_equivalent_xr` is bitwise invariant under element order. Scaling
+  every impedance by `2^k` (shunt admittance by `2^-k`) scales `i_sym_a`
+  and both `peak_a` by `2^-k` bitwise, and leaves the factors and the label
+  bitwise unchanged. Scaling every EMF by `2^k` scales `i_sym_a` and both
+  `peak_a` by `2^k` bitwise, and leaves the rest unchanged.
 
 ## Error model
 
@@ -639,6 +700,12 @@ and `thevenin`, including `NonlinearElement` and `UnknownTerminal`) and
 field (`ComplexXrUndefined`, `SeparateRxUndefined`), never an
 `AcNetError`.
 
+`peak_equivalent_xr` refuses as `x_over_r` does, and with
+`FactoredNetwork::solve`'s errors from the prefault solve. A factor that
+does not exist is an `Err(PeakFactorUndefined)` field, never an
+`AcNetError`. `single_rl_peak_factor` returns `PeakFactorUndefined`
+directly.
+
 ## Determinism class
 
 Bitwise deterministic for a given input on a given ISA: canonical sorted
@@ -670,6 +737,9 @@ The sequence functions take no `Cx`: each is a fixed number of operations
 on three phasors.
 `x_over_r` polls in every factorization and solve of the declared and
 reduced networks, and before each element the refusal search restores.
+`peak_equivalent_xr` polls in the same places, in the prefault solve, and
+once per impedance entry in the ratio check. `single_rl_peak_factor`
+takes no `Cx`: it does at most 200 halvings.
 
 ## Unsafe boundary
 
@@ -1094,6 +1164,51 @@ JSONL verdict per case, with the slice-1 controls:
   (`UnknownTerminal`) and a cancelled context (`Cancelled`); no domain
   string or result says `unverified` or uses L-5's claim words.
 
+`tests/peak.rs` logs one JSONL verdict per case (B-W1-ACNET-06 slice 3):
+- App. B.16's single R–L factors 1.241760572, 1.477393064 and
+  1.856621909 at X/R 2, 4 and 20, each within `1e-9`;
+- the half-cycle approximation, 1.208 at X/R 2, falls below the factor by
+  more than 0.03;
+- Counterexample E's single equivalent (X/R of `Z1 ‖ Z2`) gives
+  1.014579196 (`1e-9`);
+- the factor against a direct maximization of the closing-angle-reduced
+  amplitude: the standard library's functions, a 20,000-point grid and
+  golden-section refinement, at X/R 0.05, 0.3, 1, 2, 4, 20 and 100, to
+  `1e-13` relative. A grid over the closing angle itself at X/R 2 never
+  exceeds the factor (`1e-12`) and comes within `1e-4` of it;
+- the bounds: `κ(0) = κ(−0) = 1`. Over a sweep from X/R 1e-3 to 1e6,
+  `1 + e^(−π/ρ) ≤ κ < 2`, and κ increases wherever it exceeds 1 in double
+  precision. κ is in `[2 − 1e-9, 2]` at 1e12, 1e300 and `f64::MAX`. NaN
+  and +∞ give `NonFiniteRatio`; −1e-300 and −2 give `NegativeRatio`;
+- `exact(single_rl)`:
+  - a Thevenin source, a feeder and a line all at X/R 4 give both factors
+    κ(4), `I_sym = 277 / (0.17·√17)` and `peak_a = κ·√2·I_sym` (`1e-14`).
+    Each factor is bitwise κ of its own reported X/R;
+  - two sources 30° apart that only the fault joins (`Between`) give
+    `I_sym = 2 sin 15° / (1.5·√17)`;
+  - in-phase sources carry no prefault current;
+- the ratio tolerance from both sides: two paths whose X/R differ by
+  `1e-13` are exact, by `1e-11` `SeveralRatios{z1, z2}`;
+- the estimate reasons:
+  - App. B.16 gives `SeveralRatios{z1, z2}` and
+    `"estimate(single_rl_equivalent)"`, with 1.014579196 and κ(22/21);
+  - a line with shunt admittance gives `ShuntAdmittance{line}`;
+  - a current source gives `CurrentSource{inj}`;
+  - `SeveralRatios{a_early, src}`, named in sorted order rather than
+    declared order;
+  - a series matrix whose mutual terms have another X/R gives
+    `SeveralRatios{cable2, cable2}`;
+  - a load carrying prefault current gives `PrefaultCurrent{feed}`;
+- `xr` equals `x_over_r`'s result. A lossless path has no ratio and no
+  factor (`RatioNotComputed`), a capacitive driving point gives
+  `NegativeRatio`, and a driving point shorted in the declared network has
+  no `i_sym_a`;
+- the bitwise relations under Invariants, on three networks (exact,
+  App. B.16, a prefault-loaded one) at `2^±1` and `2^±20`;
+- a ZIP load (`NonlinearElement`), an unknown node (`UnknownTerminal`) and
+  a cancelled context (`Cancelled`). The domain string, both labels and
+  three results contain no `unverified` and none of L-5's claim words.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -1143,6 +1258,13 @@ frequency. Neither says which definition a code or listing procedure needs
 (FE's call), nor anything about a peak, decrement, time regime or device
 duty. A separate-R/X refusal is a statement about the reduction, never a
 physical finding about the network.
+
+`peak_equivalent_xr` is a single-branch factor applied to a linear network
+at one frequency, from zero prefault current. `exact(single_rl)` says only
+that the network is that model under its declared initialization. It is
+never the multimode peak (B-W1-ACNET-14), a device current (FS-K21a), or
+a listing or test-standard multiplying factor (FE's), and it says nothing
+about time regimes, AC decrement or protective-device duty.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:

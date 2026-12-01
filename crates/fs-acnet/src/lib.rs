@@ -76,7 +76,11 @@
 //! negative-sequence definitions together. [`x_over_r`] gives X/R at a
 //! driving point both ways: the complex Thevenin `X_th / R_th`, and the
 //! separate-R/separate-X reduction `X_sep / R_sep`, or why it does not
-//! exist ([`SeparateRxUndefined`]).
+//! exist ([`SeparateRxUndefined`]). [`peak_equivalent_xr`] gives the
+//! first-peak factor of a single R–L branch with each of those X/R, times
+//! `√2·I_sym` of a bolted fault there, labelled `exact(single_rl)` only for
+//! a network that is one R–L model from zero prefault current and
+//! `estimate(single_rl_equivalent)` otherwise ([`PeakLabel`]).
 //!
 //! Fault-model preparation (time regimes, source fault representations),
 //! transformers, motors, islanded and open-conductor solves are later
@@ -89,6 +93,7 @@ mod continuation;
 mod fault;
 pub mod line;
 mod nonlinear;
+mod peak;
 mod sequence;
 mod solve;
 mod thevenin;
@@ -110,6 +115,11 @@ pub use nonlinear::{
     BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS,
     MAX_NEWTON_ITERATIONS, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
     solve_nonlinear,
+};
+pub use peak::{
+    EstimateReason, PEAK_EQUIVALENT_XR_DOMAIN, PeakEquivalentXr, PeakFactor, PeakFactorUndefined,
+    PeakLabel, SINGLE_RL_PREFAULT_TOLERANCE, SINGLE_RL_RATIO_TOLERANCE, peak_equivalent_xr,
+    single_rl_peak_factor,
 };
 pub use sequence::{
     Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
