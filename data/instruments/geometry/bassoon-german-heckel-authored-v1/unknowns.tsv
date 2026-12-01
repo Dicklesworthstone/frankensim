@@ -1,0 +1,5 @@
+frankensim.specimen-unknowns.v1
+id	what	bound	correlation_group	blocks	route
+u-authored-bore	Bore profile and 26 tone-hole coordinates are authored-estimate (Heckel-class German system) calibrated by conical TMM rather than digitized from copyrighted Burton (1975) Appendix C tables.	german-heckel-typical	bore	same-specimen claim only (unblocked for full-compass synthesis)	authored-estimate
+u-cane-reed-params	Scraped wet Arundo donax cane reed mechanics (P_M = 5100 Pa, k = 136 N/m, m = 2.10e-6 kg, 55 mm conical reed channel 1.48 cm3) derived in reed-channel.tsv so D2 speaks cleanly at Fuks & Sundberg Bn1 mf (1961 Pa).	grothe-2014-factor-2	reed	same-specimen reed measurement only	derived
+u-pad-lift-undercut	Pad heights, tone-hole undercuts, and oblique wing/boot chimney flares are approximated by effective straight chimneys.	unbounded	lattice	per-hole radiation details tighter than straight-chimney theory	authored-estimate

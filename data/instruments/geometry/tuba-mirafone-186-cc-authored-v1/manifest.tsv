@@ -1,0 +1,8 @@
+frankensim.specimen-manifest.v1
+specimen_id	tuba-mirafone-186-cc-authored-v1
+instrument	Mirafone 186 CC 4/4 Tuba with Miraphone TU21 (C3) mouthpiece
+length_m	5.0041
+bell_diameter_mm	450.0
+valve_bore_mm	19.6
+mesh_3d_obj	tuba-mirafone-186-cc.obj
+provenance	Published maker specs (Mirafone 186 CC: 19.6 mm bore, 450 mm bell, 960 mm height; Miraphone TU21: 32.1 mm cup, 44.1 mm depth, 8.0 mm throat) completed with authored-estimate continuous bugle/Bessel flare and derived valve loops

@@ -1,0 +1,11 @@
+frankensim.lip-description.v1
+key	value	unit	status	source
+description_id	tuba-mirafone-186-cc-authored-v1	-	authored	-
+family	tuba, 4/4 CC rotary-valve contrabass brass lip reed (Mirafone 186 CC authored-v1)	-	authored	-
+specimen_dir	data/instruments/geometry/tuba-mirafone-186-cc-authored-v1	path	authored-estimate	Published Mirafone 186 CC nominal specs (19.6 mm valve bore, 450 mm bell, 960 mm height, Miraphone TU21 mouthpiece 32.1x44.1x8.0 mm) + authored continuous 5.004 m CC bugle/Bessel bell flare + valve-section rotary loops + 3D OBJ mesh
+head_open	data/instruments/descriptions/tuba/tuba-cc-open.head	path	authored-estimate	Mirafone 186 CC open (C2, G2, C3, E3, G3); live music_render --impedance p2 = 65.0 Hz (-10.8 c vs C2 = 65.41 Hz)
+head_v1	data/instruments/descriptions/tuba/tuba-cc-v1.head	path	authored-estimate	1st-valve loop (0.613 m spliced in 19.6 mm valve cluster) for Bb1/Bb2/F2/F3
+head_v2	data/instruments/descriptions/tuba/tuba-cc-v2.head	path	authored-estimate	2nd-valve loop (0.2975 m spliced in 19.6 mm valve cluster) for B1/B2/F#2
+lip.model	Authored tuba player lip for 32.1 mm TU21 cup (fL1=82 Hz, QL1=7.5, 1/mu=0.065 m2/kg, b=18 mm, H0=0.65 mm)	-	authored-estimate	Scaled from Newton, Campbell & Gilbert (2008) / Cullen (2000) to tuba cup diameter; verified live in music_render lip
+blowing.c2_sustain_pa	5200	Pa	authored-estimate	C2 sustain 5.2-6.5 kPa (attack 8.5-9.5 kPa over 0.20 s); verified C2 oscillation at pre-stress 0.72-0.76
+output.prefix	Tuba	-	authored	UIowa MIS name prefix

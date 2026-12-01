@@ -1,0 +1,4 @@
+frankensim.specimen-parts.v1
+part	material	state	joins	note
+bore	bosnian-maple-and-nickel-silver-bocal-and-arundo-donax-reed	assembled	tone-holes	Unfolded 2.555 m air column from cane reed tip (x=0) through 55 mm conical reed channel (1.48 cm3), 324 mm #2 bocal (4.2->9.6 mm), wing joint (9.6->17.4 mm), boot U-bend (17.4->26.2 mm), long joint (26.2->35.8 mm), and bell (35.8->40.2 mm)
+tone-holes	maple-chimneys-and-ebonite-linings	assembled	bore	26 tone holes: bocal whisper vent (1), high-D/C/A wing speaker vents (2-4), wing finger holes (5-8), boot small/large holes including Almenraeder/Heckel r10/r11 F# and double-drilled A/Bb keys (9-20), long-joint low E/Eb/D/C#/C keys (21-25), bell low-B flap (26)

@@ -1,0 +1,5 @@
+frankensim.brass-valves.v1
+valve	semitones	loop_length_m	bore_radius_m	status	note
+V1	2	0.1739	0.00583	derived	1st valve whole-tone slide (11.66 mm ML bore)
+V2	1	0.0844	0.00583	derived	2nd valve semitone slide (11.66 mm ML bore; plays E4, A4, E5, A5)
+V3	3	0.2684	0.00583	derived	3rd valve minor-third slide (11.66 mm ML bore; plays G3, D4, G4)

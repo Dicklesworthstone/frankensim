@@ -1,0 +1,21 @@
+# Authored Clarinet Altissimo F6 (Concert 1396.91 Hz / Written G6) Vocal Tract Profile
+# Provenance: authored-estimate informed by Fritz & Wolfe (2005, JASA 118:3306) and Chen, Smith & Wolfe (2009, JASA 125:473):
+# Altissimo G6/F6 on Bb clarinet requires BOTH a high palatal tongue arch creating a short ~0.80 cm front oral cavity (0.55 cm2)
+# followed by a narrow ~0.18 cm2 palatal constriction (0.85 cm) ahead of a wide pharynx (3.50 cm2, 13.2 cm) and glottis (0.22 cm2, 2.5 mm),
+# coupled to the yielding vocal-tract wall (15.4 kg/m2, 3.79e5 Pa/m, 6.22e3 Pa.s/m) and 24-generation Weibel lung tree (Saab 2021 Table 1 B),
+# AND a tightened altissimo embouchure on BbClar.mf.F6.altissimo-tract.performance (rest opening h0 = 0.32 mm vs 0.40 mm, closing pressure
+# P_M = 4000 Pa vs 3464 Pa, reed stiffness k = 1180 N/m vs 659 N/m, damping zeta = 0.15 vs 0.114, blowing pressure p_m = 2.1 kPa vs 1.8 kPa,
+# without the low-register 2-D lay row or viscous slit row; disclosed explicitly as altissimo lip voicing).
+# Live music_render wind verification (2026-12-01, 48 kHz, Buffet Prestige F6 fingering 1,3,4,5,11,16,24):
+#   - No vocal tract (control): 325.93 Hz (-2520 c, chalumeau trap)
+#   - 2.5 cm / 2.0 cm front/constriction: 823.24 Hz (3rd register)
+#   - 1.6 cm / 1.6 cm front/constriction: 1042.97 Hz (altissimo p3)
+#   - 1.05 cm / 1.05 cm front/constriction: 1089.84 Hz (altissimo p3)
+#   - 0.80 cm / 0.85 cm front/constriction (this profile): 1411.38 Hz (+17.8 c vs concert F6 = 1396.91 Hz, >60 dB pure fundamental!)
+#   - 0.65 cm / 0.70 cm front/constriction: 1446.53 Hz (+60.4 c, monotonic pitch-bend confirmation)
+# Ordering below: section 1 = mouthpiece/valve side -> section 4 = glottis (matches player_tract_section order directly).
+section	region	length_m	area_m2	route	note
+1	oral_front	0.0080	5.50e-5	authored-estimate	Short front oral cavity behind mouthpiece tip (0.80 cm, 0.55 cm2)
+2	palatal_constriction	0.0085	1.80e-5	authored-estimate	High-tongue palatal constriction (0.85 cm, 0.18 cm2)
+3	pharynx	0.1320	3.50e-4	authored-estimate	Wide pharynx chamber above glottis (13.2 cm, 3.50 cm2)
+4	glottis	0.0025	2.20e-5	published-measured	Glottis area & thickness from Kaburagi et al. (2021) Sec. 4.1

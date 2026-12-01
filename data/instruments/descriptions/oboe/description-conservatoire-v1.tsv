@@ -1,0 +1,41 @@
+frankensim.wind-description.v1
+key	value	unit	status	source
+description_id	oboe-conservatoire-loree-authored-v1	-	authored	-
+family	oboe, double reed, modern Conservatoire Loree-class conical bore (648 mm, concave bell, 23 tone holes including explicitly dimensioned 1st/2nd/3rd octave vents) with curved-shell Arundo donax cane reed derivation; resolves Db4, F4, G5, Ab5, and Eb6	-	authored	-
+specimen_dir	data/instruments/geometry/oboe-conservatoire-loree-authored-v1	path	authored-estimate	Modern Conservatoire Loree-class bore (Nederveen 1967 + Plitnik & Strong 1979 Strasser concave bell + US 6,124,537 / Fox 0.81x0.70 mm octave vents) + 3D OBJ mesh (oboe-conservatoire.obj)
+fingering_chart	data/instruments/geometry/oboe-conservatoire-loree-authored-v1/fingerings.tsv	path	authored-estimate	Complete chromatic chart Bb3 through Eb6 (1244.5 Hz), resolving 1st (hole 3, 129 mm), 2nd (hole 1, 74 mm), 3rd/Eb6 (hole 2, 104 mm) octave vents and half-hole (hole 6, 182 mm)
+bore.interpolation	linear radius between consecutive stations (cone), cylinder when equal	-	authored	Cane reed + 47 mm brass staple (0..72 mm) + upper/lower grenadilla joints + concave bell (648 mm total)
+tonehole.diameter_quantity	hole-diameter	-	authored-estimate	oboe-conservatoire-loree-authored-v1/dimensions.tsv (octave vents 1-3 explicitly 0.81-0.85 mm)
+tonehole.height_quantity	hole-length-shortest	-	authored-estimate	Octave vents 1-3 explicitly 0.70 mm metal chimney depth (Fox / US 6,124,537)
+tonehole.opening	1 for holes in the fingering open set, 0 otherwise	-	authored-estimate	oboe-conservatoire-loree-authored-v1/fingerings.tsv
+mouthpiece.part	-	-	authored	Double reed + 47 mm staple modelled as bore stations 0..72 mm
+reed.rest_opening_m	0.00036	m	derived	Almeida, Vergez & Causse (2007) rest area ~2.0 mm2 / 5.6 mm equivalent slit width; see reed-blade-derivation.tsv
+reed.width_m	0.0056	m	published-measured	Almeida et al. (2002) area/width coefficient 5.3-5.9 mm
+reed.closing_pressure_pa	14894	Pa	derived	Curved-shell Arundo donax derivation P_M = k_h * h0 / S_r (S_r = 55.5 mm2); inside Almeida et al. (2007) 14-20 kPa oboe range
+reed.stiffness_n_m	2297	N/m	derived	Euler-Bernoulli flexural (1407 N/m) + Donnell curved-arch shell membrane stiffening (3187 N/m), halved into opening coordinate h = h0 - 2x; see reed-blade-derivation.tsv
+reed.mass_kg	9.61e-6	kg	derived	Wet Arundo donax scraped blade modal mass (3.21 mg bare) + coupled embouchure lip tissue mass, halved into opening coordinate h (operating f_r = 2461 Hz); replaces borrowed clarinet mass
+reed.damping_ratio	0.145	-	derived	Wet cane internal loss (~0.04) + embouchure lip tissue damping (~0.105); replaces borrowed clarinet damping
+reed.staple_recovery_cp	0.8	-	published-measured	Almeida, Vergez & Causse (2007) oboe staple pressure recovery C_p = 0.8; metadata row (not emitted by lower_reed_performance.py/instrument_input.rs; injected by oboe/render.sh as staple_recovery 0.8 4.0e-6)
+reed.staple_recovery_area_m2	4.0e-6	m2	published-measured	Almeida, Vergez & Causse (2007) staple constriction area S_c = 4 mm2; paired with reed.staple_recovery_cp in oboe/render.sh
+reed.operating_blowing_pa	6865	Pa	published-measured	Fuks & Sundberg (1996) Table A6 Ob2 ff F4 mean (70 cm H2O = 6865 Pa); held as fixed operating point by lower_reed_performance.py and music_render instrument --lower; oboe/render.sh applies per-note Ob2 ff pressures (Db4 5908, F4 6865, G5 10689, Ab5 10983, Eb6 11400 Pa)
+ambient.gas_pack	breath-woodwind-exhaled-coltman1966-nederveen1969	-	published-model	Exhaled breath gas pack
+exterior.temperature_k	293.15	K	authored	20 C dry room air
+exterior.pressure_pa	101325	Pa	authored	Standard atmosphere
+exterior.relative_humidity	0	-	authored	Dry room air
+observer.record	baffled_outlet 0 0 0.5 32 128 4800	-	authored	Standard woodwind receiver
+observer.law	iso9613	-	published-model	ISO 9613 exterior absorption
+observer.termination	flanged	-	authored	Flanged termination
+audio.rate_hz	48000	Hz	authored	48 kHz mechanics & output clock (or 96 kHz with --decimate)
+audio.full_scale_pa	20	Pa	authored	PCM scale
+audio.duration_s	2.65	s	authored	Standard note duration
+compile_limits	600000 8192	-	authored	Solver limits
+gesture.control_rate_hz	48000	Hz	authored	Control rate
+gesture.attack_start_s	0.15	s	authored	Attack start
+gesture.attack_s	0.02	s	authored	Attack ramp
+gesture.release_start_s	2.45	s	authored	Release start
+gesture.release_s	0.06	s	authored	Release ramp
+player.level	ff	-	published-measured	Fuks & Sundberg (1996) Ob2 ff
+player.pressure_table	-	-	authored	Fixed operating point (reed.operating_blowing_pa = 6865 Pa) during raw lowering; oboe/render.sh overrides per-note Ob2 ff pressures
+player.extrapolation_semitones_max	4	semitone	authored	Allows Eb6 pressure extrapolation above Bb5
+player.pressure_round_pa	1	Pa	authored	Rounding
+output.prefix	Oboe	-	authored	UIowa MIS name prefix

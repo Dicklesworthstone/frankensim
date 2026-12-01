@@ -1,0 +1,4 @@
+frankensim.specimen-frames.v1
+part	origin	axis_x	axis_y	axis_z	note
+bore	reed tip on bore axis (x = 0)	+x along unfolded bore axis toward bell rim (2.555 m)	transverse (folded 3D in OBJ)	vertical (folded 3D in OBJ)	Acoustic 1D stations are unfolded along +x; bassoon-german-heckel.obj places wing, boot U-bend, long joint, bell, and S-curved bocal in 3D metres
+tone-holes	reed tip on bore axis (x = 0)	+x along unfolded bore axis	unstated	unstated	Chimney heights include wing oblique drilling (~22-31 mm) and short long-joint/bell pad chimneys (~5-8 mm)

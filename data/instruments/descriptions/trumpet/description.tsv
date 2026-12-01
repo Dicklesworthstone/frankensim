@@ -1,0 +1,11 @@
+frankensim.lip-description.v1
+key	value	unit	status	source
+description_id	trumpet-bach-180s37-unblocked-a5-v1	-	authored	-
+family	trumpet, Bb piston-valve brass lip reed; open series (Bb3, F4, Bb4, D5) + 2nd-valve E4/A5 + 3-semitone G3	-	authored	-
+specimen_dir	data/instruments/geometry/trumpet-bach-strad37-authored-v1	path	authored-estimate	Published Bach 180S37 nominal bore (11.66 mm ML) and #37 bell (122.24 mm) + Tournemenne & Chabassier (2019) openwind Tr_co_MP stations + derived 1st/2nd/3rd valve loops + 3D OBJ mesh
+head_open	data/instruments/descriptions/trumpet/trumpet-open.head	path	published-measured	Tournemenne & Chabassier (2019) openwind Tr_co_MP (1.4187 m)
+head_v2_a5	data/instruments/descriptions/trumpet/trumpet-v2-a5.head	path	derived	Bach 180S37 main bore (11.66 mm) + #37 bell (122.24 mm) + 84.36 mm 2nd-valve loop (1.5031 m); passive 8th peak 838.0 Hz
+lip.model	Cullen (2000) Table A.2 embouchure 19 (fL1=237 Hz, QL1=12.0, 1/mu=0.072 m2/kg, b=9 mm, H0=0.25 mm)	-	published-measured	Borrowed trombone-rig latex lip; pre-stress = 3.58e0 reaches 8th partial A5 (878.42 Hz, -3.1 c) cleanly
+blowing.a5_sustain_pa	21560	Pa	derived	Fletcher & Tarnopolsky (1999) rule 3.5 x 7 Pa/Hz x 880 Hz = 21.56 kPa (with 25 kPa tongued attack over 0.18 s)
+blowing.a5_pre_stress	3.58	-	authored-estimate	Sets f_lip = 3.58 x 237 = 848.5 Hz just above p8 = 838.0 Hz; locks cleanly to 8th partial A5 = 878.42 Hz (-3.1 c, RMS 0.232, peak 0.415, 0 clips)
+output.prefix	Trumpet	-	authored	UIowa MIS name prefix

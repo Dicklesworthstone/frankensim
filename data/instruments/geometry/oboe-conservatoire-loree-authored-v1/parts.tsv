@@ -1,0 +1,4 @@
+frankensim.specimen-parts.v1
+part	material	state	joins	note
+bore	grenadilla-dalbergia-melanoxylon-brass-staple-arundo-donax-reed	assembled	tone-holes	648 mm conical bore from reed tip (x=0) through 47 mm brass staple (2.4->4.3 mm), upper/lower grenadilla joints (4.3->16.5 mm), and concave bell (16.5->38.0 mm)
+tone-holes	grenadilla-chimneys-and-nickel-silver-octave-vents	assembled	bore	23 tone holes including explicit 0.81x0.70 mm 1st/2nd/3rd octave vents (holes 1-3), half-hole (6), and lower/bell keys through Bb3 (23)

@@ -1,0 +1,105 @@
+frankensim.specimen-dimensions.v1
+part	feature	quantity	value_si	unit	sigma_si	route	source_id	note
+bore	station-00000	axial-position	0	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	reed-tip-equiv
+bore	station-00000	diameter	0.00174	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	reed-tip-equiv
+bore	station-00070	axial-position	0.007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	reed-blade-entry
+bore	station-00070	diameter	0.00174	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	reed-blade-entry
+bore	station-00250	axial-position	0.025	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	staple-top
+bore	station-00250	diameter	0.0024	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	staple-top
+bore	station-00720	axial-position	0.072	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	staple-cork-exit
+bore	station-00720	diameter	0.0043	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	staple-cork-exit
+bore	station-01050	axial-position	0.105	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s1
+bore	station-01050	diameter	0.0052	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s1
+bore	station-01580	axial-position	0.158	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s2
+bore	station-01580	diameter	0.00665	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s2
+bore	station-02010	axial-position	0.201	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s3
+bore	station-02010	diameter	0.00765	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s3
+bore	station-02460	axial-position	0.246	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s4
+bore	station-02460	diameter	0.00875	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-s4
+bore	station-02950	axial-position	0.295	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-tenon
+bore	station-02950	diameter	0.00995	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	upper-tenon
+bore	station-03510	axial-position	0.351	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s1
+bore	station-03510	diameter	0.01135	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s1
+bore	station-04100	axial-position	0.41	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s2
+bore	station-04100	diameter	0.01285	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s2
+bore	station-04750	axial-position	0.475	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s3
+bore	station-04750	diameter	0.01455	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	lower-s3
+bore	station-05520	axial-position	0.552	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-throat
+bore	station-05520	diameter	0.0165	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-throat
+bore	station-05760	axial-position	0.576	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-1
+bore	station-05760	diameter	0.019	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-1
+bore	station-06050	axial-position	0.605	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-2
+bore	station-06050	diameter	0.0242	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-2
+bore	station-06300	axial-position	0.63	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-3
+bore	station-06300	diameter	0.0315	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-flare-3
+bore	station-06480	axial-position	0.648	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-rim
+bore	station-06480	diameter	0.038	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bell-rim
+tone-holes	hole-01	axial-position	0.074	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-2-upper (upper)
+tone-holes	hole-01	hole-diameter	0.00081	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-2-upper (upper)
+tone-holes	hole-01	hole-length-shortest	0.0007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-2-upper (upper)
+tone-holes	hole-02	axial-position	0.104	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-3-high-eb (upper)
+tone-holes	hole-02	hole-diameter	0.00085	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-3-high-eb (upper)
+tone-holes	hole-02	hole-length-shortest	0.0007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-3-high-eb (upper)
+tone-holes	hole-03	axial-position	0.129	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-1-lower (upper)
+tone-holes	hole-03	hole-diameter	0.00081	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-1-lower (upper)
+tone-holes	hole-03	hole-length-shortest	0.0007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	octave-1-lower (upper)
+tone-holes	hole-04	axial-position	0.158	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-trill (upper)
+tone-holes	hole-04	hole-diameter	0.0031	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-trill (upper)
+tone-holes	hole-04	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-trill (upper)
+tone-holes	hole-05	axial-position	0.17	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	cs5-halfhole-aux (upper)
+tone-holes	hole-05	hole-diameter	0.003	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	cs5-halfhole-aux (upper)
+tone-holes	hole-05	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	cs5-halfhole-aux (upper)
+tone-holes	hole-06	axial-position	0.182	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	l1-halfhole-d5 (upper)
+tone-holes	hole-06	hole-diameter	0.0042	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	l1-halfhole-d5 (upper)
+tone-holes	hole-06	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	l1-halfhole-d5 (upper)
+tone-holes	hole-07	axial-position	0.201	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-vent (upper)
+tone-holes	hole-07	hole-diameter	0.0036	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-vent (upper)
+tone-holes	hole-07	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c5-vent (upper)
+tone-holes	hole-08	axial-position	0.213	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b4-l1 (upper)
+tone-holes	hole-08	hole-diameter	0.0048	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b4-l1 (upper)
+tone-holes	hole-08	hole-length-shortest	0.0085	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b4-l1 (upper)
+tone-holes	hole-09	axial-position	0.23	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-a (upper)
+tone-holes	hole-09	hole-diameter	0.0042	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-a (upper)
+tone-holes	hole-09	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-a (upper)
+tone-holes	hole-10	axial-position	0.2305	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-b (upper)
+tone-holes	hole-10	hole-diameter	0.0042	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-b (upper)
+tone-holes	hole-10	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb4-l2-b (upper)
+tone-holes	hole-11	axial-position	0.246	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	a4-l2 (upper)
+tone-holes	hole-11	hole-diameter	0.0047	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	a4-l2 (upper)
+tone-holes	hole-11	hole-length-shortest	0.0085	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	a4-l2 (upper)
+tone-holes	hole-12	axial-position	0.275	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	ab4-l3-key (upper)
+tone-holes	hole-12	hole-diameter	0.005	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	ab4-l3-key (upper)
+tone-holes	hole-12	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	ab4-l3-key (upper)
+tone-holes	hole-13	axial-position	0.304	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	g4-l3 (lower)
+tone-holes	hole-13	hole-diameter	0.007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	g4-l3 (lower)
+tone-holes	hole-13	hole-length-shortest	0.0055	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	g4-l3 (lower)
+tone-holes	hole-14	axial-position	0.321	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1-aux (lower)
+tone-holes	hole-14	hole-diameter	0.0046	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1-aux (lower)
+tone-holes	hole-14	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1-aux (lower)
+tone-holes	hole-15	axial-position	0.337	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1 (lower)
+tone-holes	hole-15	hole-diameter	0.0056	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1 (lower)
+tone-holes	hole-15	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	fs4-r1 (lower)
+tone-holes	hole-16	axial-position	0.351	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	f4-forked (lower)
+tone-holes	hole-16	hole-diameter	0.0073	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	f4-forked (lower)
+tone-holes	hole-16	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	f4-forked (lower)
+tone-holes	hole-17	axial-position	0.365	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	e4-r2 (lower)
+tone-holes	hole-17	hole-diameter	0.0067	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	e4-r2 (lower)
+tone-holes	hole-17	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	e4-r2 (lower)
+tone-holes	hole-18	axial-position	0.398	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	eb4-r3-key (lower)
+tone-holes	hole-18	hole-diameter	0.0068	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	eb4-r3-key (lower)
+tone-holes	hole-18	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	eb4-r3-key (lower)
+tone-holes	hole-19	axial-position	0.431	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	d4-r3 (lower)
+tone-holes	hole-19	hole-diameter	0.0082	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	d4-r3 (lower)
+tone-holes	hole-19	hole-length-shortest	0.006	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	d4-r3 (lower)
+tone-holes	hole-20	axial-position	0.463	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	db4-pinky (lower)
+tone-holes	hole-20	hole-diameter	0.0085	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	db4-pinky (lower)
+tone-holes	hole-20	hole-length-shortest	0.0065	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	db4-pinky (lower)
+tone-holes	hole-21	axial-position	0.499	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c4-pinky (lower)
+tone-holes	hole-21	hole-diameter	0.0096	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c4-pinky (lower)
+tone-holes	hole-21	hole-length-shortest	0.0065	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	c4-pinky (lower)
+tone-holes	hole-22	axial-position	0.539	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b3-bell-key (lower)
+tone-holes	hole-22	hole-diameter	0.011	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b3-bell-key (lower)
+tone-holes	hole-22	hole-length-shortest	0.007	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	b3-bell-key (lower)
+tone-holes	hole-23	axial-position	0.585	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb3-bell-vent (bell)
+tone-holes	hole-23	hole-diameter	0.0125	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb3-bell-vent (bell)
+tone-holes	hole-23	hole-length-shortest	0.0075	m	unstated	authored-estimate	oboe-conservatoire-loree-authored-v1	bb3-bell-vent (bell)

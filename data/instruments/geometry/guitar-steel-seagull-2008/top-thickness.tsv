@@ -1,0 +1,6 @@
+frankensim.specimen-thickness-points.v1
+point	x_mm	y_mm	thickness_mm
+upper-bout	110	0	3.00
+bridge-zone	290	0	3.00
+lower-bout-mid	375	110	2.60
+lower-bout-edge	475	0	2.00

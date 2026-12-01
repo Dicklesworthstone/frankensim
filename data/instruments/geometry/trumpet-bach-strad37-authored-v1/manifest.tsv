@@ -1,0 +1,7 @@
+frankensim.specimen-manifest.v1
+specimen_id	trumpet-bach-strad37-authored-v1
+instrument	Bach Stradivarius 180S37 Bb Trumpet (11.66 mm ML bore, 122.24 mm bell)
+length_m	1.4187
+bell_diameter_mm	122.24
+valve_bore_mm	11.66
+mesh_3d_obj	trumpet-bach-strad37.obj

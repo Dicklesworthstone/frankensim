@@ -1,0 +1,20 @@
+frankensim.oboe-reed-mechanics.v1
+parameter	value	unit	route	source_id	note
+cane_species	Arundo donax (wet saturated)	-	published-typical	Standard Conservatoire oboe reed cane	Moisture-saturated playing state
+rho_wet	880	kg/m3	authored-estimate	Dry cane ~540 kg/m3 + ~63% water saturation	Used in cantilever modal mass integral
+E_L_wet	8.5e9	Pa	authored-estimate	Wet longitudinal modulus (vs 12-15 GPa dry strips)	Used in Euler-Bernoulli flexural integral
+E_T_wet	6.5e8	Pa	authored-estimate	Wet transverse modulus	Used in Donnell shallow cylindrical shell membrane stiffening term
+arch_radius_R	0.0044	m	published-typical	10.5 mm oboe tube cane gouged radius	Explains why curved oboe reed blades are ~5x stiffer than flat cantilevers
+scrape_length	0.011	m	published-typical	Standard 11 mm French/American oboe scrape	Tip 0.06 mm -> heart 0.48 mm -> back 0.58 mm (Hodge gouge 0.58-0.60 mm)
+tip_width	0.0071	m	published-typical	7.1 mm Conservatoire oboe reed tip	Tapers to 5.2 mm at back of scrape
+m_blade_eff_bare	3.2131e-06	kg	derived	Euler-Bernoulli first-mode integral over scraped wet blade	Bare single-blade tip-referenced mass
+k_bend_single	1406.77	N/m	derived	Flexural cantilever stiffness of tapered single blade	Flat-beam contribution alone
+k_shell_single	3187.32	N/m	derived	Curved-arch cylindrical shell membrane stiffening (c_mem=0.14)	Dominant stiffening closing gap to measured P_M
+reed_mass_h	9.6066e-06	kg	derived	Opening-coordinate effective mass (paired blades + lip skin coupling)	Replaces borrowed clarinet mass
+reed_stiffness_h	2297.04	N/m	derived	Opening-coordinate effective stiffness k_h = (k_bend + k_shell)/2	Consistent with Almeida et al. (2007) closing pressure
+reed_freq_bare_hz	6018.1	Hz	derived	Unloaded curved-arch wet cane blade resonance	Unloaded bare curved-shell mode (~6.0 kHz); drops to 2461 Hz (near 2.5-3.2 kHz played band) under embouchure lip mass loading
+reed_freq_lip_hz	2461.1	Hz	derived	Embouchure-loaded operating reed resonance	Supports clean Db4 through Eb6 (1244.5 Hz) oscillation
+reed_damping_zeta	0.145	-	derived	Wet cane internal hysteresis (~0.04) + embouchure lip tissue damping (~0.105)	Replaces borrowed clarinet damping
+reed_rest_opening_h0	0.000360	m	derived	Almeida et al. (2007) ~2.0 mm2 / 5.6 mm equivalent slit width	Lip-loaded rest gap
+reed_closing_pressure_pm	14894	Pa	derived	P_M = k_h * h0 / S_r (S_r = 55.5 mm2)	Inside Almeida et al. (2007) 14-20 kPa oboe range
+eb6_blowing_pressure_pa	11400	Pa	derived	Extrapolation of Fuks & Sundberg (1996) Table A6 Ob2 ff (+3 cm H2O/semitone above Bb5 118 cm H2O -> ~116-133 cm H2O)	High-register Eb6 (1244.5 Hz) blowing pressure

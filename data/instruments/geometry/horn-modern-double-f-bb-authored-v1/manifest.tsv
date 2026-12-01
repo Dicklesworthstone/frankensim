@@ -1,0 +1,9 @@
+frankensim.specimen-manifest.v1
+specimen_id	horn-modern-double-f-bb-authored-v1
+instrument	Modern F/Bb Double French Horn (Schmid Bb + matched F-branch + Paxman 3A + 3D cupped hand-in-bell)
+bb_length_m	2.9107
+f_length_m	3.8057
+bell_diameter_mm	314.3
+hand_in_bell_obj	hand-in-bell-cupped.obj
+mesh_3d_obj	horn-double-f-bb.obj
+provenance	Published Schmid Bb bore (Kemp et al. 2008), Paxman 3A ends, Kruspe bell; F-side branch, valve loops, horn lip, and 3D cupped hand-in-bell calibrated to Dell et al. (ISMA 2010) -7..-43 c band are derived/authored-estimate

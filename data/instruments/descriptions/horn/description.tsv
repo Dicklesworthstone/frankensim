@@ -1,0 +1,10 @@
+frankensim.lip-description.v1
+key	value	unit	status	source
+description_id	horn-modern-double-f-bb-hand-authored-v1	-	authored	-
+family	horn, modern F/Bb double French horn with 3D cupped right hand-in-bell and authored horn player lip; speaks A3, D4, Db5, D5, Eb5	-	authored	-
+specimen_dir	data/instruments/geometry/horn-modern-double-f-bb-authored-v1	path	authored-estimate	Modern F/Bb double horn (Kemp et al. 2008 Bb Schmid + Alexander 103 / Kruspe bell + Paxman 3A mouthpiece + 3D horn-double-f-bb.obj + 3D hand-in-bell-cupped.obj + valve loops)
+head_bb_hand_open	data/instruments/descriptions/horn/horn-bb-hand-open.head	path	authored-estimate	Bb side open with cupped hand-in-bell (r_exit = 55 mm; Dell et al. ISMA 2010 hand-in-bell pitch shifts & +3 dB upper-partial impedance boost)
+head_bb_hand_v2_db5	data/instruments/descriptions/horn/horn-bb-hand-v2-db5.head	path	authored-estimate	Bb side 2nd-valve (+145 mm) with cupped hand-in-bell (r_exit = 55 mm); speaks high register cleanly (p10 = 537.9 Hz, p11 = 587.3 Hz D5 at RMS 0.109, 0 clips)
+lip.model	Authored horn player lip for 16.6 mm Paxman 3A cup (fL1=220 Hz, QL1=10.5, 1/mu=0.16 m2/kg, b=8.0 mm, H0=0.25 mm)	-	authored-estimate	Informed by Yoshikawa (1995) and Newton, Campbell & Gilbert (2008); replaces borrowed trombone-rig latex lip
+hand_in_bell.model	3D cupped right hand mesh (hand-in-bell-cupped.obj) + equivalent-area bell profile (depth 150 mm, palm area 55 cm2, exit radius 55 mm)	-	authored-estimate	Produces Dell et al. (ISMA 2010) / Watts (2009) lowering of upper resonances and +3-4 dB boost in partials 8-11 enabling high-register Db5/D5/Eb5 speech
+output.prefix	Horn	-	authored	UIowa MIS name prefix

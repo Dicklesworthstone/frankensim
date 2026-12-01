@@ -1,0 +1,12 @@
+frankensim.specimen.v1
+key	value
+specimen_id	oboe-conservatoire-loree-authored-v1
+maker	Conservatoire Loree-class (authored-estimate)
+model	Modern full-Conservatoire oboe with 47 mm brass staple, 25 mm cane reed, concave bell, and 3 explicit octave vents
+family	oboe
+nominal_pitch	C (A4=440 Hz, compass Bb3-G6; verified Db4 through Eb6)
+reference_state	assembled
+length_m	0.648
+source_ids	oboe-conservatoire-loree-authored-v1
+mesh_3d	oboe-conservatoire.obj
+provenance	Synthesized from Nederveen & de Bruijn (1967), Plitnik & Strong (1979) Strasser concave bell, US 6,124,537 / Fox octave vent sizing (0.81 x 0.70 mm), and curved-shell Arundo donax reed derivation

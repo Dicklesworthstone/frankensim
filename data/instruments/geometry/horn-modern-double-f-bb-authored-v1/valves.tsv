@@ -1,0 +1,8 @@
+frankensim.brass-valves.v1
+side	valve	semitones	loop_length_m	bore_radius_m	status	note
+Bb	V1	2	0.3565	0.00605	derived	Geometric whole-tone Bb loop (L*(2^(2/12)-1))
+Bb	V2	1	0.1731	0.00605	derived	Geometric semitone Bb loop; horn-bb-hand-v2-db5.head uses 0.145 m hand-loaded slide tuning (p10=537.9 Hz, p11=587.3 Hz D5)
+Bb	V3	3	0.5508	0.00605	derived	Geometric minor-third Bb loop
+F	V1	2	0.4660	0.00605	derived	Geometric whole-tone F-side loop
+F	V2	1	0.2263	0.00605	derived	Geometric semitone F-side loop
+F	V3	3	0.7200	0.00605	derived	Geometric minor-third F-side loop

@@ -1,0 +1,13 @@
+frankensim.hand-in-bell.v1
+z_from_rim_mm	bell_radius_mm	effective_radius_mm	equiv_occlusion_cm2	status
+150.00	38.263	38.263	0.000	authored-estimate
+135.00	40.557	36.090	10.757	authored-estimate
+120.00	44.583	34.492	25.068	authored-estimate
+105.00	47.081	31.402	38.657	authored-estimate
+90.00	48.573	28.267	49.018	authored-estimate
+75.00	53.450	33.528	54.437	authored-estimate
+60.00	62.945	47.346	54.050	authored-estimate
+45.00	75.760	63.501	53.635	authored-estimate
+30.00	93.950	73.545	107.372	authored-estimate
+15.00	118.405	72.214	276.616	authored-estimate
+0.00	157.150	55.000	680.818	authored-estimate

@@ -1,0 +1,5 @@
+frankensim.specimen-unknowns.v1
+id	what	bound	correlation_group	blocks	route
+u-reed-mechanics	Double-blade Arundo donax cane mass (9.61e-6 kg), curved-shell stiffness (2297 N/m), lip-loaded resonance (2461 Hz), and damping (0.145) derived from first principles in reed-blade-derivation.tsv (replaces borrowed clarinet placeholders).	almeida-2007-range	reed	same-specimen reed measurement only	derived
+u-modern-bore	Modern Conservatoire Loree-class bore and concave bell synthesized from Nederveen (1967) + Plitnik & Strong (1979) Strasser bell + US 6,124,537 / Fox octave vent dimensions.	conservatoire-typical	bore	same-specimen bore measurement only	authored-estimate
+u-eb6-octave-vents	1st (hole 3, 129 mm), 2nd (hole 1, 74 mm), and 3rd/Eb6 (hole 2, 104 mm) octave vents explicitly dimensioned at 0.81-0.85 mm x 0.70 mm and verified through Eb6 (1244.5 Hz).	us6124537-fox-range	lattice	same-specimen octave-vent measurement only	derived

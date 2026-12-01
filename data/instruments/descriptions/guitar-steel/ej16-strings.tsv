@@ -1,0 +1,113 @@
+frankensim.matdb-source.v1
+observation	daddario-ej16-2484	D'Addario EJ16 Phosphor Bronze Light (.012-.053) strings at Seagull 2008 24.84 in (0.630936 m) speaking length	Linear mass densities from D'Addario Tension Chart 13934 (PL012, PL016, PB024, PB032, PB042, PB053); SI tensions T = mu (2 L f)^2 at L = 0.630936 m (total 689.58 N); bending stiffness EI = E_steel pi d_core^4 / 64 with E_steel = 205 GPa (authored-estimate standard hex core gauges 0.017/0.015/0.014/0.013 in for wound E2-G3, full wire diameter for plain steel B3-E4)	Borrowed gauge-matched set for Seagull factory A6 LT; core EI and metallic loss factors are authored-estimate
+scalar	scale-length	daddario-ej16-2484	scale_length	0.630936	m	constant
+uncertainty	scale-length	unstated	-	-	-	-
+validity	scale-length	temperature_known	0	0	1
+scalar	diameter-e2	daddario-ej16-2484	diameter_e2	0.0013462	m	constant
+uncertainty	diameter-e2	unstated	-	-	-	-
+validity	diameter-e2	temperature_known	0	0	1
+scalar	tension-e2	daddario-ej16-2484	tension_e2	109.98	N	constant
+uncertainty	tension-e2	unstated	-	-	-	-
+validity	tension-e2	temperature_known	0	0	1
+scalar	linear-density-e2	daddario-ej16-2484	linear_density_e2	0.01017226	kg/m	constant
+uncertainty	linear-density-e2	unstated	-	-	-	-
+validity	linear-density-e2	temperature_known	0	0	1
+scalar	bending-stiffness-e2	daddario-ej16-2484	bending_stiffness_e2	0.0003498277943	N*m^2	constant
+uncertainty	bending-stiffness-e2	unstated	-	-	-	-
+validity	bending-stiffness-e2	temperature_known	0	0	1
+scalar	eta-f-e2	daddario-ej16-2484	loss_coefficient_friction_e2	2.5e-05	1	constant
+uncertainty	eta-f-e2	unstated	-	-	-	-
+validity	eta-f-e2	temperature_known	0	0	1
+scalar	eta-b-e2	daddario-ej16-2484	loss_coefficient_bending_e2	0.006	1	constant
+uncertainty	eta-b-e2	unstated	-	-	-	-
+validity	eta-b-e2	temperature_known	0	0	1
+scalar	diameter-a2	daddario-ej16-2484	diameter_a2	0.0010668	m	constant
+uncertainty	diameter-a2	unstated	-	-	-	-
+validity	diameter-a2	temperature_known	0	0	1
+scalar	tension-a2	daddario-ej16-2484	tension_a2	126.35	N	constant
+uncertainty	tension-a2	unstated	-	-	-	-
+validity	tension-a2	temperature_known	0	0	1
+scalar	linear-density-a2	daddario-ej16-2484	linear_density_a2	0.006557803	kg/m	constant
+uncertainty	linear-density-a2	unstated	-	-	-	-
+validity	linear-density-a2	temperature_known	0	0	1
+scalar	bending-stiffness-a2	daddario-ej16-2484	bending_stiffness_a2	0.0002120428645	N*m^2	constant
+uncertainty	bending-stiffness-a2	unstated	-	-	-	-
+validity	bending-stiffness-a2	temperature_known	0	0	1
+scalar	eta-f-a2	daddario-ej16-2484	loss_coefficient_friction_a2	3e-05	1	constant
+uncertainty	eta-f-a2	unstated	-	-	-	-
+validity	eta-f-a2	temperature_known	0	0	1
+scalar	eta-b-a2	daddario-ej16-2484	loss_coefficient_bending_a2	0.006	1	constant
+uncertainty	eta-b-a2	unstated	-	-	-	-
+validity	eta-b-a2	temperature_known	0	0	1
+scalar	diameter-d3	daddario-ej16-2484	diameter_d3	0.0008128	m	constant
+uncertainty	diameter-d3	unstated	-	-	-	-
+validity	diameter-d3	temperature_known	0	0	1
+scalar	tension-d3	daddario-ej16-2484	tension_d3	128.8	N	constant
+uncertainty	tension-d3	unstated	-	-	-	-
+validity	tension-d3	temperature_known	0	0	1
+scalar	linear-density-d3	daddario-ej16-2484	linear_density_d3	0.003753388	kg/m	constant
+uncertainty	linear-density-d3	unstated	-	-	-	-
+validity	linear-density-d3	temperature_known	0	0	1
+scalar	bending-stiffness-d3	daddario-ej16-2484	bending_stiffness_d3	0.0001609054554	N*m^2	constant
+uncertainty	bending-stiffness-d3	unstated	-	-	-	-
+validity	bending-stiffness-d3	temperature_known	0	0	1
+scalar	eta-f-d3	daddario-ej16-2484	loss_coefficient_friction_d3	3.5e-05	1	constant
+uncertainty	eta-f-d3	unstated	-	-	-	-
+validity	eta-f-d3	temperature_known	0	0	1
+scalar	eta-b-d3	daddario-ej16-2484	loss_coefficient_bending_d3	0.005	1	constant
+uncertainty	eta-b-d3	unstated	-	-	-	-
+validity	eta-b-d3	temperature_known	0	0	1
+scalar	diameter-g3	daddario-ej16-2484	diameter_g3	0.0006096	m	constant
+uncertainty	diameter-g3	unstated	-	-	-	-
+validity	diameter-g3	temperature_known	0	0	1
+scalar	tension-g3	daddario-ej16-2484	tension_g3	127.61	N	constant
+uncertainty	tension-g3	unstated	-	-	-	-
+validity	tension-g3	temperature_known	0	0	1
+scalar	linear-density-g3	daddario-ej16-2484	linear_density_g3	0.002086168	kg/m	constant
+uncertainty	linear-density-g3	unstated	-	-	-	-
+validity	linear-density-g3	temperature_known	0	0	1
+scalar	bending-stiffness-g3	daddario-ej16-2484	bending_stiffness_g3	0.0001196277778	N*m^2	constant
+uncertainty	bending-stiffness-g3	unstated	-	-	-	-
+validity	bending-stiffness-g3	temperature_known	0	0	1
+scalar	eta-f-g3	daddario-ej16-2484	loss_coefficient_friction_g3	4e-05	1	constant
+uncertainty	eta-f-g3	unstated	-	-	-	-
+validity	eta-f-g3	temperature_known	0	0	1
+scalar	eta-b-g3	daddario-ej16-2484	loss_coefficient_bending_g3	0.005	1	constant
+uncertainty	eta-b-g3	unstated	-	-	-	-
+validity	eta-b-g3	temperature_known	0	0	1
+scalar	diameter-b3	daddario-ej16-2484	diameter_b3	0.0004064	m	constant
+uncertainty	diameter-b3	unstated	-	-	-	-
+validity	diameter-b3	temperature_known	0	0	1
+scalar	tension-b3	daddario-ej16-2484	tension_b3	98.3	N	constant
+uncertainty	tension-b3	unstated	-	-	-	-
+validity	tension-b3	temperature_known	0	0	1
+scalar	linear-density-b3	daddario-ej16-2484	linear_density_b3	0.001012725	kg/m	constant
+uncertainty	linear-density-b3	unstated	-	-	-	-
+validity	linear-density-b3	temperature_known	0	0	1
+scalar	bending-stiffness-b3	daddario-ej16-2484	bending_stiffness_b3	0.0002744976033	N*m^2	constant
+uncertainty	bending-stiffness-b3	unstated	-	-	-	-
+validity	bending-stiffness-b3	temperature_known	0	0	1
+scalar	eta-f-b3	daddario-ej16-2484	loss_coefficient_friction_b3	1.5e-05	1	constant
+uncertainty	eta-f-b3	unstated	-	-	-	-
+validity	eta-f-b3	temperature_known	0	0	1
+scalar	eta-b-b3	daddario-ej16-2484	loss_coefficient_bending_b3	0.002	1	constant
+uncertainty	eta-b-b3	unstated	-	-	-	-
+validity	eta-b-b3	temperature_known	0	0	1
+scalar	diameter-e4	daddario-ej16-2484	diameter_e4	0.0003048	m	constant
+uncertainty	diameter-e4	unstated	-	-	-	-
+validity	diameter-e4	temperature_known	0	0	1
+scalar	tension-e4	daddario-ej16-2484	tension_e4	98.54	N	constant
+uncertainty	tension-e4	unstated	-	-	-	-
+validity	tension-e4	temperature_known	0	0	1
+scalar	linear-density-e4	daddario-ej16-2484	linear_density_e4	0.0005696692	kg/m	constant
+uncertainty	linear-density-e4	unstated	-	-	-	-
+validity	linear-density-e4	temperature_known	0	0	1
+scalar	bending-stiffness-e4	daddario-ej16-2484	bending_stiffness_e4	8.685275729e-05	N*m^2	constant
+uncertainty	bending-stiffness-e4	unstated	-	-	-	-
+validity	bending-stiffness-e4	temperature_known	0	0	1
+scalar	eta-f-e4	daddario-ej16-2484	loss_coefficient_friction_e4	1.5e-05	1	constant
+uncertainty	eta-f-e4	unstated	-	-	-	-
+validity	eta-f-e4	temperature_known	0	0	1
+scalar	eta-b-e4	daddario-ej16-2484	loss_coefficient_bending_e4	0.002	1	constant
+uncertainty	eta-b-e4	unstated	-	-	-	-
+validity	eta-b-e4	temperature_known	0	0	1

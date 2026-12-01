@@ -1,0 +1,4 @@
+frankensim.specimen-frames.v1
+part	origin	axis_x	axis_y	axis_z	note
+bore	reed tip on bore axis (x = 0)	+x along straight bore axis toward bell rim (0.648 m)	radial	radial	Straight axisymmetric bore; oboe-conservatoire.obj aligns bore along +z from reed tip (z=0) to bell rim (z=0.648 m)
+tone-holes	reed tip on bore axis (x = 0)	+x along bore axis	unstated	unstated	Octave vents 1-3 use 0.70 mm metal chimney insert depth

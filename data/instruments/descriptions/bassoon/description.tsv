@@ -1,0 +1,43 @@
+frankensim.wind-description.v1
+key	value	unit	status	source
+description_id	bassoon-german-heckel-authored-v1	-	authored	-
+family	bassoon, double reed, modern German-system Heckel conical bore (2.555 m including 55 mm conical reed channel) with 26 tone holes; resolves D2 at mf, C3, Bb3, and C5	-	authored	-
+specimen_dir	data/instruments/geometry/bassoon-german-heckel-authored-v1	path	authored-estimate	Modern German-system Heckel-class bore, 26 tone holes, conical reed channel (1.48 cm3), and 3D folded OBJ mesh (bassoon-german-heckel.obj); constructed from open acoustics literature without using restricted Burton (1975) dissertation tables
+fingering_chart	data/instruments/geometry/bassoon-german-heckel-authored-v1/fingerings.tsv	path	authored-estimate	Complete chromatic chart Bb1 through C5 (including D2, C3, Bb3, C5); historical Heckel1 chart also resolved for Almenraeder r10/r11 boot F# and A-up/Bb-up keys
+bore.interpolation	linear radius between consecutive stations (cone), cylinder when equal	-	authored	Conical cane reed channel (0..55 mm) + Heckel #2 bocal (55..379 mm) + wing + boot U-bend + long joint + bell (2.555 m total)
+tonehole.diameter_quantity	hole-diameter	-	authored-estimate	bassoon-german-heckel-authored-v1/dimensions.tsv (26 holes including whisper vent & high-A/C/D wing speaker vents)
+tonehole.height_quantity	chimney-height	-	authored-estimate	Oblique wing/boot chimneys (11-31 mm) and short long-joint/bell pad chimneys (5-8 mm)
+tonehole.opening	1 for holes in the fingering open set, 0 otherwise	-	authored-estimate	bassoon-german-heckel-authored-v1/fingerings.tsv
+mouthpiece.part	-	-	authored	Conical 55 mm double-reed channel (1.48 cm3) is explicitly modelled as bore stations 0..55 mm
+reed.rest_opening_m	0.00105	m	authored-estimate	Scraped wet Arundo donax German bassoon cane reed (tip ellipse 14.5 x 1.05 mm, rest area ~11.0 mm2); see reed-channel.tsv
+reed.width_m	0.0105	m	derived	S_inf / h0 = 11.0 mm2 / 1.05 mm equivalent slit width
+reed.closing_pressure_pa	5100	Pa	authored-estimate	Wet scraped Arundo donax cane reed closing pressure (vs stiff plastic Selmer 270M 7.1-9.5 kPa in Grothe 2014), placing Hopf threshold ~1.7 kPa so Fuks & Sundberg Bn1 mf (1961 Pa, ratio 0.385) speaks D2 cleanly
+reed.stiffness_n_m	136	N/m	derived	Opening-coordinate stiffness k_h = P_M * S_r / h0 with S_r = 28 mm2 (consistent with Grothe 2014 26 mm2 +- factor 2)
+reed.mass_kg	2.10e-6	kg	derived	m_h = k_h / (2 pi 1280 Hz)^2 for wet cane blade resonance f_r = 1280 Hz
+reed.damping_ratio	0.14	-	authored-estimate	Wet cane internal + lip damping (Q_r ~ 3.57, inside Grothe 2014 factor-2 uncertainty)
+reed.staple_recovery_cp	0.75	-	derived	Almeida, Vergez & Causse (2007) conical diffuser pressure recovery C_p in [0.7, 0.8]; metadata row (not emitted by lower_reed_performance.py/instrument_input.rs; injected by bassoon/render.sh as staple_recovery 0.75 2.8e-5)
+reed.staple_recovery_area_m2	2.8e-5	m2	derived	Bassoon reed throat cross-section pi*(3.0 mm)^2 = 28.3 mm2 (diameter 6.0 mm at reed-throat); paired with reed.staple_recovery_cp in bassoon/render.sh
+reed.operating_blowing_pa	1961	Pa	published-measured	Fuks & Sundberg (1996) Table A7 player Bn1 D2 mf mean (20 cm H2O = 1961 Pa); held as fixed operating point by lower_reed_performance.py and music_render instrument --lower; bassoon/render.sh applies per-note Bn1 pressures (D2 1961, C3 2200, Bb3 2600, C5 3800 Pa)
+reed.constriction_noise_seed	7	-	authored	Oldham & Ukpoho (1990) third-octave slit turbulence noise
+reed.constriction_noise_duct_radius_m	0.0021	m	derived	Bocal tip radius 2.1 mm
+ambient.gas_pack	breath-woodwind-exhaled-coltman1966-nederveen1969	-	published-model	Exhaled breath gas pack
+exterior.temperature_k	293.15	K	authored	20 C dry room air
+exterior.pressure_pa	101325	Pa	authored	Standard atmosphere
+exterior.relative_humidity	0	-	authored	Dry room air
+observer.record	baffled_outlet 0 0 0.5 32 128 4800	-	authored	Standard woodwind receiver
+observer.law	iso9613	-	published-model	ISO 9613 exterior absorption
+observer.termination	flanged	-	authored	Flanged termination
+audio.rate_hz	48000	Hz	authored	48 kHz mechanics & output clock
+audio.full_scale_pa	20	Pa	authored	PCM scale
+audio.duration_s	2.65	s	authored	Standard note duration
+compile_limits	600000 8192	-	authored	Solver limits
+gesture.control_rate_hz	48000	Hz	authored	Control rate
+gesture.attack_start_s	0.15	s	authored	Attack start
+gesture.attack_s	0.02	s	authored	Attack ramp
+gesture.release_start_s	2.45	s	authored	Release start
+gesture.release_s	0.06	s	authored	Release ramp
+player.level	mf	-	published-measured	Fuks & Sundberg (1996) Bn1 mf
+player.pressure_table	-	-	authored	Fixed operating point (reed.operating_blowing_pa = 1961 Pa) during raw lowering; bassoon/render.sh overrides per-note Bn1 pressures
+player.extrapolation_semitones_max	1	semitone	authored	Unused
+player.pressure_round_pa	1	Pa	authored	Rounding
+output.prefix	Bassoon	-	authored	UIowa MIS name prefix

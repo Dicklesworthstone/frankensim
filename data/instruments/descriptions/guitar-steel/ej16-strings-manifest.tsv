@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	guitar-steel-ej16-seagull2008
+redistribution	permitted	Published D'Addario EJ16 gauge and unit-weight facts with derived SI tensions at Seagull 24.84 in scale and authored-estimate core bending stiffness and damping
+citation	D'Addario Tension Chart 13934 (PL012, PL016, PB024, PB032, PB042, PB053); Seagull 2008 S6 Cedar Original spec table (24.84 in = 0.630936 m scale)
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	ej16-strings.tsv	material-tsv-v1

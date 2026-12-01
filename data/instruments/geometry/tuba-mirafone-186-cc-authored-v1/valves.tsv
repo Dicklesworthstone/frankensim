@@ -1,0 +1,6 @@
+frankensim.brass-valves.v1
+valve	semitones	loop_length_m	bore_radius_m	splice_x_m	status	note
+V1	2	0.6130	0.0098	0.8741	derived	Whole-tone rotary valve loop in 19.6 mm valve section (plays Bb2/F2/Bb1)
+V2	1	0.2975	0.0098	1.0141	derived	Semitone rotary valve loop in 19.6 mm valve section (plays B2/F#2/B1)
+V3	3	0.9465	0.0098	1.1541	derived	Minor-third rotary valve loop in 19.6 mm valve section
+V4	5	1.6760	0.0098	1.2741	derived	Perfect-fourth 4th rotary valve loop in 19.6 mm valve section (low G1/F1 register)

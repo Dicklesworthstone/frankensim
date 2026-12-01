@@ -1,0 +1,22 @@
+frankensim.specimen-fingerings.v1
+fingering	written	concert	register	open_holes	source_id	note
+bb3	Bb3	Bb3	first	-	oboe-conservatoire-loree-authored-v1	All holes closed (full Conservatoire oboe)
+b3	B3	B3	first	23	oboe-conservatoire-loree-authored-v1	Bell Bb3 vent (23) open
+c4	C4	C4	first	21,22,23	oboe-conservatoire-loree-authored-v1	Low C4
+db4	Db4	Db4	first	20,21,22,23	oboe-conservatoire-loree-authored-v1	Low Db4 (C#4)
+d4	D4	D4	first	19,21,22,23	oboe-conservatoire-loree-authored-v1	D4
+eb4	Eb4	Eb4	first	18,19,21,22,23	oboe-conservatoire-loree-authored-v1	Eb4
+e4	E4	E4	first	17,19,21,22,23	oboe-conservatoire-loree-authored-v1	E4
+f4	F4	F4	first	16,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	F4
+g4	G4	G4	first	13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	G4
+ab4	Ab4	Ab4	first	12,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	Ab4
+a4	A4	A4	first	11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	A4
+bb4	Bb4	Bb4	first	9,10,11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	Bb4
+b4	B4	B4	first	8,11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	B4
+c5	C5	C5	first	7,8,11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	C5
+d5	D5	D5	second	6,19,21,22,23	oboe-conservatoire-loree-authored-v1	D5 (half-hole L1 hole 6 open + D4 fingering)
+g5	G5	G5	second	3,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	G5 (1st/lower octave vent hole 3 open, 0.81x0.7 mm + G4)
+ab5	Ab5	Ab5	second	3,12,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	Ab5 (1st/lower octave vent hole 3 open, 0.81x0.7 mm + Ab4)
+a5	A5	A5	second	1,11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	A5 (2nd/upper octave vent hole 1 open, 0.81x0.7 mm + A4)
+c6	C6	C6	second	1,7,8,11,13,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	C6 (2nd/upper octave vent hole 1 + C5)
+eb6	Eb6	Eb6	third	1,6,10,14,15,17,19,21,22,23	oboe-conservatoire-loree-authored-v1	Eb6 (3rd register Conservatoire forked fingering: 2nd octave vent 1 + half-hole 6 + L2/L3 forked hole 10 + R1/R2 lower stack; verified live in 48 kHz music_render wind at 1269.29 Hz, +34.1 c vs Eb6 = 1244.51 Hz with pinched altissimo embouchure)

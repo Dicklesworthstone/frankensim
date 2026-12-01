@@ -1,0 +1,12 @@
+frankensim.specimen.v1
+key	value
+specimen_id	bassoon-german-heckel-authored-v1
+maker	Heckel-class German system (authored-estimate)
+model	Modern German Heckel-class bassoon with #2 bocal and 55 mm conical cane reed channel
+family	bassoon
+nominal_pitch	C (A4=440 Hz, compass Bb1-Eb5; verified D2 through C5)
+reference_state	assembled
+length_m	2.555
+source_ids	heckel-german-bassoon-authored-v1
+mesh_3d	bassoon-german-heckel.obj
+provenance	Constructed from open bassoon acoustics literature (Nederveen 1969, Fletcher & Rossing 1998, Grothe 2014, Hichwa-Rachor Heckel1 baseline) without using restricted dissertation tables

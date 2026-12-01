@@ -1,0 +1,13 @@
+frankensim.string-description.v1
+key	value	unit	status	source
+description_id	guitar-steel-seagull-s6-2008-dreadnought-v1	-	authored	-
+family	steel-string acoustic guitar (Seagull S6 Cedar Original, 2008 dreadnought)	-	authored	seagull-2008-spec-table
+specimen_dir	data/instruments/geometry/guitar-steel-seagull-2008	path	authored	seagull-2008-spec-table;authored-dreadnought-v1
+shell_table	data/instruments/geometry/guitar-steel-seagull-2008/shell-assembly-dreadnought.tsv	path	authored-estimate	seagull-2008-spec-table;inta-2007-top-grad;carcagno-2018-range
+mesh_3d_obj	data/instruments/geometry/guitar-steel-seagull-2008/guitar-steel-seagull-2008.obj	path	authored-estimate	parametric 3D dreadnought mesh (body, X-braces, bridge, neck, fretboard, headstock)
+body.top_pack	guitar-cedar-western-red-fpl-gtr282-shell.fsmatpk	-	published-measured	fpl-gtr-282 Western Red Cedar
+body.back_ribs_pack	guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk	-	derived	fpl-gtr-282 Black Cherry [0/90/0] 3-ply CLT laminate + Bremaud 2011 hardwood median loss
+body.braces_pack	guitar-spruce-sitka-fpl-gtr282-shell.fsmatpk	-	published-measured	fpl-gtr-282 Sitka spruce + Qiu 2026 loss
+body.bridge_pack	guitar-rosewood-brazilian-fpl-gtr282-bremaud2011-shell.fsmatpk	-	published-measured	rosewood surrogate for Indian rosewood bridge
+strings.pack	data/instruments/descriptions/guitar-steel/ej16-strings.tsv	path	published-spec	D'Addario EJ16 (.012-.053) at Seagull 24.84 in (0.630936 m) scale
+strings.notes	E2,A2,D3,G3,B3,E4	-	authored	standard EADGBE tuning

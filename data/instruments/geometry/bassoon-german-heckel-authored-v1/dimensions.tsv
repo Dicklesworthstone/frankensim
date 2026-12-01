@@ -1,0 +1,138 @@
+frankensim.specimen-dimensions.v1
+part	feature	quantity	value_si	unit	sigma_si	route	source_id	note
+bore	station-00000	axial-position	0	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-tip-equiv
+bore	station-00000	diameter	0.0036	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-tip-equiv
+bore	station-00150	axial-position	0.015	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-blade-mid
+bore	station-00150	diameter	0.0056	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-blade-mid
+bore	station-00270	axial-position	0.027	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-throat
+bore	station-00270	diameter	0.006	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-throat
+bore	station-00420	axial-position	0.042	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-tube-mid
+bore	station-00420	diameter	0.0049	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	reed-tube-mid
+bore	station-00550	axial-position	0.055	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-tip
+bore	station-00550	diameter	0.0042	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-tip
+bore	station-01350	axial-position	0.135	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-q1
+bore	station-01350	diameter	0.0054	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-q1
+bore	station-02150	axial-position	0.215	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-mid
+bore	station-02150	diameter	0.0068	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-mid
+bore	station-02950	axial-position	0.295	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-q3
+bore	station-02950	diameter	0.0082	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bocal-q3
+bore	station-03790	axial-position	0.379	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-top-receiver
+bore	station-03790	diameter	0.0096	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-top-receiver
+bore	station-04700	axial-position	0.47	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s1
+bore	station-04700	diameter	0.011	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s1
+bore	station-05700	axial-position	0.57	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s2
+bore	station-05700	diameter	0.0126	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s2
+bore	station-06750	axial-position	0.675	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s3
+bore	station-06750	diameter	0.0142	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s3
+bore	station-07800	axial-position	0.78	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s4
+bore	station-07800	diameter	0.0158	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-s4
+bore	station-08900	axial-position	0.89	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-bottom
+bore	station-08900	diameter	0.0174	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	wing-bottom
+bore	station-10000	axial-position	1	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-small-1
+bore	station-10000	diameter	0.0184	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-small-1
+bore	station-11100	axial-position	1.11	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-small-2
+bore	station-11100	diameter	0.0194	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-small-2
+bore	station-12200	axial-position	1.22	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-septum-in
+bore	station-12200	diameter	0.0204	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-septum-in
+bore	station-12550	axial-position	1.255	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-ubend-mid
+bore	station-12550	diameter	0.0212	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-ubend-mid
+bore	station-12900	axial-position	1.29	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-septum-out
+bore	station-12900	diameter	0.022	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-septum-out
+bore	station-14000	axial-position	1.4	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-1
+bore	station-14000	diameter	0.0234	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-1
+bore	station-15150	axial-position	1.515	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-2
+bore	station-15150	diameter	0.0248	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-2
+bore	station-16300	axial-position	1.63	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-top
+bore	station-16300	diameter	0.0262	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	boot-large-top
+bore	station-17800	axial-position	1.78	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s1
+bore	station-17800	diameter	0.0286	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s1
+bore	station-19350	axial-position	1.935	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s2
+bore	station-19350	diameter	0.031	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s2
+bore	station-20900	axial-position	2.09	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s3
+bore	station-20900	diameter	0.0334	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-s3
+bore	station-22450	axial-position	2.245	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-top
+bore	station-22450	diameter	0.0358	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	long-top
+bore	station-23800	axial-position	2.38	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-mid
+bore	station-23800	diameter	0.0378	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-mid
+bore	station-24950	axial-position	2.495	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-pre-ring
+bore	station-24950	diameter	0.0394	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-pre-ring
+bore	station-25550	axial-position	2.555	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-rim
+bore	station-25550	diameter	0.0402	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bell-rim
+tone-holes	hole-01	axial-position	0.095	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	whisper-vent (bocal)
+tone-holes	hole-01	hole-diameter	0.0012	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	whisper-vent (bocal)
+tone-holes	hole-01	chimney-height	0.0025	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	whisper-vent (bocal)
+tone-holes	hole-02	axial-position	0.262	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-d-vent (bocal-wing)
+tone-holes	hole-02	hole-diameter	0.0036	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-d-vent (bocal-wing)
+tone-holes	hole-02	chimney-height	0.006	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-d-vent (bocal-wing)
+tone-holes	hole-03	axial-position	0.435	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-c-vent (wing)
+tone-holes	hole-03	hole-diameter	0.004	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-c-vent (wing)
+tone-holes	hole-03	chimney-height	0.011	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-c-vent (wing)
+tone-holes	hole-04	axial-position	0.545	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-a-vent (wing)
+tone-holes	hole-04	hole-diameter	0.0018	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-a-vent (wing)
+tone-holes	hole-04	chimney-height	0.014	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	high-a-vent (wing)
+tone-holes	hole-05	axial-position	0.7	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f3-l1-wing (wing)
+tone-holes	hole-05	hole-diameter	0.006	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f3-l1-wing (wing)
+tone-holes	hole-05	chimney-height	0.022	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f3-l1-wing (wing)
+tone-holes	hole-06	axial-position	0.768	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e3-l2-wing (wing)
+tone-holes	hole-06	hole-diameter	0.0074	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e3-l2-wing (wing)
+tone-holes	hole-06	chimney-height	0.026	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e3-l2-wing (wing)
+tone-holes	hole-07	axial-position	0.865	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d3-l3-wing (wing)
+tone-holes	hole-07	hole-diameter	0.0068	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d3-l3-wing (wing)
+tone-holes	hole-07	chimney-height	0.029	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d3-l3-wing (wing)
+tone-holes	hole-08	axial-position	0.94	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs3-wing-key (boot-small)
+tone-holes	hole-08	hole-diameter	0.0056	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs3-wing-key (boot-small)
+tone-holes	hole-08	chimney-height	0.012	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs3-wing-key (boot-small)
+tone-holes	hole-09	axial-position	0.995	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c3-r1-boot (boot-small)
+tone-holes	hole-09	hole-diameter	0.0072	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c3-r1-boot (boot-small)
+tone-holes	hole-09	chimney-height	0.021	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c3-r1-boot (boot-small)
+tone-holes	hole-10	axial-position	1.06	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b2-r2-boot (boot-small)
+tone-holes	hole-10	hole-diameter	0.0074	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b2-r2-boot (boot-small)
+tone-holes	hole-10	chimney-height	0.0225	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b2-r2-boot (boot-small)
+tone-holes	hole-11	axial-position	1.115	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-key-down (boot-small)
+tone-holes	hole-11	hole-diameter	0.0068	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-key-down (boot-small)
+tone-holes	hole-11	chimney-height	0.018	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-key-down (boot-small)
+tone-holes	hole-12	axial-position	1.175	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-r3-down (boot-small)
+tone-holes	hole-12	hole-diameter	0.0098	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-r3-down (boot-small)
+tone-holes	hole-12	chimney-height	0.027	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-r3-down (boot-small)
+tone-holes	hole-13	axial-position	1.185	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-small (boot-small)
+tone-holes	hole-13	hole-diameter	0.0054	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-small (boot-small)
+tone-holes	hole-13	chimney-height	0.011	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-small (boot-small)
+tone-holes	hole-14	axial-position	1.295	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-large (boot-large)
+tone-holes	hole-14	hole-diameter	0.011	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-large (boot-large)
+tone-holes	hole-14	chimney-height	0.0125	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	ab2-key-large (boot-large)
+tone-holes	hole-15	axial-position	1.335	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	g2-boot-large (boot-large)
+tone-holes	hole-15	hole-diameter	0.0104	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	g2-boot-large (boot-large)
+tone-holes	hole-15	chimney-height	0.0195	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	g2-boot-large (boot-large)
+tone-holes	hole-16	axial-position	1.39	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-up-double (boot-large)
+tone-holes	hole-16	hole-diameter	0.0076	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-up-double (boot-large)
+tone-holes	hole-16	chimney-height	0.0145	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	a2-up-double (boot-large)
+tone-holes	hole-17	axial-position	1.43	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r10-thumb (boot-large)
+tone-holes	hole-17	hole-diameter	0.0082	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r10-thumb (boot-large)
+tone-holes	hole-17	chimney-height	0.0185	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r10-thumb (boot-large)
+tone-holes	hole-18	axial-position	1.448	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r11-pinky (boot-large)
+tone-holes	hole-18	hole-diameter	0.008	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r11-pinky (boot-large)
+tone-holes	hole-18	chimney-height	0.0155	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	fs2-r11-pinky (boot-large)
+tone-holes	hole-19	axial-position	1.49	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-up-key (boot-large)
+tone-holes	hole-19	hole-diameter	0.006	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-up-key (boot-large)
+tone-holes	hole-19	chimney-height	0.014	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	bb2-up-key (boot-large)
+tone-holes	hole-20	axial-position	1.545	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f2-key (boot-large)
+tone-holes	hole-20	hole-diameter	0.0108	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f2-key (boot-large)
+tone-holes	hole-20	chimney-height	0.0225	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	f2-key (boot-large)
+tone-holes	hole-21	axial-position	1.685	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e2-pancake-key (long)
+tone-holes	hole-21	hole-diameter	0.0156	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e2-pancake-key (long)
+tone-holes	hole-21	chimney-height	0.0075	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	e2-pancake-key (long)
+tone-holes	hole-22	axial-position	1.815	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	eb2-key (long)
+tone-holes	hole-22	hole-diameter	0.0154	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	eb2-key (long)
+tone-holes	hole-22	chimney-height	0.0055	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	eb2-key (long)
+tone-holes	hole-23	axial-position	1.915	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d2-key (long)
+tone-holes	hole-23	hole-diameter	0.0178	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d2-key (long)
+tone-holes	hole-23	chimney-height	0.0072	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	d2-key (long)
+tone-holes	hole-24	axial-position	2.045	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs2-key (long)
+tone-holes	hole-24	hole-diameter	0.015	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs2-key (long)
+tone-holes	hole-24	chimney-height	0.005	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	cs2-key (long)
+tone-holes	hole-25	axial-position	2.19	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c2-key (long)
+tone-holes	hole-25	hole-diameter	0.0158	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c2-key (long)
+tone-holes	hole-25	chimney-height	0.0065	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	c2-key (long)
+tone-holes	hole-26	axial-position	2.345	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b1-bell-key (bell)
+tone-holes	hole-26	hole-diameter	0.0178	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b1-bell-key (bell)
+tone-holes	hole-26	chimney-height	0.0068	m	unstated	authored-estimate	heckel-german-bassoon-authored-v1	b1-bell-key (bell)

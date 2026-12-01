@@ -1,0 +1,12 @@
+frankensim-shell-assembly-options-v1
+# Seagull S6 Cedar Original (2008) 3D Dreadnought body, string E2 drive station
+window-hz 15 2000
+projection-work 549755813888
+reference-thickness-m 0.002750
+pack cedar @body
+pack cherry guitar-cherry-wild-3ply-fpl-gtr282-shell.fsmatpk
+pack spruce guitar-spruce-sitka-fpl-gtr282-shell.fsmatpk
+pack rosewood guitar-rosewood-brazilian-fpl-gtr282-bremaud2011-shell.fsmatpk
+bridge-component top
+bridge-direction 0 0 1
+bridge 0.290000 -0.027000
