@@ -82,11 +82,8 @@ def public_piece(piece, inputs):
     return spec
 
 
-def cases(piece, spec, card_dir, inputs):
-    """Two launch speeds at each of two physical positions, or two foot-force amplitudes."""
-    command = spec["command"]
-    if piece == "snare-off" and command == "snare-mic":
-        command = "snare-off-mic"
+def analysis_frames(piece):
+    """Maximum observation horizon shared by the render and the specimen bench."""
     if piece in ("crash", "ride"):
         duration = 9  # native WAV limit is 10 s; some reference tails exceed it
     elif piece == "hihat-open":
@@ -95,7 +92,15 @@ def cases(piece, spec, card_dir, inputs):
         duration = 4.5
     else:
         duration = 2.25
-    frames = max(round(duration * SAMPLE_RATE), spec.get("frames", 0))
+    return round(duration * SAMPLE_RATE)
+
+
+def cases(piece, spec, card_dir, inputs):
+    """Two launch speeds at each of two physical positions, or two foot-force amplitudes."""
+    command = spec["command"]
+    if piece == "snare-off" and command == "snare-mic":
+        command = "snare-off-mic"
+    frames = max(analysis_frames(piece), spec.get("frames", 0))
     positions = spec["positions"][:2]
     if len(positions) == 1:
         x, y = positions[0]

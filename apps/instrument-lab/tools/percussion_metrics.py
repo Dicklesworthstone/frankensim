@@ -96,7 +96,7 @@ def _decays(audio, sr, power):
     return result
 
 
-def describe(samples, sample_rate_hz):
+def describe(samples, sample_rate_hz, *, centroid_states=None):
     """Measure one finite mono or multichannel shot. Samples are frames first."""
     sr = sample_rate_hz
     audio = np.asarray(samples, dtype=np.float64)
@@ -150,19 +150,25 @@ def describe(samples, sample_rate_hz):
         center = round(ms * 0.001 * sr)
         clip = audio[center - half:center + half]
         centroid = None
+        state = "short"
         if len(clip) == len(window):
             f, p = _spectrum(clip, sr, window)
             energy = p.sum()
+            state = "quiet"
             if energy > min_window_energy:
                 centroid = float((f * p).sum() / energy)
-        result[f"centroid_{ms}ms_hz"] = centroid
+                state = "observed"
+        key = f"centroid_{ms}ms_hz"
+        result[key] = centroid
+        if centroid_states is not None:
+            centroid_states[key] = state
     result.update(_decays(audio, sr, power))
     return result
 
 
-def measure_wav(path):
+def measure_wav(path, *, max_frames=None, centroid_states=None):
     """Read native-rate integer PCM or IEEE float WAV, including 24-bit PCM."""
     sr, samples = wavfile.read(path)
     if samples.dtype == np.uint8:
         samples = samples.astype(np.float64) - 128
-    return describe(samples, sr)
+    return describe(samples[:max_frames], sr, centroid_states=centroid_states)

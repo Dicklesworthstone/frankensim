@@ -79,11 +79,13 @@ class AcceptanceBenchTests(unittest.TestCase):
             ranges.write_text(json.dumps(ref))
 
             def shot_result(binary, shot, cwd, out, deadline):
-                metrics = dict.fromkeys(ref["pieces"][shot["piece"]]["ranges"], 0.01)
+                spec = ref["pieces"][shot["piece"]]
+                metrics = dict.fromkeys(spec["ranges"], 0.01)
                 if shot["piece"] == "snare":
                     metrics["fraction_3000_10000"] += wire_share
                 return dict(**shot, id="{piece}-{velocity}-{position}".format(**shot),
-                            errors=[], metrics=metrics)
+                            errors=[], metrics=metrics,
+                            centroid_states={k: "quiet" for k in spec["unavailable"]})
 
             for seq, (wire_share, expected) in enumerate(((0.10, "pass"), (0, "fail"))):
                 out = root / str(seq)
@@ -94,6 +96,16 @@ class AcceptanceBenchTests(unittest.TestCase):
                 receipts = list(out.glob("*.receipt.json"))
                 self.assertEqual(len(receipts), 8)
                 self.assertTrue(all(json.loads(p.read_text())["bench_verdict"] == expected for p in receipts))
+
+    def test_late_hat_window_distinguishes_measured_quiet_from_missing_audio(self):
+        late = "centroid_1000ms_hz"
+        ref = {"ranges": {}, "spread": {}, "unavailable": {late: "no audible observations"},
+               "centroid_quiet_counts": {late: 3}}
+        for state in ("quiet", "short", "observed"):
+            shot = dict(id="hat", velocity=0, position=0, errors=[], metrics={late: None},
+                        centroid_states={late: state})
+            check_piece([shot], ref, "fraction_above_2000")
+            self.assertEqual(bool(shot["errors"]), state != "quiet")
 
     def test_subprocess_timeout_and_missing_receipt_fail_with_elapsed_time(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -4,9 +4,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from calibrate_percussion import RANGES, SOURCES, SPREAD, WIRE, bounds, calibrated_piece, verified_source
-from percussion_cases import PIECES
-from percussion_metrics import CENTROID_TIMES_MS, OCTAVES
+import numpy as np
+
+from calibrate_percussion import RANGES, SOURCES, SPREAD, WIRE, aligned_recording, bounds, calibrated_piece, verified_source
+from percussion_cases import PIECES, SAMPLE_RATE
+from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, describe
 
 
 class PercussionReferenceTests(unittest.TestCase):
@@ -57,6 +59,25 @@ class PercussionReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "integrity"):
                 verified_source(row, cache, fetch=False)
             self.assertEqual((cache / "shot.flac").read_bytes(), b"bad")
+
+    def test_horizon_preserves_quiet_tails_and_censors_cut_tones(self):
+        # A live 400 ms tone stopped by the recorder provides no 1 s centroid
+        # observation. A genuinely silent final 50 ms supports a quiet window.
+        frames = 2 * SAMPLE_RATE
+        t = np.arange(int(0.4 * SAMPLE_RATE)) / SAMPLE_RATE
+        ringing = np.int16(10000 * np.sin(2 * np.pi * 1000 * t))
+        short = aligned_recording(ringing, frames)
+        self.assertEqual(len(short), len(ringing))
+        states = {}
+        describe(short, SAMPLE_RATE, centroid_states=states)
+        self.assertEqual(states["centroid_1000ms_hz"], "short")
+        ringing[-SAMPLE_RATE // 20:] = 0
+        quiet = aligned_recording(ringing, frames)
+        self.assertEqual(len(quiet), frames)
+        describe(quiet, SAMPLE_RATE, centroid_states=states)
+        self.assertEqual(states["centroid_1000ms_hz"], "quiet")
+        self.assertEqual(states["centroid_10ms_hz"], "observed")
+        np.testing.assert_array_equal(aligned_recording(quiet, len(short)), ringing)
 
     def test_rounding_preserves_observed_extrema(self):
         for values in [(0.000000123456789987, 0.1261050123), (-0.123456789, -0.00123456789), (0.0, 1.0)]:

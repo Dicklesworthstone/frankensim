@@ -11,7 +11,7 @@ import sys
 import time
 import wave
 
-from percussion_cases import EXAMPLE, KIT_IDS, PIECES, SAMPLE_RATE, cases, public_piece
+from percussion_cases import EXAMPLE, KIT_IDS, PIECES, SAMPLE_RATE, analysis_frames, cases, public_piece
 from percussion_metrics import CENTROID_TIMES_MS, OCTAVES, measure_wav
 from percussion_receipt import read_receipt
 
@@ -57,6 +57,10 @@ def validate_reference(ref):
         axes = {"velocity"} if name == "hihat-pedal" else {"velocity", "position"}
         if set(spec["spread"]) != axes:
             raise ValueError(f"{name}: missing measured variation axis")
+        quiet = spec["centroid_quiet_counts"]
+        if (set(quiet) != {f"centroid_{t}ms_hz" for t in CENTROID_TIMES_MS}
+                or any(type(n) is not int or not 0 <= n <= spec["recordings"] for n in quiet.values())):
+            raise ValueError(f"{name}: invalid quiet-window counts")
         for interval in [*spec["ranges"].values(), *spec["spread"].values()]:
             validate_range(interval)
 
@@ -85,11 +89,12 @@ def render(binary, shot, cwd, out, deadline):
         if run.returncode:
             raise ValueError(f"renderer exit {run.returncode}; see {log.name}")
         diagnostics = log.read_text()
-        native = read_receipt(diagnostics)
+        native = read_receipt(diagnostics, shot["args"][0])
         row["native_receipt"] = native
         with wave.open(str(partial), "rb") as audio:
             if (audio.getframerate() != SAMPLE_RATE or audio.getnframes() != shot["frames"]
                     or native["frames"] != audio.getnframes() or native["command"] != shot["args"][0]
+                    or native.get("channels", audio.getnchannels()) != audio.getnchannels()
                     or audio.getsampwidth() != 2 or audio.getnchannels() not in (1, 2)
                     or len(audio.readframes(audio.getnframes())) !=
                     audio.getnframes() * audio.getnchannels() * audio.getsampwidth()):
@@ -100,7 +105,9 @@ def render(binary, shot, cwd, out, deadline):
         clips = re.search(r"^pressure WAV: .*?\bclips=(\d+),", diagnostics, re.MULTILINE)
         if clips and int(clips[1]):
             row["errors"].append(f"{clips[1]} clipped samples in the renderer's PCM export")
-        row["metrics"] = measure_wav(wav)
+        row["centroid_states"] = {}
+        row["metrics"] = measure_wav(wav, centroid_states=row["centroid_states"],
+                                     max_frames=analysis_frames(shot["piece"]))
     except subprocess.TimeoutExpired:
         row["errors"].append("renderer timed out")
     except (ValueError, OSError, EOFError, wave.Error) as error:
@@ -115,8 +122,18 @@ def check_piece(shots, ref, spread_metric):
     for a in shots:
         if "metrics" not in a:
             continue
+        # Some short articulations have finished sounding at a later checkpoint.
+        # Accept silence there only if it was observed in at least two recordings.
+        # A missing window (e.g. a short file) is never evidence of silence.
+        states = a.get("centroid_states", {})
+        quiet_counts = ref["centroid_quiet_counts"]
         for metric, bounds in ref["ranges"].items():
+            if states.get(metric) == "quiet" and quiet_counts.get(metric, 0) >= 2:
+                continue
             compare(a["errors"], metric, a["metrics"][metric], bounds)
+        for metric in ref["unavailable"]:
+            if quiet_counts.get(metric, 0) >= 2 and states.get(metric) != "quiet":
+                a["errors"].append({"metric": metric, "state": states.get(metric), "expected": "quiet"})
         for axis, bounds in ref["spread"].items():
             key = ((1, a["position"]) if axis == "velocity" else (a["velocity"], 1))
             if a[axis] != 0:
