@@ -8,6 +8,10 @@
 //! The `graph` module adds arbitrary passive topologies as residual-bearing
 //! nominal estimates, without interval root certificates.
 
+/// Conservative dry, wet and partially wet counterflow cooling coils.
+#[cfg(feature = "wet-coil")]
+pub mod wet_coil;
+
 /// Hydrostatic two-layer wall openings with simultaneous directional exchange.
 #[cfg(feature = "coupled-networks")]
 pub mod stratified;

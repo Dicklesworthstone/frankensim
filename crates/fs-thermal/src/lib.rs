@@ -10,6 +10,9 @@
 //! continuum FEM solve, an equation of state, or a melt-flow model. Its original
 //! cell-uniformity, timestep and supplied-conductance assumptions still apply.
 
+/// Resolved dry/wet counterflow heat and mass transfer with caller-owned properties.
+pub mod wet_coil;
+
 /// The explicit enthalpy timeline behind the composition-kernel contract.
 pub mod component;
 /// Canonical scalar diffusion operator for heat, moisture, species and charge,

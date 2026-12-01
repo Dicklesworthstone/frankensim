@@ -13,6 +13,8 @@ layer = "L3"
 [features]
 default = ["coupled-networks"]
 psychrometrics = ["dep:fs-thermochem"]
+# Shared conservative dry/wet counterflow law with canonical moist-air properties.
+wet-coil = ["psychrometrics", "dep:fs-thermal"]
 coupled-networks = [
     "dep:fs-blake3",
     "dep:fs-conduction",
@@ -34,7 +36,7 @@ coupled-networks = [
     "dep:fs-thermal",
 ]
 compartment-fire = ["coupled-networks", "dep:fs-gas", "dep:fs-thermochem"]
-component = ["coupled-networks", "compartment-fire", "dep:fs-ports"]
+component = ["coupled-networks", "compartment-fire", "dep:fs-ports", "wet-coil"]
 transient-transport = ["coupled-networks"]
 
 [dependencies]
@@ -131,3 +133,11 @@ required-features = ["component"]
 [[test]]
 name = "exhaust_hood_plume"
 required-features = ["component"]
+
+[[test]]
+name = "wet_coil"
+required-features = ["wet-coil"]
+
+[[example]]
+name = "wet_coil"
+required-features = ["wet-coil"]

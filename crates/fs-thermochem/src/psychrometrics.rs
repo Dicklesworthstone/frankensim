@@ -82,7 +82,8 @@ impl std::error::Error for PsyError {}
 const MIN_T_K: f64 = 173.15;
 const MAX_T_K: f64 = 473.15;
 const TRIPLE_POINT_K: f64 = 273.16;
-const FREEZING_K: f64 = 273.15;
+/// Liquid/ice phase boundary used by the handbook condensate reference [K].
+pub const FREEZING_K: f64 = 273.15;
 const MOLAR_MASS_RATIO: f64 = 0.621945;
 const R_DRY_AIR: f64 = 287.042;
 const CP_DRY: f64 = 1006.0;
@@ -149,6 +150,86 @@ fn enthalpy(t_k: f64, w: f64) -> f64 {
 fn wick_h(t_k: f64) -> f64 {
     let t = t_k - FREEZING_K;
     if t >= 0.0 { 4186.0 * t } else { -HANDBOOK_FUSION_J_KG + 2100.0 * t }
+}
+
+/// Caloric evaluation of the same handbook gas mixture used by [state].
+///
+/// This struct is not an admitted moist-air state. Its pressure-independent
+/// caloric relation also supplies intermediate, possibly supersaturated trial
+/// iterates to transport solvers. Final phase admission remains [state].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GasCaloricProperties {
+    pub enthalpy_j_per_kg_dry_air: f64,
+    pub heat_capacity_j_per_kg_dry_air_k: f64,
+}
+
+/// Evaluate handbook gas enthalpy and Cp without imposing phase equilibrium.
+/// This reuses the canonical coefficients and enthalpy datum; it does not
+/// provide an alternative saturation or moist-air formulation.
+pub fn gas_caloric_properties(
+    mode: Mode,
+    temperature_k: f64,
+    humidity_ratio: f64,
+) -> Result<GasCaloricProperties, PsyError> {
+    admit_mode(mode)?;
+    if !temperature_k.is_finite() || !humidity_ratio.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    if !(MIN_T_K..=MAX_T_K).contains(&temperature_k) || humidity_ratio < 0.0 {
+        return Err(PsyError::OutsideDomain);
+    }
+    let h = enthalpy(temperature_k, humidity_ratio);
+    let cp = CP_DRY + CP_VAPOR * humidity_ratio;
+    if !h.is_finite() || !cp.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    Ok(GasCaloricProperties {
+        enthalpy_j_per_kg_dry_air: h,
+        heat_capacity_j_per_kg_dry_air_k: cp,
+    })
+}
+
+/// Invert only the canonical gas caloric relation [K], for numerical trial
+/// iterates. Use [state] with [Spec::HW] to admit a physical gas state.
+pub fn gas_caloric_temperature(
+    mode: Mode,
+    h_j_per_kg_dry_air: f64,
+    humidity_ratio: f64,
+) -> Result<f64, PsyError> {
+    admit_mode(mode)?;
+    let (h, w) = (h_j_per_kg_dry_air, humidity_ratio);
+    if !h.is_finite() || !w.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    if w < 0.0 {
+        return Err(PsyError::OutsideDomain);
+    }
+    let cp = CP_DRY + CP_VAPOR * w;
+    let t = FREEZING_K + (h - w * H_VAPOR_ZERO_C) / cp;
+    let error = 8.0 * f64::EPSILON * (FREEZING_K + h.abs() / cp + H_VAPOR_ZERO_C * (w / cp));
+    if !t.is_finite() || !cp.is_finite() || !error.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    if t < MIN_T_K - error || t > MAX_T_K + error {
+        return Err(PsyError::OutsideDomain);
+    }
+    Ok(t.clamp(MIN_T_K, MAX_T_K))
+}
+
+/// Condensate enthalpy [J/kg water] on the same handbook reference as [state].
+/// Above freezing this is liquid water; below freezing it is the ice-wick
+/// closure used by [wet_bulb] and [mix]. Its effective 329 kJ/kg ice intercept
+/// reproduces the handbook psychrometric equations, rather than an IF97/ice
+/// material model.
+pub fn condensate_enthalpy(mode: Mode, temperature_k: f64) -> Result<f64, PsyError> {
+    admit_mode(mode)?;
+    if !temperature_k.is_finite() {
+        return Err(PsyError::NonFinite);
+    }
+    if !(MIN_T_K..=MAX_T_K).contains(&temperature_k) {
+        return Err(PsyError::OutsideDomain);
+    }
+    Ok(wick_h(temperature_k))
 }
 
 fn from_wet_bulb(p: f64, dry: f64, wet: f64, ps_wet: f64) -> Result<f64, PsyError> {
@@ -277,6 +358,23 @@ pub fn state(mode: Mode, p_pa: f64, a: f64, b: f64, spec: Spec) -> Result<MoistA
 }
 
 impl MoistAirState {
+    /// Constant-W heat capacity [J/(kg dry air K)] of an admitted state.
+    pub fn heat_capacity_j_per_kg_dry_air_k(&self) -> Result<f64, PsyError> {
+        let admitted = state(
+            self.mode,
+            self.pressure_pa,
+            self.temperature_k,
+            self.humidity_ratio,
+            Spec::TW,
+        )?;
+        Ok(gas_caloric_properties(
+            admitted.mode,
+            admitted.temperature_k,
+            admitted.humidity_ratio,
+        )?
+        .heat_capacity_j_per_kg_dry_air_k)
+    }
+
     /// Dew/frost point [K]. Completely dry air has no finite dew point.
     /// A positive vapor pressure below the handbook range refuses extrapolation.
     pub fn dew_point(&self) -> Result<Option<f64>, PsyError> {
