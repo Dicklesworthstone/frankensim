@@ -1,10 +1,13 @@
-//! Dimensionless equipment performance curves on named SI coordinates.
+//! Equipment performance curves and quantity maps on named SI coordinates.
 //!
 //! Polynomial coefficients use the EnergyPlus ordering. An axis evaluates as
 //! `(x - origin) / scale`, so a Celsius-based source can declare an origin of
 //! 273.15 K and a scale of 1 K while callers supply coherent SI temperatures.
 //! Part-load and flow-fraction curves use dimensionless axes. Normalization at
 //! a rating point is explicit and leaves the source coefficients intact.
+//! Gridded maps can also retain dimensioned SI outputs, such as capacity in W
+//! or volume flow in m³/s. Explicit rating normalization makes those outputs
+//! dimensionless while preserving the original dimensioned samples in the model.
 //!
 //! [`CurveCard::model`] is an ordinary `constitutive-v1` model. Existing
 //! [`crate::NormalizedModelPack`] transport retains the complete source and
@@ -24,7 +27,7 @@ use crate::{
     ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, MatDbError, Provenance,
 };
 
-/// Stable constitutive-v1 law identity for these dimensionless curves.
+/// Stable constitutive-v1 law identity for performance curves and maps.
 pub const PERFORMANCE_CURVE_LAW: &str = "equipment-performance-curve";
 
 /// Polynomial order follows the corresponding EnergyPlus curve.
@@ -102,11 +105,13 @@ pub enum CurveFlag {
 }
 
 /// Curve value and analytic derivatives with respect to the caller's SI inputs.
+/// Output dimensions are given by [`CurveCard::output_dims`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CurveValue {
-    /// Dimensionless equipment correction or source curve value.
+    /// Source curve value in coherent SI, or a dimensionless normalized modifier.
     pub value: f64,
-    /// One derivative per declared axis, in inverse coherent-SI axis units.
+    /// One derivative per declared axis, in output units divided by that axis's
+    /// coherent-SI units. Rating-normalized derivatives use dimensionless output.
     pub gradient: Vec<f64>,
     /// Explicit validity status. Scored paths should use `eval_in_domain`.
     pub flag: CurveFlag,
@@ -121,6 +126,7 @@ pub struct CurveCard {
     axes: Vec<CurveAxis>,
     rating_point: Vec<f64>,
     divisor: f64,
+    output_dims: Dims,
     grid: Option<PreparedGrid>,
 }
 
@@ -175,6 +181,42 @@ impl CurveCard {
         normalization: CurveNormalization,
         provenance: Provenance,
     ) -> Result<Self, MatDbError> {
+        Self::quantity_grid(
+            nodes,
+            values,
+            Dims::NONE,
+            axes,
+            validity,
+            rating_point,
+            normalization,
+            provenance,
+        )
+    }
+
+    /// Construct a rectilinear map of explicitly dimensioned SI quantities.
+    ///
+    /// Input nodes retain each axis's source coordinates, exactly as in `grid`.
+    /// Values are already in coherent SI output units; no output conversion,
+    /// clipping or rated-capacity multiplication is inferred. `AsAuthored`
+    /// returns these quantities and their SI derivatives. `AtRating` returns
+    /// dimensionless ratios and derivatives by dividing by the positive source
+    /// value at rating, retaining every original sample unchanged in `model()`.
+    ///
+    /// Dimensioned maps use performance-law version 2 with the same output
+    /// dimensions on every `coefficient.N`. Dimensionless maps retain version 1
+    /// and exactly the same model encoding as `grid`. The original grid bounds,
+    /// knot, interpolation, gradient and extrapolation policies are unchanged.
+    #[allow(clippy::too_many_arguments)] // one complete immutable map declaration
+    pub fn quantity_grid(
+        nodes: Vec<Vec<f64>>,
+        values: Vec<f64>,
+        output_dims: Dims,
+        axes: Vec<CurveAxis>,
+        validity: ValidityDomain,
+        rating_point: Vec<f64>,
+        normalization: CurveNormalization,
+        provenance: Provenance,
+    ) -> Result<Self, MatDbError> {
         if nodes.len() != axes.len() || axes.is_empty() || axes.len() > 32 {
             return Err(invalid("each of 1 to 32 grid axes requires a node vector"));
         }
@@ -219,6 +261,14 @@ impl CurveCard {
                         dims: Dims::NONE,
                     },
                 );
+            }
+        }
+        if output_dims != Dims::NONE {
+            model.law_version = 2;
+            for (name, parameter) in &mut model.parameters {
+                if name.starts_with("coefficient.") {
+                    parameter.dims = output_dims;
+                }
             }
         }
         Self::from_model(&model)
@@ -282,10 +332,14 @@ impl CurveCard {
     /// Grid form additionally declares dimensionless integer `grid.axes`,
     /// `grid.N.size` and contiguous `grid.N.node.J` source coordinates.
     /// Extra parameters, axes, unknown versions and stateful cards refuse.
+    /// Version 2 admits only dimensioned Grid maps: `coefficient.0` declares
+    /// the SI output dimensions and every other sample must carry those exact
+    /// dimensions. Explicit normalization is retained in the source model;
+    /// evaluated output is dimensionless only when `normalize` is 1.
     pub fn from_model(model: &ConstitutiveModelCard) -> Result<Self, MatDbError> {
         model.validate()?;
         if model.law.0 != PERFORMANCE_CURVE_LAW
-            || model.law_version != 1
+            || !matches!(model.law_version, 1 | 2)
             || model.state_schema_version != 0
             || model.initial_state != InitialStatePolicy::ZeroInternalState
         {
@@ -319,6 +373,26 @@ impl CurveCard {
             0.0 => false,
             1.0 => true,
             _ => return Err(invalid("performance normalization must be 0 or 1")),
+        };
+        let source_output_dims = if model.law_version == 2 {
+            if form != CurveForm::Grid {
+                return Err(invalid(
+                    "performance law version 2 requires a quantity grid",
+                ));
+            }
+            let dims = model
+                .parameters
+                .get("coefficient.0")
+                .ok_or_else(|| invalid("quantity grid is missing its first output sample"))?
+                .dims;
+            if dims == Dims::NONE {
+                return Err(invalid(
+                    "dimensionless performance grids retain law version 1",
+                ));
+            }
+            dims
+        } else {
+            Dims::NONE
         };
         let (mut axis_count, mut coefficient_count) = form.sizes();
         let mut grid_nodes = None;
@@ -418,7 +492,7 @@ impl CurveCard {
             rating_point.push(rating.value);
         }
         let coefficients = (0..coefficient_count)
-            .map(|i| parameter(&format!("coefficient.{i}"), Dims::NONE))
+            .map(|i| parameter(&format!("coefficient.{i}"), source_output_dims))
             .collect::<Result<Vec<_>, _>>()?;
         let grid = grid_nodes
             .map(|nodes| PreparedGrid::new(nodes, &axes, &model.validity))
@@ -430,6 +504,11 @@ impl CurveCard {
             axes,
             rating_point,
             divisor: 1.0,
+            output_dims: if normalized {
+                Dims::NONE
+            } else {
+                source_output_dims
+            },
             grid,
         };
         if normalized {
@@ -454,6 +533,14 @@ impl CurveCard {
     #[must_use]
     pub fn axes(&self) -> &[CurveAxis] {
         &self.axes
+    }
+
+    /// Dimensions of evaluated values; gradients divide these by each SI
+    /// input-axis unit. Explicit rating normalization returns `Dims::NONE`,
+    /// while the original output dimensions remain on the model's samples.
+    #[must_use]
+    pub fn output_dims(&self) -> Dims {
+        self.output_dims
     }
 
     /// Rating coordinates in coherent SI, in the same order as `axes`.
