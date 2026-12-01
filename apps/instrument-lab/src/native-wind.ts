@@ -3,7 +3,8 @@ import "./native-wind.css";
 import reedExampleSource from "../../../crates/fs-couple/examples/reed-two-medium-tone-hole.performance?raw";
 import flueExampleSource from "../../../crates/fs-couple/examples/flue-nolle.performance?raw";
 import fluteD4Source from "../../../data/instruments/descriptions/flute/flute-d4.performance?raw";
-import clarinetG3Source from "../../../data/instruments/descriptions/clarinet/performances/BbClar.mf.G3.performance?raw";
+import clarinetFingeringIndex from "../../../data/instruments/descriptions/clarinet/performances/index.tsv?raw";
+import { CLARINET_STUDY_DIRECTORY, clarinetStudyStarters } from "./native-clarinet-studies.mjs";
 import voiceTractSource from "../../../data/instruments/descriptions/voice/tom1999-a-C3-speech-comf-flanagan.performance?raw";
 import flueDgSource from "../../../crates/fs-couple/examples/flue-dg-baffled.performance?raw";
 import resolvedDgSource from "../../../crates/fs-couple/examples/resolved-dg.performance?raw";
@@ -90,16 +91,24 @@ const gasSourceFiles = import.meta.glob<string>([
   "../../../data/matdb/seed-v1/*-transport-{lemmon2004,laesecke2017-huber2016,hurly-mehl2007,kestin1984,quinones2012-assael2012,iapws2008-2011}/*.tsv",
 ], {query:"?raw", import:"default"});
 
+const initialExample = {
+  name: "reed-two-medium-tone-hole.performance",
+  label: "Reed — two-medium tone hole",
+  renderer: "wind",
+  source: reedExampleSource,
+  decimate: false,
+  intro: "Starter: two-medium tone hole — a short boundary diagnostic with a reed and three tube sections in different gas regions. Change the gas mixtures, temperature, geometry or gestures in the description.",
+  help: "ambient sets the inlet and chimney gas; a segment’s gas entry overrides its local medium; exterior sets the surrounding gas. The interior and exterior must share a static pressure because this boundary model omits mean flow. This short numerical fixture is not a measured clarinet or oboe.",
+};
+const clarinetFiles = import.meta.glob<string>("../../../data/instruments/descriptions/clarinet/performances/*.performance", {query: "?raw", import: "default"});
+const clarinetStudies = clarinetStudyStarters(clarinetFingeringIndex, async path => {
+  const read = clarinetFiles[`../../../${path}`];
+  if (!read) throw new Error(`Original clarinet performance is unavailable: ${path}`);
+  return read();
+});
+
 const EXAMPLES = [
-  {
-    name: "reed-two-medium-tone-hole.performance",
-    label: "Reed — two-medium tone hole",
-    renderer: "wind",
-    source: reedExampleSource,
-    decimate: false,
-    intro: "Starter: two-medium tone hole — a short boundary diagnostic with a reed and three tube sections in different gas regions. Change the gas mixtures, temperature, geometry or gestures in the description.",
-    help: "ambient sets the inlet and chimney gas; a segment’s gas entry overrides its local medium; exterior sets the surrounding gas. The interior and exterior must share a static pressure because this boundary model omits mean flow. This short numerical fixture is not a measured clarinet or oboe.",
-  },
+  initialExample,
   {
     name: "flue-nolle.performance",
     label: "Flute — Nolle/Price jet",
@@ -127,15 +136,7 @@ const EXAMPLES = [
     intro: "The existing D4 flute study, with its complete bore network, gas mixture and blowing gesture. Change its atmosphere or source data and compare the native microphone pressure with the unchanged reference.",
     help: "This is the original reference description: 288 kHz mechanics and 48 kHz output, with an exterior that follows its declared gas. Its jet card is a published-parameter estimate, not resolved turbulent flow or a qualified measured flute. Changing the atmosphere does not add missing jet physics. Geometry, excitation, output scale and all numerical budgets remain explicit in the source.",
   },
-  {
-    name: "data/instruments/descriptions/clarinet/performances/BbClar.mf.G3.performance",
-    label: "Clarinet — G3 reference study",
-    renderer: "wind",
-    source: clarinetG3Source,
-    decimate: false,
-    intro: "The existing G3 clarinet study, retaining its bore and tone-hole geometry, tongue contact, breath source and pressure gesture. Render the original description, then change its physical inputs for a comparison.",
-    help: "The original ambient pack uses the shared woodwind breath data built into the native renderer. To replace that pack, author an ambient thermochemical or mixture record in the source editor; Regional atmosphere then exposes the explicit record. This study still uses a single-mode lumped reed and does not resolve cane geometry, lips, the vocal tract or wall motion. Its unchanged 48 kHz description is a reference study, not a realism qualification.",
-  },
+  ...clarinetStudies,
   {
     name: "data/instruments/descriptions/voice/tom1999-a-C3-speech-comf-flanagan.performance",
     label: "Voice — measured vocal-tract study",
@@ -513,7 +514,7 @@ const message = (error: unknown): string => error instanceof Error ? error.messa
 
 /** A source editor and native render client. Synthesis stays in the Rust renderer. */
 export function createNativeWindPanel(): HTMLElement {
-  let selectedExample = EXAMPLES[0]!;
+  let selectedExample: typeof EXAMPLES[number] = initialExample;
   const renderer = el("select", {id: "native-performance-renderer", class: "btn"},
     el("option", {value: "wind"}, "Wind — reeds, jets and material valves"),
     el("option", {value: "lip"}, "Brass — lip valve, bore and radiated pressure"),
@@ -530,17 +531,24 @@ export function createNativeWindPanel(): HTMLElement {
     return Boolean(next?.available && (selected === "wind"
       ? next.renderers?.wind !== false : next.renderers?.[selected] === true));
   };
-  const starter = el("select", { id: "native-wind-starter", class: "btn" },
-    ...EXAMPLES.map((example) => el("option", { value: example.name }, example.label)));
+  const starter = el("select", { id: "native-wind-starter", class: "btn" });
+  const clarinetGroup = el("optgroup", {label: "Buffet Prestige B♭ clarinet fingerings"});
+  for (const example of EXAMPLES) {
+    const option = el("option", {value: example.name}, example.label);
+    if (example.name.startsWith(CLARINET_STUDY_DIRECTORY + "/")) {
+      if (!clarinetGroup.parentNode) starter.append(clarinetGroup);
+      clarinetGroup.append(option);
+    } else starter.append(option);
+  }
   const introduction = el("p", { class: "nw-intro" }, selectedExample.intro);
   const sourceHelp = el("p", { id: "native-wind-source-help" }, selectedExample.help);
   const canonical = el("a", { href: exampleUrl(selectedExample.name), target: "_blank", rel: "noopener" }, "Canonical example");
   const source = el("textarea", { id: "native-wind-source", class: "nw-source", rows: "15",
     spellcheck: "false", autocapitalize: "off", autocomplete: "off", wrap: "off",
     "aria-describedby": "native-wind-source-help" });
-  source.value = selectedExample.source;
+  source.value = initialExample.source;
   // A textarea normalizes CRLF. Keep the loaded UTF-8 text until the user edits it.
-  let loadedSource = selectedExample.source;
+  let loadedSource = initialExample.source;
   let loadedEditorValue = source.value;
   const currentSource = (): string => source.value === loadedEditorValue ? loadedSource : source.value;
   const sourceInfo = el("span", { class: "small muted" });
@@ -917,8 +925,9 @@ export function createNativeWindPanel(): HTMLElement {
     loadingFile = true; controls();
     showResult("Loading the original performance and its physical sources…");
     try {
+      const description = typeof example.source === "function" ? await example.source() : example.source;
       const inputs = materialStarters[example.name];
-      const experiment = inputs ? await prepareNativeTextExperiment(example.source, inputs.sources, {
+      const experiment = inputs ? await prepareNativeTextExperiment(description, inputs.sources, {
         renderer: example.renderer as NativeRenderer, decimate: example.decimate,
         materialManifests: inputs.materialManifests, stringProfiles: inputs.stringProfiles,
       }, async path => {
@@ -934,7 +943,7 @@ export function createNativeWindPanel(): HTMLElement {
       // Publish the model only after all original sources, paths and bindings
       // have loaded. A failed chunk keeps the user's current experiment intact.
       selectedExample = example;
-      source.value = example.source; loadedSource = example.source; loadedEditorValue = source.value;
+      source.value = description; loadedSource = description; loadedEditorValue = source.value;
       sourceName = example.name.split("/").pop()!;
       renderer.value = example.renderer; starter.value = example.name;
       introduction.textContent = example.intro; sourceHelp.textContent = example.help;
