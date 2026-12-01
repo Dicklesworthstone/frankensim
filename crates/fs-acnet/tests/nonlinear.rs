@@ -1,13 +1,17 @@
-//! fs-acnet nonlinear steady state (B-W1-ACNET-04A slice 1): ZIP loads by
-//! fixed-point current injection with Anderson acceleration. O1 oracles are
-//! closed forms computed here, independently of the solver: App. B.10's
-//! two-bus constant-power quartic (P_max, the nose and both roots at
-//! 0.95 P_max against the printed values), the constant-impedance voltage
-//! divider, the constant-current-magnitude circle, and a scalar root for a
-//! mixed ZIP load. O0: an all-impedance ZIP load and a network without one
-//! are the linear solve; KCL and power balance close at the tolerances.
-//! Refusals carry their typed errors; G4 cancellation and G5 determinism.
-//! One JSONL verdict per case.
+//! fs-acnet nonlinear steady state (B-W1-ACNET-04A slices 1 and 2): ZIP
+//! loads by fixed-point current injection with Anderson acceleration, then
+//! Newton with an Armijo line search. O1 oracles are closed forms computed
+//! here, independently of the solver: App. B.10's two-bus constant-power
+//! quartic (P_max, the nose and both roots at 0.95 P_max against the
+//! printed values), the constant-impedance voltage divider, the
+//! constant-current-magnitude circle, and a scalar root for a mixed ZIP
+//! load. Each is reached by the fixed point, and B.10, the mixed load and
+//! the line-to-line load by Newton too (from a capped fixed point and from
+//! the linear start). O0: an all-impedance ZIP load and a network without
+//! one are the linear solve; KCL and power balance close at the
+//! tolerances. Refusals carry their typed errors; G4 cancellation (before,
+//! during the fixed point, during Newton) and G5 determinism. One JSONL
+//! verdict per case.
 //!
 //! No-claim boundary: these cases show that the iteration reaches the
 //! equilibria of small networks with known answers. They are not evidence
@@ -17,9 +21,9 @@
 
 use fs_acnet::{
     AcNetError, BranchId, DynamicStability, Element, ElementCurrents, ElementKind,
-    MAX_ANDERSON_DEPTH, MAX_NONLINEAR_ITERATIONS, NetworkReport, NetworkSpec, NonlinearControls,
-    NonlinearReport, NonlinearStage, PhasorConvention, assemble, factor, solve,
-    solve_constraint_stamped, solve_nonlinear,
+    MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS, MAX_NEWTON_ITERATIONS, NetworkReport,
+    NetworkSpec, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
+    PhasorConvention, assemble, factor, solve, solve_constraint_stamped, solve_nonlinear,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -133,9 +137,24 @@ fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
 const CONTROLS: NonlinearControls = NonlinearControls {
     voltage_tol_v: 1e-11,
     power_tol_va: 1e-7,
-    max_iterations: 200,
+    fixed_point_max_iterations: 200,
     anderson_depth: 3,
+    newton_max_iterations: 30,
 };
+
+/// Newton from the linear start: no fixed-point iterations.
+const NEWTON_ONLY: NonlinearControls = NonlinearControls {
+    fixed_point_max_iterations: 0,
+    ..CONTROLS
+};
+
+/// The estimator a report names.
+fn estimator(r: &NetworkReport) -> &str {
+    match &r.evidence {
+        fs_evidence::Color::Estimated { estimator, .. } => estimator,
+        _ => "",
+    }
+}
 
 fn nonlinear(s: &NetworkSpec, controls: &NonlinearControls) -> Result<NonlinearReport, AcNetError> {
     with_cx(&CancelGate::new(), |cx| solve_nonlinear(s, controls, cx))
@@ -217,17 +236,33 @@ fn b10_load(p: f64, shares: [f64; 3], v_min: f64) -> Zip {
 }
 
 /// The labels and achieved values every converged report carries.
-fn labels_hold(r: &NonlinearReport, controls: &NonlinearControls) -> bool {
-    r.stage == NonlinearStage::FixedPoint
-        && r.newton_iterations == 0
-        && r.branch_id == BranchId::Undetermined
+fn labels_common(r: &NonlinearReport, controls: &NonlinearControls) -> bool {
+    r.branch_id == BranchId::Undetermined
         && r.dynamic_stability == DynamicStability::NotAssessed
         && r.controls == *controls
         && r.achieved_voltage_update_v <= controls.voltage_tol_v
         && r.achieved_power_mismatch_va <= controls.power_tol_va
-        && r.fixed_point_iterations >= 1
-        && r.fixed_point_iterations <= controls.max_iterations
         && r.network.domain.model == "nonlinear-phasor-zip-v1"
+}
+
+/// A report the fixed point accepted.
+fn labels_hold(r: &NonlinearReport, controls: &NonlinearControls) -> bool {
+    labels_common(r, controls)
+        && r.stage == NonlinearStage::FixedPoint
+        && r.newton_iterations == 0
+        && r.fixed_point_iterations >= 1
+        && r.fixed_point_iterations <= controls.fixed_point_max_iterations
+        && estimator(&r.network) == "fs-acnet/fixed-point-anderson-dense-lu-v1"
+}
+
+/// A report Newton accepted after the whole fixed-point cap ran.
+fn newton_labels_hold(r: &NonlinearReport, controls: &NonlinearControls) -> bool {
+    labels_common(r, controls)
+        && r.stage == NonlinearStage::Newton
+        && r.fixed_point_iterations == controls.fixed_point_max_iterations
+        && r.newton_iterations >= 1
+        && r.newton_iterations <= controls.newton_max_iterations
+        && estimator(&r.network) == "fs-acnet/newton-armijo-real-dense-lu-v1"
 }
 
 #[test]
@@ -289,6 +324,47 @@ fn b10_constant_power_load_reaches_the_upper_root() {
         iterations.len() == 3 && iterations[1] < iterations[0] && iterations[2] < iterations[0],
         &format!("depth 0, 3, 5: {iterations:?}"),
     );
+
+    // By Newton: from a fixed point capped at 3 plain iterations (which
+    // stops short of the root), and from the linear start. Quadratic
+    // convergence finishes either in a handful of iterations.
+    let capped = NonlinearControls {
+        fixed_point_max_iterations: 3,
+        anderson_depth: 0,
+        ..CONTROLS
+    };
+    for (name, controls) in [
+        ("capped-fixed-point", capped),
+        ("linear-start", NEWTON_ONLY),
+    ] {
+        let got = nonlinear(&b10(m), &controls);
+        let pass = got.as_ref().is_ok_and(|r| {
+            let v = voltage(&r.network, "bus");
+            let (i, s_load) = element(&r.network, "load");
+            let kcl_va = r.network.residuals.kcl_max_abs * v.abs();
+            (v.abs() - 73.535_697_240).abs() <= 1e-9
+                && (v.abs() - upper).abs() <= 1e-9
+                && (s_load - m.s).abs() <= 1e-9 * m.s.abs()
+                && (i.abs() - m.s.abs() / v.abs()).abs() <= 1e-9 * i.abs()
+                && newton_labels_hold(r, &controls)
+                && r.newton_iterations <= 8
+                && kcl_va <= r.achieved_power_mismatch_va + 1e-9
+        });
+        let detail = got.as_ref().map_or_else(
+            |e| format!("{e:?}"),
+            |r| {
+                format!(
+                    "|V| {} V (closed form {upper}), {} fixed-point + {} Newton iterations, update {} V, mismatch {} VA",
+                    voltage(&r.network, "bus").abs(),
+                    r.fixed_point_iterations,
+                    r.newton_iterations,
+                    r.achieved_voltage_update_v,
+                    r.achieved_power_mismatch_va
+                )
+            },
+        );
+        verdict(&format!("b10/newton-from-{name}-upper-root"), pass, &detail);
+    }
 }
 
 #[test]
@@ -325,6 +401,21 @@ fn constant_impedance_load_is_the_voltage_divider() {
         "divider/one-solve-equals-closed-form-and-linear",
         pass,
         &detail,
+    );
+
+    // Newton from the linear start: the law is linear, the start is the
+    // root, and the first iteration accepts it.
+    let got = nonlinear(&b10(m), &NEWTON_ONLY);
+    let pass = got.as_ref().is_ok_and(|r| {
+        let v = voltage(&r.network, "bus");
+        (v - divider).abs() <= 1e-12 * divider.abs()
+            && r.newton_iterations == 1
+            && newton_labels_hold(r, &NEWTON_ONLY)
+    });
+    verdict(
+        "divider/newton-accepts-at-its-first-iteration",
+        pass,
+        &format!("{got:?} vs divider {divider:?}"),
     );
 }
 
@@ -444,20 +535,26 @@ fn mixed_zip_load_matches_the_scalar_root() {
         v_min: 30.0,
     };
     let root = scalar_upper_root(VS, ZL, m);
-    let got = nonlinear(&b10(m), &CONTROLS);
-    let pass = got.as_ref().is_ok_and(|r| {
-        let v = voltage(&r.network, "bus");
-        let (_, s_load) = element(&r.network, "load");
-        let want = zip_power(m, v.abs());
-        (v.abs() - root).abs() <= 1e-9
-            && (s_load - want).abs() <= 1e-9 * want.abs()
-            && labels_hold(r, &CONTROLS)
-    });
-    verdict(
-        "mixed-zip/scalar-root",
-        pass,
-        &format!("scalar root {root} V; {got:?}"),
-    );
+    for (name, controls) in [("fixed-point", CONTROLS), ("newton", NEWTON_ONLY)] {
+        let got = nonlinear(&b10(m), &controls);
+        let pass = got.as_ref().is_ok_and(|r| {
+            let v = voltage(&r.network, "bus");
+            let (_, s_load) = element(&r.network, "load");
+            let want = zip_power(m, v.abs());
+            (v.abs() - root).abs() <= 1e-9
+                && (s_load - want).abs() <= 1e-9 * want.abs()
+                && if name == "newton" {
+                    newton_labels_hold(r, &controls)
+                } else {
+                    labels_hold(r, &controls)
+                }
+        });
+        verdict(
+            &format!("mixed-zip/scalar-root-by-{name}"),
+            pass,
+            &format!("scalar root {root} V; {got:?}"),
+        );
+    }
 }
 
 #[test]
@@ -484,19 +581,25 @@ fn a_line_to_line_load_is_the_two_bus_case() {
         ],
     );
     let (upper, _) = roots(vs, z, p);
-    let got = nonlinear(&s, &CONTROLS);
-    let pass = got.as_ref().is_ok_and(|r| {
-        let v = voltage(&r.network, "la") - voltage(&r.network, "lb");
-        let (_, s_load) = element(&r.network, "load");
-        (v.abs() - upper).abs() <= 1e-9
-            && (s_load - m.s).abs() <= 1e-9 * m.s.abs()
-            && labels_hold(r, &CONTROLS)
-    });
-    verdict(
-        "line-to-line/two-bus-quartic",
-        pass,
-        &format!("closed form {upper} V; {got:?}"),
-    );
+    for (name, controls) in [("fixed-point", CONTROLS), ("newton", NEWTON_ONLY)] {
+        let got = nonlinear(&s, &controls);
+        let pass = got.as_ref().is_ok_and(|r| {
+            let v = voltage(&r.network, "la") - voltage(&r.network, "lb");
+            let (_, s_load) = element(&r.network, "load");
+            (v.abs() - upper).abs() <= 1e-9
+                && (s_load - m.s).abs() <= 1e-9 * m.s.abs()
+                && if name == "newton" {
+                    newton_labels_hold(r, &controls)
+                } else {
+                    labels_hold(r, &controls)
+                }
+        });
+        verdict(
+            &format!("line-to-line/two-bus-quartic-by-{name}"),
+            pass,
+            &format!("closed form {upper} V; {got:?}"),
+        );
+    }
 }
 
 /// A network without ZIP loads: sources, a tie, a current draw.
@@ -550,6 +653,61 @@ fn without_zip_loads_the_nonlinear_entry_is_the_linear_solve() {
         pass,
         &format!("{got:?} vs {lin:?}"),
     );
+    let got = nonlinear(&s, &NEWTON_ONLY);
+    let pass = match (&got, &lin) {
+        (Ok(r), Ok(l)) => {
+            r.network.node_voltages == l.node_voltages
+                && r.network.elements == l.elements
+                && r.network.residuals == l.residuals
+                && r.newton_iterations == 1
+                && newton_labels_hold(r, &NEWTON_ONLY)
+        }
+        _ => false,
+    };
+    verdict(
+        "o0/no-zip-by-newton-is-the-linear-solve-bitwise",
+        pass,
+        &format!("{got:?} vs {lin:?}"),
+    );
+}
+
+#[test]
+fn acceptance_needs_both_tolerances() {
+    // One tolerance loose (1 kVA, or 1 V) and the other tight: each stage
+    // runs on until the tight one is met too, so the point still has both
+    // achieved values within their tolerances, at the upper root.
+    let pm = p_max(VS, ZL);
+    let (upper, _) = roots(VS, ZL, 0.95 * pm);
+    let s = b10(b10_load(0.95 * pm, P_ONLY, 30.0));
+    for (stage, base) in [("fixed-point", CONTROLS), ("newton", NEWTON_ONLY)] {
+        for (name, controls) in [
+            (
+                "loose-power",
+                NonlinearControls {
+                    power_tol_va: 1e3,
+                    ..base
+                },
+            ),
+            (
+                "loose-voltage",
+                NonlinearControls {
+                    voltage_tol_v: 1.0,
+                    ..base
+                },
+            ),
+        ] {
+            let got = nonlinear(&s, &controls);
+            let pass = got.as_ref().is_ok_and(|r| {
+                (voltage(&r.network, "bus").abs() - upper).abs() <= 1e-6
+                    && labels_common(r, &controls)
+            });
+            verdict(
+                &format!("tolerances/{stage}-{name}-meets-both"),
+                pass,
+                &format!("{got:?}"),
+            );
+        }
+    }
 }
 
 #[test]
@@ -580,7 +738,7 @@ fn linear_entry_points_refuse_a_zip_load() {
 }
 
 #[test]
-fn invalid_models_and_controls_are_refused() {
+fn invalid_models_are_refused() {
     let pm = p_max(VS, ZL);
     let good = b10_load(0.5 * pm, P_ONLY, 30.0);
     let bad_models = [
@@ -636,7 +794,11 @@ fn invalid_models_and_controls_are_refused() {
         matches!(&got, Err(AcNetError::DegenerateElement { element, .. }) if element == "load"),
         &format!("{got:?}"),
     );
+}
 
+#[test]
+fn invalid_controls_are_refused() {
+    let good = b10_load(0.5 * p_max(VS, ZL), P_ONLY, 30.0);
     let bad_controls = [
         (
             "voltage-tol",
@@ -653,16 +815,23 @@ fn invalid_models_and_controls_are_refused() {
             },
         ),
         (
-            "no-iterations",
+            "too-many-fixed-point-iterations",
             NonlinearControls {
-                max_iterations: 0,
+                fixed_point_max_iterations: MAX_FIXED_POINT_ITERATIONS + 1,
                 ..CONTROLS
             },
         ),
         (
-            "too-many-iterations",
+            "no-newton-iterations",
             NonlinearControls {
-                max_iterations: MAX_NONLINEAR_ITERATIONS + 1,
+                newton_max_iterations: 0,
+                ..CONTROLS
+            },
+        ),
+        (
+            "too-many-newton-iterations",
+            NonlinearControls {
+                newton_max_iterations: MAX_NEWTON_ITERATIONS + 1,
                 ..CONTROLS
             },
         ),
@@ -684,17 +853,36 @@ fn invalid_models_and_controls_are_refused() {
     }
 }
 
+/// Newton stopped by its line search near the least residual, after
+/// `fixed_point` fixed-point iterations, naming `bus`.
+fn newton_stalled(got: &Result<NonlinearReport, AcNetError>, fixed_point: usize) -> bool {
+    matches!(got, Err(AcNetError::NonConvergence {
+        stage: NonlinearStage::Newton,
+        cause: NonConvergenceCause::LineSearchStall,
+        fixed_point_iterations,
+        newton_iterations,
+        worst_node,
+        mismatch,
+    }) if *fixed_point_iterations == fixed_point
+        && *newton_iterations >= 1
+        && *newton_iterations <= CONTROLS.newton_max_iterations
+        && worst_node == "bus"
+        && mismatch.is_finite()
+        && *mismatch > CONTROLS.power_tol_va)
+}
+
 #[test]
 fn beyond_p_max_is_a_refusal_never_a_collapse() {
-    // No equilibrium of the load's law exists above P_max (B.10). The only
-    // fixed point of the iteration map is on the floored extension below
-    // v_min (a constant-impedance load always has one). The plain fixed
-    // point (depth 0) is repelled by it, and Anderson at depth 3 has not
-    // reached it within 200 iterations: both are NonConvergence, a
-    // numerical refusal naming the worst node, not a finding.
+    // No equilibrium of the load's law exists above P_max (B.10). The
+    // fixed point does not reach one within 200 iterations (the plain map
+    // is repelled; Anderson at depth 3 has not settled), so Newton runs
+    // from its last iterate, and from the linear start with no fixed
+    // point. Each time its line search stalls near the least residual:
+    // NonConvergence naming stage newton and the worst node, a numerical
+    // refusal, not a finding.
     let pm = p_max(VS, ZL);
-    for depth in [0, 3] {
-        for frac in [1.05, 1.2] {
+    for frac in [1.05, 1.2] {
+        for depth in [0, 3] {
             let controls = NonlinearControls {
                 anderson_depth: depth,
                 ..CONTROLS
@@ -702,43 +890,58 @@ fn beyond_p_max_is_a_refusal_never_a_collapse() {
             let got = nonlinear(&b10(b10_load(frac * pm, P_ONLY, 30.0)), &controls);
             verdict(
                 &format!("refuse/non-convergence-at-{frac}-p-max-depth-{depth}"),
-                matches!(&got, Err(AcNetError::NonConvergence { iterations, worst_node, mismatch })
-                    if *iterations == controls.max_iterations
-                        && worst_node == "bus"
-                        && mismatch.is_finite()
-                        && *mismatch > controls.power_tol_va),
+                newton_stalled(&got, controls.fixed_point_max_iterations),
                 &format!("{got:?}"),
             );
         }
+        let got = nonlinear(&b10(b10_load(frac * pm, P_ONLY, 30.0)), &NEWTON_ONLY);
+        verdict(
+            &format!("refuse/non-convergence-at-{frac}-p-max-newton-only"),
+            newton_stalled(&got, 0),
+            &format!("{got:?}"),
+        );
     }
-    // Given 10,000 iterations, Anderson settles on that extension point:
-    // refused too, with the load below v_min, nothing reported.
+    // Given 10,000 iterations, Anderson settles on the floored extension
+    // below v_min (the iteration map's only fixed point there). That settle
+    // is not the load's law, so Newton continues from it on the law, and
+    // stalls too: still NonConvergence, never a reported point.
     let long = NonlinearControls {
-        max_iterations: MAX_NONLINEAR_ITERATIONS,
+        fixed_point_max_iterations: MAX_FIXED_POINT_ITERATIONS,
         ..CONTROLS
     };
     let got = nonlinear(&b10(b10_load(1.2 * pm, P_ONLY, 30.0)), &long);
+    let settled = match &got {
+        Err(AcNetError::NonConvergence {
+            fixed_point_iterations,
+            ..
+        }) => *fixed_point_iterations,
+        _ => 0,
+    };
     verdict(
-        "refuse/anderson-settles-on-the-floor-beyond-p-max",
-        matches!(&got, Err(AcNetError::ConstantPowerBelowMinimumVoltage { element, voltage_v, .. })
-            if element == "load" && *voltage_v < 30.0),
+        "refuse/newton-continues-from-the-floor-settle-beyond-p-max",
+        (1..MAX_FIXED_POINT_ITERATIONS).contains(&settled) && newton_stalled(&got, settled),
         &format!("{got:?}"),
     );
 }
 
 #[test]
 fn an_equilibrium_below_v_min_is_refused() {
-    // At 0.95 P_max the upper root is 73.5 V. With v_min = 80 V the
-    // iteration settles where the load's floored extension (constant
-    // impedance at 80 V) meets the network, below 80 V: refused, nothing
-    // reported. The same load as constant impedance has no floor.
+    // At 0.95 P_max the upper root is 73.5 V. With v_min = 80 V the fixed
+    // point settles where the load's floored extension (constant impedance
+    // at 80 V) meets the network, at 78.2 V. That is not the load's law, so
+    // Newton continues on the law and reaches the upper root itself, below
+    // 80 V: refused at the root's voltage, nothing reported. The same load
+    // as constant impedance has no floor.
     let pm = p_max(VS, ZL);
+    let (upper, _) = roots(VS, ZL, 0.95 * pm);
     let got = nonlinear(&b10(b10_load(0.95 * pm, P_ONLY, 80.0)), &CONTROLS);
     verdict(
         "refuse/constant-power-below-minimum-voltage",
         matches!(&got, Err(AcNetError::ConstantPowerBelowMinimumVoltage { element, voltage_v, v_min_v })
-            if element == "load" && *voltage_v < 80.0 && *voltage_v > 0.0 && v_min_v.to_bits() == 80.0_f64.to_bits()),
-        &format!("{got:?}"),
+            if element == "load"
+                && (*voltage_v - upper).abs() <= 1e-9
+                && v_min_v.to_bits() == 80.0_f64.to_bits()),
+        &format!("{got:?} (upper root {upper} V)"),
     );
     let got = nonlinear(&b10(b10_load(0.95 * pm, Z_ONLY, 115.0)), &CONTROLS);
     verdict(
@@ -773,6 +976,90 @@ fn deterministic_and_independent_of_declaration_order() {
     );
 }
 
+/// B.10 beyond P_max with a 200-rung resistive ladder hung off the source
+/// (201 unknowns): no equilibrium, and slow enough to time.
+fn ladder() -> NetworkSpec {
+    let pm = p_max(VS, ZL);
+    let s = b10(b10_load(1.2 * pm, P_ONLY, 30.0));
+    let mut nodes = vec!["gnd".to_string(), "s".into(), "bus".into()];
+    let mut elements = s.elements.clone();
+    for k in 0..200 {
+        let here = format!("r{k}");
+        let prev = if k == 0 {
+            "s".to_string()
+        } else {
+            format!("r{}", k - 1)
+        };
+        elements.push(imp(&format!("rs{k}"), &prev, &here, c(0.5, 0.1)));
+        elements.push(imp(&format!("rg{k}"), &here, "gnd", c(50.0, 5.0)));
+        nodes.push(here);
+    }
+    NetworkSpec {
+        nodes,
+        elements,
+        ..s
+    }
+}
+
+/// Solve `s` under `controls`, timed.
+fn timed(
+    s: &NetworkSpec,
+    controls: &NonlinearControls,
+) -> (Result<NonlinearReport, AcNetError>, std::time::Duration) {
+    with_cx(&CancelGate::new(), |cx| {
+        let started = std::time::Instant::now();
+        let got = solve_nonlinear(s, controls, cx);
+        (got, started.elapsed())
+    })
+}
+
+/// Solve `s` under `controls` on a worker thread and request cancellation
+/// `delay` after the worker starts; the result and the worker's time.
+fn cancelled_after(
+    s: &NetworkSpec,
+    controls: &NonlinearControls,
+    delay: std::time::Duration,
+) -> (
+    std::thread::Result<Result<NonlinearReport, AcNetError>>,
+    std::time::Duration,
+) {
+    let gate = CancelGate::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            with_cx(&gate, |cx| {
+                let started = std::time::Instant::now();
+                let _ = tx.send(());
+                let got = solve_nonlinear(s, controls, cx);
+                (got, started.elapsed())
+            })
+        });
+        let _ = rx.recv();
+        std::thread::sleep(delay);
+        gate.request();
+        match worker.join() {
+            Ok((got, elapsed)) => (Ok(got), elapsed),
+            Err(e) => (Err(e), std::time::Duration::MAX),
+        }
+    })
+}
+
+/// NonConvergence after `fixed_point` fixed-point and `newton` Newton
+/// iterations, naming `bus`.
+fn stopped_after(
+    got: &Result<NonlinearReport, AcNetError>,
+    fixed_point: usize,
+    newton: usize,
+) -> bool {
+    matches!(got, Err(AcNetError::NonConvergence {
+        stage: NonlinearStage::Newton,
+        fixed_point_iterations,
+        newton_iterations,
+        worst_node,
+        ..
+    }) if *fixed_point_iterations == fixed_point && *newton_iterations == newton && worst_node == "bus")
+}
+
 #[test]
 fn cancellation_is_polled_before_and_during_the_iteration() {
     let pm = p_max(VS, ZL);
@@ -786,75 +1073,74 @@ fn cancellation_is_polled_before_and_during_the_iteration() {
         &format!("{got:?}"),
     );
 
-    // Beyond P_max with a long resistive ladder, plain fixed point (depth 0):
-    // the iteration map's only fixed point repels it, so it never settles.
-    // Solves capped at 1 and at 50 iterations are timed (t1 holds the
-    // factorization). The request is made t1 + 2 (t50 - t1) into a solve at
-    // the largest cap: after the factorization, about 100 iterations in,
-    // long before 10,000.
-    let mut nodes = vec!["gnd".to_string(), "s".into(), "bus".into()];
-    let mut elements = b10(b10_load(1.2 * pm, P_ONLY, 30.0)).elements;
-    for k in 0..200 {
-        let here = format!("r{k}");
-        let prev = if k == 0 {
-            "s".to_string()
-        } else {
-            format!("r{}", k - 1)
-        };
-        elements.push(imp(&format!("rs{k}"), &prev, &here, c(0.5, 0.1)));
-        elements.push(imp(&format!("rg{k}"), &here, "gnd", c(50.0, 5.0)));
-        nodes.push(here);
-    }
-    let ladder = NetworkSpec {
-        nodes,
-        elements,
-        ..s
-    };
-    let timed = |cap: usize| {
-        let controls = NonlinearControls {
-            max_iterations: cap,
-            anderson_depth: 0,
-            ..CONTROLS
-        };
-        with_cx(&CancelGate::new(), |cx| {
-            let started = std::time::Instant::now();
-            let got = solve_nonlinear(&ladder, &controls, cx);
-            (got, started.elapsed())
-        })
-    };
-    let (once, t1) = timed(1);
-    let (capped, t50) = timed(50);
-    verdict(
-        "g4/ladder-does-not-converge",
-        [(&once, 1), (&capped, 50)].iter().all(|(got, cap)| {
-            matches!(got, Err(AcNetError::NonConvergence { iterations, worst_node, .. })
-                if iterations == cap && worst_node == "bus")
-        }),
-        &format!("{once:?} / {capped:?}"),
-    );
-    let delay = t1 + t50.saturating_sub(t1) * 2;
-    let long = NonlinearControls {
-        max_iterations: MAX_NONLINEAR_ITERATIONS,
+    // During the fixed point: the ladder at depth 0, whose plain map the
+    // only fixed point repels, so it never settles. Solves capped at 1 and
+    // 50 fixed-point iterations (each then one Newton iteration) are timed;
+    // t1 holds the factorization and that Newton iteration. The request is
+    // made t1 + 2 (t50 - t1) into a solve at the largest fixed-point cap:
+    // after the factorization, about 100 iterations past the Newton
+    // iteration's time, long before 10,000.
+    let ladder = ladder();
+    let at = |cap: usize| NonlinearControls {
+        fixed_point_max_iterations: cap,
         anderson_depth: 0,
+        newton_max_iterations: 1,
         ..CONTROLS
     };
-    let gate = CancelGate::new();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let got = std::thread::scope(|scope| {
-        let worker = scope.spawn(|| {
-            with_cx(&gate, |cx| {
-                let _ = tx.send(());
-                solve_nonlinear(&ladder, &long, cx)
-            })
-        });
-        let _ = rx.recv();
-        std::thread::sleep(delay);
-        gate.request();
-        worker.join()
-    });
+    let (once, t1) = timed(&ladder, &at(1));
+    let (capped, t50) = timed(&ladder, &at(50));
     verdict(
-        "g4/cancelled-during",
-        matches!(got, Ok(Err(AcNetError::Cancelled))),
-        &format!("{got:?}; requested {delay:?} in (1 iteration {t1:?}, 50 iterations {t50:?})"),
+        "g4/ladder-does-not-converge",
+        stopped_after(&once, 1, 1) && stopped_after(&capped, 50, 1),
+        &format!("{once:?} / {capped:?}"),
+    );
+    // It must end at the next poll: within t50 of the request, far short
+    // of the 10,000 iterations (seconds) a solve that skipped the
+    // fixed-point polls would run before Newton's.
+    let delay = t1 + t50.saturating_sub(t1) * 2;
+    let (got, elapsed) = cancelled_after(&ladder, &at(MAX_FIXED_POINT_ITERATIONS), delay);
+    verdict(
+        "g4/cancelled-during-the-fixed-point",
+        matches!(got, Ok(Err(AcNetError::Cancelled))) && elapsed <= delay + t50,
+        &format!(
+            "{got:?} after {elapsed:?}; requested {delay:?} in (1 iteration {t1:?}, 50 iterations {t50:?})"
+        ),
+    );
+}
+
+#[test]
+fn cancellation_is_polled_during_newton() {
+    // Newton from the ladder's linear start: solves capped at 1 and 3
+    // Newton iterations are timed, and the request is made halfway between
+    // them into an uncapped solve, during its second or third iteration.
+    // Uncancelled, that solve runs past 3 iterations to its stall.
+    let ladder = ladder();
+    let at = |cap: usize| NonlinearControls {
+        newton_max_iterations: cap,
+        ..NEWTON_ONLY
+    };
+    let (one, t1) = timed(&ladder, &at(1));
+    let (three, t3) = timed(&ladder, &at(3));
+    let (all, _) = timed(&ladder, &at(MAX_NEWTON_ITERATIONS));
+    let ran = match &all {
+        Err(AcNetError::NonConvergence {
+            newton_iterations, ..
+        }) => *newton_iterations,
+        _ => 0,
+    };
+    verdict(
+        "g4/ladder-newton-runs-past-three",
+        stopped_after(&one, 0, 1) && stopped_after(&three, 0, 3) && ran > 3,
+        &format!("{one:?} / {three:?} / {all:?}"),
+    );
+    // It must end at the next poll, within t3 of the request.
+    let delay = t1 + t3.saturating_sub(t1) / 2;
+    let (got, elapsed) = cancelled_after(&ladder, &at(MAX_NEWTON_ITERATIONS), delay);
+    verdict(
+        "g4/cancelled-during-newton",
+        matches!(got, Ok(Err(AcNetError::Cancelled))) && elapsed <= delay + t3,
+        &format!(
+            "{got:?} after {elapsed:?}; requested {delay:?} in (1 iteration {t1:?}, 3 iterations {t3:?})"
+        ),
     );
 }

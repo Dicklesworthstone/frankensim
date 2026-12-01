@@ -99,10 +99,42 @@ impl ZipLaw {
         self.y_ref
     }
 
-    /// The current into terminal `a` at `v = V_a - V_b`.
-    pub(crate) fn current(&self, v: C64) -> C64 {
-        let m = v.abs().max(self.v_min);
+    /// The law at `v` with the magnitude `m` in the current and power terms.
+    fn at(&self, v: C64, m: f64) -> C64 {
         self.y_z * v + self.c_i * v.scale(1.0 / m) + self.c_p * v.scale(1.0 / (m * m))
+    }
+
+    /// The current into terminal `a` at `v = V_a - V_b`, floored at `v_min`
+    /// (the fixed-point iteration's law).
+    pub(crate) fn current(&self, v: C64) -> C64 {
+        self.at(v, v.abs().max(self.v_min))
+    }
+
+    /// The current of the law itself, unfloored (Newton's law). Equal to
+    /// [`ZipLaw::current`] bitwise at or above `v_min`. `None` at 0 V when
+    /// a floored share is nonzero, where the law is undefined.
+    pub(crate) fn exact_current(&self, v: C64) -> Option<C64> {
+        let m = v.abs();
+        if m == 0.0 {
+            return (!self.floored).then_some(C64::ZERO);
+        }
+        Some(self.at(v, m))
+    }
+
+    /// The derivative of [`ZipLaw::exact_current`]: `dI = a dV + b conj(dV)`
+    /// as `(a, b)`. The law is real-linear, not complex-analytic: the
+    /// constant-current term `k V / |V|` gives `a = k / (2|V|)` and
+    /// `b = -k V^2 / (2|V|^3)`, and the constant-power term `c / conj(V)`
+    /// gives `b = -c / conj(V)^2`. `None` where the law is undefined.
+    pub(crate) fn derivative(&self, v: C64) -> Option<(C64, C64)> {
+        let m = v.abs();
+        if m == 0.0 {
+            return (!self.floored).then_some((self.y_z, C64::ZERO));
+        }
+        let vc = v.conj();
+        let a = self.y_z + self.c_i.scale(0.5 / m);
+        let b = -(self.c_i * v * v).scale(0.5 / (m * m * m)) - self.c_p / (vc * vc);
+        Some((a, b))
     }
 
     /// `Some(|v|)` when `v` is below the minimum and a floored share is
@@ -161,6 +193,41 @@ mod tests {
         assert_eq!(l.below_minimum(C64::new(30.0, 0.0)), Some(30.0));
         assert_eq!(l.below_minimum(C64::new(60.0, 0.0)), None);
         assert_eq!(law([1.0, 0.0, 0.0]).below_minimum(C64::ZERO), None);
+    }
+
+    #[test]
+    fn derivative_matches_central_differences() {
+        let l = ZipLaw::new(
+            "l",
+            120.0,
+            C64::new(900.0, 400.0),
+            [0.3, 0.3, 0.4],
+            [0.5, 0.2, 0.3],
+            60.0,
+        )
+        .expect("valid");
+        let v = C64::new(83.0, -21.0);
+        let (a, b) = l.derivative(v).expect("defined");
+        let h = 1e-5;
+        let exact = |w: C64| l.exact_current(w).expect("defined");
+        for d in [
+            C64::new(h, 0.0),
+            C64::new(0.0, h),
+            C64::new(0.6 * h, -0.8 * h),
+        ] {
+            let fd = (exact(v + d) - exact(v - d)).scale(0.5);
+            let lin = a * d + b * d.conj();
+            assert!(
+                (fd - lin).abs() <= 1e-7 * lin.abs(),
+                "{d:?}: {fd:?} vs {lin:?}"
+            );
+        }
+        assert_eq!(l.exact_current(v), Some(l.current(v)));
+        assert_eq!(l.exact_current(C64::ZERO), None);
+        assert_eq!(
+            law([1.0, 0.0, 0.0]).exact_current(C64::ZERO),
+            Some(C64::ZERO)
+        );
     }
 
     #[test]

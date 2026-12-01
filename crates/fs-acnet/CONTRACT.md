@@ -8,8 +8,9 @@ franken_electrician bead B-W0-ACNET-01). It solves the linear sinusoidal
 steady state of a network of named nodes and elements at one frequency:
 node voltages, per-terminal element currents and per-element complex power.
 `solve_nonlinear` adds the nonlinear steady state with ZIP loads
-(B-W1-ACNET-04A slice 1): fixed-point current injection with Anderson
-acceleration on one stored factor.
+(B-W1-ACNET-04A slices 1 and 2): fixed-point current injection with
+Anderson acceleration on one stored factor, then Newton with an Armijo
+line search on the load's own law.
 
 The `line` module holds FS-K3, the per-unit-length impedance of
 nonmagnetic round conductors (B-W1-LINE-01). It has the kernels (partial
@@ -189,14 +190,17 @@ execution contexts).
     - `NoCurrent` when every current is zero.
 
 - `solve_nonlinear(&NetworkSpec, &NonlinearControls, &Cx) ->
-  Result<NonlinearReport, AcNetError>` (B-W1-ACNET-04A slice 1, model
-  `nonlinear-phasor-zip-v1`, estimator
-  `fs-acnet/fixed-point-anderson-dense-lu-v1`).
-  - `NonlinearControls { voltage_tol_v, power_tol_va, max_iterations,
-    anderson_depth }`: all required, no defaults. The tolerances are finite
-    and positive, `1 <= max_iterations <= MAX_NONLINEAR_ITERATIONS`
-    (10,000) and `anderson_depth <= MAX_ANDERSON_DEPTH` (8; 0 is the plain
-    fixed point).
+  Result<NonlinearReport, AcNetError>` (B-W1-ACNET-04A slices 1 and 2,
+  model `nonlinear-phasor-zip-v1`; the estimator names the accepting
+  stage: `fs-acnet/fixed-point-anderson-dense-lu-v1` or
+  `fs-acnet/newton-armijo-real-dense-lu-v1`).
+  - `NonlinearControls { voltage_tol_v, power_tol_va,
+    fixed_point_max_iterations, anderson_depth, newton_max_iterations }`:
+    all required, no defaults. The tolerances are finite and positive;
+    `fixed_point_max_iterations <= MAX_FIXED_POINT_ITERATIONS` (10,000; 0
+    skips the stage, so Newton starts from the linear solve);
+    `anderson_depth <= MAX_ANDERSON_DEPTH` (8; 0 is the plain fixed
+    point); `1 <= newton_max_iterations <= MAX_NEWTON_ITERATIONS` (100).
   - The iteration matrix is the nodal matrix with each ZIP load stamped as
     `y_ref = conj(S0) / v_ref^2`, factored once. The fixed-point map is
     `G(x) = Y^-1 (rhs + b(x))`, where `b` injects `y_ref V - I(V)` at each
@@ -206,16 +210,31 @@ execution contexts).
     voltage. The coefficients come from modified Gram-Schmidt, which drops
     a dependent column (`1e-10` relative). A non-finite mixed step falls
     back to `G(x)`.
-  - An iterate is accepted when both `max |G(x) - x|` is at most
+  - An iterate is accepted when both its update is at most
     `voltage_tol_v` and `max |V_g| |F_g(x)|` is at most `power_tol_va`,
     over the unknown groups. `F(x) = Y x - rhs - b(x)` is computed from
-    the matrix. The reported point is that `x`.
+    the matrix. The fixed point's update is `max |G(x) - x|`; Newton's is
+    its full step `max |dx|`. The reported point is that `x`.
+  - Newton runs when the fixed point meets the tolerances at no iterate
+    within its cap (from its last iterate), and when it settles at a point
+    that puts a load with a constant-current or constant-power share below
+    its `v_min_v` (from that point: the settle is on the floored
+    extension, not the law). Newton evaluates the law itself, unfloored.
+    It solves `J dx = -F(x)` in real form (`2n` unknowns, because a
+    constant-current or constant-power current is real-linear in the
+    voltage, not complex-analytic), with the analytic derivative
+    `dI = a dV + b conj(dV)` of each load and a dense `fs-la` LU. The step
+    `x + t dx` is taken at the first `t = 1, 1/2, ...` (at most 30
+    halvings) where the law is defined and `||F||^2` falls to at most
+    `(1 - 2e-4 t)` of its value (Armijo).
   - `NonlinearReport` gives:
     - `network`: the `NetworkReport` at the point. A ZIP load's currents
       and power are its law's there, and the KCL and power balance are
       recomputed from every element's law;
-    - `stage` (`FixedPoint`), `fixed_point_iterations` (map evaluations,
-      the accepted one included) and `newton_iterations` (0 until slice 2);
+    - `stage` (`FixedPoint` or `Newton`), `fixed_point_iterations` (map
+      evaluations, the accepted one included when the fixed point
+      accepted) and `newton_iterations` (Jacobian factorizations, the
+      accepted one included; 0 when the fixed point accepted);
     - `controls` as given, and the achieved `achieved_voltage_update_v` and
       `achieved_power_mismatch_va`;
     - the separate labels `branch_id: Undetermined` (continuation is 04B)
@@ -286,12 +305,14 @@ execution contexts).
     network of them, or one without ZIP loads, is accepted at its first
     map evaluation with an update of exactly zero. Without ZIP loads, its
     voltages, element results and residuals are bitwise those of `solve`.
-  - Below `v_min_v`, an iterate evaluates the constant-current and
-    constant-power shares as the constant admittances they have at
+  - Below `v_min_v`, a fixed-point iterate evaluates the constant-current
+    and constant-power shares as the constant admittances they have at
     `v_min_v`. The law is then continuous there and defined at 0 V. A
-    reported point never uses that extension: one that puts a load with
-    either share nonzero below `v_min_v` is refused.
-  - Non-convergence is a refusal (`NonConvergence`), never read as voltage
+    reported point never uses that extension: a settle on it goes to
+    Newton, which evaluates the law, and an accepted point that puts a
+    load with either share nonzero below `v_min_v` is refused.
+  - Only a Newton failure is `NonConvergence`; the fixed point alone never
+    ends in it. Non-convergence is a refusal, never read as voltage
     collapse or as the absence of an equilibrium.
 - `line`: the partial inductance matrix is exactly symmetric (each pair is
   computed once). Every pair uses the same filament kernel, and Neumann's
@@ -330,25 +351,29 @@ The nonlinear steady state refuses with:
 - `NonFinite { field: "s_ref_va" }`, `DegenerateElement`, `UnknownNode`:
   as for every two-terminal element;
 - `BadNonlinearControls`: a control out of range;
-- `NonConvergence { iterations, worst_node, mismatch }`: no iterate met
-  both tolerances within `max_iterations`. `worst_node` is the first
-  sorted node of the group with the largest power mismatch at the last
-  iterate. This is a numerical failure, not a physical finding, and
-  nothing reads it as collapse;
-- `ConstantPowerBelowMinimumVoltage { element, voltage_v, v_min_v }`: the
-  accepted point puts a load with a nonzero constant-current or
-  constant-power share below its `v_min_v`. That point is a fixed point
-  only of the floored extension, not an operating state, and nothing is
-  reported. The code covers the constant-current share too, since its law
-  is extended below `v_min_v` in the same way.
+- `NonConvergence { stage, cause, fixed_point_iterations,
+  newton_iterations, worst_node, mismatch }`: Newton met both tolerances
+  at no iterate. `stage` is `Newton`; `cause` is `IterationCap`,
+  `LineSearchStall` (no step in 30 halvings met the Armijo decrease) or
+  `SingularJacobian` (no pivot, or a non-finite step). `worst_node` is the
+  first sorted node of the group with the largest power mismatch at the
+  last Newton iterate. This is a numerical failure, not a physical
+  finding, and nothing reads it as collapse;
+- `ConstantPowerBelowMinimumVoltage { element, voltage_v, v_min_v }`:
+  Newton accepted a point of the law that puts a load with a nonzero
+  constant-current or constant-power share below its `v_min_v`, where its
+  law is not declared to hold; or Newton would start with such a load at
+  exactly 0 V (`voltage_v` 0), where the law is undefined. Nothing is
+  reported. The code covers the constant-current share too.
 
 Beyond a network's loadability (App. B.10 above `P_max`), the load's law
 has no equilibrium, but the floored extension always has a fixed point
-below `v_min_v`, because a constant-impedance load always has one. An
-iteration there ends in one of the two refusals. The plain fixed point is
-repelled by that point (`NonConvergence`); Anderson can settle on it given
-enough iterations (`ConstantPowerBelowMinimumVoltage`). Neither is read as
-collapse or as proof that no equilibrium exists.
+below `v_min_v`, because a constant-impedance load always has one. The
+plain fixed point is repelled by it; Anderson can settle on it given
+enough iterations. Either way Newton then runs on the law, and its line
+search stalls near the least residual: `NonConvergence` naming stage
+`Newton`. It is never read as collapse or as proof that no equilibrium
+exists; locating the fold is continuation's (04B).
 
 The `line` kernels refuse with a typed `LineError`:
 - non-finite or non-positive input;
@@ -380,8 +405,11 @@ assembly, after the solve and before building the report; `factor` before
 assembly; every solve from a `FactoredNetwork` (the steady state, each
 Thevenin column and each fault column) after it; a fault also before its
 report. `solve_nonlinear` polls before assembly, inside the
-factorization, and in and after every fixed-point solve, so a request
-during the iteration ends it at the next solve. All of them pass
+factorization, in and after every fixed-point solve, before and after
+every Newton factorization, and at every line-search trial, so a request
+during either stage ends it at the next poll. The Newton factorization
+(`fs_la::factor::lu`) itself has no poll: a request during one is seen
+when it returns. All of them pass
 `Cx::is_cancel_requested` into the `fs-la`
 factorization and solve, which poll at every pivot and solve row,
 including the fault's small dense solve. Cancellation returns
@@ -530,8 +558,8 @@ None.
     fails it, with the imbalance equal to `|I_remote| / max |i|`;
   - zero currents give `NoCurrent`, and the refusals are typed.
 
-`tests/nonlinear.rs` (B-W1-ACNET-04A slice 1) logs one JSONL verdict per
-case:
+`tests/nonlinear.rs` (B-W1-ACNET-04A slices 1 and 2) logs one JSONL
+verdict per case:
 - O1, App. B.10 (120 V behind 0.3 + j0.1 ohm, PF 0.9 lagging):
   - the quartic's closed form against the printed values: `P_max`
     10,288.706904 W to `1e-6` W, and the nose 60.125561207 V and the roots
@@ -540,40 +568,64 @@ case:
     `1e-9` V, with Anderson depth 0, 3 and 5. It absorbs `S` to `1e-9`
     relative, and the achieved values, the labels and the KCL closure
     from element laws hold; depths 3 and 5 take fewer iterations than 0;
+  - the same load reaches the same root to `1e-9` V by Newton, in at most
+    8 Newton iterations, from a fixed point capped at 3 plain iterations
+    and from the linear start (no fixed point);
   - a constant-impedance load is the voltage divider to `1e-12` relative,
     and equals the linear solve with the same impedance, in one map
-    evaluation with an update of exactly 0;
+    evaluation with an update of exactly 0; Newton from the linear start
+    accepts it at its first iteration;
   - a constant-current load is the closed form
     `|V| = -Re w + sqrt(Vs^2 - (Im w)^2)`, `w = Z I0 e^(-j phi)`, with
     `|I| = I0` and its displacement `arg S`;
   - a mixed ZIP load (zip_p 0.3/0.3/0.4, zip_q 0.5/0.2/0.3) is the upper
-    root of `Vs |V| = | |V|^2 + Z conj(S(|V|)) |`, found by bisection;
+    root of `Vs |V| = | |V|^2 + Z conj(S(|V|)) |`, found by bisection, by
+    the fixed point and by Newton from the linear start;
   - a line-to-line constant-power load between two unknown nodes, fed
-    from +-120 V legs, is the two-bus quartic with 240 V behind `2 Z`.
+    from +-120 V legs, is the two-bus quartic with 240 V behind `2 Z`, by
+    both stages.
 - [R17]: rotating the source by 30 degrees rotates the
   constant-current-magnitude solution, while a fixed phasor of the same
   current moves `|V|` by more than 1 V.
-- O0: a network without ZIP loads is the linear solve, bitwise.
+- O0: a network without ZIP loads is the linear solve, bitwise, by the
+  fixed point and by Newton (accepted at its first iteration).
+- Acceptance needs both tolerances: with one loose (1 kVA, or 1 V) and the
+  other tight, each stage still ends with both achieved values within
+  their tolerances, at B.10's upper root (to `1e-6` V).
 - Refusals:
   - each linear entry point refuses a ZIP load (`NonlinearElement`);
   - each invalid model and control;
-  - App. B.10 at 1.05 and 1.2 `P_max` is `NonConvergence` naming `bus`
-    at depths 0 and 3 with a cap of 200. At 1.2 `P_max` with the
-    10,000-iteration cap, Anderson settles on the floored extension
-    below `v_min_v` (30 V), which is refused as
-    `ConstantPowerBelowMinimumVoltage`;
-  - at 0.95 `P_max` with `v_min_v` 80 V, the point the iteration settles
-    at (78.24 V) is refused as `ConstantPowerBelowMinimumVoltage`, while a
-    constant-impedance load has no floor.
+  - App. B.10 at 1.05 and 1.2 `P_max` is `NonConvergence` (stage
+    `Newton`, `LineSearchStall`) naming `bus`, after fixed points at
+    depths 0 and 3 capped at 200 and with no fixed point. At 1.2 `P_max`
+    with the 10,000-iteration cap, Anderson settles on the floored
+    extension below `v_min_v` (30 V) before the cap, and Newton continues
+    from that settle to the same refusal;
+  - at 0.95 `P_max` with `v_min_v` 80 V, the fixed point settles on the
+    floored extension (78.24 V); Newton continues on the law to the upper
+    root itself, which is refused as `ConstantPowerBelowMinimumVoltage`
+    at its voltage (to `1e-9` V), while a constant-impedance load has no
+    floor.
 - G5: repeated and reordered (nodes and elements reversed) runs are
   bitwise equal.
 - G4: a request before the call returns `Cancelled`. So does one made
-  during the iteration. A 201-unknown ladder beyond `P_max`, at depth 0
-  (whose only fixed point repels the plain iteration), runs to
-  `NonConvergence` at caps of 1 and 50, and both solves are timed (`t1`
-  holds the factorization). The request is made `t1 + 2 (t50 - t1)` into a
-  solve at the 10,000-iteration cap: after the factorization, about 100
-  iterations in.
+  during the fixed point, and one made during Newton, on a 201-unknown
+  ladder beyond `P_max`:
+  - fixed point, at depth 0 (whose only fixed point repels the plain
+    iteration), each run then given one Newton iteration: solves capped
+    at 1 and 50 are timed (`t1` holds the factorization and that Newton
+    iteration), and the request is made `t1 + 2 (t50 - t1)` into a solve
+    at the 10,000-iteration cap, about 100 iterations past that time. It
+    must end within `t50` of the request (a solve that skipped the
+    fixed-point polls would run seconds, to Newton's first poll);
+  - Newton from the linear start: solves capped at 1 and 3 Newton
+    iterations are timed, and the request is made halfway between them
+    into a solve at the 100-iteration cap, which uncancelled runs past 3
+    iterations to its stall. It must end within `t3` of the request.
+- The Jacobian (unit test) matches central differences of the law's
+  residual on a network with line-to-neutral and line-to-line loads, and
+  each load's derivative matches central differences in three
+  directions.
 
 ## No-claim boundaries
 

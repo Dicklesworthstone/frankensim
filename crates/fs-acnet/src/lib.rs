@@ -46,17 +46,20 @@
 //! as declared, taken as fixed and linear (slice 3).
 //!
 //! [`solve_nonlinear`] computes the nonlinear steady state with ZIP loads
-//! (B-W1-ACNET-04A slice 1). It runs fixed-point current injection
+//! (B-W1-ACNET-04A slices 1 and 2). It runs fixed-point current injection
 //! (OpenDSS style, with Anderson acceleration) on one stored factor. Each
 //! ZIP load's admittance at its reference voltage is stamped into the
 //! matrix, and each iteration injects the difference between the load's
-//! current and that admittance's current. The result carries the stage
-//! that converged, the achieved voltage-update and power-mismatch values,
-//! and the labels `equilibrium_found`, `branch_id: undetermined` and
-//! `dynamic_stability: not_assessed`. A run that meets its tolerances at no
-//! iterate is the refusal [`AcNetError::NonConvergence`], never a physical
-//! finding. Newton with line search (slice 2) and continuation (04B) come
-//! later.
+//! current and that admittance's current. When that stage meets its
+//! tolerances at no iterate, or settles on its floored extension below a
+//! load's `v_min_v`, Newton with an Armijo line search continues from its
+//! last iterate on the load's own law, in real form. The result carries
+//! the stage that converged, both iteration counts, the achieved
+//! voltage-update and power-mismatch values, and the labels
+//! `equilibrium_found`, `branch_id: undetermined` and
+//! `dynamic_stability: not_assessed`. A Newton run that meets its
+//! tolerances at no iterate is the refusal [`AcNetError::NonConvergence`],
+//! never a physical finding. Continuation (04B) comes later.
 //!
 //! Fault-model preparation (time regimes, source fault representations),
 //! transformers, motors, islanded and open-conductor solves are later
@@ -80,8 +83,9 @@ pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
 };
 pub use nonlinear::{
-    BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_NONLINEAR_ITERATIONS, NonlinearControls,
-    NonlinearReport, NonlinearStage, solve_nonlinear,
+    BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS,
+    MAX_NEWTON_ITERATIONS, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
+    solve_nonlinear,
 };
 pub use solve::{
     AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
@@ -241,11 +245,12 @@ pub enum ElementKind {
     /// [`solve_nonlinear`] computes it, and the linear entry points refuse it
     /// ([`AcNetError::NonlinearElement`]).
     ///
-    /// While iterating, an iterate below `v_min_v` evaluates the
-    /// constant-current and constant-power shares as the constant
+    /// The fixed-point stage evaluates the constant-current and
+    /// constant-power shares of an iterate below `v_min_v` as the constant
     /// impedance they draw at `v_min_v` (continuous there, and defined at
-    /// 0 V). A reported equilibrium never uses that extension: one that
-    /// lands below `v_min_v` is refused. Terminals: `[a, b]`.
+    /// 0 V). Newton evaluates the law itself, and a reported equilibrium
+    /// never uses that extension: one that lands below `v_min_v` is
+    /// refused. Terminals: `[a, b]`.
     ZipLoad {
         /// First terminal (the current enters the load here).
         a: String,
@@ -603,24 +608,33 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
-    /// The nonlinear steady state met its tolerances at no iterate within
-    /// its iteration cap: a numerical failure, never a physical finding.
+    /// The nonlinear steady state met its tolerances at no iterate: Newton,
+    /// which runs after the fixed point does not end at a point of the
+    /// load's law, stopped without them. A numerical failure, never a
+    /// physical finding.
     NonConvergence {
-        /// Iterations run.
-        iterations: usize,
-        /// The node with the largest power mismatch at the last iterate.
+        /// The stage that failed ([`NonlinearStage::Newton`]: the fixed
+        /// point alone never ends in this refusal).
+        stage: NonlinearStage,
+        /// Why it stopped.
+        cause: NonConvergenceCause,
+        /// Fixed-point map evaluations run before Newton.
+        fixed_point_iterations: usize,
+        /// Newton iterations run.
+        newton_iterations: usize,
+        /// The node with the largest power mismatch at the last Newton
+        /// iterate.
         worst_node: String,
         /// That mismatch, in volt-amperes.
         mismatch: f64,
     },
-    /// The iteration met its tolerances at a point that puts a ZIP load with
-    /// a nonzero constant-current or constant-power share below its
-    /// `v_min_v`. That point is a fixed point only of the floored extension
-    /// (the iteration device of [`ElementKind::ZipLoad`]), not of the load's
-    /// law, so nothing is reported, and it is not a physical operating
-    /// state. Beyond the network's loadability such a point always exists,
-    /// so an iteration there ends in this refusal or in
-    /// [`AcNetError::NonConvergence`].
+    /// Newton met its tolerances at a point of the load's law that puts a
+    /// ZIP load with a nonzero constant-current or constant-power share
+    /// below its `v_min_v`, where that law is not declared to hold; or
+    /// Newton would start with such a load at 0 V (`voltage_v` 0), where
+    /// the law is undefined. Nothing is reported. A fixed-point settle on
+    /// the floored extension below `v_min_v` is never this refusal by
+    /// itself: Newton continues from it.
     ConstantPowerBelowMinimumVoltage {
         /// Element id.
         element: String,
@@ -711,12 +725,15 @@ impl fmt::Display for AcNetError {
                 write!(f, "nonlinear steady-state controls: {reason}")
             }
             Self::NonConvergence {
-                iterations,
+                stage,
+                cause,
+                fixed_point_iterations,
+                newton_iterations,
                 worst_node,
                 mismatch,
             } => write!(
                 f,
-                "the nonlinear steady state met its tolerances at no iterate in {iterations} iterations (worst node {worst_node:?}, power mismatch {mismatch} VA); this is a numerical failure, not a physical finding"
+                "the nonlinear steady state met its tolerances at no iterate: stage {stage:?} stopped by {cause:?} after {fixed_point_iterations} fixed-point and {newton_iterations} Newton iterations (worst node {worst_node:?}, power mismatch {mismatch} VA); this is a numerical failure, not a physical finding"
             ),
             Self::ConstantPowerBelowMinimumVoltage {
                 element,
@@ -724,7 +741,7 @@ impl fmt::Display for AcNetError {
                 v_min_v,
             } => write!(
                 f,
-                "the iteration settled with ZIP load {element:?} at {voltage_v} V, below its v_min_v of {v_min_v} V, where its constant-current and constant-power law does not apply; nothing is reported"
+                "the steady state puts ZIP load {element:?} at {voltage_v} V, below its v_min_v of {v_min_v} V, where its constant-current and constant-power law does not apply; nothing is reported"
             ),
             Self::Cancelled => f.write_str("cancelled"),
         }
