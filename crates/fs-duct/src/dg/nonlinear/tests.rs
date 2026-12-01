@@ -265,3 +265,129 @@ fn nl_dg_shock_distance() {
         "unresolved h ladder {estimates:?}"
     );
 }
+
+#[test]
+#[ignore = "explicit optimized smooth-order qualification"]
+fn nl_dg_manufactured_order() {
+    use fs_mms::{LadderSide, OrderGate, RefinementLadder};
+
+    const LENGTH: f64 = 0.60;
+    const END: f64 = 0.00025;
+    const ORDER: usize = 3;
+
+    // The left-going invariant is constant. Each right-going characteristic
+    // retains its initial state and moves at c(rho) + u(rho).
+    fn initial(position: f64, gamma: f64) -> (State, f64) {
+        let phase = (position - 0.12) / 0.27;
+        let density = if (0.0..1.0).contains(&phase) {
+            0.01 * det::sin(core::f64::consts::PI * phase).powi(8)
+        } else {
+            0.0
+        };
+        let sound_shift = det::expm1(0.5 * (gamma - 1.0) * det::ln(1.0 + density));
+        let velocity = 2.0 * sound_shift / (gamma - 1.0);
+        (
+            State {
+                density,
+                momentum: (1.0 + density) * velocity,
+            },
+            1.0 + sound_shift + velocity,
+        )
+    }
+
+    fn solution(position: f64, gamma: f64, sound: f64) -> State {
+        // The clock stops before characteristic crossing or wall reflection.
+        let mut lower = position - 2.0 * sound * END;
+        let mut upper = position;
+        for _ in 0..54 {
+            let foot = lower + 0.5 * (upper - lower);
+            let (_, speed) = initial(foot, gamma);
+            if foot + speed * sound * END < position {
+                lower = foot;
+            } else {
+                upper = foot;
+            }
+        }
+        initial(lower + 0.5 * (upper - lower), gamma).0
+    }
+
+    fn field_gap(
+        numerical: &[State],
+        reference: impl Iterator<Item = State>,
+        volumes: &[f64],
+    ) -> f64 {
+        let sum: f64 = numerical
+            .iter()
+            .zip(reference)
+            .zip(volumes)
+            .map(|((&state, exact), &volume)| {
+                let difference = state.difference(exact);
+                volume * difference.dot(difference)
+            })
+            .sum();
+        det::sqrt(sum / volumes.iter().sum::<f64>())
+    }
+
+    fn run(elements: usize, steps: usize) -> (Vec<State>, Vec<f64>, f64) {
+        let gas = air();
+        let duct = mesh(
+            Segment::Cylinder {
+                radius: 0.01,
+                length: LENGTH,
+            },
+            &gas,
+            elements,
+            ORDER,
+        );
+        let capture = IsentropicShockCapture {
+            minimum_signal_pa: 5.0,
+            start: 0.015,
+            full: 0.04,
+            maximum_blend: 1.0,
+            maximum_saturated_fraction: 1.0,
+        };
+        let mut dg = duct.nonlinear_isentropic(Some(capture)).unwrap();
+        let gamma = dg.gas.gamma;
+        let sound = dg.gas.sound;
+        for (state, &position) in dg.state.iter_mut().zip(&dg.position) {
+            *state = initial(position, gamma).0;
+        }
+        let mut max_blend = 0.0_f64;
+        let closed = [IsentropicBoundary::Closed; 2];
+        for _ in 0..steps {
+            let row = dg.step(END / steps as f64, closed).unwrap();
+            max_blend = max_blend.max(row.maximum_blend);
+        }
+        let error = field_gap(
+            &dg.state,
+            dg.position.iter().map(|&x| solution(x, gamma, sound)),
+            &dg.volume,
+        );
+        println!(
+            "{{\"case\":\"nl_dg_manufactured_order\",\"inputs\":\"analytic compact isentropic simple wave\",\"axis\":\"h\",\"rung\":{elements},\"order\":{ORDER},\"steps\":{steps},\"err\":{error:e},\"maximum_blend\":{max_blend:e}}}"
+        );
+        assert_eq!(max_blend, 0.0, "smooth wave activated shock capture");
+        (dg.state, dg.volume, error)
+    }
+
+    let (coarse, medium, fine) = (48, 72, 96);
+    let steps = 4000;
+    let (_, _, coarse_error) = run(coarse, steps);
+    let (_, _, medium_error) = run(medium, steps);
+    let (field, volume, fine_error) = run(fine, steps);
+    let (half_step_field, _, _) = run(fine, steps * 2);
+    let clock_gap = field_gap(&field, half_step_field.into_iter(), &volume);
+    println!("fine mesh half-clock gap={clock_gap:e}");
+    assert!(clock_gap < 0.1 * fine_error, "clock contaminates h ladder");
+    let ladder = RefinementLadder::new(
+        [coarse, medium, fine].map(|n| LENGTH / n as f64).to_vec(),
+        vec![coarse_error, medium_error, fine_error],
+    )
+    .unwrap();
+    let verdict = OrderGate {
+        theoretical: (ORDER + 1) as f64,
+    }
+    .check("nl_dg_manufactured_order", LadderSide::Primal, &ladder)
+    .unwrap();
+    println!("{}", verdict.json_line(true));
+}
