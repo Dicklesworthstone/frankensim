@@ -36,6 +36,10 @@
 //! by the Armijo fraction. Only a Newton failure is the refusal
 //! [`AcNetError::NonConvergence`]: a numerical failure, never a physical
 //! finding ("collapse" is never inferred from it).
+//!
+//! [`crate::trace_load_family`] (04B) traces the same law along a load
+//! family by continuation; it shares this module's law, residual and
+//! Jacobian.
 
 use fs_exec::Cx;
 use fs_la::factor::lu;
@@ -61,10 +65,10 @@ const MAX_HALVINGS: usize = 30;
 const ARMIJO: f64 = 1e-4;
 
 /// Result-domain model of the nonlinear steady state.
-const MODEL: &str = "nonlinear-phasor-zip-v1";
+pub(crate) const MODEL: &str = "nonlinear-phasor-zip-v1";
 /// The linear predicates, with the element predicate widened to ZIP loads,
 /// plus the tolerance and minimum-voltage checks.
-const NONLINEAR_PREDICATES: [&str; 7] = [
+pub(crate) const NONLINEAR_PREDICATES: [&str; 7] = [
     PREDICATES[0],
     "elements.linear_or_zip_single_frequency",
     PREDICATES[2],
@@ -115,6 +119,10 @@ pub enum NonlinearStage {
     FixedPoint,
     /// Newton with an Armijo line search on the load's law.
     Newton,
+    /// Pseudo-arclength continuation of the load family from no load
+    /// ([`crate::trace_load_family`], 04B): its corrector, Newton on the
+    /// law with the load factor held at 1 for a reported steady state.
+    Continuation,
 }
 
 /// Why Newton stopped without meeting the tolerances.
@@ -129,15 +137,23 @@ pub enum NonConvergenceCause {
     /// The Jacobian factorization found no pivot, or its step was not
     /// finite.
     SingularJacobian,
+    /// Continuation only: the corrector failed at every step down to the
+    /// declared `min_step`, or the nose bracket could not be narrowed to
+    /// the declared tolerance.
+    StepBelowMinimum,
 }
 
 /// The branch label of a nonlinear steady state (plan §6.3.1, R06).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BranchId {
-    /// No continuation placed the solution on a traced branch (04B adds
-    /// `upper_voltage_continuation`). A scored check counts it as not
+    /// No continuation placed the solution on a traced branch (every
+    /// [`solve_nonlinear`] result). A scored check counts it as not
     /// assessed.
     Undetermined,
+    /// [`crate::trace_load_family`] reached the solution from no load with
+    /// the load factor rising at every traced point: the upper-voltage
+    /// branch of that family. It says nothing about dynamic stability.
+    UpperVoltageContinuation,
 }
 
 /// The dynamic-stability label of a static result (plan §6.3.1, R06).
@@ -172,13 +188,14 @@ pub struct NonlinearReport {
     pub achieved_voltage_update_v: f64,
     /// `max |V| |KCL residual|` at the reported point, in volt-amperes.
     pub achieved_power_mismatch_va: f64,
-    /// [`BranchId::Undetermined`] until continuation (04B).
+    /// [`BranchId::Undetermined`] from [`solve_nonlinear`];
+    /// [`BranchId::UpperVoltageContinuation`] from a trace that reached it.
     pub branch_id: BranchId,
     /// [`DynamicStability::NotAssessed`] for every static study.
     pub dynamic_stability: DynamicStability,
 }
 
-fn check_controls(c: &NonlinearControls) -> Result<(), AcNetError> {
+pub(crate) fn check_controls(c: &NonlinearControls) -> Result<(), AcNetError> {
     let bad = |reason| Err(AcNetError::BadNonlinearControls { reason });
     if !(c.voltage_tol_v.is_finite() && c.voltage_tol_v > 0.0) {
         return bad("voltage_tol_v must be finite and positive");
@@ -199,14 +216,17 @@ fn check_controls(c: &NonlinearControls) -> Result<(), AcNetError> {
 }
 
 /// One ZIP load: its id, place and law.
-struct Load<'a> {
-    id: &'a str,
-    site: ZipSite,
-    law: ZipLaw,
+pub(crate) struct Load<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) site: ZipSite,
+    pub(crate) law: ZipLaw,
 }
 
 /// Every ZIP load of `spec`, in assembled (sorted id) order.
-fn loads<'a>(spec: &'a NetworkSpec, net: &FactoredNetwork) -> Result<Vec<Load<'a>>, AcNetError> {
+pub(crate) fn loads<'a>(
+    spec: &'a NetworkSpec,
+    net: &FactoredNetwork,
+) -> Result<Vec<Load<'a>>, AcNetError> {
     let mut out = Vec::new();
     for e in &spec.elements {
         let ElementKind::ZipLoad {
@@ -239,13 +259,13 @@ fn loads<'a>(spec: &'a NetworkSpec, net: &FactoredNetwork) -> Result<Vec<Load<'a
 }
 
 /// Each load's terminal voltage `V_a - V_b` at the group voltages `vg`.
-fn load_voltage(load: &Load<'_>, vg: &[C64]) -> C64 {
+pub(crate) fn load_voltage(load: &Load<'_>, vg: &[C64]) -> C64 {
     vg[load.site.groups[0]] - vg[load.site.groups[1]]
 }
 
 /// The unknowns of a load's terminals with their signs, `+1` at `a` and
 /// `-1` at `b`; a known terminal is `None`.
-fn ends(net: &FactoredNetwork, load: &Load<'_>) -> [(Option<usize>, f64); 2] {
+pub(crate) fn ends(net: &FactoredNetwork, load: &Load<'_>) -> [(Option<usize>, f64); 2] {
     let asm = net.assembled();
     [
         (asm.unknown_of(load.site.groups[0]), 1.0),
@@ -255,7 +275,7 @@ fn ends(net: &FactoredNetwork, load: &Load<'_>) -> [(Option<usize>, f64); 2] {
 
 /// The injection `b(x)` over the unknown groups, with each load's current
 /// from `current`; `Err(k)` when `current` is undefined for load `k`.
-fn injection_by(
+pub(crate) fn injection_by(
     net: &FactoredNetwork,
     loads: &[Load<'_>],
     x: &[C64],
@@ -289,7 +309,7 @@ fn exact_residual(net: &FactoredNetwork, loads: &[Load<'_>], x: &[C64]) -> Resul
 }
 
 /// The largest power mismatch and its unknown, first on ties.
-fn power_mismatch(x: &[C64], residual: &[C64]) -> (f64, Option<usize>) {
+pub(crate) fn power_mismatch(x: &[C64], residual: &[C64]) -> (f64, Option<usize>) {
     let mut worst = (0.0, None);
     for (u, (v, r)) in x.iter().zip(residual).enumerate() {
         let m = v.abs() * r.abs();
@@ -306,7 +326,7 @@ fn merit(residual: &[C64]) -> f64 {
 }
 
 /// The largest magnitude in `v`.
-fn max_abs(v: &[C64]) -> f64 {
+pub(crate) fn max_abs(v: &[C64]) -> f64 {
     v.iter().fold(0.0_f64, |m, z| m.max(z.abs()))
 }
 
@@ -406,7 +426,11 @@ fn fixed_point(
 
 /// The refusal for the first load (in assembled order) that `x` puts below
 /// its minimum with a floored share nonzero.
-fn below_floor(loads: &[Load<'_>], net: &FactoredNetwork, x: &[C64]) -> Option<AcNetError> {
+pub(crate) fn below_floor(
+    loads: &[Load<'_>],
+    net: &FactoredNetwork,
+    x: &[C64],
+) -> Option<AcNetError> {
     let vg = net.group_voltages(x);
     loads.iter().find_map(|load| {
         let v = load_voltage(load, &vg);
@@ -416,7 +440,7 @@ fn below_floor(loads: &[Load<'_>], net: &FactoredNetwork, x: &[C64]) -> Option<A
     })
 }
 
-fn below_minimum(load: &Load<'_>, voltage_v: f64) -> AcNetError {
+pub(crate) fn below_minimum(load: &Load<'_>, voltage_v: f64) -> AcNetError {
     AcNetError::ConstantPowerBelowMinimumVoltage {
         element: load.id.to_string(),
         voltage_v,
@@ -509,7 +533,18 @@ fn add_conjugate(j: &mut [f64], m: usize, r: usize, c: usize, z: C64) {
 /// residual's are rows `2u` and `2u + 1`. A load contributes
 /// `(a - y_ref) dV + b conj(dV)` at `a` (negated at `b`), with `(a, b)` its
 /// law's derivative; `None` where a law is undefined.
-fn jacobian(net: &FactoredNetwork, loads: &[Load<'_>], x: &[C64]) -> Option<Vec<f64>> {
+///
+/// With every load's law scaled by `scale` (the load factor of a traced
+/// family), a load contributes `(scale a - y_ref) dV + scale b conj(dV)`.
+/// Newton's `scale` is 1, which is exact (`a` and `b` unchanged bit for
+/// bit). At `scale` 0 the law is not evaluated (each load is absent:
+/// `-y_ref dV`), so it is defined at 0 V.
+pub(crate) fn jacobian_scaled(
+    net: &FactoredNetwork,
+    loads: &[Load<'_>],
+    x: &[C64],
+    scale: f64,
+) -> Option<Vec<f64>> {
     let asm = net.assembled();
     let n = asm.unknowns();
     let m = 2 * n;
@@ -522,7 +557,12 @@ fn jacobian(net: &FactoredNetwork, loads: &[Load<'_>], x: &[C64]) -> Option<Vec<
     }
     let vg = net.group_voltages(x);
     for load in loads {
-        let (a, b) = load.law.derivative(load_voltage(load, &vg))?;
+        let (a, b) = if scale == 0.0 {
+            (C64::ZERO, C64::ZERO)
+        } else {
+            let (a, b) = load.law.derivative(load_voltage(load, &vg))?;
+            (a.scale(scale), b.scale(scale))
+        };
         let linear = a - load.law.y_ref();
         let ends = ends(net, load);
         for &(row, sr) in &ends {
@@ -545,11 +585,23 @@ fn newton_step(
     x: &[C64],
     residual: &[C64],
 ) -> Option<Vec<C64>> {
+    newton_step_scaled(net, loads, x, residual, 1.0)
+}
+
+/// [`newton_step`] with every load's law scaled by `scale`
+/// ([`jacobian_scaled`]); [`newton_step`] is `scale` 1.
+pub(crate) fn newton_step_scaled(
+    net: &FactoredNetwork,
+    loads: &[Load<'_>],
+    x: &[C64],
+    residual: &[C64],
+    scale: f64,
+) -> Option<Vec<C64>> {
     let n = x.len();
     if n == 0 {
         return Some(Vec::new());
     }
-    let j = jacobian(net, loads, x)?;
+    let j = jacobian_scaled(net, loads, x, scale)?;
     let factor = lu(&j, 2 * n).ok()?;
     let mut rhs: Vec<f64> = residual.iter().flat_map(|r| [-r.re, -r.im]).collect();
     factor.solve(&mut rhs);
@@ -622,7 +674,9 @@ fn finish(
         .collect();
     let labels = match met.stage {
         NonlinearStage::FixedPoint => &FIXED_POINT_LABELS,
-        NonlinearStage::Newton => &NEWTON_LABELS,
+        // Only the fixed point and Newton reach here; the continuation
+        // builds its own report (continuation.rs).
+        NonlinearStage::Newton | NonlinearStage::Continuation => &NEWTON_LABELS,
     };
     let network = net.report_at(x, &replaced, labels, cx)?;
     Ok(NonlinearReport {
@@ -728,7 +782,7 @@ mod tests {
         let x = vec![C64::new(111.0, -7.0), C64::new(104.0, -12.0)];
         let n = x.len();
         let m = 2 * n;
-        let j = jacobian(&net, &loads, &x).expect("defined");
+        let j = jacobian_scaled(&net, &loads, &x, 1.0).expect("defined");
         let h = 1e-6;
         for col in 0..m {
             let mut plus = x.clone();

@@ -134,6 +134,7 @@ fn stage_name(stage: NonlinearStage) -> &'static str {
     match stage {
         NonlinearStage::FixedPoint => "fixed_point",
         NonlinearStage::Newton => "newton",
+        NonlinearStage::Continuation => "continuation",
     }
 }
 
@@ -143,6 +144,7 @@ pub(super) fn render(r: &NonlinearReport) -> Result<String, Failure> {
     let c = &r.controls;
     let branch = match r.branch_id {
         BranchId::Undetermined => "undetermined",
+        BranchId::UpperVoltageContinuation => "upper_voltage_continuation",
     };
     let stability = match r.dynamic_stability {
         DynamicStability::NotAssessed => "not_assessed",
@@ -187,6 +189,7 @@ pub(super) fn refusal_fields(e: &AcNetError) -> String {
                 NonConvergenceCause::IterationCap => "iteration_cap",
                 NonConvergenceCause::LineSearchStall => "line_search_stall",
                 NonConvergenceCause::SingularJacobian => "singular_jacobian",
+                NonConvergenceCause::StepBelowMinimum => "step_below_minimum",
             };
             num(*mismatch, "non_convergence.mismatch_va").map(|m| {
                 format!(

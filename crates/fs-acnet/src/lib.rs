@@ -59,7 +59,15 @@
 //! `equilibrium_found`, `branch_id: undetermined` and
 //! `dynamic_stability: not_assessed`. A Newton run that meets its
 //! tolerances at no iterate is the refusal [`AcNetError::NonConvergence`],
-//! never a physical finding. Continuation (04B) comes later.
+//! never a physical finding.
+//!
+//! [`trace_load_family`] (B-W1-ACNET-04B) decides existence by
+//! continuation. It traces the load family, every ZIP load scaled from no
+//! load to the stated level with every other element held, by
+//! pseudo-arclength continuation on the same law. The result is the stated
+//! network's steady state on the family's upper-voltage branch
+//! (`branch_id: upper_voltage_continuation`), or the family's nose
+//! (`fold_indicated`) when that comes first. Neither is a stability claim.
 //!
 //! Fault-model preparation (time regimes, source fault representations),
 //! transformers, motors, islanded and open-conductor solves are later
@@ -68,6 +76,7 @@
 
 mod anderson;
 mod constraint;
+mod continuation;
 mod fault;
 pub mod line;
 mod nonlinear;
@@ -79,6 +88,10 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
+pub use continuation::{
+    ContinuationControls, ContinuationOutcome, ContinuationReport, FoldIndicated, LoadFamily,
+    MAX_CONTINUATION_STEPS, TraceStats, trace_load_family,
+};
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
 };
@@ -610,17 +623,18 @@ pub enum AcNetError {
     },
     /// The nonlinear steady state met its tolerances at no iterate: Newton,
     /// which runs after the fixed point does not end at a point of the
-    /// load's law, stopped without them. A numerical failure, never a
-    /// physical finding.
+    /// load's law, stopped without them; or a continuation trace failed
+    /// without a fold. A numerical failure, never a physical finding.
     NonConvergence {
-        /// The stage that failed ([`NonlinearStage::Newton`]: the fixed
-        /// point alone never ends in this refusal).
+        /// The stage that failed ([`NonlinearStage::Newton`], or
+        /// [`NonlinearStage::Continuation`] from [`trace_load_family`]: the
+        /// fixed point alone never ends in this refusal).
         stage: NonlinearStage,
         /// Why it stopped.
         cause: NonConvergenceCause,
         /// Fixed-point map evaluations run before Newton.
         fixed_point_iterations: usize,
-        /// Newton iterations run.
+        /// Newton iterations run (for a trace, every corrector iteration).
         newton_iterations: usize,
         /// The node with the largest power mismatch at the last Newton
         /// iterate.

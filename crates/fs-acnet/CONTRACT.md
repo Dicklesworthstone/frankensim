@@ -10,7 +10,11 @@ node voltages, per-terminal element currents and per-element complex power.
 `solve_nonlinear` adds the nonlinear steady state with ZIP loads
 (B-W1-ACNET-04A slices 1 and 2): fixed-point current injection with
 Anderson acceleration on one stored factor, then Newton with an Armijo
-line search on the load's own law.
+line search on the load's own law. `trace_load_family` (B-W1-ACNET-04B)
+traces the load family from no load by pseudo-arclength continuation. It
+reports the stated network's steady state on the family's upper-voltage
+branch (`branch_id: upper_voltage_continuation`), or the family's nose
+(`fold_indicated`) when that comes first.
 
 The `line` module holds FS-K3, the per-unit-length impedance of
 nonmagnetic round conductors (B-W1-LINE-01). It has the kernels (partial
@@ -237,13 +241,91 @@ execution contexts).
       accepted one included; 0 when the fixed point accepted);
     - `controls` as given, and the achieved `achieved_voltage_update_v` and
       `achieved_power_mismatch_va`;
-    - the separate labels `branch_id: Undetermined` (continuation is 04B)
-      and `dynamic_stability: NotAssessed`. A report exists only when the
-      tolerances are met at its point (`equilibrium_found`).
+    - the separate labels `branch_id: Undetermined` (no continuation
+      traced it) and `dynamic_stability: NotAssessed`. A report exists
+      only when the tolerances are met at its point (`equilibrium_found`).
   - The predicates replace `elements.linear_single_frequency` with
     `elements.linear_or_zip_single_frequency`, and add
     `nonlinear.update_and_power_mismatch_within_tolerance` and
     `zip.current_and_power_shares_at_or_above_v_min`.
+
+- `trace_load_family(&NetworkSpec, &NonlinearControls,
+  &ContinuationControls, &Cx) -> Result<ContinuationOutcome, AcNetError>`
+  (B-W1-ACNET-04B slice 1; model `nonlinear-phasor-zip-v1`, estimator
+  `fs-acnet/pseudo-arclength-continuation-real-dense-lu-v1`).
+  - The family: every ZIP load's law times the load factor `l` (its
+    `s_ref_va` times `l`; shares, `v_ref_v` and `v_min_v` unchanged), from
+    `l = 0` (the network without its ZIP loads) to `l = 1` (the stated
+    network). Every other element is held as stated. Current sources are
+    held too: a fixed phasor can inject as well as draw. `LoadFamily
+    { scaled_zip_loads, held_current_sources }` names both by id, sorted,
+    and `LoadFamily::label()` names only what moved:
+    `loads_scaled_from_no_load{zip}` (`{}` without ZIP loads), followed by
+    `;held{current_source}` when the network has one.
+  - `ContinuationControls { initial_step, min_step, max_step, max_steps,
+    nose_load_factor_tol }`: all required, no defaults. The steps are
+    finite, positive and `min_step <= initial_step <= max_step`;
+    `1 <= max_steps <= MAX_CONTINUATION_STEPS` (10,000); the tolerance is
+    finite and in `(0, 1)`. The corrector uses `NonlinearControls`'
+    tolerances and `newton_max_iterations`; its fixed-point fields are
+    checked and otherwise unused. Invalid values are
+    `BadNonlinearControls`, and each continuation reason starts with
+    `continuation`.
+  - The trace works on `F(x, l) = Y x - rhs - b(x, l)`, where `b` injects
+    `y_ref V - l I(V)`. That is the iteration matrix of `solve_nonlinear`,
+    and at `l = 1` the residual is that function's, bit for bit. It runs
+    in real form, in the dimensionless variables `(x / v_scale, l)`.
+    `v_scale` is the largest node-group `|V|` at no load (1 V when every
+    one is 0).
+  - The no-load member is solved first, by Newton with `l` held at 0.
+  - Each step predicts along the unit tangent and corrects by Newton on the
+    bordered system `[J_x v_scale, dF/dl; t^T]`:
+    - `J_x` is the analytic Jacobian with each law scaled by `l`;
+    - `dF/dl` is the sum of each load's law current, signed by terminal;
+    - the last row holds the step's arclength constraint.
+    A corrector accepts an iterate when the update and the power mismatch
+    meet the tolerances, as Newton does. A failed corrector halves the
+    step, and an accepted step doubles it, up to `max_step`. The tangent
+    solves the bordered system with the previous tangent as its last row,
+    then is normalized, so its orientation carries over.
+  - `ContinuationOutcome::Reached(ContinuationReport { steady_state,
+    family, trace })`. An accepted step whose load factor passes 1 while
+    its tangent still rises is followed by a landing: Newton with `l`
+    held at exactly 1, from the chord between the two points. The landed
+    point's tangent must still rise. `steady_state` is a `NonlinearReport`
+    with:
+    - stage `Continuation`, `newton_iterations` the landing's, and 0
+      fixed-point iterations;
+    - `branch_id: UpperVoltageContinuation` and `dynamic_stability:
+      NotAssessed`;
+    - the predicate `continuation.load_factor_rising_from_no_load` added.
+  - `ContinuationOutcome::Fold(FoldIndicated)`: an accepted step whose
+    tangent's load-factor component is not positive has passed a fold.
+    - The step is bisected along its arclength. The nose is located when
+      the vertex of the parabola through the bracket's three equally
+      spaced points exceeds their largest load factor by at most
+      `nose_load_factor_tol` (relative). The branch is a parabola in the
+      load factor there, so the nose's voltage is located only to about
+      the square root of that distance. On App. B.10 at 1.05 `P_max`,
+      `1e-11` gives `7.4e-12` relative in the load factor and `1.6e-4` V.
+    - The reported nose is that computed point, with:
+      - `nose_load_factor` (below 1);
+      - `critical_node`, the unknown group with the largest component of
+        the tangent's voltage part (the Jacobian's null vector there);
+      - `nose_voltage_v`, its `|V|`;
+      - `network`: the family member at the nose, every node's phasor, the
+        ZIP loads drawing `nose_load_factor` times their law, with the
+        predicate `continuation.family_member_at_nose_load_factor`;
+      - the achieved values, `dynamic_stability: NotAssessed`, the family
+        and the trace.
+    - A fold is an `Ok` outcome, never an error and never
+      `NonConvergence`.
+    - When a rising bisection point reaches `l >= 1`, the requested level
+      lies before the nose, and the trace lands there instead.
+  - `TraceStats { accepted_steps, rejected_steps, corrector_iterations,
+    bisections, v_scale_v }` reports the work. `corrector_iterations`
+    counts every corrector run: the no-load solve, the steps, the
+    bisections and the landing.
 
 ## Invariants
 
@@ -314,7 +396,19 @@ execution contexts).
   - Only a Newton failure is `NonConvergence`; the fixed point alone never
     ends in it. Non-convergence is a refusal, never read as voltage
     collapse or as the absence of an equilibrium.
-  - Per-unit homogeneity (plan §6.3.5 O3): under a complete transform of
+  - Continuation:
+  - `BranchId::UpperVoltageContinuation` comes only from a trace that
+    reached `l = 1` from no load with its tangent's load-factor component
+    positive at every accepted point and at the landed one. Every
+    `solve_nonlinear` result stays `Undetermined`.
+  - `fold_indicated` is reported only when the nose comes before the stated
+    level, at a `nose_load_factor` below 1. On App. B.10 that means only
+    beyond `P_max`.
+  - The `v_min_v` check covers every accepted point below the stated
+    level, the landed point and the nose. The first of these that puts a
+    load with a constant-current or constant-power share below its
+    `v_min_v` is refused: the family left the law's declared domain.
+- Per-unit homogeneity (plan §6.3.5 O3): under a complete transform of
     either relation by a power of two (every quantity of the
     preconditions table, tolerances included), the result is bitwise the
     mapped one, with the same stage and iteration counts, and a refusal
@@ -373,6 +467,27 @@ The nonlinear steady state refuses with:
   exactly 0 V (`voltage_v` 0), where the law is undefined. Nothing is
   reported. The code covers the constant-current share too.
 
+The trace (`trace_load_family`) refuses with:
+- `BadNonlinearControls`: either set of controls out of range;
+- `Unsupported { element: None, .. }`: a node or node group that only ZIP
+  loads connect. The network without its ZIP loads leaves it unconnected,
+  so the family has no state at load factor 0;
+- `ConstantPowerBelowMinimumVoltage`: the first checked point below a
+  load's `v_min_v` (see Invariants);
+- `NonConvergence { stage: Continuation, cause, fixed_point_iterations: 0,
+  newton_iterations, worst_node, mismatch }`: a trace that fails without
+  a fold. `newton_iterations` counts every corrector iteration, and
+  `worst_node` and `mismatch` are those of the last corrector iterate
+  evaluated. The causes:
+  - `StepBelowMinimum`: the step halved below `min_step`; a nose bracket
+    that cannot meet its tolerance within 60 bisections; or a requested
+    level within that tolerance of the nose, where the landing cannot
+    separate the upper point;
+  - `IterationCap`: `max_steps` steps tried;
+  - `SingularJacobian` or `IterationCap` from a failed no-load or
+    bisection corrector.
+  This is a numerical failure, as for Newton.
+
 Beyond a network's loadability (App. B.10 above `P_max`), the load's law
 has no equilibrium, but the floored extension always has a fixed point
 below `v_min_v`, because a constant-impedance load always has one. The
@@ -380,7 +495,7 @@ plain fixed point is repelled by it; Anderson can settle on it given
 enough iterations. Either way Newton then runs on the law, and its line
 search stalls near the least residual: `NonConvergence` naming stage
 `Newton`. It is never read as collapse or as proof that no equilibrium
-exists; locating the fold is continuation's (04B).
+exists; locating the fold is continuation's (`trace_load_family`).
 
 The `line` kernels refuse with a typed `LineError`:
 - non-finite or non-positive input;
@@ -414,7 +529,10 @@ Thevenin column and each fault column) after it; a fault also before its
 report. `solve_nonlinear` polls before assembly, inside the
 factorization, in and after every fixed-point solve, before and after
 every Newton factorization, and at every line-search trial, so a request
-during either stage ends it at the next poll. The Newton factorization
+during either stage ends it at the next poll. `trace_load_family` polls
+before assembly, inside the factorization and the no-load start's solve,
+at every step, at every corrector iteration (before its factorization)
+and at every bisection, and before each report. The Newton factorization
 (`fs_la::factor::lu`) itself has no poll: a request during one is seen
 when it returns. All of them pass
 `Cx::is_cancel_requested` into the `fs-la`
@@ -686,6 +804,50 @@ per case, at both stages: the fixed point (Anderson depth 3, capped at
     carries the three load currents to `1e-9` relative, and the load
     neutral shifts by more than 0.1 V.
 
+`tests/continuation.rs` (B-W1-ACNET-04B slice 1) logs one JSONL verdict
+per case. O1 is App. B.10's quartic, computed in the test (P_max
+10,288.706904 W, nose 60.125561207 V, roots 73.535697240 V and
+46.702881510 V at 0.95 `P_max`). The controls are tolerances `1e-11` V
+and `1e-7` VA, steps 0.05 (from `1e-9` to 0.2), at most 500 steps, and a
+nose tolerance of `1e-11`.
+- At 1.05 `P_max` the outcome is `fold_indicated`:
+  - `nose_load_factor` is `1/1.05` to `1e-6` relative, and
+    `nose_voltage_v` is the nose to `1e-3` V, at `critical_node` `bus`;
+  - the member's load absorbs `nose_load_factor` times the stated power to
+    `1e-9` relative;
+  - with the labels, the family `loads_scaled_from_no_load{zip}` and the
+    trace's work.
+- At 0.95 `P_max` the outcome is `Reached` at the upper root to `1e-9` V,
+  never the lower root, with:
+  - `upper_voltage_continuation`, `not_assessed`, stage `Continuation`;
+  - the estimator and the predicate;
+  - agreement with `solve_nonlinear` to `1e-9` V, which stays
+    `undetermined`.
+- A sweep of 0.90, 0.99, 0.999, 1.001, 1.05 and 1.5 `P_max` reaches the
+  upper root below `P_max` and folds at `1/f` above it.
+- `v_min_v` 80 V at 0.95 `P_max` is refused at the first checked point
+  below it: the landed upper root with the default steps, and an accepted
+  point between 80 V and the root with 0.002 steps.
+- A network without ZIP loads traces to its linear steady state (to
+  `1e-12` relative) with the family `loads_scaled_from_no_load{}`.
+- A current source is held and named (`;held{current_source}`), and the
+  result agrees with `solve_nonlinear`.
+- A two-bus radial feeder reaches `solve_nonlinear`'s point at its stated
+  loads. At ten times them it folds, naming its far bus.
+- Also covered:
+  - a node only ZIP loads connect is `Unsupported`;
+  - a corrector capped at 2 iterations with steps fixed at 0.5 is
+    `StepBelowMinimum`;
+  - `max_steps` 2 is `IterationCap`;
+  - every invalid control is refused;
+  - a cancelled gate is `Cancelled`;
+  - two runs give equal outcomes.
+- Unit tests (`src/continuation.rs`):
+  - `dF/dl` and the load-factor-scaled Jacobian match central
+    differences, and at `l = 1` the residual is `solve_nonlinear`'s bit
+    for bit;
+  - the family label names only what moved.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -698,12 +860,20 @@ solved controls, the recorded prefault state: B-W1-ACNET-13), the
 nonlinear fault solve, transformer, motor, continuation, islanded and
 open-conductor studies are later landings and are refused, never
 approximated. A nonlinear steady state is an equilibrium that meets the
-stated tolerances (`equilibrium_found`). It says nothing about which
-branch it lies on (`branch_id: undetermined` until continuation, 04B),
-whether it is dynamically stable (`dynamic_stability: not_assessed`), or
-whether a real load follows a ZIP law. A `NonConvergence` refusal says
-only that this iteration did not settle, never that no equilibrium
-exists. A fault result is one-shot compensation of the network as
+stated tolerances (`equilibrium_found`). It says whether it lies on a
+traced branch (`branch_id: undetermined` from `solve_nonlinear`), and
+nothing about whether it is dynamically stable (`dynamic_stability:
+not_assessed`) or whether a real load follows a ZIP law. A
+`NonConvergence` refusal says only that this iteration did not settle,
+never that no equilibrium exists. `upper_voltage_continuation` names the
+branch of one family, traced from no load with every ZIP load scaled
+together and every other element held; it is not a stability claim.
+`fold_indicated` is a fold of that one family. It claims neither a
+dynamic collapse nor that no other admissible operating state serves the
+load (no W1 method establishes `global_nonexistence`). Two folds within
+one step are not resolved: `max_step` bounds the step. A requested level
+within the nose tolerance of the nose may be reported as a fold, or
+refused. A fault result is one-shot compensation of the network as
 declared (`as_declared(fixed_linear)`): it is exact only if every element
 is fixed and linear, its prefault state is the declared network's own
 steady state, and it claims no time regime, decrement, arcing fault,
