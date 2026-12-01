@@ -2674,18 +2674,30 @@ fn enthalpy_project() -> ProjectSpec {
     project
 }
 
+fn assert_migrated_shipped(source: &str) {
+    let migrated = parse_sexpr_migrating(source).unwrap();
+    assert!(migrated.migration.is_some());
+    assert!(
+        migrated.decoded.findings().is_empty(),
+        "{:?}",
+        migrated.decoded.findings()
+    );
+    assert_eq!(
+        parse_sexpr(&print_sexpr(&migrated.decoded.spec).unwrap())
+            .unwrap()
+            .spec,
+        migrated.decoded.spec
+    );
+}
+
 #[test]
 fn g0_enthalpy_round_trips_explicit_plateau_states_and_sourced_models() {
-    let shipped = parse_sexpr(include_str!(
+    assert_migrated_shipped(include_str!(
         "../../../data/reference-project/cooling-enthalpy.fsim"
-    ))
-    .unwrap();
-    assert!(shipped.findings().is_empty(), "{:?}", shipped.findings());
-    let radiative = parse_sexpr(include_str!(
+    ));
+    assert_migrated_shipped(include_str!(
         "../../../data/reference-project/cooling-enthalpy-radiation.fsim"
-    ))
-    .unwrap();
-    assert!(radiative.findings().is_empty(), "{:?}", radiative.findings());
+    ));
     let project = enthalpy_project();
     assert!(project.validate().is_empty(), "{:?}", project.validate());
     let sexpr = print_sexpr(&project).unwrap();
@@ -3089,11 +3101,9 @@ fn phase_conductivity_project() -> ProjectSpec {
 
 #[test]
 fn g0_phase_conductivity_round_trips_and_binds_the_declared_mass_fraction_law() {
-    let shipped = parse_sexpr(include_str!(
+    assert_migrated_shipped(include_str!(
         "../../../data/reference-project/cooling-enthalpy-phase-conductivity.fsim"
-    ))
-    .unwrap();
-    assert!(shipped.findings().is_empty(), "{:?}", shipped.findings());
+    ));
     let project = phase_conductivity_project();
     assert!(project.validate().is_empty(), "{:?}", project.validate());
     let sexpr = print_sexpr(&project).unwrap();

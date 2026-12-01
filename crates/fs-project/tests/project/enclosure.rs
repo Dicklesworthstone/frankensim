@@ -374,12 +374,16 @@ fn g0_enclosure_wire_does_not_drop_reservoir_or_matrix_intent() {
 
 #[test]
 fn g0_shipped_enclosure_example_is_an_admissible_native_project() {
-    let project = parse_sexpr(include_str!(concat!(
+    let migrated = parse_sexpr_migrating(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../data/reference-project/cooling-enclosure.fsim"
     )))
     .unwrap();
+    assert!(migrated.migration.is_some());
+    let project = migrated.decoded;
     assert!(project.findings().is_empty(), "{:?}", project.findings());
+    let current = parse_sexpr(&print_sexpr(&project.spec).unwrap()).unwrap();
+    assert_eq!(current.spec, project.spec);
     let enclosure = project
         .spec
         .cooling
