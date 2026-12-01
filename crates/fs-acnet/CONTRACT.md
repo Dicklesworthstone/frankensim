@@ -356,6 +356,54 @@ execution contexts).
     `negative_sequence_ratio` above 1 means the set turns the other way
     from the stated rotation.
   - Current unbalance has no separate metric.
+- X/R at a driving point, both ways (B-W1-ACNET-06 slice 2):
+  `x_over_r(spec, &DrivingPoint, cx) -> DrivingPointXr`.
+  - `DrivingPoint::ToReference(p)` or `Between(p, q)`. Its impedance
+    `z_ohm` comes from the declared network's Thevenin columns: `Z_pp`, or
+    `(Z_pp + Z_qq) - (Z_pq + Z_qp)`.
+  - `complex_thevenin`: `X_th / R_th` of `z_ohm`, with line shunt
+    admittance included (`COMPLEX_THEVENIN_DOMAIN`). When `R_th` is zero,
+    or the ratio overflows, it is `Err(ComplexXrUndefined::ZeroResistance)`.
+  - `separate_rx`: `SeparateRx { r_sep_ohm, x_sep_ohm, x_over_r }` from
+    the separate-R/separate-X reduction (FE §6.3.1, `SEPARATE_RX_DOMAIN`).
+    `R_sep` is the driving-point resistance of the network with every
+    element's reactance set to zero, and `X_sep` the driving-point
+    reactance with every element's resistance set to zero. Each reduced
+    network is built element for element:
+    - an impedance keeps `Re z` (or `j Im z`);
+    - a series branch keeps its matrix's parts entrywise and drops
+      `shunt_half` (excluded, as the domain says);
+    - a Thevenin source keeps its EMF and the part of its impedance;
+    - an exactly zero part becomes an ideal connection;
+    - ideal sources, current sources, ideal connections and switches are
+      kept as declared.
+    Each reduced network is reduced by the same factor and Thevenin code.
+    By the definition, a zeroed element away from the driving point is a
+    short in its reduced network. A caller who wants an element left out
+    (a static load, say) leaves it out of the network.
+  - Where the ratio does not exist it is `Err(SeparateRxUndefined { part,
+    cause, culprit })`, FE's `not_computed(separate_rx_undefined{element})`,
+    never a fallback:
+    - `part` is `Resistance` or `Reactance`, the reduced network that
+      gives no value (the resistance network is tried first);
+    - `cause`:
+      - `ShortedAtDrivingPoint`: its driving-point part is exactly zero;
+      - `NotSeparable`: a multi-conductor series branch whose part is
+        entirely zero, or whose part matrix is singular;
+      - `Refused(e)`: the reduced network was refused, for example a
+        zeroed part across an ideal source;
+      - `RatioOverflow`;
+    - `culprit`: `SplitCulprit::Element(id)` names the first zeroed
+      element, in sorted id order, whose declared form restored in that
+      reduced network ends a structural failure there (assembly refuses
+      it, or the driving point is in a held group or one group). Otherwise
+      it is `SplitCulprit::DrivingPoint`: a failure that is not
+      structural (a numerical zero or rank loss), several elements
+      together, or a driving point already shorted in the declared
+      network. `NotSeparable` names its series branch.
+  - A ZIP load makes the declared network nonlinear: the call is refused
+    (`NonlinearElement`) before either ratio, since its Thevenin network
+    needs fault-model preparation (B-W1-ACNET-13).
 
 ## Invariants
 
@@ -471,6 +519,11 @@ execution contexts).
   `voltage_unbalance` only by the rounding of the differences, and not at
   all when they are exact. Relabelling the phases cyclically, or swapping
   two while flipping the rotation, changes the ratios only by rounding.
+- `x_over_r` is bitwise invariant under element order and under the
+  order of `Between`'s two nodes, and `Between(p, reference)` equals
+  `ToReference(p)`. Scaling every impedance by a power of two (and every
+  shunt admittance by its inverse) scales `z_ohm`, `R_sep` and `X_sep`
+  bitwise and leaves both ratios bitwise unchanged.
 
 ## Error model
 
@@ -575,6 +628,12 @@ The `line` kernels refuse with a typed `LineError`:
 - `NoPositiveSequence`: the line-to-line set's `V_1` is exactly zero, so no
   negative-sequence ratio exists.
 
+`x_over_r` refuses with the declared network's own errors (from `factor`
+and `thevenin`, including `NonlinearElement` and `UnknownTerminal`) and
+`Cancelled`. A ratio that does not exist is an `Ok` result with an `Err`
+field (`ComplexXrUndefined`, `SeparateRxUndefined`), never an
+`AcNetError`.
+
 ## Determinism class
 
 Bitwise deterministic for a given input on a given ISA: canonical sorted
@@ -604,6 +663,8 @@ including the fault's small dense solve. Cancellation returns
 
 The sequence functions take no `Cx`: each is a fixed number of operations
 on three phasors.
+`x_over_r` polls in every factorization and solve of the declared and
+reduced networks, and before each element the refusal search restores.
 
 ## Unsafe boundary
 
@@ -982,6 +1043,47 @@ JSONL verdict per case, with the slice-1 controls:
   at the smallest subnormal, and no refusal text says `unverified` or
   uses L-5's claim words.
 
+`tests/xr.rs` logs one JSONL verdict per case (B-W1-ACNET-06 slice 2):
+- App. B.16, two ideal sources feeding `f` through `Z1 = 1 + j0.1` and
+  `Z2 = 0.1 + j2`:
+  - `z_ohm` equals `Z1 Z2 / (Z1 + Z2)` (`1e-14`) and B.16's
+    `0.731494662 + j0.430782918`;
+  - the complex X/R equals that formula's ratio and B.16's 0.588908;
+  - `R_sep = 1/11`, `X_sep = 2/21` and the separate X/R `22/21`
+    (`1e-14`);
+- closed forms where both definitions agree:
+  - a Thevenin source and one series branch, `0.13 / 0.11`;
+  - a coupled two-conductor loop between its ends, `Z11 + Z22 - Z12 -
+    Z21 = 0.35 + j0.45`, `9/7`;
+  - a meshed network whose every element is `R (1 + 3j)`, 3 both ways at
+    three nodes (`1e-13`);
+- a series branch's `shunt_half` changes `z_ohm` and the complex ratio and
+  leaves the separate result bitwise unchanged, and the two domain strings
+  say so;
+- the bitwise relations under Invariants, on the meshed network at three
+  nodes (`2^±1`, `2^±20`, the element order reversed) and both of
+  `Between`'s orders and the reference;
+- the refusals, as `SeparateRxUndefined` with the complex ratio still
+  computed:
+  - a reactor at the driving point (resistance network) and a resistor
+    there (reactance network), each named;
+  - two reactors in parallel there, which name the driving point;
+  - two in series, where the first in sorted id order is named, not the
+    first declared;
+  - a pure-reactance tie between `Between`'s nodes;
+  - a two-conductor branch without resistance, and one whose resistance
+    matrix is singular (`NotSeparable`);
+  - a source without resistance at its own terminal;
+- where the declared network decides:
+  - a bolted driving point gives `ZeroResistance`, and its separate
+    refusal names the driving point;
+  - a lossless path gives `ZeroResistance`, with the reactor named;
+  - a resistor across an ideal source is `Refused(InconsistentIdealSource)`
+    in the reactance network, with the resistor named;
+- a ZIP load (`NonlinearElement`), an unknown driving-point node
+  (`UnknownTerminal`) and a cancelled context (`Cancelled`); no domain
+  string or result says `unverified` or uses L-5's claim words.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -1025,6 +1127,12 @@ answers only when they are stated as elements.
 The sequence functions are ratios of phasors. They do not say what
 unbalance any machine or load tolerates, and they compare nothing with a
 limit: a limit, and which definition it uses, is the caller's.
+
+Both X/R values are ratios of one linear network's impedances at its one
+frequency. Neither says which definition a code or listing procedure needs
+(FE's call), nor anything about a peak, decrement, time regime or device
+duty. A separate-R/X refusal is a statement about the reduction, never a
+physical finding about the network.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:

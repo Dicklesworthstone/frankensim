@@ -73,7 +73,10 @@
 //! pure functions on phasors: the symmetrical components of any three-phase
 //! set under a stated rotation, and the voltage unbalance of three line
 //! voltages from their line-to-line set, by the maximum-deviation and
-//! negative-sequence definitions together.
+//! negative-sequence definitions together. [`x_over_r`] gives X/R at a
+//! driving point both ways: the complex Thevenin `X_th / R_th`, and the
+//! separate-R/separate-X reduction `X_sep / R_sep`, or why it does not
+//! exist ([`SeparateRxUndefined`]).
 //!
 //! Fault-model preparation (time regimes, source fault representations),
 //! transformers, motors, islanded and open-conductor solves are later
@@ -89,6 +92,7 @@ mod nonlinear;
 mod sequence;
 mod solve;
 mod thevenin;
+mod xr;
 mod zip;
 
 use core::fmt;
@@ -115,6 +119,10 @@ pub use solve::{
     AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
 };
 pub use thevenin::TheveninAtBus;
+pub use xr::{
+    COMPLEX_THEVENIN_DOMAIN, ComplexXrUndefined, DrivingPoint, DrivingPointXr, SEPARATE_RX_DOMAIN,
+    SeparateRx, SeparateRxUndefined, SplitCause, SplitCulprit, SplitPart, x_over_r,
+};
 
 /// Crate version, for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
