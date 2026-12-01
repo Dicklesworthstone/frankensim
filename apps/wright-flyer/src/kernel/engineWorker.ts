@@ -9,10 +9,10 @@
 // then reported below, instead of failing this whole module before it runs.
 import init, * as pkg from "../wasm-pkg/fs_flyer_wasm.js";
 import type { FlyerDynamicAircraft, FlyerScenario } from "../wasm-pkg/fs_flyer_wasm.js";
-import { type EngineMessage, type EngineReply, type EngineRequest, SNAPSHOT_F64S, STEP_S } from "./protocol.ts";
+import { configureGusts, type EngineMessage, type EngineReply, type EngineRequest, SNAPSHOT_F64S, STEP_S } from "./protocol.ts";
 type AircraftCtor = new (scenario: FlyerScenario, headwindMps: number) => FlyerDynamicAircraft;
 
-const AIRCRAFT_METHODS: readonly (keyof FlyerDynamicAircraft)[] = [
+const AIRCRAFT_METHODS: readonly Extract<keyof FlyerDynamicAircraft, string>[] = [
   "advance",
   "snapshot_into",
   "set_controls",
@@ -155,11 +155,12 @@ async function start(msg: Extract<EngineRequest, { type: "start" }>): Promise<vo
       return;
     }
     const sim = new found(msg.scenario as FlyerScenario, msg.headwindMps);
+    aircraft = sim;
+    configureGusts(sim, msg.gustSeed);
     sim.set_assist(pendingAssist ?? msg.assist);
     windX = -msg.headwindMps;
     windY = 0;
     windZ = 0;
-    aircraft = sim;
     paused = pendingPause ?? false;
     const words = new Float64Array(SNAPSHOT_F64S);
     sim.snapshot_into(words);

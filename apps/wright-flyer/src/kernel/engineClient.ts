@@ -60,6 +60,8 @@ export interface CardInfo {
   railCgHeightM: number;
   canardStopRad: number;
   catapult: boolean;
+  /** Null when an older engine card omits its ground-effect switch. */
+  groundEffect: boolean | null;
 }
 
 export interface ReadyInfo {
@@ -119,7 +121,11 @@ export function parseCard(json: string): CardInfo {
   if (typeof catapult !== "boolean") {
     throw new RangeError("card field catapult is not a boolean");
   }
-  return { ...numeric, catapult };
+  const groundEffect = raw.ground_effect;
+  if (groundEffect !== undefined && typeof groundEffect !== "boolean") {
+    throw new RangeError("card field ground_effect is not a boolean");
+  }
+  return { ...numeric, catapult, groundEffect: groundEffect ?? null };
 }
 
 /**
@@ -287,7 +293,7 @@ export class EngineClient {
   }
 
   /** Build the aircraft and start stepping. Any run in progress is dropped, with its frames still in flight. */
-  start(scenario: ScenarioKey, headwindMps: number, assist: boolean): void {
+  start(scenario: ScenarioKey, headwindMps: number, assist: boolean, gustSeed: bigint | null = null): void {
     if (this.dead) {
       this.events.onFatal("The engine stopped earlier on this page. Reload the page to fly again.");
       return;
@@ -296,7 +302,7 @@ export class EngineClient {
     this.digest = new SnapshotDigest();
     this.runId += 1;
     this.phase = "starting";
-    this.worker.postMessage({ type: "start", runId: this.runId, scenario: SCENARIO[scenario], headwindMps, assist } satisfies EngineRequest);
+    this.worker.postMessage({ type: "start", runId: this.runId, scenario: SCENARIO[scenario], headwindMps, assist, gustSeed } satisfies EngineRequest);
   }
 
   /** The receipt of every snapshot so far this flight (see `SnapshotDigest`). */

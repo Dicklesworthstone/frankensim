@@ -184,10 +184,11 @@ At a `1/30 s` step with the lever left at trim and the 27 mph steady headwind:
   and replay bit-for-bit. The kernel test
   `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` prints
   the free-air, ground-effect, and gusted comparison.
-- *Pending browser-page sync:* the Rust/WASM engine and `CONTRACT.md` carry
-  ground effect and gusts today; rebuilding `src/wasm-pkg` and updating the
-  browser page card copy and gust controls in `apps/wright-flyer/src/` remain
-  open on `frankensim-rc-1109-root-3gc12.13.3.2`.
+- In **Conditions**, leave the coastal gust seed empty for steady wind, or
+  enter an unsigned 64-bit seed to apply the estimated coastal preset to
+  the selected launch. The launch URL retains the seed (e.g. `?gust=19031217`).
+  **Lab** shows the engine's effective north/east/down wind and its card's
+  ground-effect setting. A gusted launch requires a WASM build with `set_gusts`.
 
 The launches flown the way the page flies them when nothing is touched, the
 assist off (`page_launches_report_their_outcomes`, with ground effect active).

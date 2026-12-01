@@ -79,7 +79,7 @@ function main(): void {
     scene.reset();
     scene.setEnded(false);
     scene.setCamera(camera);
-    client.start(launch.scenario, launch.headwindMps, launch.assist);
+    client.start(launch.scenario, launch.headwindMps, launch.assist, launch.gustSeed);
   };
 
   /** Pause while the tab is hidden: an aircraft nobody is watching must not fly on. */
@@ -93,8 +93,10 @@ function main(): void {
   const syncUrl = (): void => {
     const url = new URL(window.location.href);
     url.searchParams.set("launch", launch.scenario);
-    url.searchParams.set("wind", (launch.headwindMps * MPS_TO_MPH).toFixed(1));
+    url.searchParams.set("wind", String(launch.headwindMps * MPS_TO_MPH));
     url.searchParams.set("assist", launch.assist ? "1" : "0");
+    if (launch.gustSeed === null) url.searchParams.delete("gust");
+    else url.searchParams.set("gust", launch.gustSeed.toString());
     window.history.replaceState(null, "", url);
   };
 
@@ -137,7 +139,7 @@ function main(): void {
         scene.dispose();
         adoptScene(next);
       }
-      launch = { scenario: change.scenario, headwindMps: change.headwindMps, assist: launch.assist };
+      launch = { ...change, assist: launch.assist };
       target = null;
       view = null;
       syncUrl();
@@ -219,7 +221,7 @@ function main(): void {
   });
 
   hud.setAssist(launch.assist);
-  hud.setWind(launch.headwindMps);
+  hud.setWind(launch.headwindMps, launch.gustSeed);
   hud.setCamera("chase");
   hud.showWelcome();
   scene.setCamera("arrival");
