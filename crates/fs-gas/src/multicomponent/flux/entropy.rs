@@ -73,6 +73,7 @@ pub struct PreparedEntropyFluxState<'a> {
     owner: &'a MixtureGas,
     components: [f64; MAX_COMPONENTS],
     primitive: Primitive,
+    inverse_temperature: Dd,
 }
 
 fn check_volume_outputs(
@@ -184,6 +185,7 @@ impl MixtureGas {
             owner: self,
             components,
             primitive,
+            inverse_temperature: Dd::ONE / Dd::from_f64(primitive.temperature),
         })
     }
 
@@ -204,6 +206,7 @@ impl MixtureGas {
             state.primitive,
             q,
             state.primitive,
+            None,
             [1.0; 2],
             out,
             &mut cancelled,
@@ -243,6 +246,7 @@ impl MixtureGas {
             left.primitive,
             &right.components[..m],
             right.primitive,
+            Some([left.inverse_temperature, right.inverse_temperature]),
             areas_m2,
             &mut flux[..m],
             cancelled,
@@ -285,6 +289,7 @@ impl MixtureGas {
             pl,
             &qr[..m],
             pr,
+            None,
             areas,
             out,
             &mut cancelled,
@@ -304,7 +309,7 @@ impl MixtureGas {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Face, Error> {
         let (report, _) = self.interface_entropy_pair::<true, false, false>(
-            left, pl, right, pr, [1.0; 2], out, cancelled,
+            left, pl, right, pr, None, [1.0; 2], out, cancelled,
         )?;
         Ok(FaceFlux {
             signal_speed: report.signal_speed,
@@ -319,6 +324,7 @@ impl MixtureGas {
         pl: Primitive,
         right: &[f64],
         pr: Primitive,
+        inverse_temperatures: Option<[Dd; 2]>,
         areas: [f64; 2],
         out: &mut [f64],
         cancelled: &mut impl FnMut() -> bool,
@@ -364,8 +370,7 @@ impl MixtureGas {
         let half = Dd::from_f64(0.5);
         let tl = Dd::from_f64(pl.temperature);
         let tr = Dd::from_f64(pr.temperature);
-        let beta_l = Dd::ONE / tl;
-        let beta_r = Dd::ONE / tr;
+        let [beta_l, beta_r] = inverse_temperatures.unwrap_or_else(|| [Dd::ONE / tl, Dd::ONE / tr]);
         let beta_bar = half * beta_l + half * beta_r;
         finite(beta_bar)?;
         // Form the original temperature jump BEFORE reciprocal subtraction.
@@ -410,7 +415,9 @@ impl MixtureGas {
                 continue;
             }
             let mass = Dd::from_f64(model.molar_mass().value());
-            let r = Dd::from_f64(R) / mass;
+            let r = self
+                .entropy_gas_constant(k)
+                .unwrap_or_else(|| Dd::from_f64(R) / mass);
             let log_density = Dd::from_f64(log_ratio(right[k], left[k]));
             let density_mean = logarithmic_mean(left[k], right[k], log_density)?;
             out[k] = finite(density_mean * advective)?;

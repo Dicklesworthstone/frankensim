@@ -2,6 +2,7 @@ use super::{
     CaloricDomain, Cell, Conserved, Error, MAX_COMPONENTS, MAX_SPECIES, Primitive, allocated, cell,
     poll, positive, sum,
 };
+use fs_math::dd::Dd;
 use fs_qty::Temperature;
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R;
 use fs_thermochem::equilibrium::composition::IdealGasEquilibriumV1;
@@ -15,6 +16,7 @@ pub struct MixtureGas {
     references: Vec<f64>,
     maximum_energies: Vec<f64>,
     inverse_masses: Vec<f64>,
+    entropy_gas_constants: Vec<Option<Dd>>,
 }
 impl MixtureGas {
     /// Admit every original species over the complete declared temperature path.
@@ -41,6 +43,7 @@ impl MixtureGas {
         let mut references = allocated(n, 0.0)?;
         let mut maximum_energies = allocated(n, 0.0)?;
         let mut inverse_masses = allocated(n, 0.0)?;
+        let mut entropy_gas_constants = allocated(n, None)?;
         let lo = Temperature::new(domain.minimum_temperature);
         let hi = Temperature::new(domain.maximum_temperature);
         for (i, model) in source.models().iter().enumerate() {
@@ -48,7 +51,13 @@ impl MixtureGas {
                 KineticsErrorV1::Cancelled => Error::Cancelled,
                 other => Error::CaloricPath(other),
             })?;
-            inverse_masses[i] = 1.0 / model.molar_mass().value();
+            let molar_mass = model.molar_mass().value();
+            inverse_masses[i] = 1.0 / molar_mass;
+            let gas_constant = Dd::from_f64(R) / Dd::from_f64(molar_mass);
+            // Leave nonrepresentable constants to the original flux admission.
+            if gas_constant.hi.is_finite() && gas_constant.lo.is_finite() {
+                entropy_gas_constants[i] = Some(gas_constant);
+            }
             references[i] = model.evaluate_properties(lo)?.u().value() * inverse_masses[i];
             maximum_energies[i] =
                 model.molar_internal_energy_change(lo, hi)?.value() * inverse_masses[i];
@@ -68,6 +77,7 @@ impl MixtureGas {
             references,
             maximum_energies,
             inverse_masses,
+            entropy_gas_constants,
         })
     }
     /// Original, unmodified elemental/charge/NASA-9 source owner.
@@ -91,6 +101,9 @@ impl MixtureGas {
     }
     pub(super) fn inverse_molar_masses(&self) -> &[f64] {
         &self.inverse_masses
+    }
+    pub(super) fn entropy_gas_constant(&self, species: usize) -> Option<Dd> {
+        self.entropy_gas_constants[species]
     }
     /// Construct a conservative state from partial mass densities, velocity and pressure.
     pub fn conserved(
