@@ -220,13 +220,22 @@ pub(crate) fn xr_at(
 }
 
 /// The open-circuit voltage and the driving-point impedance of a factored
-/// network at `terminals` (one node, or two).
+/// network at `terminals` (one node, or two). Two nodes of one gauge island
+/// are admitted: their difference leaves no net current in the island, so
+/// it does not depend on the island's gauge.
+///
+/// # Errors
+/// [`AcNetError::IslandCommonMode`] for one node in a gauge island, or two
+/// nodes not both in one island or both outside every island; any error of
+/// [`FactoredNetwork::thevenin`].
 pub(crate) fn driving_point(
     network: &FactoredNetwork,
     terminals: &[String],
     cx: &Cx<'_>,
 ) -> Result<(C64, C64), AcNetError> {
-    let th = network.thevenin(terminals, cx)?;
+    let names: Vec<&str> = terminals.iter().map(String::as_str).collect();
+    network.assembled().common_mode_refusal(&names)?;
+    let th = network.thevenin_in_gauge(terminals, cx)?;
     let (v, z) = (th.v_open, th.z_ohm);
     Ok(if terminals.len() == 1 {
         (v[0], z[0])
@@ -392,7 +401,7 @@ fn shorted(asm: &AssembledNetwork, terminals: &[String]) -> bool {
         .iter()
         .map(|t| {
             let group = asm.group_of(t);
-            (group, group.is_none_or(|g| asm.unknown_of(g).is_none()))
+            (group, group.is_none_or(|g| asm.held(g)))
         })
         .collect();
     match held.as_slice() {

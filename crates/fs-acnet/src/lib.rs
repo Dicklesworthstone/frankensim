@@ -85,20 +85,32 @@
 //! [`ElementKind::CoupledUnit`] (B-W1-ACNET-03) is the general multi-winding
 //! coupled unit: one core's windings with every pair's leakage `%Z` on its
 //! test base and an optional magnetizing branch, stamped as
-//! `S C^T Y_w C` ([`CoupledUnit`]). Its windings couple magnetically, so a
-//! node group that reaches the reference only through a winding is a
-//! floating island ([`AcNetError::FloatingIsland`]). A pairwise set whose
-//! reduced leakage matrix is not positive semidefinite is admitted by the
-//! linear entry points (a fault at one pair is exact on it) and reported by
+//! `S C^T Y_w C` ([`CoupledUnit`]). A pairwise set whose reduced leakage
+//! matrix is not positive semidefinite is admitted by the linear entry
+//! points (a fault at one pair is exact on it) and reported by
 //! [`CoupledUnit::passivity`]; the nonlinear steady state and continuation
-//! refuse it ([`AcNetError::NonPassiveLeakage`]).
+//! refuse it ([`AcNetError::NonPassiveLeakage`]). [`ThreePhaseBank`] builds
+//! a three-phase unit at any clock number from three such cores, refusing a
+//! clock whose parity the connections cannot give and a three-limb wye-wye
+//! core ([`AcNetError::MissingInput`]).
+//!
+//! Windings couple magnetically, which fixes no common-mode voltage. A node
+//! set that only windings link to the energized network (an ungrounded
+//! delta or wye) is solved with its first node by name held at 0 V
+//! ([`GaugeIsland`]): its row of KCL is the sum of its others', so every
+//! difference of its voltages and every current is exact, and its voltages
+//! are relative to that node. A quantity against the reference or across
+//! two such sets at one of its nodes is refused
+//! ([`AcNetError::IslandCommonMode`]). A node set linked to nothing
+//! energized, even magnetically, is a floating island
+//! ([`AcNetError::FloatingIsland`]).
 //!
 //! Fault-model preparation (time regimes, source fault representations),
-//! three-phase transformer banks, motors, islanded and open-conductor solves are later
-//! landings; requests that need them are refused with typed errors, never
-//! approximated.
+//! motors and open-conductor solves are later landings; requests that need
+//! them are refused with typed errors, never approximated.
 
 mod anderson;
+mod bank;
 mod constraint;
 mod continuation;
 mod coupled;
@@ -116,6 +128,10 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
+pub use bank::{
+    BankElements, BankMagnetizing, BankSide, Connection, CoreType, FIVE_LIMB_NOTE, SHELL_NOTE,
+    Side, THREE_LIMB_NOTE, ThreePhaseBank,
+};
 pub use continuation::{
     ContinuationControls, ContinuationOutcome, ContinuationReport, FoldIndicated, LoadFamily,
     MAX_CONTINUATION_STEPS, TraceStats, trace_load_family,
@@ -362,8 +378,22 @@ impl ElementKind {
 pub struct NodeVoltage {
     /// Node name.
     pub node: String,
-    /// RMS voltage phasor relative to the reference [V].
+    /// RMS voltage phasor relative to the reference [V], or, for a node of
+    /// a [`GaugeIsland`], relative to the island's gauge node.
     pub voltage: C64,
+}
+
+/// A node set that only magnetic coupling (windings) links to the
+/// energized network: its common-mode voltage is not determined. It is
+/// solved with its gauge node held at 0 V, which is exact for every voltage
+/// difference inside it and every current; its voltages are reported
+/// relative to that node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GaugeIsland {
+    /// The island's first node by name.
+    pub gauge: String,
+    /// Every node of the island, sorted.
+    pub nodes: Vec<String>,
 }
 
 /// Why an element's terminal currents are not reported.
@@ -507,6 +537,9 @@ pub struct NetworkReport {
     /// Node groups joined by ideal connections (only groups of two or
     /// more nodes), each sorted, sorted by first member.
     pub merged_groups: Vec<Vec<String>>,
+    /// Islands solved with a gauge node, sorted by gauge node; empty when
+    /// every node's voltage is against the reference.
+    pub gauge_islands: Vec<GaugeIsland>,
     /// Number of unknowns solved for: node groups for [`solve`]; node
     /// voltages and constraint currents for [`solve_constraint_stamped`].
     pub unknowns: usize,
@@ -617,8 +650,9 @@ pub enum AcNetError {
         what: &'static str,
     },
     /// Node groups with no admittance path to the reference or to an ideal
-    /// source (an ungrounded or de-energized island). Gauge fixing is a
-    /// later landing.
+    /// source, and no magnetic link to a node set that has one (a
+    /// de-energized island). An island that windings link to the energized
+    /// network is solved with a gauge node instead ([`GaugeIsland`]).
     FloatingIsland {
         /// Nodes of the island, sorted.
         nodes: Vec<String>,
@@ -748,6 +782,25 @@ pub enum AcNetError {
         min_eigenvalue: f64,
         /// The pairs with a negative stamped part, by winding id.
         negative_pairs: Vec<[String; 2]>,
+    },
+    /// A model input that the element's configuration needs was not
+    /// declared, so the configuration is not computed.
+    MissingInput {
+        /// Element id.
+        element: String,
+        /// The missing input, for example `zero_sequence_magnetizing`.
+        input: &'static str,
+    },
+    /// A quantity at a node of a [`GaugeIsland`] that depends on the
+    /// island's undetermined common-mode voltage: one against the
+    /// reference, or across the island's boundary (to the reference, to
+    /// the rest of the network or to another island). Also a current
+    /// source across that boundary, whose current nothing returns.
+    IslandCommonMode {
+        /// The node.
+        node: String,
+        /// Its island's gauge node.
+        gauge: String,
     },
     /// Cancelled through the execution context.
     Cancelled,
@@ -883,6 +936,14 @@ impl fmt::Display for AcNetError {
             } => write!(
                 f,
                 "coupled unit {element:?} has a leakage set that is not passive ({part:?} part, smallest eigenvalue {min_eigenvalue} per unit, negative pairs {negative_pairs:?}); a fault at one pair is exact on it, but a steady state that loads every winding at once is not computed"
+            ),
+            Self::MissingInput { element, input } => write!(
+                f,
+                "element {element:?}: its configuration needs {input}, which is not declared, so it is not computed"
+            ),
+            Self::IslandCommonMode { node, gauge } => write!(
+                f,
+                "node {node:?} is in an island that only windings link to the energized network, solved relative to its gauge node {gauge:?}; a quantity against the reference or across the island's boundary there depends on its undetermined common-mode voltage and is not computed"
             ),
             Self::Cancelled => f.write_str("cancelled"),
         }

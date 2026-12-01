@@ -1,5 +1,5 @@
-//! fs-acnet's general multi-winding coupled unit (B-W1-ACNET-03 slice 1).
-//! One JSONL verdict per case.
+//! fs-acnet's general multi-winding coupled unit (B-W1-ACNET-03 slices 1
+//! and 2). One JSONL verdict per case.
 //! - O1: a two-winding unit on an infinite bus; FE App. B.2b on the
 //!   explicit centre-tapped model (X1, X2, X3; X2 bonded): the L1-N / L1-L2
 //!   ratios from declared half-winding R and X at the point-to-point
@@ -13,6 +13,18 @@
 //!   the singular boundary in the resistance part; the nonlinear steady
 //!   state and continuation refuse such a unit; the linear solve does not.
 //! - X/R and the peak factor through a unit; typed refusals.
+//! - Gauge islands: an ungrounded secondary solved relative to its first
+//!   node, exact for differences and currents (closed forms, the
+//!   constraint-stamped cross-check); quantities against the reference or
+//!   across the island's boundary refused; a set linked to nothing
+//!   energized still a floating island.
+//! - Three-phase banks: FE App. B.1 on a Dyn1 bank (41,837 / 45,229 /
+//!   47,491 A in the C57.12.00 regime, 46,486 / 48,810 A in UL 1561's,
+//!   52,450 / 55,842 / 58,634 A with the motor group; L-G = three-phase);
+//!   the phase displacement of every admitted clock number and connection
+//!   pair, and the parity refusals; the documented Dyn1/YNd1 windings; an
+//!   ungrounded delta's three-phase fault and its refused ground fault; the
+//!   core-type rules; malformed banks.
 //!
 //! No-claim boundary: the stamp of the declared pairwise `%Z` at one
 //! frequency. Nothing here chooses half-winding factors, tolerance corners
@@ -24,11 +36,12 @@
 #![allow(clippy::float_cmp)]
 
 use fs_acnet::{
-    AcNetError, ContinuationControls, CoupledUnit, DrivingPoint, Element, ElementCurrents,
-    ElementKind, EstimateReason, LeakagePair, Magnetizing, NetworkReport, NetworkSpec,
-    NonlinearControls, PeakLabel, PhasorConvention, SplitCause, SplitCulprit, SplitPart, Symmetry,
-    TestBase, Winding, assemble, peak_equivalent_xr, solve, solve_nonlinear, trace_load_family,
-    x_over_r,
+    AcNetError, BankSide, Connection, ContinuationControls, CoreType, CoupledUnit, DrivingPoint,
+    Element, ElementCurrents, ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch,
+    LeakagePair, Magnetizing, NetworkReport, NetworkSpec, NonlinearControls, PeakLabel,
+    PhasorConvention, SHELL_NOTE, SplitCause, SplitCulprit, SplitPart, Symmetry, THREE_LIMB_NOTE,
+    TerminalCurrent, TestBase, ThreePhaseBank, Winding, assemble, factor, peak_equivalent_xr,
+    solve, solve_nonlinear, trace_load_family, x_over_r,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -664,10 +677,9 @@ fn taps_and_the_magnetizing_branch_follow_their_closed_forms() {
     );
 }
 
-#[test]
-fn a_secondary_with_no_path_to_the_reference_is_a_floating_island() {
-    // The windings couple magnetically: a secondary grounded nowhere has no
-    // common-mode voltage, a typed refusal and not a solver error.
+/// A 25 kVA, 7,200/240 V unit whose secondary is grounded nowhere, feeding a
+/// rated-power resistive load between X1 and X2.
+fn ungrounded_secondary(extra: Vec<Element>) -> NetworkSpec {
     let unit = CoupledUnit {
         s_rated_va: S_B2B,
         windings: vec![
@@ -677,18 +689,212 @@ fn a_secondary_with_no_path_to_the_reference_is_a_floating_island() {
         leakage: vec![pair("H", "X", 0.6, 1.9, S_B2B)],
         magnetizing: None,
     };
-    let net = spec(
-        &["gnd", "H1", "X1", "X2"],
-        vec![
-            source("utility", "H1", V_H),
-            el("t1", ElementKind::CoupledUnit(unit)),
+    let mut elements = vec![
+        source("utility", "H1", V_H),
+        el("t1", ElementKind::CoupledUnit(unit)),
+        el(
+            "load",
+            ElementKind::Impedance {
+                a: "X1".into(),
+                b: "X2".into(),
+                z: C64::new(LOAD_OHM, 0.0),
+            },
+        ),
+    ];
+    elements.extend(extra);
+    spec(&["gnd", "H1", "X1", "X2"], elements)
+}
+
+/// The rated load of the 25 kVA unit at 240 V.
+const LOAD_OHM: f64 = 240.0 * 240.0 / S_B2B;
+
+/// The unit's leakage referred to its 240 V winding, in ohms.
+fn leak_ohm() -> C64 {
+    C64::new(0.6, 1.9).scale(0.01 * 240.0 * 240.0 / S_B2B)
+}
+
+#[test]
+fn an_ungrounded_secondary_is_solved_relative_to_its_gauge_node() {
+    // The windings couple magnetically, which fixes no common-mode voltage.
+    // The secondary is held at its first node by name (X1 = 0 V), which is
+    // exact for its voltage difference and every current.
+    let net = ungrounded_secondary(Vec::new());
+    let r = solved("gauge/solve", &net);
+    let island = r.gauge_islands.first();
+    verdict(
+        "gauge/island",
+        r.gauge_islands.len() == 1
+            && island.is_some_and(|g| g.gauge == "X1" && g.nodes == ["X1", "X2"]),
+        &format!("{:?}", r.gauge_islands),
+    );
+    let i_load = currents("gauge/load", &r, "load")[0];
+    let closed = C64::new(240.0, 0.0) / (leak_ohm() + C64::new(LOAD_OHM, 0.0));
+    let v_x1 = voltage(&r, "X1");
+    let v_x2 = voltage(&r, "X2");
+    verdict(
+        "gauge/load-current",
+        (i_load - closed).abs() <= 1e-12 * closed.abs()
+            && v_x1 == C64::ZERO
+            && ((v_x1 - v_x2) - closed.scale(LOAD_OHM)).abs() <= 1e-12 * 240.0,
+        &format!("I {i_load:?} closed form {closed:?}, X1 {v_x1:?}, X2 {v_x2:?}"),
+    );
+    verdict(
+        "gauge/residual",
+        r.residuals.kcl_relative < 1e-12,
+        &format!("{:?}", r.residuals),
+    );
+    // The constraint-stamped formulation holds the same gauge node.
+    let stamped = with_cx(|cx| fs_acnet::solve_constraint_stamped(&net, cx));
+    let same = stamped.as_ref().is_ok_and(|s| {
+        s.gauge_islands == r.gauge_islands
+            && s.node_voltages
+                .iter()
+                .zip(&r.node_voltages)
+                .all(|(a, b)| a.node == b.node && (a.voltage - b.voltage).abs() <= 1e-9 * V_H)
+    });
+    verdict("gauge/constraint-stamped", same, &format!("{stamped:?}"));
+}
+
+#[test]
+fn quantities_against_the_reference_on_a_gauge_island_are_refused() {
+    let net = ungrounded_secondary(Vec::new());
+    let common = |e: Option<&AcNetError>, node: &str| matches!(e, Some(AcNetError::IslandCommonMode { node: n, gauge }) if n == node && gauge == "X1");
+    let factored = with_cx(|cx| factor(&net, cx));
+    let Ok(factored) = factored else {
+        verdict("gauge/factor", false, &format!("{factored:?}"));
+        return;
+    };
+    for node in ["X1", "X2"] {
+        let th = with_cx(|cx| factored.thevenin(&[node.to_string()], cx));
+        verdict(
+            &format!("gauge/thevenin-{node}"),
+            common(th.as_ref().err(), node),
+            &format!("{th:?}"),
+        );
+    }
+    // A ground fault on the ungrounded secondary, and one across its
+    // boundary to the primary, would be returned by the gauge.
+    for (name, from, to) in [("to-reference", "X2", "gnd"), ("to-primary", "X1", "H1")] {
+        let f = with_cx(|cx| {
+            factored.fault(
+                &[FaultBranch {
+                    id: "f".into(),
+                    from: from.into(),
+                    to: to.into(),
+                    z_ohm: C64::ZERO,
+                }],
+                cx,
+            )
+        });
+        verdict(
+            &format!("gauge/fault-{name}"),
+            common(f.as_ref().err(), from),
+            &format!("{f:?}"),
+        );
+    }
+    let xr = with_cx(|cx| x_over_r(&net, &DrivingPoint::ToReference("X2".into()), cx));
+    verdict(
+        "gauge/xr-to-reference",
+        common(xr.as_ref().err(), "X2"),
+        &format!("{xr:?}"),
+    );
+    // A current source from the reference into the island has no return.
+    let driven = ungrounded_secondary(vec![el(
+        "inject",
+        ElementKind::CurrentSource {
+            from: "gnd".into(),
+            to: "X2".into(),
+            current: C64::new(1.0, 0.0),
+        },
+    )]);
+    let e = with_cx(|cx| solve(&driven, cx)).err();
+    verdict(
+        "gauge/current-source-across",
+        common(e.as_ref(), "X2"),
+        &format!("{e:?}"),
+    );
+    let text = e.map(|e| e.to_string()).unwrap_or_default();
+    let lower = text.to_lowercase();
+    verdict(
+        "gauge/no-claim-words",
+        ![
+            "verified",
+            "compliant",
+            "certified",
+            "guaranteed",
+            "safe",
+            "complete",
+        ]
+        .iter()
+        .any(|w| lower.contains(w)),
+        &text,
+    );
+}
+
+#[test]
+fn differential_quantities_inside_a_gauge_island_are_exact() {
+    let net = ungrounded_secondary(Vec::new());
+    // Driving point across X1-X2 with the source shorted: the referred
+    // leakage in parallel with the load.
+    let xr = with_cx(|cx| x_over_r(&net, &DrivingPoint::Between("X1".into(), "X2".into()), cx));
+    let load = C64::new(LOAD_OHM, 0.0);
+    let parallel = leak_ohm() * load / (leak_ohm() + load);
+    verdict(
+        "gauge/xr-between",
+        xr.as_ref()
+            .is_ok_and(|x| (x.z_ohm - parallel).abs() <= 1e-12 * parallel.abs()),
+        &format!("{xr:?} closed form {parallel:?}"),
+    );
+    // A bolted fault across the secondary: 240 V over the referred leakage
+    // (the load is shorted).
+    let f = with_cx(|cx| {
+        factor(&net, cx)?.fault(
+            &[FaultBranch {
+                id: "f".into(),
+                from: "X1".into(),
+                to: "X2".into(),
+                z_ohm: C64::ZERO,
+            }],
+            cx,
+        )
+    });
+    let closed = C64::new(240.0, 0.0) / leak_ohm();
+    let i = f.as_ref().ok().and_then(|f| match f.terminals.first() {
+        Some(t) => match t.current_into_fault {
+            TerminalCurrent::Computed(i) => Some(i),
+            TerminalCurrent::Indeterminate(_) => None,
+        },
+        None => None,
+    });
+    verdict(
+        "gauge/fault-across",
+        i.is_some_and(|i| (i - closed).abs() <= 1e-12 * closed.abs()),
+        &format!("{i:?} closed form {closed:?} ({f:?})"),
+    );
+}
+
+#[test]
+fn a_node_set_linked_to_nothing_energized_is_a_floating_island() {
+    // Both windings float: magnetic coupling links the two sets to each
+    // other but neither to a known voltage.
+    let unit = CoupledUnit {
+        s_rated_va: S_B2B,
+        windings: vec![
+            winding("H", "H1", "H2", V_H, 1.0),
+            winding("X", "X1", "X2", 240.0, 1.0),
         ],
+        leakage: vec![pair("H", "X", 0.6, 1.9, S_B2B)],
+        magnetizing: None,
+    };
+    let net = spec(
+        &["gnd", "H1", "H2", "X1", "X2"],
+        vec![el("t1", ElementKind::CoupledUnit(unit))],
     );
     let e = with_cx(|cx| solve(&net, cx)).err();
     verdict(
-        "topology/floating-secondary",
+        "topology/de-energized-unit",
         matches!(&e, Some(AcNetError::FloatingIsland { nodes })
-            if nodes == &["X1".to_string(), "X2".to_string()]),
+            if nodes == &["H1", "H2", "X1", "X2"]),
         &format!("{e:?}"),
     );
 }
@@ -1026,4 +1232,547 @@ fn malformed_units_are_refused_with_typed_errors() {
             &text,
         );
     }
+}
+
+// --- Three-phase banks (slice 2) -------------------------------------------
+
+/// FE App. B.1's unit: 2,000 kVA, 480 V low side; the high side is 13.8 kV.
+const S_B1: f64 = 2_000_000.0;
+const V_LV: f64 = 480.0;
+const V_HV: f64 = 13_800.0;
+
+fn wye(neutral: &str) -> Connection {
+    Connection::Wye {
+        neutral: neutral.into(),
+    }
+}
+
+fn side(prefix: &str, connection: Connection, v_line_v: f64) -> BankSide {
+    BankSide {
+        lines: [1, 2, 3].map(|k| format!("{prefix}{k}")),
+        connection,
+        v_line_v,
+        tap: 1.0,
+    }
+}
+
+/// A 2,000 kVA bank with a purely reactive `%Z` of `z_pct`.
+fn bank(
+    high: Connection,
+    low: Connection,
+    clock: u8,
+    core: CoreType,
+    z_pct: f64,
+) -> ThreePhaseBank {
+    ThreePhaseBank {
+        s_rated_va: S_B1,
+        high: side("H", high, V_HV),
+        low: side("X", low, V_LV),
+        clock,
+        core,
+        r_pct: 0.0,
+        x_pct: z_pct,
+        base: TestBase {
+            s_va: S_B1,
+            taps: [1.0, 1.0],
+            reference_temperature_c: 85.0,
+        },
+        magnetizing: None,
+    }
+}
+
+/// A bank `t`'s description refusal whose reason contains `want`.
+fn bank_reason(e: Option<&AcNetError>, want: &str) -> bool {
+    matches!(e, Some(AcNetError::BadCoupledUnit { element, reason, .. })
+        if element == "t" && reason.contains(want))
+}
+
+/// `m` at `deg` degrees.
+fn polar(m: f64, deg: f64) -> C64 {
+    let r = deg.to_radians();
+    C64::new(m * r.cos(), m * r.sin())
+}
+
+/// The bank `t` on an infinite bus at `pu` of the high side's rated
+/// voltage (ideal positive-sequence sources H1-H3 to gnd), with the high
+/// neutral `N` tied to gnd, the low neutral `n` tied to gnd when
+/// `ground_low`, and `extra` elements.
+fn bank_net(b: &ThreePhaseBank, pu: f64, ground_low: bool, extra: Vec<Element>) -> NetworkSpec {
+    let mut nodes = vec!["gnd", "H1", "H2", "H3", "X1", "X2", "X3"];
+    let mut elements: Vec<Element> = (0..3)
+        .map(|k| {
+            el(
+                &format!("src.{k}"),
+                ElementKind::IdealSource {
+                    pos: format!("H{}", k + 1),
+                    neg: "gnd".into(),
+                    emf: polar(pu * V_HV / 3.0_f64.sqrt(), -120.0 * f64::from(k)),
+                },
+            )
+        })
+        .collect();
+    if let Connection::Wye { neutral } = &b.high.connection {
+        nodes.push("N");
+        elements.push(tie("hn", neutral, "gnd"));
+    }
+    if let Connection::Wye { neutral } = &b.low.connection {
+        nodes.push("n");
+        if ground_low {
+            elements.push(tie("xn", neutral, "gnd"));
+        }
+    }
+    match b.elements("t") {
+        Ok(cores) => elements.extend(cores.elements),
+        Err(e) => verdict("bank/build", false, &format!("{e:?}")),
+    }
+    elements.extend(extra);
+    spec(&nodes, elements)
+}
+
+/// The current into a bolted fault at its first terminal.
+fn bolted(case: &str, net: &NetworkSpec, branches: &[(&str, &str)]) -> C64 {
+    let branches: Vec<FaultBranch> = branches
+        .iter()
+        .enumerate()
+        .map(|(k, (from, to))| FaultBranch {
+            id: format!("f{k}"),
+            from: (*from).into(),
+            to: (*to).into(),
+            z_ohm: C64::ZERO,
+        })
+        .collect();
+    let f = with_cx(|cx| factor(net, cx)?.fault(&branches, cx));
+    let Ok(Some(TerminalCurrent::Computed(i))) = f
+        .as_ref()
+        .map(|f| f.terminals.first().map(|t| t.current_into_fault))
+    else {
+        verdict(case, false, &format!("{f:?}"));
+        unreachable!("a failing verdict panics")
+    };
+    i
+}
+
+#[test]
+fn b1_dyn1_bank_on_an_infinite_bus_gives_the_appendix_values() {
+    // FE App. B.1: I_FL = 2,000,000 / (sqrt 3 x 480) = 2,405.6 A over %Z,
+    // a three-phase bolted fault at the low terminals. The corner factors
+    // (%Z at the low end of its regime's tolerance, prefault at 1.05 pu)
+    // are FE's policy; here they are inputs.
+    let i_fl = S_B1 / (3.0_f64.sqrt() * V_LV);
+    let three_phase = [("X1", "gnd"), ("X2", "gnd"), ("X3", "gnd")];
+    let cases = [
+        ("nameplate", 5.75, 1.0, 41_837.0),
+        ("c57-low-z", 5.75 * 0.925, 1.0, 45_229.0),
+        ("c57-corner", 5.75 * 0.925, 1.05, 47_491.0),
+        ("ul1561-low-z", 5.75 * 0.90, 1.0, 46_486.0),
+        ("ul1561-corner", 5.75 * 0.90, 1.05, 48_810.0),
+    ];
+    for (name, z_pct, pu, rounded) in cases {
+        let b = bank(Connection::Delta, wye("n"), 1, CoreType::SinglePhase, z_pct);
+        let net = bank_net(&b, pu, true, Vec::new());
+        let i = bolted(name, &net, &three_phase).abs();
+        let closed = pu * i_fl / (z_pct / 100.0);
+        verdict(
+            &format!("b1/{name}"),
+            rel(i, closed) < 1e-9 && i.round() == rounded,
+            &format!("I {i} A, closed form {closed} A, App. B.1 {rounded} A"),
+        );
+        // A bank of single-phase cores with a delta primary on an infinite
+        // bus: the line-to-ground fault equals the three-phase fault.
+        let lg = bolted(name, &net, &[("X1", "gnd")]).abs();
+        verdict(
+            &format!("b1/{name}/line-to-ground"),
+            rel(lg, i) < 1e-9,
+            &format!("L-G {lg} A, 3-phase {i} A"),
+        );
+    }
+    // With a 1,500 kVA motor group, X''d = 0.17 pu on its own base, no-load
+    // prefault (E'' = the prefault voltage), both impedances reactive.
+    let z_motor = C64::new(0.0, 0.17 * V_LV * V_LV / 1_500_000.0);
+    for (name, z_pct, pu, rounded) in [
+        ("motors-nameplate", 5.75, 1.0, 52_450.0),
+        ("motors-c57-low-z", 5.75 * 0.925, 1.0, 55_842.0),
+        ("motors-c57-corner", 5.75 * 0.925, 1.05, 58_634.0),
+    ] {
+        let b = bank(Connection::Delta, wye("n"), 1, CoreType::SinglePhase, z_pct);
+        let motors = (0..3)
+            .map(|k| {
+                el(
+                    &format!("m.{k}"),
+                    ElementKind::TheveninSource {
+                        pos: format!("X{}", k + 1),
+                        neg: "n".into(),
+                        emf: polar(pu * V_LV / 3.0_f64.sqrt(), -120.0 * f64::from(k) - 30.0),
+                        z: z_motor,
+                    },
+                )
+            })
+            .collect();
+        let net = bank_net(&b, pu, true, motors);
+        let i = bolted(name, &net, &three_phase).abs();
+        let motor = pu * V_LV / 3.0_f64.sqrt() / z_motor.abs();
+        let closed = pu * i_fl / (z_pct / 100.0) + motor;
+        verdict(
+            &format!("b1/{name}"),
+            rel(i, closed) < 1e-9 && i.round() == rounded,
+            &format!(
+                "I {i} A (motor group {motor} A), closed form {closed} A, App. B.1 {rounded} A"
+            ),
+        );
+    }
+}
+
+#[test]
+fn every_clock_number_gives_its_phase_displacement() {
+    // Open circuit on an infinite bus, the low side grounded nowhere (a
+    // gauge island): its line-to-neutral (wye) or line-to-line (delta)
+    // voltages at -120 p - 30 c (+30 for line-to-line) degrees, at rated
+    // magnitude.
+    let conns = [("Y", false), ("D", true)];
+    let mut admitted = 0;
+    for (hn, hd) in conns {
+        for (ln, ld) in conns {
+            for clock in 0..12_u8 {
+                let high = if hd { Connection::Delta } else { wye("N") };
+                let low = if ld { Connection::Delta } else { wye("n") };
+                let b = bank(high, low, clock, CoreType::SinglePhase, 5.75);
+                let case = format!("clock/{hn}{ln}{clock}");
+                if (u8::from(hd) + u8::from(ld) + clock) % 2 == 1 {
+                    let e = b.elements("t").err();
+                    verdict(
+                        &format!("{case}/parity-refused"),
+                        bank_reason(e.as_ref(), "take an even clock number"),
+                        &format!("{e:?}"),
+                    );
+                    continue;
+                }
+                admitted += 1;
+                let r = solved(&case, &bank_net(&b, 1.0, false, Vec::new()));
+                let c = f64::from(clock);
+                let worst = [(0_usize, 0.0), (1, 1.0), (2, 2.0)]
+                    .into_iter()
+                    .map(|(p, pf)| {
+                        let base = -120.0 * pf - 30.0 * c;
+                        let x = |q: usize| voltage(&r, &format!("X{}", q % 3 + 1));
+                        let (got, want) = if ld {
+                            (x(p) - x(p + 1), polar(V_LV, base + 30.0))
+                        } else {
+                            (x(p) - voltage(&r, "n"), polar(V_LV / 3.0_f64.sqrt(), base))
+                        };
+                        (got - want).abs() / V_LV
+                    })
+                    .fold(0.0_f64, f64::max);
+                let islands = &r.gauge_islands;
+                verdict(
+                    &case,
+                    worst < 1e-12
+                        && islands.len() == 1
+                        && islands[0].gauge == "X1"
+                        && matches!(r.symmetry, Symmetry::ComplexSymmetric { .. }),
+                    &format!("worst {worst}, islands {islands:?}, {:?}", r.symmetry),
+                );
+            }
+        }
+    }
+    verdict(
+        "clock/admitted-count",
+        admitted == 24,
+        &format!("{admitted}"),
+    );
+    let e = bank(Connection::Delta, wye("n"), 12, CoreType::SinglePhase, 5.75)
+        .elements("t")
+        .err();
+    verdict(
+        "clock/above-11",
+        bank_reason(e.as_ref(), "the clock number is above 11"),
+        &format!("{e:?}"),
+    );
+}
+
+#[test]
+fn dyn1_and_ynd1_cores_carry_the_documented_windings() {
+    let windings = |b: &ThreePhaseBank| -> Vec<(String, String, String, String)> {
+        match b.elements("t") {
+            Ok(cores) => cores
+                .elements
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    ElementKind::CoupledUnit(u) => Some((
+                        u.windings[0].pos.clone(),
+                        u.windings[0].neg.clone(),
+                        u.windings[1].pos.clone(),
+                        u.windings[1].neg.clone(),
+                    )),
+                    _ => None,
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    let s = |a: &str, b: &str, c: &str, d: &str| (a.into(), b.into(), c.into(), d.into());
+    let dyn1 = windings(&bank(
+        Connection::Delta,
+        wye("n"),
+        1,
+        CoreType::SinglePhase,
+        5.75,
+    ));
+    verdict(
+        "bank/dyn1-windings",
+        dyn1 == [
+            s("H1", "H3", "X1", "n"),
+            s("H2", "H1", "X2", "n"),
+            s("H3", "H2", "X3", "n"),
+        ],
+        &format!("{dyn1:?}"),
+    );
+    let ynd1 = windings(&bank(
+        wye("N"),
+        Connection::Delta,
+        1,
+        CoreType::SinglePhase,
+        5.75,
+    ));
+    verdict(
+        "bank/ynd1-windings",
+        ynd1 == [
+            s("H1", "N", "X1", "X2"),
+            s("H2", "N", "X2", "X3"),
+            s("H3", "N", "X3", "X1"),
+        ],
+        &format!("{ynd1:?}"),
+    );
+    // Per-core rating and winding voltages.
+    let cores = bank(wye("N"), wye("n"), 0, CoreType::SinglePhase, 5.75).elements("t");
+    let ok = cores.as_ref().is_ok_and(|c| {
+        c.elements.len() == 3
+            && c.notes.is_empty()
+            && c.elements.iter().zip(["t.a", "t.b", "t.c"]).all(|(e, id)| {
+                e.id == id
+                    && matches!(&e.kind, ElementKind::CoupledUnit(u)
+                        if u.s_rated_va == S_B1 / 3.0
+                            && u.windings[0].v_rated_v == V_HV / 3.0_f64.sqrt()
+                            && u.windings[1].v_rated_v == V_LV / 3.0_f64.sqrt()
+                            && u.leakage[0].base.s_va == S_B1 / 3.0)
+            })
+    });
+    verdict("bank/yy0-ratings", ok, &format!("{cores:?}"));
+}
+
+#[test]
+fn an_ungrounded_delta_secondary_takes_its_three_phase_fault_and_refuses_ground_quantities() {
+    // YNd1 and Dd0: the delta secondary is a gauge island. A three-phase
+    // fault across its lines is exact (2,405.6 A / 5.75 %); a ground fault
+    // there, or a Thevenin impedance to the reference, is refused.
+    let i_fl = S_B1 / (3.0_f64.sqrt() * V_LV);
+    for (name, high, clock) in [("ynd1", wye("N"), 1_u8), ("dd0", Connection::Delta, 0)] {
+        let b = bank(high, Connection::Delta, clock, CoreType::SinglePhase, 5.75);
+        let net = bank_net(&b, 1.0, false, Vec::new());
+        let i = bolted(name, &net, &[("X1", "X2"), ("X2", "X3")]).abs();
+        let closed = i_fl / 0.0575;
+        verdict(
+            &format!("gauge-bank/{name}/three-phase"),
+            rel(i, closed) < 1e-9 && i.round() == 41_837.0,
+            &format!("I {i} A, closed form {closed} A"),
+        );
+        // The same fault as ideal connections inside the island: its tie
+        // currents come from KCL in a constraint tree off the reference.
+        let tied = bank_net(
+            &b,
+            1.0,
+            false,
+            vec![tie("f12", "X1", "X2"), tie("f23", "X2", "X3")],
+        );
+        let r = solved(&format!("gauge-bank/{name}/ties"), &tied);
+        let i12 = currents(&format!("gauge-bank/{name}/ties"), &r, "f12")[0].abs();
+        let i23 = currents(&format!("gauge-bank/{name}/ties"), &r, "f23")[0].abs();
+        let stamped = with_cx(|cx| fs_acnet::solve_constraint_stamped(&tied, cx));
+        let same = stamped.as_ref().is_ok_and(|s| {
+            s.node_voltages
+                .iter()
+                .zip(&r.node_voltages)
+                .all(|(a, b)| (a.voltage - b.voltage).abs() <= 1e-9 * V_HV)
+        });
+        verdict(
+            &format!("gauge-bank/{name}/ties"),
+            r.gauge_islands.len() == 1
+                && rel(i12, closed) < 1e-9
+                && rel(i23, closed) < 1e-9
+                && same,
+            &format!(
+                "tie currents {i12} A, {i23} A; islands {:?}",
+                r.gauge_islands
+            ),
+        );
+        let lg = with_cx(|cx| {
+            factor(&net, cx)?.fault(
+                &[FaultBranch {
+                    id: "f".into(),
+                    from: "X1".into(),
+                    to: "gnd".into(),
+                    z_ohm: C64::ZERO,
+                }],
+                cx,
+            )
+        });
+        verdict(
+            &format!("gauge-bank/{name}/ground-fault-refused"),
+            matches!(&lg, Err(AcNetError::IslandCommonMode { node, gauge }) if node == "X1" && gauge == "X1"),
+            &format!("{lg:?}"),
+        );
+    }
+}
+
+#[test]
+fn core_types_follow_the_zero_sequence_rules() {
+    let refused = bank(wye("N"), wye("n"), 0, CoreType::ThreeLimb, 5.75).elements("t");
+    verdict(
+        "core/three-limb-wye-wye",
+        matches!(&refused, Err(AcNetError::MissingInput { element, input })
+            if element == "t" && *input == "zero_sequence_magnetizing"),
+        &format!("{refused:?}"),
+    );
+    for (name, high, low, clock, core, note) in [
+        (
+            "three-limb-dyn1",
+            Connection::Delta,
+            wye("n"),
+            1_u8,
+            CoreType::ThreeLimb,
+            Some(THREE_LIMB_NOTE),
+        ),
+        (
+            "three-limb-ynd1",
+            wye("N"),
+            Connection::Delta,
+            1,
+            CoreType::ThreeLimb,
+            Some(THREE_LIMB_NOTE),
+        ),
+        (
+            "five-limb-yy0",
+            wye("N"),
+            wye("n"),
+            0,
+            CoreType::FiveLimb,
+            Some(FIVE_LIMB_NOTE),
+        ),
+        (
+            "shell-yy0",
+            wye("N"),
+            wye("n"),
+            0,
+            CoreType::Shell,
+            Some(SHELL_NOTE),
+        ),
+        (
+            "single-phase-yy0",
+            wye("N"),
+            wye("n"),
+            0,
+            CoreType::SinglePhase,
+            None,
+        ),
+    ] {
+        let b = bank(high, low, clock, core, 5.75);
+        let built = b.elements("t");
+        let notes = built.as_ref().map(|c| c.notes.clone());
+        // The core type changes the notes, never the stamp.
+        let same_stamp = built.as_ref().ok().map(|c| &c.elements)
+            == bank(
+                b.high.connection.clone(),
+                b.low.connection.clone(),
+                clock,
+                CoreType::SinglePhase,
+                5.75,
+            )
+            .elements("t")
+            .ok()
+            .map(|c| c.elements)
+            .as_ref();
+        verdict(
+            &format!("core/{name}"),
+            notes == Ok(note.into_iter().collect()) && same_stamp,
+            &format!("{notes:?}"),
+        );
+        if let Some(n) = note {
+            let lower = n.to_lowercase();
+            verdict(
+                &format!("core/{name}/no-claim-words"),
+                ![
+                    "verified",
+                    "compliant",
+                    "certified",
+                    "guaranteed",
+                    "safe",
+                    "complete",
+                ]
+                .iter()
+                .any(|w| lower.contains(w)),
+                n,
+            );
+        }
+    }
+}
+
+/// One malformed bank: its name, the bank, its id and the refusal it must
+/// give.
+type BankCase = (
+    &'static str,
+    ThreePhaseBank,
+    &'static str,
+    fn(Option<&AcNetError>) -> bool,
+);
+
+#[test]
+fn malformed_banks_are_refused_with_typed_errors() {
+    let good = || bank(Connection::Delta, wye("n"), 1, CoreType::SinglePhase, 5.75);
+    let mut cases: Vec<BankCase> = Vec::new();
+    let mut b = good();
+    b.s_rated_va = 0.0;
+    cases.push(("zero-rating", b, "t", |e| bank_reason(e, "s_rated_va")));
+    let mut b = good();
+    b.low.v_line_v = f64::NAN;
+    cases.push((
+        "nan-voltage",
+        b,
+        "t",
+        |e| matches!(e, Some(AcNetError::NonFinite { field, .. }) if *field == "low.v_line_v"),
+    ));
+    let mut b = good();
+    b.high.tap = -1.0;
+    cases.push(("negative-tap", b, "t", |e| bank_reason(e, "tap")));
+    let mut b = good();
+    b.high.lines[2] = "H1".into();
+    cases.push(("repeated-line", b, "t", |e| {
+        bank_reason(e, "names one node twice")
+    }));
+    let mut b = good();
+    b.low.connection = wye("X2");
+    cases.push(("neutral-is-a-line", b, "t", |e| {
+        bank_reason(e, "names one node twice")
+    }));
+    cases.push((
+        "empty-id",
+        good(),
+        "",
+        |e| matches!(e, Some(AcNetError::EmptyName { what, .. }) if *what == "bank"),
+    ));
+    for (name, b, id, ok) in cases {
+        let e = b.elements(id).err();
+        verdict(
+            &format!("bank-refuse/{name}"),
+            ok(e.as_ref()),
+            &format!("{e:?}"),
+        );
+    }
+    // A core's own description is checked where it is stamped.
+    let mut b = good();
+    b.x_pct = 0.0;
+    let e = with_cx(|cx| solve(&bank_net(&b, 1.0, true, Vec::new()), cx)).err();
+    verdict(
+        "bank-refuse/zero-leakage-at-stamp",
+        matches!(&e, Some(AcNetError::SingularLeakage { element }) if element == "t.a"),
+        &format!("{e:?}"),
+    );
 }

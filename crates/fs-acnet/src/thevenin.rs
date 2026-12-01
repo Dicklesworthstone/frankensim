@@ -47,9 +47,26 @@ impl FactoredNetwork {
     /// # Errors
     /// [`AcNetError::UnknownTerminal`] for an undeclared node,
     /// [`AcNetError::TooLarge`] past [`MAX_CONDUCTORS`] terminals,
+    /// [`AcNetError::IslandCommonMode`] for a terminal in a gauge island
+    /// (its quantities against the reference are not determined),
     /// [`AcNetError::NonFiniteSolution`], or [`AcNetError::Cancelled`]
     /// (polled in every solve and after it).
     pub fn thevenin(&self, terminals: &[String], cx: &Cx<'_>) -> Result<TheveninAtBus, AcNetError> {
+        for t in terminals {
+            self.assembled().common_mode_refusal(&[t.as_str()])?;
+        }
+        self.thevenin_in_gauge(terminals, cx)
+    }
+
+    /// [`FactoredNetwork::thevenin`] without the gauge-island refusal: an
+    /// entry at a gauge-island terminal is relative to the island's gauge
+    /// node, so only a combination that leaves no net current in the
+    /// island (a difference across two of its nodes) is physical.
+    pub(crate) fn thevenin_in_gauge(
+        &self,
+        terminals: &[String],
+        cx: &Cx<'_>,
+    ) -> Result<TheveninAtBus, AcNetError> {
         let k = terminals.len();
         if k > MAX_CONDUCTORS {
             return Err(AcNetError::TooLarge {

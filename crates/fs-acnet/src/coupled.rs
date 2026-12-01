@@ -203,7 +203,7 @@ struct Checked {
     magnetizing: Option<(usize, C64)>,
 }
 
-fn bad(element: &str, reason: &'static str, windings: &[&str]) -> AcNetError {
+pub(crate) fn bad(element: &str, reason: &'static str, windings: &[&str]) -> AcNetError {
     AcNetError::BadCoupledUnit {
         element: element.to_string(),
         reason,
@@ -218,7 +218,7 @@ fn non_finite(element: &str, field: &'static str) -> AcNetError {
     }
 }
 
-fn positive(value: f64, element: &str, field: &'static str) -> Result<(), AcNetError> {
+pub(crate) fn positive(value: f64, element: &str, field: &'static str) -> Result<(), AcNetError> {
     if !value.is_finite() {
         return Err(non_finite(element, field));
     }

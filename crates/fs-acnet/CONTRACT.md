@@ -73,9 +73,9 @@ execution contexts).
     `A = [-1 | I]` and `C_k,pos = +1 / V_k`, `C_k,neg = -1 / V_k`. It is
     symmetric bit for bit (`Zb^-1` is symmetrized after the inverse).
     Terminals are each winding's `[pos, neg]` in declaration order, at most
-    `MAX_WINDINGS` (16) windings. Windings connect only magnetically: an
-    island check treats each winding as its own galvanic block, so a
-    winding group with no path to the reference is `FloatingIsland`.
+    `MAX_WINDINGS` (16) windings. Windings connect only magnetically: the
+    island check treats each winding as its own galvanic block (see gauge
+    islands below).
     `passivity(element)` reports `LeakagePassivity { resistance,
     reactance, negative_pairs }`: the minimum eigenvalue of `Re Zb` and of
     `Im Zb` (cyclic Jacobi) against `LEAKAGE_PSD_REL_TOL * max|Zb|`, and
@@ -84,6 +84,41 @@ execution contexts).
     `assemble`, `factor`, `solve`, `thevenin`, `fault`, `x_over_r` and
     `peak_equivalent_xr` admit a non-passive unit; `solve_nonlinear` and
     `trace_load_family` refuse it (`NonPassiveLeakage`).
+- `ThreePhaseBank { s_rated_va, high, low, clock, core, r_pct, x_pct, base,
+  magnetizing }` (B-W1-ACNET-03 slice 2) and `elements(id) ->
+  Result<BankElements { elements, notes }, AcNetError>`: a two-winding
+  three-phase unit as three `CoupledUnit` cores `{id}.a`, `{id}.b`, `{id}.c`
+  (windings `H` and `X`). Each `BankSide { lines, connection, v_line_v,
+  tap }` is `Connection::Wye { neutral }` or `Connection::Delta`; the
+  neutral's grounding is the network's. In 30-degree steps modulo 12, core
+  `k` carries the high winding `(H_k, N)` at `-4k` or `(H_k, H_{k-1})` at
+  `-4k - 1`, and the low winding is the one option at that angle for the
+  low phase `p` at `-4p - clock`: wye `(X_p, n)` or `(n, X_p)` (`+6`),
+  delta `(X_p, X_{p+1})` (`+1`) or `(X_p, X_{p-1})` (`-1`). Each core
+  carries `s_rated_va / 3`; a wye winding is rated `v_line_v / sqrt 3`, a
+  delta winding `v_line_v`; the `%Z` on the three-phase `base` is each
+  core's on `base.s_va / 3`. `core: CoreType` is `SinglePhase` (no note),
+  `ThreeLimb` (refused wye-wye, `MissingInput { input:
+  "zero_sequence_magnetizing" }`; with a delta stamped as single-phase
+  cores with `THREE_LIMB_NOTE`), `FiveLimb` (`FIVE_LIMB_NOTE`) or `Shell`
+  (`SHELL_NOTE`). `BankMagnetizing { side, g_pct, b_pct }` puts the same
+  branch on every core's `H` or `X` winding.
+- Gauge islands: a galvanic component that holds no known voltage but that
+  windings link (directly or through other such components) to one that
+  does is solved with its first node by name held at 0 V. Its row of KCL
+  is the sum of its other rows, so every voltage difference inside it and
+  every current is exact; its node voltages are relative to that gauge
+  node, and `NetworkReport::gauge_islands` lists each island as
+  `GaugeIsland { gauge, nodes }` (`AssembledNetwork::gauge_islands()`
+  too). `solve_constraint_stamped` holds the same node. The public
+  `thevenin` refuses a terminal in an island, `x_over_r` and
+  `peak_equivalent_xr` refuse a driving point to the reference in one or
+  across an island's boundary, and `fault` refuses a branch across a
+  boundary (`IslandCommonMode { node, gauge }`); a driving point or fault
+  branch between two nodes of one island is computed. A current source
+  across a boundary is refused at assembly (`IslandCommonMode`), since
+  nothing returns its current. A component linked to nothing energized is
+  `FloatingIsland`.
 - `assemble(&NetworkSpec) -> Result<AssembledNetwork, AcNetError>`: the
   validated, merged, reduced nodal system (`matrix()`, `rhs()`,
   `unknowns()`, `unknown_nodes(u)`), exposed for conformance inspection.
@@ -623,7 +658,9 @@ silently repaired: invalid frequency, convention mismatch (time sign or
 amplitude), empty or duplicate names, unknown reference or node, non-finite
 values, zero impedance, degenerate elements (self-loops), bad series shape,
 singular series impedance, floating (untouched) node, floating island (no
-admittance path to a known voltage), inconsistent or shorted ideal sources,
+admittance path to a known voltage and no magnetic link to a set that has
+one), a quantity on a gauge island that depends on its common-mode
+voltage (`IslandCommonMode`), inconsistent or shorted ideal sources,
 unsupported configurations (ideal source not referenced to the reference
 group), size caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`,
 `DENSE_N_MAX`), numerical rank loss (for example an exactly resonant
@@ -658,6 +695,14 @@ A coupled unit refuses with:
   from `solve_nonlinear` and `trace_load_family` only, for a unit whose
   `Re Zb` or `Im Zb` has an eigenvalue below `-LEAKAGE_PSD_REL_TOL *
   max|Zb|`. `part` is the first failing part (resistance first).
+
+`ThreePhaseBank::elements` refuses with `EmptyName { what: "bank" }`,
+`NonFinite` or `BadCoupledUnit` (element `id`: a non-positive rating,
+line voltage or tap; a clock number above 11; a clock whose parity the
+connections cannot give, since wye-wye and delta-delta take even clocks
+and wye-delta and delta-wye odd ones; a side naming one node twice), and
+`MissingInput` for a three-limb wye-wye bank. Each core's own description
+is checked where it is stamped.
 
 The nonlinear steady state refuses with:
 - `NonlinearElement`: a ZIP load given to a linear entry point;
@@ -1254,7 +1299,8 @@ JSONL verdict per case, with the slice-1 controls:
   a cancelled context (`Cancelled`). The domain string, both labels and
   three results contain no `unverified` and none of L-5's claim words.
 
-`tests/coupled.rs` logs one JSONL verdict per case (B-W1-ACNET-03 slice 1):
+`tests/coupled.rs` logs one JSONL verdict per case (B-W1-ACNET-03 slices 1
+and 2):
 - O1, a two-winding 25 kVA 7,200/240 V unit at 2 % and X/R 3 on an
   infinite bus: the open secondary is at 240 V and a bolted secondary
   fault is `240 / Z` (5,208.33 A) to `1e-12`;
@@ -1282,8 +1328,38 @@ JSONL verdict per case, with the slice-1 controls:
 - taps and magnetizing: an open secondary at tap 1.025 is at 246 V, the
   primary draws `S (g - jb) / (100 V)`, and the pair measured at tap 1.0
   is `LeakageOffTestTap` naming both windings and both tap pairs;
-- a secondary with no path to the reference is `FloatingIsland` naming
-  its two nodes;
+- gauge islands: the unit's secondary grounded nowhere, with a rated
+  resistive load, is one island (gauge `X1`); the load current is `240 /
+  (Z_leak + Z_load)` to `1e-12`, `X1` is exactly 0 V and the
+  constraint-stamped solve agrees; `thevenin` at `X1` or `X2`, a bolted
+  fault from `X2` to the reference or from `X1` to the primary, `x_over_r`
+  from `X2` to the reference and a current source from the reference into
+  `X2` are `IslandCommonMode`; across `X1-X2` the driving point is `Z_leak
+  || Z_load` and a bolted fault is `240 / Z_leak`, each to `1e-12`; a unit
+  with both windings ungrounded and no source is `FloatingIsland` naming
+  all four nodes;
+- App. B.1 on a 2,000 kVA, 13.8 kV delta / 480 V grounded-wye Dyn1 bank of
+  single-phase cores on an infinite bus, reactive `%Z`: the three-phase
+  bolted fault is 41,837 A at 5.75 %, 45,229 A at 5.319 %, 47,491 A at
+  5.319 % and 1.05 pu (C57.12.00 regime inputs), 46,486 A and 48,810 A at
+  5.175 % (UL 1561 regime inputs), each its closed form `pu I_FL / z` to
+  `1e-9`; the line-to-ground fault equals it; with a 1,500 kVA motor group
+  (`X''d` 0.17 pu, no-load prefault) 52,450 A, 55,842 A and 58,634 A;
+- every clock number with every connection pair: the 24 admitted ones put
+  the open-circuit low side at `-120 p - 30 clock` degrees (line to
+  neutral) or `+30` more (line to line) at rated magnitude to `1e-12`,
+  with the low side a gauge island and the assembled matrix
+  `ComplexSymmetric`; the 24 others and clock 12 are refused; the Dyn1 and
+  YNd1 cores carry the documented windings, and a YNyn0 bank's cores carry
+  a third of the rating and test base at `V / sqrt 3`;
+- YNd1 and Dd0 with the delta secondary ungrounded: a three-phase fault
+  across its lines (as fault branches, and as ideal connections whose
+  currents come from KCL) is 41,837 A, the constraint-stamped solve agrees,
+  and a ground fault there is `IslandCommonMode`;
+- core types: three-limb wye-wye is `MissingInput`; three-limb with a
+  delta, five-limb and shell carry their note and the stamp of the
+  single-phase bank;
+- seven malformed banks, each refused with its typed error;
 - X/R and the peak: a two-winding unit is X/R 3 both ways and
   `exact(single_rl)`; with magnetizing on the faulted side it is
   `ShuntAdmittance{t1}`, the complex ratio moves (3.0003) and the separate
@@ -1303,16 +1379,22 @@ harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault-model preparation
 (time regimes, each source's and load's fault representation, frozen or
 solved controls, the recorded prefault state: B-W1-ACNET-13), the
-nonlinear fault solve, three-phase transformer banks, motor, islanded and
-open-conductor studies are later landings and are refused, never
-approximated. A coupled unit is the declared pairwise `%Z` stamped at one
-frequency: no saturation, inrush, core loss beyond the stated linear
-shunt, zero-sequence magnetizing path or temperature correction of
-resistance (it is used at its stated reference temperature). It chooses
-no half-winding factors, tolerance corners or taps; those are the
-caller's. A nonlinear steady state is an equilibrium that meets the
-stated tolerances (`equilibrium_found`). It says whether it lies on a
-traced branch (`branch_id: undetermined` from `solve_nonlinear`), and
+nonlinear fault solve, motor, islanded and open-conductor studies are
+later landings and are refused, never approximated. A coupled unit is the
+declared pairwise `%Z` stamped at one frequency: no saturation, inrush,
+core loss beyond the stated linear shunt, zero-sequence magnetizing path
+or temperature correction of resistance (it is used at its stated
+reference temperature). It chooses no half-winding factors, tolerance
+corners or taps; those are the caller's. A three-phase bank is three
+independent cores: a three-limb unit with a delta, a five-limb or a shell
+unit is stamped that way with a note, which models no coupling between
+its limbs. A gauge island's voltages are relative to its gauge node; no
+ground-referenced quantity is reported for it. A gauge island is a set
+of nodes that only windings link to the energized network, not an
+islanded study (a network section on its own sources). A nonlinear
+steady state is an equilibrium that meets the stated tolerances
+(`equilibrium_found`). It says whether it lies on a traced branch
+(`branch_id: undetermined` from `solve_nonlinear`), and
 nothing about whether it is dynamically stable (`dynamic_stability:
 not_assessed`) or whether a real load follows a ZIP law. A
 `NonConvergence` refusal says only that this iteration did not settle,

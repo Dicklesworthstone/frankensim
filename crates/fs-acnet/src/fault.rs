@@ -356,6 +356,10 @@ impl FactoredNetwork {
     ///   for a malformed branch;
     /// - [`AcNetError::InconsistentIdealSource`] for a bolted branch
     ///   between held voltages that differ, naming the branch;
+    /// - [`AcNetError::IslandCommonMode`] for a branch with one terminal in
+    ///   a gauge island and the other outside it (a ground fault on an
+    ///   ungrounded delta: add the branch as a network element and solve
+    ///   again, which grounds the island);
     /// - [`AcNetError::FaultRankLoss`] when `Z_F + A^T Z_bus A` is
     ///   numerically singular after canonicalization;
     /// - [`AcNetError::NonFiniteSolution`] or [`AcNetError::Cancelled`]
@@ -363,6 +367,11 @@ impl FactoredNetwork {
     pub fn fault(&self, branches: &[FaultBranch], cx: &Cx<'_>) -> Result<FaultReport, AcNetError> {
         let net = self.assembled();
         let valid = validate(net, branches)?;
+        // A branch inside one gauge island leaves no net current there; one
+        // across an island's boundary would be returned by the gauge.
+        for b in &valid {
+            net.common_mode_refusal(&[net.nodes[b.from].as_str(), net.nodes[b.to].as_str()])?;
+        }
         let (roles, diagnoses) = canonicalize(net, branches, &valid)?;
         let kept: Vec<&Branch> = valid
             .iter()
@@ -389,7 +398,7 @@ impl FactoredNetwork {
             }
         }
         let kcl_max_abs = (0..group_sum.len())
-            .filter(|&g| net.unknown_of(g).is_some())
+            .filter(|&g| net.kcl_row(g))
             .fold(0.0_f64, |acc, g| acc.max(group_sum[g].abs()));
 
         let (edges, owner, edge_of) = constraint_graph(net, &valid, &roles);

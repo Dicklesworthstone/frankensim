@@ -19,7 +19,7 @@ use fs_math::c64::C64;
 use crate::constraint::{Edge, EdgeKind, Forest, independent_edges};
 use crate::zip::ZipLaw;
 use crate::{
-    AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult,
+    AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult, GaugeIsland,
     IndeterminateReason, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport, NetworkSpec,
     NodeVoltage, PhasorConvention, Residuals, ResultDomain, Symmetry, UncertaintyComponents,
     UncertaintyState,
@@ -114,10 +114,16 @@ pub struct AssembledNetwork {
     /// The group of each node.
     pub(crate) node_group: Vec<usize>,
     group_nodes: Vec<Vec<usize>>,
-    /// The held voltage of each known group (the reference's, and each
-    /// ideal source's); `None` for an unknown group.
+    /// The held voltage of each known group (the reference's, each ideal
+    /// source's, and each gauge island's gauge group at 0 V); `None` for an
+    /// unknown group.
     pub(crate) known: Vec<Option<C64>>,
     unknown_of_group: Vec<Option<usize>>,
+    /// The gauge islands, each as its sorted node indices (the first is
+    /// its gauge node), sorted by gauge node.
+    islands: Vec<Vec<usize>>,
+    /// The gauge island of each group, if it is in one.
+    island_of_group: Vec<Option<usize>>,
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
     rhs: Vec<C64>,
@@ -168,9 +174,68 @@ impl AssembledNetwork {
     }
 
     /// The unknown that holds `group`'s voltage; `None` for a known group
-    /// (the reference's, or one an ideal source holds).
+    /// (the reference's, one an ideal source holds, or a gauge group).
     pub(crate) fn unknown_of(&self, group: usize) -> Option<usize> {
         self.unknown_of_group[group]
+    }
+
+    /// Whether `group`'s voltage is held by the network (the reference's,
+    /// or an ideal source's). A gauge group is held only by the gauge, so
+    /// it is not.
+    pub(crate) fn held(&self, group: usize) -> bool {
+        self.unknown_of_group[group].is_none() && self.island_of_group[group].is_none()
+    }
+
+    /// Whether KCL at `group` is part of the solved network: every unknown
+    /// group, and a gauge group (its row is the sum of its island's others,
+    /// so the solve meets it without stating it).
+    pub(crate) fn kcl_row(&self, group: usize) -> bool {
+        self.unknown_of_group[group].is_some() || self.island_of_group[group].is_some()
+    }
+
+    /// The gauge node of `group`'s gauge island, if it is in one.
+    pub(crate) fn gauge_of(&self, group: usize) -> Option<&str> {
+        let island = self.island_of_group[group]?;
+        Some(self.nodes[self.islands[island][0]].as_str())
+    }
+
+    /// [`AcNetError::IslandCommonMode`] for the first of `nodes` (declared
+    /// node names) whose quantity would depend on an island's common-mode
+    /// voltage: one node alone in a gauge island (a quantity against the
+    /// reference), or two nodes not both in one island or both outside
+    /// every island (a quantity across an island's boundary).
+    pub(crate) fn common_mode_refusal(&self, nodes: &[&str]) -> Result<(), AcNetError> {
+        let groups: Vec<Option<usize>> = nodes.iter().map(|n| self.group_of(n)).collect();
+        let island = |g: Option<usize>| g.and_then(|g| self.island_of_group[g]);
+        let crossing = match groups.as_slice() {
+            [g] => island(*g).is_some(),
+            [p, q] => island(*p) != island(*q),
+            _ => false,
+        };
+        if !crossing {
+            return Ok(());
+        }
+        for (name, g) in nodes.iter().zip(&groups) {
+            if let Some(gauge) = g.and_then(|g| self.gauge_of(g)) {
+                return Err(AcNetError::IslandCommonMode {
+                    node: (*name).to_string(),
+                    gauge: gauge.to_string(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The gauge islands, sorted by gauge node.
+    #[must_use]
+    pub fn gauge_islands(&self) -> Vec<GaugeIsland> {
+        self.islands
+            .iter()
+            .map(|island| GaugeIsland {
+                gauge: self.nodes[island[0]].clone(),
+                nodes: island.iter().map(|&n| self.nodes[n].clone()).collect(),
+            })
+            .collect()
     }
 
     /// The first sorted node name of the group unknown `u` holds.
@@ -724,22 +789,6 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         }
     }
 
-    let mut unknown_of_group = vec![None; groups];
-    let mut unknowns = 0;
-    for g in 0..groups {
-        if known[g].is_none() {
-            unknown_of_group[g] = Some(unknowns);
-            unknowns += 1;
-        }
-    }
-    if unknowns > DENSE_N_MAX {
-        return Err(AcNetError::TooLarge {
-            what: "unknown node groups for the dense backend",
-            count: unknowns,
-            limit: DENSE_N_MAX,
-        });
-    }
-
     let elements: Vec<PreparedElement> = resolved
         .into_iter()
         .map(|(id, r)| {
@@ -773,7 +822,32 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         })
         .collect();
 
-    check_islands(&elements, &known, &group_nodes, &nodes, ref_group)?;
+    // Each gauge island's first node holds its group at 0 V.
+    let islands = gauge_islands(&elements, &known, &group_nodes, &nodes, ref_group)?;
+    let mut island_of_group = vec![None; groups];
+    for (i, island) in islands.iter().enumerate() {
+        for &n in island {
+            island_of_group[node_group[n]] = Some(i);
+        }
+        known[node_group[island[0]]] = Some(C64::ZERO);
+    }
+    island_injections(&elements, &island_of_group, &islands, &nodes)?;
+
+    let mut unknown_of_group = vec![None; groups];
+    let mut unknowns = 0;
+    for g in 0..groups {
+        if known[g].is_none() {
+            unknown_of_group[g] = Some(unknowns);
+            unknowns += 1;
+        }
+    }
+    if unknowns > DENSE_N_MAX {
+        return Err(AcNetError::TooLarge {
+            what: "unknown node groups for the dense backend",
+            count: unknowns,
+            limit: DENSE_N_MAX,
+        });
+    }
 
     let mut y_uu = vec![C64::ZERO; unknowns * unknowns];
     let mut rhs = vec![C64::ZERO; unknowns];
@@ -807,22 +881,33 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         group_nodes,
         known,
         unknown_of_group,
+        islands,
+        island_of_group,
         elements,
         y_uu,
         rhs,
     })
 }
 
-/// Every unknown group must reach a known group through element admittance.
-fn check_islands(
+/// The galvanic components that hold no known group, sorted by first node.
+/// Each is a gauge island (returned as its sorted node indices) when
+/// windings link it, directly or through other such components, to a
+/// component that holds one; a component linked to none is refused
+/// ([`AcNetError::FloatingIsland`], naming every such node).
+///
+/// Admittance between two terminals of one galvanic block joins their
+/// groups; between two blocks of one element (two windings of a coupled
+/// unit) it links their components magnetically.
+fn gauge_islands(
     elements: &[PreparedElement],
     known: &[Option<C64>],
     group_nodes: &[Vec<usize>],
     nodes: &[String],
     ref_group: usize,
-) -> Result<(), AcNetError> {
+) -> Result<Vec<Vec<usize>>, AcNetError> {
     let groups = known.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); groups];
+    let mut parent: Vec<usize> = (0..groups).collect();
+    let mut magnetic: Vec<(usize, usize)> = Vec::new();
     for e in elements {
         let Prepared::Stamped(s) = &e.prepared else {
             continue;
@@ -830,42 +915,111 @@ fn check_islands(
         let t = s.groups.len();
         for r in 0..t {
             if s.grounded[r] {
-                adj[s.groups[r]].push(ref_group);
-                adj[ref_group].push(s.groups[r]);
+                union(&mut parent, s.groups[r], ref_group);
             }
             for c in 0..t {
-                if r != c
-                    && s.galvanic[r] == s.galvanic[c]
-                    && !is_zero(s.y[r * t + c])
-                    && s.groups[r] != s.groups[c]
-                {
-                    adj[s.groups[r]].push(s.groups[c]);
+                if r != c && !is_zero(s.y[r * t + c]) && s.groups[r] != s.groups[c] {
+                    if s.galvanic[r] == s.galvanic[c] {
+                        union(&mut parent, s.groups[r], s.groups[c]);
+                    } else {
+                        magnetic.push((s.groups[r], s.groups[c]));
+                    }
                 }
             }
         }
     }
-    let mut seen = vec![false; groups];
-    let mut stack: Vec<usize> = (0..groups).filter(|&g| known[g].is_some()).collect();
-    for &g in &stack {
-        seen[g] = true;
+    let root: Vec<usize> = (0..groups).map(|g| find(&mut parent, g)).collect();
+    // Spread "linked" from every component that holds a known group over
+    // the magnetic links between components.
+    let mut links: Vec<Vec<usize>> = vec![Vec::new(); groups];
+    for &(a, b) in &magnetic {
+        links[root[a]].push(root[b]);
     }
-    while let Some(g) = stack.pop() {
-        for &h in &adj[g] {
-            if !seen[h] {
-                seen[h] = true;
-                stack.push(h);
+    let mut linked = vec![false; groups];
+    let mut stack: Vec<usize> = Vec::new();
+    for g in 0..groups {
+        if known[g].is_some() && !linked[root[g]] {
+            linked[root[g]] = true;
+            stack.push(root[g]);
+        }
+    }
+    let energized = linked.clone();
+    while let Some(r) = stack.pop() {
+        for &s in &links[r] {
+            if !linked[s] {
+                linked[s] = true;
+                stack.push(s);
             }
         }
     }
-    let mut island: Vec<String> = (0..groups)
-        .filter(|&g| !seen[g])
-        .flat_map(|g| group_nodes[g].iter().map(|&n| nodes[n].clone()))
-        .collect();
-    if island.is_empty() {
-        return Ok(());
+    let mut floating: Vec<String> = Vec::new();
+    let mut island_of_root: Vec<Option<usize>> = vec![None; groups];
+    let mut islands: Vec<Vec<usize>> = Vec::new();
+    for g in 0..groups {
+        let r = root[g];
+        if energized[r] {
+            continue;
+        }
+        if !linked[r] {
+            floating.extend(group_nodes[g].iter().map(|&n| nodes[n].clone()));
+            continue;
+        }
+        let i = *island_of_root[r].get_or_insert_with(|| {
+            islands.push(Vec::new());
+            islands.len() - 1
+        });
+        islands[i].extend_from_slice(&group_nodes[g]);
     }
-    island.sort_unstable();
-    Err(AcNetError::FloatingIsland { nodes: island })
+    if !floating.is_empty() {
+        floating.sort_unstable();
+        return Err(AcNetError::FloatingIsland { nodes: floating });
+    }
+    // Node indices follow the sorted names, so the smallest is the first
+    // node by name.
+    for island in &mut islands {
+        island.sort_unstable();
+    }
+    islands.sort_unstable_by_key(|island| island[0]);
+    Ok(islands)
+}
+
+/// Refuses an element that injects a net current into a gauge island (a
+/// current source between the island and a node outside it): nothing
+/// returns it, so the network has no steady state, and the gauge would
+/// silently absorb it.
+fn island_injections(
+    elements: &[PreparedElement],
+    island_of_group: &[Option<usize>],
+    islands: &[Vec<usize>],
+    nodes: &[String],
+) -> Result<(), AcNetError> {
+    for e in elements {
+        let Prepared::Stamped(s) = &e.prepared else {
+            continue;
+        };
+        let mut sums: Vec<(usize, C64)> = Vec::new();
+        for (r, &g) in s.groups.iter().enumerate() {
+            let Some(i) = island_of_group[g] else {
+                continue;
+            };
+            match sums.iter_mut().find(|(k, _)| *k == i) {
+                Some(slot) => slot.1 = slot.1 + s.j[r],
+                None => sums.push((i, s.j[r])),
+            }
+        }
+        if let Some(&(i, _)) = sums.iter().find(|(_, j)| !is_zero(*j)) {
+            let r = s
+                .groups
+                .iter()
+                .position(|&g| island_of_group[g] == Some(i))
+                .unwrap_or(0);
+            return Err(AcNetError::IslandCommonMode {
+                node: nodes[s.nodes[r]].clone(),
+                gauge: nodes[islands[i][0]].clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 fn lu_error(e: LuComplexError) -> AcNetError {
@@ -1046,7 +1200,7 @@ impl FactoredNetwork {
         // ordinary elements.
         let (group_sum, injection) = asm.stamped_draws(&stamped);
         let kcl_max_abs = (0..groups)
-            .filter(|&g| asm.unknown_of_group[g].is_some())
+            .filter(|&g| asm.kcl_row(g))
             .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
 
         let (edges, owner) = asm.constraint_edges();
@@ -1119,7 +1273,20 @@ pub fn solve_constraint_stamped(
     let nodes = asm.nodes.len();
     let (edges, owner) = asm.constraint_edges();
     let kept = independent_edges(nodes, &edges);
-    let m = nodes - 1 + kept.len();
+    // Every node but the reference and each gauge island's gauge node is an
+    // unknown; those are held at 0 V.
+    let mut held = vec![false; nodes];
+    held[asm.reference] = true;
+    for island in &asm.islands {
+        held[island[0]] = true;
+    }
+    let mut columns: Vec<Option<usize>> = Vec::with_capacity(nodes);
+    let mut free = 0;
+    for &h in &held {
+        columns.push((!h).then_some(free));
+        free += usize::from(!h);
+    }
+    let m = free + kept.len();
     if m > DENSE_N_MAX {
         return Err(AcNetError::TooLarge {
             what: "unknowns of the constraint-stamped system",
@@ -1127,12 +1294,7 @@ pub fn solve_constraint_stamped(
             limit: DENSE_N_MAX,
         });
     }
-    // Every node but the reference is an unknown.
-    let column = |n: usize| match n.cmp(&asm.reference) {
-        core::cmp::Ordering::Less => Some(n),
-        core::cmp::Ordering::Equal => None,
-        core::cmp::Ordering::Greater => Some(n - 1),
-    };
+    let column = |n: usize| columns[n];
     let mut matrix = vec![C64::ZERO; m * m];
     let mut x = vec![C64::ZERO; m];
     for e in &asm.elements {
@@ -1153,7 +1315,7 @@ pub fn solve_constraint_stamped(
         }
     }
     for (k, &e) in kept.iter().enumerate() {
-        let row = nodes - 1 + k;
+        let row = free + k;
         for (node, sign) in [(edges[e].a, 1.0), (edges[e].b, -1.0)] {
             if let Some(u) = column(node) {
                 matrix[u * m + row] = C64::from_re(sign);
@@ -1172,9 +1334,10 @@ pub fn solve_constraint_stamped(
     let stamped = asm.stamped_currents(&voltages);
     let mut edge_current = vec![C64::ZERO; edges.len()];
     for (k, &e) in kept.iter().enumerate() {
-        edge_current[e] = x[nodes - 1 + k];
+        edge_current[e] = x[free + k];
     }
-    // KCL at every node but the reference, constraint currents included.
+    // KCL at every node but the reference (each gauge node's included),
+    // constraint currents included.
     let mut node_sum = vec![C64::ZERO; nodes];
     for (e, currents) in asm.elements.iter().zip(&stamped) {
         if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
@@ -1350,6 +1513,7 @@ pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport 
         },
         symmetry: symmetry(s.matrix, s.unknowns),
         merged_groups,
+        gauge_islands: asm.gauge_islands(),
         unknowns: s.unknowns,
         backend: BackendKind::DenseLu,
         evidence: Color::Estimated {
