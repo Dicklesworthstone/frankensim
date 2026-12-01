@@ -244,7 +244,7 @@ pub struct GeneratorMaterials {
 
 impl GeneratorMaterials {
     fn build() -> Self {
-        let cu_curve = db::COPPER_IACS.require_curve("rho-10-30c");
+        let cu_curve = db::COPPER_IACS.require_curve("rho-10-100c");
         let rho_10 = cu_curve.eval(283.15);
         let rho_20 = cu_curve.eval(293.15);
         let rho_30 = cu_curve.eval(303.15);

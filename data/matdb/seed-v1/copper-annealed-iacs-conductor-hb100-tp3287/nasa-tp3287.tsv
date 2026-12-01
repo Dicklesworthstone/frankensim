@@ -1,0 +1,6 @@
+frankensim.matdb-source.v1
+observation	tp3287-cu-crystal-cp	pure cubic crystalline Cu in the thermodynamic standard state at 1 bar; evaluated element, no manufactured specimen or purity assay identified	NASA/TP-3287/REV1 Table III.15 selected thermodynamic functions, crystal rows at 200, 298.15, 300 and 400 K; Cu attribution is CODATA 1989 in Table I	The same rows and conversion as copper-solid-nasa-tp3287: printed cp 22.640, 24.440, 24.460 and 25.339 J/mol/K divided by the source molar mass 0.063546 kg/mol. Engineering piecewise-linear interpolation of the printed rows, not the separate NASA polynomial fit; these four rows are the ones that bracket 10..100 C. The specimen differs from the HB100 claims in this card: an evaluated pure crystal, not standard annealed commercial copper. Composing them assumes the heat capacity of annealed conductor copper equals the pure crystal's, which neither source states. Source uncertainty and interpolation error bounds are unstated.
+curve	cp-200-400k	tp3287-cu-crystal-cp	specific_heat_capacity	temperature	K	J/kg/K	200:356.27734239763,298.15:384.60327951405,300:384.91801214868,400:398.75051144053	linear
+uncertainty	cp-200-400k	unstated	-	-	-	-
+validity	cp-200-400k	temperature	200	400	K
+validity	cp-200-400k	pressure	100000	100000	Pa

@@ -29,6 +29,9 @@ mod cable_insulation;
 #[path = "matdb_pack_cli/surface_emissivity.rs"]
 mod surface_emissivity;
 
+#[path = "matdb_pack_cli/copper_conductor.rs"]
+mod copper_conductor;
+
 #[test]
 fn g2_g3_redigitized_metal_source_bounds_reach_consumers() {
     digitization::source_bounds_reach_consumers();
@@ -5251,13 +5254,19 @@ mod common_material_acquisition {
 
         // HB-100 prints copper resistivity as 0.017241 ohm mm²/m at 20 C,
         // with 0.0000681 ohm mm²/m/C slope. These are the retained source
-        // table relation's three derived SI knots; no reciprocal conductivity or
-        // generic temperature coefficient is substituted.
+        // table relation's ten derived SI knots over the handbook's measured
+        // 10..100 C; no reciprocal conductivity or generic temperature
+        // coefficient is substituted.
         let cases: [(&str, &[f64], &[f64]); 2] = [
             (
                 COPPER,
-                &[283.15, 293.15, 303.15],
-                &[1.6560e-8, 1.7241e-8, 1.7922e-8],
+                &[
+                    283.15, 293.15, 303.15, 313.15, 323.15, 333.15, 343.15, 353.15, 363.15, 373.15,
+                ],
+                &[
+                    1.6560e-8, 1.7241e-8, 1.7922e-8, 1.8603e-8, 1.9284e-8, 1.9965e-8, 2.0646e-8,
+                    2.1327e-8, 2.2008e-8, 2.2689e-8,
+                ],
             ),
             (
                 ALUMINUM,
