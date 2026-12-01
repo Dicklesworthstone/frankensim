@@ -1,5 +1,6 @@
 #![cfg(feature = "nonlinear-euler")]
 
+use fs_duct::dg::euler::{DgEulerStepControl, DgEulerStepper};
 use fs_duct::dg::{DgBoundary, DgDuct, DgMesh, DgSidePort, PortId};
 use fs_duct::{Duct, Segment};
 use fs_evidence::ValidityDomain;
@@ -20,37 +21,47 @@ const R0: f64 = 0.04;
 const R1: f64 = 0.12;
 const LENGTH: f64 = 1.0;
 
+fn caloric_region(
+    coeffs: [f64; 9],
+    temperatures: [f64; 2],
+    reference_pressure: f64,
+    provenance: Provenance,
+) -> Nasa9RegionV1 {
+    let mut parameters: std::collections::BTreeMap<_, _> = required_nasa9_parameter_dims()
+        .into_iter()
+        .zip(coeffs)
+        .map(|((name, dims), value)| (name.to_owned(), LawParameter { value, dims }))
+        .collect();
+    parameters.insert(
+        "reference_pressure".into(),
+        LawParameter {
+            value: reference_pressure,
+            dims: Pressure::DIMS,
+        },
+    );
+    Nasa9RegionV1::from_card(ConstitutiveModelCard {
+        law: LawId("nasa9-standard-state".into()),
+        law_version: 1,
+        parameters,
+        state_schema_version: 0,
+        initial_state: InitialStatePolicy::ZeroInternalState,
+        validity: ValidityDomain::unconstrained().with("T", temperatures[0], temperatures[1]),
+        sources: vec![],
+        provenance,
+    })
+    .unwrap()
+}
+
 fn mixture() -> MixtureGas {
     let models = CALORIC
         .into_iter()
         .zip(["A", "B"])
         .map(|([a, b, mass], name)| {
             let coefficients = [0.0, 0.0, a, b, 0.0, 0.0, 0.0, 0.0, 0.0];
-            let mut parameters: std::collections::BTreeMap<_, _> = required_nasa9_parameter_dims()
-                .into_iter()
-                .zip(coefficients)
-                .map(|((name, dims), value)| (name.to_owned(), LawParameter { value, dims }))
-                .collect();
-            parameters.insert(
-                "reference_pressure".into(),
-                LawParameter {
-                    value: 1.0,
-                    dims: Pressure::DIMS,
-                },
-            );
-            let card = ConstitutiveModelCard {
-                law: LawId("nasa9-standard-state".into()),
-                law_version: 1,
-                parameters,
-                state_schema_version: 0,
-                initial_state: InitialStatePolicy::ZeroInternalState,
-                validity: ValidityDomain::unconstrained().with("T", T0, 50.0),
-                sources: vec![],
-                provenance: Provenance {
-                    source: "manufactured DG caloric polynomial".into(),
-                    license: "fixture".into(),
-                    artifact: None,
-                },
+            let provenance = Provenance {
+                source: "manufactured DG caloric polynomial".into(),
+                license: "fixture".into(),
+                artifact: None,
             };
             Nasa9StandardStateModelV1::new(
                 SpeciesId::new(name).unwrap(),
@@ -62,7 +73,7 @@ fn mixture() -> MixtureGas {
                     ElementalReferenceIdV1::new("dg-caloric-polynomial").unwrap(),
                 )
                 .unwrap(),
-                vec![Nasa9RegionV1::from_card(card).unwrap()],
+                vec![caloric_region(coefficients, [T0, 50.0], 1.0, provenance)],
             )
             .unwrap()
         })
@@ -82,6 +93,64 @@ fn mixture() -> MixtureGas {
     MixtureGas::new(
         source,
         CaloricDomain::new(Temperature::new(T0), Temperature::new(50.0)),
+        || false,
+    )
+    .unwrap()
+}
+
+fn nitrogen() -> MixtureGas {
+    let text = include_str!("../../../data/matdb/seed-v1/nitrogen-nasa9-mcbride2002/nasa9.tsv");
+    let mut coefficients = [0.0; 9];
+    let mut count = 0;
+    for line in text.lines() {
+        if let ["coefficient", "N2", "low", key, value, _] =
+            line.split('\t').collect::<Vec<_>>().as_slice()
+        {
+            let k: usize = key.strip_prefix('a').unwrap().parse().unwrap();
+            coefficients[k] = value.parse().unwrap();
+            count += 1;
+        }
+    }
+    assert_eq!(count, 9);
+    let reference_pressure = 100_000.0;
+    let provenance = Provenance {
+        source: "NASA/TP-2002-211556 nitrogen low-temperature region".into(),
+        license: "US government technical report".into(),
+        artifact: None,
+    };
+    let id = SpeciesId::new("N2").unwrap();
+    let model = Nasa9StandardStateModelV1::new(
+        id.clone(),
+        MolarMass::new(0.0280134),
+        StandardStateConventionV1::new(
+            StandardStatePhaseV1::Gas,
+            ReferenceEquationOfStateV1::IdealGas,
+            Pressure::new(reference_pressure),
+            ElementalReferenceIdV1::new("nasa-glenn-2002-reference-elements").unwrap(),
+        )
+        .unwrap(),
+        vec![caloric_region(
+            coefficients,
+            [200.0, 1000.0],
+            reference_pressure,
+            provenance,
+        )],
+    )
+    .unwrap();
+    let source = IdealGasEquilibriumV1::new(
+        ElementalMatrix::new(
+            vec![ElementId::new("N").unwrap()],
+            vec![id.clone()],
+            vec![vec![2]],
+        )
+        .unwrap(),
+        ChargeVector::new(vec![id], vec![0]).unwrap(),
+        vec![model],
+    )
+    .unwrap();
+    MixtureGas::new(
+        source,
+        CaloricDomain::new(Temperature::new(200.0), Temperature::new(1000.0)),
         || false,
     )
     .unwrap()
@@ -319,4 +388,171 @@ fn unsupported_geometry_and_failed_residuals_preserve_the_caller_state() {
         .residual_with_subcell_blend(&states, &blend, &mut out, || false)
         .unwrap();
     assert_eq!(good, out);
+}
+
+fn control(dt: f64) -> DgEulerStepControl {
+    DgEulerStepControl {
+        maximum_duration_s: dt,
+        cfl: 0.25,
+        entropy: Default::default(),
+    }
+}
+
+fn run_fixed(
+    runner: &mut DgEulerStepper<'_>,
+    states: &mut [Conserved],
+    duration: f64,
+    steps: usize,
+) {
+    let dt = duration / steps as f64;
+    for _ in 0..steps {
+        let step = runner.advance(states, &[], control(dt), || false).unwrap();
+        assert_eq!(step.duration_s, dt);
+        assert!(step.entropy.maximum_relative_species_residual < 1e-12);
+        assert!(step.energy_residual_j.abs() < 1e-11);
+    }
+}
+
+#[test]
+fn admitted_full_energy_step_converges_at_second_order() {
+    let gas = mixture();
+    let duct = tube(taper(), 3, [DgBoundary::Closed; 2]);
+    let initial: Vec<_> = duct
+        .node_positions()
+        .iter()
+        .map(|x| {
+            state(
+                &gas,
+                [0.8, 0.4],
+                0.0,
+                3.0 + 0.08 * (std::f64::consts::PI * x).cos(),
+            )
+        })
+        .collect();
+    let mut runner = duct.nonlinear_euler_spatial(&gas).unwrap().into_stepper();
+    let solve = |steps, runner: &mut DgEulerStepper<'_>| {
+        let mut states = initial.clone();
+        run_fixed(runner, &mut states, 0.016, steps);
+        states
+    };
+    let reference = solve(512, &mut runner);
+    let error = |states: Vec<Conserved>| {
+        states
+            .iter()
+            .zip(&reference)
+            .map(|(a, b)| (a.energy - b.energy).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    let coarse = error(solve(16, &mut runner));
+    let medium = error(solve(32, &mut runner));
+    let fine = error(solve(64, &mut runner));
+    let ratios = [coarse / medium, medium / fine];
+    println!("temporal_errors={coarse:e},{medium:e},{fine:e} ratios={ratios:?}");
+    assert!(fine > 0.0 && ratios.into_iter().all(|r| (3.5..=4.5).contains(&r)));
+}
+
+#[test]
+fn full_energy_step_retries_caloric_limits_and_is_transactional() {
+    let gas = mixture();
+    let duct = tube(taper(), 2, [DgBoundary::Closed; 2]);
+    let mut spatial = duct.nonlinear_euler_spatial(&gas).unwrap();
+    let initial = vec![state(&gas, [0.8, 0.4], 0.2, 49.99); spatial.nodal_volumes_m3().len()];
+    let mut rates = vec![0.0; 4 * initial.len()];
+    spatial
+        .residual_with_subcell_blend(&initial, &[1.0; 3], &mut rates, || false)
+        .unwrap();
+    let mut outlet = initial.last().unwrap().clone();
+    let increments = &rates[rates.len() - 4..];
+    for (density, delta) in outlet.partial_densities.iter_mut().zip(increments) {
+        *density += 1e-3 * delta;
+    }
+    outlet.momentum += 1e-3 * increments[2];
+    outlet.energy += 1e-3 * increments[3];
+    assert!(matches!(
+        gas.primitive(outlet.as_cell(), || false),
+        Err(Error::EnergyDomain)
+    ));
+    let mut runner = spatial.into_stepper();
+    let mut baseline = initial.clone();
+    let mut polls = 0;
+    let step = runner
+        .advance(&mut baseline, &[1.0; 3], control(1e-3), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    println!(
+        "caloric_retries={} accepted_duration_s={:e}",
+        step.retries, step.duration_s
+    );
+    assert!(step.retries > 0 && step.duration_s < 1e-3);
+    assert!(step.entropy.entropy_change_j_k >= -1e-10);
+    for q in &baseline {
+        assert!(q.partial_densities.iter().all(|density| *density > 0.0));
+        assert!(gas.primitive(q.as_cell(), || false).unwrap().temperature <= 50.0);
+    }
+    let mut states = initial.clone();
+    let mut observed = 0;
+    assert_eq!(
+        runner.advance(&mut states, &[1.0; 3], control(1e-3), || {
+            observed += 1;
+            observed == polls
+        }),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(states, initial);
+    states[2].partial_densities[0] = -1.0;
+    let invalid = states.clone();
+    assert!(
+        runner
+            .advance(&mut states, &[], control(1e-3), || false)
+            .is_err()
+    );
+    assert_eq!(states, invalid);
+    states = initial;
+    let replay = runner
+        .advance(&mut states, &[1.0; 3], control(1e-3), || false)
+        .unwrap();
+    assert_eq!(step, replay);
+    assert_eq!(states, baseline);
+}
+
+#[test]
+fn sourced_nitrogen_keeps_the_one_pascal_linear_limit() {
+    use std::f64::consts::{FRAC_1_SQRT_2, PI};
+    let gas = nitrogen();
+    let duct = tube(
+        vec![Segment::Cylinder {
+            radius: R0,
+            length: LENGTH,
+        }],
+        5,
+        [DgBoundary::Closed; 2],
+    );
+    let pressure = 101_325.0;
+    let density = pressure * 0.0280134 / (R * 293.15);
+    let ambient = gas.conserved(&[density], 0.0, pressure).unwrap();
+    let sound = gas
+        .primitive(ambient.as_cell(), || false)
+        .unwrap()
+        .sound_speed;
+    let mut states: Vec<_> = duct
+        .node_positions()
+        .iter()
+        .map(|x| {
+            let dp = (PI * x / LENGTH).cos();
+            gas.conserved(&[density + dp / (sound * sound)], 0.0, pressure + dp)
+                .unwrap()
+        })
+        .collect();
+    let mut runner = duct.nonlinear_euler_spatial(&gas).unwrap().into_stepper();
+    run_fixed(&mut runner, &mut states, LENGTH / (4.0 * sound), 256);
+    let signal = gas
+        .primitive(states[0].as_cell(), || false)
+        .unwrap()
+        .pressure
+        - pressure;
+    println!("sourced_nitrogen_signal_pa={signal:.12} expected={FRAC_1_SQRT_2:.12}");
+    assert!((signal - FRAC_1_SQRT_2).abs() < 2e-3);
 }

@@ -7,6 +7,9 @@
 use super::{DgBoundary, DgDuct, DgMedium, GasState, LglRule, MAX_DG_ORDER};
 use fs_gas::multicomponent::{Cell, Conserved, Error, MAX_SPECIES, MixtureGas};
 
+mod step;
+pub use step::{DgEulerStep, DgEulerStepControl, DgEulerStepper};
+
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 
 /// Signed contributions to the mathematical entropy rate of the spatial residual.

@@ -19,8 +19,8 @@
 
 use super::super::wall::log_ratio;
 use super::super::{
-    CaloricDomain, Cell, Error as FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas, Primitive,
-    allocated, poll,
+    CaloricDomain, Cell, Conserved, Error as FlowError, MAX_SPECIES, MixtureEuler1d, MixtureGas,
+    Primitive, allocated, poll,
 };
 use super::{
     Boundaries, Boundary, DissipationControl, DissipationError, DissipationOperator,
@@ -401,6 +401,55 @@ pub(in crate::multicomponent) struct EntropyTracker {
     // the closed-lane stack; open networks retain their common source basis.
     exterior: Vec<advection::ExteriorEntropyAccount>,
     completed_exterior_report: Option<ExteriorMixtureEntropyReport>,
+}
+
+impl MixtureGas {
+    /// Admit the physical entropy increment of a closed, fixed-volume gas field.
+    ///
+    /// Uses the original ideal mixture EOS and thermochemical entropy account.
+    /// Both slices are in the same cell order with individual volumes in m³.
+    /// The report includes the directly measured source entropy change and
+    /// the separately bounded effect of species-inventory roundoff.
+    pub fn admit_closed_storage_entropy(
+        &self,
+        previous: &[Conserved],
+        trial: &[Conserved],
+        volumes_m3: &[f64],
+        controls: MolecularEntropyControl,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<MolecularEntropyReport, FlowError> {
+        if previous.len() != trial.len() || previous.len() != volumes_m3.len() {
+            return Err(FlowError::EntropyDomain("closed gas storage dimensions"));
+        }
+        let mut account = EntropyTracker::from_cells(
+            self,
+            previous.len(),
+            controls,
+            None,
+            previous
+                .iter()
+                .zip(volumes_m3)
+                .map(|(state, &volume)| (state.as_cell(), volume)),
+            &mut cancelled,
+        )?;
+        for (i, ((old, new), &volume)) in previous.iter().zip(trial).zip(volumes_m3).enumerate() {
+            let temperature = self
+                .decode_cell(new.as_cell(), None, &mut cancelled)?
+                .temperature;
+            account.candidate_cell(
+                self,
+                i,
+                &old.partial_densities,
+                &new.partial_densities,
+                temperature,
+                volume,
+                &mut cancelled,
+            )?;
+        }
+        account.admit_single_step(self, &mut cancelled)?;
+        poll(&mut cancelled)?;
+        Ok(account.report())
+    }
 }
 
 impl EntropyTracker {
