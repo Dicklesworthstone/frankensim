@@ -13,6 +13,8 @@ mod viscous;
 pub use viscous::DgEulerViscousReport;
 mod thermal;
 pub use thermal::DgEulerThermalReport;
+mod radiation;
+pub use radiation::DgEulerRadiationReport;
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 
@@ -41,6 +43,7 @@ pub struct DgEulerSpatial<'a> {
     face_areas: Vec<f64>,
     exterior_fluxes: Vec<f64>,
     trial: Vec<f64>,
+    radiation: Option<radiation::RadiationOutlet>,
 }
 
 impl DgDuct<GasState> {
@@ -146,6 +149,7 @@ impl DgDuct<GasState> {
             face_areas,
             exterior_fluxes,
             trial: vec![0.0; self.field_dofs * m],
+            radiation: None,
         })
     }
 }
@@ -194,6 +198,18 @@ impl DgEulerSpatial<'_> {
         // Each interior flux has one owner and is applied to both traces.
         for (face, flux) in self.exterior_fluxes.chunks_exact_mut(m).enumerate() {
             let area = self.face_areas[face];
+            if face == elements.len()
+                && let Some(outlet) = &mut self.radiation
+            {
+                let speed = outlet.flux(
+                    self.gas,
+                    states[face * n - 1].as_cell(),
+                    flux,
+                    &mut cancelled,
+                )?;
+                report.maximum_signal_speed_m_s = report.maximum_signal_speed_m_s.max(speed);
+                continue;
+            }
             let (left, right, entropy_weight) = if face == 0 {
                 let interior = states[0].as_cell();
                 (mirror(interior), interior, 0.5)

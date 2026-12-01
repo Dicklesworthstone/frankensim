@@ -415,6 +415,65 @@ pub struct ClosedStorageEntropy<'a> {
     account: EntropyTracker,
 }
 
+/// Outward transport through the right face during one two-stage SSP step.
+/// The entropy coordinate belongs to the account that measured the transfer.
+pub struct StorageOutletTransfer {
+    input: Dd,
+    species_input: [Dd; MAX_SPECIES],
+    throughput: [Dd; MAX_SPECIES],
+    /// Referenced total energy carried out by the actual conservative flux [J].
+    pub energy_j: f64,
+    /// Physical gas entropy carried out at the actual face traces [J/K].
+    pub source_entropy_j_k: f64,
+    /// Energy available to the exterior mechanical port relative to its bath [J].
+    pub available_work_j: f64,
+}
+
+/// Fixed-volume gas entropy account bound to one measured outlet transfer.
+pub struct StorageOutletTrial<'a> {
+    account: ClosedStorageEntropy<'a>,
+    transfer: StorageOutletTransfer,
+}
+
+impl StorageOutletTrial<'_> {
+    /// Transfer evaluated in the same source chart as this trial.
+    pub fn transfer(&self) -> &StorageOutletTransfer {
+        &self.transfer
+    }
+
+    /// Admit the measured transfer together with a trial and optional wall
+    /// exchange. The visitor is used for an elementwise transport balance.
+    pub fn admit_trial<const VISIT: bool>(
+        self,
+        trial: &[Conserved],
+        wall_entropy_change_j_k: f64,
+        visit: impl FnMut(usize, f64, f64),
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(MolecularEntropyReport, StorageOutletTransfer), FlowError> {
+        let Self { account, transfer } = self;
+        let report = account.admit::<VISIT>(
+            trial,
+            wall_entropy_change_j_k,
+            Some(&transfer),
+            visit,
+            &mut cancelled,
+        )?;
+        Ok((report, transfer))
+    }
+}
+
+impl StorageOutletTransfer {
+    /// Outward entropy in the current storage chart [J/K].
+    pub fn entropy_j_k(&self) -> f64 {
+        -self.input.to_f64()
+    }
+
+    /// Outward species mass in source order, with zero padding [kg].
+    pub fn outward_species_kg(&self) -> [f64; MAX_SPECIES] {
+        self.species_input.map(|input| -input.to_f64())
+    }
+}
+
 impl MixtureGas {
     /// Admit the physical entropy increment of a closed, fixed-volume gas field.
     ///
@@ -431,7 +490,7 @@ impl MixtureGas {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
         self.prepare_closed_storage_entropy(previous, volumes_m3, controls, &mut cancelled)?
-            .admit::<false>(trial, 0.0, |_, _, _| {}, &mut cancelled)
+            .admit::<false>(trial, 0.0, None, |_, _, _| {}, &mut cancelled)
     }
 
     /// Admit a fixed-volume gas field together with the independently
@@ -447,7 +506,13 @@ impl MixtureGas {
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
         self.prepare_closed_storage_entropy(previous, volumes_m3, controls, &mut cancelled)?
-            .admit::<false>(trial, wall_entropy_change_j_k, |_, _, _| {}, &mut cancelled)
+            .admit::<false>(
+                trial,
+                wall_entropy_change_j_k,
+                None,
+                |_, _, _| {},
+                &mut cancelled,
+            )
     }
 
     /// Bind one fixed-volume field to the original source entropy reference.
@@ -481,7 +546,80 @@ impl MixtureGas {
     }
 }
 
-impl ClosedStorageEntropy<'_> {
+impl<'a> ClosedStorageEntropy<'a> {
+    /// Integrate the original source entropy efforts on the very same
+    /// area-integrated stage fluxes that advance the gas. The stationary
+    /// reservoir effort minus the trace effort, times the reservoir
+    /// temperature, is the work available after entropy and species exchange.
+    pub fn measure_right_outlet(
+        self,
+        traces: [Cell<'_>; 2],
+        fluxes: [&[f64]; 2],
+        reservoir: Cell<'_>,
+        [area_m2, dt_s]: [f64; 2],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<StorageOutletTrial<'a>, FlowError> {
+        if !positive(area_m2) || !positive(dt_s) {
+            return Err(FlowError::EntropyDomain("invalid exterior step measure"));
+        }
+        let n = self.gas.species_count();
+        let primitive = self.gas.decode_cell(reservoir, None, &mut cancelled)?;
+        if primitive.velocity != 0.0 {
+            return Err(FlowError::EntropyDomain(
+                "stationary exterior reservoir required",
+            ));
+        }
+        let effort = |trace, primitive, cancelled: &mut _| {
+            ExteriorEntropyEffort::new(
+                self.gas,
+                trace,
+                primitive,
+                self.account.reference_temperature,
+                &self.account.reference_density,
+                cancelled,
+            )
+        };
+        let ambient = effort(reservoir, primitive, &mut cancelled)?;
+        let mut outward_entropy = Dd::ZERO;
+        let mut chart_work = Dd::ZERO;
+        let mut energy = Dd::ZERO;
+        let mut species_input = [Dd::ZERO; MAX_SPECIES];
+        let mut throughput = [Dd::ZERO; MAX_SPECIES];
+        let weight = Dd::from_f64(0.5 * dt_s);
+        for (trace, flux) in traces.into_iter().zip(fluxes) {
+            let p = self.gas.decode_cell(trace, None, &mut cancelled)?;
+            let trace_effort = effort(trace, p, &mut cancelled)?;
+            let entropy = trace_effort.entropy_input(flux, area_m2, &mut cancelled)?;
+            let reference = ambient.entropy_input(flux, area_m2, &mut cancelled)?;
+            outward_entropy = outward_entropy + weight * entropy;
+            chart_work = chart_work + weight * (reference - entropy);
+            energy = energy + weight * Dd::from_f64(flux[n + 1]);
+            for (i, &mass_flux) in flux[..n].iter().enumerate() {
+                species_input[i] = species_input[i] - weight * Dd::from_f64(mass_flux);
+                throughput[i] = throughput[i] + weight * Dd::from_f64(mass_flux.abs());
+            }
+        }
+        let mut source = outward_entropy;
+        for (i, model) in self.gas.source().models().iter().enumerate() {
+            poll(&mut cancelled)?;
+            source = source
+                - species_input[i] / Dd::from_f64(model.molar_mass().value())
+                    * Dd::from_f64(self.account.reference_entropy[i]);
+        }
+        let transfer = StorageOutletTransfer {
+            input: -outward_entropy,
+            species_input,
+            throughput,
+            energy_j: scalar(energy)?,
+            source_entropy_j_k: scalar(source)?,
+            available_work_j: scalar(Dd::from_f64(primitive.temperature) * chart_work)?,
+        };
+        Ok(StorageOutletTrial {
+            account: self,
+            transfer,
+        })
+    }
+
     /// Positive-axial physical entropy transport [W/K] in the storage reference.
     ///
     /// Contracts the actual area-integrated numerical flux with the mean of
@@ -525,13 +663,14 @@ impl ClosedStorageEntropy<'_> {
         visit: impl FnMut(usize, f64, f64),
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        self.admit::<true>(trial, 0.0, visit, &mut cancelled)
+        self.admit::<true>(trial, 0.0, None, visit, &mut cancelled)
     }
 
     fn admit<const VISIT: bool>(
         mut self,
         trial: &[Conserved],
         wall_entropy_change_j_k: f64,
+        outlet: Option<&StorageOutletTransfer>,
         mut visit: impl FnMut(usize, f64, f64),
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
@@ -570,16 +709,16 @@ impl ClosedStorageEntropy<'_> {
                 visit(i, scalar(self.account.trial_entropy - prior)?, capacity);
             }
         }
-        if wall_entropy_change_j_k == 0.0 {
+        if wall_entropy_change_j_k == 0.0 && outlet.is_none() {
             self.account.admit_single_step(self.gas, cancelled)?;
         } else {
-            let mut report = self.account.complete_report_with_wall(
-                self.gas,
-                Dd::from_f64(wall_entropy_change_j_k),
-                cancelled,
+            let wall = Dd::from_f64(wall_entropy_change_j_k);
+            let mut report = self
+                .account
+                .complete_report_with_exchange(self.gas, wall, outlet, cancelled)?;
+            report.minimum_step_entropy_change_j_k = scalar(
+                self.account.trial_entropy + wall - outlet.map_or(Dd::ZERO, |face| face.input),
             )?;
-            report.minimum_step_entropy_change_j_k =
-                scalar(self.account.trial_entropy + Dd::from_f64(wall_entropy_change_j_k))?;
             self.account.report = report;
         }
         poll(cancelled)?;
@@ -1126,17 +1265,23 @@ impl EntropyTracker {
         gas: &MixtureGas,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        self.complete_report_with_wall(gas, Dd::ZERO, cancelled)
+        self.complete_report_with_exchange(gas, Dd::ZERO, None, cancelled)
     }
 
-    fn complete_report_with_wall(
+    fn complete_report_with_exchange(
         &self,
         gas: &MixtureGas,
         wall_entropy: Dd,
+        outlet: Option<&StorageOutletTransfer>,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        let relative = self.inventory(gas.species_count(), true)?;
-        let input = self.boundary.as_ref().map_or(Dd::ZERO, |b| b.total.input);
+        let relative = self.inventory_with_reaction(
+            gas.species_count(),
+            true,
+            outlet.map(|face| (&face.species_input, &face.throughput)),
+        )?;
+        let input = self.boundary.as_ref().map_or(Dd::ZERO, |b| b.total.input)
+            + outlet.map_or(Dd::ZERO, |face| face.input);
         let change = scalar(self.trial_entropy - input + wall_entropy)?;
         if change < -self.controls.absolute_tolerance_j_k {
             return Err(FlowError::EntropyDecrease {
@@ -1144,7 +1289,12 @@ impl EntropyTracker {
                 tolerance_j_k: self.controls.absolute_tolerance_j_k,
             });
         }
-        let (reference, reference_residual, _) = self.reference_changes(gas, None, cancelled)?;
+        let (reference, reference_residual, _) = self.reference_changes_with_transfer(
+            gas,
+            None,
+            outlet.map(|face| &face.species_input),
+            cancelled,
+        )?;
         let mut report = self.report;
         report.entropy_change_j_k = scalar(self.trial_entropy)?;
         report.reference_entropy_residual_j_k = scalar(reference_residual)?;

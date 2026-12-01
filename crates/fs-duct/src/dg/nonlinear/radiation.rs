@@ -99,6 +99,24 @@ impl PistonMemory {
         0.5 * self.energy_scale * sum
     }
 
+    #[cfg(feature = "nonlinear-euler")]
+    pub(in crate::dg) fn two_stage_balance(&self, [first, last]: [f64; 2]) -> [f64; 3] {
+        let mean = 0.5 * first + 0.5 * last;
+        let difference = 0.5 * (first - last);
+        let variance = self.energy_scale * self.gain * difference * difference;
+        let storage = self
+            .weights
+            .iter()
+            .zip(self.history_by_lag())
+            .map(|(w, old)| w * (mean - old) * (mean + old))
+            .sum::<f64>();
+        [
+            mean,
+            0.5 * self.energy_scale * storage,
+            self.dissipation(mean) + variance,
+        ]
+    }
+
     pub(in crate::dg) fn commit(&mut self, flow: f64) {
         self.history[self.next] = flow;
         self.next = (self.next + 1) % self.history.len();

@@ -2962,6 +2962,31 @@ gas, viscous poles, thermal capacities and reservoir heat. The local
 element ledger continues to audit inviscid transport separately. Gas state,
 both wall histories, reservoir heat and the transport ledger commit together.
 
+`DgEulerStepper::bind_baffled_piston_outlet` attaches a circular right mouth
+to a full-energy stepper. The caller supplies the stationary ambient partial
+densities at the material pressure. Their source EOS must reproduce the
+stamped density, sound speed and temperature. At each SSP stage the
+outgoing acoustic invariant supplies the subsonic trace along the original
+caloric isentrope. Composition and entropy continue from the duct on both
+flow signs. The exterior model represents acoustic exchange about a
+stationary reservoir and advects the continued trace's species and entropy.
+
+The conjugate head is specific stagnation enthalpy minus the reservoir
+temperature times specific entropy and the species chemical reference
+terms. It multiplies outward mass flow to give acoustic work. The actual
+stage fluxes carry species, momentum and referenced total energy. The
+thermochemical entropy account contracts those fluxes at the trace and at the
+ambient state to measure acoustic work independently of the impedance solve.
+The outlet element and whole-field admission checks include outward entropy
+and species transport. The combined energy balance includes reservoir energy,
+both wall histories, piston storage and radiation dissipation.
+
+The semicircle memory holds the same lag through the two stage solves. It
+stores their mean normalized mass flow and includes the nonnegative
+feedthrough loss from the difference between the stage flows. The clock is
+fixed at binding. A clock mismatch, a refused trace or a cancelled step
+leaves all accepted gas, wall and piston histories available for replay.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate

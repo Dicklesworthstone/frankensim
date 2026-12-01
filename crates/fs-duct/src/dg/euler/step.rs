@@ -1,14 +1,16 @@
-//! Closed-gas SSP-RK2 with transactional source-state admission.
+//! Full-energy SSP-RK2 with transactional source-state admission.
 
 use super::DgEulerSpatial;
+use super::radiation::{DgEulerRadiationReport, RadiationFace, RadiationOutlet};
 use super::thermal::DgEulerThermalReport;
 use super::viscous::{DgEulerViscousReport, ViscousWall};
 use fs_gas::multicomponent::{
     ClosedStorageEntropy, Conserved, Error, MixtureEntropyControl, MixtureEntropyReport,
+    StorageOutletTransfer, StorageOutletTrial,
 };
 use fs_math::dd::Dd;
 
-/// Clock and thermochemical admission controls for one closed Euler DG step.
+/// Clock and thermochemical admission controls for one Euler DG step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DgEulerStepControl {
     /// Requested upper bound on the accepted duration [s].
@@ -19,7 +21,7 @@ pub struct DgEulerStepControl {
     pub entropy: MixtureEntropyControl,
 }
 
-/// Receipt for the duration and actual state change of an accepted closed step.
+/// Receipt for the duration and actual state change of an accepted step.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DgEulerStep {
     /// Duration the caller must add to its clock [s].
@@ -30,7 +32,7 @@ pub struct DgEulerStep {
     pub local_entropy_retries: usize,
     /// Actual source entropy change and species continuity.
     pub entropy: MixtureEntropyReport,
-    /// Actual signed change in total referenced gas plus wall energy [J].
+    /// Signed combined energy residual including walls and outward transfer [J].
     pub energy_residual_j: f64,
     /// Smallest signed entropy production divided by its element scale.
     pub minimum_element_entropy_production_relative: f64,
@@ -38,6 +40,15 @@ pub struct DgEulerStep {
     pub viscous: Option<DgEulerViscousReport>,
     /// Finite thermal storage, reservoir heat and produced entropy.
     pub thermal: Option<DgEulerThermalReport>,
+    /// Actual exterior transfer and passive radiation balance at a bound mouth.
+    pub radiation: Option<DgEulerRadiationReport>,
+}
+
+struct StepBalance {
+    entropy: MixtureEntropyReport,
+    energy: f64,
+    minimum: f64,
+    radiation: Option<DgEulerRadiationReport>,
 }
 
 /// Physical entropy balance in a common source-normalized chart [J/K].
@@ -62,7 +73,7 @@ impl DgEulerElementEntropy {
     }
 }
 
-/// Reuses the spatial operator and stage storage over repeated closed steps.
+/// Reuses the spatial operator and stage storage over repeated Euler DG steps.
 pub struct DgEulerStepper<'a> {
     spatial: DgEulerSpatial<'a>,
     shortest_length_m: f64,
@@ -71,6 +82,7 @@ pub struct DgEulerStepper<'a> {
     initial_rates: Vec<f64>,
     stage_rates: Vec<f64>,
     initial_fluxes: Vec<f64>,
+    initial_radiation: Option<RadiationFace>,
     element_entropy: Vec<DgEulerElementEntropy>,
     trial_entropy: Vec<DgEulerElementEntropy>,
     viscous: Option<ViscousWall>,
@@ -115,6 +127,7 @@ impl<'a> DgEulerSpatial<'a> {
             initial_rates: vec![0.0; nodes * (species + 2)],
             stage_rates: vec![0.0; nodes * (species + 2)],
             initial_fluxes,
+            initial_radiation: None,
             element_entropy: Vec::with_capacity(elements),
             trial_entropy: vec![DgEulerElementEntropy::default(); elements],
             viscous: None,
@@ -129,6 +142,34 @@ impl<'a> DgEulerSpatial<'a> {
 }
 
 impl DgEulerStepper<'_> {
+    /// Attach a passive circular baffled piston at the right mouth. The
+    /// reference mixture is at rest at the duct's material pressure.
+    /// Its density, temperature and sound speed must agree with the stamp.
+    /// Advance requests must use the bound clock.
+    pub fn bind_baffled_piston_outlet(
+        &mut self,
+        dt_s: f64,
+        ambient_partial_densities_kg_m3: &[f64],
+    ) -> Result<(), Error> {
+        if self.spatial.radiation.is_some() {
+            return Err(Error::Invalid("full-energy piston is already bound"));
+        }
+        self.spatial.radiation = Some(RadiationOutlet::new(
+            &self.spatial,
+            ambient_partial_densities_kg_m3,
+            dt_s,
+        )?);
+        Ok(())
+    }
+
+    /// Accepted radiation history storage [J].
+    pub fn radiation_storage_j(&self) -> Option<f64> {
+        self.spatial
+            .radiation
+            .as_ref()
+            .map(RadiationOutlet::storage_j)
+    }
+
     /// LGL weights including the local geometric volume [m³].
     pub fn nodal_volumes_m3(&self) -> &[f64] {
         self.spatial.nodal_volumes_m3()
@@ -169,6 +210,7 @@ impl DgEulerStepper<'_> {
     ///
     /// The requested duration is capped by the acoustic clock and may be
     /// halved to meet stage and final caloric, entropy and conservation gates.
+    /// A bound piston requires the original fixed duration on every attempt.
     /// The caller advances its clock by the returned duration after success.
     /// No state is published on cancellation or exhausted retries.
     pub fn advance(
@@ -208,8 +250,9 @@ impl DgEulerStepper<'_> {
         {
             return Err(Error::Invalid("full-energy Euler DG step controls"));
         }
-        let initial_speed = if wall.is_some() {
-            self.viscous_initial_speed(states, subcell_fractions, cancelled)?
+        let fixed_clock = self.spatial.radiation.is_some();
+        let initial_speed = if wall.is_some() || fixed_clock {
+            self.initial_signal_speed(states, subcell_fractions, cancelled)?
         } else {
             self.prepare_transport(states, subcell_fractions, cancelled)?
         };
@@ -220,6 +263,19 @@ impl DgEulerStepper<'_> {
         let mut duration_s = control
             .maximum_duration_s
             .min((control.cfl * self.shortest_length_m) / initial_speed);
+        if fixed_clock {
+            duration_s = control.maximum_duration_s;
+            self.check_clock(initial_speed, duration_s, control.cfl)?;
+            self.spatial
+                .radiation
+                .as_mut()
+                .expect("bound piston")
+                .prepare(duration_s)?;
+            if wall.is_none() {
+                let speed = self.prepare_transport(states, subcell_fractions, cancelled)?;
+                self.check_clock(speed, duration_s, control.cfl)?;
+            }
+        }
         let mut local_entropy_retries = 0;
         for retries in 0..MAX_ATTEMPTS {
             if duration_s <= 0.0 {
@@ -237,21 +293,13 @@ impl DgEulerStepper<'_> {
                         duration_s,
                         cancelled,
                     )
-                    .map(|(entropy, energy, minimum, wall, thermal)| {
-                        (entropy, energy, minimum, Some(wall), thermal)
-                    }),
+                    .map(|(balance, wall, thermal)| (balance, Some(wall), thermal)),
                 None => self
                     .attempt(states, subcell_fractions, control, duration_s, cancelled)
-                    .map(|(entropy, energy, minimum)| (entropy, energy, minimum, None, None)),
+                    .map(|balance| (balance, None, None)),
             };
             match attempt {
-                Ok((
-                    entropy,
-                    energy_residual_j,
-                    minimum_element_entropy_production_relative,
-                    viscous,
-                    thermal,
-                )) => {
+                Ok((balance, viscous, thermal)) => {
                     if cancelled() {
                         return Err(Error::Cancelled);
                     }
@@ -260,18 +308,23 @@ impl DgEulerStepper<'_> {
                     if let Some(wall) = wall {
                         wall.commit();
                     }
+                    if let Some(outlet) = &mut self.spatial.radiation {
+                        outlet.commit();
+                    }
                     return Ok(DgEulerStep {
                         duration_s,
                         retries,
                         local_entropy_retries,
-                        entropy,
-                        energy_residual_j,
-                        minimum_element_entropy_production_relative,
+                        entropy: balance.entropy,
+                        energy_residual_j: balance.energy,
+                        minimum_element_entropy_production_relative: balance.minimum,
                         viscous,
                         thermal,
+                        radiation: balance.radiation,
                     });
                 }
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
+                Err(error) if fixed_clock => return Err(error),
                 Err(last) if retries + 1 == MAX_ATTEMPTS => {
                     return Err(Error::StepRetries {
                         attempts: MAX_ATTEMPTS,
@@ -302,13 +355,18 @@ impl DgEulerStepper<'_> {
         )?;
         self.initial_fluxes
             .copy_from_slice(&self.spatial.exterior_fluxes);
+        self.initial_radiation = self
+            .spatial
+            .radiation
+            .as_ref()
+            .and_then(|outlet| outlet.face);
         Ok(residual.maximum_signal_speed_m_s)
     }
 
     // A wall half-step changes the first transport state, so only the clock
     // and source admission use the original state. The transport rate and
     // entropy flux are assembled once that half-step has completed.
-    fn viscous_initial_speed(
+    fn initial_signal_speed(
         &self,
         states: &[Conserved],
         subcell_fractions: &[f64],
@@ -347,9 +405,7 @@ impl DgEulerStepper<'_> {
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<
         (
-            MixtureEntropyReport,
-            f64,
-            f64,
+            StepBalance,
             DgEulerViscousReport,
             Option<DgEulerThermalReport>,
         ),
@@ -358,7 +414,7 @@ impl DgEulerStepper<'_> {
         let (first, thermal_first) = wall.begin(&self.spatial, states, dt, cancelled)?;
         let speed = self.prepare_transport(&wall.pre_transport, subcell_fractions, cancelled)?;
         self.check_clock(speed, dt, control.cfl)?;
-        let (_, _, minimum) = self.attempt(
+        let transport = self.attempt(
             &wall.pre_transport,
             subcell_fractions,
             control,
@@ -379,16 +435,48 @@ impl DgEulerStepper<'_> {
             .map(|(first, last)| first.combine(last));
         let wall_change = viscous.storage_change_j
             + thermal.map_or(0.0, |t| t.storage_change_j + t.reservoir_heat_j);
-        let balance = self.energy_balance(states, wall_change)?;
-        let entropy = self.spatial.gas.admit_closed_storage_entropy_with_wall(
+        let wall_entropy = thermal.map_or(0.0, |t| t.wall_entropy_change_j_k);
+        let energy = self.energy_balance(
             states,
-            &self.final_trial,
-            &self.spatial.volumes,
-            thermal.map_or(0.0, |t| t.wall_entropy_change_j_k),
-            control.entropy,
-            cancelled,
+            wall_change + transport.radiation.map_or(0.0, |r| r.exterior_energy_j),
         )?;
-        Ok((entropy, balance, minimum, viscous, thermal))
+        let (entropy, radiation) = if let Some(outlet) = &self.spatial.radiation {
+            let account = self.spatial.gas.prepare_closed_storage_entropy(
+                states,
+                &self.spatial.volumes,
+                control.entropy,
+                &mut *cancelled,
+            )?;
+            let (faces, measured) = self.measure_outlet(outlet, account, dt, &mut *cancelled)?;
+            let (entropy, transfer) = measured.admit_trial::<false>(
+                &self.final_trial,
+                wall_entropy,
+                |_, _, _| {},
+                &mut *cancelled,
+            )?;
+            let radiation = self.radiation_report(faces, &transfer, dt)?;
+            (entropy, Some(radiation))
+        } else {
+            let entropy = self.spatial.gas.admit_closed_storage_entropy_with_wall(
+                states,
+                &self.final_trial,
+                &self.spatial.volumes,
+                wall_entropy,
+                control.entropy,
+                &mut *cancelled,
+            )?;
+            (entropy, None)
+        };
+        Ok((
+            StepBalance {
+                entropy,
+                energy,
+                minimum: transport.minimum,
+                radiation,
+            },
+            viscous,
+            thermal,
+        ))
     }
 
     fn check_clock(&self, speed: f64, dt: f64, maximum: f64) -> Result<(), Error> {
@@ -406,7 +494,7 @@ impl DgEulerStepper<'_> {
         control: DgEulerStepControl,
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(MixtureEntropyReport, f64, f64), Error> {
+    ) -> Result<StepBalance, Error> {
         let n = self.spatial.gas.species_count();
         let m = n + 2;
         for ((stage, old), rate) in self
@@ -449,12 +537,14 @@ impl DgEulerStepper<'_> {
             trial.momentum = finish(old.momentum, initial_rate[n], stage_rate[n]);
             trial.energy = finish(old.energy, initial_rate[n + 1], stage_rate[n + 1]);
         }
-        let (entropy, minimum_production) = self.measure_entropy(states, control, dt, cancelled)?;
-        Ok((
+        let (entropy, minimum, radiation) = self.measure_entropy(states, control, dt, cancelled)?;
+        let energy = self.energy_balance(states, radiation.map_or(0.0, |r| r.exterior_energy_j))?;
+        Ok(StepBalance {
             entropy,
-            self.energy_balance(states, 0.0)?,
-            minimum_production,
-        ))
+            energy,
+            minimum,
+            radiation,
+        })
     }
 
     fn energy_balance(&self, states: &[Conserved], wall_change_j: f64) -> Result<f64, Error> {
@@ -487,7 +577,7 @@ impl DgEulerStepper<'_> {
         control: DgEulerStepControl,
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(MixtureEntropyReport, f64), Error> {
+    ) -> Result<(MixtureEntropyReport, f64, Option<DgEulerRadiationReport>), Error> {
         let account = self.spatial.gas.prepare_closed_storage_entropy(
             states,
             &self.spatial.volumes,
@@ -518,15 +608,33 @@ impl DgEulerStepper<'_> {
             self.trial_entropy[face - 1].right_transport_j_k = transfer;
             self.trial_entropy[face].left_transport_j_k = transfer;
         }
-        let entropy = account.admit_trial(
-            &self.final_trial,
-            |node, change, capacity| {
-                let element = &mut self.trial_entropy[node / n];
+        let deposit =
+            |ledger: &mut [DgEulerElementEntropy], node: usize, change: f64, capacity: f64| {
+                let element = &mut ledger[node / n];
                 element.storage_change_j_k += change;
                 element.scale_j_k += capacity;
-            },
-            &mut *cancelled,
-        )?;
+            };
+        let (entropy, outlet) = if let Some(outlet) = &self.spatial.radiation {
+            let (faces, measured) = self.measure_outlet(outlet, account, dt, &mut *cancelled)?;
+            self.trial_entropy
+                .last_mut()
+                .expect("admitted outlet element")
+                .right_transport_j_k = measured.transfer().entropy_j_k();
+            let (entropy, transfer) = measured.admit_trial::<true>(
+                &self.final_trial,
+                0.0,
+                |node, change, capacity| deposit(&mut self.trial_entropy, node, change, capacity),
+                &mut *cancelled,
+            )?;
+            (entropy, Some((faces, transfer)))
+        } else {
+            let entropy = account.admit_trial(
+                &self.final_trial,
+                |node, change, capacity| deposit(&mut self.trial_entropy, node, change, capacity),
+                &mut *cancelled,
+            )?;
+            (entropy, None)
+        };
         let mut minimum = f64::INFINITY;
         for (element, ledger) in self.trial_entropy.iter_mut().enumerate() {
             ledger.scale_j_k += ledger.left_transport_j_k.abs() + ledger.right_transport_j_k.abs();
@@ -544,7 +652,55 @@ impl DgEulerStepper<'_> {
             }
             minimum = minimum.min(relative);
         }
-        Ok((entropy, minimum))
+        let report = outlet
+            .map(|(faces, transfer)| self.radiation_report(faces, &transfer, dt))
+            .transpose()?;
+        Ok((entropy, minimum, report))
+    }
+
+    fn measure_outlet<'a>(
+        &self,
+        outlet: &RadiationOutlet,
+        account: ClosedStorageEntropy<'a>,
+        dt: f64,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<([RadiationFace; 2], StorageOutletTrial<'a>), Error> {
+        let faces = [
+            self.initial_radiation
+                .expect("first piston stage assembled"),
+            outlet.face.expect("second piston stage assembled"),
+        ];
+        let n = self.spatial.gas.species_count();
+        let start = self.initial_fluxes.len() - n - 2;
+        let area = *self
+            .spatial
+            .face_areas
+            .last()
+            .expect("admitted outlet face");
+        let transfer = account.measure_right_outlet(
+            [faces[0].trace(n), faces[1].trace(n)],
+            [
+                &self.initial_fluxes[start..],
+                &self.spatial.exterior_fluxes[start..],
+            ],
+            outlet.reservoir.as_cell(),
+            [area, dt],
+            &mut *cancelled,
+        )?;
+        Ok((faces, transfer))
+    }
+
+    fn radiation_report(
+        &mut self,
+        faces: [RadiationFace; 2],
+        transfer: &StorageOutletTransfer,
+        dt: f64,
+    ) -> Result<DgEulerRadiationReport, Error> {
+        self.spatial
+            .radiation
+            .as_mut()
+            .expect("bound piston")
+            .report(faces, transfer, dt)
     }
 }
 

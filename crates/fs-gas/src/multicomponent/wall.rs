@@ -14,6 +14,128 @@ use fs_qty::Temperature;
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R;
 
 impl MixtureGas {
+    /// Solve the right subsonic trace against a stationary reference gas and
+    /// an affine flow-availability law. The coefficients multiply outward
+    /// mass flux per area [kg/(m² s)] and subtract the held head [J/kg].
+    /// The outgoing acoustic invariant, composition and entropy continue
+    /// from the interior along the original caloric isentrope.
+    pub fn subsonic_right_impedance_trace(
+        &self,
+        interior: Cell<'_>,
+        reference: Cell<'_>,
+        [gain, held]: [f64; 2],
+        trace: &mut [f64],
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(Primitive, f64), Error> {
+        const NO_TRACE: Error = Error::Invalid("no admitted subsonic impedance trace");
+        let inside = self.decode_cell(interior, None, &mut cancelled)?;
+        let ambient = self.decode_cell(reference, None, &mut cancelled)?;
+        if ambient.velocity != 0.0
+            || inside.velocity.abs() >= inside.sound_speed
+            || !gain.is_finite()
+            || gain < 0.0
+            || !held.is_finite()
+            || trace.len() != self.species_count() + 2
+        {
+            return Err(NO_TRACE);
+        }
+        let law = LocalCaloric::new(self, interior.partial_densities)?;
+        let r = law.gas_constant;
+        let t0 = ambient.temperature;
+        let ti = inside.temperature;
+        let before = Temperature::new(t0);
+        let after = Temperature::new(ti);
+        let mut entropy_change = 0.0;
+        for (k, model) in self.source().models().iter().enumerate() {
+            poll(&mut cancelled)?;
+            let density = interior.partial_densities[k];
+            let ambient_density = reference.partial_densities[k];
+            if (density == 0.0) != (ambient_density == 0.0) {
+                return Err(Error::Invalid(
+                    "impedance trace and reservoir species support differ",
+                ));
+            }
+            if density > 0.0 {
+                entropy_change += law.weight(k)
+                    * (model.molar_entropy_change(before, after)?.value()
+                        - R * (log_ratio(ti, t0) + log_ratio(density, ambient_density)));
+            }
+        }
+        // The ambient chemical efforts remove the source constants species
+        // by species. Along the continued acoustic curve s and Y stay fixed.
+        let base_head = law.internal_energy_change(t0, ti, &mut cancelled)? + r * (ti - t0)
+            - t0 * entropy_change;
+        let wall = WallSolver::new(&law);
+        let tolerance = 16.0 * f64::EPSILON * (ambient.sound_speed.powi(2) + held.abs());
+        let evaluate = |temperature: f64, cancelled: &mut _| -> Result<_, Error> {
+            let caloric = law.heat_capacities(temperature, inside.pressure, cancelled)?;
+            let dt = temperature - ti;
+            let integral = dt.signum()
+                * wall
+                    .rarefaction_integral(
+                        ti.min(temperature),
+                        ti.max(temperature),
+                        0.125 * tolerance / inside.sound_speed,
+                        cancelled,
+                    )
+                    .map_err(wall_error)?;
+            let entropy =
+                law.entropy_change(ti, inside.pressure, temperature, inside.pressure, cancelled)?;
+            let pressure = inside.pressure + inside.pressure * det::expm1(entropy / r);
+            let density = pressure / (r * temperature);
+            let velocity = inside.velocity - integral;
+            let sound = det::sqrt(caloric.cp / caloric.cv * r * temperature);
+            let head = base_head
+                + law.internal_energy_change(ti, temperature, cancelled)?
+                + r * dt
+                + 0.5 * velocity * velocity;
+            let residual = head - gain * density * velocity + held;
+            let slope = caloric.cp * (1.0 - velocity / sound) * (1.0 + gain * density / sound);
+            let admissible = positive(pressure)
+                && positive(density)
+                && velocity.abs() < sound
+                && residual.is_finite()
+                && positive(slope);
+            Ok(admissible.then_some((density, velocity, pressure, head, residual, slope)))
+        };
+        let mut temperature = ti;
+        let mut point = evaluate(temperature, &mut cancelled)?.ok_or(NO_TRACE)?;
+        let domain = self.domain();
+        for _ in 0..domain.maximum_iterations {
+            poll(&mut cancelled)?;
+            let (density, velocity, pressure, head, residual, slope) = point;
+            if residual.abs() <= tolerance {
+                let mut candidate = [0.0; MAX_COMPONENTS];
+                let primitive =
+                    law.state_at(density, velocity, pressure, &mut candidate[..trace.len()])?;
+                poll(&mut cancelled)?;
+                trace.copy_from_slice(&candidate[..trace.len()]);
+                return Ok((primitive, head));
+            }
+            let mut delta = residual / slope;
+            let mut improved = false;
+            for _ in 0..24 {
+                let next = (temperature - delta)
+                    .clamp(domain.minimum_temperature, domain.maximum_temperature);
+                if next == temperature {
+                    break;
+                }
+                if let Some(candidate) = evaluate(next, &mut cancelled)?
+                    && candidate.4.abs() < residual.abs()
+                {
+                    (temperature, point) = (next, candidate);
+                    improved = true;
+                    break;
+                }
+                delta *= 0.5;
+            }
+            if !improved {
+                break;
+            }
+        }
+        Err(NO_TRACE)
+    }
+
     pub(super) fn wall_flux(
         &self,
         inside: Cell<'_>,

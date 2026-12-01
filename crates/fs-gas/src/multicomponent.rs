@@ -57,7 +57,9 @@ pub use crate::dynamics::{
     Boundaries, Boundary, CaloricDomain, Mesh1d, Primitive, Reconstruction, StepControl,
 };
 /// Actual source entropy and boundary supply of prescribed exterior gas states.
-pub use dissipation::entropy::{ClosedStorageEntropy, ExteriorMixtureEntropyReport};
+pub use dissipation::entropy::{
+    ClosedStorageEntropy, ExteriorMixtureEntropyReport, StorageOutletTransfer, StorageOutletTrial,
+};
 /// Original ideal-mixture state entropy controls shared by flow and molecular transport.
 pub use dissipation::{
     MolecularEntropyControl as MixtureEntropyControl,

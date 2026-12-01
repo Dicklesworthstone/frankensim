@@ -123,6 +123,14 @@ fn nitrogen() -> MixtureGas {
         license: "US government technical report".into(),
         artifact: None,
     };
+    nitrogen_caloric(coefficients, reference_pressure, provenance)
+}
+
+fn nitrogen_caloric(
+    coefficients: [f64; 9],
+    reference_pressure: f64,
+    provenance: Provenance,
+) -> MixtureGas {
     let id = SpeciesId::new("N2").unwrap();
     let model = Nasa9StandardStateModelV1::new(
         id.clone(),
@@ -1253,4 +1261,426 @@ fn bessel_viscothermal_one_pascal_clock_ladder_matches_linear_dg() {
     let ratios = [adjacent[0] / adjacent[1], adjacent[1] / adjacent[2]];
     println!("thermal_adjacent_clock_differences_pa={adjacent:?} ratios={ratios:?}");
     assert!(ratios.into_iter().all(|r| (3.0..=5.0).contains(&r)));
+}
+
+#[test]
+fn piston_trace_matches_nonzero_constant_cp_characteristic_in_both_directions() {
+    let gas = nitrogen_caloric(
+        [0.0, 0.0, 3.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        100_000.0,
+        Provenance {
+            source: "constant Cp characteristic fixture".into(),
+            license: "fixture".into(),
+            artifact: None,
+        },
+    );
+    let t0: f64 = 293.15;
+    let p0 = 101_325.0;
+    let r = R / 0.0280134;
+    let rho0 = p0 / (r * t0);
+    let c0 = (1.4 * r * t0).sqrt();
+    let reference = gas.conserved(&[rho0], 0.0, p0).unwrap();
+    let gain = 0.3 * c0 / rho0;
+    for sign in [-1.0, 1.0] {
+        let u: f64 = sign * 7.0;
+        let t = t0 + sign * 2.0;
+        let inside_velocity = u - 5.0 * c0 * ((t / t0).sqrt() - 1.0);
+        let inside = gas
+            .conserved(
+                &[rho0 * (t / t0).powf(2.5)],
+                inside_velocity,
+                p0 * (t / t0).powf(3.5),
+            )
+            .unwrap();
+        let held = gain * rho0 * u - 0.5 * u * u;
+        let mut trace = [0.0; 3];
+        let (p, head) = gas
+            .subsonic_right_impedance_trace(
+                inside.as_cell(),
+                reference.as_cell(),
+                [gain, held],
+                &mut trace,
+                || false,
+            )
+            .unwrap();
+        assert!((p.pressure - p0).abs() < 2e-8, "p={p:?}");
+        assert!((p.velocity - u).abs() < 2e-10, "p={p:?}");
+        assert!((p.temperature - t0).abs() < 2e-10, "p={p:?}");
+        assert!((head - 0.5 * u * u).abs() < 2e-8);
+    }
+}
+
+#[test]
+fn full_piston_closes_exterior_balances_and_replays_both_flow_signs() {
+    let gas = nitrogen();
+    let (medium, rho0, sound) = matched_nitrogen_medium(&gas);
+    let duct = wall_duct(&medium, 3, 3);
+    let dt = 0.2e-6;
+    let ambient = gas.conserved(&[rho0], 0.0, medium.pressure).unwrap();
+    let bind = || {
+        let mut step = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+        assert!(step.bind_baffled_piston_outlet(dt, &[1.01 * rho0]).is_err());
+        step.bind_baffled_piston_outlet(dt, &[rho0]).unwrap();
+        assert!(step.bind_baffled_piston_outlet(dt, &[rho0]).is_err());
+        step
+    };
+    let positions = duct.node_positions();
+    let mut rest = vec![ambient; positions.len()];
+    let mut quiet = bind();
+    let quiet_report = quiet
+        .advance(&mut rest, &[], control(dt), || false)
+        .unwrap();
+    assert!(quiet_report.radiation.unwrap().dissipation_j < 1e-25);
+    assert!(quiet.radiation_storage_j().unwrap() < 1e-25);
+    for state in &rest {
+        let p = gas.primitive(state.as_cell(), || false).unwrap();
+        assert!((p.pressure - medium.pressure).abs() < 1e-9 && p.velocity.abs() < 1e-10);
+    }
+
+    for sign in [-1.0, 1.0] {
+        let mut states: Vec<_> = positions
+            .iter()
+            .map(|x| {
+                let pressure = sign * 600.0 * (0.25 + 0.75 * x / LENGTH);
+                gas.conserved(
+                    &[rho0 + pressure / sound.powi(2)],
+                    0.0,
+                    medium.pressure + pressure,
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut runner = bind();
+        let mut twin = bind();
+        let mut replay_states = states.clone();
+        let volumes = runner.nodal_volumes_m3().to_vec();
+        let total_mass = |states: &[Conserved]| {
+            states
+                .iter()
+                .zip(&volumes)
+                .map(|(state, v)| state.partial_densities[0] * v)
+                .sum::<f64>()
+        };
+        let stored = |runner: &DgEulerStepper<'_>| {
+            [
+                runner.viscous_wall_storage_j().unwrap(),
+                runner.thermal_wall_energy_j().unwrap(),
+                runner.radiation_storage_j().unwrap(),
+            ]
+        };
+        let initial_energy = gas_energy(&states, &volumes);
+        let initial_mass = total_mass(&states);
+        let mut outward_mass = 0.0;
+        let mut exterior = 0.0;
+        let mut loss = 0.0;
+        let mut largest_work_defect = 0.0_f64;
+        let mut minimum_entropy = f64::INFINITY;
+        for _ in 0..24 {
+            let step = runner
+                .advance(&mut states, &[], control(dt), || false)
+                .unwrap();
+            let out = step.radiation.unwrap();
+            assert!(
+                out.stage_volume_flows_m3_s
+                    .into_iter()
+                    .all(|q| sign * q > 0.0)
+            );
+            assert!(out.dissipation_j > 0.0);
+            outward_mass += out.exterior_species_kg[0];
+            exterior += out.reservoir_energy_j;
+            loss += out.dissipation_j;
+            largest_work_defect = largest_work_defect.max(out.work_residual_j.abs());
+            let entropy = step.entropy.source_entropy_change_j_k
+                + out.exterior_entropy_j_k
+                + step.thermal.unwrap().wall_entropy_change_j_k;
+            minimum_entropy = minimum_entropy.min(entropy);
+            assert!(entropy >= -1e-16, "signed entropy remainder {entropy:e}");
+            assert_eq!(
+                step,
+                twin.advance(&mut replay_states, &[], control(dt), || false)
+                    .unwrap()
+            );
+        }
+        let energy =
+            gas_energy(&states, &volumes) + stored(&runner).iter().sum::<f64>() + exterior + loss;
+        let energy_error = (energy - initial_energy).abs() / initial_energy.abs();
+        let mass_error = (total_mass(&states) + outward_mass - initial_mass).abs() / initial_mass;
+        println!(
+            "piston_sign={sign} combined_relative_energy={energy_error:e} relative_mass={mass_error:e} min_entropy_j_k={minimum_entropy:e} loss_j={loss:e} max_piston_work_defect_j={largest_work_defect:e}"
+        );
+        assert!(energy_error < 1e-12 && mass_error < 1e-12);
+        let before = states.clone();
+        let history = stored(&runner);
+        let ledger = runner.last_element_entropy().to_vec();
+        assert!(
+            runner
+                .advance(&mut states, &[], control(dt / 2.0), || false)
+                .is_err()
+        );
+        let mut supersonic = states.clone();
+        *supersonic.last_mut().unwrap() = gas
+            .conserved(&[rho0], 1.2 * sound, medium.pressure)
+            .unwrap();
+        let refused = supersonic.clone();
+        assert!(
+            runner
+                .advance(&mut supersonic, &[], control(dt), || false)
+                .is_err()
+        );
+        assert_eq!(supersonic, refused);
+        let mut polls = 0;
+        let replay = twin
+            .advance(&mut replay_states, &[], control(dt), || {
+                polls += 1;
+                false
+            })
+            .unwrap();
+        let mut observed = 0;
+        assert_eq!(
+            runner.advance(&mut states, &[], control(dt), || {
+                observed += 1;
+                observed == polls
+            }),
+            Err(Error::Cancelled)
+        );
+        assert_eq!(states, before);
+        assert_eq!(stored(&runner), history);
+        assert_eq!(runner.last_element_entropy(), ledger);
+        assert_eq!(
+            runner
+                .advance(&mut states, &[], control(dt), || false)
+                .unwrap(),
+            replay
+        );
+        assert_eq!(states, replay_states);
+        assert_eq!(stored(&runner), stored(&twin));
+        assert_eq!(runner.last_element_entropy(), twin.last_element_entropy());
+    }
+}
+
+// Independent exponential action on the original wall-enabled linear DG
+// generator with the same characteristic mouth. Positive-lag history is
+// constant over the outer step, and the internal series also integrates
+// the physical mean flow that fills the next history slot.
+fn linear_piston_reference(
+    medium: &GasState,
+    mesh: DgMesh,
+    initial_pressure: &[f64],
+    [dt, imped, sound]: [f64; 3],
+    steps: usize,
+    refinement: usize,
+) -> (Vec<[f64; 2]>, Vec<f64>) {
+    let geometry = Duct {
+        segments: vec![Segment::Cylinder {
+            radius: WALL_RADIUS,
+            length: LENGTH,
+        }],
+    };
+    let taps =
+        fs_math::special::semicircle_hat_weights(dt / (2.0 * WALL_RADIUS / sound), 16_384).unwrap();
+    let gain: f64 = taps[1..].iter().sum();
+    let beta = 1.0 / (1.0 + gain);
+    let loaded = DgDuct::new(
+        &geometry,
+        medium,
+        mesh,
+        DgBoundary::Closed,
+        DgBoundary::resistive(imped * gain).unwrap(),
+    )
+    .unwrap()
+    .with_viscothermal(WALL_POLES, WALL_BAND_HZ, WALL_FIT)
+    .unwrap();
+    let port = DgDuct::new(
+        &geometry,
+        medium,
+        mesh,
+        DgBoundary::Closed,
+        DgBoundary::Port(PortId(1)),
+    )
+    .unwrap();
+    let port_operator = port.continuous_operator();
+    let direction = &port_operator.ports()[0].1;
+    let operator = loaded.continuous_operator();
+    let n = operator.dimension();
+    let nodes = initial_pressure.len();
+    let mut forcing = vec![0.0; n];
+    // M_q = Zc² M_p in this uniform cylinder. Both trace corrections
+    // therefore use the pressure port column in energy coordinates.
+    for i in 0..nodes {
+        forcing[i] = -beta * direction[i];
+        forcing[nodes + i] = beta * direction[i];
+    }
+    let rows: Vec<Vec<_>> = operator
+        .generator_per_s()
+        .chunks_exact(n)
+        .map(|row| {
+            row.iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, a)| a != 0.0)
+                .collect()
+        })
+        .collect();
+    let bound = rows
+        .iter()
+        .map(|row| row.iter().map(|(_, a)| a.abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let substeps = refinement * ((2.0 * dt * bound).ceil() as usize).max(1);
+    let d = dt / substeps as f64;
+    assert!(d * bound <= 0.5);
+    // The exponential Taylor remainder beyond degree 18 at norm <=0.5
+    // is below 3e-23, before roundoff.
+    let product = |row: &[(usize, f64)], x: &[f64]| row.iter().map(|&(j, a)| a * x[j]).sum::<f64>();
+    let mut field = loaded.to_energy_coords(initial_pressure, &vec![0.0; nodes]);
+    let mut flow = Vec::with_capacity(steps);
+    let mut history = vec![0.0; taps.len() - 1];
+    let mut term = vec![0.0; n];
+    let mut scratch = vec![0.0; n];
+    let mut mean = vec![0.0; n];
+    for _ in 0..steps {
+        let lag: f64 = taps[1..].iter().zip(&history).map(|(w, q)| w * q).sum();
+        mean.fill(0.0);
+        for _ in 0..substeps {
+            for i in 0..n {
+                term[i] = d * (product(&rows[i], &field) + forcing[i] * lag);
+                mean[i] += field[i] + 0.5 * term[i];
+            }
+            for (value, &increment) in field.iter_mut().zip(&term) {
+                *value += increment;
+            }
+            for order in 2..=18 {
+                for i in 0..n {
+                    scratch[i] = (d / f64::from(order)) * product(&rows[i], &term);
+                    mean[i] += scratch[i] / f64::from(order + 1);
+                    field[i] += scratch[i];
+                }
+                core::mem::swap(&mut scratch, &mut term);
+            }
+        }
+        let (pressure, volume) = loaded.from_energy_coords(&mean);
+        let outgoing = (pressure[nodes - 1] / imped + volume[nodes - 1]) / substeps as f64;
+        let q = beta * (outgoing + lag);
+        history.rotate_right(1);
+        history[0] = q;
+        flow.push(q);
+    }
+    let (pressure, volume) = loaded.from_energy_coords(&field);
+    let fields = pressure
+        .into_iter()
+        .zip(volume)
+        .map(|(p, q)| [p, imped * q])
+        .collect();
+    (fields, flow)
+}
+
+#[test]
+fn full_piston_one_pascal_matches_wall_enabled_linear_dg() {
+    use std::f64::consts::PI;
+
+    let gas = nitrogen();
+    let (medium, rho0, sound) = matched_nitrogen_medium(&gas);
+    let area = PI * WALL_RADIUS.powi(2);
+    let mesh = DgMesh {
+        elements: 2,
+        order: 5,
+    };
+    let duct = wall_duct(&medium, mesh.order, mesh.elements);
+    let initial = duct.project_initial_state(|x| (0.5 * PI * x / LENGTH).cos(), |_| 0.0);
+    let z0 = rho0 * sound / area;
+    let duration = 240e-6;
+    let bulk = rho0 * sound.powi(2);
+    let norm = |a: &[[f64; 2]], b: &[[f64; 2]]| {
+        a.iter().zip(b).fold([0.0_f64; 2], |mut out, (a, b)| {
+            for i in 0..2 {
+                out[i] = out[i].max((a[i] - b[i]).abs());
+            }
+            out
+        })
+    };
+    let mut previous: Option<Vec<[f64; 2]>> = None;
+    for steps in [192, 384, 768, 1536] {
+        let dt = duration / steps as f64;
+        let (target, linear_flow) =
+            linear_piston_reference(&medium, mesh, initial.pressure(), [dt, z0, sound], steps, 1);
+        if steps == 1536 {
+            let (fine, fine_flows) = linear_piston_reference(
+                &medium,
+                mesh,
+                initial.pressure(),
+                [dt, z0, sound],
+                steps,
+                2,
+            );
+            let difference = norm(&target, &fine);
+            let flow_difference = linear_flow
+                .iter()
+                .zip(fine_flows)
+                .map(|(a, b)| z0 * (a - b).abs())
+                .fold(0.0, f64::max);
+            println!(
+                "piston_linear_reference_refinement_pa={difference:?}, flow_equivalent_pa={flow_difference:e}"
+            );
+            assert!(difference.iter().all(|e| *e < 2e-10) && flow_difference < 2e-10);
+        }
+        let [minus, plus] = [-1.0, 1.0].map(|sign| {
+            let mut runner = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+            runner.bind_baffled_piston_outlet(dt, &[rho0]).unwrap();
+            let mut states: Vec<_> = initial
+                .pressure()
+                .iter()
+                .map(|p| {
+                    gas.conserved(
+                        &[rho0 + sign * p / sound.powi(2)],
+                        0.0,
+                        medium.pressure + sign * p,
+                    )
+                    .unwrap()
+                })
+                .collect();
+            let mut flow = Vec::new();
+            let mut loss = 0.0;
+            for _ in 0..steps {
+                let step = runner
+                    .advance(&mut states, &[], control(dt), || false)
+                    .unwrap();
+                assert_eq!(step.duration_s, dt);
+                assert_eq!(step.retries, 0);
+                let piston = step.radiation.unwrap();
+                loss += piston.dissipation_j;
+                flow.push(0.5 * piston.stage_volume_flows_m3_s.iter().sum::<f64>());
+            }
+            assert!(loss > 0.0);
+            let field: Vec<_> = states
+                .iter()
+                .map(|state| {
+                    let p = gas.primitive(state.as_cell(), || false).unwrap();
+                    [p.pressure, rho0 * sound * p.velocity]
+                })
+                .collect();
+            (field, flow)
+        });
+        let field: Vec<_> = minus
+            .0
+            .iter()
+            .zip(&plus.0)
+            .map(|(a, b)| [0.5 * (b[0] - a[0]), 0.5 * (b[1] - a[1])])
+            .collect();
+        let errors = norm(&field, &target);
+        let maximum_flow = linear_flow.iter().map(|q| q.abs()).fold(0.0, f64::max);
+        let error_flow = linear_flow
+            .iter()
+            .zip(minus.1.iter().zip(&plus.1))
+            .map(|(q, (a, b))| (0.5 * (b - a) - q).abs())
+            .fold(0.0, f64::max);
+        let adjacent = previous.as_ref().map(|prev| norm(prev, &field));
+        println!(
+            "coupled_piston_steps={steps} pressure_error_pa={:e} velocity_error_m_s={:e} normalized_errors={:?} max_outlet_m3_s={maximum_flow:e} outlet_error_m3_s={error_flow:e} adjacent_pressure_equivalent_pa={adjacent:?}",
+            errors[0],
+            errors[1] / (rho0 * sound),
+            errors.map(|e| e / bulk)
+        );
+        assert!(errors.iter().all(|e| e / bulk < 1e-8));
+        assert!(maximum_flow > 0.0 && error_flow * z0 / bulk < 1e-8);
+        previous = Some(field);
+    }
 }
