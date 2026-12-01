@@ -92,7 +92,13 @@
 //! refuse it ([`AcNetError::NonPassiveLeakage`]). [`ThreePhaseBank`] builds
 //! a three-phase unit at any clock number from three such cores, refusing a
 //! clock whose parity the connections cannot give and a three-limb wye-wye
-//! core ([`AcNetError::MissingInput`]).
+//! core ([`AcNetError::MissingInput`]). [`CentreTappedUnit`] builds a
+//! single-phase centre-tapped unit from declared half-winding pairs or
+//! per-half factors on its nameplate, and refuses one with neither
+//! (`half_winding_impedance`). [`CoupledUnit::stamped_pairs`] echoes each
+//! pair's test base, and every report of a network with a coupled unit
+//! names [`COUPLED_UNIT_PREDICATE`]: resistance at the stated reference
+//! temperature, never corrected.
 //!
 //! Windings couple magnetically, which fixes no common-mode voltage. A node
 //! set that only windings link to the energized network (an ungrounded
@@ -111,6 +117,7 @@
 
 mod anderson;
 mod bank;
+mod centre_tap;
 mod constraint;
 mod continuation;
 mod coupled;
@@ -132,6 +139,7 @@ pub use bank::{
     BankElements, BankMagnetizing, BankSide, Connection, CoreType, FIVE_LIMB_NOTE, SHELL_NOTE,
     Side, THREE_LIMB_NOTE, ThreePhaseBank,
 };
+pub use centre_tap::{CentreTappedUnit, HalfFactors, HalfPair, HalfWinding};
 pub use continuation::{
     ContinuationControls, ContinuationOutcome, ContinuationReport, FoldIndicated, LoadFamily,
     MAX_CONTINUATION_STEPS, TraceStats, trace_load_family,
@@ -158,7 +166,8 @@ pub use sequence::{
     voltage_unbalance,
 };
 pub use solve::{
-    AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
+    AssembledNetwork, COUPLED_UNIT_PREDICATE, FactoredNetwork, assemble, factor, solve,
+    solve_constraint_stamped,
 };
 pub use thevenin::TheveninAtBus;
 pub use xr::{

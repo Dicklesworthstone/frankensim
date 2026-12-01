@@ -134,6 +134,13 @@ pub struct StampedPair {
     pub windings: [String; 2],
     /// `z_ij` per unit on [`CoupledUnit::s_rated_va`].
     pub z_pu: C64,
+    /// The declared resistance, in percent on `base`.
+    pub r_pct: f64,
+    /// The declared reactance, in percent on `base`.
+    pub x_pct: f64,
+    /// The test base it was declared on (power, taps, and the reference
+    /// temperature the resistance holds at, echoed and never corrected).
+    pub base: TestBase,
 }
 
 /// The smallest eigenvalue of one part of the reduced leakage matrix.
@@ -390,8 +397,9 @@ impl CoupledUnit {
         Ok(Some((k, C64::new(m.g_pct, -m.b_pct).scale(0.01))))
     }
 
-    /// Every pair as stamped, per unit on the unit base, in declared order
-    /// (L-9: the set the result was computed from).
+    /// Every pair as stamped, per unit on the unit base, with its declared
+    /// `%R`, `%X` and test base, in declared order (L-9: the set the result
+    /// was computed from).
     ///
     /// # Errors
     /// Any description error of the unit.
@@ -407,6 +415,9 @@ impl CoupledUnit {
                 StampedPair {
                     windings: p.windings.clone(),
                     z_pu: checked.z[i * n + j],
+                    r_pct: p.r_pct,
+                    x_pct: p.x_pct,
+                    base: p.base.clone(),
                 }
             })
             .collect())

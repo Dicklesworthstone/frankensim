@@ -80,7 +80,10 @@ execution contexts).
     reactance, negative_pairs }`: the minimum eigenvalue of `Re Zb` and of
     `Im Zb` (cyclic Jacobi) against `LEAKAGE_PSD_REL_TOL * max|Zb|`, and
     each pair whose real or imaginary per-unit value is negative.
-    `stamped_pairs(element)` returns the per-unit pair set as stamped.
+    `stamped_pairs(element)` returns each pair as stamped (`StampedPair {
+    windings, z_pu, r_pct, x_pct, base }`): its per-unit value on the
+    unit's rating, and its declared `%R`, `%X` and test base (power, taps,
+    reference temperature) echoed.
     `assemble`, `factor`, `solve`, `thevenin`, `fault`, `x_over_r` and
     `peak_equivalent_xr` admit a non-passive unit; `solve_nonlinear` and
     `trace_load_family` refuse it (`NonPassiveLeakage`).
@@ -103,6 +106,26 @@ execution contexts).
   cores with `THREE_LIMB_NOTE`), `FiveLimb` (`FIVE_LIMB_NOTE`) or `Shell`
   (`SHELL_NOTE`). `BankMagnetizing { side, g_pct, b_pct }` puts the same
   branch on every core's `H` or `X` winding.
+- `CentreTappedUnit { s_rated_va, high, v_high_v, high_tap, low: [X1, X2,
+  X3], v_half_v, low_tap, r_pct, x_pct, base, halves, magnetizing }`
+  (B-W1-ACNET-03 slice 3) and `element(id) -> Result<Element,
+  AcNetError>`: one coupled unit with windings `H` (`high[0]` to
+  `high[1]`), `X1X2` (`X1` to `X2`) and `X2X3` (`X2` to `X3`), each half
+  rated `v_half_v`; `r_pct` and `x_pct` are the nameplate (`H` to `X1-X3`,
+  `X2` open) on `base`. `halves: Option<HalfWinding>` is the caller's:
+  `Declared { h_x1x2, h_x2x3, x1x2_x2x3 }`, each a `HalfPair { r_pct,
+  x_pct, base }` on its own test base, or `Factors { x1x2, x2x3 }`, each
+  `HalfFactors { k_r, k_x }`, which gives each half's pair `(k_R R%, k_X
+  X%)` on the nameplate's base and the half-to-half pair from the
+  nameplate relation `Z_ab = 2 (Z_Ha + Z_Hb) - 4 Z_full` (taps: the low
+  test tap for both halves), so the series halves reproduce `Z_full`.
+  `None` is refused (`MissingInput { input: "half_winding_impedance" }`).
+  No factor, range end or default is chosen here.
+- Every `NetworkReport` whose network holds a coupled unit names
+  `COUPLED_UNIT_PREDICATE`
+  (`coupled_unit.r_at_stated_reference_temperature`) among its domain
+  predicates: each pair's resistance holds at its test base's reference
+  temperature, echoed and never corrected.
 - Gauge islands: a galvanic component that holds no known voltage but that
   windings link (directly or through other such components) to one that
   does is solved with its first node by name held at 0 V. Its row of KCL
@@ -704,6 +727,14 @@ and wye-delta and delta-wye odd ones; a side naming one node twice), and
 `MissingInput` for a three-limb wye-wye bank. Each core's own description
 is checked where it is stamped.
 
+`CentreTappedUnit::element` refuses with `EmptyName { what: "centre-tapped
+unit" }`, `NonFinite` (a nameplate `%R` or `%X`, a rating, voltage, tap or
+factor) or `BadCoupledUnit` (a non-positive rating, voltage, tap or
+factor; low terminals naming one node twice), and `MissingInput {
+input: "half_winding_impedance" }` without half-winding data. The unit's
+own description (pair values, operating taps against test taps,
+magnetizing) is checked where it is stamped.
+
 The nonlinear steady state refuses with:
 - `NonlinearElement`: a ZIP load given to a linear entry point;
 - `BadZipLoad`: a non-positive `v_ref_v`, `v_min_v` outside
@@ -1299,8 +1330,8 @@ JSONL verdict per case, with the slice-1 controls:
   a cancelled context (`Cancelled`). The domain string, both labels and
   three results contain no `unverified` and none of L-5's claim words.
 
-`tests/coupled.rs` logs one JSONL verdict per case (B-W1-ACNET-03 slices 1
-and 2):
+`tests/coupled.rs` logs one JSONL verdict per case (B-W1-ACNET-03 slices 1,
+2 and 3):
 - O1, a two-winding 25 kVA 7,200/240 V unit at 2 % and X/R 3 on an
   infinite bus: the open secondary is at 240 V and a bolted secondary
   fault is `240 / Z` (5,208.33 A) to `1e-12`;
@@ -1360,6 +1391,27 @@ and 2):
   delta, five-limb and shell carry their note and the stamp of the
   single-phase bank;
 - seven malformed banks, each refused with its typed error;
+- zero sequence (slice 3): a zero-sequence voltage added to a Dyn1 bank's
+  high-side sources moves no low-side voltage, and through YNyn0 it
+  arrives at the turns ratio to `1e-12`; a line-to-ground fault at `X1`
+  leaves Dyn1's high-side line currents with no zero sequence (`H2`
+  carries nothing, `H1` and `H3` the fault at the core's ratio), and
+  through YNyn0 a third of it returns at the turns ratio;
+- the centre-tapped builder (slice 3): its factors form is the explicit
+  B.2b model above bit for bit (point-to-point, 1.0/0.90 and 0.90/1.20
+  halves) and takes each pair's own test taps (1.025/0.975 stamps); for
+  any factors the 240 V fault is `240 / |Z_full|` (5,208.33 A) to
+  `1e-12`; with factors and corner as inputs it gives App. B.2b's 11,574
+  A, 6,076 A, 13,503 A and the point-to-point 10,127 A, each its closed
+  form to `1e-12`; declared halves on their own test bases (one on half
+  the rating, one at 75 C) stamp the factors form's values bit for bit,
+  echo each base, and give unequal L1-N and L2-N faults at their closed
+  forms; no half-winding data is `MissingInput`, and seven malformed
+  units and an off-test-tap unit are refused;
+- the echo (slice 3): a Dyn1 core's one pair echoes `%R`, `%X` and a third
+  of the bank's test base, and every nodal and constraint-stamped report
+  of a network with a coupled unit names `COUPLED_UNIT_PREDICATE`, a
+  network without one does not;
 - X/R and the peak: a two-winding unit is X/R 3 both ways and
   `exact(single_rl)`; with magnetizing on the faulted side it is
   `ShuntAdmittance{t1}`, the complex ratio moves (3.0003) and the separate
@@ -1385,10 +1437,12 @@ declared pairwise `%Z` stamped at one frequency: no saturation, inrush,
 core loss beyond the stated linear shunt, zero-sequence magnetizing path
 or temperature correction of resistance (it is used at its stated
 reference temperature). It chooses no half-winding factors, tolerance
-corners or taps; those are the caller's. A three-phase bank is three
-independent cores: a three-limb unit with a delta, a five-limb or a shell
-unit is stamped that way with a note, which models no coupling between
-its limbs. A gauge island's voltages are relative to its gauge node; no
+corners or taps; those are the caller's. A centre-tapped unit's factors
+form makes the half-to-half pair consistent with the nameplate; that is
+a property of the model, not evidence of any real unit's half-winding
+impedances. A three-phase bank is three independent cores: a three-limb
+unit with a delta, a five-limb or a shell unit is stamped that way with
+a note, which models no coupling between its limbs. A gauge island's voltages are relative to its gauge node; no
 ground-referenced quantity is reported for it. A gauge island is a set
 of nodes that only windings link to the energized network, not an
 islanded study (a network section on its own sources). A nonlinear

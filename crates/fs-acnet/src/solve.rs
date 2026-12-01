@@ -46,6 +46,11 @@ pub(crate) const PREDICATES: [&str; 5] = [
     "ideal.constraints_consistent",
 ];
 
+/// The domain predicate of a result with a coupled unit in its network:
+/// each pair's resistance holds at the reference temperature its test base
+/// states. It is echoed, never corrected (no winding `rho(T)` correction).
+pub const COUPLED_UNIT_PREDICATE: &str = "coupled_unit.r_at_stated_reference_temperature";
+
 /// The model, estimator and predicates a report names.
 pub(crate) struct ModelLabels {
     pub(crate) model: &'static str,
@@ -124,6 +129,9 @@ pub struct AssembledNetwork {
     islands: Vec<Vec<usize>>,
     /// The gauge island of each group, if it is in one.
     island_of_group: Vec<Option<usize>>,
+    /// Whether any element is a coupled unit (its resistances hold at their
+    /// stated reference temperatures; [`COUPLED_UNIT_PREDICATE`]).
+    coupled_units: bool,
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
     rhs: Vec<C64>,
@@ -883,6 +891,10 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         unknown_of_group,
         islands,
         island_of_group,
+        coupled_units: spec
+            .elements
+            .iter()
+            .any(|e| matches!(e.kind, ElementKind::CoupledUnit(_))),
         elements,
         y_uu,
         rhs,
@@ -1522,7 +1534,12 @@ pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport 
         },
         domain: ResultDomain {
             model: s.model,
-            predicates: s.predicates.to_vec(),
+            predicates: s
+                .predicates
+                .iter()
+                .copied()
+                .chain(asm.coupled_units.then_some(COUPLED_UNIT_PREDICATE))
+                .collect(),
             uncertainty: UncertaintyComponents {
                 numerical: UncertaintyState::RelativeEstimate(kcl_relative),
                 parameter_variability: UncertaintyState::NotStated,

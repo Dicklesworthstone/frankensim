@@ -1,5 +1,5 @@
-//! fs-acnet's general multi-winding coupled unit (B-W1-ACNET-03 slices 1
-//! and 2). One JSONL verdict per case.
+//! fs-acnet's general multi-winding coupled unit (B-W1-ACNET-03 slices 1,
+//! 2 and 3). One JSONL verdict per case.
 //! - O1: a two-winding unit on an infinite bus; FE App. B.2b on the
 //!   explicit centre-tapped model (X1, X2, X3; X2 bonded): the L1-N / L1-L2
 //!   ratios from declared half-winding R and X at the point-to-point
@@ -24,7 +24,14 @@
 //!   the phase displacement of every admitted clock number and connection
 //!   pair, and the parity refusals; the documented Dyn1/YNd1 windings; an
 //!   ungrounded delta's three-phase fault and its refused ground fault; the
-//!   core-type rules; malformed banks.
+//!   core-type rules; malformed banks; zero sequence blocked by a delta
+//!   (voltage and current) and passed by a grounded wye pair.
+//! - The centre-tapped builder: its factors form against the explicit model
+//!   bit for bit and against the nameplate, App. B.2b's duty values through
+//!   it, declared halves on their own test bases, the
+//!   `half_winding_impedance` refusal and malformed units.
+//! - The test-base echo of each stamped pair, and the resistance-temperature
+//!   domain predicate on every report of a network with a coupled unit.
 //!
 //! No-claim boundary: the stamp of the declared pairwise `%Z` at one
 //! frequency. Nothing here chooses half-winding factors, tolerance corners
@@ -36,8 +43,9 @@
 #![allow(clippy::float_cmp)]
 
 use fs_acnet::{
-    AcNetError, BankSide, Connection, ContinuationControls, CoreType, CoupledUnit, DrivingPoint,
-    Element, ElementCurrents, ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch,
+    AcNetError, BankSide, COUPLED_UNIT_PREDICATE, CentreTappedUnit, Connection,
+    ContinuationControls, CoreType, CoupledUnit, DrivingPoint, Element, ElementCurrents,
+    ElementKind, EstimateReason, FIVE_LIMB_NOTE, FaultBranch, HalfFactors, HalfPair, HalfWinding,
     LeakagePair, Magnetizing, NetworkReport, NetworkSpec, NonlinearControls, PeakLabel,
     PhasorConvention, SHELL_NOTE, SplitCause, SplitCulprit, SplitPart, Symmetry, THREE_LIMB_NOTE,
     TerminalCurrent, TestBase, ThreePhaseBank, Winding, assemble, factor, peak_equivalent_xr,
@@ -1774,5 +1782,467 @@ fn malformed_banks_are_refused_with_typed_errors() {
         "bank-refuse/zero-leakage-at-stamp",
         matches!(&e, Some(AcNetError::SingularLeakage { element }) if element == "t.a"),
         &format!("{e:?}"),
+    );
+}
+
+/// Whether `text` holds none of L-5's claim words.
+fn claim_free(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ![
+        "verified",
+        "compliant",
+        "certified",
+        "guaranteed",
+        "safe",
+        "complete",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
+}
+
+/// App. B.2b's unit through the builder: `H1`-`gnd` high; `X1`, `gnd` (the
+/// centre tap) and `X3` low; the nameplate at `r`, `x` on the full rating.
+fn ct_unit(r: f64, x: f64, halves: Option<HalfWinding>) -> CentreTappedUnit {
+    CentreTappedUnit {
+        s_rated_va: S_B2B,
+        high: ["H1".into(), "gnd".into()],
+        v_high_v: V_H,
+        high_tap: 1.0,
+        low: ["X1".into(), "gnd".into(), "X3".into()],
+        v_half_v: V_HALF,
+        low_tap: 1.0,
+        r_pct: r,
+        x_pct: x,
+        base: TestBase {
+            s_va: S_B2B,
+            taps: [1.0, 1.0],
+            reference_temperature_c: 85.0,
+        },
+        halves,
+        magnetizing: None,
+    }
+}
+
+fn factors(a: (f64, f64), b: (f64, f64)) -> HalfWinding {
+    HalfWinding::Factors {
+        x1x2: HalfFactors { k_r: a.0, k_x: a.1 },
+        x2x3: HalfFactors { k_r: b.0, k_x: b.1 },
+    }
+}
+
+/// The builder's coupled unit `t1`, or a failing verdict.
+fn ct_built(case: &str, unit: &CentreTappedUnit) -> CoupledUnit {
+    match unit.element("t1").map(|e| e.kind) {
+        Ok(ElementKind::CoupledUnit(u)) => u,
+        other => {
+            verdict(case, false, &format!("{other:?}"));
+            unreachable!("a failing verdict panics")
+        }
+    }
+}
+
+#[test]
+fn centre_tapped_factors_form_builds_the_explicit_model() {
+    // The factors form is the hand-built model of the B.2b tests above, bit
+    // for bit: H, X1X2 (X1 to X2) and X2X3 (X2 to X3), each half's pair at
+    // its factors times the nameplate and the half-to-half pair from the
+    // nameplate relation.
+    for (name, xr, a, b) in [
+        ("point-to-point", 1.5, (1.5, 1.2), (1.5, 1.2)),
+        ("1.0-0.90", 3.0, (1.0, 0.9), (1.0, 0.9)),
+        ("0.90-1.20", 3.0, (1.0, 0.9), (1.0, 1.2)),
+    ] {
+        let case = format!("centre-tap/factors-is-the-explicit-model/{name}");
+        let (r, x) = full_rx(xr);
+        let built = ct_built(&case, &ct_unit(r, x, Some(factors(a, b))));
+        let hand = centre_tapped(r, x, a, b);
+        verdict(
+            &case,
+            built == hand,
+            &format!("built {built:?}; hand-built {hand:?}"),
+        );
+    }
+    // Off-nominal taps: the nameplate measured at H 1.025 and X 0.975, with
+    // the unit operating there. Each derived pair takes its own windings'
+    // test taps, so the unit stamps (no LeakageOffTestTap).
+    let case = "centre-tap/factors-test-taps";
+    let (r, x) = full_rx(3.0);
+    let mut u = ct_unit(r, x, Some(factors((1.0, 0.9), (1.0, 1.2))));
+    u.base.taps = [1.025, 0.975];
+    u.high_tap = 1.025;
+    u.low_tap = 0.975;
+    let unit = ct_built(case, &u);
+    let taps: Vec<[f64; 2]> = unit
+        .stamped_pairs("t1")
+        .map(|p| p.iter().map(|q| q.base.taps).collect())
+        .unwrap_or_default();
+    let solves = with_cx(|cx| solve(&b2b_fault(unit, V_H, "L1L2"), cx)).is_ok();
+    let ok = solves && taps == [[1.025, 0.975], [1.025, 0.975], [0.975, 0.975]];
+    verdict(
+        case,
+        ok,
+        &format!("pair test taps {taps:?}, solves {solves}"),
+    );
+}
+
+#[test]
+fn centre_tapped_unit_reproduces_the_nameplate_and_the_b2b_duty_values() {
+    // Whatever the factors, the series halves reproduce Z_full from H to
+    // X1-X3, so the 240 V bolted fault is 240 / |Z_full| (5,208.33 A).
+    let (r, x) = full_rx(3.0);
+    let z_full = C64::new(r, x).scale(0.01 * 240.0 * 240.0 / S_B2B);
+    for (name, a, b) in [
+        ("point-to-point", (1.5, 1.2), (1.5, 1.2)),
+        ("1.0-0.90", (1.0, 0.9), (1.0, 0.9)),
+        ("0.90-1.20", (1.0, 0.9), (1.0, 1.2)),
+    ] {
+        let case = format!("centre-tap/nameplate-reproduced/{name}");
+        let unit = ct_built(&case, &ct_unit(r, x, Some(factors(a, b))));
+        let i_ll = fault_amps(&case, &unit, V_H, "L1L2");
+        let closed = 240.0 / z_full.abs();
+        verdict(
+            &case,
+            rel(i_ll, closed) < 1e-12,
+            &format!("I_LL {i_ll} A, closed form {closed} A (5,208.33)"),
+        );
+    }
+    // App. B.2b's duty values on a reactive 2 % unit, with FE's factors and
+    // corner as inputs: 1.0/0.90 at nameplate (11,574 A); the -10 % %Z,
+    // 1.05 pu corner (I_LL 6,076 A, I_LN 13,503 A); and the point-to-point
+    // estimate at that corner, reported beside it (10,127 A).
+    let case = "centre-tap/b2b-duty";
+    let z_ohm = 0.02 * 240.0 * 240.0 / S_B2B;
+    let at = |z_pct: f64, k: (f64, f64), v_h: f64, fault: &str| {
+        let unit = ct_built(case, &ct_unit(0.0, z_pct, Some(factors(k, k))));
+        fault_amps(case, &unit, v_h, fault)
+    };
+    let got = [
+        at(2.0, (1.0, 0.9), V_H, "L1N"),
+        at(2.0 * 0.9, (1.0, 0.9), 1.05 * V_H, "L1L2"),
+        at(2.0 * 0.9, (1.0, 0.9), 1.05 * V_H, "L1N"),
+        at(2.0 * 0.9, (1.5, 1.2), 1.05 * V_H, "L1N"),
+    ];
+    let closed = [
+        120.0 / (0.225 * z_ohm),
+        1.05 * 240.0 / (0.90 * z_ohm),
+        1.05 * 120.0 / (0.90 * 0.225 * z_ohm),
+        1.05 * 120.0 / (0.90 * 0.30 * z_ohm),
+    ];
+    let appendix = [11_574.0, 6_076.0, 13_503.0, 10_127.0];
+    verdict(
+        case,
+        got.iter().zip(&closed).all(|(g, c)| rel(*g, *c) < 1e-12)
+            && got.iter().zip(&appendix).all(|(g, a)| (g - a).abs() < 0.5),
+        &format!("I {got:?} A, closed forms {closed:?} A, App. B.2b {appendix:?} A"),
+    );
+}
+
+#[test]
+fn declared_half_windings_are_stamped_from_their_own_test_bases() {
+    // Unequal halves from data: Z_H-X1X2 at 1.0/0.90 of the nameplate on
+    // the full rating, Z_H-X2X3 at 1.0/1.20 declared on half the rating (so
+    // its %Z is half), and Z_X1X2-X2X3 with its resistance stated at 75 C.
+    // The stamp is the factors form's bit for bit, and the echo names each
+    // pair's own base.
+    let case = "centre-tap/declared";
+    let (r, x) = full_rx(3.0);
+    let base = |s_va: f64, t: f64| TestBase {
+        s_va,
+        taps: [1.0, 1.0],
+        reference_temperature_c: t,
+    };
+    let (ra, xa, rb, xb) = (1.0 * r, 0.9 * x, 1.0 * r, 1.2 * x);
+    let declared = ct_unit(
+        r,
+        x,
+        Some(HalfWinding::Declared {
+            h_x1x2: HalfPair {
+                r_pct: ra,
+                x_pct: xa,
+                base: base(S_B2B, 85.0),
+            },
+            h_x2x3: HalfPair {
+                r_pct: rb / 2.0,
+                x_pct: xb / 2.0,
+                base: base(S_B2B / 2.0, 85.0),
+            },
+            x1x2_x2x3: HalfPair {
+                r_pct: 2.0 * (ra + rb) - 4.0 * r,
+                x_pct: 2.0 * (xa + xb) - 4.0 * x,
+                base: base(S_B2B, 75.0),
+            },
+        }),
+    );
+    let d = ct_built(case, &declared);
+    let f = ct_built(case, &ct_unit(r, x, Some(factors((1.0, 0.9), (1.0, 1.2)))));
+    match (d.stamped_pairs("t1"), f.stamped_pairs("t1")) {
+        (Ok(dp), Ok(fp)) => {
+            let same = dp.len() == 3
+                && fp.len() == 3
+                && dp
+                    .iter()
+                    .zip(&fp)
+                    .all(|(p, q)| p.windings == q.windings && p.z_pu == q.z_pu);
+            let echoed = dp[1].base == base(S_B2B / 2.0, 85.0)
+                && dp[1].r_pct == rb / 2.0
+                && dp[1].x_pct == xb / 2.0
+                && dp[2].base == base(S_B2B, 75.0)
+                && dp[0].base == base(S_B2B, 85.0);
+            verdict(
+                &format!("{case}/stamp-and-echo"),
+                same && echoed,
+                &format!("declared {dp:?}; factors {fp:?}"),
+            );
+        }
+        other => verdict(
+            &format!("{case}/stamp-and-echo"),
+            false,
+            &format!("{other:?}"),
+        ),
+    }
+    // Unequal halves: L1-N and L2-N differ, each its own closed form.
+    let i1 = fault_amps(case, &d, V_H, "L1N");
+    let i2 = fault_amps(case, &d, V_H, "L2N");
+    let ohm = 0.01 * V_HALF * V_HALF / S_B2B;
+    let c1 = 120.0 / C64::new(ra, xa).scale(ohm).abs();
+    let c2 = 120.0 / C64::new(rb, xb).scale(ohm).abs();
+    verdict(
+        &format!("{case}/unequal-halves"),
+        rel(i1, c1) < 1e-12 && rel(i2, c2) < 1e-12 && i1 > i2,
+        &format!("L1-N {i1} A (closed {c1}), L2-N {i2} A (closed {c2})"),
+    );
+}
+
+#[test]
+fn a_centre_tapped_unit_without_half_winding_data_or_malformed_is_refused() {
+    let (r, x) = full_rx(3.0);
+    let e = ct_unit(r, x, None).element("t1").err();
+    let text = e.as_ref().map(ToString::to_string).unwrap_or_default();
+    verdict(
+        "centre-tap-refuse/no-half-winding-data",
+        matches!(&e, Some(AcNetError::MissingInput { element, input })
+            if element == "t1" && *input == "half_winding_impedance"),
+        &format!("{e:?}"),
+    );
+    verdict(
+        "centre-tap-refuse/no-half-winding-data/no-claim-words",
+        claim_free(&text),
+        &text,
+    );
+    let good = || ct_unit(r, x, Some(factors((1.0, 0.9), (1.0, 0.9))));
+    let non_finite = |e: Option<&AcNetError>, want: &str| {
+        matches!(e, Some(AcNetError::NonFinite { element, field })
+            if element == "t1" && *field == want)
+    };
+    let mut cases: Vec<(&str, CentreTappedUnit, &str)> = Vec::new();
+    let mut u = good();
+    u.v_half_v = 0.0;
+    cases.push(("zero-half-voltage", u, "v_half_v"));
+    let mut u = good();
+    u.low[2] = "X1".into();
+    cases.push(("repeated-low-terminal", u, "name one node twice"));
+    let mut u = good();
+    u.halves = Some(factors((1.0, 0.0), (1.0, 0.9)));
+    cases.push(("zero-k-x", u, "halves.x1x2.k_x"));
+    let mut u = good();
+    u.halves = Some(factors((1.0, 0.9), (-1.0, 0.9)));
+    cases.push(("negative-k-r", u, "halves.x2x3.k_r"));
+    for (name, u, want) in cases {
+        let e = u.element("t1").err();
+        verdict(
+            &format!("centre-tap-refuse/{name}"),
+            bad_reason(e.as_ref(), want),
+            &format!("{e:?}"),
+        );
+    }
+    let mut u = good();
+    u.r_pct = f64::NAN;
+    let e = u.element("t1").err();
+    verdict(
+        "centre-tap-refuse/nan-nameplate",
+        non_finite(e.as_ref(), "r_pct"),
+        &format!("{e:?}"),
+    );
+    let mut u = good();
+    u.halves = Some(factors((1.0, 0.9), (1.0, f64::NAN)));
+    let e = u.element("t1").err();
+    verdict(
+        "centre-tap-refuse/nan-factor",
+        non_finite(e.as_ref(), "halves.x2x3.k_x"),
+        &format!("{e:?}"),
+    );
+    let e = good().element("").err();
+    verdict(
+        "centre-tap-refuse/empty-id",
+        matches!(&e, Some(AcNetError::EmptyName { what, .. }) if *what == "centre-tapped unit"),
+        &format!("{e:?}"),
+    );
+    // The low halves at tap 1.025 against a nameplate measured at 1.0: the
+    // unit's own check refuses it where it is stamped, naming the pair.
+    let mut u = good();
+    u.low_tap = 1.025;
+    let unit = ct_built("centre-tap-refuse/off-test-tap", &u);
+    let e = with_cx(|cx| solve(&b2b_fault(unit, V_H, "L1L2"), cx)).err();
+    verdict(
+        "centre-tap-refuse/off-test-tap",
+        matches!(&e, Some(AcNetError::LeakageOffTestTap { element, .. }) if element == "t1"),
+        &format!("{e:?}"),
+    );
+}
+
+#[test]
+fn results_echo_each_pair_test_base_and_label_the_resistance_temperature() {
+    // A Dyn1 bank's core: its one pair on a third of the bank's test base,
+    // with the declared %R and %X and the reference temperature echoed.
+    let case = "echo/bank-core-pair";
+    let b = bank(Connection::Delta, wye("n"), 1, CoreType::SinglePhase, 5.75);
+    let pairs = b
+        .elements("t")
+        .ok()
+        .and_then(|c| match &c.elements[0].kind {
+            ElementKind::CoupledUnit(u) => u.stamped_pairs("t.a").ok(),
+            _ => None,
+        });
+    let ok = pairs.as_ref().is_some_and(|p| {
+        p.len() == 1
+            && p[0].windings == ["H".to_string(), "X".to_string()]
+            && p[0].r_pct == 0.0
+            && p[0].x_pct == 5.75
+            && p[0].base
+                == TestBase {
+                    s_va: S_B1 / 3.0,
+                    taps: [1.0, 1.0],
+                    reference_temperature_c: 85.0,
+                }
+            && p[0].z_pu == C64::new(0.0, 5.75 * 0.01)
+    });
+    verdict(case, ok, &format!("{pairs:?}"));
+    // Every result with a coupled unit in its network names the resistance
+    // domain; a network without one does not.
+    let case = "echo/domain-predicate";
+    let net = bank_net(&b, 1.0, true, vec![]);
+    let nodal = solved(case, &net);
+    let stamped = with_cx(|cx| fs_acnet::solve_constraint_stamped(&net, cx));
+    let plain = solved(
+        case,
+        &spec(
+            &["gnd", "a"],
+            vec![
+                source("s", "a", 120.0),
+                el(
+                    "z",
+                    ElementKind::Impedance {
+                        a: "a".into(),
+                        b: "gnd".into(),
+                        z: C64::new(1.0, 0.5),
+                    },
+                ),
+            ],
+        ),
+    );
+    let has = |r: &NetworkReport| r.domain.predicates.contains(&COUPLED_UNIT_PREDICATE);
+    verdict(
+        case,
+        has(&nodal) && stamped.as_ref().is_ok_and(has) && !has(&plain),
+        &format!(
+            "nodal {:?}; constraint-stamped {:?}; plain {:?}",
+            nodal.domain.predicates,
+            stamped.as_ref().map(|r| &r.domain.predicates),
+            plain.domain.predicates
+        ),
+    );
+    verdict(
+        "echo/domain-predicate/no-claim-words",
+        claim_free(COUPLED_UNIT_PREDICATE),
+        COUPLED_UNIT_PREDICATE,
+    );
+}
+
+/// `net` with `v0` added to every high-side source's EMF.
+fn with_zero_sequence(mut net: NetworkSpec, v0: C64) -> NetworkSpec {
+    for e in &mut net.elements {
+        if let ElementKind::IdealSource { emf, .. } = &mut e.kind {
+            *emf = *emf + v0;
+        }
+    }
+    net
+}
+
+#[test]
+fn a_delta_winding_blocks_zero_sequence_and_a_grounded_wye_pair_passes_it() {
+    // FE bead row: the zero-sequence blocking test for delta-wye. A Dyn1
+    // bank and a YNyn0 bank of the same single-phase cores, each with its
+    // low neutral grounded.
+    let dyn1 = bank(Connection::Delta, wye("n"), 1, CoreType::SinglePhase, 5.75);
+    let ynyn0 = bank(wye("N"), wye("n"), 0, CoreType::SinglePhase, 5.75);
+    let lv = |r: &NetworkReport| ["X1", "X2", "X3"].map(|n| voltage(r, n));
+    let v0 = polar(0.1 * V_HV / 3.0_f64.sqrt(), 25.0);
+
+    // A zero-sequence voltage on the high side: the delta windings see only
+    // line-to-line voltages, so the low side does not move; through YNyn0
+    // it arrives at the turns ratio.
+    let case = "zero-sequence/dyn1-voltage-blocked";
+    let before = lv(&solved(case, &bank_net(&dyn1, 1.0, true, vec![])));
+    let after = lv(&solved(
+        case,
+        &with_zero_sequence(bank_net(&dyn1, 1.0, true, vec![]), v0),
+    ));
+    let worst = before
+        .iter()
+        .zip(&after)
+        .map(|(a, b)| (*a - *b).abs() / a.abs())
+        .fold(0.0_f64, f64::max);
+    verdict(
+        case,
+        worst < 1e-12,
+        &format!("largest relative change of a low-side voltage {worst}"),
+    );
+    let case = "zero-sequence/ynyn0-voltage-passes";
+    let before = lv(&solved(case, &bank_net(&ynyn0, 1.0, true, vec![])));
+    let after = lv(&solved(
+        case,
+        &with_zero_sequence(bank_net(&ynyn0, 1.0, true, vec![]), v0),
+    ));
+    let moved =
+        (after[0] + after[1] + after[2] - before[0] - before[1] - before[2]).scale(1.0 / 3.0);
+    let expected = v0.scale(V_LV / V_HV);
+    verdict(
+        case,
+        (moved - expected).abs() < 1e-12 * expected.abs(),
+        &format!("low-side zero sequence {moved:?} V, expected {expected:?} V"),
+    );
+
+    // A line-to-ground fault at X1: through Dyn1 the high-side line
+    // currents carry no zero sequence (H1 and H3 carry the fault at the
+    // core's ratio, H2 nothing); through YNyn0 a third of it returns at the
+    // turns ratio.
+    let fault = || vec![tie("fault", "X1", "gnd")];
+    let line = |case: &str, r: &NetworkReport| {
+        [0, 1, 2].map(|k| currents(case, r, &format!("src.{k}"))[0])
+    };
+    let case = "zero-sequence/dyn1-current-blocked";
+    let r = solved(case, &bank_net(&dyn1, 1.0, true, fault()));
+    let ih = line(case, &r);
+    let i_f = currents(case, &r, "fault")[0].abs();
+    let i0 = (ih[0] + ih[1] + ih[2]).abs() / 3.0;
+    let ratio = V_LV / 3.0_f64.sqrt() / V_HV;
+    verdict(
+        case,
+        i0 < 1e-12 * ih[0].abs()
+            && ih[1].abs() < 1e-12 * ih[0].abs()
+            && rel(ih[0].abs(), i_f * ratio) < 1e-12
+            && rel(ih[2].abs(), i_f * ratio) < 1e-12,
+        &format!("high-side line currents {ih:?} A, zero sequence {i0} A, fault {i_f} A"),
+    );
+    let case = "zero-sequence/ynyn0-current-passes";
+    let r = solved(case, &bank_net(&ynyn0, 1.0, true, fault()));
+    let ih = line(case, &r);
+    let i_f = currents(case, &r, "fault")[0].abs();
+    let i0 = (ih[0] + ih[1] + ih[2]).abs() / 3.0;
+    let expected = i_f / 3.0 * V_LV / V_HV;
+    verdict(
+        case,
+        rel(i0, expected) < 1e-12,
+        &format!("high-side zero sequence {i0} A, expected {expected} A (fault {i_f} A)"),
     );
 }
