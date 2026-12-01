@@ -33,8 +33,8 @@ pub struct FemDiffusionSolution {
     pub positions: Vec<[f64; 3]>,
     /// Nodal P1 potential over all mesh vertices.
     pub nodal_potential: Vec<f64>,
-    /// Potential sampled at each [`CartesianGrid`] cell center (exact trilinear
-    /// mean of the cell's eight corner vertices), in canonical `(z * ny + y) * nx + x` order.
+    /// P1 potential at each [`CartesianGrid`] cell center, in canonical
+    /// `(z * ny + y) * nx + x` order.
     pub cell_center_potential: Vec<f64>,
     /// Integrated outward boundary rate per box face (`BoxFace::ALL` order),
     /// evaluated from the FEM weak-form / boundary rows for steady solves.
@@ -67,15 +67,10 @@ pub fn sample_cell_centers(grid: &CartesianGrid, nodal: &[f64]) -> Vec<f64> {
     for z in 0..nz {
         for y in 0..ny {
             for x in 0..nx {
-                let sum = nodal[v_idx(x, y, z)]
-                    + nodal[v_idx(x + 1, y, z)]
-                    + nodal[v_idx(x, y + 1, z)]
-                    + nodal[v_idx(x + 1, y + 1, z)]
-                    + nodal[v_idx(x, y, z + 1)]
-                    + nodal[v_idx(x + 1, y, z + 1)]
-                    + nodal[v_idx(x, y + 1, z + 1)]
-                    + nodal[v_idx(x + 1, y + 1, z + 1)];
-                out[grid.index(x, y, z)] = 0.125 * sum;
+                // All six Kuhn tets share this body diagonal. The cell center
+                // lies halfway along it, even when adjacent cells are graded.
+                out[grid.index(x, y, z)] = nodal[v_idx(x, y, z)]
+                    .midpoint(nodal[v_idx(x + 1, y + 1, z + 1)]);
             }
         }
     }
@@ -362,6 +357,17 @@ mod tests {
     }
 
     #[test]
+    fn cell_centers_interpolate_the_shared_kuhn_edge() {
+        let grid = CartesianGrid::graded([vec![1.0, 3.0], vec![2.0, 1.0], vec![1.0]]).unwrap();
+        let mesh = build_box_mesh(&grid).unwrap();
+        // A trilinear corner average agrees on affine fields and would hide
+        // the wrong shape functions. Interpolate non-affine nodal data.
+        let nodal: Vec<f64> = mesh.positions().iter().map(|p| p[0] * p[1]).collect();
+        // x changes fastest in the returned cell array, unlike the vertex array.
+        assert_eq!(sample_cell_centers(&grid, &nodal), [1.0, 4.0, 1.5, 7.0]);
+    }
+
+    #[test]
     fn fem_mms_achieves_second_order_spatial_convergence_and_rotated_tensor_exactness() {
         with_cx(|cx| {
         let cfg = SolveConfig {
@@ -381,7 +387,8 @@ mod tests {
         // unweighted vertex average diluted by Dirichlet zeros) and L^inf norm.
         let pi = core::f64::consts::PI;
         let k = 2.5;
-        let ns = [4usize, 8, 12];
+        // Evaluate the observed order on meshes in the asymptotic range.
+        let ns = [6usize, 12, 16];
         let mut l2_errors = Vec::new();
         for n in ns {
             let grid = CartesianGrid::uniform([n, n, n], [1.0, 1.0, 1.0]).unwrap();
