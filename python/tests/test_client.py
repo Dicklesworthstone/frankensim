@@ -39,6 +39,30 @@ class TestFrankenSimModels(unittest.TestCase):
         self.assertEqual(w.kind, EvidenceColorKind.WAIVED)
 
 
+class TestReportClient(unittest.TestCase):
+    def test_report_reads_typed_quantities_and_full_twin(self):
+        client = FrankenSimClient()
+        row = {"name": "temperature-max", "unit": "K", "value": 313.5, "color": "Verified",
+               "discretization_error": 0.125, "parameter_uncertainty": None,
+               "surrogate_error": 0.0, "total_budget": None, "source_root": "source"}
+        twin = {"schema": "frankensim.report.engineering.v1", "project_name": "cooling",
+                "qois": [row], "requirements": [{"outcome": "indeterminate"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "engineering report.json"
+            path.write_text(json.dumps(twin), encoding="utf-8")
+            with patch.object(client, "_execute", return_value=(0, {"report_json": str(path)}, [], "", "")):
+                result = client.report("run")
+        self.assertEqual(result.twin, twin)
+        qoi, = result.qois
+        self.assertEqual((qoi.nominal_value, qoi.unit), (313.5, "K"))
+        self.assertEqual(qoi.color.kind, EvidenceColorKind.VERIFIED)
+        self.assertIsNone(qoi.color.bounds)
+        self.assertIsNone(qoi.parameter_uncertainty)
+        self.assertEqual(qoi.surrogate_error, 0.0)
+        self.assertIsNone(qoi.total_uncertainty_budget)
+        self.assertEqual(qoi.source_root, "source")
+
+
 class TestComparisonClient(unittest.TestCase):
     def test_partial_and_unit_converted_qois(self):
         client = FrankenSimClient()
@@ -265,6 +289,8 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
                 self.assertTrue(path and Path(path).is_file(), path)
             self.assertTrue(report.field_vtu_path.endswith(".field.vtu"))
             self.assertEqual(report.project_name, "solve-reference")
+            self.assertEqual([q.name for q in report.qois], [row["name"] for row in report.twin["qois"]])
+            self.assertTrue(report.qois)
             self.assertEqual(report.verdict, "indeterminate")
             self.assertEqual(len(report.content_hash), 64)
 

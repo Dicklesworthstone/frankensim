@@ -172,13 +172,13 @@ class QoiItem:
     """Quantity of Interest report record."""
     name: str
     description: str
-    nominal_value: float
+    nominal_value: Optional[float]
     unit: str
     color: EvidenceColor
-    discretization_error: float
-    parameter_uncertainty: float
-    surrogate_error: float
-    total_uncertainty_budget: float
+    discretization_error: Optional[float]
+    parameter_uncertainty: Optional[float]
+    surrogate_error: Optional[float]
+    total_uncertainty_budget: Optional[float]
     source_root: str
 
 
@@ -196,6 +196,8 @@ class EngineeringReport:
     qois: List[QoiItem] = field(default_factory=list)
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    # The exported JSON, including requirement verdicts, budget terms and provenance.
+    twin: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)

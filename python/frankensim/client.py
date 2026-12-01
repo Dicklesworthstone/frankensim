@@ -30,6 +30,7 @@ from .models import (
     Diagnostic,
     EngineeringReport,
     EvidenceColor,
+    EvidenceColorKind,
     ExitCode,
     ImportResult,
     PackageAuditResult,
@@ -408,17 +409,37 @@ class FrankenSimClient:
         json_file = data.get("report_json", "")
         # The verb's result names the files; the project name lives in the
         # exported JSON twin, which is the retained report itself.
-        project_name = ""
+        twin = None
         if json_file:
             try:
-                with open(json_file, encoding="utf-8") as twin:
-                    project_name = json.load(twin).get("project_name", "")
+                with open(json_file, encoding="utf-8") as stream:
+                    document = json.load(stream)
+                    if isinstance(document, dict):
+                        twin = document
             except (OSError, ValueError):
-                project_name = ""
+                pass
+        report = twin or {}
+        qois = []
+        if report.get("schema") == "frankensim.report.engineering.v1":
+            for row in report.get("qois", []):
+                qois.append(QoiItem(
+                    name=row["name"],
+                    description=row.get("description", ""),
+                    nominal_value=row["value"],
+                    unit=row["unit"],
+                    color=EvidenceColor(kind=EvidenceColorKind(row["color"].lower())),
+                    discretization_error=row["discretization_error"],
+                    parameter_uncertainty=row["parameter_uncertainty"],
+                    surrogate_error=row["surrogate_error"],
+                    total_uncertainty_budget=row["total_budget"],
+                    source_root=row["source_root"],
+                ))
 
         result = EngineeringReport(
             run_id=run_id,
-            project_name=project_name,
+            project_name=report.get("project_name", ""),
+            qois=qois,
+            twin=twin,
             content_hash=data.get("content_hash", ""),
             html_path=html_file,
             json_path=json_file,
