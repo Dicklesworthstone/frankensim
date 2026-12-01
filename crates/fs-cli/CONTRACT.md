@@ -1,5 +1,89 @@
 # CONTRACT: fs-cli
 
+## `acnet` verb: FS-K3 `line` and `remote_return` elements (FE B-W1-LINE-01)
+
+`frankensim [--json] acnet <request.json> [--materials <card.fsmcdpk>]...`
+solves a linear phasor network with fs-acnet (B-W0-ACNET-01). Packs pass
+through the same `CardPackSet` admission as `solve --materials`: canonical
+decoding, read caps, and conflicts refused. Two element kinds come from
+FS-K3.
+
+- `line`: one straight bundle segment. It has `from` and `to` (one node per
+  conductor, in conductor order), `length_m` and `raceway`, plus:
+  - `arrangement`:
+    - `explicit`: each conductor states its `position_m`;
+    - `flat`, `triplexed` or `cradled`: built from `pitch_m`, or from
+      `insulation_thickness_m` when every conductor has the same radius.
+      `cradled` also needs `raceway_inner_diameter_m`.
+  - `conductors`: each has a `radius_m`, an optional `stranding`
+    (`area_eff_m2`, `gmr_factor`), and a `material` with:
+    - `card`: the 64-hex content hash of a card supplied with
+      `--materials`;
+    - `state`: the complete material state in the shared `[{name, value,
+      kind}]` grammar.
+
+  Each conductor's resistivity is resolved with
+  `fs_material::conductor::resolve_conductor_state`, which admits exactly
+  one claim. Nothing is defaulted. The `k x k` impedance and the coupled
+  `Series` stamp are fs-acnet's `segment_impedance`.
+- `remote_return`: a declared return outside the bundle. It gives `a`, `b`
+  and `resistance_ohm`, and a required `geometry` with `path_length_m` and
+  `distance_from_bundle_m`. It is stamped as fs-acnet's
+  `remote_return_bound`: its resistance with zero mutual coupling. The
+  geometry is echoed, not used.
+- A request with a `line` states `tolerances.bundle_current_imbalance` for
+  the GMD validity check, which has no default.
+
+The report always carries three arrays, empty when unused.
+- `lines[]`. Each entry has:
+  - per conductor: position, card, state, resolved resistivity, `r_dc_ohm`,
+    `r_ac_ohm`, `x_self_ohm`, the internal-inductance model and the
+    stranding;
+  - the `z_ohm` matrix;
+  - the labels: `proximity: not_modelled`, `ac_resistance: skin_only`,
+    `inter_segment_coupling: not_stamped`;
+  - `bundle_current_imbalance`;
+  - `gmd_validity`: `closes`, `no_current` or `indeterminate`, or
+    `leaves_bundle` with
+    `loop_inductance_checks:
+    unsupported_configuration(remote_return_inductive_coupling)`;
+  - a `no_claim`.
+- `remote_returns[]`, each labelled
+  `remote_return_inductance: bound_resistive_only`.
+- `cards_used[]`: each card's hash, pack root and identity, and the
+  conductors that share it.
+
+Refusals:
+- `acnet.unsupported_configuration` (exit 4):
+  - `magnetic_raceway` (B-W2-LINE-MAG);
+  - `metallic_raceway` (a tubular raceway conductor);
+  - `random_in_conduit` (FS-K24);
+  - `remote_return_geometry`;
+  - fs-acnet's geometry refusals, such as `cradled_does_not_fit`.
+- `acnet.line_material_out_of_domain` (exit 4): a state outside the card's
+  span.
+- `acnet.line_material` (exit 4): any other card refusal.
+- `acnet.line_method_out_of_range` (exit 4): a skin argument outside the
+  certified range.
+- `acnet.line_card_not_supplied`, `acnet.line_input`, `acnet.materials` and
+  `acnet.input` (exit 3).
+
+Tests:
+- `tests/acnet_cli.rs`, on a synthetic card:
+  - the resolved resistivity;
+  - bitwise parity with `segment_impedance`;
+  - the loop drop against `2 R_dc (1 + rv^4/192)`;
+  - each arrangement;
+  - a fault that leaves the bundle through a remote bound;
+  - every refusal.
+- xtask `matdb_pack_cli`'s `line_card_points`: App. B.3 at every
+  resistivity knot of the composed copper and aluminum cards, plus a
+  refusal just outside each end of each card's span.
+
+No claim: proximity effect, coupling between segments, magnetic or metallic
+raceways and lay are not modelled. No result is a code, listing or table
+finding.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and
@@ -1063,7 +1147,7 @@ budget-exceeded/stage-gap terminals.
 ## Public types and semantics
 
 `run` and `run_os` share the same parser and dispatcher as the `frankensim`
-binary, including `system`, `cooling-cht`, `electrothermal`, `cooling-network`,
+binary, including `system`, `acnet`, `cooling-cht`, `electrothermal`, `cooling-network`,
 `cooling-network-uq`, and `cooling-component-design`.
 
 ### Devices described as data (`system <scene.json>`)

@@ -66,7 +66,7 @@ pub(super) struct Wire {
 /// t = integral of m cp(T) R(T) / V^2 dT from 293.15 K over the card's
 /// piecewise-linear tables ends at 362.55 K (89.4 C, a conductor operating
 /// temperature).
-const COPPER: Wire = Wire {
+pub(super) const COPPER: Wire = Wire {
     material: "copper",
     span_k: SPAN_K,
     mass_kg: 1.778e-3,

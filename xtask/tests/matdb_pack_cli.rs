@@ -35,6 +35,9 @@ mod copper_conductor;
 #[path = "matdb_pack_cli/aluminum_conductor.rs"]
 mod aluminum_conductor;
 
+#[path = "matdb_pack_cli/line_card_points.rs"]
+mod line_card_points;
+
 #[test]
 fn g2_g3_redigitized_metal_source_bounds_reach_consumers() {
     digitization::source_bounds_reach_consumers();

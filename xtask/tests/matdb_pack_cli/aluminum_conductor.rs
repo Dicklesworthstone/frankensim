@@ -55,7 +55,7 @@ const MOLAR_MASS_KG_MOL: f64 = 0.026_981_539;
 
 /// 0.30 V on the composed card: the quadrature of its tables ends at
 /// 361.17 K (88.0 C) after 60 s.
-const ALUMINUM: Wire = Wire {
+pub(super) const ALUMINUM: Wire = Wire {
     material: "aluminum",
     span_k: SPAN_K,
     mass_kg: 5.406e-4,

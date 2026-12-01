@@ -4,6 +4,13 @@
 //! The request must declare its phasor convention; any convention other
 //! than RMS `exp(+j w t)` is refused (`acnet.convention_mismatch`), never
 //! converted silently. Complex values are `[re, im]` pairs in SI units.
+//!
+//! A `line` element is an FS-K3 bundle segment. Its resistivities come from
+//! the `--materials` card packs at each conductor's stated material state.
+//! A `remote_return` element is a declared return outside the bundle,
+//! stamped as a labelled resistive bound (see [`line`]).
+
+mod line;
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
@@ -26,9 +33,11 @@ const DIAGNOSTIC_SCHEMA: &str = "frankensim.acnet.diagnostic.v1";
 const REQUEST_SCHEMA: &str = "frankensim.acnet.request.v1";
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 const NO_CLAIM: &str = "Linear single-frequency phasor solve of the stated network. Small residuals show the linear algebra closed; they are not evidence that the impedances, topology or model match any installation, nor any code or listing finding.";
-const KINDS: [&str; 7] = [
+const KINDS: [&str; 9] = [
     "impedance",
     "series",
+    "line",
+    "remote_return",
     "thevenin_source",
     "ideal_source",
     "current_source",
@@ -36,16 +45,27 @@ const KINDS: [&str; 7] = [
     "switch",
 ];
 
-const HELP: &str = "frankensim acnet <network.json>\n\nSolves the linear sinusoidal steady state of a phasor network (fs-acnet).\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}].\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed}.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the linear sinusoidal steady state of a phasor network (fs-acnet).\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed}.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
 
 struct Failure {
+    exit_code: u8,
     code: String,
     message: String,
 }
 
 fn bad(message: impl Into<String>) -> Failure {
     Failure {
+        exit_code: exit::INPUT,
         code: "acnet.input".into(),
+        message: message.into(),
+    }
+}
+
+/// A request the verb understood and refuses to compute (exit 4).
+fn refused(code: &str, message: impl Into<String>) -> Failure {
+    Failure {
+        exit_code: exit::REFUSED,
+        code: code.into(),
         message: message.into(),
     }
 }
@@ -88,20 +108,18 @@ const TWO_POW_53: f64 = 9_007_199_254_740_992.0;
 /// strict canonical-JSON readers refuse `-0.0`.
 fn num(v: f64, path: &str) -> Result<String, Failure> {
     if !v.is_finite() {
-        return Err(Failure {
-            code: "acnet.non_finite_report".into(),
-            message: format!(
-                "report field {path} is {v}, which JSON cannot carry; the run is refused"
-            ),
-        });
+        return Err(refused(
+            "acnet.non_finite_report",
+            format!("report field {path} is {v}, which JSON cannot carry; the run is refused"),
+        ));
     }
     if v.abs() >= TWO_POW_53 {
-        return Err(Failure {
-            code: "acnet.report_out_of_range".into(),
-            message: format!(
+        return Err(refused(
+            "acnet.report_out_of_range",
+            format!(
                 "report field {path} is {v:?}, at or above 2^53 in magnitude; the run is refused"
             ),
-        });
+        ));
     }
     let v = if v == 0.0 { 0.0 } else { v };
     Ok(format!("{v:?}"))
@@ -323,7 +341,7 @@ fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
     })
 }
 
-fn parse_request(text: &str) -> Result<NetworkSpec, Failure> {
+fn parse_request(text: &str, cards: &line::Cards) -> Result<(NetworkSpec, line::Lines), Failure> {
     let root = J::parse(text).map_err(|e| bad(e.to_string()))?;
     object(
         &root,
@@ -334,6 +352,7 @@ fn parse_request(text: &str) -> Result<NetworkSpec, Failure> {
             "reference",
             "nodes",
             "elements",
+            "tolerances",
         ],
         "request",
     )?;
@@ -346,20 +365,28 @@ fn parse_request(text: &str) -> Result<NetworkSpec, Failure> {
     let frequency_hz = field(&root, "frequency_hz", "request")?
         .as_f64()
         .ok_or_else(|| bad("request.frequency_hz must be a number"))?;
-    let elements = field(&root, "elements", "request")?
+    let mut lines = line::Lines::default();
+    line::parse_tolerances(&root, &mut lines)?;
+    let items = field(&root, "elements", "request")?
         .as_array()
-        .ok_or_else(|| bad("request.elements must be an array"))?
-        .iter()
-        .enumerate()
-        .map(|(i, e)| parse_element(e, i))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(NetworkSpec {
+        .ok_or_else(|| bad("request.elements must be an array"))?;
+    let mut elements = Vec::with_capacity(items.len());
+    for (i, e) in items.iter().enumerate() {
+        elements.push(match e.get("kind").and_then(J::as_str) {
+            Some("line") => line::parse_line(e, i, frequency_hz, cards, &mut lines)?,
+            Some("remote_return") => line::parse_remote_return(e, i, &mut lines)?,
+            _ => parse_element(e, i)?,
+        });
+    }
+    line::check(&lines)?;
+    let spec = NetworkSpec {
         frequency_hz,
         convention: parse_convention(field(&root, "convention", "request")?)?,
         reference: string(&root, "reference", "request")?,
         nodes: strings(&root, "nodes", "request")?,
         elements,
-    })
+    };
+    Ok((spec, lines))
 }
 
 fn error_code(e: &AcNetError) -> &'static str {
@@ -404,7 +431,12 @@ fn opt(v: Option<f64>, path: &str) -> Result<String, Failure> {
     v.map_or_else(|| Ok("null".into()), |x| num(x, path))
 }
 
-fn render(spec: &NetworkSpec, r: &NetworkReport) -> Result<String, Failure> {
+fn render(
+    spec: &NetworkSpec,
+    r: &NetworkReport,
+    lines: &line::Lines,
+    cards: &line::Cards,
+) -> Result<String, Failure> {
     let mut out = format!(
         "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":[",
         quote(RESULT_SCHEMA),
@@ -475,9 +507,10 @@ fn render(spec: &NetworkSpec, r: &NetworkReport) -> Result<String, Failure> {
         .collect::<Vec<_>>()
         .join(",");
     let u = &r.domain.uncertainty;
-    let _ = write!(
+    let line_fields = line::render(lines, r, cards)?;
+    let _ = writeln!(
         out,
-        "],\"residuals\":{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":[{predicates}],\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},\"no_claim\":{}}}\n",
+        "],\"residuals\":{{\"kcl_max_abs_a\":{},\"kcl_relative\":{},\"power_balance_abs_va\":{},\"power_balance_relative\":{}}},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":[{predicates}],\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}\"no_claim\":{}}}",
         num(r.residuals.kcl_max_abs, "residuals.kcl_max_abs_a")?,
         num(r.residuals.kcl_relative, "residuals.kcl_relative")?,
         opt(
@@ -504,7 +537,7 @@ fn render(spec: &NetworkSpec, r: &NetworkReport) -> Result<String, Failure> {
     Ok(out)
 }
 
-fn diagnostic(exit_code: u8, failure: &Failure, json_mode: bool) -> CommandOutput {
+fn diagnostic(failure: &Failure, json_mode: bool) -> CommandOutput {
     let stderr = if json_mode {
         format!(
             "{{\"schema\":{},\"code\":{},\"message\":{}}}\n",
@@ -516,10 +549,32 @@ fn diagnostic(exit_code: u8, failure: &Failure, json_mode: bool) -> CommandOutpu
         format!("{}: {}\n", failure.code, failure.message)
     };
     CommandOutput {
-        exit_code,
+        exit_code: failure.exit_code,
         stdout: String::new(),
         stderr,
     }
+}
+
+/// `<request.json>` followed by any number of `--materials <pack>` pairs.
+fn arguments(args: &[OsString]) -> Result<(&OsString, Vec<OsString>), Failure> {
+    let usage = || Failure {
+        exit_code: exit::USAGE,
+        code: "acnet.usage".into(),
+        message: HELP.into(),
+    };
+    let (request, rest) = args.split_first().ok_or_else(usage)?;
+    if request.to_str().is_some_and(|s| s.starts_with("--")) {
+        return Err(usage());
+    }
+    let mut materials = Vec::with_capacity(rest.len() / 2);
+    let mut rest = rest.iter();
+    while let Some(flag) = rest.next() {
+        match rest.next() {
+            Some(pack) if flag == "--materials" => materials.push(pack.clone()),
+            _ => return Err(usage()),
+        }
+    }
+    Ok((request, materials))
 }
 
 pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
@@ -539,28 +594,26 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             stderr: String::new(),
         };
     }
-    if args.len() != 1 {
-        return diagnostic(
-            exit::USAGE,
-            &Failure {
-                code: "acnet.usage".into(),
-                message: HELP.into(),
-            },
-            json_mode,
-        );
-    }
+    let (request, materials) = match arguments(args) {
+        Ok(parsed) => parsed,
+        Err(f) => return diagnostic(&f, json_mode),
+    };
     let mut text = String::new();
-    let read = File::open(std::path::Path::new(&args[0]))
+    let read = File::open(std::path::Path::new(request))
         .and_then(|f| f.take(MAX_INPUT_BYTES + 1).read_to_string(&mut text));
     if let Err(e) = read {
-        return diagnostic(exit::INPUT, &bad(e.to_string()), json_mode);
+        return diagnostic(&bad(e.to_string()), json_mode);
     }
     if text.len() as u64 > MAX_INPUT_BYTES {
-        return diagnostic(exit::INPUT, &bad("request exceeds 16 MiB"), json_mode);
+        return diagnostic(&bad("request exceeds 16 MiB"), json_mode);
     }
-    let spec = match parse_request(&text) {
-        Ok(s) => s,
-        Err(f) => return diagnostic(exit::INPUT, &f, json_mode),
+    let cards = match line::Cards::admit(&materials) {
+        Ok(cards) => cards,
+        Err(f) => return diagnostic(&f, json_mode),
+    };
+    let (spec, lines) = match parse_request(&text, &cards) {
+        Ok(parsed) => parsed,
+        Err(f) => return diagnostic(&f, json_mode),
     };
     let gate = CancelGate::new();
     let solved = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
@@ -579,29 +632,26 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         fs_acnet::solve(&spec, &cx)
     });
     match solved {
-        Ok(report) => match render(&spec, &report) {
+        Ok(report) => match render(&spec, &report, &lines, &cards) {
             Ok(stdout) => CommandOutput {
                 exit_code: exit::SUCCESS,
                 stdout,
                 stderr: String::new(),
             },
-            Err(failure) => diagnostic(exit::REFUSED, &failure, json_mode),
+            Err(failure) => diagnostic(&failure, json_mode),
         },
-        Err(e) => {
-            let code = if matches!(e, AcNetError::Cancelled) {
-                exit::CANCELLED
-            } else {
-                exit::REFUSED
-            };
-            diagnostic(
-                code,
-                &Failure {
-                    code: error_code(&e).into(),
-                    message: e.to_string(),
+        Err(e) => diagnostic(
+            &Failure {
+                exit_code: if matches!(e, AcNetError::Cancelled) {
+                    exit::CANCELLED
+                } else {
+                    exit::REFUSED
                 },
-                json_mode,
-            )
-        }
+                code: error_code(&e).into(),
+                message: e.to_string(),
+            },
+            json_mode,
+        ),
     }
 }
 

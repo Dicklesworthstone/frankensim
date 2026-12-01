@@ -290,8 +290,10 @@ from that. A return outside the bundle needs inter-segment coupling
 (B-W2-LINE-REMOTE). This crate takes resistivity as a number and never
 reads a material card. Stranding factors and arrangements are the
 caller's statements, never defaults. The GMD validity tolerance is the
-caller's too. Card resolution at the operating temperature (App. B.3 at
-each card point, refused outside each card's span), the descriptor-level
-refusals (magnetic raceway, random in conduit, undeclared remote-return
-geometry) and the `acnet` verb's `line` descriptor are the last
-B-W1-LINE-01 landing.
+caller's too. Several things live in fs-cli's `acnet` verb, in its `line`
+and `remote_return` element kinds:
+- card resolution at the operating temperature;
+- App. B.3 at each card point, and the refusals outside each card's span;
+- the descriptor-level refusals: magnetic raceway, random in conduit and
+  undeclared remote-return geometry.
+fs-cli's CONTRACT documents them.
