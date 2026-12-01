@@ -96,3 +96,6 @@ validity	eta-a-e2	temperature_known	0	0	1
 scalar	diameter-ej46-e2	anderson-beausoleil-2024-ej46	diameter_ej46_stand_in_e2	0.001118	m	constant
 uncertainty	diameter-ej46-e2	unstated	-	-	-	-
 validity	diameter-ej46-e2	temperature_known	0	0	1
+scalar	scale-length-ab2-fret4	woodhouse-2004-manufacturer	scale_length_ab2_fret4	0.515905	m	constant
+uncertainty	scale-length-ab2-fret4	unstated	-	-	-	-
+validity	scale-length-ab2-fret4	temperature_known	0	0	1

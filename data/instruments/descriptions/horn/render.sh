@@ -99,5 +99,21 @@ if [ "$STAGE" = gesture ]; then
     render "$name"
   done
 fi
+if [ "$STAGE" = hand ]; then
+  # Cupped hand-in-bell + authored horn lip (horn-bb-hand-open.head): verified D4 (ps=1.30, 291.4 Hz) and Db5 (ps=2.34, 559.4 Hz, +15.7 c).
+  for entry in "hand-D4:1.3e0:1.1e4:7.5e3" "hand-Db5:2.34e0:2.2e4:1.6e4"; do
+    IFS=: read -r name tension atk sus <<< "$entry"
+    {
+      printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$RATE" $((RATE * 3))
+      cat "$DIR/horn-bb-hand-open.head"
+      printf 'schedule\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t700\ntracks\t2\n'
+      printf 'track\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n'
+      printf 'event\t0e0\t4e-2\tpressure-pa\t%s\n' "$atk"
+      printf 'event\t1.8e-1\t1.5e-1\tpressure-pa\t%s\n' "$sus"
+      printf 'track\tlip\tpre-stress\ninitial\tmultiplier\t%s\nevents\t0\n' "$tension"
+    } > "$OUT/$name.performance"
+    render "$name"
+  done
+fi
 wait
 ls -l "$OUT"/*.performance | wc -l

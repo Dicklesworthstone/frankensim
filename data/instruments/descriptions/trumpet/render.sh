@@ -153,5 +153,21 @@ for hold in $HOLDS; do
   compose_attack "$OUT/$name.performance" "$HOLD_SECONDS" "$tension" "$attack" "$sustain"
   render "$name"
 done
+# Second-valve A5 (8th partial, 880 Hz): uses trumpet-v2-a5.head (1.5031 m, passive p8 = 838.0 Hz)
+# with pre-stress 3.58 (f_lip = 848.5 Hz, just above p8) and F&T sustain 21.56 kPa (25 kPa attack).
+compose_v2_a5() {
+  local file=$1 seconds=$2
+  {
+    printf 'frankensim-lip-performance-v1\naudio %d %d\n' "$RATE" $((RATE * seconds))
+    cat "$DIR/trumpet-v2-a5.head"
+    printf 'schedule\nfrankensim-gesture-schedule-v1\ncontrol_rate_hz\t700\ntracks\t2\n'
+    printf 'track\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n'
+    printf 'event\t0e0\t4e-2\tpressure-pa\t2.5e4\n'
+    printf 'event\t1.8e-1\t1.5e-1\tpressure-pa\t2.156e4\n'
+    printf 'track\tlip\tpre-stress\ninitial\tmultiplier\t3.58e0\nevents\t0\n'
+  } > "$file"
+}
+compose_v2_a5 "$OUT/hold-v2-A5-t3.58e0.performance" "$HOLD_SECONDS"
+render "hold-v2-A5-t3.58e0"
 wait
 ls -l "$OUT"/*.wav
