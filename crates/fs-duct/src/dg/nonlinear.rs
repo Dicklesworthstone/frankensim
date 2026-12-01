@@ -9,6 +9,7 @@
 use super::{DgDuct, DgMedium, GasState, LglRule};
 use fs_math::det;
 
+mod radiation;
 #[cfg(test)]
 mod tests;
 mod wall;
@@ -25,6 +26,8 @@ pub enum IsentropicBoundary {
     Matched,
     /// Incoming simple-wave pressure above equilibrium [Pa].
     IncomingPressurePa(f64),
+    /// Right-end radiation through the bound circular baffled piston.
+    BaffledPiston,
 }
 
 /// Elementwise blend of DG and dissipative finite-volume subcells.
@@ -92,14 +95,18 @@ impl std::error::Error for IsentropicDgError {}
 /// Energy balance of one accepted isentropic DG step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IsentropicDgStep {
-    /// Acoustic entropy supplied through the end faces [J].
+    /// Acoustic entropy supplied through external end faces [J].
     pub boundary_energy_j: f64,
-    /// Numerical entropy dissipation at element and reflecting faces [J].
+    /// Numerical entropy dissipation at element and boundary faces [J].
     pub interface_dissipation_j: f64,
     /// Numerical entropy dissipation from activated subcell faces [J].
     pub subcell_dissipation_j: f64,
     /// Physical dissipation integrated from the admitted wall slip and drag [J].
     pub wall_dissipation_j: f64,
+    /// Signed work delivered by the duct to the attached radiation model [J].
+    pub outlet_radiation_work_j: f64,
+    /// Irreversible loss in the attached radiation model [J].
+    pub radiation_dissipation_j: f64,
     /// Largest absolute scaled entropy balance residual over all elements.
     pub maximum_relative_residual: f64,
     /// Largest subcell blend used on this step.
@@ -237,6 +244,7 @@ impl Gas {
                 });
             }
             IsentropicBoundary::Matched => 0.0,
+            IsentropicBoundary::BaffledPiston => return None,
             IsentropicBoundary::IncomingPressurePa(pressure) => {
                 let ratio_delta = self.gamma * pressure / self.pressure_scale;
                 if !ratio_delta.is_finite() || ratio_delta <= -1.0 {
@@ -338,6 +346,7 @@ pub struct IsentropicDg {
     faces: Vec<Face>,
     balance: Vec<ElementBalance>,
     wall: Option<wall::Wall>,
+    radiation: Option<radiation::Outlet>,
     blend: Vec<f64>,
     saturated: Vec<usize>,
     minimum_subcell_length: f64,
@@ -455,6 +464,7 @@ impl IsentropicDg {
             faces: vec![Face::default(); elements + 1],
             balance: vec![ElementBalance::default(); elements],
             wall,
+            radiation: None,
             blend: vec![0.0; elements],
             saturated: Vec::with_capacity(elements),
             minimum_subcell_length,
@@ -479,7 +489,31 @@ impl IsentropicDg {
         self.gas.pressure_scale * self.wall.as_ref().map_or(0.0, wall::Wall::stored)
     }
 
-    /// Total relative mechanical entropy and the retained wall storage [J].
+    /// Bind a quiescent circular piston at the right endpoint's actual area.
+    ///
+    /// Subsequent steps require this fixed clock and a right
+    /// [`IsentropicBoundary::BaffledPiston`] condition. The exterior uses the
+    /// interior reference gas in an infinite rigid baffle.
+    pub fn bind_baffled_piston_outlet(&mut self, step_s: f64) -> Result<(), IsentropicDgError> {
+        if self.radiation.is_some() {
+            return Err(IsentropicDgError::Unsupported(
+                "radiation outlet already bound",
+            ));
+        }
+        let area = self.area[self.area.len() - 1];
+        self.radiation = Some(radiation::Outlet::new(self.gas, area, step_s)?);
+        Ok(())
+    }
+
+    /// Current storage in the accepted radiation history [J].
+    #[must_use]
+    pub fn radiation_stored_energy_j(&self) -> f64 {
+        self.radiation
+            .as_ref()
+            .map_or(0.0, radiation::Outlet::stored)
+    }
+
+    /// Total relative mechanical entropy plus wall and radiation storage [J].
     #[must_use]
     pub fn stored_energy_j(&self) -> f64 {
         let fluid: f64 = self
@@ -493,7 +527,9 @@ impl IsentropicDg {
                 volume * (internal + kinetic)
             })
             .sum();
-        self.gas.pressure_scale * fluid + self.wall_stored_energy_j()
+        self.gas.pressure_scale * fluid
+            + self.wall_stored_energy_j()
+            + self.radiation_stored_energy_j()
     }
 
     /// Gauge pressure [Pa] and axial particle velocity [m/s] at an accepted node.
@@ -570,12 +606,20 @@ impl IsentropicDg {
             .gas
             .exterior(first, boundary[0], true)
             .ok_or_else(|| self.node_error(0))?;
-        let right = self
-            .gas
-            .exterior(last, boundary[1], false)
-            .ok_or_else(|| self.node_error(count - 1))?;
         self.faces[0] = self.gas.face(left, first, self.area[0]);
-        self.faces[elements] = self.gas.face(last, right, self.area[count - 1]);
+        let area = self.area[count - 1];
+        let right = if let Some(outlet) = &mut self.radiation {
+            let (trace, face) = outlet.face(self.gas, last, area)?;
+            self.faces[elements] = face;
+            trace
+        } else {
+            let right = self
+                .gas
+                .exterior(last, boundary[1], false)
+                .ok_or_else(|| self.node_error(count - 1))?;
+            self.faces[elements] = self.gas.face(last, right, area);
+            right
+        };
         for (index, condition) in [(0, boundary[0]), (elements, boundary[1])] {
             if condition == IsentropicBoundary::Closed {
                 // The mirror pair has zero mass and entropy flux by symmetry.
@@ -660,7 +704,7 @@ impl IsentropicDg {
     ///
     /// The temporal discrete gradient uses an implicit bounded fixed-point
     /// solve, with a local entropy check before publication. Step refusal
-    /// preserves the accepted nodal state.
+    /// preserves the accepted nodal state and all physical histories.
     pub fn step(
         &mut self,
         dt_s: f64,
@@ -670,6 +714,16 @@ impl IsentropicDg {
             return Err(IsentropicDgError::Unsupported(
                 "positive finite time step required",
             ));
+        }
+        if boundary[0] == IsentropicBoundary::BaffledPiston
+            || (boundary[1] == IsentropicBoundary::BaffledPiston) != self.radiation.is_some()
+        {
+            return Err(IsentropicDgError::Unsupported(
+                "baffled piston requires a bound right outlet",
+            ));
+        }
+        if let Some(outlet) = &mut self.radiation {
+            outlet.prepare(dt_s)?;
         }
         self.prepare_blend()?;
         self.trial.copy_from_slice(&self.state);
@@ -736,6 +790,9 @@ impl IsentropicDg {
                         if let Some(wall) = &mut self.wall {
                             wall.commit();
                         }
+                        if let Some(outlet) = &mut self.radiation {
+                            outlet.commit();
+                        }
                         return Ok(report);
                     }
                     Err(error) => entropy_error = Some(error),
@@ -763,6 +820,8 @@ impl IsentropicDg {
             interface_dissipation_j: 0.0,
             subcell_dissipation_j: 0.0,
             wall_dissipation_j: 0.0,
+            outlet_radiation_work_j: 0.0,
+            radiation_dissipation_j: 0.0,
             maximum_relative_residual: 0.0,
             maximum_blend: 0.0,
         };
@@ -796,8 +855,14 @@ impl IsentropicDg {
             result.maximum_blend = result.maximum_blend.max(self.blend[element]);
         }
         let scale_j = clock * self.gas.pressure_scale;
-        result.boundary_energy_j =
-            (self.faces[0].entropy - self.faces[self.balance.len()].entropy) * scale_j;
+        let right = self.faces[self.balance.len()].entropy;
+        if let Some(outlet) = &self.radiation {
+            result.boundary_energy_j = self.faces[0].entropy * scale_j;
+            result.outlet_radiation_work_j = right * scale_j;
+            result.radiation_dissipation_j = outlet.dissipation();
+        } else {
+            result.boundary_energy_j = (self.faces[0].entropy - right) * scale_j;
+        }
         result.interface_dissipation_j *= scale_j;
         result.subcell_dissipation_j *= scale_j;
         result.wall_dissipation_j *= self.gas.pressure_scale;

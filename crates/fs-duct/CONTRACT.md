@@ -2847,9 +2847,9 @@ the far-field model discrepancy separately.
 `DgDuct<GasState>::nonlinear_isentropic` starts a quiescent, bidirectional
 Euler state on the existing axial elements and LGL rule. The isentropic law
 uses the bound uniform gas as its reference. Each step admits two held
-characteristic or rigid-end conditions. Incoming pressure is gauge pressure
-for the incoming simple wave. Returned node samples give gauge pressure and
-axial particle velocity in SI units.
+characteristic, rigid-end or right-end radiation conditions. Incoming pressure
+is gauge pressure for the incoming simple wave. Returned node samples give
+gauge pressure and axial particle velocity in SI units.
 
 The volume flux uses the entropy-conservative pressure-to-enthalpy divided
 difference and a paired pressure-area source. Element faces use a common
@@ -2861,7 +2861,7 @@ entropy flux. A bounded solve checks every element's entropy residual against
 `1e-14` before it publishes the state. The step reports boundary entropy,
 interface and subcell dissipation, and viscothermal wall loss in joules.
 Overdrive, a step beyond the subcell clock bound, or saturation above the
-declared limit refuses without changing the accepted fields or wall history.
+declared limit refuses without changing accepted fields or physical histories.
 
 This rung admits rigid, continuous-area ducts with uniform reference gas.
 It carries uniform or spatial circular viscothermal channels previously
@@ -2879,6 +2879,27 @@ integrated over the same step. Accepted storage includes the relative
 fluid entropy and quadratic wall memory. Discontinuous junctions, linear
 circuit ports, compliant walls and molecular relaxation require further
 nonlinear coupling.
+
+`bind_baffled_piston_outlet(step_s)` adds a quiescent circular piston at the
+right endpoint's actual area in an infinite rigid baffle using the reference
+gas. Use `IsentropicBoundary::BaffledPiston` at the right endpoint and keep
+the fixed clock for subsequent steps. The outlet solves the subsonic
+outgoing characteristic against the acoustic piston impedance and uses the
+resulting physical flux. Its work is relative stagnation enthalpy times mass
+flow. At the linear limit these coordinates become gauge pressure times
+volume flow. The exterior is a linear acoustic model with this conjugate
+extension at finite amplitude.
+
+The lagged weights come from the shared semicircle impulse quadrature.
+Each lag contributes a quadratic storage window and a nonnegative square
+to the radiation loss. The shared DG face accounts for any excess entropy
+as numerical interface loss. A refused trace, changed clock, or different
+outlet condition leaves the history at the last accepted step.
+`boundary_energy_j` is the signed energy supplied from outside the combined
+fluid, wall and piston state. The report gives signed internal piston work
+as `outlet_radiation_work_j` and irreversible exterior loss as
+`radiation_dissipation_j`. Total storage changes by the supplied energy minus
+interface, subcell, wall and radiation losses.
 
 The 1 Pa limit compares both fields against the original augmented linear
 propagator. It uses gauge pressure divided by `rho c²` and particle velocity
