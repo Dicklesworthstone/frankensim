@@ -45,7 +45,11 @@ Each completed render has a checkpoint. The bench checks the renderer, command,
 input cards (including nested hi-hat profiles), WAV and log, then remeasures
 the audio and repeats the comparisons. A changed or incomplete shot runs again.
 The report counts reused shots and includes their original render times in the
-shard budget. A shot interrupted during its solve starts from the beginning.
+shard budget. Before starting any new render, the bench verifies reusable shots
+across every selected piece and reserves their original elapsed time. Missing
+shots receive only the remaining shared allowance. If the reused work already
+exhausts the budget, missing shots receive failed receipts without launching a
+renderer. A shot interrupted during its solve starts from the beginning.
 Custom production kits can reference external inputs and run without checkpoint
 reuse.
 

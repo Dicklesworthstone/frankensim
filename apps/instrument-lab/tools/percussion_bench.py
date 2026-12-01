@@ -300,6 +300,7 @@ def grade_wavs(piece, wav, off_wav, out):
 
 
 def bench(binary, out, budget, selected, kit=None, resume_from=None):
+    deadline = time.monotonic() + budget
     if resume_from is not None and (kit is not None or not resume_from.is_dir()):
         raise ValueError("resuming requires a previous public-kit output directory")
     ref = json.loads(RANGES.read_text())
@@ -313,11 +314,14 @@ def bench(binary, out, budget, selected, kit=None, resume_from=None):
               "scope": list(selected), "pieces": {}, "bench_verdict": "fail"}
     if kit:
         report["kit_manifest_sha256"] = digest(kit)
-    deadline = time.monotonic() + budget
+    planned = []
+    reused_seconds = 0.0
     for piece in selected:
         result = {"bench_verdict": "fail", "shots": [],
                   "unavailable_reference_metrics": ref["pieces"][piece]["unavailable"]}
         report["pieces"][piece] = result
+        pending = []
+        planned.append((piece, result, pending))
         try:
             spec = manifest[KIT_IDS.get(piece, piece)] if kit else public_piece(piece, inputs)
             for shot in cases(piece, spec, cwd, inputs):
@@ -325,13 +329,26 @@ def bench(binary, out, budget, selected, kit=None, resume_from=None):
                 row = None
                 if resume_from is not None and key is not None:
                     row = reuse_render(resume_from, out, shot, key)
+                pending.append((shot, key, row))
+                if row is not None:
+                    reused_seconds += row["wall_seconds"]
+        except (KeyError, ValueError, OSError) as error:
+            result["error"] = f"{piece}: {error}"
+
+    # A reusable shot can follow a missing shot or belong to a later piece.
+    # Charge every verified original render before launching any new process.
+    deadline -= reused_seconds
+    for piece, result, pending in planned:
+        try:
+            for shot, key, row in pending:
                 if row is None:
                     row = render(binary, shot, cwd, out, deadline)
                 if (key is not None and "metrics" in row and "wav_sha256" in row
                         and key == public_render_key(shot, report["renderer_sha256"])):
                     checkpoint(out, row, key)
                 result["shots"].append(row)
-            result["variation"] = check_piece(result["shots"], ref["pieces"][piece], ref["spread_metric"])
+            if "error" not in result:
+                result["variation"] = check_piece(result["shots"], ref["pieces"][piece], ref["spread_metric"])
         except (KeyError, ValueError, OSError) as error:
             result["error"] = f"{piece}: {error}"
     if "snare" in selected:
