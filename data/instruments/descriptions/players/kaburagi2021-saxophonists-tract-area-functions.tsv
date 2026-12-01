@@ -5,10 +5,12 @@
 # [cm^2] perpendicular to the centre line, 40 equal sections, section 1 = glottis end, section 40 = mouthpiece edge
 # (the figures' abscissa "from the glottis to the mouthpiece"). Read off the PDF's vector paths (40 points per curve),
 # each panel's axes calibrated on its own tick marks and labels (largest label-fit residual 7.91e-4 cm^2; points on
-# sections 1..40 within 0.0017); values to the plot's precision, not the MRI's. Tract length [cm], Table 1, in column
-# order: 15.6 15.5 14.9 16.0 15.5 16.0 17.1 18.2 16.0 17.6 17.3 16.8. Pitch during MRI [Hz], Figs. 2 and 3, same
-# order: 285 894 1473 201 658 1105 286 867 1303 197 630 1077. Glottis (Sec. 4.1): A 0.22 cm^2 and 0.25 cm thick
-# (long tube, mid note), B 0.24 cm^2 and 0.30 cm (short tube, mid note).
+# sections 1..40 within 0.0017); values to the plot's precision, not the MRI's. Table 1 tract lengths follow the area columns.
+# tract_length_cm	15.6	15.5	14.9	16.0	15.5	16.0	17.1	18.2	16.0	17.6	17.3	16.8
+# Pitch during MRI [Hz], Figs. 2 and 3, same order: 285 894 1473 201 658 1105 286 867 1303 197 630 1077.
+# Sec. 4.1 glottis rows give the measured configuration, thickness [cm] and area [cm^2].
+# glottis	A_long_mid	0.25	0.22
+# glottis	B_short_mid	0.30	0.24
 section	A_short_low	A_short_mid	A_short_high	A_long_low	A_long_mid	A_long_high	B_short_low	B_short_mid	B_short_high	B_long_low	B_long_mid	B_long_high
 1	0.5331	1.1715	1.2343	1.2441	0.6138	1.3675	1.1796	1.3483	0.6528	1.0011	0.8176	0.8214
 2	0.5405	1.0574	0.9694	0.5675	0.7394	1.3763	1.0703	1.7114	1.0853	1.3294	1.2675	1.1294

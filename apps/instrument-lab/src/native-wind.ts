@@ -51,6 +51,8 @@ import { el } from "./util";
 import { createNativeGasControls } from "./native-wind-gases";
 import { NATIVE_GAS_LIBRARY, loadNativeGasSource, mergeNativeGasSource } from "./native-gas-library.mjs";
 import { createNativeMaterialManifests } from "./native-material-manifests";
+import tractMeasurements from "../../../data/instruments/descriptions/players/kaburagi2021-saxophonists-tract-area-functions.tsv?raw";
+import { applyMeasuredTract, measuredTracts, supportsMeasuredTract } from "./native-player-tract.mjs";
 import { createNativeAtmosphereControls } from "./native-atmosphere";
 import { createNativeStringProfiles } from "./native-string-profiles";
 import { createNativeFiniteGasStringControls } from "./native-finite-gas-string";
@@ -596,10 +598,55 @@ export function createNativeWindPanel(): HTMLElement {
     el("div", {class:"btn-row"}, gasSourceChoice, addGasSource));
   const profiles = createNativeStringProfiles(() => edited());
   const finiteGasString = createNativeFiniteGasStringControls(() => edited());
-  const atmosphere = createNativeAtmosphereControls(currentSource, next => {
+  const writeSource = (next: string): void => {
     source.value = next; loadedSource = next; loadedEditorValue = source.value;
     edited();
-  }, () => controls());
+  };
+  const atmosphere = createNativeAtmosphereControls(currentSource, writeSource, () => controls());
+  const tracts = measuredTracts(tractMeasurements);
+  const posture = el("select", {"aria-label":"Measured player posture"}, ...tracts.map(p => {
+    const [participant, tube, register] = p.name.split("_");
+    return el("option", {value:p.name}, `Player ${participant} · ${tube} tube · ${register} note`);
+  }));
+  const existingReference = el("option", {value:"existing"}, "Keep the source’s player-tract pressure reference");
+  const pressureSite = el("select", {"aria-label":"Pressure reference for the player tract"},
+    el("option", {value:""}, "Choose pressure reference…"), existingReference,
+    el("option", {value:"mouth"}, "Mouth pressure"), el("option", {value:"lung"}, "Pressure at the far end"));
+  const tau = el("input", {type:"number", min:"0", step:"any", "aria-label":"Mouth-pressure regulation time in seconds"});
+  const timing = el("label", {}, "Regulation time (s)", tau);
+  const glottis = el("input", {type:"checkbox"});
+  const glottisLabel = el("span");
+  const sourceDetails = el("p", {class:"small muted"});
+  const applyTract = el("button", {type:"button", class:"btn"}, "Apply player tract");
+  const tractStatus = el("p", {class:"small", role:"status", "aria-live":"polite"});
+  const tractInputs = el("fieldset", {class:"nw-gas-fields"}, el("legend", {}, "Measured player vocal tract"),
+    el("p", {class:"small muted"}, "Use a saxophonist’s measured airway upstream of the valve. The study used a saxophone mouthpiece on an 18 or 28 cm tube. Selecting a posture replaces the tract sections in the performance source. ",
+      el("a", {href:"https://doi.org/10.1250/ast.42.83", target:"_blank", rel:"noopener"}, "Kaburagi et al. (2021)")),
+    el("label", {}, "MRI profile", posture), sourceDetails,
+    el("label", {}, glottis, " ", glottisLabel),
+    el("label", {}, "Where the gesture pressure acts", pressureSite), timing, applyTract, tractStatus);
+  const chosenTract = () => tracts.find(p => p.name === posture.value)!;
+  const refreshTractChoice = (): void => {
+    const p = chosenTract();
+    sourceDetails.textContent = `40 sections · ${(p.lengthM * 100).toFixed(1)} cm from the glottis to the mouthpiece.`;
+    const measuredAt = p.glottis.posture.split("_").slice(1).join(" ");
+    glottisLabel.textContent = p.glottis.posture === p.name ? "Include glottis measured in this posture"
+      : `Use this player’s glottis from the ${measuredAt} posture as a proxy`;
+    timing.hidden = pressureSite.value !== "mouth";
+  };
+  posture.addEventListener("change", () => { glottis.checked = false; refreshTractChoice(); });
+  pressureSite.addEventListener("change", refreshTractChoice);
+  refreshTractChoice();
+  applyTract.addEventListener("click", () => {
+    const p = chosenTract();
+    try {
+      if (!pressureSite.value) throw new Error("Choose where the performance’s blowing pressure acts.");
+      const pressure = pressureSite.value === "mouth" ? {kind:"mouth" as const, tauS:tau.valueAsNumber}
+        : {kind:pressureSite.value === "lung" ? "lung" as const : "existing" as const};
+      writeSource(applyMeasuredTract(currentSource(), p, pressure, glottis.checked));
+      tractStatus.textContent = `Applied ${p.name} to the performance source.`;
+    } catch (error) { tractStatus.textContent = message(error); }
+  });
   // Reuse the same record editor for original attached gas files. Applying the
   // gas draft changes this editor; Apply source edit publishes bytes and identity
   // together through replaceAttachedSource, preserving every source association.
@@ -663,6 +710,8 @@ export function createNativeWindPanel(): HTMLElement {
     gasSourceChoice.disabled = addGasSource.disabled = locked;
     materials.setDisabled(locked);
     materials.setAvailable(status?.supportsMaterialManifests === true);
+    tractInputs.hidden = selectedRenderer() !== "wind" || !supportsMeasuredTract(currentSource());
+    tractInputs.disabled = locked;
     atmosphere.setDisabled(otherEdit);
     atmosphere.element.hidden = heated;
     profiles.element.hidden = selectedRenderer() !== "strings";
@@ -680,6 +729,11 @@ export function createNativeWindPanel(): HTMLElement {
     render.textContent = active ? "Rendering…" : "Render WAV";
   };
   const edited = (): void => {
+    tractStatus.textContent = "";
+    existingReference.disabled = !/^[ \t]*player_tract[ \t]/m.test(currentSource());
+    if (existingReference.disabled && pressureSite.value === "existing") pressureSite.value = "";
+    else if (!existingReference.disabled && !pressureSite.value) pressureSite.value = "existing";
+    refreshTractChoice();
     atmosphere.refresh(currentSource());
     sourceInfo.textContent = `${sourceName} · ${new TextEncoder().encode(currentSource()).byteLength.toLocaleString()} bytes`;
     if (renderedSource !== null) {
@@ -1217,7 +1271,7 @@ export function createNativeWindPanel(): HTMLElement {
         " · ", el("a", {href: "https://github.com/Dicklesworthstone/frankensim/blob/main/crates/fs-couple/examples/material_strings/MEASURED_STRINGS.md", target: "_blank", rel: "noopener"}, "Measured string source recipe"),
         " · ", el("a", {href: "https://github.com/Dicklesworthstone/frankensim/tree/main/crates/fs-couple/examples/finite_gas_string", target: "_blank", rel: "noopener"}, "Heated string source-pack instructions"),
         " · ", el("a", { href: "https://github.com/Dicklesworthstone/frankensim/tree/main/apps/instrument-lab#native-wind-and-string-renderer", target: "_blank", rel: "noopener" }, "Local renderer setup"))),
-    atmosphere.element,
+    atmosphere.element, tractInputs,
     el("div", { class: "nw-source-head" }, el("label", { for: "native-wind-source" }, "Performance source"),
       sourceInfo),
     source, attachmentPanel, attachmentEditor, materials.element, profiles.element, finiteGasString.element, gasLibrary, gas.element, decimation,
