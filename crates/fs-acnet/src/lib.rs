@@ -24,7 +24,10 @@
 //! [`factor`] keeps the factorization: a [`FactoredNetwork`] gives the
 //! steady state and, with [`FactoredNetwork::thevenin`], the open-circuit
 //! voltages and driving-point and transfer impedances at named nodes, one
-//! unit-injection solve per terminal with the stored factor.
+//! unit-injection solve per terminal with the stored factor. With
+//! [`FactoredNetwork::fault`] it applies a fault (bolted and impedance
+//! branches between any nodes) by compensation in incidence form, after
+//! canonicalizing the bolted branches; many faults reuse one factor.
 //!
 //! The steady state solves KCL at every unknown node group with one dense
 //! complex LU (`fs_la::eigen_complex`). The report gives node voltages,
@@ -39,12 +42,15 @@
 //!
 //! This is the linear steady state (B-W0-ACNET-01), with the currents of
 //! ideal constraints and the constraint-stamped formulation (B-W1-ACNET-02
-//! slice 1) and Thevenin equivalents (slice 2). Fault studies,
-//! transformers, nonlinear loads, islanded and open-conductor solves are
-//! later landings; requests that need them are refused with typed errors,
-//! never approximated.
+//! slice 1), Thevenin equivalents (slice 2) and fault solves on the network
+//! as declared, taken as fixed and linear (slice 3). Fault-model
+//! preparation (time regimes, source fault representations), transformers,
+//! nonlinear loads, islanded and open-conductor solves are later landings;
+//! requests that need them are refused with typed errors, never
+//! approximated.
 
 mod constraint;
+mod fault;
 pub mod line;
 mod solve;
 mod thevenin;
@@ -53,6 +59,9 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
+pub use fault::{
+    FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
+};
 pub use solve::{
     AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
 };
@@ -237,6 +246,15 @@ pub enum IndeterminateReason {
     /// ideal sources on one node group, or an ideal source across the
     /// reference group. Their split is physically undetermined.
     ParallelIdealSources,
+    /// The constraint lies on a loop that holds a bolted fault branch (a
+    /// fault authored pairwise around a loop, a repeated branch, or one
+    /// joining two held voltages that agree). The fault's terminal currents
+    /// are reported; the split among the loop's members is undetermined.
+    BoltedLoop,
+    /// A bolted fault branch whose terminals the network already joins by
+    /// ideal connections: it changes nothing, so it carries no determined
+    /// current and no duty.
+    FaultAcrossIdealConnection,
 }
 
 /// Terminal currents of one element.
@@ -497,6 +515,12 @@ pub enum AcNetError {
         /// The terminal as asked.
         node: String,
     },
+    /// The fault compensation matrix `Z_F + A^T Z_bus A` is numerically
+    /// singular after canonicalization (never read as a short).
+    FaultRankLoss {
+        /// Elimination step at which the pivot vanished.
+        pivot_index: usize,
+    },
     /// Cancelled through the execution context.
     Cancelled,
 }
@@ -566,6 +590,10 @@ impl fmt::Display for AcNetError {
             Self::UnknownTerminal { node } => {
                 write!(f, "Thevenin terminal {node:?} is not a declared node")
             }
+            Self::FaultRankLoss { pivot_index } => write!(
+                f,
+                "the fault compensation matrix is numerically singular at elimination step {pivot_index}"
+            ),
             Self::Cancelled => f.write_str("cancelled"),
         }
     }

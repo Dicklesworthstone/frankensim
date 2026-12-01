@@ -408,10 +408,22 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::Unsupported { .. } => "acnet.unsupported",
         AcNetError::FloatingIsland { .. } => "acnet.floating_island",
         AcNetError::TooLarge { .. } => "acnet.too_large",
-        AcNetError::NumericalRankLoss { .. } => "acnet.numerical_rank_loss",
+        AcNetError::NumericalRankLoss { .. } | AcNetError::FaultRankLoss { .. } => {
+            "acnet.numerical_rank_loss"
+        }
         AcNetError::NonFiniteSolution => "acnet.non_finite_solution",
         AcNetError::UnknownTerminal { .. } => "acnet.unknown_terminal",
         AcNetError::Cancelled => "acnet.cancelled",
+    }
+}
+
+/// The receipt's `indeterminate` string for a current KCL leaves free.
+fn indeterminate_code(reason: IndeterminateReason) -> &'static str {
+    match reason {
+        IndeterminateReason::IdealLoop => "ideal_loop",
+        IndeterminateReason::ParallelIdealSources => "parallel_ideal_sources",
+        IndeterminateReason::BoltedLoop => "bolted_loop",
+        IndeterminateReason::FaultAcrossIdealConnection => "fault_across_ideal_connection",
     }
 }
 
@@ -466,13 +478,9 @@ fn render(
                 complex_array(c, &format!("elements[{i}].currents_into_terminals"))?,
                 "null".to_string(),
             ),
-            ElementCurrents::Indeterminate(reason) => (
-                "null".to_string(),
-                quote(match reason {
-                    IndeterminateReason::IdealLoop => "ideal_loop",
-                    IndeterminateReason::ParallelIdealSources => "parallel_ideal_sources",
-                }),
-            ),
+            ElementCurrents::Indeterminate(reason) => {
+                ("null".to_string(), quote(indeterminate_code(*reason)))
+            }
         };
         let power = absorbed_power(e.power_absorbed, &format!("elements[{i}].power_absorbed"))?;
         let _ = write!(

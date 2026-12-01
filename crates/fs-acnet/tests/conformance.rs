@@ -1,19 +1,23 @@
-//! fs-acnet conformance (B-W0-ACNET-01, B-W1-ACNET-02 slices 1 and 2): O0
+//! fs-acnet conformance (B-W0-ACNET-01, B-W1-ACNET-02 slices 1 to 3): O0
 //! structural invariants, O1 closed-form oracles computed independently of
 //! the nodal solve, and planted negatives for every refusal class. The
 //! constraint-stamped solve is held to the node-merging one on the same
 //! networks, and to the same refusals. Thevenin equivalents are held to
 //! closed forms (App. B.1), to inserted injections and to the theorem with
-//! loads attached. One JSONL verdict per case.
+//! loads attached. Faults by compensation are held to closed forms
+//! (split-phase loops, return splits, App. B.1) and to direct insertion,
+//! and bolted canonicalization to its typed outcomes. One JSONL verdict per
+//! case.
 //!
 //! No-claim boundary: these cases show the linear algebra and the merging
 //! close on small networks with known answers. They are not evidence that
 //! any real installation's impedances, or the linear model, are right.
 
 use fs_acnet::{
-    AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, MAX_CONDUCTORS,
-    NetworkReport, NetworkSpec, PhasorConvention, Symmetry, TheveninAtBus, assemble, factor, solve,
-    solve_constraint_stamped,
+    AcNetError, Element, ElementCurrents, ElementKind, FaultBranch, FaultReport,
+    IndeterminateReason, MAX_CONDUCTORS, NetworkReport, NetworkSpec, PhasorConvention,
+    RedundantConstraint, RedundantKind, Symmetry, TerminalCurrent, TheveninAtBus, assemble, factor,
+    solve, solve_constraint_stamped,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -1030,16 +1034,19 @@ fn b1_switchboard(z_pct: f64, pu: f64, motors: bool) -> NetworkSpec {
     spec(&["gnd", "sa", "sb", "sc", "a", "b", "c"], elements)
 }
 
-#[test]
-fn o1_b1_transformer_on_an_infinite_bus() {
-    // I_FL = 2,000 kVA / (sqrt 3 x 480 V), and the motor group adds
-    // 1,500 kVA / (sqrt 3 x 480 V x 0.17). The bolted three-phase current
-    // of each phase is |V_open / Z_th|. App. B.1 prints them rounded to the
-    // ampere (47,490 and 58,634 from rounded intermediates).
+/// One App. B.1 case: name, %Z, prefault voltage in pu, with the motor
+/// group, the closed-form bolted current per phase, and B.1's printed value.
+type B1Case = (&'static str, f64, f64, bool, f64, f64);
+
+/// App. B.1's eight corner cases. I_FL = 2,000 kVA / (sqrt 3 x 480 V), and
+/// the motor group adds 1,500 kVA / (sqrt 3 x 480 V x 0.17). B.1 prints
+/// the currents rounded to the ampere (47,490 and 58,634 from rounded
+/// intermediates).
+fn b1_cases() -> [B1Case; 8] {
     let i_fl = 2.0e6 / (3.0_f64.sqrt() * 480.0);
     let i_m = 1.5e6 / (3.0_f64.sqrt() * 480.0 * 0.17);
     let (c57, ul) = (0.0575 * 0.925, 0.0575 * 0.90);
-    let cases = [
+    [
         ("c57-nameplate", 0.0575, 1.0, false, i_fl / 0.0575, 41_837.0),
         ("c57-z-low", c57, 1.0, false, i_fl / c57, 45_229.0),
         ("c57-corner", c57, 1.05, false, 1.05 * i_fl / c57, 47_490.0),
@@ -1069,8 +1076,13 @@ fn o1_b1_transformer_on_an_infinite_bus() {
             1.05 * (i_fl / c57 + i_m),
             58_634.0,
         ),
-    ];
-    for (name, z_pct, pu, motors, want, printed) in cases {
+    ]
+}
+
+#[test]
+fn o1_b1_transformer_on_an_infinite_bus() {
+    // The bolted three-phase current of each phase is |V_open / Z_th|.
+    for (name, z_pct, pu, motors, want, printed) in b1_cases() {
         let t = thevenin_at(&b1_switchboard(z_pct, pu, motors), &["a", "b", "c"]).unwrap();
         let currents: Vec<f64> = (0..3)
             .map(|i| (t.v_open[i] / t.z_ohm[i * 3 + i]).abs())
@@ -1267,6 +1279,603 @@ fn thevenin_refusals_and_cancellation() {
     });
     verdict(
         "thevenin-cancel/after-factor",
+        got == Err(AcNetError::Cancelled),
+        &format!("{got:?}"),
+    );
+}
+
+fn through(id: &str, from: &str, to: &str, z: C64) -> FaultBranch {
+    FaultBranch {
+        id: id.into(),
+        from: from.into(),
+        to: to.into(),
+        z_ohm: z,
+    }
+}
+
+fn bolted(id: &str, from: &str, to: &str) -> FaultBranch {
+    through(id, from, to, C64::ZERO)
+}
+
+/// `branches` applied to `spec` by compensation, from a fresh factor.
+fn fault_on(spec: &NetworkSpec, branches: &[FaultBranch]) -> Result<FaultReport, AcNetError> {
+    with_cx(&CancelGate::new(), |cx| {
+        factor(spec, cx)?.fault(branches, cx)
+    })
+}
+
+fn into_fault(r: &FaultReport, node: &str) -> TerminalCurrent {
+    r.terminals
+        .iter()
+        .find(|t| t.node == node)
+        .expect("terminal in report")
+        .current_into_fault
+}
+
+fn terminal(r: &FaultReport, node: &str) -> C64 {
+    match into_fault(r, node) {
+        TerminalCurrent::Computed(i) => i,
+        other @ TerminalCurrent::Indeterminate(_) => panic!("{node}: {other:?}"),
+    }
+}
+
+fn branch<'a>(r: &'a FaultReport, id: &str) -> &'a ElementCurrents {
+    &r.branches
+        .iter()
+        .find(|b| b.id == id)
+        .expect("branch in report")
+        .currents
+}
+
+/// The fault's labels, its branch laws, and the post-fault network's KCL
+/// and power balance (fault branches included).
+fn fault_integrity(case: &str, r: &FaultReport) {
+    let scale = r
+        .network
+        .node_voltages
+        .iter()
+        .fold(1.0_f64, |m, n| m.max(n.voltage.abs()));
+    verdict(
+        &format!("{case}/branch-law"),
+        r.branch_law_max_abs <= 1e-12 * scale,
+        &format!("{:e} V of {scale} V", r.branch_law_max_abs),
+    );
+    verdict(
+        &format!("{case}/labels"),
+        r.method == "compensation_incidence"
+            && r.fault_model == "as_declared(fixed_linear)"
+            && r.network.domain.model == "linear-phasor-fault-compensation-v1"
+            && r.network
+                .domain
+                .predicates
+                .contains(&"fault.fixed_linear_as_declared")
+            && !r.no_claim.is_empty(),
+        r.network.domain.model,
+    );
+    integrity(case, &r.network);
+}
+
+/// The branches inserted as elements: a bolted one as an ideal
+/// connection, an impedance one as an impedance.
+fn inserted(s: &NetworkSpec, branches: &[FaultBranch]) -> NetworkSpec {
+    let mut s = s.clone();
+    for b in branches {
+        s.elements.push(if b.z_ohm == C64::ZERO {
+            tie(&b.id, &b.from, &b.to)
+        } else {
+            imp(&b.id, &b.from, &b.to, b.z_ohm)
+        });
+    }
+    s
+}
+
+/// O0: compensation equals a direct solve with the branches inserted, in
+/// every voltage and every determined current (fault branches included),
+/// and the two agree on which currents are indeterminate.
+fn compensation_equals_insertion(
+    case: &str,
+    s: &NetworkSpec,
+    branches: &[FaultBranch],
+) -> FaultReport {
+    let r = fault_on(s, branches).unwrap();
+    let direct = run(&inserted(s, branches)).unwrap();
+    let rel = |x: C64, y: C64| (x - y).abs() / x.abs().max(y.abs()).max(1.0);
+    let mut worst = 0.0_f64;
+    let mut differ = Vec::new();
+    for n in &direct.node_voltages {
+        worst = worst.max(rel(v(&r.network, &n.node), n.voltage));
+    }
+    for e in &direct.elements {
+        let ours = r
+            .network
+            .elements
+            .iter()
+            .chain(&r.branches)
+            .find(|x| x.id == e.id)
+            .expect("element or branch");
+        match (&ours.currents, &e.currents) {
+            (ElementCurrents::Computed(a), ElementCurrents::Computed(b)) => {
+                for (&x, &y) in a.iter().zip(b) {
+                    worst = worst.max(rel(x, y));
+                }
+            }
+            (ElementCurrents::Indeterminate(_), ElementCurrents::Indeterminate(_)) => {}
+            _ => differ.push(e.id.clone()),
+        }
+    }
+    verdict(
+        &format!("o0-compensation/{case}/equals-insertion"),
+        differ.is_empty() && worst <= 1e-10,
+        &format!("largest relative deviation {worst:e}, determinacy differs at {differ:?}"),
+    );
+    fault_integrity(&format!("o0-compensation/{case}"), &r);
+    r
+}
+
+/// A hand-built 120/240 V split-phase source: two ideal 120 V legs on a
+/// common neutral (the reference), each leg and the neutral behind its own
+/// impedance. The service neutral n is bonded to the ground bar g by the
+/// main bonding jumper; feeders run to a subpanel whose neutral bar pn and
+/// ground bar pe are kept apart. pe is fed by the EGC, and with `raceway`
+/// also by a metal raceway in parallel. `loads` adds L1-N, L2-N and L1-L2
+/// loads at the subpanel.
+fn split_phase_service(loads: bool, raceway: bool) -> NetworkSpec {
+    let mut elements = vec![
+        src("leg1", "s1", c(120.0, 0.0)),
+        src("leg2", "s2", c(-120.0, 0.0)),
+        imp("zt1", "s1", "l1", c(0.01, 0.03)),
+        imp("zt2", "s2", "l2", c(0.012, 0.032)),
+        imp("ztn", "gnd", "n", c(0.008, 0.01)),
+        tie("mbj", "n", "g"),
+        imp("f1", "l1", "p1", c(0.05, 0.02)),
+        imp("f2", "l2", "p2", c(0.055, 0.021)),
+        imp("fn", "n", "pn", c(0.05, 0.02)),
+        imp("egc", "g", "pe", c(0.08, 0.025)),
+    ];
+    if raceway {
+        elements.push(imp("rw", "g", "pe", c(0.2, 0.15)));
+    }
+    if loads {
+        elements.extend([
+            imp("ld1", "p1", "pn", c(14.4, 2.0)),
+            imp("ld2", "p2", "pn", c(28.8, 0.0)),
+            imp("ld12", "p1", "p2", c(9.6, 4.0)),
+        ]);
+    }
+    spec(
+        &[
+            "gnd", "s1", "s2", "l1", "l2", "n", "g", "p1", "p2", "pn", "pe",
+        ],
+        elements,
+    )
+}
+
+#[test]
+fn o1_split_phase_faults_at_a_subpanel() {
+    // With no load, each fault current is its source EMF over the series
+    // impedance of its loop. The subpanel's N bar is not the reference.
+    let (z1, z2, zn) = (c(0.01, 0.03), c(0.012, 0.032), c(0.008, 0.01));
+    let (f1, f2, fneu, egc, rw) = (
+        c(0.05, 0.02),
+        c(0.055, 0.021),
+        c(0.05, 0.02),
+        c(0.08, 0.025),
+        c(0.2, 0.15),
+    );
+    let (v1, v2) = (c(120.0, 0.0), c(-120.0, 0.0));
+    let s = split_phase_service(false, false);
+
+    let r = fault_on(&s, &[bolted("F", "p1", "p2")]).unwrap();
+    let want = (v1 - v2) / (z1 + f1 + f2 + z2);
+    verdict(
+        "o1-split-fault/l1-l2",
+        close(terminal(&r, "p1"), want, 1e-12)
+            && close(terminal(&r, "p2"), -want, 1e-12)
+            && close(computed(&r.network, "fn")[0], C64::ZERO, 1e-12),
+        &format!("{:?} vs {want:?}", r.terminals),
+    );
+    fault_integrity("o1-split-fault/l1-l2", &r);
+
+    for (name, from, emf, leg) in [("l1-n", "p1", v1, z1 + f1), ("l2-n", "p2", v2, z2 + f2)] {
+        let r = fault_on(&s, &[bolted("F", from, "pn")]).unwrap();
+        let want = emf / (leg + fneu + zn);
+        // The neutral feeder brings it back from pn to n.
+        verdict(
+            &format!("o1-split-fault/{name}"),
+            close(terminal(&r, from), want, 1e-12)
+                && close(computed(&r.network, "fn")[1], want, 1e-12),
+            &format!("{:?} vs {want:?}", r.terminals),
+        );
+        fault_integrity(&format!("o1-split-fault/{name}"), &r);
+    }
+
+    // L1 to the subpanel enclosure: home over the EGC, the MBJ and the
+    // neutral impedance; the subpanel neutral carries nothing.
+    let r = fault_on(&s, &[bolted("F", "p1", "pe")]).unwrap();
+    let want = v1 / (z1 + f1 + egc + zn);
+    verdict(
+        "o1-split-fault/l1-egc",
+        close(terminal(&r, "p1"), want, 1e-12)
+            && close(computed(&r.network, "mbj")[1], want, 1e-12)
+            && close(computed(&r.network, "fn")[0], C64::ZERO, 1e-12),
+        &format!("{:?} vs {want:?}", r.terminals),
+    );
+    fault_integrity("o1-split-fault/l1-egc", &r);
+
+    // With a raceway beside the EGC, the return splits inversely to their
+    // impedances, and the MBJ still carries all of it.
+    let r = fault_on(
+        &split_phase_service(false, true),
+        &[bolted("F", "p1", "pe")],
+    )
+    .unwrap();
+    let parallel = egc * rw / (egc + rw);
+    let want = v1 / (z1 + f1 + parallel + zn);
+    let (by_egc, by_rw) = (want * rw / (egc + rw), want * egc / (egc + rw));
+    verdict(
+        "o1-split-fault/return-split",
+        close(terminal(&r, "p1"), want, 1e-12)
+            && close(computed(&r.network, "egc")[1], by_egc, 1e-12)
+            && close(computed(&r.network, "rw")[1], by_rw, 1e-12)
+            && close(computed(&r.network, "mbj")[1], want, 1e-12),
+        &format!(
+            "egc {:?} vs {by_egc:?}, raceway {:?} vs {by_rw:?}",
+            computed(&r.network, "egc"),
+            computed(&r.network, "rw")
+        ),
+    );
+    fault_integrity("o1-split-fault/return-split", &r);
+
+    // An impedance fault adds its impedance to the loop.
+    let rf = c(0.5, 0.0);
+    let r = fault_on(&s, &[through("F", "p1", "pn", rf)]).unwrap();
+    let want = v1 / (z1 + f1 + fneu + zn + rf);
+    let power = r.branches[0].power_absorbed.unwrap();
+    verdict(
+        "o1-split-fault/l1-n-through-rf",
+        close(terminal(&r, "p1"), want, 1e-12) && close(power, rf * want * want.conj(), 1e-12),
+        &format!("{:?} vs {want:?}, absorbing {power:?}", r.terminals),
+    );
+    fault_integrity("o1-split-fault/l1-n-through-rf", &r);
+}
+
+#[test]
+fn o0_compensation_equals_insertion() {
+    let s = split_phase_service(true, true);
+    for (case, branches) in [
+        ("l1-l2", vec![bolted("F", "p1", "p2")]),
+        ("l1-n", vec![bolted("F", "p1", "pn")]),
+        ("l2-n", vec![bolted("F", "p2", "pn")]),
+        ("l1-egc", vec![bolted("F", "p1", "pe")]),
+        ("l1-n-rf", vec![through("F", "p1", "pn", c(0.4, 0.1))]),
+        (
+            "l1-egc-and-l2-n-rf",
+            vec![
+                bolted("Fa", "p1", "pe"),
+                through("Fb", "p2", "pn", c(0.3, 0.0)),
+            ],
+        ),
+        ("service-l1-to-ground", vec![bolted("F", "l1", "gnd")]),
+    ] {
+        compensation_equals_insertion(&format!("split/{case}"), &s, &branches);
+    }
+    // A nonreciprocal network: compensation needs no symmetry.
+    let s = nonreciprocal_network();
+    for (case, branches) in [
+        ("x-gnd", vec![bolted("F", "x", "gnd")]),
+        ("x-y", vec![bolted("F", "x", "y")]),
+        ("n-w-rf", vec![through("F", "n", "w", c(2.0, -1.0))]),
+        (
+            "x-n-and-y-gnd-rf",
+            vec![
+                bolted("Fa", "x", "n"),
+                through("Fb", "y", "gnd", c(0.7, 0.2)),
+            ],
+        ),
+    ] {
+        compensation_equals_insertion(&format!("nonreciprocal/{case}"), &s, &branches);
+    }
+}
+
+#[test]
+fn o0_bolted_canonicalization() {
+    let s = split_phase_service(true, true);
+
+    // L1-L2, L2-N and N-L1 pairwise: rank 2, so N-L1 is a redundant chord.
+    // The three branches' split is indeterminate; the terminals' currents
+    // equal the one three-terminal fault's, which has the same columns.
+    let looped = [
+        bolted("A", "p1", "p2"),
+        bolted("B", "p2", "pn"),
+        bolted("C", "pn", "p1"),
+    ];
+    let r = compensation_equals_insertion("split/bolted-loop", &s, &looped);
+    let three = fault_on(&s, &looped[..2]).unwrap();
+    let all_loop = ["A", "B", "C"].iter().all(|id| {
+        *branch(&r, id) == ElementCurrents::Indeterminate(IndeterminateReason::BoltedLoop)
+    });
+    let same_terminals = ["p1", "p2", "pn"]
+        .iter()
+        .all(|t| close(terminal(&r, t), terminal(&three, t), 1e-12));
+    verdict(
+        "o0-canonical/bolted-loop",
+        all_loop
+            && same_terminals
+            && r.columns == 2
+            && r.diagnoses
+                == vec![RedundantConstraint {
+                    branch: "C".into(),
+                    terminals: ["pn".into(), "p1".into()],
+                    kind: RedundantKind::Loop,
+                }]
+            && r.network.node_voltages == three.network.node_voltages,
+        &format!("{:?} / {:?}", r.terminals, r.diagnoses),
+    );
+
+    // The same L1-N branch twice: redundant, and the single branch's result.
+    let single = fault_on(&s, &[bolted("A", "p1", "pn")]).unwrap();
+    let twice = fault_on(&s, &[bolted("A", "p1", "pn"), bolted("B", "p1", "pn")]).unwrap();
+    verdict(
+        "o0-canonical/repeated-branch",
+        twice.diagnoses.len() == 1
+            && twice.diagnoses[0].kind == RedundantKind::Loop
+            && twice.network.node_voltages == single.network.node_voltages
+            && close(terminal(&twice, "p1"), terminal(&single, "p1"), 1e-12)
+            && *branch(&twice, "A")
+                == ElementCurrents::Indeterminate(IndeterminateReason::BoltedLoop),
+        &format!("{:?} vs {:?}", twice.terminals, single.terminals),
+    );
+
+    // Across the MBJ's two ends: one node group already. Nothing changes.
+    let r = fault_on(&s, &[bolted("F", "n", "g")]).unwrap();
+    let base = run(&s).unwrap();
+    verdict(
+        "o0-canonical/fault-across-ideal-connection",
+        r.diagnoses.len() == 1
+            && r.diagnoses[0].kind == RedundantKind::FaultAcrossIdealConnection
+            && r.columns == 0
+            && deviation(&r.network, &base) == Some(0.0)
+            && into_fault(&r, "n")
+                == TerminalCurrent::Indeterminate(IndeterminateReason::FaultAcrossIdealConnection),
+        &format!("{:?} / {:?}", r.diagnoses, r.terminals),
+    );
+
+    // Bolted across an ideal source, or between the two legs' sources:
+    // no finite solution in the ideal model, refused naming the branch.
+    for (case, from, to, residual) in [
+        ("across-a-source", "s1", "gnd", 120.0),
+        ("between-sources", "s1", "s2", 240.0),
+    ] {
+        let got = fault_on(&s, &[bolted("F", from, to)]);
+        verdict(
+            &format!("o0-canonical/{case}"),
+            matches!(&got, Err(AcNetError::InconsistentIdealSource { element, emf_residual })
+                if element == "F" && (emf_residual - residual).abs() <= 1e-12 * residual),
+            &format!("{got:?}"),
+        );
+    }
+
+    // Two ideal sources at one EMF, bolted together: consistent, so the
+    // branch is a redundant chord and nothing else changes.
+    let twin = spec(
+        &["gnd", "a", "b"],
+        vec![
+            src("va", "a", c(120.0, 0.0)),
+            src("vb", "b", c(120.0, 0.0)),
+            imp("la", "a", "gnd", c(10.0, 0.0)),
+            imp("lb", "b", "gnd", c(20.0, 0.0)),
+        ],
+    );
+    let r = fault_on(&twin, &[bolted("F", "a", "b")]).unwrap();
+    verdict(
+        "o0-canonical/between-equal-sources",
+        r.diagnoses.len() == 1
+            && r.diagnoses[0].kind == RedundantKind::Loop
+            && *branch(&r, "F") == ElementCurrents::Indeterminate(IndeterminateReason::BoltedLoop)
+            && v(&r.network, "a") == c(120.0, 0.0)
+            && v(&r.network, "b") == c(120.0, 0.0),
+        &format!("{:?}", r.network.elements),
+    );
+}
+
+#[test]
+fn o1_b1_bolted_faults_by_compensation() {
+    // The B.1 switchboard faulted three ways: all three phases authored
+    // pairwise (AB, BC, CA: CA is redundant), the three-terminal fault
+    // (AB, BC), and line to ground. Every phase's terminal current is the
+    // closed form.
+    for (name, z_pct, pu, motors, want, printed) in b1_cases() {
+        let s = b1_switchboard(z_pct, pu, motors);
+        let looped = fault_on(
+            &s,
+            &[
+                bolted("AB", "a", "b"),
+                bolted("BC", "b", "c"),
+                bolted("CA", "c", "a"),
+            ],
+        )
+        .unwrap();
+        let three = fault_on(&s, &[bolted("AB", "a", "b"), bolted("BC", "b", "c")]).unwrap();
+        let ground = fault_on(&s, &[bolted("AG", "a", "gnd")]).unwrap();
+        let currents: Vec<f64> = ["a", "b", "c"]
+            .iter()
+            .map(|p| terminal(&looped, p).abs())
+            .collect();
+        let agree = ["a", "b", "c"]
+            .iter()
+            .all(|p| close(terminal(&looped, p), terminal(&three, p), 1e-12));
+        let to_ground = terminal(&ground, "a").abs();
+        verdict(
+            &format!("o1-b1-fault/{name}"),
+            agree
+                && looped.diagnoses.len() == 1
+                && currents
+                    .iter()
+                    .chain([&to_ground])
+                    .all(|&i| (i - want).abs() <= 1e-12 * want && (i - printed).abs() <= 1.0),
+            &format!(
+                "three-phase {currents:?}, to ground {to_ground} vs {want} (printed {printed})"
+            ),
+        );
+        fault_integrity(&format!("o1-b1-fault/{name}/three-phase"), &looped);
+
+        // All three phases to ground, with a redundant AB closing a loop
+        // through the reference: a and b come from KCL at their buses, and
+        // the reference's share is minus the phases' (balanced: zero).
+        let grounded = fault_on(
+            &s,
+            &[
+                bolted("AG", "a", "gnd"),
+                bolted("BG", "b", "gnd"),
+                bolted("CG", "c", "gnd"),
+                bolted("AB", "a", "b"),
+            ],
+        )
+        .unwrap();
+        let phases: Vec<f64> = ["a", "b", "c"]
+            .iter()
+            .map(|p| terminal(&grounded, p).abs())
+            .collect();
+        let at_reference = terminal(&grounded, "gnd").abs();
+        let looped_through_reference = ["AG", "BG", "AB"].iter().all(|id| {
+            *branch(&grounded, id)
+                == ElementCurrents::Indeterminate(IndeterminateReason::BoltedLoop)
+        });
+        verdict(
+            &format!("o1-b1-fault/{name}/three-phase-to-ground"),
+            looped_through_reference
+                && phases.iter().all(|&i| (i - want).abs() <= 1e-12 * want)
+                && at_reference <= 1e-12 * want,
+            &format!("phases {phases:?}, reference {at_reference:e} vs {want}"),
+        );
+
+        // Unbalanced: A and B to ground with a redundant AB. Every terminal,
+        // the reference's included, equals the loop-free fault's direct sum.
+        let ab_g = [bolted("AG", "a", "gnd"), bolted("BG", "b", "gnd")];
+        let tree = fault_on(&s, &ab_g).unwrap();
+        let looped = fault_on(
+            &s,
+            &[ab_g[0].clone(), ab_g[1].clone(), bolted("AB", "a", "b")],
+        )
+        .unwrap();
+        verdict(
+            &format!("o1-b1-fault/{name}/two-phase-to-ground-loop"),
+            looped.diagnoses.len() == 1
+                && ["a", "b", "gnd"]
+                    .iter()
+                    .all(|t| close(terminal(&looped, t), terminal(&tree, t), 1e-12)),
+            &format!("{:?} vs {:?}", looped.terminals, tree.terminals),
+        );
+    }
+}
+
+#[test]
+fn o0_many_faults_reuse_one_factor() {
+    // One factor serves every fault in turn, each bitwise equal to a fault
+    // from a fresh factor, and the factor's own steady state is untouched.
+    let s = split_phase_service(true, true);
+    let faults = [
+        vec![bolted("F", "p1", "p2")],
+        vec![bolted("F", "p1", "pn")],
+        vec![bolted("F", "p2", "pe")],
+        vec![through("F", "p1", "pe", c(0.2, 0.0))],
+    ];
+    let (reused, steady) = with_cx(&CancelGate::new(), |cx| {
+        let f = factor(&s, cx).unwrap();
+        let reused: Vec<_> = faults.iter().map(|b| f.fault(b, cx)).collect();
+        (reused, f.solve(cx))
+    });
+    let fresh: Vec<_> = faults.iter().map(|b| fault_on(&s, b)).collect();
+    verdict(
+        "o0-fault/one-factor-many-faults",
+        reused.iter().all(Result::is_ok) && reused == fresh && steady == run(&s),
+        "four faults from one factor equal fresh factors; its steady state is unchanged",
+    );
+}
+
+#[test]
+fn fault_refusals_and_cancellation() {
+    let s = split_phase_service(true, false);
+    for (case, branches, ok) in [
+        (
+            "unknown-node",
+            vec![bolted("F", "p1", "nowhere")],
+            (|e: &AcNetError| matches!(e, AcNetError::UnknownNode { element, node } if element == "F" && node == "nowhere"))
+                as fn(&AcNetError) -> bool,
+        ),
+        (
+            "coincident-terminals",
+            vec![bolted("F", "p1", "p1")],
+            |e| matches!(e, AcNetError::DegenerateElement { element, .. } if element == "F"),
+        ),
+        (
+            "non-finite-impedance",
+            vec![through("F", "p1", "pn", c(f64::NAN, 0.0))],
+            |e| matches!(e, AcNetError::NonFinite { field: "z_ohm", .. }),
+        ),
+        ("empty-id", vec![bolted("", "p1", "pn")], |e| {
+            matches!(
+                e,
+                AcNetError::EmptyName {
+                    what: "fault branch",
+                    index: 0
+                }
+            )
+        }),
+        (
+            "duplicate-id",
+            vec![bolted("F", "p1", "pn"), bolted("F", "p2", "pn")],
+            |e| matches!(e, AcNetError::DuplicateElement { id } if id == "F"),
+        ),
+        (
+            "too-many-branches",
+            (0..=MAX_CONDUCTORS)
+                .map(|k| bolted(&format!("F{k}"), "p1", "pn"))
+                .collect(),
+            |e| {
+                matches!(
+                    e,
+                    AcNetError::TooLarge {
+                        what: "fault branches",
+                        ..
+                    }
+                )
+            },
+        ),
+    ] {
+        let got = fault_on(&s, &branches);
+        verdict(
+            &format!("fault-refuse/{case}"),
+            got.as_ref().is_err_and(ok),
+            &format!("{got:?}"),
+        );
+    }
+
+    // A fault impedance that cancels the driving point: Z_F + A^T Z A = 0
+    // exactly, refused as rank loss, never read as a short.
+    let divider = spec(
+        &["gnd", "src", "mid"],
+        vec![
+            src("vs", "src", c(120.0, 0.0)),
+            imp("z1", "src", "mid", c(1.0, 0.0)),
+            imp("z2", "mid", "gnd", c(1.0, 0.0)),
+        ],
+    );
+    let got = fault_on(&divider, &[through("F", "mid", "gnd", c(-0.5, 0.0))]);
+    verdict(
+        "fault-refuse/rank-loss",
+        matches!(got, Err(AcNetError::FaultRankLoss { .. })),
+        &format!("{got:?}"),
+    );
+
+    let gate = CancelGate::new();
+    let got = with_cx(&gate, |cx| {
+        let f = factor(&s, cx)?;
+        gate.request();
+        f.fault(&[bolted("F", "p1", "pn")], cx)
+    });
+    verdict(
+        "fault-cancel/after-factor",
         got == Err(AcNetError::Cancelled),
         &format!("{got:?}"),
     );

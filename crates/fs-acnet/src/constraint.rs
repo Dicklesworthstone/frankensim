@@ -7,10 +7,12 @@
 //! current it carries is the total that the far side injects into ordinary
 //! elements. An edge on a cycle carries a share of a circulating current
 //! that no constraint fixes, so its current is indeterminate:
-//! - [`IndeterminateReason::IdealLoop`] when the cycle holds only ties;
-//! - [`IndeterminateReason::ParallelIdealSources`] when it holds a source
-//!   (two sources on one node group, or a source across the reference
-//!   group).
+//! - [`IndeterminateReason::BoltedLoop`] when it holds a bolted fault
+//!   branch (a fault study's own ideal connections);
+//! - else [`IndeterminateReason::ParallelIdealSources`] when it holds a
+//!   source (two sources on one node group, or a source across the
+//!   reference group);
+//! - else [`IndeterminateReason::IdealLoop`] (only ties).
 //!
 //! The classification depends only on the graph, never on a solve, so the
 //! node-merging and constraint-stamping paths report the same edges as
@@ -20,14 +22,24 @@ use fs_math::c64::C64;
 
 use crate::IndeterminateReason;
 
+/// What an ideal constraint is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeKind {
+    /// An ideal connection or closed switch.
+    Tie,
+    /// An ideal source (a prescribed difference).
+    Source,
+    /// A bolted fault branch.
+    Fault,
+}
+
 /// One ideal constraint between two distinct nodes. Its current is the
 /// current INTO the edge at `a`, which leaves it at `b`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Edge {
     pub(crate) a: usize,
     pub(crate) b: usize,
-    /// An ideal source (a prescribed difference), not a tie.
-    pub(crate) source: bool,
+    pub(crate) kind: EdgeKind,
 }
 
 /// A depth-first spanning forest of the constraint graph, with its bridges.
@@ -156,19 +168,25 @@ fn loop_reasons(nodes: usize, edges: &[Edge], bridge: &[bool]) -> Vec<Option<Ind
         }
     }
     let mut holds_source = vec![false; nodes];
+    let mut holds_fault = vec![false; nodes];
     for (edge, _) in edges.iter().zip(bridge).filter(|(_, b)| !**b) {
-        if edge.source {
-            let root = find(&mut parent, edge.a);
-            holds_source[root] = true;
+        let root = find(&mut parent, edge.a);
+        match edge.kind {
+            EdgeKind::Source => holds_source[root] = true,
+            EdgeKind::Fault => holds_fault[root] = true,
+            EdgeKind::Tie => {}
         }
     }
     edges
         .iter()
         .zip(bridge)
         .map(|(edge, &is_bridge)| {
+            let root = find(&mut parent, edge.a);
             if is_bridge {
                 None
-            } else if holds_source[find(&mut parent, edge.a)] {
+            } else if holds_fault[root] {
+                Some(IndeterminateReason::BoltedLoop)
+            } else if holds_source[root] {
                 Some(IndeterminateReason::ParallelIdealSources)
             } else {
                 Some(IndeterminateReason::IdealLoop)
@@ -200,7 +218,7 @@ mod tests {
         Edge {
             a,
             b,
-            source: false,
+            kind: EdgeKind::Tie,
         }
     }
 
@@ -251,7 +269,11 @@ mod tests {
     fn a_loop_through_a_source_is_parallel_sources_and_others_stay_ties() {
         // Sources 1-0 and 2-0, the tie 1-2 closes them; the tie loop 3-4
         // twice hangs off node 2 through the bridge 2-3.
-        let source = |a, b| Edge { a, b, source: true };
+        let source = |a, b| Edge {
+            a,
+            b,
+            kind: EdgeKind::Source,
+        };
         let edges = [
             source(1, 0),
             source(2, 0),
@@ -265,6 +287,26 @@ mod tests {
         assert_eq!(
             reasons(5, &edges),
             vec![parallel, parallel, parallel, None, loop_, loop_]
+        );
+    }
+
+    #[test]
+    fn a_loop_holding_a_fault_branch_is_a_bolted_loop_even_through_a_source() {
+        // Source 1-0 and the fault 1-0 make one loop; the faults 2-3 and
+        // 3-4 hang off node 1 by the tie 1-2 and close on the tie 4-2.
+        let edge = |a, b, kind| Edge { a, b, kind };
+        let edges = [
+            edge(1, 0, EdgeKind::Source),
+            edge(1, 0, EdgeKind::Fault),
+            tie(1, 2),
+            edge(2, 3, EdgeKind::Fault),
+            edge(3, 4, EdgeKind::Fault),
+            tie(4, 2),
+        ];
+        let bolted = Some(IndeterminateReason::BoltedLoop);
+        assert_eq!(
+            reasons(5, &edges),
+            vec![bolted, bolted, None, bolted, bolted, bolted]
         );
     }
 

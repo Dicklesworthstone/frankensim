@@ -60,9 +60,11 @@ execution contexts).
   source's EMF, zero for a tie). It runs `assemble` first, so it refuses
   exactly what `solve` refuses, plus `TooLarge` when the stamped system
   exceeds `DENSE_N_MAX`.
-- `IndeterminateReason`: `IdealLoop` (a tie on a loop of ties) and
+- `IndeterminateReason`: `IdealLoop` (a tie on a loop of ties),
   `ParallelIdealSources` (an ideal constraint on a loop through an ideal
-  source).
+  source), `BoltedLoop` (a constraint on a loop that holds a bolted fault
+  branch) and `FaultAcrossIdealConnection` (a bolted branch whose
+  terminals are one node group already).
 - `factor(&NetworkSpec, &Cx) -> Result<FactoredNetwork, AcNetError>`
   (B-W1-ACNET-02 slice 2): `assemble` plus the LU factorization, kept.
   `solve` is `factor(spec, cx)?.solve(cx)`.
@@ -77,6 +79,35 @@ execution contexts).
     dead network (ideal sources shorted, every EMF and current-source
     current zero). One solve with the stored factor per distinct unknown
     group among the terminals.
+  - `FactoredNetwork::fault(&[FaultBranch], &Cx) -> Result<FaultReport,
+    AcNetError>` (slice 3): up to `MAX_CONDUCTORS` branches
+    `FaultBranch { id, from, to, z_ohm }` between declared nodes (either
+    may be the reference), bolted when `z_ohm` is exactly zero, applied
+    by compensation in incidence form. With `A` the kept branches'
+    incidence over the unknown groups (column `e_p - e_q`, a held group's
+    entry dropped), `W = Z_bus A` is one solve per column with the stored
+    factor, `I_F = (Z_F + A^T W)^-1 (V_pre[p] - V_pre[q])` over full group
+    voltages, and `V = V_pre - W I_F`. Bolted branches are canonicalized
+    first (Invariants). `FaultReport` gives:
+    - `method` `compensation_incidence`, `fault_model`
+      `as_declared(fixed_linear)` and `no_claim`;
+    - `branches`: each branch's currents into `from` and `to` (KCL's over
+      the constraint graph for a bolted one, `Indeterminate` on a loop)
+      and absorbed power (zero for a bolted one);
+    - `terminals`: each distinct terminal node, in the order first named,
+      with `TerminalCurrent` into the fault there: the sum over its
+      branches; for a terminal whose branches are on a bolted loop, KCL
+      over everything else at the node; at the reference, minus the
+      others' sum;
+    - `diagnoses`: each dropped bolted branch as `RedundantConstraint
+      { branch, terminals, kind }`, `kind` `Loop` or
+      `FaultAcrossIdealConnection`;
+    - `columns` kept, `branch_law_max_abs` (`|V_from - V_to - Z_F I|` over
+      every branch) and `network`, the post-fault `NetworkReport`: every
+      voltage and element current (the return-path split among neutral,
+      EGC, raceway and bonds), with the fault branches in KCL and the
+      power balance. Its model is `linear-phasor-fault-compensation-v1`,
+      and its predicates add `fault.fixed_linear_as_declared`.
   - `FactoredNetwork::assembled()`: the system it factored.
 - `line` (FS-K3 kernels), SI units throughout:
   - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
@@ -171,6 +202,25 @@ execution contexts).
   merged by ideal connections have bitwise-identical rows, columns and
   open-circuit voltages. A reciprocal network gives a symmetric `z_ohm`
   to rounding; a nonreciprocal one need not.
+- Fault canonicalization, before any solve: union-find over the node
+  groups joins each bolted branch's terminals, with every held group (the
+  reference's, each ideal source's) starting as its own class at its held
+  voltage. In declared order, a bolted branch whose terminals are one
+  group already is `redundant_constraint{fault_across_ideal_connection}`:
+  it is dropped everywhere, and the network result is the unfaulted one.
+  One whose terminals are one class already, or two held classes whose
+  voltages agree (`EMF_REL_TOL`), is `redundant_constraint{loop}`: it is
+  dropped from `A`, and the members of its loop are
+  `Indeterminate(BoltedLoop)`, never resolved by a tiny impedance. One
+  joining held classes whose voltages differ is refused. Every other
+  bolted branch, and every impedance branch, is a column of `A`, so `A`'s
+  columns are independent. A loop authored pairwise (L1-L2, L2-N, N-L1)
+  therefore has the columns, voltages and terminal currents of the one
+  three-terminal fault.
+- Compensation equals inserting the fault branches as elements (a bolted
+  one as an ideal connection) and solving, to rounding, and neither needs
+  a symmetric matrix. A fault never changes its factor: faults from one
+  factor are bitwise equal to faults from fresh factors.
 - An exactly symmetric series `Z` yields an exactly symmetric stamp (the
   inverse is symmetrized), so reciprocal networks assemble to a bitwise
   symmetric matrix. Symmetry is checked from the assembly, never inferred
@@ -198,7 +248,15 @@ group), size caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`,
 `DENSE_N_MAX`), numerical rank loss (for example an exactly resonant
 lossless path), non-finite solution, and cancellation. A Thevenin request
 naming an undeclared node is `UnknownTerminal`, and one past
-`MAX_CONDUCTORS` terminals is `TooLarge`.
+`MAX_CONDUCTORS` terminals is `TooLarge`. A fault branch with an empty or
+repeated id, an undeclared or coincident terminal, or a non-finite
+impedance is refused (`EmptyName`, `DuplicateElement`, `UnknownNode`,
+`DegenerateElement`, `NonFinite`), and a fault past `MAX_CONDUCTORS`
+branches is `TooLarge`. A bolted branch between held voltages that differ
+(across an ideal source, or between two of different EMF) is
+`InconsistentIdealSource` naming the branch. `Z_F + A^T Z_bus A`
+singular after canonicalization is `FaultRankLoss`, never read as a
+short.
 
 The `line` kernels refuse with a typed `LineError`:
 - non-finite or non-positive input;
@@ -227,10 +285,11 @@ threading or time source affects the numbers.
 
 `solve` and `solve_constraint_stamped` poll `Cx::checkpoint` before
 assembly, after the solve and before building the report; `factor` before
-assembly; every solve from a `FactoredNetwork` (the steady state and each
-Thevenin column) after it. All of them pass `Cx::is_cancel_requested`
-into the `fs-la` factorization and solve, which poll at every pivot and
-solve row. Cancellation returns
+assembly; every solve from a `FactoredNetwork` (the steady state, each
+Thevenin column and each fault column) after it; a fault also before its
+report. All of them pass `Cx::is_cancel_requested` into the `fs-la`
+factorization and solve, which poll at every pivot and solve row,
+including the fault's small dense solve. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result.
 
 ## Unsafe boundary
@@ -281,10 +340,38 @@ None.
     attached, `V = (I + Z Y_L)^-1 V_open`, equals the loaded solve; one
     factor gives bitwise-equal repeated solves and Thevenin calls, equal
     to `solve`; a reciprocal network's matrix is symmetric.
+- Faults (slice 3):
+  - O1 on a hand-built 120/240 V split-phase source (two ideal 120 V legs
+    on a common neutral, per-leg and neutral impedances, an MBJ, and a
+    subpanel whose N bar is not the reference): L1-L2, L1-N, L2-N, L1-EGC
+    and L1-N through 0.5 ohm, each the EMF over its loop's series
+    impedance; the L1-EGC return split between the EGC and a parallel
+    raceway inversely to their impedances, with the MBJ carrying all of
+    it; the impedance branch absorbing `Rf |I|^2`.
+  - O1 App. B.1 by fault: all eight corner values on every phase, from a
+    three-phase fault authored pairwise (AB, BC, CA, with CA redundant),
+    equal to the three-terminal fault (AB, BC), from a line-to-ground
+    fault, and from a three-phase-to-ground fault with a redundant AB
+    closing a loop through the reference (the reference's share is minus
+    the phases', zero to rounding).
+  - O0: compensation equals insertion on the split-phase service with
+    loads and a raceway (L1-L2, L1-N, L2-N, L1-EGC, an impedance fault, a
+    bolted plus impedance pair, L1 to ground at the service) and on a
+    nonreciprocal network (to ground, inter-terminal, impedance, mixed).
+    Canonicalization: the pairwise loop (one `Loop` diagnosis, all three
+    `BoltedLoop`, the three-terminal fault's voltages bitwise), a repeated
+    branch, a fault across the MBJ (the unfaulted result, bitwise), and
+    a branch between two equal ideal sources (`Loop`). Four faults from
+    one factor equal fresh factors bitwise, and the factor's steady state
+    is unchanged. Every fault case checks its branch laws, labels, KCL and
+    power balance.
 - Planted negatives for every refusal class, each refused the same way by
   both solves; the stamped system past `DENSE_N_MAX` where the merged one
-  fits; an unknown and too many Thevenin terminals; and cancellation of
-  both solves and of Thevenin columns after the factor exists.
+  fits; an unknown and too many Thevenin terminals; every malformed fault
+  branch, a bolted branch across an ideal source and between two sources
+  of different EMF, a fault impedance that cancels the driving point
+  (`FaultRankLoss`); and cancellation of both solves, of Thevenin columns
+  and of a fault after the factor exists.
 
 `tests/line_kernels.rs` logs one JSONL verdict per case:
 
@@ -354,9 +441,16 @@ A small residual shows only that the linear algebra closed. Nothing here is
 evidence that any real installation's impedances, ratings or topology are
 right, that the linear single-frequency model applies (no saturation,
 harmonics, arcing, transients or temperature dependence), or that any
-design is acceptable under any code or listing. Fault, transformer,
-nonlinear-load, islanded and open-conductor studies are later landings and
-are refused, never approximated. A Thevenin equivalent is the linear
+design is acceptable under any code or listing. Fault-model preparation
+(time regimes, each source's and load's fault representation, frozen or
+solved controls, the recorded prefault state: B-W1-ACNET-13), the
+nonlinear fault solve, transformer, nonlinear-load, islanded and
+open-conductor studies are later landings and are refused, never
+approximated. A fault result is one-shot compensation of the network as
+declared (`as_declared(fixed_linear)`): it is exact only if every element
+is fixed and linear, its prefault state is the declared network's own
+steady state, and it claims no time regime, decrement, arcing fault,
+protective-device action or equipment duty. A Thevenin equivalent is the linear
 network's own, at its one frequency: an ideal source in it is an infinite
 bus, a Thevenin source's impedance is whatever the caller stated (a
 motor's X''d among them), and `|V_open / Z|` is a bolted-fault current only

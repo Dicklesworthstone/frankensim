@@ -16,7 +16,7 @@ use fs_exec::Cx;
 use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
-use crate::constraint::{Edge, Forest, independent_edges};
+use crate::constraint::{Edge, EdgeKind, Forest, independent_edges};
 use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult,
     IndeterminateReason, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport, NetworkSpec,
@@ -27,7 +27,7 @@ use crate::{
 /// Relative asymmetry below which the assembled matrix is complex symmetric.
 const SYMMETRY_REL_TOL: f64 = 1e-12;
 /// Relative EMF difference below which two ideal constraints on one group agree.
-const EMF_REL_TOL: f64 = 1e-12;
+pub(crate) const EMF_REL_TOL: f64 = 1e-12;
 /// Evidence estimator identity of the node-merging solve.
 const ESTIMATOR: &str = "fs-acnet/dense-lu-nodal-v1";
 /// Result-domain model name of the node-merging solve.
@@ -37,7 +37,7 @@ const STAMPED_ESTIMATOR: &str = "fs-acnet/dense-lu-mna-v1";
 /// Result-domain model name of the constraint-stamped solve.
 const STAMPED_MODEL: &str = "linear-phasor-mna-v1";
 /// Validity predicates every successful solve has checked.
-const PREDICATES: [&str; 5] = [
+pub(crate) const PREDICATES: [&str; 5] = [
     "convention.rms_plus_jwt",
     "elements.linear_single_frequency",
     "topology.every_node_connected",
@@ -78,12 +78,16 @@ struct PreparedElement {
 /// factors. Exposed so conformance tests can inspect the assembly.
 #[derive(Debug, Clone)]
 pub struct AssembledNetwork {
-    nodes: Vec<String>,
+    /// Declared node names, sorted.
+    pub(crate) nodes: Vec<String>,
     /// Index of the reference node.
-    reference: usize,
-    node_group: Vec<usize>,
+    pub(crate) reference: usize,
+    /// The group of each node.
+    pub(crate) node_group: Vec<usize>,
     group_nodes: Vec<Vec<usize>>,
-    known: Vec<Option<C64>>,
+    /// The held voltage of each known group (the reference's, and each
+    /// ideal source's); `None` for an unknown group.
+    pub(crate) known: Vec<Option<C64>>,
     unknown_of_group: Vec<Option<usize>>,
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
@@ -122,13 +126,16 @@ impl AssembledNetwork {
             .collect()
     }
 
+    /// The index of the declared node `name`, if it is declared.
+    pub(crate) fn node_index(&self, name: &str) -> Option<usize> {
+        self.nodes
+            .binary_search_by(|node| node.as_str().cmp(name))
+            .ok()
+    }
+
     /// The node group of the declared node `name`, if it is declared.
     pub(crate) fn group_of(&self, name: &str) -> Option<usize> {
-        let n = self
-            .nodes
-            .binary_search_by(|node| node.as_str().cmp(name))
-            .ok()?;
-        Some(self.node_group[n])
+        Some(self.node_group[self.node_index(name)?])
     }
 
     /// The unknown that holds `group`'s voltage; `None` for a known group
@@ -138,7 +145,7 @@ impl AssembledNetwork {
     }
 
     /// The ideal constraints as graph edges, with the element of each.
-    fn constraint_edges(&self) -> (Vec<Edge>, Vec<usize>) {
+    pub(crate) fn constraint_edges(&self) -> (Vec<Edge>, Vec<usize>) {
         let mut edges = Vec::new();
         let mut owner = Vec::new();
         for (i, e) in self.elements.iter().enumerate() {
@@ -146,12 +153,12 @@ impl AssembledNetwork {
                 Prepared::Tie { a, b } => Edge {
                     a,
                     b,
-                    source: false,
+                    kind: EdgeKind::Tie,
                 },
                 Prepared::Ideal { pos, neg, .. } => Edge {
                     a: pos,
                     b: neg,
-                    source: true,
+                    kind: EdgeKind::Source,
                 },
                 Prepared::Stamped(_) | Prepared::Open => continue,
             };
@@ -161,8 +168,24 @@ impl AssembledNetwork {
         (edges, owner)
     }
 
+    /// Each group's and each node's net current INTO stamped elements,
+    /// from their terminal currents `stamped`.
+    pub(crate) fn stamped_draws(&self, stamped: &[Option<Vec<C64>>]) -> (Vec<C64>, Vec<C64>) {
+        let mut group_sum = vec![C64::ZERO; self.known.len()];
+        let mut injection = vec![C64::ZERO; self.nodes.len()];
+        for (e, currents) in self.elements.iter().zip(stamped) {
+            if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
+                for (r, &i) in c.iter().enumerate() {
+                    group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
+                    injection[s.nodes[r]] = injection[s.nodes[r]] + i;
+                }
+            }
+        }
+        (group_sum, injection)
+    }
+
     /// Each stamped element's terminal currents at the node voltages `v`.
-    fn stamped_currents(&self, v: &[C64]) -> Vec<Option<Vec<C64>>> {
+    pub(crate) fn stamped_currents(&self, v: &[C64]) -> Vec<Option<Vec<C64>>> {
         self.elements
             .iter()
             .map(|e| match &e.prepared {
@@ -205,7 +228,7 @@ fn degenerate(element: &str, reason: &'static str) -> AcNetError {
 }
 
 /// Union-find with the smaller index as root (deterministic).
-fn find(parent: &mut [usize], mut x: usize) -> usize {
+pub(crate) fn find(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
         x = parent[x];
@@ -853,16 +876,7 @@ impl FactoredNetwork {
 
         // Per-group KCL sums over unknown groups, and each node's draw into
         // ordinary elements.
-        let mut group_sum = vec![C64::ZERO; groups];
-        let mut injection = vec![C64::ZERO; asm.nodes.len()];
-        for (e, currents) in asm.elements.iter().zip(&stamped) {
-            if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
-                for (r, &i) in c.iter().enumerate() {
-                    group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
-                    injection[s.nodes[r]] = injection[s.nodes[r]] + i;
-                }
-            }
-        }
+        let (group_sum, injection) = asm.stamped_draws(&stamped);
         let kcl_max_abs = (0..groups)
             .filter(|&g| asm.unknown_of_group[g].is_some())
             .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
@@ -883,8 +897,10 @@ impl FactoredNetwork {
                 kcl_max_abs,
                 matrix: &asm.y_uu,
                 unknowns: asm.unknowns(),
+                extra: &[],
                 model: MODEL,
                 estimator: ESTIMATOR,
+                predicates: &PREDICATES,
             },
         ))
     }
@@ -1021,30 +1037,38 @@ pub fn solve_constraint_stamped(
             kcl_max_abs,
             matrix: &matrix,
             unknowns: m,
+            extra: &[],
             model: STAMPED_MODEL,
             estimator: STAMPED_ESTIMATOR,
+            predicates: &PREDICATES,
         },
     ))
 }
 
 /// What one solve path found, before the report is built.
-struct Solution<'a> {
+pub(crate) struct Solution<'a> {
     /// Every node's voltage.
-    voltages: Vec<C64>,
+    pub(crate) voltages: Vec<C64>,
     /// Each stamped element's terminal currents (`None` for the others).
-    stamped: Vec<Option<Vec<C64>>>,
-    edges: &'a [Edge],
-    /// The element of each edge.
-    owner: &'a [usize],
+    pub(crate) stamped: Vec<Option<Vec<C64>>>,
+    /// The network's ideal constraints first (one per entry of `owner`),
+    /// then any a fault study adds.
+    pub(crate) edges: &'a [Edge],
+    /// The element of each of the network's edges.
+    pub(crate) owner: &'a [usize],
     /// Each edge's current into its `a` terminal (physical for bridges).
-    edge_current: Vec<C64>,
-    indeterminate: &'a [Option<IndeterminateReason>],
-    kcl_max_abs: f64,
+    pub(crate) edge_current: Vec<C64>,
+    pub(crate) indeterminate: &'a [Option<IndeterminateReason>],
+    pub(crate) kcl_max_abs: f64,
     /// The factored matrix, for the symmetry check.
-    matrix: &'a [C64],
-    unknowns: usize,
-    model: &'static str,
-    estimator: &'static str,
+    pub(crate) matrix: &'a [C64],
+    pub(crate) unknowns: usize,
+    /// Results outside the network's elements (fault branches): counted
+    /// in the current scale and the power balance, reported elsewhere.
+    pub(crate) extra: &'a [ElementResult],
+    pub(crate) model: &'static str,
+    pub(crate) estimator: &'static str,
+    pub(crate) predicates: &'a [&'static str],
 }
 
 /// Each element's currents and absorbed power, in element order.
@@ -1098,10 +1122,11 @@ fn element_results(asm: &AssembledNetwork, s: &Solution<'_>) -> Vec<ElementResul
     results
 }
 
-fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport {
+pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport {
     let results = element_results(asm, s);
     let current_scale = results
         .iter()
+        .chain(s.extra)
         .filter_map(|r| match &r.currents {
             ElementCurrents::Computed(c) => Some(c),
             ElementCurrents::Indeterminate(_) => None,
@@ -1114,17 +1139,21 @@ fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport {
     } else {
         kcl_max_abs
     };
-    let (power_balance_abs, power_balance_relative) =
-        if results.iter().all(|r| r.power_absorbed.is_some()) {
-            let (sum, mag) = results
-                .iter()
-                .filter_map(|r| r.power_absorbed)
-                .fold((C64::ZERO, 0.0_f64), |(s, m), p| (s + p, m + p.abs()));
-            let abs = sum.abs();
-            (Some(abs), Some(if mag > 0.0 { abs / mag } else { 0.0 }))
-        } else {
-            (None, None)
-        };
+    let (power_balance_abs, power_balance_relative) = if results
+        .iter()
+        .chain(s.extra)
+        .all(|r| r.power_absorbed.is_some())
+    {
+        let (sum, mag) = results
+            .iter()
+            .chain(s.extra)
+            .filter_map(|r| r.power_absorbed)
+            .fold((C64::ZERO, 0.0_f64), |(s, m), p| (s + p, m + p.abs()));
+        let abs = sum.abs();
+        (Some(abs), Some(if mag > 0.0 { abs / mag } else { 0.0 }))
+    } else {
+        (None, None)
+    };
 
     let node_voltages = asm
         .nodes
@@ -1161,7 +1190,7 @@ fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport {
         },
         domain: ResultDomain {
             model: s.model,
-            predicates: PREDICATES.to_vec(),
+            predicates: s.predicates.to_vec(),
             uncertainty: UncertaintyComponents {
                 numerical: UncertaintyState::RelativeEstimate(kcl_relative),
                 parameter_variability: UncertaintyState::NotStated,
