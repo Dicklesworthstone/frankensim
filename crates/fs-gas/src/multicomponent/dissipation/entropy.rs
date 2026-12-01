@@ -415,8 +415,9 @@ pub struct ClosedStorageEntropy<'a> {
     account: EntropyTracker,
 }
 
-/// Outward transport through the right face during one two-stage SSP step.
+/// Outward transport through one exterior face during a two-stage SSP step.
 /// The entropy coordinate belongs to the account that measured the transfer.
+#[derive(Clone)]
 pub struct StorageOutletTransfer {
     input: Dd,
     species_input: [Dd; MAX_SPECIES],
@@ -427,6 +428,64 @@ pub struct StorageOutletTransfer {
     pub source_entropy_j_k: f64,
     /// Energy available to the exterior mechanical port relative to its bath [J].
     pub available_work_j: f64,
+}
+
+/// Area-integrated stage fluxes in the positive axial direction and the
+/// thermodynamic traces that supply those fluxes.
+pub struct StorageExteriorFace<'a> {
+    /// First and second SSP thermodynamic traces.
+    pub traces: [Cell<'a>; 2],
+    /// The conservative flux of each SSP stage.
+    pub fluxes: [&'a [f64]; 2],
+    /// Stationary reference state for the mechanical work chart.
+    pub reservoir: Cell<'a>,
+    /// Face cross section [m²].
+    pub area_m2: f64,
+}
+
+/// One entropy account with separate end transfers in left-to-right order.
+pub struct StorageExteriorTrial<'a> {
+    account: ClosedStorageEntropy<'a>,
+    transfers: [Option<StorageOutletTransfer>; 2],
+}
+
+impl StorageExteriorTrial<'_> {
+    /// The two outward transfers evaluated in this trial's source chart.
+    pub fn transfers(&self) -> &[Option<StorageOutletTransfer>; 2] {
+        &self.transfers
+    }
+
+    /// Admit a trial against the sum of its measured exterior transfers.
+    pub fn admit_trial<const VISIT: bool>(
+        self,
+        trial: &[Conserved],
+        wall_entropy_change_j_k: f64,
+        visit: impl FnMut(usize, f64, f64),
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<(MolecularEntropyReport, [Option<StorageOutletTransfer>; 2]), FlowError> {
+        let Self { account, transfers } = self;
+        let total = match &transfers {
+            [Some(left), Some(right)] => {
+                let mut total = left.clone();
+                total.input = total.input + right.input;
+                for i in 0..account.gas.species_count() {
+                    total.species_input[i] = total.species_input[i] + right.species_input[i];
+                    total.throughput[i] = total.throughput[i] + right.throughput[i];
+                }
+                Some(total)
+            }
+            [Some(face), None] | [None, Some(face)] => Some(face.clone()),
+            [None, None] => None,
+        };
+        let report = account.admit::<VISIT>(
+            trial,
+            wall_entropy_change_j_k,
+            total.as_ref(),
+            visit,
+            &mut cancelled,
+        )?;
+        Ok((report, transfers))
+    }
 }
 
 /// Fixed-volume gas entropy account bound to one measured outlet transfer.
@@ -547,6 +606,26 @@ impl MixtureGas {
 }
 
 impl<'a> ClosedStorageEntropy<'a> {
+    /// Measure either or both axial faces in a single storage reference.
+    pub fn measure_exterior(
+        self,
+        faces: [Option<StorageExteriorFace<'_>>; 2],
+        dt_s: f64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<StorageExteriorTrial<'a>, FlowError> {
+        let [left, right] = faces;
+        let left = left
+            .map(|face| self.measure_face(face, dt_s, -1.0, &mut cancelled))
+            .transpose()?;
+        let right = right
+            .map(|face| self.measure_face(face, dt_s, 1.0, &mut cancelled))
+            .transpose()?;
+        Ok(StorageExteriorTrial {
+            account: self,
+            transfers: [left, right],
+        })
+    }
+
     /// Integrate the original source entropy efforts on the very same
     /// area-integrated stage fluxes that advance the gas. The stationary
     /// reservoir effort minus the trace effort, times the reservoir
@@ -559,6 +638,36 @@ impl<'a> ClosedStorageEntropy<'a> {
         [area_m2, dt_s]: [f64; 2],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<StorageOutletTrial<'a>, FlowError> {
+        let transfer = self.measure_face(
+            StorageExteriorFace {
+                traces,
+                fluxes,
+                reservoir,
+                area_m2,
+            },
+            dt_s,
+            1.0,
+            &mut cancelled,
+        )?;
+        Ok(StorageOutletTrial {
+            account: self,
+            transfer,
+        })
+    }
+
+    fn measure_face(
+        &self,
+        face: StorageExteriorFace<'_>,
+        dt_s: f64,
+        normal: f64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<StorageOutletTransfer, FlowError> {
+        let StorageExteriorFace {
+            traces,
+            fluxes,
+            reservoir,
+            area_m2,
+        } = face;
         if !positive(area_m2) || !positive(dt_s) {
             return Err(FlowError::EntropyDomain("invalid exterior step measure"));
         }
@@ -585,7 +694,8 @@ impl<'a> ClosedStorageEntropy<'a> {
         let mut energy = Dd::ZERO;
         let mut species_input = [Dd::ZERO; MAX_SPECIES];
         let mut throughput = [Dd::ZERO; MAX_SPECIES];
-        let weight = Dd::from_f64(0.5 * dt_s);
+        let weight = Dd::from_f64(0.5 * dt_s * normal);
+        let absolute_weight = Dd::from_f64(0.5 * dt_s);
         for (trace, flux) in traces.into_iter().zip(fluxes) {
             let p = self.gas.decode_cell(trace, None, &mut cancelled)?;
             let trace_effort = effort(trace, p, &mut cancelled)?;
@@ -596,7 +706,7 @@ impl<'a> ClosedStorageEntropy<'a> {
             energy = energy + weight * Dd::from_f64(flux[n + 1]);
             for (i, &mass_flux) in flux[..n].iter().enumerate() {
                 species_input[i] = species_input[i] - weight * Dd::from_f64(mass_flux);
-                throughput[i] = throughput[i] + weight * Dd::from_f64(mass_flux.abs());
+                throughput[i] = throughput[i] + absolute_weight * Dd::from_f64(mass_flux.abs());
             }
         }
         let mut source = outward_entropy;
@@ -606,17 +716,13 @@ impl<'a> ClosedStorageEntropy<'a> {
                 - species_input[i] / Dd::from_f64(model.molar_mass().value())
                     * Dd::from_f64(self.account.reference_entropy[i]);
         }
-        let transfer = StorageOutletTransfer {
+        Ok(StorageOutletTransfer {
             input: -outward_entropy,
             species_input,
             throughput,
             energy_j: scalar(energy)?,
             source_entropy_j_k: scalar(source)?,
             available_work_j: scalar(Dd::from_f64(primitive.temperature) * chart_work)?,
-        };
-        Ok(StorageOutletTrial {
-            account: self,
-            transfer,
         })
     }
 

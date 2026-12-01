@@ -1,5 +1,6 @@
 //! Full-energy SSP-RK2 with transactional source-state admission.
 
+use super::acoustic::{AcousticBoundary, AcousticTrace, DgEulerAcousticReport};
 use super::capture::Capture;
 use super::radiation::{DgEulerRadiationReport, RadiationFace, RadiationOutlet};
 use super::thermal::DgEulerThermalReport;
@@ -7,7 +8,7 @@ use super::viscous::{DgEulerViscousReport, ViscousWall};
 use super::{DgEulerShockCapture, DgEulerSpatial};
 use fs_gas::multicomponent::{
     ClosedStorageEntropy, Conserved, Error, MixtureEntropyControl, MixtureEntropyReport,
-    StorageOutletTransfer, StorageOutletTrial,
+    StorageExteriorFace, StorageExteriorTrial, StorageOutletTransfer,
 };
 use fs_math::dd::Dd;
 
@@ -43,13 +44,23 @@ pub struct DgEulerStep {
     pub thermal: Option<DgEulerThermalReport>,
     /// Actual exterior transfer and passive radiation balance at a bound mouth.
     pub radiation: Option<DgEulerRadiationReport>,
+    /// Actual outward exchange at each driven or matched acoustic face.
+    /// The inlet is first and the right termination is second.
+    pub acoustic: [Option<DgEulerAcousticReport>; 2],
+}
+
+#[derive(Default)]
+struct BoundaryBalance {
+    energy_out: f64,
+    radiation: Option<DgEulerRadiationReport>,
+    acoustic: [Option<DgEulerAcousticReport>; 2],
 }
 
 struct StepBalance {
     entropy: MixtureEntropyReport,
     energy: f64,
     minimum: f64,
-    radiation: Option<DgEulerRadiationReport>,
+    boundaries: BoundaryBalance,
 }
 
 /// Physical entropy balance in a common source-normalized chart [J/K].
@@ -84,6 +95,8 @@ pub struct DgEulerStepper<'a> {
     stage_rates: Vec<f64>,
     initial_fluxes: Vec<f64>,
     initial_radiation: Option<RadiationFace>,
+    initial_acoustic: [Option<AcousticTrace>; 2],
+    stage_incident_pa: [f64; 2],
     element_entropy: Vec<DgEulerElementEntropy>,
     trial_entropy: Vec<DgEulerElementEntropy>,
     viscous: Option<ViscousWall>,
@@ -130,6 +143,8 @@ impl<'a> DgEulerSpatial<'a> {
             stage_rates: vec![0.0; nodes * (species + 2)],
             initial_fluxes,
             initial_radiation: None,
+            initial_acoustic: [None, None],
+            stage_incident_pa: [0.0; 2],
             element_entropy: Vec::with_capacity(elements),
             trial_entropy: vec![DgEulerElementEntropy::default(); elements],
             viscous: None,
@@ -145,6 +160,35 @@ impl<'a> DgEulerSpatial<'a> {
 }
 
 impl DgEulerStepper<'_> {
+    /// Admit a stationary reservoir for a driven acoustic inlet.
+    /// Advance it with the two incident-pressure samples on the fixed clock.
+    pub fn bind_acoustic_inlet(&mut self, partial_densities: &[f64]) -> Result<(), Error> {
+        if self.spatial.acoustic[0].is_some() {
+            return Err(Error::Invalid(
+                "full-energy acoustic inlet is already bound",
+            ));
+        }
+        self.spatial.acoustic[0] = Some(AcousticBoundary::new(
+            &self.spatial,
+            false,
+            partial_densities,
+        )?);
+        Ok(())
+    }
+
+    /// Admit a matched subsonic right face with no incident acoustic wave.
+    pub fn bind_matched_outlet(&mut self, partial_densities: &[f64]) -> Result<(), Error> {
+        if self.spatial.acoustic[1].is_some() || self.spatial.radiation.is_some() {
+            return Err(Error::Invalid("full-energy outlet is already bound"));
+        }
+        self.spatial.acoustic[1] = Some(AcousticBoundary::new(
+            &self.spatial,
+            true,
+            partial_densities,
+        )?);
+        Ok(())
+    }
+
     /// Select conservative subcell fractions automatically from the acoustic
     /// highest-mode content. The chosen fractions are held through each SSP
     /// step. An enabled sensor uses an empty caller fraction slice.
@@ -169,7 +213,7 @@ impl DgEulerStepper<'_> {
         dt_s: f64,
         ambient_partial_densities_kg_m3: &[f64],
     ) -> Result<(), Error> {
-        if self.spatial.radiation.is_some() {
+        if self.spatial.radiation.is_some() || self.spatial.acoustic[1].is_some() {
             return Err(Error::Invalid("full-energy piston is already bound"));
         }
         self.spatial.radiation = Some(RadiationOutlet::new(
@@ -236,8 +280,45 @@ impl DgEulerStepper<'_> {
         states: &mut [Conserved],
         subcell_fractions: &[f64],
         control: DgEulerStepControl,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<DgEulerStep, Error> {
+        self.advance_with_samples(states, subcell_fractions, control, None, cancelled)
+    }
+
+    /// Apply signed incident pressure at the beginning and end of this clock.
+    /// The two samples belong to the requested duration. A CFL or physical
+    /// refusal returns without shortening the clock or publishing histories.
+    pub fn advance_driven(
+        &mut self,
+        states: &mut [Conserved],
+        subcell_fractions: &[f64],
+        control: DgEulerStepControl,
+        incident_pressure_pa: [f64; 2],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<DgEulerStep, Error> {
+        self.advance_with_samples(
+            states,
+            subcell_fractions,
+            control,
+            Some(incident_pressure_pa),
+            cancelled,
+        )
+    }
+
+    fn advance_with_samples(
+        &mut self,
+        states: &mut [Conserved],
+        subcell_fractions: &[f64],
+        control: DgEulerStepControl,
+        incident_pressure_pa: Option<[f64; 2]>,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<DgEulerStep, Error> {
+        if self.spatial.acoustic[0].is_some() != incident_pressure_pa.is_some() {
+            return Err(Error::Invalid(
+                "drive samples require a bound acoustic inlet",
+            ));
+        }
+        self.stage_incident_pa = incident_pressure_pa.unwrap_or([0.0; 2]);
         let initial_speed = if let Some(capture) = &mut self.capture {
             if !subcell_fractions.is_empty() {
                 return Err(Error::Invalid(
@@ -290,7 +371,7 @@ impl DgEulerStepper<'_> {
         {
             return Err(Error::Invalid("full-energy Euler DG step controls"));
         }
-        let fixed_clock = self.spatial.radiation.is_some();
+        let fixed_clock = self.spatial.radiation.is_some() || self.spatial.acoustic[0].is_some();
         let initial_speed = if wall.is_some() || fixed_clock {
             match preflight_speed {
                 Some(speed) => speed,
@@ -309,11 +390,9 @@ impl DgEulerStepper<'_> {
         if fixed_clock {
             duration_s = control.maximum_duration_s;
             self.check_clock(initial_speed, duration_s, control.cfl)?;
-            self.spatial
-                .radiation
-                .as_mut()
-                .expect("bound piston")
-                .prepare(duration_s)?;
+            if let Some(outlet) = &mut self.spatial.radiation {
+                outlet.prepare(duration_s)?;
+            }
             if wall.is_none() {
                 let speed = self.prepare_transport(states, subcell_fractions, cancelled)?;
                 self.check_clock(speed, duration_s, control.cfl)?;
@@ -363,7 +442,8 @@ impl DgEulerStepper<'_> {
                         minimum_element_entropy_production_relative: balance.minimum,
                         viscous,
                         thermal,
-                        radiation: balance.radiation,
+                        radiation: balance.boundaries.radiation,
+                        acoustic: balance.boundaries.acoustic,
                     });
                 }
                 Err(Error::Cancelled) => return Err(Error::Cancelled),
@@ -390,9 +470,10 @@ impl DgEulerStepper<'_> {
         subcell_fractions: &[f64],
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<f64, Error> {
-        let residual = self.spatial.residual_with_subcell_blend(
+        let residual = self.spatial.residual_stage(
             states,
             subcell_fractions,
+            self.stage_incident_pa[0],
             &mut self.initial_rates,
             cancelled,
         )?;
@@ -403,6 +484,11 @@ impl DgEulerStepper<'_> {
             .radiation
             .as_ref()
             .and_then(|outlet| outlet.face);
+        self.initial_acoustic = self
+            .spatial
+            .acoustic
+            .each_ref()
+            .map(|end| end.as_ref().and_then(|boundary| boundary.trace));
         Ok(residual.maximum_signal_speed_m_s)
     }
 
@@ -479,26 +565,22 @@ impl DgEulerStepper<'_> {
         let wall_change = viscous.storage_change_j
             + thermal.map_or(0.0, |t| t.storage_change_j + t.reservoir_heat_j);
         let wall_entropy = thermal.map_or(0.0, |t| t.wall_entropy_change_j_k);
-        let energy = self.energy_balance(
-            states,
-            wall_change + transport.radiation.map_or(0.0, |r| r.exterior_energy_j),
-        )?;
-        let (entropy, radiation) = if let Some(outlet) = &self.spatial.radiation {
+        let energy = self.energy_balance(states, wall_change + transport.boundaries.energy_out)?;
+        let (entropy, boundaries) = if self.has_exterior() {
             let account = self.spatial.gas.prepare_closed_storage_entropy(
                 states,
                 &self.spatial.volumes,
                 control.entropy,
                 &mut *cancelled,
             )?;
-            let (faces, measured) = self.measure_outlet(outlet, account, dt, &mut *cancelled)?;
-            let (entropy, transfer) = measured.admit_trial::<false>(
+            let measured = self.measure_exterior(account, dt, &mut *cancelled)?;
+            let (entropy, transfers) = measured.admit_trial::<false>(
                 &self.final_trial,
                 wall_entropy,
                 |_, _, _| {},
                 &mut *cancelled,
             )?;
-            let radiation = self.radiation_report(faces, &transfer, dt)?;
-            (entropy, Some(radiation))
+            (entropy, self.boundary_balance(&transfers, dt)?)
         } else {
             let entropy = self.spatial.gas.admit_closed_storage_entropy_with_wall(
                 states,
@@ -508,14 +590,14 @@ impl DgEulerStepper<'_> {
                 control.entropy,
                 &mut *cancelled,
             )?;
-            (entropy, None)
+            (entropy, BoundaryBalance::default())
         };
         Ok((
             StepBalance {
                 entropy,
                 energy,
                 minimum: transport.minimum,
-                radiation,
+                boundaries,
             },
             viscous,
             thermal,
@@ -552,9 +634,10 @@ impl DgEulerStepper<'_> {
             stage.momentum = old.momentum + dt * rate[n];
             stage.energy = old.energy + dt * rate[n + 1];
         }
-        let stage = self.spatial.residual_with_subcell_blend(
+        let stage = self.spatial.residual_stage(
             &self.stage,
             subcell_fractions,
+            self.stage_incident_pa[1],
             &mut self.stage_rates,
             &mut *cancelled,
         )?;
@@ -580,13 +663,14 @@ impl DgEulerStepper<'_> {
             trial.momentum = finish(old.momentum, initial_rate[n], stage_rate[n]);
             trial.energy = finish(old.energy, initial_rate[n + 1], stage_rate[n + 1]);
         }
-        let (entropy, minimum, radiation) = self.measure_entropy(states, control, dt, cancelled)?;
-        let energy = self.energy_balance(states, radiation.map_or(0.0, |r| r.exterior_energy_j))?;
+        let (entropy, minimum, boundaries) =
+            self.measure_entropy(states, control, dt, cancelled)?;
+        let energy = self.energy_balance(states, boundaries.energy_out)?;
         Ok(StepBalance {
             entropy,
             energy,
             minimum,
-            radiation,
+            boundaries,
         })
     }
 
@@ -620,7 +704,7 @@ impl DgEulerStepper<'_> {
         control: DgEulerStepControl,
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<(MixtureEntropyReport, f64, Option<DgEulerRadiationReport>), Error> {
+    ) -> Result<(MixtureEntropyReport, f64, BoundaryBalance), Error> {
         let account = self.spatial.gas.prepare_closed_storage_entropy(
             states,
             &self.spatial.volumes,
@@ -657,26 +741,31 @@ impl DgEulerStepper<'_> {
                 element.storage_change_j_k += change;
                 element.scale_j_k += capacity;
             };
-        let (entropy, outlet) = if let Some(outlet) = &self.spatial.radiation {
-            let (faces, measured) = self.measure_outlet(outlet, account, dt, &mut *cancelled)?;
+        let (entropy, transfers) = if self.has_exterior() {
+            let measured = self.measure_exterior(account, dt, &mut *cancelled)?;
+            let [left, right] = measured.transfers();
+            self.trial_entropy[0].left_transport_j_k = -left
+                .as_ref()
+                .map_or(0.0, StorageOutletTransfer::entropy_j_k);
             self.trial_entropy
                 .last_mut()
                 .expect("admitted outlet element")
-                .right_transport_j_k = measured.transfer().entropy_j_k();
-            let (entropy, transfer) = measured.admit_trial::<true>(
+                .right_transport_j_k = right
+                .as_ref()
+                .map_or(0.0, StorageOutletTransfer::entropy_j_k);
+            measured.admit_trial::<true>(
                 &self.final_trial,
                 0.0,
                 |node, change, capacity| deposit(&mut self.trial_entropy, node, change, capacity),
                 &mut *cancelled,
-            )?;
-            (entropy, Some((faces, transfer)))
+            )?
         } else {
             let entropy = account.admit_trial(
                 &self.final_trial,
                 |node, change, capacity| deposit(&mut self.trial_entropy, node, change, capacity),
                 &mut *cancelled,
             )?;
-            (entropy, None)
+            (entropy, [None, None])
         };
         let mut minimum = f64::INFINITY;
         for (element, ledger) in self.trial_entropy.iter_mut().enumerate() {
@@ -695,55 +784,84 @@ impl DgEulerStepper<'_> {
             }
             minimum = minimum.min(relative);
         }
-        let report = outlet
-            .map(|(faces, transfer)| self.radiation_report(faces, &transfer, dt))
-            .transpose()?;
-        Ok((entropy, minimum, report))
+        Ok((entropy, minimum, self.boundary_balance(&transfers, dt)?))
     }
 
-    fn measure_outlet<'a>(
+    fn has_exterior(&self) -> bool {
+        self.spatial.radiation.is_some() || self.spatial.acoustic.iter().any(Option::is_some)
+    }
+
+    fn measure_exterior<'a>(
         &self,
-        outlet: &RadiationOutlet,
         account: ClosedStorageEntropy<'a>,
         dt: f64,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<([RadiationFace; 2], StorageOutletTrial<'a>), Error> {
-        let faces = [
-            self.initial_radiation
-                .expect("first piston stage assembled"),
-            outlet.face.expect("second piston stage assembled"),
-        ];
+    ) -> Result<StorageExteriorTrial<'a>, Error> {
         let n = self.spatial.gas.species_count();
-        let start = self.initial_fluxes.len() - n - 2;
-        let area = *self
-            .spatial
-            .face_areas
-            .last()
-            .expect("admitted outlet face");
-        let transfer = account.measure_right_outlet(
-            [faces[0].trace(n), faces[1].trace(n)],
-            [
-                &self.initial_fluxes[start..],
-                &self.spatial.exterior_fluxes[start..],
-            ],
-            outlet.reservoir.as_cell(),
-            [area, dt],
-            &mut *cancelled,
-        )?;
-        Ok((faces, transfer))
+        let last = self.initial_fluxes.len() - n - 2;
+        let mut data = [None, None];
+        for (end, start) in [0, last].into_iter().enumerate() {
+            let area_m2 = if end == 0 {
+                self.spatial.face_areas[0]
+            } else {
+                *self
+                    .spatial
+                    .face_areas
+                    .last()
+                    .expect("admitted outlet face")
+            };
+            let fluxes = [
+                &self.initial_fluxes[start..start + n + 2],
+                &self.spatial.exterior_fluxes[start..start + n + 2],
+            ];
+            if let Some(boundary) = &self.spatial.acoustic[end] {
+                let first = self.initial_acoustic[end]
+                    .as_ref()
+                    .expect("first acoustic stage");
+                let second = boundary.trace.as_ref().expect("second acoustic stage");
+                data[end] = Some(StorageExteriorFace {
+                    traces: [first.cell(n), second.cell(n)],
+                    fluxes,
+                    reservoir: boundary.reservoir.as_cell(),
+                    area_m2,
+                });
+            } else if end == 1
+                && let Some(outlet) = &self.spatial.radiation
+            {
+                let first = self.initial_radiation.as_ref().expect("first piston stage");
+                let second = outlet.face.as_ref().expect("second piston stage");
+                data[end] = Some(StorageExteriorFace {
+                    traces: [first.trace(n), second.trace(n)],
+                    fluxes,
+                    reservoir: outlet.reservoir.as_cell(),
+                    area_m2,
+                });
+            }
+        }
+        account.measure_exterior(data, dt, cancelled)
     }
 
-    fn radiation_report(
+    fn boundary_balance(
         &mut self,
-        faces: [RadiationFace; 2],
-        transfer: &StorageOutletTransfer,
+        transfers: &[Option<StorageOutletTransfer>; 2],
         dt: f64,
-    ) -> Result<DgEulerRadiationReport, Error> {
-        self.spatial
-            .radiation
-            .as_mut()
-            .expect("bound piston")
-            .report(faces, transfer, dt)
+    ) -> Result<BoundaryBalance, Error> {
+        let mut report = BoundaryBalance::default();
+        for (side, transfer) in transfers.iter().enumerate() {
+            if let Some(transfer) = transfer {
+                report.energy_out += transfer.energy_j;
+                if self.spatial.acoustic[side].is_some() {
+                    report.acoustic[side] = Some(transfer.into());
+                } else if let Some(outlet) = &mut self.spatial.radiation {
+                    let faces = [
+                        self.initial_radiation.expect("first piston stage"),
+                        outlet.face.expect("second piston stage"),
+                    ];
+                    report.radiation = Some(outlet.report(faces, transfer, dt)?);
+                }
+            }
+        }
+        Ok(report)
     }
 }
 

@@ -1876,3 +1876,512 @@ fn automatic_capture_preserves_resolved_flow_and_defends_the_localized_front() {
         outlet.work_residual_j
     );
 }
+
+fn driven_cylinder(length: f64, radius: f64) -> Duct {
+    Duct {
+        segments: vec![Segment::Cylinder { radius, length }],
+    }
+}
+
+fn drive_pulse(t: f64, period: f64) -> f64 {
+    let phase = std::f64::consts::PI * (t / period).clamp(0.0, 1.0);
+    phase.sin().powi(2)
+}
+
+// Independent linear DG propagation with a characteristic source at the
+// left. Both pressure and volume-velocity traces are forced by the incident
+// pressure. Integrate the piecewise affine stage waveform by Taylor action.
+fn linear_inlet_reference(
+    geometry: &Duct,
+    medium: &GasState,
+    mesh: DgMesh,
+    samples_pa: &[f64],
+    dt: f64,
+    area: f64,
+) -> Vec<[f64; 2]> {
+    let model = DgDuct::new(
+        geometry,
+        medium,
+        mesh,
+        DgBoundary::Matched,
+        DgBoundary::Matched,
+    )
+    .unwrap()
+    .with_viscothermal(WALL_POLES, WALL_BAND_HZ, WALL_FIT)
+    .unwrap();
+    let port = DgDuct::new(
+        geometry,
+        medium,
+        mesh,
+        DgBoundary::Port(PortId(1)),
+        DgBoundary::Matched,
+    )
+    .unwrap();
+    let port_view = port.continuous_operator();
+    let vector = &port_view.ports()[0].1;
+    let view = model.continuous_operator();
+    let nodes = mesh.elements * (mesh.order + 1);
+    let n = view.dimension();
+    let impedance = medium.density * medium.sound_speed / area;
+    let mut forcing = vec![0.0; n];
+    for (i, b) in vector[..nodes].iter().enumerate() {
+        forcing[i] = b / impedance;
+        // On this uniform cylinder Mq = Zc² Mp.
+        forcing[nodes + i] = forcing[i];
+    }
+    let rows: Vec<Vec<_>> = view
+        .generator_per_s()
+        .chunks_exact(n)
+        .map(|row| {
+            row.iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, a)| a != 0.0)
+                .collect()
+        })
+        .collect();
+    let bound = rows
+        .iter()
+        .map(|row| row.iter().map(|(_, a)| a.abs()).sum::<f64>())
+        .fold(0.0_f64, f64::max);
+    let substeps = ((2.0 * dt * bound).ceil() as usize).max(1);
+    let d = dt / substeps as f64;
+    let product = |row: &[(usize, f64)], x: &[f64]| row.iter().map(|&(j, a)| a * x[j]).sum::<f64>();
+    let mut field = vec![0.0; n];
+    let mut term = vec![0.0; n];
+    let mut scratch = vec![0.0; n];
+    for pair in samples_pa.windows(2) {
+        let increment = (pair[1] - pair[0]) / substeps as f64;
+        for sub in 0..substeps {
+            let input = pair[0] + increment * sub as f64;
+            for i in 0..n {
+                term[i] = d * (product(&rows[i], &field) + forcing[i] * input);
+            }
+            for i in 0..n {
+                field[i] += term[i];
+                scratch[i] = 0.5 * d * (product(&rows[i], &term) + forcing[i] * increment);
+            }
+            for i in 0..n {
+                field[i] += scratch[i];
+            }
+            core::mem::swap(&mut term, &mut scratch);
+            for order in 3..=18 {
+                for i in 0..n {
+                    scratch[i] = (d / f64::from(order)) * product(&rows[i], &term);
+                    field[i] += scratch[i];
+                }
+                core::mem::swap(&mut term, &mut scratch);
+            }
+        }
+    }
+    let (pressure, volume) = model.from_energy_coords(&field);
+    pressure
+        .into_iter()
+        .zip(volume)
+        .map(|(p, q)| [p, impedance * q])
+        .collect()
+}
+
+#[test]
+fn driven_one_pascal_matches_viscothermal_linear_dg() {
+    let gas = nitrogen();
+    let (medium, rho0, sound) = matched_nitrogen_medium(&gas);
+    let geometry = driven_cylinder(0.06, WALL_RADIUS);
+    let mesh = DgMesh {
+        elements: 2,
+        order: 5,
+    };
+    let duct = DgDuct::new(
+        &geometry,
+        &medium,
+        mesh,
+        DgBoundary::Closed,
+        DgBoundary::Closed,
+    )
+    .unwrap()
+    .with_viscothermal(WALL_POLES, WALL_BAND_HZ, WALL_FIT)
+    .unwrap();
+    let period = 200e-6;
+    let ambient = gas.conserved(&[rho0], 0.0, medium.pressure).unwrap();
+    let bulk = rho0 * sound.powi(2);
+    let area = std::f64::consts::PI * WALL_RADIUS.powi(2);
+    for steps in [384, 768, 1536] {
+        let dt = period / f64::from(steps);
+        let samples: Vec<_> = (0..=steps)
+            .map(|i| drive_pulse(f64::from(i) * dt, period))
+            .collect();
+        let target = linear_inlet_reference(&geometry, &medium, mesh, &samples, dt, area);
+        let [minus, plus] = [-1.0, 1.0].map(|sign| {
+            let mut runner = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+            runner.bind_acoustic_inlet(&[rho0]).unwrap();
+            runner.bind_matched_outlet(&[rho0]).unwrap();
+            let mut states = vec![ambient.clone(); duct.node_positions().len()];
+            for pair in samples.windows(2) {
+                let report = runner
+                    .advance_driven(
+                        &mut states,
+                        &[],
+                        control(dt),
+                        [sign * pair[0], sign * pair[1]],
+                        || false,
+                    )
+                    .unwrap();
+                assert_eq!(report.duration_s, dt);
+            }
+            states
+                .iter()
+                .map(|state| {
+                    let p = gas.primitive(state.as_cell(), || false).unwrap();
+                    [p.pressure, rho0 * sound * p.velocity]
+                })
+                .collect::<Vec<_>>()
+        });
+        let mut errors = [0.0_f64; 2];
+        for ((minus, plus), target) in minus.iter().zip(&plus).zip(&target) {
+            for j in 0..2 {
+                errors[j] = errors[j].max((0.5 * (plus[j] - minus[j]) - target[j]).abs());
+            }
+        }
+        let normal = errors.map(|x| x / bulk);
+        println!(
+            "driven_1pa_steps={steps} pressure_gap_pa={:e} velocity_gap_m_s={:e} normalized={normal:?}",
+            errors[0],
+            errors[1] / (rho0 * sound)
+        );
+        assert!(
+            normal.iter().all(|e| *e < 1e-8),
+            "driven field gaps {normal:?}"
+        );
+    }
+}
+
+#[test]
+fn driven_piston_closes_both_end_transfers_and_replays() {
+    let gas = nitrogen();
+    let (medium, rho0, _) = matched_nitrogen_medium(&gas);
+    let duct = DgDuct::new(
+        &driven_cylinder(0.018, WALL_RADIUS),
+        &medium,
+        DgMesh {
+            elements: 2,
+            order: 3,
+        },
+        DgBoundary::Closed,
+        DgBoundary::Closed,
+    )
+    .unwrap()
+    .with_viscothermal(WALL_POLES, WALL_BAND_HZ, WALL_FIT)
+    .unwrap();
+    let dt = 0.2e-6;
+    let bind = || {
+        let mut runner = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+        runner.bind_acoustic_inlet(&[rho0]).unwrap();
+        runner.bind_baffled_piston_outlet(dt, &[rho0]).unwrap();
+        runner
+    };
+    let mut runner = bind();
+    let mut twin = bind();
+    let ambient = gas.conserved(&[rho0], 0.0, medium.pressure).unwrap();
+    let mut states = vec![ambient; duct.node_positions().len()];
+    let quiet = runner
+        .advance_driven(&mut states, &[], control(dt), [0.0; 2], || false)
+        .unwrap();
+    assert_eq!(quiet.acoustic[0].unwrap().exterior_energy_j, 0.0);
+    let mut replay = states.clone();
+    twin.advance_driven(&mut replay, &[], control(dt), [0.0; 2], || false)
+        .unwrap();
+    let volumes = runner.nodal_volumes_m3().to_vec();
+    let mass = |states: &[Conserved]| {
+        states
+            .iter()
+            .zip(&volumes)
+            .map(|(s, v)| s.partial_densities[0] * v)
+            .sum::<f64>()
+    };
+    let storage = |runner: &DgEulerStepper<'_>| {
+        [
+            runner.viscous_wall_storage_j().unwrap(),
+            runner.thermal_wall_energy_j().unwrap(),
+            runner.radiation_storage_j().unwrap(),
+        ]
+    };
+    let energy = |runner: &DgEulerStepper<'_>, states: &[Conserved]| {
+        gas_energy(states, &volumes) + storage(runner).iter().sum::<f64>()
+    };
+    let initial_energy = energy(&runner, &states);
+    let initial_mass = mass(&states);
+    let mut exterior = 0.0;
+    let mut exported_mass = 0.0;
+    let mut piston_loss = 0.0;
+    let mut entropy = 0.0;
+    let wave = |i| 300.0 * drive_pulse(f64::from(i) * dt, 31e-6);
+    for step in 0..480 {
+        let samples = [wave(step), wave(step + 1)];
+        let report = runner
+            .advance_driven(&mut states, &[], control(dt), samples, || false)
+            .unwrap();
+        assert_eq!(
+            report,
+            twin.advance_driven(&mut replay, &[], control(dt), samples, || false)
+                .unwrap()
+        );
+        let inlet = report.acoustic[0].unwrap();
+        let outlet = report.radiation.unwrap();
+        exterior += inlet.exterior_energy_j + outlet.reservoir_energy_j + outlet.dissipation_j;
+        exported_mass += inlet.exterior_species_kg[0] + outlet.exterior_species_kg[0];
+        piston_loss += outlet.dissipation_j;
+        let generation = report.entropy.source_entropy_change_j_k
+            + inlet.exterior_entropy_j_k
+            + outlet.exterior_entropy_j_k
+            + report.thermal.unwrap().wall_entropy_change_j_k;
+        assert!(generation >= -1e-16);
+        entropy += generation;
+    }
+    let de = (energy(&runner, &states) + exterior - initial_energy).abs() / initial_energy.abs();
+    let dm = (mass(&states) + exported_mass - initial_mass).abs() / initial_mass;
+    println!(
+        "driven_two_end_steps=480 energy_residual={de:e} mass_residual={dm:e} produced_entropy_j_k={entropy:e} piston_loss_j={piston_loss:e}"
+    );
+    assert!(de < 1e-12 && dm < 1e-12 && entropy > 0.0 && piston_loss > 0.0);
+    let prior = states.clone();
+    let memories = storage(&runner);
+    let ledger = runner.last_element_entropy().to_vec();
+    assert!(
+        runner
+            .advance_driven(&mut states, &[], control(dt / 2.0), [0.0; 2], || false)
+            .is_err()
+    );
+    assert!(
+        runner
+            .advance_driven(
+                &mut states,
+                &[],
+                control(dt),
+                [0.0, -medium.pressure],
+                || false
+            )
+            .is_err()
+    );
+    let mut polls = 0;
+    let expected = twin
+        .advance_driven(&mut replay, &[], control(dt), [0.0; 2], || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    let mut cancelled = 0;
+    assert_eq!(
+        runner.advance_driven(&mut states, &[], control(dt), [0.0; 2], || {
+            cancelled += 1;
+            cancelled == polls
+        }),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(states, prior);
+    assert_eq!(storage(&runner), memories);
+    assert_eq!(runner.last_element_entropy(), ledger);
+    assert_eq!(
+        runner
+            .advance_driven(&mut states, &[], control(dt), [0.0; 2], || false)
+            .unwrap(),
+        expected
+    );
+    assert_eq!(states, replay);
+}
+
+#[test]
+#[ignore = "explicit optimized full-energy driven shock-distance ladder"]
+fn driven_shock_distance_full_energy() {
+    use std::f64::consts::{PI, TAU};
+    let gas = nitrogen_caloric(
+        [0.0, 0.0, 3.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        100_000.0,
+        Provenance {
+            source: "calorically perfect nitrogen simple-wave control".into(),
+            license: "fixture".into(),
+            artifact: None,
+        },
+    );
+    let (medium, rho, sound) = matched_nitrogen_medium(&gas);
+    let frequency: f64 = 1_000.0;
+    let amplitude = 2_000.0;
+    let period = frequency.recip();
+    let omega = TAU * frequency;
+    let gamma = medium.gamma;
+    let beta = 0.5 * (gamma + 1.0);
+    let exponent = (gamma - 1.0) / (2.0 * gamma);
+    // Characteristics launched at t0 reach x at t0 + x/(c0 + beta*u(t0)).
+    // The first crossing is the minimum of V²/V' over the emitted cycle.
+    let oracle = (0..=65_536)
+        .map(|i| -0.5 * PI + PI * f64::from(i) / 65_536.0)
+        .filter_map(|phase| {
+            let ratio = 1.0 + amplitude / medium.pressure * phase.sin();
+            let u = 2.0 * sound / (gamma - 1.0) * (ratio.powf(exponent) - 1.0);
+            let du_dt = 2.0 * sound / (gamma - 1.0)
+                * exponent
+                * ratio.powf(exponent - 1.0)
+                * (amplitude / medium.pressure)
+                * omega
+                * phase.cos();
+            (du_dt > 0.0).then(|| (sound + beta * u).powi(2) / (beta * du_dt))
+        })
+        .fold(f64::INFINITY, f64::min);
+    let weak_wave_oracle = rho * sound.powi(3) / (beta * omega * amplitude);
+    let length = 1.2 * oracle;
+    let geometry = driven_cylinder(length, 0.01);
+    let ambient = gas.conserved(&[rho], 0.0, medium.pressure).unwrap();
+    let control_sensor = DgEulerShockCapture {
+        minimum_signal_pa: 0.2,
+        start: 0.5 / 4.0_f64.powi(4),
+        full: 2.0 / 4.0_f64.powi(4),
+        maximum_blend: 1.0,
+        maximum_saturated_fraction: 0.25,
+    };
+    let wave = |time: f64| {
+        let fade = (time / (2.0 * period)).min(1.0);
+        amplitude * (0.5 - 0.5 * (PI * fade).cos()) * (omega * time).sin()
+    };
+    let rungs = [48, 80, 128, 192];
+    let single = std::env::var("FRANKENSIM_DRIVEN_SHOCK_RUNG")
+        .ok()
+        .map(|value| value.parse::<usize>().expect("numeric shock rung"));
+    assert!(single.is_none_or(|rung| rungs.contains(&rung)));
+    let mut fine = Vec::new();
+    for elements in rungs
+        .into_iter()
+        .filter(|rung| single.is_none_or(|n| n == *rung))
+    {
+        let duct = DgDuct::new(
+            &geometry,
+            &medium,
+            DgMesh { elements, order: 4 },
+            DgBoundary::Closed,
+            DgBoundary::Closed,
+        )
+        .unwrap();
+        let mut dg = duct.nonlinear_euler_spatial(&gas).unwrap().into_stepper();
+        dg.enable_shock_capture(control_sensor).unwrap();
+        dg.bind_acoustic_inlet(&[rho]).unwrap();
+        dg.bind_matched_outlet(&[rho]).unwrap();
+        let positions = duct.node_positions();
+        let mut states = vec![ambient.clone(); positions.len()];
+        // Order four LGL endpoint weight is 1/10.
+        let dt = 0.22 * (length / elements as f64) * 0.05 / sound;
+        let steps = ((length / sound + 3.0 * period) / dt).ceil() as usize;
+        let probes: Vec<_> = [0.05, 0.25, 0.45, 0.65, 0.90, 1.30]
+            .into_iter()
+            .map(|x| {
+                (0..elements)
+                    .map(|i| 5 * i + 2)
+                    .min_by(|&i, &j| {
+                        (positions[i] - x)
+                            .abs()
+                            .total_cmp(&(positions[j] - x).abs())
+                    })
+                    .unwrap()
+            })
+            .collect();
+        let xs: Vec<_> = probes.iter().map(|&i| positions[i]).collect();
+        let start: Vec<_> = xs.iter().map(|&x| x / sound + 2.0 * period).collect();
+        let mut traces = vec![Vec::new(); probes.len()];
+        let mut probe_blends = vec![0.0_f64; probes.len()];
+        let mut downstream = 0.0_f64;
+        let mut min_entropy = 0.0_f64;
+        let mut accepted_steps = 0;
+        let mut entropy_refusals = 0;
+        let mut deepest_split = 0;
+        const MAX_HALVINGS: usize = 8;
+        let mut intervals = Vec::with_capacity(MAX_HALVINGS + 1);
+        println!(
+            "driven_shock_start elements={elements} steps={steps} oracle_m={oracle:e} dt_s={dt:e}"
+        );
+        for step in 0..steps {
+            let t0 = step as f64 * dt;
+            let t1 = (step + 1) as f64 * dt;
+            // Report on a uniform grid even when the entropy admission
+            // requests a finer step. Each child interval provides its own
+            // exact SSP samples. The lossless matched tube has no wall clock.
+            intervals.push((t0, t1, 0));
+            while let Some((begin, end, halvings)) = intervals.pop() {
+                let row = match dg.advance_driven(
+                    &mut states,
+                    &[],
+                    control(end - begin),
+                    [wave(begin), wave(end)],
+                    || false,
+                ) {
+                    Ok(row) => row,
+                    Err(Error::LocalEntropyDecrease { .. }) if halvings < MAX_HALVINGS => {
+                        let middle = 0.5 * (begin + end);
+                        intervals.push((middle, end, halvings + 1));
+                        intervals.push((begin, middle, halvings + 1));
+                        entropy_refusals += 1;
+                        continue;
+                    }
+                    Err(error) => panic!(
+                        "full-energy driven rung {elements}, interval {step}, time {begin:e}, halvings {halvings}: {error}"
+                    ),
+                };
+                accepted_steps += 1;
+                deepest_split = deepest_split.max(halvings);
+                min_entropy = min_entropy.min(row.minimum_element_entropy_production_relative);
+                let fractions = dg.last_automatic_subcell_fractions().unwrap();
+                for (k, &node) in probes.iter().enumerate() {
+                    if end >= start[k] && end < start[k] + period {
+                        probe_blends[k] = probe_blends[k].max(fractions[node / 5]);
+                    }
+                }
+                if end > 2.0 * period + oracle / sound {
+                    for (i, &fraction) in fractions.iter().enumerate() {
+                        if positions[i * 5] > 1.05 * oracle {
+                            downstream = downstream.max(fraction);
+                        }
+                    }
+                }
+            }
+            for (k, &node) in probes.iter().enumerate() {
+                if t1 >= start[k] && t1 < start[k] + period {
+                    let p = gas.primitive(states[node].as_cell(), || false).unwrap();
+                    traces[k].push(p.pressure - medium.pressure);
+                }
+            }
+        }
+        let slopes: Vec<_> = traces
+            .iter()
+            .map(|trace| {
+                trace
+                    .windows(5)
+                    .map(|p| (8.0 * (p[3] - p[1]) - (p[4] - p[0])) / (12.0 * dt))
+                    .fold(0.0, f64::max)
+            })
+            .collect();
+        assert!(slopes.iter().all(|s| s.is_finite() && *s > 0.0));
+        let ys: Vec<_> = slopes.iter().map(|s| s.recip()).collect();
+        let count = xs.len() as f64;
+        let xm = xs.iter().sum::<f64>() / count;
+        let ym = ys.iter().sum::<f64>() / count;
+        let slope = xs
+            .iter()
+            .zip(&ys)
+            .map(|(x, y)| (x - xm) * (y - ym))
+            .sum::<f64>()
+            / xs.iter().map(|x| (x - xm).powi(2)).sum::<f64>();
+        let estimate = xm - ym / slope;
+        let error = (estimate / oracle - 1.0).abs();
+        let weak_wave_error = (estimate / weak_wave_oracle - 1.0).abs();
+        println!(
+            "driven_shock_result elements={elements} steps={steps} accepted_steps={accepted_steps} entropy_refusals={entropy_refusals} deepest_split={deepest_split} min_entropy={min_entropy:e} probes_m={xs:?} slopes_pa_s={slopes:?} estimated_m={estimate:e} oracle_m={oracle:e} error={error:e} weak_wave_oracle_m={weak_wave_oracle:e} weak_wave_error={weak_wave_error:e} probe_blends={probe_blends:?} downstream_blend={downstream:e}"
+        );
+        assert!(estimate.is_finite() && downstream > 0.0 && min_entropy >= -1e-14);
+        assert_eq!(accepted_steps, steps + entropy_refusals);
+        if elements >= 128 {
+            assert!(slope < 0.0 && error <= 0.01 && weak_wave_error <= 0.01);
+            assert!(probe_blends.iter().all(|&x| x == 0.0));
+            fine.push(estimate);
+        }
+    }
+    if single.is_none() {
+        assert_eq!(fine.len(), 2);
+        assert!((fine[1] - fine[0]).abs() <= 0.005 * oracle);
+    }
+}

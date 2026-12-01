@@ -17,6 +17,8 @@ mod thermal;
 pub use thermal::DgEulerThermalReport;
 mod radiation;
 pub use radiation::DgEulerRadiationReport;
+mod acoustic;
+pub use acoustic::DgEulerAcousticReport;
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 
@@ -46,6 +48,7 @@ pub struct DgEulerSpatial<'a> {
     exterior_fluxes: Vec<f64>,
     trial: Vec<f64>,
     radiation: Option<radiation::RadiationOutlet>,
+    acoustic: [Option<acoustic::AcousticBoundary>; 2],
 }
 
 impl DgDuct<GasState> {
@@ -152,6 +155,7 @@ impl DgDuct<GasState> {
             exterior_fluxes,
             trial: vec![0.0; self.field_dofs * m],
             radiation: None,
+            acoustic: [None, None],
         })
     }
 }
@@ -187,6 +191,17 @@ impl DgEulerSpatial<'_> {
         states: &[Conserved],
         subcell_fractions: &[f64],
         out: &mut [f64],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<DgEulerSpatialReport, Error> {
+        self.residual_stage(states, subcell_fractions, 0.0, out, cancelled)
+    }
+
+    fn residual_stage(
+        &mut self,
+        states: &[Conserved],
+        subcell_fractions: &[f64],
+        incident_pa: f64,
+        out: &mut [f64],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<DgEulerSpatialReport, Error> {
         if out.len() != self.trial.len() {
@@ -200,6 +215,24 @@ impl DgEulerSpatial<'_> {
         // Each interior flux has one owner and is applied to both traces.
         for (face, flux) in self.exterior_fluxes.chunks_exact_mut(m).enumerate() {
             let area = self.face_areas[face];
+            if (face == 0 || face == elements.len())
+                && let Some(acoustic) = &mut self.acoustic[usize::from(face != 0)]
+            {
+                let (node, drive) = if face == 0 {
+                    (0, incident_pa)
+                } else {
+                    (face * n - 1, 0.0)
+                };
+                let speed = acoustic.flux(
+                    self.gas,
+                    states[node].as_cell(),
+                    drive,
+                    flux,
+                    &mut cancelled,
+                )?;
+                report.maximum_signal_speed_m_s = report.maximum_signal_speed_m_s.max(speed);
+                continue;
+            }
             if face == elements.len()
                 && let Some(outlet) = &mut self.radiation
             {

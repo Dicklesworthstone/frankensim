@@ -2996,6 +2996,21 @@ selected weights across both SSP stages. The saturation allowance is
 checked before advancing. The accepted fractions publish with the gas,
 wall and outlet histories, so a refused or cancelled step preserves them.
 
+`DgEulerStepper::bind_acoustic_inlet` binds a stationary ambient gas chart.
+`advance_driven` supplies the signed incident pressure at the beginning
+and end of the requested clock. Each stage continues the outgoing
+characteristic, entropy and species from its interior state, and imposes
+the incoming simple-wave invariant using the original caloric EOS. The
+bound clock must pass the CFL and physical gates at both stages. A refused
+step leaves the state available for replay with the caller's clock.
+
+`bind_matched_outlet` supplies a right characteristic termination with
+zero incident wave. The matched termination and piston are alternative
+right-face laws. The driven inlet composes with either. Each face reports
+signed outward mass, energy and entropy from its actual numerical flux.
+The two faces share the same source inventory and participate in the
+local and whole-field entropy admission with any bound wall exchange.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate
