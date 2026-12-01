@@ -9,6 +9,9 @@ manufactured DG card whose shortening is worked by hand. These tests exercise th
 """
 import importlib.util
 import math
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
 import unittest
 
@@ -116,6 +119,66 @@ class PrintedSeriesLengths(unittest.TestCase):
             lowered, *_ = lower.lower(live_card([True, False]), card)
             self.assertEqual([int(row.split()[2]) for row in lowered.splitlines()
                               if row.startswith("dg_side_chimney ")], list(original))
+
+    def test_cli_emits_multiple_meshes_from_one_unshortened_card(self):
+        # Adapt the shipped complete DG card to the segmented bore convention
+        # of the printed-hole lowering. The valve, schedule, observer, gas and
+        # independent chimney mesh stay exactly as in the native example.
+        root = Path(__file__).resolve().parents[3]
+        example = root / "crates/fs-couple/examples/material_modal_valve/paired-dg-chimney.performance"
+        template = example.read_text().replace(
+            "dg_tube 0.05 0.001 baffled 2 2 8 50 2000 0.01 1e-11 256",
+            "dg_bore 2 baffled 2 2 8 50 2000 0.01 1e-11 1024 4\ndg_segment cylinder 0.001 0.025\ndg_segment cylinder 0.001 0.025",
+        ).replace("dg_side_chimney 7 1 0.004 ", "dg_side_chimney 2 1 0.025 ")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            dg, live = work / "source.performance", work / "live.performance"
+            dg.write_text(template)
+            live.write_text("frankensim-reed-performance-v1\nhole 0.0006 0.012 0.001 1\n")
+            cmd = [sys.executable, "-I", lower.__file__, str(live), str(dg)]
+            for count in (2, 4, 8):
+                out = work / f"{count}.performance"
+                subprocess.run([*cmd, str(out), "--elements", str(count)], check=True, capture_output=True)
+                lines = out.read_text().splitlines()
+                self.assertIn(f"dg_bore 2 baffled {count} 2 8 50 2000 0.01 1e-11 1024 4", lines)
+                chimney = next(line.split() for line in lines if line.startswith("dg_side_chimney "))
+                self.assertEqual(int(chimney[2]), count // 2)
+                self.assertAlmostEqual(float(chimney[3]), 0.025)
+                self.assertEqual(chimney[4:], ["0", "0.0006", "0.012", "1", "2"])
+                self.assertEqual(out.read_text().split("valve ", 1)[1], template.split("valve ", 1)[1])
+            self.assertEqual(dg.read_text(), template)
+            for count in (1, 0, 513):
+                out = work / "refused.performance"
+                result = subprocess.run([*cmd, str(out), "--elements", str(count)], capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse(out.exists())
+
+    def test_native_whitespace_preserves_field_and_face_positions(self):
+        card = dg_card(SEGMENTS, [0.10, 0.20], GAS)
+        # Rust's native reader permits repeated/leading ASCII spaces and tabs
+        # on all of these rows, including the closed-port declaration.
+        def irregular(text):
+            first, *rest = text.splitlines()
+            return first + "\n" + "\n".join("\t  " + "  \t ".join(line.split()) + "   " for line in rest) + "\n"
+
+        live = live_card([True, False])
+        canonical, *_ = lower.lower(live, card, target_elements=11)
+        spaced, *_ = lower.lower(irregular(live), irregular(card), target_elements=11)
+        self.assertEqual([line.split() for line in spaced.splitlines()],
+                         [line.split() for line in canonical.splitlines()])
+        with self.assertRaisesRegex(SystemExit, "flush openings"):
+            lower.lower(live, card + " \tdg_side_opening\t8  1\t0.02 0 0.001\n")
+
+    def test_upstream_and_chimney_wall_coordinates_belong_to_independent_meshes(self):
+        live = live_card([True, False])
+        main = dg_card(SEGMENTS, [0.10, 0.20], GAS)
+        walls = "dg_wall assembly 2\ndg_wall_main rigid\ndg_wall_chimney 2 regions 1\n"
+        tract = "\t upstream_tract \n" + "\n".join(main.splitlines()[2:]) + "\ndg_wall regions 2\n"
+        lowered, *_ = lower.lower(live, main + walls + tract, target_elements=8)
+        self.assertTrue(lowered.endswith(walls + tract))
+        for regional in ("dg_wall regions 1", "dg_wall assembly 1\ndg_wall_main regions 1"):
+            with self.assertRaisesRegex(SystemExit, "regional main-bore wall"):
+                lower.lower(live, main + regional + "\n", target_elements=8)
 
     def test_a_card_that_breaks_an_invariant_is_refused_by_name(self):
         live = live_card([True, False])
