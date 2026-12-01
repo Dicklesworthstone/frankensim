@@ -14,6 +14,9 @@
 use core::fmt;
 use fs_math::det;
 
+mod mix;
+pub use mix::{MixResult, mix};
+
 /// Select the thermodynamic formulation for every state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
