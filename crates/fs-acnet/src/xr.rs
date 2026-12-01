@@ -112,7 +112,7 @@ pub struct SeparateRxUndefined {
 }
 
 /// The separate-R/separate-X reduction's values.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SeparateRx {
     /// `R_sep`, in ohms.
     pub r_sep_ohm: f64,
@@ -120,6 +120,14 @@ pub struct SeparateRx {
     pub x_sep_ohm: f64,
     /// `X_sep / R_sep`.
     pub x_over_r: f64,
+    /// The elements whose reactance-free part was exactly zero, so that
+    /// they became shorts in the resistance network, in sorted id order.
+    /// The definition shorts them wherever they are; a caller who wants an
+    /// element out of the reduction refuses on finding it here.
+    pub shorted_in_r_network: Vec<String>,
+    /// The elements whose resistance-free part was exactly zero, so that
+    /// they became shorts in the reactance network, in sorted id order.
+    pub shorted_in_x_network: Vec<String>,
 }
 
 /// Why the complex Thevenin X/R does not exist.
@@ -166,25 +174,29 @@ pub fn x_over_r(
     };
     let separate_rx = match reduced(spec, &terminals, SplitPart::Resistance, cx)? {
         Err(undefined) => Err(undefined),
-        Ok(r_sep_ohm) => match reduced(spec, &terminals, SplitPart::Reactance, cx)? {
-            Err(undefined) => Err(undefined),
-            Ok(x_sep_ohm) => {
-                let x_over_r = x_sep_ohm / r_sep_ohm;
-                if x_over_r.is_finite() {
-                    Ok(SeparateRx {
-                        r_sep_ohm,
-                        x_sep_ohm,
-                        x_over_r,
-                    })
-                } else {
-                    Err(SeparateRxUndefined {
-                        part: SplitPart::Resistance,
-                        cause: SplitCause::RatioOverflow,
-                        culprit: SplitCulprit::DrivingPoint,
-                    })
+        Ok((r_sep_ohm, shorted_in_r_network)) => {
+            match reduced(spec, &terminals, SplitPart::Reactance, cx)? {
+                Err(undefined) => Err(undefined),
+                Ok((x_sep_ohm, shorted_in_x_network)) => {
+                    let x_over_r = x_sep_ohm / r_sep_ohm;
+                    if x_over_r.is_finite() {
+                        Ok(SeparateRx {
+                            r_sep_ohm,
+                            x_sep_ohm,
+                            x_over_r,
+                            shorted_in_r_network,
+                            shorted_in_x_network,
+                        })
+                    } else {
+                        Err(SeparateRxUndefined {
+                            part: SplitPart::Resistance,
+                            cause: SplitCause::RatioOverflow,
+                            culprit: SplitCulprit::DrivingPoint,
+                        })
+                    }
                 }
             }
-        },
+        }
     };
     Ok(DrivingPointXr {
         driving_point: at.clone(),
@@ -292,13 +304,14 @@ fn split_network(spec: &NetworkSpec, part: SplitPart) -> Result<(NetworkSpec, Ve
     ))
 }
 
-/// `R_sep` or `X_sep`, or why it does not exist.
+/// `R_sep` or `X_sep` with the ids of the elements that became shorts, in
+/// sorted order; or why it does not exist.
 fn reduced(
     spec: &NetworkSpec,
     terminals: &[String],
     part: SplitPart,
     cx: &Cx<'_>,
-) -> Result<Result<f64, SeparateRxUndefined>, AcNetError> {
+) -> Result<Result<(f64, Vec<String>), SeparateRxUndefined>, AcNetError> {
     let undefined = |cause, culprit| {
         Ok(Err(SeparateRxUndefined {
             part,
@@ -329,7 +342,12 @@ fn reduced(
         let culprit = culprit(spec, &network, &zeroed, terminals, cx)?;
         undefined(SplitCause::ShortedAtDrivingPoint, culprit)
     } else {
-        Ok(Ok(value))
+        let mut shorted: Vec<String> = zeroed
+            .iter()
+            .map(|&i| spec.elements[i].id.clone())
+            .collect();
+        shorted.sort();
+        Ok(Ok((value, shorted)))
     }
 }
 

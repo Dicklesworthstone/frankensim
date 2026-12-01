@@ -106,7 +106,7 @@ fn xr(s: &NetworkSpec, dp: &DrivingPoint) -> Result<DrivingPointXr, AcNetError> 
 /// Both ratios of a result that must have them, or a failing verdict.
 fn both(case: &str, r: &DrivingPointXr) -> (f64, SeparateRx) {
     if let (Ok(complex), Ok(separate)) = (&r.complex_thevenin, &r.separate_rx) {
-        (*complex, *separate)
+        (*complex, separate.clone())
     } else {
         verdict(case, false, &format!("a ratio is not computed: {r:?}"));
         unreachable!("a failing verdict panics")
@@ -157,17 +157,67 @@ fn app_b16_both_ways() {
     // R_sep = 1 || 0.1 = 1/11, X_sep = 0.1 || 2 = 2/21.
     let pass = rel(s.r_sep_ohm, 1.0 / 11.0) <= 1e-14
         && rel(s.x_sep_ohm, 2.0 / 21.0) <= 1e-14
-        && rel(s.x_over_r, 22.0 / 21.0) <= 1e-14;
+        && rel(s.x_over_r, 22.0 / 21.0) <= 1e-14
+        && s.shorted_in_r_network.is_empty()
+        && s.shorted_in_x_network.is_empty();
     verdict(
         "b16/separate-rx",
         pass,
         &format!(
-            "R_sep {} vs 1/11; X_sep {} vs 2/21; X/R {} vs 22/21 = {}",
+            "R_sep {} vs 1/11; X_sep {} vs 2/21; X/R {} vs 22/21 = {}; shorted {:?} {:?}",
             s.r_sep_ohm,
             s.x_sep_ohm,
             s.x_over_r,
-            22.0 / 21.0
+            22.0 / 21.0,
+            s.shorted_in_r_network,
+            s.shorted_in_x_network
         ),
+    );
+}
+
+/// A feeder to `u`, a line on to `f`, and at `u` two resistive loads
+/// (declared `m_load` first) and a shunt reactor.
+fn shorted_upstream() -> NetworkSpec {
+    spec(
+        &["gnd", "s", "u", "f"],
+        vec![
+            source("e", "s"),
+            imp("feed", "s", "u", c(0.1, 0.5)),
+            imp("line", "u", "f", c(0.05, 0.2)),
+            imp("m_load", "u", "gnd", c(5.0, 0.0)),
+            imp("c_load", "u", "gnd", c(3.0, 0.0)),
+            imp("a_reactor", "u", "gnd", c(0.0, 8.0)),
+        ],
+    )
+}
+
+#[test]
+fn separate_rx_lists_the_elements_it_shorted() {
+    // The definition shorts a zeroed part wherever it is: here the reactor
+    // shorts `u` in the resistance network and both loads short it in the
+    // reactance network, which leaves only the line, R 0.05 and X 0.2.
+    let r = xr(&shorted_upstream(), &at("f")).unwrap();
+    let (_, s) = both("shorted/upstream-computed", &r);
+    let pass = rel(s.r_sep_ohm, 0.05) <= 1e-14
+        && rel(s.x_sep_ohm, 0.2) <= 1e-14
+        && s.shorted_in_r_network == ["a_reactor"]
+        && s.shorted_in_x_network == ["c_load", "m_load"];
+    verdict("shorted/upstream-lists-sorted", pass, &format!("{s:?}"));
+    let mut reversed = shorted_upstream();
+    reversed.elements.reverse();
+    verdict(
+        "shorted/declared-order-irrelevant",
+        xr(&reversed, &at("f")).unwrap() == r,
+        &format!("{:?}", xr(&reversed, &at("f"))),
+    );
+    let (_, plain) = both(
+        "shorted/one-path-computed",
+        &xr(&one_path(None), &at("f")).unwrap(),
+    );
+    verdict(
+        "shorted/none-when-nothing-is-zeroed",
+        plain.shorted_in_r_network.is_empty() && plain.shorted_in_x_network.is_empty(),
+        &format!("{plain:?}"),
     );
 }
 

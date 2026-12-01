@@ -364,8 +364,13 @@ execution contexts).
   - `complex_thevenin`: `X_th / R_th` of `z_ohm`, with line shunt
     admittance included (`COMPLEX_THEVENIN_DOMAIN`). When `R_th` is zero,
     or the ratio overflows, it is `Err(ComplexXrUndefined::ZeroResistance)`.
-  - `separate_rx`: `SeparateRx { r_sep_ohm, x_sep_ohm, x_over_r }` from
-    the separate-R/separate-X reduction (FE §6.3.1, `SEPARATE_RX_DOMAIN`).
+  - `separate_rx`: `SeparateRx { r_sep_ohm, x_sep_ohm, x_over_r,
+    shorted_in_r_network, shorted_in_x_network }` from the
+    separate-R/separate-X reduction (FE §6.3.1, `SEPARATE_RX_DOMAIN`). The
+    two lists name, in sorted id order, the elements whose part was exactly
+    zero and so became a short in that reduced network, so the literal
+    reading below stays auditable: a caller refuses when an element it did
+    not mean to short appears there.
     `R_sep` is the driving-point resistance of the network with every
     element's reactance set to zero, and `X_sep` the driving-point
     reactance with every element's resistance set to zero. Each reduced
@@ -1060,6 +1065,11 @@ JSONL verdict per case, with the slice-1 controls:
 - a series branch's `shunt_half` changes `z_ohm` and the complex ratio and
   leaves the separate result bitwise unchanged, and the two domain strings
   say so;
+- a reactor and two resistive loads at an upstream bus: the reactor shorts
+  it in the resistance network and the loads in the reactance network
+  (`R_sep` 0.05, `X_sep` 0.2), listed sorted (`a_reactor`; `c_load`,
+  `m_load`) whatever the declared order, and the lists are empty where
+  nothing is zeroed (App. B.16, one path);
 - the bitwise relations under Invariants, on the meshed network at three
   nodes (`2^±1`, `2^±20`, the element order reversed) and both of
   `Between`'s orders and the reference;
