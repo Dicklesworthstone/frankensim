@@ -28,18 +28,18 @@ def live_card(open_flags):
     return f"frankensim-reed-performance-v1\nreed 1 2 3\n{rows}\ncompile_limits 1 2\n"
 
 
-def dg_card(segment_lengths, faces, gas, elements=None, xs=None, closed=(3,)):
+def dg_card(segment_lengths, faces, gas, elements=None, xs=None, closed=(3,), ports=(2, 4), uniform=False):
     """A DG card: cylinders of the given lengths, two chimneys on the faces (z from the reed), gas stations at z."""
     total = sum(segment_lengths)
     k = elements if elements is not None else len(segment_lengths) + len([z for z in gas if 1e-9 < z < total - 1e-9])
     lines = ["frankensim-material-modal-dg-valve-v1", "audio 96000 96000 100 20",
-             f"dg_bore {len(segment_lengths)} baffled {k} 1 4 50 2000 0.01 1e-11 1000 2 min_poles"]
+             f"dg_bore {len(segment_lengths)} baffled {k} 1 4 50 2000 0.01 1e-11 1000 2 min_poles gas_field {len(gas)} mole 1 N2"]
     lines += [f"dg_segment cylinder {A!r} {length!r}" for length in segment_lengths]
-    lines += [f"gas_station {z!r} 300.0 1.0 0.1" for z in gas]
+    lines += [f"gas_station {z!r} {300.0 if uniform else 300.0 + z!r} 1.0" for z in gas]
     lines.append(f"dg_side_openings {len(faces)}")
     for n, face in enumerate(faces):
         x = xs[n] if xs else total - face
-        lines.append(f"dg_side_chimney {n + 2} {n + 3} {x!r} 0 {B!r} {T!r} 1 1")
+        lines.append(f"dg_side_chimney {n + 2} {ports[n]} {x!r} 0 {B!r} {T!r} 1 1")
         lines.append("dg_chimney_gas pack x")
     lines.append(f"dg_terminal_channels {len(closed)} 0")
     lines += [f"dg_terminal_closed {p}" for p in closed]
@@ -92,11 +92,37 @@ class PrintedSeriesLengths(unittest.TestCase):
                 a, b = o.split(" "), n.split(" ")
                 self.assertEqual([a[i] for i in (0, 1, 2, 4, 5, 6, 7, 8)], [b[i] for i in (0, 1, 2, 4, 5, 6, 7, 8)])
 
+    def test_shortening_remaps_junctions_at_three_refinements(self):
+        # Four equal binary lengths, only the first and third shortened. First
+        # and second spans win the original tie; second and fourth win afterwards.
+        for elements, original, expected in [(6, (2, 5), [1, 4]),
+                                              (10, (3, 8), [2, 7]),
+                                              (14, (4, 11), [3, 10])]:
+            card = dg_card([0.0625] * 4, [0.0625, 0.1875], [0.0, 0.25],
+                           elements=elements, ports=original)
+            lowered, *_ = lower.lower(live_card([True, False]), card)
+            chimneys = [line.split() for line in lowered.splitlines() if line.startswith("dg_side_chimney ")]
+            self.assertEqual([int(row[2]) for row in chimneys], expected)
+            self.assertAlmostEqual(float(chimneys[0][3]), 0.1875 + TA_CLOSED, delta=1e-12)
+            self.assertAlmostEqual(float(chimneys[1][3]), 0.0625, delta=1e-12)
+
+    def test_uniform_gas_uses_native_geometry_only_mesh(self):
+        # With a uniform primitive field, even an interior gas station does
+        # not split the native DG mesh. Changing that station's temperature
+        # activates the split, changing which element is at the hole.
+        for uniform, original in [(True, (1, 3)), (False, (2, 4))]:
+            card = dg_card([0.10, 0.05, 0.05, 0.11], [0.10, 0.20], [0.0, 0.075, 0.31],
+                           elements=5, ports=original, uniform=uniform)
+            lowered, *_ = lower.lower(live_card([True, False]), card)
+            self.assertEqual([int(row.split()[2]) for row in lowered.splitlines()
+                              if row.startswith("dg_side_chimney ")], list(original))
+
     def test_a_card_that_breaks_an_invariant_is_refused_by_name(self):
         live = live_card([True, False])
         cases = {
             "not a segment boundary": dg_card(SEGMENTS, [0.10, 0.20], GAS, xs=[0.2005, 0.10]),
-            "spans for": dg_card(SEGMENTS, [0.10, 0.20], GAS, elements=7),
+            "spans for": dg_card(SEGMENTS, [0.10, 0.20], GAS, elements=4),
+            "does not select the interior boundary": dg_card(SEGMENTS, [0.10, 0.20], GAS, ports=(3, 4)),
             "dg_terminal_closed list says the opposite": dg_card(SEGMENTS, [0.10, 0.20], GAS, closed=(2,)),
             "more than half": dg_card([0.10, 0.05, 0.0002, 0.1498], [0.10, 0.1502], GAS, xs=[0.2, 0.1498]),
             "sits on a segment boundary": dg_card(SEGMENTS, [0.10, 0.20], [0.0, 0.10, 0.30]),
