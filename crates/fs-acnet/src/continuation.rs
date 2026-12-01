@@ -322,7 +322,7 @@ fn no_load_structure(spec: &NetworkSpec) -> Result<(), AcNetError> {
         Err(AcNetError::FloatingNode { .. } | AcNetError::FloatingIsland { .. }) => {
             Err(AcNetError::Unsupported {
                 element: None,
-                what: "continuation from no load: a node group that only ZIP loads connect has no state at load factor 0",
+                what: "continuation from no load across a node group that only ZIP loads connect (it has no state at load factor 0)",
             })
         }
         _ => Ok(()),

@@ -252,6 +252,102 @@ No claim: an equilibrium that meets the stated tolerances on the stated
 network, with no branch identification, dynamic stability or evidence that
 a real load follows a ZIP law.
 
+## `acnet` verb: the load family traced from no load (FE B-W1-ACNET-04B slice 3)
+
+A request with the `nonlinear` block may add a top-level `continuation`
+block. It selects `fs_acnet::trace_load_family` alone: every ZIP load is
+scaled from no load (current sources are held at their stated phasor) by
+pseudo-arclength continuation, and `solve_nonlinear` is not called, so
+nothing falls back to it.
+
+- `continuation {initial_step, min_step, max_step, max_steps,
+  nose_load_factor_tol}`: all five are required, `max_steps` is a JSON
+  integer, and fs-acnet checks the values (`acnet.bad_nonlinear_controls`).
+  The corrector uses the `nonlinear` block's tolerances and
+  `newton_max_iterations`; its fixed-point fields are still required and
+  checked, and otherwise unused.
+- Both outcomes exit 0, and `continuation.outcome` names which one a
+  receipt holds:
+  - `reached`: the stated network on the upper-voltage branch. The
+    receipt is the nonlinear receipt with `nonlinear.stage`
+    `continuation`, `fixed_point_iterations` 0, `newton_iterations` the
+    landing's corrector iterations and `branch_id`
+    `upper_voltage_continuation`. The estimator is
+    `fs-acnet/pseudo-arclength-continuation-real-dense-lu-v1`, and the
+    receipt adds `continuation {outcome, family {label, scaled_zip_loads,
+    held_current_sources}, trace {accepted_steps, rejected_steps,
+    corrector_iterations, bisections, v_scale_v}, controls}` and the
+    reached `no_claim`.
+  - `fold_indicated`: the family's nose lies before the stated level. This
+    is a computed finding, not a refusal. The receipt has no steady state
+    at its top level: no `node_voltages`, `elements`, `lines`, study
+    arrays or `nonlinear`. Its only fields after `convention` are
+    `continuation {outcome, nose_load_factor, nose_voltage_v,
+    critical_node, achieved_voltage_update_v, achieved_power_mismatch_va,
+    dynamic_stability: "not_assessed", family, trace, controls,
+    nonlinear_controls, nose_network}` and the fold `no_claim`.
+    `nose_network` holds the nose member's solve fields (node voltages,
+    elements through domain, and the line fields), with each ZIP load
+    drawing `nose_load_factor` times its law. It is not the stated
+    network.
+- A network without ZIP loads is allowed (O0): `reached`, label
+  `loads_scaled_from_no_load{}`, with the solve part byte for byte the
+  linear receipt's.
+- Additive: every new field appears only with the block. A request with
+  the `nonlinear` block alone keeps its receipt and diagnostics byte for
+  byte (pinned by test). Two texts change, neither of them in a receipt:
+  the help (also the usage diagnostic's message), and the
+  unknown-request-field message, which now lists `continuation`.
+
+Refusals:
+- `acnet.input` (exit 3): the block without the `nonlinear` block (named in
+  the message), a missing or unknown field, or a `max_steps` that is not a
+  non-negative JSON integer.
+- `acnet.bad_nonlinear_controls` (exit 4): fs-acnet's control checks, each
+  naming the field.
+- `acnet.unsupported` (exit 4): `thevenin`, `faults` or a
+  `subtransient_source` (refused with the `nonlinear` block, B-W1-ACNET-13),
+  and a node group that only ZIP loads connect: it has no state at load
+  factor 0.
+- `acnet.non_convergence` (exit 4): a trace that fails without a fold, with
+  `non_convergence.stage` `continuation` and `cause` `step_below_minimum`,
+  `iteration_cap` or `singular_jacobian`; `newton_iterations` counts every
+  corrector iteration.
+- `acnet.constant_power_below_minimum_voltage` (exit 4): the first checked
+  point that puts a load below its `v_min_v`.
+
+Tests (`tests/acnet_cli.rs`):
+- App. B.10 at 0.95 `P_max` reaches the upper root to `1e-9` V. Its bus
+  voltage, iteration counts, achieved values and trace counts are bitwise
+  fs-acnet's `trace_load_family` with the same controls, and the receipt
+  carries the labels, the family, the controls echo and the reached
+  `no_claim`.
+- At 1.05 `P_max` the receipt is `fold_indicated` with no top-level steady
+  state: the nose load factor within `1e-6` relative of `1/1.05` and its
+  voltage within `1e-3` V of B.10's closed-form nose. Every typed number
+  and the nose member's bus voltage are bitwise fs-acnet's. The nose
+  member's load draws `nose_load_factor * 1.05 P_max` to `1e-9` relative.
+- The built binary writes the same bytes for both outcomes and for a
+  refusal.
+- O0 on the lost-neutral network, against the linear receipt byte for
+  byte, and a current source held and named in the label.
+- Every refusal above. The `step_below_minimum` typed fields are fs-acnet's
+  number for number.
+- Bytes of requests with the `nonlinear` block alone: BLAKE3 of B.10
+  receipts at both stages and of both typed diagnostics, pinned from the
+  verb before this slice (main 351d8363a8). Each request is written with
+  literal numbers, so no platform trigonometry enters it.
+- Claim words: every receipt, diagnostic and help text the suite writes
+  (each `fs_cli::run` call) holds none of L-5's claim words (`verified`,
+  `compliant`, `certified`, `guaranteed`, `safe`, `complete`) and no
+  `unverified`, as a whole token compared case-insensitively. The binary
+  runs repeat requests that the library has already run.
+
+No claim: `reached` is an equilibrium on the branch the trace followed,
+with its dynamic stability not assessed. `fold_indicated` claims neither a
+dynamic collapse nor that no other admissible operating state serves the
+stated load.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and

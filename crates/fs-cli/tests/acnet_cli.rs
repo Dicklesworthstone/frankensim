@@ -16,6 +16,13 @@
 //! run App. B.10 through the verb at both stages, against its closed form
 //! and bitwise against fs-acnet. Linear requests keep their v1 bytes,
 //! pinned by BLAKE3 from the verb before that slice.
+//!
+//! The `continuation` block (B-W1-ACNET-04B slice 3) traces B.10 to its
+//! upper root and to its nose through the verb, bitwise against fs-acnet,
+//! with a fold as a receipt that has no top-level steady state. Requests
+//! with the `nonlinear` block alone keep their bytes, pinned from the verb
+//! before that slice. Every receipt, diagnostic and help text the suite
+//! writes is scanned for L-5's claim words and `unverified` (see [`cli`]).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -71,11 +78,56 @@ fn lost_neutral(time_sign: &str, amplitude: &str) -> String {
 }
 
 fn run(path: &Path) -> fs_cli::CommandOutput {
-    fs_cli::run([
-        "acnet".to_string(),
-        path.display().to_string(),
-        "--json".to_string(),
-    ])
+    cli(
+        &stem(path),
+        [
+            "acnet".to_string(),
+            path.display().to_string(),
+            "--json".to_string(),
+        ],
+    )
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned())
+}
+
+/// L-5's claim words, and `unverified`. FE passes the verb's receipts and
+/// diagnostics through to its outputs, so none may hold one as a whole
+/// token (tokens split at every non-alphanumeric character, compared
+/// case-insensitively).
+const CLAIM_WORDS: [&str; 7] = [
+    "verified",
+    "compliant",
+    "certified",
+    "guaranteed",
+    "safe",
+    "complete",
+    "unverified",
+];
+
+/// `fs_cli::run(args)`, with one verdict, `claim-words/<name>`, that its
+/// stdout and stderr hold no claim word. Every receipt, diagnostic and help
+/// text this suite writes goes through here; the built binary's runs repeat
+/// requests run here first.
+fn cli(name: &str, args: impl IntoIterator<Item = String>) -> fs_cli::CommandOutput {
+    let out = fs_cli::run(args);
+    let mut tokens = 0_usize;
+    let hits = [&out.stdout, &out.stderr]
+        .into_iter()
+        .flat_map(|text| text.split(|ch: char| !ch.is_ascii_alphanumeric()))
+        .filter(|t| !t.is_empty())
+        .inspect(|_| tokens += 1)
+        .map(str::to_ascii_lowercase)
+        .filter(|t| CLAIM_WORDS.contains(&t.as_str()))
+        .collect::<Vec<_>>();
+    verdict(
+        &format!("claim-words/{name}"),
+        hits.is_empty(),
+        &format!("{tokens} tokens; claim words {hits:?}"),
+    );
+    out
 }
 
 /// The first number after `key` in `text`.
@@ -275,7 +327,7 @@ fn refusals_carry_stable_codes() {
             );
         }
     }
-    let help = fs_cli::run(["acnet".to_string(), "--help".to_string()]);
+    let help = cli("help", ["acnet".to_string(), "--help".to_string()]);
     verdict(
         "help",
         help.exit_code == 0 && help.stdout.contains("plus_j_omega_t"),
@@ -359,7 +411,11 @@ fn card_pack() -> (PathBuf, String) {
     .unwrap();
     let hex = card.card().content_hash().to_hex();
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("acnet_line_card.fsmcdpk");
-    std::fs::write(&path, card.to_bytes()).unwrap();
+    // Tests run in parallel and several write this pack: each writes its
+    // own copy and renames it into place, so no reader sees a partial file.
+    let staged = path.with_extension(format!("fsmcdpk.{:?}", std::thread::current().id()));
+    std::fs::write(&staged, card.to_bytes()).unwrap();
+    std::fs::rename(&staged, &path).unwrap();
     (path, hex)
 }
 
@@ -422,7 +478,7 @@ fn run_line(path: &Path, packs: &[&PathBuf]) -> fs_cli::CommandOutput {
         args.push(pack.display().to_string());
     }
     args.push("--json".into());
-    fs_cli::run(args)
+    cli(&stem(path), args)
 }
 
 /// The first `n` numbers after `key`, skipping brackets and commas.
@@ -793,11 +849,14 @@ fn line_refusals_carry_stable_codes() {
             &format!("exit {} {}", out.exit_code, out.stderr.trim()),
         );
     }
-    let usage = fs_cli::run([
-        "acnet".to_string(),
-        write("line_usage", &base).display().to_string(),
-        "--materials".to_string(),
-    ]);
+    let usage = cli(
+        "line_usage",
+        [
+            "acnet".to_string(),
+            write("line_usage", &base).display().to_string(),
+            "--materials".to_string(),
+        ],
+    );
     verdict(
         "line-refuse/materials-without-path",
         usage.exit_code == 2 && usage.stderr.contains("acnet.usage"),
@@ -1503,7 +1562,7 @@ fn study_refusals_carry_stable_codes() {
             &format!("exit {} {}", out.exit_code, out.stderr.trim()),
         );
     }
-    let help = fs_cli::run(["acnet".to_string(), "--help".to_string()]);
+    let help = cli("study-help", ["acnet".to_string(), "--help".to_string()]);
     verdict(
         "study-help",
         help.stdout
@@ -1656,15 +1715,18 @@ fn linear_requests_keep_their_v1_bytes() {
     let thevenin = pin_three_phase_request()
         .replace(B1_STUDIES, r#","thevenin":[{"id":"t","terminals":["q"]}]"#);
     let (pack, card) = card_pack();
-    let text_mode = fs_cli::run([
-        "acnet".to_string(),
-        write(
-            "pin_convention_text",
-            &lost_neutral("minus_i_omega_t", "rms"),
-        )
-        .display()
-        .to_string(),
-    ]);
+    let text_mode = cli(
+        "pin_convention_text",
+        [
+            "acnet".to_string(),
+            write(
+                "pin_convention_text",
+                &lost_neutral("minus_i_omega_t", "rms"),
+            )
+            .display()
+            .to_string(),
+        ],
+    );
     let outputs = [
         run(&write(
             "pin_lost_neutral",
@@ -1681,7 +1743,13 @@ fn linear_requests_keep_their_v1_bytes() {
         run(&write("pin_thevenin", &thevenin)),
         text_mode,
     ];
-    for ((name, code, stdout, stderr), out) in LINEAR_PINS.into_iter().zip(outputs) {
+    check_pins("v1-bytes", &LINEAR_PINS, outputs);
+}
+
+/// One verdict per pin: the exit code, and BLAKE3 of the stdout (angles
+/// masked) and of the stderr.
+fn check_pins<const N: usize>(prefix: &str, pins: &[Pin; N], outputs: [fs_cli::CommandOutput; N]) {
+    for (&(name, code, stdout, stderr), out) in pins.iter().zip(outputs) {
         let masked = mask_angles(&out.stdout);
         let got = (
             masked
@@ -1690,7 +1758,7 @@ fn linear_requests_keep_their_v1_bytes() {
             blake3_hex(&out.stderr),
         );
         verdict(
-            &format!("v1-bytes/{name}"),
+            &format!("{prefix}/{name}"),
             out.exit_code == code && got.0 == stdout && got.1 == stderr,
             &format!(
                 "exit {} stdout {} stderr {} ({} and {} bytes)",
@@ -1981,15 +2049,18 @@ fn nonlinear_refusals_carry_typed_fields() {
         beyond.stderr.trim(),
     );
     // Text mode carries the message alone.
-    let text = fs_cli::run([
-        "acnet".to_string(),
-        write(
-            "nonlinear_beyond_text",
-            &b10_request(1.05, 30.0, &nonlinear_block(200, 0, 30)),
-        )
-        .display()
-        .to_string(),
-    ]);
+    let text = cli(
+        "nonlinear_beyond_text",
+        [
+            "acnet".to_string(),
+            write(
+                "nonlinear_beyond_text",
+                &b10_request(1.05, 30.0, &nonlinear_block(200, 0, 30)),
+            )
+            .display()
+            .to_string(),
+        ],
+    );
     verdict(
         "nonlinear-refuse/text-mode-message-only",
         text.exit_code == 4
@@ -2090,7 +2161,10 @@ fn nonlinear_input_refusals_carry_stable_codes() {
             &format!("exit {} {}", out.exit_code, out.stderr.trim()),
         );
     }
-    let help = fs_cli::run(["acnet".to_string(), "--help".to_string()]);
+    let help = cli(
+        "nonlinear-help",
+        ["acnet".to_string(), "--help".to_string()],
+    );
     verdict(
         "nonlinear-help",
         help.stdout.contains(
@@ -2099,5 +2173,549 @@ fn nonlinear_input_refusals_carry_stable_codes() {
             "nonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,",
         ),
         "documents zip_load and the nonlinear block",
+    );
+}
+
+/// App. B.10 with literal numbers, so that no platform trigonometry enters
+/// the request: `s_ref_va` `[p, q]` and `v_min_v`, followed by `tail`.
+fn b10_literal(p: &str, q: &str, v_min: &str, tail: &str) -> String {
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":"gnd","nodes":["gnd","s","bus"],
+  "elements":[
+    {{"id":"vs","kind":"ideal_source","pos":"s","neg":"gnd","emf":[120,0]}},
+    {{"id":"line","kind":"impedance","a":"s","b":"bus","z":[0.3,0.1]}},
+    {{"id":"load","kind":"zip_load","a":"bus","b":"gnd","v_ref_v":120,"s_ref_va":[{p},{q}],"zip_p":[0,0,1],"zip_q":[0,0,1],"v_min_v":{v_min}}}
+  ]{tail}}}"#
+    )
+}
+
+/// The bytes of B.10 requests with the `nonlinear` block, pinned from the
+/// verb before B-W1-ACNET-04B slice 3 (main 351d8363a8): receipts at both
+/// stages and both typed diagnostics. The `continuation` block leaves a
+/// request without it as it was.
+const NONLINEAR_PINS: [Pin; 4] = [
+    (
+        "b10-fixed-point",
+        0,
+        "29972bb24aaac7b1db6c2345e28153db50340e79f2b04c45606311c3e29915e2",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "b10-newton",
+        0,
+        "475965d06163c675e74fbbce85384d24c8a7cad762e3ef9d324f24533a80451f",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "b10-beyond-p-max",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "8724325f2bcdf2e22e1bd788b920405543ccf82ca605fd62045622f8d7042ae9",
+    ),
+    (
+        "b10-below-v-min",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "e1d987abef7dc0997b2ba56cf5b842edb3d83175f16fdfbf17c0aa29107d8722",
+    ),
+];
+
+#[test]
+fn nonlinear_requests_keep_their_04a_bytes() {
+    let b10 = |name: &str, p: &str, q: &str, v_min: &str, block: String| {
+        run(&write(name, &b10_literal(p, q, v_min, &block)))
+    };
+    let outputs = [
+        b10(
+            "pin_b10_fixed_point",
+            "9775",
+            "4734",
+            "30",
+            nonlinear_block(200, 3, 30),
+        ),
+        b10(
+            "pin_b10_newton",
+            "9775",
+            "4734",
+            "30",
+            nonlinear_block(0, 0, 30),
+        ),
+        b10(
+            "pin_b10_beyond",
+            "11000",
+            "5327",
+            "30",
+            nonlinear_block(200, 0, 30),
+        ),
+        b10(
+            "pin_b10_below_v_min",
+            "9775",
+            "4734",
+            "80",
+            nonlinear_block(200, 3, 30),
+        ),
+    ];
+    check_pins("nonlinear-bytes", &NONLINEAR_PINS, outputs);
+}
+
+// The continuation block through the verb (B-W1-ACNET-04B slice 3).
+
+/// The corrector's controls: fs-acnet's own trace tests use them.
+const NEWTON: fs_acnet::NonlinearControls = fs_acnet::NonlinearControls {
+    voltage_tol_v: 1e-11,
+    power_tol_va: 1e-7,
+    fixed_point_max_iterations: 0,
+    anderson_depth: 0,
+    newton_max_iterations: 30,
+};
+
+/// The trace's controls: fs-acnet's own trace tests use them.
+const TRACE: fs_acnet::ContinuationControls = fs_acnet::ContinuationControls {
+    initial_step: 0.05,
+    min_step: 1e-9,
+    max_step: 0.2,
+    max_steps: 500,
+    nose_load_factor_tol: 1e-11,
+};
+
+/// A continuation block with nose tolerance 1e-11.
+fn continuation_block(initial: f64, min: f64, max: f64, steps: usize) -> String {
+    format!(
+        r#","continuation":{{"initial_step":{initial:?},"min_step":{min:?},"max_step":{max:?},"max_steps":{steps},"nose_load_factor_tol":1e-11}}"#
+    )
+}
+
+/// The nonlinear block of `NEWTON` and the continuation block of `TRACE`.
+fn traced_tail() -> String {
+    format!(
+        "{}{}",
+        nonlinear_block(0, 0, 30),
+        continuation_block(0.05, 1e-9, 0.2, 500)
+    )
+}
+
+/// B.10's nose voltage in closed form: at `P_max` the quartic's double
+/// root is `|V|^2 = (V_s^2 - 2 (P R + Q X)) / 2`.
+fn b10_nose_voltage() -> f64 {
+    let p = b10_p_max();
+    let q = p * b10_tan_phi();
+    ((120.0 * 120.0 - 2.0 * (p * B10_Z.re + q * B10_Z.im)) / 2.0).sqrt()
+}
+
+/// The receipt's `trace` object for fs-acnet's `t`.
+fn trace_text(t: &fs_acnet::TraceStats) -> String {
+    format!(
+        "\"trace\":{{\"accepted_steps\":{},\"rejected_steps\":{},\"corrector_iterations\":{},\"bisections\":{},\"v_scale_v\":{:?}}}",
+        t.accepted_steps, t.rejected_steps, t.corrector_iterations, t.bisections, t.v_scale_v
+    )
+}
+
+/// The built binary writes the same bytes as the library run.
+fn binary_parity(case: &str, path: &Path, library: &fs_cli::CommandOutput) {
+    let binary = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .args(["acnet", &path.display().to_string(), "--json"])
+        .output()
+        .unwrap();
+    verdict(
+        case,
+        binary.status.code() == Some(i32::from(library.exit_code))
+            && String::from_utf8_lossy(&binary.stdout) == library.stdout
+            && String::from_utf8_lossy(&binary.stderr) == library.stderr,
+        "bytewise",
+    );
+}
+
+#[test]
+fn b10_traced_through_the_verb_reaches_the_upper_root() {
+    let path = write(
+        "continuation_b10_reached",
+        &b10_request(0.95, 30.0, &traced_tail()),
+    );
+    let out = run(&path);
+    let s = &out.stdout;
+    let v = complex_after(s, "\"node\":\"bus\",\"v\":[");
+    let upper = b10_upper_root(0.95 * b10_p_max());
+    verdict(
+        "continuation/b10-reached",
+        out.exit_code == 0 && out.stderr.is_empty() && (v.abs() - upper).abs() <= 1e-9,
+        &format!("|V| {} vs closed form {upper}; {}", v.abs(), out.stderr),
+    );
+    let library =
+        with_cx(|cx| fs_acnet::trace_load_family(&b10_spec(0.95, 30.0), &NEWTON, &TRACE, cx));
+    let parity = match &library {
+        Ok(fs_acnet::ContinuationOutcome::Reached(r)) => {
+            let n = &r.steady_state;
+            n.network
+                .node_voltages
+                .iter()
+                .find(|x| x.node == "bus")
+                .is_some_and(|x| same(x.voltage, v))
+                && s.contains(&format!(
+                    "\"nonlinear\":{{\"stage\":\"continuation\",\"fixed_point_iterations\":0,\"newton_iterations\":{},",
+                    n.newton_iterations
+                ))
+                && s.contains(&format!(
+                    "\"achieved_voltage_update_v\":{:?},\"achieved_power_mismatch_va\":{:?},",
+                    n.achieved_voltage_update_v, n.achieved_power_mismatch_va
+                ))
+                && s.contains(&trace_text(&r.trace))
+        }
+        _ => false,
+    };
+    verdict(
+        "continuation/b10-reached-library-parity",
+        parity,
+        &format!("bus {v:?}; library {library:?}"),
+    );
+    verdict(
+        "continuation/b10-reached-receipt",
+        s.contains("\"equilibrium_found\":true,\"branch_id\":\"upper_voltage_continuation\",\"dynamic_stability\":\"not_assessed\"}")
+            && s.contains("\"continuation\":{\"outcome\":\"reached\",\"family\":{\"label\":\"loads_scaled_from_no_load{zip}\",\"scaled_zip_loads\":[\"load\"],\"held_current_sources\":[]},\"trace\":{")
+            && s.contains("\"controls\":{\"initial_step\":0.05,\"min_step\":1e-9,\"max_step\":0.2,\"max_steps\":500,\"nose_load_factor_tol\":1e-11}},\"no_claim\":")
+            && s.contains("\"estimator\":\"fs-acnet/pseudo-arclength-continuation-real-dense-lu-v1\"")
+            && s.contains("\"continuation.load_factor_rising_from_no_load\"")
+            && s.contains("\"no_claim\":\"Nonlinear single-frequency phasor steady state of the stated network with ZIP loads, reached by tracing its load family from no load")
+            && !s.contains("fold_indicated")
+            && !s.contains("nose_network"),
+        s,
+    );
+    binary_parity(
+        "continuation/b10-reached-library-binary-parity",
+        &path,
+        &out,
+    );
+}
+
+#[test]
+fn b10_beyond_p_max_is_a_fold_receipt_with_no_steady_state() {
+    let path = write(
+        "continuation_b10_fold",
+        &b10_request(1.05, 30.0, &traced_tail()),
+    );
+    let out = run(&path);
+    let s = &out.stdout;
+    let nose = s.find("\"nose_network\":{");
+    let after_nose = |key: &str| s.find(key).is_some_and(|at| nose.is_some_and(|n| at > n));
+    verdict(
+        "continuation/b10-fold-has-no-top-level-steady-state",
+        out.exit_code == 0
+            && out.stderr.is_empty()
+            && s.contains("\"status\":\"ok\",")
+            && s.contains("\"convention\":{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"},\"continuation\":{\"outcome\":\"fold_indicated\",")
+            && after_nose("\"node_voltages\":")
+            && after_nose("\"elements\":")
+            && after_nose("\"residuals\":")
+            && !s.contains("\"nonlinear\":")
+            && !s.contains("\"thevenin\":"),
+        s,
+    );
+    let lf = number_after(s, "\"nose_load_factor\":");
+    let nv = number_after(s, "\"nose_voltage_v\":");
+    let (want_lf, want_v) = (1.0 / 1.05, b10_nose_voltage());
+    verdict(
+        "continuation/b10-fold-nose-against-b10",
+        (lf - want_lf).abs() <= 1e-6 * want_lf
+            && (nv - want_v).abs() <= 1e-3
+            && s.contains("\"critical_node\":\"bus\","),
+        &format!("load factor {lf} vs {want_lf}; |V| {nv} vs {want_v} V"),
+    );
+    let library =
+        with_cx(|cx| fs_acnet::trace_load_family(&b10_spec(1.05, 30.0), &NEWTON, &TRACE, cx));
+    let parity = match &library {
+        Ok(fs_acnet::ContinuationOutcome::Fold(f)) => {
+            f.network
+                .node_voltages
+                .iter()
+                .find(|x| x.node == "bus")
+                .is_some_and(|x| same(x.voltage, complex_after(s, "\"node\":\"bus\",\"v\":[")))
+                && s.contains(&format!(
+                    "\"nose_load_factor\":{:?},\"nose_voltage_v\":{:?},\"critical_node\":{:?},\"achieved_voltage_update_v\":{:?},\"achieved_power_mismatch_va\":{:?},",
+                    f.nose_load_factor,
+                    f.nose_voltage_v,
+                    f.critical_node,
+                    f.achieved_voltage_update_v,
+                    f.achieved_power_mismatch_va
+                ))
+                && s.contains(&trace_text(&f.trace))
+        }
+        _ => false,
+    };
+    verdict(
+        "continuation/b10-fold-library-parity",
+        parity,
+        &format!("library {library:?}"),
+    );
+    let load = object_from(s, "load", "currents_into_terminals");
+    let p = number_after(load, "\"p_w\":");
+    let p_nose = lf * 1.05 * b10_p_max();
+    verdict(
+        "continuation/b10-fold-receipt",
+        s.contains("\"dynamic_stability\":\"not_assessed\",\"family\":{\"label\":\"loads_scaled_from_no_load{zip}\",")
+            && s.contains("\"nonlinear_controls\":{\"voltage_tol_v\":1e-11,\"power_tol_va\":1e-7,\"fixed_point_max_iterations\":0,\"anderson_depth\":0,\"newton_max_iterations\":30},\"nose_network\":{")
+            && s.contains("\"estimator\":\"fs-acnet/pseudo-arclength-continuation-real-dense-lu-v1\"")
+            && s.contains("\"continuation.family_member_at_nose_load_factor\"")
+            && s.contains("\"cards_used\":[]}},\"no_claim\":\"Static trace of the load family of the stated network")
+            && s.contains("nose_network is the family member at the nose, not the stated network")
+            && (p - p_nose).abs() <= 1e-9 * p_nose,
+        &format!("nose load draws {p} W vs {p_nose} W; {s}"),
+    );
+    binary_parity("continuation/b10-fold-library-binary-parity", &path, &out);
+}
+
+#[test]
+fn a_network_without_zip_loads_is_traced_to_its_linear_receipt() {
+    // O0: the solve part (node voltages through symmetry, merged groups and
+    // unknowns) is byte for byte the linear receipt's.
+    let body = lost_neutral("plus_j_omega_t", "rms");
+    let open = &body[..body.len() - 1];
+    let linear = run(&write("o0_continuation_linear", &body));
+    let traced = run(&write(
+        "o0_continuation_traced",
+        &format!("{open}{}}}", traced_tail()),
+    ));
+    let solve_part = |s: &str| {
+        let start = s.find("\"node_voltages\":").unwrap_or(0);
+        let end = s.find(",\"evidence\":").unwrap_or(0);
+        s[start..end].to_string()
+    };
+    verdict(
+        "continuation/o0-is-the-linear-solve-bytewise",
+        linear.exit_code == 0
+            && traced.exit_code == 0
+            && !solve_part(&linear.stdout).is_empty()
+            && solve_part(&linear.stdout) == solve_part(&traced.stdout)
+            && traced.stdout.contains("\"continuation\":{\"outcome\":\"reached\",\"family\":{\"label\":\"loads_scaled_from_no_load{}\",\"scaled_zip_loads\":[],\"held_current_sources\":[]},"),
+        &format!("{}\n{}", linear.stdout, traced.stdout),
+    );
+    // A current source is held, and the label says so.
+    let held = b10_request(0.5, 30.0, &traced_tail()).replace(
+        "{\"id\":\"line\"",
+        "{\"id\":\"inj\",\"kind\":\"current_source\",\"from\":\"gnd\",\"to\":\"bus\",\"current\":[1,0]},{\"id\":\"line\"",
+    );
+    let out = run(&write("continuation_held_current_source", &held));
+    verdict(
+        "continuation/current-source-held-and-named",
+        out.exit_code == 0
+            && out.stdout.contains("\"family\":{\"label\":\"loads_scaled_from_no_load{zip};held{current_source}\",\"scaled_zip_loads\":[\"load\"],\"held_current_sources\":[\"inj\"]}"),
+        &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+    );
+}
+
+/// The continuation input and control refusals: name, body, exit code and
+/// two needles in the diagnostic.
+fn continuation_input_refusals() -> [StudyRefusal; 8] {
+    let b10 = |tail: &str| b10_request(0.95, 30.0, tail);
+    let nl = nonlinear_block(0, 0, 30);
+    let ok = continuation_block(0.05, 1e-9, 0.2, 500);
+    let body = lost_neutral("plus_j_omega_t", "rms");
+    [
+        (
+            "without-the-nonlinear-block",
+            format!("{}{ok}}}", &body[..body.len() - 1]),
+            3,
+            [
+                "acnet.input",
+                "the continuation block needs the request's nonlinear block {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth, newton_max_iterations}",
+            ],
+        ),
+        (
+            "missing-a-control",
+            b10(&format!("{nl}{}", ok.replace(",\"max_steps\":500", ""))),
+            3,
+            ["acnet.input", "missing required field max_steps"],
+        ),
+        (
+            "steps-not-an-integer",
+            b10(&format!(
+                "{nl}{}",
+                ok.replace("\"max_steps\":500", "\"max_steps\":5e2")
+            )),
+            3,
+            [
+                "acnet.input",
+                "continuation.max_steps must be a non-negative integer",
+            ],
+        ),
+        (
+            "unknown-field",
+            b10(&format!(
+                "{nl}{}",
+                ok.replace(
+                    "\"max_steps\":500",
+                    "\"max_steps\":500,\"corrector\":\"newton\""
+                )
+            )),
+            3,
+            [
+                "acnet.input",
+                "continuation: unknown field \\\"corrector\\\"",
+            ],
+        ),
+        (
+            "min-step-above-the-initial-step",
+            b10(&format!("{nl}{}", continuation_block(0.05, 0.1, 0.2, 500))),
+            4,
+            [
+                "acnet.bad_nonlinear_controls",
+                "min_step <= initial_step <= max_step",
+            ],
+        ),
+        (
+            "max-steps-zero",
+            b10(&format!("{nl}{}", continuation_block(0.05, 1e-9, 0.2, 0))),
+            4,
+            [
+                "acnet.bad_nonlinear_controls",
+                "max_steps must be in 1..=MAX_CONTINUATION_STEPS",
+            ],
+        ),
+        (
+            "with-thevenin",
+            b10(&format!(
+                "{nl}{ok},\"thevenin\":[{{\"id\":\"t\",\"terminals\":[\"bus\"]}}]"
+            )),
+            4,
+            [
+                "acnet.unsupported",
+                "thevenin with the nonlinear block: a prefault state with ZIP loads is fault-model preparation (B-W1-ACNET-13)",
+            ],
+        ),
+        (
+            "with-faults",
+            b10(&format!(
+                "{nl}{ok},\"faults\":[{{\"id\":\"f\",\"branches\":[{{\"id\":\"g\",\"from\":\"bus\",\"to\":\"gnd\"}}]}}]"
+            )),
+            4,
+            ["acnet.unsupported", "faults with the nonlinear block"],
+        ),
+    ]
+}
+
+/// The refusals of the trace itself: name, body, exit code and two needles
+/// in the diagnostic.
+fn continuation_trace_refusals() -> [StudyRefusal; 4] {
+    let b10 = |tail: &str| b10_request(0.95, 30.0, tail);
+    let nl = nonlinear_block(0, 0, 30);
+    let ok = continuation_block(0.05, 1e-9, 0.2, 500);
+    let zip_only = b10(&format!("{nl}{ok}"))
+        .replace("[\"gnd\",\"s\",\"bus\"]", "[\"gnd\",\"s\",\"bus\",\"mid\"]")
+        .replace(
+            "{\"id\":\"load\",\"kind\":\"zip_load\",\"a\":\"bus\"",
+            "{\"id\":\"upper\",\"kind\":\"zip_load\",\"a\":\"bus\",\"b\":\"mid\",\"v_ref_v\":120,\"s_ref_va\":[100,0],\"zip_p\":[0,0,1],\"zip_q\":[0,0,1],\"v_min_v\":10},{\"id\":\"load\",\"kind\":\"zip_load\",\"a\":\"mid\"",
+        );
+    [
+        (
+            "a-node-only-zip-loads-connect",
+            zip_only,
+            4,
+            [
+                "acnet.unsupported",
+                "continuation from no load across a node group that only ZIP loads connect (it has no state at load factor 0) is not supported in this landing",
+            ],
+        ),
+        (
+            "step-below-minimum",
+            b10(&format!(
+                "{}{}",
+                nonlinear_block(0, 0, 2),
+                continuation_block(0.5, 0.5, 0.5, 500)
+            )),
+            4,
+            [
+                "acnet.non_convergence",
+                ",\"non_convergence\":{\"stage\":\"continuation\",\"cause\":\"step_below_minimum\",\"fixed_point_iterations\":0,\"newton_iterations\":",
+            ],
+        ),
+        (
+            "max-steps-is-an-iteration-cap",
+            b10(&format!("{nl}{}", continuation_block(0.01, 0.01, 0.01, 2))),
+            4,
+            [
+                "acnet.non_convergence",
+                ",\"non_convergence\":{\"stage\":\"continuation\",\"cause\":\"iteration_cap\",\"fixed_point_iterations\":0,",
+            ],
+        ),
+        (
+            "below-v-min",
+            b10_request(0.95, 80.0, &format!("{nl}{ok}")),
+            4,
+            [
+                "acnet.constant_power_below_minimum_voltage",
+                ",\"constant_power_below_minimum_voltage\":{\"element\":\"load\",\"voltage_v\":",
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn continuation_refusals_carry_stable_codes() {
+    let refusals = continuation_input_refusals()
+        .into_iter()
+        .chain(continuation_trace_refusals());
+    for (name, body, code, needles) in refusals {
+        let out = run(&write(&format!("continuation_{name}"), &body));
+        verdict(
+            &format!("continuation-refuse/{name}"),
+            out.exit_code == code
+                && out.stdout.is_empty()
+                && needles.iter().all(|n| out.stderr.contains(n)),
+            &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+        );
+    }
+    // The typed fields are fs-acnet's, number for number.
+    let path = write(
+        "continuation_step_below_minimum_parity",
+        &b10_request(
+            0.95,
+            30.0,
+            &format!(
+                "{}{}",
+                nonlinear_block(0, 0, 2),
+                continuation_block(0.5, 0.5, 0.5, 500)
+            ),
+        ),
+    );
+    let out = run(&path);
+    let tight = fs_acnet::NonlinearControls {
+        newton_max_iterations: 2,
+        ..NEWTON
+    };
+    let wide = fs_acnet::ContinuationControls {
+        initial_step: 0.5,
+        min_step: 0.5,
+        max_step: 0.5,
+        ..TRACE
+    };
+    let library =
+        with_cx(|cx| fs_acnet::trace_load_family(&b10_spec(0.95, 30.0), &tight, &wide, cx));
+    let fields = match &library {
+        Err(fs_acnet::AcNetError::NonConvergence {
+            newton_iterations,
+            worst_node,
+            mismatch,
+            ..
+        }) => format!(
+            ",\"non_convergence\":{{\"stage\":\"continuation\",\"cause\":\"step_below_minimum\",\"fixed_point_iterations\":0,\"newton_iterations\":{newton_iterations},\"worst_node\":{worst_node:?},\"mismatch_va\":{mismatch:?}}}}}"
+        ),
+        _ => "library did not refuse".into(),
+    };
+    verdict(
+        "continuation-refuse/step-below-minimum-library-parity",
+        out.stderr.trim_end().ends_with(&fields),
+        &format!("{}; expected {fields}", out.stderr.trim()),
+    );
+    binary_parity("continuation-refuse/library-binary-parity", &path, &out);
+    let help = cli(
+        "continuation-help",
+        ["acnet".to_string(), "--help".to_string()],
+    );
+    verdict(
+        "continuation-help",
+        help.stdout.contains(
+            "continuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the",
+        ) && help.stdout.contains("fold_indicated (no steady state of the stated network"),
+        "documents the continuation block and both outcomes",
     );
 }

@@ -17,7 +17,11 @@
 //! A `zip_load` element and the request's `nonlinear` block of solver
 //! controls give the nonlinear steady state (see [`nonlinear`]). A request
 //! without the block keeps the v1 receipt and diagnostics byte for byte.
+//! The `continuation` block, beside it, traces the load family from no load
+//! instead (see [`continuation`]); a request without it keeps its receipt
+//! byte for byte.
 
+mod continuation;
 mod line;
 mod nonlinear;
 mod study;
@@ -30,8 +34,9 @@ use std::io::Read as _;
 use crate::json_read::JsonValue as J;
 use crate::{CommandOutput, exit};
 use fs_acnet::{
-    AcNetError, Element, ElementCurrents, ElementKind, ElementResult, IndeterminateReason,
-    NetworkReport, NetworkSpec, NonlinearControls, PhasorConvention, Symmetry, UncertaintyState,
+    AcNetError, ContinuationControls, ContinuationOutcome, Element, ElementCurrents, ElementKind,
+    ElementResult, FoldIndicated, IndeterminateReason, NetworkReport, NetworkSpec,
+    NonlinearControls, PhasorConvention, Symmetry, UncertaintyState,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -57,7 +62,7 @@ const KINDS: [&str; 11] = [
     "zip_load",
 ];
 
-const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, nonlinear?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load, nothing defaulted; the fixed point\n  (Anderson), then Newton (Armijo); the receipt adds nonlinear {stage, iteration counts,\n  controls, achieved values, equilibrium_found, branch_id, dynamic_stability}. It cannot be\n  combined with thevenin, faults or a subtransient_source (ACNET-13).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, nonlinear?,\ncontinuation?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load, nothing defaulted; the fixed point\n  (Anderson), then Newton (Armijo); the receipt adds nonlinear {stage, iteration counts,\n  controls, achieved values, equilibrium_found, branch_id, dynamic_stability}. It cannot be\n  combined with thevenin, faults or a subtransient_source (ACNET-13).\ncontinuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the\n  nonlinear block, nothing defaulted; traces the load family from no load (every zip_load\n  scaled, current sources held) instead of solving directly. Exit 0 for both outcomes, named\n  by continuation.outcome: reached (the nonlinear receipt with stage continuation and\n  branch_id upper_voltage_continuation, plus continuation {family, trace, controls}), or\n  fold_indicated (no steady state of the stated network: continuation {nose_load_factor,\n  nose_voltage_v, critical_node, ..., nose_network}, the family member at the nose).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
 
 struct Failure {
     exit_code: u8,
@@ -354,12 +359,13 @@ fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
 }
 
 /// A parsed request: the network, its lines, its studies, and the
-/// nonlinear controls when the request has the block.
+/// nonlinear and continuation controls when the request has the blocks.
 type Request = (
     NetworkSpec,
     line::Lines,
     study::Studies,
     Option<NonlinearControls>,
+    Option<ContinuationControls>,
 );
 
 fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
@@ -377,6 +383,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
             "thevenin",
             "faults",
             "nonlinear",
+            "continuation",
         ],
         "request",
     )?;
@@ -412,6 +419,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
     line::check(&lines)?;
     study::parse_studies(&root, &mut studies)?;
     let controls = nonlinear::parse_controls(&root, &elements, &studies.requested())?;
+    let continuation = continuation::parse(&root, controls.is_some())?;
     let spec = NetworkSpec {
         frequency_hz,
         convention: parse_convention(field(&root, "convention", "request")?)?,
@@ -419,7 +427,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, Failure> {
         nodes: strings(&root, "nodes", "request")?,
         elements,
     };
-    Ok((spec, lines, studies, controls))
+    Ok((spec, lines, studies, controls, continuation))
 }
 
 fn error_code(e: &AcNetError) -> &'static str {
@@ -578,8 +586,8 @@ fn residuals_json(r: &NetworkReport, path: &str) -> Result<String, Failure> {
 }
 
 /// The receipt. `studies` is the rendered `subtransient_sources`,
-/// `thevenin` and `faults` fields (and the `nonlinear` object), each
-/// followed by a comma.
+/// `thevenin` and `faults` fields (and the `nonlinear` and `continuation`
+/// objects), each followed by a comma.
 fn render(
     spec: &NetworkSpec,
     r: &NetworkReport,
@@ -588,12 +596,36 @@ fn render(
     studies: &str,
     no_claim: &str,
 ) -> Result<String, Failure> {
-    let mut out = format!(
-        "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},\"node_voltages\":{},\"elements\":{}",
+    Ok(format!(
+        "{}{}{studies}\"no_claim\":{}}}\n",
+        head(spec)?,
+        network_fields(r, lines, cards, "")?,
+        quote(no_claim),
+    ))
+}
+
+/// The receipt's opening fields through `convention`, ending with a comma.
+fn head(spec: &NetworkSpec) -> Result<String, Failure> {
+    Ok(format!(
+        "{{\"schema\":{},\"command\":\"acnet\",\"status\":\"ok\",\"frequency_hz\":{},\"convention\":{{\"time_sign\":\"plus_j_omega_t\",\"amplitude\":\"rms\"}},",
         quote(RESULT_SCHEMA),
         num(spec.frequency_hz, "frequency_hz")?,
-        voltages_json(r, "node_voltages")?,
-        elements_json(&r.elements, "elements")?,
+    ))
+}
+
+/// The solve fields of `r`, from `node_voltages` through `domain` and the
+/// line fields, ending with a comma. `prefix` leads each field path a
+/// refusal names.
+fn network_fields(
+    r: &NetworkReport,
+    lines: &line::Lines,
+    cards: &line::Cards,
+    prefix: &str,
+) -> Result<String, Failure> {
+    let mut out = format!(
+        "\"node_voltages\":{},\"elements\":{}",
+        voltages_json(r, &format!("{prefix}node_voltages"))?,
+        elements_json(&r.elements, &format!("{prefix}elements"))?,
     );
     let (sym_class, sym_rel) = match r.symmetry {
         Symmetry::ComplexSymmetric { max_asym_rel } => ("complex_symmetric", max_asym_rel),
@@ -612,23 +644,31 @@ fn render(
         .join(",");
     let u = &r.domain.uncertainty;
     let line_fields = line::render(lines, r, cards)?;
-    let _ = writeln!(
+    let _ = write!(
         out,
-        ",\"residuals\":{},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":{},\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}{studies}\"no_claim\":{}}}",
-        residuals_json(r, "residuals")?,
-        num(sym_rel, "symmetry.max_asym_rel")?,
+        ",\"residuals\":{},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}}},\"merged_groups\":[{groups}],\"unknowns\":{},\"backend\":\"dense_lu\",\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":{},\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}",
+        residuals_json(r, &format!("{prefix}residuals"))?,
+        num(sym_rel, &format!("{prefix}symmetry.max_asym_rel"))?,
         r.unknowns,
         quote(estimator(r)),
         quote(r.domain.model),
         predicates_json(r),
-        uncertainty(u.numerical, "domain.uncertainty.numerical")?,
+        uncertainty(
+            u.numerical,
+            &format!("{prefix}domain.uncertainty.numerical")
+        )?,
         uncertainty(
             u.parameter_variability,
-            "domain.uncertainty.parameter_variability"
+            &format!("{prefix}domain.uncertainty.parameter_variability")
         )?,
-        uncertainty(u.measurement, "domain.uncertainty.measurement")?,
-        uncertainty(u.model_discrepancy, "domain.uncertainty.model_discrepancy")?,
-        quote(no_claim),
+        uncertainty(
+            u.measurement,
+            &format!("{prefix}domain.uncertainty.measurement")
+        )?,
+        uncertainty(
+            u.model_discrepancy,
+            &format!("{prefix}domain.uncertainty.model_discrepancy")
+        )?,
     );
     Ok(out)
 }
@@ -713,15 +753,36 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         Ok(cards) => cards,
         Err(f) => return diagnostic(&f, json_mode),
     };
-    let (spec, lines, studies, controls) = match parse_request(&text, &cards) {
+    let (spec, lines, studies, controls, continuation) = match parse_request(&text, &cards) {
         Ok(parsed) => parsed,
         Err(f) => return diagnostic(&f, json_mode),
     };
     if let Some(controls) = controls {
-        return nonlinear_receipt(&spec, &controls, &lines, &cards, json_mode);
+        return match continuation {
+            Some(c) => continuation_receipt(&spec, &controls, &c, &lines, &cards, json_mode),
+            None => nonlinear_receipt(&spec, &controls, &lines, &cards, json_mode),
+        };
     }
+    let solved = in_cx(|cx| study::solve(spec, &studies, cx));
+    let receipt = solved.and_then(|s| {
+        let fields = study::render(&studies, &s)?;
+        render(&s.spec, &s.report, &lines, &cards, &fields, NO_CLAIM)
+    });
+    respond(receipt, json_mode)
+}
+
+/// The verb's execution stream (every solve).
+const STREAM: StreamKey = StreamKey {
+    seed: 0,
+    kernel_id: 4100,
+    tile: 0,
+    iteration: 0,
+};
+
+/// `f` run in the verb's execution context.
+fn in_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
     let gate = CancelGate::new();
-    let solved = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
             &gate,
             arena,
@@ -729,12 +790,12 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        study::solve(spec, &studies, &cx)
-    });
-    let receipt = solved.and_then(|s| {
-        let fields = study::render(&studies, &s)?;
-        render(&s.spec, &s.report, &lines, &cards, &fields, NO_CLAIM)
-    });
+        f(&cx)
+    })
+}
+
+/// The receipt on stdout (exit 0), or its diagnostic.
+fn respond(receipt: Result<String, Failure>, json_mode: bool) -> CommandOutput {
     match receipt {
         Ok(stdout) => CommandOutput {
             exit_code: exit::SUCCESS,
@@ -745,17 +806,18 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
     }
 }
 
-/// The verb's execution stream (both solves).
-const STREAM: StreamKey = StreamKey {
-    seed: 0,
-    kernel_id: 4100,
-    tile: 0,
-    iteration: 0,
-};
-
-/// The nonlinear steady state's receipt, or its diagnostic: a
+/// The diagnostic of a nonlinear or continuation refusal: a
 /// `non_convergence` or `constant_power_below_minimum_voltage` refusal
 /// carries its typed fields.
+fn nonlinear_diagnostic(e: &AcNetError, json_mode: bool) -> CommandOutput {
+    diagnostic_carrying(
+        &solve_failure(e, None),
+        &nonlinear::refusal_fields(e),
+        json_mode,
+    )
+}
+
+/// The nonlinear steady state's receipt, or its diagnostic.
 fn nonlinear_receipt(
     spec: &NetworkSpec,
     controls: &NonlinearControls,
@@ -763,26 +825,9 @@ fn nonlinear_receipt(
     cards: &line::Cards,
     json_mode: bool,
 ) -> CommandOutput {
-    let gate = CancelGate::new();
-    let solved = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-        let cx = Cx::new(
-            &gate,
-            arena,
-            STREAM,
-            Budget::INFINITE,
-            ExecMode::Deterministic,
-        );
-        fs_acnet::solve_nonlinear(spec, controls, &cx)
-    });
-    let report = match solved {
+    let report = match in_cx(|cx| fs_acnet::solve_nonlinear(spec, controls, cx)) {
         Ok(report) => report,
-        Err(e) => {
-            return diagnostic_carrying(
-                &solve_failure(&e, None),
-                &nonlinear::refusal_fields(&e),
-                json_mode,
-            );
-        }
+        Err(e) => return nonlinear_diagnostic(&e, json_mode),
     };
     let receipt = nonlinear::render(&report).and_then(|fields| {
         render(
@@ -794,14 +839,59 @@ fn nonlinear_receipt(
             nonlinear::NO_CLAIM,
         )
     });
-    match receipt {
-        Ok(stdout) => CommandOutput {
-            exit_code: exit::SUCCESS,
-            stdout,
-            stderr: String::new(),
-        },
-        Err(failure) => diagnostic(&failure, json_mode),
-    }
+    respond(receipt, json_mode)
+}
+
+/// The traced load family's receipt (exit 0 for either outcome), or its
+/// diagnostic.
+fn continuation_receipt(
+    spec: &NetworkSpec,
+    controls: &NonlinearControls,
+    c: &ContinuationControls,
+    lines: &line::Lines,
+    cards: &line::Cards,
+    json_mode: bool,
+) -> CommandOutput {
+    let outcome = match in_cx(|cx| fs_acnet::trace_load_family(spec, controls, c, cx)) {
+        Ok(outcome) => outcome,
+        Err(e) => return nonlinear_diagnostic(&e, json_mode),
+    };
+    let receipt = match &outcome {
+        ContinuationOutcome::Reached(r) => nonlinear::render(&r.steady_state).and_then(|fields| {
+            let traced = continuation::render_reached(r, c)?;
+            render(
+                spec,
+                &r.steady_state.network,
+                lines,
+                cards,
+                &format!("{fields}{traced}"),
+                continuation::REACHED_NO_CLAIM,
+            )
+        }),
+        ContinuationOutcome::Fold(f) => fold_receipt(spec, f, controls, c, lines, cards),
+    };
+    respond(receipt, json_mode)
+}
+
+/// A fold's receipt: no steady state of the stated network at its top
+/// level, and the nose member's solve fields under
+/// `continuation.nose_network`.
+fn fold_receipt(
+    spec: &NetworkSpec,
+    f: &FoldIndicated,
+    controls: &NonlinearControls,
+    c: &ContinuationControls,
+    lines: &line::Lines,
+    cards: &line::Cards,
+) -> Result<String, Failure> {
+    let network = network_fields(&f.network, lines, cards, "continuation.nose_network.")?;
+    let nose = network.strip_suffix(',').unwrap_or(&network);
+    Ok(format!(
+        "{}{}\"no_claim\":{}}}\n",
+        head(spec)?,
+        continuation::render_fold(f, controls, c, nose)?,
+        quote(continuation::FOLD_NO_CLAIM),
+    ))
 }
 
 /// The diagnostic for an fs-acnet refusal; `context` names the study or

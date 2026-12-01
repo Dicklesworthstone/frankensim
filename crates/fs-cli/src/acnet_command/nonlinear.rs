@@ -26,7 +26,7 @@ use fs_acnet::{
 pub(super) const NO_CLAIM: &str = "Nonlinear single-frequency phasor steady state of the stated network with ZIP loads: an equilibrium that meets the stated tolerances (equilibrium_found). Its branch is undetermined (no continuation traced it) and its dynamic stability is not assessed. Small residuals show the iteration closed; they are not evidence that any load follows a ZIP law, that the impedances, topology or model match any installation, nor any code or listing finding.";
 
 /// The `nonlinear` block's fields, every one required.
-const CONTROLS: [&str; 5] = [
+pub(super) const CONTROLS: [&str; 5] = [
     "voltage_tol_v",
     "power_tol_va",
     "fixed_point_max_iterations",
@@ -34,14 +34,14 @@ const CONTROLS: [&str; 5] = [
     "newton_max_iterations",
 ];
 
-fn number(value: &J, key: &str, path: &str) -> Result<f64, Failure> {
+pub(super) fn number(value: &J, key: &str, path: &str) -> Result<f64, Failure> {
     field(value, key, path)?
         .as_f64()
         .ok_or_else(|| bad(format!("{path}.{key} must be a number")))
 }
 
 /// A count written as a JSON integer (no fraction or exponent).
-fn count(value: &J, key: &str, path: &str) -> Result<usize, Failure> {
+pub(super) fn count(value: &J, key: &str, path: &str) -> Result<usize, Failure> {
     field(value, key, path)?
         .number_raw()
         .and_then(|raw| raw.parse().ok())
@@ -138,10 +138,21 @@ fn stage_name(stage: NonlinearStage) -> &'static str {
     }
 }
 
+/// The echo of the `nonlinear` block's controls, at `path`.
+pub(super) fn controls_json(c: &NonlinearControls, path: &str) -> Result<String, Failure> {
+    Ok(format!(
+        "{{\"voltage_tol_v\":{},\"power_tol_va\":{},\"fixed_point_max_iterations\":{},\"anderson_depth\":{},\"newton_max_iterations\":{}}}",
+        num(c.voltage_tol_v, &format!("{path}.voltage_tol_v"))?,
+        num(c.power_tol_va, &format!("{path}.power_tol_va"))?,
+        c.fixed_point_max_iterations,
+        c.anderson_depth,
+        c.newton_max_iterations,
+    ))
+}
+
 /// The receipt's `nonlinear` object and the (empty) study arrays, each
 /// followed by a comma.
 pub(super) fn render(r: &NonlinearReport) -> Result<String, Failure> {
-    let c = &r.controls;
     let branch = match r.branch_id {
         BranchId::Undetermined => "undetermined",
         BranchId::UpperVoltageContinuation => "upper_voltage_continuation",
@@ -150,15 +161,11 @@ pub(super) fn render(r: &NonlinearReport) -> Result<String, Failure> {
         DynamicStability::NotAssessed => "not_assessed",
     };
     Ok(format!(
-        "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[],\"nonlinear\":{{\"stage\":{},\"fixed_point_iterations\":{},\"newton_iterations\":{},\"controls\":{{\"voltage_tol_v\":{},\"power_tol_va\":{},\"fixed_point_max_iterations\":{},\"anderson_depth\":{},\"newton_max_iterations\":{}}},\"achieved_voltage_update_v\":{},\"achieved_power_mismatch_va\":{},\"equilibrium_found\":true,\"branch_id\":{},\"dynamic_stability\":{}}},",
+        "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[],\"nonlinear\":{{\"stage\":{},\"fixed_point_iterations\":{},\"newton_iterations\":{},\"controls\":{},\"achieved_voltage_update_v\":{},\"achieved_power_mismatch_va\":{},\"equilibrium_found\":true,\"branch_id\":{},\"dynamic_stability\":{}}},",
         quote(stage_name(r.stage)),
         r.fixed_point_iterations,
         r.newton_iterations,
-        num(c.voltage_tol_v, "nonlinear.controls.voltage_tol_v")?,
-        num(c.power_tol_va, "nonlinear.controls.power_tol_va")?,
-        c.fixed_point_max_iterations,
-        c.anderson_depth,
-        c.newton_max_iterations,
+        controls_json(&r.controls, "nonlinear.controls")?,
         num(
             r.achieved_voltage_update_v,
             "nonlinear.achieved_voltage_update_v"
