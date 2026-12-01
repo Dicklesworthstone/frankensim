@@ -8,7 +8,7 @@ use super::{DgBoundary, DgDuct, DgMedium, GasState, LglRule, MAX_DG_ORDER};
 use fs_gas::multicomponent::{Cell, Conserved, Error, MAX_SPECIES, MixtureGas};
 
 mod step;
-pub use step::{DgEulerStep, DgEulerStepControl, DgEulerStepper};
+pub use step::{DgEulerElementEntropy, DgEulerStep, DgEulerStepControl, DgEulerStepper};
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 

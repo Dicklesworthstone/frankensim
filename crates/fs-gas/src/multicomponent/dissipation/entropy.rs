@@ -26,6 +26,7 @@ use super::{
     Boundaries, Boundary, DissipationControl, DissipationError, DissipationOperator,
     DissipationReport, TransportLaw, positive,
 };
+use crate::multicomponent::flux::ExteriorEntropyEffort;
 use fs_math::dd::Dd;
 use fs_qty::{Temperature, Time};
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K as R;
@@ -403,6 +404,17 @@ pub(in crate::multicomponent) struct EntropyTracker {
     completed_exterior_report: Option<ExteriorMixtureEntropyReport>,
 }
 
+/// A common fixed reference for entropy storage and actual interface transport.
+///
+/// All evaluations share the same species reference entropy. The whole-field
+/// report restores the original source constants and separately checks inventory.
+pub struct ClosedStorageEntropy<'a> {
+    gas: &'a MixtureGas,
+    previous: &'a [Conserved],
+    volumes_m3: &'a [f64],
+    account: EntropyTracker,
+}
+
 impl MixtureGas {
     /// Admit the physical entropy increment of a closed, fixed-volume gas field.
     ///
@@ -418,10 +430,22 @@ impl MixtureGas {
         controls: MolecularEntropyControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<MolecularEntropyReport, FlowError> {
-        if previous.len() != trial.len() || previous.len() != volumes_m3.len() {
+        self.prepare_closed_storage_entropy(previous, volumes_m3, controls, &mut cancelled)?
+            .admit::<false>(trial, |_, _, _| {}, &mut cancelled)
+    }
+
+    /// Bind one fixed-volume field to the original source entropy reference.
+    pub fn prepare_closed_storage_entropy<'a>(
+        &'a self,
+        previous: &'a [Conserved],
+        volumes_m3: &'a [f64],
+        controls: MolecularEntropyControl,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<ClosedStorageEntropy<'a>, FlowError> {
+        if previous.len() != volumes_m3.len() {
             return Err(FlowError::EntropyDomain("closed gas storage dimensions"));
         }
-        let mut account = EntropyTracker::from_cells(
+        let account = EntropyTracker::from_cells(
             self,
             previous.len(),
             controls,
@@ -432,23 +456,106 @@ impl MixtureGas {
                 .map(|(state, &volume)| (state.as_cell(), volume)),
             &mut cancelled,
         )?;
-        for (i, ((old, new), &volume)) in previous.iter().zip(trial).zip(volumes_m3).enumerate() {
+        Ok(ClosedStorageEntropy {
+            gas: self,
+            previous,
+            volumes_m3,
+            account,
+        })
+    }
+}
+
+impl ClosedStorageEntropy<'_> {
+    /// Positive-axial physical entropy transport [W/K] in the storage reference.
+    ///
+    /// Contracts the actual area-integrated numerical flux with the mean of
+    /// the two entropy variables and potentials. A common flux therefore gives
+    /// opposite contributions to its two neighboring storage balances.
+    pub fn face_transport_w_k(
+        &self,
+        traces: [Cell<'_>; 2],
+        flux: &[f64],
+        area_m2: f64,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<f64, FlowError> {
+        if !positive(area_m2) {
+            return Err(FlowError::EntropyDomain("invalid entropy transport area"));
+        }
+        let mut total = Dd::ZERO;
+        for trace in traces {
+            let primitive = self.gas.decode_cell(trace, None, &mut cancelled)?;
+            let effort = ExteriorEntropyEffort::new(
+                self.gas,
+                trace,
+                primitive,
+                self.account.reference_temperature,
+                &self.account.reference_density,
+                &mut cancelled,
+            )?;
+            total =
+                total + Dd::from_f64(0.5) * effort.entropy_input(flux, area_m2, &mut cancelled)?;
+        }
+        scalar(total)
+    }
+
+    /// Admit a trial and visit its reference-normalized cell changes [J/K]
+    /// and extensive constant-volume heat capacities [J/K].
+    ///
+    /// The visitor sees tentative values during verification. Commit them only
+    /// after success and after any independent caller checks are complete.
+    pub fn admit_trial(
+        self,
+        trial: &[Conserved],
+        visit: impl FnMut(usize, f64, f64),
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<MolecularEntropyReport, FlowError> {
+        self.admit::<true>(trial, visit, &mut cancelled)
+    }
+
+    fn admit<const VISIT: bool>(
+        mut self,
+        trial: &[Conserved],
+        mut visit: impl FnMut(usize, f64, f64),
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<MolecularEntropyReport, FlowError> {
+        if self.previous.len() != trial.len() {
+            return Err(FlowError::EntropyDomain("closed gas storage dimensions"));
+        }
+        for (i, ((old, new), &volume)) in self
+            .previous
+            .iter()
+            .zip(trial)
+            .zip(self.volumes_m3)
+            .enumerate()
+        {
             let temperature = self
-                .decode_cell(new.as_cell(), None, &mut cancelled)?
+                .gas
+                .decode_cell(new.as_cell(), None, cancelled)?
                 .temperature;
-            account.candidate_cell(
-                self,
+            let prior = self.account.trial_entropy;
+            self.account.candidate_cell(
+                self.gas,
                 i,
                 &old.partial_densities,
                 &new.partial_densities,
                 temperature,
                 volume,
-                &mut cancelled,
+                cancelled,
             )?;
+            if VISIT {
+                let (_, cv) = self.gas.caloric(&new.partial_densities, temperature)?;
+                let capacity = volume * cv;
+                if !positive(capacity) {
+                    return Err(FlowError::EntropyDomain(
+                        "unrepresentable local entropy scale",
+                    ));
+                }
+                visit(i, scalar(self.account.trial_entropy - prior)?, capacity);
+            }
         }
-        account.admit_single_step(self, &mut cancelled)?;
-        poll(&mut cancelled)?;
-        Ok(account.report())
+        self.account.admit_single_step(self.gas, cancelled)?;
+        poll(cancelled)?;
+        Ok(self.account.report())
     }
 }
 

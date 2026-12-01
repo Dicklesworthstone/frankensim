@@ -57,7 +57,7 @@ pub use crate::dynamics::{
     Boundaries, Boundary, CaloricDomain, Mesh1d, Primitive, Reconstruction, StepControl,
 };
 /// Actual source entropy and boundary supply of prescribed exterior gas states.
-pub use dissipation::entropy::ExteriorMixtureEntropyReport;
+pub use dissipation::entropy::{ClosedStorageEntropy, ExteriorMixtureEntropyReport};
 /// Original ideal-mixture state entropy controls shared by flow and molecular transport.
 pub use dissipation::{
     MolecularEntropyControl as MixtureEntropyControl,
@@ -154,6 +154,15 @@ pub enum Error {
     EntropyDomain(&'static str),
     /// Actual inventory-corrected state entropy fell beyond its absolute allowance.
     EntropyDecrease { change_j_k: f64, tolerance_j_k: f64 },
+    /// A local oriented entropy balance violated its relative allowance.
+    LocalEntropyDecrease {
+        /// Zero-based element or control-volume index.
+        element: usize,
+        /// Physical entropy produced after accounting for transport [J/K].
+        produced_j_k: f64,
+        /// Local thermodynamic and transport scale [J/K].
+        scale_j_k: f64,
+    },
     /// A conservative step violated one species' individual inventory allowance.
     SpeciesInventoryDrift {
         species: usize,

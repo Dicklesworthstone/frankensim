@@ -192,6 +192,60 @@ fn entropy_conjugate(rho: [f64; 2], u: f64, t: f64) -> [f64; 4] {
 }
 
 #[test]
+fn shared_entropy_transport_contracts_the_actual_flux_in_the_storage_chart() {
+    let gas = mixture();
+    let states = [
+        state(&gas, [0.8, 0.2], -0.3, 2.0),
+        state(&gas, [0.3, 0.7], 1.2, 7.0),
+    ];
+    let cells = [states[0].as_cell(), states[1].as_cell()];
+    let account = gas
+        .prepare_closed_storage_entropy(&states, &[2.0, 3.0], Default::default(), || false)
+        .unwrap();
+    let area = 0.125;
+    let mut flux = [0.0; 4];
+    gas.entropy_stable_flux(cells[0], cells[1], &mut flux, || false)
+        .unwrap();
+    for value in &mut flux {
+        *value *= area;
+    }
+    // Direct derivatives of the manufactured caloric-law entropy at the
+    // volume-weighted reference densities and first temperature.
+    let rho_ref: [f64; 2] = core::array::from_fn(|k| {
+        (2.0 * states[0].partial_densities[k] + 3.0 * states[1].partial_densities[k]) / 5.0
+    });
+    let primitives = cells.map(|q| gas.primitive(q, || false).unwrap());
+    let t_ref = primitives[0].temperature;
+    let mut transport = 0.0;
+    for (q, primitive) in cells.into_iter().zip(primitives) {
+        let t = primitive.temperature;
+        let u = primitive.velocity;
+        let mut v = [0.0; 4];
+        for (k, [a, b, mass]) in CALORIC.into_iter().enumerate() {
+            let energy = (a - 1.0) * (t - T0) + 0.5 * b * (t * t - T0 * T0);
+            let entropy = (a - 1.0) * (t / t_ref).ln() + b * (t - t_ref)
+                - (q.partial_densities[k] / rho_ref[k]).ln();
+            v[k] = (energy / t - entropy) / mass - 0.5 * u * u / t;
+        }
+        v[2] = u / t;
+        v[3] = -1.0 / t;
+        let psi = u * (q.partial_densities[0] + 0.5 * q.partial_densities[1]);
+        transport += 0.5 * (area * psi - v.into_iter().zip(flux).map(|(v, f)| v * f).sum::<f64>());
+    }
+    let reported = account
+        .face_transport_w_k(cells, &flux, area, || false)
+        .unwrap();
+    assert!(
+        (reported - transport).abs() < 2e-13,
+        "{reported:e} != {transport:e}"
+    );
+    let reversed = account
+        .face_transport_w_k([cells[1], cells[0]], &flux, area, || false)
+        .unwrap();
+    assert_eq!(reported, reversed);
+}
+
+#[test]
 fn closed_taper_conserves_species_and_energy_and_reproduces_entropy_contraction() {
     let gas = mixture();
     for order in [1, 2, 3, 5, 8] {
@@ -315,6 +369,23 @@ fn taper_balances_rest_and_includes_the_axial_area_source() {
             );
         }
     }
+    let mut runner = spatial.into_stepper();
+    let mut stationary = states.clone();
+    let step = runner
+        .advance(&mut stationary, &[0.0, 0.4, 1.0], control(1e-3), || false)
+        .unwrap();
+    assert_eq!(step.retries, 0);
+    for (old, new) in states.iter().zip(&stationary) {
+        assert_eq!(old.partial_densities, new.partial_densities);
+        assert_eq!(old.energy, new.energy);
+        assert!(new.momentum.abs() < 1e-14);
+    }
+    assert!(
+        runner
+            .last_element_entropy()
+            .iter()
+            .all(|e| e.produced_j_k().abs() < 1e-17)
+    );
 }
 
 #[test]
@@ -405,12 +476,29 @@ fn run_fixed(
     steps: usize,
 ) {
     let dt = duration / steps as f64;
+    let mut lowest = 0.0_f64;
     for _ in 0..steps {
         let step = runner.advance(states, &[], control(dt), || false).unwrap();
         assert_eq!(step.duration_s, dt);
         assert!(step.entropy.maximum_relative_species_residual < 1e-12);
         assert!(step.energy_residual_j.abs() < 1e-11);
+        let elements = runner.last_element_entropy();
+        assert_eq!(elements[0].left_transport_j_k, 0.0);
+        assert_eq!(elements.last().unwrap().right_transport_j_k, 0.0);
+        for pair in elements.windows(2) {
+            assert_eq!(pair[0].right_transport_j_k, pair[1].left_transport_j_k);
+        }
+        let minimum = elements
+            .iter()
+            .map(|e| e.produced_j_k() / e.scale_j_k)
+            .fold(f64::INFINITY, f64::min);
+        assert_eq!(minimum, step.minimum_element_entropy_production_relative);
+        assert!(minimum >= -1e-14);
+        lowest = lowest.min(minimum);
+        let storage: f64 = elements.iter().map(|e| e.storage_change_j_k).sum();
+        assert!((storage - step.entropy.entropy_change_j_k).abs() < 1e-13);
     }
+    println!("fixed_steps={steps} dt_s={dt:e} minimum_relative_local_entropy={lowest:e}");
 }
 
 #[test]
@@ -430,12 +518,29 @@ fn admitted_full_energy_step_converges_at_second_order() {
         })
         .collect();
     let mut runner = duct.nonlinear_euler_spatial(&gas).unwrap().into_stepper();
+    // SSP quadrature at 1 ms admits the global state but violates the local
+    // balance. Preserve that actual refusal before comparing fixed clocks.
+    let mut retried = initial.clone();
+    let retry = runner
+        .advance(&mut retried, &[], control(1e-3), || false)
+        .unwrap();
+    assert_eq!(retry.local_entropy_retries, 1);
+    assert_eq!(retry.duration_s, 5e-4);
+    let retry_ledger = runner.last_element_entropy().to_vec();
+    let mut direct = initial.clone();
+    let accepted = runner
+        .advance(&mut direct, &[], control(5e-4), || false)
+        .unwrap();
+    assert_eq!(accepted.retries, 0);
+    assert_eq!(retry.entropy, accepted.entropy);
+    assert_eq!(retried, direct);
+    assert_eq!(runner.last_element_entropy(), retry_ledger);
     let solve = |steps, runner: &mut DgEulerStepper<'_>| {
         let mut states = initial.clone();
         run_fixed(runner, &mut states, 0.016, steps);
         states
     };
-    let reference = solve(512, &mut runner);
+    let reference = solve(1024, &mut runner);
     let error = |states: Vec<Conserved>| {
         states
             .iter()
@@ -444,9 +549,9 @@ fn admitted_full_energy_step_converges_at_second_order() {
             .sum::<f64>()
             .sqrt()
     };
-    let coarse = error(solve(16, &mut runner));
-    let medium = error(solve(32, &mut runner));
-    let fine = error(solve(64, &mut runner));
+    let coarse = error(solve(32, &mut runner));
+    let medium = error(solve(64, &mut runner));
+    let fine = error(solve(128, &mut runner));
     let ratios = [coarse / medium, medium / fine];
     println!("temporal_errors={coarse:e},{medium:e},{fine:e} ratios={ratios:?}");
     assert!(fine > 0.0 && ratios.into_iter().all(|r| (3.5..=4.5).contains(&r)));
@@ -488,6 +593,7 @@ fn full_energy_step_retries_caloric_limits_and_is_transactional() {
     );
     assert!(step.retries > 0 && step.duration_s < 1e-3);
     assert!(step.entropy.entropy_change_j_k >= -1e-10);
+    let accepted_ledger = runner.last_element_entropy().to_vec();
     for q in &baseline {
         assert!(q.partial_densities.iter().all(|density| *density > 0.0));
         assert!(gas.primitive(q.as_cell(), || false).unwrap().temperature <= 50.0);
@@ -502,6 +608,7 @@ fn full_energy_step_retries_caloric_limits_and_is_transactional() {
         Err(Error::Cancelled)
     );
     assert_eq!(states, initial);
+    assert_eq!(runner.last_element_entropy(), accepted_ledger);
     states[2].partial_densities[0] = -1.0;
     let invalid = states.clone();
     assert!(
@@ -510,12 +617,14 @@ fn full_energy_step_retries_caloric_limits_and_is_transactional() {
             .is_err()
     );
     assert_eq!(states, invalid);
+    assert_eq!(runner.last_element_entropy(), accepted_ledger);
     states = initial;
     let replay = runner
         .advance(&mut states, &[1.0; 3], control(1e-3), || false)
         .unwrap();
     assert_eq!(step, replay);
     assert_eq!(states, baseline);
+    assert_eq!(runner.last_element_entropy(), accepted_ledger);
 }
 
 #[test]

@@ -2906,6 +2906,27 @@ propagator. It uses gauge pressure divided by `rho c²` and particle velocity
 divided by `c` and also reports the maximum pressure difference in pascals.
 The clock refinement compares adjacent nonlinear clocks on the same mesh.
 
+## Full-energy Euler DG
+
+`DgDuct<GasState>::nonlinear_euler_spatial` with the `nonlinear-euler`
+feature binds an original `MixtureGas` to the closed, rigid LGL mesh. The
+area-integrated volume pair includes the momentum area source. Elementwise
+subcell blending retains the shared interelement conservative flux.
+
+The closed SSP-RK2 step uses one oriented physical entropy transport from
+the actual numerical flux on each interface at both stages. The rigid ends
+have zero entropy transport. Each element's production is its original
+source entropy change in the common species-reference chart, minus incoming
+transport plus outgoing transport. The local scale is the element's
+extensive constant-volume heat capacity plus the magnitudes of both face
+transfers. Production divided by that scale must be at least `-1e-14`.
+The whole-duct source entropy, species inventory and total energy have
+separate checks.
+
+A refused local balance participates in the same bounded clock retry as
+caloric admission. The caller advances by the accepted duration. The step
+publishes the state and local entropy ledger together after all checks.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate
