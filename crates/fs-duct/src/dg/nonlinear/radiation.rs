@@ -173,12 +173,13 @@ impl Outlet {
         // Its dot product with v'(rho') has the opposite sign for every
         // pair of subsonic states on that curve. Integrating gives
         // v_inner·F_trace - potential_inner - entropy_trace >= 0.
-        let roundoff = 32.0
-            * f64::EPSILON
-            * ((v.density * flux.density).abs()
-                + (v.momentum * flux.momentum).abs()
-                + potential.abs()
-                + entropy.abs());
+        let work_scale = (v.density * flux.density).abs()
+            + (v.momentum * flux.momentum).abs()
+            + potential.abs()
+            + entropy.abs();
+        // At a quiet wavefront these products can be subnormal. Keep a
+        // rounding allowance in that range even if EPSILON * work underflows.
+        let roundoff = 32.0 * f64::EPSILON * work_scale.max(f64::MIN_POSITIVE);
         if !penalty.is_finite() || penalty < -roundoff {
             return Err(IsentropicDgError::Unsupported(
                 "negative radiation face entropy production",

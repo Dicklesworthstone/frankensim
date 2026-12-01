@@ -1,4 +1,5 @@
 use super::super::{DgDuct, GasState, IsentropicBoundary, IsentropicDgError, State};
+use super::{Gas, Outlet};
 use crate::dg::{DgBoundary, DgMesh};
 use crate::{Duct, Segment};
 use core::f64::consts::{PI, TAU};
@@ -33,6 +34,27 @@ fn duct() -> (DgDuct<GasState>, GasState) {
     )
     .unwrap();
     (duct, gas)
+}
+
+#[test]
+fn nl_dg_radiation_subnormal_face_work() {
+    let radius = 0.1;
+    let area = PI * radius * radius;
+    let gas = Gas {
+        gamma: 1.4,
+        sound: 343.1,
+        pressure_scale: 141_855.0,
+    };
+    let mut outlet = Outlet::new(gas, area, 2.219_460_227_272_727e-6).unwrap();
+    let inner = gas
+        .primitive(State {
+            density: -1.449_906_201_548_671_7e-158,
+            momentum: -1.454_941_758_698_211_6e-158,
+        })
+        .unwrap();
+    let (_, face) = outlet.face(gas, inner, area).unwrap();
+    assert!(face.entropy.is_subnormal());
+    assert!(face.dissipation.is_finite() && face.dissipation >= 0.0);
 }
 
 #[test]
