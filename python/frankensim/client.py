@@ -591,16 +591,19 @@ class FrankenSimClient:
             qoi_diffs.append(
                 QoiDiffItem(
                     name=q.get("name", ""),
-                    unit_left=q.get("unit_left", ""),
-                    unit_right=q.get("unit_right", ""),
-                    nominal_left=float(q.get("nominal_left", 0.0)),
-                    nominal_right=float(q.get("nominal_right", 0.0)),
-                    delta=float(q.get("delta", 0.0)),
-                    rel_delta=float(q.get("rel_delta", 0.0)),
-                    color_left=q.get("color_left", "unspecified"),
-                    color_right=q.get("color_right", "unspecified"),
+                    unit_left=q.get("unit_left"),
+                    unit_right=q.get("unit_right"),
+                    nominal_left=q.get("nominal_left"),
+                    nominal_right=q.get("nominal_right"),
+                    delta=q.get("delta"),
+                    rel_delta=q.get("rel_delta"),
+                    color_left=q.get("color_left"),
+                    color_right=q.get("color_right"),
                     color_evolution=q.get("color_evolution", "same"),
                     classification=q.get("classification", "same"),
+                    delta_unit=q.get("delta_unit"),
+                    comparison_reason=q.get("comparison_reason"),
+                    identity_same=q.get("identity_same"),
                 )
             )
 
@@ -615,7 +618,8 @@ class FrankenSimClient:
             changed=bool(data.get("changed", False)),
             project_hash_left=data.get("project_hash_left", ""),
             project_hash_right=data.get("project_hash_right", ""),
-            same_project=bool(data.get("same_project", True)),
+            same_project=data.get("same_project"),
+            receipt=data,
             authority=data.get("authority", "none"),
             no_claim=data.get("no_claim", ""),
             exit_code=exit_code,

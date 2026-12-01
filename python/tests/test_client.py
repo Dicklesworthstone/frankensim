@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from frankensim import (
     FrankenSimClient,
@@ -36,6 +37,39 @@ class TestFrankenSimModels(unittest.TestCase):
 
         w = EvidenceColor.from_dict({"waived": {}})
         self.assertEqual(w.kind, EvidenceColorKind.WAIVED)
+
+
+class TestComparisonClient(unittest.TestCase):
+    def test_partial_and_unit_converted_qois(self):
+        client = FrankenSimClient()
+        rows = [
+            {"name": "old", "nominal_left": 0.0, "unit_left": "W", "color_left": "Estimated",
+             "nominal_right": None, "unit_right": None, "color_right": None, "delta": None,
+             "rel_delta": None, "classification": "removed"},
+            {"name": "temperature", "nominal_left": 20.0, "unit_left": "degC",
+             "nominal_right": 295.15, "unit_right": "K", "delta": 2.0, "delta_unit": "K",
+             "rel_delta": None, "identity_same": False},
+        ]
+        record = {"status": "ok", "qoi_diffs": rows, "requirements": [{"verdict_changed": True}]}
+        with patch.object(client, "_execute", return_value=(0, record, [], "", "")):
+            result = client.compare("before", "after")
+        removed, temperature = result.qoi_diffs
+        self.assertEqual(removed.nominal_left, 0.0)
+        self.assertIsNone(removed.nominal_right)
+        self.assertIsNone(removed.delta)
+        self.assertEqual((temperature.delta, temperature.delta_unit), (2.0, "K"))
+        self.assertIsNone(temperature.rel_delta)
+        self.assertFalse(temperature.identity_same)
+        self.assertEqual(result.receipt["requirements"], record["requirements"])
+
+    def test_system_comparison_preserves_scene_and_state_differences(self):
+        client = FrankenSimClient()
+        record = {"status": "ok", "changed": True, "same_scene": False,
+                  "states": [{"name": "speed", "left": 0, "right": 2, "rel_delta": None}]}
+        with patch.object(client, "_execute", return_value=(0, record, [], "", "")):
+            result = client.compare("system-a", "system-b")
+        self.assertIsNone(result.same_project)
+        self.assertEqual(result.receipt, record)
 
 
 class TestFrankenSimExceptions(unittest.TestCase):
