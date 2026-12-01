@@ -535,6 +535,9 @@ Refusals:
   `acnet.current_limited_source_angle_undefined` its current-limited
   source's (slice 3). The verb does not prepare faults or declare such a
   source yet (slice 5), so no request reaches them.
+  `acnet.factored_values_mismatch` is fs-acnet's refusal of a factor
+  presented with changed values (slice 4); the verb factors each request
+  itself and never holds a factor across requests, so none reaches it.
 - `acnet.input` (exit 3):
   - a `connection` other than `wye` or `delta`, a `wye` side without a
     `neutral`, or a `delta` side with one;

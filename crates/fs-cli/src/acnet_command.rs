@@ -515,6 +515,7 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::MissingInput { .. } => "acnet.missing_input",
         AcNetError::BadFaultPreparation { .. } => "acnet.bad_fault_preparation",
         AcNetError::OutsideCompensationDomain { .. } => "acnet.outside_compensation_domain",
+        AcNetError::FactoredValuesMismatch { .. } => "acnet.factored_values_mismatch",
         AcNetError::IslandCommonMode { .. } => "acnet.island_common_mode",
         AcNetError::Cancelled => "acnet.cancelled",
     }

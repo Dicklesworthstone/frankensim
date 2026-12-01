@@ -260,6 +260,23 @@ execution contexts).
       power balance. Its model is `linear-phasor-fault-compensation-v1`,
       and its predicates add `fault.fixed_linear_as_declared`.
   - `FactoredNetwork::assembled()`: the system it factored.
+  - `FactoredNetwork::reuse_for(&NetworkSpec, &Cx) -> Result<&Self,
+    AcNetError>` (FE B-W1-ACNET-13 slice 4, GO (f)): this factor, for a
+    presented network that assembles to exactly the values it factored.
+    The presented network is assembled again (one assembly, never a
+    factorization) and compared with the factored assembly, value for
+    value (`f64` equality): the frequency, the structure (the nodes, the
+    reference, the ties and closed switches, the gauge islands, the
+    element ids) and each element's stamped values in id order.
+    Declaration order is not a change, since assembly takes the elements
+    in id order. Any difference is `FactoredValuesMismatch { change }`,
+    with `ValueChange` `Frequency { factored_hz, presented_hz }`,
+    `Structure`, or `Element { id }` (the first element whose stamp
+    differs: an impedance, a resistance at another temperature, a tap, a
+    source's EMF or impedance). Nothing is refactored or updated (no
+    Woodbury correction, which is B-W1-ACNET-09 or later, and no
+    assembly reuse); a changed network needs a new `factor`. The verb
+    always factors its request.
 - Fault-model preparation (FE B-W1-ACNET-13 slices 2 and 3, plan §6.3.1
   [R04]): `prepare_fault(&NetworkSpec, &FaultPreparation, &Cx) ->
   Result<PreparedFault, AcNetError>`. The caller declares
@@ -697,9 +714,10 @@ execution contexts).
   network to rounding (held at `1e-11` relative in conformance).
 - Factor identity: a `FactoredNetwork` owns its assembled matrix and the
   factor of exactly those values, and neither can change. Any change to
-  the network (impedance, temperature, frequency, switch state, source
-  representation) is a new `factor` call, never a reuse of a stale
-  factor.
+  the network (impedance, temperature, frequency, tap, switch state,
+  source representation) is a new `factor` call, never a reuse of a stale
+  factor: `reuse_for` refuses a presented network whose assembled values
+  differ (`FactoredValuesMismatch`).
 - Thevenin: a terminal in a held group (the reference's, or one an ideal
   source holds) has an exactly zero row and column in `z_ohm`. Terminals
   merged by ideal connections have bitwise-identical rows, columns and
@@ -887,6 +905,12 @@ kept load below its minimum, a current-limited source at 0 V
 (`CurrentLimitedSourceAngleUndefined`, a bolted fault at its
 terminals) and `Cancelled`.
 
+`FactoredNetwork::reuse_for` refuses with `FactoredValuesMismatch {
+change }` for a presented network whose assembled values differ from the
+factored ones, and otherwise with `assemble`'s errors on the presented
+network (`NonlinearElement` for a ZIP load or current-limited source, for
+example) and `Cancelled`.
+
 The nonlinear steady state refuses with:
 - `NonlinearElement`: a ZIP load or current-limited source given to a
   linear entry point;
@@ -1018,6 +1042,7 @@ including the fault's small dense solve. Cancellation returns
 polls through its prefault solve (`solve` or `solve_nonlinear`); the
 preparation after it is one pass over the elements.
 `PreparedFault::solve_fault` polls through its `solve_nonlinear`.
+`FactoredNetwork::reuse_for` polls before its assembly.
 
 The sequence functions take no `Cx`: each is a fixed number of operations
 on three phasors.
@@ -1679,6 +1704,23 @@ limited to 400 A at the bus (knee 254.95 V):
   branches; a branch id already used; cancellation;
 - the method and domain labels, and no label, justification or refusal
   text holds an L-5 claim word (10 texts).
+
+`tests/factor_reuse.rs` (B-W1-ACNET-13 slice 4) logs one JSONL verdict
+per case, on B.1's phase a feeding a 30 m two-conductor copper segment
+(`segment_impedance`, resistivity `1.724e-8` ohm m at 20 °C):
+- the same network, cloned or rebuilt from the same inputs, reuses the
+  factor, and a far-end bolted fault from it is bitwise the fault from a
+  fresh factor; a reordered declaration reuses it too, with the same
+  bitwise result;
+- the segment at 90 °C (resistivity by the linear coefficient 0.00393 per
+  kelvin, test input) is `Element { id: "seg" }`, and the stale factor's
+  fault current differs from a fresh factor's;
+- the frequency (60 to 50 Hz, named before the segment's moved
+  reactance), the source's EMF, an impedance, a coupled unit's tap (its
+  pair restated at the new tap), the source as a Thevenin equivalent, a
+  closed switch and an added element are each refused, typed;
+- a presented network with a ZIP load is `NonlinearElement`;
+  cancellation; no refusal text holds an L-5 claim word.
 
 ## No-claim boundaries
 

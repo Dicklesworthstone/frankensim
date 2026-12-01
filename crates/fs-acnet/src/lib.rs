@@ -463,6 +463,48 @@ pub struct GaugeIsland {
     pub link: IslandLink,
 }
 
+/// The first difference between the values a factor was computed from and
+/// a presented network's ([`AcNetError::FactoredValuesMismatch`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ValueChange {
+    /// The declared frequency.
+    Frequency {
+        /// The factor's, in hertz.
+        factored_hz: f64,
+        /// The presented network's, in hertz.
+        presented_hz: f64,
+    },
+    /// The structure: the nodes, the reference, the ties and closed
+    /// switches, the gauge islands, or the element ids (their declaration
+    /// order is not a change: assembly takes them in id order).
+    Structure,
+    /// One element's stamped values: an impedance, a resistance at another
+    /// temperature, a tap, a source's EMF or impedance.
+    Element {
+        /// Its id, the first in declaration order.
+        id: String,
+    },
+}
+
+impl fmt::Display for ValueChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Frequency {
+                factored_hz,
+                presented_hz,
+            } => write!(
+                f,
+                "frequency {factored_hz} Hz factored, {presented_hz} Hz presented"
+            ),
+            Self::Structure => write!(
+                f,
+                "the network's structure: its nodes, ties, closed switches, islands or element ids"
+            ),
+            Self::Element { id } => write!(f, "the stamped values of element {id:?}"),
+        }
+    }
+}
+
 /// What links a [`GaugeIsland`] to the energized network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandLink {
@@ -902,6 +944,13 @@ pub enum AcNetError {
         /// Those elements.
         elements: Vec<String>,
     },
+    /// A factor presented with a network whose assembled values differ
+    /// from those it factored ([`FactoredNetwork::reuse_for`]; FE
+    /// B-W1-ACNET-13 GO (f)): it is refactored, never reused.
+    FactoredValuesMismatch {
+        /// The first difference.
+        change: ValueChange,
+    },
     /// A quantity at a node of a [`GaugeIsland`] (either link) that depends
     /// on the island's undetermined common-mode voltage: one against the
     /// reference, or across the island's boundary (to the reference, to
@@ -1060,6 +1109,10 @@ impl fmt::Display for AcNetError {
             Self::OutsideCompensationDomain { elements } => write!(
                 f,
                 "one-shot compensation is exact only on a fixed linear network, and the laws of {elements:?} depend on the fault state: the nonlinear fault solve computes that fault"
+            ),
+            Self::FactoredValuesMismatch { change } => write!(
+                f,
+                "the factor's values differ from the presented network's ({change}): a factor is reused only on unchanged values, so this network needs a new factor"
             ),
             Self::IslandCommonMode { node, gauge } => write!(
                 f,

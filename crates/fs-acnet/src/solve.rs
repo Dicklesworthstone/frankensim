@@ -23,7 +23,7 @@ use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult, GaugeIsland,
     IndeterminateReason, IslandLink, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport,
     NetworkSpec, NodeVoltage, PhasorConvention, Residuals, ResultDomain, Symmetry,
-    UncertaintyComponents, UncertaintyState,
+    UncertaintyComponents, UncertaintyState, ValueChange,
 };
 
 /// Relative asymmetry below which the assembled matrix is complex symmetric.
@@ -86,7 +86,7 @@ pub(crate) struct ZipSite {
 
 /// One element's terminal law over its terminal groups:
 /// `I_into[t] = sum_u y[t][u] V[groups[u]] - j[t]`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct Stamp {
     groups: Vec<usize>,
     /// The node of each terminal.
@@ -104,7 +104,7 @@ struct Stamp {
 }
 
 /// An element after merging. Ideal constraints keep their terminal nodes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Prepared {
     Stamped(Stamp),
     Ideal { pos: usize, neg: usize, emf: C64 },
@@ -112,7 +112,7 @@ enum Prepared {
     Open,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 struct PreparedElement {
     id: String,
     prepared: Prepared,
@@ -147,6 +147,11 @@ pub struct AssembledNetwork {
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
     rhs: Vec<C64>,
+    /// The declared frequency, in hertz.
+    frequency_hz: f64,
+    /// Whether ZIP loads were stamped as their reference admittance (the
+    /// nonlinear iteration matrix).
+    nonlinear: bool,
 }
 
 impl AssembledNetwork {
@@ -971,6 +976,8 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         elements,
         y_uu,
         rhs,
+        frequency_hz: spec.frequency_hz,
+        nonlinear,
     })
 }
 
@@ -1160,8 +1167,11 @@ fn factor_and_solve(
 ///
 /// The factor and the matrix values it factored live together and cannot
 /// be changed, so every solve from it is a solve of exactly that matrix. A
-/// changed network (an impedance, a temperature, the frequency, a switch)
-/// is a new [`factor`] call, never a reuse.
+/// changed network (an impedance, a temperature, the frequency, a tap, a
+/// source, a switch) is a new [`factor`] call, never a reuse: a caller
+/// that holds a factor across a change presents the network to
+/// [`FactoredNetwork::reuse_for`], which refuses a factor whose values
+/// differ ([`AcNetError::FactoredValuesMismatch`]).
 #[derive(Debug, Clone)]
 pub struct FactoredNetwork {
     asm: AssembledNetwork,
@@ -1209,11 +1219,68 @@ fn factor_network(
     Ok(FactoredNetwork { asm, lu })
 }
 
+/// The first difference between a factored assembly and a presented one:
+/// the frequency, then the structure, then each element's stamped values
+/// in order. `None` when every value is equal.
+fn value_change(factored: &AssembledNetwork, presented: &AssembledNetwork) -> Option<ValueChange> {
+    #[allow(clippy::float_cmp)]
+    let same_frequency = factored.frequency_hz == presented.frequency_hz;
+    if !same_frequency {
+        return Some(ValueChange::Frequency {
+            factored_hz: factored.frequency_hz,
+            presented_hz: presented.frequency_hz,
+        });
+    }
+    let ids = |a: &AssembledNetwork| a.elements.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
+    if factored.nodes != presented.nodes
+        || factored.reference != presented.reference
+        || factored.node_group != presented.node_group
+        || factored.group_nodes != presented.group_nodes
+        || factored.unknown_of_group != presented.unknown_of_group
+        || factored.islands != presented.islands
+        || factored.island_links != presented.island_links
+        || ids(factored) != ids(presented)
+    {
+        return Some(ValueChange::Structure);
+    }
+    factored
+        .elements
+        .iter()
+        .zip(&presented.elements)
+        .find(|(f, p)| f.prepared != p.prepared)
+        .map(|(f, _)| ValueChange::Element { id: f.id.clone() })
+}
+
 impl FactoredNetwork {
     /// The assembled system this factor belongs to.
     #[must_use]
     pub fn assembled(&self) -> &AssembledNetwork {
         &self.asm
+    }
+
+    /// This factor, for `spec`, when `spec` assembles to exactly the values
+    /// it factored (FE B-W1-ACNET-13 GO (f)): `spec` is assembled again (one
+    /// assembly, never a factorization) and compared with the factored
+    /// assembly, value for value (`f64` equality). Then every solve from
+    /// the factor is a solve of `spec`. Nothing is refactored or patched: a
+    /// changed network needs a new [`factor`].
+    ///
+    /// # Errors
+    /// - [`AcNetError::FactoredValuesMismatch`] naming the first difference
+    ///   ([`ValueChange`]): the frequency; the structure (the nodes, the
+    ///   reference, the ties and closed switches, the gauge islands, or the
+    ///   element ids, declaration order aside); or one element's stamped
+    ///   values (an impedance, a resistance at another temperature, a tap,
+    ///   a source's EMF or impedance);
+    /// - any error of [`assemble`] on `spec`, or [`AcNetError::Cancelled`]
+    ///   (polled before the assembly).
+    pub fn reuse_for(&self, spec: &NetworkSpec, cx: &Cx<'_>) -> Result<&Self, AcNetError> {
+        cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+        let presented = assemble_network(spec, self.asm.nonlinear)?;
+        match value_change(&self.asm, &presented) {
+            Some(change) => Err(AcNetError::FactoredValuesMismatch { change }),
+            None => Ok(self),
+        }
     }
 
     /// Solve `Y_uu x = b` for `x` in place with the stored factor.
