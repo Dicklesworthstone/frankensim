@@ -1,8 +1,10 @@
 """Checks on the empirical limits consumed offline by the percussion lane."""
+import hashlib
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -59,6 +61,23 @@ class PercussionReferenceTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "integrity"):
                 verified_source(row, cache, fetch=False)
             self.assertEqual((cache / "shot.flac").read_bytes(), b"bad")
+
+    def test_fetch_identifies_project_and_verifies_bounded_download(self):
+        payload = b"recording"
+        row = {"url": "https://example.invalid/shot.flac",
+               "sha256": hashlib.sha256(payload).hexdigest(), "bytes": len(payload)}
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("calibrate_percussion.urllib.request.urlopen") as open_source:
+                response = open_source.return_value.__enter__.return_value
+                response.read.return_value = payload
+                path = verified_source(row, Path(tmp), fetch=True)
+            request = open_source.call_args.args[0]
+            self.assertEqual(request.full_url, row["url"])
+            self.assertEqual(request.get_header("User-agent"),
+                             "frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)")
+            open_source.assert_called_once_with(request, timeout=90)
+            response.read.assert_called_once_with(len(payload) + 1)
+            self.assertEqual(path.read_bytes(), payload)
 
     def test_horizon_preserves_quiet_tails_and_censors_cut_tones(self):
         # A live 400 ms tone stopped by the recorder provides no 1 s centroid

@@ -37,7 +37,9 @@ def verified_source(row, cache, fetch):
     if not path.is_file():
         if not fetch:
             raise ValueError(f"missing {name} in {cache} (supply --fetch for acquisition)")
-        with urllib.request.urlopen(row["url"], timeout=90) as response:
+        request = urllib.request.Request(row["url"], headers={
+            "User-Agent": "frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"})
+        with urllib.request.urlopen(request, timeout=90) as response:
             payload = response.read(row["bytes"] + 1)
         verify_bytes(payload, row)
         with tempfile.NamedTemporaryFile(dir=cache, delete=False) as tmp:

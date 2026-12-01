@@ -71,6 +71,20 @@ class PercussionMetricsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             describe(np.r_[np.zeros(sr), 1.0], sr)
 
+    def test_decay_observes_incomplete_final_frame(self):
+        sr = 48000
+        t = np.arange(round(1.006 * sr)) / sr
+        tone = np.cos(2 * np.pi * 2000 * t)
+        x = 10 ** (-60 * t / 20) * tone
+        self.assertAlmostEqual(describe(x, sr)["time_to_minus40_s"], 40 / 60, delta=.012)
+        # The last six milliseconds must invalidate sustained decay even
+        # though they do not fill another 10 ms analysis frame.
+        x[sr:] = tone[sr:]
+        self.assertIsNone(describe(x, sr)["time_to_minus40_s"])
+        # Conversely, six quiet milliseconds alone do not prove decay.
+        tone[sr:] = 0
+        self.assertIsNone(describe(tone, sr)["time_to_minus40_s"])
+
     def test_pcm_and_float_wav_use_identical_analysis(self):
         sr = 48000
         t = np.arange(sr // 2) / sr

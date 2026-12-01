@@ -86,12 +86,18 @@ def _decays(audio, sr, power):
 
     # Time from the broadband peak until the 10 ms RMS stays 40 dB below
     # it through the observed tail, with at least one full frame of evidence.
-    broad = _frame_power(power, max(1, round(0.010 * sr)))
+    broad_width = max(1, round(0.010 * sr))
+    broad = _frame_power(power, broad_width)
     peak = int(broad.argmax())
     last_loud = int(np.flatnonzero(broad >= broad[peak] * 1e-4)[-1])
+    # A final incomplete frame cannot establish a full quiet frame, but its
+    # observed energy can disprove decay. Do not discard a late burst simply
+    # because the file length is not an integer multiple of 10 ms.
+    remainder = power[len(broad) * broad_width:]
+    quiet_remainder = not len(remainder) or remainder.mean() < broad[peak] * 1e-4
     result["time_to_minus40_s"] = (
-        (last_loud + 1 - peak) * round(0.010 * sr) / sr
-        if last_loud < len(broad) - 1 else None
+        (last_loud + 1 - peak) * broad_width / sr
+        if last_loud < len(broad) - 1 and quiet_remainder else None
     )
     return result
 
