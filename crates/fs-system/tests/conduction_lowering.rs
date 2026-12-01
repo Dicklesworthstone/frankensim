@@ -721,3 +721,239 @@ fn contact_reference_units_and_actual_initial_temperatures_are_checked() {
     );
     assert!(error.contains("fs-matdb"), "{error}");
 }
+
+fn conductivity_curve(
+    input: &mut DraftAssemblyInput,
+    cards: &mut CardStore,
+    reference_k: f64,
+    span: (f64, f64),
+) {
+    let dims = Dims([1, 1, -3, -1, 0, 0]);
+    let mut material = claims(&[
+        ("density", 2.0, Dims([-3, 1, 0, 0, 0, 0])),
+        ("specific_heat_capacity", 50.0, Dims([2, 0, -2, -1, 0, 0])),
+    ]);
+    material
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("thermal_conductivity", dims),
+            value: PropertyValue::Curve {
+                abscissa: "T".into(),
+                abscissa_dims: TEMPERATURE,
+                knots: vec![(290.0, 2.0), (310.0, 18.0), (360.0, 140.0)],
+                dims,
+            },
+            validity: ValidityDomain::unconstrained().with("T", span.0, span.1),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::LinearInside,
+            observations: Vec::new(),
+            provenance: Provenance {
+                source: "analytic conductivity fixture".into(),
+                license: "CC0-1.0".into(),
+                artifact: None,
+            },
+        })
+        .unwrap();
+    let part = &mut input.parts[0];
+    let state = cards
+        .material(&part.materials[0].card)
+        .unwrap()
+        .id()
+        .clone();
+    let card = MaterialCard::assemble(state, material, Vec::new()).unwrap();
+    part.materials[0].card = cards.insert_material(card);
+    part.materials[0].query_point = vec![(
+        ParameterKey::new("T", TEMPERATURE),
+        QtyAny::new(reference_k, TEMPERATURE),
+    )];
+}
+
+#[test]
+fn conductivity_follows_the_field_at_fixed_card_identity_and_conserved_heat() {
+    let mut fields = Vec::new();
+    // Both curves have k(300 K) = 10 W/(m K), matching the scalar fixture.
+    // The declared reference only selects the claim. Higher conductivity in
+    // the heated region should spread the same deposited energy farther.
+    for reference in [Some(300.0), Some(320.0), None] {
+        let (mut input, mut cards) = fixture(false);
+        if let Some(t) = reference {
+            conductivity_curve(&mut input, &mut cards, t, (290.0, 360.0));
+        }
+        source(&mut input, "x_min", constant(120.0));
+        let mut run = lower(input, &cards).unwrap();
+        advance(&mut run, 1.0);
+        assert!((CAPACITANCE * (mean(&run, 0) - 300.0) - 120.0).abs() < 1e-6);
+        fields.push(
+            run.system
+                .state::<Vec<f64>>(run.node_map["fe_conduction.sample"])
+                .unwrap()
+                .clone(),
+        );
+    }
+    assert_eq!(
+        fields[0], fields[1],
+        "a reference point changed the physical field"
+    );
+    let peak = |field: &[f64]| field.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        peak(&fields[2]) - peak(&fields[0]) > 0.005,
+        "live k(T) must reduce the hot-side peak"
+    );
+}
+
+#[test]
+fn conductivity_enforces_card_validity_at_admission_and_after_heating() {
+    let (mut input, mut cards) = fixture(false);
+    conductivity_curve(&mut input, &mut cards, 300.0, (299.0, 300.01));
+    let mut unsupported = input.clone();
+    unsupported.parts[0].initial.as_mut().unwrap().temperature =
+        Some(QtyAny::new(301.0, TEMPERATURE));
+    let err = lower(unsupported, &cards)
+        .err()
+        .expect("unsupported initial state admitted");
+    assert!(
+        err.to_string()
+            .contains("initial temperature outside thermal_conductivity support")
+    );
+    source(&mut input, "x_min", constant(120.0));
+    let mut run = lower(input, &cards).unwrap();
+    let before = run.system.checkpoint().unwrap();
+    let gate = CancelGate::new_clock_free();
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 113,
+            kernel_id: 1,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        let err = run
+            .system
+            .step_toward(0.2, 0.2, &cx)
+            .expect_err("an out-of-domain field was committed");
+        assert!(err.to_string().contains("fe_conduction.sample"), "{err}");
+    });
+    assert_eq!(run.system.steps(), before.steps());
+    assert_eq!(run.system.time_s(), before.time_s());
+    assert_eq!(run.system.ledger(), before.ledger());
+    let node = run.node_map["fe_conduction.sample"];
+    assert_eq!(
+        run.system.state::<Vec<f64>>(node),
+        before.state::<Vec<f64>>(node)
+    );
+}
+
+#[test]
+fn normalized_steel_claims_keep_source_coordinates_and_explicit_unknowns() {
+    let bytes = include_bytes!("../../../examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let pack = fs_matdb::NormalizedMaterialCardPack::from_bytes(bytes).unwrap();
+    let (mut input, mut cards) = fixture(false);
+    let material = &mut input.parts[0].materials[0];
+    material.card = cards.insert_material(pack.card().clone());
+    material.query_point = vec![(
+        ParameterKey::new("temperature", TEMPERATURE),
+        QtyAny::new(300.0, TEMPERATURE),
+    )];
+    for (name, value) in [
+        ("source-generic-316-identity", 1.0),
+        ("source-uns-designation-known", 0.0),
+        ("source-heat-treatment-known", 0.0),
+        ("source-product-form-known", 0.0),
+        ("source-pressure-known", 0.0),
+    ] {
+        material.query_point.push((
+            ParameterKey::new(name, Dims::NONE),
+            QtyAny::dimensionless(value),
+        ));
+    }
+
+    let bar = &mut input.parts[0];
+    bar.geometry = DraftGeometrySource::Primitive(PrimitiveShape::Box {
+        lx: QtyAny::new(0.04, LENGTH),
+        ly: QtyAny::new(0.02, LENGTH),
+        lz: QtyAny::new(0.02, LENGTH),
+    });
+    bar.fidelity.rungs = vec![FidelityRung::FiniteElement {
+        order: 1,
+        h_target: QtyAny::new(0.01, LENGTH),
+    }];
+    bar.initial.as_mut().unwrap().temperature = Some(QtyAny::new(290.0, TEMPERATURE));
+    source(&mut input, "x_min", constant(20.0));
+    let mut run = lower(input.clone(), &cards).unwrap();
+    let receipt = &run.receipt.components[0];
+    let conductivity = receipt
+        .property_receipts
+        .iter()
+        .find(|r| r.property == "thermal-conductivity")
+        .unwrap();
+    assert!(conductivity.query_point.contains(&("temperature".to_owned(), 300.0)));
+    assert!(conductivity.query_point.contains(&("source-pressure-known".to_owned(), 0.0)));
+    assert!(conductivity.axis_quantities.contains_key("temperature"));
+    let reference = receipt
+        .parameter_sources
+        .iter()
+        .find(|p| p.parameter == "thermal_conductivity.reference")
+        .unwrap();
+    assert!((reference.value - 13.46).abs() < 1e-12);
+    advance(&mut run, 1.0);
+    let field = run
+        .system
+        .state::<Vec<f64>>(run.node_map["fe_conduction.sample"])
+        .unwrap();
+    let peak = field.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    // Independent 45-node dense Picard solve, five dt = 0.2 s steps. Each
+    // Kuhn tet adds rho*cp*V/4 per vertex and k(mean T)*V/h² on its three
+    // orthogonal edges. All nodes stay on the first affine source segment.
+    // Using the reference k = 13.46 throughout gives 294.846466682 K.
+    assert!((peak - 294.851_315_104).abs() < 2e-5, "bar peak {peak} K");
+    for name in ["thermal_conductivity", "thermal-conductivity"] {
+        let mut marked = input.clone();
+        marked.parts[0].materials[0]
+            .unknown
+            .push(fs_scenario::assembly::UnknownProperty::Unknown {
+                property: ParameterKey::new(name, Dims([1, 1, -3, -1, 0, 0])),
+                bound: None,
+            });
+        assert!(matches!(
+            lower(marked, &cards),
+            Err(LoweringError::UnknownPropertyDefaulted { property, .. }) if property == name
+        ));
+    }
+}
+
+#[test]
+fn nbs_reference_point_conductivity_retains_the_aluminum_gallerys_held_coefficient() {
+    let bytes =
+        include_bytes!("../../../examples/assemblies/packs/aluminum-pure-thermal-nbs-c447.fsmcdpk");
+    let pack = fs_matdb::NormalizedMaterialCardPack::from_bytes(bytes).unwrap();
+    let (mut input, mut cards) = fixture(false);
+    let material = &mut input.parts[0].materials[0];
+    material.card = cards.insert_material(pack.card().clone());
+    material.query_point = vec![(
+        ParameterKey::new("T", TEMPERATURE),
+        QtyAny::new(293.15, TEMPERATURE),
+    )];
+    for initial in [290.0, 305.0] {
+        input.parts[0].initial.as_mut().unwrap().temperature =
+            Some(QtyAny::new(initial, TEMPERATURE));
+        let mut run = lower(input.clone(), &cards).unwrap();
+        let receipt = &run.receipt.components[0];
+        let held = receipt
+            .parameter_sources
+            .iter()
+            .find(|p| p.parameter == "thermal_conductivity.held")
+            .unwrap();
+        assert_eq!(held.value, 218.0);
+        let claim = receipt
+            .property_receipts
+            .iter()
+            .find(|r| r.property == "thermal_conductivity")
+            .unwrap();
+        assert!(claim.query_point.contains(&("T".to_owned(), 293.15)));
+        advance(&mut run, 0.2);
+        assert!((mean(&run, 0) - initial).abs() < 1e-9);
+    }
+
+    // Extracting a held value still requires a supported material query.
+    input.parts[0].materials[0].query_point[0].1 = QtyAny::new(300.0, TEMPERATURE);
+    assert!(lower(input, &cards).is_err());
+}

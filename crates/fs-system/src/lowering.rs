@@ -2208,6 +2208,22 @@ impl ProvenanceRecorder {
         parameter_name: &str,
         env: MatDbQueryEnv,
     ) -> Result<(PropertySample, PropertyUsageReceipt), LoweringError> {
+        let (_, _, answer) =
+            Self::select_material_property(item_scope, cards, mat_ref, property, env)?;
+        let sample = answer.evidence.value;
+        let receipt = answer.receipt;
+        self.record_matdb_claim(parameter_name, &sample, mat_ref.card, &receipt);
+        Ok((sample, receipt))
+    }
+
+    /// Select the reference claim once. Live laws retain this exact card, query context and claim.
+    fn select_material_property<'a>(
+        item_scope: &str,
+        cards: &'a CardStore,
+        mat_ref: &MaterialRef,
+        property: &str,
+        env: MatDbQueryEnv,
+    ) -> Result<(&'a MaterialCard, QueryPoint, fs_matdb::MaterialAnswer), LoweringError> {
         if mat_ref.require_known(property).is_err() {
             return Err(LoweringError::UnknownPropertyDefaulted {
                 item: item_scope.to_owned(),
@@ -2244,10 +2260,7 @@ impl ProvenanceRecorder {
             item: item_scope.to_owned(),
             source: Box::new(source),
         })?;
-        let sample = answer.evidence.value.clone();
-        let receipt = answer.receipt;
-        self.record_matdb_claim(parameter_name, &sample, mat_ref.card, &receipt);
-        Ok((sample, receipt))
+        Ok((card, point, answer))
     }
 
     /// Query a property from an [`InterfaceSystemCard`], automatically

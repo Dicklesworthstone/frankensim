@@ -134,7 +134,18 @@ jobs:
           git rev-parse HEAD
       - name: Finite-element assembly conduction
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
-        run: cargo +nightly-2026-07-06 test --locked -p fs-system --features conduction-slices --test conduction_lowering
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo +nightly-2026-07-06 test --locked -p fs-system --features conduction-slices --test conduction_lowering 2>&1 | tee "${RUNNER_TEMP}/composition-fe.log"
+      - name: Retain failed finite-element assertions
+        if: ${{ failure() && !cancelled() && steps.constellation.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: composition-fe-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/composition-fe.log
+          if-no-files-found: error
+          retention-days: 7
       - name: Gas assembly lowering and controls
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test --locked -p fs-system --features slices --lib lowering::owners::gas::tests

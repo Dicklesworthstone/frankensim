@@ -302,6 +302,29 @@ impl ConductionBody<'static> {
         ports: &[PatchPort<'_>],
         config: StepConfig,
     ) -> Result<Self, ConductionError> {
+        Self::owned_with_policy(cx, mesh, boundary, material, capacity, ports, config, None)
+    }
+
+    /// Own a body and its solver. Supply the owner's Newton policy for a
+    /// temperature-dependent material, and `None` for a linear material.
+    ///
+    /// # Errors
+    /// Refuses invalid ports, boundaries, capacities, or a policy that does
+    /// not match the conductivity model, as the borrowed constructors do.
+    #[allow(clippy::too_many_arguments)]
+    pub fn owned_with_policy(
+        cx: &Cx<'_>,
+        mesh: ConductionMesh,
+        boundary: ThermalBoundary,
+        material: ConductivityModel,
+        capacity: VolumetricHeatCapacity,
+        ports: &[PatchPort<'_>],
+        config: StepConfig,
+        nonlinear: Option<NonlinearStepConfig>,
+    ) -> Result<Self, ConductionError> {
+        if let Some(policy) = nonlinear {
+            policy.validate()?;
+        }
         let mesh = Arc::new(mesh);
         let solver = BackwardEuler::uniform_owned(cx, Arc::clone(&mesh), capacity)?;
         let store = ProblemStore::Owned {
@@ -310,7 +333,7 @@ impl ConductionBody<'static> {
             material,
             source: ScalarField::Uniform(0.0),
         };
-        Self::admit(solver, store, ports, config, None)
+        Self::admit(solver, store, ports, config, nonlinear)
     }
 }
 

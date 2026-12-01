@@ -391,8 +391,25 @@ constructors:
   No claim: these validity checks cover contact quadrature points, not every
   point of either trace. The owner's constant scalar and supported linear
   curves are admitted; surfaces over temperature coordinates and unsupported
-  interpolation are refused. Bulk `density`, `specific_heat_capacity.held`,
-  and `thermal_conductivity.held` are queried once and held constant; order
+  interpolation are refused. Bulk density and specific heat stay fixed at the authored reference
+  state. A conductivity curve over `T` [K] or a source-declared absolute
+  `temperature` pins the selected claim, intersects its knots with its
+  validity, and drives the owner's nonlinear backward-Euler field solve.
+  `specific-heat-capacity` and `thermal-conductivity` accept the normalized
+  material-pack vocabulary. Declaring both spellings is ambiguous, and
+  marking either spelling unknown refuses the property.
+  Other coordinates stay fixed. A scalar supported on a temperature interval of
+  positive width keeps that interval on the linear solve. Lowering and stepping
+  refuse temperatures outside a live law's support. An isolated reference-point
+  scalar retains the gallery's held-coefficient approximation. Its reference
+  query must still be supported. The receipt labels a live law
+  `thermal_conductivity.reference` and a held value `thermal_conductivity.held`.
+  `examples/assemblies/steel316_heated_bar.fsim` uses the published NASA
+  TP-2010-216435 Table 23 data in
+  `examples/system/steel316/stainless-316-nasa.fsmcdpk`. The FE model applies
+  its scalar conductivity isotropically and holds density and specific heat
+  at 300 K. The source specifies neither anisotropy nor measurement uncertainty.
+  Temperature-dependent surfaces are unsupported. Order
   `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
   volumetric heat sources on FE conduction bodies are refused. Regression
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`

@@ -13,11 +13,12 @@
 //! These use the face's area-mean temperature and return uniform heat flux;
 //! they do not impose pointwise convection or radiation on the FE trace.
 //!
-//! No claim: bulk `density`, `specific_heat_capacity`, and
-//! `thermal_conductivity` are queried once at the part's declared query point
-//! (or `environment.ambient_temperature`) and held constant across the run
-//! (marked `*.held` in the lowering receipt). Contact resistance follows the
-//! local mean of both interpolated trace temperatures at every mapped
+//! Bulk density and specific heat are held at their reference values. A linear
+//! conductivity curve over T is pinned at the reference query and evaluated
+//! from the finite-element temperature field by the nonlinear conduction owner.
+//! Scalar conductivities with a positive-width temperature band keep that band.
+//! A scalar observed only at the reference temperature is held there by declaration.
+//! Contact resistance follows the local mean of both interpolated trace temperatures at every mapped
 //! quadrature point. Its claim is pinned at the declared reference state
 //! (ambient T when omitted), and non-temperature coordinates stay fixed.
 //! Scalar laws and the owner's admitted linear curves retain live validity
@@ -35,13 +36,16 @@ use fs_conduction::fixtures::box_grid;
 use fs_conduction::interface::NonmatchingOptions;
 use fs_conduction::interface::temperature::TemperatureContactCoordinates;
 use fs_conduction::transient::VolumetricHeatCapacity;
-use fs_conduction::transient::backward_euler::StepConfig;
+use fs_conduction::transient::backward_euler::{NonlinearStepConfig, StepConfig};
 use fs_conduction::{
-    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel, LinearConfig,
+    AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, ConductionMesh, ConductivityModel, ConductivityTable, LinearConfig,
     ThermalBc, ThermalBoundaryBuilder,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_qty::{Dims, QtyAny};
+use fs_matdb::{InterpolationPolicy, PropertyValue};
+use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+use fs_qty::{Dims, QtyAny, QuantitySpec};
+use fs_scenario::assembly::MaterialRef;
 use fs_scenario::assembly::draft::{
     DraftAssembly, DraftGeometrySource, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
     FidelityRung, PhysicsDomain, PrimitiveShape,
@@ -52,7 +56,7 @@ use super::{Scoped, family_entry, of_family, owning_part, query_env, slot};
 use crate::elements::{ConductanceLaw, ConductanceMatrix, InterfacePoint};
 use crate::lowering::{
     AREA_DIMS, CONDUCTANCE_DIMS, CardStore, GroupLoweringContext, GroupSelection,
-    LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed, TEMPERATURE_DIMS,
+    LoweredGroupOutput, LoweringError, LoweringGraph, LoweringRegistry, Observed, ProvenanceRecorder, TEMPERATURE_DIMS,
     build_query_point,
 };
 use crate::{NodeId, System};
@@ -120,7 +124,7 @@ struct BoxSpec {
     max: [f64; 3],
     cells: [usize; 3],
     t0_k: f64,
-    k_w_m_k: f64,
+    conductivity: ConductivityModel,
     rho_c: f64,
     faces: Vec<FaceTag>,
 }
@@ -184,42 +188,176 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
+/// Material packs use both historical underscore keys and the normalized
+/// hyphenated vocabulary. Neither spelling may bypass an explicit unknown.
+fn material_key(
+    ctx: &GroupLoweringContext<'_>,
+    material: &MaterialRef,
+    it: &Scoped,
+    [legacy, normalized]: [&'static str; 2],
+) -> Result<&'static str, LoweringError> {
+    for name in [legacy, normalized] {
+        if material.require_known(name).is_err() {
+            return Err(LoweringError::UnknownPropertyDefaulted {
+                item: it.item.clone(),
+                property: name.to_owned(),
+            });
+        }
+    }
+    let card = ctx.cards.material(&material.card).ok_or(LoweringError::MissingCard {
+        item: it.item.clone(),
+        card_kind: "material",
+        card_hash: material.card,
+    })?;
+    let has = |name| !card.claims().claims_for(name).is_empty();
+    match (has(legacy), has(normalized)) {
+        (true, true) => Err(it.invalid(format!(
+            "both {legacy} and {normalized} are declared; the material property is ambiguous"
+        ))),
+        (false, true) => Ok(normalized),
+        _ => Ok(legacy),
+    }
+}
+
+fn box_conductivity(
+    ctx: &GroupLoweringContext<'_>,
+    material: &MaterialRef,
+    it: &mut Scoped,
+) -> Result<ConductivityModel, LoweringError> {
+    let property = material_key(
+        ctx, material, it, ["thermal_conductivity", "thermal-conductivity"],
+    )?;
+    if material.query_point.iter().any(|(key, value)| {
+        matches!(key.name.as_str(), "T" | "temperature")
+            && (key.dims != TEMPERATURE_DIMS || value.dims != TEMPERATURE_DIMS)
+    }) {
+        return Err(it.invalid("thermal_conductivity reference T requires kelvin"));
+    }
+    let (card, point, answer) = ProvenanceRecorder::select_material_property(
+        &it.item,
+        ctx.cards,
+        material,
+        property,
+        query_env(ctx),
+    )?;
+    let sample = &answer.evidence.value;
+    if sample.dims != CONDUCTIVITY_DIMS || !(sample.value > 0.0 && sample.value.is_finite()) {
+        return Err(it.invalid("thermal_conductivity must be finite and positive in W/(m K)"));
+    }
+    let selected = answer.receipt.selected;
+    let claim = card
+        .claims()
+        .claim(selected)
+        .ok_or_else(|| it.invalid("the selected thermal_conductivity claim is missing"))?;
+    // The normalized coordinate is a source-declared absolute temperature.
+    // Other axes in a pack, including source-identity flags, stay fixed.
+    let absolute_temperature = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ));
+    let named_temperature =
+        claim.validity.axis_quantities().get("temperature") == Some(&absolute_temperature);
+    let temperature_axis = if named_temperature {
+        if claim.validity.bound("T").is_some() || claim.value.axes().any(|(axis, _)| axis == "T") {
+            return Err(it.invalid("thermal_conductivity has two candidate live temperature axes"));
+        }
+        "temperature"
+    } else {
+        "T"
+    };
+    let validity = claim.validity.bound(temperature_axis);
+    let span = match &claim.value {
+        PropertyValue::Curve {
+            abscissa,
+            abscissa_dims,
+            knots,
+            ..
+        } if abscissa == temperature_axis => {
+            if *abscissa_dims != TEMPERATURE_DIMS
+                || claim.interpolation != InterpolationPolicy::LinearInside
+            {
+                return Err(it.invalid(
+                    "thermal_conductivity(T) requires a LinearInside curve over kelvin",
+                ));
+            }
+            let (lo, hi) = validity.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+            Some((lo.max(knots[0].0), hi.min(knots[knots.len() - 1].0)))
+        }
+        PropertyValue::Curve { abscissa, .. } if abscissa == "temperature" => {
+            return Err(it.invalid("the named temperature coordinate must declare absolute temperature"));
+        }
+        PropertyValue::Surface2D { axes, .. }
+            if axes.iter().any(|axis| matches!(axis.as_str(), "T" | "temperature")) => {
+            return Err(it.invalid(
+                "temperature-dependent thermal_conductivity requires a one-dimensional curve over T",
+            ));
+        }
+        // A scalar observed at only its reference temperature cannot define
+        // a live interval. Preserve the explicitly held bulk approximation
+        // used by the NBS single-temperature aluminum gallery.
+        PropertyValue::Scalar { .. }
+            if claim.interpolation == InterpolationPolicy::ConstantWithinValidity
+                && validity.is_some_and(|(lo, hi)| lo == hi) =>
+        {
+            None
+        }
+        _ => validity,
+    };
+    let source = if span.is_some() {
+        "thermal_conductivity.reference"
+    } else {
+        "thermal_conductivity.held"
+    };
+    it.r
+        .record_matdb_claim(source, sample, material.card, &answer.receipt);
+    let invalid =
+        |err: fs_conduction::ConductionError| it.invalid(format!("thermal_conductivity: {err}"));
+    let Some((low, high)) = span else {
+        return ConductivityModel::isotropic_declared(sample.value).map_err(invalid);
+    };
+    let query_at = |t| {
+        point
+            .clone()
+            .with(temperature_axis, t)
+            .map_err(|err| it.invalid(format!("thermal_conductivity: {err}")))
+    };
+    let endpoints = [query_at(low.max(f64::from_bits(1)))?, query_at(high)?];
+    let table = ConductivityTable::from_claims_pinned_at_query_points(
+        card.claims(),
+        &claim.key,
+        temperature_axis,
+        &endpoints,
+        selected,
+    )
+    .map_err(invalid)?;
+    Ok(ConductivityModel::isotropic(table))
+}
+
 fn query_box_material(
     ctx: &GroupLoweringContext<'_>,
     part: &DraftPartDecl,
     it: &mut Scoped,
-) -> Result<(f64, f64), LoweringError> {
+) -> Result<(ConductivityModel, f64), LoweringError> {
     let [material] = part.materials.as_slice() else {
         return Err(it.invalid("finite-element body requires exactly one material card"));
     };
     let env = query_env(ctx);
     let rho = it.material(ctx, material, "density", DENSITY_DIMS)?;
+    let cp = material_key(
+        ctx, material, it, ["specific_heat_capacity", "specific-heat-capacity"],
+    )?;
     let (cp_q, _) = it.r.query_material_property(
         &it.item,
         ctx.cards,
         material,
-        "specific_heat_capacity",
+        cp,
         "specific_heat_capacity.held",
         env,
     )?;
-    let (k_q, _) = it.r.query_material_property(
-        &it.item,
-        ctx.cards,
-        material,
-        "thermal_conductivity",
-        "thermal_conductivity.held",
-        env,
-    )?;
-    if !(rho > 0.0
-        && cp_q.dims == SPECIFIC_HEAT_DIMS
-        && cp_q.value > 0.0
-        && k_q.dims == CONDUCTIVITY_DIMS
-        && k_q.value > 0.0)
-    {
-        return Err(it.invalid(
-            "material card requires positive density, specific_heat_capacity, and thermal_conductivity",
-        ));
+    if !(rho > 0.0 && cp_q.dims == SPECIFIC_HEAT_DIMS && cp_q.value > 0.0) {
+        return Err(it.invalid("material card requires positive density and specific_heat_capacity"));
     }
+    let conductivity = box_conductivity(ctx, material, it)?;
     let rho_c = rho * cp_q.value;
     it.r.record_declared_field(
         "volumetric_heat_capacity.held",
@@ -228,7 +366,7 @@ fn query_box_material(
         &it.item,
         "density * specific_heat_capacity (held)",
     );
-    Ok((k_q.value, rho_c))
+    Ok((conductivity, rho_c))
 }
 
 fn parse_box_part(
@@ -311,7 +449,12 @@ fn parse_box_part(
             "round(side / h_target)",
         );
     }
-    let (k_w_m_k, rho_c) = query_box_material(ctx, part, &mut it)?;
+    let (conductivity, rho_c) = query_box_material(ctx, part, &mut it)?;
+    conductivity.temperature_span().check(temp.value).map_err(|err| {
+        it.invalid(format!(
+            "initial temperature outside thermal_conductivity support: {err}"
+        ))
+    })?;
     Ok((
         BoxSpec {
             entity: part.entity,
@@ -321,7 +464,7 @@ fn parse_box_part(
             max,
             cells,
             t0_k: temp.value,
-            k_w_m_k,
+            conductivity,
             rho_c,
             faces: Vec::new(),
         },
@@ -510,8 +653,10 @@ fn build_body(
         .adiabatic_remainder()
         .finish()
         .map_err(|err| it.invalid(format!("boundary finish: {err}")))?;
-    let mat = ConductivityModel::isotropic_declared(spec.k_w_m_k)
-        .map_err(|err| it.invalid(format!("conductivity model: {err}")))?;
+    let nonlinear = spec
+        .conductivity
+        .is_temperature_dependent()
+        .then(NonlinearStepConfig::default);
     let cap = VolumetricHeatCapacity::declared(spec.rho_c)
         .map_err(|err| it.invalid(format!("heat capacity: {err}")))?;
     let ports: Vec<PatchPort<'_>> = spec
@@ -520,8 +665,17 @@ fn build_body(
         .map(|&(n, _, _)| PatchPort::Trace(n))
         .chain(mean_faces(spec).map(|(n, _, _)| PatchPort::Mean(n)))
         .collect();
-    ConductionBody::owned(cx, mesh, boundary, mat, cap, &ports, step_config())
-        .map_err(|err| it.invalid(format!("conduction body: {err}")))
+    ConductionBody::owned_with_policy(
+        cx,
+        mesh,
+        boundary,
+        spec.conductivity.clone(),
+        cap,
+        &ports,
+        step_config(),
+        nonlinear,
+    )
+    .map_err(|err| it.invalid(format!("conduction body: {err}")))
 }
 
 /// Contact traces keep their original port order. Every other geometric face
