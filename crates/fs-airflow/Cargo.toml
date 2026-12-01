@@ -12,6 +12,7 @@ layer = "L3"
 
 [features]
 default = ["coupled-networks"]
+psychrometrics = ["dep:fs-thermochem"]
 coupled-networks = [
     "dep:fs-blake3",
     "dep:fs-conduction",
