@@ -9,6 +9,8 @@ use fs_gas::multicomponent::{Cell, Conserved, Error, MAX_SPECIES, MixtureGas};
 
 mod step;
 pub use step::{DgEulerElementEntropy, DgEulerStep, DgEulerStepControl, DgEulerStepper};
+mod viscous;
+pub use viscous::DgEulerViscousReport;
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
 
@@ -48,11 +50,38 @@ impl DgDuct<GasState> {
         &'a self,
         gas: &'a MixtureGas,
     ) -> Result<DgEulerSpatial<'a>, Error> {
+        if self.memory_dofs != 0 || self.viscothermal.is_some() {
+            return Err(Error::Invalid(
+                "full-energy Euler DG requires an explicit wall step",
+            ));
+        }
+        self.euler_geometry(gas)
+    }
+
+    /// Start the closed full-energy stepper using the uniform Bessel series
+    /// resistance and pole data stamped by [Self::with_viscothermal].
+    ///
+    /// The series law exchanges momentum with the gas and deposits its
+    /// irreversible loss as internal energy. This entry point selects the
+    /// viscous series response. It models rigid circular walls and closed ends.
+    pub fn nonlinear_euler_viscous<'a>(
+        &'a self,
+        gas: &'a MixtureGas,
+    ) -> Result<DgEulerStepper<'a>, Error> {
+        let Some(super::viscothermal::ViscothermalMemory::Uniform(law)) = &self.viscothermal else {
+            return Err(Error::Invalid(
+                "full-energy Euler DG requires uniform Bessel pole data",
+            ));
+        };
+        let spatial = self.euler_geometry(gas)?;
+        let wall = viscous::ViscousWall::new(&spatial, law, self.gas.density)?;
+        Ok(spatial.into_viscous_stepper(wall))
+    }
+
+    fn euler_geometry<'a>(&'a self, gas: &'a MixtureGas) -> Result<DgEulerSpatial<'a>, Error> {
         if self.inlet != DgBoundary::Closed
             || self.outlet != DgBoundary::Closed
             || self.gas_field.is_some()
-            || self.memory_dofs != 0
-            || self.viscothermal.is_some()
             || self.compliant_wall.is_some()
             || self.molecular.is_some()
             || self.gas.porous_diffusive_model().is_some()
@@ -131,18 +160,13 @@ impl DgEulerSpatial<'_> {
         out: &mut [f64],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<DgEulerSpatialReport, Error> {
-        if states.len() != self.volumes.len() || out.len() != self.trial.len() {
+        if out.len() != self.trial.len() {
             return Err(Error::Invalid("full-energy Euler DG residual dimensions"));
         }
+        self.validate_field(states, subcell_fractions)?;
         let n = self.duct.lgl.nodes.len();
         let m = self.gas.species_count() + 2;
         let elements = &self.duct.elements;
-        if !subcell_fractions.is_empty()
-            && (subcell_fractions.len() != elements.len()
-                || subcell_fractions.iter().any(|x| !(0.0..=1.0).contains(x)))
-        {
-            return Err(Error::Invalid("full-energy Euler DG subcell fractions"));
-        }
         let mut report = DgEulerSpatialReport::default();
         // Each interior flux has one owner and is applied to both traces.
         for (face, flux) in self.exterior_fluxes.chunks_exact_mut(m).enumerate() {
@@ -227,6 +251,19 @@ impl DgEulerSpatial<'_> {
         }
         out.copy_from_slice(&self.trial);
         Ok(report)
+    }
+
+    fn validate_field(&self, states: &[Conserved], subcell_fractions: &[f64]) -> Result<(), Error> {
+        if states.len() != self.volumes.len() {
+            return Err(Error::Invalid("full-energy Euler DG residual dimensions"));
+        }
+        if !subcell_fractions.is_empty()
+            && (subcell_fractions.len() != self.duct.elements.len()
+                || subcell_fractions.iter().any(|x| !(0.0..=1.0).contains(x)))
+        {
+            return Err(Error::Invalid("full-energy Euler DG subcell fractions"));
+        }
+        Ok(())
     }
 }
 

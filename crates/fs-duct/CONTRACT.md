@@ -2927,6 +2927,22 @@ A refused local balance participates in the same bounded clock retry as
 caloric admission. The caller advances by the accepted duration. The step
 publishes the state and local entropy ledger together after all checks.
 
+`DgDuct<GasState>::nonlinear_euler_viscous` binds the admitted uniform
+Bessel series resistance and poles from `with_viscothermal`. The clock applies
+a wall half-step on each side of the locally admitted inviscid step. Each pole
+uses the exact integrals of its held slip and squared slip. The held gas
+velocity is the mean of the two momentum endpoints divided by the actual
+nodal gas mass. Pole storage uses the fixed material density of the stamped
+law. Changes in gas density during transport leave the pole normalization
+fixed.
+
+Resolved gas motion supplies the sum of the signed pole storage change and
+nonnegative viscous heating. The source deposits the heat into the gas and
+checks gas total energy plus pole storage across the complete split step.
+The whole-duct entropy check covers the actual gas endpoints and the local
+ledger covers the inviscid transport leg. A refused or cancelled step leaves
+both accepted gas and pole histories available for replay.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate

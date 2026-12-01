@@ -7,6 +7,7 @@ use fs_evidence::ValidityDomain;
 use fs_gas::multicomponent::{CaloricDomain, Conserved, Error, MixtureGas};
 use fs_matdb::{ConstitutiveModelCard, InitialStatePolicy, LawId, LawParameter, Provenance};
 use fs_material::gas::{GasSpec, GasState};
+use fs_phs::ZkDiffusive;
 use fs_qty::{MolarMass, Pressure, Temperature};
 use fs_thermochem::equilibrium::composition::IdealGasEquilibriumV1;
 use fs_thermochem::{
@@ -20,6 +21,10 @@ const CALORIC: [[f64; 3]; 2] = [[3.5, 0.2, 1.0], [4.0, 0.4, 2.0]];
 const R0: f64 = 0.04;
 const R1: f64 = 0.12;
 const LENGTH: f64 = 1.0;
+const WALL_RADIUS: f64 = 0.001;
+const WALL_POLES: usize = 19;
+const WALL_BAND_HZ: [f64; 2] = [20.0, 20_000.0];
+const WALL_FIT: f64 = 1e-4;
 
 fn caloric_region(
     coeffs: [f64; 9],
@@ -664,4 +669,344 @@ fn sourced_nitrogen_keeps_the_one_pascal_linear_limit() {
         - pressure;
     println!("sourced_nitrogen_signal_pa={signal:.12} expected={FRAC_1_SQRT_2:.12}");
     assert!((signal - FRAC_1_SQRT_2).abs() < 2e-3);
+}
+
+fn wall_duct(medium: &GasState, order: usize, elements: usize) -> DgDuct {
+    DgDuct::new(
+        &Duct {
+            segments: vec![Segment::Cylinder {
+                radius: WALL_RADIUS,
+                length: LENGTH,
+            }],
+        },
+        medium,
+        DgMesh { elements, order },
+        DgBoundary::Closed,
+        DgBoundary::Closed,
+    )
+    .unwrap()
+    .with_viscothermal(WALL_POLES, WALL_BAND_HZ, WALL_FIT)
+    .unwrap()
+}
+
+fn gas_energy(states: &[Conserved], volumes: &[f64]) -> f64 {
+    states
+        .iter()
+        .zip(volumes)
+        .map(|(state, volume)| state.energy * volume)
+        .sum()
+}
+
+#[test]
+fn bessel_wall_closes_gas_energy_and_rolls_back_a_failed_source_or_cancellation() {
+    let gas = mixture();
+    let medium = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101_325.0).unwrap();
+    let duct = wall_duct(&medium, 3, 3);
+    assert!(duct.nonlinear_euler_spatial(&gas).is_err());
+    let mut stepper = duct.nonlinear_euler_viscous(&gas).unwrap();
+    let mut control_stepper = duct.nonlinear_euler_viscous(&gas).unwrap();
+    let mut states: Vec<_> = duct
+        .node_positions()
+        .iter()
+        .map(|x| {
+            state(
+                &gas,
+                [0.8, 0.4],
+                0.6 * (std::f64::consts::PI * x).sin(),
+                4.0,
+            )
+        })
+        .collect();
+    let volumes = stepper.nodal_volumes_m3().to_vec();
+    let initial_energy = gas_energy(&states, &volumes);
+    let mut reference = states.clone();
+    let dt = 1e-5;
+    let mut accumulated_heat = 0.0;
+    let mut maximum_residual = 0.0_f64;
+    for _ in 0..24 {
+        let old_storage = stepper.viscous_wall_storage_j().unwrap();
+        let old_gas_energy = gas_energy(&states, &volumes);
+        let step = stepper
+            .advance(&mut states, &[0.0, 0.4, 1.0], control(dt), || false)
+            .unwrap();
+        assert_eq!(step.duration_s, dt);
+        let report = step.viscous.unwrap();
+        let new_storage = stepper.viscous_wall_storage_j().unwrap();
+        let new_gas_energy = gas_energy(&states, &volumes);
+        let scaled = ((new_gas_energy - old_gas_energy) + (new_storage - old_storage)).abs()
+            / initial_energy;
+        maximum_residual = maximum_residual.max(scaled);
+        assert!(scaled < 1e-12 && step.energy_residual_j.abs() < 1e-12 * initial_energy);
+        assert!(
+            (report.storage_change_j - (new_storage - old_storage)).abs() < 1e-14 * initial_energy
+        );
+        assert!(report.heat_j > 0.0 && report.maximum_relative_work_residual < 1e-12);
+        let work_defect = (report.work_from_gas_j - report.storage_change_j - report.heat_j).abs();
+        assert!(work_defect < 1e-11 * report.work_from_gas_j.abs());
+        assert!(step.entropy.entropy_change_j_k > 0.0);
+        accumulated_heat += report.heat_j;
+        assert_eq!(
+            control_stepper
+                .advance(&mut reference, &[0.0, 0.4, 1.0], control(dt), || false)
+                .unwrap(),
+            step
+        );
+    }
+    println!("wall_balance_relative={maximum_residual:e} positive_heat_j={accumulated_heat:e}");
+    assert_eq!(states, reference);
+    let checkpoint = states.clone();
+    let storage = stepper.viscous_wall_storage_j();
+    let ledger = stepper.last_element_entropy().to_vec();
+    let mut hot = checkpoint.clone();
+    *hot.last_mut().unwrap() = state(&gas, [0.8, 0.4], 15.0, 49.999_999_999);
+    let hot_input = hot.clone();
+    let error = stepper.advance(&mut hot, &[0.0, 0.4, 1.0], control(dt), || false);
+    assert!(
+        matches!(&error, Err(Error::StepRetries { last, .. }) if **last == Error::EnergyDomain),
+        "{error:?}"
+    );
+    assert_eq!(hot, hot_input);
+    assert_eq!(stepper.viscous_wall_storage_j(), storage);
+    assert_eq!(stepper.last_element_entropy(), ledger);
+    let mut polls = 0;
+    let replay = control_stepper
+        .advance(&mut reference, &[0.0, 0.4, 1.0], control(dt), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    let mut observed = 0;
+    assert_eq!(
+        stepper.advance(&mut states, &[0.0, 0.4, 1.0], control(dt), || {
+            observed += 1;
+            observed == polls
+        }),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(states, checkpoint);
+    assert_eq!(stepper.viscous_wall_storage_j(), storage);
+    assert_eq!(stepper.last_element_entropy(), ledger);
+    assert_eq!(
+        stepper
+            .advance(&mut states, &[0.0, 0.4, 1.0], control(dt), || false)
+            .unwrap(),
+        replay
+    );
+    assert_eq!(states, reference);
+    assert_eq!(
+        stepper.viscous_wall_storage_j(),
+        control_stepper.viscous_wall_storage_j()
+    );
+    assert_eq!(
+        stepper.last_element_entropy(),
+        control_stepper.last_element_entropy()
+    );
+}
+
+// Independent unsplit standing-mode ODE. All mode coordinates, including
+// velocity and poles, have pressure units. Two-stage Radau IIA integrates
+// the stiff rate spectrum and quadratures the instantaneous slip heat.
+fn series_mode(
+    law: &ZkDiffusive,
+    omega: f64,
+    density_ratio: f64,
+    duration: f64,
+    steps: usize,
+) -> [f64; 3] {
+    let n = 2 + law.series_terms().len();
+    let drag = law.series_drag_per_s();
+    let terms = law.series_terms();
+    let mut generator = vec![0.0; n * n];
+    generator[1] = -omega;
+    generator[n] = omega;
+    generator[n + 1] = -density_ratio * drag;
+    for (k, pole) in terms.iter().enumerate() {
+        let row = k + 2;
+        let coupling = (pole.gain_per_s * pole.rate_per_s).sqrt();
+        generator[n + 1] -= density_ratio * pole.gain_per_s;
+        generator[n + row] = density_ratio * coupling;
+        generator[row * n + 1] = coupling;
+        generator[row * n + row] = -pole.rate_per_s;
+    }
+    let heating = |q: &[f64]| {
+        drag * q[1] * q[1]
+            + terms
+                .iter()
+                .enumerate()
+                .map(|(k, pole)| {
+                    (pole.gain_per_s.sqrt() * q[1] - pole.rate_per_s.sqrt() * q[k + 2]).powi(2)
+                })
+                .sum::<f64>()
+    };
+    let dt = duration / steps as f64;
+    let mut matrix = vec![0.0; 4 * n * n];
+    let tableau = [[5.0 / 12.0, -1.0 / 12.0], [0.75, 0.25]];
+    for row in 0..2 * n {
+        for col in 0..2 * n {
+            let identity = if row == col { 1.0 } else { 0.0 };
+            matrix[row * 2 * n + col] =
+                identity - dt * tableau[row / n][col / n] * generator[(row % n) * n + col % n];
+        }
+    }
+    let mut solve = fs_la::prepared_lu::LuWorkspace::new(2 * n).unwrap();
+    solve.factor(&matrix).unwrap();
+    let mut q = vec![0.0; n];
+    q[0] = 1.0;
+    let mut rhs = vec![0.0; 2 * n];
+    let mut stages = rhs.clone();
+    let mut heat = 0.0;
+    for _ in 0..steps {
+        rhs[..n].copy_from_slice(&q);
+        rhs[n..].copy_from_slice(&q);
+        solve.solve_factored_into(&rhs, &mut stages).unwrap();
+        q.copy_from_slice(&stages[n..]);
+        heat += dt * (0.75 * heating(&stages[..n]) + 0.25 * heating(&q));
+    }
+    [q[0], q[1], heat]
+}
+
+#[test]
+fn bessel_series_one_pascal_clock_ladder_matches_independent_linear_mode_and_heat() {
+    use std::f64::consts::{PI, TAU};
+    let gas = nitrogen();
+    let pressure = 101_325.0;
+    let temperature = 293.15;
+    let density = pressure * 0.0280134 / (R * temperature);
+    let equilibrium = gas.conserved(&[density], 0.0, pressure).unwrap();
+    let sound = gas
+        .primitive(equilibrium.as_cell(), || false)
+        .unwrap()
+        .sound_speed;
+    let spec = GasSpec {
+        molar_mass: 0.0280134,
+        gamma: density * sound * sound / pressure,
+        ..GasSpec::dry_air_ussa1976()
+    };
+    let medium = GasState::try_new(&spec, temperature, pressure).unwrap();
+    let duct = wall_duct(&medium, 5, 4);
+    let law = ZkDiffusive::new(
+        WALL_RADIUS,
+        medium.density,
+        medium.dynamic_viscosity,
+        medium.gamma,
+        medium.prandtl,
+        WALL_POLES,
+        WALL_BAND_HZ.map(|f| TAU * f),
+        WALL_FIT,
+    )
+    .unwrap();
+    let duration = LENGTH / (4.0 * sound);
+    let mode = series_mode(
+        &law,
+        PI * sound / LENGTH,
+        medium.density / density,
+        duration,
+        8192,
+    );
+    let reference_coarse = series_mode(
+        &law,
+        PI * sound / LENGTH,
+        medium.density / density,
+        duration,
+        4096,
+    );
+    for (a, b) in mode.into_iter().zip(reference_coarse) {
+        assert!(
+            (a - b).abs() < 5e-10,
+            "linear reference clock discrepancy: {a:e} vs {b:e}"
+        );
+    }
+    let solve = |duct: &DgDuct, steps: usize| {
+        let positions = duct.node_positions();
+        let pressure_mode: Vec<_> = positions.iter().map(|x| (PI * x / LENGTH).cos()).collect();
+        let velocity_mode: Vec<_> = positions.iter().map(|x| (PI * x / LENGTH).sin()).collect();
+        let mut signals = Vec::new();
+        let mut heat = 0.0;
+        let mut expected_heat = 0.0;
+        for sign in [-1.0, 1.0] {
+            let mut stepper = duct.nonlinear_euler_viscous(&gas).unwrap();
+            let volumes = stepper.nodal_volumes_m3().to_vec();
+            let mut states: Vec<_> = pressure_mode
+                .iter()
+                .map(|shape| {
+                    let dp = sign * shape;
+                    gas.conserved(&[density + dp / (sound * sound)], 0.0, pressure + dp)
+                        .unwrap()
+                })
+                .collect();
+            let volume_mode = volumes
+                .iter()
+                .zip(&velocity_mode)
+                .map(|(v, x)| v * x * x)
+                .sum::<f64>();
+            expected_heat = mode[2] * volume_mode * medium.density / (density * sound).powi(2);
+            let initial_energy = gas_energy(&states, &volumes);
+            let dt = duration / steps as f64;
+            for _ in 0..steps {
+                let step = stepper
+                    .advance(&mut states, &[], control(dt), || false)
+                    .unwrap();
+                assert_eq!(step.duration_s, dt);
+                assert!(step.energy_residual_j.abs() < 1e-12 * initial_energy);
+                heat += 0.5 * step.viscous.unwrap().heat_j;
+            }
+            let combined =
+                gas_energy(&states, &volumes) + stepper.viscous_wall_storage_j().unwrap();
+            assert!((combined - initial_energy).abs() < 1e-12 * initial_energy);
+            signals.push(
+                states
+                    .iter()
+                    .map(|q| {
+                        let p = gas.primitive(q.as_cell(), || false).unwrap();
+                        [p.pressure, density * sound * p.velocity]
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        let response: Vec<_> = signals[0]
+            .iter()
+            .zip(&signals[1])
+            .map(|(minus, plus)| [0.5 * (plus[0] - minus[0]), 0.5 * (plus[1] - minus[1])])
+            .collect();
+        let error = response
+            .iter()
+            .zip(pressure_mode.iter().zip(&velocity_mode))
+            .map(|(field, (p, u))| {
+                let dp = field[0] - p * mode[0];
+                let du = field[1] - u * mode[1];
+                dp.abs().max(du.abs())
+            })
+            .fold(0.0_f64, f64::max);
+        println!(
+            "bessel_clock_steps={steps} pressure_equivalent_error_pa={error:e} wall_heat_j={heat:e} oracle_heat_j={expected_heat:e}"
+        );
+        assert!(heat > 0.0 && (heat / expected_heat - 1.0).abs() < 1e-3);
+        (response, error, (heat / expected_heat - 1.0).abs())
+    };
+    let ladder = [768, 1536, 3072, 6144].map(|steps| solve(&duct, steps));
+    // Compare clocks on the same spatial operator before scoring absolute
+    // error against the independent continuum mode at the finest clock.
+    let adjacent: Vec<_> = ladder
+        .windows(2)
+        .map(|rungs| {
+            rungs[0]
+                .0
+                .iter()
+                .zip(&rungs[1].0)
+                .map(|(a, b)| (a[0] - b[0]).abs().max((a[1] - b[1]).abs()))
+                .fold(0.0_f64, f64::max)
+        })
+        .collect();
+    let ratios = [adjacent[0] / adjacent[1], adjacent[1] / adjacent[2]];
+    let heat_ratios = [ladder[1].2 / ladder[2].2, ladder[2].2 / ladder[3].2];
+    println!(
+        "bessel_adjacent_clock_differences_pa={adjacent:?} field_ratios={ratios:?} heat_ratios={heat_ratios:?}"
+    );
+    assert!(ratios.into_iter().all(|r| (3.0..=5.0).contains(&r)));
+    assert!(heat_ratios.into_iter().all(|r| (3.0..=5.0).contains(&r)));
+    assert!(ladder[3].1 < 1e-6 && ladder[3].2 < 1e-5);
+    let finer = wall_duct(&medium, 5, 8);
+    let (_, space_error, _) = solve(&finer, 6144);
+    println!("bessel_fine_mesh_error_pa={space_error:e}");
+    assert!(space_error < 0.5 * ladder[3].1);
 }
