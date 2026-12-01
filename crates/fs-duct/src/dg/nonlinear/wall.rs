@@ -41,12 +41,28 @@ struct Channel {
     arms: core::ops::Range<usize>,
 }
 
+impl Channel {
+    fn drive(&self, gradient: &[State]) -> f64 {
+        self.projection
+            .iter()
+            .enumerate()
+            .map(|(i, weight)| weight * self.field.coordinate(&gradient[self.first_node + i]))
+            .sum()
+    }
+}
+
 struct Arm {
     gain_root: f64,
     rate_root: f64,
     rate: f64,
     integral: f64,
     square_integral: f64,
+}
+
+impl Arm {
+    fn slip(&self, drive: f64, old: f64) -> f64 {
+        self.gain_root.mul_add(drive, -self.rate_root * old)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -206,37 +222,41 @@ impl Wall {
 
     pub(super) fn evaluate(&mut self, gradient: &[State], volume: &[f64]) {
         self.increment.fill(State::default());
+        for channel in &self.channels {
+            let x = channel.drive(gradient);
+            let mut impulse = channel.drag * self.dt * x;
+            for i in channel.arms.clone() {
+                let arm = &self.arms[i];
+                let slip = arm.slip(x, self.accepted[i]);
+                impulse += arm.gain_root * (slip * arm.integral);
+            }
+            for (i, &weight) in channel.projection.iter().enumerate() {
+                let node = channel.first_node + i;
+                *channel.field.coordinate_mut(&mut self.increment[node]) -=
+                    weight * impulse / volume[node];
+            }
+        }
+    }
+
+    // Only a stage that has converged needs its trial wall state and ledger.
+    // Reuse the same held drive and initial slip as the field impulse.
+    pub(super) fn prepare_balance(&mut self, gradient: &[State]) {
         self.balance.fill(Balance::default());
         for channel in &self.channels {
-            let start = channel.first_node;
-            let x: f64 = channel
-                .projection
-                .iter()
-                .enumerate()
-                .map(|(i, weight)| weight * channel.field.coordinate(&gradient[start + i]))
-                .sum();
+            let x = channel.drive(gradient);
             let direct = channel.drag * self.dt * x;
-            let mut impulse = direct;
             let balance = &mut self.balance[channel.element];
             balance.loss += direct * x;
             for i in channel.arms.clone() {
                 let arm = &self.arms[i];
                 let old = self.accepted[i];
-                // Held x implies s(t) = s(0) exp(-rate*t). Both field work
-                // and resistor heat come from this trajectory.
-                let slip = arm.gain_root.mul_add(x, -arm.rate_root * old);
+                let slip = arm.slip(x, old);
                 let integrated_slip = slip * arm.integral;
                 let next = arm.rate_root.mul_add(integrated_slip, old);
                 self.trial[i] = next;
-                impulse += arm.gain_root * integrated_slip;
                 balance.loss += slip * slip * arm.square_integral;
                 balance.stored_change += 0.5 * (next + old) * (next - old);
                 balance.stored_scale += 0.5 * (old * old + next * next);
-            }
-            for (i, &weight) in channel.projection.iter().enumerate() {
-                let node = start + i;
-                *channel.field.coordinate_mut(&mut self.increment[node]) -=
-                    weight * impulse / volume[node];
             }
         }
     }

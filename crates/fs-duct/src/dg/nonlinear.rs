@@ -784,6 +784,9 @@ impl IsentropicDg {
             }
             relative_correction = largest_difference / largest_state.max(f64::MIN_POSITIVE);
             if relative_correction <= 16.0 * f64::EPSILON {
+                if let Some(wall) = &mut self.wall {
+                    wall.prepare_balance(&self.gradient);
+                }
                 match self.accept(clock, largest_state) {
                     Ok(report) => {
                         core::mem::swap(&mut self.trial, &mut self.state);
