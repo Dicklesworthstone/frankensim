@@ -2505,3 +2505,43 @@ fn a_hertz_reaction_loads_a_sleds_dry_friction_from_its_fsim() {
         assert!(msg.contains(want), "expected `{want}` in: {msg}");
     }
 }
+
+#[test]
+fn nasa_steel316_heated_bar_runs_from_its_published_material_pack() {
+    let bytes = include_bytes!("../../../examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let packs = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "stainless-316-nasa.fsmcdpk".into(),
+        bytes: bytes.to_vec(),
+        expect: None,
+    }])
+    .unwrap();
+    let source = include_str!("../../../examples/assemblies/steel316_heated_bar.fsim");
+    let ledger = Ledger::open(":memory:").unwrap();
+    let run = |source: &str| {
+        run_assembly(
+            &ledger,
+            source.as_bytes(),
+            &packs,
+            AssemblyAnalysisMode::Transient,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan::default(),
+        )
+    };
+    let (out, _) = run(source).unwrap();
+    assert_eq!(out.status, SolveRunStatus::Completed);
+    let report = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+    let temperatures = extract_probe_values(report.probe_series_json.as_deref(), "mean_temperature");
+    // Table 23 density and specific heat at the authored 300 K reference.
+    // The insulated bar receives exactly 20 J during the declared 1 s.
+    let capacity = 7960.74 * 467.69 * (0.04 * 0.02 * 0.02);
+    let final_k = *temperatures.last().unwrap();
+    assert!((final_k - (290.0 + 20.0 / capacity)).abs() < 1e-7, "{final_k}");
+
+    let bad_context =
+        source.replace("source-generic-316-identity 1", "source-generic-316-identity 0");
+    assert!(run(&bad_context).is_err(), "lost a source applicability coordinate");
+    let hot = source.replace(":temperature 290K", ":temperature 401K");
+    let refusal = run(&hot).unwrap_err();
+    assert!(refusal.what.contains("thermal_conductivity"), "{}", refusal.what);
+}

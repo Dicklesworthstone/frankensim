@@ -1,0 +1,19 @@
+(assembly "steel316_heated_bar"
+  (version 1) (units "SI") (seed 0x316)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 120s) (mem 128MiB))
+  (capability :cores 1cores :mem 128MiB :wall 120s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.2s :sample-rate 5Hz :scheme backward-euler)
+  (part "bar" :kind solid :geometry (box 0.04m 0.02m 0.02m)
+    :material "Type 316 stainless steel, generic"
+    :query-at (temperature 300K source-generic-316-identity 1
+      source-uns-designation-known 0 source-heat-treatment-known 0
+      source-product-form-known 0 source-pressure-known 0)
+    :physics (thermal) :fidelity (finite-element :order 1 :h-target 0.01m)
+    :initial (:position (0.02m 0.01m 0.01m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 290K))
+  (source "heater" :part "bar" :port "x_min" :history (constant 20W))
+  (probe "mean_temperature" :kind thermocouple :target "bar" :sample-rate 5Hz))

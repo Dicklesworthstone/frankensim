@@ -159,13 +159,23 @@ jobs:
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         run: cargo +nightly-2026-07-06 test --locked -p fs-cli --test assembly_run nasa_steel316_heated_bar
       - name: Read real assembly results and check controls through Python
+        id: assembly_sdk
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         env:
           PYTHONPATH: python
+        shell: bash
         run: |
+          set -o pipefail
           export FRANKENSIM_BIN="$PWD/target/debug/frankensim"
-          python3 -m unittest discover -s python/tests -p '*assembly*.py'
-          python3 -m unittest python.tests.test_client.TestFrankenSimClientIntegration.test_stationary_assembly_exposes_slab_heat_rate_and_verdict
+          python3 -m unittest -v python.tests.test_assembly python.tests.test_gas_assembly python.tests.test_client.TestFrankenSimClientIntegration.test_stationary_assembly_exposes_slab_heat_rate_and_verdict 2>&1 | tee "${RUNNER_TEMP}/composition-assembly-sdk.log"
+      - name: Retain failed assembly SDK assertions
+        if: ${{ !cancelled() && steps.assembly_sdk.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: composition-assembly-sdk-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/composition-assembly-sdk.log
+          if-no-files-found: error
+          retention-days: 7
       - name: Kernel and library elements
         id: kernel
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
@@ -205,7 +215,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo +nightly-2026-07-06 test -p fs-thermal --test component --locked 2>&1 | tee "${RUNNER_TEMP}/composition-thermal.log"
+          cargo +nightly-2026-07-06 test -p fs-thermal --test component_temporal_order --locked 2>&1 | tee "${RUNNER_TEMP}/composition-thermal.log"
       - name: Upload thermal test log
         if: ${{ !cancelled() && steps.constellation.outcome == 'success' }}
         uses: actions/upload-artifact@v4
