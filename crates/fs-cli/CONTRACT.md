@@ -171,6 +171,87 @@ No claim: every fault is one linear solve of the stated network, with fixed
 EMFs and impedances. No time regime, decrement, arcing, equipment duty or
 code finding is claimed.
 
+## `acnet` verb: ZIP loads and the nonlinear steady state (FE B-W1-ACNET-04A slice 4)
+
+A request may add `zip_load` elements and a top-level `nonlinear` block.
+The block selects `fs_acnet::solve_nonlinear`: the fixed point with Anderson
+acceleration, then Newton with an Armijo line search on the load's law.
+
+- `zip_load {id, a, b, v_ref_v, s_ref_va [re, im], zip_p [z, i, p], zip_q
+  [z, i, p], v_min_v}`: fs-acnet's `ZipLoad`. Every field is required,
+  `v_min_v` included, with no per-unit default (FE L-2, L-17). fs-acnet
+  checks the values (`acnet.bad_zip_load`).
+- `nonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations,
+  anderson_depth, newton_max_iterations}`: all five are required, and the
+  counts are JSON integers. fs-acnet checks the values
+  (`acnet.bad_nonlinear_controls`).
+  - A `zip_load` without the block is refused, and nothing is defaulted.
+  - The block without ZIP loads is allowed. That is O0: the node voltages,
+    element results and residuals are those of the linear request, byte for
+    byte.
+- With the block, the receipt adds `nonlinear {stage, fixed_point_iterations,
+  newton_iterations, controls, achieved_voltage_update_v,
+  achieved_power_mismatch_va, equilibrium_found: true, branch_id:
+  "undetermined", dynamic_stability: "not_assessed"}` after the (empty)
+  study arrays. Its `evidence.estimator` names the stage that converged,
+  `domain` is fs-acnet's (model `nonlinear-phasor-zip-v1`), and its
+  `no_claim` is the nonlinear one.
+- v1 stays additive: the `nonlinear` object and the typed diagnostic fields
+  appear only for a request with the block. A request without it keeps its
+  v1 receipt and diagnostics byte for byte (pinned by test). Three texts
+  change, none of them in a receipt:
+  - the help, which is also the message of the usage diagnostic (exit 2);
+  - the unknown-kind message, which now lists `zip_load`;
+  - the unknown-request-field message, which now lists `nonlinear`.
+
+Refusals:
+- `acnet.non_convergence` (exit 4): Newton met its tolerances at no
+  iterate. The JSON diagnostic adds `non_convergence {stage, cause
+  (iteration_cap | line_search_stall | singular_jacobian),
+  fixed_point_iterations, newton_iterations, worst_node, mismatch_va}`. It
+  is a numerical failure, never voltage collapse.
+- `acnet.constant_power_below_minimum_voltage` (exit 4): the accepted
+  point puts a load below its `v_min_v`. The JSON diagnostic adds
+  `constant_power_below_minimum_voltage {element, voltage_v, v_min_v}`.
+- Those typed fields are left out only if a value cannot be written as a
+  JSON number; the message carries every value. Text mode carries the
+  message alone.
+- `acnet.unsupported` (exit 4): the block with `thevenin`, `faults` or a
+  `subtransient_source`. A prefault state with ZIP loads is fault-model
+  preparation (B-W1-ACNET-13).
+- `acnet.input` (exit 3): a `zip_load` without the block, a missing or
+  unknown field, shares that are not three numbers, or a count that is not
+  a non-negative JSON integer.
+
+Tests (`tests/acnet_cli.rs`):
+- App. B.10 at 0.95 `P_max` (120 V behind 0.3 + j0.1 ohm, a constant-power
+  ZIP load at PF 0.9 lagging) reaches the quartic's upper root to `1e-9` V
+  by three routes: the fixed point (Anderson depth 3); a fixed point capped
+  at 3 iterations, then Newton; and Newton from the linear start.
+  - Each run's bus voltage and iteration counts are bitwise fs-acnet's own.
+  - The load absorbs `S` to `1e-9` relative.
+  - The receipt carries the stage's estimator, the model, the echoed
+    controls, the achieved values within tolerance, and the labels.
+  - The built binary writes the same bytes.
+- O0 through the block, against the linear receipt byte for byte.
+- The `v_min_v` 80 V refusal at the upper root (the typed voltage equals
+  fs-acnet's), and the 1.05 `P_max` `line_search_stall` naming `bus`, each
+  with its typed fields; text mode without them.
+- Every refusal above, and the help text.
+- Linear v1 bytes: BLAKE3 of the stdout and stderr of eight linear runs,
+  pinned from the verb before this slice (main 0a8fc2d41c):
+  - receipts: the lost neutral, ideal constraints, a three-phase
+    switchboard with subtransient motors, a Thevenin study and two faults,
+    and a `line` loop;
+  - refusal diagnostics in JSON and text.
+
+  Each `angle_deg` is the platform's `atan2`, the receipt's one libm value.
+  It is checked against the `v` it follows and masked before hashing.
+
+No claim: an equilibrium that meets the stated tolerances on the stated
+network, with no branch identification, dynamic stability or evidence that
+a real load follows a ZIP law.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and

@@ -69,6 +69,20 @@ pub(super) struct Studies {
     faults: Vec<FaultStudy>,
 }
 
+impl Studies {
+    /// What the request asks beyond the steady state, by request name.
+    pub(super) fn requested(&self) -> Vec<&'static str> {
+        [
+            (!self.subtransient.is_empty(), "subtransient_source"),
+            (!self.thevenin.is_empty(), "thevenin"),
+            (!self.faults.is_empty(), "faults"),
+        ]
+        .into_iter()
+        .filter_map(|(asked, name)| asked.then_some(name))
+        .collect()
+    }
+}
+
 /// The steady state and every study, from one factor.
 pub(super) struct Solved {
     /// The solved spec, each subtransient source carrying its E''.

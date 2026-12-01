@@ -11,6 +11,11 @@
 //! The `thevenin` and `faults` studies and the `subtransient_source` kind
 //! (B-W1-ACNET-02 slice 4) run App. B.1 through the verb, against its
 //! closed form and bitwise against fs-acnet called directly.
+//!
+//! The `zip_load` kind and the `nonlinear` block (B-W1-ACNET-04A slice 4)
+//! run App. B.10 through the verb at both stages, against its closed form
+//! and bitwise against fs-acnet. Linear requests keep their v1 bytes,
+//! pinned by BLAKE3 from the verb before that slice.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1510,5 +1515,589 @@ fn study_refusals_carry_stable_codes() {
                 .stdout
                 .contains("thevenin [{id, terminals [nodes, at most 16]}]"),
         "documents the studies",
+    );
+}
+
+// The nonlinear steady state through the verb (B-W1-ACNET-04A slice 4).
+
+/// One pinned run: name, exit code, and BLAKE3 of its stdout (angles
+/// masked) and stderr.
+type Pin = (&'static str, u8, &'static str, &'static str);
+
+/// The v1 bytes of linear requests, pinned from the verb before slice 4
+/// (main 0a8fc2d41c). A request without the `nonlinear` block keeps them,
+/// byte for byte: receipts, study receipts, a line receipt, and refusal
+/// diagnostics in JSON and in text. Each `angle_deg` is the platform's
+/// `atan2` (the receipt's one libm value), so it is checked against the
+/// `v` it follows and masked before hashing; every other byte is pinned.
+const LINEAR_PINS: [Pin; 8] = [
+    (
+        "lost-neutral",
+        0,
+        "3d063a042761b22ee3f6b05ed159ac8d8d240246b80259ad089cdbeddc261161",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "ideal-constraints",
+        0,
+        "bca8182cd9fc54bd9d569a4106ed1408f9ed11b6e321b4eb9516de3673051c9d",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "three-phase-motors-thevenin-faults",
+        0,
+        "efbca33f9ac2e29cabf294b75d59aea3d4491ac1d385a3b2413f4e968a5b0754",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "line-loop",
+        0,
+        "a69a459a363abf90dae96cb83eb826e7a75f4e97592c8b399c87447d82170e4f",
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+    ),
+    (
+        "refuse-floating-island",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "025cf63fff92956f38c70f5f5845c8b699aa9dc07bd6ee9e522eda34f164dafe",
+    ),
+    (
+        "refuse-convention",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "5b4df95739eecb168e9f344a83c3c839d18a1d8dafc267cb03268ff6890acb37",
+    ),
+    (
+        "refuse-thevenin-unknown-terminal",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "44dfede5ffac59398a4f8bb8b08a50576dee327004607fb936483a310215a122",
+    ),
+    (
+        "refuse-convention-text",
+        4,
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+        "1b1dc2565feb774464ccacad67175bf5c92cf83a807a216e5c8f5fdb6b7b778a",
+    ),
+];
+
+fn blake3_hex(bytes: &str) -> String {
+    hash_bytes(bytes.as_bytes()).to_hex()
+}
+
+/// `text` with every `angle_deg` number replaced by `_`, once each is
+/// checked to be the verb's `atan2(im, re)` in degrees of the `v` before
+/// it (either sign of a zero `im`, which the receipt writes as `0.0`).
+/// `None` when one is not.
+fn mask_angles(text: &str) -> Option<String> {
+    const KEY: &str = "\"angle_deg\":";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(KEY) {
+        let (head, tail) = rest.split_at(at + KEY.len());
+        let v = numbers_after(&head[head.rfind("\"v\":[")?..], "\"v\":[", 2);
+        let end = tail
+            .find(|c: char| !(c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | 'e' | 'E')))
+            .unwrap_or(tail.len());
+        let written: f64 = tail[..end].parse().ok()?;
+        let signs: &[f64] = if v[1] == 0.0 { &[0.0, -0.0] } else { &[v[1]] };
+        let agrees = signs.iter().any(|&im| {
+            let a = im.atan2(v[0]).to_degrees();
+            (if a == 0.0 { 0.0 } else { a }).to_bits() == written.to_bits()
+        });
+        if !agrees {
+            return None;
+        }
+        out.push_str(head);
+        out.push('_');
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+/// A three-phase switchboard with subtransient motors, a Thevenin study
+/// and two faults, with literal EMFs (no platform trigonometry).
+fn pin_three_phase_request() -> String {
+    let mut elements = Vec::new();
+    for (p, emf) in [
+        ("a", "[277.128,0]"),
+        ("b", "[-138.564,-240]"),
+        ("c", "[-138.564,240]"),
+    ] {
+        elements.push(format!(
+            r#"{{"id":"v{p}","kind":"ideal_source","pos":"s{p}","neg":"gnd","emf":{emf}}},{{"id":"x{p}","kind":"impedance","a":"s{p}","b":"{p}","z":[0,0.006624]}},{{"id":"m{p}","kind":"subtransient_source","pos":"{p}","neg":"gnd","x_d_pp_pu":0.17,"base_kva":1500,"base_v":480}}"#
+        ));
+    }
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":"gnd","nodes":["gnd","sa","sb","sc","a","b","c"],
+  "elements":[{}]{B1_STUDIES}}}"#,
+        elements.join(",")
+    )
+}
+
+#[test]
+fn linear_requests_keep_their_v1_bytes() {
+    let ideal = r#"{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{"time_sign":"plus_j_omega_t","amplitude":"rms"},
+  "reference":"gnd","nodes":["gnd","l1","m","x"],
+  "elements":[
+    {"id":"leg1","kind":"ideal_source","pos":"l1","neg":"gnd","emf":[120,0]},
+    {"id":"load","kind":"impedance","a":"l1","b":"m","z":[12,0]},
+    {"id":"j1","kind":"ideal_connection","a":"m","b":"x"},
+    {"id":"j2","kind":"switch","a":"x","b":"m","closed":true},
+    {"id":"bond","kind":"ideal_connection","a":"x","b":"gnd"}
+  ]}"#;
+    let island = lost_neutral("plus_j_omega_t", "rms")
+        .replace("\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\"]", "\"nodes\":[\"gnd\",\"l1\",\"l2\",\"m\",\"p\",\"q\"]")
+        .replace("\"z\":[50,0]}", "\"z\":[50,0]},{\"id\":\"pq\",\"kind\":\"impedance\",\"a\":\"p\",\"b\":\"q\",\"z\":[1,0]}");
+    let thevenin = pin_three_phase_request()
+        .replace(B1_STUDIES, r#","thevenin":[{"id":"t","terminals":["q"]}]"#);
+    let (pack, card) = card_pack();
+    let text_mode = fs_cli::run([
+        "acnet".to_string(),
+        write(
+            "pin_convention_text",
+            &lost_neutral("minus_i_omega_t", "rms"),
+        )
+        .display()
+        .to_string(),
+    ]);
+    let outputs = [
+        run(&write(
+            "pin_lost_neutral",
+            &lost_neutral("plus_j_omega_t", "rms"),
+        )),
+        run(&write("pin_ideal", ideal)),
+        run(&write("pin_three_phase", &pin_three_phase_request())),
+        run_line(&write("pin_line", &loop_request(&card, 293.15)), &[&pack]),
+        run(&write("pin_island", &island)),
+        run(&write(
+            "pin_convention",
+            &lost_neutral("minus_i_omega_t", "rms"),
+        )),
+        run(&write("pin_thevenin", &thevenin)),
+        text_mode,
+    ];
+    for ((name, code, stdout, stderr), out) in LINEAR_PINS.into_iter().zip(outputs) {
+        let masked = mask_angles(&out.stdout);
+        let got = (
+            masked
+                .as_deref()
+                .map_or_else(|| "angle-mismatch".into(), blake3_hex),
+            blake3_hex(&out.stderr),
+        );
+        verdict(
+            &format!("v1-bytes/{name}"),
+            out.exit_code == code && got.0 == stdout && got.1 == stderr,
+            &format!(
+                "exit {} stdout {} stderr {} ({} and {} bytes)",
+                out.exit_code,
+                got.0,
+                got.1,
+                out.stdout.len(),
+                out.stderr.len()
+            ),
+        );
+    }
+}
+
+// App. B.10 through the verb: 120 V behind 0.3 + j0.1 ohm, PF 0.9 lagging.
+
+const B10_Z: C64 = C64::new(0.3, 0.1);
+
+fn b10_tan_phi() -> f64 {
+    0.9_f64.acos().tan()
+}
+
+/// B.10's `P_max` (the quartic's discriminant is zero).
+fn b10_p_max() -> f64 {
+    let t = b10_tan_phi();
+    let a = 2.0 * (B10_Z.re + t * B10_Z.im);
+    let b = (1.0 + t * t) * B10_Z.norm_sq();
+    120.0 * 120.0 / (a + 2.0 * b.sqrt())
+}
+
+/// The quartic's upper root `|V|` at load `p`.
+fn b10_upper_root(p: f64) -> f64 {
+    let q = p * b10_tan_phi();
+    let b = 2.0 * (p * B10_Z.re + q * B10_Z.im) - 120.0 * 120.0;
+    let c = (p * p + q * q) * B10_Z.norm_sq();
+    ((-b + (b * b - 4.0 * c).sqrt()) / 2.0).sqrt()
+}
+
+/// A nonlinear block: tolerances 1e-11 V and 1e-7 VA, and the three counts.
+fn nonlinear_block(fixed_point: usize, depth: usize, newton: usize) -> String {
+    format!(
+        r#","nonlinear":{{"voltage_tol_v":1e-11,"power_tol_va":1e-7,"fixed_point_max_iterations":{fixed_point},"anderson_depth":{depth},"newton_max_iterations":{newton}}}"#
+    )
+}
+
+/// App. B.10 with a constant-power `zip_load` at `fraction` of `P_max`
+/// and minimum voltage `v_min`, followed by `tail` (the nonlinear block).
+fn b10_request(fraction: f64, v_min: f64, tail: &str) -> String {
+    let p = fraction * b10_p_max();
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":"gnd","nodes":["gnd","s","bus"],
+  "elements":[
+    {{"id":"vs","kind":"ideal_source","pos":"s","neg":"gnd","emf":[120,0]}},
+    {{"id":"line","kind":"impedance","a":"s","b":"bus","z":[0.3,0.1]}},
+    {{"id":"load","kind":"zip_load","a":"bus","b":"gnd","v_ref_v":120,"s_ref_va":[{p:?},{:?}],"zip_p":[0,0,1],"zip_q":[0,0,1],"v_min_v":{v_min:?}}}
+  ]{tail}}}"#,
+        p * b10_tan_phi()
+    )
+}
+
+/// The same network for fs-acnet directly.
+fn b10_spec(fraction: f64, v_min: f64) -> NetworkSpec {
+    let p = fraction * b10_p_max();
+    let el = |id: &str, kind| Element {
+        id: id.into(),
+        kind,
+    };
+    NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: ["gnd", "s", "bus"].map(String::from).to_vec(),
+        elements: vec![
+            el(
+                "vs",
+                ElementKind::IdealSource {
+                    pos: "s".into(),
+                    neg: "gnd".into(),
+                    emf: C64::new(120.0, 0.0),
+                },
+            ),
+            el(
+                "line",
+                ElementKind::Impedance {
+                    a: "s".into(),
+                    b: "bus".into(),
+                    z: B10_Z,
+                },
+            ),
+            el(
+                "load",
+                ElementKind::ZipLoad {
+                    a: "bus".into(),
+                    b: "gnd".into(),
+                    v_ref_v: 120.0,
+                    s_ref_va: C64::new(p, p * b10_tan_phi()),
+                    zip_p: [0.0, 0.0, 1.0],
+                    zip_q: [0.0, 0.0, 1.0],
+                    v_min_v: v_min,
+                },
+            ),
+        ],
+    }
+}
+
+#[test]
+fn b10_through_the_verb_reaches_the_upper_root_at_both_stages() {
+    let upper = b10_upper_root(0.95 * b10_p_max());
+    for (name, fixed_point, depth, newton, stage, estimator) in [
+        (
+            "fixed-point",
+            200,
+            3,
+            30,
+            "fixed_point",
+            "fs-acnet/fixed-point-anderson-dense-lu-v1",
+        ),
+        (
+            "capped-fixed-point-then-newton",
+            3,
+            0,
+            30,
+            "newton",
+            "fs-acnet/newton-armijo-real-dense-lu-v1",
+        ),
+        (
+            "newton-from-the-linear-start",
+            0,
+            0,
+            30,
+            "newton",
+            "fs-acnet/newton-armijo-real-dense-lu-v1",
+        ),
+    ] {
+        let path = write(
+            &format!("b10_{name}"),
+            &b10_request(0.95, 30.0, &nonlinear_block(fixed_point, depth, newton)),
+        );
+        let out = run(&path);
+        let s = &out.stdout;
+        let v = complex_after(s, "\"node\":\"bus\",\"v\":[");
+        let controls = fs_acnet::NonlinearControls {
+            voltage_tol_v: 1e-11,
+            power_tol_va: 1e-7,
+            fixed_point_max_iterations: fixed_point,
+            anderson_depth: depth,
+            newton_max_iterations: newton,
+        };
+        let library = with_cx(|cx| fs_acnet::solve_nonlinear(&b10_spec(0.95, 30.0), &controls, cx));
+        let parity = library.as_ref().is_ok_and(|r| {
+            r.network
+                .node_voltages
+                .iter()
+                .find(|n| n.node == "bus")
+                .is_some_and(|n| same(n.voltage, v))
+                && s.contains(&format!(
+                    "\"nonlinear\":{{\"stage\":\"{stage}\",\"fixed_point_iterations\":{},\"newton_iterations\":{},",
+                    r.fixed_point_iterations, r.newton_iterations
+                ))
+        });
+        verdict(
+            &format!("nonlinear/b10-{name}"),
+            out.exit_code == 0 && (v.abs() - upper).abs() <= 1e-9,
+            &format!("|V| {} vs closed form {upper}; {}", v.abs(), out.stderr),
+        );
+        verdict(
+            &format!("nonlinear/b10-{name}-library-parity"),
+            parity,
+            &format!("bus {v:?}; library {library:?}"),
+        );
+        let newton_count = number_after(s, "\"newton_iterations\":");
+        verdict(
+            &format!("nonlinear/b10-{name}-receipt"),
+            s.contains(&format!("\"estimator\":\"{estimator}\""))
+                && s.contains("\"model\":\"nonlinear-phasor-zip-v1\"")
+                && s.contains(&format!(
+                    "\"controls\":{{\"voltage_tol_v\":1e-11,\"power_tol_va\":1e-7,\"fixed_point_max_iterations\":{fixed_point},\"anderson_depth\":{depth},\"newton_max_iterations\":{newton}}}"
+                ))
+                && s.contains("\"equilibrium_found\":true,\"branch_id\":\"undetermined\",\"dynamic_stability\":\"not_assessed\"}")
+                && s.contains("\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[],\"nonlinear\":{")
+                && s.contains("\"no_claim\":\"Nonlinear single-frequency phasor steady state")
+                && number_after(s, "\"achieved_voltage_update_v\":") <= 1e-11
+                && number_after(s, "\"achieved_power_mismatch_va\":") <= 1e-7
+                && (stage == "fixed_point" || (1.0..=8.0).contains(&newton_count)),
+            s,
+        );
+        let load = object_from(s, "load", "currents_into_terminals");
+        let p = number_after(load, "\"p_w\":");
+        let q = number_after(load, "\"q_var\":");
+        let p0 = 0.95 * b10_p_max();
+        verdict(
+            &format!("nonlinear/b10-{name}-load-absorbs-s"),
+            (p - p0).abs() <= 1e-9 * p0 && (q - p0 * b10_tan_phi()).abs() <= 1e-9 * p0,
+            &format!("{p} W, {q} var"),
+        );
+        if name == "newton-from-the-linear-start" {
+            let binary = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+                .args(["acnet", &path.display().to_string(), "--json"])
+                .output()
+                .unwrap();
+            verdict(
+                "nonlinear/library-binary-parity",
+                binary.status.code() == Some(0) && String::from_utf8_lossy(&binary.stdout) == *s,
+                "bytewise",
+            );
+        }
+    }
+}
+
+#[test]
+fn a_network_without_zip_loads_is_the_linear_receipt_through_the_nonlinear_block() {
+    // O0: the same node voltages, element results, residuals and the rest
+    // of the solve, byte for byte; only the evidence, domain, the
+    // `nonlinear` object and the no-claim differ.
+    let linear = run(&write("o0_linear", &lost_neutral("plus_j_omega_t", "rms")));
+    let body = lost_neutral("plus_j_omega_t", "rms");
+    let body = format!(
+        "{}{}}}",
+        &body[..body.len() - 1],
+        nonlinear_block(200, 3, 30)
+    );
+    let nonlinear = run(&write("o0_nonlinear", &body));
+    let solve_part = |s: &str| {
+        let start = s.find("\"node_voltages\":").unwrap_or(0);
+        let end = s.find(",\"evidence\":").unwrap_or(0);
+        s[start..end].to_string()
+    };
+    verdict(
+        "nonlinear/o0-is-the-linear-solve-bytewise",
+        linear.exit_code == 0
+            && nonlinear.exit_code == 0
+            && !solve_part(&linear.stdout).is_empty()
+            && solve_part(&linear.stdout) == solve_part(&nonlinear.stdout)
+            && nonlinear.stdout.contains("\"nonlinear\":{\"stage\":\"fixed_point\",\"fixed_point_iterations\":1,\"newton_iterations\":0,")
+            && nonlinear.stdout.contains("\"achieved_voltage_update_v\":0.0,"),
+        &format!("{}\n{}", linear.stdout, nonlinear.stdout),
+    );
+}
+
+#[test]
+fn nonlinear_refusals_carry_typed_fields() {
+    let pm = b10_p_max();
+    // v_min 80 V: B.10's upper root, 73.5 V, is refused at its voltage.
+    let below = run(&write(
+        "nonlinear_below_v_min",
+        &b10_request(0.95, 80.0, &nonlinear_block(200, 3, 30)),
+    ));
+    let library = with_cx(|cx| {
+        fs_acnet::solve_nonlinear(
+            &b10_spec(0.95, 80.0),
+            &fs_acnet::NonlinearControls {
+                voltage_tol_v: 1e-11,
+                power_tol_va: 1e-7,
+                fixed_point_max_iterations: 200,
+                anderson_depth: 3,
+                newton_max_iterations: 30,
+            },
+            cx,
+        )
+    });
+    let library_v = match &library {
+        Err(fs_acnet::AcNetError::ConstantPowerBelowMinimumVoltage { voltage_v, .. }) => *voltage_v,
+        _ => f64::NAN,
+    };
+    verdict(
+        "nonlinear-refuse/below-v-min-typed",
+        below.exit_code == 4
+            && below.stdout.is_empty()
+            && below.stderr.contains("\"code\":\"acnet.constant_power_below_minimum_voltage\"")
+            && below.stderr.contains(&format!(
+                ",\"constant_power_below_minimum_voltage\":{{\"element\":\"load\",\"voltage_v\":{library_v:?},\"v_min_v\":80.0}}}}"
+            ))
+            && (library_v - b10_upper_root(0.95 * pm)).abs() <= 1e-9,
+        below.stderr.trim(),
+    );
+    // Beyond P_max: Newton stalls, naming the bus.
+    let beyond = run(&write(
+        "nonlinear_beyond",
+        &b10_request(1.05, 30.0, &nonlinear_block(200, 0, 30)),
+    ));
+    verdict(
+        "nonlinear-refuse/beyond-p-max-typed",
+        beyond.exit_code == 4
+            && beyond.stderr.contains("\"code\":\"acnet.non_convergence\"")
+            && beyond.stderr.contains(",\"non_convergence\":{\"stage\":\"newton\",\"cause\":\"line_search_stall\",\"fixed_point_iterations\":200,\"newton_iterations\":")
+            && beyond.stderr.contains("\"worst_node\":\"bus\",\"mismatch_va\":"),
+        beyond.stderr.trim(),
+    );
+    // Text mode carries the message alone.
+    let text = fs_cli::run([
+        "acnet".to_string(),
+        write(
+            "nonlinear_beyond_text",
+            &b10_request(1.05, 30.0, &nonlinear_block(200, 0, 30)),
+        )
+        .display()
+        .to_string(),
+    ]);
+    verdict(
+        "nonlinear-refuse/text-mode-message-only",
+        text.exit_code == 4
+            && text.stderr.starts_with("acnet.non_convergence: ")
+            && !text.stderr.contains("\"non_convergence\":"),
+        text.stderr.trim(),
+    );
+}
+
+/// The nonlinear input and study refusals: name, body, exit code and two
+/// needles in the diagnostic.
+fn nonlinear_input_refusals() -> [StudyRefusal; 11] {
+    let ok = nonlinear_block(200, 3, 30);
+    let b10 = |tail: &str| b10_request(0.95, 30.0, tail);
+    [
+        (
+            "zip-load-without-the-block",
+            b10(""),
+            3,
+            ["acnet.input", "zip_load \\\"load\\\" needs the request's nonlinear block"],
+        ),
+        (
+            "zip-load-missing-v-min",
+            b10(&ok).replace(",\"v_min_v\":30.0", ""),
+            3,
+            ["acnet.input", "missing required field v_min_v"],
+        ),
+        (
+            "zip-shares-not-three",
+            b10(&ok).replace("\"zip_p\":[0,0,1]", "\"zip_p\":[0,1]"),
+            3,
+            ["acnet.input", "zip_p must be [z, i, p], three numbers"],
+        ),
+        (
+            "zip-shares-do-not-sum-to-one",
+            b10(&ok).replace("\"zip_q\":[0,0,1]", "\"zip_q\":[0,0.5,1]"),
+            4,
+            ["acnet.bad_zip_load", "zip_q shares must be finite and sum to 1"],
+        ),
+        (
+            "block-missing-a-control",
+            b10(&ok.replace(",\"newton_max_iterations\":30", "")),
+            3,
+            ["acnet.input", "missing required field newton_max_iterations"],
+        ),
+        (
+            "block-count-not-an-integer",
+            b10(&ok.replace("\"fixed_point_max_iterations\":200", "\"fixed_point_max_iterations\":2e2")),
+            3,
+            ["acnet.input", "fixed_point_max_iterations must be a non-negative integer"],
+        ),
+        (
+            "block-unknown-field",
+            b10(&ok.replace("\"anderson_depth\":3", "\"anderson_depth\":3,\"damping\":0.5")),
+            3,
+            ["acnet.input", "nonlinear: unknown field \\\"damping\\\""],
+        ),
+        (
+            "block-newton-cap-zero",
+            b10(&nonlinear_block(200, 3, 0)),
+            4,
+            ["acnet.bad_nonlinear_controls", "newton_max_iterations"],
+        ),
+        (
+            "block-with-faults",
+            b10(&format!("{ok},\"faults\":[{{\"id\":\"f\",\"branches\":[{{\"id\":\"g\",\"from\":\"bus\",\"to\":\"gnd\"}}]}}]")),
+            4,
+            ["acnet.unsupported", "faults with the nonlinear block: a prefault state with ZIP loads is fault-model preparation (B-W1-ACNET-13)"],
+        ),
+        (
+            "block-with-thevenin",
+            b10(&format!("{ok},\"thevenin\":[{{\"id\":\"t\",\"terminals\":[\"bus\"]}}]")),
+            4,
+            ["acnet.unsupported", "thevenin with the nonlinear block"],
+        ),
+        (
+            "block-with-a-subtransient-source",
+            b10(&ok).replace(
+                "{\"id\":\"line\"",
+                "{\"id\":\"m\",\"kind\":\"subtransient_source\",\"pos\":\"bus\",\"neg\":\"gnd\",\"x_d_pp_pu\":0.17,\"base_kva\":15,\"base_v\":120},{\"id\":\"line\"",
+            ),
+            4,
+            ["acnet.unsupported", "subtransient_source with the nonlinear block"],
+        ),
+    ]
+}
+
+#[test]
+fn nonlinear_input_refusals_carry_stable_codes() {
+    for (name, body, code, needles) in nonlinear_input_refusals() {
+        let out = run(&write(&format!("nonlinear_{name}"), &body));
+        verdict(
+            &format!("nonlinear-refuse/{name}"),
+            out.exit_code == code
+                && out.stdout.is_empty()
+                && needles.iter().all(|n| out.stderr.contains(n))
+                && !out.stderr.contains("\"non_convergence\":"),
+            &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+        );
+    }
+    let help = fs_cli::run(["acnet".to_string(), "--help".to_string()]);
+    verdict(
+        "nonlinear-help",
+        help.stdout.contains(
+            "zip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}",
+        ) && help.stdout.contains(
+            "nonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,",
+        ),
+        "documents zip_load and the nonlinear block",
     );
 }
