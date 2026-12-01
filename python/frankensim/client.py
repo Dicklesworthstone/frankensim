@@ -39,6 +39,7 @@ from .models import (
     SolveOutcome,
     SolveStageReceipt,
     StudyOutcome,
+    SystemOutcome,
     ValidationFinding,
     ValidationResult,
 )
@@ -140,8 +141,11 @@ class FrankenSimClient:
                 continue
             try:
                 data = json.loads(line)
-                if isinstance(data, dict) and data.get("schema") == "frankensim.cli.diagnostic.v1":
-                    diagnostics.append(Diagnostic.from_dict(data))
+                if isinstance(data, dict):
+                    if data.get("schema") == "frankensim.cli.diagnostic.v1":
+                        diagnostics.append(Diagnostic.from_dict(data))
+                    elif data.get("schema") == "frankensim.system.diagnostic.v0":
+                        diagnostics.append(Diagnostic.from_dict({**data, "command": "system"}))
             except json.JSONDecodeError:
                 pass
 
@@ -492,12 +496,20 @@ class FrankenSimClient:
             if not json_file:
                 raise InputError("Successful report export did not name its JSON twin")
             retained = EngineeringReport.from_json_file(json_file)
-            if retained.run_id != run_id:
-                raise InputError(
-                    f"Report run {retained.run_id!r} does not match requested run {run_id!r}"
-                )
+            if retained.raw.get("schema") == "frankensim.report.engineering.v1":
+                if retained.run_id != run_id:
+                    raise InputError(
+                        f"Report run {retained.run_id!r} does not match requested run {run_id!r}"
+                    )
+            else:
+                system = retained.raw.get("schema") == "frankensim.cli.system-report.v1"
+                if data.get("run") != run_id or not run_id.startswith("system-" if system else "study-"):
+                    raise InputError("Report export does not match the requested run kind or identity")
+                if not system and data.get("study_status") != retained.raw.get("status"):
+                    raise InputError("Study report status does not match its export receipt")
             return replace(
                 retained,
+                run_id=run_id,
                 content_hash=data.get("content_hash", ""),
                 html_path=html_file,
                 field_vtu_path=data.get("field_vtu", ""),
@@ -572,6 +584,43 @@ class FrankenSimClient:
         if analysis is not None:
             args.extend(["--analysis", analysis])
         return self._execute_run(args, str(project_path), strict, timeout_s)
+
+    def run_system(
+        self,
+        scene_path: Union[str, Path],
+        *,
+        until_s: Optional[float] = None,
+        whole_steps: bool = False,
+        checkpoint: Optional[Union[str, Path]] = None,
+        resume: Optional[Union[str, Path]] = None,
+        resume_root: Optional[str] = None,
+        strict: bool = True,
+        timeout_s: Optional[float] = None,
+    ) -> SystemOutcome:
+        """Step a composition-kernel JSON scene and read its native state and balance ledgers.
+
+        Set until_s to an absolute simulation time. With whole_steps, the runner
+        stops at the first accepted step ending at or after that time. To resume,
+        supply the saved checkpoint file and its independently retained resume_root.
+        """
+        args = ["system", str(scene_path)]
+        if until_s is not None:
+            args.extend(["--until", str(until_s)])
+        if whole_steps:
+            args.append("--whole-steps")
+        if checkpoint is not None:
+            args.extend(["--checkpoint", str(checkpoint)])
+        if resume is not None:
+            args.extend(["--resume", str(resume)])
+        if resume_root is not None:
+            args.extend(["--resume-root", resume_root])
+        exit_code, data, diagnostics, _, stderr = self._execute(args, timeout_s=timeout_s)
+        if strict and exit_code != ExitCode.SUCCESS:
+            self._raise_for_exit_code(exit_code, diagnostics, stderr)
+        if exit_code == ExitCode.SUCCESS and data.get("schema") != "frankensim.system.result.v0":
+            raise InputError("The system command returned no recognized scene result.")
+        return SystemOutcome(report=data if exit_code == ExitCode.SUCCESS else None,
+                             exit_code=exit_code, diagnostics=diagnostics)
 
     def resume_assembly(
         self,
@@ -737,5 +786,6 @@ class FrankenSimClient:
             steps_right=data.get("steps_right"),
             states=system_rows("states"),
             totals=system_rows("totals"),
+            receipt=data,
             raw=data,
         )

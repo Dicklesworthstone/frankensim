@@ -72,6 +72,7 @@ class TestEngineeringReportReader(TestCase):
         self.assertEqual(report.budget_terms, payload["budget_terms"])
         self.assertEqual(report.no_claims, payload["no_claims"])
         self.assertEqual(report.raw, payload)
+        self.assertIs(report.twin, report.raw)
         self.assertEqual((report.content_hash, report.html_path, report.verdict), ("", "", ""))
 
     def test_report_export_populates_reader_and_native_metadata(self):
@@ -92,6 +93,38 @@ class TestEngineeringReportReader(TestCase):
                          ("native-report-hash", "plate.html", "plate.vtu"))
         self.assertEqual(report.verdict, "indeterminate")
         self.assertEqual(report.requirements[0]["unmeasured_terms"], ["material"])
+        self.assertIs(report.twin, report.raw)
+
+    def test_existing_report_call_preserves_system_and_study_twins(self):
+        client = FrankenSimClient()
+        system = {
+            "schema": "frankensim.cli.system-report.v1", "driver": "fs-system",
+            "scene_hash": "scene", "totals": {"energy_residual_j": 1e-15},
+            "elements": [{"name": "mass", "state": {"position_m": 0.1}}],
+            "authority": "Estimated", "no_claim": "Discrete scene only.",
+        }
+        study = {
+            "study_id": "model", "status": "budget-exhausted", "iterations_completed": 1,
+            "target_iterations": 2, "final_compliance": 0.01, "final_area": 0.8,
+            "trace_hash": "trace", "authority": "Estimated", "no_claim": "No optimum claimed.",
+        }
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "retained.json"
+            for run_id, payload in (("system-receipt", system), ("study-receipt", study)):
+                with self.subTest(run_id=run_id):
+                    path.write_text(json.dumps(payload), encoding="utf-8")
+                    envelope = {"run": run_id, "report_json": str(path), "report_html": "report.html",
+                                "study_status": payload.get("status")}
+                    with patch.object(client, "_execute", return_value=(0, envelope, [], "", "")):
+                        report = client.report(run_id, "ledger.db")
+                    self.assertEqual(report.twin, payload)
+                    self.assertIs(report.twin, report.raw)
+                    self.assertEqual(report.qois, [])
+                    self.assertEqual(report.run_id, run_id)
+                    self.assertEqual(report.html_path, "report.html")
+                    with patch.object(client, "_execute", return_value=(0, envelope, [], "", "")):
+                        with self.assertRaises(InputError):
+                            client.report("other-receipt", "ledger.db")
 
     def test_invalid_twins_refuse_instead_of_returning_empty_or_invented_qois(self):
         bad_schema = engineering_twin()

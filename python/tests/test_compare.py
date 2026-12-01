@@ -110,6 +110,7 @@ class TestCompareClient(TestCase):
         for key in ("requirements", "budget_terms", "materials", "stages", "verification", "no_claim"):
             self.assertEqual(getattr(result, key), record[key])
         self.assertEqual(result.raw, record)
+        self.assertIs(result.receipt, result.raw)
         self.assertEqual(result.authority, "projection-of-retained-receipts")
 
     def test_system_comparison_exposes_states_and_conservation_totals(self):
@@ -143,6 +144,7 @@ class TestCompareClient(TestCase):
         self.assertIsNone(result.same_project)
         self.assertIsNone(result.project_hash_left)
         self.assertEqual(result.raw, record)
+        self.assertIs(result.receipt, result.raw)
 
     def test_refused_comparison_does_not_fabricate_unchanged_results(self):
         record = {"schema": "frankensim.cli.result.v1", "command": "compare", "status": "refused"}

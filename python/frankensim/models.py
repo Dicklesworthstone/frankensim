@@ -224,7 +224,11 @@ class QoiItem:
 
 @dataclass(frozen=True)
 class EngineeringReport:
-    """Complete HTML and JSON twin engineering report."""
+    """An exported report, with typed QoIs when the producer supplies them.
+
+    Existing system/study callers can inspect their native twin through twin
+    or raw. StudyReport exposes the additional study-specific fields.
+    """
     run_id: str
     project_name: str
     content_hash: str
@@ -236,6 +240,8 @@ class EngineeringReport:
     qois: List[QoiItem] = field(default_factory=list)
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    # Existing SDK access to the complete exported JSON, retained alongside raw.
+    twin: Optional[Dict[str, Any]] = None
     requirements: List[Dict[str, Any]] = field(default_factory=list)
     budget_terms: List[Dict[str, Any]] = field(default_factory=list)
     provenance: Dict[str, Any] = field(default_factory=dict)
@@ -252,6 +258,8 @@ class EngineeringReport:
         the retained JSON. Reading does not rerun physics or verify a package;
         it cannot recover the HTML content hash, so content_hash and html_path
         remain empty. client.report() supplies its native export metadata.
+        System and study twins retain their complete payload; their run receipt
+        pointer is supplied only by the native export envelope.
 
         Raises InputError for unreadable, malformed or unsupported reports.
         """
@@ -269,8 +277,22 @@ class EngineeringReport:
         try:
             with Path(path).open(encoding="utf-8") as source:
                 data = json.load(source, parse_constant=reject_constant, parse_float=finite_float)
-            if not isinstance(data, dict) or data.get("schema") != "frankensim.report.engineering.v1":
-                raise ValueError("expected frankensim.report.engineering.v1")
+            if not isinstance(data, dict):
+                raise ValueError("report must be a JSON object")
+            if data.get("schema") != "frankensim.report.engineering.v1":
+                if data.get("schema") == "frankensim.cli.system-report.v1":
+                    if data.get("driver") != "fs-system":
+                        raise ValueError("system report has an unknown driver")
+                elif "study_id" in data:
+                    from .study_report import StudyReport
+
+                    data = StudyReport.from_json_file(path).raw
+                else:
+                    raise ValueError("unsupported native report")
+                return cls(
+                    run_id="", project_name="", content_hash="", html_path="",
+                    json_path=str(path), twin=data, raw=data,
+                )
             for key in ("run_id", "project_name"):
                 if not isinstance(data.get(key), str):
                     raise ValueError(f"report {key} must be a string")
@@ -291,6 +313,7 @@ class EngineeringReport:
                 budget_terms=data["budget_terms"],
                 provenance=data["provenance"],
                 no_claims=data["no_claims"],
+                twin=data,
                 raw=data,
             )
         except (OSError, UnicodeError, ValueError, KeyError, TypeError) as exc:
@@ -341,6 +364,21 @@ class RunOutcome:
     report_content_hash: Optional[str] = None
     package_root: Optional[str] = None
     checker: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SystemOutcome:
+    """State, samples and conservation accounts from a composition-kernel scene."""
+    report: Optional[Dict[str, Any]]
+    exit_code: int
+    diagnostics: List[Diagnostic] = field(default_factory=list)
+
+    @property
+    def resume_root(self) -> Optional[str]:
+        """Root emitted after a checkpoint has been saved successfully."""
+        if self.report is None or "checkpoint" not in self.report:
+            return None
+        return self.report["checkpoint"]["resume_root"]
 
 
 @dataclass(frozen=True)
@@ -432,6 +470,8 @@ class CompareResult:
     no_claim: str = ""
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    # Existing SDK access to the complete native result, retained alongside raw.
+    receipt: Dict[str, Any] = field(default_factory=dict)
     verification: Optional[str] = None
     requirements: List[Dict[str, Any]] = field(default_factory=list)
     budget_terms: List[Dict[str, Any]] = field(default_factory=list)
