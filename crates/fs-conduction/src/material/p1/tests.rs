@@ -76,6 +76,44 @@ fn mesh() -> ConductionMesh {
 }
 
 #[test]
+fn scaled_tensor_integrates_crossed_knots_and_off_diagonal_tangents() {
+    let base = [[4.0, -1.0, 0.25], [-1.0, 2.0, 0.5], [0.25, 0.5, 3.0]];
+    let model = ConductivityModel::declared_scaled_tensor(
+        base,
+        vec![(250.0, 10.0), (350.0, 10.0), (450.0, 210.0)],
+    )
+    .unwrap();
+    // For this P1 coordinate, the hot-vertex barycentric weight has
+    // Beta(1,3) density. The upper half of its support crosses the kink.
+    let m = model.p1_conductivity(None, [300.0, 300.0, 300.0, 400.0], true).unwrap();
+    for (i, row) in base.iter().enumerate() {
+        for (j, &entry) in row.iter().enumerate() {
+            close(m.tensor[i][j], 13.125 * entry, 2e-14);
+            for (matrix, derivative) in m.derivatives.iter().zip([0.03125, 0.03125, 0.03125, 0.15625]) {
+                close(matrix[i][j], derivative * entry, 2e-14);
+            }
+        }
+    }
+    assert!(model.p1_conductivity(None, [300.0, 300.0, 300.0, 451.0], false).is_err());
+
+    // Scaling the same tensor law by reciprocal unit factors cannot invalidate
+    // its SPD base merely because its unscaled determinant would underflow.
+    let tiny = base.map(|row| row.map(|v| v * 1e-120));
+    let rescaled = ConductivityModel::declared_scaled_tensor(
+        tiny,
+        vec![(250.0, 1e120), (450.0, 2e120)],
+    )
+    .unwrap();
+    let quarter_turn = [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]];
+    let k = rescaled.rotated(quarter_turn).unwrap().tensor_at(350.0).unwrap();
+    close(k[0][0], 1.5 * base[1][1], 2e-14);
+    close(k[0][1], -1.5 * base[1][0], 2e-14);
+    assert!(ConductivityModel::declared_scaled_tensor(
+        base, vec![(0.0, 1.0), (1.0, f64::MAX)],
+    ).is_err());
+}
+
+#[test]
 fn beta_moments_distinguish_integrated_material_from_mean_sampling() {
     // Uniform tetrahedral barycentric coordinates give Beta(1,3) and
     // Beta(2,2) temperature distributions. These closed-form moments are

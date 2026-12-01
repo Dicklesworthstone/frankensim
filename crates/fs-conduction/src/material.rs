@@ -736,6 +736,11 @@ enum ConductivityKind {
         tensor: Box<[[f64; 3]; 3]>,
         receipts: Vec<PropertyUsageReceipt>,
     },
+    /// Fixed anisotropy with a caller-declared scalar constitutive law.
+    ScaledTensor {
+        tensor: Box<[[f64; 3]; 3]>,
+        scale: Box<ConductivityTable>,
+    },
     /// `k(T)·I`.
     Isotropic(Box<ConductivityTable>),
     /// `Σ_i k_i(T)·e_i e_iᵀ` over an orthonormal principal frame.
@@ -754,6 +759,36 @@ pub struct ConductivityModel {
 
 const ORTHONORMALITY_TOL: f64 = 1e-10;
 const SYMMETRY_TOL: f64 = 1e-12;
+
+fn scale_tensor(tensor: &[[f64; 3]; 3], factor: f64) -> Result<[[f64; 3]; 3], ConductionError> {
+    let scaled = tensor.map(|row| row.map(|v| v * factor));
+    if scaled.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(ConductionError::Conductivity {
+            what: "scaled tensor has a nonfinite entry".into(),
+        });
+    }
+    Ok(scaled)
+}
+
+// The scalar law is piecewise linear; all entry magnitudes attain their
+// extrema at knots. Check its two limiting scales in representable arithmetic.
+fn check_scaled_span(
+    tensor: &[[f64; 3]; 3],
+    scale: &ConductivityTable,
+) -> Result<(), ConductionError> {
+    let (min, max) = scale.knots().iter().fold(
+        (f64::INFINITY, 0.0_f64),
+        |(lo, hi), &(_, value)| (lo.min(value), hi.max(value)),
+    );
+    for factor in [1.0, min, max] {
+        if !fs_thermal::diffusion::is_spd_3x3(scale_tensor(tensor, factor)?) {
+            return Err(ConductionError::Conductivity {
+                what: "base tensor or its scaled extremum is not positive definite".into(),
+            });
+        }
+    }
+    Ok(())
+}
 
 fn check_spd(k: &[[f64; 3]; 3]) -> Result<(), ConductionError> {
     let mut scale = 0.0f64;
@@ -946,6 +981,28 @@ impl ConductivityModel {
         })
     }
 
+    /// A fixed SPD tensor multiplied by a positive, piecewise-linear scalar law.
+    ///
+    /// Both the base tensor and scale are caller-declared. The knot coordinates
+    /// share the scalar potential of the diffusion operator.
+    ///
+    /// # Errors
+    /// Refuses invalid knots, a non-SPD base, or a scale making the resulting
+    /// tensor unrepresentable over the declared domain.
+    pub fn declared_scaled_tensor(
+        base: [[f64; 3]; 3],
+        scale_knots: Vec<(f64, f64)>,
+    ) -> Result<Self, ConductionError> {
+        let scale = ConductivityTable::declared_curve(scale_knots)?;
+        check_scaled_span(&base, &scale)?;
+        Ok(Self {
+            kind: ConductivityKind::ScaledTensor {
+                tensor: Box::new(base),
+                scale: Box::new(scale),
+            },
+        })
+    }
+
     /// An orthotropic model: one table per principal direction, over an
     /// orthonormal frame whose rows are the principal axes.
     ///
@@ -995,17 +1052,23 @@ impl ConductivityModel {
         let rotate = |v: [f64; 3]| {
             rotation.map(|row| row[0].mul_add(v[0], row[1].mul_add(v[1], row[2] * v[2])))
         };
+        // First rotate each column, then right-multiply by R^T.
+        let rotate_tensor = |tensor: &[[f64; 3]; 3]| {
+            let columns: [[f64; 3]; 3] = std::array::from_fn(|j| {
+                rotate([tensor[0][j], tensor[1][j], tensor[2][j]])
+            });
+            std::array::from_fn(|i| rotate([columns[0][i], columns[1][i], columns[2][i]]))
+        };
         let mut model = self.clone();
         match &mut model.kind {
             ConductivityKind::ConstantTensor { tensor, .. } => {
-                // First rotate each column, then right-multiply by R^T.
-                let columns: [[f64; 3]; 3] = std::array::from_fn(|j| {
-                    rotate([tensor[0][j], tensor[1][j], tensor[2][j]])
-                });
-                let transformed = std::array::from_fn(|i| {
-                    rotate([columns[0][i], columns[1][i], columns[2][i]])
-                });
+                let transformed = rotate_tensor(tensor);
                 check_spd(&transformed)?;
+                **tensor = transformed;
+            }
+            ConductivityKind::ScaledTensor { tensor, scale } => {
+                let transformed = rotate_tensor(tensor);
+                check_scaled_span(&transformed, scale)?;
                 **tensor = transformed;
             }
             ConductivityKind::Orthotropic { axes, .. } => {
@@ -1025,6 +1088,9 @@ impl ConductivityModel {
     pub fn tensor_at(&self, temperature: f64) -> Result<[[f64; 3]; 3], ConductionError> {
         match &self.kind {
             ConductivityKind::ConstantTensor { tensor, .. } => Ok(**tensor),
+            ConductivityKind::ScaledTensor { tensor, scale } => {
+                scale_tensor(tensor, scale.eval(temperature)?)
+            }
             ConductivityKind::Isotropic(table) => {
                 let k = table.eval(temperature)?;
                 Ok([[k, 0.0, 0.0], [0.0, k, 0.0], [0.0, 0.0, k]])
@@ -1051,6 +1117,9 @@ impl ConductivityModel {
     pub fn tensor_derivative_at(&self, temperature: f64) -> Result<[[f64; 3]; 3], ConductionError> {
         match &self.kind {
             ConductivityKind::ConstantTensor { .. } => Ok([[0.0f64; 3]; 3]),
+            ConductivityKind::ScaledTensor { tensor, scale } => {
+                scale_tensor(tensor, scale.derivative(temperature)?)
+            }
             ConductivityKind::Isotropic(table) => {
                 let d = table.derivative(temperature)?;
                 Ok([[d, 0.0, 0.0], [0.0, d, 0.0], [0.0, 0.0, d]])
@@ -1076,7 +1145,8 @@ impl ConductivityModel {
     pub fn is_temperature_dependent(&self) -> bool {
         match &self.kind {
             ConductivityKind::ConstantTensor { .. } => false,
-            ConductivityKind::Isotropic(table) => table.is_temperature_dependent(),
+            ConductivityKind::ScaledTensor { scale: table, .. }
+            | ConductivityKind::Isotropic(table) => table.is_temperature_dependent(),
             ConductivityKind::Orthotropic { tables, .. } => tables
                 .iter()
                 .any(ConductivityTable::is_temperature_dependent),
@@ -1088,7 +1158,8 @@ impl ConductivityModel {
     pub fn temperature_span(&self) -> TemperatureSpan {
         match &self.kind {
             ConductivityKind::ConstantTensor { .. } => TemperatureSpan::Unbounded,
-            ConductivityKind::Isotropic(table) => table.span(),
+            ConductivityKind::ScaledTensor { scale: table, .. }
+            | ConductivityKind::Isotropic(table) => table.span(),
             ConductivityKind::Orthotropic { tables, .. } => tables
                 .iter()
                 .fold(TemperatureSpan::Unbounded, |acc, t| acc.intersect(t.span())),
@@ -1101,6 +1172,7 @@ impl ConductivityModel {
     pub fn receipts(&self) -> Vec<&PropertyUsageReceipt> {
         match &self.kind {
             ConductivityKind::ConstantTensor { receipts, .. } => receipts.iter().collect(),
+            ConductivityKind::ScaledTensor { .. } => Vec::new(),
             ConductivityKind::Isotropic(table) => table.receipts().iter().collect(),
             ConductivityKind::Orthotropic { tables, .. } => {
                 tables.iter().flat_map(|t| t.receipts().iter()).collect()
@@ -1114,6 +1186,7 @@ impl ConductivityModel {
     pub fn provenance(&self) -> ProvenanceClass {
         let all_backed = match &self.kind {
             ConductivityKind::ConstantTensor { receipts, .. } => !receipts.is_empty(),
+            ConductivityKind::ScaledTensor { .. } => false,
             ConductivityKind::Isotropic(table) => {
                 table.provenance() == ProvenanceClass::MatdbReceipts
             }
@@ -1465,6 +1538,11 @@ impl ConductivityModel {
                 hasher.update(&[0]);
                 matrix(hasher, tensor);
                 bind_receipts(hasher, receipts);
+            }
+            ConductivityKind::ScaledTensor { tensor, scale } => {
+                hasher.update(&[3]);
+                matrix(hasher, tensor);
+                scale.bind_identity(hasher);
             }
             ConductivityKind::Isotropic(table) => {
                 hasher.update(&[1]);

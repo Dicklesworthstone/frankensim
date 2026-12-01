@@ -91,11 +91,9 @@ fn lower_conductivity(flux: &FluxLaw) -> Result<ConductivityModel, ConductionErr
             let table = ConductivityTable::declared_curve(knots.clone())?;
             Ok(ConductivityModel::isotropic(table))
         }
-        FluxLaw::TensorScaled { .. } => Err(ConductionError::Conductivity {
-            what: "scaled state-dependent full tensors are not lowered on the uniform P1 FEM path; \
-                   use FluxLaw::TensorConstant or FluxLaw::IsotropicTabulated"
-                .into(),
-        }),
+        FluxLaw::TensorScaled { base, scale_knots } => {
+            ConductivityModel::declared_scaled_tensor(*base, scale_knots.clone())
+        }
     }
 }
 
@@ -457,6 +455,35 @@ mod tests {
             let exact = 20.0 + 4.0 * p[0];
             assert!((v - exact).abs() < 1e-11, "got {v}, exact {exact}");
         }
+        });
+    }
+
+    #[test]
+    fn scaled_anisotropic_steady_diffusion_reproduces_affine_potential() {
+        with_cx(|cx| {
+            // u = 1 + 2x, K = (1 + x) B. Then div(-K grad u) = -6
+            // and the transverse faces are insulated.
+            let grid = CartesianGrid::graded([vec![0.1, 0.3, 0.6], vec![0.4, 0.6], vec![1.0]])
+                .unwrap();
+            let mut faces = [BoundaryTerm::zero_flux(); 6];
+            faces[BoxFace::XMin.index()] = BoundaryTerm::Dirichlet { potential: 1.0 };
+            faces[BoxFace::XMax.index()] = BoundaryTerm::Dirichlet { potential: 3.0 };
+            let op = ScalarDiffusionOperator::new(
+                DiffusionCarrier::Charge,
+                StorageLaw::Steady,
+                FluxLaw::TensorScaled {
+                    base: [[3.0, 0.0, 0.0], [0.0, 2.0, 0.6], [0.0, 0.6, 1.5]],
+                    scale_knots: vec![(0.0, 0.5), (4.0, 2.5)],
+                },
+                VolumetricSource::Uniform(-6.0),
+                faces,
+            )
+            .unwrap();
+            let solution = solve_steady(&grid, &op, &SolveConfig::default(), cx).unwrap();
+            for (point, u) in solution.positions.iter().zip(solution.nodal_potential) {
+                assert!((u - (1.0 + 2.0 * point[0])).abs() < 1e-9);
+            }
+            assert!(solution.steady_energy.unwrap().relative_closure() < 1e-9);
         });
     }
 

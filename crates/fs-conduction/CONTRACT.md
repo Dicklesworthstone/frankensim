@@ -10,11 +10,13 @@ Boundary, source and unit semantics are defined once in
 finite-cell discretisation") and applied verbatim here: outward normal flux
 `(-K grad u) . n = q_n` maps directly to `ThermalBc::Neumann`, `Robin` and
 exterior `Contact` map to `ThermalBc::Robin` (or `adiabatic` at zero
-coefficient), `IsotropicConstant`/`TensorConstant`/`IsotropicTabulated` lower
-to `ConductivityModel`, and solves delegate to `fs_conduction::solve` (steady)
-and `fs_conduction::transient::march` (linear theta transient) on the Kuhn
+coefficient). The steady solver admits constant scalar and tensor laws, tabulated
+isotropic laws, and a fixed SPD tensor scaled by a positive piecewise-linear
+law. The latter integrates the scalar coefficient and its nodal derivatives
+over each P1 tetrahedron before applying the full tensor. The linear theta
+transient requires conductivity independent of potential. Both use the Kuhn
 tetrahedral box mesh of `CartesianGrid`. Nonlinear surface radiation, linear
-volumetric feedback, scaled anisotropic tensors, tabulated storage, and
+volumetric feedback, tabulated storage, and
 cell-pair interior contacts are explicitly refused by this box adapter in favor
 of their dedicated owners.
 

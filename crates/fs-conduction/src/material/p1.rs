@@ -106,6 +106,15 @@ impl ConductivityModel {
         };
         match &self.kind {
             ConductivityKind::ConstantTensor { tensor, .. } => result.tensor = **tensor,
+            ConductivityKind::ScaledTensor { tensor, scale } => {
+                let values = scalar(cx, scale, nodal, with_derivatives)?;
+                result.tensor = super::scale_tensor(tensor, values.average)?;
+                if with_derivatives {
+                    for (derivative, factor) in result.derivatives.iter_mut().zip(values.derivatives) {
+                        *derivative = super::scale_tensor(tensor, factor)?;
+                    }
+                }
+            }
             ConductivityKind::Isotropic(table) => {
                 let values = scalar(cx, table, nodal, with_derivatives)?;
                 for i in 0..3 {
