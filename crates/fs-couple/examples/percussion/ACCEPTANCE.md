@@ -39,6 +39,16 @@ keep the meshes within the solver's wavelength limit. The native fit audit
 still has to succeed, and the recording-based gates still measure the WAV
 through 10 kHz. A narrow fitted band can therefore yield a failing audio score.
 
+For a public-kit shard interrupted after one or more complete WAVs, pass the
+old output directory with `--resume-from` and use a fresh `--out` directory.
+Each completed render has a checkpoint. The bench checks the renderer, command,
+input cards (including nested hi-hat profiles), WAV and log, then remeasures
+the audio and repeats the comparisons. A changed or incomplete shot runs again.
+The report counts reused shots and includes their original render times in the
+shard budget. A shot interrupted during its solve starts from the beginning.
+Custom production kits can reference external inputs and run without checkpoint
+reuse.
+
 ## Check an existing one-shot
 
 To check audio before using it in a production, pass a 48 kHz signed 16-bit

@@ -4,10 +4,13 @@ import argparse
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 
@@ -99,6 +102,24 @@ def shot_metrics(samples):
             "centroid_states": states, "metrics": metrics}
 
 
+def measure_render(partial, wav, log, shot, row):
+    diagnostics = log.read_text()
+    native = read_receipt(diagnostics, shot["args"][0])
+    row["native_receipt"] = native
+    if native["frames"] != shot["frames"] or native["command"] != shot["args"][0]:
+        raise ValueError("native receipt does not match the requested render")
+    _, samples = read_pcm_shot(partial, shot["piece"], frames=shot["frames"],
+                               channels=native.get("channels"))
+    if partial != wav:
+        partial.rename(wav)
+    row["wav_sha256"] = digest(wav)
+    row["wall_seconds_per_audio_second"] = row["wall_seconds"] / (native["frames"] / SAMPLE_RATE)
+    clips = re.search(r"^pressure WAV: .*?\bclips=(\d+),", diagnostics, re.MULTILINE)
+    if clips and int(clips[1]):
+        row["errors"].append(f"{clips[1]} clipped samples in the renderer's PCM export")
+    row.update(shot_metrics(samples))
+
+
 def render(binary, shot, cwd, out, deadline):
     stem = "{piece}-v{velocity}-p{position}".format(**shot)
     wav = out / (stem + ".wav")
@@ -117,26 +138,75 @@ def render(binary, shot, cwd, out, deadline):
         row["wall_seconds"] = time.monotonic() - start
         if run.returncode:
             raise ValueError(f"renderer exit {run.returncode}; see {log.name}")
-        diagnostics = log.read_text()
-        native = read_receipt(diagnostics, shot["args"][0])
-        row["native_receipt"] = native
-        if native["frames"] != shot["frames"] or native["command"] != shot["args"][0]:
-            raise ValueError("native receipt does not match the requested render")
-        _, samples = read_pcm_shot(partial, shot["piece"], frames=shot["frames"],
-                                   channels=native.get("channels"))
-        partial.rename(wav)
-        row["wav_sha256"] = digest(wav)
-        row["wall_seconds_per_audio_second"] = row["wall_seconds"] / (native["frames"] / SAMPLE_RATE)
-        clips = re.search(r"^pressure WAV: .*?\bclips=(\d+),", diagnostics, re.MULTILINE)
-        if clips and int(clips[1]):
-            row["errors"].append(f"{clips[1]} clipped samples in the renderer's PCM export")
-        row.update(shot_metrics(samples))
+        measure_render(partial, wav, log, shot, row)
     except subprocess.TimeoutExpired:
         row["errors"].append("renderer timed out")
     except (ValueError, OSError, EOFError, wave.Error) as error:
         row["errors"].append(str(error))
     row.setdefault("wall_seconds", time.monotonic() - start)
     return row
+
+
+def public_render_key(shot, renderer_sha):
+    """Bind the public native command and its input cards independently of output path."""
+    args = list(shot["args"])
+    for i, token in enumerate(shot["args"]):
+        if token in ("--drum-spec", "--snare-spec", "--mallet-spec", "--radiation-spec", "--shell-profile"):
+            args[i + 1] = {"card_sha256": digest(Path(args[i + 1]))}
+        elif token.startswith("--") and token not in ("--analytic-newton", "--impact-substeps",
+                "--head-stretching", "--microphone-right", "--strike-speed-m-s", "--strike-position-m"):
+            return None  # Additional renderer options can introduce new input files.
+    if args[0] == "hihat-wav":
+        # Explicit shell paths in pedal variants may point into this run's output.
+        card = Path(args[1])
+        records = []
+        for line in card.read_text().splitlines():
+            fields = line.split("#", 1)[0].strip().split(",")
+            if fields[0] == "shell":
+                fields[3] = {"profile_sha256": digest(card.parent / fields[3])}
+            records.append(fields)
+        args[1] = {"hihat_records": records}
+    recipe = ["public-percussion-render-v1", renderer_sha, shot["piece"], shot["velocity"],
+              shot["position"], args, os.environ.get("FRANKENSIM_BEM_THREADS")]
+    return hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest()
+
+
+def checkpoint(out, row, key):
+    """Publish the checkpoint atomically after the WAV and log are complete."""
+    stem = row["id"]
+    path = out / (stem + ".checkpoint.json")
+    temp = path.with_suffix(".partial")
+    save(temp, {"schema": "percussion-render-checkpoint-v1", "render_key": key,
+                "wav_sha256": row["wav_sha256"], "log_sha256": digest(out / (stem + ".log")),
+                "wall_seconds": row["wall_seconds"]})
+    temp.replace(path)
+
+
+def reuse_render(previous, out, shot, key):
+    """Regrade verified native output; cached metrics and verdicts are never inputs."""
+    stem = "{piece}-v{velocity}-p{position}".format(**shot)
+    try:
+        info = json.loads((previous / (stem + ".checkpoint.json")).read_text())
+        if (not isinstance(info, dict) or info.get("schema") != "percussion-render-checkpoint-v1"
+                or info.get("render_key") != key):
+            return None
+        elapsed = info["wall_seconds"]
+        if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0:
+            return None
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
+            wav, log = (Path(tmp) / (stem + ext) for ext in (".wav", ".log"))
+            for path in (wav, log):
+                shutil.copyfile(previous / path.name, path)
+            if digest(log) != info["log_sha256"] or digest(wav) != info["wav_sha256"]:
+                return None
+            row = {**shot, "id": stem, "errors": [], "bench_verdict": "fail",
+                   "wall_seconds": elapsed, "reused_from": str(previous)}
+            measure_render(wav, wav, log, shot, row)
+            wav.replace(out / wav.name)
+            log.replace(out / log.name)
+            return row
+    except (KeyError, ValueError, EOFError, OSError, wave.Error):
+        return None
 
 
 def check_shot(shot, ref):
@@ -217,7 +287,9 @@ def grade_wavs(piece, wav, off_wav, out):
     return report
 
 
-def bench(binary, out, budget, selected, kit=None):
+def bench(binary, out, budget, selected, kit=None, resume_from=None):
+    if resume_from is not None and (kit is not None or not resume_from.is_dir()):
+        raise ValueError("resuming requires a previous public-kit output directory")
     ref = json.loads(RANGES.read_text())
     validate_reference(ref)
     inputs = out / "inputs"
@@ -237,7 +309,16 @@ def bench(binary, out, budget, selected, kit=None):
         try:
             spec = manifest[KIT_IDS.get(piece, piece)] if kit else public_piece(piece, inputs)
             for shot in cases(piece, spec, cwd, inputs):
-                result["shots"].append(render(binary, shot, cwd, out, deadline))
+                key = public_render_key(shot, report["renderer_sha256"]) if kit is None else None
+                row = None
+                if resume_from is not None and key is not None:
+                    row = reuse_render(resume_from, out, shot, key)
+                if row is None:
+                    row = render(binary, shot, cwd, out, deadline)
+                if (key is not None and "metrics" in row and "wav_sha256" in row
+                        and key == public_render_key(shot, report["renderer_sha256"])):
+                    checkpoint(out, row, key)
+                result["shots"].append(row)
             result["variation"] = check_piece(result["shots"], ref["pieces"][piece], ref["spread_metric"])
         except (KeyError, ValueError, OSError) as error:
             result["error"] = f"{piece}: {error}"
@@ -248,8 +329,14 @@ def bench(binary, out, budget, selected, kit=None):
         if len(pairs) != 4:
             for piece in ("snare", "snare-off"):
                 report["pieces"][piece]["error"] = "incomplete matched snare on/off grid"
+    all_shots = [s for p in report["pieces"].values() for s in p["shots"]]
+    native_seconds = sum(s.get("wall_seconds", 0.0) for s in all_shots)
+    report["native_render_seconds"] = native_seconds
+    report["reused_shots"] = sum("reused_from" in s for s in all_shots)
     for piece, result in report["pieces"].items():
         shots = result["shots"]
+        if report["reused_shots"] and native_seconds > budget:
+            result["error"] = "combined original and new render time exceeds shard budget"
         complete = len(shots) == (2 if piece == "hihat-pedal" else 4)
         passed = complete and "error" not in result and all("metrics" in s and not s["errors"] for s in shots)
         result["bench_verdict"] = "pass" if passed else "fail"
@@ -272,6 +359,7 @@ def main():
     source.add_argument("--renderer", type=Path, help="compiled percussion example")
     parser.add_argument("--out", required=True, type=Path, help="fresh directory for WAVs, timings and verdicts")
     parser.add_argument("--piece", choices=PIECES, help="kit piece to score (the renderer pairs snare states)")
+    parser.add_argument("--resume-from", type=Path, help="reuse verified shot checkpoints from a public-kit run")
     parser.add_argument("--kit", type=Path, help="optional production kit.json with adjacent native input cards")
     parser.add_argument("--snare-off-wav", type=Path, help="matched wires-off WAV for --wav --piece snare")
     parser.add_argument("--budget-seconds", type=int, default=3000)
@@ -280,6 +368,8 @@ def main():
         parser.error("render budget must be 1..3300 seconds")
     if args.out.exists():
         parser.error("--out must be a fresh directory")
+    if args.resume_from is not None and (args.wav or args.kit or not args.resume_from.is_dir()):
+        parser.error("--resume-from requires a previous directory and the public-kit --renderer path")
     if args.wav:
         if not args.piece or args.kit:
             parser.error("--wav requires --piece and cannot use a render kit")
@@ -294,7 +384,8 @@ def main():
     selected = (("snare", "snare-off") if args.piece in ("snare", "snare-off")
                 else (args.piece,) if args.piece else PIECES)
     report = bench(args.renderer.resolve(strict=True), args.out.resolve(), args.budget_seconds,
-                   selected, args.kit.resolve(strict=True) if args.kit else None)
+                   selected, args.kit.resolve(strict=True) if args.kit else None,
+                   args.resume_from.resolve(strict=True) if args.resume_from else None)
     for piece, result in report["pieces"].items():
         print(f"{piece}: {result['bench_verdict']}", file=sys.stderr)
     print(args.out / "bench.json")
