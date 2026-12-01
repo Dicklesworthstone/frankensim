@@ -331,6 +331,32 @@ execution contexts).
     counts every corrector run: the no-load solve, the steps, the
     bisections and the landing.
 
+- Symmetrical components and voltage unbalance (B-W1-ACNET-06 slice 1),
+  pure functions on phasors in the crate's convention:
+  - `Rotation::{Abc, Acb}`: the caller states the phase rotation (`Abc`:
+    `b` lags `a` by 120°); there is no default.
+  - `sequence_components([X_a, X_b, X_c], rotation) ->
+    SequenceComponents { zero, positive, negative }` for any three
+    phasors, voltages or currents. With `a = 1∠120°` (`(-1/2, sqrt(3)/2)`,
+    each the nearest binary64), `Abc` gives `X_0 = (X_a + X_b + X_c)/3`,
+    `X_1 = (X_a + a X_b + a^2 X_c)/3` and `X_2 = (X_a + a^2 X_b + a X_c)/3`;
+    `Acb` exchanges `X_1` and `X_2`.
+  - `voltage_unbalance([V_a, V_b, V_c], rotation) -> VoltageUnbalance`
+    takes the three line voltages to any common reference and works on
+    their line-to-line set `[V_a - V_b, V_b - V_c, V_c - V_a]` only, so the
+    reference cancels and no line-to-neutral figure is formed. It reports:
+    - `line_to_line_v`, `magnitudes_v` and `average_v`;
+    - `max_deviation_ratio`: the largest `| |V_i| - average |` over the
+      average (the maximum-deviation definition);
+    - `sequences`, the line-to-line set's components (`zero` is zero to
+      rounding, since the set closes);
+    - `negative_sequence_ratio`: `|V_2| / |V_1|` of the line-to-line set.
+    Both definitions come together, as ratios (not percent). Neither is
+    compared with any limit: a limit is the caller's data. A
+    `negative_sequence_ratio` above 1 means the set turns the other way
+    from the stated rotation.
+  - Current unbalance has no separate metric.
+
 ## Invariants
 
 - Ideal connections are exact: merged nodes share one unknown and report
@@ -435,6 +461,16 @@ execution contexts).
   integral is bilinear, so splitting a run into coupled pieces leaves the
   total unchanged to round-off. A segment pair that is neither parallel nor
   perpendicular is refused, never approximated.
+- `sequence`: with `a` and `a^2` exact conjugates and `C64`'s products
+  sign-symmetric, the functions commute bitwise with:
+  - scaling every phasor by a power of two (results scale, ratios stay);
+  - multiplying every phasor by `j` or `-1`;
+  - conjugating every phasor while flipping the stated rotation (the
+    components are conjugated).
+  A neutral shift (one phasor added to all three lines) changes
+  `voltage_unbalance` only by the rounding of the differences, and not at
+  all when they are exact. Relabelling the phases cyclically, or swapping
+  two while flipping the rotation, changes the ratios only by rounding.
 
 ## Error model
 
@@ -530,6 +566,15 @@ The `line` kernels refuse with a typed `LineError`:
 - for `gmd_validity`, a non-positive tolerance or a non-finite current;
 - for `remote_return_bound`, a non-positive resistance.
 
+`SequenceError` refuses the sequence functions' undefined cases:
+- `NonFinite { index }`: the first non-finite phasor;
+- `NonFiniteResult`: a line-to-line voltage, a magnitude sum, a component
+  or a ratio overflowed;
+- `ZeroAverage`: the three lines are at one potential, so no deviation
+  ratio exists;
+- `NoPositiveSequence`: the line-to-line set's `V_1` is exactly zero, so no
+  negative-sequence ratio exists.
+
 ## Determinism class
 
 Bitwise deterministic for a given input on a given ISA: canonical sorted
@@ -556,6 +601,9 @@ when it returns. All of them pass
 factorization and solve, which poll at every pivot and solve row,
 including the fault's small dense solve. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result.
+
+The sequence functions take no `Cx`: each is a fixed number of operations
+on three phasors.
 
 ## Unsafe boundary
 
@@ -901,6 +949,33 @@ JSONL verdict per case, with the slice-1 controls:
   - The line kernels' skin-range refusal is outside these paths; its text
     is checked in `tests/line_kernels.rs`.
 
+`tests/sequence.rs` logs one JSONL verdict per case (B-W1-ACNET-06 slice 1):
+- balanced sets of both rotations at four magnitudes and angles are all
+  positive sequence when stated correctly, and all negative when stated
+  the other way (`1e-15` of the magnitude);
+- sets synthesized from chosen zero, positive and negative components, of
+  both rotations, recover them (`1e-15` of the largest);
+- a balanced wye's line-to-line magnitudes are `sqrt(3)` times its line
+  magnitude, and on 25 sets (24 generated, one with an open phase) the
+  line-to-line components are
+  `(1 - a^2)` and `(1 - a)` times the line set's own, with the same ratio
+  (`1e-14`);
+- two oracles that use magnitudes only:
+  - a 13-14-15 triangle of line-to-line voltages (lines at `(0, 0)`,
+    `(14k, 0)` and `(5k, 12k)`) has average `14k` and
+    `max_deviation_ratio` 1/14 (`4e-16`); its `negative_sequence_ratio` in
+    the reading below 1 equals the closed form `sqrt((1 - r)/(1 + r))`,
+    `r = sqrt(3 - 6 beta)`, `beta = sum |V|^4 / (sum |V|^2)^2` from the
+    exact integers (`1e-13`), and the two readings are reciprocals;
+  - on the same 25 sets (ratios 0.0149 and above) the ratio equals that
+    closed form within its own rounding, `1e-15 / ratio^2` relative;
+- the bitwise relations under Invariants on 25 sets and both rotations (350
+  relations) and an exact neutral shift; the rounding relations on the
+  same sets (`1e-13`);
+- every refusal, including a positive-sequence sum that underflows to zero
+  at the smallest subnormal, and no refusal text says `unverified` or
+  uses L-5's claim words.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -940,6 +1015,10 @@ equipment duty. An ideal constraint's
 bond, jumper or switch has impedance, and how current divides around a
 loop of real bonds is a question for their impedances, which this crate
 answers only when they are stated as elements.
+
+The sequence functions are ratios of phasors. They do not say what
+unbalance any machine or load tolerates, and they compare nothing with a
+limit: a limit, and which definition it uses, is the caller's.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:

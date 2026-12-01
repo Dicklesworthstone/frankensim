@@ -69,6 +69,12 @@
 //! (`branch_id: upper_voltage_continuation`), or the family's nose
 //! (`fold_indicated`) when that comes first. Neither is a stability claim.
 //!
+//! [`sequence_components`] and [`voltage_unbalance`] (B-W1-ACNET-06) are
+//! pure functions on phasors: the symmetrical components of any three-phase
+//! set under a stated rotation, and the voltage unbalance of three line
+//! voltages from their line-to-line set, by the maximum-deviation and
+//! negative-sequence definitions together.
+//!
 //! Fault-model preparation (time regimes, source fault representations),
 //! transformers, motors, islanded and open-conductor solves are later
 //! landings; requests that need them are refused with typed errors, never
@@ -80,6 +86,7 @@ mod continuation;
 mod fault;
 pub mod line;
 mod nonlinear;
+mod sequence;
 mod solve;
 mod thevenin;
 mod zip;
@@ -99,6 +106,10 @@ pub use nonlinear::{
     BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS,
     MAX_NEWTON_ITERATIONS, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
     solve_nonlinear,
+};
+pub use sequence::{
+    Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
+    voltage_unbalance,
 };
 pub use solve::{
     AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
