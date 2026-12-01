@@ -135,7 +135,7 @@ pub enum LineError {
         segments: (usize, usize),
     },
     /// The skin-effect argument `a sqrt(w mu0 / rho)` is outside the
-    /// certified range of the Bessel ratio, `[1e-6, 1e6]`.
+    /// tested range of the Bessel ratio, `[1e-6, 1e6]`.
     SkinOutsideRange {
         /// Segment index.
         segment: usize,
@@ -198,7 +198,7 @@ impl fmt::Display for LineError {
             ),
             Self::SkinOutsideRange { segment, rv } => write!(
                 f,
-                "skin-effect argument {rv} of segment {segment} is outside the certified [1e-6, 1e6]"
+                "skin-effect argument {rv} of segment {segment} is outside the tested Bessel range [1e-6, 1e6]"
             ),
             Self::TooMany { count, limit } => {
                 write!(f, "{count} segments exceeds the cap of {limit}")
@@ -447,7 +447,7 @@ fn check_positive(
 ///
 /// # Errors
 /// [`LineError::NonFinite`] or [`LineError::NotPositive`] for any input, and
-/// [`LineError::SkinOutsideRange`] (segment 0) outside the certified range.
+/// [`LineError::SkinOutsideRange`] (segment 0) outside the tested range.
 pub fn internal_impedance_per_metre(
     radius_m: f64,
     resistivity_ohm_m: f64,

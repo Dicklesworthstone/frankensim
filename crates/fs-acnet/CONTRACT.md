@@ -520,7 +520,9 @@ The `line` kernels refuse with a typed `LineError`:
   perpendicular), or `axis_offset_below_radii` (parallel axes closer than
   the sum of the radii, without axial overlap);
 - intersecting conductors;
-- a skin-effect argument outside the certified range;
+- a skin-effect argument outside the Bessel ratio's tested range
+  `[1e-6, 1e6]` (the refusal text carries none of L-5's claim words: FE
+  passes it through to its outputs);
 - more than `MAX_LINE_SEGMENTS`;
 - `InvalidStranding`: an area beyond the outer circle, or a GMR factor
   above one;
@@ -656,7 +658,8 @@ None.
     drifts by the predicted `(n - 1)(D - r) mu0 / pi`.
 - O3: exact symmetry, homogeneity in length, positive definiteness
   (Cholesky), and reactance linear in frequency.
-- Planted negatives for every `LineError` class.
+- Planted negatives for every `LineError` class. The skin-range refusal's
+  text says "tested Bessel range" and holds none of L-5's claim words.
 
 `tests/line_bundle.rs` logs one JSONL verdict per case:
 
@@ -895,8 +898,8 @@ JSONL verdict per case, with the slice-1 controls:
     paths return: the linear steady state, both `solve_nonlinear` stages,
     both trace outcomes, and every refusal kind (Debug and Display).
   - No source file of the crate contains `unverified` in any case.
-  - The line kernels' `certified` (the range of fs-phs's certified Bessel
-    ratio) is outside these paths, and outside the scan.
+  - The line kernels' skin-range refusal is outside these paths; its text
+    is checked in `tests/line_kernels.rs`.
 
 ## No-claim boundaries
 

@@ -70,7 +70,7 @@ Refusals:
   span.
 - `acnet.line_material` (exit 4): any other card refusal.
 - `acnet.line_method_out_of_range` (exit 4): a skin argument outside the
-  certified range.
+  Bessel ratio's tested range.
 - `acnet.line_card_not_supplied`, `acnet.line_input`, `acnet.materials` and
   `acnet.input` (exit 3).
 

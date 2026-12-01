@@ -630,6 +630,28 @@ fn refusals_are_typed() {
         matches!(skin, Err(LineError::SkinOutsideRange { segment: 0, .. })),
         &format!("{skin:?}"),
     );
+    // FE passes this text through to its outputs, so it carries none of
+    // L-5's claim words (whole tokens, case-insensitive).
+    let text = skin.err().map(|e| e.to_string()).unwrap_or_default();
+    let claim = text
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .map(str::to_ascii_lowercase)
+        .find(|t| {
+            [
+                "verified",
+                "compliant",
+                "certified",
+                "guaranteed",
+                "safe",
+                "complete",
+            ]
+            .contains(&t.as_str())
+        });
+    verdict(
+        "refusal_skin_range_text_has_no_claim_word",
+        text.contains("tested Bessel range") && claim.is_none(),
+        &format!("{text}; claim word {claim:?}"),
+    );
     let shape = series_impedance_matrix(&[a], &[RHO_CU, RHO_CU], 60.0);
     verdict(
         "refusal_shape",
