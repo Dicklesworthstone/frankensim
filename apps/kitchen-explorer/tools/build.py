@@ -7,8 +7,9 @@ uncommitted dirty working-tree files.
 
 Every family and shift badge (`inside | mixed | off | ungraded`) is recomputed purely from raw
 grade receipt numbers (`candidate_error`, `strict_ruler`, `loose_ruler`, `conservation`,
-`null_baselines`, `refusals`, and trailing `receipt_sha256` verification) using the weakest-ruler
-rule. Hand-authored badges in `status.json` or tampered verdicts in receipts are NEVER trusted.
+`null_baselines`, `refusals`, and trailing `receipt_sha256` verification): the loose ruler decides
+pass or fail and the strict ruler separates `inside` from `mixed` (see `judge_family`). Hand-authored
+badges in `status.json` or tampered verdicts in receipts are NEVER trusted.
 """
 from __future__ import annotations
 
@@ -32,11 +33,10 @@ DISCLAIMER = "PreOperationalDesignScreen / NoRegulatoryCertification"
 RECEIPT_SCHEMA = "frankensim-kitchen-grade-receipt-v1"
 DEFAULT_KQ0_LIMIT = 1e-9
 
-BADGE_ORDER = ("off", "mixed", "inside")
 BADGE_LABELS = {
     "inside": "Inside strict & loose rulers",
-    "mixed": "Partly inside rulers (weakest-ruler)",
-    "off": "Outside rulers or red refusal",
+    "mixed": "Passes the loose ruler; outside the strict on some metrics",
+    "off": "Outside the loose ruler, a null baseline not beaten, or a red refusal",
     "ungraded": "Ungraded (no verified receipt yet)",
 }
 
@@ -765,7 +765,11 @@ def ruler_level(inside_count: int, outside_count: int) -> str:
 
 
 def judge_family(latest_receipts: list[dict[str, Any]], status: dict[str, Any] | None) -> dict[str, Any]:
-    """Compute family badge strictly from raw receipt numbers using the weakest-ruler rule.
+    """Compute family badge strictly from raw receipt numbers.
+
+    `inside`: every metric inside every ruler it has. `mixed`: at least half inside the loose
+    ruler, but not every metric inside every ruler. `off`: under half inside the loose ruler. With
+    no loose ruler, the strict ruler decides alone, by the same thresholds.
 
     Any red grader refusal, KQ0 conservation failure, or null-baseline failure forces `off`
     and surfaces explicit red refusal diagnostics. Hand-authored badges in `status.json` are
@@ -822,12 +826,18 @@ def judge_family(latest_receipts: list[dict[str, Any]], status: dict[str, Any] |
     elif (strict_in + strict_out == 0) and (loose_in + loose_out == 0):
         badge = "ungraded"
     else:
-        levels: list[str] = []
-        if loose_in + loose_out > 0:
-            levels.append(ruler_level(loose_in, loose_out))
-        if strict_in + strict_out > 0:
-            levels.append(ruler_level(strict_in, strict_out))
-        badge = min(levels, key=BADGE_ORDER.index)
+        # The loose ruler decides pass or fail; the strict ruler only separates `inside` from
+        # `mixed`. A strict ruler can be as tight as the printing precision of a single published
+        # run, which no model is expected to meet, so on its own it never makes a family `off`
+        # (kitchengrade calls that case verified-loose-only).
+        loose = ruler_level(loose_in, loose_out) if loose_in + loose_out > 0 else None
+        strict = ruler_level(strict_in, strict_out) if strict_in + strict_out > 0 else None
+        if loose is None:
+            badge = strict
+        elif loose == "off" or strict in (None, "inside"):
+            badge = loose
+        else:
+            badge = "mixed"
 
     overridden = hand_badge is not None and str(hand_badge).lower() != badge
     return {

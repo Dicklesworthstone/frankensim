@@ -1,4 +1,4 @@
-// Method view: KQ0-KQ4 ladder, weakest-ruler badge math, 3 mandatory null baselines,
+// Method view: KQ0-KQ4 ladder, badge rule (loose ruler: pass or fail; strict: inside or mixed), 3 mandatory null baselines,
 // red grader refusals, walked ASTM F1521 example, and non-waivable regulatory disclaimer.
 import { h, getJSON, fmt, chip, splitBar, disclaimerCallout, empty } from './store.js';
 
@@ -86,18 +86,18 @@ export async function render(root) {
       h(
         'section.panel',
         null,
-        h('h2', null, 'Weakest-ruler badge rule & dual repeatability rulers'),
+        h('h2', null, 'Badge rule & the strict and loose rulers'),
         h(
           'p',
           null,
-          'Each physical metric is evaluated against two raw-SI repeatability bounds measured from real repeat trials (strict) and cross-load / cross-day trials (loose):'
+          'Each physical metric is evaluated against two raw-SI bounds: a strict ruler (the spread of real repeat trials or, for a single published run, the precision its numbers are printed to) and a loose ruler (cross-load / cross-day spread, or the test standard’s uncertainty ceiling). The loose ruler decides pass or fail; the strict ruler separates inside from mixed:'
         ),
         h(
           'ul',
           null,
           h('li', null, chip('inside', 'in'), ' 100% of measured metrics inside BOTH strict and loose rulers, KQ0 conservation passed, all 3 nulls beaten, zero refusals.'),
-          h('li', null, chip('mixed', 'near'), ' >= 50% of metrics inside on the weakest ruler (for example, 100% inside loose but 50–99% inside strict), zero refusals, KQ0 & 3 nulls passed.'),
-          h('li', null, chip('off', 'out'), ' < 50% inside on either ruler, OR any red grader refusal, OR any KQ0 conservation failure, OR failure to strictly beat all 3 null baselines.'),
+          h('li', null, chip('mixed', 'near'), ' >= 50% of metrics inside the loose ruler but not every metric inside the strict one (for example, inside a 10% loose ruler and outside a strict ruler set by one run’s printing precision), zero refusals, KQ0 & 3 nulls passed.'),
+          h('li', null, chip('off', 'out'), ' < 50% of metrics inside the loose ruler, OR any red grader refusal, OR any KQ0 conservation failure, OR failure to strictly beat all 3 null baselines.'),
           h('li', null, chip('ungraded', 'na'), ' No committed receipt or no repeatability ruler supplied yet.')
         )
       ),

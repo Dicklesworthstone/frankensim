@@ -540,6 +540,38 @@ class KitchenExplorerBuildAndPublishTests(unittest.TestCase):
         self.assertEqual(rec_n["verdict"], "failed-null-baseline")
         self.assertEqual(builder.judge_family([rec_n], {"badge": "inside"})["badge"], "off")
 
+    def test_loose_ruler_decides_pass_and_strict_ruler_inside_versus_mixed(self) -> None:
+        # One metric graded as a single published run is: a strict ruler set by the report's
+        # printing precision (0.214 K) and a 10% loose ruler (10.59 K), as in the ASTM F1361
+        # fryer preheat grade. The receipts' own verdicts are recomputed, never trusted.
+        def judge(candidate: float, *, beats_all: bool = True) -> tuple[str, str]:
+            line = seal_receipt(
+                make_receipt_payload(
+                    "commercial-deep-fryers",
+                    f"sc-{candidate}-{beats_all}",
+                    metrics=[
+                        {
+                            "name": "core_rmse_c",
+                            "unit": "K",
+                            "candidate_error": candidate,
+                            "strict_ruler": 0.214,
+                            "loose_ruler": 10.59,
+                            "ruler_verdict": "inside",
+                        }
+                    ],
+                    null_baselines=make_nulls(candidate, candidate, beats_all=beats_all),
+                )
+            )
+            rec = builder.parse_and_recompute_receipt(line, 1, "rule.jsonl")
+            return rec["verdict"], builder.judge_family([rec], None)["badge"]
+
+        self.assertEqual(judge(0.1), ("verified-inside", "inside"))
+        # Inside the loose ruler, outside the strict one: mixed, never off.
+        self.assertEqual(judge(1.59), ("verified-loose-only", "mixed"))
+        self.assertEqual(judge(12.0), ("outside", "off"))
+        # A null baseline the model fails to beat still forces off.
+        self.assertEqual(judge(1.59, beats_all=False), ("failed-null-baseline", "off"))
+
     def test_build_git_mode_strictly_reads_committed_ref(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -559,7 +591,17 @@ class KitchenExplorerBuildAndPublishTests(unittest.TestCase):
                 + totals["families_ungraded"],
                 19,
             )
-            self.assertGreaterEqual(totals["families_inside"], 14)
+            # A family is graded exactly when HEAD commits a receipt for it (the hand-written
+            # receipts were withdrawn; see data/kitchens/withdrawn/README.md).
+            listed = subprocess.run(
+                ["git", "-C", str(builder.REPO_ROOT), "ls-tree", "-r", "--name-only", "HEAD", "--", "data/kitchens/grades"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.split()
+            with_receipt = {p.split("/")[3] for p in listed if p.count("/") == 4 and p.endswith("/receipt.jsonl")}
+            graded = {f["id"] for f in idx["families"] if f["badge"] != "ungraded"}
+            self.assertEqual(graded, with_receipt & {f["id"] for f in idx["families"]})
             self.assertEqual(totals["families_with_refusals"], 0)
 
             # 2. Prove dirty working-tree files are NEVER ingested in git mode!

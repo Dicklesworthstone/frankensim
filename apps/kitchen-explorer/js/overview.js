@@ -67,7 +67,7 @@ export async function render(root, route) {
       'p.lede',
       null,
       'Every appliance, vessel, food medium, and service shift is composed from first-principles conservation laws — never fitted answers. ',
-      'Every badge below is recomputed directly from committed kitchengrade receipts via the weakest-ruler rule across strict repeat-trial and loose cross-load/day rulers, three mandatory null baselines, and zero-tolerance red grader refusals.'
+      'Every badge below is recomputed directly from committed kitchengrade receipts against a strict and a loose ruler (the loose one decides pass or fail, the strict one inside or mixed), three mandatory null baselines, and zero-tolerance red grader refusals.'
     ),
     h(
       'div.actions',
