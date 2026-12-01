@@ -33,6 +33,134 @@ refuses incomplete source slices or an excessive work estimate. Reproduce the
 damping before interpreting a spectral change. The hero recording comparison
 and CUDA cost of the 8 kHz candidate still require measurement on target hardware.
 
+### Matched-render benchmark (issue #15)
+
+`tools/piano_bench.py` runs the control and candidate with **one already-built
+binary and identical performance bytes**. Only the board band and reduction
+change. Both use the candidate's explicit microphones, acoustic refinement,
+48 kHz Float32 output, four substeps, automatic string partial budget and
+RT-0425 string damping. The common pressure scale is 2 Pa; Float32 excursions
+beyond +/-1 are retained without clipping or normalization.
+
+Run from the repository root with Python 3.11+, NumPy and Pillow:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-a3-mf --note 57 --velocity 2 \
+  --duration 6 --analysis-duration 5.5 --repeats 2
+```
+
+The default is one held A3 strike, pedal up, beginning at sample 2400 (50 ms).
+`--velocity` is post-escapement hammer speed in **m/s**, not MIDI velocity.
+The benchmark generates an explicit performance CSV because the native
+`--note` demonstration repeats its note. A held score has no note release
+inside the decay measurement. Useful individual cases already used by the
+piano performance generator are:
+
+| Case | `--note` | `--velocity` (m/s) |
+|---|---:|---:|
+| A3 pp | 57 | 0.6 |
+| A3 mf | 57 | 2.0 |
+| A3 ff | 57 | 4.5 |
+| A0 mf | 21 | 2.0 |
+| C6 mf | 84 | 2.0 |
+
+Choose a fresh output directory for each case. `--repeats 2` runs control,
+candidate, candidate, control, retaining each measurement and reporting
+median costs. One repeat is available for a shorter smoke run. Repeats do
+not flush OS or CUDA compilation caches: the individual order and timings
+remain in the report, so a first-run cache cost is visible.
+
+For the issue's groove, supply its actual 48 kHz performance CSV and a render
+horizon covering every event. For example, a score whose events all fall
+within 8.78 seconds can be measured over its first 8.28 seconds:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-groove --performance /absolute/path/to/groove.csv \
+  --duration 8.78 --analysis-duration 8.28 --onsets-ms 0 0
+```
+
+An existing score selects **excerpt diagnostics only**: total energy shares
+above 2, 2.4, 5 and 6 kHz, and the 3–4 kHz / 200–400 Hz ratio. Overlapping notes
+are not graded as an isolated attack or decay. The benchmark does not crop,
+resample, normalize, silently shorten or pad the requested analysis interval.
+The whole score must fit the native render horizon; an insufficient clip
+fails. Without `--onsets-ms`, each input uses the existing acoustic onset
+detector. With it, list the control, candidate and then each reference onset
+in milliseconds. One onset per stereo clip preserves interaural delay.
+
+The output directory contains the frozen `performance.csv`, each native WAV
+and combined stdout/stderr log, `report.json`, and a readable `report.md`.
+The JSON records binary/score/audio hashes, exact commands, host and backend
+identity, onsets, each microphone and summed-power metrics, candidate-minus-
+control differences and individual cost measurements. Cost separates total
+process wall time, native board preparation, native audio-loop time and
+backend stepping when present. Peak RSS is measured per child with `wait4`;
+Linux KiB and macOS byte units are converted to bytes. Completion is polled
+every 10 ms plus watchdog overhead; native loop timing is independent.
+
+The runner requires Linux or macOS. Select `cuda`, `metal`, `cores`, `cpu`
+(one-core phase emulator), or `off` (native CPU). There is no automatic
+backend fallback: a GPU request needs matching start/end native receipts
+and nonzero backend steps. A native `grand_piano` binary is usable with
+`--backend off`. CUDA precision is pinned to `double`, Metal to its default
+`sloppy` double-float addition. `--device` selects a CUDA device, default 0.
+Skip-kernel, kernel-only-bench, check-step and contact-trace environment
+settings are cleared so they cannot contaminate a render cost measurement.
+
+The shared wall budget is at most one hour (`--timeout-seconds`, default
+3600), with at most eight CPU workers (`--threads`, default four). Linux
+also restricts the child's CPU affinity. A sampled resident-memory watchdog
+stops a render above 16 GiB, and the final peak is checked as well. This
+limits resident host memory, not CUDA virtual address reservations; GPU
+memory is not measured. A failure or timeout stops the pair, retains its
+logs, and cannot produce a completed benchmark. Use a quiet target host
+for cost conclusions.
+
+**Acoustic acceptance requires recorded references.** The default report
+says `reference_verdict: not_evaluated`; increasing treble relative to the
+control does not establish realism. For a generated held-note case, supply
+at least two independent real-grand stereo takes with the same note,
+strike dynamic, hold, pedal and receiver arrangement:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_bench.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-a3-mf-recordings --note 57 --velocity 2 \
+  --case A3-mf-held-pedal-up-matched-stereo \
+  --reference /recordings/a3-mf-take1.wav --reference /recordings/a3-mf-take2.wav \
+  --check-range
+```
+
+References must be 48 kHz PCM16, PCM24 or Float32 and cover the entire
+post-onset interval. Prefer measured manual onsets for recordings. Duplicate
+files and using a render as its own reference are refused; independent
+acquisition and matched playing/receiver conditions remain the caller's
+declaration, not something a file hash can prove. Mono recordings are
+diagnostic only for this fixed stereo setup. Both variants are checked
+against the same observed ranges using `piano_radiation.py`: centroids at
+10/50/200 ms, high-band energy shares, and jointly measurable octave decay
+slopes. Missing required measurements or no measurable decay fail the gate.
+The JSON retains each failed metric and reference range for both variants.
+Exit 0 means completed measurement (and candidate in range when requested),
+1 means render/measurement failure or candidate outside the requested range,
+and 2 means invalid inputs. A control failure remains visible even when the
+candidate passes. This bounded descriptor comparison is not a listening
+equivalence or mesh-convergence claim.
+
+Focused protocol/metric tests, requiring no renderer or GPU:
+
+```sh
+uv run --with numpy --with pillow python -m unittest discover \
+  -s apps/instrument-lab/tools -p 'test_piano*.py' -v
+```
+
+Their synthetic executable and test signals exercise the benchmark, not
+native piano acoustics or target-hardware throughput.
+
 The tool is its own cargo workspace. Nothing in the main workspace builds it or links its GPU bindings (the render-gpu and engine-piano pattern).
 
 **Environment.**
