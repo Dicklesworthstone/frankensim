@@ -34,6 +34,7 @@ pub mod fusion;
 pub mod kinetics;
 pub mod mixture;
 pub mod plasma_radiation;
+pub mod psychrometrics;
 pub mod solution;
 pub mod stoichiometry;
 pub mod transport;
