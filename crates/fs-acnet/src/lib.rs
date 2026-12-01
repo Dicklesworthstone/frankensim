@@ -43,17 +43,34 @@
 //! This is the linear steady state (B-W0-ACNET-01), with the currents of
 //! ideal constraints and the constraint-stamped formulation (B-W1-ACNET-02
 //! slice 1), Thevenin equivalents (slice 2) and fault solves on the network
-//! as declared, taken as fixed and linear (slice 3). Fault-model
-//! preparation (time regimes, source fault representations), transformers,
-//! nonlinear loads, islanded and open-conductor solves are later landings;
-//! requests that need them are refused with typed errors, never
+//! as declared, taken as fixed and linear (slice 3).
+//!
+//! [`solve_nonlinear`] computes the nonlinear steady state with ZIP loads
+//! (B-W1-ACNET-04A slice 1). It runs fixed-point current injection
+//! (OpenDSS style, with Anderson acceleration) on one stored factor. Each
+//! ZIP load's admittance at its reference voltage is stamped into the
+//! matrix, and each iteration injects the difference between the load's
+//! current and that admittance's current. The result carries the stage
+//! that converged, the achieved voltage-update and power-mismatch values,
+//! and the labels `equilibrium_found`, `branch_id: undetermined` and
+//! `dynamic_stability: not_assessed`. A run that meets its tolerances at no
+//! iterate is the refusal [`AcNetError::NonConvergence`], never a physical
+//! finding. Newton with line search (slice 2) and continuation (04B) come
+//! later.
+//!
+//! Fault-model preparation (time regimes, source fault representations),
+//! transformers, motors, islanded and open-conductor solves are later
+//! landings; requests that need them are refused with typed errors, never
 //! approximated.
 
+mod anderson;
 mod constraint;
 mod fault;
 pub mod line;
+mod nonlinear;
 mod solve;
 mod thevenin;
+mod zip;
 
 use core::fmt;
 use fs_math::c64::C64;
@@ -61,6 +78,10 @@ use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
+};
+pub use nonlinear::{
+    BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_NONLINEAR_ITERATIONS, NonlinearControls,
+    NonlinearReport, NonlinearStage, solve_nonlinear,
 };
 pub use solve::{
     AssembledNetwork, FactoredNetwork, assemble, factor, solve, solve_constraint_stamped,
@@ -205,6 +226,47 @@ pub enum ElementKind {
         /// Whether the switch is closed.
         closed: bool,
     },
+    /// A ZIP load between `a` and `b` (line to neutral, or line to line).
+    /// With `V = V_a - V_b` and `u = |V| / v_ref_v`, it absorbs
+    ///
+    /// ```text
+    /// S(V) = P0 (z_p[0] u^2 + z_p[1] u + z_p[2]) + j Q0 (z_q[0] u^2 + z_q[1] u + z_q[2])
+    /// ```
+    ///
+    /// where `s_ref_va = P0 + j Q0` is its power at `v_ref_v`. Each triple
+    /// (constant impedance, current, power) sums to 1. The current term is a
+    /// constant current **magnitude** at a fixed displacement angle, whose
+    /// angle follows the terminal voltage; it is never a fixed phasor
+    /// ([`ElementKind::CurrentSource`]). The load is nonlinear: only
+    /// [`solve_nonlinear`] computes it, and the linear entry points refuse it
+    /// ([`AcNetError::NonlinearElement`]).
+    ///
+    /// While iterating, an iterate below `v_min_v` evaluates the
+    /// constant-current and constant-power shares as the constant
+    /// impedance they draw at `v_min_v` (continuous there, and defined at
+    /// 0 V). A reported equilibrium never uses that extension: one that
+    /// lands below `v_min_v` is refused. Terminals: `[a, b]`.
+    ZipLoad {
+        /// First terminal (the current enters the load here).
+        a: String,
+        /// Second terminal.
+        b: String,
+        /// Reference voltage magnitude, in volts; finite and positive.
+        v_ref_v: f64,
+        /// Complex power at `v_ref_v`, `P0 + j Q0`, in volt-amperes (Q > 0
+        /// inductive).
+        s_ref_va: C64,
+        /// Constant-impedance, constant-current and constant-power shares of P0.
+        zip_p: [f64; 3],
+        /// The same shares of Q0.
+        zip_q: [f64; 3],
+        /// Minimum voltage magnitude, in volts, of the constant-current and
+        /// constant-power shares; finite, positive and below `v_ref_v`. An
+        /// equilibrium that puts this load below it, with either share
+        /// nonzero, is refused
+        /// ([`AcNetError::ConstantPowerBelowMinimumVoltage`]).
+        v_min_v: f64,
+    },
 }
 
 impl ElementKind {
@@ -214,7 +276,8 @@ impl ElementKind {
         match self {
             Self::Impedance { a, b, .. }
             | Self::IdealConnection { a, b }
-            | Self::Switch { a, b, .. } => vec![a.as_str(), b.as_str()],
+            | Self::Switch { a, b, .. }
+            | Self::ZipLoad { a, b, .. } => vec![a.as_str(), b.as_str()],
             Self::TheveninSource { pos, neg, .. } | Self::IdealSource { pos, neg, .. } => {
                 vec![pos.as_str(), neg.as_str()]
             }
@@ -521,6 +584,51 @@ pub enum AcNetError {
         /// Elimination step at which the pivot vanished.
         pivot_index: usize,
     },
+    /// A ZIP load whose model is invalid.
+    BadZipLoad {
+        /// Element id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A voltage-dependent element given to a linear entry point
+    /// ([`solve`], [`factor`], [`solve_constraint_stamped`]); only
+    /// [`solve_nonlinear`] computes it.
+    NonlinearElement {
+        /// Element id.
+        element: String,
+    },
+    /// Invalid controls of the nonlinear steady state.
+    BadNonlinearControls {
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The nonlinear steady state met its tolerances at no iterate within
+    /// its iteration cap: a numerical failure, never a physical finding.
+    NonConvergence {
+        /// Iterations run.
+        iterations: usize,
+        /// The node with the largest power mismatch at the last iterate.
+        worst_node: String,
+        /// That mismatch, in volt-amperes.
+        mismatch: f64,
+    },
+    /// The iteration met its tolerances at a point that puts a ZIP load with
+    /// a nonzero constant-current or constant-power share below its
+    /// `v_min_v`. That point is a fixed point only of the floored extension
+    /// (the iteration device of [`ElementKind::ZipLoad`]), not of the load's
+    /// law, so nothing is reported, and it is not a physical operating
+    /// state. Beyond the network's loadability such a point always exists,
+    /// so an iteration there ends in this refusal or in
+    /// [`AcNetError::NonConvergence`].
+    ConstantPowerBelowMinimumVoltage {
+        /// Element id.
+        element: String,
+        /// The load's voltage magnitude at that point, in volts.
+        voltage_v: f64,
+        /// Its declared minimum, in volts.
+        v_min_v: f64,
+    },
     /// Cancelled through the execution context.
     Cancelled,
 }
@@ -593,6 +701,30 @@ impl fmt::Display for AcNetError {
             Self::FaultRankLoss { pivot_index } => write!(
                 f,
                 "the fault compensation matrix is numerically singular at elimination step {pivot_index}"
+            ),
+            Self::BadZipLoad { element, reason } => write!(f, "ZIP load {element:?}: {reason}"),
+            Self::NonlinearElement { element } => write!(
+                f,
+                "element {element:?} is a ZIP load, whose current depends on its voltage; only the nonlinear steady state computes it"
+            ),
+            Self::BadNonlinearControls { reason } => {
+                write!(f, "nonlinear steady-state controls: {reason}")
+            }
+            Self::NonConvergence {
+                iterations,
+                worst_node,
+                mismatch,
+            } => write!(
+                f,
+                "the nonlinear steady state met its tolerances at no iterate in {iterations} iterations (worst node {worst_node:?}, power mismatch {mismatch} VA); this is a numerical failure, not a physical finding"
+            ),
+            Self::ConstantPowerBelowMinimumVoltage {
+                element,
+                voltage_v,
+                v_min_v,
+            } => write!(
+                f,
+                "the iteration settled with ZIP load {element:?} at {voltage_v} V, below its v_min_v of {v_min_v} V, where its constant-current and constant-power law does not apply; nothing is reported"
             ),
             Self::Cancelled => f.write_str("cancelled"),
         }

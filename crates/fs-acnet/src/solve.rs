@@ -17,6 +17,7 @@ use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
 use crate::constraint::{Edge, EdgeKind, Forest, independent_edges};
+use crate::zip::ZipLaw;
 use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult,
     IndeterminateReason, MAX_CONDUCTORS, MAX_ELEMENTS, MAX_NODES, NetworkReport, NetworkSpec,
@@ -44,6 +45,29 @@ pub(crate) const PREDICATES: [&str; 5] = [
     "topology.no_floating_island",
     "ideal.constraints_consistent",
 ];
+
+/// The model, estimator and predicates a report names.
+pub(crate) struct ModelLabels {
+    pub(crate) model: &'static str,
+    pub(crate) estimator: &'static str,
+    pub(crate) predicates: &'static [&'static str],
+}
+
+/// The node-merging linear solve's labels.
+const LINEAR_LABELS: ModelLabels = ModelLabels {
+    model: MODEL,
+    estimator: ESTIMATOR,
+    predicates: &PREDICATES,
+};
+
+/// Where a ZIP load sits in an assembled network.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ZipSite {
+    /// Its index among the assembled elements.
+    pub(crate) element: usize,
+    /// The groups of its terminals `a` and `b`.
+    pub(crate) groups: [usize; 2],
+}
 
 /// One element's terminal law over its terminal groups:
 /// `I_into[t] = sum_u y[t][u] V[groups[u]] - j[t]`.
@@ -142,6 +166,27 @@ impl AssembledNetwork {
     /// (the reference's, or one an ideal source holds).
     pub(crate) fn unknown_of(&self, group: usize) -> Option<usize> {
         self.unknown_of_group[group]
+    }
+
+    /// The first sorted node name of the group unknown `u` holds.
+    pub(crate) fn unknown_name(&self, u: usize) -> &str {
+        self.unknown_nodes(u).first().copied().unwrap_or("")
+    }
+
+    /// The assembled position and terminal groups of two-terminal element
+    /// `id` (a ZIP load in the nonlinear assembly).
+    pub(crate) fn zip_site(&self, id: &str) -> Option<ZipSite> {
+        let element = self
+            .elements
+            .binary_search_by(|e| e.id.as_str().cmp(id))
+            .ok()?;
+        let Prepared::Stamped(s) = &self.elements[element].prepared else {
+            return None;
+        };
+        Some(ZipSite {
+            element,
+            groups: [*s.groups.first()?, *s.groups.get(1)?],
+        })
     }
 
     /// The ideal constraints as graph edges, with the element of each.
@@ -286,6 +331,7 @@ enum Resolved {
     Open,
 }
 
+#[allow(clippy::too_many_lines)]
 fn resolve(
     id: &str,
     kind: &ElementKind,
@@ -387,6 +433,26 @@ fn resolve(
             z,
             shunt_half,
         } => resolve_series(id, from, to, z, shunt_half.as_deref(), &node)?,
+        ElementKind::ZipLoad {
+            a,
+            b,
+            v_ref_v,
+            s_ref_va,
+            zip_p,
+            zip_q,
+            v_min_v,
+        } => {
+            let (a, b) = pair(a, b)?;
+            let law = ZipLaw::new(id, *v_ref_v, *s_ref_va, *zip_p, *zip_q, *v_min_v)?;
+            // The iteration matrix holds the load's admittance at v_ref;
+            // the nonlinear solve injects the rest.
+            Resolved::TwoTerminal {
+                a,
+                b,
+                y: law.y_ref(),
+                j: C64::ZERO,
+            }
+        }
     })
 }
 
@@ -526,9 +592,16 @@ fn check_names(spec: &NetworkSpec) -> Result<(Vec<String>, BTreeMap<&str, usize>
 /// Validate, merge ideal connections and assemble the reduced nodal system.
 ///
 /// # Errors
-/// Any [`AcNetError`] except `Cancelled` and `NumericalRankLoss`.
-#[allow(clippy::too_many_lines)]
+/// Any [`AcNetError`] except `Cancelled` and `NumericalRankLoss`;
+/// [`AcNetError::NonlinearElement`] for a ZIP load.
 pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
+    assemble_network(spec, false)
+}
+
+/// [`assemble`]; with `nonlinear`, a ZIP load is admitted and stamped as
+/// its admittance at its reference voltage (the iteration matrix).
+#[allow(clippy::too_many_lines)]
+fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetwork, AcNetError> {
     if !(spec.frequency_hz.is_finite() && spec.frequency_hz > 0.0) {
         return Err(AcNetError::InvalidFrequency {
             value: spec.frequency_hz,
@@ -554,6 +627,11 @@ pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
     let mut touched = vec![false; nodes.len()];
     for &i in &order {
         let e = &spec.elements[i];
+        if !nonlinear && matches!(e.kind, ElementKind::ZipLoad { .. }) {
+            return Err(AcNetError::NonlinearElement {
+                element: e.id.clone(),
+            });
+        }
         let r = resolve(&e.id, &e.kind, &index)?;
         for name in e.kind.terminals() {
             touched[index[name]] = true;
@@ -817,8 +895,25 @@ pub struct FactoredNetwork {
 /// from the factorization, or [`AcNetError::Cancelled`] (polled before
 /// assembly and at every pivot).
 pub fn factor(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<FactoredNetwork, AcNetError> {
+    factor_network(spec, cx, false)
+}
+
+/// The iteration matrix of the nonlinear steady state: [`factor`] with
+/// each ZIP load stamped as its admittance at its reference voltage.
+pub(crate) fn factor_nonlinear(
+    spec: &NetworkSpec,
+    cx: &Cx<'_>,
+) -> Result<FactoredNetwork, AcNetError> {
+    factor_network(spec, cx, true)
+}
+
+fn factor_network(
+    spec: &NetworkSpec,
+    cx: &Cx<'_>,
+    nonlinear: bool,
+) -> Result<FactoredNetwork, AcNetError> {
     cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-    let asm = assemble(spec)?;
+    let asm = assemble_network(spec, nonlinear)?;
     let n = asm.unknowns();
     let lu = if n > 0 {
         Some(lu_complex_with_cancel(&asm.y_uu, n, || cx.is_cancel_requested()).map_err(lu_error)?)
@@ -866,13 +961,45 @@ impl FactoredNetwork {
     /// [`AcNetError::NonFiniteSolution`] or [`AcNetError::Cancelled`]
     /// (polled in the solve and before the report is built).
     pub fn solve(&self, cx: &Cx<'_>) -> Result<NetworkReport, AcNetError> {
-        let asm = &self.asm;
-        let mut x = asm.rhs.clone();
+        let mut x = self.asm.rhs.clone();
         self.solve_in_place(&mut x, cx)?;
-        let vg = self.group_voltages(&x);
+        self.report_at(&x, &[], &LINEAR_LABELS, cx)
+    }
+
+    /// `Y_uu x - rhs - injection` over the unknown groups: the KCL
+    /// residual of the network at `x` when `injection` is added to the
+    /// right-hand side.
+    pub(crate) fn kcl_residual(&self, x: &[C64], injection: &[C64]) -> Vec<C64> {
+        let asm = &self.asm;
+        let n = asm.unknowns();
+        (0..n)
+            .map(|r| {
+                let row = &asm.y_uu[r * n..(r + 1) * n];
+                row.iter()
+                    .zip(x)
+                    .fold(-(asm.rhs[r] + injection[r]), |acc, (&y, &v)| acc + y * v)
+            })
+            .collect()
+    }
+
+    /// The report at the unknown groups' voltages `x`, with the terminal
+    /// currents `[i, -i]` of each `(element, i)` in `replaced` in place of
+    /// its stamped law.
+    pub(crate) fn report_at(
+        &self,
+        x: &[C64],
+        replaced: &[(usize, C64)],
+        labels: &ModelLabels,
+        cx: &Cx<'_>,
+    ) -> Result<NetworkReport, AcNetError> {
+        let asm = &self.asm;
+        let vg = self.group_voltages(x);
         let groups = vg.len();
         let voltages: Vec<C64> = asm.node_group.iter().map(|&g| vg[g]).collect();
-        let stamped = asm.stamped_currents(&voltages);
+        let mut stamped = asm.stamped_currents(&voltages);
+        for &(element, current) in replaced {
+            stamped[element] = Some(vec![current, -current]);
+        }
 
         // Per-group KCL sums over unknown groups, and each node's draw into
         // ordinary elements.
@@ -898,9 +1025,9 @@ impl FactoredNetwork {
                 matrix: &asm.y_uu,
                 unknowns: asm.unknowns(),
                 extra: &[],
-                model: MODEL,
-                estimator: ESTIMATOR,
-                predicates: &PREDICATES,
+                model: labels.model,
+                estimator: labels.estimator,
+                predicates: labels.predicates,
             },
         ))
     }

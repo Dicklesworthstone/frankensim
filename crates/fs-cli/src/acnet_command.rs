@@ -431,6 +431,13 @@ fn error_code(e: &AcNetError) -> &'static str {
         }
         AcNetError::NonFiniteSolution => "acnet.non_finite_solution",
         AcNetError::UnknownTerminal { .. } => "acnet.unknown_terminal",
+        AcNetError::BadZipLoad { .. } => "acnet.bad_zip_load",
+        AcNetError::NonlinearElement { .. } => "acnet.nonlinear_element",
+        AcNetError::BadNonlinearControls { .. } => "acnet.bad_nonlinear_controls",
+        AcNetError::NonConvergence { .. } => "acnet.non_convergence",
+        AcNetError::ConstantPowerBelowMinimumVoltage { .. } => {
+            "acnet.constant_power_below_minimum_voltage"
+        }
         AcNetError::Cancelled => "acnet.cancelled",
     }
 }
