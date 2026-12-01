@@ -4,8 +4,8 @@ use super::{
 };
 
 mod entropy;
-pub use entropy::EntropyFaceReport;
 pub(in crate::multicomponent) use entropy::ExteriorEntropyEffort;
+pub use entropy::{EntropyFaceReport, Quasi1dEntropyFaceReport};
 
 /// Wave-speed receipt accompanying an allocation-free species/energy face flux.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

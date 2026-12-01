@@ -91,6 +91,177 @@ fn mean_internal(row: [f64; 3], left: f64, right: f64) -> f64 {
 }
 
 #[test]
+fn g0_quasi_1d_original_caloric_flux_matches_independent_area_identity() {
+    let gas = polynomial_gas(1e8);
+    for (areas, velocities) in [
+        ([0.2, 4.0], [-0.3, 1.2]),
+        ([1.0, 1.0], [0.7, -0.2]),
+        ([9.0, 0.125], [1.4, 0.3]),
+        ([1.0, 2.0], [1.0, -0.5]),
+    ] {
+        let [rho_l, rho_r] = [[0.8, 0.2], [0.3, 0.7]];
+        let [u_l, u_r] = velocities;
+        let [t_l, t_r] = [2.0, 7.0];
+        let left = state(&gas, &rho_l, u_l, t_l);
+        let right = state(&gas, &rho_r, u_r, t_r);
+        let mut flux_l = [0.0; 4];
+        let mut flux_r = [0.0; 4];
+        let report = gas
+            .quasi_1d_entropy_conservative_flux(
+                left.as_cell(),
+                right.as_cell(),
+                areas,
+                &mut flux_l,
+                &mut flux_r,
+                || false,
+            )
+            .unwrap();
+        let [al, ar] = areas;
+        let [wl, wr] = [al * u_l, ar * u_r];
+        let advective = 0.5 * (wl + wr);
+        let [pl, pr] = [
+            t_l * (rho_l[0] + 0.5 * rho_l[1]),
+            t_r * (rho_r[0] + 0.5 * rho_r[1]),
+        ];
+        let mass = core::array::from_fn::<_, 2, _>(|k| {
+            advective * (rho_r[k] - rho_l[k]) / (rho_r[k] / rho_l[k]).ln()
+        });
+        let advective_momentum = 0.5 * (u_l + u_r) * (mass[0] + mass[1]);
+        let energy = mass[0] * mean_internal(ROWS[0], t_l, t_r)
+            + mass[1] * mean_internal(ROWS[1], t_l, t_r)
+            + 0.5 * u_l * u_r * (mass[0] + mass[1])
+            + 0.5 * (pl * wr + pr * wl);
+        for (flux, area) in [(flux_l, al), (flux_r, ar)] {
+            let expected = [
+                mass[0],
+                mass[1],
+                advective_momentum + area * 0.5 * (pl + pr),
+                energy,
+            ];
+            for (actual, want) in flux.into_iter().zip(expected) {
+                near(actual, want);
+            }
+        }
+        let vl = entropy_variables(&rho_l, u_l, t_l);
+        let vr = entropy_variables(&rho_r, u_r, t_r);
+        let dot =
+            |v: [f64; 4], flux: [f64; 4]| v.into_iter().zip(flux).map(|(v, f)| v * f).sum::<f64>();
+        let delta_psi = ar * potential(&rho_r, u_r) - al * potential(&rho_l, u_l);
+        let actual = delta_psi - (dot(vr, flux_r) - dot(vl, flux_l));
+        near(actual, 0.0);
+        near(report.entropy_conservative_residual_w_k, actual);
+        assert!(report.signal_speed > u_l.abs().max(u_r.abs()));
+
+        let mut swapped_l = [0.0; 4];
+        let mut swapped_r = [0.0; 4];
+        let reversed = gas
+            .quasi_1d_entropy_conservative_flux(
+                right.as_cell(),
+                left.as_cell(),
+                [ar, al],
+                &mut swapped_l,
+                &mut swapped_r,
+                || false,
+            )
+            .unwrap();
+        for (actual, want) in swapped_l
+            .into_iter()
+            .chain(swapped_r)
+            .zip(flux_r.into_iter().chain(flux_l))
+        {
+            near(actual, want);
+        }
+        near(
+            reversed.entropy_conservative_residual_w_k,
+            -report.entropy_conservative_residual_w_k,
+        );
+    }
+}
+
+#[test]
+fn g0_quasi_1d_rest_diagonal_and_transactional_refusal() {
+    let gas = polynomial_gas(0.0);
+    // Two different caloric states at the same pressure. The area source
+    // must leave only the nodal pressure force even with a density jump.
+    let left = state(&gas, &[0.8, 0.4], 0.0, 2.0);
+    let right = state(&gas, &[0.4, 0.2], 0.0, 4.0);
+    let mut flux_l = [0.0; 4];
+    let mut flux_r = [0.0; 4];
+    let mut polls = 0;
+    gas.quasi_1d_entropy_conservative_flux(
+        left.as_cell(),
+        right.as_cell(),
+        [2.0, 8.0],
+        &mut flux_l,
+        &mut flux_r,
+        || {
+            polls += 1;
+            false
+        },
+    )
+    .unwrap();
+    for (flux, force) in [(flux_l, 4.0), (flux_r, 16.0)] {
+        assert_eq!([flux[0], flux[1], flux[3]], [0.0; 3]);
+        near(flux[2], force);
+    }
+    let moving = state(&gas, &[0.8, 0.4], -0.7, 2.0);
+    let (physical, _) = evaluate(&gas, &moving, &moving, false);
+    gas.quasi_1d_entropy_conservative_flux(
+        moving.as_cell(),
+        moving.as_cell(),
+        [4.0; 2],
+        &mut flux_l,
+        &mut flux_r,
+        || false,
+    )
+    .unwrap();
+    assert_eq!(flux_l, core::array::from_fn(|k| 4.0 * physical[k]));
+    assert_eq!(flux_l, flux_r);
+
+    let sentinels = [flux_l, flux_r];
+    let mut observed = 0;
+    assert_eq!(
+        gas.quasi_1d_entropy_conservative_flux(
+            left.as_cell(),
+            right.as_cell(),
+            [2.0, 8.0],
+            &mut flux_l,
+            &mut flux_r,
+            || {
+                observed += 1;
+                observed == polls
+            }
+        ),
+        Err(Error::Cancelled)
+    );
+    assert_eq!([flux_l, flux_r], sentinels);
+    assert!(
+        gas.quasi_1d_entropy_conservative_flux(
+            left.as_cell(),
+            right.as_cell(),
+            [0.0, 8.0],
+            &mut flux_l,
+            &mut flux_r,
+            || false
+        )
+        .is_err()
+    );
+    assert_eq!([flux_l, flux_r], sentinels);
+    assert!(
+        gas.quasi_1d_entropy_conservative_flux(
+            left.as_cell(),
+            right.as_cell(),
+            [2.0, 8.0],
+            &mut flux_l[..3],
+            &mut flux_r,
+            || false
+        )
+        .is_err()
+    );
+    assert_eq!([flux_l, flux_r], sentinels);
+}
+
+#[test]
 fn g0_variable_source_entropy_pair_and_dissipation_match_independent_derivatives() {
     let gas = polynomial_gas(0.0);
     let left = state(&gas, &[0.8, 0.2], -0.3, 2.0);

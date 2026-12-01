@@ -56,6 +56,15 @@ pub struct EntropyFaceReport {
     pub entropy_production_w_m2_k: f64,
 }
 
+/// Signed entropy defect of one ordered, area-integrated Euler flux pair.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quasi1dEntropyFaceReport {
+    /// Maximum original endpoint `|u|+c` [m/s].
+    pub signal_speed: f64,
+    /// `A_r psi_r - A_l psi_l - (v_r·F_rl - v_l·F_lr)` [W/K].
+    pub entropy_conservative_residual_w_k: f64,
+}
+
 impl MixtureGas {
     /// Evaluate the source-derived entropy-conservative axial mixture flux.
     ///
@@ -76,7 +85,8 @@ impl MixtureGas {
         out: &mut [f64],
         cancelled: impl FnMut() -> bool,
     ) -> Result<EntropyFaceReport, Error> {
-        self.entropy_flux::<false>(left, right, out, cancelled)
+        self.entropy_flux::<false, false>(left, right, [1.0; 2], out, cancelled)
+            .map(|(report, _)| report)
     }
 
     /// Evaluate the same source-conjugate flux with scalar acoustic dissipation.
@@ -96,16 +106,57 @@ impl MixtureGas {
         out: &mut [f64],
         cancelled: impl FnMut() -> bool,
     ) -> Result<EntropyFaceReport, Error> {
-        self.entropy_flux::<true>(left, right, out, cancelled)
+        self.entropy_flux::<true, false>(left, right, [1.0; 2], out, cancelled)
+            .map(|(report, _)| report)
     }
 
-    fn entropy_flux<const DISSIPATIVE: bool>(
+    /// Evaluate the two area-integrated volume fluxes for quasi-1-D Euler.
+    ///
+    /// Both outputs use the positive axial direction and the same species,
+    /// momentum and referenced-energy order as [Self::entropy_conservative_flux].
+    /// They share mass and energy transport. Momentum differs by the local
+    /// area times the arithmetic pressure mean, which discretizes the
+    /// momentum area source together with the flux divergence. The density
+    /// and thermal energy means use the original caloric source.
+    ///
+    /// This is a semidiscrete volume pair for `A > 0`. Both output slices
+    /// retain their previous values if admission or cancellation fails.
+    pub fn quasi_1d_entropy_conservative_flux(
         &self,
         left: Cell<'_>,
         right: Cell<'_>,
+        areas_m2: [f64; 2],
+        left_flux: &mut [f64],
+        right_flux: &mut [f64],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Quasi1dEntropyFaceReport, Error> {
+        let n = self.species_count();
+        let m = n + 2;
+        if left_flux.len() != m || right_flux.len() != m || !areas_m2.into_iter().all(positive) {
+            return Err(Error::Invalid(
+                "quasi-1D entropy face area or output dimension",
+            ));
+        }
+        let mut flux = [0.0; MAX_COMPONENTS];
+        let (report, right_momentum) =
+            self.entropy_flux::<false, true>(left, right, areas_m2, &mut flux[..m], cancelled)?;
+        left_flux.copy_from_slice(&flux[..m]);
+        flux[n] = right_momentum;
+        right_flux.copy_from_slice(&flux[..m]);
+        Ok(Quasi1dEntropyFaceReport {
+            signal_speed: report.signal_speed,
+            entropy_conservative_residual_w_k: report.entropy_conservative_residual_w_m2_k,
+        })
+    }
+
+    fn entropy_flux<const DISSIPATIVE: bool, const AREA: bool>(
+        &self,
+        left: Cell<'_>,
+        right: Cell<'_>,
+        areas: [f64; 2],
         out: &mut [f64],
         mut cancelled: impl FnMut() -> bool,
-    ) -> Result<EntropyFaceReport, Error> {
+    ) -> Result<(EntropyFaceReport, f64), Error> {
         poll(&mut cancelled)?;
         let n = self.species_count();
         let m = n + 2;
@@ -122,11 +173,12 @@ impl MixtureGas {
         qr[n] = right.momentum;
         ql[n + 1] = left.energy;
         qr[n + 1] = right.energy;
-        self.interface_entropy_pair::<DISSIPATIVE, true>(
+        self.interface_entropy_pair::<DISSIPATIVE, true, AREA>(
             &ql[..m],
             pl,
             &qr[..m],
             pr,
+            areas,
             out,
             &mut cancelled,
         )
@@ -144,8 +196,9 @@ impl MixtureGas {
         out: &mut [f64],
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Face, Error> {
-        let report =
-            self.interface_entropy_pair::<true, false>(left, pl, right, pr, out, cancelled)?;
+        let (report, _) = self.interface_entropy_pair::<true, false, false>(
+            left, pl, right, pr, [1.0; 2], out, cancelled,
+        )?;
         Ok(FaceFlux {
             signal_speed: report.signal_speed,
             used_hll_fallback: false,
@@ -153,15 +206,16 @@ impl MixtureGas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn interface_entropy_pair<const DISSIPATIVE: bool, const AUDIT: bool>(
+    fn interface_entropy_pair<const DISSIPATIVE: bool, const AUDIT: bool, const AREA: bool>(
         &self,
         left: &[f64],
         pl: Primitive,
         right: &[f64],
         pr: Primitive,
+        areas: [f64; 2],
         out: &mut [f64],
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<EntropyFaceReport, Error> {
+    ) -> Result<(EntropyFaceReport, f64), Error> {
         poll(cancelled)?;
         let n = self.species_count();
         let m = n + 2;
@@ -185,14 +239,19 @@ impl MixtureGas {
             signal_speed: speed,
             ..EntropyFaceReport::default()
         };
-        if left == right && pl == pr {
+        if left == right && pl == pr && (!AREA || areas[0] == areas[1]) {
             // The authoritative conservative state has already been rounded.
             // Preserve its exact physical flux rather than reconstructing it
             // from source intervals and introducing a uniform-flow defect.
             physical(left, pl, out, n, n + 1);
+            if AREA {
+                for component in &mut *out {
+                    *component *= areas[0];
+                }
+            }
             check_flux(out)?;
             poll(cancelled)?;
-            return Ok(report);
+            return Ok((report, out[n]));
         }
 
         let half = Dd::from_f64(0.5);
@@ -218,6 +277,9 @@ impl MixtureGas {
         let ur = Dd::from_f64(pr.velocity);
         let ubar = half * ul + half * ur;
         let delta_u = ur - ul;
+        let [al, ar] = areas.map(Dd::from_f64);
+        let (wl, wr) = if AREA { (al * ul, ar * ur) } else { (ul, ur) };
+        let advective = if AREA { half * wl + half * wr } else { ubar };
         let kinetic_jump = if AUDIT {
             half * (beta_r * ur * ur - beta_l * ul * ul)
         } else {
@@ -244,7 +306,7 @@ impl MixtureGas {
             let r = Dd::from_f64(R) / mass;
             let log_density = Dd::from_f64(log_ratio(right[k], left[k]));
             let density_mean = logarithmic_mean(left[k], right[k], log_density)?;
-            out[k] = finite(density_mean * ubar)?;
+            out[k] = finite(density_mean * advective)?;
             let actual_flux = Dd::from_f64(out[k]);
             mass_flux = mass_flux + actual_flux;
             let e_sample = Dd::from_f64(
@@ -287,21 +349,41 @@ impl MixtureGas {
                 finite(entropies[k])?;
             }
         }
-        let pressure = gas_density_mean / beta_bar;
-        out[n] = finite(ubar * mass_flux + pressure)?;
+        let advective_momentum = ubar * mass_flux;
+        let (right_momentum, pressure_work) = if AREA {
+            // Chan et al., arXiv:2307.12089, Eq. (7). The pressure work
+            // uses the cross mean of p and Au. The source calorics enter
+            // through the entropy-conjugate divided energy above.
+            let (pl, pr) = (Dd::from_f64(pl.pressure), Dd::from_f64(pr.pressure));
+            let pressure = half * pl + half * pr;
+            out[n] = finite(advective_momentum + al * pressure)?;
+            (
+                finite(advective_momentum + ar * pressure)?,
+                (half * pl) * wr + (half * pr) * wl,
+            )
+        } else {
+            let pressure = gas_density_mean / beta_bar;
+            out[n] = finite(advective_momentum + pressure)?;
+            (out[n], ubar * pressure)
+        };
         // This product order avoids squaring a large admitted velocity before
         // it is multiplied by a small mass flux.
-        out[n + 1] = finite(energy_flux + (half * ul) * (ur * mass_flux) + ubar * pressure)?;
+        out[n + 1] = finite(energy_flux + (half * ul) * (ur * mass_flux) + pressure_work)?;
         check_flux(out)?;
 
         let mut potential_jump = Dd::ZERO;
         if AUDIT {
             entropies[n] = beta_r * ur - beta_l * ul;
             entropies[n + 1] = -delta_beta;
-            potential_jump = ubar * gas_density_jump + delta_u * gas_density_mean;
+            let transport_jump = if AREA { wr - wl } else { delta_u };
+            potential_jump = advective * gas_density_jump + transport_jump * gas_density_mean;
             let mut contraction = Dd::ZERO;
             for k in 0..m {
                 contraction = contraction + entropies[k] * Dd::from_f64(out[k]);
+            }
+            if AREA {
+                contraction = contraction
+                    + (beta_r * ur) * (Dd::from_f64(right_momentum) - Dd::from_f64(out[n]));
             }
             report.entropy_conservative_residual_w_m2_k = finite(potential_jump - contraction)?;
         }
@@ -319,7 +401,9 @@ impl MixtureGas {
                 report.dissipation_entropy_w_m2_k = finite(scale * contribution)?;
             }
         }
-        if AUDIT {
+        if AUDIT && AREA {
+            report.entropy_production_w_m2_k = report.entropy_conservative_residual_w_m2_k;
+        } else if AUDIT {
             let mut contraction = Dd::ZERO;
             for k in 0..m {
                 contraction = contraction + entropies[k] * Dd::from_f64(out[k]);
@@ -327,7 +411,7 @@ impl MixtureGas {
             report.entropy_production_w_m2_k = finite(potential_jump - contraction)?;
         }
         poll(cancelled)?;
-        Ok(report)
+        Ok((report, right_momentum))
     }
 }
 
