@@ -456,6 +456,120 @@ network is not one R-L model. No multimode peak (B-W1-ACNET-14),
 decrement, equipment duty or code finding is claimed. The unbalance
 figures are of the stated steady state's line-to-line voltages.
 
+## `acnet` verb: coupled units, three-phase banks and centre-tapped units (FE B-W1-ACNET-03 slice 4)
+
+Three element kinds, each read field for field into fs-acnet's own type
+(`src/acnet_command/coupled.rs`). The verb parses shapes only: fs-acnet
+checks every value, and nothing is defaulted. A request without these
+kinds keeps its receipt and diagnostics byte for byte (the pins above
+still hold). Two texts change, neither of them in a receipt: the help
+(also the usage diagnostic's message), and the unknown-kind message, which
+now lists the three kinds.
+
+- `coupled_unit {id, s_rated_va, windings [{id, pos, neg, v_rated_v,
+  tap}], leakage [{windings [a, b], r_pct, x_pct, base {s_va, taps [a, b],
+  reference_temperature_c}}], magnetizing? {winding, g_pct, b_pct}}`: one
+  `CoupledUnit`, a single core.
+- `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
+  base, magnetizing? {side: high | low, g_pct, b_pct}}`:
+  - each side is `{lines [3], connection, v_line_v, tap}`, where
+    `connection` `wye` takes a `neutral` and `delta` takes none;
+  - `core` is `single_phase`, `three_limb`, `five_limb` or `shell`;
+  - `ThreePhaseBank::elements` builds three cores, `{id}.a`, `{id}.b` and
+    `{id}.c`, and the network holds those.
+- `centre_tapped_unit {id, s_rated_va, high [2], v_high_v, high_tap, low
+  [X1, X2, X3], v_half_v, low_tap, r_pct, x_pct, base, halves?,
+  magnetizing?}`:
+  - `halves` is either `{declared {h_x1x2, h_x2x3, x1x2_x2x3: {r_pct,
+    x_pct, base}}}` or `{factors {x1x2, x2x3: {k_r, k_x}}}`;
+  - `CentreTappedUnit::element` builds one coupled unit with windings `H`,
+    `X1X2` and `X2X3`.
+
+A network section of a receipt (top level, or `continuation.nose_network`)
+whose network holds a coupled unit adds three fields after `domain` and
+the line fields. The domain's predicates already name
+`coupled_unit.r_at_stated_reference_temperature` (fs-acnet slice 3).
+- `coupled_units [{id, leakage_passive, pairs}]`: one entry per core, in
+  network order.
+  - `pairs` comes from `CoupledUnit::stamped_pairs`: `{windings [a, b],
+    z_pu, r_pct, x_pct, base {s_va, taps, reference_temperature_c}}`, with
+    `z_pu` on the unit's rating beside the declared values and test base.
+  - `leakage_passive` is `CoupledUnit::passivity(..).passive()`.
+- `banks [{id, cores, notes}]`: each bank's core ids and fs-acnet's model
+  notes for its core type.
+- `gauge_islands [{gauge, nodes, voltages: "relative_to_gauge"}]`: node
+  sets that only windings link to the energized network. Their voltages
+  are solved relative to the gauge node.
+
+Refusals:
+- A bank's or a centre-tapped unit's builder refuses the whole request
+  while it is read (exit 4), with fs-acnet's code:
+  - `acnet.missing_input` adds `element` and `input` to the diagnostic:
+    `half_winding_impedance` for a centre-tapped unit without `halves`,
+    and `zero_sequence_magnetizing` for a three-limb wye-wye bank;
+  - `acnet.bad_coupled_unit`, for example for a clock number whose parity
+    the two connections cannot give, or a factor that is not positive;
+  - `acnet.non_finite` and `acnet.empty_name`.
+  A `coupled_unit`'s own description is checked where it is stamped, as
+  for every element.
+- `acnet.island_common_mode` (exit 4): a study against the reference or
+  across a gauge island's boundary, named as `faults[i] "id": ...` (or
+  `thevenin[i]`), for example a line-to-ground fault on an ungrounded
+  secondary.
+- `acnet.input` (exit 3):
+  - a `connection` other than `wye` or `delta`, a `wye` side without a
+    `neutral`, or a `delta` side with one;
+  - a `clock` that is not a non-negative integer, or an unknown `core`;
+  - `halves` holding both or neither of `declared` and `factors`;
+  - `high`, `low`, `lines`, `taps` or a pair's `windings` with the wrong
+    count;
+  - an unknown field.
+
+Tests (`tests/acnet_cli.rs`). Each network is written as an fs-acnet
+`NetworkSpec`, and its request is written from it:
+- App. B.1 through a Dyn1 `three_phase_bank` (single-phase cores,
+  grounded neutral), at `b1_cases`' five cases without the motor group:
+  - the three-phase and line-to-ground fault currents are each the closed
+    form to 1e-9 and B.1's printed value to 1 A;
+  - they equal fs-acnet's `fault` on the bank's own cores, bit for bit;
+  - the same network sent as the three cores' `coupled_unit` elements
+    gives the same receipt bytes, except the `banks` entry;
+  - `coupled_units` equals fs-acnet's `stamped_pairs` and `passivity`
+    (each core %X 5.75 on a third of the bank's test base). The domain
+    predicate is named, and `gauge_islands` is empty.
+- An ungrounded wye secondary: `gauge_islands` names `X1` with `X1`, `X2`,
+  `X3` and `n`; `X1` is 0 V; every line-to-line voltage is 480 V to 1e-9.
+- Three-limb (delta high), five-limb and shell banks: `notes` equal
+  fs-acnet's for that core.
+- App. B.2b through a `centre_tapped_unit` with FE's factors and corner as
+  inputs:
+  - 1.0/0.90 at nameplate: L1-N 11,574 A and L1-L2 5,208 A;
+  - the -10 % %Z, 1.05 pu corner: L1-N 13,503 A and L1-L2 6,076 A;
+  - the point-to-point estimate there: L1-N 10,127 A.
+  Each is its closed form to 1e-12, the appendix to 0.5 A, and fs-acnet's
+  bit for bit. L2-N equals L1-N for equal halves. The 1.0/0.90 leakage
+  set is not passive and the 1.5/1.2 set is.
+- Every field the verb reads reaches fs-acnet unchanged. Three cases:
+  - unequal per-half factors, with resistance and magnetizing;
+  - declared halves on their own test bases and reference temperatures;
+  - a resistive bank magnetized on its high side.
+  Each receipt's node voltages, fault terminal currents and
+  `coupled_units` entries equal fs-acnet's bit for bit. The bank's receipt
+  is also that of its three cores sent as `coupled_unit` elements, each
+  with its `magnetizing`.
+- Fifteen refusals, each with its code and text, and the help text.
+- Claim words, as above, for every new receipt and diagnostic.
+
+No claim:
+- A bank is three independent cores, the model of a bank of single-phase
+  units. A three-limb, five-limb or shell bank carries fs-acnet's model
+  note for its core.
+- The factors form makes the half-to-half pair consistent with the
+  nameplate. That is a property of the model, not evidence of a real
+  unit's half-winding impedances.
+- `leakage_passive` is of the stated leakage set.
+- No equipment duty or code finding is claimed.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and

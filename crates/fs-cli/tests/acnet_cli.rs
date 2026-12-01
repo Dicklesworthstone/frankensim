@@ -39,8 +39,9 @@ use fs_acnet::line::{
     BundleConductor, cradled_positions, segment_impedance, touching_pitch, triplexed_positions,
 };
 use fs_acnet::{
-    Element, ElementKind, FaultBranch, FaultReport, NetworkSpec, PhasorConvention, TerminalCurrent,
-    TheveninAtBus,
+    BankMagnetizing, BankSide, CentreTappedUnit, Connection, CoreType, CoupledUnit, Element,
+    ElementKind, FaultBranch, FaultReport, HalfFactors, HalfPair, HalfWinding, Magnetizing,
+    NetworkSpec, PhasorConvention, Side, TerminalCurrent, TestBase, TheveninAtBus, ThreePhaseBank,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::hash_bytes;
@@ -2788,12 +2789,153 @@ fn element_json(e: &Element) -> String {
         ElementKind::IdealConnection { a, b } => {
             format!(r#"{{"id":"{id}","kind":"ideal_connection","a":"{a}","b":"{b}"}}"#)
         }
+        ElementKind::CoupledUnit(u) => coupled_unit_json(id, u),
         _ => format!("{{\"id\":\"{id}\",\"kind\":\"no request form in these tests\"}}"),
     }
 }
 
-/// The request of `spec`, followed by `tail`.
-fn request_of(spec: &NetworkSpec, tail: &str) -> String {
+/// A test base as the request and the receipt write it.
+fn base_json(b: &TestBase) -> String {
+    format!(
+        r#"{{"s_va":{},"taps":[{},{}],"reference_temperature_c":{}}}"#,
+        jnum(b.s_va),
+        jnum(b.taps[0]),
+        jnum(b.taps[1]),
+        jnum(b.reference_temperature_c)
+    )
+}
+
+/// `u` as a `coupled_unit` request element.
+fn coupled_unit_json(id: &str, u: &CoupledUnit) -> String {
+    let windings = jlist(&u.windings, |w| {
+        format!(
+            r#"{{"id":"{}","pos":"{}","neg":"{}","v_rated_v":{},"tap":{}}}"#,
+            w.id,
+            w.pos,
+            w.neg,
+            jnum(w.v_rated_v),
+            jnum(w.tap)
+        )
+    });
+    let leakage = jlist(&u.leakage, |p| {
+        format!(
+            r#"{{"windings":{},"r_pct":{},"x_pct":{},"base":{}}}"#,
+            jnames(&p.windings),
+            jnum(p.r_pct),
+            jnum(p.x_pct),
+            base_json(&p.base)
+        )
+    });
+    format!(
+        r#"{{"id":"{id}","kind":"coupled_unit","s_rated_va":{},"windings":{windings},"leakage":{leakage}{}}}"#,
+        jnum(u.s_rated_va),
+        magnetizing_json(u.magnetizing.as_ref())
+    )
+}
+
+/// A unit's optional `magnetizing` member, with its leading comma.
+fn magnetizing_json(m: Option<&Magnetizing>) -> String {
+    m.map_or_else(String::new, |m| {
+        format!(
+            r#","magnetizing":{{"winding":"{}","g_pct":{},"b_pct":{}}}"#,
+            m.winding,
+            jnum(m.g_pct),
+            jnum(m.b_pct)
+        )
+    })
+}
+
+/// `u` as a `centre_tapped_unit` request element.
+fn centre_tap_json(id: &str, u: &CentreTappedUnit) -> String {
+    let pair = |p: &HalfPair| {
+        format!(
+            r#"{{"r_pct":{},"x_pct":{},"base":{}}}"#,
+            jnum(p.r_pct),
+            jnum(p.x_pct),
+            base_json(&p.base)
+        )
+    };
+    let factors = |f: &HalfFactors| format!(r#"{{"k_r":{},"k_x":{}}}"#, jnum(f.k_r), jnum(f.k_x));
+    let halves = match &u.halves {
+        None => String::new(),
+        Some(HalfWinding::Declared {
+            h_x1x2,
+            h_x2x3,
+            x1x2_x2x3,
+        }) => format!(
+            r#","halves":{{"declared":{{"h_x1x2":{},"h_x2x3":{},"x1x2_x2x3":{}}}}}"#,
+            pair(h_x1x2),
+            pair(h_x2x3),
+            pair(x1x2_x2x3)
+        ),
+        Some(HalfWinding::Factors { x1x2, x2x3 }) => format!(
+            r#","halves":{{"factors":{{"x1x2":{},"x2x3":{}}}}}"#,
+            factors(x1x2),
+            factors(x2x3)
+        ),
+    };
+    format!(
+        r#"{{"id":"{id}","kind":"centre_tapped_unit","s_rated_va":{},"high":{},"v_high_v":{},"high_tap":{},"low":{},"v_half_v":{},"low_tap":{},"r_pct":{},"x_pct":{},"base":{}{halves}{}}}"#,
+        jnum(u.s_rated_va),
+        jnames(&u.high),
+        jnum(u.v_high_v),
+        jnum(u.high_tap),
+        jnames(&u.low),
+        jnum(u.v_half_v),
+        jnum(u.low_tap),
+        jnum(u.r_pct),
+        jnum(u.x_pct),
+        base_json(&u.base),
+        magnetizing_json(u.magnetizing.as_ref())
+    )
+}
+
+/// `bank` as a `three_phase_bank` request element.
+fn bank_json(id: &str, bank: &ThreePhaseBank) -> String {
+    let side = |s: &BankSide| {
+        let connection = match &s.connection {
+            Connection::Wye { neutral } => format!(r#""connection":"wye","neutral":"{neutral}""#),
+            Connection::Delta => r#""connection":"delta""#.to_string(),
+        };
+        format!(
+            r#"{{"lines":{},{connection},"v_line_v":{},"tap":{}}}"#,
+            jnames(&s.lines),
+            jnum(s.v_line_v),
+            jnum(s.tap)
+        )
+    };
+    let core = match bank.core {
+        CoreType::SinglePhase => "single_phase",
+        CoreType::ThreeLimb => "three_limb",
+        CoreType::FiveLimb => "five_limb",
+        CoreType::Shell => "shell",
+    };
+    let magnetizing = bank.magnetizing.as_ref().map_or_else(String::new, |m| {
+        let side = match m.side {
+            Side::High => "high",
+            Side::Low => "low",
+        };
+        format!(
+            r#","magnetizing":{{"side":"{side}","g_pct":{},"b_pct":{}}}"#,
+            jnum(m.g_pct),
+            jnum(m.b_pct)
+        )
+    });
+    format!(
+        r#"{{"id":"{id}","kind":"three_phase_bank","s_rated_va":{},"high":{},"low":{},"clock":{},"core":"{core}","r_pct":{},"x_pct":{},"base":{}{magnetizing}}}"#,
+        jnum(bank.s_rated_va),
+        side(&bank.high),
+        side(&bank.low),
+        bank.clock,
+        jnum(bank.r_pct),
+        jnum(bank.x_pct),
+        base_json(&bank.base)
+    )
+}
+
+/// The request of `spec` with request elements `elements`, followed by
+/// `tail`.
+fn request_from(spec: &NetworkSpec, elements: &[String], tail: &str) -> String {
     format!(
         r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":{:?},
   "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
@@ -2802,12 +2944,14 @@ fn request_of(spec: &NetworkSpec, tail: &str) -> String {
         spec.frequency_hz,
         spec.reference,
         jnames(&spec.nodes),
-        spec.elements
-            .iter()
-            .map(element_json)
-            .collect::<Vec<_>>()
-            .join(","),
+        elements.join(","),
     )
+}
+
+/// The request of `spec`, followed by `tail`.
+fn request_of(spec: &NetworkSpec, tail: &str) -> String {
+    let elements: Vec<String> = spec.elements.iter().map(element_json).collect();
+    request_from(spec, &elements, tail)
 }
 
 fn el_named(id: &str, kind: ElementKind) -> Element {
@@ -3610,4 +3754,814 @@ fn xr_and_unbalance_receipts_keep_their_bytes() {
         )),
     ];
     check_pins("derived-bytes", &DERIVED_PINS, outputs);
+}
+
+// Coupled units through the verb (B-W1-ACNET-03 slice 4): App. B.1 on a
+// Dyn1 `three_phase_bank` and App. B.2b on a `centre_tapped_unit`, each
+// against its closed form and bitwise against fs-acnet's own builders; every
+// field the verb reads, bitwise; the refusals. Each request is written from
+// the fs-acnet value it describes.
+
+/// App. B.1's 2,000 kVA Dyn1 bank `t`, 13.8 kV delta to 480 V wye (neutral
+/// `n`), single-phase cores, purely reactive at `z_pct`.
+fn b1_bank(z_pct: f64) -> ThreePhaseBank {
+    let side = |prefix: &str, connection: Connection, v_line_v: f64| BankSide {
+        lines: [1, 2, 3].map(|k| format!("{prefix}{k}")),
+        connection,
+        v_line_v,
+        tap: 1.0,
+    };
+    ThreePhaseBank {
+        s_rated_va: 2.0e6,
+        high: side("H", Connection::Delta, 13_800.0),
+        low: side(
+            "X",
+            Connection::Wye {
+                neutral: "n".into(),
+            },
+            480.0,
+        ),
+        clock: 1,
+        core: CoreType::SinglePhase,
+        r_pct: 0.0,
+        x_pct: z_pct,
+        base: TestBase {
+            s_va: 2.0e6,
+            taps: [1.0, 1.0],
+            reference_temperature_c: 85.0,
+        },
+        magnetizing: None,
+    }
+}
+
+/// `bank` as `t` on an infinite bus at `pu` of 13.8 kV (positive
+/// sequence), its low neutral `n` tied to gnd when `grounded`, as fs-acnet
+/// takes it.
+fn bank_spec(bank: &ThreePhaseBank, pu: f64, grounded: bool) -> NetworkSpec {
+    let v = pu * 13_800.0 / 3.0_f64.sqrt();
+    let mut elements: Vec<Element> = (0..3_u8)
+        .map(|k| {
+            let deg = (-120.0 * f64::from(k)).to_radians();
+            el_e(
+                &format!("src{k}"),
+                &format!("H{}", k + 1),
+                v * deg.cos(),
+                v * deg.sin(),
+            )
+        })
+        .collect();
+    if grounded {
+        elements.push(el_named(
+            "xn",
+            ElementKind::IdealConnection {
+                a: "n".into(),
+                b: "gnd".into(),
+            },
+        ));
+    }
+    elements.extend(bank.elements("t").unwrap().elements);
+    net(&["gnd", "H1", "H2", "H3", "X1", "X2", "X3", "n"], elements)
+}
+
+/// That network as a request, the bank as one `three_phase_bank`, followed
+/// by `tail`.
+fn bank_request(bank: &ThreePhaseBank, pu: f64, grounded: bool, tail: &str) -> String {
+    let spec = bank_spec(bank, pu, grounded);
+    let mut elements: Vec<String> = spec
+        .elements
+        .iter()
+        .filter(|e| !matches!(e.kind, ElementKind::CoupledUnit(_)))
+        .map(element_json)
+        .collect();
+    elements.push(bank_json("t", bank));
+    request_from(&spec, &elements, tail)
+}
+
+/// App. B.1's bank network (see `bank_spec`).
+fn b1_bank_spec(z_pct: f64, pu: f64, grounded: bool) -> NetworkSpec {
+    bank_spec(&b1_bank(z_pct), pu, grounded)
+}
+
+/// App. B.1's bank request (see `bank_request`).
+fn b1_bank_request(z_pct: f64, pu: f64, grounded: bool, tail: &str) -> String {
+    bank_request(&b1_bank(z_pct), pu, grounded, tail)
+}
+
+/// The receipt's `coupled_units` entry fs-acnet's stamp of `id` in `spec`
+/// gives (pairs bitwise, as the receipt writes them).
+fn unit_entry(spec: &NetworkSpec, id: &str) -> String {
+    let unit = spec
+        .elements
+        .iter()
+        .find_map(|e| match &e.kind {
+            ElementKind::CoupledUnit(u) if e.id == id => Some(u),
+            _ => None,
+        })
+        .unwrap();
+    let pairs = jlist(&unit.stamped_pairs(id).unwrap(), |p| {
+        format!(
+            r#"{{"windings":{},"z_pu":{},"r_pct":{},"x_pct":{},"base":{}}}"#,
+            jnames(&p.windings),
+            jpair(p.z_pu),
+            jnum(p.r_pct),
+            jnum(p.x_pct),
+            base_json(&p.base)
+        )
+    });
+    format!(
+        r#"{{"id":"{id}","leakage_passive":{},"pairs":{pairs}}}"#,
+        unit.passivity(id).unwrap().passive()
+    )
+}
+
+const B1_BANK_FAULTS: &str = r#","faults":[
+    {"id":"3ph","branches":[{"id":"a","from":"X1","to":"gnd"},{"id":"b","from":"X2","to":"gnd"},{"id":"c","from":"X3","to":"gnd"}]},
+    {"id":"lg","branches":[{"id":"a","from":"X1","to":"gnd"}]}]"#;
+
+/// App. B.1 through a `three_phase_bank`, at `b1_cases`' five cases without
+/// the motor group: the closed form and B.1's printed values, bitwise
+/// against fs-acnet on the bank's own cores, and the same receipt as the
+/// three cores given as `coupled_unit` elements.
+#[test]
+fn b1_through_a_three_phase_bank_is_the_library_and_the_appendix() {
+    for (name, z, pu, motors, want, printed) in b1_cases() {
+        if motors {
+            continue;
+        }
+        let z_pct = 100.0 * z;
+        let out = run(&write(
+            &format!("bank_b1_{name}"),
+            &b1_bank_request(z_pct, pu, true, B1_BANK_FAULTS),
+        ));
+        let s = &out.stdout;
+        verdict(
+            &format!("bank-verb/{name}/exit-ok"),
+            out.exit_code == 0,
+            &out.stderr,
+        );
+        let three = object_from(s, "3ph", "method");
+        let currents: Vec<(C64, f64)> = ["X1", "X2", "X3"]
+            .iter()
+            .map(|p| terminal(three, p))
+            .collect();
+        let (i_lg, m_lg) = terminal(object_from(s, "lg", "method"), "X1");
+        verdict(
+            &format!("bank-verb/{name}/closed-form-and-appendix"),
+            currents
+                .iter()
+                .chain([(i_lg, m_lg)].iter())
+                .all(|&(_, m)| (m - want).abs() <= 1e-9 * want && (m - printed).abs() <= 1.0),
+            &format!(
+                "3-phase {currents:?}, L-G {m_lg} A; closed form {want} A, App. B.1 {printed} A"
+            ),
+        );
+        let spec = b1_bank_spec(z_pct, pu, true);
+        let (lib3, lib_lg) = with_cx(|cx| {
+            let network = fs_acnet::factor(&spec, cx).unwrap();
+            let three = network
+                .fault(
+                    &[
+                        bolted("a", "X1", "gnd"),
+                        bolted("b", "X2", "gnd"),
+                        bolted("c", "X3", "gnd"),
+                    ],
+                    cx,
+                )
+                .unwrap();
+            (
+                three,
+                network.fault(&[bolted("a", "X1", "gnd")], cx).unwrap(),
+            )
+        });
+        let mut pairs: Vec<(C64, C64)> = ["X1", "X2", "X3"]
+            .iter()
+            .enumerate()
+            .map(|(k, p)| (currents[k].0, computed(&lib3, p)))
+            .collect();
+        pairs.push((i_lg, computed(&lib_lg, "X1")));
+        let differ: Vec<_> = pairs.iter().filter(|(v, l)| !same(*v, *l)).collect();
+        verdict(
+            &format!("bank-verb/{name}/library-parity-bitwise"),
+            differ.is_empty(),
+            &format!("differ (verb, library): {differ:?}"),
+        );
+        let cores = run(&write(
+            &format!("bank_b1_{name}_cores"),
+            &request_of(&spec, B1_BANK_FAULTS),
+        ));
+        let bank_entry = r#""banks":[{"id":"t","cores":["t.a","t.b","t.c"],"notes":[]}]"#;
+        verdict(
+            &format!("bank-verb/{name}/the-bank-is-its-three-cores"),
+            cores.exit_code == 0
+                && s.contains(bank_entry)
+                && *s == cores.stdout.replacen("\"banks\":[]", bank_entry, 1),
+            &format!("exit {}; {}", cores.exit_code, cores.stderr),
+        );
+        let entries = ["t.a", "t.b", "t.c"]
+            .map(|id| unit_entry(&spec, id))
+            .join(",");
+        verdict(
+            &format!("bank-verb/{name}/echo-predicate-and-islands"),
+            s.contains(&format!("\"coupled_units\":[{entries}],"))
+                && s.contains(
+                    "\"pairs\":[{\"windings\":[\"H\",\"X\"],\"z_pu\":[0.0,",
+                )
+                && s.contains(r#""base":{"s_va":666666.6666666666,"taps":[1.0,1.0],"reference_temperature_c":85.0}"#)
+                && s.contains("\"coupled_unit.r_at_stated_reference_temperature\"")
+                && s.contains("\"gauge_islands\":[],"),
+            {
+                let tail = &s[s.find("\"coupled_units\"").unwrap_or(0)..];
+                &tail[..tail.len().min(400)]
+            },
+        );
+    }
+}
+
+/// A bank on a three-limb, five-limb or shell core names fs-acnet's model
+/// notes for that core in its `banks` entry.
+#[test]
+fn a_bank_receipt_names_its_core_notes() {
+    for (name, core) in [
+        ("three_limb", CoreType::ThreeLimb),
+        ("five_limb", CoreType::FiveLimb),
+        ("shell", CoreType::Shell),
+    ] {
+        let request = b1_bank_request(5.75, 1.0, true, "").replacen(
+            "\"core\":\"single_phase\"",
+            &format!("\"core\":\"{name}\""),
+            1,
+        );
+        let out = run(&write(&format!("bank_notes_{name}"), &request));
+        let notes = ThreePhaseBank {
+            core,
+            ..b1_bank(5.75)
+        }
+        .elements("t")
+        .unwrap()
+        .notes;
+        let entry = format!(
+            r#""banks":[{{"id":"t","cores":["t.a","t.b","t.c"],"notes":{}}}]"#,
+            jnames(&notes)
+        );
+        verdict(
+            &format!("bank-verb/notes/{name}"),
+            out.exit_code == 0 && !notes.is_empty() && out.stdout.contains(&entry),
+            &format!("exit {} {}; expected {entry}", out.exit_code, out.stderr),
+        );
+    }
+}
+
+/// An ungrounded wye secondary is a gauge island: its voltages are
+/// relative to its first node, and every line-to-line voltage is exact.
+#[test]
+fn an_ungrounded_secondary_is_reported_as_a_gauge_island() {
+    let out = run(&write(
+        "bank_gauge_island",
+        &b1_bank_request(5.75, 1.0, false, ""),
+    ));
+    let s = &out.stdout;
+    let v = |node: &str| complex_after(s, &format!("{{\"node\":\"{node}\",\"v\":"));
+    let ll = [("X1", "X2"), ("X2", "X3"), ("X3", "X1")].map(|(a, b)| (v(a) - v(b)).abs());
+    verdict(
+        "bank-verb/gauge-island",
+        out.exit_code == 0
+            && s.contains(
+                r#""gauge_islands":[{"gauge":"X1","nodes":["X1","X2","X3","n"],"voltages":"relative_to_gauge"}],"#,
+            )
+            && v("X1") == C64::ZERO
+            && ll.iter().all(|m| (m - 480.0).abs() <= 1e-9 * 480.0),
+        &format!("exit {} {}; |V_LL| {ll:?}", out.exit_code, out.stderr),
+    );
+}
+
+/// App. B.2b's 25 kVA unit `t1`, 7,200 V to 120/240 V (`H1`-gnd high;
+/// `X1`, gnd and `X3` low), purely reactive at `z_pct`, both halves at the
+/// per-half factors `k`.
+fn b2b_unit(z_pct: f64, k: (f64, f64)) -> CentreTappedUnit {
+    let half = HalfFactors { k_r: k.0, k_x: k.1 };
+    CentreTappedUnit {
+        s_rated_va: 25_000.0,
+        high: ["H1".into(), "gnd".into()],
+        v_high_v: 7_200.0,
+        high_tap: 1.0,
+        low: ["X1".into(), "gnd".into(), "X3".into()],
+        v_half_v: 120.0,
+        low_tap: 1.0,
+        r_pct: 0.0,
+        x_pct: z_pct,
+        base: TestBase {
+            s_va: 25_000.0,
+            taps: [1.0, 1.0],
+            reference_temperature_c: 85.0,
+        },
+        halves: Some(HalfWinding::Factors {
+            x1x2: half,
+            x2x3: half,
+        }),
+        magnetizing: None,
+    }
+}
+
+const B2B_FAULTS: &str = r#","faults":[
+    {"id":"l1n","branches":[{"id":"f","from":"X1","to":"gnd"}]},
+    {"id":"l2n","branches":[{"id":"f","from":"X3","to":"gnd"}]},
+    {"id":"l1l2","branches":[{"id":"f","from":"X1","to":"X3"}]}]"#;
+
+/// `unit` as `t1` on an infinite bus at `v_h` volts on `H1`, as fs-acnet
+/// takes it.
+fn ct_spec(unit: &CentreTappedUnit, v_h: f64) -> NetworkSpec {
+    net(
+        &["gnd", "H1", "X1", "X3"],
+        vec![el_e("utility", "H1", v_h, 0.0), unit.element("t1").unwrap()],
+    )
+}
+
+/// That network as a request, the unit as a `centre_tapped_unit` (written
+/// even when fs-acnet would refuse it), with B.2b's three faults.
+fn ct_request(unit: &CentreTappedUnit, v_h: f64) -> String {
+    let bus = net(
+        &["gnd", "H1", "X1", "X3"],
+        vec![el_e("utility", "H1", v_h, 0.0)],
+    );
+    let elements = [element_json(&bus.elements[0]), centre_tap_json("t1", unit)];
+    request_from(&bus, &elements, B2B_FAULTS)
+}
+
+/// App. B.2b's duty values through a `centre_tapped_unit`, with FE's
+/// factors and corner as inputs: each its closed form, the appendix value,
+/// bitwise against fs-acnet's builder, and the leakage set's passivity
+/// (1.0/0.90 halves are not passive; the linear solve admits them).
+#[test]
+fn b2b_through_a_centre_tapped_unit_is_the_library_and_the_appendix() {
+    let z_ohm = 0.02 * 240.0 * 240.0 / 25_000.0;
+    // name, %Z, factors, prefault, (fault, closed form, App. B.2b), passive
+    let cases = [
+        (
+            "nameplate-1.0-0.90",
+            2.0,
+            (1.0, 0.9),
+            1.0,
+            [
+                ("l1n", 120.0 / (0.225 * z_ohm), 11_574.0),
+                ("l1l2", 240.0 / z_ohm, 5_208.0),
+            ],
+            false,
+        ),
+        (
+            "corner-1.0-0.90",
+            2.0 * 0.9,
+            (1.0, 0.9),
+            1.05,
+            [
+                ("l1n", 1.05 * 120.0 / (0.90 * 0.225 * z_ohm), 13_503.0),
+                ("l1l2", 1.05 * 240.0 / (0.90 * z_ohm), 6_076.0),
+            ],
+            false,
+        ),
+        (
+            "corner-point-to-point",
+            2.0 * 0.9,
+            (1.5, 1.2),
+            1.05,
+            [
+                ("l1n", 1.05 * 120.0 / (0.90 * 0.30 * z_ohm), 10_127.0),
+                ("l1l2", 1.05 * 240.0 / (0.90 * z_ohm), 6_076.0),
+            ],
+            true,
+        ),
+    ];
+    for (name, z_pct, k, pu, faults, passive) in cases {
+        let unit = b2b_unit(z_pct, k);
+        let (spec, request) = (
+            ct_spec(&unit, pu * 7_200.0),
+            ct_request(&unit, pu * 7_200.0),
+        );
+        let out = run(&write(&format!("b2b_{name}"), &request));
+        let s = &out.stdout;
+        verdict(
+            &format!("centre-tap-verb/{name}/exit-ok"),
+            out.exit_code == 0,
+            &out.stderr,
+        );
+        let lib = with_cx(|cx| {
+            let network = fs_acnet::factor(&spec, cx).unwrap();
+            [("X1", "gnd"), ("X3", "gnd"), ("X1", "X3")]
+                .map(|(from, to)| network.fault(&[bolted("f", from, to)], cx).unwrap())
+        });
+        let (i_l2n, m_l2n) = terminal(object_from(s, "l2n", "method"), "X3");
+        for (fault, closed, appendix) in faults {
+            let (i, m) = terminal(object_from(s, fault, "method"), "X1");
+            let library = computed(if fault == "l1n" { &lib[0] } else { &lib[2] }, "X1");
+            verdict(
+                &format!("centre-tap-verb/{name}/{fault}"),
+                (m - closed).abs() <= 1e-12 * closed
+                    && (m - appendix).abs() < 0.5
+                    && same(i, library),
+                &format!(
+                    "{m} A, closed form {closed} A, App. B.2b {appendix} A; verb {i:?}, library {library:?}"
+                ),
+            );
+        }
+        verdict(
+            &format!("centre-tap-verb/{name}/equal-halves-equal-l-n"),
+            same(i_l2n, computed(&lib[1], "X3"))
+                && (m_l2n - terminal(object_from(s, "l1n", "method"), "X1").1).abs()
+                    <= 1e-12 * m_l2n,
+            &format!("L2-N {m_l2n} A"),
+        );
+        let entry = unit_entry(&spec, "t1");
+        verdict(
+            &format!("centre-tap-verb/{name}/echo-and-passivity"),
+            s.contains(&format!("\"coupled_units\":[{entry}],\"banks\":[],"))
+                && entry.contains(&format!("\"leakage_passive\":{passive}"))
+                && entry.contains("[\"H\",\"X1X2\"]")
+                && entry.contains("[\"X1X2\",\"X2X3\"]"),
+            &entry,
+        );
+    }
+}
+
+/// A fault of a coupled-unit parity case: its id, its branches, and the
+/// nodes whose terminal currents are compared.
+type CoupledFault<'a> = (&'a str, Vec<FaultBranch>, &'a [&'a str]);
+
+/// The verb's receipt `out` of `spec` against fs-acnet, bit for bit: every
+/// node voltage, each fault's terminal currents, and every coupled unit's
+/// `coupled_units` entry.
+fn coupled_parity(
+    case: &str,
+    spec: &NetworkSpec,
+    out: &fs_cli::CommandOutput,
+    faults: &[CoupledFault<'_>],
+) {
+    verdict(&format!("{case}/exit-ok"), out.exit_code == 0, &out.stderr);
+    let s = &out.stdout;
+    let (report, library) = with_cx(|cx| {
+        let network = fs_acnet::factor(spec, cx).unwrap();
+        (
+            fs_acnet::solve(spec, cx).unwrap(),
+            faults
+                .iter()
+                .map(|(_, branches, _)| network.fault(branches, cx).unwrap())
+                .collect::<Vec<_>>(),
+        )
+    });
+    let mut differ = Vec::new();
+    for n in &report.node_voltages {
+        let v = complex_after(s, &format!("{{\"node\":\"{}\",\"v\":", n.node));
+        if !same(v, n.voltage) {
+            differ.push(format!("V({}) {v:?} vs {:?}", n.node, n.voltage));
+        }
+    }
+    let mut currents = 0;
+    for ((id, _, nodes), fault) in faults.iter().zip(&library) {
+        for node in *nodes {
+            let (verb, lib) = (
+                terminal(object_from(s, id, "method"), node).0,
+                computed(fault, node),
+            );
+            currents += 1;
+            if !same(verb, lib) {
+                differ.push(format!("{id} {node} {verb:?} vs {lib:?}"));
+            }
+        }
+    }
+    let units: Vec<&str> = spec
+        .elements
+        .iter()
+        .filter(|e| matches!(e.kind, ElementKind::CoupledUnit(_)))
+        .map(|e| e.id.as_str())
+        .collect();
+    for id in &units {
+        if !s.contains(&unit_entry(spec, id)) {
+            differ.push(format!("coupled_units entry {id}"));
+        }
+    }
+    verdict(
+        &format!("{case}/library-parity-bitwise"),
+        differ.is_empty() && !units.is_empty(),
+        &format!(
+            "{} voltages, {currents} terminal currents, units {units:?}; differ {differ:?}",
+            report.node_voltages.len()
+        ),
+    );
+}
+
+/// Every coupled-unit field the verb reads reaches fs-acnet unchanged:
+/// unequal per-half factors with resistance and magnetizing, declared halves
+/// on their own test bases and reference temperatures, and a resistive bank
+/// magnetized on its high side, which is also the receipt of its three
+/// cores sent as `coupled_unit` elements.
+#[test]
+fn coupled_fields_reach_fs_acnet_unchanged() {
+    let half = |r_pct, x_pct, s_va, reference_temperature_c| HalfPair {
+        r_pct,
+        x_pct,
+        base: TestBase {
+            s_va,
+            taps: [1.0, 1.0],
+            reference_temperature_c,
+        },
+    };
+    let factors = CentreTappedUnit {
+        r_pct: 0.9,
+        halves: Some(HalfWinding::Factors {
+            x1x2: HalfFactors {
+                k_r: 1.1,
+                k_x: 0.95,
+            },
+            x2x3: HalfFactors {
+                k_r: 1.4,
+                k_x: 1.25,
+            },
+        }),
+        magnetizing: Some(Magnetizing {
+            winding: "H".into(),
+            g_pct: 0.3,
+            b_pct: 1.2,
+        }),
+        ..b2b_unit(1.7, (1.0, 1.0))
+    };
+    let declared = CentreTappedUnit {
+        r_pct: 0.9,
+        halves: Some(HalfWinding::Declared {
+            h_x1x2: half(1.0, 1.5, 25_000.0, 85.0),
+            h_x2x3: half(0.6, 0.9, 12_500.0, 85.0),
+            x1x2_x2x3: half(0.5, 0.7, 25_000.0, 75.0),
+        }),
+        ..b2b_unit(1.7, (1.0, 1.0))
+    };
+    let ct_faults: [CoupledFault<'_>; 3] = [
+        ("l1n", vec![bolted("f", "X1", "gnd")], &["X1"]),
+        ("l2n", vec![bolted("f", "X3", "gnd")], &["X3"]),
+        ("l1l2", vec![bolted("f", "X1", "X3")], &["X1", "X3"]),
+    ];
+    for (name, unit) in [("factors", factors), ("declared", declared)] {
+        let out = run(&write(
+            &format!("ct_fields_{name}"),
+            &ct_request(&unit, 7_200.0),
+        ));
+        coupled_parity(
+            &format!("coupled-fields/{name}"),
+            &ct_spec(&unit, 7_200.0),
+            &out,
+            &ct_faults,
+        );
+    }
+    let bank = ThreePhaseBank {
+        r_pct: 0.8,
+        magnetizing: Some(BankMagnetizing {
+            side: Side::High,
+            g_pct: 0.2,
+            b_pct: 1.5,
+        }),
+        ..b1_bank(5.75)
+    };
+    let spec = bank_spec(&bank, 1.0, true);
+    let out = run(&write(
+        "bank_fields",
+        &bank_request(&bank, 1.0, true, B1_BANK_FAULTS),
+    ));
+    let phases = ["X1", "X2", "X3"];
+    coupled_parity(
+        "coupled-fields/magnetized-bank",
+        &spec,
+        &out,
+        &[
+            (
+                "3ph",
+                vec![
+                    bolted("a", "X1", "gnd"),
+                    bolted("b", "X2", "gnd"),
+                    bolted("c", "X3", "gnd"),
+                ],
+                &phases,
+            ),
+            ("lg", vec![bolted("a", "X1", "gnd")], &phases[..1]),
+        ],
+    );
+    // The cores' request carries each core's magnetizing, so this also sends
+    // `coupled_unit`'s `magnetizing` member.
+    let cores_request = request_of(&spec, B1_BANK_FAULTS);
+    let cores = run(&write("bank_fields_cores", &cores_request));
+    let bank_entry = r#""banks":[{"id":"t","cores":["t.a","t.b","t.c"],"notes":[]}]"#;
+    verdict(
+        "coupled-fields/magnetized-bank/the-bank-is-its-three-cores",
+        cores.exit_code == 0
+            && cores_request
+                .matches(r#""magnetizing":{"winding":"#)
+                .count()
+                == 3
+            && out.stdout.contains(bank_entry)
+            && out.stdout == cores.stdout.replacen("\"banks\":[]", bank_entry, 1),
+        &format!("exit {} {}", cores.exit_code, cores.stderr),
+    );
+}
+
+/// The B.1 bank request (grounded, nameplate) with its first `from` made
+/// `to`.
+fn bank_edit(from: &str, to: &str) -> String {
+    b1_bank_request(5.75, 1.0, true, "").replacen(from, to, 1)
+}
+
+/// The B.2b request (1.0/0.90 factors, nameplate) with its first `from`
+/// made `to`.
+fn unit_edit(from: &str, to: &str) -> String {
+    ct_request(&b2b_unit(2.0, (1.0, 0.9)), 7_200.0).replacen(from, to, 1)
+}
+
+/// The coupled-unit refusals of a request the verb understood (exit 4): a
+/// builder's typed refusal, with its fields, and a study on a gauge
+/// island.
+fn coupled_refusals() -> Vec<StudyRefusal> {
+    let (bank, unit) = (bank_edit, unit_edit);
+    let bare = ct_request(
+        &CentreTappedUnit {
+            halves: None,
+            ..b2b_unit(2.0, (1.0, 0.9))
+        },
+        7_200.0,
+    );
+    vec![
+        (
+            "centre-tap-without-half-windings",
+            bare,
+            4,
+            [
+                "acnet.missing_input",
+                r#""element":"t1","input":"half_winding_impedance""#,
+            ],
+        ),
+        (
+            "bank-three-limb-wye-wye",
+            bank(
+                r#""connection":"delta""#,
+                r#""connection":"wye","neutral":"N""#,
+            )
+            .replacen(
+                "\"clock\":1,\"core\":\"single_phase\"",
+                "\"clock\":0,\"core\":\"three_limb\"",
+                1,
+            ),
+            4,
+            [
+                "acnet.missing_input",
+                r#""element":"t","input":"zero_sequence_magnetizing""#,
+            ],
+        ),
+        (
+            "bank-clock-parity",
+            bank("\"clock\":1", "\"clock\":2"),
+            4,
+            ["acnet.bad_coupled_unit", "take an even clock number"],
+        ),
+        (
+            "centre-tap-zero-factor",
+            unit("\"k_x\":0.9", "\"k_x\":0.0"),
+            4,
+            ["acnet.bad_coupled_unit", "halves.x1x2.k_x"],
+        ),
+        (
+            "fault-on-a-gauge-island",
+            b1_bank_request(
+                5.75,
+                1.0,
+                false,
+                r#","faults":[{"id":"lg","branches":[{"id":"a","from":"X1","to":"gnd"}]}]"#,
+            ),
+            4,
+            ["acnet.island_common_mode", r#"faults[0] \"lg\": "#],
+        ),
+    ]
+}
+
+/// The malformed coupled-unit requests (exit 3).
+fn coupled_input_refusals() -> Vec<StudyRefusal> {
+    let (bank, unit) = (bank_edit, unit_edit);
+    let cores = request_of(&b1_bank_spec(5.75, 1.0, true), "");
+    vec![
+        (
+            "bank-connection-unknown",
+            bank(r#""connection":"delta""#, r#""connection":"zigzag""#),
+            3,
+            [
+                "acnet.input",
+                r#"elements[4].high.connection \"zigzag\" is not wye or delta"#,
+            ],
+        ),
+        (
+            "bank-wye-without-neutral",
+            bank(r#","neutral":"n""#, ""),
+            3,
+            [
+                "acnet.input",
+                "elements[4].low: missing required field neutral",
+            ],
+        ),
+        (
+            "bank-delta-with-neutral",
+            bank(
+                r#""connection":"delta""#,
+                r#""connection":"delta","neutral":"N""#,
+            ),
+            3,
+            [
+                "acnet.input",
+                r#"elements[4].high: unknown field \"neutral\""#,
+            ],
+        ),
+        (
+            "bank-clock-not-an-integer",
+            bank("\"clock\":1", "\"clock\":1.5"),
+            3,
+            [
+                "acnet.input",
+                "elements[4].clock must be a non-negative integer",
+            ],
+        ),
+        (
+            "bank-core-unknown",
+            bank("\"single_phase\"", "\"toroid\""),
+            3,
+            [
+                "acnet.input",
+                r#"elements[4].core \"toroid\" is not single_phase, three_limb, five_limb or shell"#,
+            ],
+        ),
+        (
+            "centre-tap-both-half-forms",
+            unit(
+                r#""halves":{"factors""#,
+                r#""halves":{"declared":{},"factors""#,
+            ),
+            3,
+            [
+                "acnet.input",
+                "elements[1].halves must hold exactly one of declared and factors",
+            ],
+        ),
+        (
+            "centre-tap-two-low-nodes",
+            unit(r#""low":["X1","gnd","X3"]"#, r#""low":["X1","X3"]"#),
+            3,
+            ["acnet.input", "elements[1].low must hold 3 names"],
+        ),
+        (
+            "centre-tap-one-tap",
+            unit(r#""taps":[1.0,1.0]"#, r#""taps":[1.0]"#),
+            3,
+            [
+                "acnet.input",
+                "elements[1].base.taps must be an array of 2 numbers",
+            ],
+        ),
+        (
+            "coupled-unit-unknown-field",
+            cores.replacen(
+                "\"kind\":\"coupled_unit\",",
+                "\"kind\":\"coupled_unit\",\"clock\":1,",
+                1,
+            ),
+            3,
+            ["acnet.input", r#"elements[4]: unknown field \"clock\""#],
+        ),
+        (
+            "coupled-unit-pair-of-three",
+            cores.replacen(r#""windings":["H","X"]"#, r#""windings":["H","X","Y"]"#, 1),
+            3,
+            [
+                "acnet.input",
+                "elements[4].leakage[0].windings must hold 2 names",
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn coupled_refusals_carry_stable_codes() {
+    for (name, body, code, needles) in coupled_refusals()
+        .into_iter()
+        .chain(coupled_input_refusals())
+    {
+        let out = run(&write(&format!("coupled_{name}"), &body));
+        verdict(
+            &format!("coupled-refuse/{name}"),
+            out.exit_code == code
+                && out.stdout.is_empty()
+                && needles.iter().all(|n| out.stderr.contains(n)),
+            &format!("exit {} {}", out.exit_code, out.stderr.trim()),
+        );
+    }
+    let help = cli("coupled-help", ["acnet".to_string(), "--help".to_string()]);
+    verdict(
+        "coupled-help",
+        [
+            "coupled_unit {s_rated_va",
+            "three_phase_bank {s_rated_va",
+            "centre_tapped_unit {s_rated_va",
+        ]
+        .iter()
+        .all(|k| help.stdout.contains(k)),
+        "documents the coupled-unit kinds",
+    );
 }
