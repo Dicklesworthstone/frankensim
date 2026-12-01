@@ -66,7 +66,11 @@ Each runtime owns a private `CancelGate::new_clock_free()` passed into `Cx` on e
 `#![deny(unsafe_code)]` across the crate. Zero `unsafe` blocks in library code (only the test-only `GlobalAlloc` counter in `tests/no_alloc.rs`).
 
 ## Feature flags
-None. `fs-system` is built with `features = ["plate-slices"]`; all dependencies are pure Franken workspace crates and `wasm32-unknown-unknown` compilation is checked.
+The default build enables `fs-system/plate-slices`. Enabling
+`fs-runtime/conduction-slices` also registers spatial finite-element thermal
+solids and mapped trace contacts with the same lowering path as the CLI.
+Thermocouples on these bodies report the capacitance-weighted mean temperature.
+The FE owner may allocate solver workspace during a step.
 
 ## Conformance tests
 - `descriptor::tests::canonical_json_writers_pin_exact_bytes`: byte-pin JSON checks.

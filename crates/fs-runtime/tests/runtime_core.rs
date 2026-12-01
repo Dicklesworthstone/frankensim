@@ -245,6 +245,27 @@ fn assert_registry_parity(
     rt
 }
 
+#[cfg(feature = "conduction-slices")]
+#[test]
+fn fe_contact_transfers_heat_between_nonmatching_meshes_in_the_runtime() {
+    let assembly = include_bytes!("../../../examples/assemblies/nonmatching_thermal_pair.fsim");
+    let rt = assert_registry_parity(
+        "nonmatching_thermal_pair",
+        assembly,
+        &[AL_PACK, ATKINS_PACK],
+        None,
+        0.05,
+        2,
+        &[],
+    );
+    let mut temperatures = [0.0; 2];
+    rt.read_probes(&mut temperatures).unwrap();
+    let [hot, cold] = temperatures;
+    assert!(290.0 < cold && cold < hot && hot < 305.0);
+    // Identical materials and volumes give equal heat capacities on both meshes.
+    assert!((hot + cold - 595.0).abs() < 1e-8);
+}
+
 #[test]
 fn all_ten_example_assemblies_match_cli_registry() {
     type SweepCase<'a> = (&'a str, &'a [u8], &'a [&'a [u8]], f64, usize, &'a [&'a str]);
