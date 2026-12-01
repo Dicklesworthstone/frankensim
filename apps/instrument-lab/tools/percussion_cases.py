@@ -1,12 +1,34 @@
 """Physical inputs for the fs-couple percussion bench. All dimensions below are estimates."""
 from pathlib import Path
+from typing import NamedTuple
 
 from percussion_radiation import public_radiation_card
 
 EXAMPLE = Path(__file__).resolve().parents[3] / "crates/fs-couple/examples/percussion"
-# Nominal shell diameter and depth, inches. Reuse the example's film, air and mesh.
-DRUMS = {"kick": (22, 16), "snare": (14, 6.5), "snare-off": (14, 6.5),
-         "tom-10": (10, 8), "tom-12": (12, 9), "tom-14": (14, 10), "floor-16": (16, 16)}
+
+
+# Nominal size, film and installed tension estimates from music_theory_data_tool
+# a4aefcb7d23f, skills/synth-audition/assets/frankensim-kit/{kick22,snare14,
+# tom10,tom12,tom14,floor16}.fsd. The native loss and ambient declarations
+# come from estimated_drum.fsd because no measured film/edge loss is supplied.
+class Drum(NamedTuple):
+    diameter_in: float
+    depth_in: float
+    batter_tension_n_m: int
+    resonant_tension_n_m: int
+    band_hz: tuple[int, int]
+    resonant_thickness_m: float = 0.000254
+
+
+SNARE = Drum(14, 6.5, 3000, 1500, (80, 800), 0.0000762)
+DRUMS = {
+    "kick": Drum(22, 16, 1300, 1100, (40, 300)),
+    "snare": SNARE, "snare-off": SNARE,
+    "tom-10": Drum(10, 8, 2600, 2600, (80, 700)),
+    "tom-12": Drum(12, 9, 2300, 2300, (65, 700)),
+    "tom-14": Drum(14, 12, 2100, 2100, (55, 550)),
+    "floor-16": Drum(16, 16, 1900, 1700, (45, 400)),
+}
 METAL = {"hihat-closed": 14, "hihat-open": 14, "hihat-pedal": 14, "crash": 16, "ride": 20}
 PIECES = tuple(DRUMS) + tuple(METAL)
 KIT_IDS = {"snare-off": "snare", "tom-10": "tom10", "tom-12": "tom12", "tom-14": "tom14",
@@ -32,12 +54,20 @@ def public_piece(piece, inputs):
     controls = ["--analytic-newton", "--impact-substeps", "8", "511"]
     mic = []
     if piece in DRUMS:
-        diameter, depth = DRUMS[piece]
-        radius = diameter * 0.0127
+        drum = DRUMS[piece]
+        radius = drum.diameter_in * 0.0127
         spec = inputs / f"{piece}.fsd"
-        write_card(spec, (["geometry", radius - 0.0075, depth * 0.0254, radius]
-                          if row[0] == "geometry" else row
-                          for row in rows(EXAMPLE / "estimated_drum.fsd")))
+        records = list(rows(EXAMPLE / "estimated_drum.fsd"))
+        for row in records:
+            if row[0] == "geometry":
+                row[1:] = [radius - 0.0075, drum.depth_in * 0.0254, radius]
+            elif row[:2] == ["head", "batter"]:
+                row[6] = drum.batter_tension_n_m
+            elif row[:2] == ["head", "resonant"]:
+                row[2], row[6] = drum.resonant_thickness_m, drum.resonant_tension_n_m
+            elif row[0] == "band_hz":
+                row[1:] = drum.band_hz
+        write_card(spec, records)
         controls += ["--drum-spec", str(spec)]
         command = "drum-stretch-mic"
         if piece.startswith("snare"):
