@@ -369,38 +369,78 @@ class AssemblyExplanation:
 
 @dataclass(frozen=True)
 class QoiDiffItem:
-    """Semantic comparison record for a single QoI."""
+    """Retained QoI comparison; missing values and unavailable deltas stay None.
+
+    Original nominal values keep their original units. A converted delta has
+    its own delta_unit; the client never converts or recomputes it.
+    """
     name: str
-    unit_left: str
-    unit_right: str
-    nominal_left: float
-    nominal_right: float
-    delta: float
-    rel_delta: float
-    color_left: str
-    color_right: str
+    unit_left: Optional[str]
+    unit_right: Optional[str]
+    nominal_left: Optional[float]
+    nominal_right: Optional[float]
+    delta: Optional[float]
+    rel_delta: Optional[float]
+    color_left: Optional[str]
+    color_right: Optional[str]
     color_evolution: str
+    classification: str
+    delta_unit: Optional[str] = None
+    comparison_reason: Optional[str] = None
+    identity_same: Optional[bool] = None
+
+
+@dataclass(frozen=True)
+class SystemDiffItem:
+    """One composition-kernel state or conservation-total comparison.
+
+    Names and numbers are the producer's retained fields. This projection
+    supplies no evidence color or unit metadata beyond the native payload.
+    """
+    name: str
+    left: Optional[float]
+    right: Optional[float]
+    delta: Optional[float]
+    rel_delta: Optional[float]
     classification: str
 
 
 @dataclass(frozen=True)
 class CompareResult:
-    """Outcome of semantic run comparison."""
+    """Native project or composition-kernel comparison, without replaying physics.
+
+    Project-only and system-only metadata stays None when the producer does
+    not supply it. raw retains the complete native result for other sections.
+    """
     status: str
     command: str
     left_run: str
     right_run: str
     summary: str
-    qoi_count: int
+    qoi_count: Optional[int]
     qoi_diffs: List[QoiDiffItem] = field(default_factory=list)
     #: True when any retained receipt row differs between the two runs.
-    changed: bool = False
+    changed: Optional[bool] = None
     #: Canonical project hashes of the two runs; a design change is a
     #: different project hash, so they may differ.
-    project_hash_left: str = ""
-    project_hash_right: str = ""
-    same_project: bool = True
+    project_hash_left: Optional[str] = None
+    project_hash_right: Optional[str] = None
+    same_project: Optional[bool] = None
     authority: str = "projection-of-retained-receipts"
     no_claim: str = ""
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    verification: Optional[str] = None
+    requirements: List[Dict[str, Any]] = field(default_factory=list)
+    budget_terms: List[Dict[str, Any]] = field(default_factory=list)
+    materials: Dict[str, Any] = field(default_factory=dict)
+    stages: List[Dict[str, Any]] = field(default_factory=list)
+    driver: Optional[str] = None
+    scene_hash_left: Optional[str] = None
+    scene_hash_right: Optional[str] = None
+    same_scene: Optional[bool] = None
+    steps_left: Optional[int] = None
+    steps_right: Optional[int] = None
+    states: List[SystemDiffItem] = field(default_factory=list)
+    totals: List[SystemDiffItem] = field(default_factory=list)
+    raw: Dict[str, Any] = field(default_factory=dict)

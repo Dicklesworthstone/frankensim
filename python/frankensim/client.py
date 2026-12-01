@@ -589,8 +589,14 @@ class FrankenSimClient:
         strict: bool = True,
         timeout_s: Optional[float] = None,
     ) -> CompareResult:
-        """Semantically compare two retained simulation runs or packages."""
-        from .models import CompareResult, QoiDiffItem
+        """Compare retained project runs or composition-kernel system-* runs.
+
+        Project results expose QoIs, requirement decisions, budgets, materials
+        and stage changes. System results expose states and conservation totals.
+        Missing values and undefined deltas remain None, including relative
+        changes from zero and affine temperatures. No physics is replayed here.
+        """
+        from .models import CompareResult, QoiDiffItem, SystemDiffItem
 
         args = ["compare", left_run, right_run]
         if ledger_path is not None:
@@ -598,43 +604,65 @@ class FrankenSimClient:
 
         exit_code, data, diagnostics, _, stderr_raw = self._execute(args, timeout_s=timeout_s)
 
+        if strict and exit_code != ExitCode.SUCCESS:
+            self._raise_for_exit_code(exit_code, diagnostics, stderr_raw)
+
         qoi_diffs = []
         for q in data.get("qoi_diffs", []):
             qoi_diffs.append(
                 QoiDiffItem(
                     name=q.get("name", ""),
-                    unit_left=q.get("unit_left", ""),
-                    unit_right=q.get("unit_right", ""),
-                    nominal_left=float(q.get("nominal_left", 0.0)),
-                    nominal_right=float(q.get("nominal_right", 0.0)),
-                    delta=float(q.get("delta", 0.0)),
-                    rel_delta=float(q.get("rel_delta", 0.0)),
-                    color_left=q.get("color_left", "unspecified"),
-                    color_right=q.get("color_right", "unspecified"),
+                    unit_left=q.get("unit_left"),
+                    unit_right=q.get("unit_right"),
+                    nominal_left=q.get("nominal_left"),
+                    nominal_right=q.get("nominal_right"),
+                    delta=q.get("delta"),
+                    rel_delta=q.get("rel_delta"),
+                    color_left=q.get("color_left"),
+                    color_right=q.get("color_right"),
                     color_evolution=q.get("color_evolution", "same"),
                     classification=q.get("classification", "same"),
+                    delta_unit=q.get("delta_unit"),
+                    comparison_reason=q.get("comparison_reason"),
+                    identity_same=q.get("identity_same"),
                 )
             )
 
-        result = CompareResult(
+        def system_rows(key: str) -> List[SystemDiffItem]:
+            return [SystemDiffItem(
+                name=row["name"], left=row.get("left"), right=row.get("right"),
+                delta=row.get("delta"), rel_delta=row.get("rel_delta"),
+                classification=row["classification"],
+            ) for row in data.get(key, [])]
+
+        return CompareResult(
             status=data.get("status", "unknown"),
             command="compare",
             left_run=data.get("left_run", left_run),
             right_run=data.get("right_run", right_run),
             summary=data.get("summary", ""),
-            qoi_count=int(data.get("qoi_count", len(qoi_diffs))),
+            qoi_count=data.get("qoi_count"),
             qoi_diffs=qoi_diffs,
-            changed=bool(data.get("changed", False)),
-            project_hash_left=data.get("project_hash_left", ""),
-            project_hash_right=data.get("project_hash_right", ""),
-            same_project=bool(data.get("same_project", True)),
+            changed=data.get("changed"),
+            project_hash_left=data.get("project_hash_left"),
+            project_hash_right=data.get("project_hash_right"),
+            same_project=data.get("same_project"),
             authority=data.get("authority", "none"),
             no_claim=data.get("no_claim", ""),
             exit_code=exit_code,
             diagnostics=diagnostics,
+            verification=data.get("verification"),
+            requirements=data.get("requirements", []),
+            budget_terms=data.get("budget_terms", []),
+            materials=data.get("materials", {}),
+            stages=data.get("stages", []),
+            driver=data.get("driver"),
+            scene_hash_left=data.get("scene_hash_left"),
+            scene_hash_right=data.get("scene_hash_right"),
+            same_scene=data.get("same_scene"),
+            steps_left=data.get("steps_left"),
+            steps_right=data.get("steps_right"),
+            states=system_rows("states"),
+            totals=system_rows("totals"),
+            raw=data,
         )
-
-        if strict and exit_code != ExitCode.SUCCESS:
-            self._raise_for_exit_code(exit_code, diagnostics, stderr_raw)
-
-        return result
