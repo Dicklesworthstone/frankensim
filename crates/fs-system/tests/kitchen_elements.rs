@@ -843,6 +843,44 @@ fn utility_demand_meter_exact_15min_rolling_window_booster_spike_conformance_and
     });
 }
 
+#[test]
+fn utility_meter_latches_interior_peak_and_differentiates_the_active_window() {
+    let meter = UtilityDemandMeterComponent::standard_15min().expect("meter");
+    with_cx(|cx| {
+        let step = |old: &UtilityDemandMeterState, dt_s, kw| {
+            let mut new = UtilityDemandMeterState::zero();
+            meter
+                .propose(old, dt_s, &[kw, 0.0], &mut new, &mut [0.0; 5], cx)
+                .unwrap();
+            new
+        };
+
+        // At t=900 s the window contains 600 s at 12 kW and 300 s at 6 kW.
+        // When the first segment begins to expire, the average falls again.
+        let old = step(&UtilityDemandMeterState::zero(), 600.0, 12.0);
+        for dt_s in [600.0, 900.0, 1_800.0] {
+            let coarse = step(&old, dt_s, 6.0);
+            let at_peak = step(&old, 300.0, 6.0);
+            let refined = step(&at_peak, dt_s - 300.0, 6.0);
+            assert_close(coarse.peak_demand_kw, 10.0, 1.0e-12, "peak at t=900");
+            assert_eq!(coarse, refined);
+
+            let case = Case {
+                state: &old,
+                stale: &coarse,
+                dt_s,
+                inputs: &[6.0, 0.01],
+            };
+            check_port_tangent(&meter, &case, 1.0e-7, 1.0e-8, cx).expect("interior peak tangent");
+            let mut jv = [0.0; 5];
+            meter
+                .jvp(&old, dt_s, case.inputs, &[1.0, 0.0], &mut jv, cx)
+                .unwrap();
+            assert_close(jv[1], 300.0 / 900.0, 1.0e-12, "peak sensitivity");
+        }
+    });
+}
+
 // ===========================================================================
 // 9. GasManifoldComponent: monotonic Darcy-Weisbach pressure drop & burner BTU
 //    droop across 1..6 parallel valves (NG 7"->4" W.C. & LPG 11"->10" W.C.)

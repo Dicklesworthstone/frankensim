@@ -446,6 +446,25 @@ fn rolling_15min_peak_matches_the_duty_schedule() {
 }
 
 #[test]
+fn rolling_peak_between_duty_samples_is_reported() {
+    // At t=900 s the 10.8 kW combi has run for 600 s at full power
+    // and 300 s at half power. Both sampled endpoint averages are 7.2 kW.
+    let op = o(&[(
+        "duty_profile",
+        o(&[
+            ("step_s", n(600.0)),
+            (
+                "fixtures",
+                o(&[("combi-6pan-1", JsonValue::Array(vec![n(1.0), n(0.5)]))]),
+            ),
+        ]),
+    )]);
+    let report = screen(exemplar("mall_qsr_400"), Some(op));
+    assert!((num(at(&report, &["demand", "peak_15min_kw"])) - 9.0).abs() < 1.0e-3);
+    assert!((num(at(&report, &["demand", "energy_kwh"])) - 2.7).abs() < 1.0e-3);
+}
+
+#[test]
 fn cli_writes_the_report_file() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("kitchen_run_cli");
     let req = dir.join("request.json");

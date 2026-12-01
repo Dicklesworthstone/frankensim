@@ -12,6 +12,8 @@ use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_math::det;
 use fs_ports::component::{Class, Component, EndOfStep, PortSpec, PortTangent, Proposal, Receipt};
 
+use crate::ledger::Sum;
+
 use super::{
     KitchenElementError, check_len, finite, inputs_finite, non_negative, positive, signal_in_port,
     signal_out_port, unit_interval,
@@ -552,57 +554,94 @@ impl UtilityDemandMeterComponent {
         self.window_s
     }
 
-    /// Exact sliding-window update returning `(trimmed_segments, rolling_demand_kw)`.
-    fn advance_window(
+    /// Retain the suffix needed by the next step, coalescing adjacent equal loads.
+    fn retain_window(
         &self,
-        old_segments: &[(f64, f64)],
+        old: &UtilityDemandMeterState,
         dt_s: f64,
         power_kw: f64,
-    ) -> Result<(Vec<(f64, f64)>, f64), KitchenElementError> {
-        // Walk backwards from newest (this step) accumulating up to `self.window_s`.
-        let mut remaining = self.window_s;
-        let mut rev_kept: Vec<(f64, f64)> = Vec::with_capacity(old_segments.len() + 1);
-
-        let take_new = dt_s.min(remaining);
-        if take_new > 0.0 {
-            rev_kept.push((take_new, power_kw));
-            remaining -= take_new;
-        }
-        for &(seg_dt, seg_kw) in old_segments.iter().rev() {
+    ) -> Vec<(f64, f64)> {
+        let new_s = dt_s.min(self.window_s);
+        let mut kept = vec![(new_s, power_kw)];
+        let mut remaining = self.window_s - new_s;
+        for &(seg_s, seg_kw) in old.window_segments.iter().rev() {
             if remaining <= 0.0 {
                 break;
             }
-            let take = seg_dt.min(remaining);
-            if take > 0.0 {
-                // Coalesce contiguous equal-power segments for bounded memory.
-                if let Some(last) = rev_kept.last_mut()
-                    && last.1.to_bits() == seg_kw.to_bits()
-                {
-                    last.0 += take;
-                } else {
-                    rev_kept.push((take, seg_kw));
-                }
-                remaining -= take;
-            }
-        }
-        rev_kept.reverse();
-
-        // Neumaier-compensated energy integral over the exact trailing window.
-        let mut sum = 0.0_f64;
-        let mut comp = 0.0_f64;
-        for &(seg_dt, seg_kw) in &rev_kept {
-            let term = seg_dt * seg_kw;
-            let t = sum + term;
-            if sum.abs() >= term.abs() {
-                comp += (sum - t) + term;
+            let take = seg_s.min(remaining);
+            if let Some(last) = kept.last_mut()
+                && last.1.to_bits() == seg_kw.to_bits()
+            {
+                last.0 += take;
             } else {
-                comp += (term - t) + sum;
+                kept.push((take, seg_kw));
             }
-            sum = t;
+            remaining -= take;
         }
-        let rolling_kw = finite("rolling_demand_kw [kW]", (sum + comp) / self.window_s)?;
-        Ok((rev_kept, rolling_kw.max(0.0)))
+        kept.reverse();
+        kept
     }
+
+    /// With constant incoming power, the trailing average is piecewise linear.
+    /// Its extrema occur at step endpoints or when a historical load edge
+    /// leaves the window. At an edge, the window holds a suffix of the old
+    /// history and `elapsed_s` of the new load. Missing pre-start history
+    /// contributes zero. After a full window only the new load remains.
+    fn read_window(
+        &self,
+        old: &UtilityDemandMeterState,
+        dt_s: f64,
+        power_kw: f64,
+    ) -> Result<WindowReading, KitchenElementError> {
+        let new_s = dt_s.min(self.window_s);
+        let keep_s = self.window_s - new_s;
+        let mut suffix_s = Sum::default();
+        let mut suffix_kws = Sum::default();
+        let mut end_kws = Sum::default();
+        end_kws.add(new_s * power_kw);
+        let mut peak_kw = old.peak_demand_kw;
+        let mut peak_fraction = 0.0;
+
+        for &(seg_s, seg_kw) in old.window_segments.iter().rev() {
+            let retained_s = suffix_s.interval_to(keep_s);
+            if retained_s > 0.0 {
+                end_kws.add(retained_s.min(seg_s) * seg_kw);
+            }
+            suffix_s.add(seg_s);
+            let elapsed_s = suffix_s.interval_to(self.window_s);
+            if elapsed_s <= 0.0 {
+                break;
+            }
+            suffix_kws.add(seg_s * seg_kw);
+            if elapsed_s < new_s {
+                let mut window_kws = suffix_kws;
+                window_kws.add(elapsed_s * power_kw);
+                let kw = finite("peak_demand_kw [kW]", window_kws.value() / self.window_s)?;
+                if kw > peak_kw {
+                    peak_kw = kw;
+                    peak_fraction = elapsed_s / self.window_s;
+                }
+            }
+        }
+        let rolling_kw = finite("rolling_demand_kw [kW]", end_kws.value() / self.window_s)?;
+        if rolling_kw > peak_kw {
+            peak_kw = rolling_kw;
+            peak_fraction = new_s / self.window_s;
+        }
+        Ok(WindowReading {
+            rolling_kw,
+            peak_kw,
+            peak_fraction,
+        })
+    }
+}
+
+struct WindowReading {
+    rolling_kw: f64,
+    peak_kw: f64,
+    // Sensitivity to the current load at the active peak. Ties with the
+    // previously latched peak keep its zero sensitivity.
+    peak_fraction: f64,
 }
 
 impl Component for UtilityDemandMeterComponent {
@@ -706,9 +745,9 @@ impl Component for UtilityDemandMeterComponent {
         let power_kw = non_negative("electric_power_kw [kW]", inputs[0])?;
         let gas_m3_s = non_negative("gas_flow_m3_s [m^3/s]", inputs[1])?;
 
-        let (window_segments, rolling_demand_kw) =
-            self.advance_window(&old.window_segments, dt_s, power_kw)?;
-        let peak_demand_kw = old.peak_demand_kw.max(rolling_demand_kw);
+        let reading = self.read_window(old, dt_s, power_kw)?;
+        let rolling_demand_kw = reading.rolling_kw;
+        let peak_demand_kw = reading.peak_kw;
         let cumulative_kwh = finite(
             "cumulative_kwh [kWh]",
             old.cumulative_kwh + power_kw * (dt_s / 3600.0),
@@ -723,7 +762,7 @@ impl Component for UtilityDemandMeterComponent {
         )?;
 
         *new = UtilityDemandMeterState {
-            window_segments,
+            window_segments: self.retain_window(old, dt_s, power_kw),
             rolling_demand_kw,
             peak_demand_kw,
             cumulative_kwh,
@@ -764,15 +803,11 @@ impl PortTangent for UtilityDemandMeterComponent {
         non_negative("gas_flow_m3_s [m^3/s]", inputs[1])?;
         inputs_finite(d_inputs)?;
 
-        let (_, rolling_kw) = self.advance_window(&old.window_segments, dt_s, power_kw)?;
+        let reading = self.read_window(old, dt_s, power_kw)?;
         let w_frac = dt_s.min(self.window_s) / self.window_s;
         let d_roll = finite("d_rolling_kw", w_frac * d_inputs[0])?;
         d_outputs[0] = d_roll;
-        d_outputs[1] = if rolling_kw > old.peak_demand_kw {
-            d_roll
-        } else {
-            0.0
-        };
+        d_outputs[1] = finite("d_peak_kw", reading.peak_fraction * d_inputs[0])?;
         d_outputs[2] = finite("d_kwh", (dt_s / 3600.0) * d_inputs[0])?;
         d_outputs[3] = finite("d_gas_m3", dt_s * d_inputs[1])?;
         d_outputs[4] = finite("d_gas_therms", dt_s * self.therms_per_m3 * d_inputs[1])?;
@@ -803,16 +838,12 @@ impl PortTangent for UtilityDemandMeterComponent {
         non_negative("gas_flow_m3_s [m^3/s]", inputs[1])?;
         inputs_finite(bar_outputs)?;
 
-        let (_, rolling_kw) = self.advance_window(&old.window_segments, dt_s, power_kw)?;
+        let reading = self.read_window(old, dt_s, power_kw)?;
         let w_frac = dt_s.min(self.window_s) / self.window_s;
-        let peak_active = if rolling_kw > old.peak_demand_kw {
-            1.0
-        } else {
-            0.0
-        };
         bar_inputs[0] = finite(
             "bar power_kw",
-            w_frac * (bar_outputs[0] + peak_active * bar_outputs[1])
+            w_frac * bar_outputs[0]
+                + reading.peak_fraction * bar_outputs[1]
                 + (dt_s / 3600.0) * bar_outputs[2],
         )?;
         bar_inputs[1] = finite(
