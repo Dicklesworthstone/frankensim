@@ -138,31 +138,62 @@ fn closed_taper_conserves_species_and_energy_and_reproduces_entropy_contraction(
             })
             .unzip();
         let mut rates = vec![0.0; states.len() * 4];
-        let report = spatial.residual(&states, &mut rates, || false).unwrap();
-        let mut conserved_rates = [0.0; 4];
-        let mut entropy_rate = 0.0;
-        for ((&volume, rate), conjugate) in spatial
-            .nodal_volumes_m3()
-            .iter()
-            .zip(rates.chunks_exact(4))
-            .zip(conjugates)
-        {
-            for k in 0..4 {
-                conserved_rates[k] += volume * rate[k];
-                entropy_rate += volume * rate[k] * conjugate[k];
+        let dg_report = spatial.residual(&states, &mut rates, || false).unwrap();
+        let dg = rates.clone();
+        let mut subcells = vec![0.0; rates.len()];
+        for blend in [[0.0; 3], [1.0; 3], [0.0, 0.4, 1.0]] {
+            let report = spatial
+                .residual_with_subcell_blend(&states, &blend, &mut rates, || false)
+                .unwrap();
+            if blend == [0.0; 3] {
+                assert_eq!(report, dg_report);
+                assert!(
+                    rates
+                        .iter()
+                        .zip(&dg)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+                assert_eq!(report.subcell_entropy_production_w_k, 0.0);
+            } else {
+                assert!(report.subcell_entropy_production_w_k > 0.0);
             }
+            if blend == [1.0; 3] {
+                assert_eq!(report.volume_entropy_defect_w_k, 0.0);
+                subcells.copy_from_slice(&rates);
+            }
+            let mut conserved_rates = [0.0; 4];
+            let mut entropy_rate = 0.0;
+            for (i, ((&volume, rate), conjugate)) in spatial
+                .nodal_volumes_m3()
+                .iter()
+                .zip(rates.chunks_exact(4))
+                .zip(&conjugates)
+                .enumerate()
+            {
+                for k in 0..4 {
+                    conserved_rates[k] += volume * rate[k];
+                    entropy_rate += volume * rate[k] * conjugate[k];
+                    if blend == [0.0, 0.4, 1.0] {
+                        let theta = blend[i / (order + 1)];
+                        let expected = (1.0 - theta) * dg[i * 4 + k] + theta * subcells[i * 4 + k];
+                        assert!((rate[k] - expected).abs() < 2e-11);
+                    }
+                }
+            }
+            let defect = entropy_rate
+                + report.face_entropy_production_w_k
+                + report.volume_entropy_defect_w_k
+                + report.subcell_entropy_production_w_k;
+            println!(
+                "order={order} blend={blend:?} totals={conserved_rates:?} entropy={entropy_rate:e} report={report:?} closure={defect:e}"
+            );
+            for k in [0, 1, 3] {
+                assert!(conserved_rates[k].abs() < 2e-13);
+            }
+            assert!(report.face_entropy_production_w_k > 1e-4);
+            assert!(report.volume_entropy_defect_w_k.abs() < 2e-13);
+            assert!(defect.abs() < 2e-13);
         }
-        let defect =
-            entropy_rate + report.face_entropy_production_w_k + report.volume_entropy_defect_w_k;
-        println!(
-            "order={order} totals={conserved_rates:?} entropy={entropy_rate:e} report={report:?} closure={defect:e}"
-        );
-        for k in [0, 1, 3] {
-            assert!(conserved_rates[k].abs() < 2e-13);
-        }
-        assert!(report.face_entropy_production_w_k > 1e-4);
-        assert!(report.volume_entropy_defect_w_k.abs() < 2e-13);
-        assert!(defect.abs() < 2e-13);
     }
 }
 
@@ -175,11 +206,15 @@ fn taper_balances_rest_and_includes_the_axial_area_source() {
     let mut spatial = duct.nonlinear_euler_spatial(&gas).unwrap();
     let rest = state(&gas, [0.8, 0.4], 0.0, 2.0);
     let mut rates = vec![0.0; positions.len() * 4];
-    let report = spatial
-        .residual(&vec![rest; positions.len()], &mut rates, || false)
-        .unwrap();
-    assert!(rates.iter().all(|rate| rate.abs() < 1e-12));
-    assert_eq!(report.face_entropy_production_w_k, 0.0);
+    let states = vec![rest; positions.len()];
+    for blend in [[0.0; 3], [1.0; 3], [0.0, 0.4, 1.0]] {
+        let report = spatial
+            .residual_with_subcell_blend(&states, &blend, &mut rates, || false)
+            .unwrap();
+        assert!(rates.iter().all(|rate| rate.abs() < 1e-12));
+        assert_eq!(report.face_entropy_production_w_k, 0.0);
+        assert_eq!(report.subcell_entropy_production_w_k, 0.0);
+    }
 
     let u = 0.7;
     let moving = state(&gas, [0.8, 0.4], u, 2.0);
@@ -247,16 +282,25 @@ fn unsupported_geometry_and_failed_residuals_preserve_the_caller_state() {
     let mut states = vec![state(&gas, [0.8, 0.4], 0.2, 3.0); count];
     let mut good = vec![0.0; count * 4];
     let mut polls = 0;
+    let blend = [0.0, 0.4, 1.0];
     spatial
-        .residual(&states, &mut good, || {
+        .residual_with_subcell_blend(&states, &blend, &mut good, || {
             polls += 1;
             false
         })
         .unwrap();
     let mut out = vec![4.0; count * 4];
+    for blend in [&[0.0, 1.0][..], &[0.0, -0.1, 0.5], &[1.0, f64::NAN, 1.0]] {
+        assert!(
+            spatial
+                .residual_with_subcell_blend(&states, blend, &mut out, || false)
+                .is_err()
+        );
+        assert!(out.iter().all(|&rate| rate == 4.0));
+    }
     let mut observed = 0;
     assert_eq!(
-        spatial.residual(&states, &mut out, || {
+        spatial.residual_with_subcell_blend(&states, &blend, &mut out, || {
             observed += 1;
             observed == polls
         }),
@@ -264,9 +308,15 @@ fn unsupported_geometry_and_failed_residuals_preserve_the_caller_state() {
     );
     assert!(out.iter().all(|&rate| rate == 4.0));
     states[1].energy = f64::NAN;
-    assert!(spatial.residual(&states, &mut out, || false).is_err());
+    assert!(
+        spatial
+            .residual_with_subcell_blend(&states, &blend, &mut out, || false)
+            .is_err()
+    );
     assert!(out.iter().all(|&rate| rate == 4.0));
     states[1] = states[0].clone();
-    spatial.residual(&states, &mut out, || false).unwrap();
+    spatial
+        .residual_with_subcell_blend(&states, &blend, &mut out, || false)
+        .unwrap();
     assert_eq!(good, out);
 }

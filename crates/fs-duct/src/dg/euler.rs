@@ -4,7 +4,7 @@
 //! from the source gas. Their unequal pressure forces include the geometric
 //! momentum source. Equal-area interfaces use the entropy-stable gas flux.
 
-use super::{DgBoundary, DgDuct, DgMedium, GasState, MAX_DG_ORDER};
+use super::{DgBoundary, DgDuct, DgMedium, GasState, LglRule, MAX_DG_ORDER};
 use fs_gas::multicomponent::{Cell, Conserved, Error, MAX_SPECIES, MixtureGas};
 
 const MAX_COMPONENTS: usize = MAX_SPECIES + 2;
@@ -16,6 +16,8 @@ pub struct DgEulerSpatialReport {
     pub maximum_signal_speed_m_s: f64,
     /// Production by all interior faces and reflecting ends [W/K].
     pub face_entropy_production_w_k: f64,
+    /// Weighted production at subcell faces within elements [W/K].
+    pub subcell_entropy_production_w_k: f64,
     /// Weighted entropy-conservative volume-pair defects [W/K].
     pub volume_entropy_defect_w_k: f64,
 }
@@ -23,12 +25,13 @@ pub struct DgEulerSpatialReport {
 /// Closed, inviscid Euler spatial operator with a reusable residual workspace.
 ///
 /// The caller supplies conservative densities in element-major LGL order.
-/// This operator evaluates their instantaneous rates. Time advancement,
-/// subcell limiting and external work enter through separate discretizations.
+/// This operator evaluates their instantaneous rates with optional subcell
+/// blending. Time advancement and external work have separate discretizations.
 pub struct DgEulerSpatial<'a> {
     duct: &'a DgDuct<GasState>,
     gas: &'a MixtureGas,
     volumes: Vec<f64>,
+    face_areas: Vec<f64>,
     exterior_fluxes: Vec<f64>,
     trial: Vec<f64>,
 }
@@ -58,6 +61,7 @@ impl DgDuct<GasState> {
         }
         let m = gas.species_count() + 2;
         let mut volumes = Vec::with_capacity(self.field_dofs);
+        let mut face_areas = Vec::with_capacity(self.elements.len() + 1);
         let mut previous_area: Option<f64> = None;
         for element in &self.elements {
             let first_area = element.areas[0];
@@ -68,6 +72,7 @@ impl DgDuct<GasState> {
                     "full-energy Euler DG requires a junction law for discontinuous area",
                 ));
             }
+            face_areas.push(previous_area.map_or(first_area, |area| 0.5 * area + 0.5 * first_area));
             previous_area = element.areas.last().copied();
             for (&weight, &area) in self.lgl.weights.iter().zip(&element.areas) {
                 let volume = 0.5 * element.length * weight * area;
@@ -77,11 +82,14 @@ impl DgDuct<GasState> {
                 volumes.push(volume);
             }
         }
+        face_areas.push(previous_area.expect("admitted duct has elements"));
+        let exterior_fluxes = vec![0.0; face_areas.len() * m];
         Ok(DgEulerSpatial {
             duct: self,
             gas,
             volumes,
-            exterior_fluxes: vec![0.0; (self.elements.len() + 1) * m],
+            face_areas,
+            exterior_fluxes,
             trial: vec![0.0; self.field_dofs * m],
         })
     }
@@ -101,6 +109,23 @@ impl DgEulerSpatial<'_> {
         &mut self,
         states: &[Conserved],
         out: &mut [f64],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<DgEulerSpatialReport, Error> {
+        self.residual_with_subcell_blend(states, &[], out, cancelled)
+    }
+
+    /// Evaluate the same rates with one subcell fraction in [0, 1] per element.
+    ///
+    /// An empty slice selects pure DG everywhere. Both residuals use the same
+    /// element face flux, so a blend can vary between elements and still
+    /// conserve species and total energy. Refusal leaves the output untouched.
+    /// The fraction selects spatial dissipation. A caller still needs a
+    /// finite-step caloric and positivity check.
+    pub fn residual_with_subcell_blend(
+        &mut self,
+        states: &[Conserved],
+        subcell_fractions: &[f64],
+        out: &mut [f64],
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<DgEulerSpatialReport, Error> {
         if states.len() != self.volumes.len() || out.len() != self.trial.len() {
@@ -109,26 +134,26 @@ impl DgEulerSpatial<'_> {
         let n = self.duct.lgl.nodes.len();
         let m = self.gas.species_count() + 2;
         let elements = &self.duct.elements;
+        if !subcell_fractions.is_empty()
+            && (subcell_fractions.len() != elements.len()
+                || subcell_fractions.iter().any(|x| !(0.0..=1.0).contains(x)))
+        {
+            return Err(Error::Invalid("full-energy Euler DG subcell fractions"));
+        }
         let mut report = DgEulerSpatialReport::default();
         // Each interior flux has one owner and is applied to both traces.
         for (face, flux) in self.exterior_fluxes.chunks_exact_mut(m).enumerate() {
-            let (left, right, area, entropy_weight) = if face == 0 {
+            let area = self.face_areas[face];
+            let (left, right, entropy_weight) = if face == 0 {
                 let interior = states[0].as_cell();
-                (mirror(interior), interior, elements[0].areas[0], 0.5)
+                (mirror(interior), interior, 0.5)
             } else if face == elements.len() {
                 let interior = states[face * n - 1].as_cell();
-                (
-                    interior,
-                    mirror(interior),
-                    elements[face - 1].areas[n - 1],
-                    0.5,
-                )
+                (interior, mirror(interior), 0.5)
             } else {
-                let area = 0.5 * elements[face - 1].areas[n - 1] + 0.5 * elements[face].areas[0];
                 (
                     states[face * n - 1].as_cell(),
                     states[face * n].as_cell(),
-                    area,
                     1.0,
                 )
             };
@@ -147,53 +172,39 @@ impl DgEulerSpatial<'_> {
             }
         }
 
-        let lgl = &self.duct.lgl;
-        let mut diagonal = [[0.0; MAX_COMPONENTS]; MAX_DG_ORDER + 1];
-        let mut left_flux = [0.0; MAX_COMPONENTS];
-        let mut right_flux = [0.0; MAX_COMPONENTS];
         for (e, element) in elements.iter().enumerate() {
             let first = e * n;
             let states = &states[first..first + n];
             let rates = &mut self.trial[first * m..(first + n) * m];
             rates.fill(0.0);
-            for (i, state) in states.iter().enumerate() {
-                let physical = self.gas.entropy_conservative_flux(
-                    state.as_cell(),
-                    state.as_cell(),
-                    &mut diagonal[i][..m],
-                    &mut cancelled,
-                )?;
-                report.maximum_signal_speed_m_s =
-                    report.maximum_signal_speed_m_s.max(physical.signal_speed);
-                for value in &mut diagonal[i][..m] {
-                    *value *= element.areas[i];
-                }
-            }
-            for i in 0..n {
-                for j in i + 1..n {
-                    let pair = self.gas.quasi_1d_entropy_conservative_flux(
-                        states[i].as_cell(),
-                        states[j].as_cell(),
-                        [element.areas[i], element.areas[j]],
-                        &mut left_flux[..m],
-                        &mut right_flux[..m],
-                        &mut cancelled,
-                    )?;
-                    let qi = lgl.weights[i] * lgl.diff_matrix[i * n + j];
-                    let qj = lgl.weights[j] * lgl.diff_matrix[j * n + i];
-                    report.volume_entropy_defect_w_k +=
-                        2.0 * qi * pair.entropy_conservative_residual_w_k;
-                    for k in 0..m {
-                        rates[i * m + k] -= 2.0 * qi * (left_flux[k] - diagonal[i][k]);
-                        rates[j * m + k] -= 2.0 * qj * (right_flux[k] - diagonal[j][k]);
-                    }
-                }
-            }
             let left = &self.exterior_fluxes[e * m..][..m];
             let right = &self.exterior_fluxes[(e + 1) * m..][..m];
-            for k in 0..m {
-                rates[k] += left[k] - diagonal[0][k];
-                rates[(n - 1) * m + k] -= right[k] - diagonal[n - 1][k];
+            let blend = subcell_fractions.get(e).copied().unwrap_or(0.0);
+            if blend < 1.0 {
+                let (speed, defect) = dg_rates(
+                    self.gas,
+                    &self.duct.lgl,
+                    states,
+                    &element.areas,
+                    [left, right],
+                    rates,
+                    &mut cancelled,
+                )?;
+                report.maximum_signal_speed_m_s = report.maximum_signal_speed_m_s.max(speed);
+                report.volume_entropy_defect_w_k += (1.0 - blend) * defect;
+            }
+            if blend > 0.0 {
+                let (speed, production) = add_subcell_rates(
+                    self.gas,
+                    states,
+                    &element.areas,
+                    [(self.face_areas[e], left), (self.face_areas[e + 1], right)],
+                    rates,
+                    blend,
+                    &mut cancelled,
+                )?;
+                report.maximum_signal_speed_m_s = report.maximum_signal_speed_m_s.max(speed);
+                report.subcell_entropy_production_w_k += blend * production;
             }
             for (i, rate) in rates.chunks_exact_mut(m).enumerate() {
                 for value in rate {
@@ -203,6 +214,7 @@ impl DgEulerSpatial<'_> {
         }
         if !report.face_entropy_production_w_k.is_finite()
             || !report.volume_entropy_defect_w_k.is_finite()
+            || !report.subcell_entropy_production_w_k.is_finite()
             || !self.trial.iter().all(|value| value.is_finite())
         {
             return Err(Error::Invalid("nonfinite full-energy Euler DG residual"));
@@ -213,6 +225,120 @@ impl DgEulerSpatial<'_> {
         out.copy_from_slice(&self.trial);
         Ok(report)
     }
+}
+
+fn dg_rates(
+    gas: &MixtureGas,
+    lgl: &LglRule,
+    states: &[Conserved],
+    areas: &[f64],
+    [left, right]: [&[f64]; 2],
+    rates: &mut [f64],
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(f64, f64), Error> {
+    let n = states.len();
+    let m = gas.species_count() + 2;
+    let mut speed: f64 = 0.0;
+    let mut defect = 0.0;
+    let mut diagonal = [[0.0; MAX_COMPONENTS]; MAX_DG_ORDER + 1];
+    for (i, state) in states.iter().enumerate() {
+        let physical = gas.entropy_conservative_flux(
+            state.as_cell(),
+            state.as_cell(),
+            &mut diagonal[i][..m],
+            &mut *cancelled,
+        )?;
+        speed = speed.max(physical.signal_speed);
+        for value in &mut diagonal[i][..m] {
+            *value *= areas[i];
+        }
+    }
+    let mut flux_i = [0.0; MAX_COMPONENTS];
+    let mut flux_j = [0.0; MAX_COMPONENTS];
+    for i in 0..n {
+        for j in i + 1..n {
+            let pair = gas.quasi_1d_entropy_conservative_flux(
+                states[i].as_cell(),
+                states[j].as_cell(),
+                [areas[i], areas[j]],
+                &mut flux_i[..m],
+                &mut flux_j[..m],
+                &mut *cancelled,
+            )?;
+            let qi = lgl.weights[i] * lgl.diff_matrix[i * n + j];
+            let qj = lgl.weights[j] * lgl.diff_matrix[j * n + i];
+            defect += 2.0 * qi * pair.entropy_conservative_residual_w_k;
+            for k in 0..m {
+                rates[i * m + k] -= 2.0 * qi * (flux_i[k] - diagonal[i][k]);
+                rates[j * m + k] -= 2.0 * qj * (flux_j[k] - diagonal[j][k]);
+            }
+        }
+    }
+    for k in 0..m {
+        rates[k] += left[k] - diagonal[0][k];
+        rates[(n - 1) * m + k] -= right[k] - diagonal[n - 1][k];
+    }
+    Ok((speed, defect))
+}
+
+fn add_subcell_rates(
+    gas: &MixtureGas,
+    states: &[Conserved],
+    areas: &[f64],
+    ends: [(f64, &[f64]); 2],
+    rates: &mut [f64],
+    blend: f64,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(f64, f64), Error> {
+    let momentum = gas.species_count();
+    let m = momentum + 2;
+    let mut pressure = [0.0; MAX_DG_ORDER + 1];
+    for (p, state) in pressure.iter_mut().zip(states) {
+        *p = gas.primitive(state.as_cell(), &mut *cancelled)?.pressure;
+    }
+    for rate in &mut *rates {
+        *rate *= 1.0 - blend;
+    }
+    // Each subcell contributes its own pressure times the difference of
+    // its face areas. Contracting that source with u/T yields the same
+    // geometric entropy potential used at the shared face.
+    let mut flux = [0.0; MAX_COMPONENTS];
+    let mut speed: f64 = 0.0;
+    let mut production = 0.0;
+    for i in 0..states.len() - 1 {
+        let j = i + 1;
+        let area = 0.5 * areas[i] + 0.5 * areas[j];
+        let face = gas.entropy_stable_flux(
+            states[i].as_cell(),
+            states[j].as_cell(),
+            &mut flux[..m],
+            &mut *cancelled,
+        )?;
+        speed = speed.max(face.signal_speed);
+        production += area * face.entropy_production_w_m2_k;
+        for k in 0..m {
+            let value = flux[k] * area;
+            if k == momentum {
+                rates[i * m + k] -= blend * (value - area * pressure[i]);
+                rates[j * m + k] += blend * (value - area * pressure[j]);
+            } else {
+                let transfer = blend * value;
+                rates[i * m + k] -= transfer;
+                rates[j * m + k] += transfer;
+            }
+        }
+    }
+    for ((area, flux), (i, sign)) in ends.into_iter().zip([(0, 1.0), (states.len() - 1, -1.0)]) {
+        for k in 0..m {
+            let source = if k == momentum {
+                area * pressure[i]
+            } else {
+                0.0
+            };
+            rates[i * m + k] += sign * blend * (flux[k] - source);
+        }
+    }
+    Ok((speed, production))
 }
 
 fn mirror(state: Cell<'_>) -> Cell<'_> {
