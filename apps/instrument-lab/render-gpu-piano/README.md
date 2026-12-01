@@ -176,6 +176,45 @@ Model D acoustic acceptance: `--reference-id` remains a **population diagnostic*
 and cannot be used with `--check-range`. The current corpus has only one take
 per pitch/dynamic; combining different dynamics does not create matched takes.
 
+**Run several notes and dynamics together.** `tools/piano_campaign.py` runs an
+explicit list of screened clips through the same matched-pair runner. This
+keeps low, middle and high notes visible individually, so a gain on one note
+cannot hide a loss on another. For example, the existing manifest has valid
+mf and ff recordings for this six-case selection:
+
+```sh
+uv run --with numpy --with pillow python apps/instrument-lab/tools/piano_campaign.py \
+  --renderer /absolute/path/to/render-gpu-piano --backend cuda \
+  --out bench-results/piano-registers \
+  --reference-root /data/tmp/wa-inst/refs/u4/clips \
+  --reference-id piano-uiowa-mf-A2 --reference-id piano-uiowa-ff-A2 \
+  --reference-id piano-uiowa-mf-C4 --reference-id piano-uiowa-ff-C4 \
+  --reference-id piano-uiowa-mf-C6 --reference-id piano-uiowa-ff-C6 \
+  --repeats 2 --timeout-seconds 3600
+```
+
+Every selected recording is checked and measured before the first native
+render. All cases share one analysis duration and spectral ceiling. The
+automatic interval fits the shortest selected post-onset tail, capped at two
+seconds; an explicit `--analysis-duration` is never shortened. Each case keeps
+the inferred pitch and nominal dynamic setting, and alternates A/B then B/A
+when repeating. Cases run sequentially under one shared wall budget for the
+whole invocation, including preflight, with the existing CPU and memory caps.
+
+`campaign.json` and `campaign.md` show each case's costs, recorded/control/
+candidate descriptors and error reductions. Unavailable measurements and
+unfinished cases remain visible. The ordinary case reports, frozen scores,
+WAVs and logs are retained in `<clip-id>/attempt-001/` directories. The
+campaign remains a population diagnostic and does not issue an acoustic pass.
+
+To continue after a failed run, an exhausted budget or Ctrl-C, repeat the same
+command with `--resume`. Completed cases are reused only after their binary,
+settings, references, analysis implementation and retained report/score/WAV/log
+hashes agree. Resume stays on the same host; its per-invocation wall budget may
+change, up to one hour. Failed or interrupted cases use fresh numbered attempt
+directories, preserving earlier native evidence. A campaign still marked
+`running` refuses resume; recovery after a hard process kill is not automatic.
+
 **Acoustic acceptance requires recorded references.** The default report
 says `reference_verdict: not_evaluated`; increasing treble relative to the
 control does not establish realism. For a generated held-note case, supply

@@ -405,15 +405,11 @@ def save_report(out, report):
     (out / "report.md").write_text("\n".join(lines))
 
 
-def run_benchmark(args):
-    started = time.monotonic()
-    out, renderer = args.out.resolve(), args.renderer.resolve()
-    frames = int(args.duration * SR + 0.5)
-    count = int(args.analysis_duration * SR + 0.5)
-    starts = args.resolved_onsets
+def reference_measurements(args):
+    """Measure admitted references before allocating a native render's output."""
     excerpt = args.performance is not None
     references = []
-    for spec, onset in zip(args.resolved_references, starts[2:]):
+    for spec, onset in zip(args.resolved_references, args.resolved_onsets[2:]):
         reference = measured(spec["path"], args.analysis_duration, onset, excerpt, max_frequency_hz=args.analysis_top_hz)
         if "provenance" in spec:
             if reference["sha256"] != spec["provenance"]["clip"]["clip_sha256"]:
@@ -424,9 +420,23 @@ def run_benchmark(args):
         raise ValueError("range checking requires distinct independent reference files")
     if args.check_range and any(r["wav"]["channels"] != 2 for r in references):
         raise ValueError("--check-range needs matched stereo reference takes for the two physical microphones; mono is diagnostic only")
+    return references
+
+
+def run_benchmark(args, *, references=None, expected_renderer_sha=None):
+    started = time.monotonic()
+    out, renderer = args.out.resolve(), args.renderer.resolve()
+    frames = int(args.duration * SR + 0.5)
+    count = int(args.analysis_duration * SR + 0.5)
+    starts = args.resolved_onsets
+    excerpt = args.performance is not None
+    if references is None:
+        references = reference_measurements(args)
     score = (args.performance.read_bytes() if excerpt else
              f"sample,event,key,value\n2400,note_on,{args.note},{args.velocity:.17g}\n".encode())
     renderer_sha = digest(renderer)
+    if expected_renderer_sha is not None and renderer_sha != expected_renderer_sha:
+        raise ValueError("renderer changed since campaign preparation")
     out.mkdir(parents=True, exist_ok=False)
     performance = out / "performance.csv"
     performance.write_bytes(score)
@@ -503,22 +513,27 @@ def run_benchmark(args):
     return report
 
 
+def add_render_arguments(parser):
+    """The same bounded renderer controls for one case or a campaign."""
+    parser.add_argument("--renderer", type=Path, required=True, help="one already-built render-gpu-piano or grand_piano binary")
+    parser.add_argument("--out", type=Path, required=True, help="output directory")
+    parser.add_argument("--backend", choices=("cuda", "metal", "cores", "cpu", "off"), required=True)
+    parser.add_argument("--duration", type=float, default=6.0, help="render duration in seconds, including onset headroom")
+    parser.add_argument("--analysis-duration", type=float, help="common post-onset interval; default 5.5 s, or up to 2 s within screened-clip support")
+    parser.add_argument("--repeats", type=int, default=1, help="paired repeats; odd A/B, even B/A")
+    parser.add_argument("--timeout-seconds", type=float, default=3600, help="shared wall budget for this invocation, at most 3600")
+    parser.add_argument("--threads", type=int, default=4, help="CPU worker budget, 1..8")
+    parser.add_argument("--device", type=int, default=0, help="CUDA device index")
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--renderer", type=Path, required=True, help="one already-built render-gpu-piano or grand_piano binary")
-    parser.add_argument("--out", type=Path, required=True, help="new output directory (never overwrites a previous run)")
-    parser.add_argument("--backend", choices=("cuda", "metal", "cores", "cpu", "off"), required=True)
+    add_render_arguments(parser)
     score = parser.add_mutually_exclusive_group()
     score.add_argument("--note", type=int, help="MIDI note of held strike (default A3, or the selected screened reference note)")
     score.add_argument("--performance", type=Path, help="existing 48 kHz performance CSV; reports excerpt ratios only")
     parser.add_argument("--velocity", type=float, help="post-escapement hammer speed in m/s, not MIDI velocity (default 2)")
     parser.add_argument("--case", help="name declaring the matched note, dynamic, hold and receiver setup")
-    parser.add_argument("--duration", type=float, default=6.0, help="render duration in seconds, including onset headroom")
-    parser.add_argument("--analysis-duration", type=float, help="common post-onset interval; default 5.5 s, or up to 2 s within screened-clip support")
-    parser.add_argument("--repeats", type=int, default=1, help="paired repeats; odd A/B, even B/A")
-    parser.add_argument("--timeout-seconds", type=float, default=3600, help="shared wall budget for the whole benchmark, at most 3600")
-    parser.add_argument("--threads", type=int, default=4, help="CPU worker budget, 1..8")
-    parser.add_argument("--device", type=int, default=0, help="CUDA device index")
     parser.add_argument("--reference", action="append", type=Path, default=[], help="matched recorded take (repeatable)")
     parser.add_argument("--reference-id", action="append", default=[], help="VALID screened piano clip ID; population diagnostic only")
     parser.add_argument("--reference-root", type=Path, help="screened clips root containing piano/<clip-id>.wav")
@@ -528,31 +543,36 @@ def build_parser():
     return parser
 
 
+def validate_args(args, *, allow_existing_out=False):
+    """Resolve a case and validate it without creating output or launching work."""
+    if args.performance is not None and args.velocity is not None:
+        raise ValueError("--velocity cannot override controls in --performance")
+    if not hasattr(os, "wait4") or not (sys.platform.startswith("linux") or sys.platform == "darwin"):
+        raise ValueError("the native cost runner requires Linux or macOS wait4")
+    if not args.renderer.is_file() or not os.access(args.renderer, os.X_OK):
+        raise ValueError("--renderer must name an executable built binary")
+    if args.out.exists() and not allow_existing_out:
+        raise ValueError("--out already exists; use a fresh directory")
+    if not math.isfinite(args.duration) or not 0.21 <= args.duration <= 120:
+        raise ValueError("--duration must be finite and in [0.21,120] seconds")
+    reference_inputs(args)
+    if not (21 <= args.note <= 108 and math.isfinite(args.velocity) and 0 < args.velocity <= 8):
+        raise ValueError("--note must be 21..108 and --velocity finite in (0,8] m/s")
+    if not (math.isfinite(args.duration) and math.isfinite(args.analysis_duration)
+            and 0.21 <= args.analysis_duration <= args.duration <= 120):
+        raise ValueError("require 0.21 <= --analysis-duration <= --duration <= 120 seconds")
+    if not (math.isfinite(args.timeout_seconds) and 0 < args.timeout_seconds <= 3600
+            and 1 <= args.threads <= 8 and 1 <= args.repeats <= 10 and args.device >= 0):
+        raise ValueError("require wall budget (0,3600], 1..8 threads, 1..10 repeats and nonnegative device")
+    if args.check_range and (args.performance or len(args.reference) < 2 or not args.case or not args.case.strip()):
+        raise ValueError("--check-range needs a named generated held-note case and at least two independent matched references")
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        if args.performance is not None and args.velocity is not None:
-            raise ValueError("--velocity cannot override controls in --performance")
-        if not hasattr(os, "wait4") or not (sys.platform.startswith("linux") or sys.platform == "darwin"):
-            raise ValueError("the native cost runner requires Linux or macOS wait4")
-        if not args.renderer.is_file() or not os.access(args.renderer, os.X_OK):
-            raise ValueError("--renderer must name an executable built binary")
-        if args.out.exists():
-            raise ValueError("--out already exists; use a fresh directory")
-        if not math.isfinite(args.duration) or not 0.21 <= args.duration <= 120:
-            raise ValueError("--duration must be finite and in [0.21,120] seconds")
-        reference_inputs(args)
-        if not (21 <= args.note <= 108 and math.isfinite(args.velocity) and 0 < args.velocity <= 8):
-            raise ValueError("--note must be 21..108 and --velocity finite in (0,8] m/s")
-        if not (math.isfinite(args.duration) and math.isfinite(args.analysis_duration)
-                and 0.21 <= args.analysis_duration <= args.duration <= 120):
-            raise ValueError("require 0.21 <= --analysis-duration <= --duration <= 120 seconds")
-        if not (math.isfinite(args.timeout_seconds) and 0 < args.timeout_seconds <= 3600
-                and 1 <= args.threads <= 8 and 1 <= args.repeats <= 10 and args.device >= 0):
-            raise ValueError("require wall budget (0,3600], 1..8 threads, 1..10 repeats and nonnegative device")
-        if args.check_range and (args.performance or len(args.reference) < 2 or not args.case or not args.case.strip()):
-            raise ValueError("--check-range needs a named generated held-note case and at least two independent matched references")
+        validate_args(args)
         report = run_benchmark(args)
     except (OSError, ValueError, AssertionError, struct.error, OverflowError) as error:
         parser.error(str(error))
