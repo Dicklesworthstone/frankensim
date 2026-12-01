@@ -484,3 +484,36 @@ with 8192 midpoint azimuth samples, check frame covariance and exact zero-field
 parity, and exercise late refusals. This interface does not itself provide wake
 transport, conservation of the external flow field, spanwise section force,
 reversed-flow physics, or a whole-wake energy balance.
+
+## Propeller section tables at local Reynolds number
+
+`RotorInput` supplies the original radial geometry and the section lift/drag
+law to the existing steady `bemt_solve`. Passing an ordinary `Rotor` keeps the
+original Estimated analytic model and its arithmetic. `PreparedRotorSections`
+binds that same geometry to immutable `fs-airfoil::table::CoefficientTable`
+lift and drag residuals and a positive dynamic viscosity in Pa s. The binding
+admits only `SurfaceKind::Prop`, the `cl-residual` and `cd-residual` channels,
+native convention/provenance records, valid spline storage and native shape
+constraints. Native shared-face continuity uses absolute tolerance `1e-10`.
+Preparation neither fits nor changes the supplied coefficients.
+
+At every nonlinear station trial, each table is evaluated at
+`[alpha, log10(rho |U_relative| chord / mu), 0]`, using the same density,
+blade-relative velocity and chord as the original blade dynamic pressure.
+Self-induction therefore affects both the incidence and the section Reynolds
+number. The two residuals are added to the existing attached/separated analytic
+blend. These are residual tables relative to that declared baseline, not
+absolute coefficient tables. Native global airfoil and strict fitted-domain
+admission remain active; a singleton secondary spline axis retains its native
+meaning of no dependence. There is no extrapolation, clipping, fallback to a
+different section law or returned partial rotor when a query fails. Lift must
+be finite and profile drag finite and nonnegative before force projection.
+
+The source tables remain available with their original dossier and convention
+metadata. One binding uses one viscosity and one section dataset over the
+rotor's radial geometry. Roughness or specimen condition can be identified by
+the supplied source record; no roughness correction, data calibration or
+historical propeller validation is inferred. The original station momentum
+closure, iteration budget, quadrature and shaft/wake/profile power accounting
+remain unchanged. Manufactured table tests exercise actual Reynolds-dependent
+forces and strict admission; existing rotor goldens cover the analytic path.

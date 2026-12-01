@@ -24,7 +24,10 @@ use fs_math::det;
 pub mod drive;
 pub mod dynamic_inflow;
 pub mod oblique;
+pub mod sections;
 pub mod swirl;
+
+pub use sections::{PreparedRotorSections, RotorInput};
 
 /// Station-count cap (refusals at cap AND cap+1).
 pub const MAX_STATIONS: usize = 64;
@@ -246,11 +249,12 @@ fn section_cl_cd(alpha: f64, camber: f64) -> Result<(f64, f64), fs_airfoil::Refu
 /// `station-section-domain` for incidence outside the native section law;
 /// `station-numerical-invalid` for unrepresentable derived arithmetic.
 pub fn bemt_solve(
-    rotor: &Rotor,
+    input: &dyn RotorInput,
     rho_kg_m3: f64,
     v_axial_mps: f64,
     omega_rad_s: f64,
 ) -> Result<BemtSolution, Refusal> {
+    let rotor = input.geometry();
     rotor.admit()?;
     if !rho_kg_m3.is_finite()
         || !(rho_kg_m3 > 0.0)
@@ -277,7 +281,7 @@ pub fn bemt_solve(
         let r = st.r_over_r * r_tip;
         let u_tan = omega_rad_s * r;
         let problem = StationProblem {
-            rotor,
+            rotor: input,
             station: st,
             index: si,
             rho: rho_kg_m3,
@@ -352,7 +356,7 @@ pub fn bemt_solve(
 /// One original blade-element/momentum equation. The force law and Prandtl
 /// factors are identical for Picard, local probes and the accepted receipt.
 struct StationProblem<'a> {
-    rotor: &'a Rotor,
+    rotor: &'a dyn RotorInput,
     station: &'a BladeStation,
     index: usize,
     rho: f64,
@@ -428,19 +432,26 @@ impl StationProblem<'_> {
         }
         let phi = det::atan2(u_ax, self.tangential);
         let alpha = self.station.beta_rad - phi;
-        let (cl, cd) = section_cl_cd(alpha, self.rotor.camber_ratio).map_err(|source| {
-            self.refusal(
-                "station-section-domain",
-                &source.message,
-                "supply a normalized incidence within the native fs-airfoil section domain",
-            )
-        })?;
         let ua2 = u_ax * u_ax;
         let ut2 = self.tangential * self.tangential;
         let u2 = ua2 + ut2;
+        let (cl, cd) = self.rotor.section_cl_cd(self.index, alpha, self.rho, det::sqrt(u2)).map_err(|source| {
+            self.refusal(
+                "station-section-domain",
+                &source.message,
+                "supply an incidence and local Reynolds number within the selected propeller section domain",
+            )
+        })?;
+        if !cl.is_finite() || !cd.is_finite() || cd < 0.0 {
+            return Err(self.refusal(
+                "station-section-domain",
+                "section lift must be finite and profile drag finite and nonnegative",
+                "provide a physically admissible propeller section law",
+            ));
+        }
         let q = 0.5 * self.rho * u2;
         let (sin_phi, cos_phi) = (det::sin(phi), det::cos(phi));
-        let b = f64::from(self.rotor.n_blades);
+        let b = f64::from(self.rotor.geometry().n_blades);
         let lift_ax = cl * cos_phi;
         let drag_ax = cd * sin_phi;
         let thrust = q * self.station.chord_m * (lift_ax - drag_ax) * b;
@@ -474,9 +485,10 @@ impl StationProblem<'_> {
             torque,
             profile_drag,
         } = self.blade_loads(w)?;
-        let b = f64::from(self.rotor.n_blades);
+        let b = f64::from(self.rotor.geometry().n_blades);
         let f_tip = if sin_phi.abs() > 1e-9 {
-            let ft = b / 2.0 * (self.rotor.radius_m - self.radius) / (self.radius * sin_phi.abs());
+            let ft = b / 2.0 * (self.rotor.geometry().radius_m - self.radius)
+                / (self.radius * sin_phi.abs());
             2.0 / core::f64::consts::PI * det::acos(det::exp(-ft))
         } else {
             1.0
