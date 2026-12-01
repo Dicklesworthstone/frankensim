@@ -2792,6 +2792,29 @@ tolerance, assert, golden or line-ladder baseline is weakened. Native proof,
 wasm compilation, causality and reed rerender remain pending centrally.
 
 
+## Lossless one-way Burgers diagnostic
+
+`burgers::march_lossless` accepts one sampled period of inlet gauge pressure,
+a coherent uniform gas, and axial stations in a continuous chain of rigid
+cylinders or cones. The result carries the pressure in retarded time and the
+linear delay for each station. It reports the first crossing of reconstructed
+characteristics when that crossing lies inside the duct.
+
+The radius-weighted pressure `q = r(x) p / r(0)` follows inviscid Burgers
+with velocity `-β q/(ρ c³)` and distance `s = ∫ r(0)/r(x) dx`. A separate
+axial step is unnecessary for these exact cylinder and cone exposures.
+The solver inverts the periodic piecewise-linear inlet before the first
+crossing, then minimizes the integrated inlet plus the Hopf–Lax quadratic
+over the possible characteristic feet. The output is a point-sampled
+waveform. At an exact tie it takes the left foot.
+
+The native diagnostic controls cover Fubini harmonics under sample-rate
+refinement, sinusoidal shock distance, the post-shock branch and pressure
+jump, and pressure scaling through a cone. The matched pre-reflection DG
+control also inverts the full isentropic simple-wave travel time to measure
+the model difference introduced by the Burgers expansion. This model
+excludes backward waves, wall loss, tone holes and abrupt area jumps.
+
 ## Isentropic nonlinear duct DG
 
 `DgDuct<GasState>::nonlinear_isentropic` starts a quiescent, bidirectional
