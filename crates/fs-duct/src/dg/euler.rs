@@ -7,6 +7,8 @@
 use super::{DgBoundary, DgDuct, DgMedium, GasState, LglRule, MAX_DG_ORDER};
 use fs_gas::multicomponent::{Cell, Conserved, Error, MAX_SPECIES, MixtureGas};
 
+mod capture;
+pub use super::nonlinear::IsentropicShockCapture as DgEulerShockCapture;
 mod step;
 pub use step::{DgEulerElementEntropy, DgEulerStep, DgEulerStepControl, DgEulerStepper};
 mod viscous;

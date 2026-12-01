@@ -46,6 +46,64 @@ pub struct IsentropicShockCapture {
     pub maximum_saturated_fraction: f64,
 }
 
+impl IsentropicShockCapture {
+    pub(super) fn is_valid(self) -> bool {
+        self.minimum_signal_pa.is_finite()
+            && self.minimum_signal_pa >= 0.0
+            && self.start >= 0.0
+            && self.full > self.start
+            && self.full <= 1.0
+            && self.maximum_blend > 0.0
+            && self.maximum_blend <= 1.0
+            && (0.0..=1.0).contains(&self.maximum_saturated_fraction)
+    }
+}
+
+pub(super) struct ModalProjection {
+    highest: Vec<f64>,
+    mode_norm: f64,
+}
+
+impl ModalProjection {
+    pub(super) fn new(rule: &LglRule) -> Self {
+        let highest: Vec<_> = rule
+            .nodes
+            .iter()
+            .map(|&xi| super::legendre_p_and_derivs(rule.order, xi).0)
+            .collect();
+        let mode_norm = rule
+            .weights
+            .iter()
+            .zip(&highest)
+            .map(|(&w, &p)| w * p * p)
+            .sum();
+        Self { highest, mode_norm }
+    }
+
+    pub(super) fn level(
+        &self,
+        rule: &LglRule,
+        capture: IsentropicShockCapture,
+        floor: f64,
+        signal: impl Iterator<Item = [f64; 2]>,
+    ) -> f64 {
+        let mut pressure = 0.0;
+        let mut flow = 0.0;
+        let mut norm = 0.0;
+        for ((&w, &p), [a, b]) in rule.weights.iter().zip(&self.highest).zip(signal) {
+            pressure += w * p * a;
+            flow += w * p * b;
+            norm += w * (a * a + b * b);
+        }
+        let fraction = if norm > floor {
+            (pressure * pressure + flow * flow) / (self.mode_norm * norm).max(f64::MIN_POSITIVE)
+        } else {
+            0.0
+        };
+        ((fraction - capture.start) / (capture.full - capture.start)).clamp(0.0, 1.0)
+    }
+}
+
 /// Admission or step failure. A refused step preserves the accepted state.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IsentropicDgError {
@@ -335,7 +393,7 @@ pub struct IsentropicDg {
     position: Vec<f64>,
     area: Vec<f64>,
     volume: Vec<f64>,
-    highest_mode: Vec<f64>,
+    modal_projection: ModalProjection,
     capture: Option<IsentropicShockCapture>,
     state: Vec<State>,
     trial: Vec<State>,
@@ -391,14 +449,7 @@ impl IsentropicDg {
         capture: Option<IsentropicShockCapture>,
     ) -> Result<Self, IsentropicDgError> {
         if let Some(capture) = capture
-            && !(capture.minimum_signal_pa.is_finite()
-                && capture.minimum_signal_pa >= 0.0
-                && capture.start >= 0.0
-                && capture.full > capture.start
-                && capture.full <= 1.0
-                && capture.maximum_blend > 0.0
-                && capture.maximum_blend <= 1.0
-                && (0.0..=1.0).contains(&capture.maximum_saturated_fraction))
+            && !capture.is_valid()
         {
             return Err(IsentropicDgError::Unsupported(
                 "invalid shock-capturing controls",
@@ -436,12 +487,6 @@ impl IsentropicDg {
                 volume.push(length * cross_section);
             }
         }
-        let highest_mode = duct
-            .lgl
-            .nodes
-            .iter()
-            .map(|&xi| super::legendre_p_and_derivs(duct.mesh.order, xi).0)
-            .collect();
         let wall = wall::Wall::from_duct(duct, &volume, pressure_scale)?;
         Ok(Self {
             gas: Gas {
@@ -453,7 +498,7 @@ impl IsentropicDg {
             position,
             area,
             volume,
-            highest_mode,
+            modal_projection: ModalProjection::new(&duct.lgl),
             capture,
             state: vec![State::default(); nodes],
             trial: vec![State::default(); nodes],
@@ -556,31 +601,12 @@ impl IsentropicDg {
         };
         self.saturated.clear();
         let n = self.rule.nodes.len();
-        let mode_norm: f64 = self
-            .rule
-            .weights
-            .iter()
-            .zip(&self.highest_mode)
-            .map(|(&w, &p)| w * p * p)
-            .sum();
         let floor = 2.0 * (capture.minimum_signal_pa / self.gas.pressure_scale).powi(2);
         for (element, nodes) in self.state.chunks_exact(n).enumerate() {
-            let mut mode = State::default();
-            let mut norm = 0.0;
-            for (i, &state) in nodes.iter().enumerate() {
-                let w = self.rule.weights[i];
-                let p = self.highest_mode[i];
-                mode.density += w * p * state.density;
-                mode.momentum += w * p * state.momentum;
-                norm += w * state.dot(state);
-            }
-            let fraction = if norm > floor {
-                mode.dot(mode) / (mode_norm * norm).max(f64::MIN_POSITIVE)
-            } else {
-                0.0
-            };
-            let level =
-                ((fraction - capture.start) / (capture.full - capture.start)).clamp(0.0, 1.0);
+            let signal = nodes.iter().map(|state| [state.density, state.momentum]);
+            let level = self
+                .modal_projection
+                .level(&self.rule, capture, floor, signal);
             self.blend[element] = capture.maximum_blend * level;
             if level == 1.0 {
                 self.saturated.push(element);

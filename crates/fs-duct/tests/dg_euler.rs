@@ -1,6 +1,6 @@
 #![cfg(feature = "nonlinear-euler")]
 
-use fs_duct::dg::euler::{DgEulerStepControl, DgEulerStepper};
+use fs_duct::dg::euler::{DgEulerShockCapture, DgEulerStepControl, DgEulerStepper};
 use fs_duct::dg::{DgBoundary, DgDuct, DgMesh, DgSidePort, PortId};
 use fs_duct::{Duct, Segment};
 use fs_evidence::ValidityDomain;
@@ -1683,4 +1683,196 @@ fn full_piston_one_pascal_matches_wall_enabled_linear_dg() {
         assert!(maximum_flow > 0.0 && error_flow * z0 / bulk < 1e-8);
         previous = Some(field);
     }
+}
+
+#[test]
+fn automatic_capture_preserves_resolved_flow_and_defends_the_localized_front() {
+    use std::f64::consts::PI;
+
+    let gas = nitrogen();
+    let (medium, density, sound) = matched_nitrogen_medium(&gas);
+    let duct = wall_duct(&medium, 3, 3);
+    let controls = DgEulerShockCapture {
+        minimum_signal_pa: 0.05,
+        start: 0.02,
+        full: 0.2,
+        maximum_blend: 0.6,
+        maximum_saturated_fraction: 0.5,
+    };
+    let bind = |dt| {
+        let mut runner = duct.nonlinear_euler_viscothermal(&gas).unwrap();
+        runner.bind_baffled_piston_outlet(dt, &[density]).unwrap();
+        runner
+    };
+    let node_state = |p: f64| {
+        gas.conserved(&[density + p / sound.powi(2)], 0.0, medium.pressure + p)
+            .unwrap()
+    };
+    let positions = duct.node_positions();
+    for clocks in [32, 64, 128] {
+        let dt = 6.4e-6 / f64::from(clocks);
+        let mut smooth: Vec<_> = positions
+            .iter()
+            .map(|x| node_state((0.5 * PI * x / LENGTH).cos()))
+            .collect();
+        let mut explicit = smooth.clone();
+        let mut automatic = bind(dt);
+        automatic.enable_shock_capture(controls).unwrap();
+        let mut baseline = bind(dt);
+        for _ in 0..clocks {
+            let a = automatic
+                .advance(&mut smooth, &[], control(dt), || false)
+                .unwrap();
+            let b = baseline
+                .advance(&mut explicit, &[], control(dt), || false)
+                .unwrap();
+            assert_eq!(a, b);
+            assert_eq!(
+                automatic.last_automatic_subcell_fractions(),
+                Some(&[0.0; 3][..])
+            );
+        }
+        assert_eq!(smooth, explicit);
+    }
+
+    let dt = 2e-8;
+    let element_nodes = fs_duct::dg::lgl_rule(3).unwrap().nodes;
+    let mut initial = vec![node_state(0.0); positions.len()];
+    for (state, &x) in initial[8..].iter_mut().zip(&element_nodes) {
+        let legendre = 0.5 * x * (5.0 * x * x - 3.0);
+        *state = node_state(200.0 * legendre);
+    }
+    // At the coarser fixed clock the discontinuous front excites a second
+    // element above the same signal floor. A saturated fraction of two
+    // thirds must refuse without publishing the attempted step.
+    let coarse_dt = 2e-7;
+    let mut coarse = bind(coarse_dt);
+    coarse.enable_shock_capture(controls).unwrap();
+    let mut coarse_states = initial.clone();
+    coarse
+        .advance(&mut coarse_states, &[], control(coarse_dt), || false)
+        .unwrap();
+    let coarse_before = coarse_states.clone();
+    let coarse_piston = coarse.radiation_storage_j();
+    assert_eq!(
+        coarse.advance(&mut coarse_states, &[], control(coarse_dt), || false),
+        Err(Error::Invalid(
+            "full-energy DG capture saturated too many elements"
+        ))
+    );
+    assert_eq!(coarse_states, coarse_before);
+    assert_eq!(coarse.radiation_storage_j(), coarse_piston);
+    assert_eq!(
+        coarse.last_automatic_subcell_fractions(),
+        Some(&[0.0, 0.0, 0.6][..])
+    );
+    let mut saturated = bind(dt);
+    saturated
+        .enable_shock_capture(DgEulerShockCapture {
+            maximum_saturated_fraction: 0.0,
+            ..controls
+        })
+        .unwrap();
+    let mut rejected = initial.clone();
+    assert_eq!(
+        saturated.advance(&mut rejected, &[], control(dt), || false),
+        Err(Error::Invalid(
+            "full-energy DG capture saturated too many elements"
+        ))
+    );
+    assert_eq!(rejected, initial);
+    assert_eq!(
+        saturated.last_automatic_subcell_fractions(),
+        Some(&[0.0; 3][..])
+    );
+    assert_eq!(saturated.radiation_storage_j(), Some(0.0));
+
+    let mut automatic = bind(dt);
+    automatic.enable_shock_capture(controls).unwrap();
+    let mut twin = bind(dt);
+    twin.enable_shock_capture(controls).unwrap();
+    let mut states = initial.clone();
+    let mut control_states = initial.clone();
+    let mut explicit = initial.clone();
+    let mut unblended = initial;
+    let volumes = automatic.nodal_volumes_m3().to_vec();
+    let initial_energy = gas_energy(&states, &volumes);
+    let manual = bind(dt)
+        .advance(&mut explicit, &[0.0, 0.0, 0.6], control(dt), || false)
+        .unwrap();
+    bind(dt)
+        .advance(&mut unblended, &[], control(dt), || false)
+        .unwrap();
+    let step = automatic
+        .advance(&mut states, &[], control(dt), || false)
+        .unwrap();
+    assert_eq!(step, manual);
+    assert!(states == explicit && states != unblended);
+    assert_eq!(
+        step,
+        twin.advance(&mut control_states, &[], control(dt), || false)
+            .unwrap()
+    );
+    let outlet = step.radiation.unwrap();
+    let entropy = step.entropy.source_entropy_change_j_k
+        + outlet.exterior_entropy_j_k
+        + step.thermal.unwrap().wall_entropy_change_j_k;
+    assert!(outlet.dissipation_j > 0.0 && entropy > 0.0);
+    let combined_energy = gas_energy(&states, &volumes)
+        + automatic.viscous_wall_storage_j().unwrap()
+        + automatic.thermal_wall_energy_j().unwrap()
+        + automatic.radiation_storage_j().unwrap()
+        + outlet.reservoir_energy_j
+        + outlet.dissipation_j;
+    assert!((combined_energy - initial_energy).abs() < 1e-12 * initial_energy.abs());
+    let fractions = automatic
+        .last_automatic_subcell_fractions()
+        .unwrap()
+        .to_vec();
+    assert_eq!(fractions, [0.0, 0.0, 0.6]);
+    let before = states.clone();
+    let before_storage = [
+        automatic.viscous_wall_storage_j(),
+        automatic.thermal_wall_energy_j(),
+        automatic.radiation_storage_j(),
+    ];
+    let mut polls = 0;
+    let expected = twin
+        .advance(&mut control_states, &[], control(dt), || {
+            polls += 1;
+            false
+        })
+        .unwrap();
+    let mut observed = 0;
+    assert_eq!(
+        automatic.advance(&mut states, &[], control(dt), || {
+            observed += 1;
+            observed == polls
+        }),
+        Err(Error::Cancelled)
+    );
+    assert_eq!(states, before);
+    assert_eq!(
+        automatic.last_automatic_subcell_fractions(),
+        Some(fractions.as_slice())
+    );
+    assert_eq!(
+        before_storage,
+        [
+            automatic.viscous_wall_storage_j(),
+            automatic.thermal_wall_energy_j(),
+            automatic.radiation_storage_j(),
+        ]
+    );
+    assert_eq!(
+        expected,
+        automatic
+            .advance(&mut states, &[], control(dt), || false)
+            .unwrap()
+    );
+    assert_eq!(states, control_states);
+    println!(
+        "smooth_capture_clocks=32,64,128 activated_element_fractions={fractions:?} entropy_j_k={entropy:e} exterior_work_defect_j={:e}",
+        outlet.work_residual_j
+    );
 }

@@ -1,9 +1,10 @@
 //! Full-energy SSP-RK2 with transactional source-state admission.
 
-use super::DgEulerSpatial;
+use super::capture::Capture;
 use super::radiation::{DgEulerRadiationReport, RadiationFace, RadiationOutlet};
 use super::thermal::DgEulerThermalReport;
 use super::viscous::{DgEulerViscousReport, ViscousWall};
+use super::{DgEulerShockCapture, DgEulerSpatial};
 use fs_gas::multicomponent::{
     ClosedStorageEntropy, Conserved, Error, MixtureEntropyControl, MixtureEntropyReport,
     StorageOutletTransfer, StorageOutletTrial,
@@ -86,6 +87,7 @@ pub struct DgEulerStepper<'a> {
     element_entropy: Vec<DgEulerElementEntropy>,
     trial_entropy: Vec<DgEulerElementEntropy>,
     viscous: Option<ViscousWall>,
+    capture: Option<Capture>,
 }
 
 const MAX_ATTEMPTS: usize = 16;
@@ -131,6 +133,7 @@ impl<'a> DgEulerSpatial<'a> {
             element_entropy: Vec::with_capacity(elements),
             trial_entropy: vec![DgEulerElementEntropy::default(); elements],
             viscous: None,
+            capture: None,
         }
     }
 
@@ -142,6 +145,21 @@ impl<'a> DgEulerSpatial<'a> {
 }
 
 impl DgEulerStepper<'_> {
+    /// Select conservative subcell fractions automatically from the acoustic
+    /// highest-mode content. The chosen fractions are held through each SSP
+    /// step. An enabled sensor uses an empty caller fraction slice.
+    pub fn enable_shock_capture(&mut self, controls: DgEulerShockCapture) -> Result<(), Error> {
+        self.capture = Some(Capture::new(&self.spatial, controls)?);
+        Ok(())
+    }
+
+    /// Accepted automatic fractions in axial element order, initially zero.
+    pub fn last_automatic_subcell_fractions(&self) -> Option<&[f64]> {
+        self.capture
+            .as_ref()
+            .map(|capture| capture.accepted.as_slice())
+    }
+
     /// Attach a passive circular baffled piston at the right mouth. The
     /// reference mixture is at rest at the duct's material pressure.
     /// Its density, temperature and sound speed must agree with the stamp.
@@ -220,15 +238,36 @@ impl DgEulerStepper<'_> {
         control: DgEulerStepControl,
         mut cancelled: impl FnMut() -> bool,
     ) -> Result<DgEulerStep, Error> {
+        let initial_speed = if let Some(capture) = &mut self.capture {
+            if !subcell_fractions.is_empty() {
+                return Err(Error::Invalid(
+                    "automatic capture requires an empty fraction slice",
+                ));
+            }
+            Some(capture.prepare(&self.spatial, states, &mut cancelled)?)
+        } else {
+            None
+        };
+        let mut capture = self.capture.take();
+        let subcell_fractions = capture
+            .as_ref()
+            .map_or(subcell_fractions, |capture| capture.trial.as_slice());
         let mut viscous = self.viscous.take();
         let result = self.advance_inner(
             states,
             subcell_fractions,
             control,
+            initial_speed,
             viscous.as_mut(),
             &mut cancelled,
         );
         self.viscous = viscous;
+        if result.is_ok()
+            && let Some(capture) = &mut capture
+        {
+            capture.commit();
+        }
+        self.capture = capture;
         result
     }
 
@@ -237,6 +276,7 @@ impl DgEulerStepper<'_> {
         states: &mut [Conserved],
         subcell_fractions: &[f64],
         control: DgEulerStepControl,
+        preflight_speed: Option<f64>,
         mut wall: Option<&mut ViscousWall>,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<DgEulerStep, Error> {
@@ -252,7 +292,10 @@ impl DgEulerStepper<'_> {
         }
         let fixed_clock = self.spatial.radiation.is_some();
         let initial_speed = if wall.is_some() || fixed_clock {
-            self.initial_signal_speed(states, subcell_fractions, cancelled)?
+            match preflight_speed {
+                Some(speed) => speed,
+                None => self.initial_signal_speed(states, subcell_fractions, cancelled)?,
+            }
         } else {
             self.prepare_transport(states, subcell_fractions, cancelled)?
         };

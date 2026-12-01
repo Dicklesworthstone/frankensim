@@ -2987,6 +2987,15 @@ feedthrough loss from the difference between the stage flows. The clock is
 fixed at binding. A clock mismatch, a refused trace or a cancelled step
 leaves all accepted gas, wall and piston histories available for replay.
 
+`DgEulerStepper::enable_shock_capture` selects the existing conservative
+subcell residual automatically. It projects source pressure perturbation
+and momentum in the stamped acoustic units onto the highest LGL mode.
+The isentropic and full-energy steppers share that projection and ramp.
+An enabled sensor takes an empty explicit fraction slice and holds its
+selected weights across both SSP stages. The saturation allowance is
+checked before advancing. The accepted fractions publish with the gas,
+wall and outlet histories, so a refused or cancelled step preserves them.
+
 ## Continuous DG response and retained-state composition
 
 `DgDuct::continuous_operator()` borrows the original complete energy-coordinate
