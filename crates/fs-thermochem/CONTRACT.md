@@ -3758,6 +3758,19 @@ evaluation counts, immutable inputs and no partial publication. Phase trial
 models reuse admitted component/interaction storage instead of cloning and
 revalidating the quadratic interaction matrix every iteration.
 
+The Rachford--Rice solve retains the smaller phase amount directly and carries
+both liquid and vapor fractions through composition, material and Gibbs
+calculations. Denominators use the positive sum `liquid + vapor*K`, so a finite
+small distribution coefficient is not erased at the vapor endpoint. Bounded
+bracketed Newton steps fall back to bisection, under the original iteration
+ceiling and unchanged residual, material-balance and fugacity tolerances.
+Acceptance also resolves the smaller phase amount through its bracket or
+Newton correction; a flat residual near equal K cannot select an arbitrary split.
+`liquid_fraction_mol` exposes the retained liquid amount without subtracting
+a nearly unit vapor fraction. Binary lever-rule tests cover both trace-phase
+limits, finite tiny K, budget exhaustion and a complete manufactured PR flash
+with original fugacity/material/Gibbs reconstruction.
+
 G0/G1/G3/G4 regressions cover an independently solved methane/ethane split
 outside Wilson's dew bracket, negative tangent-plane witnesses, a homogeneous
 gas, component permutation and absence, Gibbs/material/fugacity closure,
