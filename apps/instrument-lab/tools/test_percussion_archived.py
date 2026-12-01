@@ -65,6 +65,36 @@ class ExportedShots(unittest.TestCase):
             self.assertEqual(truncated["audio_verdict"], "fail")
             self.assertIn("truncated WAV tail", truncated["shots"][0]["errors"])
 
+    def test_pcm_headroom_is_checked_in_both_channels_and_the_whole_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wav = root / "headroom.wav"
+            horizon = analysis_frames("kick")
+            # Even the first unanalysed tail chunk must be scanned; examining
+            # only the final frame would miss this saturated sample.
+            data = np.tile(np.array([-32767, 32766], dtype=np.int16), (horizon + 65536 + 480, 1))
+            write_wav(wav, data)
+            frames, samples = read_pcm_shot(wav, "kick", frames=len(data), channels=2)
+            self.assertEqual(frames, len(data))
+            np.testing.assert_array_equal(samples, data[:horizon])
+
+            for frame in (0, horizon + 1, len(data) - 1):
+                for channel in (0, 1):
+                    for rail in (-32768, 32767):
+                        with self.subTest(frame=frame, channel=channel, rail=rail):
+                            original = data[frame, channel]
+                            data[frame, channel] = rail
+                            write_wav(wav, data)
+                            data[frame, channel] = original
+                            with self.assertRaisesRegex(ValueError, "PCM reaches full scale"):
+                                read_pcm_shot(wav, "kick")
+
+            report = grade_wavs("kick", wav, None, root / "check")
+            self.assertEqual(report["audio_verdict"], "fail")
+            self.assertEqual(report["shots"][0]["errors"],
+                             ["PCM reaches full scale; clipping cannot be excluded"])
+            self.assertNotIn("metrics", report["shots"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

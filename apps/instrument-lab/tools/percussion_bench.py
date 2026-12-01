@@ -76,7 +76,7 @@ def compare(errors, name, value, bounds):
 
 
 def read_pcm_shot(path, piece, *, frames=None, channels=None):
-    """Read the native PCM format and verify that even an unanalysed tail exists."""
+    """Read native PCM; require an intact payload with headroom in every channel."""
     with wave.open(str(path), "rb") as audio:
         count, mics = audio.getnframes(), audio.getnchannels()
         if (audio.getframerate() != SAMPLE_RATE or audio.getsampwidth() != 2
@@ -84,15 +84,27 @@ def read_pcm_shot(path, piece, *, frames=None, channels=None):
             raise ValueError("expected a 48 kHz signed 16-bit PCM mono or stereo WAV")
         if (frames is not None and count != frames) or (channels is not None and mics != channels):
             raise ValueError("WAV payload and native receipt do not match the requested render")
+
+        def checked_pcm(data, expected_frames, part):
+            if len(data) != expected_frames * mics * 2:
+                raise ValueError(f"truncated WAV {part}")
+            values = np.frombuffer(data, dtype="<i2")
+            # The quantized payload cannot distinguish saturation from a
+            # rounded full-scale peak. Neither establishes unclipped audio.
+            if np.any((values == -32768) | (values == 32767)):
+                raise ValueError("PCM reaches full scale; clipping cannot be excluded")
+            return values
+
         limit = min(count, analysis_frames(piece))
-        data = audio.readframes(limit)
-        if len(data) != limit * mics * 2:
-            raise ValueError("truncated WAV payload")
-        if count > limit:
-            audio.setpos(count - 1)
-            if len(audio.readframes(1)) != mics * 2:
-                raise ValueError("truncated WAV tail")
-    return count, np.frombuffer(data, dtype="<i2").reshape(limit, mics)
+        samples = checked_pcm(audio.readframes(limit), limit, "payload").reshape(limit, mics)
+        # Spectral analysis has a fixed horizon, but saturation or truncation
+        # anywhere in the delivered WAV must still fail. Keep tail reads bounded.
+        remaining = count - limit
+        while remaining:
+            chunk = min(remaining, 65536)
+            checked_pcm(audio.readframes(chunk), chunk, "tail")
+            remaining -= chunk
+    return count, samples
 
 
 def shot_metrics(samples):

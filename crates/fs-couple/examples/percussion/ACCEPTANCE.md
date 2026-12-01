@@ -68,6 +68,13 @@ analysis horizon and recording limits as a newly rendered shot. A short file
 contributes only its observed audio. The full render grid and its native
 receipts are required to establish a passing instrument claim.
 
+Every channel must retain digital headroom throughout the delivered WAV,
+including samples beyond the descriptor analysis horizon. Either PCM16 rail
+(`-32768` or `32767`) causes a refusal: a quantized full-scale peak cannot
+establish that clipping was absent. Re-render with adequate `full_scale_pa`
+headroom. This check also applies to new renders, resumed shots and production
+banks; it does not change the gain-independent acoustic comparison ranges.
+
 ## Check the one-shots used in an mtdt mix
 
 The downstream renderer's work directory contains `plan.json`, `binaries.json`,
