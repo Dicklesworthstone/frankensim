@@ -465,24 +465,7 @@ pub struct FanTransfer {
 }
 
 fn port_layer(rooms: &[Room], port: FanPort) -> Layer {
-    match port.endpoint {
-        Endpoint::Ambient => Layer::Lower,
-        Endpoint::Room(i) => {
-            let room = &rooms[i];
-            let gas = &room.gas;
-            if gas.layer(Layer::Lower).mass_kg() == 0.0 {
-                Layer::Upper
-            } else if gas.layer(Layer::Upper).mass_kg() == 0.0 {
-                Layer::Lower
-            } else if port.height.value()
-                < room.floor_elevation.value() + gas.interface_height().value()
-            {
-                Layer::Lower
-            } else {
-                Layer::Upper
-            }
-        }
-    }
+    super::point_layer(rooms, port.endpoint, port.height)
 }
 
 impl ZoneNetwork {
@@ -500,6 +483,7 @@ impl ZoneNetwork {
             .len()
             .saturating_add(self.ceilings.len())
             .saturating_add(self.mechanical.len())
+            .saturating_add(self.leakage.len())
             .saturating_add(fans.len())
             > super::MAX_CONNECTIONS
         {
