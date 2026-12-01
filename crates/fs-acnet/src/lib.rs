@@ -135,6 +135,7 @@ mod fault;
 pub mod line;
 mod nonlinear;
 mod peak;
+mod prepare;
 mod rank;
 mod sequence;
 mod solve;
@@ -171,6 +172,10 @@ pub use peak::{
     EstimateReason, PEAK_EQUIVALENT_XR_DOMAIN, PeakEquivalentXr, PeakFactor, PeakFactorUndefined,
     PeakLabel, SINGLE_RL_PREFAULT_TOLERANCE, SINGLE_RL_RATIO_TOLERANCE, peak_equivalent_xr,
     single_rl_peak_factor,
+};
+pub use prepare::{
+    FaultPreparation, FaultRegime, FaultRepresentation, LoadFaultModel, LoadRepresentation,
+    MotorFaultModel, Prefault, PreparedElement, PreparedFault, prepare_fault,
 };
 pub use rank::{CONDITION_LIMIT, ConditionMethod, RankLoss};
 pub use sequence::{
@@ -826,6 +831,21 @@ pub enum AcNetError {
         /// The missing input, for example `zero_sequence_magnetizing`.
         input: &'static str,
     },
+    /// A fault preparation ([`FaultPreparation`]) that cannot be applied
+    /// as declared.
+    BadFaultPreparation {
+        /// The element the declaration names.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A one-shot compensation fault on a prepared network that keeps
+    /// loads as their law: compensation is exact only on a fixed linear
+    /// network, so these need the nonlinear fault solve.
+    OutsideCompensationDomain {
+        /// The loads kept as their law.
+        elements: Vec<String>,
+    },
     /// A quantity at a node of a [`GaugeIsland`] (either link) that depends
     /// on the island's undetermined common-mode voltage: one against the
     /// reference, or across the island's boundary (to the reference, to
@@ -970,6 +990,13 @@ impl fmt::Display for AcNetError {
             Self::MissingInput { element, input } => write!(
                 f,
                 "element {element:?}: its configuration needs {input}, which is not declared, so it is not computed"
+            ),
+            Self::BadFaultPreparation { element, reason } => {
+                write!(f, "fault preparation of {element:?}: {reason}")
+            }
+            Self::OutsideCompensationDomain { elements } => write!(
+                f,
+                "one-shot compensation is exact only on a fixed linear network, and loads {elements:?} are kept as their law: the nonlinear fault solve computes that fault"
             ),
             Self::IslandCommonMode { node, gauge } => write!(
                 f,

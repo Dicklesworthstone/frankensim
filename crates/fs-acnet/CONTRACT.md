@@ -245,6 +245,47 @@ execution contexts).
       power balance. Its model is `linear-phasor-fault-compensation-v1`,
       and its predicates add `fault.fixed_linear_as_declared`.
   - `FactoredNetwork::assembled()`: the system it factored.
+- Fault-model preparation (FE B-W1-ACNET-13 slice 2, plan §6.3.1 [R04]):
+  `prepare_fault(&NetworkSpec, &FaultPreparation, &Cx) ->
+  Result<PreparedFault, AcNetError>`. The caller declares
+  `FaultPreparation { regime, prefault, loads, motors }`:
+  - `regime: FaultRegime` (`FirstCycle`, `Interrupting`, `TimeDelayed`,
+    `Steady`; `name()` gives `first_cycle` and so on);
+  - `prefault: Prefault`: `Solved(NonlinearControls)` is the declared
+    network's steady state (`solve_nonlinear` when it holds a ZIP load,
+    `solve` otherwise); `NoLoad` is the network with every ZIP load
+    removed, at the voltages its sources' EMFs state;
+  - `loads`: each ZIP load that is not a motor, as
+    `LoadFaultModel { element, representation }` with
+    `LoadRepresentation` `ConstantImpedanceAtPrefault`, `Omitted` or
+    `Kept`;
+  - `motors`: `MotorFaultModel { element, z_subtransient_ohm }`, the
+    element being the ZIP load that is the motor's running load.
+
+  Every ZIP load takes exactly one declaration; nothing is defaulted.
+  `PreparedFault { regime, prefault, prefault_state, elements, network }`
+  records, for each declared element in order, a `PreparedElement
+  { element, representation, justification }`:
+  - a linear element is `AsDeclared` and stamped unchanged (a source is
+    its voltage behind impedance, §5.5, in every regime);
+  - a constant-impedance load is `ConstantImpedanceAtPrefault { v_pre,
+    z_ohm }` with `z_ohm = v_pre / I(v_pre)` from its own law at its
+    prefault voltage (under `NoLoad`, the voltage with every load
+    removed), stamped as an `Impedance` with the load's id; a load
+    drawing nothing there has `z_ohm: None` and is left open (absent);
+  - an omitted load is absent; a kept load is stamped as declared;
+  - a motor is `Subtransient { v_pre, i_pre, emf, z_ohm }`:
+    `i_pre = -I(v_pre)` is the current it delivers out of `a` (zero under
+    `NoLoad`), `emf = v_pre + z_ohm i_pre`, stamped as a `TheveninSource`
+    from `a` to `b` with the load's id. The prepared network therefore
+    holds the prefault state at the motor's terminals.
+
+  `PreparedFault::kept_loads()` lists the kept loads, and
+  `PreparedFault::factor(&Cx)` is `factor` of the prepared network, from
+  which `FactoredNetwork::fault` computes one-shot compensation. It
+  refuses a network with a kept load (`OutsideCompensationDomain`):
+  compensation is exact only on a fixed linear network, and such a fault
+  needs the nonlinear fault solve (slice 3).
 - `line` (FS-K3 kernels), SI units throughout:
   - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
     round conductor; positive current flows from `start` to `end`.
@@ -525,7 +566,8 @@ execution contexts).
       network. `NotSeparable` names its series branch.
   - A ZIP load makes the declared network nonlinear: the call is refused
     (`NonlinearElement`) before either ratio, since its Thevenin network
-    needs fault-model preparation (B-W1-ACNET-13).
+    needs fault-model preparation (B-W1-ACNET-13): `prepare_fault`'s
+    network, with no load kept, is linear and is taken.
 - The equivalent-X/R peak factor `peak_equivalent_xr` (B-W1-ACNET-06
   slice 3):
   - `single_rl_peak_factor(x_over_r) -> Result<f64, PeakFactorUndefined>`
@@ -768,6 +810,20 @@ input: "half_winding_impedance" }` without half-winding data. The unit's
 own description (pair values, operating taps against test taps,
 magnetizing) is checked where it is stamped.
 
+`prepare_fault` refuses with `BadFaultPreparation { element, reason }`
+for a declaration naming no element or an element that is not a ZIP
+load, an element declared twice (as a load or a motor), or a motor whose
+`z_subtransient_ohm` is not finite, is zero or has negative resistance;
+`MissingInput { input: "fault_representation" }` for a ZIP load with no
+declaration; `MissingInput { input: "decrement_data" }` for a motor in
+any regime but `FirstCycle`, before the prefault solve (no multiplier
+stands in for the machine's decrement); `ConstantPowerBelowMinimumVoltage` for a load with a
+constant-current or constant-power share whose prefault voltage is below
+its `v_min_v` (only `NoLoad` can put it there); and with the prefault
+solve's own errors, including `Cancelled`. `PreparedFault::factor`
+refuses with `OutsideCompensationDomain { elements }`, naming the kept
+loads, and otherwise with `factor`'s errors.
+
 The nonlinear steady state refuses with:
 - `NonlinearElement`: a ZIP load given to a linear entry point;
 - `BadZipLoad`: a non-positive `v_ref_v`, `v_min_v` outside
@@ -885,7 +941,9 @@ when it returns. All of them pass
 `Cx::is_cancel_requested` into the `fs-la`
 factorization and solve, which poll at every pivot and solve row,
 including the fault's small dense solve. Cancellation returns
-`AcNetError::Cancelled` and publishes no partial result.
+`AcNetError::Cancelled` and publishes no partial result. `prepare_fault`
+polls through its prefault solve (`solve` or `solve_nonlinear`); the
+preparation after it is one pass over the elements.
 
 The sequence functions take no `Cx`: each is a fixed number of operations
 on three phasors.
@@ -1479,6 +1537,36 @@ JSONL verdict per case, with the slice-1 controls:
 - sixteen malformed units, each refused with its typed error, and no
   refusal text holds an L-5 claim word.
 
+`tests/prepare.rs` (B-W1-ACNET-13 slice 2) logs one JSONL verdict per
+case, on App. B.1's switchboard (phase a: 277 V behind the 2,000 kVA
+unit's 5.75 %) with its 1,500 kVA motor group (`X''d` 0.17 pu) declared
+as a motor on a 500 kVA, 0.85 PF constant-impedance running load:
+- O1, no-load prefault: `E''` is the source EMF, `i_pre` is zero, and
+  the bolted current by compensation is `E/z_T + E''/z''` (`1e-12`),
+  B.1's printed 52,450 A to the ampere; the record lists `v`, `x`, `m`
+  in order, the linear two `AsDeclared`, every justification non-empty;
+- O1, solved prefault: `v_pre`, `i_pre` and `E'' = v_pre + z'' i_pre`
+  equal the closed-form divider (`1e-12`); the prepared network solves
+  back to `v_pre` and the running current; the bolted current is
+  `E/z_T + E''/z''` and both it and the motor's share are below the
+  no-load case's;
+- a constant-power load beside the group: as an impedance it draws its
+  declared `S` at `v_pre` (`1e-12`) and the prepared network solves back
+  to `v_pre`; omitted, it is absent; kept, it is stamped as declared and
+  `factor` is `OutsideCompensationDomain` naming it; an idle load is
+  left open (`z_ohm: None`);
+- O0: compensation on the prepared network equals direct insertion of a
+  `0.01 + j0.002` ohm fault, voltage and element currents (`1e-12`);
+- refusals, each typed: an undeclared load; a motor in each of the three
+  later regimes (`decrement_data`), refused before the prefault solve
+  (with cancellation already requested, the refusal is still
+  `decrement_data`, not `Cancelled`); an unknown element, a non-ZIP
+  element, a load declared twice, a load declared as a load and a motor;
+  a motor `z''` zero, NaN or with negative resistance; a constant-power
+  load below its minimum under `NoLoad`; cancellation before the
+  prefault solve;
+- no justification or refusal text holds an L-5 claim word (14 texts).
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -1486,10 +1574,13 @@ evidence that any real installation's impedances, ratings or topology are
 right, that the linear single-frequency model applies (no saturation,
 harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault-model preparation
-(time regimes, each source's and load's fault representation, frozen or
-solved controls, the recorded prefault state: B-W1-ACNET-13), the
-nonlinear fault solve, motor, islanded and open-conductor studies are
-later landings and are refused, never approximated. A coupled unit is the
+applies the caller's declared representations and the stated `E''`
+formula; it is not evidence that a constant-impedance or subtransient
+representation is right for any real load or machine, and it prepares
+motors for the first cycle only. Decrement data for later regimes,
+frozen or solved controls under the fault, the nonlinear fault solve,
+islanded and open-conductor studies are later landings
+(B-W1-ACNET-13 and after) and are refused, never approximated. A coupled unit is the
 declared pairwise `%Z` stamped at one frequency: no saturation, inrush,
 core loss beyond the stated linear shunt, zero-sequence magnetizing path
 or temperature correction of resistance (it is used at its stated

@@ -509,6 +509,8 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::SingularLeakage { .. } => "acnet.singular_leakage",
         AcNetError::NonPassiveLeakage { .. } => "acnet.non_passive_leakage",
         AcNetError::MissingInput { .. } => "acnet.missing_input",
+        AcNetError::BadFaultPreparation { .. } => "acnet.bad_fault_preparation",
+        AcNetError::OutsideCompensationDomain { .. } => "acnet.outside_compensation_domain",
         AcNetError::IslandCommonMode { .. } => "acnet.island_common_mode",
         AcNetError::Cancelled => "acnet.cancelled",
     }
