@@ -16,7 +16,7 @@
 //! root uniqueness, resolved helical wake, radial pressure, contraction,
 //! transient swirl, compressibility, skew or historical validation is claimed.
 
-use super::{MAX_BRAKING_INDUCTION, Refusal, Rotor, StationProblem, StationSample, refuse};
+use super::{MAX_BRAKING_INDUCTION, Refusal, RotorInput, StationProblem, StationSample, refuse};
 use fs_math::det;
 
 /// Hard count of original blade-force evaluations per station, including
@@ -124,7 +124,7 @@ fn error(code: &'static str, station: usize, detail: &str) -> Refusal {
 }
 
 struct Equation<'a> {
-    rotor: &'a Rotor,
+    rotor: &'a dyn RotorInput,
     index: usize,
     density: f64,
     axial: f64,
@@ -186,15 +186,16 @@ impl Equation<'_> {
                 "reversed throughflow or blade-relative rotation",
             ));
         }
+        let rotor = self.rotor.geometry();
         let native = StationProblem {
             rotor: self.rotor,
-            station: &self.rotor.stations[self.index],
+            station: &rotor.stations[self.index],
             index: self.index,
             rho: self.density,
             axial: self.axial,
             tangential: self.rotation - state.tangential_mps,
             radius: self.radius,
-            root_radius: 0.8 * self.rotor.stations[0].r_over_r * self.rotor.radius_m,
+            root_radius: 0.8 * rotor.stations[0].r_over_r * rotor.radius_m,
         };
         let blade = native.evaluate(state.axial_mps)?;
         let coefficient = 4.0 * core::f64::consts::PI * self.density * blade.prandtl * self.radius;
@@ -326,14 +327,17 @@ impl Equation<'_> {
 /// Moderate windmilling is signed; braking beyond `a=0.4`, reversed relative
 /// tangential flow, and static zero-throughflow refuse. No result is partially
 /// published when a later station fails.
+/// Prepared section tables are queried at the actual axial AND tangential
+/// induction, with local speed `hypot(V+w, Omega*r-u)` in the Reynolds number.
 pub fn bemt_solve(
-    rotor: &Rotor,
+    input: &dyn RotorInput,
     density_kg_m3: f64,
     axial_mps: f64,
     omega_rad_s: f64,
     controls: Controls,
     warm: Option<&[Induction]>,
 ) -> Result<Solution, Refusal> {
+    let rotor = input.geometry();
     rotor.admit()?;
     if ![
         density_kg_m3,
@@ -392,7 +396,7 @@ pub fn bemt_solve(
             |s| s[index],
         );
         let mut equation = Equation {
-            rotor,
+            rotor: input,
             index,
             density: density_kg_m3,
             axial: axial_mps,

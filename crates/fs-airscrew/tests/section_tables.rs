@@ -7,6 +7,9 @@ use fs_airfoil::table::{
 };
 use fs_airscrew::{BladeStation, PreparedRotorSections, Rotor, RotorInput, bemt_solve};
 
+#[path = "section_tables/flow_paths.rs"]
+mod flow_paths;
+
 const RHO: f64 = 1.294;
 const MU: f64 = 1.7e-5;
 
