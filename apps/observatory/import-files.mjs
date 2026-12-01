@@ -1,6 +1,6 @@
 // Browser File objects (or equivalent readers) are the only source of bytes.
 // A complete validated run is returned once; callers publish it atomically.
-import {MAX_BYTES, validateSnapshot as validateSignalSnapshot, parseCSV} from './protocol.mjs';
+import {MAX_BYTES, MAX_POINTS, SCHEMA, validateSnapshot as validateSignalSnapshot, parseCSV} from './protocol.mjs';
 import {MESH_SCHEMA, MESH_LIMITS, fail, validateMeshSnapshot} from './mesh-data.mjs';
 import {parseVTK, parsePVD, localVTKPath} from './import-vtu.mjs';
 
@@ -14,7 +14,64 @@ export function importKind(files) {
   return /\.(vtu|vtr)$/i.test(selected[0].name)?'mesh':'signal';
 }
 
-export async function readImport(files, {lengthUnit,timeUnit}={}) {
+// These are coordinate names emitted by the native system report. Domain-specific
+// coordinates outside this table keep their original label and unspecified unit.
+const systemUnits = new Map(Object.entries({
+  position_m:'m', displacement_m:'m', extension_m:'m', gap_m:'m', velocity_m_s:'m/s',
+  angle_rad:'rad', angular_velocity_rad_s:'rad/s', force_n:'N', torque_nm:'N·m',
+  temperature_k:'K', pressure_pa:'Pa', heat_w:'W', current_a:'A', voltage_v:'V',
+  energy_j:'J', charge_c:'C', flux_wb:'Wb', volume_m3:'m³', flow_m3_s:'m³/s',
+}));
+
+async function selectedChannel(names, chooseChannel) {
+  if (!names.length) fail('This result contains no recorded channels.');
+  if (names.length === 1) return names[0];
+  if (!chooseChannel) fail('Choose a recorded channel to inspect.');
+  const name = await chooseChannel(names);
+  if (name == null) return null;
+  if (!names.includes(name)) fail('The selected channel does not occur in this result.');
+  return name;
+}
+
+async function systemSignal(report, title, chooseChannel) {
+  const rows = report.samples;
+  if (!Array.isArray(rows) || rows.length < 2 || rows.length > MAX_POINTS)
+    fail(`Import a system result with 2–${MAX_POINTS} recorded samples. Set sample_every_s in the scene before running it.`);
+  const names = new Set();
+  let previousTime = -1;
+  for (const row of rows) {
+    if (!Number.isFinite(row?.time_s) || row.time_s < 0 || row.time_s <= previousTime)
+      fail('System sample times must be finite, nonnegative and strictly increasing.');
+    previousTime = row.time_s;
+    if (!row.values || typeof row.values !== 'object' || Array.isArray(row.values))
+      fail('A system sample is missing its values object.');
+    for (const name of Object.keys(row.values)) names.add(name);
+  }
+  const name = await selectedChannel([...names], chooseChannel);
+  if (name === null) return null;
+  const time = [], values = [];
+  let ended = false;
+  for (const row of rows) {
+    const value = Object.hasOwn(row.values, name) ? row.values[name] : null;
+    // At time zero the native driver has no last-step port efforts or flows.
+    // Keep the actual interval on which this particular channel was reported.
+    if (value === null) {
+      if (values.length) ended = true;
+      continue;
+    }
+    if (ended) fail(`Channel ${name} has an internal gap. A continuous trace cannot represent it.`);
+    time.push(row.time_s);
+    values.push(value);
+  }
+  if (values.length < 2) fail(`Channel ${name} needs at least two reported values.`);
+  const notes = [`Recorded ${name} at ${values.length} of ${rows.length} accepted sample times.`];
+  if (report.no_claim) notes.push(report.no_claim);
+  return validateSignalSnapshot({schema:SCHEMA, title, source:{
+    model:'FrankenSim system scene', material:'See the original scene and its material cards.', notes,
+  }, traces:{time_s:time, series:[{label:name, unit:systemUnits.get(name.split('.').at(-1)) ?? 'unspecified', values}]}});
+}
+
+export async function readImport(files, {lengthUnit,timeUnit,chooseChannel}={}) {
   const selected=Array.from(files),kind=importKind(selected);
   if (selected.length>MESH_LIMITS.frames+1) fail('Select at most one PVD collection and 512 frame files.');
   const paths=new Map(); let bytes=0;
@@ -46,6 +103,7 @@ export async function readImport(files, {lengthUnit,timeUnit}={}) {
     const raw=JSON.parse(text);
     if (raw.schema===MESH_SCHEMA) return validateMeshSnapshot(raw);
     if (file.size>MAX_BYTES || new TextEncoder().encode(text).length>MAX_BYTES) fail('Signal snapshots remain limited to 8 MiB.');
+    if (raw.schema === 'frankensim.system.result.v0') return systemSignal(raw, title, chooseChannel);
     return validateSignalSnapshot(raw);
   }
   const scales={s:1,ms:.001,us:.000001};

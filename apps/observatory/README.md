@@ -103,6 +103,18 @@ adjacent-sample inspection. Escape cancels an active experiment outside dialogs.
 
 ## Import format
 
+To inspect a component in a native system scene, enable `sample_every_s` in
+the scene and save the CLI result. For example:
+
+```sh
+frankensim --json system examples/system/driven_oscillator.json > oscillator.json
+```
+
+Open `oscillator.json` with **Import a run** and choose a channel, such as
+`housing.temperature_k`. The plot uses the sample times written by the kernel.
+A port whose first value appears after the initial state starts at that time.
+Each import keeps one channel. Reopen the report to inspect another.
+
 **Import a run** accepts VTU and VTR spatial fields as well as JSON and CSV.
 For a recorded mesh history, select one PVD collection and its frame files together;
 **Import folder** retains nested relative paths. The dialog requires coordinate
