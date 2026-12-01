@@ -117,6 +117,8 @@ mod gas_update;
 pub use gas_update::{DgGasMaterialUpdate, DgMaterialUpdate};
 mod molecular;
 pub use molecular::heat::DgMolecularHeat;
+#[cfg(feature = "nonlinear-euler")]
+pub mod euler;
 pub mod nonlinear;
 
 /// Maximum admitted nodal polynomial order $p$ per element.
