@@ -10,6 +10,9 @@
 use core::fmt;
 use fs_math::det;
 
+/// Sourced single-zone infiltration driven by temperature and weather.
+pub mod weather;
+
 mod power_law;
 pub use power_law::{PowerLaw, PowerLawError, PowerLawFlow};
 
