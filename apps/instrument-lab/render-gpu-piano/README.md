@@ -126,6 +126,18 @@ windows and decay slopes use physical time. All inputs use the same frequency
 ceiling, the lowest input Nyquist frequency (22.05 kHz for a 44.1/48 kHz pair),
 including the denominators of energy fractions. No resampling is needed.
 
+The analyzer also checks whether a descriptor measures the note or the
+recording's background. A usable, guarded pre-onset interval supplies a noise
+estimate for the common band and each reported sub-band. Window power and
+requested high-band power must exceed positive measured background by 10 dB;
+both bands of the 3–4 kHz / 200–400 Hz ratio need support. Without a usable
+baseline, a relative-peak check rejects windows at least 50 dB below peak power,
+and the report explicitly identifies that limited fallback. An exactly silent
+baseline preserves measurable zero high-band fractions. Unsupported descriptors
+become `null` with reasons in `measurement_support`, and appear as unavailable
+in both render/reference differences and range checks. The Markdown report
+includes the support method and unavailable summed-power descriptors.
+
 Select a `VALID` decaying piano clip from
 `data/instruments/references-screened.json`, using the existing local clip
 layout produced by `instrgrade/refscreen.py`:

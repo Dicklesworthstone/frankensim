@@ -29,6 +29,13 @@ from verisim import SR, read_wav
 
 
 OCTAVES = (125, 250, 500, 1000, 2000, 4000, 8000)
+# Observation support, not an acoustic acceptance target. The 10 dB clearance
+# agrees with detect_onset/refscreen; the fallback is percussion_metrics' 50 dB
+# relative window range. Lead-in durations follow instrgrade.refscreen.
+MINIMUM_SNR_DB = 10.0
+RELATIVE_FLOOR_DB = -50.0
+BACKGROUND_MIN_SECONDS = 0.040
+BACKGROUND_GUARD_SECONDS = 0.020
 
 
 def _analysis_band(sample_rate_hz, max_frequency_hz=None):
@@ -72,7 +79,7 @@ def spectrum(frames, window, sample_rate_hz=SR):
     return np.fft.rfftfreq(count, 1 / sample_rate_hz), power
 
 
-def octave_slopes(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
+def _octave_statistics(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
     """Post-attack decay from -5 to -25 dB, relative to each band's peak.
 
     The final 100 ms gives a conservative upper estimate of background. A fit
@@ -123,11 +130,25 @@ def octave_slopes(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
                 slope = float(np.polyfit(times[begin:end], db, 1)[0])
                 if slope < 0:
                     result[j][key] = slope
-    return result
+    return result, peak
 
 
-def describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
-    """Windowed attack and post-attack pitch, and full-interval energy ratios."""
+def octave_slopes(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
+    """Post-attack octave decay; unavailable fits remain explicit None values."""
+    return _octave_statistics(audio, sample_rate_hz, max_frequency_hz=max_frequency_hz)[0]
+
+
+def _band_powers(f, power):
+    bands = {"total": power.sum(axis=0)}
+    for cutoff in (2000, 2400, 5000, 6000):
+        bands[f"above_{cutoff}"] = power[f > cutoff].sum(axis=0)
+    for lo, hi in ((200, 400), (3000, 4000)):
+        bands[f"{lo}_{hi}"] = power[(f >= lo) & (f < hi)].sum(axis=0)
+    return bands
+
+
+def _describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None, background=None):
+    """Descriptors plus observation support, using only the common audio band."""
     ceiling = _analysis_band(sample_rate_hz, max_frequency_hz)
     audio = np.asarray(audio, dtype=np.float64)
     if audio.ndim == 1:
@@ -138,8 +159,27 @@ def describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
         raise ValueError("analysis interval must cover the 200 ms window")
     if not np.isfinite(audio).all() or not np.any(audio):
         raise ValueError("invalid or silent analysis interval")
-    metrics = octave_slopes(audio, sample_rate_hz, max_frequency_hz=ceiling)
+    metrics, peak = _octave_statistics(audio, sample_rate_hz, max_frequency_hz=ceiling)
+    channels = ["mono"] if audio.shape[1] == 1 else ["left", "right"]
+    channels.append("power_sum")
+    unavailable = {channel: {} for channel in channels}
+    noise, method = None, "relative_peak_fallback"
     window_samples = round(0.020 * sample_rate_hz)
+    if background is not None:
+        frames = np.lib.stride_tricks.sliding_window_view(background, window_samples, axis=0)
+        frames = frames[::window_samples].swapaxes(1, 2)
+        f, power = spectrum(frames, np.hanning(window_samples), sample_rate_hz)
+        selected = f <= ceiling
+        power = power[:, selected, :].mean(axis=0)
+        noise = _band_powers(f[selected], np.column_stack((power, power.sum(axis=1))))
+        method = "pre_onset_noise" if np.any(background) else "pre_onset_silence"
+
+    def background_reason(value, band, channel):
+        if noise is not None and noise[band][channel] > 0:
+            if value <= noise[band][channel] * 10 ** (MINIMUM_SNR_DB / 10):
+                return f"{band} power at or below pre-onset background + {MINIMUM_SNR_DB:g} dB"
+        return None
+
     for center in (10, 50, 200, None):
         if center is None:
             x, window, label = audio, np.ones(len(audio)), "total"
@@ -151,19 +191,58 @@ def describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
             selected = f <= ceiling
             f, p = f[selected], p[selected]
         p = np.column_stack((p, p.sum(axis=1)))
+        bands = _band_powers(f, p)
         for j, power in enumerate(p.T):
             row, total = metrics[j], power.sum()
+            reasons = unavailable[channels[j]]
+            reason = "zero total power" if not total else background_reason(total, "total", j)
+            if noise is None and total <= peak[j] * 10 ** (RELATIVE_FLOOR_DB / 10):
+                reason = f"total power at or below peak {RELATIVE_FLOOR_DB:g} dB; no sufficient pre-onset background"
             if center is not None:
-                row[f"centroid_{label}_hz"] = float(f @ power / total) if total else None
+                key = f"centroid_{label}_hz"
+                row[key] = float(f @ power / total) if reason is None else None
+                if reason:
+                    reasons[key] = reason
             for cutoff in ((2000, 2400, 5000, 6000) if center is None else (2000, 5000)):
-                value = float(power[f > cutoff].sum() / total) if total and cutoff < ceiling else None
-                row[f"fraction_above_{cutoff}_{label}"] = value
+                key, band = f"fraction_above_{cutoff}_{label}", f"above_{cutoff}"
+                missing = ("band outside common spectral ceiling" if cutoff >= ceiling else
+                           reason or background_reason(bands[band][j], band, j))
+                row[key] = float(bands[band][j] / total) if missing is None else None
+                if missing:
+                    reasons[key] = missing
             if center is None:
-                hi = power[(f >= 3000) & (f < 4000)].sum()
-                lo = power[(f >= 200) & (f < 400)].sum()
-                row["3_4khz_relative_to_200_400hz_db"] = float(10 * np.log10(hi / lo)) if hi and lo and ceiling >= 4000 else None
-    channels = ["mono"] if audio.shape[1] == 1 else ["left", "right"]
-    return dict(zip([*channels, "power_sum"], metrics))
+                key = "3_4khz_relative_to_200_400hz_db"
+                hi, lo = bands["3000_4000"][j], bands["200_400"][j]
+                missing = ("band outside common spectral ceiling" if ceiling < 4000 else
+                           reason or background_reason(hi, "3000_4000", j) or
+                           background_reason(lo, "200_400", j))
+                if not hi or not lo:
+                    missing = missing or "zero power in ratio numerator or denominator"
+                row[key] = float(10 * np.log10(hi / lo)) if missing is None else None
+                if missing:
+                    reasons[key] = missing
+    for channel, row in zip(channels, metrics):
+        for key, value in row.items():
+            if value is None and key not in unavailable[channel]:
+                unavailable[channel][key] = "insufficient octave decay support"
+    support = {"method": method, "minimum_snr_db": MINIMUM_SNR_DB,
+               "relative_floor_db": RELATIVE_FLOOR_DB,
+               "background_samples": 0 if background is None else len(background),
+               "background_power": None if noise is None else {
+                   channel: {band: float(values[j]) for band, values in noise.items()}
+                   for j, channel in enumerate(channels)},
+               "peak_power": dict(zip(channels, map(float, peak))),
+               "unavailable_metrics": unavailable}
+    return dict(zip(channels, metrics)), support
+
+
+def describe(audio, sample_rate_hz=SR, *, max_frequency_hz=None):
+    """Windowed pitch and energy ratios; quiet windows lack observation support.
+
+    Without pre-onset audio, use a conservative -50 dB relative-to-peak guard.
+    measure() instead uses measured background when the recording supplies it.
+    """
+    return _describe(audio, sample_rate_hz, max_frequency_hz=max_frequency_hz)[0]
 
 
 def measure(path, duration_s, onset_ms, *, max_frequency_hz=None):
@@ -181,11 +260,20 @@ def measure(path, duration_s, onset_ms, *, max_frequency_hz=None):
     start = detect_onset(audio, sample_rate_hz) if onset_ms is None else round(onset_ms * sample_rate_hz / 1000)
     if start < 0 or start + count > len(audio):
         raise ValueError(f"{path}: requested interval extends outside the recording")
+    # Keep the clip edge and attack out of the noise estimate, without filtering
+    # the whole recording and leaking the attack backwards into its baseline.
+    guard = round(BACKGROUND_GUARD_SECONDS * sample_rate_hz)
+    background = audio[guard:max(guard, start - guard)]
+    if len(background) < round(BACKGROUND_MIN_SECONDS * sample_rate_hz):
+        background = None
+    metrics, support = _describe(audio[start:start + count], sample_rate_hz,
+                                 max_frequency_hz=ceiling, background=background)
+    support["background_sample_range"] = None if background is None else [guard, start - guard]
     return {"file": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
             "sample_rate_hz": sample_rate_hz, "duration_samples": count,
             "duration_seconds": count / sample_rate_hz, "onset_sample": start,
             "analysis_band_hz": [0.0, ceiling],
-            "metrics": describe(audio[start:start + count], sample_rate_hz, max_frequency_hz=ceiling)}
+            "metrics": metrics, "measurement_support": support}
 
 
 def compare(candidate, references):

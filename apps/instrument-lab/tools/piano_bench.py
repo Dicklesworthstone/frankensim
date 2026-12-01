@@ -274,6 +274,11 @@ def measured(path, duration_s, onset, excerpt=False, frames=None, *, max_frequen
         result["metrics"] = {ch: {k: v for k, v in row.items() if k.endswith("_total")
                                   or k == "3_4khz_relative_to_200_400hz_db"}
                              for ch, row in result["metrics"].items()}
+        if "measurement_support" in result:
+            reasons = result["measurement_support"]["unavailable_metrics"]
+            result["measurement_support"]["unavailable_metrics"] = {
+                ch: {k: v for k, v in row.items() if k in result["metrics"][ch]}
+                for ch, row in reasons.items()}
     return {**result, "wav": info}
 
 
@@ -364,6 +369,34 @@ def save_report(out, report):
             values = [reference["metrics"]["power_sum"][key], row["control_minus_reference"]["power_sum"][key],
                       row["candidate_minus_reference"]["power_sum"][key], improvement]
             lines.append(f"| {key} | " + " | ".join("unavailable" if v is None else f"{v:.6g}" for v in values) + " |")
+    inputs = [(f"Recording `{Path(r['file']).name}`", r) for r in report["references"]]
+    inputs += [(f"{r['variant'].capitalize()}, repeat {r['repeat']}", r["measurement"])
+               for r in report["runs"] if "measurement" in r]
+    if any("measurement_support" in measurement for _, measurement in inputs):
+        lines += ["", "## Measurement support", "",
+                  "Noise-dominated or quiet descriptors are unavailable, not zero. Required unavailable descriptors cannot pass a reference range.",
+                  "These checks identify measurable descriptors; they do not establish acoustic acceptance. Reasons below describe summed power; JSON also retains each microphone."]
+        methods = {"pre_onset_noise": "measured pre-onset background",
+                   "pre_onset_silence": "measured silent pre-onset background",
+                   "relative_peak_fallback": "relative-peak check only; insufficient pre-onset background"}
+        for label, measurement in inputs:
+            support = measurement.get("measurement_support")
+            if support is None:
+                continue
+            duration = support["background_samples"] / measurement["sample_rate_hz"]
+            policy = (f"Quiet windows at or below {support['relative_floor_db']:g} dB relative to peak power are unavailable; band noise is not measured."
+                      if support["method"] == "relative_peak_fallback" else
+                      f"Positive measured background requires a {support['minimum_snr_db']:g} dB margin; an exactly silent background preserves measurable zero band fractions.")
+            lines += ["", f"### {label}", "",
+                      f"Method: {methods.get(support['method'], support['method'])}; baseline {duration:g} s.",
+                      policy]
+            grouped = {}
+            for key, reason in support["unavailable_metrics"].get("power_sum", {}).items():
+                grouped.setdefault(reason, []).append(key)
+            if grouped:
+                lines.append("")
+                for reason, metrics in grouped.items():
+                    lines.append(f"- {reason}: " + ", ".join(f"`{key}`" for key in metrics))
     errors = [e for r in report["runs"] for e in r["errors"]]
     if errors:
         lines += ["", "## Failures", "", *[f"- {e}" for e in errors]]

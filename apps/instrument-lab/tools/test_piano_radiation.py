@@ -52,6 +52,111 @@ class PianoRadiationTest(unittest.TestCase):
         self.assertTrue(compare(take(1200, None), [take(1100, None), take(1300, None)])["outside_or_missing"])
 
 
+class ObservationSupportTest(unittest.TestCase):
+    """Noise is not a measured piano band; synthetic silence is a valid zero."""
+
+    def setUp(self):
+        scratch = Path(__file__).resolve().parents[3] / "target" / "piano-radiation-tests"
+        scratch.mkdir(parents=True, exist_ok=True)
+        self.root = Path(tempfile.mkdtemp(dir=scratch))  # retain fixtures; no cleanup deletion
+
+    def measured(self, signal, *, rate=SR, onset_ms=100, name="recording", ceiling=None):
+        audio = np.column_stack((signal, -signal)).astype("<f4")
+        fmt = struct.pack("<HHIIHH", 3, 2, rate, rate * 8, 8, 32)
+        body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+        body += b"data" + struct.pack("<I", audio.nbytes) + audio.tobytes()
+        path = self.root / f"{name}.wav"
+        path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+        return measure(path, 0.5, onset_ms, max_frequency_hz=ceiling)
+
+    def test_noise_after_a_short_note_is_not_200ms_treble(self):
+        rng = np.random.default_rng(17)
+        for onset_ms in (50, 100):
+            t = np.arange(round(0.65 * SR)) / SR - onset_ms / 1000
+            signal = rng.normal(0, 1e-4, len(t))
+            signal += ((t >= 0) & (t < 0.08)) * np.sin(2 * np.pi * 400 * t)
+            result = self.measured(signal, onset_ms=onset_ms, name=str(onset_ms))
+            support = result["measurement_support"]
+            self.assertEqual(support["method"], "relative_peak_fallback" if onset_ms == 50 else "pre_onset_noise")
+            self.assertEqual(support["minimum_snr_db"], 10)
+            self.assertEqual(support["relative_floor_db"], -50)
+            for channel, row in result["metrics"].items():
+                self.assertAlmostEqual(row["centroid_10ms_hz"], 400, delta=1)
+                for key in ("centroid_200ms_hz", "fraction_above_2000_200ms", "fraction_above_5000_200ms"):
+                    self.assertIsNone(row[key])
+                    self.assertIn("background", support["unavailable_metrics"][channel][key])
+            # The already-aligned public API also has the relative guard.
+            cut = signal[round(onset_ms / 1000 * SR):]
+            self.assertIsNone(describe(cut)["mono"]["centroid_200ms_hz"])
+
+    def test_noise_dominated_high_bands_are_missing_even_with_a_loud_fundamental(self):
+        t = np.arange(round(0.65 * SR)) / SR - 0.1
+        noise = np.random.default_rng(23).normal(0, 1e-4, len(t))
+        fundamental = (t >= 0) * 0.2 * np.sin(2 * np.pi * 400 * t)
+        for gain in (1, 1e-3):
+            result = self.measured(gain * (noise + fundamental), name=f"noise-{gain}")
+            for channel, row in result["metrics"].items():
+                self.assertAlmostEqual(row["centroid_200ms_hz"], 400, delta=1)
+                for label in ("10ms", "50ms", "200ms", "total"):
+                    for cutoff in (2000, 5000):
+                        key = f"fraction_above_{cutoff}_{label}"
+                        self.assertIsNone(row[key])
+                        self.assertIn(f"above_{cutoff}", result["measurement_support"]["unavailable_metrics"][channel][key])
+            audible = fundamental + (t >= 0) * 0.02 * np.sin(2 * np.pi * 6000 * t)
+            row = self.measured(gain * (noise + audible), name=f"signal-{gain}")["metrics"]["power_sum"]
+            self.assertAlmostEqual(row["fraction_above_5000_200ms"], 1 / 101, delta=1e-4)
+
+    def test_silent_background_preserves_zero_fractions_and_weak_observations(self):
+        t = np.arange(round(0.65 * SR)) / SR - 0.1
+        result = self.measured((t >= 0).astype(float), name="digital-zero-band")
+        support = result["measurement_support"]
+        self.assertEqual(support["method"], "pre_onset_silence")
+        self.assertEqual(support["background_samples"], round(0.06 * SR))
+        self.assertEqual(support["background_sample_range"], [round(0.02 * SR), round(0.08 * SR)])
+        self.assertEqual(support["background_power"]["power_sum"]["total"], 0)
+        for row in result["metrics"].values():
+            self.assertAlmostEqual(row["fraction_above_5000_total"], 0.0, delta=1e-30)
+        # A power-of-two constant has exactly zero non-DC FFT bins as well.
+        self.assertEqual(describe(np.ones(32768))["mono"]["fraction_above_5000_total"], 0.0)
+        signal = (t >= 0) * np.where(t < 0.08, 1, 1e-4) * np.sin(2 * np.pi * 400 * t)
+        row = self.measured(signal, name="quiet-signal")["metrics"]["power_sum"]
+        self.assertAlmostEqual(row["centroid_200ms_hz"], 400, delta=1)
+        self.assertLess(row["fraction_above_5000_200ms"], 1e-8)
+
+    def test_both_groove_ratio_bands_need_support(self):
+        t = np.arange(round(0.65 * SR)) / SR - 0.1
+        noise = np.random.default_rng(31).normal(0, 1e-4, len(t))
+        key = "3_4khz_relative_to_200_400hz_db"
+        for present, missing in ((300, "3000_4000"), (3500, "200_400")):
+            signal = noise + (t >= 0) * 0.1 * np.sin(2 * np.pi * present * t)
+            result = self.measured(signal, name=f"missing-{present}")
+            self.assertIsNone(result["metrics"]["power_sum"][key])
+            self.assertIn(missing, result["measurement_support"]["unavailable_metrics"]["power_sum"][key])
+        signal = noise + (t >= 0) * 0.1 * (np.sin(2 * np.pi * 300 * t) + np.sin(2 * np.pi * 3500 * t))
+        self.assertAlmostEqual(self.measured(signal, name="both")["metrics"]["power_sum"][key], 0, delta=0.01)
+
+    def test_noise_and_peak_support_use_the_common_band_at_native_rates(self):
+        for rate in (44100, 96000):
+            t = np.arange(round(0.65 * rate)) / rate - 0.1
+            signal = (t >= 0) * 0.001 * (np.sin(2 * np.pi * 400 * t) + np.sin(2 * np.pi * 6000 * t))
+            if rate == 96000:
+                signal += 10 * np.sin(2 * np.pi * 30000 * t)
+            result = self.measured(signal, rate=rate, name=str(rate), ceiling=22050)
+            row = result["metrics"]["power_sum"]
+            self.assertAlmostEqual(row["centroid_200ms_hz"], 3200, delta=3)
+            self.assertAlmostEqual(row["fraction_above_5000_200ms"], 0.5, delta=0.001)
+        # No background: a strong out-of-band attack must not raise the common
+        # band's fallback floor and erase an otherwise supported quiet window.
+        rate = 96000
+        t = np.arange(rate) / rate
+        signal = 0.01 * (np.sin(2 * np.pi * 400 * t) + np.sin(2 * np.pi * 6000 * t))
+        signal += (t < 0.03) * 100 * np.sin(2 * np.pi * 30000 * t)
+        self.assertIsNone(describe(signal, rate)["mono"]["centroid_200ms_hz"])
+        common = describe(signal, rate, max_frequency_hz=22050)["mono"]
+        self.assertAlmostEqual(common["centroid_200ms_hz"], 3200, delta=1)
+        self.assertAlmostEqual(common["fraction_above_5000_200ms"], 0.5, delta=1e-4)
+
+
 class NativeRateRadiationTest(unittest.TestCase):
     """G3: the same physical signal has the same descriptors on different clocks."""
 

@@ -10,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import struct
 import sys
 import tempfile
@@ -365,6 +366,40 @@ class PianoBenchTests(unittest.TestCase):
                             for row in report["runs"]))
         self.assertEqual(report["reference_verdict"], "not_evaluated")
         self.assertEqual(len(report["reference_diagnostics"]), 1)
+
+    def test_recording_noise_cannot_be_a_treble_target_or_range_pass(self):
+        references = []
+        for seed in (13, 29):
+            rng = random.Random(seed)
+            samples = []
+            for i in range(24000):
+                t = (i - 2400) / 48000
+                tone = math.sin(2 * math.pi * 400 * t) if 0 <= t < 0.08 else 0
+                samples.extend((tone + rng.gauss(0, 1e-4), -tone + rng.gauss(0, 1e-4)))
+            payload = struct.pack(f"<{len(samples)}f", *samples)
+            fmt = struct.pack("<HHIIHH", 3, 2, 48000, 384000, 8, 32)
+            body = b"WAVEfmt " + struct.pack("<I", len(fmt)) + fmt
+            body += b"data" + struct.pack("<I", len(payload)) + payload
+            path = self.root / f"noisy-reference-{seed}.wav"
+            path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+            references.append(path)
+        code, report = self.invoke(self.renderer(), extra=[
+            "--reference", str(references[0]), "--reference", str(references[1]),
+            "--onsets-ms", "50", "50", "50", "50", "--check-range",
+            "--case", "synthetic-note-then-background"])
+        self.assertEqual(code, 1, report)
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["reference_verdict"], "fail")
+        for reference in report["references"]:
+            self.assertIsNone(reference["metrics"]["power_sum"]["centroid_200ms_hz"])
+            self.assertIsNone(reference["metrics"]["power_sum"]["fraction_above_5000_200ms"])
+            unsupported = reference["measurement_support"]["unavailable_metrics"]["power_sum"]
+            self.assertIn("centroid_200ms_hz", unsupported)
+        for row in report["reference_diagnostics"]:
+            self.assertIsNone(row["absolute_error_reduction"]["power_sum"]["centroid_200ms_hz"])
+        markdown = (self.root / "out" / "report.md").read_text()
+        self.assertIn("## Measurement support", markdown)
+        self.assertIn("background", markdown.lower())
 
 
 if __name__ == "__main__":
