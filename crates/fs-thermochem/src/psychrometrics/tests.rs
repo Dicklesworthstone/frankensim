@@ -19,23 +19,35 @@ fn psychrolib_reference_states() {
 }
 
 #[test]
-fn independent_pairs_round_trip_across_three_altitudes() {
+fn handbook_pairs_match_psychrolib_and_round_trip_across_three_altitudes() {
+    // Frozen, independent oracle. Header records version, SI units and inputs.
+    let reference = include_str!("../../tests/data/psychrolib_si_grid.tsv");
+    let mut rows = reference.lines().filter(|line| !line.starts_with('#'));
     let model = Mode::IdealGasHw;
-    for z in [0.0, 1600.0, 3000.0] {
-        let p = pressure_at_altitude(z);
-        for i in 0..100 {
-            let t = FREEZING_K - 25.0 + i as f64 * 0.7;
-            for j in 1..=100 {
-                let phi = j as f64 / 101.0;
+    for i in 0..100 {
+        let t = FREEZING_K - 25.0 + f64::from(i) * 0.7;
+        for j in 1..=100 {
+            let phi = f64::from(j) / 101.0;
+            let mut expected = rows.next().unwrap().split_whitespace()
+                .map(|s| s.parse::<f64>().unwrap());
+            for z in [0.0, 1600.0, 3000.0] {
+                let p = pressure_at_altitude(z);
                 let air = state(model, p, t, phi, Spec::TPhi).unwrap();
                 let w = air.humidity_ratio;
                 let h = air.enthalpy_j_per_kg_dry_air;
+                let wet = air.wet_bulb().unwrap();
+                let reference_h = expected.next().unwrap();
+                let reference_wet_c = expected.next().unwrap();
+                assert!((h - reference_h).abs() <= (1e-4 * reference_h.abs()).max(1e-6),
+                    "enthalpy: z={z}, T={t}, phi={phi}");
+                assert!((wet - FREEZING_K - reference_wet_c).abs() <= 0.01,
+                    "wet bulb: z={z}, T={t}, phi={phi}");
                 for (a, b, spec) in [
                     (t, w, Spec::TW),
                     (t, h, Spec::TH),
                     (h, w, Spec::HW),
                     (t, air.dew_point().unwrap().unwrap(), Spec::TTdp),
-                    (t, air.wet_bulb().unwrap(), Spec::TTwb),
+                    (t, wet, Spec::TTwb),
                 ] {
                     let recovered = state(model, p, a, b, spec).unwrap();
                     assert!((recovered.temperature_k - t).abs() <= 1e-10);
@@ -43,8 +55,10 @@ fn independent_pairs_round_trip_across_three_altitudes() {
                         "z={z}, T={t}, phi={phi}, pair={spec:?}");
                 }
             }
+            assert!(expected.next().is_none());
         }
     }
+    assert!(rows.next().is_none());
 }
 
 #[test]
@@ -88,10 +102,23 @@ fn enthalpy_coordinates_preserve_the_saturation_boundary() {
         let from_th = state(Mode::IdealGasHw, p, t, h, Spec::TH).unwrap();
         let from_hw = state(Mode::IdealGasHw, p, h, w, Spec::HW).unwrap();
         assert_eq!(from_th, sat);
+        assert_eq!(state(Mode::IdealGasHw, p, t, h.next_up(), Spec::TH),
+            Err(PsyError::Supersaturated));
         assert!((from_hw.temperature_k - t).abs() < 1.0e-10);
         assert_eq!(from_hw.humidity_ratio, w);
         assert_eq!(state(Mode::IdealGasHw, p, from_hw.temperature_k, w, Spec::TW), Ok(from_hw));
         assert_eq!(state(Mode::IdealGasHw, p, t, w.next_up(), Spec::TW),
             Err(PsyError::Supersaturated));
+    }
+}
+
+#[test]
+fn measured_frost_point_at_the_cold_endpoint_is_invertible() {
+    let m = Mode::IdealGasHw;
+    for p in [7000.0, 70108.0, 83523.0, 101325.0, 1e7] {
+        let boundary = state(m, p, 253.15, MIN_T_K, Spec::TTdp).unwrap();
+        assert_eq!(boundary.dew_point(), Ok(Some(MIN_T_K)));
+        let below = state(m, p, 253.15, boundary.humidity_ratio.next_down(), Spec::TW).unwrap();
+        assert_eq!(below.dew_point(), Err(PsyError::OutsideDomain));
     }
 }

@@ -240,7 +240,11 @@ pub fn state(mode: Mode, p_pa: f64, a: f64, b: f64, spec: Spec) -> Result<MoistA
             let inferred = (b - enthalpy(t, 0.0)) / (H_VAPOR_ZERO_C + CP_VAPOR * (t - FREEZING_K));
             if ps < p_pa {
                 let ws = humidity_ratio(p_pa, ps)?;
-                if b == enthalpy(t, ws) { ws } else { inferred }
+                let saturated_h = enthalpy(t, ws);
+                if b > saturated_h {
+                    return Err(PsyError::Supersaturated);
+                }
+                if b == saturated_h { ws } else { inferred }
             } else { inferred }
         },
         Spec::WTdp => return Err(PsyError::DependentPair),
@@ -279,8 +283,15 @@ impl MoistAirState {
         if self.humidity_ratio == 0.0 { return Ok(None); }
         let (mut lo, mut hi) = (MIN_T_K, self.temperature_k);
         if self.relative_humidity == 1.0 { return Ok(Some(hi)); }
-        if self.vapor_pressure_pa < saturation_pressure(lo)? {
+        // Test the correlation endpoint in the same humidity coordinate that
+        // state() admitted. Converting W back to vapor pressure can round a
+        // measured dew point at the cold endpoint just below that endpoint.
+        let min_w = humidity_ratio(self.pressure_pa, saturation_pressure(lo)?)?;
+        if self.humidity_ratio < min_w {
             return Err(PsyError::OutsideDomain);
+        }
+        if self.humidity_ratio == min_w {
+            return Ok(Some(lo));
         }
         for _ in 0..64 {
             let mid = lo.midpoint(hi);
