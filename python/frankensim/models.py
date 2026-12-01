@@ -172,13 +172,13 @@ class QoiItem:
     """Quantity of Interest report record."""
     name: str
     description: str
-    nominal_value: float
+    nominal_value: Optional[float]
     unit: str
     color: EvidenceColor
-    discretization_error: float
-    parameter_uncertainty: float
-    surrogate_error: float
-    total_uncertainty_budget: float
+    discretization_error: Optional[float]
+    parameter_uncertainty: Optional[float]
+    surrogate_error: Optional[float]
+    total_uncertainty_budget: Optional[float]
     source_root: str
 
 
@@ -196,6 +196,8 @@ class EngineeringReport:
     qois: List[QoiItem] = field(default_factory=list)
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    # The exported JSON, including requirement verdicts, budget terms and provenance.
+    twin: Optional[Dict[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -274,16 +276,19 @@ class AssemblyExplanation:
 class QoiDiffItem:
     """Semantic comparison record for a single QoI."""
     name: str
-    unit_left: str
-    unit_right: str
-    nominal_left: float
-    nominal_right: float
-    delta: float
-    rel_delta: float
-    color_left: str
-    color_right: str
+    unit_left: Optional[str]
+    unit_right: Optional[str]
+    nominal_left: Optional[float]
+    nominal_right: Optional[float]
+    delta: Optional[float]
+    rel_delta: Optional[float]
+    color_left: Optional[str]
+    color_right: Optional[str]
     color_evolution: str
     classification: str
+    delta_unit: Optional[str] = None
+    comparison_reason: Optional[str] = None
+    identity_same: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -302,8 +307,10 @@ class CompareResult:
     #: different project hash, so they may differ.
     project_hash_left: str = ""
     project_hash_right: str = ""
-    same_project: bool = True
+    same_project: Optional[bool] = None
     authority: str = "projection-of-retained-receipts"
     no_claim: str = ""
     exit_code: int = 0
     diagnostics: List[Diagnostic] = field(default_factory=list)
+    # Full native comparison, including material, budget, requirement and system-state changes.
+    receipt: Dict[str, Any] = field(default_factory=dict)

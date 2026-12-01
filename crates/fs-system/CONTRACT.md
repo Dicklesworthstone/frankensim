@@ -45,6 +45,16 @@ shared residual conformance check also covers zero-unknown owners: output
 derivatives, cancellation, acceptance and conservation remain checked.
 Regression coverage is in `tests/driver_modes_and_store.rs`.
 
+Each monolithic block retains its stage, row-scaling, scalar-polish and
+Newton--Krylov buffers between steps. Warm-up sizes the complete FGMRES restart
+basis and Newton history even when the initial stage is already converged;
+later corrections reuse that storage. Refusals restore ownership of the same
+workspace before returning through the normal atomic-step path. This changes
+storage ownership, while keeping solver selection, arithmetic order, convergence
+tests and accepted receipts. Component callbacks retain their own allocation
+contract. The runtime's `thermocouple_lag_hot_path_zero_alloc` test exercises a
+monolithic heat-capacity/heater loop after warm-up (bead `frankensim-7rca3`).
+
 ## Closed gas in the residual solver (bead `frankensim-rc-1109-root-3gc12.6.2`)
 
 Owner gas cavities register both analytic `PortTangent` and a condensed
@@ -56,6 +66,16 @@ residual/tangent tier. This does not claim an uncondensed gas Newton solve or
 a speed improvement. `fs-gas`'s `component` tests compare conservative gas/solid
 heat exchange with an independent logarithmic-mean energy oracle and check
 nonlinear heat-capacity equilibrium, original receipts and atomic refusals.
+
+The cavity's lowering observer returns `Observed::Gas` with the accepted
+temperature [K], absolute pressure [Pa], volume [m^3], and total internal
+energy [J]. Energy is the parcel's mass times its original species-caloric
+specific internal energy, in that law's datum; it is not constrained to be
+positive. The shared observer serves CLI and runtime probes without exposing
+the gas owner's concrete state type or introducing a second equation of state.
+Reads do not step or mutate the parcel, and gas thermocouples continue to read
+the same temperature. The CLI/runtime gas-piston tests check the ideal-gas,
+volume-displacement and external-work identities during compression.
 
 ## StageResidual on default lumped elements (bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2b)
 
@@ -371,8 +391,25 @@ constructors:
   No claim: these validity checks cover contact quadrature points, not every
   point of either trace. The owner's constant scalar and supported linear
   curves are admitted; surfaces over temperature coordinates and unsupported
-  interpolation are refused. Bulk `density`, `specific_heat_capacity.held`,
-  and `thermal_conductivity.held` are queried once and held constant; order
+  interpolation are refused. Bulk density and specific heat stay fixed at the authored reference
+  state. A conductivity curve over `T` [K] or a source-declared absolute
+  `temperature` pins the selected claim, intersects its knots with its
+  validity, and drives the owner's nonlinear backward-Euler field solve.
+  `specific-heat-capacity` and `thermal-conductivity` accept the normalized
+  material-pack vocabulary. Declaring both spellings is ambiguous, and
+  marking either spelling unknown refuses the property.
+  Other coordinates stay fixed. A scalar supported on a temperature interval of
+  positive width keeps that interval on the linear solve. Lowering and stepping
+  refuse temperatures outside a live law's support. An isolated reference-point
+  scalar retains the gallery's held-coefficient approximation. Its reference
+  query must still be supported. The receipt labels a live law
+  `thermal_conductivity.reference` and a held value `thermal_conductivity.held`.
+  `examples/assemblies/steel316_heated_bar.fsim` uses the published NASA
+  TP-2010-216435 Table 23 data in
+  `examples/system/steel316/stainless-316-nasa.fsmcdpk`. The FE model applies
+  its scalar conductivity isotropically and holds density and specific heat
+  at 300 K. The source specifies neither anisotropy nor measurement uncertainty.
+  Temperature-dependent surfaces are unsupported. Order
   `!= 1`, non-box or rotated geometry, non-abutting faces, third bodies, and
   volumetric heat sources on FE conduction bodies are refused. Regression
   cases in `tests/conduction_lowering.rs` and `tests/lowering_registry.rs`
@@ -502,6 +539,33 @@ Dampers without a law retain their original arithmetic and identity.
 The hook adds no material dependency to fs-system: a physics/material
 owner supplies its source law, while the shared component owns the heat,
 entropy, tangent and composition behavior.
+
+## Live card-bound lumped thermal contact
+
+The kernel lowering of `thermal-conductance` and
+`thermal-contact-resistance` admits positive `LinearInside` curves over
+`T` [K]. The interface card's `T` is the arithmetic mean of its two live
+heat-port temperatures; other query coordinates remain at their declared
+reference values. Every proposal and tangent queries the originally selected
+claim, refusing both validity-domain and knot-span exits even at equilibrium.
+Scalars keep the original constant element and its identity.
+
+The existing `ConductanceMatrix` supplies the conservative heat and entropy
+accounts and both tangent and stage-residual tiers. For conductance cards,
+`G = G(T)`; for area-specific resistance cards, `G = A/R''(T)` with the
+declared area. A third-body film retains its held conductivity and adds its
+conductance in series. A live film requires positive dimensioned
+`state.contact_area`, or `state.area` when no separate film area is authored;
+its receipt names the declaration actually used. Analytic partials include the
+curve slope, the inverse resistance and the series reduction. At an interior
+knot they use the right segment; at either endpoint they use the inward segment.
+
+Receipts label live property samples `.reference`; durable identity binds the
+card, selected reference receipt, area and optional series conductance. This
+does not add finite-body conduction, dynamic third-body properties or a new
+material authority. Owner-group thermal timelines retain their own caloric
+and contact laws. The lowering-registry tests compare both solver tiers with
+an independent midpoint energy solve and check atomic domain-exit refusal.
 
 ## Diffuse-gray radiative exchange
 
@@ -5471,8 +5535,9 @@ Under `slices`, `fs-system` depends optionally on `fs-gas` (`component`) to lowe
 (`{Fluid}` insulated or `{Fluid, Thermal}`) to `GasCavity` and `DraftInterfaceKind::PistonFace`
 interfaces to `common_flow_ratios`. `fs-gas` retains a `[dev-dependencies]` edge on `fs-system`
 (L3 dev-only cycle; non-dev deps acyclic). No hidden ambient force is attached; exterior pressure
-is declared explicitly as a `SourceDecl`. `lower_cavity` registers an `Observed::Cell`
-observer reading the parcel's temperature [K].
+is declared explicitly as a `SourceDecl`. `lower_cavity` registers an `Observed::Gas`
+observer reading the parcel's temperature [K], absolute pressure [Pa], volume [m^3],
+and total internal energy [J] in its original species-caloric datum.
 
 ## Modal circular plate owner lowering (`owners::plate`, bead `frankensim-rc-1109-root-3gc12.11.9.2`)
 

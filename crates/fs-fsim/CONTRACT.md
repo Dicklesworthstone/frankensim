@@ -42,7 +42,10 @@
   and invalid bounds refuse by name through the same s-expression/JSON codec.
   The declared order and tolerance are execution inputs, not evidence that a
   component achieves that order or a bound on accumulated trajectory error.
-- `UNIT_DIMS`, `dims_to_unit`: canonical 17-unit SI dimension-to-unit mapping (exact union of `fs-cli` and `fs-runtime` tables) re-exported by both crates.
+- `UNIT_DIMS`, `dims_to_unit`: shared SI display-unit table re-exported by
+  `fs-cli` and `fs-runtime`. `J` is an accepted energy label alongside `N*m`;
+  dimension-only display retains `N*m`, while a physical internal-energy probe
+  selects `J` explicitly. Equal dimensions do not select the quantity kind.
 
 ## Invariants
 - Pure Rust, zero filesystem, zero `fs-ledger`/SQLite dependencies; compiles natively and for `wasm32-unknown-unknown`.

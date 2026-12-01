@@ -110,21 +110,35 @@ fn direct_probe_value(
         .iter()
         .any(|p| p.entity == eid && p.physics.contains(&PhysicsDomain::Thermal));
     match qty {
-        "position" | "displacement" => nodes
+        "position" | "displacement" | "angle" => nodes
             .iter()
             .find_map(|&n| lowered.system.state::<Motion>(n).map(|m| m.position_m))
             .unwrap(),
-        "velocity" => nodes
+        "velocity" | "angular-velocity" => nodes
             .iter()
             .find_map(|&n| lowered.system.state::<Motion>(n).map(|m| m.velocity_m_s))
             .unwrap(),
         "temperature" => match obs {
             Some(Observed::Cell(t)) => t,
+            Some(Observed::Gas { temperature_k, .. }) => temperature_k,
             _ if is_th => nodes
                 .iter()
                 .find_map(|&n| lowered.system.state::<f64>(n).copied())
                 .unwrap(),
             _ => panic!("no temperature for {}", decl.name),
+        },
+        "pressure" | "volume" | "internal-energy" => match obs {
+            Some(Observed::Gas {
+                pressure_pa,
+                volume_m3,
+                internal_energy_j,
+                ..
+            }) => match qty {
+                "pressure" => pressure_pa,
+                "volume" => volume_m3,
+                _ => internal_energy_j,
+            },
+            _ => panic!("no gas state for {}", decl.name),
         },
         "heat_rate" => match obs {
             Some(Observed::HeatRate(q)) => q,
@@ -231,6 +245,27 @@ fn assert_registry_parity(
     rt
 }
 
+#[cfg(feature = "conduction-slices")]
+#[test]
+fn fe_contact_transfers_heat_between_nonmatching_meshes_in_the_runtime() {
+    let assembly = include_bytes!("../../../examples/assemblies/nonmatching_thermal_pair.fsim");
+    let rt = assert_registry_parity(
+        "nonmatching_thermal_pair",
+        assembly,
+        &[AL_PACK, ATKINS_PACK],
+        None,
+        0.05,
+        2,
+        &[],
+    );
+    let mut temperatures = [0.0; 2];
+    rt.read_probes(&mut temperatures).unwrap();
+    let [hot, cold] = temperatures;
+    assert!(290.0 < cold && cold < hot && hot < 305.0);
+    // Identical materials and volumes give equal heat capacities on both meshes.
+    assert!((hot + cold - 595.0).abs() < 1e-8);
+}
+
 #[test]
 fn all_ten_example_assemblies_match_cli_registry() {
     type SweepCase<'a> = (&'a str, &'a [u8], &'a [&'a [u8]], f64, usize, &'a [&'a str]);
@@ -325,6 +360,93 @@ fn all_ten_example_assemblies_match_cli_registry() {
         15,
         &[],
     );
+}
+
+/// G0/G2: pressure/volume/energy are the accepted gas state, not a fixed-Cv
+/// reconstruction. The probes close the ideal-gas and independent system-work
+/// identities during compression, and match the CLI's direct registry path.
+#[test]
+fn gas_state_probes_obey_the_gas_law_and_first_law() {
+    let original = std::str::from_utf8(GAS_FSIM).unwrap();
+    let prefix = original.trim_end().strip_suffix(')').unwrap();
+    let text = format!(
+        r#"{prefix}
+  (probe "gas_p" :kind field-quantity :target "gas" :quantity "pressure" :dims (-1 1 -2 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_v" :kind field-quantity :target "gas" :quantity "volume" :dims (3 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_u" :kind field-quantity :target "gas" :quantity "internal-energy" :dims (2 1 -2 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_tc" :kind thermocouple :target "gas" :time-constant 0.01s :sample-rate 2000Hz)
+)"#
+    )
+    .replace("-6361.725123519331N", "-6861.725123519331N");
+    let packs = &[STEEL_PACK, N2_PACK];
+    assert_registry_parity(
+        "gas observables",
+        text.as_bytes(),
+        packs,
+        None,
+        5.0e-4,
+        20,
+        &["ambient_pressure"],
+    );
+    let mut rt = AssemblyRuntime::load(text.as_bytes(), packs, None).unwrap();
+    let find = |name: &str| rt.probes().probes.iter().find(|p| p.name == name).unwrap();
+    for (name, unit) in [("gas_p", "Pa"), ("gas_v", "m^3"), ("gas_u", "J")] {
+        assert_eq!(find(name).unit, unit);
+    }
+    let [x, vel, temp, pressure, volume, energy, sensor] = [
+        "piston_pos",
+        "piston_vel",
+        "gas_temp",
+        "gas_p",
+        "gas_v",
+        "gas_u",
+        "gas_tc",
+    ]
+    .map(|name| find(name).offset);
+    let mut values = vec![0.0; rt.snapshot_len()];
+    rt.read_probes(&mut values).unwrap();
+    let area = std::f64::consts::PI * 0.15_f64.powi(2);
+    let (volume0, energy0) = (area * 0.20, values[energy]);
+    let invariant = 90_000.0 * volume0 / 300.0;
+    assert!((values[pressure] - 90_000.0).abs() < 1.0e-9);
+    assert!((values[volume] - volume0).abs() < 1.0e-15);
+    assert_eq!(values[sensor], values[temp]);
+    for step in 1..=20 {
+        rt.step(5.0e-4).unwrap();
+        rt.read_probes(&mut values).unwrap();
+        let pv_t = values[pressure] * values[volume] / values[temp];
+        assert!((pv_t / invariant - 1.0).abs() < 2.0e-14, "step {step}");
+        assert!((values[volume] - volume0 - area * values[x]).abs() < 1.0e-13);
+        let stored = values[energy] - energy0 + 0.5 * 7.8 * values[vel].powi(2);
+        let work = -6861.725123519331 * values[x];
+        assert!(
+            (stored - work).abs() < 2.0e-9,
+            "step {step}: {stored} != {work}"
+        );
+        assert!(values[sensor] >= 300.0 && values[sensor] <= values[temp]);
+    }
+    assert!(values[pressure] > 90_000.0 && values[volume] < volume0);
+    assert!(values[energy] > energy0 && values[temp] > values[sensor]);
+
+    for bad in [
+        text.replace(
+            ":quantity \"pressure\" :dims (-1 1 -2 0 0 0)",
+            ":quantity \"pressure\" :dims (0 0 0 1 0 0)",
+        ),
+        text.replace(
+            "\"gas_p\" :kind field-quantity :target \"gas\"",
+            "\"gas_p\" :kind field-quantity :target \"piston\"",
+        ),
+        text.replace(
+            ":quantity \"velocity\" :dims (1 0 -1 0 0 0)",
+            ":quantity \"angular-velocity\" :dims (0 0 -1 0 0 0)",
+        ),
+    ] {
+        let err = AssemblyRuntime::load(bad.as_bytes(), packs, None)
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "probe-unlowered");
+    }
 }
 
 /// G1: a first-order sensor observing the endpoints of a uniform temperature
@@ -834,6 +956,8 @@ fn a_revolute_child_swings_about_its_centroid_on_a_torsional_spring() {
     :quantity "angle" :dims (0 0 0 0 0 0) :sample-rate 1000Hz){extra}
   (joint "pin" :kind revolute :parent {parent} :child "rotor" :axis ({axis})
     :stiffness 2000N*m/rad)
+  (probe "spin" :kind field-quantity :target "rotor"
+    :quantity "angular-velocity" :dims (0 0 -1 0 0 0) :sample-rate 1000Hz)
 )"#
         )
     };
@@ -866,6 +990,20 @@ fn a_revolute_child_swings_about_its_centroid_on_a_torsional_spring() {
         let mut rt = AssemblyRuntime::load(text.as_bytes(), &[STEEL_PACK], None).unwrap();
         let mut buf = vec![0.0; rt.snapshot_len()];
         let at: Vec<usize> = rt.probes().probes.iter().map(|p| p.offset).collect();
+        let spin = rt
+            .probes()
+            .probes
+            .iter()
+            .find(|p| p.name == "spin")
+            .unwrap();
+        assert_eq!(spin.unit, "rad/s");
+        let spin_at = spin.offset;
+        let fall_at = rt
+            .probes()
+            .probes
+            .iter()
+            .find(|p| p.name == "fall")
+            .map(|p| p.offset);
         for step in 1..=500_u32 {
             let refusal = rt.step(dt).err();
             assert!(refusal.is_none(), "{n:?} {step}: {refusal:?}");
@@ -874,7 +1012,9 @@ fn a_revolute_child_swings_about_its_centroid_on_a_torsional_spring() {
             let theta = theta0 + w0 / omega * (k * phi).sin();
             let (got, tol) = (buf[at[0]], 16.0 * f64::EPSILON * (theta0 + w0 / omega) * k);
             assert!((got - theta).abs() <= tol, "{n:?} {step}: {got}");
-            if let Some(&j) = at.get(1) {
+            let spin = w0 * (k * phi).cos();
+            assert!((buf[spin_at] - spin).abs() <= 32.0 * f64::EPSILON * w0 * k);
+            if let Some(j) = fall_at {
                 let (fell, fall) = (buf[j], -9.806_65 * (k * dt) * (k * dt) / 2.0);
                 assert!((fell / fall - 1.0).abs() <= 1.0e-12, "{step}: {fell}");
             }

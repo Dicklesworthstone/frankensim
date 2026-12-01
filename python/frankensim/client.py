@@ -30,6 +30,7 @@ from .models import (
     Diagnostic,
     EngineeringReport,
     EvidenceColor,
+    EvidenceColorKind,
     ExitCode,
     ImportResult,
     PackageAuditResult,
@@ -408,17 +409,37 @@ class FrankenSimClient:
         json_file = data.get("report_json", "")
         # The verb's result names the files; the project name lives in the
         # exported JSON twin, which is the retained report itself.
-        project_name = ""
+        twin = None
         if json_file:
             try:
-                with open(json_file, encoding="utf-8") as twin:
-                    project_name = json.load(twin).get("project_name", "")
+                with open(json_file, encoding="utf-8") as stream:
+                    document = json.load(stream)
+                    if isinstance(document, dict):
+                        twin = document
             except (OSError, ValueError):
-                project_name = ""
+                pass
+        report = twin or {}
+        qois = []
+        if report.get("schema") == "frankensim.report.engineering.v1":
+            for row in report.get("qois", []):
+                qois.append(QoiItem(
+                    name=row["name"],
+                    description=row.get("description", ""),
+                    nominal_value=row["value"],
+                    unit=row["unit"],
+                    color=EvidenceColor(kind=EvidenceColorKind(row["color"].lower())),
+                    discretization_error=row["discretization_error"],
+                    parameter_uncertainty=row["parameter_uncertainty"],
+                    surrogate_error=row["surrogate_error"],
+                    total_uncertainty_budget=row["total_budget"],
+                    source_root=row["source_root"],
+                ))
 
         result = EngineeringReport(
             run_id=run_id,
-            project_name=project_name,
+            project_name=report.get("project_name", ""),
+            qois=qois,
+            twin=twin,
             content_hash=data.get("content_hash", ""),
             html_path=html_file,
             json_path=json_file,
@@ -591,16 +612,19 @@ class FrankenSimClient:
             qoi_diffs.append(
                 QoiDiffItem(
                     name=q.get("name", ""),
-                    unit_left=q.get("unit_left", ""),
-                    unit_right=q.get("unit_right", ""),
-                    nominal_left=float(q.get("nominal_left", 0.0)),
-                    nominal_right=float(q.get("nominal_right", 0.0)),
-                    delta=float(q.get("delta", 0.0)),
-                    rel_delta=float(q.get("rel_delta", 0.0)),
-                    color_left=q.get("color_left", "unspecified"),
-                    color_right=q.get("color_right", "unspecified"),
+                    unit_left=q.get("unit_left"),
+                    unit_right=q.get("unit_right"),
+                    nominal_left=q.get("nominal_left"),
+                    nominal_right=q.get("nominal_right"),
+                    delta=q.get("delta"),
+                    rel_delta=q.get("rel_delta"),
+                    color_left=q.get("color_left"),
+                    color_right=q.get("color_right"),
                     color_evolution=q.get("color_evolution", "same"),
                     classification=q.get("classification", "same"),
+                    delta_unit=q.get("delta_unit"),
+                    comparison_reason=q.get("comparison_reason"),
+                    identity_same=q.get("identity_same"),
                 )
             )
 
@@ -615,7 +639,8 @@ class FrankenSimClient:
             changed=bool(data.get("changed", False)),
             project_hash_left=data.get("project_hash_left", ""),
             project_hash_right=data.get("project_hash_right", ""),
-            same_project=bool(data.get("same_project", True)),
+            same_project=data.get("same_project"),
+            receipt=data,
             authority=data.get("authority", "none"),
             no_claim=data.get("no_claim", ""),
             exit_code=exit_code,

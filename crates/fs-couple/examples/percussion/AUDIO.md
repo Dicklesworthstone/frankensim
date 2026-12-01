@@ -11,6 +11,9 @@ bake passes the numerical-power and filter gates. No new native WAV, listening
 result or real-time benchmark is claimed. A failed solve/fit aborts export.
 This is not yet a full-band or calibrated instrument.
 
+For the recorded-reference comparison, render budget and WAV receipts, see the
+[percussion audio acceptance bench](ACCEPTANCE.md).
+
 ## Commands
 
 From the workspace root, on the repository's supported Rust toolchain:
@@ -40,6 +43,23 @@ are printed to stderr. The candidate WAV is written only after every requested
 mechanical and acoustic sample succeeds. A redirection shell can still create
 an empty destination file if the program refuses. Native runs may be expensive:
 81 dense BEM frequency solves precede the mechanical solve in the default band.
+
+## WAV receipt and audio claims
+
+Every successful WAV or microphone command emits one line to stderr beginning with
+`percussion_wav_receipt ` after it flushes the binary WAV to stdout. The JSON
+record gives the command, sample rate, frames, fitted receiver band in Hz and
+retained elastic instrument mode count. The count includes both heads, the
+elastic barrel and snare wires on a drum, or the elastic modes of each selected
+cymbal. Rigid translations and tilts, hardware, strikers and cavity air are
+excluded. The fitted band describes the acoustic transfer used for this WAV.
+
+The renderer sets `bench_verdict` to `not_run`. The [acceptance bench](ACCEPTANCE.md) compares
+the rendered WAVs with the recorded reference set and writes the measured
+verdict. To promote an articulation's row in `instrument-claims.json` to
+`green`, retain the bench summary in the repository and cite its relative path
+as `kind: receipt`. The registry check looks for `bench_verdict: pass` under that
+articulation in a `frankensim-percussion-bench-v1` summary.
 
 ## Physical path and reusable pieces
 

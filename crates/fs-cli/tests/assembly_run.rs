@@ -1645,6 +1645,11 @@ fn gas_fsim(extra_phys: &str, extra_iface: &str, force_n: f64) -> String {
   (interface "face" :kind piston-face :a "piston" :b "gas"){extra_iface}
   (source "ambient_pressure" :part "piston" :port "mechanics" :history (constant {force_n:.17}N))
   (probe "gas_temp" :kind field-quantity :target "gas" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 2000Hz)
+  (probe "gas_pressure" :kind field-quantity :target "gas" :quantity "pressure" :dims (-1 1 -2 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_volume" :kind field-quantity :target "gas" :quantity "volume" :dims (3 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "gas_energy" :kind field-quantity :target "gas" :quantity "internal-energy" :dims (2 1 -2 0 0 0) :sample-rate 2000Hz)
+  (probe "piston_pos" :kind field-quantity :target "piston" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 2000Hz)
+  (probe "piston_vel" :kind field-quantity :target "piston" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 2000Hz)
   (analysis-options :modal-max 4))"#
     )
 }
@@ -1724,10 +1729,65 @@ fn gas_piston_fsim_adiabatic_finite_g_and_transient_oracles() {
     let temps = pvals(&tr.probe_series_json, "gas_temp");
     let t_end = *temps.last().unwrap();
     assert!(temps.len() == 21 && (temps[0] - t0).abs() < 1e-12 && t_end > t0 + 0.01);
+    let pressure = pvals(&tr.probe_series_json, "gas_pressure");
+    let volume = pvals(&tr.probe_series_json, "gas_volume");
+    let energy = pvals(&tr.probe_series_json, "gas_energy");
+    let pos = pvals(&tr.probe_series_json, "piston_pos");
+    let vel = pvals(&tr.probe_series_json, "piston_vel");
+    let energy0 = parcel.mass_kg() * parcel.state().specific_internal_energy_j_kg();
+    assert!((energy[0] - energy0).abs() < 1.0e-12);
+    assert!(
+        tr.probe_series_json
+            .as_deref()
+            .unwrap()
+            .contains("\"unit\":\"J\"")
+    );
+    for i in 0..temps.len() {
+        let pv = pressure[i] * volume[i];
+        let mrt = parcel.mass_kg() * gs.specific_gas_constant * temps[i];
+        assert!((pv / mrt - 1.0).abs() < 2.0e-14, "sample {i}");
+        assert!((volume[i] - v0 - area * pos[i]).abs() < 1.0e-13);
+        let stored = energy[i] - energy0 + 0.5 * m_p * vel[i].powi(2);
+        let work = (f_amb - 500.0) * pos[i];
+        assert!(
+            (stored - work).abs() < 2.0e-9,
+            "sample {i}: {stored} != {work}"
+        );
+    }
+    assert!(pressure.last().unwrap() > &p0 && volume.last().unwrap() < &v0);
     let res = tr.window_ledger_json.as_deref().unwrap();
     let rv = res.split("\"energy_residual_j\":").nth(1).unwrap();
     let rv = rv.split([',', '}']).next().unwrap();
     assert!(rv.parse::<f64>().unwrap().abs() <= 1e-9);
+
+    // A resume reads the physical quantities from the retained run trace;
+    // it need not replay the gas or recreate a thermodynamic model.
+    let interrupted = Ledger::open(":memory:").unwrap();
+    let mut clock = step_clock(0.1);
+    let cancel = AssemblyCancelPlan {
+        cancel_after: Some(AssemblyStage::Run),
+        cancel_pre_publish: None,
+    };
+    let err = run_assembly(
+        &interrupted,
+        tr_src.as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut clock,
+        cancel,
+    )
+    .expect_err("stop after the gas trace is sealed");
+    assert_eq!(err.code, "cli-solve-cancelled");
+    let run_id = SolveRunId::parse_hex(&tr.run).unwrap();
+    resume_assembly(
+        &interrupted,
+        run_id,
+        &mut clock,
+        AssemblyCancelPlan::default(),
+    )
+    .unwrap();
+    let resumed = explain_assembly_run(&interrupted, run_id).unwrap();
+    assert_eq!(resumed.probe_series_json, tr.probe_series_json);
 
     let bad = ad_src.replace(
         ":b \"gas\")",
@@ -2103,6 +2163,30 @@ fn a_turning_body_reports_its_angle_and_refuses_a_position() {
         let tol = 16.0 * f64::EPSILON * (theta0 + w0 / omega) * k.max(1.0);
         assert!((got - want).abs() <= tol, "{n}: {got} {want}");
     }
+    let (spin_out, _) = run_assembly(
+        &ledger,
+        rotor("angular-velocity", "0 0 -1 0 0 0").as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut step_clock(0.1),
+        AssemblyCancelPlan::default(),
+    )
+    .expect("a rotor exposes its scalar angular velocity");
+    let spin_exp =
+        explain_assembly_run(&ledger, SolveRunId::parse_hex(&spin_out.run).unwrap()).unwrap();
+    let spin = extract_probe_values(spin_exp.probe_series_json.as_deref(), "turn");
+    assert_eq!(spin.len(), turn.len());
+    assert!(
+        spin_exp
+            .probe_series_json
+            .unwrap()
+            .contains("\"unit\":\"rad/s\"")
+    );
+    for (n, got) in (0_u32..).zip(&spin) {
+        let k = f64::from(n);
+        let want = w0 * (k * phi).cos();
+        assert!((got - want).abs() <= 32.0 * f64::EPSILON * w0 * k.max(1.0));
+    }
     // Killed after the run, the resumed probe stage reads the turn from the retained trace.
     let killed = Ledger::open(":memory:").unwrap();
     let plan = AssemblyCancelPlan {
@@ -2420,4 +2504,44 @@ fn a_hertz_reaction_loads_a_sleds_dry_friction_from_its_fsim() {
         let msg = run_dry_fsim(&ledger, &packs, &bad).unwrap_err();
         assert!(msg.contains(want), "expected `{want}` in: {msg}");
     }
+}
+
+#[test]
+fn nasa_steel316_heated_bar_runs_from_its_published_material_pack() {
+    let bytes = include_bytes!("../../../examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let packs = CardPackSet::admit(vec![RawCardPack {
+        kind: CardPackKind::Material,
+        source: "stainless-316-nasa.fsmcdpk".into(),
+        bytes: bytes.to_vec(),
+        expect: None,
+    }])
+    .unwrap();
+    let source = include_str!("../../../examples/assemblies/steel316_heated_bar.fsim");
+    let ledger = Ledger::open(":memory:").unwrap();
+    let run = |source: &str| {
+        run_assembly(
+            &ledger,
+            source.as_bytes(),
+            &packs,
+            AssemblyAnalysisMode::Transient,
+            &mut step_clock(0.1),
+            AssemblyCancelPlan::default(),
+        )
+    };
+    let (out, _) = run(source).unwrap();
+    assert_eq!(out.status, SolveRunStatus::Completed);
+    let report = explain_assembly_run(&ledger, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
+    let temperatures = extract_probe_values(report.probe_series_json.as_deref(), "mean_temperature");
+    // Table 23 density and specific heat at the authored 300 K reference.
+    // The insulated bar receives exactly 20 J during the declared 1 s.
+    let capacity = 7960.74 * 467.69 * (0.04 * 0.02 * 0.02);
+    let final_k = *temperatures.last().unwrap();
+    assert!((final_k - (290.0 + 20.0 / capacity)).abs() < 1e-7, "{final_k}");
+
+    let bad_context =
+        source.replace("source-generic-316-identity 1", "source-generic-316-identity 0");
+    assert!(run(&bad_context).is_err(), "lost a source applicability coordinate");
+    let hot = source.replace(":temperature 290K", ":temperature 401K");
+    let refusal = run(&hot).unwrap_err();
+    assert!(refusal.what.contains("thermal_conductivity"), "{}", refusal.what);
 }

@@ -758,6 +758,118 @@ fn check_card_class_boundary(rows: &[Row], card_kinds: &BTreeSet<String>) -> Vec
     violations
 }
 
+fn sha256(value: Option<&JsonValue>) -> bool {
+    value
+        .and_then(text)
+        .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+// Index the measured strikes by the physical grid. Missing, repeated, mislabeled
+// or failed cells invalidate the piece, even when the summary says "pass".
+fn percussion_grid(pieces: &BTreeMap<String, JsonValue>, piece: &str) -> Option<BTreeSet<String>> {
+    let result = pieces.get(piece).and_then(obj)?;
+    if result.get("bench_verdict").and_then(text) != Some("pass") || result.contains_key("error") {
+        return None;
+    }
+    let positions = if piece == "hihat-pedal" { 1 } else { 2 };
+    let mut grid = BTreeSet::new();
+    for shot in result.get("shots").and_then(arr)? {
+        let shot = obj(shot)?;
+        let index = |key| match shot.get(key)? {
+            JsonValue::Number(s) => s.parse::<u8>().ok(),
+            _ => None,
+        };
+        let (velocity, position) = (index("velocity")?, index("position")?);
+        let id = format!("{piece}-v{velocity}-p{position}");
+        let metrics = shot.get("metrics").and_then(obj)?;
+        if velocity >= 2
+            || position >= positions
+            || shot.get("id").and_then(text)? != id
+            || shot.get("piece").and_then(text)? != piece
+            || shot.get("bench_verdict").and_then(text)? != "pass"
+            || !shot.get("errors").and_then(arr)?.is_empty()
+            || !sha256(shot.get("wav_sha256"))
+            || metrics.is_empty()
+            || !grid.insert(id)
+        {
+            return None;
+        }
+    }
+    (grid.len() == 2 * usize::from(positions)).then_some(grid)
+}
+
+// A green percussion claim cites a measured run for its piece. On/off snare
+// claims share the four paired comparisons from that same run.
+fn passing_percussion_receipt(source: &str, piece: &str) -> bool {
+    let Ok(receipt) = JsonParser::new(source).finish() else {
+        return false;
+    };
+    let Some(run) = obj(&receipt) else {
+        return false;
+    };
+    if run.get("schema").and_then(text) != Some("frankensim-percussion-bench-v1")
+        || !sha256(run.get("renderer_sha256"))
+        || !sha256(run.get("reference_sha256"))
+    {
+        return false;
+    }
+    let Some(pieces) = run.get("pieces").and_then(obj) else {
+        return false;
+    };
+    if !matches!(piece, "snare" | "snare-off") {
+        return percussion_grid(pieces, piece).is_some();
+    }
+    let (Some(mut on), Some(mut off), Some(pairs)) = (
+        percussion_grid(pieces, "snare"),
+        percussion_grid(pieces, "snare-off"),
+        run.get("snare_wire_comparisons").and_then(arr),
+    ) else {
+        return false;
+    };
+    pairs.len() == on.len()
+        && pairs.iter().all(|pair| {
+            let Some(pair) = obj(pair) else { return false };
+            let (Some(a), Some(b)) = (
+                pair.get("on").and_then(text),
+                pair.get("off").and_then(text),
+            ) else {
+                return false;
+            };
+            a.strip_prefix("snare-") == b.strip_prefix("snare-off-")
+                && on.remove(a)
+                && off.remove(b)
+                && matches!(pair.get("value"), Some(JsonValue::Number(_)))
+        })
+}
+
+fn check_percussion_receipts(root: &Path, rows: &[Row]) -> Vec<Violation> {
+    let mut violations = Vec::new();
+    for row in rows.iter().filter(|row| row.gate == "green") {
+        let Some(piece) = row
+            .key
+            .strip_prefix("percussion/")
+            .and_then(|key| key.strip_suffix("/objective-audio-acceptance"))
+        else {
+            continue;
+        };
+        let passed = row.evidence.iter().any(|(kind, reference)| {
+            let path = Path::new(reference);
+            kind == "receipt"
+                && path
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+                && std::fs::read_to_string(root.join(path))
+                    .is_ok_and(|source| passing_percussion_receipt(&source, piece))
+        });
+        if !passed {
+            violations.push(violation(&row.key, format!(
+                "green percussion audio claim requires a passing bench receipt for {piece:?} in the tree"
+            )));
+        }
+    }
+    violations
+}
+
 pub fn check(root: &Path) -> InstrumentClaimsReport {
     let current = match std::fs::read_to_string(root.join(REGISTRY_FILE)) {
         Ok(source) => source,
@@ -803,6 +915,9 @@ pub fn check(root: &Path) -> InstrumentClaimsReport {
     report
         .violations
         .extend(check_card_class_boundary(&rows, &card_kinds));
+    report
+        .violations
+        .extend(check_percussion_receipts(root, &rows));
     report
 }
 
@@ -959,6 +1074,67 @@ mod tests {
             None,
         );
         assert!(details(&unknown).contains("is not one of"));
+    }
+
+    #[test]
+    fn percussion_claim_requires_the_complete_measured_grid_and_matched_wires() {
+        let digest = "a".repeat(64);
+        let grid = |piece: &str, positions: u8| {
+            let mut shots = Vec::new();
+            for v in 0..2 {
+                for p in 0..positions {
+                    shots.push(format!(r#"{{"id":"{piece}-v{v}-p{p}","piece":"{piece}","position":{p},"velocity":{v},
+                        "wav_sha256":"{digest}","errors":[],"bench_verdict":"pass",
+                        "metrics":{{"fraction_above_2000":0.5}}}}"#));
+                }
+            }
+            format!(
+                r#""{piece}":{{"bench_verdict":"pass","shots":[{}]}}"#,
+                shots.join(",")
+            )
+        };
+        let pieces = [
+            grid("snare", 2),
+            grid("snare-off", 2),
+            grid("hihat-pedal", 1),
+        ]
+        .join(",");
+        let mut pairs = Vec::new();
+        for v in 0..2 {
+            for p in 0..2 {
+                pairs.push(format!(r#"{{"on":"snare-v{v}-p{p}","off":"snare-off-v{v}-p{p}","value":0.125,"reference_range":[0.1,0.2]}}"#));
+            }
+        }
+        let receipt = format!(
+            r#"{{"schema":"frankensim-percussion-bench-v1","renderer_sha256":"{digest}",
+            "reference_sha256":"{digest}","pieces":{{{pieces}}},"snare_wire_comparisons":[{}]}}"#,
+            pairs.join(",")
+        );
+        for piece in ["snare", "snare-off", "hihat-pedal"] {
+            assert!(passing_percussion_receipt(&receipt, piece));
+        }
+        assert!(!passing_percussion_receipt(&receipt, "kick"));
+        for (before, after) in [
+            ("renderer_sha256", "missing"),
+            ("reference_sha256", "missing"),
+            ("wav_sha256", "missing"),
+            ("snare-v1-p1", "snare-v0-p0"),
+            (r#""piece":"snare""#, r#""piece":"kick""#),
+            ("[]", r#"["failed"]"#),
+            (r#""bench_verdict":"pass""#, r#""bench_verdict":"fail""#),
+            ("snare_wire_comparisons", "missing"),
+            ("0.125", "null"),
+            (r#""off":"snare-off-v1-p1""#, r#""off":"snare-off-v1-p0""#),
+        ] {
+            assert!(
+                !passing_percussion_receipt(&receipt.replacen(before, after, 1), "snare"),
+                "accepted {before} -> {after}"
+            );
+        }
+        assert!(!passing_percussion_receipt(
+            r#"{"schema":"frankensim-percussion-bench-v1","pieces":{"kick":{"bench_verdict":"pass"}}}"#,
+            "kick"
+        ));
     }
 
     #[test]

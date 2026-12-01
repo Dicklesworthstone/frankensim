@@ -333,6 +333,35 @@ test, bench, binary, and example target with `required-features` from locked
 Cargo metadata and checks/runs each target with its declared features and
 `--locked`.
 
+The required `percussion-audio-tests` lane runs the fast Python descriptor,
+recorded-reference and benchmark regressions through
+`bash scripts/ci/percussion_audio.sh --tests-only`, with a 120-second wall-time
+limit. Python 3.11 or newer with NumPy and SciPy is a host prerequisite; missing
+dependencies fail the lane. Its full output is retained in `percussion-audio-tests.log`.
+Passing these tests checks the measurement and refusal behavior, not the
+acoustic quality of a rendered instrument.
+
+Actual percussion acceptance uses the same wrapper with an existing native
+renderer and one explicitly selected kit piece:
+
+```bash
+bash scripts/ci/percussion_audio.sh \
+  --renderer target/release/examples/percussion \
+  --piece hihat-closed --out target/percussion-hihat-closed \
+  --budget-seconds 3000
+```
+
+The output directory must be fresh. The wrapper caps the process wall time at
+3,500 seconds, limits virtual memory to 12 GiB and BEM frequency solves to two
+workers, limits numerical-library threads, and preserves the benchmark's
+failure exit status. The snare shard also renders the matched wires-off grid.
+WAVs, per-shot receipts, render timings and `bench.json` remain in the requested
+output directory, including on acceptance failure. Run the other kit pieces
+as separate explicit invocations on a DSR worker; full physical renders are
+not part of the default quality gate. See the
+[percussion acceptance instructions](../crates/fs-couple/examples/percussion/ACCEPTANCE.md)
+for the recorded comparison scope and remaining model limitations.
+
 The same sealed run includes the development-only high-precision oracle at
 `tools/oracle`. That nested workspace is outside the production Cargo graph
 and pins Rug/MPFR in its own reviewed lockfile. Four fail-closed rows check its
@@ -360,7 +389,8 @@ per-lane logs, an isolated wasm-pack output, `verdicts.jsonl`, and
 `inventory.json`; it also owns a separate Cargo target directory. Override paths
 are normalized to absolute paths before any nested-workspace command runs. The
 inventory SHA-256 hashes canonical input file CONTENTS (manifests, locks,
-contracts, Rust sources/tests, the isolated oracle source and lock, CI scripts,
+contracts, Rust sources/tests, percussion Python tests and reference inputs,
+the isolated oracle source and lock, CI scripts,
 and the derived gated-target list), not merely
 filenames. The same composite
 root + clean-constellation snapshot used by the x86 lane must match before and

@@ -110,6 +110,17 @@ diagnoses, never timeout mysteries).
   Residual, Jacobian and FGMRES operator output buffers are also poisoned
   before callbacks, so unwritten entries cannot stand in for zero.
   Convergence remains checked against the original Jacobian and residual.
+- `FallibleNonlinearProblem` and `solve_fallible_newton_krylov` carry an
+  owner's typed residual/Jacobian refusal directly through Newton--Krylov.
+  `FallibleNewtonWorkspace` and `solve_fallible_newton_krylov_reuse` retain
+  the state, residual, trial, report-history and complete restarted FGMRES
+  buffers across solves. A successful preparation reserves the full dimension,
+  restart and iteration budget even for an initially converged state. Later
+  solves within those sizes reuse storage; callbacks keep their own allocation
+  contract. A refused solve leaves reusable scratch, not an accepted solution.
+  The owned and borrowed entry points execute the same arithmetic and report
+  history; the reuse regression exercises both globalization policies and
+  recovery after an owner refusal.
 - `spectral_service` — re-export of the one workspace `fs-spectral`
   authority. This is an ownership seam, not a claim that the generic
   eigensolver service is already implemented.

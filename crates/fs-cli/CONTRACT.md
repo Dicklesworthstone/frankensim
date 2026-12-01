@@ -140,6 +140,18 @@ ed1876af96; see the section above).
 
 ## Durable assembly pipeline (`admit -> lower -> plan -> run -> probe -> report`, bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2)
 
+Transient gas-cavity field probes additionally expose `pressure` [Pa], `volume`
+[m^3], and `internal-energy` [J] from the shared lowering observer, alongside
+temperature [K]. Pressure is absolute and energy is `mass * specific_internal_energy`
+in the original material caloric datum; no fixed-heat-capacity approximation
+or sign constraint is imposed. A scalar rotational body exposes `angular-velocity`
+[rad/s] along its joint axis, separate from a 3-D body's named vector components.
+All quantities require their exact SI dimensions and a matching lowered owner.
+Their accepted samples survive the retained run trace and cancellation/resume,
+so the probe stage needs no thermodynamic reconstruction. Integration tests
+check the gas law, volume-displacement relation, independent external-work
+balance, and the torsional oscillator's angular-speed recurrence.
+
 Assembly driver version 2 advances transient runs to their declared horizon
 using the accepted kernel clock. The last requested step is capped to the
 remaining duration; owner or scheduled-event shortenings cannot prematurely

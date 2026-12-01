@@ -97,7 +97,9 @@ pub fn run(mut args:Vec<String>,gas_sources:Option<&ThermochemicalSources<'_>>)-
             None=>acoustics::stereo::render_receivers_with_spec(&mut e,usize::try_from(count)?,scale,&receivers,
                 radiation.unwrap_or_default(),&gate)?,
         };
-        out.write_all(&wav)?;out.flush()?;return Ok(());
+        out.write_all(&wav)?;out.flush()?;
+        wav_receipt(&args[0],count,radiation.unwrap_or_default().band_hz,e.structural_mode_count);
+        return Ok(());
     }
     write!(out,"time_s,upper_down_m,lower_down_m,pedal_down_m,pedal_speed_m_s,min_contact_gap_m,active_sites,total_energy_j,loss_j,player_work_j,balance_j")?;
     for (hand,ports) in pair.flexible_sticks.iter().enumerate() {

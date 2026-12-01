@@ -20,4 +20,11 @@
     :law (pid :kp 0.00001m^3/s/Pa :ki 0m^3/s^2/Pa :kd 0m^3/Pa :setpoint 93000Pa))
   (probe "gas_temp" :kind field-quantity :target "gas"
     :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 4096Hz)
+  (probe "gas_pressure" :kind field-quantity :target "gas"
+    :quantity "pressure" :dims (-1 1 -2 0 0 0) :sample-rate 4096Hz)
+  (probe "gas_volume" :kind field-quantity :target "gas"
+    :quantity "volume" :dims (3 0 0 0 0 0) :sample-rate 4096Hz)
+  ; Total internal energy retains the material card's caloric datum.
+  (probe "gas_energy" :kind field-quantity :target "gas"
+    :quantity "internal-energy" :dims (2 1 -2 0 0 0) :sample-rate 4096Hz)
 )

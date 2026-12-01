@@ -1,0 +1,125 @@
+name: Percussion audio acceptance
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &percussion_paths
+      - '.github/workflows/percussion-audio.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+      - 'constellation.lock'
+      - 'tools/bootstrap/**'
+      - 'crates/fs-couple/examples/percussion/**'
+      - 'crates/fs-couple/src/bin/music_render/**'
+      - 'crates/fs-couple/src/render/**'
+      - 'crates/fs-couple/src/pcm_wav*'
+      - 'crates/fs-couple/src/pcm_wav/**'
+      - 'crates/fs-plate/**'
+      - 'crates/fs-phs/**'
+      - 'crates/fs-dcontact/**'
+      - 'crates/fs-bem/**'
+      - 'crates/fs-material/**'
+      - 'apps/instrument-lab/tools/*percussion*.py'
+      - 'apps/instrument-lab/tools/instrgrade/kitdecay.py'
+      - 'data/instruments/percussion-*'
+      - 'instrument-claims.json'
+  pull_request:
+    paths: *percussion_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: percussion-audio-${{ github.event.pull_request.number || github.ref }}-${{ (github.event_name == 'push' && contains(github.event.head_commit.message, 'Validate-Candidate:') && github.sha) || 'branch' }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_BUILD_JOBS: '2'
+      RUSTFLAGS: '-Z threads=1'
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
+      # Supports testing the native renderer before landing it on main,
+      # following the repository's composition-kernel validation convention.
+      - name: Select revision
+        id: revision
+        env:
+          MESSAGE: ${{ github.event_name == 'push' && github.event.head_commit.message || '' }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          trailers = [s for s in os.environ["MESSAGE"].splitlines() if s.startswith("Validate-Candidate:")]
+          sha = os.environ["GITHUB_SHA"]
+          if trailers:
+              if len(trailers) != 1 or not (m := re.fullmatch(r"Validate-Candidate: ([0-9a-f]{40})", trailers[0])):
+                  raise SystemExit("invalid candidate commit")
+              sha = m[1]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("sha=" + sha, file=out)
+          PY
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ steps.revision.outputs.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: timeout 4m python3 -m pip install numpy==2.3.5 scipy==1.17.0
+      - name: Test measurements and bench refusals
+        run: python3 -m unittest discover -s apps/instrument-lab/tools -p 'test_percussion*.py'
+      - name: Materialize pinned sibling dependencies
+        run: timeout 30m cargo run --manifest-path tools/bootstrap/Cargo.toml
+      - name: Build the physical one-shot renderer
+        run: timeout 55m cargo build --release --locked -p fs-couple --example percussion
+      - name: Check instrument claims against bench receipts
+        run: timeout 30m cargo run --release --locked -p xtask -- check-instrument-claims
+      - uses: actions/upload-artifact@v4
+        with:
+          name: percussion-renderer
+          path: target/release/examples/percussion
+          if-no-files-found: error
+          retention-days: 1
+
+  measure:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        # The snare shard renders both wire states for each matched strike.
+        piece: [kick, snare, tom-10, tom-12, tom-14, floor-16, hihat-closed, hihat-open, hihat-pedal, crash, ride]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: ${{ needs.build.outputs.revision }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: timeout 4m python3 -m pip install numpy==2.3.5 scipy==1.17.0
+      - uses: actions/download-artifact@v4
+        with:
+          name: percussion-renderer
+          path: target/release/examples
+      - run: chmod +x target/release/examples/percussion
+      - name: Render and check the acoustic and wall-time gates
+        run: >-
+          timeout 54m python3 apps/instrument-lab/tools/percussion_bench.py
+          --renderer target/release/examples/percussion
+          --piece "${{ matrix.piece }}" --out "results/${{ matrix.piece }}"
+          --budget-seconds 3100
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: percussion-audio-${{ matrix.piece }}
+          path: results/${{ matrix.piece }}
+          if-no-files-found: warn
+          retention-days: 7

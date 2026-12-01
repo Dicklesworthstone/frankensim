@@ -10,6 +10,10 @@ description = "Generic runtime binding over the composition kernel: load, intera
 [package.metadata.frankensim]
 layer = "L6"
 
+[features]
+# Opt in to spatial FE thermal bodies and nonmatching contact in assembly files.
+conduction-slices = ["fs-system/conduction-slices"]
+
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
 fs-exec = { path = "../fs-exec" }

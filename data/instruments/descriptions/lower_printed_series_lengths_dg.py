@@ -22,10 +22,9 @@ segment list so; the face station is the bore length minus X_M):
   * every `gas_station` keeps its RELATIVE position inside its segment (the profile follows the geometry; the first station stays at 0
     and the last becomes the new bore length, which the engine requires);
   * X_M of each hole is the new bore length minus its new face station (X_M is measured from the bell);
-  * ELEMENT, K, P, the radii, the chimney lengths and every other row are untouched.
+  * each chimney's downstream ELEMENT is checked on the original DG mesh and reassigned to that same physical boundary on the shortened mesh. K, P, radii and chimney lengths are retained.
 It REFUSES by name unless: every hole face is a segment boundary within 1e-9 m, no gas station lands within 1e-9 m of a boundary
-before or after (so no span appears or disappears), the DG card has exactly as many spans as elements (so the mesh allocation cannot
-change), no segment is shortened by more than half of its length, b < a at every hole, and the new bore length is the old
+before or after (so no span appears or disappears), the mesh resolves all active spans, no segment is shortened by more than half of its length, b < a at every hole, and the new bore length is the old
 one minus the sum of the shortenings.
 
 NAMED, NOT HIDDEN: G(ka) of Eq. 32 is still frozen at 1 and the mutual length of open holes is not represented (as in
@@ -69,6 +68,46 @@ def segment_length_index(fields):
     refuse(f"unsupported dg_segment row: {' '.join(fields)!r}")
 
 
+def downstream_elements(lengths, bounds, stations, elements, uniform):
+    """Element immediately downstream of each segment end, matching DgDuct::assemble_at_stations.
+
+    The uniform-field route uses each original segment length verbatim. A nonuniform
+    field splits spans by subtraction, even on a segment with no interior gas knot.
+    Preserve that arithmetic: a one-ulp difference can break a tied remainder.
+    """
+    spans = []
+    segment_ends = []
+    station = 0
+    for i, length in enumerate(lengths):
+        if uniform:
+            spans.append(length)
+        else:
+            left = bounds[i]
+            while station < len(stations) and stations[station] < bounds[i + 1]:
+                right = stations[station]
+                spans.append(right - left)
+                left = right
+                station += 1
+            spans.append(bounds[i + 1] - left)
+        segment_ends.append(len(spans))
+
+    extra = elements - len(spans)
+    if extra < 0:
+        refuse(f"the card has {len(spans)} spans for only {elements} elements")
+    # One element per span, then proportional whole shares; the largest
+    # fractional shares take the leftover elements, in span order on ties.
+    shares = [extra * (length / bounds[-1]) for length in spans]
+    whole = [math.floor(x) for x in shares]
+    counts = [1 + n for n in whole]
+    order = sorted(range(len(spans)), key=lambda i: whole[i] - shares[i])
+    for i in order[:extra - sum(whole)]:
+        counts[i] += 1
+    faces = [0]
+    for n in counts:
+        faces.append(faces[-1] + n)
+    return [faces[end] for end in segment_ends]
+
+
 def lower(live_text, dg_text):
     """Return (new DG text, table rows). Refuses any mismatch between the live holes and the DG chimneys or any broken invariant."""
     holes = live_holes(live_text)
@@ -90,20 +129,27 @@ def lower(live_text, dg_text):
     seg_fields = [lines[i].split() for i in seg_at]
     length_index = [segment_length_index(f) for f in seg_fields]
     seg_len = [float(f[k]) for f, k in zip(seg_fields, length_index)]
+    if any(not math.isfinite(length) or length <= 0.0 for length in seg_len):
+        refuse("DG segment lengths must be positive and finite")
+    if any(line.split() and line.split()[0] in ("dg_side_opening", "dg_gas_network") for line in lines):
+        refuse("additional flush openings or a gas network need their own geometry remapping")
     bounds = [0.0]
     for length in seg_len:
         bounds.append(bounds[-1] + length)
     total = bounds[-1]
     gas_z = [float(lines[i].split()[1]) for i in gas_at]
-    if abs(gas_z[0]) > TOL or abs(gas_z[-1] - total) > TOL:
+    if (not math.isfinite(total) or not all(math.isfinite(z) for z in gas_z)
+            or any(b <= a for a, b in zip(gas_z, gas_z[1:]))):
+        refuse("DG gas stations must be finite and strictly increasing")
+    if len(gas_z) < 2 or gas_z[0] != 0.0 or abs(gas_z[-1] - total) > TOL:
         refuse("the gas stations must run from 0 to the full bore length")
-    inside = [z for z in gas_z if TOL < z < total - TOL]
+    inside = gas_z[1:-1]
     for z in inside:
-        if min(abs(z - b) for b in bounds) <= TOL:
+        if not 0 < z < total or min(abs(z - b) for b in bounds) <= TOL:
             refuse(f"a gas station at {z} m sits on a segment boundary")
-    spans = len(seg_len) + len(inside)
-    if spans != elements:
-        refuse(f"the card has {spans} spans for {elements} elements; the mesh allocation could change, this lowering needs one element per span")
+    states = [tuple(map(float, lines[i].split()[2:])) for i in gas_at]
+    uniform = all(state == states[0] for state in states)
+    old_faces = downstream_elements(seg_len, bounds, inside, elements, uniform)
     closed_ports = {int(line.split()[1]) for line in lines if line.startswith("dg_terminal_closed ")}
     shorten = [0.0] * len(seg_len)
     rows = []
@@ -122,6 +168,9 @@ def lower(live_text, dg_text):
         ends = [s for s in range(len(seg_len)) if abs(bounds[s + 1] - face) <= TOL]
         if len(ends) != 1:
             refuse(f"hole {k + 1} (port {port}): its face at {face} m is not a segment boundary")
+        face_element = old_faces[ends[0]]
+        if face_element >= elements or int(fields[2]) != face_element:
+            refuse(f"hole {k + 1}: downstream element {fields[2]} does not select the interior boundary at {face} m (element {face_element})")
         t_a = series_length_m(b, t, a, is_open)
         if not t_a < 0.0:
             refuse(f"hole {k + 1}: t_a {t_a} is not negative")
@@ -159,9 +208,11 @@ def lower(live_text, dg_text):
     for z in new_gas[1:-1]:
         if min(abs(z - b) for b in new_bounds) <= TOL:
             refuse(f"after the shortening a gas station at {z} m sits on a segment boundary")
-    # X_M of each hole: the new bore length minus its new face station
+    new_faces = downstream_elements(new_len, new_bounds, new_gas[1:-1], elements, uniform)
+    # Keep both the DG junction and the exterior footprint on the same segment end.
     for (k, port, is_open, b, a, t, t_a, end, x_m), i in zip(rows, chim_at):
         fields = lines[i].split(" ")
+        fields[2] = str(new_faces[end])
         fields[3] = repr(new_total - new_bounds[end + 1])
         lines[i] = " ".join(fields)
     return "\n".join(lines), rows, total, new_total
