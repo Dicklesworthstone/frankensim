@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use fs_evidence::Color;
 use fs_exec::Cx;
-use fs_la::eigen_complex::{LuComplexError, lu_complex_with_cancel};
+use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
 use fs_math::c64::C64;
 
 use crate::constraint::{Edge, Forest, independent_edges};
@@ -120,6 +120,21 @@ impl AssembledNetwork {
             .iter()
             .map(|&n| self.nodes[n].as_str())
             .collect()
+    }
+
+    /// The node group of the declared node `name`, if it is declared.
+    pub(crate) fn group_of(&self, name: &str) -> Option<usize> {
+        let n = self
+            .nodes
+            .binary_search_by(|node| node.as_str().cmp(name))
+            .ok()?;
+        Some(self.node_group[n])
+    }
+
+    /// The unknown that holds `group`'s voltage; `None` for a known group
+    /// (the reference's, or one an ideal source holds).
+    pub(crate) fn unknown_of(&self, group: usize) -> Option<usize> {
+        self.unknown_of_group[group]
     }
 
     /// The ideal constraints as graph edges, with the element of each.
@@ -757,7 +772,126 @@ fn factor_and_solve(matrix: &[C64], x: &mut [C64], cx: &Cx<'_>) -> Result<(), Ac
     cx.checkpoint().map_err(|_| AcNetError::Cancelled)
 }
 
-/// Solve the linear steady state of `spec`.
+/// A network assembled and factored once, for any number of solves against
+/// that one matrix: the steady state, Thevenin columns and (later) fault
+/// compensation.
+///
+/// The factor and the matrix values it factored live together and cannot
+/// be changed, so every solve from it is a solve of exactly that matrix. A
+/// changed network (an impedance, a temperature, the frequency, a switch)
+/// is a new [`factor`] call, never a reuse.
+#[derive(Debug, Clone)]
+pub struct FactoredNetwork {
+    asm: AssembledNetwork,
+    /// The LU factor of `asm.y_uu`; `None` when no group is unknown.
+    lu: Option<LuComplex>,
+}
+
+/// Assemble and factor `spec`.
+///
+/// # Errors
+/// Any [`AcNetError`] of [`assemble`], [`AcNetError::NumericalRankLoss`]
+/// from the factorization, or [`AcNetError::Cancelled`] (polled before
+/// assembly and at every pivot).
+pub fn factor(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<FactoredNetwork, AcNetError> {
+    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+    let asm = assemble(spec)?;
+    let n = asm.unknowns();
+    let lu = if n > 0 {
+        Some(lu_complex_with_cancel(&asm.y_uu, n, || cx.is_cancel_requested()).map_err(lu_error)?)
+    } else {
+        None
+    };
+    Ok(FactoredNetwork { asm, lu })
+}
+
+impl FactoredNetwork {
+    /// The assembled system this factor belongs to.
+    #[must_use]
+    pub fn assembled(&self) -> &AssembledNetwork {
+        &self.asm
+    }
+
+    /// Solve `Y_uu x = b` for `x` in place with the stored factor.
+    pub(crate) fn solve_in_place(&self, b: &mut [C64], cx: &Cx<'_>) -> Result<(), AcNetError> {
+        if let Some(lu) = &self.lu {
+            lu.solve_with_cancel(b, || cx.is_cancel_requested())
+                .map_err(lu_error)?;
+        }
+        if !b.iter().all(|&v| finite(v)) {
+            return Err(AcNetError::NonFiniteSolution);
+        }
+        cx.checkpoint().map_err(|_| AcNetError::Cancelled)
+    }
+
+    /// Every group's voltage from the unknown groups' `x`; known groups
+    /// keep the voltage they are held at.
+    pub(crate) fn group_voltages(&self, x: &[C64]) -> Vec<C64> {
+        let asm = &self.asm;
+        (0..asm.known.len())
+            .map(|g| match asm.unknown_of_group[g] {
+                Some(u) => x[u],
+                None => asm.known[g].unwrap_or(C64::ZERO),
+            })
+            .collect()
+    }
+
+    /// The linear steady state, from the stored factor. Bitwise equal to
+    /// [`solve`] of the same spec, however many times it is called.
+    ///
+    /// # Errors
+    /// [`AcNetError::NonFiniteSolution`] or [`AcNetError::Cancelled`]
+    /// (polled in the solve and before the report is built).
+    pub fn solve(&self, cx: &Cx<'_>) -> Result<NetworkReport, AcNetError> {
+        let asm = &self.asm;
+        let mut x = asm.rhs.clone();
+        self.solve_in_place(&mut x, cx)?;
+        let vg = self.group_voltages(&x);
+        let groups = vg.len();
+        let voltages: Vec<C64> = asm.node_group.iter().map(|&g| vg[g]).collect();
+        let stamped = asm.stamped_currents(&voltages);
+
+        // Per-group KCL sums over unknown groups, and each node's draw into
+        // ordinary elements.
+        let mut group_sum = vec![C64::ZERO; groups];
+        let mut injection = vec![C64::ZERO; asm.nodes.len()];
+        for (e, currents) in asm.elements.iter().zip(&stamped) {
+            if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
+                for (r, &i) in c.iter().enumerate() {
+                    group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
+                    injection[s.nodes[r]] = injection[s.nodes[r]] + i;
+                }
+            }
+        }
+        let kcl_max_abs = (0..groups)
+            .filter(|&g| asm.unknown_of_group[g].is_some())
+            .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
+
+        let (edges, owner) = asm.constraint_edges();
+        let forest = Forest::new(asm.nodes.len(), &edges, asm.reference);
+        let edge_current = forest.tree_currents(&edges, &injection);
+        cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+        Ok(report(
+            asm,
+            &Solution {
+                voltages,
+                stamped,
+                edges: &edges,
+                owner: &owner,
+                edge_current,
+                indeterminate: forest.indeterminate(),
+                kcl_max_abs,
+                matrix: &asm.y_uu,
+                unknowns: asm.unknowns(),
+                model: MODEL,
+                estimator: ESTIMATOR,
+            },
+        ))
+    }
+}
+
+/// Solve the linear steady state of `spec`: [`factor`], then
+/// [`FactoredNetwork::solve`].
 ///
 /// Ideal connections and closed switches are merged into node groups. Their
 /// currents, and the ideal sources', come from KCL over the constraint
@@ -768,57 +902,7 @@ fn factor_and_solve(matrix: &[C64], x: &mut [C64], cx: &Cx<'_>) -> Result<(), Ac
 /// Any [`AcNetError`]. Cancellation is polled before assembly, inside the
 /// factorization and solve, and before the report is built.
 pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetError> {
-    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-    let asm = assemble(spec)?;
-    let mut x = asm.rhs.clone();
-    factor_and_solve(&asm.y_uu, &mut x, cx)?;
-
-    let groups = asm.known.len();
-    let vg: Vec<C64> = (0..groups)
-        .map(|g| match asm.unknown_of_group[g] {
-            Some(u) => x[u],
-            None => asm.known[g].unwrap_or(C64::ZERO),
-        })
-        .collect();
-    let voltages: Vec<C64> = asm.node_group.iter().map(|&g| vg[g]).collect();
-    let stamped = asm.stamped_currents(&voltages);
-
-    // Per-group KCL sums over unknown groups, and each node's draw into
-    // ordinary elements.
-    let mut group_sum = vec![C64::ZERO; groups];
-    let mut injection = vec![C64::ZERO; asm.nodes.len()];
-    for (e, currents) in asm.elements.iter().zip(&stamped) {
-        if let (Prepared::Stamped(s), Some(c)) = (&e.prepared, currents) {
-            for (r, &i) in c.iter().enumerate() {
-                group_sum[s.groups[r]] = group_sum[s.groups[r]] + i;
-                injection[s.nodes[r]] = injection[s.nodes[r]] + i;
-            }
-        }
-    }
-    let kcl_max_abs = (0..groups)
-        .filter(|&g| asm.unknown_of_group[g].is_some())
-        .fold(0.0_f64, |m, g| m.max(group_sum[g].abs()));
-
-    let (edges, owner) = asm.constraint_edges();
-    let forest = Forest::new(asm.nodes.len(), &edges, asm.reference);
-    let edge_current = forest.tree_currents(&edges, &injection);
-    cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-    Ok(report(
-        &asm,
-        &Solution {
-            voltages,
-            stamped,
-            edges: &edges,
-            owner: &owner,
-            edge_current,
-            indeterminate: forest.indeterminate(),
-            kcl_max_abs,
-            matrix: &asm.y_uu,
-            unknowns: asm.unknowns(),
-            model: MODEL,
-            estimator: ESTIMATOR,
-        },
-    ))
+    factor(spec, cx)?.solve(cx)
 }
 
 /// Solve `spec` with every ideal constraint stamped as a row of its own:

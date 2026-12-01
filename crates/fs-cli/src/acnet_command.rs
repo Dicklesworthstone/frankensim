@@ -410,6 +410,7 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::TooLarge { .. } => "acnet.too_large",
         AcNetError::NumericalRankLoss { .. } => "acnet.numerical_rank_loss",
         AcNetError::NonFiniteSolution => "acnet.non_finite_solution",
+        AcNetError::UnknownTerminal { .. } => "acnet.unknown_terminal",
         AcNetError::Cancelled => "acnet.cancelled",
     }
 }

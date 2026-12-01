@@ -1,16 +1,19 @@
-//! fs-acnet conformance (B-W0-ACNET-01, B-W1-ACNET-02 slice 1): O0
+//! fs-acnet conformance (B-W0-ACNET-01, B-W1-ACNET-02 slices 1 and 2): O0
 //! structural invariants, O1 closed-form oracles computed independently of
 //! the nodal solve, and planted negatives for every refusal class. The
 //! constraint-stamped solve is held to the node-merging one on the same
-//! networks, and to the same refusals. One JSONL verdict per case.
+//! networks, and to the same refusals. Thevenin equivalents are held to
+//! closed forms (App. B.1), to inserted injections and to the theorem with
+//! loads attached. One JSONL verdict per case.
 //!
 //! No-claim boundary: these cases show the linear algebra and the merging
 //! close on small networks with known answers. They are not evidence that
 //! any real installation's impedances, or the linear model, are right.
 
 use fs_acnet::{
-    AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, NetworkReport,
-    NetworkSpec, PhasorConvention, Symmetry, assemble, solve, solve_constraint_stamped,
+    AcNetError, Element, ElementCurrents, ElementKind, IndeterminateReason, MAX_CONDUCTORS,
+    NetworkReport, NetworkSpec, PhasorConvention, Symmetry, TheveninAtBus, assemble, factor, solve,
+    solve_constraint_stamped,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -108,10 +111,14 @@ fn run(spec: &NetworkSpec) -> Result<NetworkReport, AcNetError> {
 type Solver = fn(&NetworkSpec, &Cx<'_>) -> Result<NetworkReport, AcNetError>;
 
 fn run_by(spec: &NetworkSpec, solver: Solver) -> Result<NetworkReport, AcNetError> {
-    let gate = CancelGate::new();
+    with_cx(&CancelGate::new(), |cx| solver(spec, cx))
+}
+
+/// Run `f` with a deterministic execution context polling `gate`.
+fn with_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
-            &gate,
+            gate,
             arena,
             StreamKey {
                 seed: 7,
@@ -122,7 +129,15 @@ fn run_by(spec: &NetworkSpec, solver: Solver) -> Result<NetworkReport, AcNetErro
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        solver(spec, &cx)
+        f(&cx)
+    })
+}
+
+/// The Thevenin equivalent of `spec` at `terminals`, from a fresh factor.
+fn thevenin_at(spec: &NetworkSpec, terminals: &[&str]) -> Result<TheveninAtBus, AcNetError> {
+    let terminals: Vec<String> = terminals.iter().map(|t| (*t).to_string()).collect();
+    with_cx(&CancelGate::new(), |cx| {
+        factor(spec, cx)?.thevenin(&terminals, cx)
     })
 }
 
@@ -925,7 +940,13 @@ fn o0_merging_equals_stamping() {
         ],
     );
     merging_equals_stamping("parallel-sources", &parallel);
-    let coupled = spec(
+    merging_equals_stamping("coupled", &coupled_pair());
+}
+
+/// Two phases through a mutually coupled pair (reciprocal: the mutual
+/// terms are equal), one far end tied on, loads between them and to gnd.
+fn coupled_pair() -> NetworkSpec {
+    spec(
         &["gnd", "a1", "a2", "b1", "b2", "m"],
         vec![
             src("v1", "a1", polar(120.0, 0.0)),
@@ -944,8 +965,311 @@ fn o0_merging_equals_stamping() {
             imp("l2", "m", "gnd", c(9.0, 0.0)),
             imp("l12", "b1", "m", c(30.0, -5.0)),
         ],
+    )
+}
+
+#[test]
+fn o1_thevenin_divider_and_held_terminals() {
+    let (z1, z2) = (c(1.0, 1.0), c(2.0, 0.0));
+    let s = spec(
+        &["gnd", "src", "mid"],
+        vec![
+            src("vs", "src", c(120.0, 0.0)),
+            imp("z1", "src", "mid", z1),
+            imp("z2", "mid", "gnd", z2),
+        ],
     );
-    merging_equals_stamping("coupled", &coupled);
+    let t = thevenin_at(&s, &["mid", "src", "gnd"]).unwrap();
+    // The divider's driving point is z1 || z2 behind 120 z2 / (z1 + z2).
+    verdict(
+        "o1-thevenin-divider/driving-point",
+        close(t.z_ohm[0], z1 * z2 / (z1 + z2), 1e-13),
+        &format!("{:?}", t.z_ohm[0]),
+    );
+    verdict(
+        "o1-thevenin-divider/open-circuit",
+        close(t.v_open[0], c(120.0, 0.0) * z2 / (z1 + z2), 1e-13)
+            && t.v_open[0] == v(&run(&s).unwrap(), "mid"),
+        &format!("{:?}", t.v_open),
+    );
+    // src is held by the ideal source and gnd is the reference: their rows
+    // and columns are exactly zero, and their open-circuit voltages exact.
+    let held = (1..9).all(|e| t.z_ohm[e] == C64::ZERO);
+    verdict(
+        "o1-thevenin-divider/held-terminals",
+        held && t.v_open[1] == c(120.0, 0.0) && t.v_open[2] == C64::ZERO,
+        &format!("{:?}", t.z_ohm),
+    );
+}
+
+/// App. B.1's switchboard: three 277 V phases, each an ideal source behind
+/// the transformer's series reactance, and with `motors` the 1,500 kVA
+/// motor group (X''d = 0.17 pu on its own base, E'' equal to the no-load
+/// prefault voltage) as a Thevenin source at each phase of the bus.
+fn b1_switchboard(z_pct: f64, pu: f64, motors: bool) -> NetworkSpec {
+    let v = pu * 480.0 / 3.0_f64.sqrt();
+    let z_t = c(0.0, z_pct * 480.0 * 480.0 / 2.0e6);
+    let z_m = c(0.0, 0.17 * 480.0 * 480.0 / 1.5e6);
+    let mut elements = Vec::new();
+    for (p, deg) in [("a", 0.0), ("b", -120.0), ("c", 120.0)] {
+        let emf = polar(v, deg);
+        elements.push(src(&format!("v{p}"), &format!("s{p}"), emf));
+        elements.push(imp(&format!("x{p}"), &format!("s{p}"), p, z_t));
+        if motors {
+            elements.push(el(
+                &format!("m{p}"),
+                ElementKind::TheveninSource {
+                    pos: p.into(),
+                    neg: "gnd".into(),
+                    emf,
+                    z: z_m,
+                },
+            ));
+        }
+    }
+    spec(&["gnd", "sa", "sb", "sc", "a", "b", "c"], elements)
+}
+
+#[test]
+fn o1_b1_transformer_on_an_infinite_bus() {
+    // I_FL = 2,000 kVA / (sqrt 3 x 480 V), and the motor group adds
+    // 1,500 kVA / (sqrt 3 x 480 V x 0.17). The bolted three-phase current
+    // of each phase is |V_open / Z_th|. App. B.1 prints them rounded to the
+    // ampere (47,490 and 58,634 from rounded intermediates).
+    let i_fl = 2.0e6 / (3.0_f64.sqrt() * 480.0);
+    let i_m = 1.5e6 / (3.0_f64.sqrt() * 480.0 * 0.17);
+    let (c57, ul) = (0.0575 * 0.925, 0.0575 * 0.90);
+    let cases = [
+        ("c57-nameplate", 0.0575, 1.0, false, i_fl / 0.0575, 41_837.0),
+        ("c57-z-low", c57, 1.0, false, i_fl / c57, 45_229.0),
+        ("c57-corner", c57, 1.05, false, 1.05 * i_fl / c57, 47_490.0),
+        ("ul1561-z-low", ul, 1.0, false, i_fl / ul, 46_486.0),
+        ("ul1561-corner", ul, 1.05, false, 1.05 * i_fl / ul, 48_810.0),
+        (
+            "c57-nameplate-motors",
+            0.0575,
+            1.0,
+            true,
+            i_fl / 0.0575 + i_m,
+            52_450.0,
+        ),
+        (
+            "c57-z-low-motors",
+            c57,
+            1.0,
+            true,
+            i_fl / c57 + i_m,
+            55_842.0,
+        ),
+        (
+            "c57-corner-motors",
+            c57,
+            1.05,
+            true,
+            1.05 * (i_fl / c57 + i_m),
+            58_634.0,
+        ),
+    ];
+    for (name, z_pct, pu, motors, want, printed) in cases {
+        let t = thevenin_at(&b1_switchboard(z_pct, pu, motors), &["a", "b", "c"]).unwrap();
+        let currents: Vec<f64> = (0..3)
+            .map(|i| (t.v_open[i] / t.z_ohm[i * 3 + i]).abs())
+            .collect();
+        // The phases share no impedance: every transfer term is exactly 0.
+        let decoupled = (0..9)
+            .filter(|e| e % 4 != 0)
+            .all(|e| t.z_ohm[e] == C64::ZERO);
+        verdict(
+            &format!("o1-b1/{name}"),
+            decoupled
+                && currents
+                    .iter()
+                    .all(|&i| (i - want).abs() <= 1e-12 * want && (i - printed).abs() <= 1.0),
+            &format!("{currents:?} vs {want} (printed {printed})"),
+        );
+    }
+}
+
+/// A network that is not reciprocal (the Series' mutual terms differ), with
+/// a Thevenin source, a current source, a grounded shunt and a tie.
+fn nonreciprocal_network() -> NetworkSpec {
+    spec(
+        &["gnd", "s", "a1", "a2", "x", "y", "w", "n"],
+        vec![
+            src("vs", "s", c(230.0, 0.0)),
+            imp("fa1", "s", "a1", c(0.1, 0.2)),
+            el(
+                "ts",
+                ElementKind::TheveninSource {
+                    pos: "a2".into(),
+                    neg: "gnd".into(),
+                    emf: polar(230.0, -120.0),
+                    z: c(0.2, 0.6),
+                },
+            ),
+            el(
+                "pair",
+                ElementKind::Series {
+                    from: vec!["a1".into(), "a2".into()],
+                    to: vec!["x".into(), "y".into()],
+                    z: vec![c(0.4, 0.9), c(0.05, 0.3), c(0.1, 0.2), c(0.5, 1.1)],
+                    shunt_half: Some(vec![c(0.0, 1e-3), C64::ZERO, C64::ZERO, c(0.0, 1.5e-3)]),
+                },
+            ),
+            imp("xn", "x", "n", c(8.0, 2.0)),
+            imp("ng", "n", "gnd", c(0.5, 0.0)),
+            tie("yw", "y", "w"),
+            imp("wg", "w", "gnd", c(12.0, -3.0)),
+            draw("d", "x", c(3.0, -1.0)),
+        ],
+    )
+}
+
+#[test]
+fn o0_thevenin_columns_are_injection_responses() {
+    // Column j is the change of every terminal voltage when one ampere is
+    // injected at terminal j: checked against solves with the injection
+    // inserted. The network is not reciprocal, so a transposed or
+    // mis-indexed matrix fails.
+    let s = nonreciprocal_network();
+    let terminals = ["x", "y", "w", "n"];
+    let k = terminals.len();
+    let t = thevenin_at(&s, &terminals).unwrap();
+    let base = run(&s).unwrap();
+    let mut worst = 0.0_f64;
+    for (j, tj) in terminals.iter().enumerate() {
+        let mut injected = s.clone();
+        injected.elements.push(el(
+            "inject",
+            ElementKind::CurrentSource {
+                from: "gnd".into(),
+                to: (*tj).into(),
+                current: C64::ONE,
+            },
+        ));
+        let r = run(&injected).unwrap();
+        for (i, ti) in terminals.iter().enumerate() {
+            let dv = v(&r, ti) - v(&base, ti);
+            worst = worst.max((dv - t.z_ohm[i * k + j]).abs());
+        }
+    }
+    verdict(
+        "o0-thevenin/columns-are-injections",
+        worst <= 1e-10,
+        &format!("largest |dV - Z| {worst:e} V on node voltages near 230 V"),
+    );
+    let asymmetry = (t.z_ohm[1] - t.z_ohm[k]).abs();
+    verdict(
+        "o0-thevenin/network-is-nonreciprocal",
+        asymmetry > 1e-3,
+        &format!("|Z_xy - Z_yx| = {asymmetry:e} ohm"),
+    );
+    // y and w are one merged node: identical rows, columns and voltages.
+    let merged = (0..k).all(|j| t.z_ohm[k + j] == t.z_ohm[2 * k + j])
+        && (0..k).all(|i| t.z_ohm[i * k + 1] == t.z_ohm[i * k + 2])
+        && t.v_open[1] == t.v_open[2];
+    verdict(
+        "o0-thevenin/merged-terminals",
+        merged,
+        &format!("{:?}", t.z_ohm),
+    );
+
+    // Thevenin's theorem: loads Z_x (x-gnd), Z_y (y-gnd) and Z_xy (x-y)
+    // give V = (I + Z Y_L)^-1 V_open at x and y, by Cramer's rule here.
+    let t2 = thevenin_at(&s, &["x", "y"]).unwrap();
+    let (zx, zy, zxy) = (c(20.0, 5.0), c(15.0, -2.0), c(40.0, 10.0));
+    let one = C64::ONE;
+    let yl = [
+        one / zx + one / zxy,
+        -(one / zxy),
+        -(one / zxy),
+        one / zy + one / zxy,
+    ];
+    let z = &t2.z_ohm;
+    let m = [
+        one + z[0] * yl[0] + z[1] * yl[2],
+        z[0] * yl[1] + z[1] * yl[3],
+        z[2] * yl[0] + z[3] * yl[2],
+        one + z[2] * yl[1] + z[3] * yl[3],
+    ];
+    let det = m[0] * m[3] - m[1] * m[2];
+    let vx = (t2.v_open[0] * m[3] - m[1] * t2.v_open[1]) / det;
+    let vy = (m[0] * t2.v_open[1] - m[2] * t2.v_open[0]) / det;
+    let mut loaded = s.clone();
+    loaded.elements.extend([
+        imp("lx", "x", "gnd", zx),
+        imp("ly", "y", "gnd", zy),
+        imp("lxy", "x", "y", zxy),
+    ]);
+    let r = run(&loaded).unwrap();
+    verdict(
+        "o0-thevenin/theorem-with-loads",
+        close(v(&r, "x"), vx, 1e-12) && close(v(&r, "y"), vy, 1e-12),
+        &format!("x {:?} vs {vx:?}, y {:?} vs {vy:?}", v(&r, "x"), v(&r, "y")),
+    );
+}
+
+#[test]
+fn o0_factor_reuse_and_reciprocity() {
+    let s = nonreciprocal_network();
+    let terminals = vec!["x".to_string(), "n".to_string()];
+    let (r1, r2, t1, t2) = with_cx(&CancelGate::new(), |cx| {
+        let f = factor(&s, cx).unwrap();
+        (
+            f.solve(cx),
+            f.solve(cx),
+            f.thevenin(&terminals, cx),
+            f.thevenin(&terminals, cx),
+        )
+    });
+    verdict(
+        "o0-factor/reuse-bitwise",
+        r1.is_ok() && r1 == r2 && r1 == run(&s) && t1.is_ok() && t1 == t2,
+        "two solves and two Thevenin calls from one factor, and solve()",
+    );
+    // A reciprocal network has a symmetric impedance matrix.
+    let t = thevenin_at(&coupled_pair(), &["b1", "b2", "m"]).unwrap();
+    let scale = t.z_ohm.iter().fold(0.0_f64, |m, z| m.max(z.abs()));
+    let asymmetry = (0..3)
+        .flat_map(|i| (0..3).map(move |j| (i, j)))
+        .fold(0.0_f64, |m, (i, j)| {
+            m.max((t.z_ohm[i * 3 + j] - t.z_ohm[j * 3 + i]).abs())
+        });
+    verdict(
+        "o0-thevenin/reciprocal-is-symmetric",
+        asymmetry <= 1e-12 * scale,
+        &format!("max |Z_ij - Z_ji| {asymmetry:e} of {scale:e} ohm"),
+    );
+}
+
+#[test]
+fn thevenin_refusals_and_cancellation() {
+    let s = nonreciprocal_network();
+    let got = thevenin_at(&s, &["x", "nowhere"]);
+    verdict(
+        "thevenin-refuse/unknown-terminal",
+        matches!(&got, Err(AcNetError::UnknownTerminal { node }) if node == "nowhere"),
+        &format!("{got:?}"),
+    );
+    let got = thevenin_at(&s, &vec!["x"; MAX_CONDUCTORS + 1]);
+    verdict(
+        "thevenin-refuse/too-many-terminals",
+        matches!(got, Err(AcNetError::TooLarge { count, limit, .. })
+            if count == MAX_CONDUCTORS + 1 && limit == MAX_CONDUCTORS),
+        &format!("{got:?}"),
+    );
+    // Cancelled after the factor exists: the Thevenin solves poll it.
+    let gate = CancelGate::new();
+    let got = with_cx(&gate, |cx| {
+        let f = factor(&s, cx)?;
+        gate.request();
+        f.thevenin(&["x".to_string()], cx)
+    });
+    verdict(
+        "thevenin-cancel/after-factor",
+        got == Err(AcNetError::Cancelled),
+        &format!("{got:?}"),
+    );
 }
 
 #[test]

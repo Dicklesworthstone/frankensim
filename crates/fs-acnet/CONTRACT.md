@@ -63,6 +63,21 @@ execution contexts).
 - `IndeterminateReason`: `IdealLoop` (a tie on a loop of ties) and
   `ParallelIdealSources` (an ideal constraint on a loop through an ideal
   source).
+- `factor(&NetworkSpec, &Cx) -> Result<FactoredNetwork, AcNetError>`
+  (B-W1-ACNET-02 slice 2): `assemble` plus the LU factorization, kept.
+  `solve` is `factor(spec, cx)?.solve(cx)`.
+  - `FactoredNetwork::solve(&Cx)`: the steady state from the stored
+    factor, bitwise equal to `solve`, however often it is called.
+  - `FactoredNetwork::thevenin(&[String], &Cx) -> Result<TheveninAtBus,
+    AcNetError>`: at up to `MAX_CONDUCTORS` terminal nodes (any order,
+    the reference allowed), `TheveninAtBus { terminals, v_open, z_ohm }`.
+    `v_open` is each terminal's steady-state voltage. `z_ohm` is `k x k`
+    row-major: `z_ohm[i*k + j]` is the voltage at terminal `i` per ampere
+    injected into terminal `j` and returned through the reference, in the
+    dead network (ideal sources shorted, every EMF and current-source
+    current zero). One solve with the stored factor per distinct unknown
+    group among the terminals.
+  - `FactoredNetwork::assembled()`: the system it factored.
 - `line` (FS-K3 kernels), SI units throughout:
   - `RoundSegment { axis: Filament { start, end }, radius_m }`: a straight
     round conductor; positive current flows from `start` to `end`.
@@ -146,6 +161,16 @@ execution contexts).
   current has no power, and the power balance is not claimed.
 - Both solves give the same voltages, currents and powers on the same
   network to rounding (held at `1e-11` relative in conformance).
+- Factor identity: a `FactoredNetwork` owns its assembled matrix and the
+  factor of exactly those values, and neither can change. Any change to
+  the network (impedance, temperature, frequency, switch state, source
+  representation) is a new `factor` call, never a reuse of a stale
+  factor.
+- Thevenin: a terminal in a held group (the reference's, or one an ideal
+  source holds) has an exactly zero row and column in `z_ohm`. Terminals
+  merged by ideal connections have bitwise-identical rows, columns and
+  open-circuit voltages. A reciprocal network gives a symmetric `z_ohm`
+  to rounding; a nonreciprocal one need not.
 - An exactly symmetric series `Z` yields an exactly symmetric stamp (the
   inverse is symmetrized), so reciprocal networks assemble to a bitwise
   symmetric matrix. Symmetry is checked from the assembly, never inferred
@@ -171,7 +196,9 @@ admittance path to a known voltage), inconsistent or shorted ideal sources,
 unsupported configurations (ideal source not referenced to the reference
 group), size caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`,
 `DENSE_N_MAX`), numerical rank loss (for example an exactly resonant
-lossless path), non-finite solution, and cancellation.
+lossless path), non-finite solution, and cancellation. A Thevenin request
+naming an undeclared node is `UnknownTerminal`, and one past
+`MAX_CONDUCTORS` terminals is `TooLarge`.
 
 The `line` kernels refuse with a typed `LineError`:
 - non-finite or non-positive input;
@@ -199,8 +226,11 @@ threading or time source affects the numbers.
 ## Cancellation behavior
 
 `solve` and `solve_constraint_stamped` poll `Cx::checkpoint` before
-assembly, after the solve and before building the report, and pass `Cx::is_cancel_requested` into the `fs-la` factorization
-and solve, which poll at every pivot and solve row. Cancellation returns
+assembly, after the solve and before building the report; `factor` before
+assembly; every solve from a `FactoredNetwork` (the steady state and each
+Thevenin column) after it. All of them pass `Cx::is_cancel_requested`
+into the `fs-la` factorization and solve, which poll at every pivot and
+solve row. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result.
 
 ## Unsafe boundary
@@ -236,9 +266,25 @@ None.
   line with shunt admittance and a bonded source (the bond returns the
   charging current), parallel bonds and a tie triangle joined by a bridge,
   parallel ideal sources, and a mutually coupled pair.
+- Thevenin (slice 2):
+  - O1: a divider's driving point `z1 || z2` behind `120 z2 / (z1 + z2)`,
+    with exact zero rows for the held terminals; App. B.1's switchboard
+    (an ideal source behind the transformer's reactance on each phase) at
+    41,837, 45,229 and 47,490 A (IEEE C57.12.00 regime) and 46,486 and
+    48,810 A (UL 1561), and with the X''d = 0.17 pu motor group as a
+    Thevenin source at 52,450, 55,842 and 58,634 A. Each is checked
+    against the closed form to `1e-12`, and within 1 A of B.1's
+    printed value.
+  - O0: on a nonreciprocal network, each column equals the voltage change
+    of a solve with one ampere inserted at that terminal; merged terminals
+    give identical rows and columns; Thevenin's theorem with loads
+    attached, `V = (I + Z Y_L)^-1 V_open`, equals the loaded solve; one
+    factor gives bitwise-equal repeated solves and Thevenin calls, equal
+    to `solve`; a reciprocal network's matrix is symmetric.
 - Planted negatives for every refusal class, each refused the same way by
   both solves; the stamped system past `DENSE_N_MAX` where the merged one
-  fits; and cancellation of both.
+  fits; an unknown and too many Thevenin terminals; and cancellation of
+  both solves and of Thevenin columns after the factor exists.
 
 `tests/line_kernels.rs` logs one JSONL verdict per case:
 
@@ -308,9 +354,14 @@ A small residual shows only that the linear algebra closed. Nothing here is
 evidence that any real installation's impedances, ratings or topology are
 right, that the linear single-frequency model applies (no saturation,
 harmonics, arcing, transients or temperature dependence), or that any
-design is acceptable under any code or listing. Fault, Thevenin-equivalent,
-transformer, nonlinear-load, islanded and open-conductor studies are later
-landings and are refused, never approximated. An ideal constraint's
+design is acceptable under any code or listing. Fault, transformer,
+nonlinear-load, islanded and open-conductor studies are later landings and
+are refused, never approximated. A Thevenin equivalent is the linear
+network's own, at its one frequency: an ideal source in it is an infinite
+bus, a Thevenin source's impedance is whatever the caller stated (a
+motor's X''d among them), and `|V_open / Z|` is a bolted-fault current only
+within that model. It says nothing about decrement, time regime or
+equipment duty. An ideal constraint's
 `Computed` current is what KCL forces through an ideal element; a real
 bond, jumper or switch has impedance, and how current divides around a
 loop of real bonds is a question for their impedances, which this crate
