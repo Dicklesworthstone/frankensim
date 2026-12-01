@@ -9,6 +9,9 @@ use crate::{Duct, DuctError, Segment, validate_gas};
 use fs_material::gas::GasState;
 use fs_math::det;
 
+mod split;
+pub use split::{BesselBurgersTrace, march_bessel};
+
 #[cfg(test)]
 mod tests;
 
@@ -26,12 +29,12 @@ pub struct LosslessBurgersTrace {
     /// First characteristic crossing [m], if it occurs inside the duct.
     pub shock_distance_m: Option<f64>,
     /// Results in the requested station order.
-    pub stations: Vec<LosslessBurgersStation>,
+    pub stations: Vec<BurgersStation>,
 }
 
 /// One axial pressure trace in the frame moving at the reference sound speed.
 #[derive(Debug, Clone, PartialEq)]
-pub struct LosslessBurgersStation {
+pub struct BurgersStation {
     /// Axial distance from the inlet [m].
     pub distance_m: f64,
     /// Add this delay to the sample time at the inlet rate to read physical time [s].
@@ -39,6 +42,9 @@ pub struct LosslessBurgersStation {
     /// Periodic gauge pressure samples [Pa], indexed in retarded time.
     pub pressure_pa: Vec<f64>,
 }
+
+/// Station type used by the lossless diagnostic.
+pub type LosslessBurgersStation = BurgersStation;
 
 /// Propagate sampled periodic inlet pressure in a continuous, rigid cylinder/cone duct.
 ///
@@ -64,29 +70,7 @@ pub fn march_lossless(
     stations_m: &[f64],
     mut cancelled: impl FnMut() -> bool,
 ) -> Result<LosslessBurgersTrace, DuctError> {
-    validate_gas(gas)?;
-    if inlet_pa.len() < 4
-        || inlet_pa.len() > MAX_TRACE_POINTS
-        || inlet_pa.iter().any(|p| !p.is_finite())
-        || !(sample_rate_hz.is_finite() && sample_rate_hz > 0.0)
-    {
-        return Err(bad(
-            "Burgers inlet needs finite periodic samples and a positive sample rate",
-        ));
-    }
-    if stations_m.is_empty()
-        || stations_m.len() > MAX_TRACE_POINTS / inlet_pa.len()
-        || stations_m.iter().any(|x| !x.is_finite() || *x < 0.0)
-        || stations_m.windows(2).any(|w| w[0] >= w[1])
-    {
-        return Err(bad(
-            "Burgers stations must be finite, strictly increasing and within the trace limit",
-        ));
-    }
-    let bore = Bore::new(duct)?;
-    if *stations_m.last().unwrap() > bore.pieces.last().unwrap().end {
-        return Err(bad("Burgers station is beyond the duct outlet"));
-    }
+    let bore = admit(duct, gas, inlet_pa, sample_rate_hz, stations_m)?;
     let pulse = Pulse::new(inlet_pa);
     let beta = 0.5 * (gas.gamma + 1.0);
     let nonlinearity =
@@ -146,7 +130,7 @@ pub fn march_lossless(
             }
             pressure_pa.push(pressure);
         }
-        stations.push(LosslessBurgersStation {
+        stations.push(BurgersStation {
             distance_m: x,
             linear_delay_s,
             pressure_pa,
@@ -157,6 +141,39 @@ pub fn march_lossless(
         shock_distance_m,
         stations,
     })
+}
+
+fn admit(
+    duct: &Duct,
+    gas: &GasState,
+    inlet_pa: &[f64],
+    sample_rate_hz: f64,
+    stations_m: &[f64],
+) -> Result<Bore, DuctError> {
+    validate_gas(gas)?;
+    if inlet_pa.len() < 4
+        || inlet_pa.len() > MAX_TRACE_POINTS
+        || inlet_pa.iter().any(|p| !p.is_finite())
+        || !(sample_rate_hz.is_finite() && sample_rate_hz > 0.0)
+    {
+        return Err(bad(
+            "Burgers inlet needs finite periodic samples and a positive sample rate",
+        ));
+    }
+    if stations_m.is_empty()
+        || stations_m.len() > MAX_TRACE_POINTS / inlet_pa.len()
+        || stations_m.iter().any(|x| !x.is_finite() || *x < 0.0)
+        || stations_m.windows(2).any(|w| w[0] >= w[1])
+    {
+        return Err(bad(
+            "Burgers stations must be finite, strictly increasing and within the trace limit",
+        ));
+    }
+    let bore = Bore::new(duct)?;
+    if *stations_m.last().unwrap() > bore.pieces.last().unwrap().end {
+        return Err(bad("Burgers station is beyond the duct outlet"));
+    }
+    Ok(bore)
 }
 
 fn bad(what: &'static str) -> DuctError {
@@ -179,7 +196,7 @@ struct Piece {
 
 impl Piece {
     fn radius_at(&self, x: f64) -> f64 {
-        if x == self.end {
+        if x == self.end || self.left_radius == self.right_radius {
             return self.right_radius;
         }
         let fraction = (x - self.start) / (self.end - self.start);
@@ -187,15 +204,20 @@ impl Piece {
     }
 
     fn exposure_at(&self, x: f64, inlet_radius: f64) -> f64 {
-        let radius = self.radius_at(x);
-        let delta = (radius - self.left_radius) / self.left_radius;
+        self.exposure_before + self.exposure_between(self.start, x, inlet_radius)
+    }
+
+    fn exposure_between(&self, left: f64, right: f64, inlet_radius: f64) -> f64 {
+        let r_left = self.radius_at(left);
+        let r_right = self.radius_at(right);
+        let delta = (r_right - r_left) / r_left;
         // lim log(1+δ)/δ = 1. The small-δ polynomial avoids cancellation.
         let log_ratio = if delta.abs() <= 1e-4 {
             1.0 + delta * (-0.5 + delta * (1.0 / 3.0 - 0.25 * delta))
         } else {
-            det::ln(radius / self.left_radius) / delta
+            det::ln(r_right / r_left) / delta
         };
-        self.exposure_before + (x - self.start) * (inlet_radius / self.left_radius) * log_ratio
+        (right - left) * (inlet_radius / r_left) * log_ratio
     }
 }
 

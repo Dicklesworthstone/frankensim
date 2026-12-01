@@ -2815,6 +2815,33 @@ control also inverts the full isentropic simple-wave travel time to measure
 the model difference introduced by the Burgers expansion. This model
 excludes backward waves, wall loss, tone holes and abrupt area jumps.
 
+### Bessel viscothermal path
+
+`burgers::march_bessel` shares the lossless geometry and station admission.
+It takes a power-of-two periodic sample count and a maximum axial step in
+metres. Steps stop at segment joins and requested stations. Its returned
+pressure uses the same retarded-time convention as the lossless trace.
+
+Each axial step places the quadratic nonlinearity between two equal
+Zwikker–Kosten half steps. The half-step law uses the original Bessel
+wavenumber at the midpoint radius. It removes the reference delay from the
+positive-frequency phase and keeps the Bessel attenuation. Equal-radius,
+equal-width consecutive steps reuse the same coefficient table.
+
+The nonlinear step integrates the Galerkin derivative of the quadratic flux
+using RK4 and the analytic cone exposure. Twice-length FFT padding keeps the
+quadratic aliases outside the retained band. The radius-weighted mean is
+conserved. The Nyquist cosine is split between the positive and negative
+spectra so dispersion can change its phase before sampling. A nonlinear
+spectral CFL bound and a total sample-step cap refuse unsupported work.
+
+The axial ladder runs the Bessel path on a taper. The complex linear limit
+uses the outgoing termination of the original Bessel transfer matrix.
+The classical Cole–Hopf and Fay controls replace the linear generator with
+quadratic diffusion while exercising the same split kernel. The Fay control
+propagates the exact periodic family. The fixed sinusoidal comparison reports
+the far-field model discrepancy separately.
+
 ## Isentropic nonlinear duct DG
 
 `DgDuct<GasState>::nonlinear_isentropic` starts a quiescent, bidirectional
