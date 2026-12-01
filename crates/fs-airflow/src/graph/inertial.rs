@@ -335,7 +335,7 @@ impl InertialGraph {
         let mut g = vec![0.0; states * edges];
         for (edge, (geometry, branch)) in branches.iter().zip(graph.branches()).enumerate() {
             checkpoint(cx)?;
-            if graph.turbulent_losses()[edge].is_some() {
+            if graph.turbulent_losses()[edge].is_some() || graph.power_law_losses()[edge].is_some() {
                 secant(graph, edge, initial_flows_m3_s[edge])?;
             }
             let inertance = reference_density.value() * (geometry.length_m / geometry.flow_area_m2);
@@ -817,6 +817,16 @@ fn admit_topology(c: &Compiled, graph: &LossGraph) -> Result<(), InertialGraphEr
             .into());
         }
     }
+    for (edge, (original, current)) in c.topology.power_law_losses().iter()
+        .zip(graph.power_law_losses()).enumerate()
+    {
+        if original != current {
+            return Err(GraphError::InvalidBranch {
+                branch: edge,
+                reason: "original power-law leakage declaration changed",
+            }.into());
+        }
+    }
     match (graph.gravity(), c.topology.gravity()) {
         (None, None) => {}
         (Some(a), Some(b))
@@ -853,6 +863,10 @@ fn admit_reference(graph: &LossGraph, rho: f64) -> Result<(), InertialGraphError
     Ok(())
 }
 fn secant(graph: &LossGraph, edge: usize, flow: f64) -> Result<f64, InertialGraphError> {
+    if let Some(loss) = &graph.power_law_losses()[edge] {
+        return loss.law.secant_resistance_pa_s_m3(flow)
+            .map_err(|source| GraphError::PowerLaw(source).into());
+    }
     if let Some(pipe) = &graph.turbulent_losses()[edge] {
         let original = pipe
             .evaluate(VolumetricFlowRate::new(flow))

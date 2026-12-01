@@ -202,7 +202,9 @@ impl LossGraph {
             let q = branch.flow.value();
             let linear = self.linear_resistance[edge];
             if q.abs() <= sensitivity.minimum_absolute_flow.value()
-                && ((linear == 0.0 && self.turbulent_losses[edge].is_none())
+                && ((linear == 0.0
+                    && self.turbulent_losses[edge].is_none()
+                    && self.power_law_losses[edge].is_none())
                     || sensitivity.minimum_absolute_flow.value() > 0.0)
             {
                 return Err(GraphSensitivityError::NonDifferentiableBranch {
@@ -210,7 +212,10 @@ impl LossGraph {
                     flow: branch.flow,
                 });
             }
-            let g = if let Some(loss) = &self.turbulent_losses[edge] {
+            let g = if let Some(loss) = &self.power_law_losses[edge] {
+                loss.law.evaluate(branch.dissipative_pressure_drop.value())
+                    .map_err(GraphError::PowerLaw)?.dq_ddp_m3_s_pa
+            } else if let Some(loss) = &self.turbulent_losses[edge] {
                 let original =
                     loss.evaluate(branch.flow)
                         .map_err(|source| GraphError::Resistance {
@@ -240,7 +245,10 @@ impl LossGraph {
                     "mixed branch conductance",
                 )?
             };
-            let response = if linear == 0.0 && self.turbulent_losses[edge].is_none() {
+            let response = if linear == 0.0
+                && self.turbulent_losses[edge].is_none()
+                && self.power_law_losses[edge].is_none()
+            {
                 0.5 * q
             } else {
                 finite(
@@ -296,6 +304,9 @@ impl GraphLinearization<'_> {
     /// negative log-permeability direction gives the log-resistance direction
     /// when viscosity and geometry are fixed. Boundary directions retain their
     /// original input order; the parameter `t` is dimensionless.
+    /// For a power-law edge this scales its complete inverse pressure law,
+    /// including the regularization: `C(t)=C exp(-n t direction)` and
+    /// `dp_reg(t)=dp_reg exp(t direction)`. It is not a C-only derivative.
     pub fn tangent(
         &self,
         log_resistance_direction: &[f64],

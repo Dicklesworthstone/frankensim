@@ -434,6 +434,19 @@ fn coefficient_residual<P>(
             // Switching constitutive mechanisms is a full response change.
             _ => maximum = maximum.max(1.0),
         }
+        match (&a.graph.power_law_losses()[i], &b.graph.power_law_losses()[i]) {
+            (Some(x), Some(y)) => {
+                for (x, y) in [
+                    (x.law.c(), y.law.c()),
+                    (x.law.n(), y.law.n()),
+                    (x.law.dp_reg_pa(), y.law.dp_reg_pa()),
+                ] {
+                    maximum = maximum.max(relative_change(x, y));
+                }
+            }
+            (None, None) => {}
+            _ => maximum = maximum.max(1.0),
+        }
         let pairs = [
             (
                 a.graph.branches()[i].loss.resistance.value(),
