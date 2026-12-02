@@ -24,7 +24,7 @@
 - `sample_every` (optional): strictly positive time quantity.
 - `card_catalog` (optional): object with optional arrays:
   - `packs`: relative paths to canonical `FSMCDPK\0` (`.fsmcdpk`) material card packs, resolved relative to the scene file's parent directory (at most 128 packs, 4 MiB per pack, 64 MiB total).
-  - `stores`: relative paths to existing non-empty sealed `fs-matdb-store` SQLite databases (at most 16 stores), verified sealed before reading `PackKind::MaterialCard` entries.
+  - `stores`: relative paths to existing non-empty sealed `fs-matdb-store` SQLite databases (at most 16 stores, 64 MiB per store and total store bytes checked before opening), verified sealed before reading `PackKind::MaterialCard` entries, subject to the shared 128-pack total catalog count cap, 4 MiB per-pack cap, and 64 MiB total pack byte cap.
   - Byte-identical duplicate packs are idempotent; distinct packs colliding on `pack_id` or `card_hash` are refused with `system-card-catalog-conflict`. All admitted packs are ingested into a sealed in-memory `MaterialStore`.
 - `materials` (optional): object mapping scene material name -> material declaration (at most 64 entries). Each declaration must provide at least one explicit card reference:
   - `matdb`: canonical `pack_id` resolved through the sealed `card_catalog` `MaterialStore`. Unknown names refuse with `system-card-unknown-matdb`.
@@ -33,11 +33,13 @@
   - `pack_hash` (optional): 64-character lowercase hex pin against `NormalizedMaterialCardPack::content_hash()`.
   - When multiple reference/pin fields are supplied on one material (e.g. `matdb` + `card_hash` or `pack` + `card_hash`), all must agree on the exact same resolved card or admission refuses with `system-card-ref-mismatch`.
   - Material temperature span and datum require explicit units: `temperature_min` (`K` / `degC`), `temperature_max` (`K` / `degC`), and `reference_specific_enthalpy` (`J/kg`, `kJ/kg`, ...).
+  - Fixed `state` coordinate entries require unit-bearing strings or `{"value", "unit"}` objects; bare JSON numbers and bare numeric strings refuse with `system-unit-missing` (except finite, normal, non-underflowing dimensionless strings on `kind: "dimensional"` axes where every claim mentioning the axis on the resolved material card declares `QuantitySpec::dimensional(Dims::NONE)`), wrong JSON types, malformed units, or subnormal/underflowing literals refuse with `system-unit-invalid`, and semantic-kind dimension mismatches refuse with `system-unit-dimension`.
 - `elements` (required): 1 to 2,000 elements, either as:
   - an array of objects each carrying a unique, non-empty, trimmed string `id` (<= 128 bytes, no `.` or control characters) and `kind`, or
   - an object mapping `id -> element` (if an inner `id` field is also present, it must equal the map key).
   - Duplicate IDs refuse at validation (`system-duplicate-element-id` in array form; duplicate object key refusal in object form).
-- `connections` (required): array of connection objects (`join`, `common_effort`, `transformer`, `power_map`, `route`, `signal`, `prescribe`). Dimensional `prescribe` quantities use suffix-free names (`voltage`, `current`, `pressure`, `flow`, `temperature`, `heat_rate`, `force`, `velocity`, `torque`, `angular_velocity`, `relative_speed`) with explicit units (scalar or waveform).
+  - Bare SI-suffixed v0 fields are never passed through on mapped or unmapped element kinds; any bare SI-suffixed key (top-level or nested) refuses with `system-unit-missing` (for numeric/array values) or `system-v0-field-in-v1`.
+- `connections` (required): array of connection objects (`join`, `common_effort`, `transformer`, `power_map`, `route`, `signal`, `prescribe`). Dimensional `prescribe` quantities use suffix-free names (`voltage`, `current`, `pressure`, `flow`, `temperature`, `heat_rate`, `force`, `velocity`, `torque`, `angular_velocity`, `relative_speed`) with explicit units (scalar or waveform), and `route` uses unit-bearing `rest.temperature` and `temperature.fixed`.
 - `solver` (optional): `{relative_tolerance, absolute_tolerance, max_iterations}`.
 - `adaptive` (optional): `{order, min_step, max_attempts, tolerances}` where `min_step` is a strictly positive time quantity.
 

@@ -25,18 +25,20 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use fs_blake3::{ContentHash, hash_bytes};
-use fs_matdb::NormalizedMaterialCardPack;
+use fs_matdb::{MaterialCard, NormalizedMaterialCardPack};
 use fs_matdb_store::{CatalogPack, MaterialStore, PackKind};
-use fs_qty::Dims;
 use fs_qty::parse::parse_qty;
+use fs_qty::{Dims, QuantitySpec};
 
 use crate::cards::{MAX_CARD_PACK_BYTES, MAX_CARD_PACK_SOURCE_BYTES, MAX_CARD_PACKS};
+use crate::material_state_input::quantity as material_quantity;
 
 use super::materials::{self, Materials};
 use super::{J, MAX_ELEMENTS, Refusal, quote};
 
 const MAX_MATERIALS: usize = 64;
 const MAX_TOTAL_PACK_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CATALOG_STORE_BYTES: u64 = MAX_TOTAL_PACK_BYTES;
 const MAX_CATALOG_STORES: usize = 16;
 const MAX_ELEMENT_ID_BYTES: usize = 128;
 
@@ -46,6 +48,7 @@ const D_LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const D_AREA: Dims = Dims([2, 0, 0, 0, 0, 0]);
 const D_VOLUME: Dims = Dims([3, 0, 0, 0, 0, 0]);
 const D_MASS: Dims = Dims([0, 1, 0, 0, 0, 0]);
+const D_DENSITY: Dims = Dims([-3, 1, 0, 0, 0, 0]);
 const D_TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
 const D_FREQ: Dims = Dims([0, 0, -1, 0, 0, 0]);
 const D_TEMP: Dims = Dims([0, 0, 0, 1, 0, 0]);
@@ -56,6 +59,7 @@ const D_STIFFNESS: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const D_CUBIC_STIFF: Dims = Dims([-2, 1, -2, 0, 0, 0]);
 const D_DAMPING: Dims = Dims([0, 1, -1, 0, 0, 0]);
 const D_INERTIA: Dims = Dims([2, 1, 0, 0, 0, 0]);
+const D_ENERGY: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const D_TORQUE: Dims = Dims([2, 1, -2, 0, 0, 0]);
 const D_ROT_DAMP: Dims = Dims([2, 1, -1, 0, 0, 0]);
 const D_PRESSURE: Dims = Dims([-1, 1, -2, 0, 0, 0]);
@@ -65,6 +69,9 @@ const D_HYD_RES: Dims = Dims([-4, 1, -1, 0, 0, 0]);
 const D_VISCOSITY: Dims = Dims([-1, 1, -1, 0, 0, 0]);
 const D_POWER: Dims = Dims([2, 1, -3, 0, 0, 0]);
 const D_SPEC_ENTH: Dims = Dims([2, 0, -2, 0, 0, 0]);
+const D_SPEC_HEAT: Dims = Dims([2, 0, -2, -1, 0, 0]);
+const D_GAS_COND: Dims = Dims([1, 0, 1, 0, 0, 0]);
+const D_MOLAR_ENERGY: Dims = Dims([2, 1, -2, 0, 0, -1]);
 const D_HEAT_CAP: Dims = Dims([2, 1, -2, -1, 0, 0]);
 const D_CONDUCTANCE: Dims = Dims([2, 1, -3, -1, 0, 0]);
 const D_THERM_COND: Dims = Dims([1, 1, -3, -1, 0, 0]);
@@ -72,9 +79,12 @@ const D_VOL_HEAT_C: Dims = Dims([-1, 1, -2, -1, 0, 0]);
 const D_CONTACT_R: Dims = Dims([0, -1, 3, 1, 0, 0]);
 const D_VOLTAGE: Dims = Dims([2, 1, -3, 0, -1, 0]);
 const D_CHARGE: Dims = Dims([0, 0, 1, 0, 1, 0]);
+const D_FLUX: Dims = Dims([2, 1, -2, 0, -1, 0]);
 const D_INDUCTANCE: Dims = Dims([2, 1, -2, 0, -2, 0]);
 const D_RESISTANCE: Dims = Dims([2, 1, -3, 0, -2, 0]);
 const D_CAPACITANCE: Dims = Dims([-2, -1, 4, 0, 2, 0]);
+const D_CAP_LENGTH: Dims = Dims([-1, -1, 4, 0, 2, 0]);
+const D_IND_LENGTH: Dims = Dims([3, 1, -2, 0, -2, 0]);
 
 /// Resolved card-reference provenance record echoed in `frankensim.system.v1`
 /// validation and run reports.
@@ -243,6 +253,15 @@ fn named(code: &'static str, field: impl Into<String>, detail: impl Into<String>
     Refusal::Named(code, format!("{field}: {detail}"))
 }
 
+fn named_from_prefixed(code: &'static str, field: &str, err: String) -> Refusal {
+    if let Some(rest) = err.strip_prefix(field)
+        && (rest.starts_with(": ") || (rest.starts_with('.') && rest.contains(": ")))
+    {
+        return Refusal::Named(code, err);
+    }
+    named(code, field, err)
+}
+
 fn json_num(value: f64) -> J {
     J::Number {
         value,
@@ -299,8 +318,16 @@ fn check_v0_top_level_field(key: &str, value: &J) -> Option<(&'static str, Strin
     Some(v0_field_error(key, replacement, value))
 }
 
+fn is_bare_si_value(value: &J) -> bool {
+    match value {
+        J::Number { .. } => true,
+        J::Array(items) => !items.is_empty() && items.iter().all(is_bare_si_value),
+        _ => false,
+    }
+}
+
 fn v0_field_error(v0_key: &str, v1_key: &str, value: &J) -> (&'static str, String) {
-    if value.as_f64().is_some() {
+    if is_bare_si_value(value) {
         (
             "system-unit-missing",
             format!(
@@ -539,6 +566,63 @@ fn parse_quantity_triple(
     let b = parse_quantity(b, expected_dims, expected_label, &format!("{what}[1]"))?;
     let c = parse_quantity(c, expected_dims, expected_label, &format!("{what}[2]"))?;
     Ok(J::Array(vec![json_num(a), json_num(b), json_num(c)]))
+}
+
+fn parse_quantity_array(
+    value: &J,
+    expected_dims: Dims,
+    expected_label: &str,
+    what: &str,
+) -> Result<J, Refusal> {
+    let rows = value.as_array().ok_or_else(|| {
+        named(
+            "system-schema-field",
+            what,
+            format!("expected an array of {expected_label} quantities"),
+        )
+    })?;
+    let mut lowered = Vec::with_capacity(rows.len());
+    for (index, item) in rows.iter().enumerate() {
+        let si = parse_quantity(
+            item,
+            expected_dims,
+            expected_label,
+            &format!("{what}[{index}]"),
+        )?;
+        lowered.push(json_num(si));
+    }
+    Ok(J::Array(lowered))
+}
+
+fn parse_quantity_curve(
+    value: &J,
+    x_dims: Dims,
+    x_label: &str,
+    y_dims: Dims,
+    y_label: &str,
+    what: &str,
+) -> Result<J, Refusal> {
+    let rows = value.as_array().ok_or_else(|| {
+        named(
+            "system-schema-field",
+            what,
+            format!("expected an array of [{x_label}, {y_label}] quantity pairs"),
+        )
+    })?;
+    let mut lowered = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let Some([x, y]) = row.as_array() else {
+            return Err(named(
+                "system-schema-field",
+                format!("{what}[{index}]"),
+                format!("expected [{x_label}, {y_label}]"),
+            ));
+        };
+        let x_si = parse_quantity(x, x_dims, x_label, &format!("{what}[{index}][0]"))?;
+        let y_si = parse_quantity(y, y_dims, y_label, &format!("{what}[{index}][1]"))?;
+        lowered.push(J::Array(vec![json_num(x_si), json_num(y_si)]));
+    }
+    Ok(J::Array(lowered))
 }
 
 fn lower_waveform(
@@ -798,13 +882,41 @@ fn load_catalog_packs(
         let full = scene_path.parent().unwrap_or(Path::new(".")).join(rel);
         let limit = MAX_CARD_PACK_BYTES.min(MAX_TOTAL_PACK_BYTES.saturating_sub(*total_bytes));
         let bytes = materials::read_pack(&full, limit, &field)
-            .map_err(|err| named("system-card-catalog", &field, err))?;
+            .map_err(|err| named_from_prefixed("system-card-catalog", &field, err))?;
         *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
         let pack = NormalizedMaterialCardPack::from_bytes(&bytes)
             .map_err(|err| named("system-card-catalog", &field, err.to_string()))?;
         collected.push((pack, bytes));
     }
     Ok(())
+}
+
+fn check_store_file_caps(
+    is_file: bool,
+    file_bytes: u64,
+    prior_store_bytes: u64,
+    max_store_bytes: u64,
+    field: &str,
+) -> Result<u64, Refusal> {
+    if !is_file || file_bytes == 0 || file_bytes > max_store_bytes {
+        return Err(named(
+            "system-card-catalog",
+            field,
+            format!(
+                "expected an existing non-empty regular sealed MaterialStore file \
+                 of at most {max_store_bytes} bytes"
+            ),
+        ));
+    }
+    let next_total = prior_store_bytes.saturating_add(file_bytes);
+    if next_total > max_store_bytes {
+        return Err(named(
+            "system-card-catalog",
+            field,
+            format!("total catalog store file bytes exceeded {max_store_bytes}"),
+        ));
+    }
+    Ok(next_total)
 }
 
 fn load_catalog_stores(
@@ -827,69 +939,103 @@ fn load_catalog_stores(
             format!("at most {MAX_CATALOG_STORES} stores are allowed"),
         ));
     }
+    let mut total_store_bytes: u64 = 0;
     for (index, entry) in paths.iter().enumerate() {
         let field = format!("scene.card_catalog.stores[{index}]");
-        let rel = entry
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| named("system-card-catalog", &field, "expected a nonempty path"))?;
-        if rel.len() > MAX_CARD_PACK_SOURCE_BYTES {
-            return Err(named(
-                "system-card-catalog",
-                &field,
-                format!("path exceeds {MAX_CARD_PACK_SOURCE_BYTES} bytes"),
-            ));
-        }
-        let full = scene_path.parent().unwrap_or(Path::new(".")).join(rel);
-        let meta = std::fs::metadata(&full).map_err(|err| {
-            named(
-                "system-card-catalog",
-                &field,
-                format!("{}: {err}", full.display()),
-            )
-        })?;
-        if !meta.is_file() || meta.len() == 0 {
-            return Err(named(
-                "system-card-catalog",
-                &field,
-                "expected an existing non-empty sealed MaterialStore file",
-            ));
-        }
-        let path_str = full.to_str().ok_or_else(|| {
-            named(
-                "system-card-catalog",
-                &field,
-                "store path must be valid UTF-8",
-            )
-        })?;
-        let store = MaterialStore::open(path_str)
-            .map_err(|err| named("system-card-catalog", &field, err.to_string()))?;
-        store
-            .require_sealed()
-            .map_err(|err| named("system-card-catalog", &field, err.to_string()))?;
-        let rows = store
-            .packs(Some(PackKind::MaterialCard))
-            .map_err(|err| named("system-card-catalog", &field, err.to_string()))?;
-        for row in rows {
-            let CatalogPack::MaterialCard(pack) = store
-                .load_catalog_pack(&row.pack_id)
-                .map_err(|err| named("system-card-catalog", &field, err.to_string()))?
-            else {
-                continue;
-            };
-            let bytes = pack.to_bytes();
-            *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
-            if *total_bytes > MAX_TOTAL_PACK_BYTES {
-                return Err(named(
-                    "system-card-catalog",
-                    &field,
-                    format!("total catalog pack bytes exceeded {MAX_TOTAL_PACK_BYTES}"),
-                ));
-            }
-            collected.push((pack, bytes));
-        }
+        total_store_bytes = load_one_catalog_store(
+            entry,
+            scene_path,
+            &field,
+            total_store_bytes,
+            collected,
+            total_bytes,
+        )?;
     }
     Ok(())
+}
+
+fn load_one_catalog_store(
+    entry: &J,
+    scene_path: &Path,
+    field: &str,
+    total_store_bytes: u64,
+    collected: &mut Vec<(NormalizedMaterialCardPack, Vec<u8>)>,
+    total_bytes: &mut u64,
+) -> Result<u64, Refusal> {
+    let rel = entry
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| named("system-card-catalog", field, "expected a nonempty path"))?;
+    if rel.len() > MAX_CARD_PACK_SOURCE_BYTES {
+        return Err(named(
+            "system-card-catalog",
+            field,
+            format!("path exceeds {MAX_CARD_PACK_SOURCE_BYTES} bytes"),
+        ));
+    }
+    let full = scene_path.parent().unwrap_or(Path::new(".")).join(rel);
+    let meta = std::fs::metadata(&full).map_err(|err| {
+        named(
+            "system-card-catalog",
+            field,
+            format!("{}: {err}", full.display()),
+        )
+    })?;
+    let next_store_bytes = check_store_file_caps(
+        meta.is_file(),
+        meta.len(),
+        total_store_bytes,
+        MAX_CATALOG_STORE_BYTES,
+        field,
+    )?;
+    let path_str = full.to_str().ok_or_else(|| {
+        named(
+            "system-card-catalog",
+            field,
+            "store path must be valid UTF-8",
+        )
+    })?;
+    let store = MaterialStore::open(path_str)
+        .map_err(|err| named("system-card-catalog", field, err.to_string()))?;
+    store
+        .require_sealed()
+        .map_err(|err| named("system-card-catalog", field, err.to_string()))?;
+    let rows = store
+        .packs(Some(PackKind::MaterialCard))
+        .map_err(|err| named("system-card-catalog", field, err.to_string()))?;
+    if collected.len().saturating_add(rows.len()) > MAX_CARD_PACKS {
+        return Err(named(
+            "system-card-catalog",
+            field,
+            format!("total catalog packs exceeded {MAX_CARD_PACKS}"),
+        ));
+    }
+    for row in rows {
+        let CatalogPack::MaterialCard(pack) = store
+            .load_catalog_pack(&row.pack_id)
+            .map_err(|err| named("system-card-catalog", field, err.to_string()))?
+        else {
+            continue;
+        };
+        let bytes = pack.to_bytes();
+        if bytes.len() as u64 > MAX_CARD_PACK_BYTES {
+            return Err(named(
+                "system-card-catalog",
+                field,
+                format!("pack {:?} exceeds {MAX_CARD_PACK_BYTES} bytes", row.pack_id),
+            ));
+        }
+        *total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+        if *total_bytes > MAX_TOTAL_PACK_BYTES {
+            return Err(named(
+                "system-card-catalog",
+                field,
+                format!("total catalog pack bytes exceeded {MAX_TOTAL_PACK_BYTES}"),
+            ));
+        }
+        collected.push((pack, bytes));
+    }
+    Ok(next_store_bytes)
 }
 
 fn build_sealed_catalog(
@@ -1040,9 +1186,9 @@ fn load_materials(
             &mut direct_pack_bytes,
             &what,
         )?;
-        let normalized_decl = lower_material_declaration(declaration, &what)?;
+        let normalized_decl = lower_material_declaration(declaration, pack.card(), &what)?;
         let prepared = materials::prepare_from_pack(name, &normalized_decl, &pack, &bytes, &what)
-            .map_err(|err| named("system-material-prepare", &what, err))?;
+            .map_err(|err| named_from_prefixed("system-material-prepare", &what, err))?;
         materials.insert(name.clone(), prepared);
         reports_by_name.insert(name.clone(), card_ref);
     }
@@ -1120,7 +1266,7 @@ fn load_direct_pack(
     let full = scene_path.parent().unwrap_or(Path::new(".")).join(rel);
     let limit = MAX_CARD_PACK_BYTES.min(MAX_TOTAL_PACK_BYTES.saturating_sub(*direct_pack_bytes));
     let bytes = materials::read_pack(&full, limit, field)
-        .map_err(|err| named("system-card-ref", field, err))?;
+        .map_err(|err| named_from_prefixed("system-card-ref", field, err))?;
     *direct_pack_bytes = direct_pack_bytes.saturating_add(bytes.len() as u64);
     let pack = NormalizedMaterialCardPack::from_bytes(&bytes)
         .map_err(|err| named("system-card-ref", field, err.to_string()))?;
@@ -1197,7 +1343,11 @@ fn optional_nonempty_str<'a>(
     Ok(Some(text))
 }
 
-fn lower_material_declaration(declaration: &J, what: &str) -> Result<J, Refusal> {
+fn lower_material_declaration(
+    declaration: &J,
+    card: &MaterialCard,
+    what: &str,
+) -> Result<J, Refusal> {
     let t_min = parse_positive_quantity(
         require_field(declaration, "temperature_min", what)?,
         D_TEMP,
@@ -1238,7 +1388,7 @@ fn lower_material_declaration(declaration: &J, what: &str) -> Result<J, Refusal>
     let state_val = require_field(declaration, "state", what)?;
     out.push((
         "state".to_owned(),
-        lower_material_state(state_val, &format!("{what}.state"))?,
+        lower_material_state(state_val, card, &format!("{what}.state"))?,
     ));
     out.push(("temperature_min_k".to_owned(), json_num(t_min)));
     out.push(("temperature_max_k".to_owned(), json_num(t_max)));
@@ -1249,7 +1399,138 @@ fn lower_material_declaration(declaration: &J, what: &str) -> Result<J, Refusal>
     Ok(J::Object(out))
 }
 
-fn lower_material_state(state_val: &J, what: &str) -> Result<J, Refusal> {
+fn card_declared_dimensionless_axis(card: &MaterialCard, axis: &str) -> bool {
+    let mut saw_dimensionless = false;
+    for (_, claim) in card.claims().claims_ordered() {
+        let mentions = claim.validity.bounds().contains_key(axis)
+            || claim.validity.axis_quantities().contains_key(axis);
+        if !mentions {
+            continue;
+        }
+        if claim.validity.axis_quantities().get(axis) == Some(&QuantitySpec::dimensional(D_NONE)) {
+            saw_dimensionless = true;
+        } else {
+            return false;
+        }
+    }
+    saw_dimensionless
+}
+
+fn significand_is_nonzero(number: &str) -> bool {
+    let exponent_at = number.find(['e', 'E']).unwrap_or(number.len());
+    number[..exponent_at]
+        .bytes()
+        .any(|digit| matches!(digit, b'1'..=b'9'))
+}
+
+fn validate_dimensionless_state_literal(trimmed: &str, val_field: &str) -> Result<f64, Refusal> {
+    let qty = parse_qty(trimmed)
+        .map_err(|err| named("system-unit-invalid", val_field, err.to_string()))?;
+    if !qty.value.is_finite()
+        || qty.value.is_subnormal()
+        || (qty.value == 0.0 && significand_is_nonzero(trimmed))
+    {
+        return Err(named(
+            "system-unit-invalid",
+            val_field,
+            "state coordinate value must be finite, normal, and non-underflowing",
+        ));
+    }
+    Ok(qty.value)
+}
+
+fn check_material_state_semantic_dims(
+    kind_str: Option<&str>,
+    dims: Dims,
+    val_field: &str,
+) -> Result<(), Refusal> {
+    let Some(kind) = kind_str else {
+        return Ok(());
+    };
+    if matches!(kind, "legacy" | "dimensional") {
+        return Ok(());
+    }
+    if let Err(err) = material_quantity(kind, dims)
+        && err.contains("dimensions disagree")
+    {
+        return Err(named("system-unit-dimension", val_field, err));
+    }
+    Ok(())
+}
+
+fn lower_material_state_value(
+    value: &J,
+    axis_name: Option<&str>,
+    kind_str: Option<&str>,
+    card: &MaterialCard,
+    val_field: &str,
+) -> Result<J, Refusal> {
+    match value {
+        J::Number { .. } => Err(named(
+            "system-unit-missing",
+            val_field,
+            "state coordinate value must be a unit-bearing string or {\"value\", \"unit\"} object",
+        )),
+        J::Str(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(named(
+                    "system-unit-invalid",
+                    val_field,
+                    "state coordinate quantity string must not be empty",
+                ));
+            }
+            if is_bare_number_text(trimmed) {
+                let allow_dimensionless = kind_str == Some("dimensional")
+                    && axis_name.is_some_and(|axis| card_declared_dimensionless_axis(card, axis));
+                if !allow_dimensionless {
+                    return Err(named(
+                        "system-unit-missing",
+                        val_field,
+                        format!("state coordinate {raw:?} is missing a unit"),
+                    ));
+                }
+                let _ = validate_dimensionless_state_literal(trimmed, val_field)?;
+                return Ok(J::Str(trimmed.to_owned()));
+            }
+            let qty = parse_qty(trimmed)
+                .map_err(|err| named("system-unit-invalid", val_field, err.to_string()))?;
+            if !qty.value.is_finite() || qty.value.is_subnormal() {
+                return Err(named(
+                    "system-unit-invalid",
+                    val_field,
+                    "state coordinate value must be finite and normal",
+                ));
+            }
+            check_material_state_semantic_dims(kind_str, qty.dims, val_field)?;
+            Ok(J::Str(trimmed.to_owned()))
+        }
+        J::Object(_) => {
+            let qty = parse_structured_quantity(value, "state coordinate", val_field)?;
+            if !qty.value.is_finite() || qty.value.is_subnormal() {
+                return Err(named(
+                    "system-unit-invalid",
+                    val_field,
+                    "state coordinate value must be finite and normal",
+                ));
+            }
+            check_material_state_semantic_dims(kind_str, qty.dims, val_field)?;
+            let unit = value.str_field("unit").unwrap_or("");
+            let raw = value
+                .get("value")
+                .and_then(J::number_raw)
+                .map_or_else(|| format!("{:?}", qty.value), str::to_owned);
+            Ok(J::Str(format!("{raw} {unit}")))
+        }
+        _ => Err(named(
+            "system-unit-invalid",
+            val_field,
+            "state coordinate value must be a unit-bearing string or {\"value\", \"unit\"} object",
+        )),
+    }
+}
+
+fn lower_material_state(state_val: &J, card: &MaterialCard, what: &str) -> Result<J, Refusal> {
     let entries = state_val
         .as_array()
         .ok_or_else(|| named("system-schema-field", what, "state must be an array"))?;
@@ -1263,27 +1544,19 @@ fn lower_material_state(state_val: &J, what: &str) -> Result<J, Refusal> {
                 "expected an object",
             ));
         };
+        let axis_name = entry.str_field("name");
+        let kind_str = entry.str_field("kind");
         let mut rebuilt = Vec::with_capacity(members.len());
         for (k, v) in members {
-            if k == "value" && v.as_f64().is_some() {
-                return Err(named(
-                    "system-unit-missing",
-                    format!("{entry_path}.value"),
-                    "state coordinate value must be a unit-bearing string or {\"value\", \"unit\"} object",
-                ));
-            }
-            if k == "value" && v.as_object().is_some() {
-                let qty = parse_structured_quantity(
+            if k == "value" {
+                let lowered_val = lower_material_state_value(
                     v,
-                    "state coordinate",
+                    axis_name,
+                    kind_str,
+                    card,
                     &format!("{entry_path}.value"),
                 )?;
-                let unit = v.str_field("unit").unwrap_or("");
-                let raw = v
-                    .get("value")
-                    .and_then(J::number_raw)
-                    .map_or_else(|| format!("{:?}", qty.value), str::to_owned);
-                rebuilt.push((k.clone(), J::Str(format!("{raw} {unit}"))));
+                rebuilt.push((k.clone(), lowered_val));
             } else {
                 rebuilt.push((k.clone(), v.clone()));
             }
@@ -1426,6 +1699,8 @@ enum FieldShape {
     Waveform,
     Pair,
     Triple,
+    Array,
+    Curve { y_dims: Dims, y_label: &'static str },
 }
 
 #[derive(Clone, Copy)]
@@ -1469,6 +1744,58 @@ const fn wave_field(
         shape: FieldShape::Waveform,
         dims,
         label,
+    }
+}
+
+const fn pair_field(
+    kind: &'static str,
+    v1_key: &'static str,
+    v0_key: &'static str,
+    dims: Dims,
+    label: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        kind,
+        v1_key,
+        v0_key,
+        shape: FieldShape::Pair,
+        dims,
+        label,
+    }
+}
+
+const fn array_field(
+    kind: &'static str,
+    v1_key: &'static str,
+    v0_key: &'static str,
+    dims: Dims,
+    label: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        kind,
+        v1_key,
+        v0_key,
+        shape: FieldShape::Array,
+        dims,
+        label,
+    }
+}
+
+const fn curve_field(
+    kind: &'static str,
+    key: &'static str,
+    x_dims: Dims,
+    x_label: &'static str,
+    y_dims: Dims,
+    y_label: &'static str,
+) -> FieldSpec {
+    FieldSpec {
+        kind,
+        v1_key: key,
+        v0_key: key,
+        shape: FieldShape::Curve { y_dims, y_label },
+        dims: x_dims,
+        label: x_label,
     }
 }
 
@@ -1516,7 +1843,20 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         D_TORQUE,
         "torsional stiffness",
     ),
-    scalar_field("torsion_spring", "angle", "angle_rad", D_NONE, "angle"),
+    scalar_field(
+        "torsion_spring",
+        "cubic",
+        "cubic_n_m_rad3",
+        D_TORQUE,
+        "cubic torsional stiffness",
+    ),
+    scalar_field(
+        "torsion_spring",
+        "twist",
+        "twist_rad",
+        D_NONE,
+        "twist angle",
+    ),
     scalar_field(
         "rotary_damper",
         "damping",
@@ -1557,7 +1897,67 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         D_CHARGE,
         "charge",
     ),
+    curve_field(
+        "nonlinear_capacitor",
+        "charge_voltage_curve",
+        D_CHARGE,
+        "charge",
+        D_VOLTAGE,
+        "voltage",
+    ),
+    scalar_field(
+        "nonlinear_inductor",
+        "flux",
+        "flux_wb",
+        D_FLUX,
+        "magnetic flux",
+    ),
+    curve_field(
+        "nonlinear_inductor",
+        "flux_current_curve",
+        D_FLUX,
+        "magnetic flux",
+        D_CURRENT,
+        "current",
+    ),
+    scalar_field(
+        "gap_capacitor",
+        "epsilon_area",
+        "epsilon_area_f_m",
+        D_CAP_LENGTH,
+        "capacitance-length scale",
+    ),
+    pair_field(
+        "gap_capacitor",
+        "gap_limits",
+        "gap_limits_m",
+        D_LENGTH,
+        "gap limit",
+    ),
+    scalar_field("gap_capacitor", "gap", "gap_m", D_LENGTH, "gap"),
     scalar_field("gap_capacitor", "charge", "charge_c", D_CHARGE, "charge"),
+    scalar_field(
+        "gap_inductor",
+        "mu_turns_area",
+        "mu_turns_area_h_m",
+        D_IND_LENGTH,
+        "inductance-length scale",
+    ),
+    pair_field(
+        "gap_inductor",
+        "gap_limits",
+        "gap_limits_m",
+        D_LENGTH,
+        "gap limit",
+    ),
+    scalar_field("gap_inductor", "gap", "gap_m", D_LENGTH, "gap"),
+    scalar_field(
+        "gap_inductor",
+        "flux_linkage",
+        "flux_linkage_wb",
+        D_FLUX,
+        "flux linkage",
+    ),
     scalar_field(
         "resistor",
         "resistance",
@@ -1648,14 +2048,13 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         D_TIME,
         "time constant",
     ),
-    FieldSpec {
-        kind: "carreau_pipe",
-        v1_key: "rate_support",
-        v0_key: "rate_support_per_s",
-        shape: FieldShape::Pair,
-        dims: D_FREQ,
-        label: "shear rate",
-    },
+    pair_field(
+        "carreau_pipe",
+        "rate_support",
+        "rate_support_per_s",
+        D_FREQ,
+        "shear rate",
+    ),
     scalar_field("carreau_pipe", "radius", "radius_m", D_LENGTH, "radius"),
     scalar_field("carreau_pipe", "length", "length_m", D_LENGTH, "length"),
     scalar_field(
@@ -1682,6 +2081,20 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
     ),
     scalar_field(
         "heat_capacity",
+        "temperature",
+        "temperature_k",
+        D_TEMP,
+        "temperature",
+    ),
+    array_field(
+        "heat_node",
+        "conductances",
+        "conductances_w_k",
+        D_CONDUCTANCE,
+        "thermal conductance",
+    ),
+    scalar_field(
+        "heat_node",
         "temperature",
         "temperature_k",
         D_TEMP,
@@ -1731,6 +2144,22 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         "thermal conductance",
     ),
     scalar_field("gray_radiation", "area", "area_m2", D_AREA, "area"),
+    curve_field(
+        "layer_conductor",
+        "conductivity_a",
+        D_TEMP,
+        "temperature",
+        D_THERM_COND,
+        "thermal conductivity",
+    ),
+    curve_field(
+        "layer_conductor",
+        "conductivity_b",
+        D_TEMP,
+        "temperature",
+        D_THERM_COND,
+        "thermal conductivity",
+    ),
     scalar_field(
         "layer_conductor",
         "contact_resistance",
@@ -1739,10 +2168,250 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         "contact thermal resistance",
     ),
     wave_field("heater", "power", "power_w", D_POWER, "thermal power"),
+    scalar_field(
+        "gas_volume",
+        "gas_constant",
+        "gas_constant_j_kg_k",
+        D_SPEC_HEAT,
+        "specific gas constant",
+    ),
     scalar_field("gas_volume", "volume", "volume_m3", D_VOLUME, "volume"),
+    scalar_field(
+        "gas_volume",
+        "pressure",
+        "pressure_pa",
+        D_PRESSURE,
+        "pressure",
+    ),
+    scalar_field(
+        "gas_volume",
+        "temperature",
+        "temperature_k",
+        D_TEMP,
+        "temperature",
+    ),
+    scalar_field(
+        "restriction",
+        "conductance",
+        "conductance_kg_s_pa",
+        D_GAS_COND,
+        "gas flow conductance",
+    ),
+    scalar_field(
+        "modulated_restriction",
+        "conductance",
+        "conductance_kg_s_pa",
+        D_GAS_COND,
+        "gas flow conductance",
+    ),
+    scalar_field("gas_cavity", "volume", "volume_m3", D_VOLUME, "volume"),
+    scalar_field(
+        "gas_cavity",
+        "temperature_min",
+        "temperature_min_k",
+        D_TEMP,
+        "minimum temperature",
+    ),
+    scalar_field(
+        "gas_cavity",
+        "temperature_max",
+        "temperature_max_k",
+        D_TEMP,
+        "maximum temperature",
+    ),
+    scalar_field(
+        "gas_cavity",
+        "energy_tolerance",
+        "energy_tolerance_j_kg",
+        D_SPEC_ENTH,
+        "specific energy tolerance",
+    ),
+    scalar_field(
+        "gas_cavity",
+        "stream_mass_tolerance",
+        "stream_mass_tolerance_kg",
+        D_MASS,
+        "stream mass tolerance",
+    ),
+    scalar_field(
+        "sampled_controller",
+        "sample_period",
+        "sample_period_s",
+        D_TIME,
+        "sample period",
+    ),
+    scalar_field(
+        "speed_controller",
+        "sample_period",
+        "sample_period_s",
+        D_TIME,
+        "sample period",
+    ),
+    scalar_field(
+        "speed_controller",
+        "proportional_gain",
+        "proportional_gain_nm_s_per_rad",
+        D_ROT_DAMP,
+        "proportional speed gain",
+    ),
+    scalar_field(
+        "speed_controller",
+        "integral_gain",
+        "integral_gain_nm_per_rad",
+        D_TORQUE,
+        "integral speed gain",
+    ),
+    scalar_field(
+        "speed_controller",
+        "anti_windup_time",
+        "anti_windup_time_s",
+        D_TIME,
+        "anti-windup time",
+    ),
+    scalar_field(
+        "speed_controller",
+        "positive_torque_limit",
+        "positive_torque_limit_nm",
+        D_TORQUE,
+        "positive torque limit",
+    ),
+    scalar_field(
+        "speed_controller",
+        "negative_torque_limit",
+        "negative_torque_limit_nm",
+        D_TORQUE,
+        "negative torque limit",
+    ),
+    scalar_field(
+        "speed_controller",
+        "motoring_power",
+        "motoring_power_w",
+        D_POWER,
+        "motoring power",
+    ),
+    scalar_field(
+        "speed_controller",
+        "regeneration_power",
+        "regeneration_power_w",
+        D_POWER,
+        "regeneration power",
+    ),
+    scalar_field(
+        "speed_controller",
+        "integral_torque",
+        "integral_torque_nm",
+        D_TORQUE,
+        "integral torque",
+    ),
     scalar_field("slider", "normal", "normal_n", D_FORCE, "normal force"),
     scalar_field("slider", "slip", "slip_m_s", D_VELOCITY, "slip velocity"),
 ];
+
+const BARE_SI_SUFFIXES: &[&str] = &[
+    "_m",
+    "_m2",
+    "_m3",
+    "_kg",
+    "_s",
+    "_s2",
+    "_k",
+    "_a",
+    "_v",
+    "_c",
+    "_f",
+    "_h",
+    "_j",
+    "_n",
+    "_w",
+    "_pa",
+    "_hz",
+    "_wb",
+    "_rad",
+    "_rad3",
+    "_nm",
+    "_ohm",
+    "_mol",
+    "_m_s",
+    "_m_s2",
+    "_s_m",
+    "_per_m",
+    "_per_s",
+    "_per_rad",
+    "_per_k",
+    "_n_m",
+    "_n_m3",
+    "_n_s",
+    "_n_s_m",
+    "_n_m_rad",
+    "_n_m_rad3",
+    "_n_m_s_rad",
+    "_nm_s_per_rad",
+    "_nm_per_rad",
+    "_kg_m2",
+    "_kg_s_pa",
+    "_j_k",
+    "_j_kg",
+    "_j_kg_k",
+    "_j_m3_k",
+    "_j_mol",
+    "_w_k",
+    "_w_m_k",
+    "_m2_k_w",
+    "_m3_pa",
+    "_m3_s",
+    "_pa_s",
+    "_pa_s_m3",
+    "_pa_s2_m3",
+    "_rad_s",
+    "_f_m",
+    "_h_m",
+];
+
+fn is_bare_si_key(key: &str) -> bool {
+    if matches!(key, "emissivity_a" | "conductivity_a") {
+        return false;
+    }
+    BARE_SI_SUFFIXES
+        .iter()
+        .any(|suffix| key.len() > suffix.len() && key.ends_with(suffix))
+}
+
+fn refuse_bare_si_keys(key: &str, value: &J, field: &str) -> Result<(), Refusal> {
+    if is_bare_si_key(key) {
+        let code = if is_bare_si_value(value) {
+            "system-unit-missing"
+        } else {
+            "system-v0-field-in-v1"
+        };
+        return Err(named(
+            code,
+            field,
+            format!(
+                "bare SI-suffixed v0 field {key:?} is not admitted in frankensim.system.v1; \
+                 use an explicit unit-bearing v1 field"
+            ),
+        ));
+    }
+    refuse_bare_si_in_value(value, field)
+}
+
+fn refuse_bare_si_in_value(value: &J, path: &str) -> Result<(), Refusal> {
+    match value {
+        J::Object(members) => {
+            for (k, v) in members {
+                refuse_bare_si_keys(k, v, &format!("{path}.{k}"))?;
+            }
+            Ok(())
+        }
+        J::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                refuse_bare_si_in_value(item, &format!("{path}[{index}]"))?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
 
 fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
     let Some(members) = definition.as_object() else {
@@ -1760,13 +2429,13 @@ fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
         let field = format!("{what}.{key}");
         if let Some(spec) = ELEMENT_FIELD_TABLE
             .iter()
-            .find(|s| s.kind == kind && s.v0_key == key)
+            .find(|s| s.kind == kind && s.v0_key == key && s.v0_key != s.v1_key)
         {
             let (code, detail) = v0_field_error(key, spec.v1_key, value);
             return Err(named(code, &field, detail));
         }
-        if kind == "layer_conductor" && key == "geometry" {
-            out.push((key.clone(), lower_layer_geometry(value, &field)?));
+        if let Some(lowered_nested) = lower_nested_element_field(kind, key, value, &field)? {
+            out.push((key.clone(), lowered_nested));
             continue;
         }
         if let Some(spec) = ELEMENT_FIELD_TABLE
@@ -1780,11 +2449,299 @@ fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
                 FieldShape::Waveform => lower_waveform(value, spec.dims, spec.label, &field)?,
                 FieldShape::Pair => parse_quantity_pair(value, spec.dims, spec.label, &field)?,
                 FieldShape::Triple => parse_quantity_triple(value, spec.dims, spec.label, &field)?,
+                FieldShape::Array => parse_quantity_array(value, spec.dims, spec.label, &field)?,
+                FieldShape::Curve { y_dims, y_label } => {
+                    parse_quantity_curve(value, spec.dims, spec.label, y_dims, y_label, &field)?
+                }
             };
             out.push((spec.v0_key.to_owned(), lowered_val));
         } else {
+            refuse_bare_si_keys(key, value, &field)?;
             out.push((key.clone(), value.clone()));
         }
+    }
+    Ok(J::Object(out))
+}
+
+fn lower_nested_element_field(
+    kind: &str,
+    key: &str,
+    value: &J,
+    field: &str,
+) -> Result<Option<J>, Refusal> {
+    match (kind, key) {
+        ("layer_conductor", "geometry") => Ok(Some(lower_layer_geometry(value, field)?)),
+        ("layer_conductor", "local_solver") => Ok(Some(lower_layer_local_solver(value, field)?)),
+        ("enthalpy_body", "enthalpy_curve") => Ok(Some(lower_enthalpy_curve(value, field)?)),
+        ("conduction_body", "solve") => Ok(Some(lower_conduction_solve(value, field)?)),
+        ("conduction_body", "newton") => Ok(Some(lower_conduction_newton(value, field)?)),
+        ("carreau_pipe", "shift") => Ok(Some(lower_shift(value, field)?)),
+        ("damper", "dissipation_law") => Ok(Some(lower_dissipation_law(
+            value, D_VELOCITY, "velocity", field,
+        )?)),
+        ("rotary_damper", "dissipation_law") => Ok(Some(lower_dissipation_law(
+            value,
+            D_FREQ,
+            "angular velocity",
+            field,
+        )?)),
+        ("resistor", "dissipation_law") => Ok(Some(lower_dissipation_law(
+            value, D_CURRENT, "current", field,
+        )?)),
+        _ => Ok(None),
+    }
+}
+
+fn lower_layer_local_solver(local: &J, what: &str) -> Result<J, Refusal> {
+    check_fields(
+        local,
+        &[
+            "max_iterations",
+            "absolute_heat_tolerance",
+            "relative_heat_tolerance",
+        ],
+        what,
+        |k, v| match k {
+            "absolute_heat_tolerance_w" => Some(v0_field_error(k, "absolute_heat_tolerance", v)),
+            _ => None,
+        },
+    )?;
+    let mut out = Vec::new();
+    for key in ["max_iterations", "relative_heat_tolerance"] {
+        if let Some(val) = local.get(key) {
+            out.push((key.to_owned(), val.clone()));
+        }
+    }
+    if let Some(tol) = local.get("absolute_heat_tolerance") {
+        let si = parse_quantity(
+            tol,
+            D_POWER,
+            "thermal power",
+            &format!("{what}.absolute_heat_tolerance"),
+        )?;
+        out.push(("absolute_heat_tolerance_w".to_owned(), json_num(si)));
+    }
+    Ok(J::Object(out))
+}
+
+fn lower_enthalpy_curve(value: &J, what: &str) -> Result<J, Refusal> {
+    let rows = value.as_array().ok_or_else(|| {
+        named(
+            "system-schema-field",
+            what,
+            "expected an array of [specific_enthalpy, temperature, liquid_mass_fraction, density] knots",
+        )
+    })?;
+    let mut lowered = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let Some([h, t, liquid, density]) = row.as_array() else {
+            return Err(named(
+                "system-schema-field",
+                format!("{what}[{index}]"),
+                "expected [specific_enthalpy, temperature, liquid_mass_fraction, density]",
+            ));
+        };
+        let h_si = parse_quantity(
+            h,
+            D_SPEC_ENTH,
+            "specific enthalpy",
+            &format!("{what}[{index}][0]"),
+        )?;
+        let t_si =
+            parse_positive_quantity(t, D_TEMP, "temperature", &format!("{what}[{index}][1]"))?;
+        let frac_si = if let Some(num) = liquid.as_f64().filter(|v| v.is_finite()) {
+            num
+        } else {
+            parse_quantity(
+                liquid,
+                D_NONE,
+                "liquid mass fraction",
+                &format!("{what}[{index}][2]"),
+            )?
+        };
+        let rho_si = parse_positive_quantity(
+            density,
+            D_DENSITY,
+            "density",
+            &format!("{what}[{index}][3]"),
+        )?;
+        lowered.push(J::Array(vec![
+            json_num(h_si),
+            json_num(t_si),
+            json_num(frac_si),
+            json_num(rho_si),
+        ]));
+    }
+    Ok(J::Array(lowered))
+}
+
+fn lower_conduction_solve(solve: &J, what: &str) -> Result<J, Refusal> {
+    check_fields(
+        solve,
+        &["energy_tolerance", "tolerance", "max_iterations", "restart"],
+        what,
+        |k, v| match k {
+            "energy_tolerance_j" => Some(v0_field_error(k, "energy_tolerance", v)),
+            _ => None,
+        },
+    )?;
+    let mut out = Vec::new();
+    for key in ["tolerance", "max_iterations", "restart"] {
+        if let Some(val) = solve.get(key) {
+            out.push((key.to_owned(), val.clone()));
+        }
+    }
+    let energy_tol = parse_positive_quantity(
+        require_field(solve, "energy_tolerance", what)?,
+        D_ENERGY,
+        "energy",
+        &format!("{what}.energy_tolerance"),
+    )?;
+    out.push(("energy_tolerance_j".to_owned(), json_num(energy_tol)));
+    Ok(J::Object(out))
+}
+
+fn lower_conduction_newton(policy: &J, what: &str) -> Result<J, Refusal> {
+    check_fields(
+        policy,
+        &["max_iterations", "residual_rtol", "residual_atol"],
+        what,
+        |k, v| match k {
+            "residual_atol_j" => Some(v0_field_error(k, "residual_atol", v)),
+            _ => None,
+        },
+    )?;
+    let mut out = Vec::new();
+    for key in ["max_iterations", "residual_rtol"] {
+        if let Some(val) = policy.get(key) {
+            out.push((key.to_owned(), val.clone()));
+        }
+    }
+    if let Some(atol) = policy.get("residual_atol") {
+        let si = parse_quantity(atol, D_ENERGY, "energy", &format!("{what}.residual_atol"))?;
+        out.push(("residual_atol_j".to_owned(), json_num(si)));
+    }
+    Ok(J::Object(out))
+}
+
+fn lower_shift(shift: &J, what: &str) -> Result<J, Refusal> {
+    match shift.as_object() {
+        Some([(key, body)]) if key == "arrhenius" => {
+            lower_arrhenius_shift(body, &format!("{what}.arrhenius"))
+        }
+        Some([(key, body)]) if key == "wlf" => lower_wlf_shift(body, &format!("{what}.wlf")),
+        _ => Err(named(
+            "system-schema-field",
+            what,
+            "expected {\"arrhenius\": ...} or {\"wlf\": ...}",
+        )),
+    }
+}
+
+fn lower_arrhenius_shift(body: &J, sub: &str) -> Result<J, Refusal> {
+    check_fields(
+        body,
+        &["activation_energy", "reference", "valid"],
+        sub,
+        |k, v| match k {
+            "activation_energy_j_mol" => Some(v0_field_error(k, "activation_energy", v)),
+            "reference_k" => Some(v0_field_error(k, "reference", v)),
+            "valid_k" => Some(v0_field_error(k, "valid", v)),
+            _ => None,
+        },
+    )?;
+    let ea = parse_quantity(
+        require_field(body, "activation_energy", sub)?,
+        D_MOLAR_ENERGY,
+        "molar activation energy",
+        &format!("{sub}.activation_energy"),
+    )?;
+    let reference = parse_positive_quantity(
+        require_field(body, "reference", sub)?,
+        D_TEMP,
+        "temperature",
+        &format!("{sub}.reference"),
+    )?;
+    let valid = parse_quantity_pair(
+        require_field(body, "valid", sub)?,
+        D_TEMP,
+        "temperature",
+        &format!("{sub}.valid"),
+    )?;
+    Ok(J::Object(vec![(
+        "arrhenius".to_owned(),
+        J::Object(vec![
+            ("activation_energy_j_mol".to_owned(), json_num(ea)),
+            ("reference_k".to_owned(), json_num(reference)),
+            ("valid_k".to_owned(), valid),
+        ]),
+    )]))
+}
+
+fn lower_wlf_shift(body: &J, sub: &str) -> Result<J, Refusal> {
+    check_fields(
+        body,
+        &["c1", "c2", "reference", "valid"],
+        sub,
+        |k, v| match k {
+            "c2_k" => Some(v0_field_error(k, "c2", v)),
+            "reference_k" => Some(v0_field_error(k, "reference", v)),
+            "valid_k" => Some(v0_field_error(k, "valid", v)),
+            _ => None,
+        },
+    )?;
+    let c1 = require_field(body, "c1", sub)?.clone();
+    let c2 = parse_positive_quantity(
+        require_field(body, "c2", sub)?,
+        D_TEMP,
+        "temperature",
+        &format!("{sub}.c2"),
+    )?;
+    let reference = parse_positive_quantity(
+        require_field(body, "reference", sub)?,
+        D_TEMP,
+        "temperature",
+        &format!("{sub}.reference"),
+    )?;
+    let valid = parse_quantity_pair(
+        require_field(body, "valid", sub)?,
+        D_TEMP,
+        "temperature",
+        &format!("{sub}.valid"),
+    )?;
+    Ok(J::Object(vec![(
+        "wlf".to_owned(),
+        J::Object(vec![
+            ("c1".to_owned(), c1),
+            ("c2_k".to_owned(), json_num(c2)),
+            ("reference_k".to_owned(), json_num(reference)),
+            ("valid_k".to_owned(), valid),
+        ]),
+    )]))
+}
+
+fn lower_dissipation_law(
+    body: &J,
+    flow_dims: Dims,
+    flow_label: &str,
+    what: &str,
+) -> Result<J, Refusal> {
+    check_fields(body, &["quadratic_flow_scale", "shift"], what, no_v0_hint)?;
+    let mut out = Vec::new();
+    if let Some(scale) = body.get("quadratic_flow_scale") {
+        let si = parse_positive_quantity(
+            scale,
+            flow_dims,
+            flow_label,
+            &format!("{what}.quadratic_flow_scale"),
+        )?;
+        out.push(("quadratic_flow_scale".to_owned(), json_num(si)));
+    }
+    if let Some(shift) = body.get("shift") {
+        out.push((
+            "shift".to_owned(),
+            lower_shift(shift, &format!("{what}.shift"))?,
+        ));
     }
     Ok(J::Object(out))
 }
@@ -1946,7 +2903,12 @@ fn lower_connections(connections_val: &J) -> Result<J, Refusal> {
     let mut lowered = Vec::with_capacity(connections.len());
     for (index, connection) in connections.iter().enumerate() {
         let what = format!("connections[{index}]");
+        if connection.get("route").is_some() {
+            lowered.push(lower_route_connection(connection, &what)?);
+            continue;
+        }
         if connection.get("prescribe").is_none() {
+            refuse_bare_si_in_value(connection, &what)?;
             lowered.push(connection.clone());
             continue;
         }
@@ -1983,12 +2945,71 @@ fn lower_connections(connections_val: &J) -> Result<J, Refusal> {
                 };
                 rebuilt.push((v0_key.to_owned(), lowered_val));
             } else {
+                refuse_bare_si_keys(key, value, &field)?;
                 rebuilt.push((key.clone(), value.clone()));
             }
         }
         lowered.push(J::Object(rebuilt));
     }
     Ok(J::Array(lowered))
+}
+
+fn lower_route_connection(connection: &J, what: &str) -> Result<J, Refusal> {
+    check_fields(
+        connection,
+        &["route", "to", "rest", "temperature"],
+        what,
+        no_v0_hint,
+    )?;
+    let mut out = Vec::new();
+    for key in ["route", "to"] {
+        if let Some(val) = connection.get(key) {
+            out.push((key.to_owned(), val.clone()));
+        }
+    }
+    if let Some(rest) = connection.get("rest") {
+        let inner = format!("{what}.rest");
+        check_fields(rest, &["sink", "temperature"], &inner, |k, v| match k {
+            "temperature_k" => Some(v0_field_error(k, "temperature", v)),
+            _ => None,
+        })?;
+        let sink = require_field(rest, "sink", &inner)?.clone();
+        let temp_k = parse_positive_quantity(
+            require_field(rest, "temperature", &inner)?,
+            D_TEMP,
+            "temperature",
+            &format!("{inner}.temperature"),
+        )?;
+        out.push((
+            "rest".to_owned(),
+            J::Object(vec![
+                ("sink".to_owned(), sink),
+                ("temperature_k".to_owned(), json_num(temp_k)),
+            ]),
+        ));
+    }
+    if let Some(temp) = connection.get("temperature") {
+        let inner = format!("{what}.temperature");
+        if temp.as_str() == Some("sink-equivalent") {
+            out.push(("temperature".to_owned(), temp.clone()));
+        } else {
+            check_fields(temp, &["fixed"], &inner, |k, v| match k {
+                "fixed_k" => Some(v0_field_error(k, "fixed", v)),
+                _ => None,
+            })?;
+            let fixed_k = parse_positive_quantity(
+                require_field(temp, "fixed", &inner)?,
+                D_TEMP,
+                "temperature",
+                &format!("{inner}.fixed"),
+            )?;
+            out.push((
+                "temperature".to_owned(),
+                J::Object(vec![("fixed_k".to_owned(), json_num(fixed_k))]),
+            ));
+        }
+    }
+    Ok(J::Object(out))
 }
 
 fn lower_adaptive(adaptive: &J) -> Result<J, Refusal> {
@@ -2012,4 +3033,218 @@ fn lower_adaptive(adaptive: &J) -> Result<J, Refusal> {
         out.push(("min_step_s".to_owned(), json_num(si)));
     }
     Ok(J::Object(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use fs_evidence::ValidityDomain;
+    use fs_matdb::{
+        ClaimSet, InterpolationPolicy, MaterialCard, MaterialStateId, PropertyClaim, PropertyKey,
+        PropertyValue, Provenance, UncertaintyModel,
+    };
+    use fs_qty::QuantitySpec;
+
+    use super::{
+        D_NONE, MAX_CATALOG_STORE_BYTES, Refusal, card_declared_dimensionless_axis,
+        check_store_file_caps, is_bare_si_key, named_from_prefixed,
+        validate_dimensionless_state_literal,
+    };
+
+    #[test]
+    fn store_file_caps_reject_empty_non_file_and_oversized_stores() {
+        assert_eq!(
+            check_store_file_caps(true, 1024, 0, MAX_CATALOG_STORE_BYTES, "stores[0]").ok(),
+            Some(1024)
+        );
+        assert!(matches!(
+            check_store_file_caps(false, 1024, 0, MAX_CATALOG_STORE_BYTES, "stores[0]"),
+            Err(Refusal::Named("system-card-catalog", _))
+        ));
+        assert!(matches!(
+            check_store_file_caps(true, 0, 0, MAX_CATALOG_STORE_BYTES, "stores[0]"),
+            Err(Refusal::Named("system-card-catalog", _))
+        ));
+        assert!(matches!(
+            check_store_file_caps(
+                true,
+                MAX_CATALOG_STORE_BYTES + 1,
+                0,
+                MAX_CATALOG_STORE_BYTES,
+                "stores[0]"
+            ),
+            Err(Refusal::Named("system-card-catalog", _))
+        ));
+        assert!(matches!(
+            check_store_file_caps(
+                true,
+                1024,
+                MAX_CATALOG_STORE_BYTES - 512,
+                MAX_CATALOG_STORE_BYTES,
+                "stores[1]"
+            ),
+            Err(Refusal::Named("system-card-catalog", _))
+        ));
+    }
+
+    #[test]
+    fn named_from_prefixed_avoids_doubled_field_prefix() {
+        let exact = named_from_prefixed(
+            "system-card-catalog",
+            "scene.card_catalog.packs[0]",
+            "scene.card_catalog.packs[0]: missing file".to_owned(),
+        );
+        assert!(matches!(
+            &exact,
+            Refusal::Named("system-card-catalog", msg)
+                if msg == "scene.card_catalog.packs[0]: missing file"
+        ));
+        let sub = named_from_prefixed(
+            "system-material-prepare",
+            "materials.wire",
+            "materials.wire.phase: invalid phase".to_owned(),
+        );
+        assert!(matches!(
+            &sub,
+            Refusal::Named("system-material-prepare", msg)
+                if msg == "materials.wire.phase: invalid phase"
+        ));
+        let unprefixed = named_from_prefixed(
+            "system-card-ref",
+            "materials.wire.pack",
+            "unexpected I/O error".to_owned(),
+        );
+        assert!(matches!(
+            &unprefixed,
+            Refusal::Named("system-card-ref", msg)
+                if msg == "materials.wire.pack: unexpected I/O error"
+        ));
+    }
+
+    #[test]
+    fn bare_si_key_detector_flags_v0_suffixes_without_false_positives() {
+        for si_key in [
+            "conductance_kg_s_pa",
+            "gas_constant_j_kg_k",
+            "flux_wb",
+            "gap_m",
+            "epsilon_area_f_m",
+            "conductances_w_k",
+            "sample_rate_hz",
+            "offset_m",
+            "max_step_s",
+            "normal_n",
+        ] {
+            assert!(is_bare_si_key(si_key), "expected SI key: {si_key}");
+        }
+        for non_si_key in [
+            "emissivity_a",
+            "conductivity_a",
+            "heat_capacity_ratio",
+            "carried",
+            "stream_basis",
+            "a",
+            "b",
+            "c",
+            "d",
+            "kind",
+        ] {
+            assert!(
+                !is_bare_si_key(non_si_key),
+                "unexpected SI key: {non_si_key}"
+            );
+        }
+    }
+
+    fn test_claim(name: &str, validity: ValidityDomain) -> PropertyClaim {
+        PropertyClaim {
+            key: PropertyKey::new(name, D_NONE),
+            value: PropertyValue::Scalar {
+                value: 1.0,
+                dims: D_NONE,
+            },
+            validity,
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: Vec::new(),
+            provenance: Provenance {
+                source: "v1 unit test fixture".to_owned(),
+                license: "MIT".to_owned(),
+                artifact: None,
+            },
+        }
+    }
+
+    fn test_card(claims: ClaimSet) -> MaterialCard {
+        MaterialCard::assemble(
+            MaterialStateId {
+                chemistry: "test-alloy".to_owned(),
+                phase: "solid".to_owned(),
+                process: "annealed".to_owned(),
+                revision: 0,
+            },
+            claims,
+            Vec::new(),
+        )
+        .expect("assemble test card")
+    }
+
+    #[test]
+    fn mixed_typed_and_bounds_only_card_rejects_dimensionless_bare_axis() {
+        let mut pure_claims = ClaimSet::new();
+        pure_claims
+            .insert_claim(test_claim(
+                "prop_typed",
+                ValidityDomain::unconstrained().with_quantity(
+                    "flag_axis",
+                    QuantitySpec::dimensional(D_NONE),
+                    0.0,
+                    1.0,
+                ),
+            ))
+            .expect("insert typed");
+        pure_claims
+            .insert_claim(test_claim(
+                "prop_unrelated",
+                ValidityDomain::unconstrained(),
+            ))
+            .expect("insert unrelated");
+        let pure_card = test_card(pure_claims.clone());
+        assert!(card_declared_dimensionless_axis(&pure_card, "flag_axis"));
+
+        // Plant a legacy bounds-only claim mentioning the same axis without axis_quantities().
+        let mut mixed_claims = pure_claims;
+        mixed_claims
+            .insert_claim(test_claim(
+                "prop_legacy_bounds_only",
+                ValidityDomain::unconstrained().with("flag_axis", 0.0, 1.0),
+            ))
+            .expect("insert legacy bounds-only");
+        let mixed_card = test_card(mixed_claims);
+        assert!(!card_declared_dimensionless_axis(&mixed_card, "flag_axis"));
+    }
+
+    #[test]
+    fn dimensionless_state_literal_refuses_underflow_and_subnormal_values() {
+        assert_eq!(
+            validate_dimensionless_state_literal("0", "materials.m.state[0].value").ok(),
+            Some(0.0)
+        );
+        assert_eq!(
+            validate_dimensionless_state_literal("1", "materials.m.state[0].value").ok(),
+            Some(1.0)
+        );
+        assert_eq!(
+            validate_dimensionless_state_literal("0.0e-400", "materials.m.state[0].value").ok(),
+            Some(0.0)
+        );
+        for bad in ["1e-400", "1e-320", "1e400", "-1e-400", "5e-324"] {
+            assert!(
+                matches!(
+                    validate_dimensionless_state_literal(bad, "materials.m.state[0].value"),
+                    Err(Refusal::Named("system-unit-invalid", _))
+                ),
+                "expected system-unit-invalid for {bad:?}"
+            );
+        }
+    }
 }

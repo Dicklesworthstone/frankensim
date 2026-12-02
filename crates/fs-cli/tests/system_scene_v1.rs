@@ -11,8 +11,13 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fs_blake3::hash_domain;
-use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack};
+use fs_evidence::ValidityDomain;
+use fs_matdb::{
+    InterpolationPolicy, MaterialStateId, NormalizedMaterialCardPack, NormalizedPack,
+    PropertyClaim, PropertyKey, PropertyValue, Provenance, UncertaintyModel,
+};
 use fs_matdb_store::{CatalogPack, MaterialStore};
+use fs_qty::Dims;
 
 const SCENE_DIGEST_DOMAIN: &str = "org.frankensim.fs-cli.system-scene.source.v1";
 
@@ -103,14 +108,39 @@ impl<'a> JsonParser<'a> {
         self.pos += 1;
         let mut out = String::new();
         while let Some(byte) = self.peek() {
-            self.pos += 1;
             match byte {
-                b'"' => return Ok(out),
-                b'\\' => self.parse_escape(&mut out)?,
-                b => out.push(char::from(b)),
+                b'"' => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                b'\\' => {
+                    self.pos += 1;
+                    self.parse_escape(&mut out)?;
+                }
+                0x00..=0x1F => {
+                    return Err(format!("raw control character in string at {}", self.pos));
+                }
+                _ => {
+                    let rest = std::str::from_utf8(&self.bytes[self.pos..])
+                        .map_err(|e| format!("invalid UTF-8 at {}: {e}", self.pos))?;
+                    let ch = rest.chars().next().ok_or("unexpected end of string")?;
+                    out.push(ch);
+                    self.pos += ch.len_utf8();
+                }
             }
         }
         Err("unterminated string".to_owned())
+    }
+
+    fn parse_hex4(&mut self) -> Result<u16, String> {
+        let slice = self
+            .bytes
+            .get(self.pos..self.pos + 4)
+            .ok_or("truncated unicode escape")?;
+        let hex = std::str::from_utf8(slice).map_err(|e| e.to_string())?;
+        let unit = u16::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+        self.pos += 4;
+        Ok(unit)
     }
 
     fn parse_escape(&mut self, out: &mut String) -> Result<(), String> {
@@ -128,14 +158,24 @@ impl<'a> JsonParser<'a> {
             b'r' => out.push('\r'),
             b't' => out.push('\t'),
             b'u' => {
-                let slice = self
-                    .bytes
-                    .get(self.pos..self.pos + 4)
-                    .ok_or("truncated unicode escape")?;
-                let hex = std::str::from_utf8(slice).map_err(|e| e.to_string())?;
-                let code = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
-                self.pos += 4;
-                let ch = char::from_u32(code).ok_or("invalid unicode scalar")?;
+                let unit = self.parse_hex4()?;
+                let ch = if (0xD800..=0xDBFF).contains(&unit) {
+                    if !self.bytes[self.pos..].starts_with(b"\\u") {
+                        return Err("unpaired high surrogate".to_owned());
+                    }
+                    self.pos += 2;
+                    let low = self.parse_hex4()?;
+                    if !(0xDC00..=0xDFFF).contains(&low) {
+                        return Err("invalid low surrogate".to_owned());
+                    }
+                    let code =
+                        0x10000 + ((u32::from(unit) - 0xD800) << 10) + (u32::from(low) - 0xDC00);
+                    char::from_u32(code).ok_or("invalid unicode scalar")?
+                } else if (0xDC00..=0xDFFF).contains(&unit) {
+                    return Err("unpaired low surrogate".to_owned());
+                } else {
+                    char::from_u32(u32::from(unit)).ok_or("invalid unicode scalar")?
+                };
                 out.push(ch);
             }
             other => return Err(format!("invalid escape byte {other}")),
@@ -317,7 +357,7 @@ fn run_bin(args: &[&str]) -> (i32, Vec<u8>, String) {
     )
 }
 
-fn assert_refused_diag(scene_path: &Path, expected_code: &str, expected_field: &str) {
+fn assert_refused_diag(scene_path: &Path, expected_code: &str, expected_field: &str) -> JsonVal {
     let path_str = scene_path.to_str().expect("utf8 path");
     let (code, stdout, stderr) = run_bin(&["system", path_str, "--json"]);
     assert_eq!(code, 3, "expected exit 3 for {path_str}, stderr={stderr}");
@@ -339,6 +379,53 @@ fn assert_refused_diag(scene_path: &Path, expected_code: &str, expected_field: &
         diag.get("field").and_then(JsonVal::as_str),
         Some(expected_field),
         "stderr={stderr}"
+    );
+    diag
+}
+
+fn assert_v1_matches_v0(v0_path: &Path, v1_path: &Path, checks: &[(&str, &str)]) {
+    let (c0, out0, err0) = run_bin(&["system", v0_path.to_str().unwrap(), "--json"]);
+    let (c1, out1, err1) = run_bin(&["system", v1_path.to_str().unwrap(), "--json"]);
+    assert_eq!(c0, 0, "v0 failed for {}: {err0}", v0_path.display());
+    assert_eq!(c1, 0, "v1 failed for {}: {err1}", v1_path.display());
+    assert!(
+        err0.is_empty() && err1.is_empty(),
+        "err0={err0} err1={err1}"
+    );
+
+    let r0 = parse_json(std::str::from_utf8(&out0).unwrap());
+    let r1 = parse_json(std::str::from_utf8(&out1).unwrap());
+    let e0 = r0.get("elements").and_then(JsonVal::as_arr).unwrap();
+    let e1 = r1.get("elements").and_then(JsonVal::as_arr).unwrap();
+    for &(elem, field) in checks {
+        let a = find_by_key(e0, "name", elem)
+            .get("state")
+            .and_then(|s| s.get(field))
+            .and_then(JsonVal::as_f64)
+            .unwrap();
+        let b = find_by_key(e1, "id", elem)
+            .get("state")
+            .and_then(|s| s.get(field))
+            .and_then(JsonVal::as_f64)
+            .unwrap();
+        assert!(
+            (a - b).abs() <= 1e-11 * a.abs().max(1.0),
+            "{elem}.{field} mismatch: v0={a} vs v1={b}"
+        );
+    }
+    let s0 = r0
+        .get("totals")
+        .and_then(|t| t.get("stored_change_j"))
+        .and_then(JsonVal::as_f64)
+        .unwrap();
+    let s1 = r1
+        .get("totals")
+        .and_then(|t| t.get("stored_change_j"))
+        .and_then(JsonVal::as_f64)
+        .unwrap();
+    assert!(
+        (s0 - s1).abs() <= 1e-11 * s0.abs().max(1.0),
+        "stored_change_j mismatch: v0={s0} vs v1={s1}"
     );
 }
 
@@ -999,4 +1086,719 @@ fn card_catalog_conflicts_and_system_ledger_routing_work_for_v1() {
             .is_some_and(|id| id.starts_with("system-")),
         "expected system-<hash> run id: {ldoc:?}"
     );
+}
+
+const TORSION_V0_SCENE: &str = r#"{
+  "schema": "frankensim.system.v0",
+  "duration_s": 0.2,
+  "step_s": 0.002,
+  "elements": {
+    "wheel": {"kind": "inertia", "inertia_kg_m2": 0.002},
+    "wire": {
+      "kind": "torsion_spring",
+      "stiffness_n_m_rad": 5.0,
+      "cubic_n_m_rad3": 2.0,
+      "twist_rad": 0.3141592653589793
+    },
+    "motor": {"kind": "torque", "torque_n_m": 0.4}
+  },
+  "connections": [
+    {"join": ["wheel.p", "wire.a", "motor.p"]},
+    {"prescribe": "wire.b", "angular_velocity_rad_s": 0}
+  ]
+}"#;
+
+const TORSION_V1_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "200 ms",
+  "step": "2 ms",
+  "elements": [
+    {"id": "wheel", "kind": "inertia", "inertia": "2 g*m^2"},
+    {
+      "id": "wire",
+      "kind": "torsion_spring",
+      "stiffness": "5 N*m/rad",
+      "cubic": "2 N*m/rad^3",
+      "twist": "18 deg"
+    },
+    {"id": "motor", "kind": "torque", "torque": "400 mN*m"}
+  ],
+  "connections": [
+    {"join": ["wheel.p", "wire.a", "motor.p"]},
+    {"prescribe": "wire.b", "angular_velocity": "0 rad/s"}
+  ]
+}"#;
+
+#[test]
+fn torsion_spring_twist_and_cubic_lower_and_match_v0_physics() {
+    let dir = make_scratch_dir("torsion_spring_v1");
+    let v0_path = dir.join("torsion_v0.json");
+    let v1_path = dir.join("torsion_v1.json");
+    std::fs::write(&v0_path, TORSION_V0_SCENE).unwrap();
+    std::fs::write(&v1_path, TORSION_V1_SCENE).unwrap();
+    assert_v1_matches_v0(
+        &v0_path,
+        &v1_path,
+        &[
+            ("wheel", "angle_rad"),
+            ("wheel", "angular_velocity_rad_s"),
+            ("wire", "twist_rad"),
+        ],
+    );
+
+    let cases: &[(&str, String, &str, &str)] = &[
+        (
+            "bare_twist_rad.json",
+            TORSION_V1_SCENE.replace("\"twist\": \"18 deg\"", "\"twist_rad\": 0.1"),
+            "system-unit-missing",
+            "elements.wire.twist_rad",
+        ),
+        (
+            "bare_cubic.json",
+            TORSION_V1_SCENE.replace("\"cubic\": \"2 N*m/rad^3\"", "\"cubic_n_m_rad3\": 2.0"),
+            "system-unit-missing",
+            "elements.wire.cubic_n_m_rad3",
+        ),
+        (
+            "wrong_dim_twist.json",
+            TORSION_V1_SCENE.replace("\"twist\": \"18 deg\"", "\"twist\": \"0.1 m\""),
+            "system-unit-dimension",
+            "elements.wire.twist",
+        ),
+        (
+            "wrong_dim_cubic.json",
+            TORSION_V1_SCENE.replace("\"cubic\": \"2 N*m/rad^3\"", "\"cubic\": \"2 N/m^3\""),
+            "system-unit-dimension",
+            "elements.wire.cubic",
+        ),
+    ];
+    for (filename, content, code, field) in cases {
+        let path = dir.join(filename);
+        std::fs::write(&path, content).unwrap();
+        assert_refused_diag(&path, code, field);
+    }
+
+    // Legacy mis-mapped `angle` key must not silently lower onto `torsion_spring`.
+    let bad_angle = dir.join("torsion_angle_key.json");
+    std::fs::write(
+        &bad_angle,
+        TORSION_V1_SCENE.replace("\"twist\": \"18 deg\"", "\"angle\": \"18 deg\""),
+    )
+    .unwrap();
+    let (rc, _, err) = run_bin(&["system", bad_angle.to_str().unwrap(), "--json"]);
+    assert_eq!(rc, 3, "torsion_spring.angle must refuse, stderr={err}");
+}
+
+const GAS_V0_SCENE: &str = r#"{
+  "schema": "frankensim.system.v0",
+  "duration_s": 0.1,
+  "step_s": 0.01,
+  "elements": {
+    "high": {
+      "kind": "gas_volume",
+      "gas_constant_j_kg_k": 287.0,
+      "heat_capacity_ratio": 1.4,
+      "volume_m3": 2.0e-3,
+      "pressure_pa": 6.0e5,
+      "temperature_k": 293.15
+    },
+    "low": {
+      "kind": "gas_volume",
+      "gas_constant_j_kg_k": 287.0,
+      "heat_capacity_ratio": 1.4,
+      "volume_m3": 2.0e-3,
+      "pressure_pa": 1.0e5,
+      "temperature_k": 293.15
+    },
+    "valve": {"kind": "restriction", "conductance_kg_s_pa": 1.0e-9}
+  },
+  "connections": [
+    {"join": ["high.stream", "valve.a"]},
+    {"join": ["low.stream", "valve.b"]},
+    {"prescribe": "high.heat", "heat_rate_w": 0},
+    {"prescribe": "low.heat", "heat_rate_w": 0}
+  ]
+}"#;
+
+const GAS_V1_REST_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "100 ms",
+  "step": "10 ms",
+  "elements": [
+    {
+      "id": "high",
+      "kind": "gas_volume",
+      "gas_constant": "287 J/kg/K",
+      "heat_capacity_ratio": 1.4,
+      "volume": "2 L",
+      "pressure": "600 kPa",
+      "temperature": "20 degC"
+    },
+    {
+      "id": "low",
+      "kind": "gas_volume",
+      "gas_constant": "287 J/kg/K",
+      "heat_capacity_ratio": 1.4,
+      "volume": "2 L",
+      "pressure": "100 kPa",
+      "temperature": "20 degC"
+    },
+    {"id": "valve", "kind": "restriction", "conductance": "1 g/s/MPa"}
+  ],
+  "connections": [
+    {"join": ["high.stream", "valve.a"]},
+    {"join": ["low.stream", "valve.b"]},
+    {"prescribe": "high.heat", "heat_rate": "0 W"},
+    {"prescribe": "low.heat", "heat_rate": "0 W"}
+  ]
+}"#;
+
+fn assert_gas_and_restriction_lowerings(dir: &Path) {
+    let v0_path = dir.join("gas_v0.json");
+    let v1_rest_path = dir.join("gas_v1_rest.json");
+    let v1_mod_path = dir.join("gas_v1_mod.json");
+    let v1_mod = GAS_V1_REST_SCENE
+        .replace(
+            "{\"id\": \"valve\", \"kind\": \"restriction\", \"conductance\": \"1 g/s/MPa\"}",
+            "{\"id\": \"valve\", \"kind\": \"modulated_restriction\", \"conductance\": \"2 g/s/MPa\"}",
+        )
+        .replace(
+            "{\"join\": [\"low.stream\", \"valve.b\"]},",
+            "{\"join\": [\"low.stream\", \"valve.b\"]},\n    {\"prescribe\": \"valve.opening\", \"opening\": 0.5},",
+        );
+    std::fs::write(&v0_path, GAS_V0_SCENE).unwrap();
+    std::fs::write(&v1_rest_path, GAS_V1_REST_SCENE).unwrap();
+    std::fs::write(&v1_mod_path, &v1_mod).unwrap();
+
+    let gas_checks = &[
+        ("high", "pressure_pa"),
+        ("high", "temperature_k"),
+        ("low", "pressure_pa"),
+    ];
+    assert_v1_matches_v0(&v0_path, &v1_rest_path, gas_checks);
+    assert_v1_matches_v0(&v0_path, &v1_mod_path, gas_checks);
+
+    for (name, body, code, field) in [
+        (
+            "gas_bare_pressure.json",
+            GAS_V1_REST_SCENE.replace("\"pressure\": \"600 kPa\"", "\"pressure_pa\": 600000.0"),
+            "system-unit-missing",
+            "elements.high.pressure_pa",
+        ),
+        (
+            "gas_bare_r.json",
+            GAS_V1_REST_SCENE.replacen(
+                "\"gas_constant\": \"287 J/kg/K\"",
+                "\"gas_constant_j_kg_k\": 287.0",
+                1,
+            ),
+            "system-unit-missing",
+            "elements.high.gas_constant_j_kg_k",
+        ),
+        (
+            "rest_bare_cond.json",
+            GAS_V1_REST_SCENE.replace(
+                "\"conductance\": \"1 g/s/MPa\"",
+                "\"conductance_kg_s_pa\": 1e-9",
+            ),
+            "system-unit-missing",
+            "elements.valve.conductance_kg_s_pa",
+        ),
+        (
+            "mod_rest_wrong_dim.json",
+            v1_mod.replace(
+                "\"conductance\": \"2 g/s/MPa\"",
+                "\"conductance\": \"2 W/K\"",
+            ),
+            "system-unit-dimension",
+            "elements.valve.conductance",
+        ),
+    ] {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        assert_refused_diag(&p, code, field);
+    }
+}
+
+const GAP_V1_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "1000 ms",
+  "step": "62.5 ms",
+  "elements": [
+    {
+      "id": "field",
+      "kind": "gap_capacitor",
+      "epsilon_area": "1500 mF*m",
+      "gap_limits": ["500 mm", "1500 mm"],
+      "gap": "100 cm",
+      "charge": "1200 mC"
+    },
+    {"id": "body", "kind": "mass", "mass": "2000 g", "position": "1000 mm"},
+    {"id": "push", "kind": "force", "force": "50 mN"},
+    {"id": "load", "kind": "resistor_branch", "resistance": "800 mOhm"},
+    {"id": "case", "kind": "heat_capacity", "capacity": "1 kJ/K", "temperature": "26.85 degC"}
+  ],
+  "connections": [
+    {"join": ["body.p", {"port": "field.gap", "ratio": -1}, "push.p"]},
+    {"common_effort": ["field.field", "load.a"]},
+    {"prescribe": "load.b", "voltage": "0 V"},
+    {"route": "load.heat", "to": [["case.heat", 1.0]]}
+  ]
+}"#;
+
+const NONLINEAR_RLC_V1_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "500 ms",
+  "step": "0.5 ms",
+  "sample_every": "5 ms",
+  "elements": [
+    {
+      "id": "capacitor",
+      "kind": "nonlinear_capacitor",
+      "charge_voltage_curve": [
+        ["-40 mC", "-6 V"], ["-20 mC", "-2 V"], ["0 C", "0 V"],
+        ["20 mC", "2 V"], ["40 mC", "6 V"]
+      ],
+      "charge": "32 mC"
+    },
+    {
+      "id": "coil",
+      "kind": "nonlinear_inductor",
+      "flux_current_curve": [
+        ["-100 mWb", "-3 A"], ["-50 mWb", "-1 A"], ["0 Wb", "0 A"],
+        ["50 mWb", "1 A"], ["100 mWb", "3 A"]
+      ],
+      "flux": "-40 mWb"
+    },
+    {"id": "load", "kind": "resistor_branch", "resistance": "10 Ohm"},
+    {"id": "source", "kind": "current_source", "current": "-50 mA"},
+    {"id": "case", "kind": "heat_capacity", "capacity": "10 J/K", "temperature": "300 K"}
+  ],
+  "connections": [
+    {"common_effort": ["capacitor.p", "coil.p", "load.a", "source.p"]},
+    {"prescribe": "load.b", "voltage": "0 V"},
+    {"route": "load.heat", "to": [["case.heat", 1.0]]}
+  ]
+}"#;
+
+const HEAT_NODE_V1_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "200 s",
+  "step": "500 ms",
+  "sample_every": "20 s",
+  "elements": [
+    {"id": "pad", "kind": "heat_capacity", "capacity": "50 J/K", "temperature": "400 K"},
+    {"id": "disc", "kind": "heat_capacity", "capacity": "120 J/K", "temperature": "300 K"},
+    {"id": "plane", "kind": "heat_node", "conductances": ["2000 mW/K", "6 W/K"], "temperature": "325 K"},
+    {"id": "rubbing", "kind": "heater", "power": "30 W"}
+  ],
+  "connections": [
+    {"join": ["pad.heat", "plane.body0"]},
+    {"join": ["disc.heat", "plane.body1"]},
+    {"join": ["plane.source", "rubbing.heat"]}
+  ]
+}"#;
+
+const RADIATIVE_V1_SCENE: &str = r#"{
+  "schema": "frankensim.system.v1",
+  "duration": "4 s",
+  "step": "125 ms",
+  "sample_every": "500 ms",
+  "elements": [
+    {"id": "hot", "kind": "heat_capacity", "capacity": "1 kJ/K", "temperature": "600 K"},
+    {"id": "cold", "kind": "heat_capacity", "capacity": "2 kJ/K", "temperature": "300 K"},
+    {"id": "exchange", "kind": "gray_radiation", "area": "2500 cm^2", "emissivity_a": 0.8, "emissivity_b": 0.6}
+  ],
+  "connections": [
+    {"join": ["hot.heat", "exchange.a"]},
+    {"join": ["cold.heat", "exchange.b"]}
+  ]
+}"#;
+
+fn assert_gap_and_route_lowerings(dir: &Path) {
+    let gap_path = dir.join("gap_v1.json");
+    std::fs::write(&gap_path, GAP_V1_SCENE).unwrap();
+    assert_v1_matches_v0(
+        &example_path("gap_capacitor.json"),
+        &gap_path,
+        &[("field", "gap_m"), ("field", "charge_c")],
+    );
+
+    let route_rest = dir.join("gap_route_rest.json");
+    std::fs::write(
+        &route_rest,
+        GAP_V1_SCENE.replace(
+            "{\"route\": \"load.heat\", \"to\": [[\"case.heat\", 1.0]]}",
+            "{\"route\": \"load.heat\", \"to\": [[\"case.heat\", 0.5]], \"rest\": {\"sink\": \"ambient\", \"temperature\": \"26.85 degC\"}}",
+        ),
+    )
+    .unwrap();
+    let (rc, _, err) = run_bin(&["system", route_rest.to_str().unwrap(), "--json"]);
+    assert_eq!(rc, 0, "route rest.temperature failed: {err}");
+
+    let route_bare = dir.join("gap_route_bare_k.json");
+    std::fs::write(
+        &route_bare,
+        GAP_V1_SCENE.replace(
+            "{\"route\": \"load.heat\", \"to\": [[\"case.heat\", 1.0]]}",
+            "{\"route\": \"load.heat\", \"to\": [[\"case.heat\", 0.5]], \"rest\": {\"sink\": \"ambient\", \"temperature_k\": 300.0}}",
+        ),
+    )
+    .unwrap();
+    assert_refused_diag(
+        &route_bare,
+        "system-unit-missing",
+        "connections[3].rest.temperature_k",
+    );
+
+    let gap_bare_limits = dir.join("gap_bare_limits.json");
+    std::fs::write(
+        &gap_bare_limits,
+        GAP_V1_SCENE.replace(
+            "\"gap_limits\": [\"500 mm\", \"1500 mm\"]",
+            "\"gap_limits_m\": [0.5, 1.5]",
+        ),
+    )
+    .unwrap();
+    assert_refused_diag(
+        &gap_bare_limits,
+        "system-unit-missing",
+        "elements.field.gap_limits_m",
+    );
+}
+
+fn assert_nonlinear_rlc_and_thermal_lowerings(dir: &Path) {
+    let rlc_path = dir.join("rlc_v1.json");
+    std::fs::write(&rlc_path, NONLINEAR_RLC_V1_SCENE).unwrap();
+    assert_v1_matches_v0(
+        &example_path("nonlinear_rlc.json"),
+        &rlc_path,
+        &[("coil", "flux_wb"), ("capacitor", "charge_c")],
+    );
+
+    let heat_path = dir.join("heat_node_v1.json");
+    std::fs::write(&heat_path, HEAT_NODE_V1_SCENE).unwrap();
+    assert_v1_matches_v0(
+        &example_path("heated_plane.json"),
+        &heat_path,
+        &[("pad", "temperature_k"), ("disc", "temperature_k")],
+    );
+
+    // Gray radiation retains non-SI `emissivity_a` without false-positive `_a` refusal.
+    let rad_path = dir.join("radiative_v1.json");
+    std::fs::write(&rad_path, RADIATIVE_V1_SCENE).unwrap();
+    assert_v1_matches_v0(
+        &example_path("radiative_exchange.json"),
+        &rad_path,
+        &[("hot", "temperature_k"), ("cold", "temperature_k")],
+    );
+
+    for (name, body, code, field) in [
+        (
+            "rlc_bare_flux.json",
+            NONLINEAR_RLC_V1_SCENE.replace("\"flux\": \"-40 mWb\"", "\"flux_wb\": -0.04"),
+            "system-unit-missing",
+            "elements.coil.flux_wb",
+        ),
+        (
+            "rlc_bare_knot.json",
+            NONLINEAR_RLC_V1_SCENE.replace("[\"-100 mWb\", \"-3 A\"]", "[-0.1, -3.0]"),
+            "system-unit-missing",
+            "elements.coil.flux_current_curve[0][0]",
+        ),
+        (
+            "heat_bare_conds.json",
+            HEAT_NODE_V1_SCENE.replace(
+                "\"conductances\": [\"2000 mW/K\", \"6 W/K\"]",
+                "\"conductances_w_k\": [2.0, 6.0]",
+            ),
+            "system-unit-missing",
+            "elements.plane.conductances_w_k",
+        ),
+    ] {
+        let p = dir.join(name);
+        std::fs::write(&p, body).unwrap();
+        assert_refused_diag(&p, code, field);
+    }
+}
+
+#[test]
+fn completed_element_lowerings_validate_and_run_and_bare_si_keys_refuse() {
+    let dir = make_scratch_dir("completed_lowerings");
+    assert_gas_and_restriction_lowerings(&dir);
+    assert_gap_and_route_lowerings(&dir);
+    assert_nonlinear_rlc_and_thermal_lowerings(&dir);
+
+    // Unmapped element kinds must refuse bare SI-suffixed keys (top-level and nested) per D6.
+    for (name, elem_json, code, field) in [
+        (
+            "unmapped_friction.json",
+            r#"{"id": "f", "kind": "friction_interface", "normal_n": 10.0, "law": {"coulomb": {"static_mu": 0.3, "kinetic_mu": 0.2}}}"#,
+            "system-unit-missing",
+            "elements.f.normal_n",
+        ),
+        (
+            "unmapped_modal_top.json",
+            r#"{"id": "m", "kind": "modal_structure", "sample_rate_hz": 1000.0, "modes": [], "attachments": {}}"#,
+            "system-unit-missing",
+            "elements.m.sample_rate_hz",
+        ),
+        (
+            "unmapped_modal_nested.json",
+            r#"{"id": "m", "kind": "modal_structure", "modes": [{"frequency_hz": 100.0, "damping_ratio": 0.01}], "attachments": {}}"#,
+            "system-unit-missing",
+            "elements.m.modes[0].frequency_hz",
+        ),
+        (
+            "unmapped_timeline.json",
+            r#"{"id": "tl", "kind": "thermal_timeline", "max_step_s": 0.01, "laws": [], "cells": []}"#,
+            "system-unit-missing",
+            "elements.tl.max_step_s",
+        ),
+    ] {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"schema":"frankensim.system.v1","duration":"1 s","step":"100 ms","elements":[{elem_json}],"connections":[]}}"#
+            ),
+        )
+        .unwrap();
+        assert_refused_diag(&path, code, field);
+    }
+}
+
+fn assert_material_state_unit_guards(dir: &Path, base: &str) {
+    let last_ni_state =
+        r#"{"name": "source-constant-heat-treatment-known", "value": "0", "kind": "dimensional"}"#;
+    for (filename, content, code, field) in [
+        (
+            "state_bare_semantic.json",
+            base.replace(
+                last_ni_state,
+                &format!(
+                    r#"{last_ni_state},
+        {{"name": "pressure", "value": "101325", "kind": "pressure"}}"#
+                ),
+            ),
+            "system-unit-missing",
+            "materials.nickel_wire.state[5].value",
+        ),
+        (
+            "state_bare_legacy.json",
+            base.replace(
+                last_ni_state,
+                &format!(
+                    r#"{last_ni_state},
+        {{"name": "normal_pressure", "value": "313000", "kind": "legacy"}}"#
+                ),
+            ),
+            "system-unit-missing",
+            "materials.nickel_wire.state[5].value",
+        ),
+        (
+            "state_bare_undeclared_dim.json",
+            base.replace(
+                last_ni_state,
+                &format!(
+                    r#"{last_ni_state},
+        {{"name": "pressure", "value": "101325", "kind": "dimensional"}}"#
+                ),
+            ),
+            "system-unit-missing",
+            "materials.nickel_wire.state[5].value",
+        ),
+        (
+            "state_wrong_type_bool.json",
+            base.replacen(r#""value": "1""#, r#""value": true"#, 1),
+            "system-unit-invalid",
+            "materials.nickel_wire.state[0].value",
+        ),
+        (
+            "state_invalid_unit.json",
+            base.replacen(r#""value": "1""#, r#""value": "100 furlongs""#, 1),
+            "system-unit-invalid",
+            "materials.nickel_wire.state[0].value",
+        ),
+        (
+            "state_underflow_zero.json",
+            base.replacen(r#""value": "1""#, r#""value": "1e-400""#, 1),
+            "system-unit-invalid",
+            "materials.nickel_wire.state[0].value",
+        ),
+        (
+            "state_subnormal.json",
+            base.replacen(r#""value": "1""#, r#""value": "1e-320""#, 1),
+            "system-unit-invalid",
+            "materials.nickel_wire.state[0].value",
+        ),
+        (
+            "state_overflow_inf.json",
+            base.replacen(r#""value": "1""#, r#""value": "1e400""#, 1),
+            "system-unit-invalid",
+            "materials.nickel_wire.state[0].value",
+        ),
+        (
+            "state_dim_mismatch.json",
+            base.replace(
+                last_ni_state,
+                &format!(
+                    r#"{last_ni_state},
+        {{"name": "pressure", "value": "300 K", "kind": "pressure"}}"#
+                ),
+            ),
+            "system-unit-dimension",
+            "materials.nickel_wire.state[5].value",
+        ),
+    ] {
+        let p = dir.join(filename);
+        std::fs::write(&p, content).unwrap();
+        assert_refused_diag(&p, code, field);
+    }
+}
+
+fn assert_store_caps_and_non_duplicated_diags(
+    dir: &Path,
+    base: &str,
+    ni_pack: NormalizedMaterialCardPack,
+    st_pack: NormalizedMaterialCardPack,
+) {
+    let store_path = dir.join("cap_catalog.sqlite");
+    let store = MaterialStore::open(store_path.to_str().unwrap()).expect("open store");
+    store
+        .ingest_bundle(&[
+            CatalogPack::MaterialCard(ni_pack),
+            CatalogPack::MaterialCard(st_pack),
+        ])
+        .expect("ingest");
+    store.seal_corpus().expect("seal");
+    drop(store);
+    let many_packs = std::iter::repeat_n("\"nickel-200-annealed.fsmcdpk\"", 127)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let store_cap_scene = base.replace(
+        "\"packs\": [\n      \"nickel-200-annealed.fsmcdpk\",\n      \"stainless-316-nasa.fsmcdpk\"\n    ]",
+        &format!("\"packs\": [{many_packs}],\n    \"stores\": [\"cap_catalog.sqlite\"]"),
+    );
+    let store_cap_path = dir.join("store_pack_count_overflow.json");
+    std::fs::write(&store_cap_path, store_cap_scene).unwrap();
+    assert_refused_diag(
+        &store_cap_path,
+        "system-card-catalog",
+        "scene.card_catalog.stores[0]",
+    );
+
+    for (filename, content, code, field, forbidden_dup) in [
+        (
+            "missing_catalog_pack.json",
+            base.replace("nickel-200-annealed.fsmcdpk", "missing-pack.fsmcdpk"),
+            "system-card-catalog",
+            "scene.card_catalog.packs[0]",
+            "scene.card_catalog.packs[0]: scene.card_catalog.packs[0]",
+        ),
+        (
+            "missing_direct_pack.json",
+            base.replace(
+                "\"matdb\": \"nickel-200-annealed-special-metals-2006\"",
+                "\"pack\": \"missing-direct.fsmcdpk\"",
+            ),
+            "system-card-ref",
+            "materials.nickel_wire.pack",
+            "materials.nickel_wire.pack: materials.nickel_wire.pack",
+        ),
+        (
+            "bad_material_phase.json",
+            base.replacen("\"phase\": \"solid\"", "\"phase\": \"plasma\"", 1),
+            "system-material-prepare",
+            "materials.nickel_wire.phase",
+            "materials.nickel_wire: materials.nickel_wire",
+        ),
+    ] {
+        let path = dir.join(filename);
+        std::fs::write(&path, content).unwrap();
+        let diag = assert_refused_diag(&path, code, field);
+        let msg = diag.get("message").and_then(JsonVal::as_str).unwrap();
+        assert!(!msg.contains(forbidden_dup), "duplicated prefix in {msg}");
+    }
+}
+
+fn assert_mixed_bounds_only_card_refuses_bare_state(
+    dir: &Path,
+    base: &str,
+    ni_pack: &NormalizedMaterialCardPack,
+) {
+    let orig_claims_pack = ni_pack.claims_pack();
+    let mut mixed_claims = orig_claims_pack.claims().clone();
+    mixed_claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("legacy-bounds-only-flag", Dims::NONE),
+            value: PropertyValue::Scalar {
+                value: 1.0,
+                dims: Dims::NONE,
+            },
+            validity: ValidityDomain::unconstrained().with("engineering-reference-model", 0.0, 1.0),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: Vec::new(),
+            provenance: Provenance {
+                source: "planted mixed-card regression fixture".to_owned(),
+                license: "MIT".to_owned(),
+                artifact: None,
+            },
+        })
+        .expect("insert bounds-only claim");
+    let mixed_claims_pack = NormalizedPack::new(
+        "mixed-bounds-only-nickel",
+        orig_claims_pack.compiler(),
+        orig_claims_pack.source_artifact(),
+        orig_claims_pack.redistribution_terms(),
+        mixed_claims,
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("build mixed claims pack");
+    let mixed_pack =
+        NormalizedMaterialCardPack::new(ni_pack.card().id().clone(), mixed_claims_pack)
+            .expect("build mixed material card pack");
+    std::fs::write(
+        dir.join("nickel-mixed-bounds-only.fsmcdpk"),
+        mixed_pack.to_bytes(),
+    )
+    .expect("write mixed pack");
+
+    let mixed_scene = base
+        .replace(
+            "nickel-200-annealed.fsmcdpk",
+            "nickel-mixed-bounds-only.fsmcdpk",
+        )
+        .replace(
+            "nickel-200-annealed-special-metals-2006",
+            "mixed-bounds-only-nickel",
+        );
+    let mixed_path = dir.join("mixed_bounds_only_card.json");
+    std::fs::write(&mixed_path, mixed_scene).unwrap();
+    assert_refused_diag(
+        &mixed_path,
+        "system-unit-missing",
+        "materials.nickel_wire.state[0].value",
+    );
+}
+
+#[test]
+fn material_state_unit_guards_store_caps_and_non_duplicated_diagnostics() {
+    // Fix 9: verify UTF-8 multi-byte characters and UTF-16 surrogate pairs decode cleanly.
+    let utf8_doc = parse_json(r#"{"unit":"50 µF","dash":"a–b","emoji":"\uD83D\uDE00"}"#);
+    assert_eq!(
+        utf8_doc.get("unit").and_then(JsonVal::as_str),
+        Some("50 µF")
+    );
+    assert_eq!(utf8_doc.get("dash").and_then(JsonVal::as_str), Some("a–b"));
+    assert_eq!(utf8_doc.get("emoji").and_then(JsonVal::as_str), Some("😀"));
+
+    let dir = make_scratch_dir("state_caps_and_diags");
+    let (ni_pack, st_pack) = copy_demo_packs(&dir);
+    let base = local_card_refs_scene();
+    assert_material_state_unit_guards(&dir, &base);
+    assert_mixed_bounds_only_card_refuses_bare_state(&dir, &base, &ni_pack);
+    assert_store_caps_and_non_duplicated_diags(&dir, &base, ni_pack, st_pack);
 }

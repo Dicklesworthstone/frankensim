@@ -1025,6 +1025,15 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             stderr: String::new(),
         };
     }
+    execute_loaded_scene(&mut scene, &options, json)
+}
+
+fn execute_loaded_scene(
+    scene: &mut SystemScene,
+    options: &SceneOptions<'_>,
+    json: bool,
+) -> CommandOutput {
+    let path = options.scene;
     if let Some((resume, root)) = options.resume.zip(options.resume_root) {
         let bytes = match read_checkpoint(resume) {
             Ok(bytes) => bytes,
