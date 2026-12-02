@@ -715,7 +715,8 @@ impl ViewFactorMatrix {
                     return Err(radiation_error(
                         format!("view-factor-{i}-{j}"),
                         format!(
-                            "A_i F_ij = {lhs} and A_j F_ji = {rhs} differ by relative {residual}"
+                            "view-factor reciprocity fails: A_i F_ij = {lhs} and A_j F_ji = {rhs} \
+                             differ by relative {residual}"
                         ),
                         "use an area-consistent reciprocal matrix or retain a larger justified tolerance",
                     ));
