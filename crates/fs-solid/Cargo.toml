@@ -6,6 +6,7 @@ license-file.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Elasticity core: small-strain and finite-strain hyperelasticity (via fs-material), locking-free B-bar, body-fitted and CutFEM frontends, Newton with globalization."
+autotests = false
 
 [package.metadata.frankensim]
 layer = "L3"
@@ -58,16 +59,59 @@ fs-thermal = { path = "../fs-thermal" }
 fs-tribo = { path = "../fs-tribo" }
 
 [[test]]
-name = "koiter"
-required-features = ["koiter-asymptotics"]
-
-[[test]]
 name = "contact"
+path = "tests/contact.rs"
 required-features = ["contact"]
 
 [[test]]
+name = "cutfem_mixed"
+path = "tests/cutfem_mixed/main.rs"
+
+[[test]]
 name = "epoch_topological_split"
+path = "tests/epoch_topological_split.rs"
 required-features = ["cutting-split"]
+
+[[test]]
+name = "fracture_damage"
+path = "tests/fracture_damage/main.rs"
+
+[[test]]
+name = "frames_rods_shells"
+path = "tests/frames_rods_shells/main.rs"
+
+[[test]]
+name = "hyperelastic_2d"
+path = "tests/hyperelastic_2d/main.rs"
+
+[[test]]
+name = "hyperelastic_3d"
+path = "tests/hyperelastic_3d/main.rs"
+
+[[test]]
+name = "koiter"
+path = "tests/koiter.rs"
+required-features = ["koiter-asymptotics"]
+
+[[test]]
+name = "plasticity"
+path = "tests/plasticity/main.rs"
+
+[[test]]
+name = "solid_core_thermal"
+path = "tests/solid_core_thermal/main.rs"
+
+[[test]]
+name = "solid_misc"
+path = "tests/solid_misc/main.rs"
+
+[[test]]
+name = "transient_dynamics"
+path = "tests/transient_dynamics/main.rs"
+
+[[test]]
+name = "viscoelasticity"
+path = "tests/viscoelasticity/main.rs"
 
 [lints]
 workspace = true

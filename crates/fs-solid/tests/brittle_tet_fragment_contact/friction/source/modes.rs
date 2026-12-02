@@ -215,7 +215,7 @@ fn g0_sourced_modes_refuse_wrong_roles_materials_and_late_source_queries_atomica
         );
 
         // The same invalid conditions must never be queried on open faces.
-        let open = crate::approach::open_motion(motion.solid(), 1e-4, 0.0, 2, cx);
+        let open = crate::brittle_tet_fragment_contact::approach::open_motion(motion.solid(), 1e-4, 0.0, 2, cx);
         let inactive = BrittleFaceFrictionSource {
             tangent_direction: [f64::NAN; 3],
             vertices: [BrittleVertexFrictionSource {
