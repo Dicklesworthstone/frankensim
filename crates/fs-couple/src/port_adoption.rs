@@ -254,6 +254,19 @@ impl ModulePorts {
         let Some(last) = &self.last else {
             return Ok(ModuleWindowAudit::NotStepped);
         };
+        self.audit_account(last)
+    }
+    pub(crate) fn audit_with(
+        &self,
+        update: impl FnOnce(&mut StepAccount),
+    ) -> Result<ModuleWindowAudit, CoupleError> {
+        let Some(mut last) = self.last.clone() else {
+            return Ok(ModuleWindowAudit::NotStepped);
+        };
+        update(&mut last);
+        self.audit_account(&last)
+    }
+    fn audit_account(&self, last: &StepAccount) -> Result<ModuleWindowAudit, CoupleError> {
         if let Some(reason) = last.unavailable {
             return Ok(ModuleWindowAudit::Unavailable {
                 owner: id(&self.owner),
@@ -526,6 +539,9 @@ fn transfer(
 
 macro_rules! impl_ported_module {
     ($owner:ty, $field:ident) => {
+        $crate::port_adoption::impl_ported_module!($owner, $field, |owner: &$owner| owner.$field.audit());
+    };
+    ($owner:ty, $field:ident, $audit:expr) => {
         impl fs_ports::PortedModule for $owner {
             fn port_schemas(&self) -> &[fs_ports::PortSchema] {
                 &self.$field.schemas
@@ -548,7 +564,7 @@ macro_rules! impl_ported_module {
             fn audit_last_window(
                 &self,
             ) -> Result<fs_ports::ModuleWindowAudit, fs_ports::CoupleError> {
-                self.$field.audit()
+                ($audit)(self)
             }
         }
     };

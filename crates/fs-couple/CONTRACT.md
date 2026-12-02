@@ -17,6 +17,19 @@
 
 ## New sections (newest first)
 
+### Exact physical resistance witness for continuous DG joint coupling (`dg_port::continuous::network`, `render::schedule::force::coupled::exact::dg`)
+
+- `DgContinuousNetwork` carries projected physical dissipation source rows
+  `resistance_source_rows` (`W * P` on multi-branch star junctions, preserving
+  `P (-sym(L)) P = (W P)^T (W P)`), sourced from
+  `fs_duct::DgContinuous::resistance_source_rows`.
+- `PreparedJointDg::new` constructs the duct `PortHamiltonian` with an exact
+  `fs_phs::ResistanceWitness::try_from_source_rows` after checking that the
+  source Gram matrix agrees with `-sym(A)` within floating-point roundoff,
+  preserving exact rank-deficient diffusion nullspaces without eigensolving
+  `-sym(A)` (fixes the four `cavity_modal::shared::dg::exact` reds tracked in
+  `frankensim-twmo6`).
+
 ### Dynamic aperture accepted-step port audit
 
 `DynamicAperture` publishes its accepted storage change, slit and structural

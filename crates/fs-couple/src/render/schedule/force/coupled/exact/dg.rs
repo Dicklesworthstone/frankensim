@@ -215,9 +215,11 @@ impl PreparedJointDg {
         let mut q = vec![0.0; nd * nd];
         let mut g = vec![0.0; nd * count];
         let a = &dg.generator;
+        let mut max_a = 0.0_f64;
         for i in 0..nd {
             q[i * nd + i] = 1.0;
             for k in 0..nd {
+                max_a = max_a.max(a[i * nd + k].abs());
                 j[i * nd + k] = 0.5 * (a[i * nd + k] - a[k * nd + i]);
                 r[i * nd + k] = -0.5 * (a[i * nd + k] + a[k * nd + i]);
             }
@@ -225,14 +227,52 @@ impl PreparedJointDg {
                 g[i * count + k] = dg.inlet_column[i] * column[k];
             }
         }
+        // Construct exact Gram resistance from physical dissipation squares so
+        // rank-deficient diffusion arms and projected junctions retain their
+        // exact zero nullspaces without eigensolving -sym(A), while checking
+        // that no unrepresented dissipation was omitted from `dg.generator`.
+        let mut r_gram = vec![0.0; nd * nd];
+        for row in dg.resistance_source_rows.chunks_exact(nd) {
+            for i in 0..nd {
+                let ri = row[i];
+                if ri == 0.0 {
+                    continue;
+                }
+                for k in i..nd {
+                    let prod = ri * row[k];
+                    r_gram[i * nd + k] += prod;
+                    if k != i {
+                        r_gram[k * nd + i] += prod;
+                    }
+                }
+            }
+        }
+        let gram_tol = 256.0 * f64::EPSILON * (nd as f64) * max_a + f64::MIN_POSITIVE;
+        if r_gram
+            .iter()
+            .zip(&r)
+            .any(|(&rg, &rs)| !rg.is_finite() || (rg - rs).abs() > gram_tol)
+        {
+            return Err(invalid(
+                "DG resistance source rows disagree with continuous symmetric loss",
+            )
+            .into());
+        }
+        let witness = fs_phs::ResistanceWitness::try_from_source_rows(
+            nd,
+            r_gram.clone(),
+            dg.resistance_source_rows.clone(),
+        )
+        .map_err(ModalCouplingError::Propagation)?;
         let duct = PortHamiltonian::new(
             nd,
             count,
             j,
-            r.clone(),
+            r_gram,
             g,
             Box::new(QuadraticStorage::new(q, nd).map_err(ModalCouplingError::Propagation)?),
         )
+        .and_then(|phs| phs.with_resistance_witness(witness))
         .map_err(ModalCouplingError::Propagation)?;
         let system = base
             .system

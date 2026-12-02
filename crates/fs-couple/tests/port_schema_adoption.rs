@@ -393,7 +393,45 @@ fn window_audit_closes_per_module() {
     receipt("ModalAperture", &m, true);
     let mut r = reed();
     r.step_block(&mut [0.; 2]).unwrap();
-    receipt("ReedBoreVoice", &r, false);
+    receipt("ReedBoreVoice", &r, true);
+}
+
+#[test]
+fn reed_line_audits_driven_windows_through_the_fir_ring_wrap() {
+    let mut reed = reed();
+    let mut samples = [0.0; 1024];
+    let mut audited = 0;
+    let mut total_loss = 0.0;
+    let mut worst_residual = 0.0_f64;
+    let mut worst_fraction = 0.0_f64;
+    for block in 1..=9 {
+        reed.step_block(&mut samples).unwrap();
+        if ![1, 4, 8, 9].contains(&block) {
+            continue;
+        }
+        let ModuleWindowAudit::Available(report) = reed.audit_last_window().unwrap() else {
+            panic!("missing reed line audit after block {block}");
+        };
+        assert!(report.is_green(), "block {block}: {:?}", report.violations());
+        let dissipation = report
+            .contributions()
+            .iter()
+            .find(|row| row.manifest_entry().contribution_id().as_str() == "dissipation")
+            .expect("explicit line dissipation");
+        let loss = -dissipation.transfer().energy_into().value();
+        assert!(loss >= 0.0);
+        total_loss += loss;
+        let residual = report.residuals().first_law().value().abs();
+        worst_residual = worst_residual.max(residual);
+        worst_fraction =
+            worst_fraction.max(residual / report.spec().tolerances().energy().value());
+        audited += 1;
+    }
+    assert!(total_loss > 0.0);
+    println!(
+        "reed FIR audited {audited} windows through 9216 samples: total_loss_j={total_loss:e}, \
+         max_abs_residual_j={worst_residual:e}, max_residual_to_tolerance={worst_fraction:e}"
+    );
 }
 
 #[test]

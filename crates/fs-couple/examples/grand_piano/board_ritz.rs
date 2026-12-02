@@ -170,6 +170,16 @@ pub struct RitzBasis {
 
 fn dot(a: &[f64], b: &[f64]) -> f64 { a.iter().zip(b).map(|(x,y)| x*y).sum() }
 
+/// Euclidean norm without overflowing or underflowing on physical snapshot scales.
+fn scaled_norm(v: &[f64]) -> Result<f64, String> {
+    if v.iter().any(|x| !x.is_finite()) { return Err("nonfinite Ritz response snapshot".into()); }
+    let scale = v.iter().map(|x| x.abs()).fold(0.0, f64::max);
+    if scale == 0.0 { return Ok(0.0); }
+    let norm = scale * v.iter().map(|x| (x/scale).powi(2)).sum::<f64>().sqrt();
+    if !norm.is_finite() { return Err("nonfinite Ritz response snapshot".into()); }
+    Ok(norm)
+}
+
 /// Normalize without forming an overflowing physical snapshot norm.
 fn normalize(v: &mut [f64]) -> Result<bool, String> {
     if v.iter().any(|x| !x.is_finite()) { return Err("nonfinite Ritz response snapshot".into()); }
@@ -263,6 +273,9 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
             return Err(format!("Ritz sample {hz} Hz is an exact undamped source pole"));
         }
     }
+    // Relative to each FULL normalized snapshot, before removing low modes.
+    // The final measured residual includes every numerically dependent tail.
+    let rank_tolerance = 64.0*f64::EPSILON*n as f64;
     let mut snapshots = Vec::with_capacity(snapshot_bound);
     let mut push = |mut v: Vec<f64>| -> Result<(), String> {
         if normalize(&mut v)? { snapshots.push(v); }
@@ -287,7 +300,15 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
                 real[i] = (port[i]*(ar/denominator))/scale;
                 imaginary[i] = (port[i]*(br/denominator))/scale;
             }
-            push(real)?;push(imaginary)?;
+            // At an exact resonance pole of a single driven mode, the real part
+            // vanishes identically while symmetry-decoupled modes carry O(eps)
+            // eigenvector roundoff. Guard each component against the complex
+            // response norm so pure roundoff is never rescaled to unit weight.
+            let real_norm = scaled_norm(&real)?;
+            let imag_norm = scaled_norm(&imaginary)?;
+            let complex_norm = det::hypot(real_norm, imag_norm);
+            if real_norm > rank_tolerance*complex_norm { push(real)?; }
+            if imag_norm > rank_tolerance*complex_norm { push(imaginary)?; }
         }
     }
     let mut residuals = if octave_blocks.is_some() { Vec::new() } else { snapshots.clone() };
@@ -296,9 +317,6 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
     for i in 0..keep {
         let mut q = vec![0.0;n];q[i] = 1.0;columns.push(q);
     }
-    // Relative to each FULL normalized snapshot, before removing low modes.
-    // The final measured residual includes every numerically dependent tail.
-    let rank_tolerance = 64.0*f64::EPSILON*n as f64;
     if let Some(blocks) = &octave_blocks {
         columns.extend(octaves::columns(n, blocks, &snapshots, extra)?);
     } else if let Selection::Pod { .. } = options.selection {
@@ -335,8 +353,12 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
         }
     }
     let mut selected = vec![false;snapshots.len()];
+    // Match POD and octave-POD: source FE eigenvectors carry O(n*eps) roundoff
+    // on symmetry-decoupled modes, which off-resonance imaginary response
+    // normalization can amplify by O(omega/omega_0); require a squared residual
+    // above rank_tolerance (vector norm > sqrt(64*n*eps)) before admitting a pivot.
     while options.selection == Selection::Pivoted && columns.len() < target {
-        let mut pivot = None;let mut largest = rank_tolerance*rank_tolerance;
+        let mut pivot = None;let mut largest = rank_tolerance;
         for (i,v) in residuals.iter().enumerate() {
             if selected[i] { continue; }
             let squared = dot(v,v);
@@ -348,7 +370,7 @@ pub fn bridge_basis(lambda: &[f64], damping: &[f64], ports: &[Vec<f64>], options
         for _ in 0..2 { for old in &columns { remove(&mut q,old); } }
         // At most one pivot attempt per available column, including a final
         // numerically dependent strongest candidate: preserve the work bound.
-        if dot(&q,&q) <= rank_tolerance*rank_tolerance { break; }
+        if dot(&q,&q) <= rank_tolerance { break; }
         normalize(&mut q)?;
         for (i,v) in residuals.iter_mut().enumerate() {
             if !selected[i] { for _ in 0..2 { remove(v,&q); } }
@@ -609,5 +631,18 @@ mod tests {
         assert_eq!(one.columns.len(),12);
         let rank=bridge_basis(&lambda,&c,&[vec![1.;12]],&RitzOptions::parse("pod,12,0,2,2400").unwrap());
         assert!(rank.is_ok_and(|b| b.columns.len()==5),"one port's static and two complex harmonics: no invented rank");
+    }
+
+    #[test]
+    fn roundoff_on_decoupled_modes_never_creates_phantom_rank_at_pole_or_off_resonance() {
+        let lambda = [(TAU * 3.337334).powi(2), (TAU * 12.503656).powi(2), (TAU * 41.503848).powi(2)];
+        let c: Vec<f64> = lambda.iter().map(|k| 0.02 * k.sqrt()).collect();
+        let ports = vec![vec![-0.407485, 8.692273e-16, 8.535170e-15]];
+        for spec in ["3,0,10,30", "pod,3,0,4,30", "octave-pod,3,0,4,30"] {
+            let options = RitzOptions::parse(spec).unwrap();
+            let basis = bridge_basis(&lambda, &c, &ports, &options).unwrap();
+            assert_eq!(basis.columns.len(), 1, "{spec}: phantom rank invented from eigenvector roundoff");
+            assert!(basis.columns[0][1].abs() < 1e-13 && basis.columns[0][2].abs() < 1e-13, "{spec}");
+        }
     }
 }

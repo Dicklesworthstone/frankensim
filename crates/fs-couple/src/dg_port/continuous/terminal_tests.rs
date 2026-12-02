@@ -68,6 +68,7 @@ fn network(wall: bool) -> DgContinuousNetwork {
     DgContinuousNetwork {
         dimension: n,
         generator: a,
+        resistance_source_rows: view.resistance_source_rows(),
         inlet_column: trace(0),
         inlet_pressure_column: trace(0),
         terminal_pressure_columns: vec![trace(1), trace(2)],

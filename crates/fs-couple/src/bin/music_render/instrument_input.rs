@@ -3,21 +3,29 @@
 //! tables and fingering chart, as in `data/instruments/descriptions/<family>/description.tsv`.
 //!
 //! ```text
-//! music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [wind options]
+//! music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [--format v1|v2] [wind options]
 //! music_render instrument DESCRIPTION.tsv --lower OUTDIR
+//! music_render instrument DESCRIPTION.tsv --lower-v2 OUTDIR
 //! ```
 //!
-//! The first form lowers one fingering and writes its card beside OUT.wav as OUT.performance.
-//! That file is refused if it already exists. It then renders the card through `music_render wind`
-//! with the same options, so the description and the card give the same WAV. The second form writes every
-//! fingering's card and `index.tsv`, the files `data/instruments/descriptions/lower_reed_performance.py`
-//! writes, byte for byte; that script stays as the cross-check until this parity is recorded.
+//! The first form lowers one fingering (defaulting to named, dimensioned
+//! `frankensim-reed-performance-v2`; `--format v1` emits positional v1) and writes its card beside
+//! OUT.wav as OUT.performance. That file is refused if it already exists. Gas source packs and
+//! policy may live in the description (`environment.gas_component.<species>`, `environment.gas_water`,
+//! `environment.gas_phase`, or `environment.gas_record`); CLI `--gas-*` flags override them when
+//! supplied. It then renders the card through `music_render wind`, so the description and the card
+//! give the same WAV byte for byte. `--lower` writes every fingering's v1 card and `index.tsv` byte
+//! for byte against `data/instruments/descriptions/lower_reed_performance.py`; `--lower-v2` writes
+//! the named, dimensioned v2 cards and `index.tsv`.
 //!
 //! Paths inside the description are relative to the working directory, the repository root. Nothing
-//! is defaulted: a missing key, specimen row or chart column refuses with its name.
+//! is defaulted: a missing key, wrong unit, specimen row or chart column refuses with its name.
 //! The per-note rows (`at.<fingering>.<key>`, `-` for no row) and the extra fingerings
 //! (`fingering.<name>`) are documented in the Python lowerer's header.
 
+use fs_couple::render::schedule::reed::{REED_PERFORMANCE_SCHEMA, REED_PERFORMANCE_SCHEMA_V2};
+use fs_material::gas_species::input::ThermochemicalPhase;
+use fs_qty::chemistry::SpeciesId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -88,26 +96,153 @@ fn parse_f64(text: &str, what: &str) -> Lowered<f64> {
         .map_err(|_| format!("{what} is not a number: {text:?}"))
 }
 
-/// The description's keys; a later row with the same key replaces an earlier one.
+#[derive(Clone, Copy)]
+enum UnitKind {
+    Length,
+    Area,
+    Pressure,
+    Frequency,
+    Time,
+    Mass,
+    Stiffness,
+    Force,
+    Temperature,
+    StiffnessPerArea,
+    MassPerArea,
+    Rate,
+    LayLoss,
+    LayStiffness,
+}
+
+impl UnitKind {
+    fn scale(self, unit: &str) -> Option<f64> {
+        match self {
+            Self::Length => match unit {
+                "m" => Some(1.0),
+                "cm" => Some(1e-2),
+                "mm" => Some(1e-3),
+                "um" => Some(1e-6),
+                _ => None,
+            },
+            Self::Area => match unit {
+                "m2" => Some(1.0),
+                "cm2" => Some(1e-4),
+                "mm2" => Some(1e-6),
+                _ => None,
+            },
+            Self::Pressure => match unit {
+                "Pa" => Some(1.0),
+                "kPa" => Some(1e3),
+                "bar" => Some(1e5),
+                "cmH2O" => Some(CM_H2O_PA),
+                _ => None,
+            },
+            Self::Frequency => match unit {
+                "Hz" => Some(1.0),
+                "kHz" => Some(1e3),
+                _ => None,
+            },
+            Self::Time => match unit {
+                "s" => Some(1.0),
+                "ms" => Some(1e-3),
+                "us" => Some(1e-6),
+                _ => None,
+            },
+            Self::Mass => match unit {
+                "kg" => Some(1.0),
+                "g" => Some(1e-3),
+                "mg" => Some(1e-6),
+                _ => None,
+            },
+            Self::Stiffness => match unit {
+                "N/m" => Some(1.0),
+                "kN/m" => Some(1e3),
+                _ => None,
+            },
+            Self::Force => match unit {
+                "N" => Some(1.0),
+                "mN" => Some(1e-3),
+                _ => None,
+            },
+            Self::Temperature => (unit == "K").then_some(1.0),
+            Self::StiffnessPerArea => match unit {
+                "Pa/m" => Some(1.0),
+                "kPa/m" => Some(1e3),
+                _ => None,
+            },
+            Self::MassPerArea => match unit {
+                "kg/m2" => Some(1.0),
+                "g/m2" => Some(1e-3),
+                _ => None,
+            },
+            Self::Rate => (unit == "1/s").then_some(1.0),
+            Self::LayLoss => match unit {
+                "s/m" => Some(1.0),
+                "ms/m" => Some(1e-3),
+                _ => None,
+            },
+            Self::LayStiffness => {
+                let exp = unit.strip_prefix("N/m^")?;
+                if exp == "a" || exp.parse::<f64>().is_ok_and(f64::is_finite) {
+                    Some(1.0)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Length => "length (m, cm, mm, um)",
+            Self::Area => "area (m2, cm2, mm2)",
+            Self::Pressure => "pressure (Pa, kPa, bar, cmH2O)",
+            Self::Frequency => "frequency (Hz, kHz)",
+            Self::Time => "time (s, ms, us)",
+            Self::Mass => "mass (kg, g, mg)",
+            Self::Stiffness => "stiffness (N/m, kN/m)",
+            Self::Force => "force (N, mN)",
+            Self::Temperature => "temperature (K)",
+            Self::StiffnessPerArea => "stiffness per area (Pa/m, kPa/m)",
+            Self::MassPerArea => "mass per area (kg/m2, g/m2)",
+            Self::Rate => "damping rate (1/s)",
+            Self::LayLoss => "lay loss (s/m, ms/m)",
+            Self::LayStiffness => "lay stiffness (N/m^<alpha>)",
+        }
+    }
+}
+
+/// The description's keys and units; a later row with the same key replaces an earlier one.
 pub(super) struct Description {
     keys: BTreeMap<String, String>,
+    units: BTreeMap<String, String>,
 }
 
 impl Description {
     pub(super) fn parse(text: &str, origin: &str) -> Lowered<Self> {
         let rows = tsv_rows(text, origin, DESCRIPTION_SCHEMA)?;
         let mut keys = BTreeMap::new();
+        let mut units = BTreeMap::new();
         for row in rows.iter().skip(2).filter(|row| !row.is_empty()) {
             let value = row
                 .get(1)
                 .ok_or_else(|| format!("{origin}: key {} has no value column", row[0]))?;
             keys.insert(row[0].clone(), value.clone());
+            if let Some(unit) = row.get(2) {
+                units.insert(row[0].clone(), unit.clone());
+            } else {
+                units.remove(&row[0]);
+            }
         }
-        Ok(Self { keys })
+        Ok(Self { keys, units })
     }
 
     fn get(&self, key: &str) -> Option<&str> {
         self.keys.get(key).map(String::as_str)
+    }
+
+    fn unit(&self, key: &str) -> Option<&str> {
+        self.units.get(key).map(String::as_str)
     }
 
     fn has(&self, key: &str) -> bool {
@@ -128,15 +263,64 @@ impl Description {
         }
     }
 
-    fn number(&self, key: &str) -> Lowered<f64> {
-        parse_f64(self.need(key)?, key)
+    /// Validate `key`'s unit column against `expected` and convert to canonical SI.
+    /// Canonical SI values return the authored token verbatim so floating-point
+    /// spelling stays byte-identical to committed cards.
+    fn si_str(&self, key: &str, expected: UnitKind) -> Lowered<String> {
+        let raw = self.need(key)?;
+        let unit = self.unit(key).ok_or_else(|| {
+            format!(
+                "description key {key} is missing unit column (expected {})",
+                expected.label()
+            )
+        })?;
+        let scale = expected.scale(unit).ok_or_else(|| {
+            format!(
+                "description key {key} has unit {unit:?}; expected {}",
+                expected.label()
+            )
+        })?;
+        let val = parse_f64(raw, key)?;
+        if !val.is_finite() {
+            return Err(format!("{key} is not finite: {raw:?}"));
+        }
+        if scale == 1.0 {
+            Ok(raw.to_owned())
+        } else {
+            let scaled = val * scale;
+            if !scaled.is_finite() {
+                return Err(format!("{key} overflows SI conversion: {raw:?} {unit}"));
+            }
+            Ok(num(scaled))
+        }
+    }
+
+    fn si_number(&self, key: &str, expected: UnitKind) -> Lowered<f64> {
+        let raw = self.need(key)?;
+        let unit = self.unit(key).ok_or_else(|| {
+            format!(
+                "description key {key} is missing unit column (expected {})",
+                expected.label()
+            )
+        })?;
+        let scale = expected.scale(unit).ok_or_else(|| {
+            format!(
+                "description key {key} has unit {unit:?}; expected {}",
+                expected.label()
+            )
+        })?;
+        let val = parse_f64(raw, key)?;
+        let scaled = val * scale;
+        if !scaled.is_finite() {
+            return Err(format!("{key} is not finite: {raw:?} {unit}"));
+        }
+        Ok(scaled)
     }
 
     /// An optional row's value for one fingering: `at.<fingering>.<key>` replaces KEY, `-` means no row.
     fn option(&self, key: &str, fingering: &str) -> Lowered<Option<&str>> {
-        let value = self
-            .get(&format!("at.{fingering}.{key}"))
-            .or_else(|| self.get(key));
+        let override_key = format!("at.{fingering}.{key}");
+        let value = self.get(&override_key).or_else(|| self.get(key));
         match value {
             None | Some("-") => Ok(None),
             Some("") | Some("UNKNOWN") => Err(format!(
@@ -144,6 +328,97 @@ impl Description {
             )),
             Some(value) => Ok(Some(value)),
         }
+    }
+
+    /// Same as [`Self::option`], also validating and converting its declared unit column.
+    fn option_si(&self, key: &str, fingering: &str, expected: UnitKind) -> Lowered<Option<String>> {
+        let override_key = format!("at.{fingering}.{key}");
+        let active_key = if self.has(&override_key) {
+            override_key.as_str()
+        } else if self.has(key) {
+            key
+        } else {
+            return Ok(None);
+        };
+        match self.get(active_key) {
+            None | Some("-") => Ok(None),
+            Some("") | Some("UNKNOWN") => Err(format!(
+                "description key {key} is empty or UNKNOWN and cannot be lowered"
+            )),
+            Some(_) => self.si_str(active_key, expected).map(Some),
+        }
+    }
+}
+
+/// Resolve description-borne environment gas declarations (`environment.gas_record`,
+/// `environment.gas_component.<species>`, `environment.gas_water`, `environment.gas_phase`)
+/// into the same validated [`super::thermochemical::Options`] accepted from CLI flags.
+pub(super) fn description_gas_options(
+    desc: &Description,
+    root: &Path,
+) -> Lowered<Option<super::thermochemical::Options>> {
+    if !desc.has_prefix("environment.gas_") {
+        return Ok(None);
+    }
+    let mut record = None;
+    let mut components = Vec::new();
+    let mut water = None;
+    let mut phase = None;
+    for key in desc.keys.keys() {
+        let Some(suffix) = key.strip_prefix("environment.gas_") else {
+            continue;
+        };
+        let value = desc.need(key)?;
+        if value == "-" {
+            continue;
+        }
+        if suffix == "record" {
+            record = Some(root.join(value));
+        } else if suffix == "water" {
+            water = Some(if value == "none" {
+                None
+            } else {
+                Some(SpeciesId::new(value).map_err(|e| format!("environment.gas_water: {e}"))?)
+            });
+        } else if suffix == "phase" {
+            phase = Some(match value {
+                "frozen" => ThermochemicalPhase::FrozenGas,
+                "liquid-water" => ThermochemicalPhase::LiquidWaterLimit,
+                _ => {
+                    return Err(format!(
+                        "environment.gas_phase must be 'frozen' or 'liquid-water', got {value:?}"
+                    ));
+                }
+            });
+        } else if let Some(species) = suffix.strip_prefix("component.") {
+            if species.is_empty() {
+                return Err(format!(
+                    "{key} must name a species after environment.gas_component."
+                ));
+            }
+            let parts: Vec<&str> = value.split_whitespace().collect();
+            if parts.len() != 3 {
+                return Err(format!(
+                    "{key} must list 3 pack paths (SPECIES NASA9 TRANSPORT), got {}",
+                    parts.len()
+                ));
+            }
+            components.push([
+                root.join(parts[0]),
+                root.join(parts[1]),
+                root.join(parts[2]),
+            ]);
+        } else {
+            return Err(format!(
+                "unknown gas environment key {key}; expected environment.gas_record, environment.gas_component.<species>, environment.gas_water or environment.gas_phase"
+            ));
+        }
+    }
+    let opts = super::thermochemical::Options::from_parts(record, components, water, phase)?;
+    if opts.has_any_gas_flags() {
+        Ok(Some(opts))
+    } else {
+        Ok(None)
     }
 }
 
@@ -350,10 +625,10 @@ fn holes_of(
         }
         let mut q = q.clone();
         if omitted.contains(&number) && !q.contains_key(height) {
-            if let Some(unprinted) = desc.get("tonehole.height_unprinted_m") {
+            if desc.has("tonehole.height_unprinted_m") {
                 q.insert(
                     height.to_owned(),
-                    parse_f64(unprinted, "tonehole.height_unprinted_m")?,
+                    desc.si_number("tonehole.height_unprinted_m", UnitKind::Length)?,
                 );
             }
         }
@@ -420,7 +695,7 @@ fn mouthpiece_segments(desc: &Description, dims: &Dimensions) -> Lowered<Vec<Str
         records.push(format!(
             "cylinder {} {}",
             num(r_out),
-            desc.need("mouthpiece.barrel_pull_m")?
+            desc.si_str("mouthpiece.barrel_pull_m", UnitKind::Length)?
         ));
     }
     Ok(records)
@@ -524,6 +799,12 @@ fn pressure_curve(desc: &Description, root: &Path) -> Lowered<Option<Vec<(i32, f
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CardFormat {
+    V1,
+    V2,
+}
+
 fn pressure_for(
     desc: &Description,
     curve: Option<&[(i32, f64)]>,
@@ -532,7 +813,7 @@ fn pressure_for(
     step: f64,
 ) -> Lowered<(f64, &'static str)> {
     let Some(curve) = curve else {
-        let value = desc.number("reed.operating_blowing_pa")?;
+        let value = desc.si_number("reed.operating_blowing_pa", UnitKind::Pressure)?;
         return Ok((
             (value / step).round_ties_even() * step,
             "fixed-operating-point",
@@ -586,21 +867,21 @@ fn pressure_for(
 }
 
 fn gesture(desc: &Description, pressure: f64) -> Lowered<String> {
-    let attack = desc.number("gesture.attack_s")?;
-    let mut start = desc.number("gesture.attack_start_s")?;
+    let attack = desc.si_number("gesture.attack_s", UnitKind::Time)?;
+    let mut start = desc.si_number("gesture.attack_start_s", UnitKind::Time)?;
     if desc.has("tongue.contact_duration_s") {
-        start = round10(start - desc.number("tongue.contact_duration_s")?);
+        start = round10(start - desc.si_number("tongue.contact_duration_s", UnitKind::Time)?);
         if start < 0.0 {
             return Err("tongue.contact_duration_s exceeds gesture.attack_start_s".into());
         }
     }
-    let release_at = desc.number("gesture.release_start_s")?;
-    let release = desc.number("gesture.release_s")?;
+    let release_at = desc.si_number("gesture.release_start_s", UnitKind::Time)?;
+    let release = desc.si_number("gesture.release_s", UnitKind::Time)?;
+    let control_rate = desc.si_str("gesture.control_rate_hz", UnitKind::Frequency)?;
     Ok(format!(
-        "frankensim-gesture-schedule-v1\ncontrol_rate_hz\t{}\n\
+        "frankensim-gesture-schedule-v1\ncontrol_rate_hz\t{control_rate}\n\
          tracks\t1\ntrack\tblow\tblowing-pressure\ninitial\tpressure-pa\t0e0\nevents\t2\n\
          event\t{}\t{}\tpressure-pa\t{}\nevent\t{}\t{}\tpressure-pa\t0e0\n",
-        desc.need("gesture.control_rate_hz")?,
         exp(start),
         exp(attack),
         exp(pressure),
@@ -609,95 +890,135 @@ fn gesture(desc: &Description, pressure: f64) -> Lowered<String> {
     ))
 }
 
-fn tongue_record(desc: &Description) -> Lowered<String> {
+fn tongue_fields(desc: &Description) -> Lowered<Option<[String; 5]>> {
     if !desc.has("tongue.contact_area_m2") {
-        return Ok(String::new());
+        return Ok(None);
     }
-    let area_t = desc.number("tongue.contact_area_m2")?;
-    let area_r = desc.number("reed.effective_area_m2")?;
-    let force_n = desc.number("tongue.contact_force_n")?;
-    let release_start = desc.number("gesture.attack_start_s")?;
-    let contact_duration = desc.number("tongue.contact_duration_s")?;
+    let area_t = desc.si_number("tongue.contact_area_m2", UnitKind::Area)?;
+    let area_r = desc.si_number("reed.effective_area_m2", UnitKind::Area)?;
+    let force_n = desc.si_number("tongue.contact_force_n", UnitKind::Force)?;
+    let release_start = desc.si_number("gesture.attack_start_s", UnitKind::Time)?;
+    let contact_duration = desc.si_number("tongue.contact_duration_s", UnitKind::Time)?;
     let unload_start = round10(release_start - contact_duration);
-    let unload_s = desc.number("gesture.attack_s")?;
-    let release_s = desc.number("tongue.release_s")?;
+    let unload_s = desc.si_number("gesture.attack_s", UnitKind::Time)?;
+    let release_s = desc.si_number("tongue.release_s", UnitKind::Time)?;
     if unload_start < 0.0 || unload_start + unload_s > release_start {
         return Err(
             "tongue contact window does not enclose the pre-release mouth-pressure ramp".into(),
         );
     }
-    Ok(format!(
-        "tongue_contact {} {} {} {} {}\n",
+    Ok(Some([
         num(area_t),
         num(area_r),
         num(force_n),
         num(release_start),
-        num(release_s)
-    ))
+        num(release_s),
+    ]))
+}
+
+fn tongue_record(desc: &Description, format: CardFormat) -> Lowered<String> {
+    let Some([area_t, area_r, force_n, release_start, release_s]) = tongue_fields(desc)? else {
+        return Ok(String::new());
+    };
+    Ok(match format {
+        CardFormat::V1 => {
+            format!("tongue_contact {area_t} {area_r} {force_n} {release_start} {release_s}\n")
+        }
+        CardFormat::V2 => format!(
+            "tongue_contact contact_area={area_t}m2 reed_area={area_r}m2 force={force_n}N release_start={release_start}s release_duration={release_s}s\n"
+        ),
+    })
 }
 
 /// The `reed` values: literal mechanical parameters, or the per-area set of Chatziioannou and van
 /// Walstijn (closing pressure K_a h0, mass m_a S_r, stiffness K_a S_r, damping g / (2 sqrt(K_a/m_a))).
-fn reed_values(desc: &Description) -> Lowered<String> {
-    let height = desc.need("reed.rest_opening_m")?;
-    let width = desc.need("reed.width_m")?;
+fn reed_six(desc: &Description) -> Lowered<[String; 6]> {
+    let height = desc.si_str("reed.rest_opening_m", UnitKind::Length)?;
+    let width = desc.si_str("reed.width_m", UnitKind::Length)?;
     if !desc.has("reed.stiffness_per_area_pa_m") {
-        let mut fields = vec![height, width];
-        for key in [
-            "reed.closing_pressure_pa",
-            "reed.mass_kg",
-            "reed.stiffness_n_m",
-            "reed.damping_ratio",
-        ] {
-            fields.push(desc.need(key)?);
-        }
-        return Ok(fields.join(" "));
+        return Ok([
+            height,
+            width,
+            desc.si_str("reed.closing_pressure_pa", UnitKind::Pressure)?,
+            desc.si_str("reed.mass_kg", UnitKind::Mass)?,
+            desc.si_str("reed.stiffness_n_m", UnitKind::Stiffness)?,
+            desc.need("reed.damping_ratio")?.to_owned(),
+        ]);
     }
-    let h0 = parse_f64(height, "reed.rest_opening_m")?;
-    let area = desc.number("reed.effective_area_m2")?;
-    let k_a = desc.number("reed.stiffness_per_area_pa_m")?;
-    let m_a = desc.number("reed.mass_per_area_kg_m2")?;
-    let g = desc.number("reed.damping_rate_1_s")?;
+    let h0 = parse_f64(&height, "reed.rest_opening_m")?;
+    let area = desc.si_number("reed.effective_area_m2", UnitKind::Area)?;
+    let k_a = desc.si_number("reed.stiffness_per_area_pa_m", UnitKind::StiffnessPerArea)?;
+    let m_a = desc.si_number("reed.mass_per_area_kg_m2", UnitKind::MassPerArea)?;
+    let g = desc.si_number("reed.damping_rate_1_s", UnitKind::Rate)?;
     let closing = k_a * h0;
-    if let Some(cap) = desc.get("reed.tip_opening_cap_m") {
-        if h0 > parse_f64(cap, "reed.tip_opening_cap_m")? {
+    if desc.has("reed.tip_opening_cap_m") {
+        let cap = desc.si_number("reed.tip_opening_cap_m", UnitKind::Length)?;
+        if h0 > cap {
             return Err(format!(
-                "equilibrium reed opening {} m exceeds tip opening cap {cap} m",
-                py_repr(h0)?
+                "equilibrium reed opening {} m exceeds tip opening cap {} m",
+                py_repr(h0)?,
+                desc.need("reed.tip_opening_cap_m")?
             ));
         }
     }
     let stiffness = k_a * area;
     let mass = m_a * area;
     let zeta = g / (2.0 * (k_a / m_a).sqrt());
-    Ok(format!(
-        "{} {width} {} {} {} {}",
+    Ok([
         num(h0),
+        width,
         num(closing),
         py_repr(mass)?,
         py_repr(stiffness)?,
-        py_repr(zeta)?
-    ))
+        py_repr(zeta)?,
+    ])
 }
 
-fn reed_record(desc: &Description, fingering: &str) -> Lowered<String> {
-    let record = reed_values(desc)?;
-    let Some(stiffness) = desc.option("reed.lay_stiffness", fingering)? else {
-        return Ok(record);
+fn reed_record(desc: &Description, fingering: &str, format: CardFormat) -> Lowered<String> {
+    let [h0, width, closing, mass, stiffness, zeta] = reed_six(desc)?;
+    let lay = if let Some(lay_k) =
+        desc.option_si("reed.lay_stiffness", fingering, UnitKind::LayStiffness)?
+    {
+        let lay_unit = desc
+            .unit(&format!("at.{fingering}.reed.lay_stiffness"))
+            .or_else(|| desc.unit("reed.lay_stiffness"))
+            .unwrap_or("N/m^a");
+        let exp_s = desc.need("reed.lay_exponent")?.to_owned();
+        let onset = desc.si_str("reed.lay_onset_m", UnitKind::Length)?;
+        let loss = desc.si_str("reed.lay_loss_s_per_m", UnitKind::LayLoss)?;
+        Some((lay_k, lay_unit.to_owned(), exp_s, onset, loss))
+    } else {
+        None
     };
-    let mut lay = vec![stiffness];
-    for key in [
-        "reed.lay_exponent",
-        "reed.lay_onset_m",
-        "reed.lay_loss_s_per_m",
-    ] {
-        lay.push(desc.need(key)?);
-    }
-    Ok(format!("{record} {}", lay.join(" ")))
+    Ok(match format {
+        CardFormat::V1 => {
+            let mut row = format!("{h0} {width} {closing} {mass} {stiffness} {zeta}");
+            if let Some((lay_k, _, exp_s, onset, loss)) = lay {
+                row.push_str(&format!(" {lay_k} {exp_s} {onset} {loss}"));
+            }
+            row
+        }
+        CardFormat::V2 => {
+            let mut row = format!(
+                "rest_opening={h0}m width={width}m closing_pressure={closing}Pa mass={mass}kg stiffness={stiffness}N/m damping_ratio={zeta}"
+            );
+            if let Some((lay_k, lay_unit, exp_s, onset, loss)) = lay {
+                row.push_str(&format!(
+                    " lay_stiffness={lay_k}{lay_unit} lay_exponent={exp_s} lay_onset={onset}m lay_loss={loss}s/m"
+                ));
+            }
+            row
+        }
+    })
 }
 
 /// One gas declaration as written: a pack (its manifest must exist), a mixture, or T, p and RH.
-fn gas_record(desc: &Description, prefix: &str, root: &Path) -> Lowered<String> {
+fn gas_record(
+    desc: &Description,
+    prefix: &str,
+    root: &Path,
+    format: CardFormat,
+) -> Lowered<String> {
     let pack_key = format!("{prefix}.gas_pack");
     if desc.has(&pack_key) {
         let pack = desc.need(&pack_key)?;
@@ -710,26 +1031,156 @@ fn gas_record(desc: &Description, prefix: &str, root: &Path) -> Lowered<String> 
                 "missing gas pack manifest data/matdb/seed-v1/{pack}/manifest.tsv"
             ));
         }
-        return Ok(format!("pack {pack}"));
+        return Ok(match format {
+            CardFormat::V1 => format!("pack {pack}"),
+            CardFormat::V2 => format!("pack={pack}"),
+        });
     }
-    let field = |name: &str| desc.need(&format!("{prefix}.{name}"));
+    let temp = desc.si_str(&format!("{prefix}.temperature_k"), UnitKind::Temperature)?;
+    let press = desc.si_str(&format!("{prefix}.pressure_pa"), UnitKind::Pressure)?;
     if desc.has(&format!("{prefix}.composition")) {
-        return Ok(format!(
-            "mixture {} {} {}",
-            field("temperature_k")?,
-            field("pressure_pa")?,
-            field("composition")?
-        ));
+        let comp = desc.need(&format!("{prefix}.composition"))?;
+        return Ok(match format {
+            CardFormat::V1 => format!("mixture {temp} {press} {comp}"),
+            CardFormat::V2 => {
+                let words: Vec<&str> = comp.split_whitespace().collect();
+                if words.len() < 4 {
+                    return Err(format!(
+                        "{prefix}.composition must start with '<basis> <count> <species> <fraction> ...'"
+                    ));
+                }
+                let basis = words[0];
+                let count: usize = words[1]
+                    .parse()
+                    .map_err(|_| format!("{prefix}.composition count is not an integer"))?;
+                if words.len() != 2 + 2 * count {
+                    return Err(format!(
+                        "{prefix}.composition declares {count} species but has {} trailing tokens",
+                        words.len() - 2
+                    ));
+                }
+                let mut sp_names = Vec::with_capacity(count);
+                let mut sp_kv = Vec::with_capacity(count);
+                for pair in words[2..].chunks_exact(2) {
+                    sp_names.push(pair[0]);
+                    sp_kv.push(format!("{}={}", pair[0], pair[1]));
+                }
+                format!(
+                    "temperature={temp}K pressure={press}Pa basis={basis} species={} {}",
+                    sp_names.join(","),
+                    sp_kv.join(" ")
+                )
+            }
+        });
     }
-    Ok(format!(
-        "{} {} {}",
-        field("temperature_k")?,
-        field("pressure_pa")?,
-        field("relative_humidity")?
-    ))
+    let rh = desc.need(&format!("{prefix}.relative_humidity"))?;
+    Ok(match format {
+        CardFormat::V1 => format!("{temp} {press} {rh}"),
+        CardFormat::V2 => format!("temperature={temp}K pressure={press}Pa relative_humidity={rh}"),
+    })
 }
 
-fn gas_field_rows(desc: &Description) -> Lowered<String> {
+fn observer_row(desc: &Description, format: CardFormat) -> Lowered<String> {
+    let has_record = desc.has("observer.record");
+    let has_named = desc.has("observer.kind")
+        || desc.has("observer.x_m")
+        || desc.has("observer.y_m")
+        || desc.has("observer.z_m")
+        || desc.has("observer.distance_m");
+    if has_record && has_named {
+        return Err(
+            "description cannot declare both positional observer.record and named observer.kind / observer.* coordinates".into(),
+        );
+    }
+    if has_named {
+        let kind = desc.need("observer.kind")?;
+        return match kind {
+            "baffled_outlet" => {
+                let x = desc.si_str("observer.x_m", UnitKind::Length)?;
+                let y = desc.si_str("observer.y_m", UnitKind::Length)?;
+                let z = desc.si_str("observer.z_m", UnitKind::Length)?;
+                let r = desc.need("observer.radial_rings")?;
+                let a = desc.need("observer.angular_points")?;
+                let f = desc.si_str("observer.band_top_hz", UnitKind::Frequency)?;
+                Ok(match format {
+                    CardFormat::V1 => format!("baffled_outlet {x} {y} {z} {r} {a} {f}"),
+                    CardFormat::V2 => format!(
+                        "baffled_outlet x={x}m y={y}m z={z}m radial_rings={r} angular_points={a} band_top={f}Hz"
+                    ),
+                })
+            }
+            "listener_m" | "listener" => {
+                let d = desc.si_str("observer.distance_m", UnitKind::Length)?;
+                Ok(match format {
+                    CardFormat::V1 => format!("listener_m {d}"),
+                    CardFormat::V2 => format!("listener distance={d}m"),
+                })
+            }
+            other => Err(format!(
+                "observer.kind must be 'baffled_outlet' or 'listener_m', got {other:?}"
+            )),
+        };
+    }
+    let raw = desc.need("observer.record")?;
+    if format == CardFormat::V1 {
+        return Ok(raw.to_owned());
+    }
+    let words: Vec<&str> = raw.split_whitespace().collect();
+    match words.as_slice() {
+        ["baffled_outlet", x, y, z, r, a, f] => Ok(format!(
+            "baffled_outlet x={x}m y={y}m z={z}m radial_rings={r} angular_points={a} band_top={f}Hz"
+        )),
+        ["listener_m", d] => Ok(format!("listener distance={d}m")),
+        _ => Err(format!(
+            "observer.record {raw:?} cannot be lowered to named v2 parameters"
+        )),
+    }
+}
+
+fn compile_limits_row(desc: &Description, format: CardFormat) -> Lowered<String> {
+    let has_pos = desc.has("compile_limits");
+    let has_named = desc.has("compile.max_work") || desc.has("compile.max_controls");
+    if has_pos && has_named {
+        return Err(
+            "description cannot declare both compile_limits and named compile.max_work / compile.max_controls".into(),
+        );
+    }
+    let (work, controls) = if has_named {
+        (
+            desc.need("compile.max_work")?.to_owned(),
+            desc.need("compile.max_controls")?.to_owned(),
+        )
+    } else {
+        let raw = desc.need("compile_limits")?;
+        let words: Vec<&str> = raw.split_whitespace().collect();
+        let &[w, c] = words.as_slice() else {
+            return Err(format!(
+                "compile_limits must have MAX_WORK MAX_CONTROLS, got {raw:?}"
+            ));
+        };
+        (w.to_owned(), c.to_owned())
+    };
+    Ok(match format {
+        CardFormat::V1 => format!("compile_limits {work} {controls}"),
+        CardFormat::V2 => format!("compile_limits max_work={work} max_controls={controls}"),
+    })
+}
+
+fn segment_to_v2(row: &str) -> Lowered<String> {
+    let words: Vec<&str> = row.split_whitespace().collect();
+    match words.as_slice() {
+        ["cylinder", r, l] => Ok(format!("cylinder radius={r}m length={l}m")),
+        ["cone", r0, r1, l] => Ok(format!(
+            "cone inlet_radius={r0}m outlet_radius={r1}m length={l}m"
+        )),
+        ["hole", hr, ch, br, op] => Ok(format!(
+            "hole radius={hr}m chimney_height={ch}m bore_radius={br}m opening={op}"
+        )),
+        _ => Err(format!("unexpected lowered segment record {row:?}")),
+    }
+}
+
+fn gas_field_rows(desc: &Description, format: CardFormat) -> Lowered<String> {
     if !desc.has("bore.gas_field_mode") {
         return Ok(String::new());
     }
@@ -755,40 +1206,74 @@ fn gas_field_rows(desc: &Description) -> Lowered<String> {
             species.len()
         ));
     }
-    let mut rows = format!(
-        "gas_field {} {} {} {} {} {}\n",
-        desc.need("bore.gas_field_mode")?,
-        desc.need("bore.gas_field_steps")?,
-        stations.len(),
-        desc.need("bore.gas_field_basis")?,
-        species.len(),
-        species.join(" ")
-    );
+    let mode = desc.need("bore.gas_field_mode")?;
+    let steps = desc.need("bore.gas_field_steps")?;
+    let basis = desc.need("bore.gas_field_basis")?;
+    let mut rows = match format {
+        CardFormat::V1 => format!(
+            "gas_field {mode} {steps} {} {basis} {} {}\n",
+            stations.len(),
+            species.len(),
+            species.join(" ")
+        ),
+        CardFormat::V2 => format!(
+            "gas_field mode={mode} steps={steps} stations={} basis={basis} species={}\n",
+            stations.len(),
+            species.join(",")
+        ),
+    };
     for station in stations {
-        rows.push_str(&format!("gas_station {station}\n"));
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("gas_station {station}\n")),
+            CardFormat::V2 => {
+                let toks: Vec<&str> = station.split_whitespace().collect();
+                rows.push_str(&format!(
+                    "gas_station x={}m temperature={}K",
+                    toks[0], toks[1]
+                ));
+                for (sp, frac) in species.iter().zip(&toks[2..]) {
+                    rows.push_str(&format!(" {sp}={frac}"));
+                }
+                rows.push('\n');
+            }
+        }
     }
     Ok(rows)
 }
 
 /// The rows between the bore and compile_limits, in the order the reed parser reads them.
-fn tail_rows(desc: &Description, records: &[String], fingering: &str) -> Lowered<String> {
-    let mut rows = gas_field_rows(desc)?;
+fn tail_rows(
+    desc: &Description,
+    records: &[String],
+    fingering: &str,
+    format: CardFormat,
+) -> Lowered<String> {
+    let mut rows = gas_field_rows(desc, format)?;
     if desc.has("tonehole.interaction_law") {
-        rows.push_str(&format!(
-            "open_hole_interaction {} {}\n",
-            desc.need("tonehole.interaction_law")?,
-            desc.need("tonehole.interaction_epsilon")?
-        ));
+        let law = desc.need("tonehole.interaction_law")?;
+        let eps = desc.need("tonehole.interaction_epsilon")?;
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("open_hole_interaction {law} {eps}\n")),
+            CardFormat::V2 => {
+                rows.push_str(&format!("open_hole_interaction law={law} epsilon={eps}\n"))
+            }
+        }
     }
     if let Some(lengths) = desc.option("tonehole.lengths", fingering)? {
-        rows.push_str(&format!("tonehole_lengths {lengths}\n"));
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("tonehole_lengths {lengths}\n")),
+            CardFormat::V2 => rows.push_str(&format!("tonehole_lengths law={lengths}\n")),
+        }
     }
     if desc.has("reed.constriction_noise_seed") {
-        rows.push_str(&format!(
-            "constriction_noise {} {}\n",
-            desc.need("reed.constriction_noise_seed")?,
-            desc.need("reed.constriction_noise_duct_radius_m")?
-        ));
+        let seed = desc.need("reed.constriction_noise_seed")?;
+        let rad = desc.si_str("reed.constriction_noise_duct_radius_m", UnitKind::Length)?;
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("constriction_noise {seed} {rad}\n")),
+            CardFormat::V2 => rows.push_str(&format!(
+                "constriction_noise seed={seed} duct_radius={rad}m\n"
+            )),
+        }
     }
     if let Some(orifice) = desc.option("tonehole.orifice_holes", fingering)? {
         if orifice != "open" {
@@ -805,7 +1290,10 @@ fn tail_rows(desc: &Description, records: &[String], fingering: &str) -> Lowered
                 "tonehole.orifice_holes open on fingering {fingering}, which opens no hole"
             ));
         }
-        rows.push_str(&format!("open_hole_orifice {count}\n"));
+        match format {
+            CardFormat::V1 => rows.push_str(&format!("open_hole_orifice {count}\n")),
+            CardFormat::V2 => rows.push_str(&format!("open_hole_orifice holes={count}\n")),
+        }
     }
     Ok(rows)
 }
@@ -816,42 +1304,72 @@ fn performance(
     pressure: f64,
     fingering: &str,
     root: &Path,
+    format: CardFormat,
 ) -> Lowered<String> {
-    let rate: u32 = desc
-        .need("audio.rate_hz")?
-        .parse()
-        .map_err(|_| "audio.rate_hz is not a whole number")?;
-    let samples = (desc.number("audio.duration_s")? * f64::from(rate)).round_ties_even();
+    let rate_f = desc.si_number("audio.rate_hz", UnitKind::Frequency)?;
+    if rate_f <= 0.0 || rate_f.fract() != 0.0 || rate_f > f64::from(u32::MAX) {
+        return Err("audio.rate_hz is not a whole number".into());
+    }
+    let rate = rate_f as u32;
+    let samples =
+        (desc.si_number("audio.duration_s", UnitKind::Time)? * f64::from(rate)).round_ties_even();
     if !(0.0..=9.0e15).contains(&samples) {
         return Err(format!("audio.duration_s gives {samples} samples"));
     }
     let samples = samples as u64;
-    let mut reed = reed_record(desc, fingering)?;
-    if let Some(channel) = desc.option("reed.channel_length_m", fingering)? {
-        reed.push_str(&format!("\nslit_length {channel}"));
+    let full_scale = desc.si_str("audio.full_scale_pa", UnitKind::Pressure)?;
+    let mut reed = reed_record(desc, fingering, format)?;
+    if let Some(channel) = desc.option_si("reed.channel_length_m", fingering, UnitKind::Length)? {
+        match format {
+            CardFormat::V1 => reed.push_str(&format!("\nslit_length {channel}")),
+            CardFormat::V2 => reed.push_str(&format!("\nslit_length length={channel}m")),
+        }
     }
     let exterior = if desc.has_prefix("exterior.") {
-        format!("exterior {}\n", gas_record(desc, "exterior", root)?)
+        format!("exterior {}\n", gas_record(desc, "exterior", root, format)?)
     } else {
         String::new()
     };
     let observer_law = if desc.has("observer.law") {
-        format!("observer_law {}\n", desc.need("observer.law")?)
+        let law = desc.need("observer.law")?;
+        match format {
+            CardFormat::V1 => format!("observer_law {law}\n"),
+            CardFormat::V2 => format!("observer_law law={law}\n"),
+        }
     } else {
         String::new()
     };
+    let termination = desc.need("observer.termination")?;
+    let observer = observer_row(desc, format)?;
+    let compile = compile_limits_row(desc, format)?;
+    let (schema, audio_row, term_row, seg_head, seg_body) = match format {
+        CardFormat::V1 => (
+            REED_PERFORMANCE_SCHEMA,
+            format!("audio {rate} {samples} {full_scale}"),
+            format!("termination {termination}"),
+            format!("segments {}", records.len()),
+            records.join("\n"),
+        ),
+        CardFormat::V2 => {
+            let v2_segs = records
+                .iter()
+                .map(|r| segment_to_v2(r))
+                .collect::<Lowered<Vec<_>>>()?;
+            (
+                REED_PERFORMANCE_SCHEMA_V2,
+                format!("audio rate={rate}Hz samples={samples} full_scale={full_scale}Pa"),
+                format!("termination kind={termination}"),
+                format!("segments count={}", v2_segs.len()),
+                v2_segs.join("\n"),
+            )
+        }
+    };
     Ok(format!(
-        "frankensim-reed-performance-v1\naudio {rate} {samples} {}\nambient {}\nreed {reed}\n{}{}\n\
-         {exterior}{observer_law}termination {}\nsegments {}\n{}\n{}compile_limits {}\nschedule\n{}",
-        desc.need("audio.full_scale_pa")?,
-        gas_record(desc, "ambient", root)?,
-        tongue_record(desc)?,
-        desc.need("observer.record")?,
-        desc.need("observer.termination")?,
-        records.len(),
-        records.join("\n"),
-        tail_rows(desc, records, fingering)?,
-        desc.need("compile_limits")?,
+        "{schema}\n{audio_row}\nambient {}\nreed {reed}\n{}{observer}\n\
+         {exterior}{observer_law}{term_row}\n{seg_head}\n{seg_body}\n{}{compile}\nschedule\n{}",
+        gas_record(desc, "ambient", root, format)?,
+        tongue_record(desc, format)?,
+        tail_rows(desc, records, fingering, format)?,
         gesture(desc, pressure)?,
     ))
 }
@@ -931,10 +1449,21 @@ fn fingerings(desc: &Description, root: &Path) -> Lowered<Vec<Fingering>> {
 }
 
 /// The cards (file name, text) of every fingering, or of the one named, and their index.tsv text.
+#[cfg(test)]
 pub(super) fn lower(
     desc: &Description,
     root: &Path,
     wanted: Option<&str>,
+) -> Lowered<(Vec<(String, String)>, String)> {
+    lower_cards(desc, root, wanted, CardFormat::V1)
+}
+
+/// Lower to either v1 (positional, byte-identical to committed cards) or v2 (named, dimensioned).
+pub(super) fn lower_cards(
+    desc: &Description,
+    root: &Path,
+    wanted: Option<&str>,
+    format: CardFormat,
 ) -> Lowered<(Vec<(String, String)>, String)> {
     let specimen = root.join(desc.need("specimen_dir")?);
     let dims = dimensions(&specimen)?;
@@ -944,7 +1473,7 @@ pub(super) fn lower(
         .need("player.extrapolation_semitones_max")?
         .parse()
         .map_err(|_| "player.extrapolation_semitones_max is not a whole number")?;
-    let step = desc.number("player.pressure_round_pa")?;
+    let step = desc.si_number("player.pressure_round_pa", UnitKind::Pressure)?;
     let level = desc.need("player.level")?;
     let prefix = desc.need("output.prefix")?;
     let mut cards: Vec<(String, String)> = Vec::new();
@@ -985,7 +1514,7 @@ pub(super) fn lower(
         ));
         cards.push((
             name,
-            performance(desc, &records, pressure, &row.name, root)?,
+            performance(desc, &records, pressure, &row.name, root, format)?,
         ));
     }
     if let Some(name) = wanted.filter(|_| cards.is_empty()) {
@@ -1007,19 +1536,51 @@ fn write_new(path: &Path, bytes: &[u8]) -> Lowered<()> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn extract_format_flag(args: &[String]) -> Lowered<(CardFormat, Vec<String>)> {
+    let mut format = CardFormat::V2;
+    let mut seen = false;
+    let mut remaining = Vec::with_capacity(args.len());
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--format" {
+            if seen {
+                return Err("--format may only be supplied once".into());
+            }
+            seen = true;
+            let value = iter
+                .next()
+                .map(String::as_str)
+                .ok_or("--format requires v1 or v2")?;
+            format = match value {
+                "v1" => CardFormat::V1,
+                "v2" => CardFormat::V2,
+                _ => return Err(format!("--format must be v1 or v2, got {value:?}")),
+            };
+        } else {
+            remaining.push(arg.clone());
+        }
+    }
+    Ok((format, remaining))
+}
+
 pub(super) fn run(args: &[String], gas_options: &super::thermochemical::Options) -> Lowered<()> {
-    let usage = "usage: music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [wind options] | DESCRIPTION.tsv --lower OUTDIR";
+    let usage = "usage: music_render instrument DESCRIPTION.tsv FINGERING OUT.wav [--format v1|v2] [wind options] | DESCRIPTION.tsv --lower OUTDIR | DESCRIPTION.tsv --lower-v2 OUTDIR";
     let (Some(description), Some(second), Some(third)) = (args.first(), args.get(1), args.get(2))
     else {
         return Err(usage.into());
     };
     let root = std::env::current_dir().map_err(|e| format!("working directory: {e}"))?;
     let desc = Description::parse(&read_text(Path::new(description))?, description)?;
-    if second == "--lower" {
+    if second == "--lower" || second == "--lower-v2" {
         if args.len() != 3 {
             return Err(usage.into());
         }
-        let (cards, index) = lower(&desc, &root, None)?;
+        let format = if second == "--lower-v2" {
+            CardFormat::V2
+        } else {
+            CardFormat::V1
+        };
+        let (cards, index) = lower_cards(&desc, &root, None, format)?;
         let dir = Path::new(third);
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for (name, text) in &cards {
@@ -1027,13 +1588,19 @@ pub(super) fn run(args: &[String], gas_options: &super::thermochemical::Options)
         }
         write_new(&dir.join("index.tsv"), index.as_bytes())?;
         println!(
-            "{{\"suite\":\"music-render\",\"verdict\":\"lowered\",\"performances\":{},\"dir\":{}}}",
+            "{{\"suite\":\"music-render\",\"verdict\":\"lowered\",\"schema\":{},\"performances\":{},\"dir\":{}}}",
+            super::json::json_string(if format == CardFormat::V2 {
+                REED_PERFORMANCE_SCHEMA_V2
+            } else {
+                REED_PERFORMANCE_SCHEMA
+            }),
             cards.len(),
             super::json::json_string(third)
         );
         return Ok(());
     }
-    let (cards, _) = lower(&desc, &root, Some(second))?;
+    let (format, extra_wind_args) = extract_format_flag(&args[3..])?;
+    let (cards, _) = lower_cards(&desc, &root, Some(second), format)?;
     let card: PathBuf = Path::new(third).with_extension("performance");
     if card == Path::new(third) {
         return Err(format!(
@@ -1045,10 +1612,17 @@ pub(super) fn run(args: &[String], gas_options: &super::thermochemical::Options)
         .to_str()
         .ok_or("the card path must be UTF-8")?
         .to_owned();
-    let wind_args: Vec<String> = std::iter::once(card)
-        .chain(args[2..].iter().cloned())
+    let wind_args: Vec<String> = [card, third.clone()]
+        .into_iter()
+        .chain(extra_wind_args)
         .collect();
-    super::wind_input::run_with_gas_options(&wind_args, gas_options)
+    let desc_gas = if gas_options.has_any_gas_flags() {
+        None
+    } else {
+        description_gas_options(&desc, &root)?
+    };
+    let effective_gas = desc_gas.as_ref().unwrap_or(gas_options);
+    super::wind_input::run_with_gas_options(&wind_args, effective_gas)
 }
 
 #[cfg(test)]
@@ -1209,5 +1783,276 @@ mod tests {
             pressure_for(&desc, None, 62, 1, 1.0).unwrap(),
             (1800.0, "fixed-operating-point")
         );
+    }
+
+    fn oboe_text() -> String {
+        read_text(&root().join("data/instruments/descriptions/oboe/description.tsv")).unwrap()
+    }
+
+    fn duduk_text() -> String {
+        read_text(&root().join("data/instruments/descriptions/duduk/description.tsv")).unwrap()
+    }
+
+    #[test]
+    fn clarinet_oboe_and_duduk_lower_to_named_dimensioned_v2_and_match_v1_exact_and_pcm() {
+        use fs_couple::pcm_wav::observation::{ObservationPolicy, PressureRenderer};
+        use fs_couple::render::schedule::reed::{ReedPerformance, lower_v2_header_to_v1};
+
+        for (label, text, expected_count) in [
+            ("clarinet", clarinet_text(), 24usize),
+            ("oboe", oboe_text(), 14usize),
+            ("duduk", duduk_text(), 11usize),
+        ] {
+            let desc = Description::parse(&text, label).unwrap();
+            let (v1_cards, v1_idx) = lower_cards(&desc, &root(), None, CardFormat::V1).unwrap();
+            let (v2_cards, v2_idx) = lower_cards(&desc, &root(), None, CardFormat::V2).unwrap();
+            assert_eq!(v1_cards.len(), expected_count, "{label}");
+            assert_eq!(v2_cards.len(), expected_count, "{label}");
+            assert_eq!(v1_idx, v2_idx, "{label} index");
+            for ((n1, c1), (n2, c2)) in v1_cards.iter().zip(&v2_cards) {
+                assert_eq!(n1, n2);
+                assert!(c1.starts_with("frankensim-reed-performance-v1\n"));
+                assert!(c2.starts_with("frankensim-reed-performance-v2\n"));
+                let (h1, s1) = c1.split_once("\nschedule\n").unwrap();
+                let (h2, s2) = c2.split_once("\nschedule\n").unwrap();
+                assert_eq!(s1, s2, "{label}/{n2} schedule differs");
+                for line in h2.lines().skip(1) {
+                    for tok in line.split_ascii_whitespace().skip(1) {
+                        assert!(
+                            tok.contains('='),
+                            "{label}/{n2}: positional token {tok:?} in v2 line {line:?}"
+                        );
+                    }
+                }
+                let round_tripped = lower_v2_header_to_v1(h2).unwrap();
+                assert_eq!(round_tripped, h1, "{label}/{n2} v2->v1 header mismatch");
+            }
+        }
+
+        // Fast debug-mode PCM bit-identity on oboe A4 (coarse receiver quadrature so
+        // debug TMM finishes quickly) loading gas packs via description environment rows.
+        let pack_bytes = super::super::wind_input::card_species_pack_bytes();
+        let mut short = oboe_text()
+            .replace("audio.rate_hz\t96000\tHz", "audio.rate_hz\t24000\tHz")
+            .replace(
+                "gesture.control_rate_hz\t48000\tHz",
+                "gesture.control_rate_hz\t24000\tHz",
+            )
+            .replace("audio.duration_s\t2.65\ts", "audio.duration_s\t0.01\ts")
+            .replace(
+                "observer.record\tbaffled_outlet 0 0 0.5 32 128 4800",
+                "observer.record\tbaffled_outlet 0 0 0.5 8 16 2400",
+            )
+            .replace(
+                "gesture.attack_start_s\t0.15\ts",
+                "gesture.attack_start_s\t0.002\ts",
+            )
+            .replace("gesture.attack_s\t0.02\ts", "gesture.attack_s\t0.001\ts")
+            .replace(
+                "gesture.release_start_s\t2.45\ts",
+                "gesture.release_start_s\t0.007\ts",
+            )
+            .replace("gesture.release_s\t0.06\ts", "gesture.release_s\t0.001\ts");
+        let mut map = BTreeMap::new();
+        for (sp, s_bytes, n_bytes, t_bytes) in &pack_bytes {
+            let sp_p = format!("packs/{sp}.species.pack");
+            let n_p = format!("packs/{sp}.nasa9.pack");
+            let t_p = format!("packs/{sp}.transport.pack");
+            short.push_str(&format!(
+                "environment.gas_component.{sp}\t{sp_p} {n_p} {t_p}\tpath\tauthored\t-\n"
+            ));
+            map.insert(PathBuf::from(&sp_p), s_bytes.clone());
+            map.insert(PathBuf::from(&n_p), n_bytes.clone());
+            map.insert(PathBuf::from(&t_p), t_bytes.clone());
+        }
+        short.push_str("environment.gas_water\tH2O\t-\tauthored\t-\n");
+        short.push_str("environment.gas_phase\tfrozen\t-\tauthored\t-\n");
+
+        let sdesc = Description::parse(&short, "oboe-short").unwrap();
+        let env_gas = description_gas_options(&sdesc, Path::new(""))
+            .unwrap()
+            .expect("description gas environment");
+        let loaded_gas = env_gas
+            .load_with(|p| {
+                map.get(p)
+                    .cloned()
+                    .ok_or_else(|| format!("missing test pack {}", p.display()))
+            })
+            .unwrap();
+        let bindings = loaded_gas.bindings();
+        let registry = loaded_gas.registry(&bindings);
+
+        let (s1, _) = lower_cards(&sdesc, &root(), Some("a4"), CardFormat::V1).unwrap();
+        let (s2, _) = lower_cards(&sdesc, &root(), Some("a4"), CardFormat::V2).unwrap();
+        let mut p1 = ReedPerformance::from_bytes_with_gas_sources(
+            s1[0].1.as_bytes(),
+            64,
+            ObservationPolicy::Acceptance,
+            registry.as_ref(),
+        )
+        .unwrap();
+        let mut p2 = ReedPerformance::from_bytes_with_gas_sources(
+            s2[0].1.as_bytes(),
+            64,
+            ObservationPolicy::Acceptance,
+            registry.as_ref(),
+        )
+        .unwrap();
+        assert_eq!(p1.info().sample_rate_hz, p2.info().sample_rate_hz);
+        assert_eq!(p1.info().samples, p2.info().samples);
+        assert_eq!(p1.info().segments, p2.info().segments);
+        assert_eq!(p1.info().tone_holes, p2.info().tone_holes);
+        let mut b1 = vec![0.0_f64; 64];
+        let mut b2 = vec![0.0_f64; 64];
+        p1.block(&mut b1).unwrap();
+        p2.block(&mut b2).unwrap();
+        let bits1: Vec<u64> = b1.iter().map(|x| x.to_bits()).collect();
+        let bits2: Vec<u64> = b2.iter().map(|x| x.to_bits()).collect();
+        assert_eq!(bits1, bits2, "oboe a4 v1 vs v2 PCM bits differ");
+    }
+
+    #[test]
+    fn description_unit_checks_convert_compatible_units_and_refuse_wrong_dimensions() {
+        let base = clarinet_text();
+        // Compatible non-SI units convert to identical v2 cards.
+        let scaled = base
+            .replace(
+                "reed.rest_opening_m\t0.0004\tm",
+                "reed.rest_opening_m\t0.4\tmm",
+            )
+            .replace("audio.rate_hz\t48000\tHz", "audio.rate_hz\t48\tkHz")
+            .replace(
+                "audio.full_scale_pa\t20\tPa",
+                "audio.full_scale_pa\t0.02\tkPa",
+            )
+            .replace("gesture.attack_s\t0.02\ts", "gesture.attack_s\t20\tms");
+        let d_base = Description::parse(&base, "base").unwrap();
+        let d_scaled = Description::parse(&scaled, "scaled").unwrap();
+        let (c_base, _) = lower_cards(&d_base, &root(), Some("e3"), CardFormat::V2).unwrap();
+        let (c_scaled, _) = lower_cards(&d_scaled, &root(), Some("e3"), CardFormat::V2).unwrap();
+        assert_eq!(c_base[0].1, c_scaled[0].1);
+
+        // Wrong physical dimension refuses by exact key name.
+        let bad_unit = base.replace(
+            "reed.rest_opening_m\t0.0004\tm",
+            "reed.rest_opening_m\t0.0004\tPa",
+        );
+        let err = lower_cards(
+            &Description::parse(&bad_unit, "bad").unwrap(),
+            &root(),
+            Some("e3"),
+            CardFormat::V2,
+        )
+        .unwrap_err();
+        assert!(err.contains("reed.rest_opening_m"), "{err}");
+    }
+
+    #[test]
+    fn named_observer_and_compile_keys_match_positional_rows_and_refuse_conflicts() {
+        let base = oboe_text();
+        let d_base = Description::parse(&base, "base").unwrap();
+        let (c_base, _) = lower_cards(&d_base, &root(), Some("a4"), CardFormat::V2).unwrap();
+
+        let named_text = format!(
+            "{}observer.kind\tbaffled_outlet\t-\tauthored\t-\n\
+             observer.x_m\t0\tm\tauthored\t-\n\
+             observer.y_m\t0\tm\tauthored\t-\n\
+             observer.z_m\t0.5\tm\tauthored\t-\n\
+             observer.radial_rings\t32\t-\tauthored\t-\n\
+             observer.angular_points\t128\t-\tauthored\t-\n\
+             observer.band_top_hz\t4800\tHz\tauthored\t-\n\
+             compile.max_work\t600000\t-\tauthored\t-\n\
+             compile.max_controls\t8192\t-\tauthored\t-\n",
+            base.lines()
+                .filter(
+                    |l| !l.starts_with("observer.record\t") && !l.starts_with("compile_limits\t")
+                )
+                .map(|l| format!("{l}\n"))
+                .collect::<String>()
+        );
+        let d_named = Description::parse(&named_text, "named").unwrap();
+        let (c_named, _) = lower_cards(&d_named, &root(), Some("a4"), CardFormat::V2).unwrap();
+        assert_eq!(c_base[0].1, c_named[0].1);
+
+        // Mixing positional observer.record with named observer.kind refuses.
+        let conflict = format!("{base}observer.kind\tbaffled_outlet\t-\tauthored\t-\n");
+        let err = lower_cards(
+            &Description::parse(&conflict, "conflict").unwrap(),
+            &root(),
+            Some("a4"),
+            CardFormat::V2,
+        )
+        .unwrap_err();
+        assert!(err.contains("observer.record"), "{err}");
+    }
+
+    #[test]
+    fn description_environment_gas_packs_resolve_and_refuse_incomplete_declarations() {
+        let base = clarinet_text();
+        assert!(
+            description_gas_options(&Description::parse(&base, "base").unwrap(), &root())
+                .unwrap()
+                .is_none()
+        );
+
+        let with_packs = format!(
+            "{base}\
+             environment.gas_component.N2\tpacks/N2.species.pack packs/N2.nasa9.pack packs/N2.transport.pack\tpath\tauthored\t-\n\
+             environment.gas_component.O2\tpacks/O2.species.pack packs/O2.nasa9.pack packs/O2.transport.pack\tpath\tauthored\t-\n\
+             environment.gas_water\tH2O\t-\tauthored\t-\n\
+             environment.gas_phase\tfrozen\t-\tauthored\t-\n"
+        );
+        let opts = description_gas_options(
+            &Description::parse(&with_packs, "packs").unwrap(),
+            Path::new("/repo"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(opts.component_paths().len(), 2);
+        assert_eq!(
+            opts.component_paths()[0][0],
+            PathBuf::from("/repo/packs/N2.species.pack")
+        );
+        assert_eq!(opts.water_species().map(SpeciesId::as_str), Some("H2O"));
+        assert_eq!(opts.phase_policy(), Some(ThermochemicalPhase::FrozenGas));
+
+        // Missing environment.gas_phase refuses by name.
+        let missing_phase = format!(
+            "{base}\
+             environment.gas_component.N2\ta b c\tpath\tauthored\t-\n\
+             environment.gas_water\tnone\t-\tauthored\t-\n"
+        );
+        let err = description_gas_options(
+            &Description::parse(&missing_phase, "missing_phase").unwrap(),
+            Path::new("/repo"),
+        )
+        .unwrap_err();
+        assert!(err.contains("environment.gas_phase"), "{err}");
+
+        // Wrong path arity refuses by key name.
+        let bad_arity = format!(
+            "{base}\
+             environment.gas_component.N2\tonly_two paths\tpath\tauthored\t-\n\
+             environment.gas_water\tnone\t-\tauthored\t-\n\
+             environment.gas_phase\tfrozen\t-\tauthored\t-\n"
+        );
+        let err = description_gas_options(
+            &Description::parse(&bad_arity, "bad_arity").unwrap(),
+            Path::new("/repo"),
+        )
+        .unwrap_err();
+        assert!(err.contains("environment.gas_component.N2"), "{err}");
+
+        // Mixing environment.gas_record and environment.gas_component.* refuses.
+        let mixed = format!(
+            "{with_packs}\
+             environment.gas_record\tpacks/room.gas\tpath\tauthored\t-\n"
+        );
+        let err = description_gas_options(
+            &Description::parse(&mixed, "mixed").unwrap(),
+            Path::new("/repo"),
+        )
+        .unwrap_err();
+        assert!(err.contains("environment.gas_record"), "{err}");
     }
 }

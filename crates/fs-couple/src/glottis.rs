@@ -3316,7 +3316,12 @@ mod glottis_tests {
         let mut rows = Vec::new();
         for &two_mass in &[false, true] {
             let mut isl = island(two_mass, 1.0);
-            let n = (f64::from(RATE) * 0.6) as usize;
+            // Under Poiseuille viscous loss (e2dd8616d7), 1-DOF at 7.2 kPa takes
+            // ~0.55 s to settle from rest onto its stationary limit cycle, while
+            // two-mass at 1.4 kPa settles well before 0.3 s. Analyze a settled
+            // 0.3 s tail on both islands.
+            let duration_s = if two_mass { 0.6 } else { 0.9 };
+            let n = (f64::from(RATE) * duration_s) as usize;
             // Drive each island ABOVE ITS OWN threshold under the
             // corrected load (1-DOF ~5.8 kPa, two-mass ~0.5 kPa - a
             // shared 1.4 kPa left the 1-DOF sub-threshold and its
@@ -3330,12 +3335,22 @@ mod glottis_tests {
                 flows.push(frame.flow_m3_s);
                 gaps.push(frame.gap_m);
             }
-            let tail = n / 2;
+            let tail = n - (f64::from(RATE) * 0.3) as usize;
             let q = glottal_qois(&flows[tail..], &gaps[tail..], f64::from(RATE));
             assert!(q.f0_hz > 40.0 && q.f0_hz < 500.0, "f0 {:.1} Hz", q.f0_hz);
             assert!(q.open_quotient > 0.0 && q.open_quotient <= 1.0);
             assert!(q.spectral_slope_db_oct.is_finite() && q.spectral_slope_db_oct < 0.0);
-            assert!(q.jitter.is_finite() && q.jitter < 0.2);
+            assert!(
+                q.harmonic_peak_amplitudes[0].is_finite()
+                    && q.harmonic_residual_rms.is_finite()
+                    && q.harmonic_residual_rms < q.harmonic_peak_amplitudes[0],
+                "limit-cycle harmonic periodicity (h1={:.3e}, res={:.3e})",
+                q.harmonic_peak_amplitudes[0],
+                q.harmonic_residual_rms
+            );
+            // `glottis/qois.rs` documents NaN jitter when vocal-tract ripple creates
+            // multiple mean crossings per cycle; bound jitter whenever cycle-labeled.
+            assert!(q.jitter.is_nan() || q.jitter < 0.2, "jitter {:.4}", q.jitter);
             rows.push((two_mass, q));
         }
         for (tm, q) in &rows {

@@ -6,6 +6,22 @@ mod gas_sources;
 #[cfg(test)]
 #[path = "../../render/schedule/reed/field_input/tests/support.rs"]
 mod gas_fixture;
+
+#[cfg(test)]
+pub(super) fn card_species_pack_bytes() -> Vec<(String, Vec<u8>, Vec<u8>, Vec<u8>)> {
+    gas_fixture::card_species()
+        .into_iter()
+        .map(|p| {
+            let name = p.species.association().species().as_str().to_owned();
+            (
+                name,
+                p.species.to_bytes(),
+                p.nasa9.to_bytes(),
+                p.transport.to_bytes(),
+            )
+        })
+        .collect()
+}
 #[path = "wind_input/finite_gas_heat.rs"]
 mod finite_gas_heat;
 #[path = "wind_input/observation_filter.rs"]
@@ -16,7 +32,9 @@ use std::io::{Read, Write};
 use std::path::Path;
 use fs_blake3::ContentHash;
 use fs_couple::pcm_wav::observation::{DecimatedRenderer, ObservationPolicy, PressureRenderer};
-use fs_couple::render::schedule::reed::{OutletLatency, ReedPerformance, REED_PERFORMANCE_SCHEMA};
+use fs_couple::render::schedule::reed::{
+    OutletLatency, REED_PERFORMANCE_SCHEMA, REED_PERFORMANCE_SCHEMA_V2, ReedPerformance,
+};
 use fs_couple::bernoulli_aperture::performance::{ApertureObservation, AperturePerformance, CoupledAperture};
 use fs_couple::bernoulli_aperture::performance::file::{PlateValvePerformance, MAX_PLATE_VALVE_PERFORMANCE_BYTES, PLATE_VALVE_PERFORMANCE_SCHEMA};
 use fs_couple::bernoulli_aperture::radiation::BaffledRadiationLoad;
@@ -1463,7 +1481,12 @@ fn load_with_all_sources(
     flow_tap: Option<(Box<dyn Write + Send>, bool)>,
     outlet_latency: OutletLatency,
 ) -> Result<Loaded, String> {
-    let reed_file = bytes.strip_prefix(REED_PERFORMANCE_SCHEMA.as_bytes()).is_some_and(|rest| rest.starts_with(b"\n"));
+    let reed_file = bytes
+        .strip_prefix(REED_PERFORMANCE_SCHEMA.as_bytes())
+        .is_some_and(|rest| rest.starts_with(b"\n"))
+        || bytes
+            .strip_prefix(REED_PERFORMANCE_SCHEMA_V2.as_bytes())
+            .is_some_and(|rest| rest.starts_with(b"\n"));
     if flow_tap.is_some() && !reed_file && !bytes.starts_with(b"frankensim-flue-performance-v1\n") {
         return Err("--aperture-flows observes flue files (the aperture flows) and reed files (the blade opening and velocity per solver sample) only".into());
     }
@@ -1725,7 +1748,15 @@ fn load_reed_branch(
                 slit.length_m(), gas.temperature, gas.pressure, gas.density, gas.dynamic_viscosity)
         });
         let policy_name=if policy==ObservationPolicy::Acceptance {"acceptance"} else {"diagnostic"};
-        let source_json=format!("\"reed_input\":{{\"schema\":\"{REED_PERFORMANCE_SCHEMA}\",\"observation_policy\":\"{policy_name}\",\"blake3\":\"{}\",\"segments\":{},\"tone_holes\":{},\"massive_reed\":{},\"gesture_events\":{},\"compiled_controls\":{}{observer_json}{slit_json}{observer_receipt}}}",
+        let schema_name = if bytes
+            .strip_prefix(REED_PERFORMANCE_SCHEMA_V2.as_bytes())
+            .is_some_and(|rest| rest.starts_with(b"\n"))
+        {
+            REED_PERFORMANCE_SCHEMA_V2
+        } else {
+            REED_PERFORMANCE_SCHEMA
+        };
+        let source_json=format!("\"reed_input\":{{\"schema\":\"{schema_name}\",\"observation_policy\":\"{policy_name}\",\"blake3\":\"{}\",\"segments\":{},\"tone_holes\":{},\"massive_reed\":{},\"gesture_events\":{},\"compiled_controls\":{}{observer_json}{slit_json}{observer_receipt}}}",
             i.input_hash.to_hex(),i.segments,i.tone_holes,i.massive_reed,i.gesture_events,i.compiled_controls);
         Ok(Loaded{source:Box::new(p),rate:i.sample_rate_hz,samples:i.samples,
             full_scale_pa:i.full_scale_pa,hash:i.input_hash,fixture:"reed-input",source_json,observation_json:None,airway:None})

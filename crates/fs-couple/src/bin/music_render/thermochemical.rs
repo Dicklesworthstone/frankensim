@@ -112,9 +112,76 @@ impl Options {
         Ok((remaining, result))
     }
 
+    /// Construct validated gas options from description-borne environment rows,
+    /// enforcing the exact same component cap, water, and phase admission rules
+    /// as CLI flag extraction.
+    pub fn from_parts(
+        record: Option<PathBuf>,
+        components: Vec<[PathBuf; 3]>,
+        water: Option<Option<SpeciesId>>,
+        phase: Option<ThermochemicalPhase>,
+    ) -> Result<Self, String> {
+        if components.len() > MAX_COMPONENTS {
+            return Err(format!(
+                "environment.gas_component exceeds {MAX_COMPONENTS} components"
+            ));
+        }
+        if record.is_some() && !components.is_empty() {
+            return Err(
+                "environment.gas_record cannot be combined with environment.gas_component.*".into(),
+            );
+        }
+        if !components.is_empty() && water.is_none() {
+            return Err(
+                "environment.gas_component.* requires explicit environment.gas_water".into(),
+            );
+        }
+        if !components.is_empty() && phase.is_none() {
+            return Err(
+                "environment.gas_component.* requires explicit environment.gas_phase".into(),
+            );
+        }
+        if components.is_empty() && (water.is_some() || phase.is_some()) {
+            return Err(
+                "environment.gas_water / environment.gas_phase require explicit environment.gas_component.* packs".into(),
+            );
+        }
+        if phase == Some(ThermochemicalPhase::LiquidWaterLimit)
+            && water.as_ref().is_some_and(Option::is_none)
+        {
+            return Err("liquid-water phase admission needs an explicit water species".into());
+        }
+        Ok(Self {
+            record,
+            components,
+            water,
+            phase,
+        })
+    }
+
     /// Whether these explicit options would resolve source data outside the input.
     pub fn uses_external_files(&self) -> bool {
         self.record.is_some() || !self.components.is_empty()
+    }
+
+    /// Whether any gas flag (record, component, water, or phase) was supplied.
+    pub fn has_any_gas_flags(&self) -> bool {
+        self.uses_external_files() || self.water.is_some() || self.phase.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn component_paths(&self) -> &[[PathBuf; 3]] {
+        &self.components
+    }
+
+    #[cfg(test)]
+    pub fn water_species(&self) -> Option<&SpeciesId> {
+        self.water.as_ref().and_then(Option::as_ref)
+    }
+
+    #[cfg(test)]
+    pub fn phase_policy(&self) -> Option<ThermochemicalPhase> {
+        self.phase
     }
 
     pub fn load(&self) -> Result<LoadedSources, String> {

@@ -1320,20 +1320,57 @@ impl ReedBoreVoice {
                 })?;
             }
             // Current accepted incoming wave, matching the affine boundary used
-            // by the source up to convolution summation roundoff. This is port
-            // work, not an inferred line storage or filter-dissipation account.
+            // by the source up to convolution summation roundoff. The line
+            // computes storage and dissipation independently on audit.
             let volume = self.dt*(p_plus-p_minus_now)/self.zc;
             self.ports.accept(crate::port_adoption::StepAccount {
                 tick:self.sample_index,duration_s:self.dt,storage_change_j:None,
                 loss_j:None,included_work_j:0.0,entropy_change_j_k:0.0,tolerance_j:None,
-                unavailable:Some("ReedBoreVoice/DelayedFilter has no physical line storage/loss owner or energy tolerance [J]"),
+                unavailable: self.register_shunt.as_ref().map(|_| {
+                    "the accepted bore transfer combines the FIR line and register shunt"
+                }),
             },[crate::port_adoption::PortTransfer::work(p_bore*volume,true)]);
         }
         Ok(())
     }
+
+    fn audit_line_window(&self) -> Result<fs_ports::ModuleWindowAudit, fs_ports::CoupleError> {
+        use fs_vfit::discretize::FirEnergyError;
+
+        self.ports.audit_with(|step| {
+            if step.unavailable.is_some() {
+                return;
+            }
+            // One FIR push seeds the voice. Further pushes must match the
+            // accepted port clock, including after a downstream refusal.
+            if self.line.fir_steps() != 0
+                && Some(self.line.fir_steps()) != step.tick.checked_add(1)
+            {
+                step.unavailable = Some("FIR state and accepted bore transfer clocks differ");
+                return;
+            }
+            match self.line.last_fir_energy_window(self.zc) {
+                Ok(ledger) => {
+                    step.storage_change_j = Some(ledger.storage_after_j - ledger.storage_before_j);
+                    step.loss_j = Some(ledger.dissipated_j);
+                    step.tolerance_j = Some(ledger.tolerance_j);
+                }
+                Err(error) => {
+                    step.unavailable = Some(match error {
+                        FirEnergyError::NotPlainFir => "bore line is not a plain FIR",
+                        FirEnergyError::NoAcceptedSample => "FIR has no accepted energy sample",
+                        FirEnergyError::TapLimitExceeded => "FIR exceeds the energy audit tap limit",
+                        FirEnergyError::NoPositiveMargin => "FIR has no certified passivity margin",
+                        FirEnergyError::InvalidEnergyScale => "invalid characteristic energy scale",
+                        FirEnergyError::NonFiniteEnergy => "FIR energy exceeds the representable range",
+                    });
+                }
+            }
+        })
+    }
 }
 
-crate::port_adoption::impl_ported_module!(ReedBoreVoice, ports);
+crate::port_adoption::impl_ported_module!(ReedBoreVoice, ports, ReedBoreVoice::audit_line_window);
 
 /// A modal string voice hosting the exact-ZOH runtime: per-sample free
 /// decay (or a held generalized force) with the model's own observer

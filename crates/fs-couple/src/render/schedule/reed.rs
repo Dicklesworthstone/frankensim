@@ -136,6 +136,7 @@ use fs_scenario::{BeatingReed, gesture::GestureSchedule};
 use std::str::{FromStr, Lines, SplitAsciiWhitespace};
 mod field_input;
 mod molecular_input;
+mod named;
 mod outlet;
 pub mod source;
 use super::{
@@ -149,6 +150,14 @@ pub use field_input::steady::SteadyGasPerformance;
 
 /// Versioned header; the schedule retains the shared canonical wire format.
 pub const REED_PERFORMANCE_SCHEMA: &str = "frankensim-reed-performance-v1";
+/// Named, dimensioned reed performance header (bead rc-1109 .12.1).
+pub const REED_PERFORMANCE_SCHEMA_V2: &str = "frankensim-reed-performance-v2";
+
+/// Translate a `frankensim-reed-performance-v2` header (lines before `\nschedule\n`)
+/// into the canonical v1 header without decimal re-rounding on SI inputs.
+pub fn lower_v2_header_to_v1(header: &str) -> Result<String, ReedPerformanceError> {
+    named::lower_v2_header(header)
+}
 /// Bound input bytes before reading or invoking count-driven decoders.
 pub const MAX_REED_PERFORMANCE_BYTES: usize = 1024 * 1024;
 /// Authored axial and tone-hole records. A measured wind lattice needs one
@@ -660,8 +669,15 @@ impl ReedPerformance {
                 "expected an LF-delimited schedule record and canonical gesture bytes",
             )
         })?;
+        let is_v2 = header.lines().next() == Some(REED_PERFORMANCE_SCHEMA_V2);
+        let lowered_header = if is_v2 {
+            Some(named::lower_v2_header(header)?)
+        } else {
+            None
+        };
+        let active_header = lowered_header.as_deref().unwrap_or(header);
         let mut r = Reader {
-            lines: header.lines(),
+            lines: active_header.lines(),
             line: 0,
         };
         r.row(REED_PERFORMANCE_SCHEMA)?.finish()?;
@@ -1270,8 +1286,13 @@ impl ReedPerformance {
         // The card's own horizon always compiles first, so a compensated
         // render refuses every gesture the card itself does not observe.
         let mut controls = compile_controls(samples)?;
+        let hash_domain_tag = if is_v2 {
+            "org.frankensim.fs-couple.reed-performance.v2"
+        } else {
+            "org.frankensim.fs-couple.reed-performance.v1"
+        };
         let mut info = ReedPerformanceInfo {
-            input_hash: hash_domain("org.frankensim.fs-couple.reed-performance.v1", bytes),
+            input_hash: hash_domain(hash_domain_tag, bytes),
             sample_rate_hz: rate,
             samples,
             full_scale_pa,

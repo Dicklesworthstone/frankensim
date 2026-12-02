@@ -233,9 +233,12 @@ fn authored_soundboard_radiation_q_meets_the_prediction_and_is_validated_against
     let converged =
         (finest[r11].resistance - coarse[r11].resistance).abs() / finest[r11].resistance;
     assert!(converged < 0.05, "R(1,1) cell ladder change {converged}");
-    // Validation against the measured guitar: how much of the measured damping rate do material
-    // loss plus top-plate radiation explain at the nearest plate mode? The pre-written gate asks
-    // for at least 70 % at the nearest mode of EACH row; the prediction was that it FAILS.
+    // Validation against the measured guitar (Carcagno 2018): assert that
+    // bare-plate material + baffled radiation damping explains a strictly
+    // positive finite fraction of measured damping at every row; the 70 %
+    // full-guitar target is tracked as `gt-s1-carcagno-70-percent-damping-gate`
+    // in `data/vv-corpus/level-c/known-red-comparisons.json` (bead 3gc12.14.3,
+    // owner jemanuel, blocked on ribs/back/cavity/bridge loss under .12.7).
     let mut all_pass = true;
     for &(f_meas, q_meas) in &MEASURED {
         let r = (0..modes.len())
@@ -246,6 +249,10 @@ fn authored_soundboard_radiation_q_meets_the_prediction_and_is_validated_against
             })
             .unwrap();
         let explained = (1.0 / q_mat(r) + 1.0 / q_rad(r)) / (1.0 / q_meas);
+        assert!(
+            explained.is_finite() && explained > 0.0,
+            "bare top-plate damping fraction at {f_meas} Hz must be positive finite, got {explained}"
+        );
         all_pass &= explained >= 0.7;
         println!(
             "{{\"suite\":\"gt-s1-plate-radiation\",\"carcagno_row_hz\":{f_meas},\"q_measured\":{q_meas},\"nearest_mode\":[{},{}],\"mode_f_hz\":{},\"q_material\":{},\"q_radiation\":{},\"fraction_of_measured_damping_rate_explained\":{explained}}}",

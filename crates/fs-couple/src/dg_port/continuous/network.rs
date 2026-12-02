@@ -27,6 +27,7 @@ pub(crate) struct DgContinuousJunction {
 pub(crate) struct DgContinuousNetwork {
     pub dimension: usize,
     pub generator: Vec<f64>,
+    pub resistance_source_rows: Vec<f64>,
     pub inlet_column: Vec<f64>,
     pub inlet_pressure_column: Vec<f64>,
     pub terminal_pressure_columns: Vec<Vec<f64>>,
@@ -174,6 +175,7 @@ impl DgPortLoad {
         }
         let main = self.duct.continuous_operator();
         let mut source = vec![0.0; n * n];
+        let mut resistance_source_rows = Vec::new();
         let mut owners = Vec::with_capacity(1 + self.branches.len());
         let mut offset = 0;
         for duct in std::iter::once(&self.duct).chain(self.branches.iter().map(|b| b.duct())) {
@@ -188,6 +190,11 @@ impl DgPortLoad {
                 for j in 0..d {
                     loss[i * d + j] = -0.5 * (a[i * d + j] + a[j * d + i]);
                 }
+            }
+            for row in view.resistance_source_rows().chunks_exact(d) {
+                let start = resistance_source_rows.len();
+                resistance_source_rows.resize(start + n, 0.0);
+                resistance_source_rows[start + offset..start + offset + d].copy_from_slice(row);
             }
             owners.push(DgContinuousOwner {
                 offset,
@@ -225,6 +232,7 @@ impl DgPortLoad {
             return Ok(DgContinuousNetwork {
                 dimension: n,
                 generator: source,
+                resistance_source_rows,
                 inlet_column: inlet_pressure_column.clone(),
                 inlet_pressure_column,
                 terminal_input_columns: terminal_pressure_columns.clone(),
@@ -378,6 +386,11 @@ impl DgPortLoad {
                     - 0.5 * (loss[i * n + j] + loss[j * n + i]);
             }
         }
+        let mut projected_rows = Vec::with_capacity(resistance_source_rows.len());
+        for row in resistance_source_rows.chunks_exact(n) {
+            poll(gate)?;
+            projected_rows.extend(apply(&projection, row));
+        }
         let inlet_column = apply(&projection, &inlet_pressure_column);
         let terminal_input_columns: Vec<_> = terminal_pressure_columns
             .iter()
@@ -385,6 +398,7 @@ impl DgPortLoad {
             .collect();
         if generator
             .iter()
+            .chain(projected_rows.iter())
             .chain(inlet_column.iter())
             .chain(terminal_input_columns.iter().flatten())
             .chain(junctions.iter().flat_map(|j| {
@@ -403,6 +417,7 @@ impl DgPortLoad {
         Ok(DgContinuousNetwork {
             dimension: n,
             generator,
+            resistance_source_rows: projected_rows,
             inlet_column,
             inlet_pressure_column,
             terminal_pressure_columns,
