@@ -6,6 +6,7 @@ license-file.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Incompressible Navier-Stokes, FEEC-native: H(div)-conforming RT0 velocities (exactly divergence-free, pressure-robust), interior-penalty viscous DG, upwind convection, coupled steady and IMEX transient solves, discrete adjoints."
+autotests = false
 
 [package.metadata.frankensim]
 layer = "L3"
@@ -55,9 +56,24 @@ fs-thermochem = { path = "../fs-thermochem" }
 fs-qty = { path = "../fs-qty" }
 
 [[test]]
-name = "material_capillary"
-path = "tests/material_capillary.rs"
+name = "continuum_core"
+path = "tests/continuum_core/main.rs"
 required-features = ["continuum"]
+
+[[test]]
+name = "continuum_transport"
+path = "tests/continuum_transport/main.rs"
+required-features = ["continuum"]
+
+[[test]]
+name = "continuum_rheology"
+path = "tests/continuum_rheology/main.rs"
+required-features = ["continuum"]
+
+[[test]]
+name = "incompressible_sgs"
+path = "tests/incompressible_sgs.rs"
+required-features = ["continuum", "experimental-sgs"]
 
 [[test]]
 name = "miscibility_flow"
@@ -68,46 +84,6 @@ required-features = ["continuum", "experimental-miscibility"]
 name = "miscibility_material"
 path = "tests/miscibility_material.rs"
 required-features = ["experimental-miscibility-material"]
-
-[[test]]
-name = "ale_gcl"
-path = "tests/ale_gcl.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "battery"
-path = "tests/battery.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "gas_film"
-path = "tests/gas_film.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "reduced_aero"
-path = "tests/reduced_aero.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "material_flow"
-path = "tests/material_flow.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "stokes_boundary"
-path = "tests/stokes_boundary.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "brinkman"
-path = "tests/brinkman.rs"
-required-features = ["continuum"]
-
-[[test]]
-name = "parallel_assembly"
-path = "tests/parallel_assembly.rs"
-required-features = ["continuum"]
 
 [[example]]
 name = "pressure_channel"
