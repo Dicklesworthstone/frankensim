@@ -2056,12 +2056,16 @@ measured. This energy projection claims neither gas species/element balances,
 exact isentropy nor external-reservoir thermodynamic validation. Negative
 numerical entropy generation remains a visible WindowAuditReport violation.
 
-MagentaBadger's ruling in Agent Mail 2636 explicitly leaves two audits unavailable:
-DynamicAperture has no owner-declared energy tolerance, and ReedBoreVoice /
-DelayedFilter has no physical line storage/loss owner or joule tolerance. Their
-real transfers remain available, but ModuleWindowAudit::Unavailable names the
-missing inputs. Those gaps keep IRP .162 open; unavailable is never a passing
-window. No stepping or music-lane golden is intentionally changed.
+The initial adapters exposed accepted transfers for DynamicAperture and
+ReedBoreVoice before their audit inputs were available. DynamicAperture now
+declares a joule tolerance for its measured storage, dissipation and work.
+ReedBoreVoice uses the accepted DelayedFilter ring to audit a plain FIR bore
+with a certified passivity margin. Its independently computed storage and
+dissipation are compared with the original pressure-volume work. The stored
+energy includes the voice's initial seed. A register shunt shares that
+pressure-volume transfer and requires a joint account. Unsupported lines and
+an unmatched line/transfer clock report ModuleWindowAudit::Unavailable.
+The observers leave the solvers' stepping and waveform arithmetic intact.
 
 G0/G3 tests in tests/port_schema_adoption.rs cover admitted schemas for all seven
 owners, available/unavailable accounts, sign-flip refusal, two-port parity,
