@@ -918,6 +918,8 @@ def main() -> int:
     ap.add_argument("--jobs", type=int, default=max(2, (os.cpu_count() or 4) - 2))
     ap.add_argument("--phrases", type=Path, default=None,
                     help="a phrasekit output (phrases.json + WAV + webp); default the newest phrases-<UTC> next to the mirrors")
+    ap.add_argument("--worktree-overlay", action="store_true",
+                    help="prefer working-tree status.json and grade-ledger.jsonl over --ref (for local uncommitted builds)")
     args = ap.parse_args()
     mirror = args.mirror or newest_mirror()
     # Every input below is optional when absent, so a mistyped path would build a site with no grades at all
@@ -934,7 +936,7 @@ def main() -> int:
     refs = json.loads((git_show(args.ref, "data/instruments/references-screened.json") or b"{}").decode())
     claims_doc = json.loads((git_show(args.ref, "instrument-claims.json") or b"{}").decode() or "{}")
     claims = claims_doc.get("rows") or []
-    ledger_summaries, held_out_splits = load_committed_grade_ledger(args.ref)
+    ledger_summaries, held_out_splits = load_committed_grade_ledger("WORKTREE" if args.worktree_overlay else args.ref)
     baseline_path = mirror / "analysis" / "cross-library-baseline.json"
     baseline = json.loads(baseline_path.read_text()).get("families", {}) if baseline_path.is_file() else {}
     beads = load_beads()
@@ -1105,8 +1107,12 @@ def main() -> int:
     families_index, family_docs = [], {}
     fam_beads_all: dict[str, set] = {}
     for fid, title, section, labels, fillings, words in FAMILIES:
-        status_raw = git_show(args.ref, f"data/instruments/descriptions/{fid}/status.json")
-        status = json.loads(status_raw.decode()) if status_raw else None
+        wt_status = REPO / f"data/instruments/descriptions/{fid}/status.json"
+        if args.worktree_overlay and wt_status.is_file():
+            status = json.loads(wt_status.read_text(encoding="utf-8"))
+        else:
+            status_raw = git_show(args.ref, f"data/instruments/descriptions/{fid}/status.json")
+            status = json.loads(status_raw.decode()) if status_raw else None
         draft = HERE.parent / "status-drafts" / f"{fid}.json"  # a card awaiting its commit; it says so on the page
         if draft.is_file():
             status = json.loads(draft.read_text())
