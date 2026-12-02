@@ -17,6 +17,26 @@
 
 ## New sections (newest first)
 
+### Reed–bore port graph
+
+`PortGraphBuilder` namespaces owner-local port IDs in declaration order and
+admits a closed topology through `JunctionSchema`. Endpoints may appear in
+one junction each. The original coordinates, orientation, roles, and clock
+must agree under the existing junction admission rules.
+
+`ReedBoreVoice::enable_port_graph` binds the two scalar pressure/volume-flow
+ends to a common-effort junction. Its schedule reads the characteristic
+response, solves the original same-sample reed junction, advances the bore
+once and commits the existing observers in order. Both entry points share
+those stages and the original priming state. Block cancellation uses the
+render context's existing gate. The accepted bore transfer and loss are
+audited by the FIR owner.
+
+The `reed-graph` fixture exercises graph scheduling with the same inputs as
+`reed`. The music lane compares both native WAVs byte for byte against each
+other and uses the existing reed golden. The executable schedule covers this
+two-node scalar junction. Other graph topologies can use schema admission.
+
 ### Exact physical resistance witness for continuous DG joint coupling (`dg_port::continuous::network`, `render::schedule::force::coupled::exact::dg`)
 
 - `DgContinuousNetwork` carries projected physical dissipation source rows

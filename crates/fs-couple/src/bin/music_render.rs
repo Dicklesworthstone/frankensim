@@ -226,7 +226,7 @@ fn scheduled_controls(
     let Some(path) = path else {
         return Ok((Vec::new(), String::new()));
     };
-    if fixture != "reed" {
+    if !matches!(fixture, "reed" | "reed-graph") {
         return Err(
             "--schedule currently requires the reed fixture and a blowing-pressure track"
                 .to_string(),
@@ -319,7 +319,7 @@ fn axial_duct(length: f64, inlet: f64, outlet: f64) -> Result<Duct, &'static str
     })
 }
 
-fn reed_context(samples: usize, block: usize, air: &GasState, duct: &Duct) -> RenderContext {
+fn reed_context(samples: usize, block: usize, air: &GasState, duct: &Duct, graph: bool) -> RenderContext {
     let reed = BeatingReed {
         rest_opening_m: 4.0e-4,
         width_m: 0.013,
@@ -330,7 +330,7 @@ fn reed_context(samples: usize, block: usize, air: &GasState, duct: &Duct) -> Re
         stiffness_n_m: 0.0,
         damping_ratio: 0.35,
     };
-    let voice = ReedBoreVoice::new(
+    let mut voice = ReedBoreVoice::new(
         duct,
         air,
         reed,
@@ -342,6 +342,11 @@ fn reed_context(samples: usize, block: usize, air: &GasState, duct: &Duct) -> Re
         None,
     )
     .unwrap_or_else(|e| fail(&format!("reed voice refused: {e:?}")));
+    if graph {
+        voice
+            .enable_port_graph()
+            .unwrap_or_else(|e| fail(&format!("reed graph refused: {e:?}")));
+    }
     RenderContext::new(vec![RenderVoice::ReedBore(voice)], block)
 }
 
@@ -501,10 +506,11 @@ fn main() {
     }
     let [fixture, out_path] = positional.as_slice() else {
         fail(
-            "usage: music_render <reed|string> <out.wav> [--seconds S] [--block N] [--full-scale-pa P] [--schedule FILE] [--temperature-k K] [--ambient-pressure-pa PA] [--relative-humidity RH] [--duct-length-m M] [--duct-radius-m M] [--duct-outlet-radius-m M] (ambient and duct options require reed)",
+            "usage: music_render <reed|reed-graph|string> <out.wav> [--seconds S] [--block N] [--full-scale-pa P] [--schedule FILE] [--temperature-k K] [--ambient-pressure-pa PA] [--relative-humidity RH] [--duct-length-m M] [--duct-radius-m M] [--duct-outlet-radius-m M] (ambient and duct options require a reed fixture)",
         );
     };
-    if (gas_registry.is_some() || gas_options.record.is_some()) && fixture != "reed" {
+    let reed_fixture = matches!(fixture.as_str(), "reed" | "reed-graph");
+    if (gas_registry.is_some() || gas_options.record.is_some()) && !reed_fixture {
         fail("source-backed gas input requires reed or a file-driven wind/bowed source");
     }
     if gas_options.record.is_some() && ambient_explicit {
@@ -536,15 +542,15 @@ fn main() {
     }
     let (controls, schedule_provenance) =
         scheduled_controls(fixture, schedule_path.as_deref(), samples).unwrap_or_else(|e| fail(&e));
-    if ambient_explicit && fixture != "reed" {
+    if ambient_explicit && !reed_fixture {
         fail("ambient gas options require reed; the string fixture has no gas coupling");
     }
-    if geometry_explicit && fixture != "reed" {
+    if geometry_explicit && !reed_fixture {
         fail("duct geometry options require reed; the string fixture has no duct");
     }
     let mut ambient_provenance = String::new();
     let context = match fixture.as_str() {
-        "reed" => {
+        "reed" | "reed-graph" => {
             let outlet = duct_outlet_radius_m.unwrap_or(duct_radius_m);
             let duct = axial_duct(duct_length_m, duct_radius_m, outlet).unwrap_or_else(|e| fail(e));
             let gas_record = match gas_options.record.as_ref() {
@@ -579,7 +585,7 @@ fn main() {
                     air.temperature,air.pressure,air.water_mole_fraction,
                     thermochemical::provenance(std::slice::from_ref(&gas_record)));
             }
-            reed_context(samples, block, &air, &duct)
+            reed_context(samples, block, &air, &duct, fixture == "reed-graph")
         }
         "string" => {
             // The pinned fixture's transfer is an authored number: say the air
@@ -587,7 +593,7 @@ fn main() {
             ambient_provenance = ",\"radiation\":\"authored, gas-invariant\"".to_string();
             string_context(block)
         }
-        _ => fail("fixture must be `reed` or `string`"),
+        _ => fail("fixture must be `reed`, `reed-graph` or `string`"),
     };
 
     let mut renderer = ScheduledRenderer::new(context, controls, MAX_SCHEDULE_WORK as usize)
@@ -651,7 +657,7 @@ mod schedule_input_tests {
             let duct = axial_duct(0.5, 0.002, outlet).unwrap();
             assert_eq!(duct.segments[0].inlet_radius(), 0.002);
             assert_eq!(duct.segments[0].outlet_radius(), outlet);
-            let mut context = reed_context(4096, block, &gas, &duct);
+            let mut context = reed_context(4096, block, &gas, &duct, false);
             let mut output = vec![0.0; 4096];
             for chunk in output.chunks_mut(block) {
                 context.block(chunk).unwrap();
@@ -685,7 +691,7 @@ mod schedule_input_tests {
         let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101_325.0).unwrap();
         let render = |length, radius, block| {
             let duct = cylindrical_duct(length, radius).unwrap();
-            let mut context = reed_context(4096, block, &gas, &duct);
+            let mut context = reed_context(4096, block, &gas, &duct, false);
             let mut output = vec![0.0; 4096];
             for chunk in output.chunks_mut(block) {
                 context.block(chunk).unwrap();
@@ -719,7 +725,7 @@ mod schedule_input_tests {
             let gas =
                 GasState::try_new(&GasSpec::dry_air_ussa1976(), temperature, pressure).unwrap();
             let duct = cylindrical_duct(0.50, 0.0022).unwrap();
-            let mut context = reed_context(4096, block, &gas, &duct);
+            let mut context = reed_context(4096, block, &gas, &duct, false);
             let mut output = vec![0.0; 4096];
             for chunk in output.chunks_mut(block) {
                 context.block(chunk).unwrap();

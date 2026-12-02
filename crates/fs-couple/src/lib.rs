@@ -417,6 +417,8 @@ pub mod wind_line;
 /// Canonical domain-neutral ports, relations, and accounting.
 pub use fs_ports::*;
 
+pub mod port_graph;
+
 /// Driven finite gas chambers with prescribed volume and explicit pressure work.
 #[cfg(feature = "resolved-spatial")]
 pub mod prescribed_gas;

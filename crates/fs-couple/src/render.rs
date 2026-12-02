@@ -273,12 +273,32 @@ pub struct ReedObserverParts {
     pub radiated_pa: f64,
 }
 
+pub(crate) struct ReedSourceSample {
+    p_blow: f64,
+    p_series: f64,
+    p_m: f64,
+}
+
+pub(crate) struct BorePreview {
+    boundary: fs_vfit::scattering::ScatteringResponse,
+    shunt_incoming: f64,
+}
+
+pub(crate) struct ReedJunctionSample {
+    p_plus: f64,
+    p_m: f64,
+    u_body: f64,
+    tract_step: Option<player_tract::TractStep>,
+    shunt_incoming: f64,
+}
+
 /// One reed-on-a-characteristic-line voice: the `realize_reed_bore`
 /// physics, restructured so a caller can advance it block by block. The
 /// one-shot realizer is now a thin wrapper over this type, so the two
 /// paths cannot drift.
 pub struct ReedBoreVoice {
     line: fs_vfit::discretize::DelayedFilter,
+    graph: Option<Box<crate::port_graph::ReedBoreGraph>>,
     line_realization: crate::driving_point::LineRealization,
     molecular_driving_point: Option<Box<crate::driving_point::molecular::MolecularDrivingPoint>>,
     register_shunt: Option<crate::driving_point::regional::outlet::RegisterHoleShunt>,
@@ -722,6 +742,7 @@ impl ReedBoreVoice {
             })?;
         Ok(Self {
             line,
+            graph: None,
             line_realization,
             molecular_driving_point: None,
             register_shunt: None,
@@ -1169,168 +1190,231 @@ impl ReedBoreVoice {
     /// Solver or finite-set refusals; on refusal the voice must be
     /// discarded (mid-sample state is not rewound).
     pub fn step_block(&mut self, out: &mut [f64]) -> Result<(), AcousticRealizeError> {
-        for slot in out.iter_mut() {
-            let t = self.sample_index as f64 * self.dt;
-            let p_blow = blowing_envelope(self.reed, t);
-            // The opt-in constriction noise is a series source on the mouth side, of rms K(St) x the held blowing pressure per
-            // third octave (Oldham and Ukpoho's printed law, the brass row's), silent while the last sample's mouthpiece flow
-            // was not forward; without it `p_m` is the blowing pressure itself.
-            let p_series = match self.constriction_noise.as_mut() {
-                Some(source) => source.pressure_pa(p_blow, self.rho),
-                None => 0.0,
-            };
-            let p_m = p_blow + p_series;
-            let mut boundary = self.line.boundary_response().map_err(|_|
-                AcousticRealizeError::Reed { what: "characteristic boundary left the finite set" })?;
-            let shunt_incoming = self
-                .register_shunt
-                .as_ref()
-                .map_or(
-                    0.0,
-                    crate::driving_point::regional::outlet::RegisterHoleShunt::s12_history,
-                );
-            boundary.history += shunt_incoming;
-            let u_body = self.plates.volume_velocity();
-            // The opt-in player's tract folds its same-sample impedance into the bore's boundary (`player_tract`): the reed
-            // solves against `junction` and `p_junction`, and `tract_step` unfolds the outgoing wave. Without a tract both are
-            // the bore's boundary and `p_m`, unchanged.
-            let (junction, p_junction, tract_step) = match self.player_tract.as_mut() {
-                Some(tract) => {
-                    let (folded, mouth_pa, step) = tract.fold(p_blow, p_series, boundary, self.zc, u_body)?;
-                    (folded, mouth_pa, Some(step))
-                }
-                None => (boundary, p_m, None),
-            };
-            let p_plus = if self.reed.mass_kg > 0.0 {
-                let (pp, y, v) = self.step_massive_scattering(junction, p_junction, u_body)?;
-                self.reed_y = y;
-                self.reed_v = v;
-                pp
-            } else if let Some(slit) = self.viscous_slit {
-                let outgoing = crate::reed_bore::solve_reed_wave_viscous(
-                    self.reed, self.rho, self.zc, junction.direct, junction.history,
-                    p_junction, self.p_plus_prev, u_body, slit,
-                )?;
-                if self.solver_mode == ReedSolverMode::FastNewton {
-                    // The old Newton Jacobian describes inviscid flow only.
-                    // Count this explicit handoff to the shared strict solver.
-                    self.fast_stats.fallback_samples += 1;
-                }
-                outgoing
-            } else {
-                match self.solver_mode {
-                    ReedSolverMode::Strict => solve_reed_wave(
-                        self.reed,
-                        self.rho,
-                        self.zc,
-                        junction.direct,
-                        junction.history,
-                        p_junction,
-                        self.p_plus_prev,
-                        u_body,
-                    )?,
-                    ReedSolverMode::FastNewton => crate::reed_bore::solve_reed_wave_fast_tolerance(
-                        self.reed,
-                        self.rho,
-                        self.zc,
-                        junction.direct,
-                        junction.history,
-                        p_junction,
-                        self.p_plus_prev,
-                        u_body,
-                        &mut self.fast_stats,
-                        self.junction_step_tolerance,
-                    )?,
-                }
-            };
-            if self.reed.mass_kg == 0.0 {
-                let residual = match self.viscous_slit {
-                    Some(slit) => crate::reed_bore::reed_viscous_flow_mismatch(
-                        self.reed, self.rho, self.zc, junction.direct, junction.history,
-                        p_junction, p_plus, u_body, slit,
-                    )?,
-                    None => crate::reed_bore::reed_flow_mismatch(
-                        self.reed, self.rho, self.zc, junction.direct, junction.history,
-                        p_junction, p_plus, u_body,
-                    ),
-                }.abs();
-                self.junction_residual_max = Some(self.junction_residual_max.unwrap_or(0.0).max(residual));
+        if let Some(schedule) = self.graph.as_ref().map(|graph| graph.schedule()) {
+            for slot in out {
+                schedule.advance(self, slot)?;
             }
-            let p_plus = match tract_step {
-                Some(step) => step.unfold(p_plus),
-                None => p_plus,
-            };
-            // Bore (unfolded) coordinates; with a tract it is only the next folded solve's bracket centre.
-            self.p_plus_prev = p_plus;
-            let p_minus_now = self
-                .line
-                .push(p_plus)
-                .map_err(|_| AcousticRealizeError::Reed {
-                    what: "characteristic line left the finite set",
-                })?
-                + shunt_incoming;
-            if let Some(source) = self.constriction_noise.as_mut() {
-                source.record((p_plus - p_minus_now) / self.zc);
+        } else {
+            for slot in out {
+                let source = self.prepare_reed_source();
+                let bore = self.preview_bore()?;
+                let sample = self.solve_junction(source, bore)?;
+                let incoming = self.advance_bore(&sample)?;
+                self.accept_junction(sample, incoming, slot)?;
             }
-            // With a tract, the flow into it is the bore's minus the plates' (`player_tract`), and the reed's opening and
-            // jet force below read the mouth pressure the airway then holds at the reed.
-            let p_m = match (tract_step, self.player_tract.as_mut()) {
-                (Some(step), Some(tract)) => tract.commit(step, (p_plus - p_minus_now) / self.zc - u_body)?,
-                _ => p_m,
-            };
-            if let Some(shunt) = &mut self.register_shunt {
-                shunt.step(p_plus).map_err(|_| AcousticRealizeError::Reed {
-                    what: "register-hole orifice shunt left the finite set",
-                })?;
-            }
-            let p_bore = p_plus + p_minus_now;
-            let plate_pa = self.plates.drive_and_radiate(
-                p_bore * self.area_bore,
-                self.dt,
-                self.rho,
-                self.listener_m,
-            )?;
-            let mut p_obs = p_bore;
-            p_obs += plate_pa;
-            let opening = if self.reed.mass_kg > 0.0 {
-                self.reed_y.max(0.0)
-            } else {
-                crate::reed_bore::aperture_of(self.reed)
-                    .opening_m(p_m - p_bore)
-                    .max(0.0)
-            };
-            let f_jet = (p_m - p_bore) * self.reed.width_m * opening;
-            let dfdt = (f_jet - self.f_jet_prev) / self.dt;
-            self.f_jet_prev = f_jet;
-            // Actual pressure-times-area force is already in N. This legacy
-            // on-axis far-field proxy stays on the source clock; its existing
-            // observer consumer owns delay. It is not a separate exterior
-            // source to add to the physical duct-outlet microphone.
-            let jet_pa = self.jet_observer.far_field_at_retarded([dfdt, 0.0, 0.0])
-                .map_err(|_| AcousticRealizeError::Reed {
-                    what: "compact jet radiation left the finite set",
-                })?;
-            p_obs += jet_pa;
-            *slot = p_obs;
-            self.last_parts = ReedObserverParts { internal_pa: p_bore, radiated_pa: plate_pa + jet_pa };
-            self.sample_index += 1;
-            if let Some(tap) = self.opening_tap.as_mut() {
-                std::io::Write::write_fmt(tap, format_args!("{:e} {:e}\n", self.reed_y, self.reed_v)).map_err(|_| AcousticRealizeError::Reed {
-                    what: "reed opening tap write failed",
-                })?;
-            }
-            // Current accepted incoming wave, matching the affine boundary used
-            // by the source up to convolution summation roundoff. The line
-            // computes storage and dissipation independently on audit.
-            let volume = self.dt*(p_plus-p_minus_now)/self.zc;
-            self.ports.accept(crate::port_adoption::StepAccount {
-                tick:self.sample_index,duration_s:self.dt,storage_change_j:None,
-                loss_j:None,included_work_j:0.0,entropy_change_j_k:0.0,tolerance_j:None,
-                unavailable: self.register_shunt.as_ref().map(|_| {
-                    "the accepted bore transfer combines the FIR line and register shunt"
-                }),
-            },[crate::port_adoption::PortTransfer::work(p_bore*volume,true)]);
         }
+        Ok(())
+    }
+
+    /// Admit the existing reed and bore ports for graph-scheduled stepping.
+    /// Construction, priming, and the legacy block entry point remain usable.
+    ///
+    /// # Errors
+    /// A refused pressure-junction schema leaves the existing schedule intact.
+    pub fn enable_port_graph(&mut self) -> Result<(), fs_ports::CoupleError> {
+        let graph = crate::port_graph::ReedBoreGraph::new(&self.ports.schemas[0])?;
+        self.graph = Some(Box::new(graph));
+        Ok(())
+    }
+
+    /// Admitted topology when the graph schedule is enabled.
+    #[must_use]
+    pub fn port_graph(&self) -> Option<&crate::port_graph::PortGraph> {
+        self.graph.as_ref().map(|graph| graph.topology())
+    }
+
+    pub(crate) fn prepare_reed_source(&mut self) -> ReedSourceSample {
+        let t = self.sample_index as f64 * self.dt;
+        let p_blow = blowing_envelope(self.reed, t);
+        // The opt-in constriction noise is a series source on the mouth side, of rms K(St) x the held blowing pressure per
+        // third octave (Oldham and Ukpoho's printed law, the brass row's), silent while the last sample's mouthpiece flow
+        // was not forward; without it `p_m` is the blowing pressure itself.
+        let p_series = match self.constriction_noise.as_mut() {
+            Some(source) => source.pressure_pa(p_blow, self.rho),
+            None => 0.0,
+        };
+        let p_m = p_blow + p_series;
+        ReedSourceSample { p_blow, p_series, p_m }
+    }
+
+    pub(crate) fn preview_bore(&self) -> Result<BorePreview, AcousticRealizeError> {
+        let mut boundary = self.line.boundary_response().map_err(|_|
+            AcousticRealizeError::Reed { what: "characteristic boundary left the finite set" })?;
+        let shunt_incoming = self
+            .register_shunt
+            .as_ref()
+            .map_or(
+                0.0,
+                crate::driving_point::regional::outlet::RegisterHoleShunt::s12_history,
+            );
+        boundary.history += shunt_incoming;
+        Ok(BorePreview { boundary, shunt_incoming })
+    }
+
+    pub(crate) fn solve_junction(
+        &mut self,
+        source: ReedSourceSample,
+        bore: BorePreview,
+    ) -> Result<ReedJunctionSample, AcousticRealizeError> {
+        let ReedSourceSample { p_blow, p_series, p_m } = source;
+        let BorePreview { boundary, shunt_incoming } = bore;
+        let u_body = self.plates.volume_velocity();
+        // The opt-in player's tract folds its same-sample impedance into the bore's boundary (`player_tract`): the reed
+        // solves against `junction` and `p_junction`, and `tract_step` unfolds the outgoing wave. Without a tract both are
+        // the bore's boundary and `p_m`, unchanged.
+        let (junction, p_junction, tract_step) = match self.player_tract.as_mut() {
+            Some(tract) => {
+                let (folded, mouth_pa, step) = tract.fold(p_blow, p_series, boundary, self.zc, u_body)?;
+                (folded, mouth_pa, Some(step))
+            }
+            None => (boundary, p_m, None),
+        };
+        let p_plus = if self.reed.mass_kg > 0.0 {
+            let (pp, y, v) = self.step_massive_scattering(junction, p_junction, u_body)?;
+            self.reed_y = y;
+            self.reed_v = v;
+            pp
+        } else if let Some(slit) = self.viscous_slit {
+            let outgoing = crate::reed_bore::solve_reed_wave_viscous(
+                self.reed, self.rho, self.zc, junction.direct, junction.history,
+                p_junction, self.p_plus_prev, u_body, slit,
+            )?;
+            if self.solver_mode == ReedSolverMode::FastNewton {
+                // The old Newton Jacobian describes inviscid flow only.
+                // Count this explicit handoff to the shared strict solver.
+                self.fast_stats.fallback_samples += 1;
+            }
+            outgoing
+        } else {
+            match self.solver_mode {
+                ReedSolverMode::Strict => solve_reed_wave(
+                    self.reed,
+                    self.rho,
+                    self.zc,
+                    junction.direct,
+                    junction.history,
+                    p_junction,
+                    self.p_plus_prev,
+                    u_body,
+                )?,
+                ReedSolverMode::FastNewton => crate::reed_bore::solve_reed_wave_fast_tolerance(
+                    self.reed,
+                    self.rho,
+                    self.zc,
+                    junction.direct,
+                    junction.history,
+                    p_junction,
+                    self.p_plus_prev,
+                    u_body,
+                    &mut self.fast_stats,
+                    self.junction_step_tolerance,
+                )?,
+            }
+        };
+        if self.reed.mass_kg == 0.0 {
+            let residual = match self.viscous_slit {
+                Some(slit) => crate::reed_bore::reed_viscous_flow_mismatch(
+                    self.reed, self.rho, self.zc, junction.direct, junction.history,
+                    p_junction, p_plus, u_body, slit,
+                )?,
+                None => crate::reed_bore::reed_flow_mismatch(
+                    self.reed, self.rho, self.zc, junction.direct, junction.history,
+                    p_junction, p_plus, u_body,
+                ),
+            }.abs();
+            self.junction_residual_max = Some(self.junction_residual_max.unwrap_or(0.0).max(residual));
+        }
+        let p_plus = match tract_step {
+            Some(step) => step.unfold(p_plus),
+            None => p_plus,
+        };
+        Ok(ReedJunctionSample { p_plus, p_m, u_body, tract_step, shunt_incoming })
+    }
+
+    pub(crate) fn advance_bore(
+        &mut self,
+        sample: &ReedJunctionSample,
+    ) -> Result<f64, AcousticRealizeError> {
+        // Bore (unfolded) coordinates; with a tract it is only the next folded solve's bracket centre.
+        self.p_plus_prev = sample.p_plus;
+        let p_minus_now = self
+            .line
+            .push(sample.p_plus)
+            .map_err(|_| AcousticRealizeError::Reed {
+                what: "characteristic line left the finite set",
+            })?
+            + sample.shunt_incoming;
+        Ok(p_minus_now)
+    }
+
+    pub(crate) fn accept_junction(
+        &mut self,
+        sample: ReedJunctionSample,
+        p_minus_now: f64,
+        slot: &mut f64,
+    ) -> Result<(), AcousticRealizeError> {
+        let ReedJunctionSample { p_plus, p_m, u_body, tract_step, .. } = sample;
+        if let Some(source) = self.constriction_noise.as_mut() {
+            source.record((p_plus - p_minus_now) / self.zc);
+        }
+        // With a tract, the flow into it is the bore's minus the plates' (`player_tract`), and the reed's opening and
+        // jet force below read the mouth pressure the airway then holds at the reed.
+        let p_m = match (tract_step, self.player_tract.as_mut()) {
+            (Some(step), Some(tract)) => tract.commit(step, (p_plus - p_minus_now) / self.zc - u_body)?,
+            _ => p_m,
+        };
+        if let Some(shunt) = &mut self.register_shunt {
+            shunt.step(p_plus).map_err(|_| AcousticRealizeError::Reed {
+                what: "register-hole orifice shunt left the finite set",
+            })?;
+        }
+        let p_bore = p_plus + p_minus_now;
+        let plate_pa = self.plates.drive_and_radiate(
+            p_bore * self.area_bore,
+            self.dt,
+            self.rho,
+            self.listener_m,
+        )?;
+        let mut p_obs = p_bore;
+        p_obs += plate_pa;
+        let opening = if self.reed.mass_kg > 0.0 {
+            self.reed_y.max(0.0)
+        } else {
+            crate::reed_bore::aperture_of(self.reed)
+                .opening_m(p_m - p_bore)
+                .max(0.0)
+        };
+        let f_jet = (p_m - p_bore) * self.reed.width_m * opening;
+        let dfdt = (f_jet - self.f_jet_prev) / self.dt;
+        self.f_jet_prev = f_jet;
+        // Actual pressure-times-area force is already in N. This legacy
+        // on-axis far-field proxy stays on the source clock; its existing
+        // observer consumer owns delay. It is not a separate exterior
+        // source to add to the physical duct-outlet microphone.
+        let jet_pa = self.jet_observer.far_field_at_retarded([dfdt, 0.0, 0.0])
+            .map_err(|_| AcousticRealizeError::Reed {
+                what: "compact jet radiation left the finite set",
+            })?;
+        p_obs += jet_pa;
+        *slot = p_obs;
+        self.last_parts = ReedObserverParts { internal_pa: p_bore, radiated_pa: plate_pa + jet_pa };
+        self.sample_index += 1;
+        if let Some(tap) = self.opening_tap.as_mut() {
+            std::io::Write::write_fmt(tap, format_args!("{:e} {:e}\n", self.reed_y, self.reed_v)).map_err(|_| AcousticRealizeError::Reed {
+                what: "reed opening tap write failed",
+            })?;
+        }
+        // Current accepted incoming wave, matching the affine boundary used
+        // by the source up to convolution summation roundoff. The line
+        // computes storage and dissipation independently on audit.
+        let volume = self.dt*(p_plus-p_minus_now)/self.zc;
+        self.ports.accept(crate::port_adoption::StepAccount {
+            tick:self.sample_index,duration_s:self.dt,storage_change_j:None,
+            loss_j:None,included_work_j:0.0,entropy_change_j_k:0.0,tolerance_j:None,
+            unavailable: self.register_shunt.as_ref().map(|_| {
+                "the accepted bore transfer combines the FIR line and register shunt"
+            }),
+        },[crate::port_adoption::PortTransfer::work(p_bore*volume,true)]);
         Ok(())
     }
 

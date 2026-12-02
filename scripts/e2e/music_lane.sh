@@ -35,7 +35,7 @@ QUALIFICATION_LOG=""
 
 usage() {
   printf '%s\n' \
-    'usage: scripts/e2e/music_lane.sh --fixture <reed|string|reed-flanged-baffled|modal-broadband|midi-reed> --out-dir PATH [options]' \
+    'usage: scripts/e2e/music_lane.sh --fixture <reed|reed-graph|string|reed-flanged-baffled|modal-broadband|midi-reed> --out-dir PATH [options]' \
     '' \
     'Options:' \
     '  --binary PATH        music_render executable (default: auto-discover under' \
@@ -58,7 +58,7 @@ die() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --fixture) [[ $# -ge 2 ]] || die '--fixture requires reed|string'; FIXTURE="$2"; shift 2 ;;
+    --fixture) [[ $# -ge 2 ]] || die '--fixture requires a lane name'; FIXTURE="$2"; shift 2 ;;
     --out-dir) [[ $# -ge 2 ]] || die '--out-dir requires a path'; OUT_DIR="$2"; shift 2 ;;
     --binary)  [[ $# -ge 2 ]] || die '--binary requires a path'; BINARY="$2"; shift 2 ;;
     --seconds) [[ $# -ge 2 ]] || die '--seconds requires a number'; SECONDS_ARG="$2"; shift 2 ;;
@@ -70,7 +70,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ "$FIXTURE" == "reed" || "$FIXTURE" == "string" || "$FIXTURE" == "reed-flanged-baffled" || "$FIXTURE" == "modal-broadband" || "$FIXTURE" == "midi-reed" ]] || die '--fixture must be reed, string, reed-flanged-baffled, modal-broadband or midi-reed'
+case "$FIXTURE" in
+  reed|reed-graph|string|reed-flanged-baffled|modal-broadband|midi-reed) ;;
+  *) die 'unknown fixture' ;;
+esac
 [[ -n "$OUT_DIR" ]] || die '--out-dir is required'
 [[ ! -e "$OUT_DIR" ]] || die "refusing to overwrite existing out dir: $OUT_DIR"
 ON_AXIS_ERROR=""
@@ -183,15 +186,17 @@ receipt "{\"stage\":\"refusal-arm\",\"lane\":\"$FIXTURE\",\"verdict\":\"refused-
 
 # Stage 4: baseline comparison (note by default; gate under enforcement).
 BASELINE_VERDICT="no-baseline"
+BASELINE_FIXTURE="$FIXTURE"
+if [[ "$FIXTURE" == "reed-graph" ]]; then BASELINE_FIXTURE=reed; fi
 if [[ -f "$BASELINES" ]]; then
-  RECORDED="$(sed -n "s/.*\"$FIXTURE\": *\"\([0-9a-f]*\)\".*/\1/p" "$BASELINES" | head -1)"
+  RECORDED="$(sed -n "s/.*\"$BASELINE_FIXTURE\": *\"\([0-9a-f]*\)\".*/\1/p" "$BASELINES" | head -1)"
   if [[ -n "$RECORDED" ]]; then
     if [[ "$RECORDED" == "$HASH_A" ]]; then BASELINE_VERDICT="matched"; else BASELINE_VERDICT="drifted"; fi
   fi
 fi
 CHANGE_CAUSE=null
 if [[ "$BASELINE_VERDICT" == "matched" ]]; then
-  CHANGE_CAUSE="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("baseline_change_causes", {}).get(sys.argv[2])))' "$BASELINES" "$FIXTURE")"
+  CHANGE_CAUSE="$(python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])).get("baseline_change_causes", {}).get(sys.argv[2])))' "$BASELINES" "$BASELINE_FIXTURE")"
 fi
 receipt "{\"stage\":\"baseline\",\"lane\":\"$FIXTURE\",\"verdict\":\"$BASELINE_VERDICT\",\"recorded\":\"${RECORDED:-}\",\"observed\":\"$HASH_A\",\"determinism_class\":\"one-host\",\"change_cause\":$CHANGE_CAUSE}"
 if [[ $ENFORCE_BASELINE -eq 1 && "$BASELINE_VERDICT" == "drifted" ]]; then
@@ -206,7 +211,31 @@ if [[ "$FIXTURE" == "reed-flanged-baffled" ]]; then
   receipt "$OBSERVATION"
 fi
 
+if [[ "$FIXTURE" == "reed-graph" ]]; then
+  "$BINARY" reed "$OUT_DIR/reed-reference.wav" --seconds "$SECONDS_ARG" > "$OUT_DIR/reference.stdout" ||
+    die 'hand-wired reed reference refused'
+  REFERENCE="$(hash_field "$OUT_DIR/reed-reference.provenance.json")"
+  if [[ "$HASH_A" != "$REFERENCE" ]] || ! cmp -s "$OUT_DIR/reed-graph-a.wav" "$OUT_DIR/reed-reference.wav"; then
+    FIRST="$(python3 -I -c '
+import itertools, sys, wave
+with wave.open(sys.argv[1]) as graph, wave.open(sys.argv[2]) as reference:
+    for sample in itertools.count():
+        a, b = graph.readframes(1), reference.readframes(1)
+        if a != b:
+            print(sample)
+            break
+        if not a:
+            print("null")
+            break
+' "$OUT_DIR/reed-graph-a.wav" "$OUT_DIR/reed-reference.wav")"
+    receipt "{\"stage\":\"parity\",\"lane\":\"$FIXTURE\",\"verdict\":\"drifted\",\"wav_blake3\":\"$HASH_A\",\"reference_wav_blake3\":\"$REFERENCE\",\"first_divergent_sample\":$FIRST,\"seconds\":$SECONDS_ARG}"
+    die 'reed graph differs from the hand-wired reference'
+  fi
+  receipt "{\"stage\":\"parity\",\"lane\":\"$FIXTURE\",\"verdict\":\"bit-identical\",\"wav_blake3\":\"$HASH_A\",\"reference_wav_blake3\":\"$REFERENCE\",\"first_divergent_sample\":null,\"seconds\":$SECONDS_ARG}"
+fi
+
 # Terminal receipt: chain the stages.
 STAGES='["replay","refusal-arm","baseline"]'
 if [[ "$FIXTURE" == "reed-flanged-baffled" ]]; then STAGES='["replay","refusal-arm","baseline","observation"]'; fi
+if [[ "$FIXTURE" == "reed-graph" ]]; then STAGES='["replay","refusal-arm","baseline","parity"]'; fi
 receipt "{\"stage\":\"terminal\",\"lane\":\"$FIXTURE\",\"verdict\":\"green\",\"stages\":$STAGES,\"wav_blake3\":\"$HASH_A\",\"baseline\":\"$BASELINE_VERDICT\",\"elapsed_s\":$SECONDS}"
